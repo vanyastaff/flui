@@ -81,6 +81,12 @@ tokio = { workspace = true, features = ["rt-multi-thread", "time", "signal", "pr
 clap = { workspace = true }
 clap_complete = "4.5"
 
+# The shape of an edit (ADR-0393 §2): `flui run` parses each edited source of a
+# reloadable crate and digests its items without their bodies.
+proc-macro2 = { workspace = true }
+quote = "1"
+syn = { workspace = true, features = ["full", "visit", "visit-mut"] }
+
 # Error handling
 thiserror = { workspace = true }
 
