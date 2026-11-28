@@ -103,8 +103,11 @@
   and one that changes an item outside them (a field, a signature, the body of a `const fn` or
   an `async fn`, an item declared in a body) replaces the host process, as an edit to the types
   crate does. That edit used to reload the worker, with nothing guarding the elements an older
-  worker had built. The old host now runs until the new build succeeds, so a build error leaves its
-  window on screen (not on Windows, which stops it first). The reason is printed with the step.
+  worker had built. An edit is placed by the whole worker crate once its build succeeds, so a
+  change whose build failed still restarts with the build after it. The old host now runs until
+  the new build succeeds, so a build error leaves its window on screen, except after `R` and, on
+  Windows, after an edit outside the worker crate, which stop it first. The reason is printed
+  with the step.
 
 ### Removed
 

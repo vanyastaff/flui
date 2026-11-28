@@ -1,12 +1,14 @@
 //! Placing an edit at a reload tier by its shape, and minting the version of
 //! each staged build (ADR-0393 §2).
 //!
-//! The placer compares each edited source of a reloadable crate with its
-//! shape in the build staged before ([`shape`](super::shape)). Bodies alone
-//! reassemble; a changed shape, or a file the build read that the placer
-//! does not parse, restarts; anything else the build depends on replaces the
-//! process. What it cannot place takes the higher tier, and the author may
-//! ask for a higher one than it chose, never a lower one.
+//! The placer compares the shapes of every source of the reloadable crate,
+//! as they are after a build, with their shapes in the build staged before
+//! ([`shape`](super::shape)): the whole crate, not the files one save named,
+//! so an edit whose build failed is still placed by the build that follows
+//! it. Bodies alone reassemble; a changed shape, or another file the build
+//! read, restarts; anything else the build depends on replaces the process.
+//! What it cannot place takes the higher tier, and the author may ask for a
+//! higher one than it chose, never a lower one.
 //!
 //! A placement is staged only when its build succeeds: a build that failed
 //! leaves the shapes the next edit is compared with as they were.
@@ -53,16 +55,9 @@ pub(crate) struct Placement {
     pub(crate) reason: Reason,
 }
 
-/// One file an edit changed, as the build's dependency information names
-/// it.
+/// A file an edit changed that is not a source of the reloadable crate.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Changed<'a> {
-    /// A `.rs` source of a reloadable crate, with its text now; `None` when
-    /// it was removed.
-    Source {
-        path: &'a Path,
-        text: Option<&'a str>,
-    },
     /// Another file a reloadable crate's build read (`include_str!`, a
     /// generated source).
     Read { path: &'a Path },
@@ -77,27 +72,23 @@ pub(crate) struct Shapes {
     files: BTreeMap<PathBuf, SourceShape>,
 }
 
-/// One source's shape, or that it does not parse.
+/// One source's shape, or that it does not parse or cannot be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum SourceShape {
     Parsed(FileShape),
-    Unparsed,
-}
-
-impl SourceShape {
-    fn of(text: &str) -> Self {
-        FileShape::of(text).map_or(Self::Unparsed, Self::Parsed)
-    }
+    Unplaced,
 }
 
 impl Shapes {
     /// Adds the source at `path` with its `text`.
     pub(crate) fn insert(&mut self, path: PathBuf, text: &str) {
-        self.files.insert(path, SourceShape::of(text));
+        let shape = FileShape::of(text).map_or(SourceShape::Unplaced, SourceShape::Parsed);
+        self.files.insert(path, shape);
     }
 
-    /// The shapes of every `.rs` file under `root`. A file that cannot be
-    /// read is left out, so an edit that makes it readable is a file added.
+    /// The shapes of every `.rs` file under `root`, each keyed by its
+    /// canonical path. A symbolic link to a directory is not followed, so a
+    /// cycle ends the walk; a source that cannot be read is unplaced.
     pub(crate) fn read(root: &Path) -> Self {
         let mut shapes = Self::default();
         let mut pending = vec![root.to_path_buf()];
@@ -107,12 +98,19 @@ impl Shapes {
             };
             for entry in entries.flatten() {
                 let path = entry.path();
-                if path.is_dir() {
+                let Ok(kind) = entry.file_type() else {
+                    continue;
+                };
+                if kind.is_dir() {
                     pending.push(path);
-                } else if path.extension().is_some_and(|ext| ext == "rs")
-                    && let Ok(text) = std::fs::read_to_string(&path)
-                {
-                    shapes.insert(path, &text);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    let key = path.canonicalize().unwrap_or_else(|_| path.clone());
+                    match std::fs::read_to_string(&path) {
+                        Ok(text) => shapes.insert(key, &text),
+                        Err(_) => {
+                            shapes.files.insert(key, SourceShape::Unplaced);
+                        }
+                    }
                 }
             }
         }
@@ -134,8 +132,8 @@ pub(crate) struct Version {
 #[must_use = "a placement is staged only once its build succeeds"]
 pub(crate) struct Placed {
     pub(crate) placement: Placement,
-    /// The shapes the edit leaves, by path; `None` for a removed source.
-    shapes: Vec<(PathBuf, Option<SourceShape>)>,
+    /// The crate's shapes the edit leaves.
+    shapes: Shapes,
 }
 
 /// The one placer of a `flui run` session: the shapes of the build staged
@@ -152,9 +150,15 @@ impl Placer {
         Self { staged, last: None }
     }
 
-    /// Places `changed` against the build staged last, at `requested` when
-    /// the author asked for a higher tier.
-    pub(crate) fn place(&self, changed: &[Changed<'_>], requested: Option<Tier>) -> Placed {
+    /// Places the reloadable crate's sources, now `sources`, and the other
+    /// files the edit changed, against the build staged last, at `requested`
+    /// when the author asked for a higher tier.
+    pub(crate) fn place(
+        &self,
+        sources: Shapes,
+        changed: &[Changed<'_>],
+        requested: Option<Tier>,
+    ) -> Placed {
         let mut placement = Placement {
             tier: Tier::Reassemble,
             reason: Reason::Bodies,
@@ -164,42 +168,32 @@ impl Placer {
                 placement = Placement { tier, reason };
             }
         };
-        let mut shapes = Vec::new();
+        let paths: std::collections::BTreeSet<&PathBuf> = self
+            .staged
+            .files
+            .keys()
+            .chain(sources.files.keys())
+            .collect();
+        for path in paths {
+            let file = path.clone();
+            match (self.staged.files.get(path), sources.files.get(path)) {
+                (Some(SourceShape::Parsed(before)), Some(SourceShape::Parsed(after))) => {
+                    if let Some(item) = after.first_change(before) {
+                        let item = item.to_owned();
+                        raise(Tier::Restart, Reason::Shape { file, item });
+                    }
+                }
+                (_, Some(SourceShape::Unplaced)) | (Some(SourceShape::Unplaced), _) => {
+                    raise(Tier::Restart, Reason::Unplaced { file });
+                }
+                (None, Some(SourceShape::Parsed(_))) | (Some(SourceShape::Parsed(_)), None) => {
+                    raise(Tier::Restart, Reason::File { file });
+                }
+                (None, None) => {}
+            }
+        }
         for change in changed {
             match *change {
-                Changed::Source { path, text } => {
-                    let after = text.map(SourceShape::of);
-                    match (self.staged.files.get(path), &after) {
-                        (Some(SourceShape::Parsed(before)), Some(SourceShape::Parsed(after))) => {
-                            if let Some(item) = after.first_change(before) {
-                                raise(
-                                    Tier::Restart,
-                                    Reason::Shape {
-                                        file: path.to_path_buf(),
-                                        item: item.to_owned(),
-                                    },
-                                );
-                            }
-                        }
-                        (_, Some(SourceShape::Unparsed)) | (Some(SourceShape::Unparsed), _) => {
-                            raise(
-                                Tier::Restart,
-                                Reason::Unplaced {
-                                    file: path.to_path_buf(),
-                                },
-                            );
-                        }
-                        (None, None) => {}
-                        (None, Some(SourceShape::Parsed(_)))
-                        | (Some(SourceShape::Parsed(_)), None) => raise(
-                            Tier::Restart,
-                            Reason::File {
-                                file: path.to_path_buf(),
-                            },
-                        ),
-                    }
-                    shapes.push((path.to_path_buf(), after));
-                }
                 Changed::Read { path } => raise(
                     Tier::Restart,
                     Reason::Unplaced {
@@ -217,7 +211,10 @@ impl Placer {
         if let Some(requested) = requested {
             raise(requested, Reason::Requested);
         }
-        Placed { placement, shapes }
+        Placed {
+            placement,
+            shapes: sources,
+        }
     }
 
     /// Stages `placed`, whose build succeeded: its shapes are what the next
@@ -243,16 +240,7 @@ impl Placer {
                 revision: last.revision.checked_add(1).ok_or(VersionsExhausted)?,
             },
         };
-        for (path, shape) in placed.shapes {
-            match shape {
-                Some(shape) => {
-                    self.staged.files.insert(path, shape);
-                }
-                None => {
-                    self.staged.files.remove(&path);
-                }
-            }
-        }
+        self.staged = placed.shapes;
         self.last = Some(version);
         Ok(version)
     }
@@ -268,10 +256,16 @@ mod tests {
     use super::*;
 
     const COUNTER: &str = r#"
+#![allow(dead_code)]
+
 /// A counter.
+#[derive(Default)]
 pub struct Counter {
     count: u32,
 }
+
+#[doc(hidden)]
+pub struct Hidden;
 
 impl Counter {
     pub fn bump(&mut self) {
@@ -306,15 +300,43 @@ impl Counter {
     pub fn declares(&self) {
         make_item!(struct Made;);
     }
+
+    pub fn mapped(&self) -> Vec<u32> {
+        let step = 1;
+        vec![self.count].into_iter().map(|count| count + step).collect()
+    }
+
+    pub fn deferred(&self) -> impl Fn() -> u32 {
+        let count = self.count;
+        async move || count
+    }
+}
+
+pub trait Step {
+    fn step(&self) -> u32 {
+        1
+    }
 }
 
 declare_items!(Counter);
 "#;
 
+    const PATH: &str = "src/counter.rs";
+
+    fn counter_shapes(text: &str) -> Shapes {
+        let mut shapes = Shapes::default();
+        shapes.insert(PathBuf::from(PATH), text);
+        shapes
+    }
+
     /// One row: the edit applied to the counter, or the files it changed.
     enum Edit {
         /// Replace `from` by `to` in the counter's source.
         Source(&'static str, &'static str),
+        /// Add a second source beside the counter.
+        Added,
+        /// Remove the counter's source.
+        Removed,
         /// A file the build read that the placer does not parse.
         Read,
         /// A file the build depends on outside the reloadable crate.
@@ -324,36 +346,36 @@ declare_items!(Counter);
     }
 
     fn place(edit: &Edit) -> Placement {
-        let path = Path::new("src/counter.rs");
-        let mut staged = Shapes::default();
-        staged.insert(path.to_path_buf(), COUNTER);
-        let placer = Placer::new(staged);
-        let edited;
-        let changed = match edit {
+        let placer = Placer::new(counter_shapes(COUNTER));
+        let body = || counter_shapes(&COUNTER.replacen("+= 1", "+= 2", 1));
+        let placed = match edit {
             Edit::Source(from, to) => {
                 assert!(COUNTER.contains(from), "the row edits the counter: {from}");
-                edited = COUNTER.replacen(from, to, 1);
-                vec![Changed::Source {
-                    path,
-                    text: Some(&edited),
-                }]
+                placer.place(counter_shapes(&COUNTER.replacen(from, to, 1)), &[], None)
             }
-            Edit::Read => vec![Changed::Read {
-                path: Path::new("assets/strings.txt"),
-            }],
-            Edit::Dependency(file) => vec![Changed::Dependency {
-                path: Path::new(file),
-            }],
-            Edit::Requested(tier) => {
-                edited = COUNTER.replacen("+= 1", "+= 2", 1);
-                let changed = [Changed::Source {
-                    path,
-                    text: Some(&edited),
-                }];
-                return placer.place(&changed, Some(*tier)).placement;
+            Edit::Added => {
+                let mut shapes = counter_shapes(COUNTER);
+                shapes.insert(PathBuf::from("src/more.rs"), "pub fn more() {}\n");
+                placer.place(shapes, &[], None)
             }
+            Edit::Removed => placer.place(Shapes::default(), &[], None),
+            Edit::Read => placer.place(
+                body(),
+                &[Changed::Read {
+                    path: Path::new("assets/strings.txt"),
+                }],
+                None,
+            ),
+            Edit::Dependency(file) => placer.place(
+                body(),
+                &[Changed::Dependency {
+                    path: Path::new(file),
+                }],
+                None,
+            ),
+            Edit::Requested(tier) => placer.place(body(), &[], Some(*tier)),
         };
-        placer.place(&changed, None).placement
+        placed.placement
     }
 
     /// Each kind of edit ADR-0393 §2 places, against the counter above. Fails
@@ -362,7 +384,7 @@ declare_items!(Counter);
     fn an_edit_is_placed_by_its_shape() {
         use Tier::{ProcessRestart, Reassemble, Restart};
 
-        let rows: [(&str, Edit, Tier); 17] = [
+        let rows: [(&str, Edit, Tier); 28] = [
             ("a body edit", Edit::Source("+= 1", "+= 2"), Reassemble),
             (
                 "a field added",
@@ -379,6 +401,21 @@ declare_items!(Counter);
                 Edit::Source("/// A counter.", "/// A counter that counts."),
                 Reassemble,
             ),
+            (
+                "an attribute",
+                Edit::Source("#[derive(Default)]", "#[derive(Default, Clone)]"),
+                Restart,
+            ),
+            (
+                "a doc attribute that is not a comment",
+                Edit::Source("#[doc(hidden)]", "#[doc(inline)]"),
+                Restart,
+            ),
+            (
+                "the file's inner attribute",
+                Edit::Source("#![allow(dead_code)]", "#![allow(unused)]"),
+                Restart,
+            ),
             ("a const fn body", Edit::Source("10\n", "20\n"), Restart),
             (
                 "an async fn body",
@@ -389,6 +426,21 @@ declare_items!(Counter);
                 "an async block in a body",
                 Edit::Source("async move { count }", "async move { count + 1 }"),
                 Restart,
+            ),
+            (
+                "an async closure in a body",
+                Edit::Source("async move || count", "async move || count + 1"),
+                Restart,
+            ),
+            (
+                "a closure in a body",
+                Edit::Source("count + step", "count * step"),
+                Reassemble,
+            ),
+            (
+                "a trait's default body",
+                Edit::Source("        1\n    }\n}", "        2\n    }\n}"),
+                Reassemble,
             ),
             (
                 "an item declared inside a body",
@@ -414,6 +466,26 @@ declare_items!(Counter);
             (
                 "a body macro with an item keyword",
                 Edit::Source("struct Made;", "struct Made(u8);"),
+                Restart,
+            ),
+            (
+                "an item added",
+                Edit::Source(
+                    "declare_items!(Counter);",
+                    "declare_items!(Counter);\npub struct Two;",
+                ),
+                Restart,
+            ),
+            (
+                "an item removed",
+                Edit::Source("declare_items!(Counter);", ""),
+                Restart,
+            ),
+            ("a source added", Edit::Added, Restart),
+            ("a source removed", Edit::Removed, Restart),
+            (
+                "a source that does not parse",
+                Edit::Source("pub struct Counter {", "pub struct Counter {{"),
                 Restart,
             ),
             (
@@ -456,13 +528,6 @@ declare_items!(Counter);
                 "the author asks for a process restart: {process:?}"
             ));
         }
-        let unparsed = place(&Edit::Source(
-            "pub struct Counter {",
-            "pub struct Counter {{",
-        ));
-        if unparsed.tier != Restart {
-            failed.push(format!("a source that does not parse: {unparsed:?}"));
-        }
         assert!(failed.is_empty(), "misplaced edits:\n{}", failed.join("\n"));
     }
 
@@ -474,84 +539,79 @@ declare_items!(Counter);
         assert_eq!(
             placed.reason,
             Reason::Shape {
-                file: PathBuf::from("src/counter.rs"),
+                file: PathBuf::from(PATH),
                 item: "struct Counter".to_owned(),
             }
         );
-        let path = Path::new("src/counter.rs");
-        let mut staged = Shapes::default();
-        staged.insert(path.to_path_buf(), COUNTER);
-        let edited = COUNTER.replacen("count: u32,", "count: u64,", 1);
-        let changed = [Changed::Source {
-            path,
-            text: Some(&edited),
-        }];
-        let placed = Placer::new(staged).place(&changed, Some(Tier::Reassemble));
+        let placed = Placer::new(counter_shapes(COUNTER)).place(
+            counter_shapes(&COUNTER.replacen("count: u32,", "count: u64,", 1)),
+            &[],
+            Some(Tier::Reassemble),
+        );
         assert_eq!(placed.placement.tier, Tier::Restart, "never a lower tier");
     }
 
-    /// A restart-tier build gets a new layout, a reassemble keeps the one
-    /// before, and every staged build gets a new revision. A build that
-    /// failed is never staged, so the next edit is compared with the build
-    /// staged before it. Fails if a reassemble moves the layout, a restart
-    /// keeps it, or a failed build's shapes are kept.
+    /// A restart-tier build gets a new layout, a reassemble and a process
+    /// restart keep the one before, and every staged build gets a new
+    /// revision. A build that failed is never staged, so the build after it
+    /// is placed with the failed one's change, though that build's own save
+    /// touched another file. Fails if a reassemble or a process restart
+    /// moves the layout, a restart keeps it, or a failed build's change is
+    /// lost.
     #[test]
     fn a_restart_tier_build_gets_a_new_layout_and_a_reassemble_keeps_it() {
-        let path = Path::new("src/counter.rs");
-        let mut staged = Shapes::default();
-        staged.insert(path.to_path_buf(), COUNTER);
-        let mut placer = Placer::new(staged);
+        let other = PathBuf::from("src/other.rs");
+        let with_other = |counter: &str, other_text: &str| {
+            let mut shapes = counter_shapes(counter);
+            shapes.insert(other.clone(), other_text);
+            shapes
+        };
+        let mut placer = Placer::new(with_other(COUNTER, "pub fn other() {}\n"));
         let first = placer
-            .stage(placer.place(&[], None))
+            .stage(placer.place(with_other(COUNTER, "pub fn other() {}\n"), &[], None))
             .expect("the first version");
         assert_eq!((first.layout, first.revision), (1, 1));
 
         let body = COUNTER.replacen("+= 1", "+= 2", 1);
         let reassembled = placer
-            .stage(placer.place(
-                &[Changed::Source {
-                    path,
-                    text: Some(&body),
-                }],
-                None,
-            ))
+            .stage(placer.place(with_other(&body, "pub fn other() {}\n"), &[], None))
             .expect("a version");
         assert_eq!((reassembled.layout, reassembled.revision), (1, 2));
 
         let field = body.replacen("count: u32,", "count: u64,", 1);
-        let failed_build = placer.place(
-            &[Changed::Source {
-                path,
-                text: Some(&field),
-            }],
-            None,
-        );
+        let failed_build = placer.place(with_other(&field, "pub fn other() {}\n"), &[], None);
         assert_eq!(failed_build.placement.tier, Tier::Restart);
         drop(failed_build);
 
-        let field_and_body = field.replacen("+= 2", "+= 3", 1);
-        let restarted = placer.place(
-            &[Changed::Source {
-                path,
-                text: Some(&field_and_body),
-            }],
+        let other_body = placer.place(
+            with_other(&field, "pub fn other() { let _ = 1; }\n"),
+            &[],
             None,
         );
         assert_eq!(
-            restarted.placement.tier,
+            other_body.placement.tier,
             Tier::Restart,
             "the failed build's field change is still to place"
         );
-        let restarted = placer.stage(restarted).expect("a version");
+        let restarted = placer.stage(other_body).expect("a version");
         assert_eq!((restarted.layout, restarted.revision), (2, 3));
 
         let after = placer.place(
-            &[Changed::Source {
-                path,
-                text: Some(&field_and_body.replacen("+= 3", "+= 4", 1)),
-            }],
+            with_other(
+                &field.replacen("+= 2", "+= 3", 1),
+                "pub fn other() { let _ = 1; }\n",
+            ),
+            &[],
             None,
         );
         assert_eq!(after.placement.tier, Tier::Reassemble);
+        let process = placer
+            .stage(placer.place(
+                with_other(&field, "pub fn other() { let _ = 1; }\n"),
+                &[],
+                Some(Tier::ProcessRestart),
+            ))
+            .expect("a version");
+        assert_eq!((process.layout, process.revision), (2, 4));
     }
 }

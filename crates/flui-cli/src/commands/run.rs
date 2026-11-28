@@ -2302,47 +2302,52 @@ impl WorkerHost {
         Ok(staged)
     }
 
-    /// Places the edit to `paths` (ADR-0393 §2). The worker crate is the
-    /// reloadable one: a `.rs` file under it is placed by its shape, another
-    /// file its last build read takes a restart, and one it did not read (an
-    /// editor's scratch file) changes nothing. A file of the types crate is
-    /// a dependency.
+    /// Places the edit to `paths` (ADR-0393 §2), once its build succeeded.
+    /// The worker crate is the reloadable one: every `.rs` file under it is
+    /// placed by its shape as it is now, whichever files the save named, and
+    /// another file of it that its last build read takes a restart; one it
+    /// did not read (an editor's scratch file) changes nothing. A file of
+    /// the types crate is a dependency.
     fn place(&self, paths: &[PathBuf], requested: Option<placement::Tier>) -> placement::Placed {
         let read = self.read_by_worker_build();
-        let edits: Vec<(PathBuf, Edited)> = paths
+        // Each file that is not a source of the worker crate, and whether it
+        // is a dependency (or else a file the worker's build read).
+        let others: Vec<(PathBuf, bool)> = paths
             .iter()
+            .map(|path| canonical_or_given(path))
             .filter_map(|path| {
-                let path = canonical_or_given(path);
-                let edited = if !path.starts_with(&self.logic_root) {
-                    Edited::Dependency
-                } else if path.extension().is_some_and(|ext| ext == "rs") {
-                    match std::fs::read_to_string(&path) {
-                        Ok(text) => Edited::Source(Some(text)),
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                            Edited::Source(None)
-                        }
-                        Err(_) => Edited::Read,
-                    }
-                } else if read.contains(&path) {
-                    Edited::Read
+                if !path.starts_with(&self.logic_root) {
+                    Some((path, true))
+                } else if path.extension().is_some_and(|ext| ext == "rs") || !read.contains(&path) {
+                    None
                 } else {
-                    return None;
-                };
-                Some((path, edited))
+                    Some((path, false))
+                }
             })
             .collect();
-        let changed: Vec<placement::Changed<'_>> = edits
+        let changed: Vec<placement::Changed<'_>> = others
             .iter()
-            .map(|(path, edited)| match edited {
-                Edited::Source(text) => placement::Changed::Source {
-                    path,
-                    text: text.as_deref(),
-                },
-                Edited::Read => placement::Changed::Read { path },
-                Edited::Dependency => placement::Changed::Dependency { path },
+            .map(|(path, dependency)| {
+                if *dependency {
+                    placement::Changed::Dependency { path }
+                } else {
+                    placement::Changed::Read { path }
+                }
             })
             .collect();
-        self.placer.place(&changed, requested)
+        self.placer.place(
+            placement::Shapes::read(&self.logic_root),
+            &changed,
+            requested,
+        )
+    }
+
+    /// Whether the edit to `paths` reaches outside the worker crate, so the
+    /// build relinks the host.
+    fn relinks_host(&self, paths: &[PathBuf]) -> bool {
+        paths
+            .iter()
+            .any(|path| !canonical_or_given(path).starts_with(&self.logic_root))
     }
 
     /// The files the worker's last build read, from the dependency
@@ -2403,6 +2408,24 @@ impl ReloadStrategy for WorkerHost {
         paths: &[PathBuf],
         child: &mut Option<AppChild>,
     ) -> CliResult<Reloaded> {
+        // Windows cannot rewrite the running host's executable, which a build
+        // that reaches outside the worker crate relinks: that host stops
+        // first. Elsewhere the old host runs until the build succeeds, so a
+        // build error leaves its window on screen.
+        if cfg!(windows) && self.relinks_host(paths) {
+            stop_and_report(child);
+        }
+        ui::step("Rebuilding worker...")?;
+        // Rebuild the worker TOGETHER with the host, in the normal target dir:
+        // building the worker alone gave it a different compiled instance of
+        // the shared framework crates and its `TypeId`s stopped matching the
+        // host's. A host the edit does not reach is not relinked.
+        if !self.build_both() {
+            ui::warning("Build failed — fix errors and save to retry")?;
+            return Ok(Reloaded::Failed(Diagnostics::new()));
+        }
+        // Placed after the build, so it is placed by the sources the build
+        // read rather than by those of the save that started it.
         let placed = self.place(paths, None);
         if placed.placement.tier > placement::Tier::Reassemble {
             // The worker cannot restart in the process: its `State` types are
@@ -2411,17 +2434,8 @@ impl ReloadStrategy for WorkerHost {
                 "{} — restarting the host",
                 describe_placement(&placed.placement)
             ))?;
-            return self.restart_host(placed, child);
-        }
-
-        ui::step("Rebuilding worker (state preserved in host)...")?;
-        // Rebuild the worker TOGETHER with the host, in the normal target dir:
-        // building the worker alone gave it a different compiled instance of
-        // the shared framework crates and its `TypeId`s stopped matching the
-        // host's. The host itself is unchanged and therefore not relinked.
-        if !self.build_both() {
-            ui::warning("Worker build failed — fix errors and save to retry")?;
-            return Ok(Reloaded::Failed(Diagnostics::new()));
+            stop_and_report(child);
+            return self.start_host(placed, child);
         }
         // A host that exited while the worker built is reported as that exit,
         // and one that cannot be polled is stopped, so a successor never runs
@@ -2448,26 +2462,6 @@ impl ReloadStrategy for WorkerHost {
 }
 
 impl WorkerHost {
-    /// Replace the running host with one built for `placed`. The old host
-    /// runs until the build succeeds, so a build error leaves its window on
-    /// screen; Windows, where the running host's executable cannot be
-    /// rewritten, stops it first.
-    fn restart_host(
-        &mut self,
-        placed: placement::Placed,
-        child: &mut Option<AppChild>,
-    ) -> CliResult<Reloaded> {
-        if cfg!(windows) {
-            stop_and_report(child);
-        }
-        if !self.build_both() {
-            ui::warning("Build failed — fix errors and save to retry")?;
-            return Ok(Reloaded::Failed(Diagnostics::new()));
-        }
-        stop_and_report(child);
-        self.start_host(placed, child)
-    }
-
     /// Publish the worker built for `placed` and start a host on it.
     fn start_host(
         &mut self,
@@ -2490,16 +2484,6 @@ impl WorkerHost {
     }
 }
 
-/// What an edited file of a worker project is, for its placement.
-enum Edited {
-    /// A `.rs` source of the worker crate, with its text; `None` when removed.
-    Source(Option<String>),
-    /// Another file the worker's build read.
-    Read,
-    /// A file outside the worker crate.
-    Dependency,
-}
-
 /// `path` canonical, or, for a file that is gone, its directory canonical
 /// with its name: the watcher and the placer then name one file one way.
 fn canonical_or_given(path: &Path) -> PathBuf {
@@ -2515,19 +2499,19 @@ fn canonical_or_given(path: &Path) -> PathBuf {
 }
 
 /// The files a cargo dependency-information file (`<artifact>.d`) names:
-/// each line is `target: file file …`, with a space in a name escaped.
+/// each line is `target: file file …`, with a space in a name written `\ `.
+/// Cargo escapes nothing else, so a Windows path keeps its backslashes.
 fn dep_info_paths(dep_info: &str) -> impl Iterator<Item = PathBuf> + '_ {
     dep_info.lines().flat_map(|line| {
         let files = line.split_once(": ").map_or("", |(_, files)| files);
         let mut names = Vec::new();
         let mut name = String::new();
-        let mut chars = files.chars();
+        let mut chars = files.chars().peekable();
         while let Some(c) = chars.next() {
             match c {
-                '\\' => {
-                    if let Some(escaped) = chars.next() {
-                        name.push(escaped);
-                    }
+                '\\' if chars.peek() == Some(&' ') => {
+                    name.push(' ');
+                    chars.next();
                 }
                 ' ' => {
                     if !name.is_empty() {
@@ -3369,11 +3353,12 @@ mod tests {
     }
 
     /// Cargo's dependency information names each file once per line, with a
-    /// space in a name escaped.
+    /// space in a name escaped and a Windows path's backslashes kept.
     #[test]
     fn dep_info_names_each_file_the_build_read() {
         let paths: Vec<std::path::PathBuf> = super::dep_info_paths(
-            "/t/libapp.so: /src/lib.rs /src/my\\ assets/a.txt\n\n/src/lib.rs:\n",
+            "/t/libapp.so: /src/lib.rs /src/my\\ assets/a.txt\n\n/src/lib.rs:\n\
+             C:\\t\\app.dll: C:\\src\\lib.rs\n",
         )
         .collect();
         assert_eq!(
@@ -3381,6 +3366,7 @@ mod tests {
             [
                 std::path::PathBuf::from("/src/lib.rs"),
                 std::path::PathBuf::from("/src/my assets/a.txt"),
+                std::path::PathBuf::from("C:\\src\\lib.rs"),
             ]
         );
     }
@@ -3479,7 +3465,9 @@ mod tests {
         let staged = temp.path().join("libworker-hot-1.so");
         let mut placer = super::placement::Placer::new(super::placement::Shapes::default());
         for revision in 1..=2 {
-            let version = placer.stage(placer.place(&[], None)).expect("a version");
+            let version = placer
+                .stage(placer.place(super::placement::Shapes::default(), &[], None))
+                .expect("a version");
             super::publish_worker_plugin(&canonical, &staged, version)
                 .expect("the manifest is written");
             let manifest = flui_hot_reload::WorkerManifest::read(&canonical)

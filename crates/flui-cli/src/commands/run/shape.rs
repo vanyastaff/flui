@@ -6,8 +6,9 @@
 //! declared inside it, wherever it is nested, each `async` block and `async`
 //! closure, whose future's layout is what it holds across an `.await`, and
 //! each macro whose tokens hold an item keyword, since it may declare one.
-//! The bodies of `const fn` and `async fn` stay whole. Comments, doc
-//! attributes, spans and whitespace are left out.
+//! The bodies of `const fn` and `async fn` stay whole, and so do the file's
+//! own attributes. Comments, doc comments (`doc = "…"`), spans and whitespace
+//! are left out.
 //!
 //! Each top-level item is digested on its own, so a change is named by the
 //! first item whose digest moved.
@@ -42,14 +43,23 @@ impl FileShape {
     pub(crate) fn of(source: &str) -> Option<Self> {
         let mut file = syn::parse_file(source).ok()?;
         BodyStripper.visit_file_mut(&mut file);
-        let items = file
-            .items
+        // The file's own attributes (`#![…]`) come first, as an item of their
+        // own that is there even when it holds none, so a first `//!` line
+        // changes nothing.
+        let attributes: TokenStream = file
+            .attrs
             .iter()
-            .map(|item| ItemShape {
-                label: label(item),
-                digest: digest(item.to_token_stream()),
-            })
+            .map(quote::ToTokens::to_token_stream)
             .collect();
+        let items = std::iter::once(ItemShape {
+            label: "the file's attributes".to_owned(),
+            digest: digest(attributes),
+        })
+        .chain(file.items.iter().map(|item| ItemShape {
+            label: label(item),
+            digest: digest(item.to_token_stream()),
+        }))
+        .collect();
         Some(Self { items })
     }
 
@@ -203,8 +213,12 @@ fn without_docs(tokens: TokenStream) -> TokenStream {
     kept.into_iter().collect()
 }
 
+/// Whether `attribute`, the tokens inside `#[…]`, is a doc comment's
+/// `doc = "…"`. `#[doc(hidden)]` and the like are shape.
 fn is_doc(attribute: &TokenStream) -> bool {
-    matches!(attribute.clone().into_iter().next(), Some(TokenTree::Ident(ident)) if ident == "doc")
+    let mut tokens = attribute.clone().into_iter();
+    matches!(tokens.next(), Some(TokenTree::Ident(ident)) if ident == "doc")
+        && matches!(tokens.next(), Some(TokenTree::Punct(eq)) if eq.as_char() == '=')
 }
 
 /// What the report calls `item`.
