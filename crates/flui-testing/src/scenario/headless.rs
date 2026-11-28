@@ -512,29 +512,33 @@ impl Ends for Headless<Unobserved> {
     }
 
     /// The host's own list of causes (`HeadlessHost::unsettled`), both halves of it, waited
-    /// on by pumping frames of [`FRAME`] until it is empty or `limit` of the virtual clock has
-    /// passed. A zero `limit` runs no frame and answers what is running now.
+    /// on by pumping frames of at most [`FRAME`] until it is empty or exactly `limit` of the
+    /// virtual clock has passed, as [`VirtualClock::advance`] steps. A zero `limit` runs no
+    /// frame and answers what is running now.
     ///
-    /// The wait has no [`WaitEnd::Idle`] end: the causes only the test clears are a wait the
-    /// agent parked and background work the test holds, and this target has neither an agent
-    /// nor a hold of its background work.
+    /// The wait has no [`WaitEnd::Idle`] end: on a host the one cause only the test clears is
+    /// background work the test holds (a wait an agent parked is no cause), and this target
+    /// has no agent and no hold of its background work.
     fn settle(&mut self, limit: Duration) -> Result<WaitOutcome, CallError> {
         let host = self.host.as_mut().ok_or_else(ended)?;
         let before = host.sink().submits();
-        let frames =
-            usize::try_from(limit.as_nanos().div_ceil(FRAME.as_nanos())).unwrap_or(usize::MAX);
-        let settled = host.pump_until_settled(FRAME, frames).is_ok();
+        let mut left = limit;
         let mut outcome = WaitOutcome::default();
-        outcome.end = if settled {
-            WaitEnd::Satisfied
-        } else {
-            WaitEnd::Unsatisfied
+        outcome.scope = SettleScope::Complete;
+        outcome.end = loop {
+            let unsettled = host.unsettled();
+            if unsettled.is_empty() {
+                break WaitEnd::Satisfied;
+            }
+            if left.is_zero() {
+                outcome.unsettled = unsettled.causes().cloned().collect();
+                break WaitEnd::Unsatisfied;
+            }
+            let step = left.min(FRAME);
+            let _ = host.pump(step);
+            left -= step;
         };
         outcome.frames = host.sink().submits().saturating_sub(before);
-        outcome.scope = SettleScope::Complete;
-        if !settled {
-            outcome.unsettled = host.unsettled().causes().cloned().collect();
-        }
         Ok(outcome)
     }
 

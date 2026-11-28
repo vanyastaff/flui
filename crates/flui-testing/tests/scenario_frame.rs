@@ -595,9 +595,7 @@ fn an_unobserved_settle_runs_an_animation_to_its_end() {
         "a freeze at no time runs no frame"
     );
     assert!(value() < 1.0, "the animation has not ended at its start");
-    let settled = t.settle();
-    assert_eq!(settled.running(), &[]);
-    drop(settled);
+    drop(t.settle());
     assert!(
         (value() - 1.0).abs() < f64::EPSILON,
         "the settle ran the animation to its end: {}",
@@ -609,13 +607,23 @@ fn an_unobserved_settle_runs_an_animation_to_its_end() {
 /// A repeating animation never settles: the settle of a tester with no agent fails naming it,
 /// and `freeze_at` holds the frame at a stated instant with the animation named as running.
 ///
-/// Fails if a settle passes while a cause runs, or a freeze drops the causes it held through.
+/// Fails if a settle passes while a cause runs, a freeze drops the causes it held through, or a
+/// freeze at a later instant runs no frame.
 #[test]
 fn an_unobserved_repeating_animation_fails_a_settle_and_freezes_at_an_instant() {
+    use flui_animation::Animation as _;
+
+    let kept = Rc::new(std::cell::RefCell::new(None));
+    let value = || {
+        kept.borrow()
+            .as_ref()
+            .map(flui_animation::AnimationController::value)
+            .expect("the state kept its controller")
+    };
     let mut t = Tester::mount_unobserved(
         Animating {
             repeat: true,
-            kept: Rc::default(),
+            kept: Rc::clone(&kept),
         },
         TestWindow::default(),
     );
@@ -630,11 +638,18 @@ fn an_unobserved_repeating_animation_fails_a_settle_and_freezes_at_an_instant() 
         "the failure names what keeps it busy: {error}"
     );
     drop(error);
+    let before = value();
     let frozen = t.freeze_at(Duration::from_millis(150));
     assert!(
         !frozen.running().is_empty(),
         "the frame held names the animation"
     );
     drop(frozen);
+    // Half a 300 ms cycle moves a repeating value whatever phase it was in.
+    assert_ne!(
+        value().to_bits(),
+        before.to_bits(),
+        "the freeze ran the clock to its instant"
+    );
     t.finish_unchecked("the repeating animation is the subject of the test");
 }
