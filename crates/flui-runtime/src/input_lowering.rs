@@ -680,7 +680,7 @@ impl Held {
                 let contact = self.contact(pointers, &sources[source])?;
                 let at = contact
                     .at
-                    .ok_or_else(|| invalid("a pointer moves before it goes down"))?;
+                    .ok_or_else(|| invalid("a pointer goes down before it has moved"))?;
                 if contact.buttons.contains(button) {
                     return Ok(None);
                 }

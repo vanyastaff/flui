@@ -555,6 +555,14 @@ fn each_kind_of_input_lowers_into_the_rows_a_platform_delivers() {
             ]),
         ),
         (
+            "a pointer that goes down before a move of its own",
+            vec![source("mouse", PointerDevice::Mouse, vec![down(), up()])],
+            START,
+            Err(LoweringError::InvalidArgument {
+                reason: "a pointer goes down before it has moved",
+            }),
+        ),
+        (
             "a sequence past the end of the event timeline",
             vec![source("mouse", PointerDevice::Mouse, vec![to(1.0, 1.0, 0)])],
             EventTime::from_nanos(u64::MAX - 1_000_000),
