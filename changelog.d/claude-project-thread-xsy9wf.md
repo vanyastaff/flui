@@ -105,8 +105,7 @@
   crate does. That edit used to reload the worker, with nothing guarding the elements an older
   worker had built. An edit is placed by the whole worker crate once its build succeeds, so a
   change whose build failed, in either crate, still takes its tier with the build after it. The
-  old host now runs until
-  the new build succeeds, so a build error leaves its window on screen, except after `R` and, on
+  old host now runs until the new build succeeds, so a build error leaves its window on screen, except after `R` and, on
   Windows, after an edit the build may relink the host for (one outside the worker crate, or any
   edit of a host built without a `reload_feature`), which stop it first. The reason is printed
   with the step.
