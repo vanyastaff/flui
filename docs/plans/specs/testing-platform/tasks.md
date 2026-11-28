@@ -305,6 +305,9 @@
   путём ОС (`gesture_conformance` сравнивает два последних), `scenarios!` с `each`, пометка
   старых форм из списка правил, `flui-cupertino` (11 файлов) с целью `perf`, опыты E1, E2 (кроме
   равенства на одном сценарии), E3, E7; compile-fail на `settle` у не-`VirtualClock`.
+  Не закреплено тестом: ход владельца в конце `perform` у `Unobserved` (последняя строка —
+  кадр, который сам сливает очередь команд, а виджет не может поставить команду в неё через
+  публичный API).
 - **Доказательства среза:** модуль `scenario_frame` в `tests/main.rs` `flui-testing`:
   `a_typed_read_copies_the_geometry_of_the_render_object_under_the_element`,
   `a_typed_read_of_one_names_how_many_it_found`,
@@ -315,7 +318,8 @@
   `an_unobserved_settle_runs_an_animation_to_its_end`,
   `an_unobserved_repeating_animation_fails_a_settle_and_freezes_at_an_instant`,
   `an_unobserved_tester_performs_a_tap`, `a_gesture_taps_alike_with_and_without_an_agent`,
-  `an_unobserved_gesture_left_holding_a_key_is_refused`;
+  `an_unobserved_gesture_left_holding_a_key_is_refused`,
+  `an_unobserved_gesture_held_past_the_long_press_delay_is_a_long_press`;
   в `tester_scenario` —
   `an_unobserved_end_settles_reads_the_ledger_and_names_what_is_left_behind`; trybuild
   `scenario_ui` (`frame_on_a_connection`: `frame()` у `Tester<C>` с `C: Connection` не
@@ -323,15 +327,20 @@
   фильтр по типу, начало обхода с корня, выбор всех рисунков, `hold` без паузы, снятая проверка
   пар, отчёт кадра не сохранён, конец `Unobserved` без устаивания, `perform` у `Unobserved` без
   проигрыша, понижение без движений с нажатой кнопкой, без отказа в нажатом, отказ не тем
-  объектом ошибки, что у агента). Модуль `input_lowering` в `tests/main.rs` `flui-runtime`:
+  объектом ошибки, что у агента, другой совет повтора, проигрыш строк без хода часов). Модуль
+  `input_lowering` в `tests/main.rs` `flui-runtime`:
   `a_mouse_tap_lowers_into_its_inputs_with_a_frame_at_each_tick_end`,
   `a_two_frame_drag_moves_a_step_a_frame_between_its_press_and_release`,
   `a_sequence_that_ends_holding_input_is_refused`,
-  `a_trackpad_source_is_refused_as_not_supported`; каждый падает с ручной поломкой (время от
+  `a_trackpad_source_is_refused_as_not_supported`,
+  `each_kind_of_input_lowers_into_the_rows_a_platform_delivers` (таблица); каждый падает с
+  ручной поломкой (время от
   нуля, а не от начала; смещение в такте отброшено; проверка нажатого снята; `not_supported`
-  отображён в `invalid_argument`). Прогоны:
-  `cargo test -p flui-testing --all-features --test flui_testing_it` (274 прошли),
-  `cargo test -p flui-runtime --all-features` (178 модульных, 185 в `tests/main.rs`, 7 doc-тестов),
+  отображён в `invalid_argument`; в таблице — видимое движение поднятого касания, повтор как
+  первое нажатие, второй контакт как основной, насыщение вместо отказа за концом шкалы времени).
+  Прогоны:
+  `cargo test -p flui-testing --all-features --test flui_testing_it` (275 прошли),
+  `cargo test -p flui-runtime --all-features` (178 модульных, 186 в `tests/main.rs`, 7 doc-тестов),
   `--test scenario_ui`, `-p flui --test facade_it -- agent_workflow` и
   `facade_consumer::external_consumers_extend_and_test_through_the_facade`, clippy обоих крейтов
   с `-D warnings`.

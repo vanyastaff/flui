@@ -66,7 +66,9 @@
   frame, performs a `Gesture` as built (`Tester::perform`, `try_perform`) as host input on its
   clock, and ends by settling, unmounting and checking what was left behind. With no input lease
   to keep it, a gesture that ends holding a key or a pointer is refused (`TestError::Agent`,
-  `invalid_argument`) and nothing of it plays. `Tester::measure` measures the steps it runs with
+  `invalid_argument`) and nothing of it plays; each gesture starts with nothing held, so a pointer
+  that goes down before a move of its own in a sequence built by hand is refused too.
+  `Tester::measure` measures the steps it runs with
   `flui_testing::perf::measure`, and counts each frame as the widget harness's `pump_report`
   does. It returns a `Cost`, which the facade exports as `flui::testing::Cost`.
 - `flui_runtime::input_lowering`: `host_input(sequence, start)` lowers an `ActionSequence` into

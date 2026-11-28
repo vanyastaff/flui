@@ -18,10 +18,12 @@ matcher holds. The end of the test (`finish`, or `Drop`) settles, audits, unmoun
 nothing was left behind, unless a failure is already on its way to the caller. In process,
 `Tester::frame` reads the frame through types (`flui::testing::frame`: a render object's geometry
 or a field it copies out at an element, the element's draw commands, the layer outline), which a
-scenario over another connection does not compile with; `Tester::perform` sends a
-`scenario::gesture::Gesture` (several pointers, keys, a press held for a stated time) through the
-agent; and `Tester::mount_unobserved` mounts with no agent, for a perf scenario that
-`Tester::measure`s its frames. The
+scenario over another connection does not compile with; `Tester::perform` plays a
+`scenario::gesture::Gesture` (several pointers, keys, a press held for a stated time) on the
+window's own input path, through the agent, whose input lease keeps what the gesture leaves held
+for the next step; and `Tester::mount_unobserved` mounts with no agent, for a perf scenario that
+`Tester::measure`s its frames, where `perform` plays the gesture as host input and refuses one
+that ends holding a key or a pointer, since no lease keeps it. The
 `flui::testing::{Tester, find}` at the module's root are the tester this replaces, deprecated
 until their users move ([gaps](gaps.md#accepted-adr-sections-not-built-yet)).
 `flui::testing::rendering::{RenderTester,
