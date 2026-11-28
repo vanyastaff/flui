@@ -86,8 +86,9 @@
   the library path `cargo run` sets (not its `CARGO_*` variables, `[env]` or runner), instead of
   running `cargo run`, which checked the sources again and could start a build nobody reported.
   A rebuild of the content the app already runs leaves the app running, so a save and a
-  `flui_reload` of the same edit restart it once, and so does an edit of a comment alone. The
-  reload's outcome is `"unchanged"` (protocol 0.34, which refuses older clients), and the `r` key
+  `flui_reload` of the same edit restart it once, and an edit that builds the same bytes (on
+  Linux, one to a comment alone) leaves it running. The reload's outcome
+  is `"unchanged"` (protocol 0.34, which refuses older clients), and the `r` key
   reads "Rebuild, and restart if it changed".
 - **`flui-view`**: a development reload hook reports the version of the code it loaded,
   `ReloadEvent::Loaded(CodeVersion)` with a `LayoutEpoch` and a `Revision`, in place of

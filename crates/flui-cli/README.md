@@ -198,8 +198,9 @@ Hot reload works in two modes, chosen automatically:
   (`CARGO_*`, a `.cargo/config.toml` `[env]`) or a configured `runner`; the
   asset root comes from `FLUI_ASSET_ROOT`. A build of the content the app runs
   leaves it running, so a save and a `flui_reload` of the same edit restart it
-  once, and an edit of a comment alone does not restart it. The changes saved
-  while a build runs are one rebuild.
+  once, and an edit that builds the same bytes (on Linux, one to a comment
+  alone) does not restart it. The changes saved while a build runs are one
+  rebuild.
 - **Worker host** (projects created with `--hot-reload`): the host keeps
   running and only the worker `cdylib` is rebuilt, so widget state survives a
   reload. A change to the shared types crate triggers a host restart.

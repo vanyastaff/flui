@@ -280,6 +280,7 @@ fn run_session(
                     agent,
                     build_report,
                     register_associations,
+                    staging: None,
                     started: None,
                     toolchain_libraries: std::cell::OnceCell::new(),
                 };

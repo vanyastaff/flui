@@ -3,10 +3,11 @@
 //! showing each rebuild over the app's windows (`build.report`, ADR-0395).
 //!
 //! The run starts the executable its build wrote, as `cargo run` would after the same build,
-//! from a copy staged under its content ([`staged`](super::staged)): `cargo run` checks the
-//! sources once more as it starts, so an edit saved while the app starts would run a build
-//! nobody reported, and the next build never writes the file the app runs, which Windows
-//! refuses. A build of the content the app runs leaves the app running.
+//! from a copy staged under its content in a directory of the run's own
+//! ([`staged`](super::staged)): `cargo run` checks the sources once more as it starts, so an
+//! edit saved while the app starts would run a build nobody reported, and the next build never
+//! writes the file the app runs, which Windows refuses. A build of the content the app runs
+//! leaves the app running.
 
 use std::cell::OnceCell;
 use std::ffi::OsString;
@@ -16,7 +17,7 @@ use std::process::{Command, Stdio};
 use flui_protocol::build::{BuildState, Diagnostics};
 use flui_protocol::reload::{ReloadTier, Reloaded};
 
-use super::staged::StagedExecutable;
+use super::staged::{StagedExecutable, Staging};
 use super::{
     AppChild, DesktopBuild, ReloadStrategy, announce_started, env, reap_exited, spawn_child,
     stop_and_report, timed_build, with_asset_root, with_build, with_registration,
@@ -43,6 +44,8 @@ pub(super) struct ProcessRestart {
     /// `--register-associations`: the app registers its URL schemes and file
     /// types with Windows.
     pub(super) register_associations: bool,
+    /// This run's staging directory, opened at its first build.
+    pub(super) staging: Option<Staging>,
     /// The staged copy the running child was started from.
     pub(super) started: Option<StagedExecutable>,
     /// Where the toolchain keeps the target's own dynamic libraries, read once.
@@ -66,7 +69,7 @@ impl ReloadStrategy for ProcessRestart {
     }
 
     fn build_and_spawn(&mut self, child: &mut Option<AppChild>) -> CliResult<Reloaded> {
-        match self.build()? {
+        match self.build() {
             Ok(built) => {
                 self.spawn(&built, child)?;
                 Ok(Reloaded::applied(ReloadTier::ProcessRestart))
@@ -111,7 +114,7 @@ impl ProcessRestart {
     /// such build when `always`, otherwise only with one of other content than the app runs.
     fn replace(&mut self, child: &mut Option<AppChild>, always: bool) -> CliResult<Reloaded> {
         self.show(BuildState::Building);
-        let built = self.build()?;
+        let built = self.build();
         // The app was not polled while the build ran.
         reap_exited(child);
         let errors = match built {
@@ -139,19 +142,15 @@ impl ProcessRestart {
         Ok(Reloaded::Failed(errors))
     }
 
-    /// Whether `child` runs the content `built` staged: the same build, whoever wrote it, and a
-    /// build of another terminal's that replaced the executable is a change.
+    /// Whether `child` runs the content `built` staged: the same bytes, whichever build wrote them.
     fn runs(&self, built: &Built, child: Option<&AppChild>) -> bool {
         child.is_some() && self.started.as_ref() == Some(&built.staged)
     }
 
     /// `cargo build` of the application, reported as `run.build.*`, and its executable staged; a
-    /// build that failed answers its compiler errors.
-    ///
-    /// # Errors
-    ///
-    /// The executable the build wrote cannot be staged.
-    fn build(&self) -> CliResult<Result<Built, Diagnostics>> {
+    /// build that failed answers its compiler errors, and one whose executable could not be
+    /// staged answers none, having said why.
+    fn build(&mut self) -> Result<Built, Diagnostics> {
         let mut outcome = None;
         timed_build(|| {
             let built = run_cargo_build(
@@ -164,23 +163,32 @@ impl ProcessRestart {
             outcome = Some(built);
             ok
         });
-        let Some(Ok((executable, linked_paths))) = outcome else {
-            return Ok(Err(outcome
-                .and_then(Result::err)
-                .unwrap_or_else(Diagnostics::new)));
-        };
+        let (executable, linked_paths) = outcome.unwrap_or_else(|| Err(Diagnostics::new()))?;
         let output = profile_output(&executable).unwrap_or_else(|| Path::new("."));
-        let staged = StagedExecutable::stage(&executable, output).with_context(|| {
-            format!(
-                "failed to stage {} for the app to run",
-                executable.display()
-            )
-        })?;
-        Ok(Ok(Built {
-            executable,
-            staged,
-            linked_paths,
-        }))
+        match self.stage(&executable, output) {
+            Ok(staged) => Ok(Built {
+                executable,
+                staged,
+                linked_paths,
+            }),
+            Err(error) => {
+                let _ = ui::error(format!(
+                    "failed to stage {} for the app to run: {error}",
+                    executable.display()
+                ));
+                Err(Diagnostics::new())
+            }
+        }
+    }
+
+    /// Stages `executable` in this run's staging directory under the profile's `output`, opened
+    /// at the first build.
+    fn stage(&mut self, executable: &Path, output: &Path) -> std::io::Result<StagedExecutable> {
+        let staging = match self.staging.take() {
+            Some(staging) if staging.output() == output => staging,
+            _ => Staging::open(output)?,
+        };
+        self.staging.insert(staging).stage(executable)
     }
 
     /// Show `state` over the running app's windows, unless `--no-build-overlay`.
@@ -220,7 +228,9 @@ impl ProcessRestart {
         announce_started(&spawned, "Application started");
         *child = Some(spawned);
         // The app the copies before this one ran has stopped.
-        built.staged.remove_others();
+        if let Some(staging) = &self.staging {
+            staging.remove_others(&built.staged);
+        }
         self.started = Some(built.staged.clone());
         Ok(())
     }
