@@ -1138,7 +1138,9 @@ input that steps each lowered input into the `PlatformInput` a platform would de
 from a fresh held state, into `HostInput` rows (each input at its tick's start plus its offset,
 a `Frame` at each tick's end, the agent's pointer ids and device), and refuses a sequence that
 ends holding a pointer or a key (`LoweringError::LeftHeld`), since only a lease keeps held input
-between sequences; `flui-testing`'s tester with no agent plays those rows. `agent_input.rs`
+between sequences (for the same reason a pointer that goes down before a move of its own in the
+sequence is refused, where the lease would press it where an earlier sequence left it);
+`flui-testing`'s tester with no agent plays those rows. `agent_input.rs`
 keeps what only a lease does with held input (its release, the mark an act takes as it starts,
 the let-go of what the act pressed since) and the queue; it queues the lowered script
 on the presentation (`agent_input`, at most 64 jobs holding at most twice the plan's

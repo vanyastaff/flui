@@ -549,9 +549,10 @@ impl Ends for Headless<Unobserved> {
     /// dispatched to the window at its instant, a frame at the end of each tick. It ends as an
     /// act on the agent's path ends, with an owner turn that drains what its frames queued.
     ///
-    /// The host has no input lease, so a sequence that ends holding a key or a pointer is
-    /// refused, as is one the agent refuses; the refusal is the error object the agent answers
-    /// it with, and nothing of the sequence is played.
+    /// The host has no input lease, so each sequence starts with nothing held: one that ends
+    /// holding a key or a pointer is refused, as is one whose pointer goes down before a move of
+    /// its own and one the agent refuses; the refusal is the error object the agent answers it
+    /// with, and nothing of the sequence is played.
     fn perform(&mut self, actions: &ActionSequence) -> Result<(), CallError> {
         let window = self.window;
         let host = self.host.as_mut().ok_or_else(ended)?;

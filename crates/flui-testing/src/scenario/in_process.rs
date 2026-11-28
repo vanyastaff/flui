@@ -64,7 +64,8 @@ where
     /// plays it at its frame boundaries through the window's input lease, as `input.inject` does,
     /// and the lease keeps what it leaves held for the next step. On [`Unobserved`] the host
     /// delivers it as host input on its virtual clock, a frame at the end of each tick, and then
-    /// drains what those frames queued.
+    /// drains what those frames queued. Nothing keeps held input there between steps: each
+    /// sequence starts with nothing held and must let go of what it presses.
     ///
     /// # Panics
     ///
@@ -80,8 +81,8 @@ where
     ///
     /// [`TestError::Agent`] when the window refuses the sequence: a plan it cannot play, input
     /// held by another lease, and on [`Unobserved`], which has no lease to keep it, a sequence
-    /// that ends holding a key or a pointer. [`TestError::Unanswered`] when the agent never
-    /// answered.
+    /// that ends holding a key or a pointer, or whose pointer goes down before a move of its own.
+    /// [`TestError::Unanswered`] when the agent never answered.
     #[track_caller]
     pub fn try_perform(&mut self, actions: &ActionSequence) -> Result<(), TestError> {
         let (step, _running) = self.begin("perform", Location::caller());
