@@ -293,9 +293,16 @@ Its frame driver is `HeadlessHost`, which pumps a
   runs no audit (nothing reads its semantics), unmounts and checks the ledger
   and what was left behind
   (`an_unobserved_end_settles_reads_the_ledger_and_names_what_is_left_behind`).
-  It has no `perform`: the one player of a plan into window events is the
-  agent's, and the host-side lowering into `HostInput` rows is not built
-  (`docs/gaps.md`).
+  Its `perform` goes through the sealed trait's `perform` too: the host plays
+  the `HostInput` rows `flui_runtime::input_lowering::host_input` lowers the
+  sequence into from its clock now (`HeadlessHost::play`: the clock advanced
+  to each row, a platform row dispatched, a frame row pumped), then runs an
+  owner turn, as an act on the agent's path ends. The lowering is the one the
+  agent's injection plays, so a gesture taps alike on both depths
+  (`a_gesture_taps_alike_with_and_without_an_agent`). The host has no lease and
+  the tester keeps no record of held input, so a sequence that ends holding a
+  key or a pointer is refused, with the error object the agent answers a
+  refusal with (`an_unobserved_gesture_left_holding_a_key_is_refused`).
 - **A headless root is the root a runner attaches.** `HeadlessHost::attach`
   and `attach_to` pass the view through `flui_widgets::app_root`, the one
   function `flui-app`'s runners call, before the UI runtime adds its scopes,

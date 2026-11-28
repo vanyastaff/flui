@@ -60,9 +60,11 @@ pub struct Observed {
 ///
 /// Nothing resolves a locator, so `Headless<Unobserved>` is no
 /// [`Connection`]: its tester pumps, reads its frame in process
-/// ([`Tester::frame`](super::Tester::frame)) and measures
-/// ([`Tester::measure`](super::Tester::measure)), and a scenario over a `Connection` does not
-/// compile for it. The window collects no semantics, as no assistive technology asked for them.
+/// ([`Tester::frame`](super::Tester::frame)), measures
+/// ([`Tester::measure`](super::Tester::measure)) and plays a gesture as it was built
+/// ([`Tester::perform`](super::Tester::perform)) as host input, and a scenario over a
+/// `Connection` does not compile for it. The window collects no semantics, as no assistive
+/// technology asked for them.
 #[derive(Debug)]
 pub struct Unobserved {
     _private: (),
@@ -540,6 +542,23 @@ impl Ends for Headless<Unobserved> {
         };
         outcome.frames = host.sink().submits().saturating_sub(before);
         Ok(outcome)
+    }
+
+    /// `actions` lowered into host input once ([`flui_runtime::input_lowering::host_input`])
+    /// and played on the host's clock from its reading now (`HeadlessHost::play`): each input
+    /// dispatched to the window at its instant, a frame at the end of each tick. It ends as an
+    /// act on the agent's path ends, with an owner turn that drains what its frames queued.
+    ///
+    /// The host has no input lease, so a sequence that ends holding a key or a pointer is
+    /// refused, as is one the agent refuses; the refusal is the error object the agent answers
+    /// it with, and nothing of the sequence is played.
+    fn perform(&mut self, actions: &ActionSequence) -> Result<(), CallError> {
+        let window = self.window;
+        let host = self.host.as_mut().ok_or_else(ended)?;
+        host.play(actions)
+            .map_err(|refused| CallError::failed(refused.into_error(window)))?;
+        host.owner_turn();
+        Ok(())
     }
 
     /// The end of ADR-0400 §7 a host with no agent can run: the settle, on the host's own list

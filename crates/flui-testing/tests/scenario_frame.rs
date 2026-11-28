@@ -10,12 +10,14 @@ use flui_foundation::geometry::{Offset, Point, Rect, Size};
 use flui_interaction::pointer::HitTestBehavior;
 use flui_objects::{RenderConstrainedBox, RenderPadding, RenderParagraph};
 use flui_painting::{DrawOp, paint::Paint, styling::Color};
+use flui_protocol::error::{ErrorCode, ErrorObject};
 use flui_protocol::geometry::{LogicalPoint, LogicalRect};
+use flui_protocol::input::ActionSequence;
 use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
 use flui_semantics::SemanticsRole;
 use flui_testing::FrameReport;
 use flui_testing::perf::measure;
-use flui_testing::scenario::gesture::{Gesture, GestureError, Pointer};
+use flui_testing::scenario::gesture::{Gesture, GestureError, Keys, Pointer};
 use flui_testing::scenario::{TestError, TestWindow, Tester, find};
 use flui_testing::widgets::{SharedSignal, lay_out, tight};
 use flui_view::BoxedView;
@@ -652,4 +654,130 @@ fn an_unobserved_repeating_animation_fails_a_settle_and_freezes_at_an_instant() 
         "the freeze ran the clock to its instant"
     );
     t.finish_unchecked("the repeating animation is the subject of the test");
+}
+
+/// The middle of a default test window, where [`tap_counter`] lies.
+const MIDDLE: LogicalPoint = LogicalPoint::new(400.0, 300.0);
+
+/// A detector in the middle of the window that counts its taps in `taps`.
+fn tap_counter(taps: &Rc<Cell<u32>>) -> impl IntoView + use<> {
+    let taps = Rc::clone(taps);
+    Center::new().child(
+        GestureDetector::new()
+            .on_tap(move |_ctx| taps.set(taps.get() + 1))
+            .behavior(HitTestBehavior::Opaque)
+            .child(SizedBox::new(40.0, 30.0)),
+    )
+}
+
+/// A tester with no agent performs a gesture as host input on its clock: a tap on the detector
+/// taps it once, and the test ends with its checks passing.
+///
+/// Fails if `perform` on a tester with no agent drops the input, or plays it with no frame
+/// between the press and the release.
+#[test]
+fn an_unobserved_tester_performs_a_tap() {
+    let taps = Rc::new(Cell::new(0_u32));
+    let mut t = Tester::mount_unobserved(tap_counter(&taps), TestWindow::default());
+    t.perform(
+        &Gesture::new()
+            .pointer(Pointer::touch(MIDDLE).down().up())
+            .build(),
+    );
+    assert_eq!(taps.get(), 1, "the tap reached the detector once");
+    t.finish();
+}
+
+/// One gesture performed with the window's agent and without it gives the same taps: two taps
+/// a pause apart, and a stroke past the tap slop that taps nothing, played through the agent's
+/// injection and through the host's rows, which one lowering makes.
+///
+/// Fails if either depth drops a tick, plays a pause as nothing, or counts the stroke as a tap.
+#[test]
+fn a_gesture_taps_alike_with_and_without_an_agent() {
+    let gesture = || {
+        Gesture::new()
+            .pointer(
+                Pointer::touch(MIDDLE)
+                    .down()
+                    .up()
+                    .hold(Duration::from_millis(400))
+                    .down()
+                    .up()
+                    .hold(Duration::from_millis(400))
+                    .down()
+                    .move_by(0.0, 60.0, Duration::from_millis(64))
+                    .up(),
+            )
+            .build()
+    };
+    let observed = Rc::new(Cell::new(0_u32));
+    let mut t = Tester::mount(tap_counter(&observed));
+    t.perform(&gesture());
+    t.finish();
+    let unobserved = Rc::new(Cell::new(0_u32));
+    let mut t = Tester::mount_unobserved(tap_counter(&unobserved), TestWindow::default());
+    t.perform(&gesture());
+    t.finish();
+    assert_eq!(
+        [observed.get(), unobserved.get()],
+        [2, 2],
+        "the agent's injection and the host's rows tap alike"
+    );
+}
+
+/// The window's answer a refusal carries: the error object of a [`TestError::Agent`].
+fn answer_of(error: &TestError) -> ErrorObject {
+    let TestError::Agent { error: answer, .. } = error else {
+        panic!("a refusal is the window's answer: {error}");
+    };
+    (**answer).clone()
+}
+
+/// The error a tester with no agent answers a sequence it refuses with, and how many taps the
+/// window heard.
+fn refused_unobserved(sequence: &ActionSequence) -> (ErrorObject, u32) {
+    let taps = Rc::new(Cell::new(0_u32));
+    let mut t = Tester::mount_unobserved(tap_counter(&taps), TestWindow::default());
+    let error = t
+        .try_perform(sequence)
+        .expect_err("the sequence is refused");
+    let answer = answer_of(&error);
+    drop(error);
+    t.finish();
+    (answer, taps.get())
+}
+
+/// A tester with no agent has no input lease, so a gesture that ends holding a key is refused
+/// with nothing of it played, as the window's answer; and a key the window cannot deliver is
+/// refused with the error object the agent answers it with.
+///
+/// Fails if a held key is played with nothing left to release it, if a refused gesture plays
+/// its tap, or if a refusal without an agent reads otherwise than the agent's.
+#[test]
+fn an_unobserved_gesture_left_holding_a_key_is_refused() {
+    let held = Gesture::new()
+        .pointer(Pointer::touch(MIDDLE).down().up())
+        .keys(Keys::new().down("a"))
+        .build();
+    let (refused, taps) = refused_unobserved(&held);
+    assert_eq!(refused.code, ErrorCode::InvalidArgument, "{refused:?}");
+    assert_eq!(taps, 0, "nothing of a refused gesture is played");
+
+    let unknown = || {
+        Gesture::new()
+            .keys(Keys::new().down("NoSuchKey").up("NoSuchKey"))
+            .build()
+    };
+    let (without_agent, _) = refused_unobserved(&unknown());
+    let mut t = Tester::mount(tap_counter(&Rc::new(Cell::new(0_u32))));
+    let error = t.try_perform(&unknown()).expect_err("an unknown key");
+    let with_agent = answer_of(&error);
+    drop(error);
+    t.finish();
+    assert_eq!(
+        (without_agent.code, &without_agent.message),
+        (with_agent.code, &with_agent.message),
+        "a refusal reads alike with and without an agent"
+    );
 }
