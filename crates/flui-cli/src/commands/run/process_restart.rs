@@ -181,12 +181,13 @@ impl ProcessRestart {
         }
     }
 
-    /// Stages `executable` in this run's staging directory under the profile's `output`, opened
-    /// at the first build.
+    /// Stages `executable` in this run's staging directory, which its first build opens under
+    /// the profile's `output`; the run keeps it, so the copy the app runs is never removed while
+    /// the run lives.
     fn stage(&mut self, executable: &Path, output: &Path) -> std::io::Result<StagedExecutable> {
         let staging = match self.staging.take() {
-            Some(staging) if staging.output() == output => staging,
-            _ => Staging::open(output)?,
+            Some(staging) => staging,
+            None => Staging::open(output)?,
         };
         self.staging.insert(staging).stage(executable)
     }

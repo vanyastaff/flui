@@ -28,14 +28,15 @@ const STAGING: &str = "flui-run";
 /// The extension of the file a run holds locked beside its directory.
 const LOCK: &str = "lock";
 
+/// The extension of a run's lock file before it is locked.
+const PENDING: &str = "pending";
+
 /// Hex digits of the content digest that name a copy's directory: 128 bits.
 const NAME_DIGITS: usize = 32;
 
 /// One run's staging directory under a profile's output, held for the run's life.
 #[derive(Debug)]
 pub(super) struct Staging {
-    /// The profile's output this run stages for.
-    output: PathBuf,
     /// `flui-run/<run>`: this run's copies.
     directory: PathBuf,
     /// `flui-run/<run>.lock`, locked while the run lives.
@@ -66,24 +67,22 @@ impl Staging {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default();
         let run = format!("{}-{:x}", std::process::id(), since_epoch.as_nanos());
-        // The lock comes first, so a directory whose lock is free belongs to no live run.
+        // The lock comes first, so a directory whose lock is free belongs to no live run, and it
+        // is locked under a name no other run reads before it takes its own: a lock file under
+        // its name is always held by the run that made it, until that run ends.
         let lock = root.join(format!("{run}.{LOCK}"));
-        let held = File::create_new(&lock)?;
+        let pending = root.join(format!("{run}.{PENDING}"));
+        let held = File::create_new(&pending)?;
         held.lock()?;
+        std::fs::rename(&pending, &lock)?;
         remove_ended_runs(&root);
         let directory = root.join(&run);
         std::fs::create_dir(&directory)?;
         Ok(Self {
-            output: output.to_path_buf(),
             directory,
             lock,
             _held: held,
         })
-    }
-
-    /// The profile's output this run stages for.
-    pub(super) fn output(&self) -> &Path {
-        &self.output
     }
 
     /// Stages `built`, the executable a build wrote, and answers the copy to run. A copy of the
@@ -145,8 +144,8 @@ impl Drop for Staging {
     }
 }
 
-/// Removes, under `root`, each run's directory whose lock no run holds, and its lock; and a
-/// directory with no lock, which a run whose removal stopped half-way left.
+/// Removes, under `root`, each run's directory whose lock no run holds, then its lock: a lock stays
+/// while its directory does, so a copy Windows still held is removed by a later run.
 fn remove_ended_runs(root: &Path) {
     let Ok(entries) = std::fs::read_dir(root) else {
         return;
@@ -166,11 +165,6 @@ fn remove_ended_runs(root: &Path) {
             if !directory.exists() {
                 let _ = std::fs::remove_file(&path);
             }
-        } else if entry.file_type().is_ok_and(|kind| kind.is_dir())
-            && path.extension().is_none()
-            && !path.with_extension(LOCK).exists()
-        {
-            let _ = std::fs::remove_dir_all(&path);
         }
     }
 }
@@ -257,8 +251,8 @@ mod tests {
     }
 
     /// Two runs on one target directory keep each other's copies, and a run removes the copies
-    /// of a run that ended without removing them. Fails if one run's cleanup deletes the copy
-    /// another run is about to start.
+    /// of a run that ended without removing them. Fails if a run's removal of its older copies,
+    /// or its start, removes a live run's copy.
     #[test]
     fn a_run_never_removes_the_copies_of_another_run() {
         let temp = tempfile::tempdir().expect("fixture dir");
