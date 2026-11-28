@@ -253,8 +253,10 @@ fn a_gesture_held_past_the_long_press_delay_is_a_long_press_and_one_held_short_i
 }
 
 /// A gesture refuses a press it leaves down and a release of a press it did not make, so no
-/// contact stays with the window's input lease past the step; a key may stay down. A sequence
-/// the protocol's plan refuses is refused by the builder, before any path plays it.
+/// contact stays with the window's input lease past the step. A key may stay down: the lease
+/// keeps it on a tester with an agent, and a tester without one refuses the gesture when it is
+/// performed. A sequence the protocol's plan refuses is refused by the builder, before any path
+/// plays it.
 #[test]
 fn a_gesture_refuses_an_unpaired_press_or_release() {
     let at = LogicalPoint::new(10.0, 10.0);
@@ -749,35 +751,101 @@ fn refused_unobserved(sequence: &ActionSequence) -> (ErrorObject, u32) {
 }
 
 /// A tester with no agent has no input lease, so a gesture that ends holding a key is refused
-/// with nothing of it played, as the window's answer; and a key the window cannot deliver is
-/// refused with the error object the agent answers it with.
+/// with nothing of it played; a key the window cannot deliver and a trackpad gesture are refused
+/// as the agent refuses them. Each refusal is the window's answer, with its code, its message,
+/// its retry advice and, for what the window does not take, the capability that does not.
 ///
 /// Fails if a held key is played with nothing left to release it, if a refused gesture plays
-/// its tap, or if a refusal without an agent reads otherwise than the agent's.
+/// its tap, or if a refusal maps to another code, message, retry or capability.
 #[test]
 fn an_unobserved_gesture_left_holding_a_key_is_refused() {
+    use flui_protocol::error::Retry;
+    use flui_protocol::input::{InputSource, TrackpadAction};
+
     let held = Gesture::new()
         .pointer(Pointer::touch(MIDDLE).down().up())
         .keys(Keys::new().down("a"))
         .build();
-    let (refused, taps) = refused_unobserved(&held);
-    assert_eq!(refused.code, ErrorCode::InvalidArgument, "{refused:?}");
-    assert_eq!(taps, 0, "nothing of a refused gesture is played");
+    let unknown_key = Gesture::new()
+        .keys(Keys::new().down("NoSuchKey").up("NoSuchKey"))
+        .build();
+    let pinch = ActionSequence::new(vec![InputSource::Trackpad {
+        id: "pad".to_owned(),
+        actions: vec![
+            TrackpadAction::Begin { at: MIDDLE },
+            TrackpadAction::Pinch { scale: 1.5 },
+            TrackpadAction::End,
+        ],
+    }]);
+    let cases = [
+        (
+            "a key left down",
+            held,
+            ErrorCode::InvalidArgument,
+            "the sequence ends holding 0 pointer(s) and 1 key(s), and a host with no input lease \
+             keeps nothing that lets them go",
+            None,
+        ),
+        (
+            "a key the window does not know",
+            unknown_key,
+            ErrorCode::InvalidArgument,
+            "a key is a W3C key name (`Enter`) or the text it types (`a`)",
+            None,
+        ),
+        (
+            "a trackpad gesture",
+            pinch,
+            ErrorCode::NotSupported,
+            "this build does not lower a trackpad gesture into a window's input yet",
+            Some("input.inject"),
+        ),
+    ];
+    for (case, sequence, code, message, capability) in cases {
+        let (refused, taps) = refused_unobserved(&sequence);
+        assert_eq!(
+            (
+                refused.code,
+                refused.message.as_str(),
+                refused.retry,
+                refused.capability.as_deref()
+            ),
+            (code, message, Retry::Never, capability),
+            "{case}"
+        );
+        assert_eq!(taps, 0, "{case}: nothing of a refused gesture is played");
+    }
+}
 
-    let unknown = || {
+/// A tester with no agent plays a gesture's hold as time on its clock: a press held past the
+/// long-press delay is a long press, and one released before it is not.
+///
+/// Fails if the host plays the rows of a sequence at one instant, so that a hold takes no time.
+#[test]
+fn an_unobserved_gesture_held_past_the_long_press_delay_is_a_long_press() {
+    let fired = Rc::new(Cell::new(0_u32));
+    let counted = Rc::clone(&fired);
+    let mut t = Tester::mount_unobserved(
+        Center::new().child(
+            GestureDetector::new()
+                .on_long_press(move |_ctx| counted.set(counted.get() + 1))
+                .behavior(HitTestBehavior::Opaque)
+                .child(SizedBox::new(40.0, 30.0)),
+        ),
+        TestWindow::default(),
+    );
+    let press = |hold| {
         Gesture::new()
-            .keys(Keys::new().down("NoSuchKey").up("NoSuchKey"))
+            .pointer(Pointer::touch(MIDDLE).down().hold(hold).up())
             .build()
     };
-    let (without_agent, _) = refused_unobserved(&unknown());
-    let mut t = Tester::mount(tap_counter(&Rc::new(Cell::new(0_u32))));
-    let error = t.try_perform(&unknown()).expect_err("an unknown key");
-    let with_agent = answer_of(&error);
-    drop(error);
-    t.finish();
+    t.perform(&press(Duration::from_millis(300)));
     assert_eq!(
-        (without_agent.code, &without_agent.message),
-        (with_agent.code, &with_agent.message),
-        "a refusal reads alike with and without an agent"
+        fired.get(),
+        0,
+        "a press released at 300 ms is no long press"
     );
+    t.perform(&press(Duration::from_millis(550)));
+    assert_eq!(fired.get(), 1, "a press held for 550 ms is a long press");
+    t.finish();
 }
