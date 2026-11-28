@@ -14,7 +14,9 @@ use flui_protocol::method::{
 use flui_protocol::report::{Check, Outcome, UnpassedCheck};
 use flui_protocol::session::WindowParams;
 use flui_protocol::tree::WindowId;
-use flui_protocol::wait::{Condition, UnsettledCause, WaitOutcome, WaitParams};
+use flui_protocol::wait::{
+    Condition, SettleScope, UnsettledCause, WaitEnd, WaitOutcome, WaitParams,
+};
 use flui_view::IntoView;
 use flui_view::dev_agent::{AgentAnswer, AgentWindow, DevAgentHook, InputLease};
 
@@ -38,10 +40,6 @@ const ANSWER_LIMIT: Duration = Duration::from_secs(1);
 
 /// How long the end of a test holds out for the application to settle.
 pub(crate) const SETTLE_LIMIT: Duration = Duration::from_secs(5);
-
-/// The frames of [`FRAME`] the end of a test with no agent pumps to settle: as many as
-/// [`SETTLE_LIMIT`] holds.
-const SETTLE_FRAMES: usize = (SETTLE_LIMIT.as_millis() / FRAME.as_millis()) as usize;
 
 /// The owner turns the end of a test runs for what the unmount and the release queued, at most.
 const RELEASE_TURNS: usize = 16;
@@ -513,23 +511,45 @@ impl Ends for Headless<Unobserved> {
         Headless::reading(self)
     }
 
+    /// The host's own list of causes (`HeadlessHost::unsettled`), both halves of it, waited
+    /// on by pumping frames of [`FRAME`] until it is empty or `limit` of the virtual clock has
+    /// passed. A zero `limit` runs no frame and answers what is running now.
+    fn settle(&mut self, limit: Duration) -> Result<WaitOutcome, CallError> {
+        let host = self.host.as_mut().ok_or_else(ended)?;
+        let before = host.sink().submits();
+        let frames =
+            usize::try_from(limit.as_nanos().div_ceil(FRAME.as_nanos())).unwrap_or(usize::MAX);
+        let settled = host.pump_until_settled(FRAME, frames).is_ok();
+        let mut outcome = WaitOutcome::default();
+        outcome.end = if settled {
+            WaitEnd::Satisfied
+        } else {
+            WaitEnd::Unsatisfied
+        };
+        outcome.frames = host.sink().submits().saturating_sub(before);
+        outcome.scope = SettleScope::Complete;
+        if !settled {
+            outcome.unsettled = host.unsettled().causes().cloned().collect();
+        }
+        Ok(outcome)
+    }
+
     /// The end of ADR-0400 §7 a host with no agent can run: the settle, on the host's own list
     /// and its loop; the unmount; the drops; the ledger; what is left behind. The audit is not
     /// among them, since nothing reads the window's semantics: the tree a cost scenario measures
     /// is audited by the scenario's test over an [`Observed`] connection.
     fn end(&mut self, checks: &EndChecks) -> Vec<UnpassedCheck> {
         let mut unpassed = Vec::new();
-        let Some(host) = self.host.as_mut() else {
+        if self.host.is_none() {
             return unpassed;
-        };
+        }
         // The settle runs the application's frames: a panic in one is held, and the unmount
         // still runs.
         let mut first = FirstPanic::new();
-        let settled = !checks.settle
-            || first
-                .contain(|| host.pump_until_settled(FRAME, SETTLE_FRAMES).is_ok())
-                .unwrap_or(true);
-        if !settled {
+        if checks.settle
+            && let Some(Ok(outcome)) = first.contain(|| self.settle(SETTLE_LIMIT))
+            && outcome.end != WaitEnd::Satisfied
+        {
             let check = Check::new(
                 "settle",
                 Outcome::Failed {
@@ -538,7 +558,7 @@ impl Ends for Headless<Unobserved> {
             );
             unpassed.extend(UnpassedCheck::try_from_check(naming(
                 check,
-                host.unsettled().causes(),
+                outcome.unsettled.iter(),
             )));
         }
         let first = self.teardown(first, None, checks, &mut unpassed);

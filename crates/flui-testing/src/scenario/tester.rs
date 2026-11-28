@@ -19,7 +19,7 @@ use flui_protocol::method::{
     SemanticsRead, WindowMethod,
 };
 use flui_protocol::tree::{Node, ReadParams, Tree, WindowId, outline};
-use flui_protocol::wait::{Condition, SettleScope, UnsettledCause, WaitEnd};
+use flui_protocol::wait::{SettleScope, UnsettledCause, WaitEnd};
 use flui_view::IntoView;
 
 use super::clock::VirtualClock;
@@ -680,23 +680,6 @@ impl<C: Connection> Tester<C> {
         self.settled(&step, EXPECT_LIMIT)
     }
 
-    fn settled(&mut self, step: &Step, limit: Duration) -> Result<SettledAt, TestError> {
-        let outcome = self
-            .connection
-            .wait(&Condition::Settled, limit)
-            .map_err(|error| self.call_error(step, None, error))?;
-        if outcome.end == WaitEnd::Satisfied {
-            return Ok(SettledAt {
-                frame: self.connection.now().frame,
-                scope: outcome.scope,
-            });
-        }
-        Err(TestError::NotSettled {
-            limit,
-            diagnosis: Box::new(self.diagnosis(step, Vec::new(), outcome.unsettled)),
-        })
-    }
-
     /// Run `body` with soft expectations: each failure is kept in the report instead of
     /// raised, and the list is raised once when `body` returns, then cleared. A soft failure a
     /// panic in `body` leaves unraised is written to the test's output at its end.
@@ -913,6 +896,25 @@ impl<C: Target> Tester<C> {
             registration: Some(self.report.register()),
         }
     }
+
+    /// Wait, at most `limit`, for nothing to keep the window busy: the frame it was answered
+    /// on, or [`TestError::NotSettled`] naming every cause still holding it.
+    fn settled(&mut self, step: &Step, limit: Duration) -> Result<SettledAt, TestError> {
+        let outcome = self
+            .connection
+            .settle(limit)
+            .map_err(|error| self.failed(step, error))?;
+        if outcome.end == WaitEnd::Satisfied {
+            return Ok(SettledAt {
+                frame: self.connection.reading().frame,
+                scope: outcome.scope,
+            });
+        }
+        Err(TestError::NotSettled {
+            limit,
+            diagnosis: Box::new(self.diagnosis(step, Vec::new(), outcome.unsettled)),
+        })
+    }
 }
 
 impl<C: Target + VirtualClock> Tester<C> {
@@ -947,7 +949,7 @@ impl<C: Target + VirtualClock> Tester<C> {
     }
 }
 
-impl<C: Connection + VirtualClock> Tester<C> {
+impl<C: Target + VirtualClock> Tester<C> {
     /// Run the application until nothing keeps it busy (ADR-0400 §3), on the virtual clock, at
     /// most five seconds of it: the frame it gives is still, the only one a frame-exact check
     /// reads.
@@ -994,12 +996,12 @@ impl<C: Connection + VirtualClock> Tester<C> {
         self.advance("freeze_at", caller, after);
         let step = self.step("freeze_at", caller);
         let _running = self.report.guard(step.verb, step.caller);
-        let running = match self.connection.wait(&Condition::Settled, Duration::ZERO) {
+        let running = match self.connection.settle(Duration::ZERO) {
             Ok(outcome) => outcome.unsettled,
-            Err(error) => self.call_error(&step, None, error).raise(),
+            Err(error) => self.failed(&step, error).raise(),
         };
         Settled {
-            frame: self.connection.now().frame,
+            frame: self.connection.reading().frame,
             running,
             _tester: self,
         }
@@ -1056,13 +1058,13 @@ pub struct SettledAt {
 
 /// A frame that does not move: what [`Tester::settle`] and [`Tester::freeze_at`] give, and
 /// nothing acts or pumps while it lives (ADR-0400 §6).
-pub struct Settled<'t, C: Connection> {
+pub struct Settled<'t, C: Target> {
     frame: Option<u64>,
     running: Vec<UnsettledCause>,
     _tester: &'t mut Tester<C>,
 }
 
-impl<C: Connection> std::fmt::Debug for Settled<'_, C> {
+impl<C: Target> std::fmt::Debug for Settled<'_, C> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Settled")
             .field("frame", &self.frame)
@@ -1071,7 +1073,7 @@ impl<C: Connection> std::fmt::Debug for Settled<'_, C> {
     }
 }
 
-impl<C: Connection> Settled<'_, C> {
+impl<C: Target> Settled<'_, C> {
     /// The frame held, when the connection knows its number.
     #[must_use]
     pub fn frame(&self) -> Option<u64> {

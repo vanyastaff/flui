@@ -62,7 +62,8 @@
   `try_perform` send it through the window's input lease.
 - **A tester with no agent** (`flui-testing`; ADR-0400 §1): `Tester::mount_unobserved` mounts a
   view on a `Headless<Unobserved>` target, which attaches no development agent; it pumps on
-  the virtual clock, reads its frame and ends by settling, unmounting and checking what was left
+  the virtual clock, settles (`settle`, `freeze_at`) on the host's own list of causes, reads its
+  frame and ends by settling, unmounting and checking what was left
   behind. `Tester::measure` measures the steps it runs with `flui_testing::perf::measure`, and
   counts each frame as the widget harness's `pump_report` does. It returns a `Cost`, which the
   facade exports as `flui::testing::Cost`.

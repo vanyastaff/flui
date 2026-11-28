@@ -286,9 +286,12 @@ Its frame driver is `HeadlessHost`, which pumps a
   (`Tester::mount_unobserved`) attaches no agent and takes no lease, so it
   implements the sealed `scenario::Target`, which the tester's end and
   diagnosis need, and not `Connection`: a verb aimed through the agent does
-  not compile on it. It pumps, measures and reads its frame; its end settles
-  through `HeadlessHost::pump_until_settled`, runs no audit (nothing reads
-  its semantics), unmounts and checks the ledger and what was left behind
+  not compile on it. It pumps, measures and reads its frame, and `settle` and
+  `freeze_at` wait on the host's own list of causes (`HeadlessHost::unsettled`,
+  both halves) through the sealed trait's `settle`, which its end settles
+  through too (`an_unobserved_settle_runs_an_animation_to_its_end`); the end
+  runs no audit (nothing reads its semantics), unmounts and checks the ledger
+  and what was left behind
   (`an_unobserved_end_settles_reads_the_ledger_and_names_what_is_left_behind`).
   It has no `perform`: the one player of a plan into window events is the
   agent's, and the host-side lowering into `HostInput` rows is not built
