@@ -1,6 +1,6 @@
 # testing-platform: задачи
 
-- **Статус:** утверждено владельцем 2026-11-24. Сделано: ADR-0400, эта спека, TP1, TP2; TP3 — ядро (на `main`, #3189), шаблоны `flui-cli` и часть перехода (`facade_smoke`, `dialogs`, `self_rescheduling_local_post_frame`, книга, `agent_workflow` без чтений дерева рендера); TP4 — первый срез (`Frame` и типизированные чтения, `Gesture` и `perform`, `Headless<Unobserved>` и `measure`; на них перешли модуль `render_tree` в `agent_workflow` и фикстура `facade_extensions`, кроме одного теста). Следующая: остаток TP4 (`fixture::Constrain`, `WindowSpec`, понижение плана в `HostInput`, `scenarios!` с `each`, пометка старых форм, `flui-cupertino` с целью `perf`), затем остаток перехода TP3 (`perf.rs` двух крейтов, `acceptance_app/testing.rs`, `tests/tester.rs`).
+- **Статус:** утверждено владельцем 2026-11-24. Сделано: ADR-0400, эта спека, TP1, TP2; TP3 — ядро (на `main`, #3189), шаблоны `flui-cli` и часть перехода (`facade_smoke`, `dialogs`, `self_rescheduling_local_post_frame`, книга, `agent_workflow` без чтений дерева рендера); TP4 — первый срез (`Frame` и типизированные чтения, `Gesture` и `perform`, `Headless<Unobserved>` и `measure`, понижение плана в строки `HostInput` и `perform` у `Unobserved`; на них перешли модуль `render_tree` в `agent_workflow` и фикстура `facade_extensions`, кроме одного теста). Следующая: остаток TP4 (`fixture::Constrain`, `WindowSpec`, строка таблицы соответствия по строкам `HostInput`, `scenarios!` с `each`, пометка старых форм, `flui-cupertino` с целью `perf`), затем остаток перехода TP3 (`perf.rs` двух крейтов, `acceptance_app/testing.rs`, `tests/tester.rs`).
 - **Дизайн:** [design.md](design.md); требования: [requirements.md](requirements.md); решение:
   [ADR-0400](../../../adr/ADR-0400-a-test-is-one-tester-over-a-connection-and-every-claim-has-one-instrument.md)
 - **База:** `main` @ `aa45aa8`. Числа сняты поиском по именам; перед правкой сверить.
@@ -287,22 +287,24 @@
   `draw_list`, `report` и чтениями у элемента `geometry`, `read`, `draw_commands` у `Observed`;
   `RenderGeometry`, `DrawList`, `LayerOutline`), `flui::testing::frame` в фасаде;
   `scenario::gesture` (`Gesture`, `Pointer`, `Keys`, `GestureError`) и
-  `Tester::perform`/`try_perform` через аренду агента; `Headless<Unobserved>`
-  (`Tester::mount_unobserved`) с `pump`, `pump_for`, `frame` и концом без аудита;
+  `Tester::perform`/`try_perform` у обеих глубин `Headless`: у `Observed` через аренду агента, у
+  `Unobserved` строками `HostInput`, в которые план понижает
+  `flui_runtime::input_lowering::host_input`, той же функцией понижения, что у инъекции агента
+  (последовательность, которая кончается с
+  нажатым, отказана: аренды нет); `Headless<Unobserved>` (`Tester::mount_unobserved`) с `pump`,
+  `pump_for`, `frame`, `settle`, `freeze_at` и концом без аудита;
   `Tester::measure`; запечатанная граница `scenario::Target`; `TestError::NoRenderObject` и
   `RenderObjectCount`; один счёт кадра `HeadlessHost::pump_reported` у `pump_report` и тестера.
   Перешли: модуль `render_tree` в `tests/agent_workflow.rs`, `tests/fixtures/facade_extensions.rs`
   (рисование, долгое нажатие с удержанием, перетаскивание), кроме теста
   `presentation_lifecycle_subscription_runs_through_the_facade` (управление окном).
   `tests/fixtures/acceptance_app/testing.rs` не перешёл: ему нужны перезапуск, управление окном,
-  `inspect_widgets` и ввод через метод ввода. Не построено так, как записано: `perform` у
-  `Headless<Unobserved>` — единственный проигрыватель плана в события окна — агент, а понижение
-  в строки `HostInput` вне среза. `settle` и `freeze_at` у `Unobserved` построены вторым срезом:
-  они ждут по собственному списку причин хоста, как и его конец. Вне среза:
-  `fixture::Constrain`, `WindowSpec`,
-  понижение `input::plan` в `HostInput`, `scenarios!` с `each`, пометка старых форм из списка
-  правил, `flui-cupertino` (11 файлов) с целью `perf`, опыты E1, E2 (кроме равенства на одном
-  сценарии), E3, E7; compile-fail на `settle` у не-`VirtualClock`.
+  `inspect_widgets` и ввод через метод ввода. `settle` и `freeze_at` у `Unobserved` ждут по
+  собственному списку причин хоста, как и его конец. Вне среза: `fixture::Constrain`,
+  `WindowSpec`, строка таблицы соответствия, которая сравнивает строки `HostInput` с инъекцией и
+  путём ОС (`gesture_conformance` сравнивает два последних), `scenarios!` с `each`, пометка
+  старых форм из списка правил, `flui-cupertino` (11 файлов) с целью `perf`, опыты E1, E2 (кроме
+  равенства на одном сценарии), E3, E7; compile-fail на `settle` у не-`VirtualClock`.
 - **Доказательства среза:** модуль `scenario_frame` в `tests/main.rs` `flui-testing`:
   `a_typed_read_copies_the_geometry_of_the_render_object_under_the_element`,
   `a_typed_read_of_one_names_how_many_it_found`,
@@ -311,14 +313,25 @@
   `a_gesture_held_past_the_long_press_delay_is_a_long_press_and_one_held_short_is_not`,
   `a_gesture_refuses_an_unpaired_press_or_release`, `measure_unobserved_matches_pump_report`,
   `an_unobserved_settle_runs_an_animation_to_its_end`,
-  `an_unobserved_repeating_animation_fails_a_settle_and_freezes_at_an_instant`;
+  `an_unobserved_repeating_animation_fails_a_settle_and_freezes_at_an_instant`,
+  `an_unobserved_tester_performs_a_tap`, `a_gesture_taps_alike_with_and_without_an_agent`,
+  `an_unobserved_gesture_left_holding_a_key_is_refused`;
   в `tester_scenario` —
   `an_unobserved_end_settles_reads_the_ledger_and_names_what_is_left_behind`; trybuild
   `scenario_ui` (`frame_on_a_connection`: `frame()` у `Tester<C>` с `C: Connection` не
   компилируется). Каждый тест падает с ручной поломкой своей строки (матрица в `to_window`,
   фильтр по типу, начало обхода с корня, выбор всех рисунков, `hold` без паузы, снятая проверка
-  пар, отчёт кадра не сохранён, конец `Unobserved` без устаивания). Прогоны:
-  `cargo test -p flui-testing --all-features --test flui_testing_it` (271 прошли),
+  пар, отчёт кадра не сохранён, конец `Unobserved` без устаивания, `perform` у `Unobserved` без
+  проигрыша, понижение без движений с нажатой кнопкой, без отказа в нажатом, отказ не тем
+  объектом ошибки, что у агента). Модуль `input_lowering` в `tests/main.rs` `flui-runtime`:
+  `a_mouse_tap_lowers_into_its_inputs_with_a_frame_at_each_tick_end`,
+  `a_two_frame_drag_moves_a_step_a_frame_between_its_press_and_release`,
+  `a_sequence_that_ends_holding_input_is_refused`,
+  `a_trackpad_source_is_refused_as_not_supported`; каждый падает с ручной поломкой (время от
+  нуля, а не от начала; смещение в такте отброшено; проверка нажатого снята; `not_supported`
+  отображён в `invalid_argument`). Прогоны:
+  `cargo test -p flui-testing --all-features --test flui_testing_it` (274 прошли),
+  `cargo test -p flui-runtime --all-features` (178 модульных, 185 в `tests/main.rs`, 7 doc-тестов),
   `--test scenario_ui`, `-p flui --test facade_it -- agent_workflow` и
   `facade_consumer::external_consumers_extend_and_test_through_the_facade`, clippy обоих крейтов
   с `-D warnings`.
