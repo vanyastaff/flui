@@ -297,8 +297,9 @@
   `tests/fixtures/acceptance_app/testing.rs` не перешёл: ему нужны перезапуск, управление окном,
   `inspect_widgets` и ввод через метод ввода. Не построено так, как записано: `perform` у
   `Headless<Unobserved>` — единственный проигрыватель плана в события окна — агент, а понижение
-  в строки `HostInput` вне среза; `settle` и `freeze_at` у `Unobserved` тоже ждут его (конец
-  `Unobserved` устаивается циклом хоста). Вне среза: `fixture::Constrain`, `WindowSpec`,
+  в строки `HostInput` вне среза. `settle` и `freeze_at` у `Unobserved` построены вторым срезом:
+  они ждут по собственному списку причин хоста, как и его конец. Вне среза:
+  `fixture::Constrain`, `WindowSpec`,
   понижение `input::plan` в `HostInput`, `scenarios!` с `each`, пометка старых форм из списка
   правил, `flui-cupertino` (11 файлов) с целью `perf`, опыты E1, E2 (кроме равенства на одном
   сценарии), E3, E7; compile-fail на `settle` у не-`VirtualClock`.
@@ -308,14 +309,16 @@
   `a_read_copies_a_field_of_the_render_object_under_the_element`,
   `draw_commands_read_the_elements_painting_and_leave_a_siblings_out`,
   `a_gesture_held_past_the_long_press_delay_is_a_long_press_and_one_held_short_is_not`,
-  `a_gesture_refuses_an_unpaired_press_or_release`, `measure_unobserved_matches_pump_report`;
+  `a_gesture_refuses_an_unpaired_press_or_release`, `measure_unobserved_matches_pump_report`,
+  `an_unobserved_settle_runs_an_animation_to_its_end`,
+  `an_unobserved_repeating_animation_fails_a_settle_and_freezes_at_an_instant`;
   в `tester_scenario` —
   `an_unobserved_end_settles_reads_the_ledger_and_names_what_is_left_behind`; trybuild
   `scenario_ui` (`frame_on_a_connection`: `frame()` у `Tester<C>` с `C: Connection` не
   компилируется). Каждый тест падает с ручной поломкой своей строки (матрица в `to_window`,
   фильтр по типу, начало обхода с корня, выбор всех рисунков, `hold` без паузы, снятая проверка
   пар, отчёт кадра не сохранён, конец `Unobserved` без устаивания). Прогоны:
-  `cargo test -p flui-testing --all-features --test flui_testing_it` (265 прошли),
+  `cargo test -p flui-testing --all-features --test flui_testing_it` (271 прошли),
   `--test scenario_ui`, `-p flui --test facade_it -- agent_workflow` и
   `facade_consumer::external_consumers_extend_and_test_through_the_facade`, clippy обоих крейтов
   с `-D warnings`.

@@ -509,3 +509,147 @@ fn a_gesture_with_two_contacts_taps_under_each_of_them() {
     assert_eq!([taps[0].get(), taps[1].get()], [1, 1]);
     t.finish();
 }
+
+/// Runs one animation of 300 ms from its mount: once, or repeating while it is mounted.
+#[derive(Clone, StatefulView)]
+struct Animating {
+    repeat: bool,
+    /// The controller, kept for the test to read.
+    kept: Rc<std::cell::RefCell<Option<flui_animation::AnimationController>>>,
+}
+
+struct AnimatingState {
+    controller: flui_animation::DrivenController,
+    repeat: bool,
+    kept: Rc<std::cell::RefCell<Option<flui_animation::AnimationController>>>,
+}
+
+impl StatefulView for Animating {
+    type State = AnimatingState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        AnimatingState {
+            controller: flui_animation::AnimationController::builder(Duration::from_millis(300))
+                .build_on(None),
+            repeat: self.repeat,
+            kept: Rc::clone(&self.kept),
+        }
+    }
+}
+
+impl ViewState<Animating> for AnimatingState {
+    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+        self.controller
+            .rebind(flui_view::environment::VsyncScope::maybe_of(ctx).as_ref())
+            .expect("the window's frame registry takes the controller");
+        let controller = self.controller.controller();
+        *self.kept.borrow_mut() = Some(controller.clone());
+        if self.repeat {
+            let _ = controller.repeat(flui_animation::RepeatMode::Restart);
+        } else {
+            let _ = controller.forward();
+        }
+    }
+
+    fn build(&self, _view: &Animating, _ctx: &dyn BuildContext) -> impl IntoView {
+        Text::new("moving")
+    }
+}
+
+/// A tester with no agent settles on its host's own list of causes: an animation of 300 ms
+/// runs to its end on the virtual clock, and `freeze_at` at zero names it running.
+///
+/// Fails if the settle answers before the animation ends, or a zero freeze runs it.
+#[test]
+fn an_unobserved_settle_runs_an_animation_to_its_end() {
+    use flui_animation::Animation as _;
+
+    let kept = Rc::new(std::cell::RefCell::new(None));
+    let mut t = Tester::mount_unobserved(
+        Animating {
+            repeat: false,
+            kept: Rc::clone(&kept),
+        },
+        TestWindow::default(),
+    );
+    let value = || {
+        kept.borrow()
+            .as_ref()
+            .map(flui_animation::AnimationController::value)
+            .expect("the state kept its controller")
+    };
+    // The first frame starts the ticker; the value moves from the second on.
+    t.pump();
+    t.pump();
+    let running = value();
+    {
+        let now = t.freeze_at(Duration::ZERO);
+        assert!(
+            !now.running().is_empty(),
+            "the animation runs from the mount"
+        );
+    }
+    assert_eq!(
+        value().to_bits(),
+        running.to_bits(),
+        "a freeze at no time runs no frame"
+    );
+    assert!(value() < 1.0, "the animation has not ended at its start");
+    drop(t.settle());
+    assert!(
+        (value() - 1.0).abs() < f64::EPSILON,
+        "the settle ran the animation to its end: {}",
+        value()
+    );
+    t.finish();
+}
+
+/// A repeating animation never settles: the settle of a tester with no agent fails naming it,
+/// and `freeze_at` holds the frame at a stated instant with the animation named as running.
+///
+/// Fails if a settle passes while a cause runs, a freeze drops the causes it held through, or a
+/// freeze at a later instant runs no frame.
+#[test]
+fn an_unobserved_repeating_animation_fails_a_settle_and_freezes_at_an_instant() {
+    use flui_animation::Animation as _;
+
+    let kept = Rc::new(std::cell::RefCell::new(None));
+    let value = || {
+        kept.borrow()
+            .as_ref()
+            .map(flui_animation::AnimationController::value)
+            .expect("the state kept its controller")
+    };
+    let mut t = Tester::mount_unobserved(
+        Animating {
+            repeat: true,
+            kept: Rc::clone(&kept),
+        },
+        TestWindow::default(),
+    );
+    let error = t
+        .try_settle()
+        .expect_err("a repeating animation keeps the window busy");
+    let TestError::NotSettled { diagnosis, .. } = &error else {
+        panic!("{error}");
+    };
+    assert!(
+        !diagnosis.unsettled.is_empty(),
+        "the failure names what keeps it busy: {error}"
+    );
+    drop(error);
+    let before = value();
+    let frozen = t.freeze_at(Duration::from_millis(150));
+    assert!(
+        !frozen.running().is_empty(),
+        "the frame held names the animation"
+    );
+    drop(frozen);
+    // Half a 300 ms cycle moves a repeating value whatever phase it was in.
+    assert_ne!(
+        value().to_bits(),
+        before.to_bits(),
+        "the freeze ran the clock to its instant"
+    );
+    t.finish_unchecked("the repeating animation is the subject of the test");
+}
