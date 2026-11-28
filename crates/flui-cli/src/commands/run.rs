@@ -2302,52 +2302,55 @@ impl WorkerHost {
         Ok(staged)
     }
 
-    /// Places the edit to `paths` (ADR-0393 §2), once its build succeeded.
-    /// The worker crate is the reloadable one: every `.rs` file under it is
-    /// placed by its shape as it is now, whichever files the save named, and
-    /// another file of it that its last build read takes a restart; one it
-    /// did not read (an editor's scratch file) changes nothing. A file of
-    /// the types crate is a dependency.
-    fn place(&self, paths: &[PathBuf], requested: Option<placement::Tier>) -> placement::Placed {
+    /// The worker crate's sources as they are now, read before a build so
+    /// that an edit saved while it runs is placed with the build after it.
+    fn sources(&self) -> placement::Shapes {
+        placement::Shapes::read(&self.logic_root)
+    }
+
+    /// Places the edit to `paths` (ADR-0393 §2), once its build succeeded,
+    /// with `sources` read before that build. The worker crate is the
+    /// reloadable one: every `.rs` file under it is placed by its shape,
+    /// whichever files the save named, and another file of it that its last
+    /// build read takes a restart; one it did not read (an editor's scratch
+    /// file) changes nothing. A file of the types crate is a dependency.
+    fn place(
+        &self,
+        sources: placement::Shapes,
+        paths: &[PathBuf],
+        requested: Option<placement::Tier>,
+    ) -> placement::Placed {
+        self.placer.place(sources, &self.changes(paths), requested)
+    }
+
+    /// The files of `paths` that are not sources of the worker crate and
+    /// change what a build places.
+    fn changes(&self, paths: &[PathBuf]) -> Vec<placement::Changed> {
         let read = self.read_by_worker_build();
-        // Each file that is not a source of the worker crate, and whether it
-        // is a dependency (or else a file the worker's build read).
-        let others: Vec<(PathBuf, bool)> = paths
+        paths
             .iter()
             .map(|path| canonical_or_given(path))
             .filter_map(|path| {
                 if !path.starts_with(&self.logic_root) {
-                    Some((path, true))
+                    Some(placement::Changed::Dependency { path })
                 } else if path.extension().is_some_and(|ext| ext == "rs") || !read.contains(&path) {
                     None
                 } else {
-                    Some((path, false))
+                    Some(placement::Changed::Read { path })
                 }
             })
-            .collect();
-        let changed: Vec<placement::Changed<'_>> = others
-            .iter()
-            .map(|(path, dependency)| {
-                if *dependency {
-                    placement::Changed::Dependency { path }
-                } else {
-                    placement::Changed::Read { path }
-                }
-            })
-            .collect();
-        self.placer.place(
-            placement::Shapes::read(&self.logic_root),
-            &changed,
-            requested,
-        )
+            .collect()
     }
 
-    /// Whether the edit to `paths` reaches outside the worker crate, so the
-    /// build relinks the host.
+    /// Whether the build of the edit to `paths` may relink the host: an edit
+    /// outside the worker crate does, and so may any edit of a host built
+    /// without a `reload_feature`, whose build may link the worker crate too.
+    /// A host built with it links no copy of the worker crate.
     fn relinks_host(&self, paths: &[PathBuf]) -> bool {
-        paths
-            .iter()
-            .any(|path| !canonical_or_given(path).starts_with(&self.logic_root))
+        self.project.config.reload_feature.is_none()
+            || paths
+                .iter()
+                .any(|path| !canonical_or_given(path).starts_with(&self.logic_root))
     }
 
     /// The files the worker's last build read, from the dependency
@@ -2396,10 +2399,11 @@ impl ReloadStrategy for WorkerHost {
     /// A build that failed reports no errors: this run does not read cargo's messages for a
     /// worker and its host.
     fn build_and_spawn(&mut self, child: &mut Option<AppChild>) -> CliResult<Reloaded> {
+        let sources = self.sources();
         if !self.build_both() {
             return Ok(Reloaded::Failed(Diagnostics::new()));
         }
-        let placed = self.place(&[], Some(placement::Tier::ProcessRestart));
+        let placed = self.place(sources, &[], Some(placement::Tier::ProcessRestart));
         self.start_host(placed, child)
     }
 
@@ -2408,10 +2412,10 @@ impl ReloadStrategy for WorkerHost {
         paths: &[PathBuf],
         child: &mut Option<AppChild>,
     ) -> CliResult<Reloaded> {
-        // Windows cannot rewrite the running host's executable, which a build
-        // that reaches outside the worker crate relinks: that host stops
-        // first. Elsewhere the old host runs until the build succeeds, so a
-        // build error leaves its window on screen.
+        // Windows cannot rewrite the running host's executable, which the
+        // build may relink (`relinks_host`): that host stops first. Elsewhere
+        // the old host runs until the build succeeds, so a build error leaves
+        // its window on screen.
         if cfg!(windows) && self.relinks_host(paths) {
             stop_and_report(child);
         }
@@ -2420,13 +2424,18 @@ impl ReloadStrategy for WorkerHost {
         // building the worker alone gave it a different compiled instance of
         // the shared framework crates and its `TypeId`s stopped matching the
         // host's. A host the edit does not reach is not relinked.
+        // The sources are read before the build: an edit saved while it runs
+        // is then placed with the build after it, never staged as this one's.
+        let sources = self.sources();
         if !self.build_both() {
+            // The sources are compared whole by the build that next
+            // succeeds; the other files this edit changed are held for it.
+            let changes = self.changes(paths);
+            self.placer.hold(changes);
             ui::warning("Build failed — fix errors and save to retry")?;
             return Ok(Reloaded::Failed(Diagnostics::new()));
         }
-        // Placed after the build, so it is placed by the sources the build
-        // read rather than by those of the save that started it.
-        let placed = self.place(paths, None);
+        let placed = self.place(sources, paths, None);
         if placed.placement.tier > placement::Tier::Reassemble {
             // The worker cannot restart in the process: its `State` types are
             // linked into the host, so a changed shape replaces the process.
@@ -3305,7 +3314,7 @@ mod tests {
         let source = logic.join("lib.rs");
         std::fs::write(&source, LOGIC).expect("the worker's source");
         let logic_root = super::canonical_or_given(&logic);
-        let host = super::WorkerHost {
+        let mut host = super::WorkerHost {
             project: super::WorkerHotReloadProject {
                 config: crate::config::HotReloadConfig {
                     host_package: "app-host".to_owned(),
@@ -3327,7 +3336,10 @@ mod tests {
         };
         let tier_after = |text: &str, path: &std::path::Path| {
             std::fs::write(path, text).expect("the edit");
-            let tier = host.place(&[path.to_path_buf()], None).placement.tier;
+            let tier = host
+                .place(host.sources(), &[path.to_path_buf()], None)
+                .placement
+                .tier;
             std::fs::write(&source, LOGIC).expect("the source restored");
             tier
         };
@@ -3350,6 +3362,14 @@ mod tests {
             Tier::Reassemble,
             "a file the build did not read"
         );
+
+        // On Windows a build the edit may relink stops the host first: any
+        // edit of a host built without a reload feature, which may link the
+        // worker crate, and with one only an edit outside the worker crate.
+        assert!(host.relinks_host(std::slice::from_ref(&source)));
+        host.project.config.reload_feature = Some("reload".to_owned());
+        assert!(!host.relinks_host(std::slice::from_ref(&source)));
+        assert!(host.relinks_host(&[types.join("lib.rs")]));
     }
 
     /// Cargo's dependency information names each file once per line, with a

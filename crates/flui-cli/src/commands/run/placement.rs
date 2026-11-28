@@ -2,7 +2,7 @@
 //! each staged build (ADR-0393 §2).
 //!
 //! The placer compares the shapes of every source of the reloadable crate,
-//! as they are after a build, with their shapes in the build staged before
+//! as they were when a build began, with their shapes in the build staged before
 //! ([`shape`](super::shape)): the whole crate, not the files one save named,
 //! so an edit whose build failed is still placed by the build that follows
 //! it. Bodies alone reassemble; a changed shape, or another file the build
@@ -11,7 +11,10 @@
 //! higher one than it chose, never a lower one.
 //!
 //! A placement is staged only when its build succeeds: a build that failed
-//! leaves the shapes the next edit is compared with as they were.
+//! leaves the shapes the next edit is compared with as they were, and the
+//! placer holds the other files it changed for the build that next succeeds.
+//! An edit saved while a build runs is not in the shapes read before it, so
+//! the build after it is placed with it.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -56,14 +59,14 @@ pub(crate) struct Placement {
 }
 
 /// A file an edit changed that is not a source of the reloadable crate.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum Changed<'a> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Changed {
     /// Another file a reloadable crate's build read (`include_str!`, a
     /// generated source).
-    Read { path: &'a Path },
+    Read { path: PathBuf },
     /// A manifest, the lock file, a build script, or a file of a crate that
     /// is not reloadable.
-    Dependency { path: &'a Path },
+    Dependency { path: PathBuf },
 }
 
 /// The shapes of a reloadable crate's sources, by path.
@@ -76,13 +79,22 @@ pub(crate) struct Shapes {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum SourceShape {
     Parsed(FileShape),
-    Unplaced,
+    /// The digest of a text that does not parse, so an unchanged one changes
+    /// nothing; `None` for a source that cannot be read, which stays as it
+    /// was while it stays unreadable.
+    Unplaced(Option<[u8; 32]>),
 }
 
 impl Shapes {
     /// Adds the source at `path` with its `text`.
     pub(crate) fn insert(&mut self, path: PathBuf, text: &str) {
-        let shape = FileShape::of(text).map_or(SourceShape::Unplaced, SourceShape::Parsed);
+        let shape = FileShape::of(text).map_or_else(
+            || {
+                use sha2::Digest as _;
+                SourceShape::Unplaced(Some(sha2::Sha256::digest(text.as_bytes()).into()))
+            },
+            SourceShape::Parsed,
+        );
         self.files.insert(path, shape);
     }
 
@@ -108,7 +120,7 @@ impl Shapes {
                     match std::fs::read_to_string(&path) {
                         Ok(text) => shapes.insert(key, &text),
                         Err(_) => {
-                            shapes.files.insert(key, SourceShape::Unplaced);
+                            shapes.files.insert(key, SourceShape::Unplaced(None));
                         }
                     }
                 }
@@ -141,13 +153,20 @@ pub(crate) struct Placed {
 #[derive(Debug)]
 pub(crate) struct Placer {
     staged: Shapes,
+    /// The other files changed since the build staged last, by edits whose
+    /// build failed.
+    held: Vec<Changed>,
     last: Option<Version>,
 }
 
 impl Placer {
     /// A placer whose first staged build has `staged`'s shapes.
     pub(crate) fn new(staged: Shapes) -> Self {
-        Self { staged, last: None }
+        Self {
+            staged,
+            held: Vec::new(),
+            last: None,
+        }
     }
 
     /// Places the reloadable crate's sources, now `sources`, and the other
@@ -156,7 +175,7 @@ impl Placer {
     pub(crate) fn place(
         &self,
         sources: Shapes,
-        changed: &[Changed<'_>],
+        changed: &[Changed],
         requested: Option<Tier>,
     ) -> Placed {
         let mut placement = Placement {
@@ -183,7 +202,9 @@ impl Placer {
                         raise(Tier::Restart, Reason::Shape { file, item });
                     }
                 }
-                (_, Some(SourceShape::Unplaced)) | (Some(SourceShape::Unplaced), _) => {
+                (Some(SourceShape::Unplaced(before)), Some(SourceShape::Unplaced(after)))
+                    if before == after => {}
+                (_, Some(SourceShape::Unplaced(_))) | (Some(SourceShape::Unplaced(_)), _) => {
                     raise(Tier::Restart, Reason::Unplaced { file });
                 }
                 (None, Some(SourceShape::Parsed(_))) | (Some(SourceShape::Parsed(_)), None) => {
@@ -192,19 +213,14 @@ impl Placer {
                 (None, None) => {}
             }
         }
-        for change in changed {
-            match *change {
-                Changed::Read { path } => raise(
-                    Tier::Restart,
-                    Reason::Unplaced {
-                        file: path.to_path_buf(),
-                    },
-                ),
+        for change in self.held.iter().chain(changed) {
+            match change {
+                Changed::Read { path } => {
+                    raise(Tier::Restart, Reason::Unplaced { file: path.clone() });
+                }
                 Changed::Dependency { path } => raise(
                     Tier::ProcessRestart,
-                    Reason::Dependency {
-                        file: path.to_path_buf(),
-                    },
+                    Reason::Dependency { file: path.clone() },
                 ),
             }
         }
@@ -241,8 +257,21 @@ impl Placer {
             },
         };
         self.staged = placed.shapes;
+        self.held.clear();
         self.last = Some(version);
         Ok(version)
+    }
+
+    /// Holds the files an edit whose build failed changed outside the
+    /// crate's sources, so the build that next succeeds is placed with them:
+    /// the sources themselves are compared whole, the other files only by
+    /// the saves that named them.
+    pub(crate) fn hold(&mut self, changed: Vec<Changed>) {
+        for change in changed {
+            if !self.held.contains(&change) {
+                self.held.push(change);
+            }
+        }
     }
 }
 
@@ -362,14 +391,14 @@ declare_items!(Counter);
             Edit::Read => placer.place(
                 body(),
                 &[Changed::Read {
-                    path: Path::new("assets/strings.txt"),
+                    path: PathBuf::from("assets/strings.txt"),
                 }],
                 None,
             ),
             Edit::Dependency(file) => placer.place(
                 body(),
                 &[Changed::Dependency {
-                    path: Path::new(file),
+                    path: PathBuf::from(file),
                 }],
                 None,
             ),
@@ -384,7 +413,7 @@ declare_items!(Counter);
     fn an_edit_is_placed_by_its_shape() {
         use Tier::{ProcessRestart, Reassemble, Restart};
 
-        let rows: [(&str, Edit, Tier); 28] = [
+        let rows: [(&str, Edit, Tier); 29] = [
             ("a body edit", Edit::Source("+= 1", "+= 2"), Reassemble),
             (
                 "a field added",
@@ -410,6 +439,14 @@ declare_items!(Counter);
                 "a doc attribute that is not a comment",
                 Edit::Source("#[doc(hidden)]", "#[doc(inline)]"),
                 Restart,
+            ),
+            (
+                "a first inner doc comment",
+                Edit::Source(
+                    "\n#![allow(dead_code)]",
+                    "\n//! The counter.\n#![allow(dead_code)]",
+                ),
+                Reassemble,
             ),
             (
                 "the file's inner attribute",
@@ -613,5 +650,85 @@ declare_items!(Counter);
             ))
             .expect("a version");
         assert_eq!((process.layout, process.revision), (2, 4));
+    }
+
+    /// A source that does not parse, or cannot be read, changes nothing
+    /// while it stays as it was: a body edit beside it still reassembles,
+    /// and an edit to it restarts. Fails if an unchanged unplaced source
+    /// restarts every save.
+    #[test]
+    fn an_unchanged_source_the_tool_cannot_place_changes_nothing() {
+        let fragment = PathBuf::from("src/table.rs");
+        let with_fragment = |counter: &str, fragment_text: &str| {
+            let mut shapes = counter_shapes(counter);
+            shapes.insert(fragment.clone(), fragment_text);
+            shapes
+                .files
+                .insert(PathBuf::from("src/.#lock.rs"), SourceShape::Unplaced(None));
+            shapes
+        };
+        let placer = Placer::new(with_fragment(COUNTER, "[1, 2, 3]"));
+        let body = COUNTER.replacen("+= 1", "+= 2", 1);
+        assert_eq!(
+            placer
+                .place(with_fragment(&body, "[1, 2, 3]"), &[], None)
+                .placement
+                .tier,
+            Tier::Reassemble
+        );
+        assert_eq!(
+            placer
+                .place(with_fragment(COUNTER, "[1, 2, 4]"), &[], None)
+                .placement,
+            Placement {
+                tier: Tier::Restart,
+                reason: Reason::Unplaced {
+                    file: fragment.clone()
+                },
+            }
+        );
+    }
+
+    /// A file outside the crate's sources that an edit whose build failed
+    /// changed is placed with the build that next succeeds, though that
+    /// build's own save named only a body, and is let go once it is staged.
+    /// Fails if a failed build's manifest or types edit is lost.
+    #[test]
+    fn a_failed_build_s_other_files_are_placed_with_the_next_build() {
+        let mut placer = Placer::new(counter_shapes(COUNTER));
+        placer.hold(vec![Changed::Dependency {
+            path: PathBuf::from("types/src/lib.rs"),
+        }]);
+        let body = COUNTER.replacen("+= 1", "+= 2", 1);
+        let next = placer.place(counter_shapes(&body), &[], None);
+        assert_eq!(next.placement.tier, Tier::ProcessRestart);
+        placer.stage(next).expect("a version");
+        let after = placer.place(
+            counter_shapes(&COUNTER.replacen("+= 1", "+= 3", 1)),
+            &[],
+            None,
+        );
+        assert_eq!(after.placement.tier, Tier::Reassemble);
+    }
+
+    /// The walk keys each source by its canonical path, reads a linked
+    /// file, and does not follow a link to a directory, so a cycle ends.
+    #[cfg(unix)]
+    #[test]
+    fn the_walk_ends_at_a_linked_directory() {
+        let temp = tempfile::tempdir().expect("fixture dir");
+        let root = temp.path().join("src");
+        std::fs::create_dir_all(root.join("inner")).expect("the sources");
+        std::fs::write(root.join("lib.rs"), "pub fn f() {}\n").expect("a source");
+        std::os::unix::fs::symlink(&root, root.join("inner/cycle")).expect("a cycle");
+        std::os::unix::fs::symlink(root.join("lib.rs"), root.join("linked.rs"))
+            .expect("a linked source");
+        let shapes = Shapes::read(&root);
+        let canonical = root.join("lib.rs").canonicalize().expect("canonical");
+        assert_eq!(
+            shapes.files.keys().collect::<Vec<_>>(),
+            [&canonical],
+            "one source, under its canonical path"
+        );
     }
 }
