@@ -514,6 +514,10 @@ impl Ends for Headless<Unobserved> {
     /// The host's own list of causes (`HeadlessHost::unsettled`), both halves of it, waited
     /// on by pumping frames of [`FRAME`] until it is empty or `limit` of the virtual clock has
     /// passed. A zero `limit` runs no frame and answers what is running now.
+    ///
+    /// The wait has no [`WaitEnd::Idle`] end: the causes only the test clears are a wait the
+    /// agent parked and background work the test holds, and this target has neither an agent
+    /// nor a hold of its background work.
     fn settle(&mut self, limit: Duration) -> Result<WaitOutcome, CallError> {
         let host = self.host.as_mut().ok_or_else(ended)?;
         let before = host.sink().submits();

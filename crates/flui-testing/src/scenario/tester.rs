@@ -52,8 +52,8 @@ const JOURNAL_KEPT: usize = 32;
 /// [`TestError`]; the plain form panics at its caller. The tester keeps no copy of the
 /// application's state: what is settled is the host's, the input held between steps is the
 /// agent's lease, and the wait loop is the connection's. A tester over
-/// [`Headless<Unobserved>`](super::Unobserved), which has no agent, pumps, reads its frame and
-/// measures only.
+/// [`Headless<Unobserved>`](super::Unobserved), which has no agent, pumps, settles and freezes on
+/// its host's own list of causes, reads its frame and measures; it performs no gesture.
 ///
 /// ```
 /// use flui_testing::scenario::{Tester, find, matcher::exists};

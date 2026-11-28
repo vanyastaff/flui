@@ -578,6 +578,10 @@ fn an_unobserved_settle_runs_an_animation_to_its_end() {
             .map(flui_animation::AnimationController::value)
             .expect("the state kept its controller")
     };
+    // The first frame starts the ticker; the value moves from the second on.
+    t.pump();
+    t.pump();
+    let running = value();
     {
         let now = t.freeze_at(Duration::ZERO);
         assert!(
@@ -585,6 +589,11 @@ fn an_unobserved_settle_runs_an_animation_to_its_end() {
             "the animation runs from the mount"
         );
     }
+    assert_eq!(
+        value().to_bits(),
+        running.to_bits(),
+        "a freeze at no time runs no frame"
+    );
     assert!(value() < 1.0, "the animation has not ended at its start");
     let settled = t.settle();
     assert_eq!(settled.running(), &[]);
