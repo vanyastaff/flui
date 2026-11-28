@@ -237,3 +237,337 @@ fn a_trackpad_source_is_refused_as_not_supported() {
     assert_eq!(error.code, ErrorCode::NotSupported);
     assert_eq!(error.capability.as_deref(), Some("input.inject"));
 }
+
+/// One row as the table compares it: its offset in milliseconds and what it delivers, with the
+/// pointer's kind and role on a press, the modifiers an event carries, and a key's state.
+fn row_line(row: &TimedHostInput) -> String {
+    use flui_platform::input::keyboard::{Key, KeyPress, KeyState, Modifiers};
+    use flui_platform::input::pointer::{PointerKind, PointerSource};
+
+    let ms = row.at.as_millis();
+    let kind = |pointer: &PointerSource| match pointer.kind {
+        PointerKind::Mouse => "mouse",
+        PointerKind::Touch => "touch",
+        PointerKind::Pen { .. } => "pen",
+        _ => "other",
+    };
+    let shift = |modifiers: Modifiers| {
+        if modifiers.contains(Modifiers::SHIFT) {
+            " +shift"
+        } else {
+            ""
+        }
+    };
+    let at = |sample: &flui_platform::input::pointer::PointerSample| {
+        let point = sample.position.get();
+        format!("({}, {})", point.x, point.y)
+    };
+    match &row.input {
+        HostInput::Frame { .. } => format!("{ms} frame"),
+        HostInput::Platform(PlatformInput::Pointer(event)) => match event {
+            PointerEvent::Down(press) => format!(
+                "{ms} down {} {:?} {}{}{}",
+                kind(&press.pointer),
+                press.pointer.role,
+                at(&press.sample),
+                press
+                    .sample
+                    .pressure
+                    .map_or_else(String::new, |pressure| format!(
+                        " pressure {}",
+                        pressure.get()
+                    )),
+                shift(press.modifiers),
+            ),
+            PointerEvent::Up(release) => format!(
+                "{ms} up {} {}{}",
+                kind(&release.pointer),
+                at(&release.sample),
+                shift(release.modifiers)
+            ),
+            PointerEvent::Move(motion) => format!(
+                "{ms} move {} {}{}",
+                kind(&motion.pointer),
+                at(motion.current()),
+                shift(motion.modifiers)
+            ),
+            PointerEvent::Cancel(cancel) => format!("{ms} cancel {}", kind(&cancel.pointer)),
+            PointerEvent::Scroll(scroll) => format!(
+                "{ms} scroll {} ({}, {}) by ({}, {}) {:?}",
+                kind(&scroll.pointer),
+                scroll.position.get().x,
+                scroll.position.get().y,
+                scroll.delta.x(),
+                scroll.delta.y(),
+                scroll.delta.unit(),
+            ),
+            other => format!("{ms} pointer {other:?}"),
+        },
+        HostInput::Platform(PlatformInput::Keyboard(key)) => {
+            let state = match key.state {
+                KeyState::Down(KeyPress::First) => "down",
+                KeyState::Down(KeyPress::AutoRepeat) => "repeat",
+                KeyState::Up => "up",
+                _ => "other",
+            };
+            let name = match &key.key {
+                Key::Named(named) => named.as_str().to_owned(),
+                Key::Character(text) => text.as_str().to_owned(),
+                other => format!("{other:?}"),
+            };
+            format!("{ms} key {state} {name}{}", shift(key.modifiers))
+        }
+        HostInput::Platform(PlatformInput::Ime(event)) => format!("{ms} ime {event:?}"),
+        other => format!("{ms} {other:?}"),
+    }
+}
+
+fn source(id: &str, device: PointerDevice, actions: Vec<PointerAction>) -> InputSource {
+    InputSource::Pointer {
+        id: id.to_owned(),
+        device,
+        actions,
+    }
+}
+
+fn keys(actions: Vec<KeyAction>) -> InputSource {
+    InputSource::Keys {
+        id: "keys".to_owned(),
+        actions,
+    }
+}
+
+fn key_down(key: &str) -> KeyAction {
+    KeyAction::Down {
+        key: key.to_owned(),
+    }
+}
+
+fn key_up(key: &str) -> KeyAction {
+    KeyAction::Up {
+        key: key.to_owned(),
+    }
+}
+
+fn key_pause() -> KeyAction {
+    KeyAction::Pause { duration_ms: 0 }
+}
+
+/// Each kind of input lowers into the rows a platform would deliver for it: a touch contact
+/// that is up has no position the window sees, so its move makes no row; a pen press carries its
+/// pressure; a wheel scrolls at its point; a key held carries its modifier onto a pointer's
+/// events and its own release carries none; a key pressed again repeats; text and a composition
+/// are input-method rows; a cancel ends a contact; a release of a button that is up makes no
+/// row; a second pointer of a kind is its kind's additional one; and a sequence that would end
+/// past the event timeline from its start is refused.
+///
+/// Fails if a row is made for input the window would not see, if the held state misses a
+/// modifier, a repeat or a role, or if a time past the timeline wraps or saturates.
+#[test]
+fn each_kind_of_input_lowers_into_the_rows_a_platform_delivers() {
+    use flui_protocol::input::{ImeAction, ScrollUnit, WheelAction};
+
+    let cases: Vec<(
+        &str,
+        Vec<InputSource>,
+        EventTime,
+        Result<Vec<&str>, LoweringError>,
+    )> = vec![
+        (
+            "a touch tap",
+            vec![source(
+                "finger",
+                PointerDevice::Touch,
+                vec![to(10.0, 20.0, 0), down(), up()],
+            )],
+            EventTime::from_nanos(0),
+            Ok(vec![
+                "16 frame",
+                "16 down touch Primary (10, 20)",
+                "16 frame",
+                "16 up touch (10, 20)",
+                "16 frame",
+            ]),
+        ),
+        (
+            "a pen press with its pressure",
+            vec![source(
+                "pen",
+                PointerDevice::Pen,
+                vec![
+                    to(5.0, 5.0, 0),
+                    PointerAction::Down {
+                        button: PointerButton::Primary,
+                        pressure: Some(0.5),
+                    },
+                    up(),
+                ],
+            )],
+            EventTime::from_nanos(0),
+            Ok(vec![
+                "0 move pen (5, 5)",
+                "16 frame",
+                "16 down pen Primary (5, 5) pressure 0.5",
+                "16 frame",
+                "16 up pen (5, 5)",
+                "16 frame",
+            ]),
+        ),
+        (
+            "a wheel scroll",
+            vec![InputSource::Wheel {
+                id: "wheel".to_owned(),
+                actions: vec![WheelAction::Scroll {
+                    at: LogicalPoint::new(30.0, 40.0),
+                    delta_x: 0.0,
+                    delta_y: 120.0,
+                    unit: ScrollUnit::Pixel,
+                }],
+            }],
+            EventTime::from_nanos(0),
+            Ok(vec![
+                "0 scroll mouse (30, 40) by (0, 120) Pixels",
+                "0 frame",
+            ]),
+        ),
+        (
+            "a held key's modifier on a click",
+            vec![
+                keys(vec![
+                    key_down("Shift"),
+                    key_pause(),
+                    key_pause(),
+                    key_up("Shift"),
+                ]),
+                source(
+                    "mouse",
+                    PointerDevice::Mouse,
+                    vec![to(1.0, 2.0, 0), down(), up()],
+                ),
+            ],
+            EventTime::from_nanos(0),
+            Ok(vec![
+                "0 key down Shift +shift",
+                "0 move mouse (1, 2) +shift",
+                "16 frame",
+                "16 down mouse Primary (1, 2) +shift",
+                "16 frame",
+                "16 up mouse (1, 2) +shift",
+                "16 frame",
+                "16 key up Shift",
+                "16 frame",
+            ]),
+        ),
+        (
+            "a key pressed twice",
+            vec![keys(vec![key_down("a"), key_down("a"), key_up("a")])],
+            EventTime::from_nanos(0),
+            Ok(vec![
+                "0 key down a",
+                "0 frame",
+                "0 key repeat a",
+                "0 frame",
+                "0 key up a",
+                "0 frame",
+            ]),
+        ),
+        (
+            "text and a composition",
+            vec![
+                InputSource::Text {
+                    text: "hé".to_owned(),
+                },
+                InputSource::Ime {
+                    actions: vec![
+                        ImeAction::SetComposition {
+                            text: "ni".to_owned(),
+                            cursor: None,
+                            caret_hidden: false,
+                        },
+                        ImeAction::Commit {
+                            text: "你".to_owned(),
+                        },
+                    ],
+                },
+            ],
+            EventTime::from_nanos(0),
+            Ok(vec![
+                "0 ime Commit(\"hé\")",
+                "0 ime Preedit { text: \"ni\", cursor: Some((2, 2)) }",
+                "0 frame",
+                "0 ime Commit(\"你\")",
+                "0 frame",
+            ]),
+        ),
+        (
+            "a cancelled contact",
+            vec![source(
+                "finger",
+                PointerDevice::Touch,
+                vec![to(10.0, 10.0, 0), down(), PointerAction::Cancel],
+            )],
+            EventTime::from_nanos(0),
+            Ok(vec![
+                "16 frame",
+                "16 down touch Primary (10, 10)",
+                "16 frame",
+                "16 cancel touch",
+                "16 frame",
+            ]),
+        ),
+        (
+            "a release of a button that is up",
+            vec![source(
+                "mouse",
+                PointerDevice::Mouse,
+                vec![to(3.0, 4.0, 0), up()],
+            )],
+            EventTime::from_nanos(0),
+            Ok(vec!["0 move mouse (3, 4)", "16 frame", "16 frame"]),
+        ),
+        (
+            "two contacts at once",
+            vec![
+                source(
+                    "left",
+                    PointerDevice::Touch,
+                    vec![to(10.0, 10.0, 0), down(), up()],
+                ),
+                source(
+                    "right",
+                    PointerDevice::Touch,
+                    vec![to(90.0, 10.0, 0), down(), up()],
+                ),
+            ],
+            EventTime::from_nanos(0),
+            Ok(vec![
+                "16 frame",
+                "16 down touch Primary (10, 10)",
+                "16 down touch Additional (90, 10)",
+                "16 frame",
+                "16 up touch (10, 10)",
+                "16 up touch (90, 10)",
+                "16 frame",
+            ]),
+        ),
+        (
+            "a sequence past the end of the event timeline",
+            vec![source("mouse", PointerDevice::Mouse, vec![to(1.0, 1.0, 0)])],
+            EventTime::from_nanos(u64::MAX - 1_000_000),
+            Err(LoweringError::InvalidArgument {
+                reason: "a sequence ends within the event timeline",
+            }),
+        ),
+    ];
+    for (case, sources, start, expected) in cases {
+        let lowered = host_input(&ActionSequence::new(sources), start)
+            .map(|rows| rows.iter().map(row_line).collect::<Vec<String>>());
+        let expected = expected.map(|lines| {
+            lines
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Vec<String>>()
+        });
+        assert_eq!(lowered, expected, "{case}");
+    }
+}

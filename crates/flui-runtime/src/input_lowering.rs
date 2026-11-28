@@ -112,12 +112,16 @@ pub struct TimedHostInput {
 /// Held input has one owner on each path (ADR-0400 §2): on the agent's, the input lease keeps
 /// what a sequence leaves held for the next one. A host with no agent has no lease, so a sequence
 /// that ends holding a pointer's button, a contact or a key is refused here rather than played
-/// with nothing to let it go later.
+/// with nothing to let it go later. For the same reason each sequence starts from nothing held,
+/// a pointer's position included: a pointer goes down where the sequence itself moved it, and one
+/// that goes down before any move of its own is refused, where the lease plays it at the
+/// position an earlier injection left that pointer.
 ///
 /// # Errors
 ///
 /// [`LoweringError::Plan`] for a sequence the plan refuses; [`LoweringError::InvalidArgument`]
-/// for one whose keys, composition or pointers a window cannot deliver as asked;
+/// for one whose keys, composition or pointers a window cannot deliver as asked (a pointer that
+/// goes down before it moves among them), or that does not fit the event timeline from `start`;
 /// [`LoweringError::NotSupported`] for a trackpad source; [`LoweringError::LeftHeld`] for one
 /// that ends holding input. Nothing of a refused sequence is returned.
 ///
@@ -270,7 +274,7 @@ pub(crate) fn lower(sequence: &ActionSequence) -> Result<Script, LoweringError> 
             SourceKind::Keys | SourceKind::Text | SourceKind::Ime => None,
             SourceKind::Trackpad => {
                 return Err(LoweringError::NotSupported {
-                    reason: "this app's windows do not take injected trackpad gestures yet",
+                    reason: "this build does not lower a trackpad gesture into a window's input yet",
                 });
             }
             _ => return Err(unknown_action()),
@@ -616,12 +620,12 @@ impl Held {
             let contact = &mut self.pointers[index];
             if contact.kind != source.kind {
                 return Err(invalid(
-                    "a source keeps the kind of pointer it first injected through its lease",
+                    "a pointer source keeps the kind of pointer it was first used as",
                 ));
             }
             return Ok(contact);
         }
-        let exhausted = || invalid("the window has handed out every injected pointer id");
+        let exhausted = || invalid("every pointer id lowered input hands out is taken");
         let next = pointers.checked_add(1).ok_or_else(exhausted)?;
         let id = INJECTED_POINTERS
             .checked_add(next)
