@@ -19,10 +19,12 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
+use crate::input_lowering::LoweringError;
 use crate::renderer_binding::ViewHitTest;
 use flui_foundation::PresentationId;
 use flui_foundation::panic::FirstPanic;
 use flui_protocol::input::STEP;
+use flui_protocol::method::{self, Method as _};
 use flui_protocol::{
     act::ActOutcome, act::ActionRequest, act::ActionabilityCheck, act::ActionabilityParams,
     act::Effect, act::EffectKind, act::EffectUnit, error::ErrorCode, error::ErrorObject,
@@ -986,6 +988,34 @@ impl From<Ambiguity> for AgentError {
             matched: ambiguity.matched,
             candidates: ambiguity.candidates,
         }
+    }
+}
+
+impl From<LoweringError> for AgentError {
+    /// A refusal of the lowering as the agent answers it: the plan's, and a sequence left
+    /// holding input, as unplayable input in their own words; what the window cannot deliver
+    /// as an invalid argument; what it does not take as not supported by `input.inject`.
+    fn from(error: LoweringError) -> Self {
+        match error {
+            LoweringError::InvalidArgument { reason } => Self::InvalidArgument { reason },
+            LoweringError::NotSupported { reason } => Self::NotSupported {
+                capability: method::InputInject::NAME,
+                reason,
+            },
+            error @ (LoweringError::Plan(_) | LoweringError::LeftHeld { .. }) => {
+                Self::UnplayableInput(error.to_string())
+            }
+        }
+    }
+}
+
+impl LoweringError {
+    /// The protocol's error object the agent of `window` answers this refusal with: the same
+    /// code, message, retry advice and capability, so a host with no agent that refuses a
+    /// sequence reports it as the agent would.
+    #[must_use]
+    pub fn into_error(self, window: WindowId) -> ErrorObject {
+        AgentError::from(self).into_error(window)
     }
 }
 

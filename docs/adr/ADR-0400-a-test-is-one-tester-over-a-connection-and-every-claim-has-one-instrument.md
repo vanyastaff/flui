@@ -392,11 +392,17 @@ queued since the last turn and presents nothing. Geometry read through one `Fram
 presented frame. `Frame::report` is what the frames of the tester's last move of its clock
 (`pump`, `pump_for`, `freeze_at`) did; a step that runs frames otherwise is measured with `measure`.
 
-`Tester<Headless<S>>::perform` plans a sequence with `input::plan` and hands it to the host's input
-path. On `Unobserved` nothing resolves a locator, so a sequence there aims at points taken from a
-typed read, and a target that names a locator is `TestError::NoAgent`; on `Observed` the sequence
-goes to the agent through the connection. A cost scenario therefore drives input, pumps and
-settles with the one vocabulary and no agent in the measured state.
+`Tester<Headless<S>>::perform` plans a sequence with `input::plan` and plays it on the window's own
+input path, lowered by the one function the agent's injection uses
+(`flui_runtime::input_lowering`). On `Observed` the sequence goes to the agent through the
+connection, and the window's input lease keeps what it leaves held (a key, a contact, a pointer's
+position) for the next step. On `Unobserved` nothing resolves a locator, so a sequence there aims
+at points taken from a typed read, and the host delivers the `HostInput` rows it is lowered into
+on its virtual clock, then runs an owner turn. No lease holds input there, so each sequence starts
+with nothing held: one that ends holding a key, a button or a contact is refused before any of it
+plays, as is one whose pointer goes down before a move of its own, each with the error object the
+agent answers a refusal with (`invalid_argument`). A cost scenario therefore drives input, pumps
+and settles with the one vocabulary and no agent in the measured state.
 
 ### §5. Every claim has one instrument
 
@@ -597,8 +603,9 @@ link-time test registry; a testing crate beside `flui-testing`.
   adapter is `CannotVerify`; a mismatch writes a diff and a failed run blesses nothing.
 - A conformance test: one `ActionSequence` per gesture kind, planned once, gives the same routed
   events through the agent's injection, a platform lowering and a conformance row. `flui-driver`'s
-  `gesture_conformance` compares the first two; the conformance row waits for a plan lowered into
-  `HostInput` rows (`docs/gaps.md`).
+  `gesture_conformance` compares the first two. The rows are those
+  `flui_runtime::input_lowering::host_input` lowers a plan into, with the lowering the injection
+  plays; the comparison with them is open (`docs/gaps.md`).
 - One scenario of an example package runs headless in its `#[test]` and on a device in the
   nightly platform lanes through `each::<Device>`.
 - `flui-driver` has no `headless` feature and no edge to `flui-testing`.

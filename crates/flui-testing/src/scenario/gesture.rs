@@ -13,10 +13,16 @@
 //! [`Gesture::try_build`] refuses a pointer press the gesture does not release, and a release
 //! of a press it did not make: a gesture is one whole stroke, and a contact it left down would
 //! stay with the window's input lease into the next step. Keys may stay down, as a modifier held
-//! across steps does; the lease keeps them, and a chord that names a key it holds sends no second
-//! press. A sequence built by hand and sent with `perform` may hold a contact across steps, as
-//! the protocol's `input.inject` does: the lease keeps it until a later sequence lifts it, and its
-//! release at the end of the test cancels it.
+//! across steps does. What happens to held input depends on the depth:
+//!
+//! - With an agent ([`Observed`](super::Observed)), the window's input lease keeps it: a chord
+//!   that names a key it holds sends no second press, and a sequence built by hand and sent with
+//!   `perform` may hold a contact across steps, as the protocol's `input.inject` does, until a
+//!   later sequence lifts it or the end of the test releases it, which cancels it.
+//! - With no agent ([`Unobserved`](super::Unobserved)), nothing keeps it between steps: a
+//!   sequence that ends holding a key, a button or a contact is refused when it is performed,
+//!   with nothing of it played, and each sequence starts with nothing held, so a pointer that goes
+//!   down before a move of its own is refused too. Every [`Pointer`] moves to its point first.
 //!
 //! ```
 //! use std::time::Duration;

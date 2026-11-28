@@ -10,12 +10,14 @@ use flui_foundation::geometry::{Offset, Point, Rect, Size};
 use flui_interaction::pointer::HitTestBehavior;
 use flui_objects::{RenderConstrainedBox, RenderPadding, RenderParagraph};
 use flui_painting::{DrawOp, paint::Paint, styling::Color};
+use flui_protocol::error::{ErrorCode, ErrorObject};
 use flui_protocol::geometry::{LogicalPoint, LogicalRect};
+use flui_protocol::input::ActionSequence;
 use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
 use flui_semantics::SemanticsRole;
 use flui_testing::FrameReport;
 use flui_testing::perf::measure;
-use flui_testing::scenario::gesture::{Gesture, GestureError, Pointer};
+use flui_testing::scenario::gesture::{Gesture, GestureError, Keys, Pointer};
 use flui_testing::scenario::{TestError, TestWindow, Tester, find};
 use flui_testing::widgets::{SharedSignal, lay_out, tight};
 use flui_view::BoxedView;
@@ -251,8 +253,10 @@ fn a_gesture_held_past_the_long_press_delay_is_a_long_press_and_one_held_short_i
 }
 
 /// A gesture refuses a press it leaves down and a release of a press it did not make, so no
-/// contact stays with the window's input lease past the step; a key may stay down. A sequence
-/// the protocol's plan refuses is refused by the builder, before any path plays it.
+/// contact stays with the window's input lease past the step. A key may stay down: the lease
+/// keeps it on a tester with an agent, and a tester without one refuses the gesture when it is
+/// performed. A sequence the protocol's plan refuses is refused by the builder, before any path
+/// plays it.
 #[test]
 fn a_gesture_refuses_an_unpaired_press_or_release() {
     let at = LogicalPoint::new(10.0, 10.0);
@@ -652,4 +656,196 @@ fn an_unobserved_repeating_animation_fails_a_settle_and_freezes_at_an_instant() 
         "the freeze ran the clock to its instant"
     );
     t.finish_unchecked("the repeating animation is the subject of the test");
+}
+
+/// The middle of a default test window, where [`tap_counter`] lies.
+const MIDDLE: LogicalPoint = LogicalPoint::new(400.0, 300.0);
+
+/// A detector in the middle of the window that counts its taps in `taps`.
+fn tap_counter(taps: &Rc<Cell<u32>>) -> impl IntoView + use<> {
+    let taps = Rc::clone(taps);
+    Center::new().child(
+        GestureDetector::new()
+            .on_tap(move |_ctx| taps.set(taps.get() + 1))
+            .behavior(HitTestBehavior::Opaque)
+            .child(SizedBox::new(40.0, 30.0)),
+    )
+}
+
+/// A tester with no agent performs a gesture as host input on its clock: a tap on the detector
+/// taps it once, and the test ends with its checks passing.
+///
+/// Fails if `perform` on a tester with no agent drops the input, or plays it with no frame
+/// between the press and the release.
+#[test]
+fn an_unobserved_tester_performs_a_tap() {
+    let taps = Rc::new(Cell::new(0_u32));
+    let mut t = Tester::mount_unobserved(tap_counter(&taps), TestWindow::default());
+    t.perform(
+        &Gesture::new()
+            .pointer(Pointer::touch(MIDDLE).down().up())
+            .build(),
+    );
+    assert_eq!(taps.get(), 1, "the tap reached the detector once");
+    t.finish();
+}
+
+/// One gesture performed with the window's agent and without it gives the same taps: two taps
+/// a pause apart, and a stroke past the tap slop that taps nothing, played through the agent's
+/// injection and through the host's rows, which one lowering makes.
+///
+/// Fails if either depth drops a tick, plays a pause as nothing, or counts the stroke as a tap.
+#[test]
+fn a_gesture_taps_alike_with_and_without_an_agent() {
+    let gesture = || {
+        Gesture::new()
+            .pointer(
+                Pointer::touch(MIDDLE)
+                    .down()
+                    .up()
+                    .hold(Duration::from_millis(400))
+                    .down()
+                    .up()
+                    .hold(Duration::from_millis(400))
+                    .down()
+                    .move_by(0.0, 60.0, Duration::from_millis(64))
+                    .up(),
+            )
+            .build()
+    };
+    let observed = Rc::new(Cell::new(0_u32));
+    let mut t = Tester::mount(tap_counter(&observed));
+    t.perform(&gesture());
+    t.finish();
+    let unobserved = Rc::new(Cell::new(0_u32));
+    let mut t = Tester::mount_unobserved(tap_counter(&unobserved), TestWindow::default());
+    t.perform(&gesture());
+    t.finish();
+    assert_eq!(
+        [observed.get(), unobserved.get()],
+        [2, 2],
+        "the agent's injection and the host's rows tap alike"
+    );
+}
+
+/// The window's answer a refusal carries: the error object of a [`TestError::Agent`].
+fn answer_of(error: &TestError) -> ErrorObject {
+    let TestError::Agent { error: answer, .. } = error else {
+        panic!("a refusal is the window's answer: {error}");
+    };
+    (**answer).clone()
+}
+
+/// The error a tester with no agent answers a sequence it refuses with, and how many taps the
+/// window heard.
+fn refused_unobserved(sequence: &ActionSequence) -> (ErrorObject, u32) {
+    let taps = Rc::new(Cell::new(0_u32));
+    let mut t = Tester::mount_unobserved(tap_counter(&taps), TestWindow::default());
+    let error = t
+        .try_perform(sequence)
+        .expect_err("the sequence is refused");
+    let answer = answer_of(&error);
+    drop(error);
+    t.finish();
+    (answer, taps.get())
+}
+
+/// A tester with no agent has no input lease, so a gesture that ends holding a key is refused
+/// with nothing of it played; a key the window cannot deliver and a trackpad gesture are refused
+/// as the agent refuses them. Each refusal is the window's answer, with its code, its message,
+/// its retry advice and, for what the window does not take, the capability that does not.
+///
+/// Fails if a held key is played with nothing left to release it, if a refused gesture plays
+/// its tap, or if a refusal maps to another code, message, retry or capability.
+#[test]
+fn an_unobserved_gesture_left_holding_a_key_is_refused() {
+    use flui_protocol::error::Retry;
+    use flui_protocol::input::{InputSource, TrackpadAction};
+
+    let held = Gesture::new()
+        .pointer(Pointer::touch(MIDDLE).down().up())
+        .keys(Keys::new().down("a"))
+        .build();
+    let unknown_key = Gesture::new()
+        .keys(Keys::new().down("NoSuchKey").up("NoSuchKey"))
+        .build();
+    let pinch = ActionSequence::new(vec![InputSource::Trackpad {
+        id: "pad".to_owned(),
+        actions: vec![
+            TrackpadAction::Begin { at: MIDDLE },
+            TrackpadAction::Pinch { scale: 1.5 },
+            TrackpadAction::End,
+        ],
+    }]);
+    let cases = [
+        (
+            "a key left down",
+            held,
+            ErrorCode::InvalidArgument,
+            "the sequence ends holding 0 pointer(s) and 1 key(s), and a host with no input lease \
+             keeps nothing that lets them go",
+            None,
+        ),
+        (
+            "a key the window does not know",
+            unknown_key,
+            ErrorCode::InvalidArgument,
+            "a key is a W3C key name (`Enter`) or the text it types (`a`)",
+            None,
+        ),
+        (
+            "a trackpad gesture",
+            pinch,
+            ErrorCode::NotSupported,
+            "this build does not lower a trackpad gesture into a window's input yet",
+            Some("input.inject"),
+        ),
+    ];
+    for (case, sequence, code, message, capability) in cases {
+        let (refused, taps) = refused_unobserved(&sequence);
+        assert_eq!(
+            (
+                refused.code,
+                refused.message.as_str(),
+                refused.retry,
+                refused.capability.as_deref()
+            ),
+            (code, message, Retry::Never, capability),
+            "{case}"
+        );
+        assert_eq!(taps, 0, "{case}: nothing of a refused gesture is played");
+    }
+}
+
+/// A tester with no agent plays a gesture's hold as time on its clock: a press held past the
+/// long-press delay is a long press, and one released before it is not.
+///
+/// Fails if the host plays the rows of a sequence at one instant, so that a hold takes no time.
+#[test]
+fn an_unobserved_gesture_held_past_the_long_press_delay_is_a_long_press() {
+    let fired = Rc::new(Cell::new(0_u32));
+    let counted = Rc::clone(&fired);
+    let mut t = Tester::mount_unobserved(
+        Center::new().child(
+            GestureDetector::new()
+                .on_long_press(move |_ctx| counted.set(counted.get() + 1))
+                .behavior(HitTestBehavior::Opaque)
+                .child(SizedBox::new(40.0, 30.0)),
+        ),
+        TestWindow::default(),
+    );
+    let press = |hold| {
+        Gesture::new()
+            .pointer(Pointer::touch(MIDDLE).down().hold(hold).up())
+            .build()
+    };
+    t.perform(&press(Duration::from_millis(300)));
+    assert_eq!(
+        fired.get(),
+        0,
+        "a press released at 300 ms is no long press"
+    );
+    t.perform(&press(Duration::from_millis(550)));
+    assert_eq!(fired.get(), 1, "a press held for 550 ms is a long press");
+    t.finish();
 }

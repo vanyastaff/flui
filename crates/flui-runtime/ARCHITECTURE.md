@@ -1128,11 +1128,21 @@ Pinned by
 
 **Injected input.** `input.inject` and `input.release` reach the owner through an input lease
 (`AgentWindow::input_lease`; the call carries its `LeaseId`) and are refused `invalid_argument`
-without one (ADR-0288 §9). `agent_input.rs` plans the sequence once with
-`flui_protocol::input::plan`, the one planner the driver's OS lane plays too, whose bounds and
-refusals are the protocol's, and lowers the plan into the events this window takes (`lower`, which
-refuses the whole sequence, adding only what the window cannot deliver: a key that is no W3C name
-nor text, a composition caret outside its text, a trackpad gesture); it queues the lowered script
+without one (ADR-0288 §9). The sequence is planned once with `flui_protocol::input::plan`, the
+one planner the driver's OS lane plays too, whose bounds and refusals are the protocol's, and
+lowered by `input_lowering` into the events a window takes (`input_lowering::lower`, which refuses
+the whole sequence, adding only what the window cannot deliver: a key that is no W3C name nor
+text, a composition caret outside its text, a trackpad gesture). The same module holds the held
+input that steps each lowered input into the `PlatformInput` a platform would deliver
+(`Held::step`), and its one other player: `input_lowering::host_input` plays a sequence whole,
+from a fresh held state, into `HostInput` rows (each input at its tick's start plus its offset,
+a `Frame` at each tick's end, the agent's pointer ids and device), and refuses a sequence that
+ends holding a pointer or a key (`LoweringError::LeftHeld`), since only a lease keeps held input
+between sequences (for the same reason a pointer that goes down before a move of its own in the
+sequence is refused, where the lease would press it where an earlier sequence left it);
+`flui-testing`'s tester with no agent plays those rows. `agent_input.rs`
+keeps what only a lease does with held input (its release, the mark an act takes as it starts,
+the let-go of what the act pressed since) and the queue; it queues the lowered script
 on the presentation (`agent_input`, at most 64 jobs holding at most twice the plan's
 `MAX_INPUTS` planned inputs together, then `InputQueueFull`, `busy`). The frame that plays a
 job is asked for before the job is queued: the wake reaches the platform, user code, and one that
@@ -1154,7 +1164,8 @@ through the lease is answered `LeaseReleased` (`gone`). The last tick parks the 
 reading (`ReadingOwed`), so it is answered once a frame has passed since that input, with
 `observed`, the window's journal entries its ticks made. A failure part of the way answers
 `InputPartial`, the failure's code with a `partial` effect counting ticks. A window that closes
-answers its queued input `gone`. Pinned by `tests/contracts/agent_input.rs` and `agent_service.rs`.
+answers its queued input `gone`. Pinned by `tests/contracts/agent_input.rs`, `agent_service.rs` and
+`input_lowering.rs`.
 
 **Gestures.** The agent answers every `element.*` gesture on the synthetic and semantic paths
 (ADR-0400 §2; `agent_gesture.rs`, `agent_scroll.rs` for `scroll_until`), and refuses the `os`

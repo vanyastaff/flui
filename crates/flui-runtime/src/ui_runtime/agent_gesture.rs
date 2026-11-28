@@ -45,8 +45,9 @@ use super::agent::{
     self, AgentError, IssuedHandles, ReplySender, Served, record_issued_outcome, send_reply,
 };
 use super::agent_held::{Attempt, AttemptContext, HeldAct, Holding};
-use super::agent_input::{self, Injecting, Script};
+use super::agent_input::{self, Injecting};
 use super::agent_serve::{Answer, Serve, ServeContext};
+use crate::input_lowering::Script;
 use crate::presentation::PresentationState;
 
 /// What a gesture aims at, as the call named it.

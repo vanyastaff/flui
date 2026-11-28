@@ -19,6 +19,9 @@
 //! - [`dev_agent`]: the host half of the development-agent seam — the hooks
 //!   an event loop owns, attached when it starts, handed each window with
 //!   content, detached when it ends, each contained (ADR-0095 §3, ADR-0288 §7);
+//! - [`input_lowering`]: an action sequence lowered into the input a window takes, once for the
+//!   agent's injection and for the [`HostInput`] rows a host with no agent delivers
+//!   (ADR-0400 §2);
 //! - [`ui_runtime`]: `UiRuntime`, the owner-affine UI runtime — the presentations it
 //!   hosts, their frame transaction, input routing, lifecycle and command
 //!   inbox;
@@ -71,6 +74,7 @@ pub mod frame_failure;
 pub mod frame_rate_demand;
 mod held_input;
 mod host_input;
+pub mod input_lowering;
 mod input_record;
 mod input_tap;
 mod lifecycle_state;

@@ -274,14 +274,18 @@ Its frame driver is `HeadlessHost`, which pumps a
   (`measure_unobserved_matches_pump_report`); `Frame::report` reads the
   frames of the tester's last move of its clock (`pump`, `pump_for`,
   `freeze_at`).
-- **A gesture is a plan the agent plays.** `scenario::gesture::Gesture`
+- **A gesture is a plan each depth plays.** `scenario::gesture::Gesture`
   builds the protocol's `ActionSequence` and checks it with
   `flui_protocol::input::plan`, the check every player makes; it refuses a
   pointer press it does not release and a release it did not press, and lets
-  keys stay down (`a_gesture_refuses_an_unpaired_press_or_release`).
-  `Tester::perform` sends it through the lease as one `input.inject`, so a
-  `hold` is a pause on the test's clock
-  (`a_gesture_held_past_the_long_press_delay_is_a_long_press_and_one_held_short_is_not`).
+  keys stay down (`a_gesture_refuses_an_unpaired_press_or_release`). On
+  `Observed`, `Tester::perform` sends it through the window's input lease as
+  one `input.inject`, and the lease keeps what it leaves held, a key or a
+  pointer's position, for the next step. On `Unobserved` the host plays it as
+  host input (below), and a sequence that ends holding input is refused. On
+  both a `hold` is a pause on the test's clock
+  (`a_gesture_held_past_the_long_press_delay_is_a_long_press_and_one_held_short_is_not`,
+  `an_unobserved_gesture_held_past_the_long_press_delay_is_a_long_press`).
 - **A tester with no agent is not a connection.** `Headless<Unobserved>`
   (`Tester::mount_unobserved`) attaches no agent and takes no lease, so it
   implements the sealed `scenario::Target`, which the tester's end and
@@ -293,9 +297,20 @@ Its frame driver is `HeadlessHost`, which pumps a
   runs no audit (nothing reads its semantics), unmounts and checks the ledger
   and what was left behind
   (`an_unobserved_end_settles_reads_the_ledger_and_names_what_is_left_behind`).
-  It has no `perform`: the one player of a plan into window events is the
-  agent's, and the host-side lowering into `HostInput` rows is not built
-  (`docs/gaps.md`).
+  Its `perform` goes through the sealed trait's `perform` too: the host plays
+  the `HostInput` rows `flui_runtime::input_lowering::host_input` lowers the
+  sequence into from its clock now (`HeadlessHost::play`: the clock advanced
+  to each row, a platform row dispatched, a frame row pumped), then runs an
+  owner turn, as an act on the agent's path ends. The lowering is the one the
+  agent's injection plays, so a gesture taps alike on both depths
+  (`a_gesture_taps_alike_with_and_without_an_agent`). The host has no lease and
+  the tester keeps no record of held input, so a sequence that ends holding a
+  key or a pointer is refused, with the error object the agent answers a
+  refusal with (`an_unobserved_gesture_left_holding_a_key_is_refused`). Each
+  sequence also starts with nothing held, a pointer's position included: a
+  pointer that goes down before a move of its own is refused, where the lease
+  plays it at the position an earlier step left it. A `Gesture` always moves a
+  pointer to its point first, so only a sequence built by hand meets this.
 - **A headless root is the root a runner attaches.** `HeadlessHost::attach`
   and `attach_to` pass the view through `flui_widgets::app_root`, the one
   function `flui-app`'s runners call, before the UI runtime adds its scopes,
