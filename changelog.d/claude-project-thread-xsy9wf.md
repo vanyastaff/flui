@@ -98,6 +98,17 @@
   manifest as JSON, `{"path", "layout", "revision"}`, with a new revision for each staged build
   (`flui_hot_reload::WorkerManifest`). A worker loaded without a manifest has no version and is
   not reassembled, and `WorkerReloadDriver::loaded_version` reads the version of the loaded image.
+- **`flui-cli`**: `flui run` of a host/worker project places each edit by the shape of the worker
+  crate (ADR-0393 §2): an edit to function bodies alone reloads the worker in the running host,
+  and one that changes an item outside them (a field, a signature, the body of a `const fn` or
+  an `async fn`, an item declared in a body) replaces the host process, as an edit to the types
+  crate does. That edit used to reload the worker, with nothing guarding the elements an older
+  worker had built. An edit is placed by the whole worker crate once its build succeeds, so a
+  change whose build failed, in either crate, still takes its tier with the build after it. The
+  old host now runs until the new build succeeds, so a build error leaves its window on screen,
+  except after `R` and, on Windows, after an edit the build may relink the host for (one outside
+  the worker crate, or any edit of a host built without a `reload_feature`), which stop it first.
+  The reason is printed with the step.
 
 ### Removed
 
