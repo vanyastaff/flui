@@ -6,7 +6,7 @@
   check running beside it, five one-line edits of the counter rebuilt in a median 1.64 s
   (1.61–1.72 s) instead of 1.94 s (1.61–2.10 s); with no check, 1.49 s.
 
-- **`flui-cli`**: a debug `flui run` of a desktop application on Linux or macOS shows each
+- **`flui-cli`**: a debug `flui run` of a desktop application shows each
   rebuild over the app's windows: a chip while it builds, and a panel of the compiler's errors
   with their `file:line:column` while the last build failed. The banner takes no input, and every
   compiler message still reaches the terminal as cargo writes it. `--no-build-overlay` turns it
@@ -72,21 +72,23 @@
   500 ms (`timing::ARTIFACT_POLL`, `timing::WATCHER_POLL`), so a rebuilt worker is picked up up
   to half a second sooner. An artifact that failed to load is opened again once it changes, or
   after a second, not on every read.
-- **`flui-cli`**: a save in `flui run`, and `r`, rebuild while the application keeps running and
-  replace it only with a build that succeeded. A compile error leaves the previous build on
-  screen instead of closing the window for the length of the build. Windows, which cannot
-  overwrite a running executable, still stops the application first, and `R` still stops,
-  rebuilds and starts.
+- **`flui-cli`**: in `flui run` of a desktop application, a save, `r` and `R` rebuild while the
+  application keeps running and replace it only with a build that succeeded, on every desktop. A
+  compile error leaves the previous build on screen instead of closing the window for the length
+  of the build. The application runs from a copy of its executable staged under
+  `target/<profile>/flui-run/`, named by its content (a hard link on Linux and macOS), so a build
+  never writes the file it runs, which Windows refuses (ADR-0393 §2); the build overlay now shows
+  on Windows too.
 - **`flui-cli`**: `flui run --json`'s `run.reload` event is the report `flui_reload` answers
   with, `{"outcome": {"applied": {"tier": …}} | "unchanged" | {"failed": {"diagnostics": […], "omitted": n}},
   "elapsed_ms": …}`, for every reload whatever started it, in place of `{"kind": …, "ok": …}`.
 - **`flui-cli`**: `flui run` of a desktop application starts the executable its build wrote, with
   the library path `cargo run` sets (not its `CARGO_*` variables, `[env]` or runner), instead of
   running `cargo run`, which checked the sources again and could start a build nobody reported.
-  A rebuild that produced the build the app already runs leaves the app running, so a save and a
-  `flui_reload` of the same edit restart it once (not on Windows, which stops the app before
-  each build). The reload's outcome is `"unchanged"` (protocol 0.34, which refuses older
-  clients), and the `r` key reads "Rebuild, and restart if it changed".
+  A rebuild of the content the app already runs leaves the app running, so a save and a
+  `flui_reload` of the same edit restart it once, and so does an edit of a comment alone. The
+  reload's outcome is `"unchanged"` (protocol 0.34, which refuses older clients), and the `r` key
+  reads "Rebuild, and restart if it changed".
 - **`flui-view`**: a development reload hook reports the version of the code it loaded,
   `ReloadEvent::Loaded(CodeVersion)` with a `LayoutEpoch` and a `Revision`, in place of
   `ReloadEvent::Patched` (ADR-0393 §3). `DevReloadHook` gains `applied`, which the host calls

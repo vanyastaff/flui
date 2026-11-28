@@ -21,18 +21,10 @@ pub(crate) struct BuildMessages {
     /// The compiler's errors.
     pub(crate) errors: Diagnostics,
     /// The executable the build wrote, when it selected one (`--bin`, `--example`).
-    pub(crate) executable: Option<Executable>,
+    pub(crate) executable: Option<PathBuf>,
     /// The directories the build scripts link native libraries from, as cargo states them
     /// (`native=…`, `dependency=…` or a bare path).
     pub(crate) linked_paths: Vec<PathBuf>,
-}
-
-/// An executable a build wrote.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Executable {
-    pub(crate) path: PathBuf,
-    /// Cargo did not build it again: it is the executable the previous build wrote.
-    pub(crate) fresh: bool,
 }
 
 /// Reads cargo's messages from `messages` to their end, writing each compiler message's rendered
@@ -56,10 +48,7 @@ pub(crate) fn read(messages: impl BufRead, terminal: &mut impl Write) -> io::Res
             }
             Message::CompilerArtifact(artifact) => {
                 if let Some(path) = artifact.executable {
-                    read.executable = Some(Executable {
-                        path: path.into_std_path_buf(),
-                        fresh: artifact.fresh,
-                    });
+                    read.executable = Some(path.into_std_path_buf());
                 }
             }
             Message::BuildScriptExecuted(script) => read.linked_paths.extend(
@@ -196,7 +185,7 @@ mod tests {
         assert!(terminal.contains("   Compiling app v0.1.0\n"), "{terminal}");
     }
 
-    /// The executable is the one the build selected, with whether cargo built it again, and a
+    /// The executable is the one the build selected, whether cargo built it again or not, and a
     /// build script's link directories are kept as cargo states them.
     #[test]
     fn the_built_executable_and_the_link_directories_are_read() {
@@ -234,10 +223,8 @@ mod tests {
             let read = read(lines.as_bytes(), &mut Vec::new()).expect("read");
             assert_eq!(
                 read.executable,
-                Some(Executable {
-                    path: PathBuf::from("/app/target/debug/app"),
-                    fresh
-                })
+                Some(PathBuf::from("/app/target/debug/app")),
+                "built again or not"
             );
             assert_eq!(
                 read.linked_paths,

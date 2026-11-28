@@ -44,6 +44,7 @@ use std::time::{Duration, Instant};
 mod placement;
 mod process_restart;
 mod shape;
+mod staged;
 
 use process_restart::ProcessRestart;
 
@@ -103,12 +104,9 @@ pub(crate) fn execute(
         return super::ios::run(udid, release, profile.as_deref());
     }
 
-    // The overlay is the agent's, which a build keeps only with debug assertions: `dev`'s. Windows
-    // stops the app before it rebuilds, so no window would take a report.
-    let build_overlay = build_overlay
-        && !cfg!(windows)
-        && !release
-        && profile.as_deref().is_none_or(|profile| profile == "dev");
+    // The overlay is the agent's, which a build keeps only with debug assertions: `dev`'s.
+    let build_overlay =
+        build_overlay && !release && profile.as_deref().is_none_or(|profile| profile == "dev");
     let result = run_session(
         project,
         &target,
@@ -898,7 +896,7 @@ mod env {
 enum HotKey {
     /// `r`: apply the cheapest reload the strategy offers.
     Reload,
-    /// `R`: stop the app, rebuild everything, start again.
+    /// `R`: rebuild everything and start the app again from that build.
     Restart,
     /// `c`: clear the terminal.
     Clear,
@@ -956,6 +954,13 @@ trait ReloadStrategy {
     /// The cheapest reload (`r`). Defaults to a change with no paths.
     fn reload(&mut self, child: &mut Option<AppChild>) -> CliResult<Reloaded> {
         self.on_change(&[], child)
+    }
+    /// `R` and a client's restart: build, then start the app again from that build. The
+    /// default stops the app first; a strategy whose app runs from a staged copy builds first,
+    /// so a build error leaves the app running (ADR-0393 §2).
+    fn restart(&mut self, child: &mut Option<AppChild>) -> CliResult<Reloaded> {
+        stop_and_report(child);
+        self.build_and_spawn(child)
     }
     /// What `r` does, for the legend.
     fn reload_label(&self) -> &'static str;
@@ -1080,10 +1085,9 @@ fn drive(
     }
 }
 
-/// `R`: stop the app, then build and start it again.
+/// `R`: build, and start the app again from that build.
 fn restart(strategy: &mut dyn ReloadStrategy, child: &mut Option<AppChild>) -> CliResult<Reloaded> {
-    stop_and_report(child);
-    let reloaded = strategy.build_and_spawn(child)?;
+    let reloaded = strategy.restart(child)?;
     if matches!(reloaded, Reloaded::Failed(_)) {
         ui::warning("Build failed — fix errors and save to retry")?;
     }
@@ -1158,7 +1162,7 @@ fn print_key_legend(strategy: &dyn ReloadStrategy) -> CliResult<()> {
     ui::note(
         "Keys",
         format!(
-            "{}  {}\n{}  restart (stop, rebuild all, start)\n{}  clear screen\n{}  this help\n{}  quit (Ctrl-C also stops the app)",
+            "{}  {}\n{}  restart (rebuild all, then start again)\n{}  clear screen\n{}  this help\n{}  quit (Ctrl-C also stops the app)",
             style("r").bold(),
             strategy.reload_label().to_ascii_lowercase(),
             style("R").bold(),
