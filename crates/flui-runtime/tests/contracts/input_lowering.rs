@@ -308,7 +308,7 @@ fn row_line(row: &TimedHostInput) -> String {
                 KeyState::Down(KeyPress::First) => "down",
                 KeyState::Down(KeyPress::AutoRepeat) => "repeat",
                 KeyState::Up => "up",
-                _ => "other",
+                KeyState::Down(KeyPress::Unpaired) => "unpaired",
             };
             let name = match &key.key {
                 Key::Named(named) => named.as_str().to_owned(),
@@ -349,6 +349,15 @@ fn key_up(key: &str) -> KeyAction {
     }
 }
 
+/// One case of the table: its name, its sources, where it starts, and the rows it lowers into or
+/// its refusal.
+type Case = (
+    &'static str,
+    Vec<InputSource>,
+    EventTime,
+    Result<Vec<&'static str>, LoweringError>,
+);
+
 fn key_pause() -> KeyAction {
     KeyAction::Pause { duration_ms: 0 }
 }
@@ -367,12 +376,7 @@ fn key_pause() -> KeyAction {
 fn each_kind_of_input_lowers_into_the_rows_a_platform_delivers() {
     use flui_protocol::input::{ImeAction, ScrollUnit, WheelAction};
 
-    let cases: Vec<(
-        &str,
-        Vec<InputSource>,
-        EventTime,
-        Result<Vec<&str>, LoweringError>,
-    )> = vec![
+    let cases: Vec<Case> = vec![
         (
             "a touch tap",
             vec![source(
