@@ -1066,6 +1066,17 @@ fn a_restart_runs_the_entry_the_image_exports() {
     run.join().expect("the run ends");
 }
 
+/// ADR-0394 §1: the image's entry called with no hand-over open runs nothing,
+/// where the entry's `run` would start a second loop.
+fn an_images_entry_outside_a_hand_over_runs_nothing() {
+    let before = image::IMAGE_LIVES.created();
+    image::flui_image_entry();
+    assert_eq!(
+        image::IMAGE_LIVES.created(),
+        before,
+        "no application started"
+    );
+}
 /// ADR-0394 §2: the adopter table the image exports is this image's own, so
 /// it holds an adopter for a view type the image's code declares.
 fn the_image_exports_its_own_adopter_table() {
@@ -1094,6 +1105,10 @@ fn runner_restart() {
             (
                 "the_image_exports_its_own_adopter_table",
                 the_image_exports_its_own_adopter_table,
+            ),
+            (
+                "an_images_entry_outside_a_hand_over_runs_nothing",
+                an_images_entry_outside_a_hand_over_runs_nothing,
             ),
             (
                 "a_failed_install_into_the_kept_window_fails_the_restart",

@@ -87,9 +87,11 @@ Proposed option: 3.
   cfg is evaluated in `flui-app` alone. `flui_image_entry` runs the author's function for the
   loader, and `flui_image_adopters` returns the image's adopter table (§2). The entry's
   `Application::run` hands the application to the loop's hand-over (ADR-0393 §4 step 2), which
-  the launcher opens for the first image as a restart opens it. A failure the author's function
-  returns is logged, except the refusal of the application it handed over, which the restart
-  reports as its own failure.
+  the launcher opens for the first image as a restart opens it; with no hand-over open the entry
+  runs nothing, since `run` would start a second loop. A failure the author's function returns
+  is logged, except the refusal of the application it handed over, which the restart reports as
+  its own failure. The exports are `#[unsafe(no_mangle)]` under `#[allow(unsafe_code)]`, so
+  under the cfg a crate that forbids `unsafe_code` refuses them, as it refuses §2's entries.
 - The entry runs when the application is composed: at the start and at each restart (ADR-0393
   §4), where `DevReloadHook::run_entry` runs the entry of the image now loaded. It does not run
   on a reassemble.
@@ -324,7 +326,7 @@ Each decision and what holds it. "Two images" is a fixture crate built twice, th
 | Decision | Held by |
 |---|---|
 | §1 the entry runs at the start and at a restart only | two images: `a_reassemble_does_not_run_the_entry`, `a_restart_runs_the_entry_of_the_image_now_loaded` |
-| §1 the image's exports, within one image | `flui-app`: `a_restart_runs_the_entry_the_image_exports`, `the_image_exports_its_own_adopter_table` |
+| §1 the image's exports, within one image | `flui-app`: `a_restart_runs_the_entry_the_image_exports`, `the_image_exports_its_own_adopter_table`, `an_images_entry_outside_a_hand_over_runs_nothing` |
 | §1 an image that cannot be mapped | `flui-hot-reload`: `an_unmappable_image_is_reported_and_nothing_reloads` |
 | §2 `adopt` | `flui-view`: `an_adopted_element_keeps_its_state_and_its_allocation`, `an_element_of_another_type_is_handed_back` |
 | §2 the reassemble adopts by type, within one image | `flui-view`: `a_reassemble_adopts_each_element_behind_by_its_type` |

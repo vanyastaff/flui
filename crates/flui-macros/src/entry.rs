@@ -70,7 +70,7 @@ pub(crate) fn expand(args: TokenStream, item: TokenStream) -> syn::Result<TokenS
 
         // The image's entry and adopter table, which a development loader
         // resolves by name; a build without the reload cfg writes neither
-        // (ADR-0394 §2).
+        // (ADR-0394 §1).
         #app::__entry::image_exports!(#name);
 
         /// The entry Android's `NativeActivity` calls once it has loaded this

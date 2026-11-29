@@ -54,6 +54,10 @@ pub(crate) fn is_open() -> bool {
 }
 
 /// Whether the open hand-over refused the application its entry handed it.
+#[cfg(all(
+    any(flui_dev_reload, feature = "testing"),
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 pub(crate) fn is_refused() -> bool {
     with_hand_over(|hand_over| matches!(hand_over, EntrySlot::Refused(_))).unwrap_or(false)
 }

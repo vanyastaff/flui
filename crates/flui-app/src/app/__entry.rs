@@ -11,6 +11,14 @@
 //! application with. `android` hands that `AndroidApp` to the run on this
 //! thread and calls the application's entry function, whose
 //! [`Application::run`](crate::Application::run) takes it.
+//!
+//! Under `cfg(flui_dev_reload)`, which `flui run` passes to a development
+//! build, or with this crate's `testing` feature, on Linux, macOS and Windows,
+//! the attribute also writes the two symbols a development loader resolves in
+//! the application's image ([`image_exports!`](crate::__image_exports)): its
+//! entry, which `image` runs inside a restart's hand-over, and its adopter
+//! table (ADR-0394 §1). Their `#[allow(unsafe_code)]` is refused by a crate
+//! that forbids `unsafe_code`.
 
 /// The value the system starts an Android application with.
 #[cfg(target_os = "android")]
@@ -181,20 +189,29 @@ pub fn android<R: EntryOutcome>(app: AndroidApp, entry: fn() -> R) {
 pub fn check<R: EntryOutcome>(_entry: fn() -> R) {}
 
 /// The body of the `flui_image_entry` a development image exports
-/// ([`image_exports!`](crate::__image_exports)): a restart runs it with its
-/// hand-over open (ADR-0393 §4), so the application's
-/// [`Application::run`](crate::Application::run) hands its application over
-/// and returns. A failure the entry returns is logged, unless it is the
-/// refusal of the application it handed over, which the restart reports as
-/// its own failure.
+/// ([`image_exports!`](crate::__image_exports)): a restart, or the launcher for
+/// the first image, runs it with its hand-over open (ADR-0393 §4), so the
+/// application's [`Application::run`](crate::Application::run) hands its
+/// application over and returns. Called with no hand-over open, it runs
+/// nothing, since `run` would start a second loop inside the loader.
+///
+/// A failure the entry returns is logged, unless it is the refusal of the
+/// application it handed over, which the restart reports as its own failure.
 #[cfg(all(
     any(flui_dev_reload, feature = "testing"),
     any(target_os = "linux", target_os = "macos", windows)
 ))]
 pub fn image<R: EntryOutcome>(entry: fn() -> R) {
+    use crate::app::hot_reload::hand_over;
+    if !hand_over::is_open() {
+        tracing::error!(
+            "an image's entry was called with no restart's hand-over open; it runs nothing"
+        );
+        return;
+    }
     let outcome = entry();
     if let Some(error) = outcome.failure()
-        && !crate::app::hot_reload::hand_over::is_refused()
+        && !hand_over::is_refused()
     {
         tracing::error!(%error, "the application's entry failed during a restart");
     }
@@ -208,7 +225,7 @@ pub fn image<R: EntryOutcome>(entry: fn() -> R) {
 pub use flui_view::{__adopter_table as adopter_table, dev_reload::AdopterEntry};
 
 /// The two symbols a development loader resolves in an application's image
-/// (ADR-0394 §2): `flui_image_entry`, which runs the `#[flui::main]` function
+/// (ADR-0394 §1): `flui_image_entry`, which runs the `#[flui::main]` function
 /// `$entry` for a restart, and `flui_image_adopters`, the image's adopter
 /// table. Written only by a build with `cfg(flui_dev_reload)` (or this
 /// crate's `testing`), on the hosts that load images: a release image exports
@@ -224,7 +241,7 @@ macro_rules! __image_exports {
         /// Run the application's entry for a development restart.
         #[allow(
             unsafe_code,
-            reason = "ADR-0394 §2: a symbol the development loader resolves by name"
+            reason = "ADR-0394 §1: a symbol the development loader resolves by name"
         )]
         #[unsafe(no_mangle)]
         pub extern "Rust" fn flui_image_entry() {
@@ -234,7 +251,7 @@ macro_rules! __image_exports {
         /// The adopter table of this image.
         #[allow(
             unsafe_code,
-            reason = "ADR-0394 §2: a symbol the development loader resolves by name"
+            reason = "ADR-0394 §1: a symbol the development loader resolves by name"
         )]
         #[unsafe(no_mangle)]
         pub extern "Rust" fn flui_image_adopters() -> &'static [$crate::__entry::AdopterEntry] {
