@@ -1,0 +1,38 @@
+error[E0599]: the method `settle` exists for mutable reference `&mut flui_testing::scenario::Tester<C>`, but its trait bounds were not satisfied
+  --> tests/scenario_ui/settle_on_a_connection.rs:10:22
+   |
+10 |     let _settled = t.settle();
+   |                      ^^^^^^
+   |
+   = note: the following trait bounds were not satisfied:
+           `C: VirtualClock`
+help: consider restricting the type parameter to satisfy the trait bound
+   |
+ 9 | fn settles<C: Connection>(t: &mut Tester<C>) where C: VirtualClock {
+   |                                              +++++++++++++++++++++
+
+error[E0599]: the method `try_settle` exists for mutable reference `&mut flui_testing::scenario::Tester<C>`, but its trait bounds were not satisfied
+  --> tests/scenario_ui/settle_on_a_connection.rs:11:20
+   |
+11 |     let _tried = t.try_settle();
+   |                    ^^^^^^^^^^
+   |
+   = note: the following trait bounds were not satisfied:
+           `C: VirtualClock`
+help: consider restricting the type parameter to satisfy the trait bound
+   |
+ 9 | fn settles<C: Connection>(t: &mut Tester<C>) where C: VirtualClock {
+   |                                              +++++++++++++++++++++
+
+error[E0599]: the method `freeze_at` exists for mutable reference `&mut flui_testing::scenario::Tester<C>`, but its trait bounds were not satisfied
+  --> tests/scenario_ui/settle_on_a_connection.rs:12:21
+   |
+12 |     let _frozen = t.freeze_at(Duration::ZERO);
+   |                     ^^^^^^^^^ method cannot be called on `&mut flui_testing::scenario::Tester<C>` due to unsatisfied trait bounds
+   |
+   = note: the following trait bounds were not satisfied:
+           `C: VirtualClock`
+help: consider restricting the type parameter to satisfy the trait bound
+   |
+ 9 | fn settles<C: Connection>(t: &mut Tester<C>) where C: VirtualClock {
+   |                                              +++++++++++++++++++++
