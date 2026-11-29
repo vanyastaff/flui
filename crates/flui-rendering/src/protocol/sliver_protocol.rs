@@ -32,7 +32,13 @@ use crate::{
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SliverProtocol;
 
-impl sealed::Sealed for SliverProtocol {}
+impl sealed::Sealed for SliverProtocol {
+    fn entry_mut(
+        node: &mut crate::storage::RenderNode,
+    ) -> Option<&mut crate::storage::RenderEntry<Self>> {
+        node.as_sliver_mut()
+    }
+}
 
 impl Protocol for SliverProtocol {
     type Constraints = SliverConstraints;

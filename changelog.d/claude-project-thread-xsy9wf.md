@@ -97,6 +97,11 @@
 
 ### Changed
 
+- **`flui-view`**, **`flui-rendering`**: the adopt of a render view's element (`impl_render_view!`,
+  `impl_stateful_render_view!`) moves its render object behind the adopting image's vtable too,
+  through the new `PipelineOwner::rebox_render_object`, and marks it for layout and paint; one
+  whose size or alignment changed is left as it was and the adopt is refused (ADR-0394 §2).
+
 - **`flui-view`**: the build owner keeps the `ImageCode` a reassemble to a version was lent until
   the next one, and adopts into it each element an update or a `GlobalKey` retake finds behind,
   by the new view when that view is the image's (`View::code_address`) and else by its type, and

@@ -44,6 +44,12 @@ pub trait Adoptable: ElementBase + Sized + sealed::Sealed {
     /// The element, stored as its family is.
     #[doc(hidden)]
     fn into_kind(self: Box<Self>) -> ElementKind;
+
+    /// Move what the element owns outside its allocation behind this image's vtables too: a
+    /// render view's render object. `false` when one could not be moved (its size or alignment
+    /// changed), which leaves it as it was.
+    #[doc(hidden)]
+    fn adopt_parts(&self) -> bool;
 }
 
 mod sealed {
@@ -55,7 +61,9 @@ mod sealed {
 ///
 /// An element of another type is [`Adoption::NotThis`]; one of `E`'s `TypeId` whose size or
 /// alignment, as the vtable it arrives with states them, is not `E`'s here is
-/// [`Adoption::Refused`]. Both are handed back untouched.
+/// [`Adoption::Refused`]. Both are handed back untouched. A render view's element moves its
+/// render object in the render tree too; when that object's size or alignment changed, the
+/// element is moved but [`Adoption::Refused`], and its render object stays as it was.
 #[must_use]
 pub fn adopt<E: Adoptable>(element: ElementKind) -> Adoption {
     let base = element.element();
@@ -67,19 +75,41 @@ pub fn adopt<E: Adoptable>(element: ElementKind) -> Adoption {
         return Adoption::Refused(element);
     }
     let erased: Box<dyn Any> = element.into_boxed();
-    match erased.downcast::<E>() {
-        Ok(element) => Adoption::Adopted(element.into_kind()),
-        Err(_) => unreachable!("BUG: the TypeId was compared above"),
+    let Ok(element) = erased.downcast::<E>() else {
+        unreachable!("BUG: the TypeId was compared above")
+    };
+    if element.adopt_parts() {
+        Adoption::Adopted(element.into_kind())
+    } else {
+        Adoption::Refused(element.into_kind())
+    }
+}
+
+/// Moves the render object `render_id` names behind the vtable this image compiled for `R`
+/// (`PipelineOwner::rebox_render_object`); an element mounted with no pipeline owns none.
+fn rebox_render_object<P, R>(
+    render_id: Option<flui_foundation::RenderId>,
+    pipeline: Option<&flui_rendering::pipeline::PipelineCell>,
+) -> bool
+where
+    P: flui_rendering::protocol::Protocol,
+    R: flui_rendering::traits::RenderObject<P>,
+{
+    match (render_id, pipeline) {
+        (Some(id), Some(pipeline)) => {
+            pipeline.with_mut(|pipeline| pipeline.rebox_render_object::<P, R>(id))
+        }
+        _ => true,
     }
 }
 
 /// One `Adoptable` impl per element type a view family mounts, stored as
 /// `ElementKind::$variant` behind the family's sub-trait, with the bounds of the family's
-/// `ElementKind` constructor.
+/// `ElementKind` constructor, and the body of its `adopt_parts`.
 macro_rules! adoptable {
     ($(
         $family:ident: Element<V, $arity:ident, $behavior:ty>
-            => $variant:ident($base:ident);
+            => $variant:ident($base:ident) |$element:ident| $parts:expr;
     )*) => {$(
         impl<V> sealed::Sealed for Element<V, $arity, $behavior>
         where
@@ -98,20 +128,38 @@ macro_rules! adoptable {
             fn into_kind(self: Box<Self>) -> ElementKind {
                 ElementKind::$variant(self)
             }
+
+            fn adopt_parts(&self) -> bool {
+                let $element = self;
+                $parts
+            }
         }
     )*};
 }
 
 adoptable! {
-    StatelessView: Element<V, Single, StatelessBehavior> => Stateless(StatelessElementBase);
-    StatefulView: Element<V, Single, StatefulBehavior<V>> => Stateful(StatefulElementBase);
-    AnimatedView: Element<V, Single, AnimatedBehavior<V>> => Stateful(StatefulElementBase);
-    ProxyView: Element<V, Single, ProxyBehavior> => Proxy(ProxyElementBase);
-    ParentDataView: Element<V, Single, ParentDataBehavior> => Proxy(ProxyElementBase);
-    InheritedView: Element<V, Single, InheritedBehavior<V>> => Inherited(InheritedElementBase);
-    RenderView: Element<V, Variable, RenderBehavior<V>> => RenderVariable(RenderElementBase);
+    StatelessView: Element<V, Single, StatelessBehavior> => Stateless(StatelessElementBase)
+        |_element| true;
+    StatefulView: Element<V, Single, StatefulBehavior<V>> => Stateful(StatefulElementBase)
+        |_element| true;
+    AnimatedView: Element<V, Single, AnimatedBehavior<V>> => Stateful(StatefulElementBase)
+        |_element| true;
+    ProxyView: Element<V, Single, ProxyBehavior> => Proxy(ProxyElementBase) |_element| true;
+    ParentDataView: Element<V, Single, ParentDataBehavior> => Proxy(ProxyElementBase)
+        |_element| true;
+    InheritedView: Element<V, Single, InheritedBehavior<V>> => Inherited(InheritedElementBase)
+        |_element| true;
+    RenderView: Element<V, Variable, RenderBehavior<V>> => RenderVariable(RenderElementBase)
+        |element| rebox_render_object::<V::Protocol, V::RenderObject>(
+            ElementBehavior::render_id(element.behavior()),
+            element.core().pipeline_owner(),
+        );
     StatefulRenderView: Element<V, Variable, StatefulRenderBehavior<V>>
-        => RenderVariable(RenderElementBase);
+        => RenderVariable(RenderElementBase)
+        |element| rebox_render_object::<V::Protocol, V::RenderObject>(
+            ElementBehavior::render_id(element.behavior()),
+            element.core().pipeline_owner(),
+        );
 }
 
 /// `View::adopt_element` for a view type that mounts `$element`, which the derives and the

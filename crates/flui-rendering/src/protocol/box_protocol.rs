@@ -81,7 +81,13 @@ impl<P: ParentData + Default> ChildState<P> {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct BoxProtocol;
 
-impl sealed::Sealed for BoxProtocol {}
+impl sealed::Sealed for BoxProtocol {
+    fn entry_mut(
+        node: &mut crate::storage::RenderNode,
+    ) -> Option<&mut crate::storage::RenderEntry<Self>> {
+        node.as_box_mut()
+    }
+}
 
 impl Protocol for BoxProtocol {
     type Constraints = BoxConstraints;
