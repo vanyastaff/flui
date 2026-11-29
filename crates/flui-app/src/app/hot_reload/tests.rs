@@ -295,6 +295,7 @@ fn a_reassemble_asks_the_hook_for_the_code_of_its_version() {
 /// the revision it reassembled to and reports the view types behind, the restart is due to the
 /// newest version loaded when it runs, and it carries its own reason, which a raise after it does
 /// not take.
+#[cfg(not(target_os = "ios"))]
 fn a_refused_adopt_raises_the_reassemble_to_a_restart() {
     let hook = Scripted::default();
     let reload = installed(&hook);
@@ -381,6 +382,7 @@ fn a_refused_adopt_raises_the_reassemble_to_a_restart() {
 
 /// An element the tree finds behind after the reassemble, in a reassemble the UI runtime ran on
 /// its own command, raises at the next frame boundary when its adopt is refused (ADR-0394 §2).
+#[cfg(not(target_os = "ios"))]
 fn a_refusal_after_a_reassemble_raises_at_the_next_boundary() {
     let hook = Scripted::default();
     let reload = installed(&hook);
@@ -595,6 +597,7 @@ fn a_version_reported_twice_changes_nothing() {
     assert_eq!(hook.applied(), [], "and nothing is reported back");
 }
 
+#[cfg(not(target_os = "ios"))]
 fn a_changed_layout_is_a_due_restart_and_nothing_reassembles() {
     let hook = Scripted::default();
     let reload = installed(&hook);
@@ -661,6 +664,7 @@ fn a_changed_layout_is_a_due_restart_and_nothing_reassembles() {
     assert_eq!(reload.take_restart_due().map(|due| due.version), None);
 }
 
+#[cfg(not(target_os = "ios"))]
 fn each_reassembled_runtime_and_each_restart_is_reported_once() {
     let hook = Scripted::default();
     let reload = installed(&hook);
@@ -899,9 +903,11 @@ fn a_panicking_attach_leaves_the_loop_without_reload() {
 }
 
 /// A development agent that records what the loop told it of each reload.
+#[cfg(not(target_os = "ios"))]
 #[derive(Clone, Default)]
 struct Agent(Arc<Mutex<Vec<Applied>>>);
 
+#[cfg(not(target_os = "ios"))]
 impl flui_view::dev_agent::DevAgentHook for Agent {
     fn attach(&mut self) -> bool {
         true
@@ -925,6 +931,7 @@ impl flui_view::dev_agent::DevAgentHook for Agent {
 /// Every outcome the loop gives its reload hook reaches the loop's development agents too, in
 /// the same order, each once: a reassemble per UI runtime, a restart and a failed one. A hook
 /// that panics in `applied` leaves the agents told.
+#[cfg(not(target_os = "ios"))]
 fn each_outcome_reaches_the_loops_dev_agents_as_the_hook_has_it() {
     let agent = Agent::default();
     crate::app::runner::start_dev_agents(&AppConfig::new().dev_agent(agent.clone()));
@@ -990,14 +997,6 @@ fn dev_reload_hook_matrix() {
                 a_reassemble_asks_the_hook_for_the_code_of_its_version as fn(),
             ),
             (
-                "a_refused_adopt_raises_the_reassemble_to_a_restart",
-                a_refused_adopt_raises_the_reassemble_to_a_restart as fn(),
-            ),
-            (
-                "a_refusal_after_a_reassemble_raises_at_the_next_boundary",
-                a_refusal_after_a_reassemble_raises_at_the_next_boundary as fn(),
-            ),
-            (
                 "without_a_hook_the_frame_is_unchanged",
                 without_a_hook_the_frame_is_unchanged as fn(),
             ),
@@ -1024,14 +1023,6 @@ fn dev_reload_hook_matrix() {
             (
                 "a_version_reported_twice_changes_nothing",
                 a_version_reported_twice_changes_nothing as fn(),
-            ),
-            (
-                "a_changed_layout_is_a_due_restart_and_nothing_reassembles",
-                a_changed_layout_is_a_due_restart_and_nothing_reassembles as fn(),
-            ),
-            (
-                "each_reassembled_runtime_and_each_restart_is_reported_once",
-                each_reassembled_runtime_and_each_restart_is_reported_once as fn(),
             ),
             (
                 "a_rebuild_the_loaded_code_asks_for_reassembles_without_a_report",
@@ -1064,6 +1055,33 @@ fn dev_reload_hook_matrix() {
             (
                 "a_panicking_attach_leaves_the_loop_without_reload",
                 a_panicking_attach_leaves_the_loop_without_reload as fn(),
+            ),
+        ],
+    );
+}
+
+/// The rows that restart in the process, which the iOS host does not run yet (ADR-0393 §4).
+#[cfg(not(target_os = "ios"))]
+#[test]
+fn dev_reload_restart_matrix() {
+    crate::table_test::run_table(
+        "dev_reload_restart_matrix",
+        &[
+            (
+                "a_refused_adopt_raises_the_reassemble_to_a_restart",
+                a_refused_adopt_raises_the_reassemble_to_a_restart as fn(),
+            ),
+            (
+                "a_refusal_after_a_reassemble_raises_at_the_next_boundary",
+                a_refusal_after_a_reassemble_raises_at_the_next_boundary as fn(),
+            ),
+            (
+                "a_changed_layout_is_a_due_restart_and_nothing_reassembles",
+                a_changed_layout_is_a_due_restart_and_nothing_reassembles as fn(),
+            ),
+            (
+                "each_reassembled_runtime_and_each_restart_is_reported_once",
+                each_reassembled_runtime_and_each_restart_is_reported_once as fn(),
             ),
             (
                 "each_outcome_reaches_the_loops_dev_agents_as_the_hook_has_it",
