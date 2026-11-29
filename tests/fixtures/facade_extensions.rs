@@ -890,7 +890,7 @@ impl ViewState<LifecycleProbe> for LifecycleProbeState {
 #[test]
 #[expect(
     deprecated,
-    reason = "ADR-0400: moves to Tester; the scenario tester has no window control yet (docs/gaps.md)"
+    reason = "ADR-0400: moves to Tester; the scenario tester has no window close yet (docs/gaps.md)"
 )]
 fn presentation_lifecycle_subscription_runs_through_the_facade() {
     use flui::testing::Tester;

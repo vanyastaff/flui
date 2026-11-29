@@ -12,13 +12,10 @@
     reason = "a panic from `unwrap` is the test failure report (docs/PANIC-POLICY.md)"
 )]
 
-use crate::common;
-
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
-use common::{lay_out, loose};
 use flui_cupertino::{
     CupertinoColors, CupertinoTextThemeData, CupertinoTheme, CupertinoThemeData,
     ResolvedCupertinoTextTheme, ResolvedCupertinoTheme,
@@ -193,8 +190,6 @@ fn mount_and_capture(root_builder: impl FnOnce(PrimaryColorCapture) -> BoxedView
 /// falls back to system blue without one; an authored primary keeps its own.
 /// Goes through the runtime's preference delivery, not an authored
 /// `MediaQuery`. Red-check: resolve an unset primary to system blue always.
-///
-/// Stays on the widget harness: the tester has no write of the system preferences.
 pub fn an_unset_primary_follows_the_system_accent() {
     use flui_sdk::platform::{SrgbColor, SystemPreferences};
 
@@ -208,24 +203,26 @@ pub fn an_unset_primary_follows_the_system_accent() {
         let captured: Arc<Mutex<Option<Color>>> = Arc::new(Mutex::new(None));
         let mut theme = CupertinoThemeData::default();
         theme.primary_color = authored.map(Into::into);
-        let mut laid = lay_out(
+        let mut t = Tester::mount_unobserved(
             CupertinoTheme::new(
                 theme,
                 PrimaryColorCapture {
                     captured: Arc::clone(&captured),
                 },
             ),
-            loose(100.0),
+            TestWindow::default(),
         );
         let primary = || captured.lock().unwrap().expect("the capture built");
         let without_accent = authored.unwrap_or(SYSTEM_BLUE);
         assert_eq!(primary(), without_accent, "no accent");
-        laid.set_system_preferences(accented.clone());
-        laid.pump();
+        t.platform().set_system_preferences(accented.clone());
+        t.pump();
         assert_eq!(primary(), with_accent, "{authored:?}");
-        laid.set_system_preferences(SystemPreferences::default());
-        laid.pump();
+        t.platform()
+            .set_system_preferences(SystemPreferences::default());
+        t.pump();
         assert_eq!(primary(), without_accent, "the accent withdrawn");
+        t.finish();
     }
 }
 
@@ -274,20 +271,23 @@ fn resolved(theme: CupertinoThemeData) -> ResolvedCupertinoTheme {
 
 /// The resolved theme of `theme` on the headless (light) platform, once the
 /// host reports `accent`.
-///
-/// Stays on the widget harness: the tester has no write of the system preferences.
 fn resolved_under_accent(theme: CupertinoThemeData, accent: Color) -> ResolvedCupertinoTheme {
     use flui_sdk::platform::{SrgbColor, SystemPreferences};
 
     let capture = ThemeCapture::new();
-    let mut laid = lay_out(CupertinoTheme::new(theme, capture.clone()), loose(100.0));
+    let mut t = Tester::mount_unobserved(
+        CupertinoTheme::new(theme, capture.clone()),
+        TestWindow::default(),
+    );
     let [red, green, blue, alpha] = accent.to_rgba8();
-    laid.set_system_preferences(
+    t.platform().set_system_preferences(
         SystemPreferences::default()
             .with_accent_color(Some(SrgbColor::from_rgba8(red, green, blue, alpha))),
     );
-    laid.pump();
-    (*capture.last()).clone()
+    t.pump();
+    let resolved = (*capture.last()).clone();
+    t.finish();
+    resolved
 }
 
 fn brightness_forced(brightness: Brightness) -> CupertinoThemeData {
