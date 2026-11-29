@@ -199,6 +199,11 @@ flui-protocol = { workspace = true, features = ["serde", "schemars", "testing"] 
 flui-platform = { workspace = true }
 flui-view = { workspace = true }
 flui-widgets = { workspace = true }
+# The conformance rows a plan lowers into (`input_lowering::host_input`), played on a headless
+# host and read back from its input tap, as the window's journal reads a routed event
+# (`PointerEventExt`).
+flui-runtime = { workspace = true }
+flui-interaction = { workspace = true }
 tempfile = { workspace = true }
 # The Chrome lane's tests: the screenshots its stand-in browser answers with, and the ChromeDriver
 # archive its stand-in Chrome for Testing serves.
