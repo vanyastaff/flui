@@ -742,8 +742,8 @@ family's element (`Memo`, `FutureBuilder`, `FormField`, `Router`) writes `__adop
 itself, since its element is compiled in the image of its type arguments, and `BoxedView`
 adopts as the view it boxes. An element type of this crate's own (`LayoutBuilderElement`, the
 root, an error view's) is in the development dylib, never in an image, so it is never behind;
-`SliverAdaptorElement<R>` over an application's `R` has no `Adoptable` impl and stays behind
-until a restart.
+`SliverAdaptorElement<R>` and `PersistentHeaderElement<R>` over an application's `R` have no
+`Adoptable` impl and stay behind until a restart.
 
 ### The development-reload hook lives here, not in the runtime
 

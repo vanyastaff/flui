@@ -15,12 +15,12 @@ use flui_view::element::{ElementKind, StatefulBehavior, StatefulElement, Statele
 use flui_view::prelude::*;
 use flui_view::reload::{Adoption, adopt};
 use flui_view::{
-    AnimatedView, BoxedView, ElementBase, InheritedView, LifecycleContext, ParentDataView,
+    AnimatedView, BoxedView, ElementBase, InheritedView, LifecycleContext, Memo, ParentDataView,
     ProxyView, RenderObjectContext, RenderView, RenderViewState, StatefulRenderView, View, ViewExt,
     ViewState,
 };
 
-#[derive(Clone, StatelessView)]
+#[derive(Clone, PartialEq, StatelessView)]
 struct Label;
 
 impl StatelessView for Label {
@@ -237,7 +237,7 @@ fn address(element: &ElementKind) -> *const () {
 #[test]
 fn each_way_to_implement_view_adopts_its_own_element() {
     let child = || Leaf.boxed();
-    let rows: [(&str, Rc<dyn View>, bool); 11] = [
+    let rows: [(&str, Rc<dyn View>, bool); 12] = [
         ("derive(StatelessView)", Rc::new(Label), true),
         (
             "derive(StatelessView) of a generic type",
@@ -245,6 +245,11 @@ fn each_way_to_implement_view_adopts_its_own_element() {
             true,
         ),
         ("a BoxedView, as its view", Rc::new(Label.boxed()), true),
+        (
+            "a generic framework view written by hand (Memo)",
+            Rc::new(Memo::new(Label)),
+            true,
+        ),
         ("derive(StatefulView)", Rc::new(Counter { start: 0 }), true),
         (
             "impl_inherited_view!",
