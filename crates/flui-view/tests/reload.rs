@@ -767,3 +767,155 @@ fn an_adopted_render_views_element_moves_its_render_object() {
         );
     }
 }
+
+/// A render view with one child, for a parent-data view under a render parent.
+#[derive(Clone)]
+struct Frame {
+    child: BoxedView,
+}
+
+impl RenderView for Frame {
+    type Protocol = BoxProtocol;
+    type RenderObject = RenderSizedBox;
+
+    fn create_render_object(&self, _ctx: &RenderObjectContext<'_>) -> RenderSizedBox {
+        RenderSizedBox::shrink()
+    }
+
+    fn update_render_object(
+        &self,
+        _ctx: &RenderObjectContext<'_>,
+        _render_object: &mut RenderSizedBox,
+    ) -> RenderUpdateImpact {
+        RenderUpdateImpact::NONE
+    }
+
+    fn has_children(&self) -> bool {
+        true
+    }
+
+    fn visit_child_views(&self, visitor: &mut dyn FnMut(&BoxedView)) {
+        visitor(&self.child);
+    }
+}
+
+flui_view::impl_render_view!(Frame);
+
+/// The adopt of a parent-data view's element moves the parent data it wrote on its render
+/// child too: the same allocation, put back behind the adopting image's vtable, and the render
+/// parent that reads it is marked for layout. Both ways an element is adopted do: by its type in
+/// the reassemble's pass, and by its parent's view when the parent updates it after the pass.
+#[test]
+fn an_adopted_parent_data_views_element_moves_the_parent_data_it_wrote() {
+    for by_type in [true, false] {
+        adopt_a_parent_data_views_element(by_type);
+    }
+}
+
+fn adopt_a_parent_data_views_element(by_type: bool) {
+    let binding = WidgetsBinding::new();
+    binding.set_pipeline_owner(flui_rendering::pipeline::PipelineCell::new(
+        flui_rendering::pipeline::PipelineOwner::new(
+            flui_rendering::TextContextHandle::standalone(),
+        ),
+    ));
+    let root = Frame {
+        child: Placed {
+            child: Leaf.boxed(),
+        }
+        .boxed(),
+    };
+    binding
+        .attach_root_widget(&root.boxed())
+        .expect("a fresh binding attaches");
+    binding.draw_frame();
+    let pipeline = binding
+        .pipeline_owner()
+        .expect("the binding has a pipeline");
+    pipeline.with_mut(|owner| {
+        owner.set_root_constraints(Some(flui_rendering::constraints::BoxConstraints::tight(
+            flui_foundation::geometry::Size::new(100.0, 100.0),
+        )));
+        flui_rendering::testing::SceneHost::new()
+            .run_frame(owner)
+            .expect("the frame lays the tree out");
+    });
+    let render_of = |view: &str| {
+        binding
+            .with_element_tree(|tree| {
+                tree.iter_nodes()
+                    .map(|(_, node)| node.element())
+                    .find(|element| element.view_type_name() == view)
+                    .and_then(ElementBase::render_id)
+            })
+            .expect("the view's render object")
+    };
+    let (frame, leaf) = (
+        render_of(std::any::type_name::<Frame>()),
+        render_of(std::any::type_name::<Leaf>()),
+    );
+    let read = || {
+        pipeline.with(|owner| {
+            let tree = owner.render_tree();
+            let parent_data = tree
+                .get(leaf)
+                .and_then(|node| node.parent_data())
+                .expect("the leaf's parent data");
+            (
+                std::ptr::from_ref(parent_data).cast::<()>(),
+                tree.get(frame).expect("the frame's node").needs_layout(),
+            )
+        })
+    };
+    let (before, dirty) = read();
+    assert!(!dirty, "laid out by the frame");
+    let behind = binding
+        .with_element_tree(|tree| {
+            tree.iter_nodes()
+                .map(|(_, node)| node.element())
+                .find(|element| element.view_type_name() == std::any::type_name::<Placed>())
+                .map(ElementBase::code_address)
+        })
+        .expect("the parent-data view's element");
+
+    let image: Rc<dyn ImageCode> = if by_type {
+        Rc::new(OneAdopter {
+            behind,
+            view: std::any::type_name::<Placed>(),
+            adopter: Adopter::new(|element| {
+                Placed {
+                    child: Leaf.boxed(),
+                }
+                .adopt_element(element)
+            }),
+        })
+    } else {
+        Rc::new(NoAdopters {
+            behind: vec![behind],
+        })
+    };
+
+    let pass = binding.perform_reassemble(ReassembleImage::Lent(image));
+    assert_eq!(
+        binding.take_adoptions(),
+        pass,
+        "the owner's copy of the reassemble is the pass's"
+    );
+    binding.draw_frame();
+    let after_the_pass = binding.take_adoptions();
+    assert!(
+        after_the_pass.behind().is_empty(),
+        "{:?}",
+        after_the_pass.behind()
+    );
+
+    if by_type {
+        assert!(pass.behind().is_empty(), "{:?}", pass.behind());
+    }
+    let (after, dirty) = read();
+    assert_eq!(after, before, "the same allocation (by type: {by_type})");
+    assert!(
+        dirty,
+        "the render parent that reads it is marked for layout (by type: {by_type})"
+    );
+}

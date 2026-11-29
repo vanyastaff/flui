@@ -2,6 +2,8 @@
 
 use flui_foundation::RenderId;
 
+use crate::parent_data::ParentData;
+
 use super::PipelineOwner;
 
 impl PipelineOwner {
@@ -99,5 +101,39 @@ impl PipelineOwner {
             );
         }
         moved
+    }
+
+    /// Moves the parent data of the node at `id` behind the vtable this image compiled for `T`,
+    /// for the adopt of the parent-data view's element that wrote it (ADR-0394 §2), and marks
+    /// the node's render parent, which reads it, for layout.
+    ///
+    /// Returns whether it moved: `false` when `id` is stale, has no parent data, or holds
+    /// another type or one of `T`'s `TypeId` whose size or alignment differs from `T`'s here, in
+    /// which case nothing changed. No code of the parent data runs.
+    #[must_use]
+    pub fn rebox_parent_data<T: ParentData>(&mut self, id: RenderId) -> bool {
+        let Some(node) = self.render_tree.get_mut(id) else {
+            return false;
+        };
+        let fits = node.parent_data().is_some_and(|parent_data| {
+            let erased: &dyn std::any::Any = parent_data;
+            erased.is::<T>()
+                && size_of_val(parent_data) == size_of::<T>()
+                && align_of_val(parent_data) == align_of::<T>()
+        });
+        if !fits {
+            return false;
+        }
+        let erased: Box<dyn std::any::Any> = node
+            .take_parent_data()
+            .expect("BUG: the parent data was read above");
+        let Ok(parent_data) = erased.downcast::<T>() else {
+            unreachable!("BUG: the TypeId was compared above")
+        };
+        node.set_parent_data(parent_data);
+        if let Some(parent) = self.render_tree.parent(id) {
+            self.apply_render_update_impact(parent, crate::RenderUpdateImpact::LAYOUT);
+        }
+        true
     }
 }

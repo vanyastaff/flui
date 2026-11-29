@@ -625,6 +625,27 @@ where
         flui_rendering::RenderUpdateImpact::NONE
     }
 
+    /// Move the parent data this behavior wrote on its render child `child` behind the vtable of
+    /// its element's image (ADR-0394 §2); `true` for a behavior that writes none.
+    #[cfg(any(flui_dev_reload, feature = "testing"))]
+    #[doc(hidden)]
+    fn rebox_child_parent_data(
+        &self,
+        _core: &ElementCore<V, A>,
+        _pipeline: &mut flui_rendering::pipeline::PipelineOwner,
+        _child: flui_foundation::RenderId,
+    ) -> bool {
+        true
+    }
+
+    /// The layout of the parent data this behavior writes, in this image; `None` for a behavior
+    /// that writes none.
+    #[cfg(any(flui_dev_reload, feature = "testing"))]
+    #[doc(hidden)]
+    fn parent_data_layout(&self) -> Option<std::alloc::Layout> {
+        None
+    }
+
     /// [`TypeId`] of the parent-data storage this element
     /// contributes, if it is a [`ParentDataView`](crate::view::ParentDataView).
     ///
@@ -914,6 +935,21 @@ where
             )
         });
         core.view().apply_parent_data(typed)
+    }
+
+    #[cfg(any(flui_dev_reload, feature = "testing"))]
+    fn rebox_child_parent_data(
+        &self,
+        _core: &ElementCore<V, A>,
+        pipeline: &mut flui_rendering::pipeline::PipelineOwner,
+        child: flui_foundation::RenderId,
+    ) -> bool {
+        pipeline.rebox_parent_data::<V::ParentData>(child)
+    }
+
+    #[cfg(any(flui_dev_reload, feature = "testing"))]
+    fn parent_data_layout(&self) -> Option<std::alloc::Layout> {
+        Some(std::alloc::Layout::new::<V::ParentData>())
     }
 
     fn parent_data_type_id(&self, _core: &ElementCore<V, A>) -> Option<std::any::TypeId> {

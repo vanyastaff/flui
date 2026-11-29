@@ -423,7 +423,7 @@ impl ElementTree {
             #[cfg(any(flui_dev_reload, feature = "testing"))]
             if let Some(image) = &owner.kept_image.image {
                 // A refused one mounts with the code that matches its memory.
-                let _refused = super::adoption::adopt_node(
+                let _adopted = super::adoption::adopt_node(
                     &mut self.nodes[slab_index],
                     &**image,
                     None,

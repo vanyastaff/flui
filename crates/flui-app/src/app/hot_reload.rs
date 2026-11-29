@@ -39,8 +39,14 @@ use flui_foundation::UiRuntimeId;
 use flui_view::dev_reload::DevReloadHook;
 #[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
 use flui_view::dev_reload::ReloadWake;
+#[cfg(all(
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+use flui_view::dev_reload::Unapplied;
 #[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
-use flui_view::dev_reload::{CodeVersion, ReloadOutcome, RestartFailure, Unapplied};
+use flui_view::dev_reload::{CodeVersion, ReloadOutcome, RestartFailure};
 use parking_lot::Mutex;
 
 #[cfg(not(target_arch = "wasm32"))]
