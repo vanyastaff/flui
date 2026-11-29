@@ -110,9 +110,11 @@
   change whose build failed, in either crate, still takes its tier with the build after it. The
   old host now runs until the new build succeeds, so a build error leaves its window on screen,
   on `R` and on Windows too: the host runs from a staged copy of its executable, started as
-  `flui run` starts a desktop application, instead of by `cargo run`. The reason is printed with
+  `flui run` starts a desktop application, with the library path `cargo run` sets but not its
+  `CARGO_*` variables, `[env]` or runner, instead of by `cargo run`. The reason is printed with
   the step, and a failed build reports the compiler's errors in `run.reload` and to
-  `flui_reload`, where it reported none.
+  `flui_reload`, where it reported none. A host package of several binaries runs its `default-run`,
+  as `cargo run` does, and one without it is refused.
 
 ### Removed
 

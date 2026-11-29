@@ -17,6 +17,16 @@ pub(super) struct BuiltExecutable {
     pub(super) linked_paths: Vec<PathBuf>,
 }
 
+/// Which executable a build answers, as `cargo run` chooses it.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Executable<'a> {
+    /// The one the command selected (`--bin`, `--example`).
+    Selected,
+    /// The binary of the package named so, of the several packages the command built: its only
+    /// binary, or the one its manifest names `default-run`.
+    OfPackage(&'a str),
+}
+
 /// The command that starts `program`, a copy of `built`'s executable, with the library path
 /// `cargo run` would set for that executable.
 pub(super) fn command(
@@ -42,7 +52,10 @@ pub(super) fn command(
 /// Cargo writes its messages as JSON, which the run reads for the errors it shows in the app
 /// and for the executable it starts, and each message's text is written to stderr as cargo
 /// would have written it: in colour on a terminal that takes it.
-pub(super) fn build(mut cmd: Command) -> Result<Option<BuiltExecutable>, Diagnostics> {
+pub(super) fn build(
+    mut cmd: Command,
+    executable: Executable<'_>,
+) -> Result<Option<BuiltExecutable>, Diagnostics> {
     // Cargo's own colour switch decides, then the terminal and `NO_COLOR`.
     let colour = match std::env::var("CARGO_TERM_COLOR").as_deref() {
         Ok("always") => true,
@@ -83,17 +96,87 @@ pub(super) fn build(mut cmd: Command) -> Result<Option<BuiltExecutable>, Diagnos
     }
     let status = cargo.wait();
     match (messages, status) {
-        (Ok(messages), Ok(status)) if status.success() => match messages.executable {
-            Some(path) => Ok(Some(BuiltExecutable {
-                path,
-                linked_paths: messages.linked_paths,
-            })),
-            None => Ok(None),
-        },
+        (Ok(messages), Ok(status)) if status.success() => {
+            match choose(messages.executables, executable) {
+                Ok(Some(path)) => Ok(Some(BuiltExecutable {
+                    path,
+                    linked_paths: messages.linked_paths,
+                })),
+                Ok(None) => Ok(None),
+                Err(why) => failed(why),
+            }
+        }
         (Ok(messages), Ok(_)) => Err(messages.errors),
         (Err(e), _) => failed(format!("failed to read cargo build's messages: {e}")),
         (_, Err(e)) => failed(format!("failed to wait for cargo build: {e}")),
     }
+}
+
+/// The executable of `built` that `executable` names, as `cargo run` would choose it; an error
+/// says why none can be, as `cargo run` refuses a package of several binaries none of which is
+/// its `default-run`.
+fn choose(
+    built: Vec<cargo_messages::BuiltBinary>,
+    executable: Executable<'_>,
+) -> Result<Option<PathBuf>, String> {
+    let package = match executable {
+        Executable::Selected => return Ok(built.into_iter().last().map(|binary| binary.path)),
+        Executable::OfPackage(package) => package,
+    };
+    let mut default_run = None;
+    let mut candidates = Vec::new();
+    for binary in built {
+        let read = read_package(&binary.manifest_path)?;
+        if read.name == package {
+            default_run = read.default_run;
+            candidates.push(binary);
+        }
+    }
+    if let [only] = candidates.as_slice() {
+        return Ok(Some(only.path.clone()));
+    }
+    if candidates.is_empty() {
+        return Ok(None);
+    }
+    let Some(default_run) = default_run else {
+        return Err(format!(
+            "package `{package}` has several binaries: name the one to run with `default-run` \
+             in its Cargo.toml"
+        ));
+    };
+    candidates
+        .into_iter()
+        .find(|binary| binary.name == default_run)
+        .map(|binary| Some(binary.path))
+        .ok_or_else(|| {
+            format!("package `{package}` built no binary named `{default_run}`, its `default-run`")
+        })
+}
+
+/// The `[package]` fields of a manifest that choose its binary.
+struct PackageFields {
+    name: String,
+    default_run: Option<String>,
+}
+
+fn read_package(manifest: &Path) -> Result<PackageFields, String> {
+    let text = std::fs::read_to_string(manifest)
+        .map_err(|e| format!("failed to read {}: {e}", manifest.display()))?;
+    let table = text
+        .parse::<toml::Table>()
+        .map_err(|e| format!("failed to parse {}: {e}", manifest.display()))?;
+    let package = table.get("package").and_then(toml::Value::as_table);
+    let field = |name: &str| {
+        package
+            .and_then(|package| package.get(name))
+            .and_then(toml::Value::as_str)
+            .map(str::to_owned)
+    };
+    let name = field("name").ok_or_else(|| format!("{} names no package", manifest.display()))?;
+    Ok(PackageFields {
+        name,
+        default_run: field("default-run"),
+    })
 }
 
 /// The variable the platform's loader searches for dynamic libraries, which `cargo run` sets.
@@ -193,7 +276,8 @@ pub(super) fn toolchain_libraries() -> Option<PathBuf> {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{LIBRARY_PATH_VARIABLE, library_path, profile_output};
+    use super::{Executable, LIBRARY_PATH_VARIABLE, choose, library_path, profile_output};
+    use crate::build::util::cargo_messages::BuiltBinary;
 
     /// The app's library path is `cargo run`'s: the link directories inside the profile's output
     /// first, its `deps` and itself, the toolchain's, then what the run inherited; a directory
@@ -238,6 +322,66 @@ mod tests {
         assert_eq!(
             profile_output(Path::new("/app/target/debug/examples/demo")),
             Some(Path::new("/app/target/debug"))
+        );
+    }
+
+    /// A worker build of two packages starts the host package's binary, as `cargo run -p host`
+    /// would: its only one, whatever order cargo reported the binaries in, or its `default-run`
+    /// among several, and a package of several without one is refused. Fails if the run starts
+    /// the last binary any package built.
+    #[test]
+    fn the_host_package_s_binary_is_the_one_started() {
+        let temp = tempfile::tempdir().expect("fixture dir");
+        let manifest = |package: &str, extra: &str| {
+            let path = temp.path().join(package).join("Cargo.toml");
+            std::fs::create_dir_all(path.parent().expect("a package directory")).expect("dir");
+            std::fs::write(
+                &path,
+                format!("[package]\nname = \"{package}\"\nversion = \"0.1.0\"\n{extra}"),
+            )
+            .expect("manifest");
+            path
+        };
+        let binary = |manifest: &Path, name: &str| BuiltBinary {
+            manifest_path: manifest.to_path_buf(),
+            name: name.to_owned(),
+            path: PathBuf::from("/target/debug").join(name),
+        };
+        let host = manifest("host", "");
+        let worker = manifest("worker", "");
+        let tool = binary(&worker, "tool");
+        let started = choose(
+            vec![binary(&host, "host"), tool.clone()],
+            Executable::OfPackage("host"),
+        );
+        assert_eq!(started, Ok(Some(PathBuf::from("/target/debug/host"))));
+        assert_eq!(
+            choose(vec![tool.clone()], Executable::Selected),
+            Ok(Some(tool.path.clone())),
+            "a selected executable is the one built"
+        );
+        assert_eq!(
+            choose(vec![tool], Executable::OfPackage("host")),
+            Ok(None),
+            "a build of no host binary"
+        );
+
+        let several = manifest("several", "default-run = \"app\"\n");
+        let started = choose(
+            vec![binary(&several, "app"), binary(&several, "helper")],
+            Executable::OfPackage("several"),
+        );
+        assert_eq!(started, Ok(Some(PathBuf::from("/target/debug/app"))));
+        let ambiguous = manifest("ambiguous", "");
+        let refused = choose(
+            vec![binary(&ambiguous, "app"), binary(&ambiguous, "helper")],
+            Executable::OfPackage("ambiguous"),
+        );
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|why| why.contains("default-run")),
+            "{refused:?}"
         );
     }
 }

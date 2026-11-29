@@ -144,45 +144,23 @@ impl ProcessRestart {
         child.is_some() && self.started.as_ref() == Some(&built.staged)
     }
 
-    /// `cargo build` of the application, reported as `run.build.*`, and its executable staged; a
-    /// build that failed answers its compiler errors, and one whose executable could not be
+    /// `cargo build` of the application, reported as `run.build.*` once its executable is staged;
+    /// a build that failed answers its compiler errors, and one whose executable could not be
     /// staged answers none, having said why.
     fn build(&mut self) -> Result<Built, Diagnostics> {
-        let mut outcome = None;
+        let staging = &mut self.staging;
+        let mut outcome = Err(Diagnostics::new());
         timed_build(|| {
-            let built = run_cargo_build(
+            outcome = run_cargo_build(
                 &self.build,
                 self.profile.as_deref(),
                 self.verbose,
                 self.agent.as_ref(),
-            );
-            let ok = built.is_ok();
-            outcome = Some(built);
-            ok
+            )
+            .and_then(|built| stage(staging, built));
+            outcome.is_ok()
         });
-        let built = outcome.unwrap_or_else(|| Err(Diagnostics::new()))?;
-        let output = launch::profile_output(&built.path).unwrap_or_else(|| Path::new("."));
-        match self.stage(&built.path, output) {
-            Ok(staged) => Ok(Built { built, staged }),
-            Err(error) => {
-                let _ = ui::error(format!(
-                    "failed to stage {} for the app to run: {error}",
-                    built.path.display()
-                ));
-                Err(Diagnostics::new())
-            }
-        }
-    }
-
-    /// Stages `executable` in this run's staging directory, which its first build opens under
-    /// the profile's `output`; the run keeps it, so the copy the app runs is never removed while
-    /// the run lives.
-    fn stage(&mut self, executable: &Path, output: &Path) -> std::io::Result<StagedExecutable> {
-        let staging = match self.staging.take() {
-            Some(staging) => staging,
-            None => Staging::open(output)?,
-        };
-        self.staging.insert(staging).stage(executable)
+        outcome
     }
 
     /// Show `state` over the running app's windows, unless `--no-build-overlay`.
@@ -215,7 +193,7 @@ impl ProcessRestart {
         *child = Some(spawned);
         // The app the copies before this one ran has stopped.
         if let Some(staging) = &self.staging {
-            staging.remove_others(&built.staged);
+            staging.remove_others(&[&built.staged]);
         }
         self.started = Some(built.staged.clone());
         Ok(())
@@ -249,8 +227,30 @@ fn run_cargo_build(
         cmd.envs(floors.host_cargo_env());
     }
     with_build(&mut cmd, build, agent);
-    launch::build(cmd)?.ok_or_else(|| {
+    launch::build(cmd, launch::Executable::Selected)?.ok_or_else(|| {
         let _ = ui::error("cargo build reported no executable to start");
         Diagnostics::new()
     })
+}
+
+/// Stages `built` in `staging`, which the first build opens under the profile's output; the run
+/// keeps it, so the copy the app runs is never removed while the run lives.
+fn stage(staging: &mut Option<Staging>, built: BuiltExecutable) -> Result<Built, Diagnostics> {
+    let refused = |what: &str, error: std::io::Error| {
+        let _ = ui::error(format!(
+            "failed to stage {what} for the app to run: {error}"
+        ));
+        Diagnostics::new()
+    };
+    if staging.is_none() {
+        let output = launch::profile_output(&built.path).unwrap_or_else(|| Path::new("."));
+        *staging = Some(Staging::open(output).map_err(|error| refused("the build", error))?);
+    }
+    let staging = staging
+        .as_ref()
+        .expect("BUG: the staging directory is opened above");
+    match staging.stage(&built.path) {
+        Ok(staged) => Ok(Built { built, staged }),
+        Err(error) => Err(refused(&built.path.display().to_string(), error)),
+    }
 }

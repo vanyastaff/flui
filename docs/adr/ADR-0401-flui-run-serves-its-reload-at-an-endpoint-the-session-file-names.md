@@ -117,7 +117,7 @@ first call after a restart reaches the new app.
 - Good: a later supervisor method is a row of the table and a branch of one dispatcher.
 - Bad: the `run.reload` event's shape changed: a reader of `kind` and `ok` reads `outcome`.
 - Bad: a second server of the protocol's conversation, in `flui-cli`, beside `flui-runtime`'s.
-- Bad: the Android, browser and worker-host runs answer a failed build without its errors
+- Bad: the Android and browser runs answer a failed build without its errors
   ([gaps](../gaps.md#accepted-adr-sections-not-built-yet)).
 - Bad: an agent with the session's token reloads the app whoever drives it: the run admits it
   where the app's seat would refuse it.

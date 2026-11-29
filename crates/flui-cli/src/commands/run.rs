@@ -250,6 +250,7 @@ fn run_session(
                     placer,
                     staging: None,
                     host: None,
+                    running: None,
                     toolchain_libraries: std::cell::OnceCell::new(),
                 };
                 dev_loop(&mut strategy, None)?;
@@ -2242,6 +2243,8 @@ struct WorkerHost {
     staging: Option<staged::Staging>,
     /// The host the last build that succeeded wrote, staged.
     host: Option<HostBuild>,
+    /// The copy the running host was started from, which a build never removes.
+    running: Option<staged::StagedExecutable>,
     /// Where the toolchain keeps the target's own dynamic libraries, read once.
     toolchain_libraries: std::cell::OnceCell<Option<PathBuf>>,
 }
@@ -2290,52 +2293,31 @@ impl WorkerHost {
     /// Build worker + host in ONE invocation — see `run_cargo_build_packages` — and stage the
     /// host's executable for the next host to run from; a build that failed answers its
     /// compiler errors, and one whose host could not be staged answers none, having said why.
+    /// The build is reported done once its host is staged.
     fn build_both(&mut self) -> Result<(), Diagnostics> {
-        let mut outcome = None;
+        let feature_args = self.host_feature_args();
+        let config = &self.project.config;
+        let staging = &mut self.staging;
+        let mut outcome = Err(Diagnostics::new());
         timed_build(|| {
-            let built = run_cargo_build_packages(
-                &[
-                    &self.project.config.worker_package,
-                    &self.project.config.host_package,
-                ],
+            outcome = run_cargo_build_packages(
+                &[&config.worker_package, &config.host_package],
+                launch::Executable::OfPackage(&config.host_package),
                 self.profile.as_deref(),
                 self.verbose,
                 &self.floor_env,
-                &self.host_feature_args(),
-            );
-            let ok = matches!(built, Ok(Some(_)));
-            outcome = Some(built);
-            ok
+                &feature_args,
+            )
+            .and_then(|built| stage_host(staging, built, &config.host_package));
+            outcome.is_ok()
         });
-        let not_staged = |why: String| {
-            let _ = ui::error(why);
-            Diagnostics::new()
-        };
-        let Some(built) = outcome.unwrap_or_else(|| Err(Diagnostics::new()))? else {
-            return Err(not_staged(
-                "cargo build reported no host executable to start".to_owned(),
-            ));
-        };
-        let output = launch::profile_output(&built.path).unwrap_or_else(|| Path::new("."));
-        let staging = match self.staging.take() {
-            Some(staging) => staging,
-            None => staged::Staging::open(output).map_err(|error| {
-                not_staged(format!(
-                    "failed to open the host's staging directory: {error}"
-                ))
-            })?,
-        };
-        let staged = self
-            .staging
-            .insert(staging)
-            .stage(&built.path)
-            .map_err(|error| {
-                not_staged(format!(
-                    "failed to stage {} for the host to run: {error}",
-                    built.path.display()
-                ))
-            })?;
-        self.host = Some(HostBuild { built, staged });
+        let host = outcome?;
+        // A host the build left running keeps its copy; the copies of the builds between go.
+        if let Some(staging) = &self.staging {
+            let running = self.running.iter();
+            staging.remove_others(&running.chain([&host.staged]).collect::<Vec<_>>());
+        }
+        self.host = Some(host);
         Ok(())
     }
 
@@ -2410,10 +2392,10 @@ impl WorkerHost {
         )
     }
 
-    /// Starts the host the last build staged, on the worker at `worker_plugin`, as `cargo run`
-    /// would have started the host it built; the older hosts' copies go, since their processes
+    /// Starts the host the last build staged, on the worker at `worker_plugin`, with the library
+    /// path `cargo run` sets (`launch::command`); the older hosts' copies go, since their processes
     /// have stopped.
-    fn spawn_host(&self, worker_plugin: &Path) -> CliResult<AppChild> {
+    fn spawn_host(&mut self, worker_plugin: &Path) -> CliResult<AppChild> {
         let host = self.host.as_ref().ok_or_else(|| CliError::RunFailed {
             details: "no host was built to start".to_owned(),
         })?;
@@ -2432,8 +2414,9 @@ impl WorkerHost {
         cmd.env(env::HOT_RELOAD, "1");
         let spawned = spawn_child(cmd, "Failed to spawn host application")?;
         if let Some(staging) = &self.staging {
-            staging.remove_others(&host.staged);
+            staging.remove_others(&[&host.staged]);
         }
+        self.running = Some(host.staged.clone());
         Ok(spawned)
     }
 }
@@ -2466,7 +2449,14 @@ impl ReloadStrategy for WorkerHost {
     fn restart(&mut self, child: &mut Option<AppChild>) -> CliResult<Reloaded> {
         let sources = self.sources();
         if let Err(errors) = self.build_both() {
-            ui::warning("Build failed — the host keeps running (fix errors and save to retry)")?;
+            reap_exited(child);
+            if child.is_some() {
+                ui::warning(
+                    "Build failed — the host keeps running (fix errors and save to retry)",
+                )?;
+            } else {
+                ui::warning("Build failed — fix errors and save to retry")?;
+            }
             return Ok(Reloaded::Failed(errors));
         }
         let placed = self.place(sources, &[], Some(placement::Tier::ProcessRestart));
@@ -2843,8 +2833,46 @@ fn worker_plugin_manifest_path(canonical: &Path) -> PathBuf {
 ///
 /// `feature_args` are the host's feature flags (`WorkerHost::host_feature_args`);
 /// and `spawn_host` starts the host it built, as `cargo run` with those features would.
+/// Stages `built`, the host executable a worker build selected, in `staging`, which the first
+/// build opens under the profile's output and the run keeps; a build that selected none, or a
+/// copy that cannot be made, is refused with no compiler errors, having said why.
+fn stage_host(
+    staging: &mut Option<staged::Staging>,
+    built: Option<launch::BuiltExecutable>,
+    host_package: &str,
+) -> Result<HostBuild, Diagnostics> {
+    let refused = |why: String| {
+        let _ = ui::error(why);
+        Diagnostics::new()
+    };
+    let built = built.ok_or_else(|| {
+        refused(format!(
+            "cargo build reported no binary of `{host_package}` to start"
+        ))
+    })?;
+    if staging.is_none() {
+        let output = launch::profile_output(&built.path).unwrap_or_else(|| Path::new("."));
+        *staging = Some(staged::Staging::open(output).map_err(|error| {
+            refused(format!(
+                "failed to open the host's staging directory: {error}"
+            ))
+        })?);
+    }
+    let staging = staging
+        .as_ref()
+        .expect("BUG: the staging directory is opened above");
+    let staged = staging.stage(&built.path).map_err(|error| {
+        refused(format!(
+            "failed to stage {} for the host to run: {error}",
+            built.path.display()
+        ))
+    })?;
+    Ok(HostBuild { built, staged })
+}
+
 fn run_cargo_build_packages(
     packages: &[&str],
+    executable: launch::Executable<'_>,
     profile: Option<&str>,
     verbose: bool,
     floor_env: &[(&'static str, String)],
@@ -2866,7 +2894,7 @@ fn run_cargo_build_packages(
         cmd.arg("--verbose");
     }
 
-    launch::build(cmd)
+    launch::build(cmd, executable)
 }
 
 /// Where `cargo build` in `workspace_root` leaves the worker library: the
@@ -3311,6 +3339,7 @@ mod tests {
             placer: super::placement::Placer::new(super::placement::Shapes::default()),
             staging: None,
             host: None,
+            running: None,
             toolchain_libraries: std::cell::OnceCell::new(),
         };
         assert_eq!(
@@ -3360,6 +3389,7 @@ mod tests {
             placer: Placer::new(Shapes::read(&logic_root)),
             staging: None,
             host: None,
+            running: None,
             toolchain_libraries: std::cell::OnceCell::new(),
             logic_root,
         };
@@ -3427,7 +3457,15 @@ mod tests {
         if let Some(root) = std::env::var_os(WORKER_FIXTURE) {
             let root = std::path::PathBuf::from(root);
             assert!(
-                super::run_cargo_build_packages(&["worker"], Some("dev"), false, &[], &[]).is_ok(),
+                super::run_cargo_build_packages(
+                    &["worker"],
+                    super::launch::Executable::Selected,
+                    Some("dev"),
+                    false,
+                    &[],
+                    &[]
+                )
+                .is_ok(),
                 "cargo build of the fixture failed"
             );
             let path = super::worker_dylib_path(&root, "worker", Some("dev")).expect("worker path");

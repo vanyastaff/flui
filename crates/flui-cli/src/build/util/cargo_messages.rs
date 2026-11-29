@@ -1,6 +1,6 @@
 //! What a `cargo build` run with `--message-format=json…` reports on its stdout, read while
 //! each message is written to the terminal as cargo would have written it: the compiler's
-//! errors, the executable it built, and the library directories its build scripts link from.
+//! errors, the executables it built, and the library directories its build scripts link from.
 //!
 //! `flui run` reads them so the running app can show where its next build failed
 //! (`build.report`, ADR-0395), and so it starts the executable the build wrote, as `cargo run`
@@ -20,11 +20,23 @@ use flui_protocol::build::{Diagnostic, Diagnostics, SourceLocation};
 pub(crate) struct BuildMessages {
     /// The compiler's errors.
     pub(crate) errors: Diagnostics,
-    /// The executable the build wrote, when it selected one (`--bin`, `--example`).
-    pub(crate) executable: Option<PathBuf>,
+    /// The executables the build wrote, in the order cargo reported them: the one it selected
+    /// (`--bin`, `--example`), or each binary of the packages it built.
+    pub(crate) executables: Vec<BuiltBinary>,
     /// The directories the build scripts link native libraries from, as cargo states them
     /// (`native=…`, `dependency=…` or a bare path).
     pub(crate) linked_paths: Vec<PathBuf>,
+}
+
+/// An executable a build wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BuiltBinary {
+    /// The manifest of the package it belongs to.
+    pub(crate) manifest_path: PathBuf,
+    /// The target's name: the binary's, or the example's.
+    pub(crate) name: String,
+    /// The file the build wrote.
+    pub(crate) path: PathBuf,
 }
 
 /// Reads cargo's messages from `messages` to their end, writing each compiler message's rendered
@@ -48,7 +60,11 @@ pub(crate) fn read(messages: impl BufRead, terminal: &mut impl Write) -> io::Res
             }
             Message::CompilerArtifact(artifact) => {
                 if let Some(path) = artifact.executable {
-                    read.executable = Some(path.into_std_path_buf());
+                    read.executables.push(BuiltBinary {
+                        manifest_path: artifact.manifest_path.into_std_path_buf(),
+                        name: artifact.target.name,
+                        path: path.into_std_path_buf(),
+                    });
                 }
             }
             Message::BuildScriptExecuted(script) => read.linked_paths.extend(
@@ -222,8 +238,11 @@ mod tests {
             let lines = [script.clone(), artifact(fresh)].join("\n");
             let read = read(lines.as_bytes(), &mut Vec::new()).expect("read");
             assert_eq!(
-                read.executable,
-                Some(PathBuf::from("/app/target/debug/app")),
+                read.executables
+                    .iter()
+                    .map(|binary| &binary.path)
+                    .collect::<Vec<_>>(),
+                [&PathBuf::from("/app/target/debug/app")],
                 "built again or not"
             );
             assert_eq!(
@@ -232,6 +251,9 @@ mod tests {
             );
         }
         let none = read(script.as_bytes(), &mut Vec::new()).expect("read");
-        assert_eq!(none.executable, None, "a build that selects no executable");
+        assert!(
+            none.executables.is_empty(),
+            "a build that selects no executable"
+        );
     }
 }
