@@ -1084,8 +1084,9 @@ impl ElementTree {
     /// Adopt the element at `id` into the image the build owner keeps when an earlier image
     /// built it, before `view` updates it (ADR-0394 §2): by `view` when it is the image's, else
     /// by its type. Returns whether its adopt was refused, in which case the caller does not
-    /// update it: the element keeps running the code that matches its memory until the restart
-    /// the refusal raises. Every update of an element runs through here, a `GlobalKey`
+    /// update it: the element keeps running the code that matches its memory, or, when a parent
+    /// data box it wrote did not fit after it moved, is not updated with that box behind, until
+    /// the restart the refusal raises. Every update of an element runs through here, a `GlobalKey`
     /// retake's included.
     #[inline]
     pub(super) fn adopt_before_update(

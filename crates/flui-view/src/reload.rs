@@ -63,9 +63,10 @@ mod sealed {
 /// An element of another type is [`Adoption::NotThis`]; one of `E`'s `TypeId` whose size or
 /// alignment, as the vtable it arrives with states them, is not `E`'s here is
 /// [`Adoption::Refused`], and so is a render view's element whose render object's size or
-/// alignment is not its type's here. Both are handed back untouched, so an element and its
-/// render object always run the code of one image. An adopted render view's element moved its
-/// render object in the render tree too.
+/// alignment is not its type's here, and a parent-data view's element whose parent data layout,
+/// as its own image wrote it, is not its type's here. All are handed back untouched, so an
+/// element and what it owns in the render tree always run the code of one image. An adopted
+/// render view's element moved its render object in the render tree too.
 #[must_use]
 pub fn adopt<E: Adoptable>(element: ElementKind) -> Adoption {
     let base = element.element();
