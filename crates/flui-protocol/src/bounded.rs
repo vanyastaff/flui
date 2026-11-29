@@ -1,5 +1,6 @@
-//! Decoding a list up to a bound: the element past it is refused before it is decoded, so the
-//! size of a message on the wire does not decide how much a value holds.
+//! Decoding a list up to a bound on its count: the element past it is refused before it is
+//! decoded, so how many elements a message on the wire sends does not decide how many a value
+//! holds. The size of each element is bounded only by the line the protocol frames.
 
 /// The elements of a sequence, read up to `MAX`: `what` names them in the error that refuses
 /// the element past the bound.

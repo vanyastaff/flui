@@ -661,9 +661,7 @@ fn a_reload_event_names_its_version_and_outcome_and_reads_a_newer_outcome() {
         reassembled,
         Event::Reload(ReloadEvent::new(
             CodeVersion::try_new(1, 2).expect("1 and 2 are not zero"),
-            ProcessOutcome::Reassembled {
-                behind: ViewsBehind::new()
-            }
+            ProcessOutcome::reassembled(ViewsBehind::new())
         ))
     );
     assert_eq!(reassembled.kind(), EventKind::Reload);
@@ -753,9 +751,7 @@ fn the_views_a_reassemble_left_behind_are_named_up_to_their_bound() {
             "kind": "reassembled",
             "behind": { "named": ["Column<(Text,)>", "Row<(Text,)>"], "omitted": 0 }
         })),
-        ProcessOutcome::Reassembled {
-            behind: behind.clone()
-        }
+        ProcessOutcome::reassembled(behind.clone())
     );
     assert_eq!(
         round_trips::<ReloadReport>(json!({

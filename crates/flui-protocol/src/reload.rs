@@ -151,7 +151,8 @@ impl ReloadReport {
 
 /// What a reload came to.
 ///
-/// `{"applied": {"tier": "reassemble"}}`, `"unchanged"`,
+/// `{"applied": {"tier": "reassemble"}}`, `{"applied": {"tier": "reassemble", "behind": {"named":
+/// ["Column<(Text,)>"], "omitted": 0}}}`, `"unchanged"`,
 /// `{"failed": {"diagnostics": [ … ], "omitted": 0}}`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(
@@ -246,13 +247,15 @@ impl CodeVersion {
 pub const MAX_VIEWS_BEHIND: usize = 16;
 
 /// The view types whose elements a reassemble left on the code of an earlier build when its frame
-/// ended (ADR-0394 §2): each named once, in the order the element tree was walked, and how many
-/// more there were. Such an element keeps the code it was built with until a restart.
+/// ended (ADR-0394 §2), in the order the sender gives them (the app names each once, in the order
+/// its tree was walked), and how many more there were. Such an element keeps the code it was
+/// built with until a restart.
 /// [`push`](Self::push) keeps the first [`MAX_VIEWS_BEHIND`] and counts the rest.
 ///
 /// No value holds more than [`MAX_VIEWS_BEHIND`], a decoded one included: decoding refuses the
-/// name past the bound before it reads it. A decoded count of omitted types is the sender's
-/// word: it is shown, not checked.
+/// name past the bound before it reads it. A decoded count of omitted types is the sender's word,
+/// and so are the names: they are shown as they came, not checked for repeats. The bound is on
+/// the count of names; their length is bounded by the line the protocol frames.
 ///
 /// `{"named": ["Column<(Text, Button)>"], "omitted": 0}`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -340,7 +343,9 @@ fn views_behind<'de, D: serde::Deserializer<'de>>(
 pub enum ProcessOutcome {
     /// A UI runtime reassembled to the version: its elements rebuilt with the new code, every
     /// `State` kept. Reported once for each UI runtime that reassembled, once the frame after the
-    /// reassemble ended, naming no runtime: a tool that waits for the version takes the first.
+    /// reassemble ended, naming no runtime: a tool that waits for the version takes the first,
+    /// so it names the views only that runtime left behind.
+    #[non_exhaustive]
     Reassembled {
         /// The view types whose elements still run an earlier build's code (ADR-0394 §2), which
         /// a restart brings onto this one. Absent when none is behind, and from an app older than
@@ -370,6 +375,15 @@ pub enum ProcessOutcome {
     /// An outcome a newer schema added.
     #[cfg_attr(feature = "serde", serde(other))]
     Unknown,
+}
+
+impl ProcessOutcome {
+    /// A UI runtime reassembled to the version, its frame leaving `behind` on an earlier
+    /// build's code.
+    #[must_use]
+    pub const fn reassembled(behind: ViewsBehind) -> Self {
+        Self::Reassembled { behind }
+    }
 }
 
 vocabulary! {

@@ -113,7 +113,7 @@ fn reload_event(outcome: &ReloadOutcome<'_>) -> Option<ReloadEvent> {
                 .iter()
                 .map(|view| (*view).to_owned())
                 .collect::<ViewsBehind>();
-            (version, ProcessOutcome::Reassembled { behind })
+            (version, ProcessOutcome::reassembled(behind))
         }
         ReloadOutcome::Restarted {
             version, unapplied, ..
@@ -216,18 +216,16 @@ mod tests {
                 runtime,
                 &["Column<(Text,)>", "Row<(Text,)>"]
             )),
-            ProcessOutcome::Reassembled {
-                behind: ["Column<(Text,)>", "Row<(Text,)>"]
+            ProcessOutcome::reassembled(
+                ["Column<(Text,)>", "Row<(Text,)>"]
                     .map(str::to_owned)
                     .into_iter()
                     .collect::<ViewsBehind>()
-            }
+            )
         );
         assert_eq!(
             outcome(&ReloadOutcome::reassembled(version(), runtime, &[])),
-            ProcessOutcome::Reassembled {
-                behind: ViewsBehind::new()
-            }
+            ProcessOutcome::reassembled(ViewsBehind::new())
         );
         assert_eq!(
             outcome(&ReloadOutcome::restarted(

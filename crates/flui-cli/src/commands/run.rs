@@ -2917,16 +2917,16 @@ fn dep_info_paths(dep_info: &str) -> impl Iterator<Item = PathBuf> + '_ {
 /// The warning `flui run` prints for the view types a reassemble left on an earlier build's code
 /// (ADR-0394 §4), offering the restart that brings them onto this one; `None` when none is.
 fn describe_behind(behind: &ViewsBehind) -> Option<String> {
-    if behind.is_empty() {
-        return None;
-    }
     let named = behind.named().join(", ");
-    let views = match behind.omitted() {
-        0 => named,
-        more => format!("{named} and {more} more"),
+    let views = match (named.is_empty(), behind.omitted()) {
+        (true, 0) => return None,
+        (true, more) => format!("{more} view types"),
+        (false, 0) => named,
+        (false, more) => format!("{named} and {more} more"),
     };
     Some(format!(
-        "These views keep running the code of an earlier build until a restart (R): {views}"
+        "These views keep running the code of an earlier build until a restart (R, or a \
+         `flui_reload` at least at `restart`): {views}"
     ))
 }
 
@@ -3648,7 +3648,8 @@ mod tests {
         assert_eq!(
             super::describe_behind(&two).as_deref(),
             Some(
-                "These views keep running the code of an earlier build until a restart (R): \
+                "These views keep running the code of an earlier build until a restart (R, or a \
+                 `flui_reload` at least at `restart`): \
                  Column<(Text,)>, Row<(Text,)>"
             )
         );
@@ -3657,6 +3658,19 @@ mod tests {
             .collect::<ViewsBehind>();
         let warning = super::describe_behind(&past).expect("views are behind");
         assert!(warning.ends_with(", V15 and 2 more"), "{warning}");
+        let counted =
+            serde_json::from_value::<ViewsBehind>(serde_json::json!({ "named": [], "omitted": 5 }))
+                .expect("a count alone reads");
+        let warning = super::describe_behind(&counted).expect("views are behind");
+        assert!(warning.ends_with("): 5 view types"), "{warning}");
+
+        // What the reload came to is what its report answers, the views behind included.
+        let report = super::report_reload(
+            super::Reload::from(super::Reloaded::reassembled(two.clone())),
+            &super::Cause::Requested,
+            std::time::Instant::now(),
+        );
+        assert_eq!(report.outcome, super::Reloaded::reassembled(two));
     }
 
     /// A stop of the app gives up at its bound when `adb` never answers, so a

@@ -1412,9 +1412,7 @@ fn a_request_with_bytes_that_are_no_utf8_in_a_field_nobody_reads_is_answered_by_
 fn reassembled(revision: u64) -> ReloadEvent {
     ReloadEvent::new(
         CodeVersion::try_new(1, revision).expect("a test version counts from 1"),
-        ProcessOutcome::Reassembled {
-            behind: ViewsBehind::new(),
-        },
+        ProcessOutcome::reassembled(ViewsBehind::new()),
     )
 }
 

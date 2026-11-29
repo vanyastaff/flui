@@ -199,7 +199,7 @@ impl Settled {
             ));
         };
         match &event.outcome {
-            ProcessOutcome::Reassembled { behind } => {
+            ProcessOutcome::Reassembled { behind, .. } => {
                 Self::Applied(Reloaded::reassembled(behind.clone()))
             }
             // A restart that left nothing unapplied runs the build as a new process would.
@@ -266,9 +266,7 @@ mod tests {
         assert_eq!(
             Settled::of(Some(&reload(
                 1,
-                ProcessOutcome::Reassembled {
-                    behind: behind.clone()
-                }
+                ProcessOutcome::reassembled(behind.clone())
             ))),
             Settled::Applied(Reloaded::reassembled(behind))
         );
@@ -281,28 +279,13 @@ mod tests {
         let answer = waited(
             3,
             vec![
-                reload(
-                    2,
-                    ProcessOutcome::Reassembled {
-                        behind: ViewsBehind::new(),
-                    },
-                ),
-                reload(
-                    4,
-                    ProcessOutcome::Reassembled {
-                        behind: ViewsBehind::new(),
-                    },
-                ),
+                reload(2, ProcessOutcome::reassembled(ViewsBehind::new())),
+                reload(4, ProcessOutcome::reassembled(ViewsBehind::new())),
             ],
         );
         assert_eq!(
             answer,
-            Some(reload(
-                4,
-                ProcessOutcome::Reassembled {
-                    behind: ViewsBehind::new()
-                }
-            ))
+            Some(reload(4, ProcessOutcome::reassembled(ViewsBehind::new())))
         );
         assert_eq!(
             Settled::of(answer.as_ref()),
@@ -311,19 +294,9 @@ mod tests {
         assert_eq!(
             waited(
                 3,
-                vec![reload(
-                    3,
-                    ProcessOutcome::Reassembled {
-                        behind: ViewsBehind::new()
-                    }
-                )]
+                vec![reload(3, ProcessOutcome::reassembled(ViewsBehind::new()))]
             ),
-            Some(reload(
-                3,
-                ProcessOutcome::Reassembled {
-                    behind: ViewsBehind::new()
-                }
-            )),
+            Some(reload(3, ProcessOutcome::reassembled(ViewsBehind::new()))),
             "the build's own outcome settles it"
         );
     }
@@ -333,12 +306,7 @@ mod tests {
     fn a_build_without_an_outcome_restarts_the_process() {
         let answer = waited(
             3,
-            vec![reload(
-                2,
-                ProcessOutcome::Reassembled {
-                    behind: ViewsBehind::new(),
-                },
-            )],
+            vec![reload(2, ProcessOutcome::reassembled(ViewsBehind::new()))],
         );
         assert_eq!(answer, None);
         assert!(matches!(
