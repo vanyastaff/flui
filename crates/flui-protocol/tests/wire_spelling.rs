@@ -639,3 +639,71 @@ fn a_reload_report_spells_its_reason_and_reads_a_newer_one() {
         );
     }
 }
+
+/// What the process did with a build is the `reload` event: it names the version and the outcome
+/// by `kind`, no window, leaves out an empty list of settings a restart left unapplied, and reads
+/// an outcome a newer schema added as `Unknown`, keeping the version.
+#[test]
+fn a_reload_event_names_its_version_and_outcome_and_reads_a_newer_outcome() {
+    use flui_protocol::events::ReloadEvent;
+    use flui_protocol::reload::{CodeVersion, ProcessOutcome, RestartFailureKind};
+
+    let reassembled = round_trips::<Event>(json!({
+        "event": "reload",
+        "params": {
+            "version": { "layout": 1, "revision": 2 },
+            "outcome": { "kind": "reassembled" }
+        }
+    }));
+    assert_eq!(
+        reassembled,
+        Event::Reload(ReloadEvent::new(
+            CodeVersion::new(1, 2),
+            ProcessOutcome::Reassembled
+        ))
+    );
+    assert_eq!(reassembled.kind(), EventKind::Reload);
+    assert_eq!(
+        serde_json::to_value(EventKind::Reload).expect("a kind serializes"),
+        json!("reload")
+    );
+    for outcome in [
+        json!({ "kind": "restarted" }),
+        json!({ "kind": "restarted", "unapplied": ["executors"] }),
+        json!({ "kind": "restart_failed", "reason": { "kind": "entry_panicked" } }),
+        json!({ "kind": "restart_failed", "reason": { "kind": "no_application" } }),
+        json!({ "kind": "restart_failed", "reason": { "kind": "compose_panicked" } }),
+        json!({
+            "kind": "restart_failed",
+            "reason": { "kind": "launch", "message": "the window could not open" }
+        }),
+    ] {
+        let _: ProcessOutcome = round_trips(outcome);
+    }
+    assert_eq!(
+        round_trips::<ProcessOutcome>(json!({
+            "kind": "restart_failed",
+            "reason": { "kind": "launch", "message": "the window could not open" }
+        })),
+        ProcessOutcome::RestartFailed {
+            reason: RestartFailureKind::Launch {
+                message: "the window could not open".to_owned(),
+            },
+        }
+    );
+    let newer: Event = serde_json::from_value(json!({
+        "event": "reload",
+        "params": {
+            "version": { "layout": 3, "revision": 9 },
+            "outcome": { "kind": "a_later_outcome", "detail": 1 }
+        }
+    }))
+    .expect("a newer outcome reads");
+    assert_eq!(
+        newer,
+        Event::Reload(ReloadEvent::new(
+            CodeVersion::new(3, 9),
+            ProcessOutcome::Unknown
+        ))
+    );
+}

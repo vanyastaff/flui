@@ -1,11 +1,13 @@
 //! What the tool that started the app does when a client asks it to reload (`run.reload`,
-//! ADR-0401).
+//! ADR-0401), and what the app did with each build it loaded (the `reload` event, ADR-0393 §5).
 //!
 //! `flui run` rebuilds the application and applies the build at a tier ADR-0393 names. A
 //! client reaches it at the run endpoint its session file names, not at the app's endpoint: the
 //! app cannot rebuild itself, and the call outlives the process a restart replaces. The answer
 //! is the [`ReloadReport`] the run writes for every reload, whatever started it (a save, a key,
-//! a call).
+//! a call). The app tells the tool what its process did with a build as the development agent's
+//! `reload` event ([`ReloadEvent`](crate::events::ReloadEvent)): a [`CodeVersion`] and its
+//! [`ProcessOutcome`].
 
 use crate::build::Diagnostics;
 
@@ -180,4 +182,110 @@ impl Reloaded {
     pub const fn applied(tier: ReloadTier) -> Self {
         Self::Applied { tier }
     }
+}
+
+/// The build a process runs, as the development agent reports it: the wire form of the
+/// application's `CodeVersion` (ADR-0393 §3), which the tool that built it minted. Both
+/// components count from 1; two builds whose `layout` is equal may read each other's kept
+/// values, and every build has its own `revision`.
+///
+/// `{"layout": 1, "revision": 2}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[non_exhaustive]
+pub struct CodeVersion {
+    /// Equal for two builds whose kept values the later build may read; from 1.
+    pub layout: u64,
+    /// The build's own; from 1.
+    pub revision: u64,
+}
+
+impl CodeVersion {
+    /// The build `revision` of layout `layout`.
+    #[must_use]
+    pub const fn new(layout: u64, revision: u64) -> Self {
+        Self { layout, revision }
+    }
+}
+
+/// What the process did with a version of the code (ADR-0393 §5): the application's, not a
+/// window's.
+///
+/// `{"kind": "reassembled"}`, `{"kind": "restarted", "unapplied": ["executors"]}`,
+/// `{"kind": "restart_failed", "reason": {"kind": "entry_panicked"}}`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(tag = "kind", rename_all = "snake_case")
+)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[non_exhaustive]
+pub enum ProcessOutcome {
+    /// A UI runtime reassembled to the version: its elements rebuilt with the new code, every
+    /// `State` kept. Reported once for each UI runtime that reassembled.
+    Reassembled,
+    /// The application was composed again from the version, in the same process and windows.
+    Restarted {
+        /// What the later application configured that the restart left as the process started
+        /// it: a process restart applies it. Absent when the restart applied everything.
+        #[cfg_attr(
+            feature = "serde",
+            serde(default, skip_serializing_if = "Vec::is_empty")
+        )]
+        unapplied: Vec<UnappliedSetting>,
+    },
+    /// The restart to the version composed no application; the process runs none until a later
+    /// version composes one.
+    RestartFailed {
+        /// Why it composed nothing.
+        reason: RestartFailureKind,
+    },
+    /// An outcome a newer schema added.
+    #[cfg_attr(feature = "serde", serde(other))]
+    Unknown,
+}
+
+vocabulary! {
+    /// What a later application configured that a restart leaves as the process started it
+    /// (ADR-0393 §4).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    #[cfg_attr(
+        feature = "serde",
+        derive(serde::Serialize, serde::Deserialize),
+        serde(rename_all = "snake_case")
+    )]
+    #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+    pub enum UnappliedSetting {
+        /// The application configures its executors: the process keeps the pools it started
+        /// with.
+        Executors => "executors",
+    }
+}
+
+/// Why a restart composed no application.
+///
+/// `{"kind": "no_application"}`, `{"kind": "launch", "message": "…"}`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(tag = "kind", rename_all = "snake_case")
+)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[non_exhaustive]
+pub enum RestartFailureKind {
+    /// The application's entry panicked.
+    EntryPanicked,
+    /// The entry returned without handing an application over, or the host cannot restart in
+    /// the process.
+    NoApplication,
+    /// The host refused the handed application, or composing it failed.
+    Launch {
+        /// The host's error, as it displays.
+        message: String,
+    },
+    /// User code that composing runs (a plugin's registration, a service's start) panicked.
+    ComposePanicked,
 }
