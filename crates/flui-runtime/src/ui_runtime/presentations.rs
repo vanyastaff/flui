@@ -614,7 +614,7 @@ impl UiRuntime {
     #[cfg(feature = "hot-reload")]
     pub(crate) fn reassemble_presentations(
         &self,
-        image: Option<std::rc::Rc<dyn flui_view::dev_reload::ImageCode>>,
+        image: flui_view::dev_reload::ReassembleImage,
     ) -> Option<flui_view::dev_reload::Adoptions> {
         let mut all: Option<flui_view::dev_reload::Adoptions> = None;
         for presentation in self.presentations.iter() {
@@ -633,7 +633,7 @@ impl UiRuntime {
     #[cfg(feature = "hot-reload")]
     pub fn perform_reassemble_entered(
         &self,
-        image: Option<std::rc::Rc<dyn flui_view::dev_reload::ImageCode>>,
+        image: flui_view::dev_reload::ReassembleImage,
     ) -> Option<flui_view::dev_reload::Adoptions> {
         let adoptions = self.reassemble_presentations(image);
         if adoptions.is_some() {

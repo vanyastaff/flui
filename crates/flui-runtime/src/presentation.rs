@@ -1109,7 +1109,7 @@ impl PresentationState {
     #[cfg(feature = "hot-reload")]
     pub(crate) fn reassemble(
         &self,
-        image: Option<std::rc::Rc<dyn flui_view::dev_reload::ImageCode>>,
+        image: flui_view::dev_reload::ReassembleImage,
     ) -> flui_view::dev_reload::Adoptions {
         self.renew_scene();
         let adoptions = self.widgets.perform_reassemble(image);

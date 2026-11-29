@@ -381,7 +381,7 @@ fn a_refused_adopt_raises_the_reassemble_to_a_restart() {
 
 /// An element the tree finds behind after the reassemble, in a reassemble the UI runtime ran on
 /// its own command, raises at the next frame boundary when its adopt is refused (ADR-0394 §2).
-fn a_refusal_after_the_loops_reassemble_raises_at_the_next_boundary() {
+fn a_refusal_after_a_reassemble_raises_at_the_next_boundary() {
     let hook = Scripted::default();
     let reload = installed(&hook);
     let (ui_runtime, handle) = registered(&reload);
@@ -994,8 +994,8 @@ fn dev_reload_hook_matrix() {
                 a_refused_adopt_raises_the_reassemble_to_a_restart as fn(),
             ),
             (
-                "a_refusal_after_the_loops_reassemble_raises_at_the_next_boundary",
-                a_refusal_after_the_loops_reassemble_raises_at_the_next_boundary as fn(),
+                "a_refusal_after_a_reassemble_raises_at_the_next_boundary",
+                a_refusal_after_a_reassemble_raises_at_the_next_boundary as fn(),
             ),
             (
                 "without_a_hook_the_frame_is_unchanged",

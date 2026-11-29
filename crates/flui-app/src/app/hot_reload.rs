@@ -558,13 +558,20 @@ impl RuntimeReload {
                 "hot reload: reassembling"
             );
             // The code of the image of this version, which the hook lends as a handle of its
-            // own, so no user code runs while the hook is lent (ADR-0394 §2).
-            let image = version.and_then(|version| {
-                match reload.lend("image_code", |hook| hook.image_code(version)) {
-                    Lent::Returned(image) => image,
-                    Lent::Absent | Lent::Panicked => None,
-                }
-            });
+            // own, so no user code runs while the hook is lent (ADR-0394 §2). A reassemble the
+            // loop runs without a version (a rebuild the loaded code asked for) keeps the image
+            // the owners kept; one to a version the hook lends no image for keeps none.
+            let image = match version {
+                None => flui_view::dev_reload::ReassembleImage::Kept,
+                Some(version) => match reload.lend("image_code", |hook| hook.image_code(version)) {
+                    Lent::Returned(Some(image)) => {
+                        flui_view::dev_reload::ReassembleImage::Lent(image)
+                    }
+                    Lent::Returned(None) | Lent::Absent | Lent::Panicked => {
+                        flui_view::dev_reload::ReassembleImage::Without
+                    }
+                },
+            };
             let adoptions = ui_runtime
                 .perform_reassemble_entered(image)
                 .unwrap_or_default();

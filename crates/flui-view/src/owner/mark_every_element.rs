@@ -1,12 +1,10 @@
 //! Marking every live element for a build: hot reload, and a presentation
 //! that starts or stops collecting its semantics tree.
 
-use std::rc::Rc;
-
 use flui_foundation::ElementId;
 
 use super::{BuildOwner, RebuildReason};
-use crate::dev_reload::{Adoptions, ImageCode};
+use crate::dev_reload::{Adoptions, ReassembleImage};
 use crate::tree::ElementTree;
 
 impl BuildOwner {
@@ -14,12 +12,13 @@ impl BuildOwner {
     /// re-runs all `build()` methods, after adopting into the image of the UI runtime's version
     /// each element whose code is an earlier image's (ADR-0394 §2).
     ///
-    /// `image` is that image's code, as the reload hook lent it; the owner keeps it until the
-    /// next reassemble to a version, and adopts into it each element an update or a mount finds
-    /// behind until then. `None`, a rebuild the loaded code asked for, adopts into the image kept.
-    /// Returns the view types still behind, those found since the last
-    /// [`take_adoptions`](Self::take_adoptions) included, and keeps them for the next one. A
-    /// build without `reload` keeps no image, and no element is behind.
+    /// `image` says which image: the code of the version's, as the reload hook lent it, which the
+    /// owner keeps until the next reassemble to a version and adopts into each element an update
+    /// or a mount finds behind until then; the one kept, for a rebuild; or none. Returns the view
+    /// types the pass left behind and the first it refused, and keeps them for
+    /// [`take_adoptions`](Self::take_adoptions), so a reassemble no reload loop asked for still has
+    /// its refusal raised; what was found before the pass is dropped, since the pass adopts every
+    /// element again. A build without `reload` keeps no image, and no element is behind.
     ///
     /// Used by hot reload. **Does not** unmount elements or dispose `State` — stateful
     /// elements keep their in-tree `ViewState` across the call.
@@ -32,22 +31,18 @@ impl BuildOwner {
     /// that rebuilt nothing. `tree.mark_needs_build` sets the flag;
     /// `schedule_build_for` orders the entry. The external-inbox drain works the
     /// same two-step way.
-    pub fn reassemble(
-        &mut self,
-        tree: &mut ElementTree,
-        image: Option<Rc<dyn ImageCode>>,
-    ) -> Adoptions {
+    pub fn reassemble(&mut self, tree: &mut ElementTree, image: ReassembleImage) -> Adoptions {
         #[cfg(any(flui_dev_reload, feature = "testing"))]
         let adoptions = {
-            if let Some(image) = image {
-                self.kept_image.image = Some(image);
+            match image {
+                ReassembleImage::Kept => {}
+                ReassembleImage::Lent(image) => self.replace_kept_image(Some(image)),
+                ReassembleImage::Without => self.replace_kept_image(None),
             }
-            let mut adoptions = std::mem::take(&mut self.kept_image.adoptions);
+            let mut adoptions = Adoptions::default();
             if let Some(image) = &self.kept_image.image {
                 tree.adopt_behind(&**image, &mut adoptions);
             }
-            // Kept for [`take_adoptions`](Self::take_adoptions) too: a reassemble no reload loop
-            // asked for (a command of the UI runtime) still has its refusal raised.
             self.kept_image.adoptions = adoptions.clone();
             adoptions
         };

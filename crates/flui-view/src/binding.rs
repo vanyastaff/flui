@@ -761,17 +761,21 @@ impl WidgetsBinding {
     /// [`StatefulView`](crate::StatefulView) state in the element tree.
     pub fn perform_reassemble(
         &self,
-        image: Option<std::rc::Rc<dyn crate::dev_reload::ImageCode>>,
+        image: crate::dev_reload::ReassembleImage,
     ) -> crate::dev_reload::Adoptions {
-        let adoptions = {
+        let (adoptions, retired) = {
             let mut inner = self.inner.write_in(TreePhase::Building);
             let WidgetsBindingInner {
                 ref mut build_owner,
                 ref mut element_tree,
                 ..
             } = *inner;
-            build_owner.reassemble(element_tree, image)
+            let adoptions = build_owner.reassemble(element_tree, image);
+            (adoptions, retired_images(build_owner))
         };
+        // The image the reassemble replaced is dropped with the tree free: its `Drop` is the
+        // loader's code.
+        drop(retired);
         self.handle_build_scheduled();
         adoptions
     }
@@ -783,6 +787,23 @@ impl WidgetsBinding {
             .write_in(TreePhase::Building)
             .build_owner
             .take_adoptions()
+    }
+
+    /// Keep the image `other`'s build owner keeps, for a presentation installed beside it after a
+    /// reassemble (ADR-0394 §2): its elements are adopted into that image as the others' are.
+    pub fn keep_image_of(&self, other: &Self) {
+        #[cfg(any(flui_dev_reload, feature = "testing"))]
+        {
+            let image = other.inner.read().build_owner.kept_image();
+            let retired = {
+                let mut inner = self.inner.write_in(TreePhase::Building);
+                inner.build_owner.replace_kept_image(image);
+                retired_images(&mut inner.build_owner)
+            };
+            drop(retired);
+        }
+        #[cfg(not(any(flui_dev_reload, feature = "testing")))]
+        let _ = other;
     }
 
     // ========================================================================
@@ -1037,6 +1058,20 @@ impl std::fmt::Debug for WidgetsBinding {
             .field("dirty_count", &inner.build_owner.dirty_count())
             .field("element_count", &inner.element_tree.len())
             .finish_non_exhaustive()
+    }
+}
+
+/// The images a reassemble replaced, taken from the build owner under the binding's lock for the
+/// caller to drop after it: an image's `Drop` is the loader's code.
+fn retired_images(
+    build_owner: &mut crate::owner::BuildOwner,
+) -> Vec<std::rc::Rc<dyn crate::dev_reload::ImageCode>> {
+    #[cfg(any(flui_dev_reload, feature = "testing"))]
+    return build_owner.take_retired_images();
+    #[cfg(not(any(flui_dev_reload, feature = "testing")))]
+    {
+        let _ = build_owner;
+        Vec::new()
     }
 }
 

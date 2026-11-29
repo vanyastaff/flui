@@ -745,20 +745,28 @@ root, an error view's) is in the development dylib, never in an image, so it is 
 `SliverAdaptorElement<R>` and `PersistentHeaderElement<R>` over an application's `R` have no
 `Adoptable` impl and stay behind until a restart.
 
-`BuildOwner::reassemble` takes the `ImageCode` the reload hook lends for the UI runtime's
-version (`dev_reload`, outside the cfg) and keeps it until the next reassemble to a version.
-Before it marks the tree, each element whose `ElementBase::code_address` the image does not call
-current is offered to the adopter the image exports for its view type and put back in its node
-whatever the adopter answered. Between reassembles the tree adopts into the kept image at its two
-seams: `ElementTree::try_update` adopts an element that is behind by the new view when that view's
+`BuildOwner::reassemble` takes the image to adopt into as a `ReassembleImage` (`dev_reload`,
+outside the cfg): `Lent` with the `ImageCode` the reload hook lent for the UI runtime's version,
+which the owner keeps until the next reassemble to a version; `Without` for a version the hook
+lent none for, after which the owner keeps none, since the one it kept is an earlier version's;
+`Kept` for a rebuild without a version. Before it marks the tree, each element whose
+`ElementBase::code_address` the image does not call current is offered to the adopter the image
+exports for its view type and put back in its node whatever the adopter answered. Between
+reassembles the tree adopts into the kept image at its seams: `ElementTree::try_update` and both
+`GlobalKey` retakes adopt an element that is behind by the new view when that view's
 `View::code_address` is the image's, else by its type, before the update runs its code, and the
-insert adopts a fresh element by its type before it mounts. What the pass left and what the seams
-found since is `Adoptions` (the view types behind, the first refused), which `reassemble` returns
-and `take_adoptions` drains. An element or a view answers the address of a function
-monomorphized for its own type, so the address is in the image that compiled its code, or in the
-development dylib for this crate's own types. Pinned by
-`a_reassemble_adopts_each_element_behind_by_its_type` and
-`an_element_found_behind_after_the_pass_is_adopted_by_its_parents_view`.
+insert adopts a fresh element by its type once its node is recorded, so a panic of the loader's
+`ImageCode` leaves no node stranded. An element whose adopt is refused is not updated: until the
+restart it runs the code its memory matches. What the pass left and what the seams found since is
+`Adoptions` (the view types behind, the first refused), which `reassemble` returns and also
+stores as the owner's copy, which `take_adoptions` drains. A replaced image is retired and
+`WidgetsBinding` drops it after its lock, since its `Drop` is the loader's code;
+`WidgetsBinding::keep_image_of` gives a presentation installed after a reassemble the image the
+others keep. An element or a view answers the address of a function monomorphized for its own
+type, so the address is in the image that compiled its code, or in the development dylib for this
+crate's own types. Pinned by `a_reassemble_adopts_each_element_behind_by_its_type`,
+`an_element_found_behind_after_the_pass_is_adopted_by_its_parents_view` and
+`an_element_refused_at_an_update_is_not_updated`.
 
 ### The development-reload hook lives here, not in the runtime
 

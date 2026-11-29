@@ -18,6 +18,9 @@ pub(crate) struct KeptImage {
     pub(crate) image: Option<Rc<dyn ImageCode>>,
     /// What was done with the elements found behind since the last drain.
     pub(crate) adoptions: Adoptions,
+    /// The image a later one replaced, until the binding that holds the owner drops it outside
+    /// its borrow: its `Drop` is the loader's code.
+    pub(crate) retired: Vec<Rc<dyn ImageCode>>,
 }
 
 impl fmt::Debug for KeptImage {
@@ -25,6 +28,27 @@ impl fmt::Debug for KeptImage {
         f.debug_struct("KeptImage")
             .field("image", &self.image.is_some())
             .field("adoptions", &self.adoptions)
+            .field("retired", &self.retired.len())
             .finish()
+    }
+}
+
+impl super::BuildOwner {
+    /// Keep `image` from now on; the one it replaces is retired, for
+    /// [`take_retired_images`](Self::take_retired_images).
+    pub(crate) fn replace_kept_image(&mut self, image: Option<Rc<dyn ImageCode>>) {
+        if let Some(replaced) = std::mem::replace(&mut self.kept_image.image, image) {
+            self.kept_image.retired.push(replaced);
+        }
+    }
+
+    /// The image this owner keeps, for a presentation installed beside it.
+    pub(crate) fn kept_image(&self) -> Option<Rc<dyn ImageCode>> {
+        self.kept_image.image.clone()
+    }
+
+    /// The images a later one replaced, taken, for their caller to drop with no borrow held.
+    pub(crate) fn take_retired_images(&mut self) -> Vec<Rc<dyn ImageCode>> {
+        std::mem::take(&mut self.kept_image.retired)
     }
 }

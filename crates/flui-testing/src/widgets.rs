@@ -1095,7 +1095,9 @@ impl LaidOut {
     /// headless twin of production `Presentation::reassemble`.
     pub fn perform_reassemble(&mut self) {
         self.host.ui_runtime().enter(|ui_runtime| {
-            ui_runtime.widgets().perform_reassemble(None);
+            ui_runtime
+                .widgets()
+                .perform_reassemble(flui_view::dev_reload::ReassembleImage::Kept);
         });
     }
 

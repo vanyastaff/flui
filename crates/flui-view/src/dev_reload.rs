@@ -60,7 +60,7 @@ use flui_foundation::UiRuntimeId;
 
 mod image;
 
-pub use image::{Adopter, Adoptions, CodeAddress, ImageCode};
+pub use image::{Adopter, Adoptions, CodeAddress, ImageCode, ReassembleImage};
 
 use flui_layer::Scene;
 

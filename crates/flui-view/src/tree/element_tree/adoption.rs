@@ -22,7 +22,7 @@ impl ElementTree {
             .collect();
         for id in behind {
             if let Some(node) = self.get_mut(id) {
-                adopt_node(node, image, None, adoptions);
+                let _refused = adopt_node(node, image, None, adoptions);
             }
         }
     }
@@ -36,18 +36,19 @@ impl ElementTree {
 /// The view type and the adopter are read while the element is in its node, so a panic of the
 /// loader's `ImageCode` leaves the node whole. The element is out of its node only across the
 /// adopt, which is [`adopt`](crate::reload::adopt) as an image compiled it and runs no user
-/// code, and it is put back whatever the adopt answered.
+/// code, and it is put back whatever the adopt answered. Returns whether its adopt was refused:
+/// such an element is not updated, so until the restart it runs code that matches its memory.
 pub(crate) fn adopt_node(
     node: &mut ElementNode,
     image: &dyn ImageCode,
     view: Option<&dyn View>,
     adoptions: &mut Adoptions,
-) {
+) -> bool {
     let Some(element) = node.element_opt() else {
-        return;
+        return false;
     };
     if image.is_current(element.code_address()) {
-        return;
+        return false;
     }
     let name = element.view_type_name();
     // A view a retained closure of an earlier image built is that image's code too: only a view of
@@ -56,10 +57,10 @@ pub(crate) fn adopt_node(
     let by_type = image.adopter(name);
     if view.is_none() && by_type.is_none() {
         adoptions.left_behind(name);
-        return;
+        return false;
     }
     let Some(element) = node.kind.take() else {
-        return;
+        return false;
     };
     let answer = match view {
         Some(view) => match view.adopt_element(element) {
@@ -68,6 +69,7 @@ pub(crate) fn adopt_node(
         },
         None => adopt_by_type(element, by_type),
     };
+    let refused = matches!(answer, Adoption::Refused(_));
     node.kind = Some(match answer {
         Adoption::Adopted(element) => element,
         Adoption::NotThis(element) => {
@@ -79,6 +81,7 @@ pub(crate) fn adopt_node(
             element
         }
     });
+    refused
 }
 
 fn adopt_by_type(
