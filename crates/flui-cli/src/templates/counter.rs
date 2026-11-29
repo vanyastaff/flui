@@ -112,14 +112,21 @@ impl ViewState<CounterView> for CounterState {
     }
 }
 
+/// The application's scenarios. Each one is a function over any connection,
+/// so the list `scenarios!` makes of them runs headless here, as a
+/// `#[test]` named `headless::<scenario>`, and `each` visits them over any
+/// other connection.
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flui::testing::scenario::{TestWindow, Tester, WindowSpec, find, matcher::exists};
+    use flui::testing::scenario::{Connection, Tester, WindowSpec, find, matcher::exists};
 
-    #[test]
-    fn counter_increments() {
-        let mut t = Tester::mount(CounterView);
+    /// The root every scenario mounts.
+    fn counter() -> CounterView {
+        CounterView
+    }
+
+    fn counter_increments<C: Connection>(t: &mut Tester<C>) {
         t.expect(&find::text("0"), exists());
         t.tap(&find::button("Increment"));
         t.expect(&find::text("1"), exists());
@@ -127,21 +134,11 @@ mod tests {
         t.expect(&find::text("2"), exists());
     }
 
-    #[test]
-    fn each_app_owns_its_state() {
-        let mut first = Tester::mount(CounterView);
-        first.tap(&find::button("Increment"));
-        let mut second = Tester::mount(CounterView);
-        second.expect(&find::text("0"), exists());
-    }
-
     /// The counter is centred on the surface, not merely wrapped in a
     /// `Center`: a `Column` fills the height it is given and packs its
     /// children at the top unless it is told to centre them
     /// (`MainAxisAlignment::Center`).
-    #[test]
-    fn counter_content_is_centred() {
-        let mut t = Tester::mount_in(CounterView, TestWindow::new(WindowSpec::new(480, 320)));
+    fn counter_content_is_centred<C: Connection>(t: &mut Tester<C>) {
         let top = t.rect(&find::text("You have pushed the button this many times:"));
         let bottom = t.rect(&find::button("Increment"));
         let centre = (top.y + bottom.y + bottom.height) / 2.0;
@@ -151,6 +148,22 @@ mod tests {
             top.y,
             bottom.y + bottom.height
         );
+    }
+
+    flui::testing::scenarios! {
+        root: counter,
+        window: WindowSpec::new(480, 320),
+        [counter_increments, counter_content_is_centred]
+    }
+
+    /// Two applications mounted side by side: a scenario drives one, so
+    /// this stays a test of its own.
+    #[test]
+    fn each_app_owns_its_state() {
+        let mut first = Tester::mount(CounterView);
+        first.tap(&find::button("Increment"));
+        let mut second = Tester::mount(CounterView);
+        second.expect(&find::text("0"), exists());
     }
 }
 "#;

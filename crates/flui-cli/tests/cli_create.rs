@@ -273,11 +273,12 @@ fn assert_generated_project_compiles(template: &str, hot_reload: bool) {
 /// `test result` line is asserted against this list's length. That count is why
 /// the list has to be extended whenever the template gains a test — and why a
 /// generated test that silently never executed, which is how a layout
-/// regression once passed this harness, now fails it.
+/// regression once passed this harness, now fails it. A scenario `scenarios!`
+/// lists is a `#[test]` of the module `headless` the macro writes beside it.
 const GENERATED_COUNTER_TESTS: &[&str] = &[
-    "tests::counter_increments",
+    "tests::headless::counter_increments",
     "tests::each_app_owns_its_state",
-    "tests::counter_content_is_centred",
+    "tests::headless::counter_content_is_centred",
 ];
 
 /// A hot-reload project's host carries the reload hook only in the build
