@@ -864,6 +864,10 @@ mod tests {
     /// Red-check: give the node's mouse part to every enabled control (its
     /// press not asked for), and the well without a handler mounts one.
     #[test]
+    #[expect(
+        deprecated,
+        reason = "ADR-0400: moves to Tester with its lay_out harness"
+    )]
     fn an_enabled_well_without_a_handler_tracks_no_pointer() {
         for handler in [true, false] {
             let well = SwitchedWell::new(true, handler);

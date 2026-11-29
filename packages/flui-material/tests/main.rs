@@ -17,11 +17,23 @@ mod animated_icon_data;
 #[path = "animated_icons.rs"]
 mod animated_icons;
 
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "app_bar.rs"]
 mod app_bar;
 
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "card.rs"]
 mod card;
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "carousel_view.rs"]
 mod carousel_view;
 
@@ -31,27 +43,59 @@ mod checkbox;
 #[path = "child_form.rs"]
 mod child_form;
 
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "chip.rs"]
 mod chip;
 
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "data_table.rs"]
 mod data_table;
 
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "dialog.rs"]
 mod dialog;
 
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "divider.rs"]
 mod divider;
 
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "drawer.rs"]
 mod drawer;
 
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "elevated_button.rs"]
 mod elevated_button;
 
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "flexible_space_bar.rs"]
 mod flexible_space_bar;
 
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "floating_action_button.rs"]
 mod floating_action_button;
 
@@ -86,6 +130,10 @@ fn gesture_alternatives() {
     ]);
 }
 
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "icon_button.rs"]
 mod icon_button;
 
@@ -95,15 +143,31 @@ mod icon_face;
 #[path = "ink_ripple.rs"]
 mod ink_ripple;
 
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "ink_well.rs"]
 mod ink_well;
 
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "input_decorator.rs"]
 mod input_decorator;
 
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "list_tile.rs"]
 mod list_tile;
 
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "material.rs"]
 mod material;
 
@@ -131,15 +195,31 @@ mod radio;
 #[path = "rebuild_exactness.rs"]
 mod rebuild_exactness;
 
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "scaffold.rs"]
 mod scaffold;
 
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "show_dialog.rs"]
 mod show_dialog;
 
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "sliver_app_bar.rs"]
 mod sliver_app_bar;
 
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "snack_bar.rs"]
 mod snack_bar;
 
@@ -149,9 +229,17 @@ mod switch;
 #[path = "tab_bar_view.rs"]
 mod tab_bar_view;
 
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "tabs.rs"]
 mod tabs;
 
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "text_field.rs"]
 mod text_field;
 

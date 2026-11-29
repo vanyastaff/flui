@@ -329,6 +329,10 @@ impl ViewState<Shown> for ShownState {
 /// inside a perf window as the perf scenarios count it. It is built on `lay_out`, the form
 /// "Current forms" retires, on purpose: the perf scenarios that hold baselines still run there,
 /// and this is the count their move to `Tester::measure` must keep.
+#[expect(
+    deprecated,
+    reason = "ADR-0400: the count Tester::measure is held to, until the perf scenarios leave lay_out"
+)]
 fn harness_report() -> FrameReport {
     let number = SharedSignal::new(0);
     let mut laid = lay_out(
