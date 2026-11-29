@@ -274,7 +274,7 @@ Its frame driver is `HeadlessHost`, which pumps a
   subtree in the pipeline, not through `inspect.render`, so no inspection
   cut bounds it
   (`draw_commands_read_the_elements_painting_and_leave_a_siblings_out`).
-- **A scenario's window is its `WindowSpec`, and the harness wraps nothing.**
+- **A scenario's window is its `WindowSpec`, and the harness wraps nothing that lays out.**
   `scenario::WindowSpec` is the window's logical size, scale, platform convention and safe area;
   a `TestWindow` holds one and nothing else names them. `TestWindow::headless` is the one place
   a host window is built from a `TestWindow`, for both testers: it opens at the spec's scale
@@ -310,8 +310,8 @@ Its frame driver is `HeadlessHost`, which pumps a
   semantics node, so every read finds the tree the test mounted. Its state is
   born with the element's rebuild handle, which it gives the slot.
   `Tester::replace_root` (on both depths, as Flutter's `pumpWidget`; a
-  device has none) writes the slot, drops the slot's copy of the old view
-  with no borrow of it held, schedules that rebuild and presents the next
+  device has none) writes the slot and schedules that rebuild, then drops the
+  slot's copy of the old view with no borrow of it held and presents the next
   frame, so the runtime's reconciliation keeps an element of the same type
   and key with its state and replaces any other
   (`a_root_of_the_mounted_type_updates_in_place_and_keeps_its_state`,

@@ -927,9 +927,16 @@ fn an_unobserved_tester_replaces_its_root() {
     });
     assert_eq!(*lifecycle.built.borrow(), ["First", "Second"]);
     assert_eq!(lifecycle.created.get(), 1, "the mounted state is kept");
-    assert!(
-        t.frame().report().build.elements_built > 0,
-        "the report is the replacement's frame"
+    let first = t.frame().report().build.elements_built;
+    assert!(first > 0, "the report is the replacement's frame");
+    t.replace_root(Counted {
+        label: "Third",
+        lifecycle: Rc::clone(&lifecycle),
+    });
+    assert_eq!(
+        t.frame().report().build.elements_built,
+        first,
+        "each replacement reports its own frame alone"
     );
     t.replace_root(SizedBox::new(10.0, 10.0));
     assert_eq!(
@@ -939,7 +946,7 @@ fn an_unobserved_tester_replaces_its_root() {
     );
     assert_eq!(
         lifecycle.built.borrow().len(),
-        2,
+        3,
         "and builds no more of it"
     );
     t.finish();

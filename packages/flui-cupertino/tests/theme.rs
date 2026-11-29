@@ -63,7 +63,7 @@ pub fn mounted_text_roles_paint_distinct_numeric_sizing_answers() {
     use flui_sdk::foundation::{TextScaleProfile, TextSize, TextSizeRequest};
     use flui_sdk::geometry::Size;
     use flui_testing::fixture::Constrain;
-    use flui_testing::scenario::{Connection as _, find};
+    use flui_testing::scenario::find;
 
     let view = |text_sizing| {
         Constrain::loose(Size::new(1000.0, 1000.0)).child(MediaQuery::new(
@@ -110,10 +110,9 @@ pub fn mounted_text_roles_paint_distinct_numeric_sizing_answers() {
         (exact, [34.0, 51.0, 30.0]),
         (TextSizing::fixed(), [17.0, 17.0, 15.0]),
     ] {
-        let presented = t.connection().now().frame;
         t.replace_root(view(policy));
         assert!(
-            t.connection().now().frame > presented,
+            t.frame().report().pipeline.nodes_painted > 0,
             "sizing publication must repaint"
         );
         let mut registry = FontRegistry::new();

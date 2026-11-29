@@ -14,7 +14,7 @@ struct in `crates/`.
 | `Router` | `Router<R: Routable>` + `RouterHandle<R>`, with `#[derive(Routable)]` on a route enum | `crates/flui-widgets/src/router/` |
 | `WidgetsApp` | `WidgetsApp` (`WidgetsApp::new(home)` or `WidgetsApp::router(router)`) | `crates/flui-widgets/src/app/widgets_app.rs` |
 | `MaterialApp` / `CupertinoApp` | `MaterialApp` / `CupertinoApp` | `packages/flui-material/src/app.rs`, `packages/flui-cupertino/src/app.rs` |
-| `WidgetTester` (`testWidgets`, `pumpWidget`, `pump`, `pumpAndSettle`, `tap`, `enterText`, `sendKeyEvent`) | `scenario::Tester` (`Tester::mount`, `replace_root`, `pump`, `pump_for`, `settle`, `tap`, `type_text`, `press_keys`), synchronous | `crates/flui-testing/src/scenario/tester.rs` |
+| `WidgetTester` (`testWidgets`, `pumpWidget`, `pump`, `pumpAndSettle`, `tap`, `enterText`, `sendKeyEvent`) | `scenario::Tester` (`Tester::mount`, `replace_root`, `pump`, `pump_for`, `settle`, `tap`, `type_text`, `press_keys`), synchronous | `crates/flui-testing/src/scenario/tester.rs`, `crates/flui-testing/src/scenario/in_process.rs` |
 | `find.text`, `find.byKey`, `find.bySemanticsLabel` | `find::text`, `find::id`, `find::button`, `find::role`: each a `Find` over the semantics tree, naming one element (`.all()`, `.first()`, `.nth(n)` widen it) | `crates/flui-testing/src/scenario/find.rs`, `crates/flui-protocol/src/locator.rs` |
 | `expect(finder, findsOneWidget)` | `t.expect(&find, exists())` (`gone()`, `count(n)`, `name`, `checked()`, `enabled()`, …) | `crates/flui-testing/src/scenario/matcher.rs` |
 
