@@ -260,6 +260,10 @@ mod gesture_alternatives;
 mod headless_host;
 #[path = "inspect.rs"]
 mod inspect;
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "lifecycle_panic_containment.rs"]
 mod lifecycle_panic_containment;
 #[path = "log_capture.rs"]
@@ -314,6 +318,10 @@ mod recording;
 mod recording_vocabulary;
 #[path = "recording_vocabulary_table.rs"]
 mod recording_vocabulary_table;
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "runtime_driver.rs"]
 mod runtime_driver;
 #[path = "runtime_input_lifecycle.rs"]

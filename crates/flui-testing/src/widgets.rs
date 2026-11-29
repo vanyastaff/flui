@@ -1137,6 +1137,10 @@ impl LaidOut {
     /// counters across it and what its scene patch cost (see
     /// [`crate::FrameReport`]). Counts, not timings, so a perf scenario
     /// compares them exactly against a checked-in baseline.
+    #[deprecated(
+        note = "use `Tester::pump` and `Frame::report`, or `Tester::measure` for the steps it \
+                runs (flui_testing::scenario), which count each frame as this does"
+    )]
     pub fn pump_report(&mut self, dt: Duration) -> crate::FrameReport {
         self.host.pump_reported(dt)
     }
@@ -1556,7 +1560,7 @@ impl LaidOut {
     /// widget test asserting "my Semantics wrapper is there and sized so"
     /// wants these.
     pub fn find_semantics_wrappers(&self) -> Vec<RenderId> {
-        self.find_all_by_render_type("RenderSemanticsAnnotations")
+        self.render_ids_named("RenderSemanticsAnnotations")
             .into_iter()
             .filter(|&id| {
                 let node = self.render_node(id);
@@ -1578,7 +1582,18 @@ impl LaidOut {
     /// A kind never carries its type arguments (they are `kind_args`), so a
     /// `RenderViewport<ScrollPosition>` node matches `"RenderViewport"`; a generic suffix in
     /// the query is ignored.
+    #[deprecated(
+        note = "use `Tester::frame` and `Frame::render_all::<R>` (flui_testing::frame), which \
+                selects render objects by type rather than by name"
+    )]
     pub fn find_all_by_render_type(&self, render_type_name: &str) -> Vec<RenderId> {
+        self.render_ids_named(render_type_name)
+    }
+
+    /// Every render node of the caller's logical subtree whose short type name is
+    /// `render_type_name`: what the `*_by_render_type` reads and
+    /// [`find_semantics_wrappers`](Self::find_semantics_wrappers) select from.
+    fn render_ids_named(&self, render_type_name: &str) -> Vec<RenderId> {
         let logical_root = self.current_root();
         self.pipeline_owner.with(|owner| {
             let render_tree = owner.render_tree();
@@ -1755,8 +1770,12 @@ impl LaidOut {
     /// not yet mounted) or when more than one node matches (use
     /// [`find_all_by_render_type`](Self::find_all_by_render_type) when
     /// duplicates are expected).
+    #[deprecated(
+        note = "use `Tester::frame` and `Frame::only::<R>` or `Frame::geometry::<R>` \
+                (flui_testing::frame), which select render objects by type rather than by name"
+    )]
     pub fn find_by_render_type(&self, render_type_name: &str) -> RenderId {
-        let matches = self.find_all_by_render_type(render_type_name);
+        let matches = self.render_ids_named(render_type_name);
         match matches.as_slice() {
             [id] => *id,
             [] => {
@@ -1783,8 +1802,12 @@ impl LaidOut {
     /// Panics when more than one node matches (use
     /// [`find_all_by_render_type`](Self::find_all_by_render_type) when
     /// duplicates are expected).
+    #[deprecated(
+        note = "use `Tester::frame` and `Frame::only::<R>` (flui_testing::frame), which selects \
+                by type rather than by name and names how many it found"
+    )]
     pub fn try_find_by_render_type(&self, render_type_name: &str) -> Option<RenderId> {
-        let matches = self.find_all_by_render_type(render_type_name);
+        let matches = self.render_ids_named(render_type_name);
         match matches.as_slice() {
             [id] => Some(*id),
             [] => None,

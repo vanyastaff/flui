@@ -22,14 +22,17 @@
 //!
 //! ### What a frame cost
 //!
-//! [`LaidOut::pump_report`](crate::widgets::LaidOut::pump_report) drives one
-//! frame of the UI runtime and returns its [`FrameReport`]: the build owner's
-//! report (distinct elements rebuilt, builds run, the per-reason split), the
-//! pipeline's phase counters differenced across the frame and what its scene
-//! patch cost. `flui-widgets`' `perf` test target drives a fixed app through idle,
+//! [`Frame::report`](crate::frame::Frame::report) is the [`FrameReport`] of the
+//! frames of a scenario tester's last [`pump`](scenario::Tester::pump), and
+//! [`scenario::Tester::measure`] what the steps it runs cost on the heap and in
+//! instructions. A report holds the build owner's report (distinct
+//! elements rebuilt, builds run, the per-reason split), the pipeline's phase
+//! counters differenced across the frame and what its scene patch cost.
+//! `flui-widgets`' `perf` test target drives a fixed app through idle,
 //! scroll, text-change and full-reassemble frames, asserts budgets on those
 //! reports, and — when `FLUI_PERF_BASELINE` is `check` — holds each
-//! scenario's counts to the checked-in baseline.
+//! scenario's counts to the checked-in baseline; it still counts them with
+//! the deprecated `LaidOut::pump_report`, which counts a frame alike.
 //!
 //! ## Example
 //!
@@ -116,8 +119,8 @@ pub mod window_commands;
 pub mod window_conformance;
 pub mod window_handler;
 
-/// What one frame did, phase by phase: what [`LaidOut::pump_report`](crate::widgets::LaidOut::pump_report)
-/// returns for a frame of the UI runtime.
+/// What one frame did, phase by phase: what [`Frame::report`](crate::frame::Frame::report)
+/// reads for a scenario tester's frames of the UI runtime.
 ///
 /// Counts, not timings: every figure is a deterministic function of the tree
 /// and the change applied, which is what lets a perf scenario compare them
