@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 
 use cargo_metadata::{Metadata, Package, PackageId};
 
-use super::{Builds, DevDylibError, Plan, Source};
+use super::{Builds, DevDylibError, Plan, Source, units};
+use crate::build::util::cargo_messages::BuiltLibrary;
 use crate::build::util::environment::rust_host_triple;
 
 /// A project on disk: an application whose library depends on a workspace member, on a crate
@@ -32,6 +33,7 @@ impl Fixture {
              [dependencies]\nflui = { path = \"../flui\" }\nmember = { path = \"member\" }\n\
              dep = { path = \"../dep\", features = [\"extra\"] }\nmac = { path = \"../mac\" }\n\n\
              [dev-dependencies]\ndep = { path = \"../dep\", features = [\"dev-only\"] }\n\n\
+             [build-dependencies]\ndep = { path = \"../dep\", features = [\"build-only\"] }\n\n\
              [profile.dev.package.\"*\"]\nopt-level = 1\n",
         );
         write(
@@ -50,14 +52,27 @@ impl Fixture {
         write(
             "dep/Cargo.toml",
             "[package]\nname = \"dep\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
-             [features]\nextra = []\ndev-only = []\nmore = []\n",
+             [features]\nextra = []\ndev-only = []\nbuild-only = []\nmore = []\n",
         );
         write("dep/src/lib.rs", "pub fn value() -> u32 { 1 }\n");
         write(
             "leaf/Cargo.toml",
-            "[package]\nname = \"leaf\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+            "[package]\nname = \"leaf\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+             [lints.rust]\nunexpected_cfgs = { level = \"warn\", check-cfg = \
+             [\"cfg(flui_dev_reload)\", \"cfg(fixture_author)\"] }\n",
         );
-        write("leaf/src/lib.rs", "pub const VALUE: u32 = 2;\n");
+        // Built only with the reload `cfg` after the author's own rustflags.
+        write(
+            "leaf/src/lib.rs",
+            "#[cfg(not(all(flui_dev_reload, fixture_author)))]\n\
+             compile_error!(\"built without the reload cfg or the author's rustflags\");\n\
+             pub const VALUE: u32 = 2;\n",
+        );
+        write("app/build.rs", "fn main() { dep::value(); }\n");
+        write(
+            "app/.cargo/config.toml",
+            "[build]\nrustflags = [\"--cfg\", \"fixture_author\"]\n",
+        );
         write(
             "mac/Cargo.toml",
             "[package]\nname = \"mac\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
@@ -211,6 +226,10 @@ fn package(source: Option<&str>) -> Package {
 /// or commit, and one it cannot name is refused with the package.
 #[test]
 fn each_source_is_named_as_a_manifest_names_it() {
+    let git = |reference: Option<(&str, &str)>| Source::Git {
+        url: "https://example.com/dep.git".to_owned(),
+        reference: reference.map(|(kind, value)| (kind.to_owned(), value.to_owned())),
+    };
     let registry = |index: Option<&str>| Source::Registry {
         version: "1.2.3".to_owned(),
         index: index.map(str::to_owned),
@@ -230,19 +249,18 @@ fn each_source_is_named_as_a_manifest_names_it() {
             registry(Some("https://example.com/index")),
         ),
         (
-            Some("git+https://example.com/dep.git?branch=main#0123abcd"),
-            Source::Git {
-                url: "https://example.com/dep.git".to_owned(),
-                rev: "0123abcd".to_owned(),
-            },
+            Some("git+https://example.com/dep.git?branch=fix%2Fa%2Bb#0123abcd"),
+            git(Some(("branch", "fix/a+b"))),
         ),
         (
-            Some("git+https://example.com/dep.git#0123abcd"),
-            Source::Git {
-                url: "https://example.com/dep.git".to_owned(),
-                rev: "0123abcd".to_owned(),
-            },
+            Some("git+https://example.com/dep.git?tag=v1.2.3#0123abcd"),
+            git(Some(("tag", "v1.2.3"))),
         ),
+        (
+            Some("git+https://example.com/dep.git?rev=0123#0123abcd"),
+            git(Some(("rev", "0123"))),
+        ),
+        (Some("git+https://example.com/dep.git#0123abcd"), git(None)),
     ] {
         assert_eq!(
             Source::of(&package(source)).expect("a source a manifest names"),
@@ -250,12 +268,18 @@ fn each_source_is_named_as_a_manifest_names_it() {
             "{source:?}"
         );
     }
-    let refused = Source::of(&package(Some("local+/somewhere"))).expect_err("an unknown kind");
-    assert!(
-        matches!(&refused, DevDylibError::UnsupportedSource { package, origin }
-            if package == "dep" && origin == "local+/somewhere"),
-        "{refused}"
-    );
+    for unknown in [
+        "local+/somewhere",
+        "git+https://example.com/dep.git?shallow=1#0123abcd",
+        "git+https://example.com/dep.git?branch=bad%G0#0123abcd",
+    ] {
+        let refused = Source::of(&package(Some(unknown))).expect_err("a source no manifest names");
+        assert!(
+            matches!(&refused, DevDylibError::UnsupportedSource { package, origin }
+                if package == "dep" && origin == unknown),
+            "{refused}"
+        );
+    }
 }
 
 /// The generated workspace keeps the application's profiles, its resolver and its patches, a
@@ -293,5 +317,97 @@ fn the_workspace_keeps_the_applications_profiles_resolver_and_patches() {
         manifest["workspace"]["resolver"].as_str(),
         Some("3"),
         "an edition 2024 package's"
+    );
+    for (root, resolver, case) in [
+        (
+            "[workspace.package]\nedition = \"2021\"\n\n\
+             [package]\nname = \"app\"\nedition.workspace = true\n",
+            "2",
+            "an edition inherited from the workspace",
+        ),
+        (
+            "[package]\nname = \"app\"\nedition = \"2024\"\nresolver = \"2\"\n",
+            "2",
+            "the package's own resolver",
+        ),
+        ("[package]\nname = \"app\"\n", "1", "no edition"),
+    ] {
+        let root: toml::Table = root.parse().expect("TOML");
+        let manifest: toml::Table = super::manifest::workspace(&root, Path::new("/project"))
+            .parse()
+            .expect("TOML");
+        assert_eq!(
+            manifest["workspace"]["resolver"].as_str(),
+            Some(resolver),
+            "{case}"
+        );
+    }
+}
+
+fn library(name: &str, file: &str, features: &[&str]) -> BuiltLibrary {
+    BuiltLibrary {
+        package_id: PackageId {
+            repr: format!("path+file:///{name}#0.1.0"),
+        },
+        name: name.to_owned(),
+        features: features.iter().map(|&feature| feature.to_owned()).collect(),
+        filenames: vec![PathBuf::from(file)],
+    }
+}
+
+/// The check names a crate the dylib's build did not compile, one built from the same features
+/// another way, and a build it could compare nothing of; a host's unit is not compared, and its
+/// features are not the ones the dylib holds the crate with.
+#[test]
+fn the_unit_check_names_each_way_two_builds_disagree() {
+    let target = Path::new("/t/x86_64-unknown-linux-gnu");
+    let app = library("app", "/t/x86_64-unknown-linux-gnu/debug/libapp.rlib", &[]);
+    let reloadable = BTreeSet::from([app.package_id.clone()]);
+    let dep = |file: &str| library("dep", file, &["extra"]);
+    let check = |application: &[BuiltLibrary], dylib: &[BuiltLibrary]| {
+        units::check(application, dylib, &reloadable, target)
+    };
+    let shared = dep("/t/x86_64-unknown-linux-gnu/debug/libdep-1.rlib");
+    assert_eq!(
+        check(
+            &[app.clone(), shared.clone()],
+            std::slice::from_ref(&shared)
+        ),
+        Ok(())
+    );
+    let host = dep("/t/debug/libdep-9.rlib");
+    assert_eq!(
+        check(
+            &[app.clone(), shared.clone(), host],
+            std::slice::from_ref(&shared)
+        ),
+        Ok(()),
+        "a host unit is linked into no image"
+    );
+    let missing = check(&[app.clone(), shared.clone()], &[]).expect_err("not in the dylib");
+    assert_eq!(missing.library, "dep");
+    assert!(
+        missing.why.contains("does not compile it"),
+        "{}",
+        missing.why
+    );
+    let rebuilt = check(
+        &[app, shared],
+        &[dep("/t/x86_64-unknown-linux-gnu/debug/libdep-2.rlib")],
+    )
+    .expect_err("another unit of the same features");
+    assert!(
+        rebuilt
+            .why
+            .contains("the same features [extra], but another"),
+        "{}",
+        rebuilt.why
+    );
+    let elsewhere = library("app", "/elsewhere/libapp.rlib", &[]);
+    let nothing = check(&[elsewhere], &[]).expect_err("nothing was compared");
+    assert!(
+        nothing.why.contains("no unit was compared"),
+        "{}",
+        nothing.why
     );
 }

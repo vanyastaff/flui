@@ -13,10 +13,10 @@ use super::{DYLIB_PACKAGE, LAUNCHER_PACKAGE, Plan, RELOAD_PACKAGE, Source};
 const EDITION: &str = "2024";
 
 /// Writes the workspace of `plan` into `dir`: each held dependency with the `features` the
-/// application's build gave it (a dependency that build did not compile is left out: it is
-/// optional, and only a development dependency's features turn it on), and the profiles, patches
-/// and resolver of the application's workspace root manifest `root_manifest`, beside which its
-/// lock file is copied.
+/// application's build gave it for the target (a dependency that build did not compile there is
+/// left out: another platform's, or an optional one only a development dependency turns on), and
+/// the profiles, patches and resolver of the application's workspace root manifest
+/// `root_manifest`, beside which its lock file is copied.
 ///
 /// # Errors
 ///
@@ -49,20 +49,30 @@ pub(super) fn write(
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        // An unchanged file keeps its time, so cargo builds nothing again.
+        // An unchanged manifest keeps its time, so cargo builds nothing again.
         if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
             std::fs::write(&path, text)?;
         }
     }
+    // Cargo adds the generated packages to the copied lock file, so the copy is compared with the
+    // application's lock as last copied, kept beside it, and replaced only when that one changed.
     let lock = root_dir.join("Cargo.lock");
     if lock.is_file() {
-        let copy = dir.join("Cargo.lock");
-        if std::fs::read(&lock).ok() != std::fs::read(&copy).ok() {
-            std::fs::copy(&lock, copy)?;
+        let application = std::fs::read(&lock)?;
+        let copied = dir.join(COPIED_LOCK);
+        let workspace_lock = dir.join("Cargo.lock");
+        if std::fs::read(&copied).ok().as_deref() != Some(application.as_slice())
+            || !workspace_lock.is_file()
+        {
+            std::fs::write(&workspace_lock, &application)?;
+            std::fs::write(&copied, &application)?;
         }
     }
     Ok(())
 }
+
+/// The application's lock file as the workspace's was last copied from it.
+const COPIED_LOCK: &str = "Cargo.lock.application";
 
 /// The workspace's manifest.
 pub(super) fn workspace(root: &Table, root_dir: &Path) -> String {
@@ -92,20 +102,32 @@ pub(super) fn workspace(root: &Table, root_dir: &Path) -> String {
     toml::to_string(&manifest).expect("BUG: a table of strings, arrays and tables serializes")
 }
 
-/// The resolver the application's workspace uses: its own, or its root package's edition's.
+/// The resolver the application's workspace uses: the workspace's, else its root package's, else
+/// that package's edition's, the edition inherited from `workspace.package` included.
 fn resolver(root: &Table) -> &str {
-    if let Some(resolver) = root
-        .get("workspace")
+    let workspace = root.get("workspace");
+    let package = root.get("package");
+    let named = workspace
         .and_then(|workspace| workspace.get("resolver"))
-        .and_then(Value::as_str)
-    {
+        .or_else(|| package.and_then(|package| package.get("resolver")))
+        .and_then(Value::as_str);
+    if let Some(resolver) = named {
         return resolver;
     }
-    match root
-        .get("package")
+    let edition = package
         .and_then(|package| package.get("edition"))
-        .and_then(Value::as_str)
-    {
+        .and_then(|edition| match edition {
+            Value::Table(inherited)
+                if inherited.get("workspace") == Some(&Value::Boolean(true)) =>
+            {
+                workspace
+                    .and_then(|workspace| workspace.get("package"))
+                    .and_then(|package| package.get("edition"))
+            }
+            edition => Some(edition),
+        })
+        .and_then(Value::as_str);
+    match edition {
         Some("2024") => "3",
         Some("2021") => "2",
         _ => "1",
@@ -140,9 +162,11 @@ fn dependency(package: &str, source: &Source) -> Table {
                 spec.insert("registry-index".into(), index.clone().into());
             }
         }
-        Source::Git { url, rev } => {
+        Source::Git { url, reference } => {
             spec.insert("git".into(), url.clone().into());
-            spec.insert("rev".into(), rev.clone().into());
+            if let Some((kind, value)) = reference {
+                spec.insert(kind.clone(), value.clone().into());
+            }
         }
     }
     spec
@@ -218,6 +242,7 @@ fn launcher(plan: &Plan) -> String {
 }
 
 /// The launcher's source. It links the dylib, and with it std as a shared library, and the reload
-/// package; the entry that loads the application's image is the reload package's (ADR-0394 §1).
+/// package. Its `main` loads nothing yet: the reload package's entry, which loads the application's
+/// image (ADR-0394 §1), comes with the image build.
 const LAUNCHER_SOURCE: &str = "//! Generated by `flui run`: the process every image of the application runs in \
 (ADR-0096 §3).\n\nextern crate flui_dev_dylib as _;\nextern crate flui_hot_reload as _;\n\nfn main() {}\n";

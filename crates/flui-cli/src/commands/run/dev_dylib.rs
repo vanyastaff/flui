@@ -5,13 +5,16 @@
 //! by path (ADR-0394 §1); the dylib holds each of their normal dependencies that is not itself
 //! reloadable, procedural macros aside. `flui run` writes, under the project's target directory,
 //! a workspace of two crates of its own ([`manifest`]): the dylib, which names each dependency
-//! (`use <crate> as _;`), and a launcher, which depends on it and on the reload package. The dylib
-//! is built as the launcher's dependency, the one way cargo passes it `-C prefer-dynamic`, so std
-//! is the shared one too. Every build of the tool goes to a target directory of its own and gives
-//! each crate `--cfg flui_dev_reload` after the author's rustflags: a plain `cargo build` passes
-//! neither, so the two share no artifact.
+//! (`extern crate <crate> as _;`), and a launcher, which depends on it and on the reload package.
+//! The dylib is built as the launcher's dependency, the one way cargo passes it
+//! `-C prefer-dynamic`, so std is the shared one too. Every build of the tool goes to a target
+//! directory of its own, names the host as its target, and gives every crate compiled for it
+//! `--cfg flui_dev_reload` after the author's rustflags: a plain `cargo build` passes neither, so
+//! the two share no artifact. A build script and a procedural macro are compiled for the host,
+//! apart, and take no `cfg`.
 //!
-//! A dependency gets the features cargo built it with for the application's library, read from
+//! A dependency gets the features cargo built it with for the target in the application's
+//! library build, read from
 //! that build's messages: `cargo metadata` resolves the features of every target at once, a
 //! development dependency's included. Cargo can still give a crate another unit in the dylib's
 //! build than in the application's (a feature the reload package adds, a profile, a patch), and
@@ -94,8 +97,12 @@ enum Source {
         version: String,
         index: Option<String>,
     },
-    /// A git repository at a commit.
-    Git { url: String, rev: String },
+    /// A git repository, by the branch, tag or revision its source names (`(kind, value)`), or its
+    /// default branch; the lock file holds the commit.
+    Git {
+        url: String,
+        reference: Option<(String, String)>,
+    },
 }
 
 impl Source {
@@ -135,22 +142,50 @@ impl Source {
             });
         }
         if let Some(git) = repr.strip_prefix("git+") {
-            let (location, rev) = git.split_once('#').ok_or_else(unsupported)?;
-            let url = location.split_once('?').map_or(location, |(url, _)| url);
+            let (location, _commit) = git.split_once('#').ok_or_else(unsupported)?;
+            let (url, query) = location.split_once('?').unwrap_or((location, ""));
+            // The reference the lock file's source names: the same source, so cargo keeps the
+            // commit it holds.
+            let reference = match query.split_once('=') {
+                None if query.is_empty() => None,
+                Some((kind @ ("branch" | "tag" | "rev"), value)) => Some((
+                    kind.to_owned(),
+                    percent_decoded(value).ok_or_else(unsupported)?,
+                )),
+                _ => return Err(unsupported()),
+            };
             return Ok(Self::Git {
                 url: url.to_owned(),
-                rev: rev.to_owned(),
+                reference,
             });
         }
         Err(unsupported())
     }
 }
 
+/// `text` with each `%XX` escape cargo writes into a source's query decoded; `None` when an
+/// escape is malformed or the bytes are not UTF-8.
+fn percent_decoded(text: &str) -> Option<String> {
+    let mut bytes = Vec::with_capacity(text.len());
+    let mut rest = text.as_bytes();
+    while let Some((&byte, tail)) = rest.split_first() {
+        if byte == b'%' {
+            let hex = std::str::from_utf8(tail.get(..2)?).ok()?;
+            bytes.push(u8::from_str_radix(hex, 16).ok()?);
+            rest = tail.get(2..)?;
+        } else {
+            bytes.push(byte);
+            rest = tail;
+        }
+    }
+    String::from_utf8(bytes).ok()
+}
+
 /// A dependency the dylib holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Held {
     id: PackageId,
-    /// The key the dylib's manifest names it by: its package's name, with its version where two
+    /// The key the dylib's manifest names it by: its package's name, numbered where several
     /// held packages share one.
     key: String,
     package: String,
@@ -218,15 +253,21 @@ impl Plan {
         for id in &held_ids {
             *names.entry(metadata[id].name.as_str()).or_default() += 1;
         }
+        // The packages of one name are told apart by their order, which a version alone does not
+        // do for one version from two sources.
+        let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
         let held = held_ids
             .iter()
             .filter_map(|id| {
                 let package = &metadata[id];
                 has_library(package).then_some(())?;
-                let key = if names[package.name.as_str()] > 1 {
-                    format!("{}-{}", package.name, package.version).replace(['.', '+'], "-")
+                let name = package.name.as_str();
+                let key = if names[name] > 1 {
+                    let nth = seen.entry(name).or_default();
+                    *nth += 1;
+                    format!("{name}-{nth}")
                 } else {
-                    package.name.to_string()
+                    name.to_owned()
                 };
                 Some(Source::of(package).map(|source| Held {
                     id: id.clone(),
@@ -362,11 +403,8 @@ impl Builds<'_> {
             what: "application's library",
             errors,
         })?;
-        let features: BTreeMap<&PackageId, &[String]> = application
-            .libraries
-            .iter()
-            .map(|built| (&built.package_id, built.features.as_slice()))
-            .collect();
+        let target_output = self.target_dir().join(self.host);
+        let features = units::target_features(&application.libraries, &target_output);
         let dir = self.workspace_dir();
         let root_manifest = self.workspace_root.join("Cargo.toml");
         manifest::write(&dir, plan, &features, &root_manifest).map_err(|error| {
@@ -389,7 +427,7 @@ impl Builds<'_> {
             &application.libraries,
             &built.libraries,
             &plan.reloadable,
-            &self.target_dir().join(self.host),
+            &target_output,
         )?;
         let dylib = dylib_file(&built.libraries).ok_or(DevDylibError::NoArtifact("dylib"))?;
         let launcher = built
