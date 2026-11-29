@@ -34,7 +34,10 @@ pub(crate) enum Request {
     /// Serve this order, a fresh collection's, in place of the one served,
     /// at the tag the owner sent last (`None` when it sent none).
     #[cfg_attr(
-        all(target_arch = "wasm32", not(test)),
+        all(
+            any(target_os = "android", target_os = "ios", target_arch = "wasm32"),
+            not(test)
+        ),
         expect(
             dead_code,
             reason = "a development restart runs on the desktop loop alone"
@@ -104,7 +107,10 @@ impl FallbackRescan {
     /// when it asked for none. Returns whether an order served here changed,
     /// as [`Self::follow`] does.
     #[cfg_attr(
-        all(target_arch = "wasm32", not(test)),
+        all(
+            any(target_os = "android", target_os = "ios", target_arch = "wasm32"),
+            not(test)
+        ),
         expect(
             dead_code,
             reason = "a development restart runs on the desktop loop alone"

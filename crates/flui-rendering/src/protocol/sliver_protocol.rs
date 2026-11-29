@@ -33,6 +33,10 @@ use crate::{
 pub struct SliverProtocol;
 
 impl sealed::Sealed for SliverProtocol {
+    fn entry(node: &crate::storage::RenderNode) -> Option<&crate::storage::RenderEntry<Self>> {
+        node.as_sliver()
+    }
+
     fn entry_mut(
         node: &mut crate::storage::RenderNode,
     ) -> Option<&mut crate::storage::RenderEntry<Self>> {

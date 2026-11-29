@@ -82,6 +82,10 @@ impl<P: ParentData + Default> ChildState<P> {
 pub struct BoxProtocol;
 
 impl sealed::Sealed for BoxProtocol {
+    fn entry(node: &crate::storage::RenderNode) -> Option<&crate::storage::RenderEntry<Self>> {
+        node.as_box()
+    }
+
     fn entry_mut(
         node: &mut crate::storage::RenderNode,
     ) -> Option<&mut crate::storage::RenderEntry<Self>> {

@@ -45,11 +45,12 @@ pub trait Adoptable: ElementBase + Sized + sealed::Sealed {
     #[doc(hidden)]
     fn into_kind(self: Box<Self>) -> ElementKind;
 
-    /// Move what the element owns outside its allocation behind this image's vtables too: a
-    /// render view's render object. `false` when one could not be moved (its size or alignment
-    /// changed), which leaves it as it was.
+    /// Whether what the element owns outside its allocation, a render view's render object,
+    /// fits this image (`moving: false`), or move it behind this image's vtables (`moving: true`),
+    /// which [`adopt`] does only after the element moved, once both fit. `false` when it does not
+    /// fit (its size or alignment changed), which leaves it as it was.
     #[doc(hidden)]
-    fn adopt_parts(&self) -> bool;
+    fn adopt_parts(&self, moving: bool) -> bool;
 }
 
 mod sealed {
@@ -61,9 +62,10 @@ mod sealed {
 ///
 /// An element of another type is [`Adoption::NotThis`]; one of `E`'s `TypeId` whose size or
 /// alignment, as the vtable it arrives with states them, is not `E`'s here is
-/// [`Adoption::Refused`]. Both are handed back untouched. A render view's element moves its
-/// render object in the render tree too; when that object's size or alignment changed, the
-/// element is moved but [`Adoption::Refused`], and its render object stays as it was.
+/// [`Adoption::Refused`], and so is a render view's element whose render object's size or
+/// alignment is not its type's here. Both are handed back untouched, so an element and its
+/// render object always run the code of one image. An adopted render view's element moved its
+/// render object in the render tree too.
 #[must_use]
 pub fn adopt<E: Adoptable>(element: ElementKind) -> Adoption {
     let base = element.element();
@@ -74,30 +76,40 @@ pub fn adopt<E: Adoptable>(element: ElementKind) -> Adoption {
     if size_of_val(base) != size_of::<E>() || align_of_val(base) != align_of::<E>() {
         return Adoption::Refused(element);
     }
+    // The element's memory is an `E`'s, so this image may read it as one.
+    let fits = erased
+        .downcast_ref::<E>()
+        .is_some_and(|element| element.adopt_parts(false));
+    if !fits {
+        return Adoption::Refused(element);
+    }
     let erased: Box<dyn Any> = element.into_boxed();
     let Ok(element) = erased.downcast::<E>() else {
         unreachable!("BUG: the TypeId was compared above")
     };
-    if element.adopt_parts() {
-        Adoption::Adopted(element.into_kind())
-    } else {
-        Adoption::Refused(element.into_kind())
-    }
+    let moved = element.adopt_parts(true);
+    assert!(moved, "BUG: the render object was found to fit above");
+    Adoption::Adopted(element.into_kind())
 }
 
-/// Moves the render object `render_id` names behind the vtable this image compiled for `R`
-/// (`PipelineOwner::rebox_render_object`); an element mounted with no pipeline owns none.
+/// Whether the render object `render_id` names fits the vtable this image compiled for `R`
+/// (`moving: false`), or moves it there (`moving: true`, `PipelineOwner::rebox_render_object`);
+/// an element mounted with no pipeline owns none.
 fn rebox_render_object<P, R>(
     render_id: Option<flui_foundation::RenderId>,
     pipeline: Option<&flui_rendering::pipeline::PipelineCell>,
+    moving: bool,
 ) -> bool
 where
     P: flui_rendering::protocol::Protocol,
     R: flui_rendering::traits::RenderObject<P>,
 {
     match (render_id, pipeline) {
-        (Some(id), Some(pipeline)) => {
+        (Some(id), Some(pipeline)) if moving => {
             pipeline.with_mut(|pipeline| pipeline.rebox_render_object::<P, R>(id))
+        }
+        (Some(id), Some(pipeline)) => {
+            pipeline.with(|pipeline| pipeline.can_rebox_render_object::<P, R>(id))
         }
         _ => true,
     }
@@ -109,7 +121,7 @@ where
 macro_rules! adoptable {
     ($(
         $family:ident: Element<V, $arity:ident, $behavior:ty>
-            => $variant:ident($base:ident) |$element:ident| $parts:expr;
+            => $variant:ident($base:ident) |$element:ident, $moving:ident| $parts:expr;
     )*) => {$(
         impl<V> sealed::Sealed for Element<V, $arity, $behavior>
         where
@@ -129,8 +141,8 @@ macro_rules! adoptable {
                 ElementKind::$variant(self)
             }
 
-            fn adopt_parts(&self) -> bool {
-                let $element = self;
+            fn adopt_parts(&self, moving: bool) -> bool {
+                let ($element, $moving) = (self, moving);
                 $parts
             }
         }
@@ -139,26 +151,28 @@ macro_rules! adoptable {
 
 adoptable! {
     StatelessView: Element<V, Single, StatelessBehavior> => Stateless(StatelessElementBase)
-        |_element| true;
+        |_element, _moving| true;
     StatefulView: Element<V, Single, StatefulBehavior<V>> => Stateful(StatefulElementBase)
-        |_element| true;
+        |_element, _moving| true;
     AnimatedView: Element<V, Single, AnimatedBehavior<V>> => Stateful(StatefulElementBase)
-        |_element| true;
-    ProxyView: Element<V, Single, ProxyBehavior> => Proxy(ProxyElementBase) |_element| true;
+        |_element, _moving| true;
+    ProxyView: Element<V, Single, ProxyBehavior> => Proxy(ProxyElementBase) |_element, _moving| true;
     ParentDataView: Element<V, Single, ParentDataBehavior> => Proxy(ProxyElementBase)
-        |_element| true;
+        |_element, _moving| true;
     InheritedView: Element<V, Single, InheritedBehavior<V>> => Inherited(InheritedElementBase)
-        |_element| true;
+        |_element, _moving| true;
     RenderView: Element<V, Variable, RenderBehavior<V>> => RenderVariable(RenderElementBase)
-        |element| rebox_render_object::<V::Protocol, V::RenderObject>(
+        |element, moving| rebox_render_object::<V::Protocol, V::RenderObject>(
             ElementBehavior::render_id(element.behavior()),
             element.core().pipeline_owner(),
+            moving,
         );
     StatefulRenderView: Element<V, Variable, StatefulRenderBehavior<V>>
         => RenderVariable(RenderElementBase)
-        |element| rebox_render_object::<V::Protocol, V::RenderObject>(
+        |element, moving| rebox_render_object::<V::Protocol, V::RenderObject>(
             ElementBehavior::render_id(element.behavior()),
             element.core().pipeline_owner(),
+            moving,
         );
 }
 

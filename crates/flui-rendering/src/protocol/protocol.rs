@@ -16,6 +16,11 @@ pub(crate) mod sealed {
     /// Sealed marker trait preventing external Protocol implementations.
     pub trait Sealed {
         /// The entry of `node` when it is a node of this protocol.
+        fn entry(node: &crate::storage::RenderNode) -> Option<&crate::storage::RenderEntry<Self>>
+        where
+            Self: super::Protocol;
+
+        /// The entry of `node`, mutably, when it is a node of this protocol.
         fn entry_mut(
             node: &mut crate::storage::RenderNode,
         ) -> Option<&mut crate::storage::RenderEntry<Self>>

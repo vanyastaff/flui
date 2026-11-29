@@ -287,16 +287,21 @@ impl<P: Protocol> RenderEntry<P> {
             .expect("BUG: a live render entry owns its render object")
     }
 
-    /// Moves the render object behind the vtable of `R` as the calling image compiled it, when it
-    /// is an `R` whose size and alignment, as the vtable it holds states them, are `R`'s there
-    /// (ADR-0394 §2). Returns whether it moved; the render object is left untouched otherwise.
-    pub(crate) fn rebox_render_object<R: RenderObject<P>>(&mut self) -> bool {
+    /// Whether the render object is an `R` whose size and alignment, as the vtable it holds
+    /// states them, are `R`'s as the calling image compiled it (ADR-0394 §2).
+    pub(crate) fn holds_render_object_of<R: RenderObject<P>>(&self) -> bool {
         let object = self.render_object();
         let erased: &dyn std::any::Any = object;
-        if !erased.is::<R>()
-            || size_of_val(object) != size_of::<R>()
-            || align_of_val(object) != align_of::<R>()
-        {
+        erased.is::<R>()
+            && size_of_val(object) == size_of::<R>()
+            && align_of_val(object) == align_of::<R>()
+    }
+
+    /// Moves the render object behind the vtable of `R` as the calling image compiled it, when
+    /// [`holds_render_object_of`](Self::holds_render_object_of) `R`. Returns whether it moved;
+    /// the render object is left untouched otherwise.
+    pub(crate) fn rebox_render_object<R: RenderObject<P>>(&mut self) -> bool {
+        if !self.holds_render_object_of::<R>() {
             return false;
         }
         let erased: Box<dyn std::any::Any> = self
