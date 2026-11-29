@@ -163,6 +163,26 @@ impl FrameReport {
             ("scene_depth_updates", self.scene.scene_depth_updates),
         ]
     }
+
+    /// An empty report with room for every [`RebuildReason`](flui_view::RebuildReason) in its
+    /// per-reason split: writing a frame over it or summing frames into it asks nothing of the
+    /// heap, which a measured window's own bookkeeping must not (ADR-0396 §1).
+    pub(crate) fn reserved() -> Self {
+        let mut report = Self::default();
+        report
+            .build
+            .by_reason
+            .reserve_exact(flui_view::RebuildReason::COUNT);
+        report
+    }
+
+    /// Empty the report in place, keeping the storage of its per-reason split.
+    pub(crate) fn clear(&mut self) {
+        let mut by_reason = std::mem::take(&mut self.build.by_reason);
+        by_reason.clear();
+        *self = Self::default();
+        self.build.by_reason = by_reason;
+    }
 }
 
 impl std::ops::AddAssign<&FrameReport> for FrameReport {

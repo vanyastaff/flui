@@ -102,41 +102,59 @@ impl<C: Target> std::fmt::Debug for Tester<C> {
 }
 
 /// One step of a tester's journal.
+#[derive(Clone, Copy)]
 pub(crate) struct Step {
     number: u64,
     verb: &'static str,
     caller: &'static Location<'static>,
 }
 
+impl std::fmt::Display for Step {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} `{}` at {}", self.number, self.verb, self.caller)
+    }
+}
+
 /// The steps a tester ran, the latest [`JOURNAL_KEPT`] of them, each with its caller.
-#[derive(Default)]
+///
+/// A step is recorded as it is and written out only when a failure reads the journal, in storage
+/// sized for [`JOURNAL_KEPT`] steps when the tester is made: beginning a step asks nothing of the
+/// heap, so a [`Tester::measure`] window counts the application's allocations and none of the
+/// tester's (ADR-0396 §1).
 struct Journal {
-    /// Each step's number and its line.
-    steps: VecDeque<(u64, String)>,
+    /// The latest steps, the oldest first; never more than [`JOURNAL_KEPT`].
+    steps: VecDeque<Step>,
     next: u64,
 }
 
 impl Journal {
+    fn new() -> Self {
+        Self {
+            steps: VecDeque::with_capacity(JOURNAL_KEPT),
+            next: 0,
+        }
+    }
+
     fn begin(&mut self, verb: &'static str, caller: &'static Location<'static>) -> Step {
         self.next = self.next.saturating_add(1);
         if self.steps.len() == JOURNAL_KEPT {
             self.steps.pop_front();
         }
-        self.steps
-            .push_back((self.next, format!("{} `{verb}` at {caller}", self.next)));
-        Step {
+        let step = Step {
             number: self.next,
             verb,
             caller,
-        }
+        };
+        self.steps.push_back(step);
+        step
     }
 
-    /// The steps kept before `step`, the latest last.
+    /// The steps kept before `step`, the latest last, each written as its line.
     fn before(&self, step: &Step) -> Vec<String> {
         self.steps
             .iter()
-            .filter(|(number, _)| *number < step.number)
-            .map(|(_, line)| line.clone())
+            .filter(|kept| kept.number < step.number)
+            .map(Step::to_string)
             .collect::<Vec<String>>()
     }
 }
@@ -187,7 +205,7 @@ impl<C: Target> Tester<C> {
             connection,
             window,
             report: Report::default(),
-            journal: Journal::default(),
+            journal: Journal::new(),
             options: None,
             ended: false,
         }

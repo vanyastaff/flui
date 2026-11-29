@@ -6,25 +6,28 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
+use flui_animation::{Animatable as _, Animation, AnimationController, Tween};
 use flui_foundation::geometry::{Offset, Point, Rect, Size};
 use flui_interaction::pointer::HitTestBehavior;
-use flui_objects::{RenderConstrainedBox, RenderPadding, RenderParagraph};
-use flui_painting::{DrawOp, paint::Paint, styling::Color};
+use flui_objects::{RenderConstrainedBox, RenderPadding, RenderParagraph, TranslationFraction};
+use flui_painting::{Alignment, DrawOp, paint::Paint, styling::Color};
 use flui_protocol::error::{ErrorCode, ErrorObject};
 use flui_protocol::geometry::{LogicalPoint, LogicalRect};
 use flui_protocol::input::ActionSequence;
 use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
 use flui_semantics::SemanticsRole;
 use flui_testing::FrameReport;
+use flui_testing::heap::{CountingAllocator, HeapCounts};
+use flui_testing::host::{HeadlessHost, HeadlessWindow};
 use flui_testing::perf::measure;
 use flui_testing::scenario::gesture::{Gesture, GestureError, Keys, Pointer};
-use flui_testing::scenario::{TestError, TestWindow, Tester, find};
+use flui_testing::scenario::{FRAME, TestError, TestWindow, Tester, find};
 use flui_testing::widgets::{SharedSignal, lay_out, tight};
 use flui_view::BoxedView;
 use flui_view::prelude::*;
 use flui_widgets::{
-    Center, Column, CustomPaint, GestureDetector, Opacity, Padding, Row, Semantics, SizedBox, Text,
-    Transform,
+    Align, Center, ColoredBox, Column, CustomPaint, GestureDetector, Opacity, Padding,
+    RepaintBoundary, Row, Semantics, SizedBox, SlideTransition, Text, Transform,
 };
 
 /// A group the test finds by `id`, around `child`.
@@ -373,6 +376,133 @@ fn measure_unobserved_matches_pump_report() {
     let _cost = t.measure(|t| t.pump());
     let measured = t.frame().report().clone();
     assert_eq!(measured.counters(), expected.counters());
+    t.finish();
+}
+
+/// A panel of painted rows that a `SlideTransition` moves, over its own layer, and the
+/// controller the test sets: a tick moves the layer and rebuilds nothing.
+fn sliding_panel() -> (BoxedView, AnimationController) {
+    let controller = AnimationController::builder(Duration::from_millis(300)).build();
+    let position: Rc<dyn Animation<TranslationFraction>> = Rc::new(
+        Tween::new(
+            TranslationFraction::new(-1.0, 0.0),
+            TranslationFraction::ZERO,
+        )
+        .animate(Rc::new(controller.clone()) as Rc<dyn Animation<f64>>),
+    );
+    let panel = Column::new(
+        (0..30)
+            .map(|_| {
+                SizedBox::new(400.0, 20.0)
+                    .child(ColoredBox::new(Color::rgb(40, 80, 120)))
+                    .boxed()
+            })
+            .collect::<Vec<BoxedView>>(),
+    );
+    let app = Align::new(Alignment::TOP_LEFT)
+        .child(RepaintBoundary::new().child(SlideTransition::new(position).child(panel)));
+    (app.into_view().boxed(), controller)
+}
+
+/// `Tester::measure` counts what the application asks of the heap and none of what the tester
+/// asks (ADR-0396 §1, ADR-0400 §4): a retained scene pumped with nothing due, for more steps than
+/// the journal keeps, and an animation tick that moves a layer and rebuilds nothing each ask
+/// nothing of it, as `slide_transition_tick` asks nothing on the widget harness.
+///
+/// Fails if a step's journal line is written when the step begins, if the journal's storage
+/// grows or is replaced inside the window, or if the report of a frame that built nothing is
+/// made in fresh storage.
+#[test]
+fn measure_counts_no_allocation_of_the_testers_own_steps() {
+    assert!(
+        CountingAllocator::is_installed(),
+        "the target counts what it asks of the heap"
+    );
+    let (app, controller) = sliding_panel();
+    let mut t = Tester::mount_unobserved(app, TestWindow::default());
+    // The first tick after the mount grows the buffers a moved subtree's pass keeps; the
+    // measured one is the steady tick every later frame of the slide repeats.
+    for value in [0.25, 0.375] {
+        controller.set_value(value).expect("no build is running");
+        t.pump();
+    }
+
+    let idle = t.measure(|t| {
+        for _ in 0..100 {
+            t.pump();
+        }
+    });
+    assert_eq!(
+        idle.heap(),
+        HeapCounts::default(),
+        "100 pumps of a retained scene with nothing due"
+    );
+
+    let tick = t.measure(|t| {
+        controller.set_value(0.5).expect("no build is running");
+        t.pump();
+    });
+    let report = t.frame().report().clone();
+    assert!(
+        report.pipeline.frames_produced == 1 && report.build.builds_run == 0,
+        "the tick presents a frame and rebuilds nothing: {report:?}"
+    );
+    assert_eq!(tick.heap(), HeapCounts::default(), "a steady slide tick");
+    t.finish();
+}
+
+/// Frames that rebuild cost the same inside `Tester::measure` as the same frames of a bare host,
+/// which keeps no report and no journal: the report the tester reads of each frame, and sums over
+/// the two frames of each `pump_for`, takes nothing from the window (ADR-0396 §1).
+///
+/// Fails if a frame's report, or the sum of an advance's frames, is built in fresh storage, or
+/// if a step's journal allocates.
+#[test]
+fn a_measured_rebuild_costs_the_tester_what_it_costs_a_bare_host() {
+    assert!(
+        CountingAllocator::is_installed(),
+        "the target counts what it asks of the heap"
+    );
+    let frames = |number: &SharedSignal<u32>, pump: &mut dyn FnMut()| {
+        for value in 1..=4 {
+            number.set(value);
+            pump();
+        }
+    };
+
+    let number = SharedSignal::new(0);
+    let mut host = HeadlessHost::new(HeadlessWindow::new(800, 600));
+    host.attach(&Shown {
+        number: number.clone(),
+    })
+    .expect("a fresh host takes a root");
+    for _ in 0..2 {
+        let _ = host.pump(FRAME);
+    }
+    let ((), bare) = measure(|| {
+        frames(&number, &mut || {
+            for _ in 0..2 {
+                let _ = host.pump(FRAME);
+            }
+        });
+    });
+    assert!(bare.heap().allocations > 0, "a rebuild asks something");
+
+    let number = SharedSignal::new(0);
+    let mut t = Tester::mount_unobserved(
+        Shown {
+            number: number.clone(),
+        },
+        TestWindow::default(),
+    );
+    t.pump();
+    let pumped = t.measure(|t| frames(&number, &mut || t.pump_for(FRAME * 2)));
+    assert!(
+        t.frame().report().build.builds_run > 0,
+        "the last frame rebuilt: {:?}",
+        t.frame().report()
+    );
+    assert_eq!(pumped.heap(), bare.heap(), "four rebuilding frames");
     t.finish();
 }
 
