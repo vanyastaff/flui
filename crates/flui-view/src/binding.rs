@@ -761,7 +761,7 @@ impl WidgetsBinding {
     /// [`StatefulView`](crate::StatefulView) state in the element tree.
     pub fn perform_reassemble(
         &self,
-        image: Option<&dyn crate::dev_reload::ImageCode>,
+        image: Option<std::rc::Rc<dyn crate::dev_reload::ImageCode>>,
     ) -> crate::dev_reload::Adoptions {
         let adoptions = {
             let mut inner = self.inner.write_in(TreePhase::Building);
@@ -774,6 +774,15 @@ impl WidgetsBinding {
         };
         self.handle_build_scheduled();
         adoptions
+    }
+
+    /// What was done since the last reassemble or call with each element an update or a mount
+    /// found behind (ADR-0394 §2), taken; see [`BuildOwner::take_adoptions`].
+    pub fn take_adoptions(&self) -> crate::dev_reload::Adoptions {
+        self.inner
+            .write_in(TreePhase::Building)
+            .build_owner
+            .take_adoptions()
     }
 
     // ========================================================================

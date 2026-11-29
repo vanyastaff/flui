@@ -566,8 +566,11 @@ impl RuntimeReload {
                 }
             });
             let adoptions = ui_runtime
-                .perform_reassemble_entered(image.as_deref())
+                .perform_reassemble_entered(image)
                 .unwrap_or_default();
+            // The loop answers this reassemble's adoptions here, so the owners' copy of them is
+            // not answered again at the next boundary.
+            let _ = ui_runtime.take_adoptions_entered();
             if let Some(view) = adoptions.refused() {
                 Self::raise(reload, version, view);
             }
@@ -579,6 +582,13 @@ impl RuntimeReload {
             }
             if let Some(version) = version {
                 reload.report(&ReloadOutcome::reassembled(version, id, adoptions.behind()));
+            }
+        } else {
+            // An element an update or a mount found behind since and could not adopt raises as
+            // one the reassemble refused does; the view types still behind are the next
+            // reassemble's to name, which adopts the whole tree again (ADR-0394 §2).
+            if let Some(view) = ui_runtime.take_adoptions_entered().refused() {
+                Self::raise(reload, None, view);
             }
         }
     }

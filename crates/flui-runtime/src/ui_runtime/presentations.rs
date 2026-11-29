@@ -614,11 +614,11 @@ impl UiRuntime {
     #[cfg(feature = "hot-reload")]
     pub(crate) fn reassemble_presentations(
         &self,
-        image: Option<&dyn flui_view::dev_reload::ImageCode>,
+        image: Option<std::rc::Rc<dyn flui_view::dev_reload::ImageCode>>,
     ) -> Option<flui_view::dev_reload::Adoptions> {
         let mut all: Option<flui_view::dev_reload::Adoptions> = None;
         for presentation in self.presentations.iter() {
-            let adoptions = presentation.reassemble(image);
+            let adoptions = presentation.reassemble(image.clone());
             match &mut all {
                 Some(all) => all.merge(adoptions),
                 None => all = Some(adoptions),
@@ -633,13 +633,24 @@ impl UiRuntime {
     #[cfg(feature = "hot-reload")]
     pub fn perform_reassemble_entered(
         &self,
-        image: Option<&dyn flui_view::dev_reload::ImageCode>,
+        image: Option<std::rc::Rc<dyn flui_view::dev_reload::ImageCode>>,
     ) -> Option<flui_view::dev_reload::Adoptions> {
         let adoptions = self.reassemble_presentations(image);
         if adoptions.is_some() {
             self.request_redraw();
         }
         adoptions
+    }
+
+    /// What every mounted presentation's tree did since its last reassemble with the elements an
+    /// update or a mount found behind (ADR-0394 §2), taken: a refused one raises to a restart.
+    #[cfg(feature = "hot-reload")]
+    pub fn take_adoptions_entered(&self) -> flui_view::dev_reload::Adoptions {
+        let mut all = flui_view::dev_reload::Adoptions::default();
+        for presentation in self.presentations.iter() {
+            all.merge(presentation.take_adoptions());
+        }
+        all
     }
 
     /// Gate `presentation_id`'s own

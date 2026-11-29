@@ -204,6 +204,12 @@ pub struct ElementOwner<'a> {
     /// no tree rollback promise. Drained by
     /// [`BuildOwner::take_recovered_panics`](super::BuildOwner::take_recovered_panics).
     pub(crate) recovered_panics: &'a mut Vec<RecoveredPanic>,
+
+    /// The image the tree adopts into between reassembles, and what it did with elements found
+    /// behind since (ADR-0394 §2).
+    #[cfg(any(flui_dev_reload, feature = "testing"))]
+    pub(crate) kept_image: &'a mut super::KeptImage,
+
     /// Set by `build_or_recover` when the element building through this owner
     /// had its `build` panic and an `ErrorView` substituted. Only the
     /// `drain_build_scope` owner carries a flag; the drain reads it to keep the

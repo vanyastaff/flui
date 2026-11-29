@@ -333,6 +333,11 @@ impl ElementTree {
         let Some(node) = self.get_mut(id) else {
             return Ok(());
         };
+        // An element an earlier image built is adopted before the update runs its code.
+        #[cfg(any(flui_dev_reload, feature = "testing"))]
+        if let Some(image) = &owner.kept_image.image {
+            adoption::adopt_node(node, &**image, Some(view), &mut owner.kept_image.adoptions);
+        }
         let stored_key = view.key().map(ViewKey::clone_key);
         let update_result = {
             let element = node.element_mut();

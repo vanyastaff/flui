@@ -417,7 +417,7 @@ fn a_reassemble_adopts_each_element_behind_by_its_type() {
         .map(|(_, node)| std::ptr::from_ref::<dyn ElementBase>(node.element()).cast::<()>())
         .collect::<Vec<*const ()>>();
 
-    let adoptions = owner.reassemble(&mut tree, Some(&image));
+    let adoptions = owner.reassemble(&mut tree, Some(Rc::new(image)));
 
     let mut behind = adoptions.behind().to_vec();
     behind.sort_unstable();
@@ -446,9 +446,105 @@ fn a_reassemble_adopts_each_element_behind_by_its_type() {
         owner.dirty_count() >= 4,
         "then every element is marked for the build"
     );
+    let mut again = owner.reassemble(&mut tree, None).behind().to_vec();
+    again.sort_unstable();
     assert_eq!(
-        owner.reassemble(&mut tree, None).behind(),
-        &[] as &[&str],
-        "without an image nothing is behind"
+        again, expected,
+        "a reassemble without an image adopts into the one the owner kept"
+    );
+}
+
+/// A loader's answer that treats the code at `behind` as an earlier image's and exports no
+/// adopter, so an element behind is adopted only by the view of the current image that updates
+/// it.
+struct NoAdopters {
+    behind: Vec<CodeAddress>,
+}
+
+impl ImageCode for NoAdopters {
+    fn is_current(&self, code: CodeAddress) -> bool {
+        !self.behind.contains(&code)
+    }
+
+    fn adopter(&self, _view: &'static str) -> Option<Adopter> {
+        None
+    }
+}
+
+/// After the reassemble the owner keeps the image: an element an update finds behind is adopted
+/// by the parent's view when that view is the current image's, and stays behind when the view
+/// is an earlier image's too; an element a mount finds behind is adopted by its type, here by
+/// no adopter, so it stays behind.
+#[test]
+fn an_element_found_behind_after_the_pass_is_adopted_by_its_parents_view() {
+    let names = [
+        std::any::type_name::<Pass>(),
+        std::any::type_name::<Counter>(),
+        std::any::type_name::<Label>(),
+        std::any::type_name::<Leaf>(),
+    ];
+    for earlier_views in [false, true] {
+        let mut tree = ElementTree::new();
+        let mut owner = BuildOwner::new();
+        let root = tree.mount_root(
+            &Pass {
+                child: Counter { start: 0 }.boxed(),
+            }
+            .boxed(),
+            &mut owner.element_owner_mut(),
+        );
+        owner.schedule_build_for(root, 0, RebuildReason::InitialMount);
+        owner.build_scope(&mut tree);
+        let mut behind: Vec<CodeAddress> = tree
+            .iter_nodes()
+            .map(|(_, node)| node.element().code_address())
+            .collect();
+        if earlier_views {
+            behind.extend([View::code_address(&Label), View::code_address(&Leaf)]);
+        }
+
+        let mut found = owner
+            .reassemble(&mut tree, Some(Rc::new(NoAdopters { behind })))
+            .behind()
+            .to_vec();
+        found.sort_unstable();
+        let mut all = names.to_vec();
+        all.sort_unstable();
+        assert_eq!(found, all, "no adopter adopts in the pass");
+        let _ = owner.take_adoptions();
+
+        owner.build_scope(&mut tree);
+        let mut after = owner.take_adoptions().behind().to_vec();
+        after.sort_unstable();
+        let expected: &[&str] = if earlier_views {
+            &[names[2], names[3]]
+        } else {
+            &[]
+        };
+        let mut expected = expected.to_vec();
+        expected.sort_unstable();
+        assert_eq!(
+            after, expected,
+            "each element its parent updated is adopted by the parent's view, unless that view \
+             is an earlier image's (earlier views: {earlier_views})"
+        );
+    }
+
+    let mut tree = ElementTree::new();
+    let mut owner = BuildOwner::new();
+    let root = tree.mount_root(&Leaf.boxed(), &mut owner.element_owner_mut());
+    let behind = vec![
+        tree.get(root)
+            .expect("the root is mounted")
+            .element()
+            .code_address(),
+    ];
+    let _ = owner.reassemble(&mut tree, Some(Rc::new(NoAdopters { behind })));
+    let _ = owner.take_adoptions();
+    let _child = tree.insert(&Leaf.boxed(), root, 0, &mut owner.element_owner_mut());
+    assert_eq!(
+        owner.take_adoptions().behind(),
+        [names[3]],
+        "a mounted element behind is offered to its type's adopter"
     );
 }

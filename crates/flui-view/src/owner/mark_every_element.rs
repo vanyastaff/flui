@@ -1,6 +1,8 @@
 //! Marking every live element for a build: hot reload, and a presentation
 //! that starts or stops collecting its semantics tree.
 
+use std::rc::Rc;
+
 use flui_foundation::ElementId;
 
 use super::{BuildOwner, RebuildReason};
@@ -9,10 +11,15 @@ use crate::tree::ElementTree;
 
 impl BuildOwner {
     /// Mark every live element dirty so the next [`build_scope`](Self::build_scope)
-    /// re-runs all `build()` methods, after adopting into `image` each element whose code is an
-    /// earlier image's (ADR-0394 §2). `image` is the code of the image of the UI runtime's
-    /// version, as the reload hook lent it; `None` adopts nothing, as does a build without
-    /// `reload`, where no element is behind.
+    /// re-runs all `build()` methods, after adopting into the image of the UI runtime's version
+    /// each element whose code is an earlier image's (ADR-0394 §2).
+    ///
+    /// `image` is that image's code, as the reload hook lent it; the owner keeps it until the
+    /// next reassemble to a version, and adopts into it each element an update or a mount finds
+    /// behind until then. `None`, a rebuild the loaded code asked for, adopts into the image kept.
+    /// Returns the view types still behind, those found since the last
+    /// [`take_adoptions`](Self::take_adoptions) included, and keeps them for the next one. A
+    /// build without `reload` keeps no image, and no element is behind.
     ///
     /// Used by hot reload. **Does not** unmount elements or dispose `State` — stateful
     /// elements keep their in-tree `ViewState` across the call.
@@ -28,14 +35,20 @@ impl BuildOwner {
     pub fn reassemble(
         &mut self,
         tree: &mut ElementTree,
-        image: Option<&dyn ImageCode>,
+        image: Option<Rc<dyn ImageCode>>,
     ) -> Adoptions {
         #[cfg(any(flui_dev_reload, feature = "testing"))]
         let adoptions = {
-            let mut adoptions = Adoptions::default();
             if let Some(image) = image {
-                tree.adopt_behind(image, &mut adoptions);
+                self.kept_image.image = Some(image);
             }
+            let mut adoptions = std::mem::take(&mut self.kept_image.adoptions);
+            if let Some(image) = &self.kept_image.image {
+                tree.adopt_behind(&**image, &mut adoptions);
+            }
+            // Kept for [`take_adoptions`](Self::take_adoptions) too: a reassemble no reload loop
+            // asked for (a command of the UI runtime) still has its refusal raised.
+            self.kept_image.adoptions = adoptions.clone();
             adoptions
         };
         // Without `reload` no element is behind.
@@ -50,6 +63,17 @@ impl BuildOwner {
             behind = adoptions.behind().len(),
             "BuildOwner::reassemble — all elements marked dirty for hot reload"
         );
+        adoptions
+    }
+
+    /// What was done since the last reassemble or call with each element an update or a mount
+    /// found behind (ADR-0394 §2), taken: the view types still behind, and the first refused,
+    /// which raises to a restart. Empty in a build without `reload`.
+    pub fn take_adoptions(&mut self) -> Adoptions {
+        #[cfg(any(flui_dev_reload, feature = "testing"))]
+        let adoptions = std::mem::take(&mut self.kept_image.adoptions);
+        #[cfg(not(any(flui_dev_reload, feature = "testing")))]
+        let adoptions = Adoptions::default();
         adoptions
     }
 

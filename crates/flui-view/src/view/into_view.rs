@@ -243,6 +243,12 @@ impl View for BoxedView {
         self.0.adopt_element(element)
     }
 
+    /// The address of the code of the view inside.
+    #[cfg(any(flui_dev_reload, feature = "testing"))]
+    fn code_address(&self) -> crate::dev_reload::CodeAddress {
+        self.0.code_address()
+    }
+
     fn view_type_id(&self) -> std::any::TypeId {
         self.0.view_type_id()
     }

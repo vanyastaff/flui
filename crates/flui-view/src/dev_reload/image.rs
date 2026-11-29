@@ -61,7 +61,8 @@ impl fmt::Debug for Adopter {
 }
 
 /// What a loader lends the build owner of one UI runtime, for the image of that runtime's
-/// version (ADR-0394 §2), which the loop asks for at a reassemble of that runtime to the version.
+/// version (ADR-0394 §2), which the loop asks for at a reassemble of that runtime to the version
+/// and the runtime's build owner keeps until the next one.
 pub trait ImageCode {
     /// Whether an element whose code is at `code` runs the code of this image's version: `true`
     /// for an address in this image, and for one in no image the loader mapped (the development

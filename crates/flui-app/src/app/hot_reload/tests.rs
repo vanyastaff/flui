@@ -34,7 +34,7 @@ struct Script {
     /// How many elements the lent images were asked about.
     consulted: Arc<AtomicUsize>,
     /// The lent images refuse every element, as ones whose layout changed would.
-    refuse: bool,
+    refuse: Arc<std::sync::atomic::AtomicBool>,
     /// Each restart's raise, in the order reported.
     raised: Vec<Option<flui_view::dev_reload::RaiseReason>>,
     /// Each reassemble's view types behind, in the order reported.
@@ -48,19 +48,21 @@ struct Scripted(Arc<Mutex<Script>>);
 /// when it refuses, one that every element is behind and whose adopters refuse each.
 struct ConsultedImage {
     consulted: Arc<AtomicUsize>,
-    refuse: bool,
+    refuse: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl flui_view::dev_reload::ImageCode for ConsultedImage {
     fn is_current(&self, _code: flui_view::dev_reload::CodeAddress) -> bool {
         self.consulted.fetch_add(1, Ordering::Relaxed);
-        !self.refuse
+        !self.refuse.load(Ordering::Relaxed)
     }
 
     fn adopter(&self, _view: &'static str) -> Option<flui_view::dev_reload::Adopter> {
-        self.refuse.then_some(flui_view::dev_reload::Adopter::new(
-            flui_view::reload::Adoption::Refused,
-        ))
+        self.refuse
+            .load(Ordering::Relaxed)
+            .then_some(flui_view::dev_reload::Adopter::new(
+                flui_view::reload::Adoption::Refused,
+            ))
     }
 }
 
@@ -114,7 +116,7 @@ impl DevReloadHook for Scripted {
         script.images_asked.push(version);
         Some(std::rc::Rc::new(ConsultedImage {
             consulted: Arc::clone(&script.consulted),
-            refuse: script.refuse,
+            refuse: Arc::clone(&script.refuse),
         }))
     }
 
@@ -306,7 +308,7 @@ fn a_refused_adopt_raises_the_reassemble_to_a_restart() {
         "an adopting image raises nothing"
     );
 
-    hook.0.lock().refuse = true;
+    hook.0.lock().refuse.store(true, Ordering::Relaxed);
     hook.then(ReloadEvent::Loaded(version(1, 2)));
     frame_boundary(&handle, &ui_runtime);
     drain(&ui_runtime);
@@ -375,6 +377,38 @@ fn a_refused_adopt_raises_the_reassemble_to_a_restart() {
         ),
         "the restart names why it was raised: {raised:?}"
     );
+}
+
+/// An element the tree finds behind after the reassemble, in a reassemble the UI runtime ran on
+/// its own command, raises at the next frame boundary when its adopt is refused (ADR-0394 §2).
+fn a_refusal_after_the_loops_reassemble_raises_at_the_next_boundary() {
+    let hook = Scripted::default();
+    let reload = installed(&hook);
+    let (ui_runtime, handle) = registered(&reload);
+    hook.then(ReloadEvent::Loaded(version(1, 1)));
+    frame_boundary(&handle, &ui_runtime);
+    drain(&ui_runtime);
+    frame_boundary(&handle, &ui_runtime);
+    assert!(
+        !reload.restart_owed(),
+        "the kept image adopts every element"
+    );
+
+    hook.0.lock().refuse.store(true, Ordering::Relaxed);
+    ui_runtime
+        .command_sender()
+        .request_reassemble()
+        .expect("the inbox takes the reassemble");
+    let _ = ui_runtime.drain_commands();
+    drain(&ui_runtime);
+    assert!(
+        !reload.restart_owed(),
+        "the refusal waits for the loop's next boundary"
+    );
+    frame_boundary(&handle, &ui_runtime);
+    let due = reload.take_restart_due().expect("the refusal raised");
+    assert_eq!(due.version, version(1, 1), "to the newest version loaded");
+    assert!(due.raised.is_some());
 }
 
 fn without_a_hook_the_frame_is_unchanged() {
@@ -958,6 +992,10 @@ fn dev_reload_hook_matrix() {
             (
                 "a_refused_adopt_raises_the_reassemble_to_a_restart",
                 a_refused_adopt_raises_the_reassemble_to_a_restart as fn(),
+            ),
+            (
+                "a_refusal_after_the_loops_reassemble_raises_at_the_next_boundary",
+                a_refusal_after_the_loops_reassemble_raises_at_the_next_boundary as fn(),
             ),
             (
                 "without_a_hook_the_frame_is_unchanged",

@@ -97,6 +97,16 @@
 
 ### Changed
 
+- **`flui-view`**: the build owner keeps the `ImageCode` a reassemble to a version was lent until
+  the next one, and adopts into it each element an update finds behind, by the new view when that
+  view is the image's (`View::code_address`) and else by its type, and each element a mount finds
+  behind, by its type. `BuildOwner::reassemble`, `WidgetsBinding::perform_reassemble` and
+  `UiRuntime::perform_reassemble_entered` take the image as `Option<Rc<dyn ImageCode>>` (`None`
+  adopts into the one kept), and `BuildOwner::take_adoptions`, `WidgetsBinding::take_adoptions`
+  and `UiRuntime::take_adoptions_entered` drain what the tree found since. **`flui-app`**: a
+  refusal found after the loop's reassemble raises to a restart at the next frame boundary
+  (ADR-0394 §2).
+
 - **`flui-view`**: `ReloadOutcome::Reassembled` names the view types still behind (`behind`), and
   `ReloadOutcome::Restarted` why a reassemble raised to it (`raised: Option<RaiseReason>`, new
   `dev_reload::RaiseReason::ElementRefused`); `ReloadOutcome::reassembled` and
