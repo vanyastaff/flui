@@ -193,6 +193,7 @@ macro_rules! impl_parent_data_view {
                 $crate::element::ElementKind::parent_data(self)
             }
         }
+        $crate::__adopter_entry!($ty, $crate::element::ParentDataElement<$ty>);
     };
 }
 

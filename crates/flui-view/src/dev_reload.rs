@@ -60,6 +60,8 @@ use flui_foundation::UiRuntimeId;
 
 mod image;
 
+mod adopter_table;
+pub use adopter_table::{AdopterEntry, AdopterTable};
 pub use image::{Adopter, Adoptions, CodeAddress, ImageCode, ReassembleImage};
 
 use flui_layer::Scene;

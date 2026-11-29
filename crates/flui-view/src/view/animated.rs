@@ -89,5 +89,6 @@ macro_rules! impl_animated_view {
                 $crate::element::ElementKind::animated(self)
             }
         }
+        $crate::__adopter_entry!($ty, $crate::element::AnimatedElement<$ty>);
     };
 }

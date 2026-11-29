@@ -146,6 +146,7 @@ macro_rules! impl_stateful_render_view {
                 $crate::element::ElementKind::stateful_render(self)
             }
         }
+        $crate::__adopter_entry!($ty, $crate::element::StatefulRenderElement<$ty>);
     };
     ($ty:ty, site = $field:ident) => {
         impl $crate::View for $ty {
@@ -159,5 +160,6 @@ macro_rules! impl_stateful_render_view {
                 self.$field
             }
         }
+        $crate::__adopter_entry!($ty, $crate::element::StatefulRenderElement<$ty>);
     };
 }

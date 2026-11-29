@@ -41,7 +41,7 @@ pub struct Adopter {
 
 #[cfg(any(flui_dev_reload, feature = "testing"))]
 impl Adopter {
-    /// The adopter `adopt` is: the function an image exports for a view type, as its loader
+    /// The adopter `adopt` is: the entry an image's table holds for a view type, as its loader
     /// resolved it, or `adopt::<E>` itself.
     #[must_use]
     pub const fn new(adopt: fn(crate::element::ElementKind) -> crate::reload::Adoption) -> Self {

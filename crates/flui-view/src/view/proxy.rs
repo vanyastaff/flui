@@ -56,6 +56,7 @@ macro_rules! impl_proxy_view {
                 $crate::element::ElementKind::proxy(self)
             }
         }
+        $crate::__adopter_entry!($ty, $crate::element::ProxyElement<$ty>);
     };
 }
 

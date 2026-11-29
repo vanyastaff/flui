@@ -363,6 +363,7 @@ macro_rules! impl_inherited_view {
                 $crate::element::ElementKind::inherited(self)
             }
         }
+        $crate::__adopter_entry!($ty, $crate::element::InheritedElement<$ty>);
     };
 }
 

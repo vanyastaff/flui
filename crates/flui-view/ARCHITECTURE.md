@@ -772,13 +772,25 @@ does not run, and the reassemble is raised to a restart. Pinned, by type in the
 pass and by the parent's view at an update, by
 `an_adopted_parent_data_views_element_moves_the_parent_data_it_wrote`.
 
+An image names its adopters in a table of its own (`dev_reload::adopter_table`): each derive
+and `impl_*_view!` macro writes, beside the `impl View`, a `#[used]` `AdopterEntry` of the view
+type's `type_name` and `adopt` of its element into one link section (`__adopter_entry!`), and
+the image's entry reads that section's bounds (`__adopter_table!`), which the linker gives each
+image for its own section. `AdopterTable` maps the names to adopters once per image; a name two
+entries state gets an adopter that refuses, since `type_name` is not promised to be unique. A
+derive on a generic type writes no entry, so its element is adopted by its parent's view or
+stays behind. The macros, the section and the table exist only under the cfg, and on the hosts
+that load images (Linux, macOS, iOS, Windows); elsewhere `__adopter_entry!` writes nothing and
+`__adopter_table!` is empty. Pinned by `the_images_adopter_table_names_each_concrete_view_type`
+and `a_name_two_adopter_entries_state_refuses_its_elements`.
+
 `BuildOwner::reassemble` takes the image to adopt into as a `ReassembleImage` (`dev_reload`,
 outside the cfg): `Lent` with the `ImageCode` the reload hook lent for the UI runtime's version,
 which the owner keeps until the next reassemble to a version; `Without` for a version the hook
 lent none for, after which the owner keeps none, since the one it kept is an earlier version's;
 `Kept` for a rebuild without a version. Before it marks the tree, each element whose
 `ElementBase::code_address` the image does not call current is offered to the adopter the image
-exports for its view type and put back in its node whatever the adopter answered. Between
+holds for its view type and put back in its node whatever the adopter answered. Between
 reassembles the tree adopts into the kept image at its seams: `ElementTree::try_update` and both
 `GlobalKey` retakes adopt an element that is behind by the new view when that view's
 `View::code_address` is the image's, else by its type, before the update runs its code, and the
