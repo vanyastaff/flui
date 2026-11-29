@@ -30,7 +30,7 @@ impl Fixture {
             "app/Cargo.toml",
             "[workspace]\nmembers = [\".\", \"member\"]\n\n\
              [package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
-             [dependencies]\nflui = { path = \"../flui\" }\nmember = { path = \"member\" }\n\
+             [dependencies]\nflui = { path = \"../flui\", features = [\"fx\"] }\nmember = { path = \"member\" }\n\
              dep = { path = \"../dep\", features = [\"extra\"] }\nmac = { path = \"../mac\" }\n\n\
              [dev-dependencies]\ndep = { path = \"../dep\", features = [\"dev-only\"] }\n\n\
              [build-dependencies]\ndep = { path = \"../dep\", features = [\"build-only\"] }\n\n\
@@ -89,7 +89,7 @@ impl Fixture {
         write("mac/src/lib.rs", "");
         write(
             "flui/Cargo.toml",
-            "[package]\nname = \"flui\"\nversion = \"0.2.0\"\nedition = \"2024\"\n",
+            "[package]\nname = \"flui\"\nversion = \"0.2.0\"\nedition = \"2024\"\n\n[features]\nfx = []\n",
         );
         write(
             "flui/src/lib.rs",
@@ -278,9 +278,23 @@ fn the_image_exports_its_entry_and_imports_what_the_dylib_holds() {
         launcher["dependencies"]["flui-hot-reload"]["features"],
         toml::Value::Array(vec!["host-hook".into()])
     );
-    assert!(
-        launcher["dependencies"].get("flui").is_some(),
-        "the launcher names the facade"
+    let dylib: toml::Table = std::fs::read_to_string(
+        fixture
+            .app()
+            .join("target/flui-dev/workspace/dylib/Cargo.toml"),
+    )
+    .expect("the dylib's manifest")
+    .parse()
+    .expect("TOML");
+    // The facade with the features the application's build gave it, as the dylib names it, so
+    // the two share its unit.
+    assert_eq!(
+        launcher["dependencies"]["flui"]["features"],
+        toml::Value::Array(vec!["fx".into()])
+    );
+    assert_eq!(
+        launcher["dependencies"]["flui"], dylib["dependencies"]["flui"],
+        "the launcher names the facade as the dylib does"
     );
 }
 

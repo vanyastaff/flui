@@ -28,6 +28,7 @@
 //! `main` runs the facade's development launch with the reload package's `ImageReloadHook`.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -299,9 +300,29 @@ impl Plan {
                 }))
             })
             .collect::<Result<Vec<Held>, DevDylibError>>()?;
-        if !held.iter().any(|held| held.package == FACADE_PACKAGE) {
+        // The launcher links the facade from the dylib: one held copy, never a reloadable one,
+        // which the image would hold beside the launcher's.
+        let facades = held
+            .iter()
+            .filter(|held| held.package == FACADE_PACKAGE)
+            .count();
+        if facades != 1 {
+            let why = if facades > 1 {
+                format!("depends on {facades} packages named `{FACADE_PACKAGE}`")
+            } else if reloadable
+                .iter()
+                .any(|id| metadata[id].name.as_str() == FACADE_PACKAGE)
+            {
+                format!(
+                    "takes `{FACADE_PACKAGE}` from its own workspace, so it would reload with the \
+                     application"
+                )
+            } else {
+                format!("does not depend on `{FACADE_PACKAGE}`")
+            };
             return Err(DevDylibError::Project(format!(
-                "the application's library does not depend on `{FACADE_PACKAGE}`"
+                "the application's library {why}: the development dylib needs one `{FACADE_PACKAGE}` \
+                 from outside the application's workspace"
             )));
         }
         let reload = reload_source(metadata)?;
@@ -452,6 +473,15 @@ impl Builds<'_> {
         })?;
         let target_output = self.target_dir().join(self.host);
         let features = units::target_features(&application.libraries, &target_output);
+        if plan
+            .facade()
+            .is_some_and(|facade| !features.contains_key(&facade.id))
+        {
+            return Err(DevDylibError::Project(format!(
+                "the application's build did not compile `{FACADE_PACKAGE}` for {}",
+                self.host
+            )));
+        }
         let dir = self.workspace_dir();
         let root_manifest = self.workspace_root.join("Cargo.toml");
         manifest::write(&dir, plan, &features, &root_manifest).map_err(|error| {
@@ -477,7 +507,7 @@ impl Builds<'_> {
             &target_output,
         )?;
         let dylib = dylib_file(&built.libraries).ok_or(DevDylibError::NoArtifact("dylib"))?;
-        let unit_dirs = built
+        let unit_dirs: BTreeSet<PathBuf> = built
             .libraries
             .iter()
             .flat_map(|built| &built.filenames)
@@ -512,9 +542,9 @@ impl Builds<'_> {
             .arg("--manifest-path")
             .arg(self.library_manifest)
             .args(["--crate-type", "cdylib"]);
-        let mut extern_dylib = std::ffi::OsString::from(format!("{DYLIB_CRATE}="));
+        let mut extern_dylib = OsString::from(format!("{DYLIB_CRATE}="));
         extern_dylib.push(&dev.dylib);
-        let mut rustc: Vec<std::ffi::OsString> = vec![
+        let mut rustc: Vec<OsString> = vec![
             "--cfg".into(),
             IMAGE_CFG.into(),
             "--extern".into(),
@@ -523,7 +553,7 @@ impl Builds<'_> {
             "prefer-dynamic".into(),
         ];
         for dir in &dev.unit_dirs {
-            let mut search = std::ffi::OsString::from("dependency=");
+            let mut search = OsString::from("dependency=");
             search.push(dir);
             rustc.extend(["-L".into(), search]);
         }
