@@ -252,6 +252,12 @@ Its frame driver is `HeadlessHost`, which pumps a
   `a_kept_error_skips_the_end_checks_only_when_the_tester_drops`,
   `finish_unchecked_writes_a_soft_failure_left_unraised`,
   `a_panic_as_the_root_unmounts_still_releases_and_keeps_the_audit`.
+- **A clock the test moves is a bound.** `pump`, `pump_for`, `settle`,
+  `try_settle` and `freeze_at` exist on a `Tester<C>` whose target is a
+  `VirtualClock` (`src/scenario/clock.rs`), as `Headless` is, so a
+  scenario over a generic `Connection`, which a device on the wall's clock
+  runs too, that settles or freezes a frame does not compile
+  (`scenario_ui`'s `settle_on_a_connection`).
 - **A frame is read in process, through types.** `Tester::frame` exists on
   `Tester<Headless<_>>` alone (`src/frame.rs`, ADR-0400 §4), so a scenario
   over a generic `Connection` that reads one does not compile
