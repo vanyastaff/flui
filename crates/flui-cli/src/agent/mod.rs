@@ -29,6 +29,7 @@ pub(crate) mod forward;
 pub(crate) mod listener;
 pub(crate) mod mcp;
 pub(crate) mod record;
+pub(crate) mod reload_outcome;
 pub(crate) mod supervisor;
 pub(crate) mod unwritten;
 

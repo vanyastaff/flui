@@ -77,6 +77,12 @@
   reload hook's `applied` (`DevAgentHost::code_reloaded`), and the driver agent streams it
   (`agent::Service::code_reloaded`). An app speaking 0.36 refuses older clients.
 
+- **`flui-cli`**: a worker project's `flui run` waits up to 10 s for the running host to report
+  what it did with each worker build (the agent's `reload` event, ADR-0393 §5). A build the host
+  did not load in that time, a restart that failed or one that left a setting unapplied restarts
+  the host, and the run says why; the host's agent session is opened with `--no-build-overlay`
+  too.
+
 ### Changed
 
 - **`flui-cli`**: a project `flui create` writes declares no `cdylib`: the library is an rlib, and
