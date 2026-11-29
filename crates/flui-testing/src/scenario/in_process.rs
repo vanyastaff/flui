@@ -92,37 +92,3 @@ where
         }
     }
 }
-
-// E2/E3 THROWAWAY: measurement-only accessors, deleted before the final commit.
-#[doc(hidden)]
-#[allow(
-    missing_docs,
-    clippy::missing_panics_doc,
-    reason = "throwaway measurement accessors"
-)]
-impl<S> Tester<Headless<S>>
-where
-    Headless<S>: Target,
-{
-    pub fn e2_host(&mut self) -> &mut crate::host::HeadlessHost {
-        self.connection_mut().host_mut().ok().expect("BUG: probe")
-    }
-
-    pub fn e2_pipeline(&mut self) -> flui_rendering::pipeline::PipelineCell {
-        self.e2_host()
-            .ui_runtime()
-            .widgets()
-            .pipeline_owner()
-            .expect("BUG: probe")
-    }
-
-    pub fn e2_reassemble(&mut self) {
-        self.e2_host().ui_runtime().enter(|ui_runtime| {
-            ui_runtime
-                .widgets()
-                .perform_reassemble(flui_view::dev_reload::ReassembleImage::Kept);
-        });
-        self.e2_pipeline()
-            .with_mut(flui_rendering::pipeline::PipelineOwner::reassemble);
-    }
-}
