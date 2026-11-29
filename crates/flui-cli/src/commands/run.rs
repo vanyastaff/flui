@@ -2496,22 +2496,13 @@ impl WorkerHost {
         Ok((staged, version))
     }
 
-    /// Warns of each static the worker crate declares, once per run, after a build of it
-    /// succeeded (ADR-0394 §5): each worker build has a copy of its own, which starts over at
-    /// every reload.
-    fn warn_statics(&mut self) -> CliResult<()> {
-        let found = self.statics.new_in(&self.logic_root);
-        if found.is_empty() {
-            return Ok(());
+    /// Warns of each static of the worker crate that `sources`, as read before the build that
+    /// succeeded, declare and the run has not warned of (ADR-0394 §5).
+    fn warn_statics(&mut self, sources: &placement::Shapes) -> CliResult<()> {
+        let found = self.statics.new_in(sources);
+        if let Some(warning) = statics::warning(&found, reported_path) {
+            ui::warning(warning)?;
         }
-        let named = found
-            .iter()
-            .map(|found| format!("`{}` ({})", found.name, reported_path(&found.file)))
-            .collect::<Vec<String>>()
-            .join(", ");
-        ui::warning(format!(
-            "Each reload starts these statics of the worker crate over: {named}"
-        ))?;
         Ok(())
     }
 
@@ -2635,7 +2626,7 @@ impl ReloadStrategy for WorkerHost {
         if let Err(errors) = self.build_both() {
             return Ok(Reload::from(Reloaded::Failed(errors)));
         }
-        self.warn_statics()?;
+        self.warn_statics(&sources)?;
         let placed = self.place(sources, &[], Some(placement::Tier::ProcessRestart));
         let reason = placed_reason(&placed.placement, &[]);
         self.start_host(placed, reason, child)
@@ -2656,6 +2647,7 @@ impl ReloadStrategy for WorkerHost {
             }
             return Ok(Reload::from(Reloaded::Failed(errors)));
         }
+        self.warn_statics(&sources)?;
         let placed = self.place(sources, &[], Some(placement::Tier::ProcessRestart));
         let reason = placed_reason(&placed.placement, &[]);
         stop_and_report(child);
@@ -2683,8 +2675,8 @@ impl ReloadStrategy for WorkerHost {
             ui::warning("Build failed — fix errors and save to retry")?;
             return Ok(Reload::placed(Reloaded::Failed(errors), reason));
         }
+        self.warn_statics(&sources)?;
         let placed = self.place(sources, paths, None);
-        self.warn_statics()?;
         let reason = placed_reason(&placed.placement, paths);
         if placed.placement.tier > placement::Tier::Reassemble {
             // The worker cannot restart in the process: its `State` types are

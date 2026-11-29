@@ -302,7 +302,7 @@ A `flui-app` application writes no such loop: it installs `ScenePluginHook` with
 - **Sanctioned `dyn` boundary:** `flui_hot_reload::DynLib` is the only approved dynamic loading surface.
 - **No WASM layer 2:** `HotReloadDriver` is `#[cfg(not(target_arch = "wasm32"))]`.
 - **Dev-only:** hot-reload is not shipped in release builds: the generated host links the logic crate unless it is built with its `reload` feature (see "A release build links the logic crate").
-- **Statics start over:** each worker build links its own copy of every `static` and `thread_local!` the worker crate declares, so each reload starts them over; `flui run` warns once for each it finds (ADR-0394 §5).
+- **Statics start over:** each worker build links its own copy of every `static` and `thread_local!` the worker crate declares, so each reload starts them over. `flui run` warns once for each `static` item and each one a `thread_local!` or `lazy_static!` declares; a static another macro expands to is not seen (ADR-0394 §5).
 
 ## See Also
 

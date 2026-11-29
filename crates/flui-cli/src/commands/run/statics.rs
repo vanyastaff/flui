@@ -1,11 +1,18 @@
 //! The statics of a reloadable crate (ADR-0394 §5): each image of the crate gets its own, so a
 //! `static` or `thread_local!` starts over at every reload, and the run warns once for each.
+//!
+//! What is found is what the source spells: each `static` item, and each `static` a
+//! `thread_local!` or `lazy_static!` declares. A static another macro expands to (one of the
+//! crate's own `macro_rules!`, `cfg_if!`) is not seen, and neither is an `extern` block's, which
+//! names a static the image does not own.
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use proc_macro2::{TokenStream, TokenTree};
+use proc_macro2::{Spacing, TokenStream, TokenTree};
 use syn::visit::Visit;
+
+use super::placement::Shapes;
 
 /// One static a reloadable crate declares.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -23,40 +30,26 @@ pub(crate) struct Warned {
 }
 
 impl Warned {
-    /// The statics the `.rs` files under `root` declare that the run has not warned of yet, which
-    /// count as warned from now on. A file that does not parse declares none until it does.
-    pub(crate) fn new_in(&mut self, root: &Path) -> Vec<Static> {
-        let mut found = Vec::new();
-        let mut pending = vec![root.to_path_buf()];
-        while let Some(dir) = pending.pop() {
-            let Ok(entries) = std::fs::read_dir(&dir) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                let Ok(kind) = entry.file_type() else {
-                    continue;
-                };
-                if kind.is_dir() {
-                    pending.push(path);
-                } else if path.extension().is_some_and(|ext| ext == "rs")
-                    && let Ok(text) = std::fs::read_to_string(&path)
-                {
-                    found.extend(declared(&text).into_iter().map(|name| Static {
-                        file: path.clone(),
-                        name,
-                    }));
-                }
-            }
-        }
+    /// The statics `sources` declare that the run has not warned of yet, which count as warned
+    /// from now on. Two of one name in one source are one static to warn of; a source that does
+    /// not parse declares none until it does.
+    pub(crate) fn new_in(&mut self, sources: &Shapes) -> Vec<Static> {
+        let mut found: Vec<Static> = sources
+            .statics()
+            .map(|(file, name)| Static {
+                file: file.to_path_buf(),
+                name: name.to_owned(),
+            })
+            .collect();
         found.sort();
+        found.dedup();
         found.retain(|found| self.warned.insert(found.clone()));
         found
     }
 }
 
-/// The names of the statics `source` declares, wherever they are nested: each `static` item and
-/// each `static` a `thread_local!` declares. `None` of them when it does not parse.
+/// The names of the statics `source` declares, wherever they are nested. `None` of them when it
+/// does not parse.
 pub(crate) fn declared(source: &str) -> Vec<String> {
     let Ok(file) = syn::parse_file(source) else {
         return Vec::new();
@@ -75,38 +68,69 @@ impl<'ast> Visit<'ast> for Statics {
     }
 
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
-        if mac
-            .path
-            .segments
-            .last()
-            .is_some_and(|segment| segment.ident == "thread_local")
-        {
-            thread_local_names(mac.tokens.clone(), &mut self.0);
+        if mac.path.segments.last().is_some_and(|segment| {
+            segment.ident == "thread_local" || segment.ident == "lazy_static"
+        }) {
+            macro_static_names(mac.tokens.clone(), &mut self.0);
         }
         syn::visit::visit_macro(self, mac);
     }
 }
 
-/// Each name after a `static` keyword in a `thread_local!`'s tokens.
-fn thread_local_names(tokens: TokenStream, names: &mut Vec<String>) {
+/// Each name a `static` keyword declares in a `thread_local!`'s or `lazy_static!`'s tokens: not
+/// the `static` of a `'static` lifetime, and past the `ref` of `lazy_static!`'s `static ref`.
+fn macro_static_names(tokens: TokenStream, names: &mut Vec<String>) {
+    let mut lifetime = false;
     let mut tokens = tokens.into_iter();
     while let Some(token) = tokens.next() {
-        if let TokenTree::Ident(keyword) = &token
-            && keyword == "static"
-            && let Some(TokenTree::Ident(name)) = tokens.next()
-        {
-            names.push(name.to_string());
+        match &token {
+            TokenTree::Ident(keyword) if keyword == "static" && !lifetime => {
+                let mut name = tokens.next();
+                if matches!(&name, Some(TokenTree::Ident(word)) if word == "ref") {
+                    name = tokens.next();
+                }
+                if let Some(TokenTree::Ident(name)) = name {
+                    names.push(name.to_string());
+                }
+                lifetime = false;
+            }
+            TokenTree::Punct(punct) => {
+                lifetime = punct.as_char() == '\'' && punct.spacing() == Spacing::Joint;
+            }
+            _ => lifetime = false,
         }
     }
 }
 
+/// The run's warning of the statics `found`, or `None` when there are none.
+pub(crate) fn warning(
+    found: &[Static],
+    path: impl Fn(&std::path::Path) -> String,
+) -> Option<String> {
+    if found.is_empty() {
+        return None;
+    }
+    let named = found
+        .iter()
+        .map(|found| format!("`{}` ({})", found.name, path(&found.file)))
+        .collect::<Vec<String>>()
+        .join(", ");
+    Some(format!(
+        "Each reload starts these statics of the worker crate over: {named}"
+    ))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Warned, declared};
+    use std::path::PathBuf;
+
+    use super::{Warned, declared, warning};
+    use crate::commands::run::placement::Shapes;
 
     /// Each static a reloadable crate declares is named once: a `static` item at any depth, each
-    /// one a `thread_local!` declares, and none a `const` or a local; a later run of the check
-    /// names only what is new.
+    /// one a `thread_local!` or `lazy_static!` declares, and none a `const`, a local or a
+    /// `'static` lifetime; a later check of the sources names only what is new, and a source
+    /// that did not parse is checked again once it does.
     #[test]
     fn a_static_in_a_reloadable_crate_is_warned_once() {
         assert_eq!(
@@ -117,30 +141,40 @@ mod tests {
                  fn body() { static CACHE: u8 = 0; let local = 1; }\n\
                  thread_local! {\n\
                      static TAPS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };\n\
-                     pub static SEEN: std::cell::Cell<bool> = std::cell::Cell::new(false);\n\
-                 }\n"
+                     pub static SEEN: std::cell::RefCell<Vec<&'static str>> = Default::default();\n\
+                     static LABEL: &'static str = \"\";\n\
+                 }\n\
+                 lazy_static::lazy_static! { static ref TABLE: Vec<u8> = Vec::new(); }\n"
             ),
-            ["COUNT", "NAMES", "CACHE", "TAPS", "SEEN"]
-        );
-        assert!(
-            declared("fn broken( {").is_empty(),
-            "a file that does not parse"
+            ["COUNT", "NAMES", "CACHE", "TAPS", "SEEN", "LABEL", "TABLE"]
         );
 
-        let dir = tempfile::TempDir::new().expect("a temporary directory");
-        std::fs::create_dir(dir.path().join("screens")).expect("a module directory");
-        std::fs::write(dir.path().join("lib.rs"), "static A: u8 = 0;\n").expect("a source");
+        let mut sources = Shapes::default();
+        sources.insert(
+            PathBuf::from("lib.rs"),
+            "static A: u8 = 0;\nfn f() { static A: u8 = 1; }\n",
+        );
+        sources.insert(PathBuf::from("home.rs"), "fn broken( { static B: u8 = 0;");
         let mut warned = Warned::default();
         let names = |found: Vec<super::Static>| -> Vec<String> {
             found.into_iter().map(|found| found.name).collect()
         };
-        assert_eq!(names(warned.new_in(dir.path())), ["A"]);
-        assert!(warned.new_in(dir.path()).is_empty(), "warned once");
-        std::fs::write(
-            dir.path().join("screens/home.rs"),
+        assert_eq!(
+            names(warned.new_in(&sources)),
+            ["A"],
+            "one warning for one name"
+        );
+        assert!(warned.new_in(&sources).is_empty(), "warned once");
+        sources.insert(
+            PathBuf::from("home.rs"),
             "thread_local! { static B: u8 = 0; }\n",
-        )
-        .expect("a source");
-        assert_eq!(names(warned.new_in(dir.path())), ["B"], "only the new one");
+        );
+        let found = warned.new_in(&sources);
+        assert_eq!(
+            warning(&found, |path| path.display().to_string()).as_deref(),
+            Some("Each reload starts these statics of the worker crate over: `B` (home.rs)"),
+            "only the new one, once its source parses"
+        );
+        assert_eq!(warning(&[], |_| String::new()), None);
     }
 }

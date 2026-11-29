@@ -69,10 +69,12 @@ pub(crate) enum Changed {
     Dependency { path: PathBuf },
 }
 
-/// The shapes of a reloadable crate's sources, by path.
+/// The shapes of a reloadable crate's sources, by path, and the statics each declares.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Shapes {
     files: BTreeMap<PathBuf, SourceShape>,
+    /// The statics each source that parses declares (ADR-0394 §5), by path.
+    statics: BTreeMap<PathBuf, Vec<String>>,
 }
 
 /// One source's shape, or that it does not parse or cannot be read.
@@ -95,7 +97,22 @@ impl Shapes {
             },
             SourceShape::Parsed,
         );
+        let statics = super::statics::declared(text);
+        if statics.is_empty() {
+            self.statics.remove(&path);
+        } else {
+            self.statics.insert(path.clone(), statics);
+        }
         self.files.insert(path, shape);
+    }
+
+    /// Each static the sources declare, with the source that declares it.
+    pub(crate) fn statics(&self) -> impl Iterator<Item = (&Path, &str)> {
+        self.statics.iter().flat_map(|(path, names)| {
+            names
+                .iter()
+                .map(move |name| (path.as_path(), name.as_str()))
+        })
     }
 
     /// The shapes of every `.rs` file under `root`, each keyed by its
