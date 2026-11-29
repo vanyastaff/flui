@@ -102,9 +102,9 @@ where
         })
     }
 
-    /// Report the window focused (`true`) or not, as a backend's focus callback does: a window
-    /// that loses the focus forgets its pressed keys and cancels its pointer sequences, the focus
-    /// inside its tree stays where it was, and its lifecycle becomes `Inactive` while it shows.
+    /// Report the window focused (`true`) or not, as a backend's focus callback does: its
+    /// lifecycle becomes `Inactive` while it shows, and `Resumed` when it is focused again. What
+    /// else a lost focus releases is the host's (`HeadlessHost::set_window_focused`).
     ///
     /// # Panics
     ///
@@ -117,8 +117,9 @@ where
     }
 
     /// Report the window shown (`true`) or hidden, minimized or fully covered, as a backend's
-    /// visibility callback does: a hidden window's frames stop and its lifecycle becomes
-    /// `Hidden`; its focus and whether it may run stay as they were.
+    /// visibility callback does: its lifecycle becomes `Hidden`, and `Inactive` when it shows
+    /// again while unfocused. What else hiding changes is the host's
+    /// (`HeadlessHost::set_window_visible`).
     ///
     /// # Panics
     ///

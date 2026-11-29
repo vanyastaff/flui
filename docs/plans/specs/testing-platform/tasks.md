@@ -319,8 +319,8 @@
   `Tester::platform` у `Tester<Headless<_>>` (модуль `scenario::platform`; как
   `tester.platformDispatcher` с его `*TestValue` и `tester.view` Flutter 3.50.1) даёт
   `TestPlatform` с `set_system_preferences`, `set_motion` (`MotionOverride` приложения),
-  `set_window_focused` и `set_window_visible`: каждая запись — шаг журнала, идёт через тот же
-  вход `HeadlessHost`, что у харнеса, и не запускает кадр; среда выполнения слышит её сразу
+  `set_window_focused` и `set_window_visible`: каждая запись — шаг журнала, идёт через собственный
+  вход `HeadlessHost` для этого сообщения и не запускает кадр; среда выполнения слышит её сразу
   (слушатель жизненного цикла срабатывает внутри записи), а то, что она меняет в дереве, строит
   следующий `pump`. Запись после конца падает, как любой шаг. Закрытия окна среди них нет: оно
   выводит из работы среду выполнения тестера.

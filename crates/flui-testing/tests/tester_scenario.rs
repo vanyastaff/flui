@@ -1045,7 +1045,7 @@ type MediaQueryRead = (Option<bool>, Option<flui_animation::MotionPolicy>);
 /// build.
 #[derive(Clone, StatelessView)]
 struct ReadsMediaQuery {
-    reads: Rc<RefCell<Vec<MediaQueryRead>>>,
+    reads: MediaQueryReads,
 }
 
 impl StatelessView for ReadsMediaQuery {
@@ -1059,21 +1059,17 @@ impl StatelessView for ReadsMediaQuery {
     }
 }
 
-/// A system preference the test reports through the platform reaches a `MediaQuery` reader at
-/// the next pump and not before, on a tester with no agent; a revision without it withdraws it.
-///
-/// Fails against a write that drops the revision, and against one that pumps.
-#[test]
-fn a_reported_system_preference_reaches_a_reader_at_the_next_pump() {
+/// What the `MediaQuery` reader of the platform tests has built, newest last.
+type MediaQueryReads = Rc<RefCell<Vec<MediaQueryRead>>>;
+
+/// Reports high contrast, pumps, and reports a revision without it, checking that the reader
+/// builds each at the next pump and not at the write.
+fn report_high_contrast<S>(t: &mut Tester<Headless<S>>, reads: &MediaQueryReads)
+where
+    Headless<S>: Target,
+{
     use flui_platform::SystemPreferences;
 
-    let reads = Rc::new(RefCell::new(Vec::new()));
-    let mut t = Tester::mount_unobserved(
-        ReadsMediaQuery {
-            reads: Rc::clone(&reads),
-        },
-        TestWindow::default(),
-    );
     let high_contrast = || reads.borrow().last().expect("the reader built").0;
     assert_eq!(high_contrast(), Some(false), "the platform reports none");
     let built = reads.borrow().len();
@@ -1090,23 +1086,37 @@ fn a_reported_system_preference_reaches_a_reader_at_the_next_pump() {
         Some(false),
         "a later revision withdraws it"
     );
+}
+
+/// A system preference the test reports through the platform reaches a `MediaQuery` reader at
+/// the next pump and not before, with and without an agent; a revision without it withdraws it.
+///
+/// Fails against a write that drops the revision, and against one that pumps.
+#[test]
+fn a_reported_system_preference_reaches_a_reader_at_the_next_pump() {
+    let reads = MediaQueryReads::default();
+    let view = ReadsMediaQuery {
+        reads: Rc::clone(&reads),
+    };
+    let mut t = Tester::mount(view.clone());
+    report_high_contrast(&mut t, &reads);
+    t.finish();
+
+    reads.borrow_mut().clear();
+    let mut t = Tester::mount_unobserved(view, TestWindow::default());
+    report_high_contrast(&mut t, &reads);
     t.finish();
 }
 
-/// The motion policy the test applies reaches a `MediaQuery` reader at the next pump, over the
-/// motion preference the platform reports: `Reduce` reduces under a platform that asks for full
-/// motion, and `Full` restores it under one that asks for less.
-///
-/// Fails against a write that leaves the policy as it was, and against one that pumps.
-#[test]
-fn an_applied_motion_policy_reaches_a_reader_at_the_next_pump() {
+/// Applies `Reduce` under full platform motion, `Full` under reduced platform motion, then
+/// follows the platform again, checking that the reader builds each at the next pump.
+fn apply_motion_policies<S>(t: &mut Tester<Headless<S>>, reads: &MediaQueryReads)
+where
+    Headless<S>: Target,
+{
     use flui_animation::{MotionOverride, MotionPolicy};
     use flui_platform::{MotionPreference, SystemPreferences};
 
-    let reads = Rc::new(RefCell::new(Vec::new()));
-    let mut t = Tester::mount(ReadsMediaQuery {
-        reads: Rc::clone(&reads),
-    });
     let motion = || reads.borrow().last().expect("the reader built").1;
     assert_eq!(motion(), Some(MotionPolicy::Full));
     let built = reads.borrow().len();
@@ -1134,6 +1144,26 @@ fn an_applied_motion_policy_reaches_a_reader_at_the_next_pump() {
         Some(MotionPolicy::Reduce),
         "following the platform again reduces"
     );
+}
+
+/// The motion policy the test applies reaches a `MediaQuery` reader at the next pump, over the
+/// motion preference the platform reports, with and without an agent: `Reduce` reduces under a
+/// platform that asks for full motion, and `Full` restores it under one that asks for less.
+///
+/// Fails against a write that leaves the policy as it was, and against one that pumps.
+#[test]
+fn an_applied_motion_policy_reaches_a_reader_at_the_next_pump() {
+    let reads = MediaQueryReads::default();
+    let view = ReadsMediaQuery {
+        reads: Rc::clone(&reads),
+    };
+    let mut t = Tester::mount(view.clone());
+    apply_motion_policies(&mut t, &reads);
+    t.finish();
+
+    reads.borrow_mut().clear();
+    let mut t = Tester::mount_unobserved(view, TestWindow::default());
+    apply_motion_policies(&mut t, &reads);
     t.finish();
 }
 
@@ -1237,6 +1267,63 @@ fn reported_focus_and_visibility_reach_a_lifecycle_listener() {
     let mut t = Tester::mount_unobserved(view, TestWindow::default());
     report_focus_and_visibility(&mut t, &heard);
     t.finish();
+}
+
+/// Panics in the lifecycle listener it subscribes, at the first state reported after the mount.
+#[derive(Clone, StatefulView)]
+struct PanicsOnLifecycle;
+
+/// Born subscribed: the subscription lives as long as the state.
+struct PanicsOnLifecycleState {
+    _subscription: flui_view::LifecycleSubscription,
+}
+
+impl StatefulView for PanicsOnLifecycle {
+    type State = PanicsOnLifecycleState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        let (_initial, subscription) = ctx
+            .lifecycle_handle()
+            .expect("a mounted window has a lifecycle")
+            .subscribe(|state| panic!("a lifecycle listener failed at {state:?}"))
+            .expect("the window is open");
+        PanicsOnLifecycleState {
+            _subscription: subscription,
+        }
+    }
+}
+
+impl ViewState<PanicsOnLifecycle> for PanicsOnLifecycleState {
+    fn build(&self, _view: &PanicsOnLifecycle, _ctx: &dyn BuildContext) -> impl IntoView {
+        SizedBox::new(10.0, 10.0)
+    }
+}
+
+/// A lifecycle listener that panics inside a focus write unwinds out of the write, and poisons
+/// the tester: its `Drop` checks nothing and names the step.
+///
+/// Fails against a write that contains the listener's panic, or that runs outside the step's
+/// guard.
+#[test]
+fn a_panic_in_a_platform_write_is_the_failure_and_poisons_the_tester() {
+    let ((), log) = capture(|| {
+        let mut t = Tester::mount(PanicsOnLifecycle);
+        let caught = catch_unwind(AssertUnwindSafe(|| {
+            t.platform().set_window_focused(false);
+        }));
+        let payload = caught.expect_err("the listener panics inside the write");
+        let message = payload_text(&*payload).unwrap_or_default().to_owned();
+        assert!(
+            message.contains("a lifecycle listener failed"),
+            "the listener's panic is the failure: {message}"
+        );
+        drop(t);
+    });
+    let skipped = skipped_because(&log).expect("the end says its checks did not run");
+    assert!(
+        skipped.contains("poisoned") && skipped.contains("platform.set_window_focused"),
+        "the reason names the poison and the step: {skipped}"
+    );
 }
 
 /// A write to the platform after the test's connection ended fails as every step then does,

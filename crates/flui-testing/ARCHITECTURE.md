@@ -327,7 +327,7 @@ Its frame driver is `HeadlessHost`, which pumps a
   operating system owns these values) lends a `TestPlatform` whose writes,
   each a step of the journal, call `HeadlessHost::set_system_preferences`,
   `set_motion_override`, `set_window_focused` and `set_window_visible`, the
-  entries the widget harness forwards to: the tester resolves no preference
+  host's own entries for those reports: the tester resolves no preference
   and keeps no copy of the window's state. A write runs no frame; the
   runtime hears it at once, so a lifecycle listener runs inside the write,
   and the next pump builds what it changed
