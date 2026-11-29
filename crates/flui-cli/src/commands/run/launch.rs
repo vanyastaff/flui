@@ -70,7 +70,20 @@ pub(super) fn build(
 /// Cargo writes its messages as JSON, which the run reads for the errors it shows in the app
 /// and for what the build wrote, and each message's text is written to stderr as cargo
 /// would have written it: in colour on a terminal that takes it.
-pub(super) fn messages(mut cmd: Command) -> Result<cargo_messages::BuildMessages, Diagnostics> {
+pub(super) fn messages(cmd: Command) -> Result<cargo_messages::BuildMessages, Diagnostics> {
+    messages_passing(cmd, &[])
+}
+
+/// [`messages`] of a `cargo rustc` command `cmd`, which passes `rustc` to the compiler of its one
+/// crate, after the message format.
+///
+/// # Errors
+///
+/// As [`messages`].
+pub(super) fn messages_passing(
+    mut cmd: Command,
+    rustc: &[std::ffi::OsString],
+) -> Result<cargo_messages::BuildMessages, Diagnostics> {
     // Cargo's own colour switch decides, then the terminal and `NO_COLOR`.
     let colour = match std::env::var("CARGO_TERM_COLOR").as_deref() {
         Ok("always") => true,
@@ -85,6 +98,9 @@ pub(super) fn messages(mut cmd: Command) -> Result<cargo_messages::BuildMessages
     } else {
         "--message-format=json"
     });
+    if !rustc.is_empty() {
+        cmd.arg("--").args(rustc);
+    }
     cmd.stdout(Stdio::piped());
 
     let failed = |why: String| {

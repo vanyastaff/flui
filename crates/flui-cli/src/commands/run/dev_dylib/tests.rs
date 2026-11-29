@@ -38,7 +38,11 @@ impl Fixture {
         );
         write(
             "app/src/lib.rs",
-            "pub fn run() -> u32 { dep::value() + member::value() }\n",
+            "pub fn run() -> u32 { dep::value() + member::value() }\n\n\
+             // What `#[flui::main]` writes in an image build (ADR-0394 §1).\n\
+             #[cfg(flui_dev_image)]\nextern crate flui_dev_dylib as _;\n\
+             #[unsafe(no_mangle)]\npub extern \"Rust\" fn flui_image_entry() -> u32 {\n\
+             dep::HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + run()\n}\n",
         );
         write(
             "app/member/Cargo.toml",
@@ -54,7 +58,11 @@ impl Fixture {
             "[package]\nname = \"dep\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
              [features]\nextra = []\ndev-only = []\nbuild-only = []\nmore = []\n",
         );
-        write("dep/src/lib.rs", "pub fn value() -> u32 { 1 }\n");
+        write(
+            "dep/src/lib.rs",
+            "pub fn value() -> u32 { 1 }\n\
+             pub static HITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);\n",
+        );
         write(
             "leaf/Cargo.toml",
             "[package]\nname = \"leaf\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
@@ -83,16 +91,25 @@ impl Fixture {
             "flui/Cargo.toml",
             "[package]\nname = \"flui\"\nversion = \"0.2.0\"\nedition = \"2024\"\n",
         );
-        write("flui/src/lib.rs", "");
+        write(
+            "flui/src/lib.rs",
+            "pub mod app { pub mod __entry {\n\
+             pub fn launch<H>(_hook: H) -> Result<(), ()> { Ok(()) }\n} }\n",
+        );
         let reload_deps = reload_dep.map_or_else(String::new, |spec| format!("dep = {spec}\n"));
         write(
             "flui/packages/flui-hot-reload/Cargo.toml",
             &format!(
                 "[package]\nname = \"flui-hot-reload\"\nversion = \"0.2.0\"\nedition = \"2024\"\n\n\
-                 [dependencies]\n{reload_deps}"
+                 [features]\nhost-hook = []\n\n[dependencies]\n{reload_deps}"
             ),
         );
-        write("flui/packages/flui-hot-reload/src/lib.rs", "");
+        write(
+            "flui/packages/flui-hot-reload/src/lib.rs",
+            "pub struct ImageReloadHook;\n\
+             impl ImageReloadHook {\n\
+             pub fn new(_manifest: impl Into<std::path::PathBuf>) -> Self { Self }\n}\n",
+        );
         Self { _dir: dir, root }
     }
 
@@ -139,18 +156,22 @@ fn the_dylib_holds_every_dependency_of_the_reloadable_crates() {
     );
 }
 
-/// The tool's builds of the fixture's application, for `host`, under its `target/`.
+/// The development dylib the tool builds for the fixture's application.
 fn dev_dylib(fixture: &Fixture, plan: &Plan) -> Result<super::DevDylib, DevDylibError> {
+    builds(fixture, |builds| builds.dev_dylib(plan))
+}
+
+/// `build` run with the fixture's builds for the host.
+fn builds<T>(fixture: &Fixture, build: impl FnOnce(&Builds<'_>) -> T) -> T {
     let app = fixture.app();
     let host = rust_host_triple(&app).expect("the host");
-    Builds {
+    build(&Builds {
         workspace_root: &app,
         library_manifest: &app.join("Cargo.toml"),
         target_directory: &app.join("target"),
         host: &host,
         profile: None,
-    }
-    .dev_dylib(plan)
+    })
 }
 
 /// The dylib and its launcher build, each held dependency with the features the application's
@@ -202,6 +223,64 @@ fn the_dylib_is_built_with_the_features_of_the_applications_build() {
             .expect("the workspace's lock file"),
         written,
         "a second build copies the application's lock over cargo's"
+    );
+}
+
+/// ADR-0394 §1: the image is a `cdylib` of the reloadable crates that exports the entry
+/// `#[flui::main]` writes and takes every held dependency from the dylib: a static of one is an
+/// import of the image, not a copy of its own. The launcher names the facade and the reload
+/// package's loader.
+#[test]
+fn the_image_exports_its_entry_and_imports_what_the_dylib_holds() {
+    use object::{Object as _, ObjectSymbol as _};
+
+    let fixture = Fixture::new(None);
+    let metadata = fixture.metadata();
+    let plan = Plan::of(&metadata, &id(&metadata, "app")).expect("a plan");
+    let built = dev_dylib(&fixture, &plan).expect("the dylib builds");
+    let image = builds(&fixture, |builds| builds.image(&plan, &built)).expect("the image builds");
+    let bytes = std::fs::read(&image).expect("read the image");
+    let file = object::File::parse(&*bytes).expect("the image is an object file");
+    assert!(
+        file.exports()
+            .expect("the image's exports")
+            .filter_map(Result::ok)
+            .any(|export| export.name() == object::NameOrOrdinal::Name(b"flui_image_entry")),
+        "the image exports its entry"
+    );
+    let held_static = |name: &[u8]| {
+        name.windows(b"3dep4HITS".len())
+            .any(|window| window == b"3dep4HITS")
+    };
+    assert!(
+        file.imports()
+            .expect("the image's imports")
+            .filter_map(Result::ok)
+            .any(|import| matches!(import.name(), object::NameOrOrdinal::Name(name) if held_static(name))),
+        "the image imports the held crate's static"
+    );
+    assert!(
+        !file
+            .symbols()
+            .chain(file.dynamic_symbols())
+            .any(|symbol| symbol.is_definition() && symbol.name_bytes().is_ok_and(held_static)),
+        "the image defines no copy of the held crate's static"
+    );
+    let launcher: toml::Table = std::fs::read_to_string(
+        fixture
+            .app()
+            .join("target/flui-dev/workspace/launcher/Cargo.toml"),
+    )
+    .expect("the launcher's manifest")
+    .parse()
+    .expect("TOML");
+    assert_eq!(
+        launcher["dependencies"]["flui-hot-reload"]["features"],
+        toml::Value::Array(vec!["host-hook".into()])
+    );
+    assert!(
+        launcher["dependencies"].get("flui").is_some(),
+        "the launcher names the facade"
     );
 }
 

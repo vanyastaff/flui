@@ -257,8 +257,48 @@ macro_rules! __image_exports {
         pub extern "Rust" fn flui_image_adopters() -> &'static [$crate::__entry::AdopterEntry] {
             $crate::__entry::adopter_table!()
         }
+
+        $crate::__entry::__image_links!();
     };
 }
+
+/// In the build of an image (`cfg(flui_dev_image)`, which `flui run` gives
+/// only the application's library when it links it as an image), link the
+/// development dylib, so every dependency comes from the one copy the
+/// launcher and every image share (ADR-0096 §3): rustc links no `--extern`
+/// crate the source does not name. Written only by a build of `flui run`'s,
+/// which declares the `cfg` for every crate it compiles.
+#[cfg(all(
+    flui_dev_reload,
+    any(target_os = "linux", target_os = "macos", windows)
+))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __image_links {
+    () => {
+        #[cfg(flui_dev_image)]
+        extern crate flui_dev_dylib as _;
+    };
+}
+
+/// A build `flui run` did not make links no dylib.
+#[cfg(all(
+    not(flui_dev_reload),
+    feature = "testing",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __image_links {
+    () => {};
+}
+
+#[cfg(all(
+    any(flui_dev_reload, feature = "testing"),
+    any(target_os = "linux", target_os = "macos", windows)
+))]
+#[doc(hidden)]
+pub use crate::__image_links;
 
 /// A build that loads no image exports nothing.
 #[cfg(not(all(

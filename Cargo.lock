@@ -1905,6 +1905,7 @@ dependencies = [
  "insta",
  "interprocess",
  "notify",
+ "object 0.40.0",
  "predicates",
  "proc-macro2",
  "quote",
