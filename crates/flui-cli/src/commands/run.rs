@@ -3570,6 +3570,56 @@ mod tests {
         );
     }
 
+    /// A reload's reason names what its placement found, a file by its path relative to the run,
+    /// and a reload nothing placed by what started it: a save by its first file, a key or a call
+    /// as asked for. Fails if a body-only edit loses its file, or a shape change its item.
+    #[test]
+    fn a_reload_is_reported_by_its_placement_or_its_cause() {
+        use super::placement::{Placement, Reason, Tier};
+        use super::{Cause, ReloadReason, placed_reason};
+
+        let here = std::env::current_dir().expect("the run's directory");
+        let source = here.join("src/lib.rs");
+        let bodies = Placement {
+            tier: Tier::Reassemble,
+            reason: Reason::Bodies,
+        };
+        assert_eq!(
+            placed_reason(&bodies, std::slice::from_ref(&source)),
+            ReloadReason::Bodies {
+                file: "src/lib.rs".to_owned()
+            }
+        );
+        assert_eq!(
+            placed_reason(&bodies, &[]),
+            ReloadReason::Requested,
+            "`r` with nothing changed"
+        );
+        let shape = Placement {
+            tier: Tier::Restart,
+            reason: Reason::Shape {
+                file: source,
+                item: "struct Counter".to_owned(),
+            },
+        };
+        assert_eq!(
+            placed_reason(&shape, &[]),
+            ReloadReason::Shape {
+                file: "src/lib.rs".to_owned(),
+                item: "struct Counter".to_owned()
+            }
+        );
+        let outside = std::path::Path::new("/elsewhere/Cargo.toml").to_path_buf();
+        assert_eq!(
+            Cause::Saved(std::slice::from_ref(&outside)).reason(),
+            ReloadReason::Edited {
+                file: outside.display().to_string()
+            },
+            "a file outside the run keeps its path"
+        );
+        assert_eq!(Cause::Requested.reason(), ReloadReason::Requested);
+    }
+
     /// Cargo's dependency information names each file once per line, with a
     /// space in a name escaped and a Windows path's backslashes kept.
     #[test]

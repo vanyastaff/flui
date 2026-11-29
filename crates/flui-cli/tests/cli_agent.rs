@@ -326,7 +326,11 @@ fn an_agent_reloads_the_app_through_the_run_that_started_it() {
     assert_eq!(reported["elapsed_ms"], report["elapsed_ms"], "{reported}");
     // A reload a client asked for, and no edit placed higher, is reported as asked for, with
     // the reason the terminal prints (ADR-0393 §5).
-    assert_eq!(report["reason"], serde_json::json!({ "kind": "requested" }), "{report}");
+    assert_eq!(
+        report["reason"],
+        serde_json::json!({ "kind": "requested" }),
+        "{report}"
+    );
     assert_eq!(reported["reason"], report["reason"], "{reported}");
     assert!(!stopped(&seen), "an unchanged build leaves the app running");
 
