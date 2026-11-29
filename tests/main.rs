@@ -19,6 +19,10 @@ mod facade_consumer;
 #[cfg(feature = "serde")]
 mod facade_serde;
 
+// `flui::testing` exists only with `testing`.
+#[cfg(feature = "testing")]
+mod facade_scenarios;
+
 mod facade_smoke;
 
 mod surface;

@@ -34,6 +34,7 @@ pub use flui_testing::frame;
 pub use flui_testing::host::HostClock;
 pub use flui_testing::perf::Cost;
 pub use flui_testing::scenario;
+pub use flui_testing::scenarios;
 pub use flui_testing::storage::{CommitBarrier, CopyHold, MemoryStorage, ReadHold, WriteHold};
 #[expect(
     deprecated,
