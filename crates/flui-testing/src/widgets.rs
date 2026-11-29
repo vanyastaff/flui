@@ -1768,7 +1768,7 @@ impl LaidOut {
     ///
     /// Panics when no node matches (likely a wrong type name or the widget is
     /// not yet mounted) or when more than one node matches (use
-    /// [`find_all_by_render_type`](Self::find_all_by_render_type) when
+    /// `Frame::render_all::<R>` (`flui_testing::frame`) when
     /// duplicates are expected).
     #[deprecated(
         note = "use `Tester::frame` and `Frame::only::<R>` or `Frame::geometry::<R>` \
@@ -1783,7 +1783,7 @@ impl LaidOut {
             }
             _ => panic!(
                 "find_by_render_type: {} render nodes named {render_type_name:?}; \
-                 use find_all_by_render_type when duplicates are expected",
+                 read `Frame::render_all::<R>` when duplicates are expected",
                 matches.len()
             ),
         }
@@ -1800,7 +1800,7 @@ impl LaidOut {
     /// # Panics
     ///
     /// Panics when more than one node matches (use
-    /// [`find_all_by_render_type`](Self::find_all_by_render_type) when
+    /// `Frame::render_all::<R>` (`flui_testing::frame`) when
     /// duplicates are expected).
     #[deprecated(
         note = "use `Tester::frame` and `Frame::only::<R>` (flui_testing::frame), which selects \
@@ -1813,7 +1813,7 @@ impl LaidOut {
             [] => None,
             _ => panic!(
                 "try_find_by_render_type: {} render nodes named {render_type_name:?}; \
-                 use find_all_by_render_type when duplicates are expected",
+                 read `Frame::render_all::<R>` when duplicates are expected",
                 matches.len()
             ),
         }

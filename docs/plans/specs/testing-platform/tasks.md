@@ -21,14 +21,16 @@
   фрагмент `changelog.d/`. Принятый ADR, который предписывает убираемую форму (например,
   ADR-0083, ADR-0264, ADR-0272 про `HeadlessHost`), получает в том же PR пару `Supersedes` /
   `Superseded-by` на ту часть, которую PR меняет; его тело не переписывается.
-- Старые формы, которые TP4 помечает `#[deprecated(note = "use Tester …")]`: `lay_out` и все
-  `lay_out_*`, `LaidOut`, `Harness`, `harness::mount*`, `dispatch_pointer_*`, `PointerScript` и
-  его четыре построителя, `find_by_render_type` и его `try_`/`find_all_` формы, `A11yQuery`,
-  `ProbeRoot`, `StateCreations`, `ScriptedSink`, `HeadlessSink`, `pump_report`; `HeadlessHost`
-  как публичный тип с TP17; `Window`, `ElementLocator`, `Element`, `Expect`, `SoftExpect` драйвера
-  с TP18. Ещё не перенесённый модуль тестов несёт на строке `mod`, а где модуля нет (бенч,
-  модульный тест в `src/`) на самом элементе,
-  `#[expect(deprecated, reason = "ADR-0400: moves to Tester")]`.
+- Старые формы, которые уходят: `lay_out` и все `lay_out_*`, `LaidOut`, `Harness`,
+  `harness::mount*`, `dispatch_pointer_*`, `PointerScript` и его четыре построителя,
+  `find_by_render_type` и его `try_`/`find_all_` формы, `A11yQuery`, `ProbeRoot`,
+  `StateCreations`, `ScriptedSink`, `HeadlessSink`, `pump_report`; `HeadlessHost` как публичный
+  тип с TP17; `Window`, `ElementLocator`, `Element`, `Expect`, `SoftExpect` драйвера с TP18.
+  Форма получает `#[deprecated(note = "use …")]` в том PR, где на `main` есть её замена; до
+  этого её строка в `docs/gaps.md` называет, чего замене не хватает. Ещё не перенесённый модуль
+  тестов несёт на строке `mod`, а где модуля нет (бенч, модульный тест в `src/`) на самом
+  элементе, `#[expect(deprecated, reason = "ADR-0400: moves to Tester with its lay_out
+  harness")]` или причину, которая называет свою форму.
 - Прогресс считает использования, а не маркеры (маркер на модуле не видит новый вызов внутри):
   `rg -c '\b(lay_out\w*|LaidOut|harness::mount\w*|dispatch_pointer_\w+|PointerScript|(try_)?find(_all)?_by_render_type|A11yQuery|pump_report)\b' --glob '*.rs' crates packages src tests`,
   число только падает.
