@@ -6,8 +6,8 @@
   check running beside it, five one-line edits of the counter rebuilt in a median 1.64 s
   (1.61–1.72 s) instead of 1.94 s (1.61–2.10 s); with no check, 1.49 s.
 
-- **`flui-cli`**: a debug `flui run` of a desktop application shows each
-  rebuild over the app's windows: a chip while it builds, and a panel of the compiler's errors
+- **`flui-cli`**: a debug `flui run` of a desktop application, or of a worker project's host,
+  shows each rebuild over the app's windows: a chip while it builds, and a panel of the compiler's errors
   with their `file:line:column` while the last build failed. The banner takes no input, and every
   compiler message still reaches the terminal as cargo writes it. `--no-build-overlay` turns it
   off (ADR-0395).

@@ -209,10 +209,10 @@ Hot reload works in two modes, chosen automatically:
   (the library path `cargo run` sets, not its other variables or runner), so a
   build error leaves it running, on `R` too.
 
-A debug process restart shows each rebuild over the app's windows, as Vite's and
-Next.js's dev servers do over a page (Flutter's tool writes it to the console
-only): a chip while the build runs, and while the last build failed a panel of
-its errors with their `file:line:column`, until the next build. Nothing of it
+A debug process restart, and a worker project's hot reload, show each rebuild
+over the app's windows, as Vite's and Next.js's dev servers do over a page
+(Flutter's tool writes it to the console only): a chip while the build runs, and
+while the last build failed a panel of its errors with their `file:line:column`, until the next build. Nothing of it
 is in the app's tree and it takes no input, so a test or `flui mcp` that
 drives the app acts on the same app. `flui run --no-build-overlay` turns it
 off; a release run and a profile other than `dev` never show it. The run

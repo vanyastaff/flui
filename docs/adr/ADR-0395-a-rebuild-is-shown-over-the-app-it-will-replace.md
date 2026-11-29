@@ -100,7 +100,7 @@ generator read the same `changes_app`.
 - Bad: the panel covers part of the window until the next build; the author cannot put it away.
 - Bad: a capture of the presented frame shows the banner, as it shows the performance overlay.
 - Bad: a window opened after a report shows nothing until the next one.
-- Bad: the Android, browser and worker-host runs do not report yet
+- Bad: the Android and browser runs do not report yet
   ([gaps](../gaps.md#accepted-adr-sections-not-built-yet)).
 
 ### Confirmation

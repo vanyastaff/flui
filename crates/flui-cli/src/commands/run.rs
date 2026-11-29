@@ -31,7 +31,7 @@ use crate::serve::DevServer;
 use crate::ui;
 use crate::watch::SourceWatcher;
 use console::style;
-use flui_protocol::build::Diagnostics;
+use flui_protocol::build::{BuildState, Diagnostics};
 use flui_protocol::reload::{ReloadReason, ReloadReport, ReloadTier, Reloaded};
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
@@ -238,8 +238,12 @@ fn run_session(
                     package: host.package_id().clone(),
                     name: host.name().to_owned(),
                 };
+                // `--agent` refuses a worker project, so its host's agent serves only this run.
+                let (agent, build_report) = overlay_session(agent, build_overlay)?;
                 let mut strategy = WorkerHost {
                     project,
+                    agent,
+                    build_report,
                     profile,
                     verbose,
                     floor_env,
@@ -256,27 +260,7 @@ fn run_session(
             }
             Project::Application { .. } => {
                 ui::success("Hot reload enabled (process restart)")?;
-                // The overlay reaches the app through its agent, so a run without `--agent`
-                // opens a session of its own, unlisted: `flui mcp` keeps finding the session
-                // a `flui run --agent` wrote. A run that cannot open one runs without the
-                // overlay.
-                let (agent, build_report) = match agent {
-                    Some(session) if build_overlay => {
-                        let reporter = start_build_reporter(&session)?;
-                        (Some(session), reporter)
-                    }
-                    None if build_overlay => match Session::create_unlisted() {
-                        Ok(session) => {
-                            let reporter = start_build_reporter(&session)?;
-                            (reporter.is_some().then_some(session), reporter)
-                        }
-                        Err(why) => {
-                            ui::warning(format!("rebuilds are not shown in the app: {why}"))?;
-                            (None, None)
-                        }
-                    },
-                    agent => (agent, None),
-                };
+                let (agent, build_report) = overlay_session(agent, build_overlay)?;
                 let mut strategy = ProcessRestart {
                     build,
                     profile,
@@ -302,6 +286,35 @@ fn run_session(
         )?;
     }
     Ok(())
+}
+
+/// The session a hot-reload run starts its app with, and the reporter that shows its builds
+/// over the app's windows (`build.report`, ADR-0395), unless `--no-build-overlay`.
+///
+/// The overlay reaches the app through its agent, so a run without `--agent` opens a session of
+/// its own, unlisted: `flui mcp` keeps finding the session a `flui run --agent` wrote. A run that
+/// cannot open one runs without the overlay.
+fn overlay_session(
+    agent: Option<Session>,
+    build_overlay: bool,
+) -> CliResult<(Option<Session>, Option<BuildReporter>)> {
+    Ok(match agent {
+        Some(session) if build_overlay => {
+            let reporter = start_build_reporter(&session)?;
+            (Some(session), reporter)
+        }
+        None if build_overlay => match Session::create_unlisted() {
+            Ok(session) => {
+                let reporter = start_build_reporter(&session)?;
+                (reporter.is_some().then_some(session), reporter)
+            }
+            Err(why) => {
+                ui::warning(format!("rebuilds are not shown in the app: {why}"))?;
+                (None, None)
+            }
+        },
+        agent => (agent, None),
+    })
 }
 
 /// The thread that shows the run's builds in the app `session` reaches (`build.report`), or
@@ -2315,6 +2328,13 @@ struct WorkerHotReloadProject {
 /// Keep the host alive, rebuild the worker `cdylib` on save.
 struct WorkerHost {
     project: WorkerHotReloadProject,
+    /// The session the host is started with (its endpoint and token), unlisted: the build
+    /// overlay reaches the host through its agent. `None` with `--no-build-overlay`, or when it
+    /// could not open.
+    agent: Option<Session>,
+    /// Shows each rebuild over the running host's windows (`build.report`), connected to its
+    /// agent as an observer. `None` without a session, or when it could not start.
+    build_report: Option<BuildReporter>,
     profile: Option<String>,
     verbose: bool,
     /// The application's floors (ADR-0244 §10), for the build and for the host it starts, as
@@ -2496,7 +2516,8 @@ impl WorkerHost {
 
     /// Starts the host the last build staged, on the worker at `worker_plugin`, with the library
     /// path `cargo run` sets (`launch::command`); the older hosts' copies go, since their processes
-    /// have stopped.
+    /// have stopped. The host is given the run's session, whose endpoint the stopped host may
+    /// have left behind.
     fn spawn_host(&mut self, worker_plugin: &Path) -> CliResult<AppChild> {
         let host = self.host.as_ref().ok_or_else(|| CliError::RunFailed {
             details: "no host was built to start".to_owned(),
@@ -2507,6 +2528,10 @@ impl WorkerHost {
             .as_deref();
         let mut cmd = launch::command(&host.staged.path, &host.built, toolchain);
         cmd.envs(self.floor_env.iter().map(|(name, value)| (*name, value)));
+        if let Some(session) = &self.agent {
+            session.clear_endpoint();
+            session.apply(&mut cmd);
+        }
         with_registration(&mut cmd, self.register_associations);
         with_asset_root(
             &mut cmd,
@@ -2551,7 +2576,7 @@ impl ReloadStrategy for WorkerHost {
     /// succeeded; a build error leaves the host running.
     fn restart(&mut self, child: &mut Option<AppChild>) -> CliResult<Reload> {
         let sources = self.sources();
-        if let Err(errors) = self.build_both() {
+        if let Err(errors) = self.build_shown() {
             reap_exited(child);
             if child.is_some() {
                 ui::warning(
@@ -2579,7 +2604,7 @@ impl ReloadStrategy for WorkerHost {
         // The sources are read before the build: an edit saved while it runs
         // is then placed with the build after it, never staged as this one's.
         let sources = self.sources();
-        if let Err(errors) = self.build_both() {
+        if let Err(errors) = self.build_shown() {
             // The failure is reported with the edit it built, placed as the build that next
             // succeeds will place it; that build compares the sources whole, and the other
             // files this edit changed are held for it.
@@ -2629,6 +2654,27 @@ impl ReloadStrategy for WorkerHost {
 }
 
 impl WorkerHost {
+    /// [`Self::build_both`] beside a running host, shown over its windows: that it runs, then
+    /// that it succeeded or where it failed. A success is shown before the host loads the worker
+    /// or is replaced, so a report still on its way lands on a state that shows nothing,
+    /// whichever host it reaches.
+    fn build_shown(&mut self) -> Result<(), Diagnostics> {
+        self.show(BuildState::Building);
+        let built = self.build_both();
+        self.show(match &built {
+            Ok(()) => BuildState::Succeeded,
+            Err(errors) => BuildState::Failed(errors.clone()),
+        });
+        built
+    }
+
+    /// Show `state` over the running host's windows, unless `--no-build-overlay`.
+    fn show(&self, state: BuildState) {
+        if let Some(reporter) = &self.build_report {
+            reporter.report(state);
+        }
+    }
+
     /// Publish the worker built for `placed` and start a host on it, for `reason`.
     fn start_host(
         &mut self,
@@ -3457,6 +3503,8 @@ mod tests {
     #[test]
     fn worker_host_builds_the_reload_feature_it_is_told() {
         let host = |reload_feature: Option<&str>| super::WorkerHost {
+            agent: None,
+            build_report: None,
             project: super::WorkerHotReloadProject {
                 config: crate::config::HotReloadConfig {
                     host_package: "app-host".to_owned(),
@@ -3514,6 +3562,8 @@ mod tests {
         std::fs::write(&source, LOGIC).expect("the worker's source");
         let logic_root = super::canonical_or_given(&logic);
         let host = super::WorkerHost {
+            agent: None,
+            build_report: None,
             project: super::WorkerHotReloadProject {
                 config: crate::config::HotReloadConfig {
                     host_package: "app-host".to_owned(),
