@@ -18,6 +18,13 @@ impl CodeAddress {
         self.0
     }
 
+    /// The address `address`, as a loader's test states one inside an image it mapped.
+    #[cfg(any(test, feature = "testing"))]
+    #[must_use]
+    pub const fn new(address: usize) -> Self {
+        Self(address)
+    }
+
     /// An address inside the code monomorphized for `T`, in the image that compiled `T`'s
     /// code: one generic function's instance, which every image instantiates for its own types.
     #[cfg(any(flui_dev_reload, feature = "testing"))]

@@ -40,7 +40,7 @@ use crate::{
 ///   [`request_rebuild`](crate::request_rebuild) calls.
 /// - **Polled**, it reloads a changed worker on the owner thread and reports
 ///   [`ReloadEvent::Loaded`] with the version its sidecar manifest names
-///   ([`WorkerManifest`](crate::WorkerManifest)); a worker's rebuild request is
+///   ([`BuildManifest`](crate::BuildManifest)); a worker's rebuild request is
 ///   [`DevReloadHook::reassemble_requested`]. A reload whose
 ///   shared-type layout changed, or that failed, is logged loudly and keeps
 ///   the last good tree.
@@ -126,6 +126,7 @@ impl DevReloadHook for WorkerReloadHook {
             self.watch_interval,
             Arc::clone(&self.artifact_changed),
             wake,
+            ArtifactWatch::WORKER,
         );
     }
 
@@ -216,22 +217,37 @@ fn event_for(outcome: WorkerPollOutcome, version: Option<CodeVersion>) -> Reload
     ReloadEvent::Unchanged
 }
 
-/// Polls the worker artifact's stamp off the owner thread and wakes the host
-/// when it changes. It does no loading: the `dlopen`/`dlclose` cycle stays
-/// on the owner thread, inside [`WorkerReloadDriver::poll`]. It watches the
-/// **artifact**, not `src/`: the CLI watches sources and owns the rebuild
-/// (the two-layer rule in `docs/hot-reload.md`).
-struct ArtifactWatcher {
+/// What an [`ArtifactWatcher`] watches: how it stamps the path, and the name its log lines give it.
+#[derive(Clone, Copy)]
+pub(crate) struct ArtifactWatch {
+    pub(crate) stamp: fn(&Path) -> (PathBuf, Option<std::time::SystemTime>),
+    pub(crate) what: &'static str,
+}
+
+impl ArtifactWatch {
+    /// A worker library, by the stamp of the file its manifest names.
+    const WORKER: Self = Self {
+        stamp: worker_artifact_stamp,
+        what: "worker",
+    };
+}
+
+/// Polls a build artifact's stamp (a worker library, an image's manifest) off the owner
+/// thread and wakes the host when it changes. It does no loading: the `dlopen`/`dlclose` cycle
+/// stays on the owner thread, inside the hook's poll. It watches the **artifact**, not `src/`:
+/// the CLI watches sources and owns the rebuild (the two-layer rule in `docs/hot-reload.md`).
+pub(crate) struct ArtifactWatcher {
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
 }
 
 impl ArtifactWatcher {
-    fn spawn(
+    pub(crate) fn spawn(
         path: &Path,
         interval: Duration,
         changed: Arc<AtomicBool>,
         wake: ReloadWake,
+        watch: ArtifactWatch,
     ) -> Option<Self> {
         let stop = Arc::new(AtomicBool::new(false));
         let stop_thread = Arc::clone(&stop);
@@ -239,20 +255,21 @@ impl ArtifactWatcher {
         // Read on the caller's thread, before `attach` returns: a rebuild that
         // lands while the thread is still starting differs from this stamp
         // and wakes the host, instead of becoming the thread's baseline.
-        let mut last = worker_artifact_stamp(&thread_path);
+        let mut last = (watch.stamp)(&thread_path);
         let spawned = std::thread::Builder::new()
-            .name("flui-worker-watch".to_string())
+            .name("flui-reload-watch".to_string())
             .spawn(move || {
                 while !stop_thread.load(Ordering::Acquire) {
                     std::thread::sleep(interval);
                     if stop_thread.load(Ordering::Acquire) {
                         break;
                     }
-                    let now = worker_artifact_stamp(&thread_path);
+                    let now = (watch.stamp)(&thread_path);
                     if now != last {
                         tracing::debug!(
                             path = %now.0.display(),
-                            "hot reload: worker artifact changed; waking owner"
+                            what = watch.what,
+                            "hot reload: the watched artifact changed; waking owner"
                         );
                         last = now;
                         // Recorded before the wake, so the poll it brings
@@ -264,7 +281,7 @@ impl ArtifactWatcher {
             });
         match spawned {
             Ok(handle) => {
-                tracing::info!(path = %path.display(), "hot reload: worker watcher started");
+                tracing::info!(path = %path.display(), what = watch.what, "hot reload: watcher started");
                 Some(Self {
                     stop,
                     handle: Some(handle),
@@ -273,7 +290,7 @@ impl ArtifactWatcher {
             Err(error) => {
                 tracing::warn!(
                     %error,
-                    "hot reload: could not start the worker watcher; an idle window picks up \
+                    "hot reload: could not start the artifact watcher; an idle window picks up \
                      an edit at its next frame"
                 );
                 None
@@ -299,7 +316,7 @@ impl Drop for ArtifactWatcher {
             flui_sdk::foundation::panic::discard_payload(payload);
             tracing::warn!(
                 panic = text,
-                "hot reload: the worker watcher had stopped on a panic; edits were picked up \
+                "hot reload: the artifact watcher had stopped on a panic; edits were picked up \
                  only at frame boundaries"
             );
         }

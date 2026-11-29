@@ -70,7 +70,7 @@ without the feature:
   artifact watcher thread and, with `app-plugin`, registers the
   `request_rebuild` hook, which sets a flag and wakes the host; `poll` runs the
   driver on the owner thread and reports `Loaded` with the version the
-  `WorkerManifest` (`src/manifest.rs`) named for the image it loaded, and
+  `BuildManifest` (`src/manifest.rs`) named for the image it loaded, and
   `reassemble_requested` answers a pending rebuild request; a reload without a
   manifest has no version and reports `Unchanged`; `detach` (and `Drop`) joins the watcher and drops the
   registration. A degraded or failed reload is logged and keeps the last good
@@ -200,6 +200,29 @@ a bounded child process. It calls and drops an old image-defined callback after
 registration retirement and replacement, then verifies subsequent dispatch and
 callback retirement. This test executes the actual loader and plugin code, rather
 than inspecting an address or reproducing a retention predicate.
+
+### An image of the application stays mapped, and knows its code's addresses
+
+`ImageReloadHook` loads the images ADR-0394 §1 builds the application's library as. Each
+`BuildManifest` the tool writes at the hook's manifest path maps one image (`image::MappedImage`):
+the hook resolves the two symbols `#[flui::main]` exports in it (`image::ENTRY_SYMBOL`, run at
+each restart, and `image::ADOPTERS_SYMBOL`, the image's adopter table), reads the executable
+ranges the platform loader mapped for it (`image/code_range.rs`; Linux reads them through
+`dl_iterate_phdr`, and another host maps no image yet, `LoadError::Unmapped`, so the tool
+restarts the process instead) and then forgets the library, since an element, a closure or a
+vtable an image made may run its code until the process exits (ADR-0111). The adopter table is
+read only once the library can no longer close, so a panic in it unwinds through mapped code.
+
+The hook is `Send` (`DevReloadHook` requires it), so a mapped image is plain data behind an
+`Arc`, and the `ImageCode` it lends a build owner (`image::LentImage`) holds that image and the
+images mapped up to it: an address in that image is current, one in an earlier image is behind,
+and one in no image it knows is current, both the development dylib's, which no reload replaces,
+and an image mapped after it, whose code is newer. The watcher compares the image the manifest
+names, which `flui run` names by its content, with the manifest's revision, so two builds staged
+within one tick of the file system's clock still wake the host. Each poll reads the manifest
+again when the watcher flagged it, when its revision changed since the last read, which finds a
+manifest replaced while no watcher runs, or when the image it names is not mapped yet: a refused
+image is tried again after a second (`LoadRefusal`). Pinned by `each_manifest_maps_an_image_whose_code_its_build_owner_tells_apart`.
 
 ### Worker builds belong to the thread that loads the worker
 

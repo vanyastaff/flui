@@ -3069,7 +3069,7 @@ fn prune_stale_staged_workers(parent: &Path, stem: &str, ext: &str, keep: &Path)
     }
 }
 
-/// The sidecar `flui_hot_reload::WorkerManifest` reads, written here with a
+/// The sidecar `flui_hot_reload::BuildManifest` reads, written here with a
 /// struct of the CLI's own because the CLI is published without that package;
 /// `the_worker_manifest_is_the_one_flui_hot_reload_reads` holds the two to one
 /// format.
@@ -3967,7 +3967,7 @@ mod tests {
 
     /// The manifest is written by a struct of the CLI's own, since the CLI
     /// does not link the framework; this is the only place that proves
-    /// `flui_hot_reload::WorkerManifest` reads what it writes, and that each
+    /// `flui_hot_reload::BuildManifest` reads what it writes, and that each
     /// staged build gets a revision of its own; a reassemble keeps the layout.
     fn the_worker_manifest_is_the_one_flui_hot_reload_reads() {
         let temp = tempfile::tempdir().expect("fixture dir");
@@ -3980,7 +3980,7 @@ mod tests {
                 .expect("a version");
             super::publish_worker_plugin(&canonical, &staged, version)
                 .expect("the manifest is written");
-            let manifest = flui_hot_reload::WorkerManifest::read(&canonical)
+            let manifest = flui_hot_reload::BuildManifest::read(&canonical)
                 .expect("the runtime reads the CLI's manifest")
                 .expect("beside the canonical library");
             assert_eq!(manifest.path(), staged);
@@ -3992,7 +3992,7 @@ mod tests {
         }
         assert_eq!(
             super::worker_plugin_manifest_path(&canonical),
-            flui_hot_reload::WorkerManifest::beside(&canonical)
+            flui_hot_reload::BuildManifest::beside(&canonical)
         );
     }
 

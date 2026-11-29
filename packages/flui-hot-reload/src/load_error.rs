@@ -62,4 +62,12 @@ pub enum LoadError {
         /// The library's path.
         path: PathBuf,
     },
+    /// The image opened, but this host cannot tell which addresses its code is at, so its
+    /// elements could not be told from an earlier image's (ADR-0394 §2); `flui run` restarts
+    /// the process with it instead.
+    #[error("the code of {path} could not be located in the process; restart to run it")]
+    Unmapped {
+        /// The image's path.
+        path: PathBuf,
+    },
 }

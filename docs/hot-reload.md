@@ -40,7 +40,7 @@ has no reload feature (ADR-0311 §6).
 It stages each build at a **content-addressed** path,
 `{stem}-hot-{fnv1a-hash}{ext}` (e.g. `libcounter_logic-hot-3f9a1c04.dylib`), and
 writes that path and the build's version into a `.flui_worker_plugin` sidecar
-manifest (JSON, `flui_hot_reload::WorkerManifest`) next to the
+manifest (JSON, `flui_hot_reload::BuildManifest`) next to the
 canonical output. The host's `WorkerReloadDriver` resolves the sidecar first
 (`resolve_worker_path`), so it loads the staged copy.
 
@@ -108,7 +108,7 @@ Application::new().config(config).run(root)?;
 The loop attaches the hook once, before the first window, and detaches it when
 it ends. Every UI runtime polls it at its frame boundary, on the owner thread.
 Each staged worker build carries the version `flui run` minted for it, in the
-`.flui_worker_plugin` manifest (`flui_hot_reload::WorkerManifest`), and the loop
+`.flui_worker_plugin` manifest (`flui_hot_reload::BuildManifest`), and the loop
 keeps one record of versions per loop (ADR-0393 §3): a new version reassembles
 every UI runtime once, keeping `State`, and an idle window reassembles to the
 latest version when it next draws. A worker's `request_rebuild` reassembles
