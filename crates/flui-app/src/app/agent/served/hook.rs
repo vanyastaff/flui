@@ -202,14 +202,19 @@ mod tests {
         assert_eq!(
             outcome(&ReloadOutcome::restarted(
                 version(),
-                Unapplied::default().executors(true)
+                Unapplied::default().executors(true),
+                None,
             )),
             ProcessOutcome::Restarted {
                 unapplied: vec![UnappliedSetting::Executors]
             }
         );
         assert_eq!(
-            outcome(&ReloadOutcome::restarted(version(), Unapplied::default())),
+            outcome(&ReloadOutcome::restarted(
+                version(),
+                Unapplied::default(),
+                None
+            )),
             ProcessOutcome::Restarted {
                 unapplied: Vec::new()
             }

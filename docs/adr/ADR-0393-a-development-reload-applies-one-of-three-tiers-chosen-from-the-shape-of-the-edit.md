@@ -194,13 +194,15 @@ pub trait DevReloadHook: 'static {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum ReloadOutcome<'a> {
-    /// One UI runtime reassembled to `version`.
+    /// One UI runtime reassembled to `version`; `behind` names the view types whose elements
+    /// still run an earlier image's code (ADR-0394 §2).
     #[non_exhaustive]
-    Reassembled { version: CodeVersion, runtime: UiRuntimeId },
+    Reassembled { version: CodeVersion, runtime: UiRuntimeId, behind: &'a [&'static str] },
     /// The application was composed again from `version`; `unapplied` is what the later
-    /// application configured that the restart left as the process started it (§4).
+    /// application configured that the restart left as the process started it (§4), and
+    /// `raised` why a reassemble raised to it (ADR-0394 §2).
     #[non_exhaustive]
-    Restarted { version: CodeVersion, unapplied: Unapplied },
+    Restarted { version: CodeVersion, unapplied: Unapplied, raised: Option<RaiseReason> },
     /// The restart did not compose an application; the loop has none until the next one does.
     #[non_exhaustive]
     RestartFailed { version: CodeVersion, reason: RestartFailure<'a> },

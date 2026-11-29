@@ -191,7 +191,7 @@ behind: &'a [&'static str],
 // ReloadOutcome::Restarted gains
 raised: Option<RaiseReason>,
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RaiseReason {
     /// The adopt of an element of this view type returned `Refused`.
@@ -199,12 +199,14 @@ pub enum RaiseReason {
 }
 ```
 
-The loop's record gains one entry, the *owed raise*: the reason a reassemble raised. A UI runtime
-that raises still records the revision it reassembled to, so it does not reassemble again; the
-loop restarts to `loaded` at the end of that turn, as it restarts for a changed layout, carries
-the reason in `Restarted`, and clears the entry when the restart runs, whether it succeeds or
-fails. A version the hook
-reports before the restart runs replaces the target, not the reason.
+The restart the loop owes carries one more field, the *owed raise*: the reason a reassemble
+raised. A UI runtime that raises still records the revision it reassembled to, so it does not
+reassemble again; the loop restarts to `loaded` at the end of that turn, as it restarts for a
+changed layout, and carries the reason in `Restarted`. The owner turn takes the due restart whole,
+its reason with it, so a raise while that restart waits for its install is the next restart's. A
+version the hook reports before the restart runs replaces the target, not the reason. A host that
+cannot restart in the process (iOS until its runner does) logs the refusal instead, and the
+refused element runs the code that matches its memory until the application is restarted.
 
 A hand-written `View` that takes neither a derive nor a macro keeps the default: its elements
 stay behind and the report names the type. A framework crate's generic view that mounts a
@@ -311,6 +313,7 @@ Each decision and what holds it. "Two images" is a fixture crate built twice, th
 | §2 every way to implement `View` writes its adopt | `flui-view` table test `each_way_to_implement_view_adopts_its_own_element`, a row per derive and per `impl_*_view!` macro; the default is a row that expects `NotThis` |
 | §2 by type and by view, in and after the pass | two images: `a_body_edit_keeps_state_and_runs_the_new_build`, `an_element_built_by_a_retained_closure_is_adopted_by_its_type`, `a_view_handed_back_unchanged_is_adopted_by_its_type`, `an_element_updated_after_the_pass_is_adopted_then`, `a_generic_view_is_adopted_by_its_parents_view` |
 | §2 a render object | two images: `a_body_edit_to_a_render_object_runs_the_new_paint` |
+| §2 `behind` and the owed raise, within one image | `flui-app`: `a_refused_adopt_raises_the_reassemble_to_a_restart` |
 | §2 `behind` | two images: `an_element_left_behind_is_named_in_the_outcome` |
 | §2 the version an element is adopted into | two images: `a_loaded_build_with_a_new_layout_adopts_nothing_before_the_restart` |
 | §3 guard 3, and the raise | two images, with a view type that a body macro declares from a count the edit changes, so its size changes and its `TypeId` does not: `an_element_whose_size_changed_raises_a_restart`, `a_raised_runtime_does_not_reassemble_again` |

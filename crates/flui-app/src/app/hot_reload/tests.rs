@@ -33,22 +33,34 @@ struct Script {
     images_asked: Vec<CodeVersion>,
     /// How many elements the lent images were asked about.
     consulted: Arc<AtomicUsize>,
+    /// The lent images refuse every element, as ones whose layout changed would.
+    refuse: bool,
+    /// Each restart's raise, in the order reported.
+    raised: Vec<Option<flui_view::dev_reload::RaiseReason>>,
+    /// Each reassemble's view types behind, in the order reported.
+    behind: Vec<Vec<&'static str>>,
 }
 
 #[derive(Clone, Default)]
 struct Scripted(Arc<Mutex<Script>>);
 
-/// An image whose code every element runs already, counting the elements it is asked about.
-struct ConsultedImage(Arc<AtomicUsize>);
+/// An image whose code every element runs already, counting the elements it is asked about; or,
+/// when it refuses, one that every element is behind and whose adopters refuse each.
+struct ConsultedImage {
+    consulted: Arc<AtomicUsize>,
+    refuse: bool,
+}
 
 impl flui_view::dev_reload::ImageCode for ConsultedImage {
     fn is_current(&self, _code: flui_view::dev_reload::CodeAddress) -> bool {
-        self.0.fetch_add(1, Ordering::Relaxed);
-        true
+        self.consulted.fetch_add(1, Ordering::Relaxed);
+        !self.refuse
     }
 
     fn adopter(&self, _view: &'static str) -> Option<flui_view::dev_reload::Adopter> {
-        None
+        self.refuse.then_some(flui_view::dev_reload::Adopter::new(
+            flui_view::reload::Adoption::Refused,
+        ))
     }
 }
 
@@ -100,9 +112,10 @@ impl DevReloadHook for Scripted {
     ) -> Option<std::rc::Rc<dyn flui_view::dev_reload::ImageCode>> {
         let mut script = self.0.lock();
         script.images_asked.push(version);
-        Some(std::rc::Rc::new(ConsultedImage(Arc::clone(
-            &script.consulted,
-        ))))
+        Some(std::rc::Rc::new(ConsultedImage {
+            consulted: Arc::clone(&script.consulted),
+            refuse: script.refuse,
+        }))
     }
 
     fn reassemble_requested(&mut self) -> bool {
@@ -112,9 +125,20 @@ impl DevReloadHook for Scripted {
     fn applied(&mut self, outcome: &ReloadOutcome<'_>) {
         let applied = match *outcome {
             ReloadOutcome::Reassembled {
-                version, runtime, ..
-            } => Applied::Reassembled(version, runtime),
-            ReloadOutcome::Restarted { version, .. } => Applied::Restarted(version),
+                version,
+                runtime,
+                behind,
+                ..
+            } => {
+                self.0.lock().behind.push(behind.to_vec());
+                Applied::Reassembled(version, runtime)
+            }
+            ReloadOutcome::Restarted {
+                version, raised, ..
+            } => {
+                self.0.lock().raised.push(raised);
+                Applied::Restarted(version)
+            }
             ReloadOutcome::RestartFailed {
                 version,
                 ref reason,
@@ -262,6 +286,94 @@ fn a_reassemble_asks_the_hook_for_the_code_of_its_version() {
     assert!(
         hook.0.lock().consulted.load(Ordering::Relaxed) > 0,
         "the reassemble asked the lent image about the tree's elements"
+    );
+}
+
+/// A reassemble whose adopt is refused raises to a restart (ADR-0394 §2): the UI runtime keeps
+/// the revision it reassembled to and reports the view types behind, the restart is due to the
+/// newest version loaded when it runs, and it carries its own reason, which a raise after it does
+/// not take.
+fn a_refused_adopt_raises_the_reassemble_to_a_restart() {
+    let hook = Scripted::default();
+    let reload = installed(&hook);
+    let (ui_runtime, handle) = registered(&reload);
+    hook.then(ReloadEvent::Loaded(version(1, 1)));
+    frame_boundary(&handle, &ui_runtime);
+    drain(&ui_runtime);
+    assert_eq!(
+        reload.take_restart_due().map(|due| due.version),
+        None,
+        "an adopting image raises nothing"
+    );
+
+    hook.0.lock().refuse = true;
+    hook.then(ReloadEvent::Loaded(version(1, 2)));
+    frame_boundary(&handle, &ui_runtime);
+    drain(&ui_runtime);
+    assert_eq!(
+        hook.applied(),
+        [
+            Applied::Reassembled(version(1, 1), ui_runtime.id()),
+            Applied::Reassembled(version(1, 2), ui_runtime.id()),
+        ]
+    );
+    let behind = std::mem::take(&mut hook.0.lock().behind);
+    assert!(
+        behind[0].is_empty() && !behind[1].is_empty(),
+        "the refused elements are behind: {behind:?}"
+    );
+    assert!(reload.restart_owed());
+    frame_boundary(&handle, &ui_runtime);
+    assert!(
+        !ui_runtime.widgets().has_pending_builds(),
+        "the UI runtime keeps the revision it reassembled to"
+    );
+
+    hook.then(ReloadEvent::Loaded(version(1, 3)));
+    frame_boundary(&handle, &ui_runtime);
+    drain(&ui_runtime);
+    let due = reload.take_restart_due().expect("the raise is due");
+    assert_eq!(
+        due.version,
+        version(1, 3),
+        "a version loaded before the restart runs is its target"
+    );
+    assert!(matches!(
+        due.raised,
+        Some(flui_view::dev_reload::RaiseReason::ElementRefused { .. })
+    ));
+
+    // A raise while that restart has not reported yet is the next restart's, with its own
+    // reason; a version of another layout loaded before it runs is its target.
+    hook.then(ReloadEvent::Loaded(version(1, 4)));
+    frame_boundary(&handle, &ui_runtime);
+    hook.then(ReloadEvent::Loaded(version(2, 5)));
+    frame_boundary(&handle, &ui_runtime);
+    reload.restarted(due, Unapplied::default());
+    let next = reload.take_restart_due().expect("the second raise is due");
+    assert_eq!(next.version, version(2, 5));
+    assert!(
+        next.raised.is_some(),
+        "the layout's version keeps the raise"
+    );
+    reload.restart_failed(next.version, RestartFailure::NoApplication);
+    assert_eq!(reload.take_restart_due(), None, "each raise is taken once");
+    assert_eq!(
+        hook.applied()[2..],
+        [
+            Applied::Restarted(version(1, 3)),
+            Applied::RestartFailed(version(2, 5)),
+        ]
+    );
+    let raised = std::mem::take(&mut hook.0.lock().raised);
+    assert!(
+        matches!(
+            raised.as_slice(),
+            [Some(
+                flui_view::dev_reload::RaiseReason::ElementRefused { .. }
+            )]
+        ),
+        "the restart names why it was raised: {raised:?}"
     );
 }
 
@@ -471,18 +583,18 @@ fn a_changed_layout_is_a_due_restart_and_nothing_reassembles() {
         "the loop reports the restart, not a frame"
     );
     assert_eq!(
-        reload.take_restart_due(),
+        reload.take_restart_due().map(|due| due.version),
         Some(version(2, 2)),
         "it is due once"
     );
-    assert_eq!(reload.take_restart_due(), None);
+    assert_eq!(reload.take_restart_due().map(|due| due.version), None);
 
     reload.restart_failed(version(2, 2), RestartFailure::NoApplication);
     assert_eq!(hook.applied(), [Applied::RestartFailed(version(2, 2))]);
     hook.then(ReloadEvent::Loaded(version(2, 2)));
     frame_boundary(&handle_a, &a);
     assert_eq!(
-        reload.take_restart_due(),
+        reload.take_restart_due().map(|due| due.version),
         None,
         "a failed restart is not tried again for the same version"
     );
@@ -493,9 +605,18 @@ fn a_changed_layout_is_a_due_restart_and_nothing_reassembles() {
         !a.widgets().has_pending_builds(),
         "after a failed restart no application runs the composed layout"
     );
-    assert_eq!(reload.take_restart_due(), Some(version(1, 3)));
+    assert_eq!(
+        reload.take_restart_due().map(|due| due.version),
+        Some(version(1, 3))
+    );
 
-    reload.restarted(version(1, 3), Unapplied::default());
+    reload.restarted(
+        DueRestart {
+            version: version(1, 3),
+            raised: None,
+        },
+        Unapplied::default(),
+    );
     assert_eq!(hook.applied(), [Applied::Restarted(version(1, 3))]);
     hook.then(ReloadEvent::Loaded(version(1, 4)));
     frame_boundary(&handle_b, &b);
@@ -503,7 +624,7 @@ fn a_changed_layout_is_a_due_restart_and_nothing_reassembles() {
         b.widgets().has_pending_builds(),
         "the restart's layout reassembles again"
     );
-    assert_eq!(reload.take_restart_due(), None);
+    assert_eq!(reload.take_restart_due().map(|due| due.version), None);
 }
 
 fn each_reassembled_runtime_and_each_restart_is_reported_once() {
@@ -528,8 +649,17 @@ fn each_reassembled_runtime_and_each_restart_is_reported_once() {
         ],
         "a restart the loop has not run yet is not reported"
     );
-    assert_eq!(reload.take_restart_due(), Some(version(2, 2)));
-    reload.restarted(version(2, 2), Unapplied::default());
+    assert_eq!(
+        reload.take_restart_due().map(|due| due.version),
+        Some(version(2, 2))
+    );
+    reload.restarted(
+        DueRestart {
+            version: version(2, 2),
+            raised: None,
+        },
+        Unapplied::default(),
+    );
     assert_eq!(hook.applied(), [Applied::Restarted(version(2, 2))]);
 }
 
@@ -772,7 +902,13 @@ fn each_outcome_reaches_the_loops_dev_agents_as_the_hook_has_it() {
         frame_boundary(&handle_a, &a);
         frame_boundary(&handle_b, &b);
     }
-    reload.restarted(version(2, 2), Unapplied::default());
+    reload.restarted(
+        DueRestart {
+            version: version(2, 2),
+            raised: None,
+        },
+        Unapplied::default(),
+    );
     reload.restart_failed(version(3, 3), RestartFailure::NoApplication);
     let applied = hook.applied();
     assert_eq!(
@@ -818,6 +954,10 @@ fn dev_reload_hook_matrix() {
             (
                 "a_reassemble_asks_the_hook_for_the_code_of_its_version",
                 a_reassemble_asks_the_hook_for_the_code_of_its_version as fn(),
+            ),
+            (
+                "a_refused_adopt_raises_the_reassemble_to_a_restart",
+                a_refused_adopt_raises_the_reassemble_to_a_restart as fn(),
             ),
             (
                 "without_a_hook_the_frame_is_unchanged",

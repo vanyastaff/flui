@@ -46,7 +46,7 @@ impl Failure {
     }
 }
 
-/// Run the restart a poll found due, at the end of the owner's turn, and
+/// Run the restart a poll or a raise found due, at the end of the owner's turn, and
 /// report its outcome; in a loop where no UI runtime polls the hook, poll it
 /// here first. Nothing when none is due, or while a UI runtime is
 /// checked out (the turn is nested in one's code): the next turn runs it.
@@ -82,25 +82,33 @@ pub(super) fn restart_if_due() {
     if !settle_restart(&reload) {
         return;
     }
-    let Some(version) = reload.take_restart_due() else {
+    let Some(due) = reload.take_restart_due() else {
         return;
     };
+    let version = due.version;
     APP_RUNTIME.with(|slot| {
         if let Some(desktop) = slot.borrow_mut().desktop_loop.as_mut() {
             desktop.restart_turn_asked = false;
         }
     });
-    tracing::info!(
-        layout = version.layout.get(),
-        "hot reload: the new build changed the layout of kept values; restarting the application"
-    );
+    match due.raised {
+        None => tracing::info!(
+            layout = version.layout.get(),
+            "hot reload: the new build changed the layout of kept values; restarting the \
+             application"
+        ),
+        Some(raised) => tracing::info!(
+            ?raised,
+            "hot reload: an element's layout changed under its type; restarting the application"
+        ),
+    }
     match restart(&reload) {
         Ok(unapplied) => {
             // A composition runs only on a started loop (`compose`), so the
             // loop is there to hold the outcome until it settles.
             APP_RUNTIME.with(|slot| {
                 if let Some(desktop) = slot.borrow_mut().desktop_loop.as_mut() {
-                    desktop.restarting = Some((version, unapplied));
+                    desktop.restarting = Some((due, unapplied));
                 }
             });
             settle_restart(&reload);
@@ -129,7 +137,7 @@ fn settle_restart(reload: &WorkerReload) -> bool {
     let Some(outcome) = super::main_window::take_kept_install_outcome() else {
         return false;
     };
-    let Some((version, unapplied)) = APP_RUNTIME.with(|slot| {
+    let Some((due, unapplied)) = APP_RUNTIME.with(|slot| {
         slot.borrow_mut()
             .desktop_loop
             .as_mut()
@@ -138,14 +146,14 @@ fn settle_restart(reload: &WorkerReload) -> bool {
         return true;
     };
     match outcome {
-        Ok(()) => reload.restarted(version, unapplied),
+        Ok(()) => reload.restarted(due, unapplied),
         Err(error) => {
             // The install closed the window it was given: no window is kept,
             // and the next restart opens one anew.
             keep(retire_application());
             report_failure(
                 reload,
-                version,
+                due.version,
                 &Failure::Launch(LaunchError::initial_window(error)),
             );
         }
