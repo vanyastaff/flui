@@ -402,7 +402,8 @@ fn input_the_window_cannot_play_as_asked_is_refused_whole() {
         assert_eq!(refused.effect, None, "{case} is refused whole: {refused:?}");
         if case == "a trackpad gesture" {
             assert_eq!(
-                refused.message, "this app's windows do not take injected trackpad gestures yet",
+                refused.message,
+                "this build does not lower a trackpad gesture into a window's input yet",
                 "{case}"
             );
         }

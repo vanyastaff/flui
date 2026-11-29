@@ -135,6 +135,8 @@ mod frame_rate_demand;
 mod frame_settlement;
 #[path = "contracts/host_capabilities.rs"]
 mod host_capabilities;
+#[path = "contracts/input_lowering.rs"]
+mod input_lowering;
 #[path = "contracts/input_tap.rs"]
 mod input_tap;
 #[path = "contracts/io_runtime.rs"]

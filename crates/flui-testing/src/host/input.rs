@@ -382,6 +382,44 @@ impl HeadlessHost {
         }
     }
 
+    /// Play `sequence` on the primary window from the clock's reading now, lowered once
+    /// ([`host_input`](flui_runtime::input_lowering::host_input)), as
+    /// [`run_script`](Self::run_script) delivers a script: the clock advances to each row's
+    /// offset from now, a platform row is [dispatched](Self::dispatch_to) and a frame row is a
+    /// frame.
+    ///
+    /// # Errors
+    ///
+    /// What the lowering refuses, a sequence that ends holding input included, with nothing of
+    /// it played.
+    ///
+    /// # Panics
+    ///
+    /// With the first panic a delivered input or frame raised, as
+    /// [`run_script`](Self::run_script).
+    pub(crate) fn play(
+        &mut self,
+        sequence: &flui_protocol::input::ActionSequence,
+    ) -> Result<(), flui_runtime::input_lowering::LoweringError> {
+        let window = self.primary_window();
+        let base = self.event_now();
+        let rows = flui_runtime::input_lowering::host_input(sequence, base)?;
+        for row in rows {
+            // The lowering refuses a sequence whose rows do not fit the event timeline from here.
+            self.advance_to(base + row.at);
+            match row.input {
+                flui_runtime::HostInput::Platform(input) => self.dispatch_to(window, input),
+                flui_runtime::HostInput::Frame { .. } => {
+                    let _ = self.pump(Duration::ZERO);
+                }
+                other => {
+                    panic!("BUG: a lowered sequence holds platform input and frames: {other:?}")
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Where a script finds the control it drives: the center, in logical
     /// pixels, of `window`'s single semantics node with `role` and `label`,
     /// as assistive technology sees it.

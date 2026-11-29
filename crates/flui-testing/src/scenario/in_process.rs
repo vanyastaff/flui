@@ -1,18 +1,18 @@
 //! What only a [`Tester`] of the in-process [`Headless`] connection has (ADR-0400 §4): a mount
-//! with no agent, a measured window over the tester's own steps, and a [`Gesture`] sent as it was
-//! built. The reads of its frame are [`crate::frame`]'s.
+//! with no agent, a measured window over the tester's own steps, and a [`Gesture`] played as it
+//! was built, on either depth. The reads of its frame are [`crate::frame`]'s.
 //!
 //! [`Gesture`]: super::gesture::Gesture
 
 use std::panic::Location;
 
-use flui_protocol::client::Connection as _;
 use flui_protocol::input::ActionSequence;
 use flui_view::IntoView;
 
 use super::error::{OrRaise as _, TestError};
-use super::headless::{Headless, Observed, Unobserved};
+use super::headless::{Headless, Unobserved};
 use super::target::Target;
+use super::target::sealed::Ends;
 use super::tester::Tester;
 use super::window::TestWindow;
 use crate::perf::{Cost, measure};
@@ -22,10 +22,11 @@ impl Tester<Headless<Unobserved>> {
     /// measures, where the agent's journal and its work after each frame are not part of the
     /// counts. Its first frame is presented.
     ///
-    /// The tester pumps, reads its frame through [`Tester::frame`] and measures through
-    /// [`Tester::measure`]; it finds, acts and expects nothing, since nothing resolves a locator.
-    /// Its end settles, unmounts, releases and reads the [ledger](Self::ledger) and what is left
-    /// behind; it audits nothing, as no agent reads the window's semantics.
+    /// The tester pumps, reads its frame through [`Tester::frame`], measures through
+    /// [`Tester::measure`] and plays a gesture as it was built through [`Tester::perform`], as
+    /// host input on its clock; it finds, aims and expects nothing, since nothing resolves a
+    /// locator. Its end settles, unmounts, releases and reads the [ledger](Self::ledger) and what
+    /// is left behind; it audits nothing, as no agent reads the window's semantics.
     ///
     /// # Panics
     ///
@@ -54,12 +55,17 @@ where
         let ((), cost) = measure(|| steps(self));
         cost
     }
-}
 
-impl Tester<Headless<Observed>> {
-    /// Send `actions`, a [`Gesture`](super::gesture::Gesture) as it was built, to the window's
-    /// agent, which plays it at its frame boundaries on the window's own input path, as
-    /// `input.inject` does. Nothing is aimed or checked: the points are the gesture's.
+    /// Play `actions`, a [`Gesture`](super::gesture::Gesture) as it was built, on the window's
+    /// own input path. Nothing is aimed or checked: the points are the gesture's.
+    ///
+    /// Both depths play the plan of [`flui_protocol::input::plan`], lowered by one function
+    /// ([`flui_runtime::input_lowering`]). On [`Observed`](super::Observed) the window's agent
+    /// plays it at its frame boundaries through the window's input lease, as `input.inject` does,
+    /// and the lease keeps what it leaves held for the next step. On [`Unobserved`] the host
+    /// delivers it as host input on its virtual clock, a frame at the end of each tick, and then
+    /// drains what those frames queued. Nothing keeps held input there between steps: each
+    /// sequence starts with nothing held and must let go of what it presses.
     ///
     /// # Panics
     ///
@@ -69,17 +75,19 @@ impl Tester<Headless<Observed>> {
         self.try_perform(actions).or_raise();
     }
 
-    /// Send `actions` to the window's agent.
+    /// Play `actions` on the window's own input path.
     ///
     /// # Errors
     ///
-    /// [`TestError::Agent`] when the window refuses the sequence (a plan it cannot play, input
-    /// held by another lease); [`TestError::Unanswered`] when it never answered.
+    /// [`TestError::Agent`] when the window refuses the sequence: a plan it cannot play, input
+    /// held by another lease, and on [`Unobserved`], which has no lease to keep it, a sequence
+    /// that ends holding a key or a pointer, or whose pointer goes down before a move of its own.
+    /// [`TestError::Unanswered`] when the agent never answered.
     #[track_caller]
     pub fn try_perform(&mut self, actions: &ActionSequence) -> Result<(), TestError> {
         let (step, _running) = self.begin("perform", Location::caller());
-        match self.connection_mut().perform(actions) {
-            Ok(_performed) => Ok(()),
+        match Ends::perform(self.connection_mut(), actions) {
+            Ok(()) => Ok(()),
             Err(error) => Err(self.failed(&step, error)),
         }
     }
