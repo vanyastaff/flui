@@ -97,6 +97,13 @@
 
 ### Changed
 
+- **`flui-view`**: `ReloadOutcome::Reassembled` names the view types still behind (`behind`), and
+  `ReloadOutcome::Restarted` why a reassemble raised to it (`raised: Option<RaiseReason>`, new
+  `dev_reload::RaiseReason::ElementRefused`); `ReloadOutcome::reassembled` and
+  `ReloadOutcome::restarted` take each. **`flui-app`**: a reassemble whose adopt is refused
+  restarts the application on the desktop in the owner turn after its frame, to the newest
+  version loaded then (ADR-0394 §2).
+
 - **`flui-view`**: `DevReloadHook::image_code` lends the code of the image a version was built as
   (`dev_reload::ImageCode`, with `CodeAddress` and `Adopter`), and a reassemble adopts into it
   each element an earlier image built, by its view type, before it marks the tree:

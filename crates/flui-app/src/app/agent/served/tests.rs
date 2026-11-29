@@ -1085,6 +1085,7 @@ fn a_reload_reaches_its_subscriber_and_no_other() {
         host.code_reloaded(&ReloadOutcome::reassembled(
             version,
             UiRuntimeId::new_gen(0, Generation::FIRST),
+            &[],
         ));
         reported.send(()).expect("the client waits");
         client

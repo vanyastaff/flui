@@ -116,6 +116,10 @@ struct Slot {
     /// A version of another layout the loop is to restart to, from the poll
     /// that reported it until the owner turn after its frame (ADR-0393 §4).
     restart_due: Option<flui_view::dev_reload::CodeVersion>,
+    /// The owed raise (ADR-0394 §2): why a reassemble raised to the restart that is due, from
+    /// the reassemble until that restart runs, succeeded or failed. Its target is the newest
+    /// version loaded when it runs.
+    raise_owed: Option<flui_view::dev_reload::RaiseReason>,
     /// Asks the loop for an owner turn, in which a due restart runs: set by
     /// the loop that attached the hook (`LoopReload::attach`).
     turn: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -130,6 +134,7 @@ impl DevReload {
             record: Record::default(),
             unlent_noted: false,
             restart_due: None,
+            raise_owed: None,
             turn: None,
         })))
     }
@@ -228,6 +233,7 @@ impl DevReload {
             slot.attached = false;
             slot.record.clear();
             slot.restart_due = None;
+            slot.raise_owed = None;
             slot.turn.take()
         };
         drop(wake);
@@ -384,9 +390,17 @@ impl WorkerReload {
         }
     }
 
-    /// The restart a poll found due, taken; `None` when none is.
+    /// The restart a poll or a raise found due, taken; `None` when none is. A raised restart
+    /// runs to the newest version loaded, so a version reported after the raise replaces its
+    /// target and keeps its reason.
     pub(crate) fn take_restart_due(&self) -> Option<CodeVersion> {
-        self.0.as_ref()?.0.lock().restart_due.take()
+        let mut slot = self.0.as_ref()?.0.lock();
+        let due = slot.restart_due.take()?;
+        Some(if slot.raise_owed.is_some() {
+            slot.record.loaded().unwrap_or(due)
+        } else {
+            due
+        })
     }
 
     /// Whether a poll found a restart due that has not run yet.
@@ -422,8 +436,12 @@ impl WorkerReload {
         let Some(reload) = &self.0 else {
             return;
         };
-        reload.0.lock().record.composed_from(version.layout);
-        reload.report(&ReloadOutcome::restarted(version, unapplied));
+        let raised = {
+            let mut slot = reload.0.lock();
+            slot.record.composed_from(version.layout);
+            slot.raise_owed.take()
+        };
+        reload.report(&ReloadOutcome::restarted(version, unapplied, raised));
     }
 
     /// The restart to `version` composed nothing, for `reason`: no version
@@ -432,7 +450,11 @@ impl WorkerReload {
         let Some(reload) = &self.0 else {
             return;
         };
-        reload.0.lock().record.restart_failed();
+        {
+            let mut slot = reload.0.lock();
+            slot.record.restart_failed();
+            slot.raise_owed = None;
+        }
         reload.report(&ReloadOutcome::restart_failed(version, reason));
     }
 }
@@ -526,25 +548,55 @@ impl RuntimeReload {
                     Lent::Absent | Lent::Panicked => None,
                 }
             });
-            let adoptions = ui_runtime.perform_reassemble_entered(image.as_deref());
-            if let Some(adoptions) = &adoptions {
-                if let Some(view) = adoptions.refused() {
-                    tracing::warn!(
-                        view,
-                        "hot reload: an element's layout changed under its type; restart the \
-                         application to run the new code there"
-                    );
-                }
-                if !adoptions.behind().is_empty() {
-                    tracing::info!(
-                        behind = ?adoptions.behind(),
-                        "hot reload: these view types keep running the code of an earlier build"
-                    );
-                }
+            let adoptions = ui_runtime
+                .perform_reassemble_entered(image.as_deref())
+                .unwrap_or_default();
+            if let Some(view) = adoptions.refused() {
+                Self::raise(reload, version, view);
+            }
+            if !adoptions.behind().is_empty() {
+                tracing::info!(
+                    behind = ?adoptions.behind(),
+                    "hot reload: these view types keep running the code of an earlier build"
+                );
             }
             if let Some(version) = version {
-                reload.report(&ReloadOutcome::reassembled(version, id));
+                reload.report(&ReloadOutcome::reassembled(version, id, adoptions.behind()));
             }
+        }
+    }
+
+    /// A reassemble refused the adopt of an element of `view` (ADR-0394 §2): the UI runtime
+    /// keeps the revision it reassembled to, and the loop owes a raise to a restart, which runs
+    /// in the owner turn after this frame as one for a changed layout does. A host that cannot
+    /// restart says so; the refused element runs the code that matches its memory until the
+    /// application is restarted.
+    fn raise(reload: &DevReload, version: Option<CodeVersion>, view: &'static str) {
+        if !RESTARTS_IN_PROCESS {
+            tracing::warn!(
+                view,
+                "hot reload: an element's layout changed under its type, and this host cannot \
+                 restart the application; restart it to run the new code there"
+            );
+            return;
+        }
+        let wake = {
+            let mut slot = reload.0.lock();
+            let Some(target) = slot.restart_due.or(version).or(slot.record.loaded()) else {
+                return;
+            };
+            slot.restart_due = Some(target);
+            slot.raise_owed
+                .get_or_insert(flui_view::dev_reload::RaiseReason::element_refused(view));
+            slot.turn.clone()
+        };
+        tracing::info!(
+            view,
+            "hot reload: an element's layout changed under its type; restarting the application"
+        );
+        // The turn after this frame runs the restart; asked with no lock held.
+        if let Some(wake) = wake {
+            wake();
         }
     }
 }

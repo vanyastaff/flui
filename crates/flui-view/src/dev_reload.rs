@@ -155,6 +155,9 @@ pub enum ReloadOutcome<'a> {
         version: CodeVersion,
         /// The UI runtime that reassembled.
         runtime: UiRuntimeId,
+        /// The view types whose elements still run the code of an earlier image after it, each
+        /// named once (ADR-0394 §4).
+        behind: &'a [&'static str],
     },
     /// The application was composed again from `version`.
     #[non_exhaustive]
@@ -164,6 +167,9 @@ pub enum ReloadOutcome<'a> {
         /// What the later application configured that the restart left as
         /// the process started it: a process restart applies it.
         unapplied: Unapplied,
+        /// Why a reassemble raised to this restart; `None` for a restart to a version of another
+        /// layout (ADR-0394 §2).
+        raised: Option<RaiseReason>,
     },
     /// The restart did not compose an application; the host has none until a later version
     /// composes one.
@@ -177,23 +183,62 @@ pub enum ReloadOutcome<'a> {
 }
 
 impl<'a> ReloadOutcome<'a> {
-    /// `runtime` reassembled to `version`.
+    /// `runtime` reassembled to `version`, with the elements of the view types `behind` still
+    /// running an earlier image's code.
     #[must_use]
-    pub const fn reassembled(version: CodeVersion, runtime: UiRuntimeId) -> Self {
-        Self::Reassembled { version, runtime }
+    pub const fn reassembled(
+        version: CodeVersion,
+        runtime: UiRuntimeId,
+        behind: &'a [&'static str],
+    ) -> Self {
+        Self::Reassembled {
+            version,
+            runtime,
+            behind,
+        }
     }
 
     /// The application was composed again from `version`; `unapplied` is what
-    /// the later application configured that the restart did not apply.
+    /// the later application configured that the restart did not apply, and `raised` why a
+    /// reassemble raised to it.
     #[must_use]
-    pub const fn restarted(version: CodeVersion, unapplied: Unapplied) -> Self {
-        Self::Restarted { version, unapplied }
+    pub const fn restarted(
+        version: CodeVersion,
+        unapplied: Unapplied,
+        raised: Option<RaiseReason>,
+    ) -> Self {
+        Self::Restarted {
+            version,
+            unapplied,
+            raised,
+        }
     }
 
     /// The restart for `version` composed no application, for `reason`.
     #[must_use]
     pub const fn restart_failed(version: CodeVersion, reason: RestartFailure<'a>) -> Self {
         Self::RestartFailed { version, reason }
+    }
+}
+
+/// Why a reassemble raised to a restart (ADR-0394 §2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RaiseReason {
+    /// The adopt of an element of this view type was refused: its size or alignment changed
+    /// under its type, so only a restart brings it onto the new code.
+    #[non_exhaustive]
+    ElementRefused {
+        /// The view type, as [`core::any::type_name`] names it.
+        view: &'static str,
+    },
+}
+
+impl RaiseReason {
+    /// The adopt of an element of `view` was refused.
+    #[must_use]
+    pub const fn element_refused(view: &'static str) -> Self {
+        Self::ElementRefused { view }
     }
 }
 
