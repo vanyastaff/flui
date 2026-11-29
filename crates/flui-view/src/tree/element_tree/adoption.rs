@@ -42,6 +42,21 @@ impl ElementTree {
         }
     }
 
+    /// The view types of the elements whose code is not `image`'s, each named once in the order
+    /// the walk meets them: what is still behind once the frame after a reassemble rebuilt the
+    /// tree and adopted each element its parent's view could.
+    pub(crate) fn behind(&self, image: &dyn ImageCode) -> Adoptions {
+        let mut adoptions = Adoptions::default();
+        for (_, node) in self.iter_nodes() {
+            if let Some(element) = node.element_opt()
+                && !image.is_current(element.code_address())
+            {
+                adoptions.left_behind(element.view_type_name());
+            }
+        }
+        adoptions
+    }
+
     /// After the element at `id` was adopted: when it is a parent-data view's, move the parent
     /// data it wrote on each render child it provides for behind its new image's vtable too
     /// (`ElementBase::rebox_child_parent_data`). Those children are the nearest render

@@ -572,7 +572,15 @@ impl DesktopFrameDriver {
         // there neither drops the settlements' first one nor skips the
         // wake's frame.
         let _paced = caught.contain(|| self.after_settled(settled, web_time::Instant::now()));
-        let _ran = caught.contain(|| self.turn(ui_runtime, presentation));
+        let deferred = caught.contain(|| self.turn(ui_runtime, presentation));
+        // The outcome of a reassemble this turn ran names what its frame left behind (ADR-0394
+        // §2): a turn whose gate deferred the frame leaves it for the turn that draws, and one
+        // that panicked reports it now.
+        if deferred != Some(true) {
+            let worker_reload = &self.worker_reload;
+            let _reported = caught
+                .contain(|| ui_runtime.enter(|ui_runtime| worker_reload.report_owed(ui_runtime)));
+        }
         caught.resume();
     }
 
@@ -591,12 +599,13 @@ impl DesktopFrameDriver {
     }
 
     /// The wake past its settlements: the gate, then the frame and its
-    /// pacing.
+    /// pacing. Answers whether the widget tree's frame is still to come: the gate deferred it
+    /// though the window draws.
     fn turn(
         &mut self,
         ui_runtime: &mut crate::app::ui_runtime::UiRuntime,
         presentation: flui_foundation::PresentationId,
-    ) {
+    ) -> bool {
         // The application's request to rebuild a given-up device: it takes
         // the device out of the runtime's abandoned state, which the frame's
         // slot reads as the request (`RasterSlot::pump`).
@@ -686,7 +695,7 @@ impl DesktopFrameDriver {
             let _paced = caught.contain(|| self.after_presented(web_time::Instant::now()));
             let _served = caught.contain(|| owned.finish(ui_runtime, &self.raster));
             caught.resume();
-            return;
+            return false;
         }
 
         // A window whose frames are off cannot be seen: its slot is not
@@ -699,7 +708,7 @@ impl DesktopFrameDriver {
                 // What the wake's settlements left of a GPU panic of a frame
                 // the raster thread finished is reported though no frame runs.
                 self.raster.report_frame_panic(ui_runtime);
-                return;
+                return true;
             }
             WakeAction::PumpBackground => {
                 // Frames disabled (Hidden/Paused/Detached): service owner
@@ -709,7 +718,7 @@ impl DesktopFrameDriver {
                 ui_runtime.pump_background();
                 // A hidden window reports what its earlier frames left.
                 self.raster.report_frame_panic(ui_runtime);
-                return;
+                return false;
             }
             WakeAction::Render => {}
         }
@@ -761,5 +770,6 @@ impl DesktopFrameDriver {
                 }
             }
         }
+        false
     }
 }

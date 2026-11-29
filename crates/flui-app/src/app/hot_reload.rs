@@ -379,6 +379,7 @@ impl WorkerReload {
         RuntimeReload {
             reload: self.clone(),
             runtime,
+            owed: std::cell::Cell::new(None),
         }
     }
 }
@@ -494,6 +495,9 @@ impl WorkerReload {
 pub(crate) struct RuntimeReload {
     reload: WorkerReload,
     runtime: UiRuntimeId,
+    /// The version this UI runtime reassembled to whose outcome is owed: reported once the turn
+    /// that reassembled ends, naming what is still behind after its frame (ADR-0394 §2).
+    owed: std::cell::Cell<Option<CodeVersion>>,
 }
 
 #[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
@@ -564,6 +568,8 @@ impl RuntimeReload {
             ));
         }
         if let Due::Reassemble(version) = due {
+            // An outcome a deferred frame still owes is the earlier version's: reported first.
+            self.report_owed(ui_runtime);
             tracing::info!(
                 revision = version.map(|version| version.revision.get()),
                 "hot reload: reassembling"
@@ -583,23 +589,24 @@ impl RuntimeReload {
                     }
                 },
             };
-            let adoptions = ui_runtime
-                .perform_reassemble_entered(image)
-                .unwrap_or_default();
+            let reassembled = ui_runtime.perform_reassemble_entered(image);
+            // With no presentation mounted no frame comes: its outcome is reported at once.
+            let framed = reassembled.is_some();
+            let adoptions = reassembled.unwrap_or_default();
             // The loop answers this reassemble's adoptions here, so the owners' copy of them is
             // not answered again at the next boundary.
             let _ = ui_runtime.take_adoptions_entered();
+            // Its frame adopts by the parent's view what the pass left behind: the outcome names
+            // what is still behind when that frame ends (`report_owed`). Owed before the raise,
+            // whose wake is user code.
+            if let Some(version) = version {
+                self.owed.set(Some(version));
+            }
             if let Some(view) = adoptions.refused() {
                 Self::raise(reload, version, view);
             }
-            if !adoptions.behind().is_empty() {
-                tracing::info!(
-                    behind = ?adoptions.behind(),
-                    "hot reload: these view types keep running the code of an earlier build"
-                );
-            }
-            if let Some(version) = version {
-                reload.report(&ReloadOutcome::reassembled(version, id, adoptions.behind()));
+            if !framed {
+                self.report_owed(ui_runtime);
             }
         } else {
             // An element an update or a mount found behind since and could not adopt raises as
@@ -609,6 +616,35 @@ impl RuntimeReload {
                 Self::raise(reload, None, view);
             }
         }
+    }
+
+    /// Report the outcome of the reassemble this UI runtime ran: it names the view types whose
+    /// elements are still behind (ADR-0394 §2). The runner calls it after each turn whose gate did
+    /// not defer the widget frame, a turn that panicked included: after a drawn frame that is what
+    /// the frame left; where no widget frame comes (frames off, a scene plugin's frame) it is what
+    /// the pass left. A later reassemble reports one still owed before its own pass, with what is
+    /// behind then. It is taken before the walk, which asks the loader's image: one that panics
+    /// there would panic on every turn after, and an outcome the app never reports is one
+    /// `flui run` answers by replacing the process.
+    pub(crate) fn report_owed(&self, ui_runtime: &UiRuntime) {
+        let Some(version) = self.owed.take() else {
+            return;
+        };
+        let Some(reload) = &self.reload.0 else {
+            return;
+        };
+        let behind = ui_runtime.behind_entered();
+        if !behind.behind().is_empty() {
+            tracing::info!(
+                behind = ?behind.behind(),
+                "hot reload: these view types keep running the code of an earlier build"
+            );
+        }
+        reload.report(&ReloadOutcome::reassembled(
+            version,
+            self.runtime,
+            behind.behind(),
+        ));
     }
 
     /// A reassemble refused the adopt of an element of `view` (ADR-0394 §2): the UI runtime

@@ -35,6 +35,9 @@ struct Script {
     consulted: Arc<AtomicUsize>,
     /// The lent images refuse every element, as ones whose layout changed would.
     refuse: Arc<std::sync::atomic::AtomicBool>,
+    /// The lent images find every element behind and adopt none, as an image no adopter of
+    /// which names the tree's view types would.
+    stale: Arc<std::sync::atomic::AtomicBool>,
     /// Each restart's raise, in the order reported.
     raised: Vec<Option<flui_view::dev_reload::RaiseReason>>,
     /// Each reassemble's view types behind, in the order reported.
@@ -45,16 +48,18 @@ struct Script {
 struct Scripted(Arc<Mutex<Script>>);
 
 /// An image whose code every element runs already, counting the elements it is asked about; or,
-/// when it refuses, one that every element is behind and whose adopters refuse each.
+/// when it refuses, one that every element is behind and whose adopters refuse each; when stale,
+/// one that every element is behind and that adopts none.
 struct ConsultedImage {
     consulted: Arc<AtomicUsize>,
     refuse: Arc<std::sync::atomic::AtomicBool>,
+    stale: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl flui_view::dev_reload::ImageCode for ConsultedImage {
     fn is_current(&self, _code: flui_view::dev_reload::CodeAddress) -> bool {
         self.consulted.fetch_add(1, Ordering::Relaxed);
-        !self.refuse.load(Ordering::Relaxed)
+        !self.refuse.load(Ordering::Relaxed) && !self.stale.load(Ordering::Relaxed)
     }
 
     fn adopter(&self, _view: &'static str) -> Option<flui_view::dev_reload::Adopter> {
@@ -117,6 +122,7 @@ impl DevReloadHook for Scripted {
         Some(std::rc::Rc::new(ConsultedImage {
             consulted: Arc::clone(&script.consulted),
             refuse: Arc::clone(&script.refuse),
+            stale: Arc::clone(&script.stale),
         }))
     }
 
@@ -224,8 +230,12 @@ fn registered(reload: &WorkerReload) -> (UiRuntime, RuntimeReload) {
     (ui_runtime, handle)
 }
 
+/// A turn of the runner that draws no frame: the boundary's poll, then the outcome it owes.
 fn frame_boundary(handle: &RuntimeReload, ui_runtime: &UiRuntime) {
-    ui_runtime.enter(|ui_runtime| handle.poll_and_apply(ui_runtime));
+    ui_runtime.enter(|ui_runtime| {
+        handle.poll_and_apply(ui_runtime);
+        handle.report_owed(ui_runtime);
+    });
 }
 
 fn drain(ui_runtime: &UiRuntime) {
@@ -411,6 +421,59 @@ fn a_refusal_after_a_reassemble_raises_at_the_next_boundary() {
     let due = reload.take_restart_due().expect("the refusal raised");
     assert_eq!(due.version, version(1, 1), "to the newest version loaded");
     assert!(due.raised.is_some());
+}
+
+/// The outcome of a reassemble names what is still behind when the turn's frame ends, not what
+/// the pass left (ADR-0394 §2): that frame adopts by the parent's view each element the pass
+/// could not adopt by its type, a generic view's among them.
+fn a_reassemble_names_what_is_behind_when_its_frame_ends() {
+    let hook = Scripted::default();
+    let reload = installed(&hook);
+    let (ui_runtime, handle) = registered(&reload);
+    hook.0.lock().stale.store(true, Ordering::Relaxed);
+    hook.then(ReloadEvent::Loaded(version(1, 1)));
+    ui_runtime.enter(|ui_runtime| handle.poll_and_apply(ui_runtime));
+    assert_eq!(hook.applied(), [], "the outcome waits for the turn's end");
+    // The frame adopts every element: the image now answers each as its own.
+    hook.0.lock().stale.store(false, Ordering::Relaxed);
+    drain(&ui_runtime);
+    ui_runtime.enter(|ui_runtime| handle.report_owed(ui_runtime));
+    assert_eq!(
+        hook.applied(),
+        [Applied::Reassembled(version(1, 1), ui_runtime.id())]
+    );
+    assert_eq!(
+        std::mem::take(&mut hook.0.lock().behind),
+        [Vec::<&'static str>::new()],
+        "nothing is behind once the frame ended"
+    );
+
+    // A turn whose gate deferred the frame keeps the outcome owed, past the next boundary that
+    // reassembles nothing; a later reassemble reports it first, with what is behind then.
+    hook.0.lock().stale.store(true, Ordering::Relaxed);
+    hook.then(ReloadEvent::Loaded(version(1, 2)));
+    ui_runtime.enter(|ui_runtime| handle.poll_and_apply(ui_runtime));
+    ui_runtime.enter(|ui_runtime| handle.poll_and_apply(ui_runtime));
+    assert_eq!(hook.applied(), [], "the deferred frame keeps it owed");
+    hook.then(ReloadEvent::Loaded(version(1, 3)));
+    ui_runtime.enter(|ui_runtime| handle.poll_and_apply(ui_runtime));
+    assert_eq!(
+        hook.applied(),
+        [Applied::Reassembled(version(1, 2), ui_runtime.id())]
+    );
+    let behind = std::mem::take(&mut hook.0.lock().behind);
+    assert!(
+        !behind[0].is_empty(),
+        "the stale tree is behind: {behind:?}"
+    );
+    ui_runtime.enter(|ui_runtime| handle.report_owed(ui_runtime));
+    assert_eq!(
+        hook.applied(),
+        [Applied::Reassembled(version(1, 3), ui_runtime.id())],
+        "each outcome is reported once"
+    );
+    ui_runtime.enter(|ui_runtime| handle.report_owed(ui_runtime));
+    assert_eq!(hook.applied(), []);
 }
 
 fn without_a_hook_the_frame_is_unchanged() {
@@ -1074,6 +1137,10 @@ fn dev_reload_restart_matrix() {
             (
                 "a_refusal_after_a_reassemble_raises_at_the_next_boundary",
                 a_refusal_after_a_reassemble_raises_at_the_next_boundary as fn(),
+            ),
+            (
+                "a_reassemble_names_what_is_behind_when_its_frame_ends",
+                a_reassemble_names_what_is_behind_when_its_frame_ends as fn(),
             ),
             (
                 "a_changed_layout_is_a_due_restart_and_nothing_reassembles",

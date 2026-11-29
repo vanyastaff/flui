@@ -653,6 +653,18 @@ impl UiRuntime {
         all
     }
 
+    /// The view types of every mounted presentation's elements still behind the image its tree
+    /// keeps (ADR-0394 §2), each named once: what the outcome of a reassemble names once the
+    /// frame after it ends.
+    #[cfg(feature = "hot-reload")]
+    pub fn behind_entered(&self) -> flui_view::dev_reload::Adoptions {
+        let mut all = flui_view::dev_reload::Adoptions::default();
+        for presentation in self.presentations.iter() {
+            all.merge(presentation.behind());
+        }
+        all
+    }
+
     /// Gate `presentation_id`'s own
     /// [`FrameClock`](flui_scheduler::FrameClock) on whether its window can be
     /// seen (`WindowObservation::Visibility`), beside the UI runtime-wide

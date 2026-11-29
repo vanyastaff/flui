@@ -790,6 +790,14 @@ impl WidgetsBinding {
             .take_adoptions()
     }
 
+    /// The view types of the elements still behind the image the build owner keeps; see
+    /// [`BuildOwner::behind`].
+    #[must_use]
+    pub fn behind(&self) -> crate::dev_reload::Adoptions {
+        let inner = self.inner.read();
+        inner.build_owner.behind(&inner.element_tree)
+    }
+
     /// Keep the image `other`'s build owner keeps, for a presentation installed beside it after a
     /// reassemble (ADR-0394 §2): its elements are adopted into that image as the others' are.
     pub fn keep_image_of(&self, other: &Self) {
