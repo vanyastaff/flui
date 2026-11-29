@@ -12,9 +12,16 @@ use common::{lay_out, tight};
 use flui_cupertino::{
     CupertinoTabBar, CupertinoTabBarItem, CupertinoTabController, CupertinoTabScaffold,
 };
+use flui_objects::RenderErrorBox;
 use flui_sdk::view::environment::{MediaQuery, MediaQueryData};
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{Icon, IconData, SizedBox};
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
+
+/// The window a scaffold fills.
+fn scaffold_window() -> TestWindow {
+    TestWindow::new(WindowSpec::new(400, 800))
+}
 
 fn two_tab_bar() -> CupertinoTabBar {
     CupertinoTabBar::new(vec![
@@ -73,11 +80,11 @@ pub fn an_inactive_tabs_state_survives_switching_away_and_back() {
             }
         });
 
-    let mut laid = lay_out(
+    let mut t = Tester::mount_unobserved(
         MediaQuery::new(MediaQueryData::default(), scaffold),
-        tight(400.0, 800.0),
+        scaffold_window(),
     );
-    laid.tick();
+    t.pump();
     assert_eq!(
         created.get(),
         1,
@@ -85,15 +92,16 @@ pub fn an_inactive_tabs_state_survives_switching_away_and_back() {
     );
 
     controller.set_index(1).expect("no build is running");
-    laid.tick();
+    t.pump();
     controller.set_index(0).expect("no build is running");
-    laid.tick();
+    t.pump();
 
     assert_eq!(
         created.get(),
         1,
         "switching away to tab 1 and back to tab 0 must not recreate tab 0's state"
     );
+    t.finish();
 }
 
 /// Tapping a tab bar item advances the shared controller's index, which
@@ -110,24 +118,20 @@ pub fn tapping_a_tab_item_switches_the_active_tab() {
         }
     });
 
-    let mut laid = lay_out(
+    let mut t = Tester::mount_in(
         MediaQuery::new(MediaQueryData::default(), scaffold),
-        tight(400.0, 800.0),
+        scaffold_window(),
     );
-    laid.tick();
     assert_eq!(controller.index(), 0);
 
-    // Tab bar sits at the bottom, split into two equal-width items; tap
-    // squarely inside the second (Settings) item.
-    laid.dispatch_pointer_down(300.0, 790.0);
-    laid.dispatch_pointer_up(300.0, 790.0);
-    laid.tick();
+    t.tap(&find::text("Settings"));
 
     assert_eq!(
         controller.index(),
         1,
         "tapping the second tab item must advance the controller to index 1"
     );
+    t.finish();
 }
 
 /// A changed controller is checked against the live bar, and a later valid
@@ -137,28 +141,27 @@ pub fn out_of_range_controller_selection_reports_error_and_recovers() {
     let scaffold = CupertinoTabScaffold::new(two_tab_bar(), controller.clone(), |_ctx, _index| {
         SizedBox::new(11.0, 11.0).boxed()
     });
-    let mut laid = lay_out(
-        // Keep the harness render root mounted while the scaffold replaces
+    let mut t = Tester::mount_in(
+        // Keep the root's render object mounted while the scaffold replaces
         // its own subtree with ErrorView, then builds valid tabs again.
         SizedBox::new(400.0, 800.0).child(MediaQuery::new(MediaQueryData::default(), scaffold)),
-        tight(400.0, 800.0),
+        scaffold_window(),
     );
-    assert_eq!(laid.find_all_by_render_type("RenderErrorBox"), []);
+    assert_eq!(t.frame().render_all::<RenderErrorBox>(), []);
 
     controller.set_index(2).expect("no build is running");
-    laid.tick();
+    t.pump();
     assert!(
-        !laid.find_all_by_render_type("RenderErrorBox").is_empty(),
+        !t.frame().render_all::<RenderErrorBox>().is_empty(),
         "invalid selection must report the build failure, including in release"
     );
 
     controller.set_index(1).expect("no build is running");
-    laid.tick();
-    assert_eq!(laid.find_all_by_render_type("RenderErrorBox"), []);
-    laid.dispatch_pointer_down(100.0, 790.0);
-    laid.dispatch_pointer_up(100.0, 790.0);
-    laid.tick();
+    t.pump();
+    assert_eq!(t.frame().render_all::<RenderErrorBox>(), []);
+    t.tap(&find::text("Home"));
     assert_eq!(controller.index(), 0, "recovered content accepts tab taps");
+    t.finish();
 }
 
 pub fn standalone_bar_rejects_an_out_of_range_selection() {
@@ -213,11 +216,11 @@ pub fn controller_mutation_during_build_is_refused() {
         SizedBox::new(10.0, 10.0).into_view().boxed()
     });
 
-    let mut laid = lay_out(
+    let mut t = Tester::mount_unobserved(
         MediaQuery::new(MediaQueryData::default(), scaffold),
-        tight(400.0, 800.0),
+        scaffold_window(),
     );
-    laid.tick();
+    t.pump();
 
     let refused = flui_sdk::foundation::MutatedDuringBuild {
         controller: "CupertinoTabController",
@@ -235,11 +238,14 @@ pub fn controller_mutation_during_build_is_refused() {
         .set_index(1)
         .expect("a change outside build is accepted");
     assert_eq!((controller.index(), notified.get()), (1, 1));
+    t.finish();
 }
 
 /// A scaffold that a rebuild hands a controller no scaffold has used binds it
 /// before the build that reads it: the new controller's write from the tab
 /// builder is refused, as the first controller's would be.
+///
+/// Stays on `lay_out`: the tester has no replacement of the root view.
 pub fn a_swapped_in_controller_refuses_writes_during_build() {
     let first = CupertinoTabController::new(0);
     let scaffold = |controller: CupertinoTabController, write: bool| {
