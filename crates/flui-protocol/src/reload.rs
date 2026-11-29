@@ -47,7 +47,7 @@ pub struct ReloadParams {
 /// Why the tool applied a reload at its tier (ADR-0393 §5): what the edit changed, as the tool
 /// placed it; for a reload that changed nothing or failed, the edit it built. A file under the
 /// directory `flui run` runs in is named relative to it, with `/` between its components, and
-/// any other by its full path.
+/// any other as the tool was given it.
 ///
 /// `{"kind": "shape", "file": "logic/src/lib.rs", "item": "struct Counter"}`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,9 +59,9 @@ pub struct ReloadParams {
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub enum ReloadReason {
-    /// Only function bodies changed; `file` is the first file the edit named.
+    /// Only function bodies changed; `file` is the first Rust source the save named.
     Bodies {
-        /// The first changed file.
+        /// The first Rust source saved.
         file: String,
     },
     /// The shape of `item` changed in `file`; an item added or removed is a change.
@@ -88,13 +88,14 @@ pub enum ReloadReason {
         /// The file.
         file: String,
     },
-    /// `file` changed in a project the tool places no edit of: each one replaces its process.
+    /// `file` changed and no placement names it: an edit of a project the tool places no edit of,
+    /// whose every edit replaces its process, or a save of no Rust source.
     Edited {
         /// The first changed file.
         file: String,
     },
-    /// No process ran the application to reload it in, so the build started one, whatever the
-    /// edit was.
+    /// The edit would have reloaded the application in its process, but no process ran it, or the
+    /// one that ran could not be polled, so the build started one.
     NotRunning,
     /// The author or a client asked for the reload, and no edit placed it higher.
     Requested,

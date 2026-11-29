@@ -999,11 +999,11 @@ impl Cause<'_> {
 }
 
 /// `path` as a reload's reason names it: relative to the directory the run runs in, with `/`
-/// between its components, when it is under it, and its full path otherwise.
+/// between its components, when it is under it, and as given otherwise.
 fn reported_path(path: &Path) -> String {
-    let path = canonical_or_given(path);
+    let canonical = canonical_or_given(path);
     let root = std::env::current_dir().map(|root| root.canonicalize().unwrap_or(root));
-    match root.as_deref().map(|root| path.strip_prefix(root)) {
+    match root.as_deref().map(|root| canonical.strip_prefix(root)) {
         Ok(Ok(relative)) => relative
             .components()
             .map(|component| component.as_os_str().to_string_lossy())
