@@ -18,10 +18,6 @@ mod activity_indicator;
 #[path = "bottom_tab_bar.rs"]
 mod bottom_tab_bar;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "button.rs"]
 mod button;
 
