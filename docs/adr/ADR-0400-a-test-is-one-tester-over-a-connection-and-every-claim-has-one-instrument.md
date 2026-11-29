@@ -204,7 +204,11 @@ at run time is `TestError::Ambiguous` with every candidate, never the first
 (`flutter_test` warns and acts, `controller.dart:1070`, flutter/flutter#100758). A finder is a
 description resolved again at each use, never a node handle (Compose's `SemanticsNodeInteraction`).
 There is no finder by widget type, by render type or by a kind string: a scenario that names a
-type does not survive the move to a device or a refactor of the widget. A node that semantics
+type does not survive the move to a device or a refactor of the widget. Nor does the protocol's
+`Locator` have a form for a view's `Key`: of the 154 name-based render reads the code held when
+this was measured, none needed a key to anchor its node (108 read the one node of its type, 36
+all of them, 3 the one under a locator and 7 one by its position), and an element a test needs
+by name carries an author-given identifier (`find::id`, ADR-0240). A node that semantics
 merged into an ancestor or never published is reached through §4's typed reads, which select by
 `TypeId` at or under the element a `Find` names.
 
@@ -669,7 +673,10 @@ link-time test registry; a testing crate beside `flui-testing`.
 - An idle signal that a device cannot see: Espresso's idling resources and Detox's
   synchronization, which is why a host whose half is `Absent` holds out to the limit (§3).
 - A measurement that decides a point of this record is written into this record when it is taken:
-  the golden bound of §6, whether `Unobserved` stays (revisit if an attached, idle agent measures
-  no difference in any counter), and whether a key locator joins the protocol.
+  the golden bound of §6 is still to be taken. `Unobserved` stays: an idle frame costs the same
+  with an agent attached, but a frame that builds costs more allocations, nearly all from the
+  semantics collection an agent turns on, and a performed gesture costs the agent's input path
+  (measured on the headless host). Revisit if an attached agent measures no difference in any
+  counter on any cost scenario.
 - Revisit §6 when the engine has a CPU backend of its own: the canonical adapter becomes that
   backend and a golden checks on every host.
