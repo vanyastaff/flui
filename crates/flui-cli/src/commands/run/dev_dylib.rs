@@ -160,8 +160,6 @@ struct Held {
 /// What the dylib holds for one application: see the [module docs](self).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Plan {
-    /// The application's library package.
-    library: PackageId,
     /// The application's library and the workspace members it depends on by path.
     reloadable: BTreeSet<PackageId>,
     /// The dependencies of the reloadable crates the dylib holds, by key.
@@ -171,8 +169,9 @@ pub(crate) struct Plan {
 }
 
 impl Plan {
-    /// What the dylib of `library`, a package of `metadata`, holds. `metadata` is resolved for
-    /// the host alone (`--filter-platform`), whose build the dylib serves.
+    /// What the dylib of `library`, a package of `metadata`, holds. A dependency the application's
+    /// build does not compile (another platform's, an optional one only a development dependency
+    /// turns on) is left out when the workspace is written.
     ///
     /// # Errors
     ///
@@ -239,7 +238,6 @@ impl Plan {
             .collect::<Result<Vec<Held>, DevDylibError>>()?;
         let reload = reload_source(metadata)?;
         Ok(Self {
-            library: library.clone(),
             reloadable,
             held,
             reload,
