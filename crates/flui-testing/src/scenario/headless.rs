@@ -94,8 +94,12 @@ pub struct Headless<S = Observed> {
     attached: S,
     window: WindowId,
     ledger: DropLedger,
-    /// What the frames of the last [`VirtualClock::advance`] did.
+    /// What the frames of the last [`VirtualClock::advance`] did, summed in place: like
+    /// `per_frame`, made with room for every rebuild reason, so an advance inside
+    /// [`Tester::measure`](super::Tester::measure) adds no allocation of the tester's to the count.
     advanced: FrameReport,
+    /// The frame an advance is reading, written over for each one before it joins `advanced`.
+    per_frame: FrameReport,
 }
 
 impl<S: std::fmt::Debug> std::fmt::Debug for Headless<S> {
@@ -177,7 +181,8 @@ impl Headless<Observed> {
                 agent: Some(agent),
             },
             ledger: DropLedger::new(),
-            advanced: FrameReport::default(),
+            advanced: FrameReport::reserved(),
+            per_frame: FrameReport::reserved(),
         }
     }
 
@@ -224,7 +229,8 @@ impl Headless<Unobserved> {
             attached: Unobserved { _private: () },
             window,
             ledger: DropLedger::new(),
-            advanced: FrameReport::default(),
+            advanced: FrameReport::reserved(),
+            per_frame: FrameReport::reserved(),
         }
     }
 }
@@ -601,15 +607,15 @@ impl<S> VirtualClock for Headless<S> {
     fn advance(&mut self, by: Duration) -> Result<Advanced, CallError> {
         let host = self.host.as_mut().ok_or_else(ended)?;
         let before = host.sink().submits();
-        let mut report = FrameReport::default();
+        self.advanced.clear();
         let mut left = by;
         while !left.is_zero() {
             let step = left.min(FRAME);
-            report += &host.pump_reported(step);
+            host.pump_reported_into(step, &mut self.per_frame);
+            self.advanced += &self.per_frame;
             left = left.saturating_sub(step);
         }
         let frames = host.sink().submits().saturating_sub(before);
-        self.advanced = report;
         Ok(Advanced { frames })
     }
 }

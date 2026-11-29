@@ -21,9 +21,23 @@ impl HeadlessHost {
     ///
     /// As [`pump`](Self::pump) does.
     pub(crate) fn pump_reported(&mut self, dt: Duration) -> FrameReport {
+        let mut report = FrameReport::default();
+        self.pump_reported_into(dt, &mut report);
+        report
+    }
+
+    /// [`pump_reported`](Self::pump_reported), written over `report`: a `report` made by
+    /// [`FrameReport::reserved`] is written without asking anything of the heap, so a caller
+    /// that reads every frame of a measured window adds nothing to what it counts.
+    ///
+    /// # Panics
+    ///
+    /// As [`pump`](Self::pump) does.
+    pub(crate) fn pump_reported_into(&mut self, dt: Duration, report: &mut FrameReport) {
+        report.clear();
         let Some(runtime) = self.try_ui_runtime() else {
             let _outcome = self.pump(dt);
-            return FrameReport::default();
+            return;
         };
         let widgets = runtime.widgets();
         let pipeline = widgets
@@ -40,22 +54,17 @@ impl HeadlessHost {
         );
         let _outcome = self.pump(dt);
         let (Some(runtime), Some(scene_before)) = (self.try_ui_runtime(), scene_before) else {
-            return FrameReport::default();
+            return;
         };
-        let pipeline = pipeline
+        report.pipeline = pipeline
             .with(PipelineOwner::counters)
             .since(pipeline_before);
-        let build = runtime
+        runtime
             .widgets()
-            .with_build_owner_mut(|owner| owner.last_frame_build_report());
-        let scene = self
+            .with_build_owner_mut(|owner| owner.last_frame_build_report_into(&mut report.build));
+        report.scene = self
             .scene_totals()
             .map_or_default(|after| SceneReport::between(&scene_before, &after));
-        FrameReport {
-            build,
-            pipeline,
-            scene,
-        }
     }
 
     /// The window's retained-scene totals between frames, while the host has a window.
