@@ -163,6 +163,11 @@ impl Record {
         *self = Self::default();
     }
 
+    /// The newest version loaded, of whatever layout.
+    pub(super) fn loaded(&self) -> Option<CodeVersion> {
+        self.loaded
+    }
+
     /// The loaded version a UI runtime reassembles to: one of the layout the
     /// application was composed from.
     fn reassembling(&self) -> Option<CodeVersion> {

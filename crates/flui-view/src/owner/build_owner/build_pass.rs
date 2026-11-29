@@ -505,6 +505,8 @@ impl BuildOwner {
                     owner_tag: self.owner_tag,
                     tree_observer: &mut self.tree_observer,
                     recovered_panics: &mut self.recovered_panics,
+                    #[cfg(any(flui_dev_reload, feature = "testing"))]
+                    kept_image: &mut self.kept_image,
                     build_recovered: Some(&build_recovered),
                     reactive: &self.reactive,
                     lifecycle_panic_handoff: &self.lifecycle_panic_handoff,
@@ -752,6 +754,8 @@ impl BuildOwner {
                     owner_tag: self.owner_tag,
                     tree_observer: &mut self.tree_observer,
                     recovered_panics: &mut self.recovered_panics,
+                    #[cfg(any(flui_dev_reload, feature = "testing"))]
+                    kept_image: &mut self.kept_image,
                     build_recovered: None,
                     reactive: &self.reactive,
                     lifecycle_panic_handoff: &self.lifecycle_panic_handoff,

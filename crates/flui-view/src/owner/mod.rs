@@ -20,6 +20,8 @@ mod global_key_reservations;
 mod global_key_scope;
 mod inherited_dependencies;
 mod keep_alive;
+#[cfg(any(flui_dev_reload, feature = "testing"))]
+mod kept_image;
 mod layout_builder;
 mod mark_every_element;
 mod presentation_capabilities;
@@ -46,6 +48,8 @@ pub(crate) use global_key_reservations::GlobalKeyReservations;
 pub(crate) use global_key_scope::ScopedKeyOwner;
 pub(crate) use keep_alive::KeepAliveHolds;
 pub use keep_alive::{KeepAliveHandle, KeepAliveLease};
+#[cfg(any(flui_dev_reload, feature = "testing"))]
+pub(crate) use kept_image::KeptImage;
 pub use rebuild_handle::RebuildHandle;
 pub use unmount_hooks::UnmountHook;
 pub(crate) use unmount_hooks::UnmountHooks;

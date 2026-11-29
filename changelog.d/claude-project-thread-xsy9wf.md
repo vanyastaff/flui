@@ -1,13 +1,25 @@
 ### Added
 
+- **`flui-view`**: `flui_view::reload` (under `cfg(flui_dev_reload)`, which `flui run` passes to a
+  development build, or with the `testing` feature) moves an element an earlier image of the
+  application built behind the vtable of the image now loaded: `adopt::<E>` hands back
+  `Adoption::Adopted` with the same allocation, `NotThis` for another type, and `Refused` for one
+  of `E`'s `TypeId` whose size or alignment differs. `View::adopt_element` defaults to `NotThis`;
+  `#[derive(StatelessView)]`, `#[derive(StatefulView)]` and every `impl_*_view!` macro write it
+  as `adopt` of the element they mount (ADR-0394 §2).
+
+- **`flui-cli`**: `flui run` warns once for each `static` item, and each `static` a
+  `thread_local!` or `lazy_static!` declares, in the worker crate of a hot-reload project: each
+  reload starts it over (ADR-0394 §5).
+
 - **`flui-cli`**: `flui create` writes a `rust-analyzer.toml` that gives rust-analyzer its own
   target directory (`target/rust-analyzer`), in every editor. Its check on each save no longer
   holds the lock on `target/` that `flui run`'s rebuild of the same save waits on: with the
   check running beside it, five one-line edits of the counter rebuilt in a median 1.64 s
   (1.61–1.72 s) instead of 1.94 s (1.61–2.10 s); with no check, 1.49 s.
 
-- **`flui-cli`**: a debug `flui run` of a desktop application on Linux or macOS shows each
-  rebuild over the app's windows: a chip while it builds, and a panel of the compiler's errors
+- **`flui-cli`**: a debug `flui run` of a desktop application, or of a worker project's host,
+  shows each rebuild over the app's windows: a chip while it builds, and a panel of the compiler's errors
   with their `file:line:column` while the last build failed. The banner takes no input, and every
   compiler message still reaches the terminal as cargo writes it. `--no-build-overlay` turns it
   off (ADR-0395).
@@ -56,7 +68,63 @@
   scan of the host, with the `FallbackOrder` that writes it. One built before the feed lands is
   the collection the feed feeds.
 
+- **`flui-protocol`**: protocol 0.35 adds `ReloadReason` and `ReloadReport::reason`, why the tool
+  applied a reload at its tier (ADR-0393 §5): only function bodies changed, the shape of an item
+  changed, a source was added or removed, a file the tool does not place by its shape, a
+  dependency, an edit of a project whose every edit replaces its process or of no Rust source, a
+  worker edit no running host was there to reload, or a request. A reason a newer schema adds
+  reads as `Unknown`.
+- **`flui-cli`**: `flui run` prints each reload's outcome, reason and time from the save
+  (`Reassembled in 0.9s: only function bodies changed (logic/src/lib.rs)`), and `run.reload` and
+  `flui_reload` answer the reason, a file named relative to the directory the run runs in.
+- **`flui-protocol`**, **`flui-view`**, **`flui-runtime`**, **`flui-app`**: protocol 0.36 adds the
+  `reload` event, `{"version": {"layout", "revision"}, "outcome": {"kind": …}}`, what the app's
+  process did with each version of the code (ADR-0393 §5): `reassembled` once per UI runtime,
+  `restarted` with the settings it left `unapplied`, or `restart_failed` with its reason
+  (`ReloadEvent`, `CodeVersion`, `ProcessOutcome`, `UnappliedSetting`, `RestartFailureKind`; an
+  outcome a newer schema adds reads as `Unknown`). It names no window: a subscription to `reload`
+  that names none receives each one reported after it subscribed, with a `gap` when it fell
+  behind, and a filter naming a window selects none. The desktop and iOS loops report each
+  outcome to their development agents through the new `DevAgentHook::code_reloaded` after the
+  reload hook's `applied` (`DevAgentHost::code_reloaded`), and the driver agent streams it
+  (`agent::Service::code_reloaded`). An app speaking 0.36 refuses older clients.
+
+- **`flui-cli`**: a worker project's `flui run` waits up to 10 s for the running host to report
+  what it did with each worker build (the agent's `reload` event, ADR-0393 §5). A build the host
+  did not load in that time, a restart that failed or one that left a setting unapplied restarts
+  the host, and the run says why; the host's agent session is opened with `--no-build-overlay`
+  too.
+
 ### Changed
+
+- **`flui-view`**: the build owner keeps the `ImageCode` a reassemble to a version was lent until
+  the next one, and adopts into it each element an update or a `GlobalKey` retake finds behind,
+  by the new view when that view is the image's (`View::code_address`) and else by its type, and
+  each element a mount finds behind, by its type. An element whose adopt is refused is not
+  updated, so it keeps running the code its memory matches until the restart.
+  `BuildOwner::reassemble`, `WidgetsBinding::perform_reassemble` and
+  `UiRuntime::perform_reassemble_entered` take the image as the new
+  `dev_reload::ReassembleImage`: `Lent` with the image of the version, `Without` for a version
+  the hook lent none for (the owner then keeps none), or `Kept` for a rebuild without a version.
+  `BuildOwner::take_adoptions`, `WidgetsBinding::take_adoptions` and
+  `UiRuntime::take_adoptions_entered` drain what the tree found since the reassemble, and
+  `WidgetsBinding::keep_image_of` gives a presentation installed later the image the others keep.
+  **`flui-app`**: a refusal found after the loop's reassemble raises to a restart at the next
+  frame boundary (ADR-0394 §2).
+
+- **`flui-view`**: `ReloadOutcome::Reassembled` names the view types still behind (`behind`), and
+  `ReloadOutcome::Restarted` why a reassemble raised to it (`raised: Option<RaiseReason>`, new
+  `dev_reload::RaiseReason::ElementRefused`); `ReloadOutcome::reassembled` and
+  `ReloadOutcome::restarted` take each. **`flui-app`**: a reassemble whose adopt is refused
+  restarts the application on the desktop in the owner turn after its frame, to the newest
+  version loaded then (ADR-0394 §2).
+
+- **`flui-view`**: `DevReloadHook::image_code` lends the code of the image a version was built as
+  (`dev_reload::ImageCode`, with `CodeAddress` and `Adopter`), and a reassemble adopts into it
+  each element an earlier image built, by its view type, before it marks the tree:
+  `WidgetsBinding::perform_reassemble`, `BuildOwner::reassemble` and
+  `UiRuntime::perform_reassemble_entered` now take that image and
+  return the view types left behind (`Adoptions`), which the hot-reload loop logs (ADR-0394 §2).
 
 - **`flui-cli`**: a project `flui create` writes declares no `cdylib`: the library is an rlib, and
   `flui build android` and `flui run` on an Android device compile it as the `cdylib`
@@ -72,21 +140,25 @@
   500 ms (`timing::ARTIFACT_POLL`, `timing::WATCHER_POLL`), so a rebuilt worker is picked up up
   to half a second sooner. An artifact that failed to load is opened again once it changes, or
   after a second, not on every read.
-- **`flui-cli`**: a save in `flui run`, and `r`, rebuild while the application keeps running and
-  replace it only with a build that succeeded. A compile error leaves the previous build on
-  screen instead of closing the window for the length of the build. Windows, which cannot
-  overwrite a running executable, still stops the application first, and `R` still stops,
-  rebuilds and starts.
+- **`flui-cli`**: in `flui run` of a desktop application, a save, `r` and `R` rebuild while the
+  application keeps running and replace it only with a build that succeeded, on every desktop. A
+  compile error leaves the previous build on screen instead of closing the window for the length
+  of the build. The application runs from a copy of its executable staged under
+  `target/<profile>/flui-run/`, named by its content (a hard link on Linux and macOS), so a build
+  never writes the file it runs, which Windows refuses (ADR-0393 §2); the build overlay now shows
+  on Windows too.
 - **`flui-cli`**: `flui run --json`'s `run.reload` event is the report `flui_reload` answers
   with, `{"outcome": {"applied": {"tier": …}} | "unchanged" | {"failed": {"diagnostics": […], "omitted": n}},
-  "elapsed_ms": …}`, for every reload whatever started it, in place of `{"kind": …, "ok": …}`.
+  "elapsed_ms": …, "reason": {"kind": …}}`, for every reload whatever started it, in place of
+  `{"kind": …, "ok": …}`.
 - **`flui-cli`**: `flui run` of a desktop application starts the executable its build wrote, with
   the library path `cargo run` sets (not its `CARGO_*` variables, `[env]` or runner), instead of
   running `cargo run`, which checked the sources again and could start a build nobody reported.
-  A rebuild that produced the build the app already runs leaves the app running, so a save and a
-  `flui_reload` of the same edit restart it once (not on Windows, which stops the app before
-  each build). The reload's outcome is `"unchanged"` (protocol 0.34, which refuses older
-  clients), and the `r` key reads "Rebuild, and restart if it changed".
+  A rebuild of the content the app already runs leaves the app running, so a save and a
+  `flui_reload` of the same edit restart it once, and an edit that builds the same bytes (on
+  Linux, one to a comment alone) leaves it running. The reload's outcome
+  is `"unchanged"` (protocol 0.34, which refuses older clients), and the `r` key
+  reads "Rebuild, and restart if it changed".
 - **`flui-view`**: a development reload hook reports the version of the code it loaded,
   `ReloadEvent::Loaded(CodeVersion)` with a `LayoutEpoch` and a `Revision`, in place of
   `ReloadEvent::Patched` (ADR-0393 §3). `DevReloadHook` gains `applied`, which the host calls
@@ -106,9 +178,13 @@
   worker had built. An edit is placed by the whole worker crate once its build succeeds, so a
   change whose build failed, in either crate, still takes its tier with the build after it. The
   old host now runs until the new build succeeds, so a build error leaves its window on screen,
-  except after `R` and, on Windows, after an edit the build may relink the host for (one outside
-  the worker crate, or any edit of a host built without a `reload_feature`), which stop it first.
-  The reason is printed with the step.
+  on `R` and on Windows too: the host runs from a staged copy of its executable, started as
+  `flui run` starts a desktop application, with the library path `cargo run` sets but not its
+  `CARGO_*` variables, `[env]` or runner, instead of by `cargo run`. The reason is printed with
+  the step, and a failed build reports the compiler's errors in `run.reload` and to
+  `flui_reload`, where it reported none. A host package of several binaries runs its
+  `default-run`, the binary `flui run` without hot reload starts, and one without it is refused
+  as the run starts.
 
 ### Removed
 

@@ -1021,6 +1021,80 @@ fn events_stream_after_a_subscription_until_it_ends() {
     });
 }
 
+/// What the loop did with a version of the code reaches, over the endpoint, a client subscribed
+/// to `reload` as the `reload` event, naming no window; a subscription to a window's events, or
+/// to `reload` naming a window, receives none.
+fn a_reload_reaches_its_subscriber_and_no_other() {
+    use flui_foundation::UiRuntimeId;
+    use flui_foundation::generation::Generation;
+    use flui_runtime::dev_agent::{AgentWindowSource, DevAgentHost};
+    use flui_view::dev_agent::DevAgentHook;
+    use flui_view::dev_reload::{CodeVersion, LayoutEpoch, ReloadOutcome, Revision};
+
+    let address = Address::new();
+    let (agent, _, _) = driver_agent(address.launch());
+    let agent: Box<dyn DevAgentHook> = Box::new(agent);
+    let mut host = DevAgentHost::attach(AgentWindowSource::dev_agent(), [agent]);
+    assert!(host.is_serving(), "the agent listens");
+    let at = address.address;
+    let (subscribed, ready) = mpsc::channel();
+    let (reported, told) = mpsc::channel();
+    std::thread::scope(|scope| {
+        let client = scope.spawn(move || {
+            let mut observer = Client::hello_as(&at, Some("observer"));
+            let mut other = Client::hello(&at);
+            let answer = observer.call(
+                "events.subscribe",
+                json!({ "events": [{ "kind": "reload" }] }),
+            );
+            assert!(answer["result"]["subscription"].is_u64(), "{answer}");
+            let answer = other.call(
+                "events.subscribe",
+                json!({ "events": [{ "kind": "window" }, { "kind": "reload", "window": "w1" }] }),
+            );
+            assert!(answer["result"]["subscription"].is_u64(), "{answer}");
+            subscribed.send(()).expect("the owner waits");
+            told.recv().expect("the owner reports");
+            observer.next_event(|event| event["event"] == "reload", "a reload event");
+            assert_eq!(
+                observer.events,
+                [json!({
+                    "event": "reload",
+                    "params": {
+                        "version": { "layout": 1, "revision": 2 },
+                        "outcome": { "kind": "reassembled" }
+                    }
+                })]
+            );
+            // Each call is answered at a poll that drained what the reload queued first.
+            for _ in 0..2 {
+                let listed = other.call("windows.list", json!({}));
+                assert!(listed.get("result").is_some(), "{listed}");
+            }
+            assert_eq!(
+                other.events,
+                Vec::<Value>::new(),
+                "no reload for another kind"
+            );
+        });
+        ready.recv().expect("the client subscribes");
+        let version = CodeVersion::new(
+            LayoutEpoch::try_new(1).expect("1 is not zero"),
+            Revision::try_new(2).expect("2 is not zero"),
+        );
+        host.code_reloaded(&ReloadOutcome::reassembled(
+            version,
+            UiRuntimeId::new_gen(0, Generation::FIRST),
+            &[],
+        ));
+        reported.send(()).expect("the client waits");
+        client
+            .join()
+            .unwrap_or_else(|payload| resume_unwind(payload));
+    });
+    drop(host);
+}
+
 fn a_window_too_busy_for_a_subscription_is_asked_again() {
     let address = Address::new();
     // One past the cap a window keeps (`MAX_SUBSCRIPTIONS`, 64).
@@ -1428,6 +1502,10 @@ fn the_driver_agent_contains_every_failure() {
         (
             "events_stream_after_a_subscription_until_it_ends",
             events_stream_after_a_subscription_until_it_ends,
+        ),
+        (
+            "a_reload_reaches_its_subscriber_and_no_other",
+            a_reload_reaches_its_subscriber_and_no_other,
         ),
         (
             "a_window_too_busy_for_a_subscription_is_asked_again",

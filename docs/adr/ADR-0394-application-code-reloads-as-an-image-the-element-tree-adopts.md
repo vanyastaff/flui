@@ -94,12 +94,19 @@ Proposed option: 3.
 
 §2. **The tree adopts its elements into the image of its version.** One primitive in
 `flui_view::reload`, compiled only under `cfg(flui_dev_reload)`, which the tool passes to every
-crate of its own build and to no other:
+crate its own build compiles for the target (ADR-0096 §3) and to no other, or with `flui-view`'s
+`testing` feature, whose tests adopt within one image. The cfg is evaluated in `flui-view` alone: the
+derives and macros write `adopt_element` through a macro of `flui-view` that expands to nothing
+without it, so an application's crate names no cfg of its own:
 
 ```rust
 /// Take an element an earlier image built and return it behind this image's vtable.
 /// Monomorphized in the image that calls it, which is what moves the element.
-pub fn adopt<E: ElementBase>(element: ElementKind) -> Adoption;
+pub fn adopt<E: Adoptable>(element: ElementKind) -> Adoption;
+
+/// The element types the derives and the `impl_*_view!` macros mount, each with the `ElementKind`
+/// variant its family is stored in. Sealed.
+pub trait Adoptable: ElementBase + Sized + Sealed { /* fn into_kind(self: Box<Self>) -> ElementKind */ }
 
 #[non_exhaustive]
 pub enum Adoption {
@@ -140,22 +147,33 @@ The loader lends the build owner both answers for one version through the hook:
 ```rust
 pub trait DevReloadHook {
     /// The code of the image built as `version`, if this hook loaded it. The default is `None`.
-    fn image_code(&self, version: CodeVersion) -> Option<&dyn ImageCode> { None }
+    fn image_code(&self, version: CodeVersion) -> Option<Rc<dyn ImageCode>> { None }
 }
 
 /// What a loader lends the build owner of one UI runtime, for the image of its version.
 pub trait ImageCode {
-    /// Whether `code`, an address an element answered, is in this image.
+    /// Whether an element whose code is at `code` runs the code of this version: true for an
+    /// address in this image and for one in no image the loader mapped (the development dylib's),
+    /// false for one in an earlier image.
     fn is_current(&self, code: CodeAddress) -> bool;
     /// The adopter this image exports for the view type named `view`.
     fn adopter(&self, view: &'static str) -> Option<Adopter>;
 }
 ```
 
-The loop asks for the runtime's version and lends the answer for the reassemble and for each
-frame of that runtime after it, so an element is only ever adopted into an image whose layout its
-memory has (ADR-0393 §3: a reassemble keeps the layout). `CodeAddress` and `Adopter` are opaque
-types of `flui_view::reload`.
+The loop asks for the runtime's version at its reassemble, and the runtime's build owner keeps the
+answer for the reassemble and for each frame of that runtime after it, until the next reassemble
+to a version, so an element is only ever adopted into an image whose layout its
+memory has (ADR-0393 §3: a reassemble keeps the layout). A reassemble to a version the hook lends
+no image for keeps none, since the one kept is an earlier version's, and so adopts nothing and names
+nothing behind; a presentation installed
+later keeps the image the others keep (`ReassembleImage`: `Lent`, `Without`, or `Kept` for a
+rebuild without a version). The answer is a handle of its own rather
+than a borrow of the hook, so the hook is not lent while the tree runs code it does not own: a
+panic there would disable the hook. `CodeAddress`, `ImageCode` and `Adopter` are types of
+`flui_view::dev_reload`, outside the cfg, so the signatures of the runtime and the host carry
+none; an element answers its address, and the walk adopts, only under it. The reassemble returns
+what it left (`Adoptions`: the view types still behind, and the first refused).
 
 - In a reassemble the walk that marks every element dirty adopts each element that is behind, by
   its type, before any element rebuilds. An element still behind is adopted by its parent's view
@@ -178,7 +196,7 @@ behind: &'a [&'static str],
 // ReloadOutcome::Restarted gains
 raised: Option<RaiseReason>,
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RaiseReason {
     /// The adopt of an element of this view type returned `Refused`.
@@ -186,15 +204,19 @@ pub enum RaiseReason {
 }
 ```
 
-The loop's record gains one entry, the *owed raise*: the reason a reassemble raised. A UI runtime
-that raises still records the revision it reassembled to, so it does not reassemble again; the
-loop restarts to `loaded` at the end of that turn, as it restarts for a changed layout, carries
-the reason in `Restarted`, and clears the entry when the restart runs, whether it succeeds or
-fails. A version the hook
-reports before the restart runs replaces the target, not the reason.
+The restart the loop owes carries one more field, the *owed raise*: the reason a reassemble
+raised. A UI runtime that raises still records the revision it reassembled to, so it does not
+reassemble again; the loop restarts to `loaded` at the end of that turn, as it restarts for a
+changed layout, and carries the reason in `Restarted`. The owner turn takes the due restart whole,
+its reason with it, so a raise while that restart waits for its install is the next restart's. A
+version the hook reports before the restart runs replaces the target, not the reason. A host that
+cannot restart in the process (iOS until its runner does) logs the refusal instead, and the
+refused element runs the code that matches its memory until the application is restarted.
 
 A hand-written `View` that takes neither a derive nor a macro keeps the default: its elements
-stay behind and the report names the type.
+stay behind and the report names the type. A framework crate's generic view that mounts a
+family's element writes the `adopt_element` the macros write, since that element is compiled
+in the image of its type arguments, and `BoxedView` adopts as the view it boxes.
 
 §3. **What guards the adopted memory**, in order:
 
@@ -211,6 +233,12 @@ What they do not cover: a type that a macro invocation inside a body declares fr
 no item keyword (ADR-0393 §2), when an edit changes its fields without changing its size. An
 edit to an `async` body is in the shape, so a future held unboxed never meets new code that reads
 its interior differently.
+
+`adopt` is safe code: it compares the `TypeId` and the size and alignment through the vtable the
+element arrives with, then moves the allocation with `Box<dyn Any>::downcast`. What could break
+memory is the premise the guards above hold, that an allocation of an earlier image is an `E` of
+this one, and that premise lives across two images `dlopen` mapped. Miri runs one image and maps
+none, so it checks only std's downcast here; the two-image suite is what reaches it.
 
 §4. **What keeps running the code that made it, and how the report names it.**
 
@@ -285,15 +313,19 @@ Each decision and what holds it. "Two images" is a fixture crate built twice, th
 | §1 the entry runs at the start and at a restart only | two images: `a_reassemble_does_not_run_the_entry`, `a_restart_runs_the_entry_of_the_image_now_loaded` |
 | §1 an image that cannot be mapped | `flui-hot-reload`: `an_unmappable_image_is_reported_and_nothing_reloads` |
 | §2 `adopt` | `flui-view`: `an_adopted_element_keeps_its_state_and_its_allocation`, `an_element_of_another_type_is_handed_back` |
+| §2 the reassemble adopts by type, within one image | `flui-view`: `a_reassemble_adopts_each_element_behind_by_its_type` |
+| §2 the loop lends the reassemble the code of its version | `flui-app`: `a_reassemble_asks_the_hook_for_the_code_of_its_version` |
+| §2 by view and by type after the pass, within one image | `flui-view`: `an_element_found_behind_after_the_pass_is_adopted_by_its_parents_view`, `an_element_refused_at_an_update_is_not_updated`; `flui-runtime`: `a_presentation_installed_after_a_reassemble_keeps_its_image`; `flui-app`: `a_refusal_after_a_reassemble_raises_at_the_next_boundary` |
 | §2 every way to implement `View` writes its adopt | `flui-view` table test `each_way_to_implement_view_adopts_its_own_element`, a row per derive and per `impl_*_view!` macro; the default is a row that expects `NotThis` |
 | §2 by type and by view, in and after the pass | two images: `a_body_edit_keeps_state_and_runs_the_new_build`, `an_element_built_by_a_retained_closure_is_adopted_by_its_type`, `a_view_handed_back_unchanged_is_adopted_by_its_type`, `an_element_updated_after_the_pass_is_adopted_then`, `a_generic_view_is_adopted_by_its_parents_view` |
 | §2 a render object | two images: `a_body_edit_to_a_render_object_runs_the_new_paint` |
+| §2 `behind` and the owed raise, within one image | `flui-app`: `a_refused_adopt_raises_the_reassemble_to_a_restart` |
 | §2 `behind` | two images: `an_element_left_behind_is_named_in_the_outcome` |
 | §2 the version an element is adopted into | two images: `a_loaded_build_with_a_new_layout_adopts_nothing_before_the_restart` |
 | §3 guard 3, and the raise | two images, with a view type that a body macro declares from a count the edit changes, so its size changes and its `TypeId` does not: `an_element_whose_size_changed_raises_a_restart`, `a_raised_runtime_does_not_reassemble_again` |
 | §4 the tool's part of the report | `flui-cli`: `a_changed_init_state_is_named_in_the_report`, `a_changed_helper_a_stored_closure_calls_is_named`, `the_two_hundredth_image_restarts_the_process` |
 | §5 | `flui-cli`: `a_static_in_a_reloadable_crate_is_warned_once`; two images: `a_static_of_a_dependency_is_shared_by_both_images` |
-| Nothing of it outside the tool's build | the compiler: without `cfg(flui_dev_reload)` `flui-view` has no `reload` module and `View` no `adopt_element`, and the workspace's lints name the `cfg` |
+| Nothing of it outside the tool's build | the compiler: without `cfg(flui_dev_reload)` or `testing` `flui-view` has no `reload` module and `View` no `adopt_element`, and the workspace's lints name the `cfg` |
 | The generated project | a `flui-cli` scenario generates a project, loads two images and reads the counter after the second |
 
 Runs owed on devices are rows of `crates/flui-native/platform-parity.toml`: the Windows and macOS

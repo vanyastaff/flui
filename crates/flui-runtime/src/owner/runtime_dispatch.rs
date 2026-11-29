@@ -324,7 +324,10 @@ impl RuntimeWork {
             }
             #[cfg(feature = "hot-reload")]
             Self::Runtime(_, RuntimeOperation::Reassemble) => {
-                runtime.enter(UiRuntime::perform_reassemble_entered);
+                runtime.enter(|runtime| {
+                    runtime
+                        .perform_reassemble_entered(flui_view::dev_reload::ReassembleImage::Kept);
+                });
             }
         }
     }

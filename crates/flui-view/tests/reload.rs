@@ -1,0 +1,632 @@
+//! Adoption of an element into the image now loaded (ADR-0394 §2), within one image: what
+//! `adopt` decides from the element alone, and that every way to implement `View` writes the
+//! `adopt_element` of the element it mounts.
+
+use std::any::Any;
+use std::rc::Rc;
+
+use flui_foundation::{ChangeNotifier, Listenable};
+use flui_objects::RenderSizedBox;
+use flui_rendering::RenderUpdateImpact;
+use flui_rendering::parent_data::BoxParentData;
+use flui_rendering::protocol::BoxProtocol;
+use flui_view::__runtime::{BuildOwner, ElementTree};
+use flui_view::dev_reload::{Adopter, CodeAddress, ImageCode, ReassembleImage};
+use flui_view::element::{ElementKind, StatefulBehavior, StatefulElement, StatelessElement};
+use flui_view::prelude::*;
+use flui_view::reload::{Adoption, adopt};
+use flui_view::{
+    AnimatedView, BoxedView, ElementBase, InheritedView, LifecycleContext, Memo, ParentDataView,
+    ProxyView, RenderObjectContext, RenderView, RenderViewState, StatefulRenderView, View, ViewExt,
+    ViewState,
+};
+
+#[derive(Clone, PartialEq, StatelessView)]
+struct Label;
+
+impl StatelessView for Label {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        Leaf
+    }
+}
+
+/// A generic view type, which no exported adopter serves: its parent's view adopts its element.
+#[derive(Clone, StatelessView)]
+struct Tagged<T: Clone + 'static> {
+    #[expect(dead_code, reason = "the type argument is what the row reads")]
+    tag: T,
+}
+
+impl<T: Clone + 'static> StatelessView for Tagged<T> {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        Leaf
+    }
+}
+
+#[derive(Clone, StatefulView)]
+struct Counter {
+    start: u32,
+}
+
+struct CounterState;
+
+impl StatefulView for Counter {
+    type State = CounterState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> CounterState {
+        CounterState
+    }
+}
+
+impl ViewState<Counter> for CounterState {
+    fn build(&self, _view: &Counter, _ctx: &dyn BuildContext) -> impl IntoView {
+        Label
+    }
+
+    fn did_update_view(&mut self, _old_view: &Counter, _new_view: &Counter) {
+        COUNTER_UPDATES.set(COUNTER_UPDATES.get() + 1);
+    }
+}
+
+thread_local! {
+    /// How many times a `Counter`'s state saw its view updated on this test's thread.
+    static COUNTER_UPDATES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[derive(Clone)]
+struct Theme {
+    child: BoxedView,
+}
+
+impl InheritedView for Theme {
+    type Data = u32;
+
+    fn data(&self) -> &u32 {
+        &7
+    }
+
+    fn child(&self) -> &BoxedView {
+        &self.child
+    }
+
+    fn update_should_notify(&self, _old: &Self) -> bool {
+        false
+    }
+}
+
+flui_view::impl_inherited_view!(Theme);
+
+#[derive(Clone)]
+struct Pass {
+    child: BoxedView,
+}
+
+impl ProxyView for Pass {
+    fn child(&self) -> &BoxedView {
+        &self.child
+    }
+}
+
+flui_view::impl_proxy_view!(Pass);
+
+#[derive(Clone)]
+struct Placed {
+    child: BoxedView,
+}
+
+impl ParentDataView for Placed {
+    type ParentData = BoxParentData;
+
+    fn child(&self) -> &BoxedView {
+        &self.child
+    }
+
+    fn create_parent_data(&self) -> BoxParentData {
+        BoxParentData::default()
+    }
+
+    fn apply_parent_data(&self, _parent_data: &mut BoxParentData) -> RenderUpdateImpact {
+        RenderUpdateImpact::NONE
+    }
+}
+
+flui_view::impl_parent_data_view!(Placed);
+
+#[derive(Clone)]
+struct Pulse {
+    ticks: Rc<ChangeNotifier>,
+}
+
+struct PulseState;
+
+impl StatefulView for Pulse {
+    type State = PulseState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> PulseState {
+        PulseState
+    }
+}
+
+impl ViewState<Pulse> for PulseState {
+    fn build(&self, _view: &Pulse, _ctx: &dyn BuildContext) -> impl IntoView {
+        Leaf
+    }
+}
+
+impl AnimatedView for Pulse {
+    fn listenable(&self) -> Rc<dyn Listenable> {
+        Rc::clone(&self.ticks) as Rc<dyn Listenable>
+    }
+}
+
+flui_view::impl_animated_view!(Pulse);
+
+#[derive(Clone)]
+struct Leaf;
+
+impl RenderView for Leaf {
+    type Protocol = BoxProtocol;
+    type RenderObject = RenderSizedBox;
+
+    fn create_render_object(&self, _ctx: &RenderObjectContext<'_>) -> RenderSizedBox {
+        RenderSizedBox::shrink()
+    }
+
+    fn update_render_object(
+        &self,
+        _ctx: &RenderObjectContext<'_>,
+        _render_object: &mut RenderSizedBox,
+    ) -> RenderUpdateImpact {
+        RenderUpdateImpact::NONE
+    }
+}
+
+flui_view::impl_render_view!(Leaf);
+
+#[derive(Clone)]
+struct Gauge;
+
+struct GaugeState;
+
+impl StatefulRenderView for Gauge {
+    type Protocol = BoxProtocol;
+    type RenderObject = RenderSizedBox;
+    type State = GaugeState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> GaugeState {
+        GaugeState
+    }
+
+    fn create_render_object(&self, _ctx: &RenderObjectContext<'_>) -> RenderSizedBox {
+        RenderSizedBox::shrink()
+    }
+}
+
+impl RenderViewState<Gauge> for GaugeState {
+    fn update_render_object(
+        &self,
+        _view: &Gauge,
+        _ctx: &RenderObjectContext<'_>,
+        _render_object: &mut RenderSizedBox,
+    ) -> RenderUpdateImpact {
+        RenderUpdateImpact::NONE
+    }
+
+    fn child(&self, _view: &Gauge, _ctx: &dyn BuildContext) -> impl IntoView {
+        Leaf
+    }
+}
+
+flui_view::impl_stateful_render_view!(Gauge);
+
+/// A view written by hand, which takes the default `adopt_element`.
+#[derive(Clone)]
+struct ByHand;
+
+impl StatelessView for ByHand {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        Leaf
+    }
+}
+
+impl View for ByHand {
+    fn create_element(self: Rc<Self>) -> ElementKind {
+        ElementKind::stateless(self)
+    }
+}
+
+/// The address of the element's allocation.
+fn address(element: &ElementKind) -> *const () {
+    std::ptr::from_ref::<dyn ElementBase>(element.element()).cast::<()>()
+}
+
+/// The derives and every `impl_*_view!` macro write the `adopt_element` of the element they
+/// mount: each adopts the element its own view built, as the same allocation in the same
+/// variant, and hands back another view type's. A view written by hand keeps the default, which
+/// hands back even its own.
+#[test]
+fn each_way_to_implement_view_adopts_its_own_element() {
+    let child = || Leaf.boxed();
+    let rows: [(&str, Rc<dyn View>, bool); 12] = [
+        ("derive(StatelessView)", Rc::new(Label), true),
+        (
+            "derive(StatelessView) of a generic type",
+            Rc::new(Tagged { tag: 3_u8 }),
+            true,
+        ),
+        ("a BoxedView, as its view", Rc::new(Label.boxed()), true),
+        (
+            "a generic framework view written by hand (Memo)",
+            Rc::new(Memo::new(Label)),
+            true,
+        ),
+        ("derive(StatefulView)", Rc::new(Counter { start: 0 }), true),
+        (
+            "impl_inherited_view!",
+            Rc::new(Theme { child: child() }),
+            true,
+        ),
+        ("impl_proxy_view!", Rc::new(Pass { child: child() }), true),
+        (
+            "impl_parent_data_view!",
+            Rc::new(Placed { child: child() }),
+            true,
+        ),
+        (
+            "impl_animated_view!",
+            Rc::new(Pulse {
+                ticks: Rc::new(ChangeNotifier::new()),
+            }),
+            true,
+        ),
+        ("impl_render_view!", Rc::new(Leaf), true),
+        ("impl_stateful_render_view!", Rc::new(Gauge), true),
+        ("a hand-written View", Rc::new(ByHand), false),
+    ];
+    for (way, view, adopts) in rows {
+        let element = Rc::clone(&view).create_element();
+        let (variant, at) = (element.variant_name(), address(&element));
+        match view.adopt_element(element) {
+            Adoption::Adopted(adopted) if adopts => {
+                assert_eq!(adopted.variant_name(), variant, "{way}: the variant");
+                assert_eq!(address(&adopted), at, "{way}: the allocation");
+            }
+            Adoption::NotThis(_) if !adopts => {}
+            other => panic!("{way}: {other:?}"),
+        }
+        let other: Rc<dyn View> = if adopts {
+            Rc::new(ByHand)
+        } else {
+            Rc::new(Label)
+        };
+        let element = other.create_element();
+        assert!(
+            matches!(view.adopt_element(element), Adoption::NotThis(_)),
+            "{way}: another view type's element"
+        );
+    }
+}
+
+/// An adopted element is the allocation it arrived in, with everything the element holds:
+/// mounted where it was, on the view it was built from, which is neither copied nor dropped.
+/// (A state its first build creates sits in the same allocation; the two-image suite of
+/// `flui-hot-reload` reads one across a reload.)
+#[test]
+fn an_adopted_element_keeps_its_state_and_its_allocation() {
+    let view = Rc::new(Counter { start: 41 });
+    let mut element = StatefulElement::new(Rc::clone(&view), StatefulBehavior::new());
+    let mut owner = BuildOwner::new();
+    element.mount(None, 3, &mut owner.element_owner_mut());
+    let element = ElementKind::Stateful(Box::new(element));
+    let (at, lifecycle) = (address(&element), element.lifecycle());
+
+    let Adoption::Adopted(adopted) = adopt::<StatefulElement<Counter>>(element) else {
+        panic!("an element of the type is adopted");
+    };
+    assert_eq!(address(&adopted), at, "the same allocation");
+    assert_eq!(adopted.lifecycle(), lifecycle, "still mounted");
+    assert_eq!(
+        Rc::strong_count(&view),
+        2,
+        "the view is neither copied nor dropped"
+    );
+    let ElementKind::Stateful(adopted) = adopted else {
+        panic!(
+            "stored in its family's variant, not {}",
+            adopted.variant_name()
+        );
+    };
+    let adopted: Box<dyn Any> = adopted;
+    let adopted = adopted
+        .downcast::<StatefulElement<Counter>>()
+        .expect("the element's type");
+    assert!(
+        std::ptr::eq(adopted.core().view(), Rc::as_ptr(&view)),
+        "on the view it was built from"
+    );
+    assert_eq!(adopted.core().view().start, 41);
+}
+
+/// An element of another type is handed back untouched, whatever its family: another view type
+/// of the same family, or of another.
+#[test]
+fn an_element_of_another_type_is_handed_back() {
+    for element in [
+        Rc::new(ByHand).create_element(),
+        Rc::new(Counter { start: 0 }).create_element(),
+        Rc::new(Leaf).create_element(),
+    ] {
+        let (variant, at) = (element.variant_name(), address(&element));
+        let Adoption::NotThis(back) = adopt::<StatelessElement<Label>>(element) else {
+            panic!("a {variant} element of another type is not adopted");
+        };
+        assert_eq!((back.variant_name(), address(&back)), (variant, at));
+    }
+}
+
+/// A loader's answer that treats the elements at `behind` as built by an earlier image, and
+/// exports an adopter for `Label` and a wrong one for `Counter`.
+struct EarlierImage {
+    behind: Vec<CodeAddress>,
+}
+
+impl ImageCode for EarlierImage {
+    fn is_current(&self, code: CodeAddress) -> bool {
+        !self.behind.contains(&code)
+    }
+
+    fn adopter(&self, view: &'static str) -> Option<Adopter> {
+        // Label's adopter is its own; Pass's is a wrong one, which hands its element back;
+        // Counter's refuses, as one whose layout changed would; Leaf has none.
+        if view == std::any::type_name::<Label>() || view == std::any::type_name::<Pass>() {
+            Some(Adopter::new(adopt::<StatelessElement<Label>>))
+        } else if view == std::any::type_name::<Counter>() {
+            Some(Adopter::new(Adoption::Refused))
+        } else {
+            None
+        }
+    }
+}
+
+/// A reassemble adopts each element whose code is an earlier image's through the adopter the
+/// image exports for its view type, before it marks the tree for the build: an element with no
+/// adopter, whose adopter hands it back or whose adopter refuses it stays behind and is named
+/// once, the first refused named as such; an element whose code is current is not offered to any
+/// adopter.
+#[test]
+fn a_reassemble_adopts_each_element_behind_by_its_type() {
+    let mut tree = ElementTree::new();
+    let mut owner = BuildOwner::new();
+    let root = tree.mount_root(
+        &Pass {
+            child: Counter { start: 0 }.boxed(),
+        }
+        .boxed(),
+        &mut owner.element_owner_mut(),
+    );
+    owner.schedule_build_for(root, 0, RebuildReason::InitialMount);
+    owner.build_scope(&mut tree);
+    let address_of = |view: &str| {
+        tree.iter_nodes()
+            .map(|(_, node)| node.element())
+            .find(|element| element.view_type_name() == view)
+            .map_or_else(|| panic!("an element of {view}"), ElementBase::code_address)
+    };
+    let names = [
+        std::any::type_name::<Pass>(),
+        std::any::type_name::<Counter>(),
+        std::any::type_name::<Label>(),
+        std::any::type_name::<Leaf>(),
+    ];
+    let image = EarlierImage {
+        behind: names.iter().map(|name| address_of(name)).collect(),
+    };
+    let addresses = tree
+        .iter_nodes()
+        .map(|(_, node)| std::ptr::from_ref::<dyn ElementBase>(node.element()).cast::<()>())
+        .collect::<Vec<*const ()>>();
+
+    let adoptions = owner.reassemble(&mut tree, ReassembleImage::Lent(Rc::new(image)));
+
+    let mut behind = adoptions.behind().to_vec();
+    behind.sort_unstable();
+    let mut expected = vec![names[0], names[1], names[3]];
+    expected.sort_unstable();
+    assert_eq!(
+        behind, expected,
+        "no adopter, an adopter that hands back and one that refuses"
+    );
+    assert_eq!(adoptions.refused(), Some(names[1]));
+    let mut merged = flui_view::dev_reload::Adoptions::default();
+    merged.merge(adoptions.clone());
+    merged.merge(adoptions.clone());
+    assert_eq!(
+        merged, adoptions,
+        "two presentations' reassembles name each view type once"
+    );
+    assert_eq!(
+        tree.iter_nodes()
+            .map(|(_, node)| std::ptr::from_ref::<dyn ElementBase>(node.element()).cast::<()>())
+            .collect::<Vec<*const ()>>(),
+        addresses,
+        "every element is put back in its node, the adopted one in its own allocation"
+    );
+    assert!(
+        owner.dirty_count() >= 4,
+        "then every element is marked for the build"
+    );
+    let mut again = owner
+        .reassemble(&mut tree, ReassembleImage::Kept)
+        .behind()
+        .to_vec();
+    again.sort_unstable();
+    assert_eq!(
+        again, expected,
+        "a reassemble that keeps the image adopts into the one the owner kept"
+    );
+    assert!(
+        owner
+            .reassemble(&mut tree, ReassembleImage::Without)
+            .behind()
+            .is_empty(),
+        "a reassemble to a version with no image adopts nothing"
+    );
+    assert!(
+        owner
+            .reassemble(&mut tree, ReassembleImage::Kept)
+            .behind()
+            .is_empty(),
+        "and the owner keeps no earlier version's image after it"
+    );
+}
+
+/// A loader's answer that treats the code at `behind` as an earlier image's and exports no
+/// adopter, so an element behind is adopted only by the view of the current image that updates
+/// it.
+struct NoAdopters {
+    behind: Vec<CodeAddress>,
+}
+
+impl ImageCode for NoAdopters {
+    fn is_current(&self, code: CodeAddress) -> bool {
+        !self.behind.contains(&code)
+    }
+
+    fn adopter(&self, _view: &'static str) -> Option<Adopter> {
+        None
+    }
+}
+
+/// After the reassemble the owner keeps the image: an element an update finds behind is adopted
+/// by the parent's view when that view is the current image's, and stays behind when the view
+/// is an earlier image's too; an element a mount finds behind is adopted by its type, here by
+/// no adopter, so it stays behind.
+#[test]
+fn an_element_found_behind_after_the_pass_is_adopted_by_its_parents_view() {
+    let names = [
+        std::any::type_name::<Pass>(),
+        std::any::type_name::<Counter>(),
+        std::any::type_name::<Label>(),
+        std::any::type_name::<Leaf>(),
+    ];
+    for earlier_views in [false, true] {
+        let mut tree = ElementTree::new();
+        let mut owner = BuildOwner::new();
+        let root = tree.mount_root(
+            &Pass {
+                child: Counter { start: 0 }.boxed(),
+            }
+            .boxed(),
+            &mut owner.element_owner_mut(),
+        );
+        owner.schedule_build_for(root, 0, RebuildReason::InitialMount);
+        owner.build_scope(&mut tree);
+        let mut behind: Vec<CodeAddress> = tree
+            .iter_nodes()
+            .map(|(_, node)| node.element().code_address())
+            .collect();
+        if earlier_views {
+            behind.extend([View::code_address(&Label), View::code_address(&Leaf)]);
+        }
+        let pass = owner.reassemble(
+            &mut tree,
+            ReassembleImage::Lent(Rc::new(NoAdopters { behind })),
+        );
+        let mut found = pass.behind().to_vec();
+        found.sort_unstable();
+        let mut all = names.to_vec();
+        all.sort_unstable();
+        assert_eq!(found, all, "no adopter adopts in the pass");
+        assert_eq!(
+            owner.take_adoptions(),
+            pass,
+            "the owner's copy of the reassemble is the pass's"
+        );
+
+        owner.build_scope(&mut tree);
+        let mut after = owner.take_adoptions().behind().to_vec();
+        after.sort_unstable();
+        let expected: &[&str] = if earlier_views {
+            &[names[2], names[3]]
+        } else {
+            &[]
+        };
+        let mut expected = expected.to_vec();
+        expected.sort_unstable();
+        assert_eq!(
+            after, expected,
+            "each element its parent updated is adopted by the parent's view, unless that view \
+             is an earlier image's (earlier views: {earlier_views})"
+        );
+    }
+
+    let mut tree = ElementTree::new();
+    let mut owner = BuildOwner::new();
+    let root = tree.mount_root(&Leaf.boxed(), &mut owner.element_owner_mut());
+    let behind = vec![
+        tree.get(root)
+            .expect("the root is mounted")
+            .element()
+            .code_address(),
+    ];
+    let _ = owner.reassemble(
+        &mut tree,
+        ReassembleImage::Lent(Rc::new(NoAdopters { behind })),
+    );
+    let _ = owner.take_adoptions();
+    let _child = tree.insert(&Leaf.boxed(), root, 0, &mut owner.element_owner_mut());
+    assert_eq!(
+        owner.take_adoptions().behind(),
+        [names[3]],
+        "a mounted element behind is offered to its type's adopter"
+    );
+}
+
+/// An element an update finds behind whose view is an earlier image's and whose adopter refuses
+/// it is not updated: it keeps the view its memory matches until the restart, and the refusal is
+/// named. With the view of the current image the same element is adopted by it and updated.
+#[test]
+fn an_element_refused_at_an_update_is_not_updated() {
+    for view_is_current in [false, true] {
+        let mut tree = ElementTree::new();
+        let mut owner = BuildOwner::new();
+        let root = tree.mount_root(
+            &Counter { start: 0 }.boxed(),
+            &mut owner.element_owner_mut(),
+        );
+        owner.schedule_build_for(root, 0, RebuildReason::InitialMount);
+        owner.build_scope(&mut tree);
+        let element = tree.get(root).expect("the root is mounted").element();
+        let mut behind = vec![element.code_address()];
+        if !view_is_current {
+            behind.push(View::code_address(&Counter { start: 0 }));
+        }
+        let pass = owner.reassemble(
+            &mut tree,
+            ReassembleImage::Lent(Rc::new(EarlierImage { behind })),
+        );
+        assert_eq!(pass.refused(), Some(std::any::type_name::<Counter>()));
+        let _ = owner.take_adoptions();
+        owner.build_scope(&mut tree);
+        COUNTER_UPDATES.set(0);
+
+        tree.update(
+            root,
+            &Counter { start: 7 }.boxed(),
+            &mut owner.element_owner_mut(),
+        );
+
+        let after = owner.take_adoptions();
+        if view_is_current {
+            assert_eq!(
+                COUNTER_UPDATES.get(),
+                1,
+                "adopted by its view, then updated"
+            );
+            assert_eq!(after.refused(), None);
+        } else {
+            assert_eq!(COUNTER_UPDATES.get(), 0, "a refused element is not updated");
+            assert_eq!(after.refused(), Some(std::any::type_name::<Counter>()));
+        }
+    }
+}

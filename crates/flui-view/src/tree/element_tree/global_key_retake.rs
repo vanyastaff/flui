@@ -249,7 +249,10 @@ fn retake_inactive_global_key(
     let node = tree
         .get_mut(candidate_id)
         .expect("BUG: a retaken candidate must still be live for its own update");
-    let update_result = {
+    // A refused adopt leaves the element unupdated, as an update in place does (ADR-0394 §2).
+    let update_result = if super::adopt_before_update(node, view, owner) {
+        Ok(())
+    } else {
         let element = node.element_mut();
         contain_window(|| element.update(view, owner))
     };
@@ -452,7 +455,10 @@ fn retake_active_global_key(
     let node = tree
         .get_mut(candidate_id)
         .expect("BUG: a retaken candidate must still be live for its own update");
-    let update_result = {
+    // A refused adopt leaves the element unupdated, as an update in place does (ADR-0394 §2).
+    let update_result = if super::adopt_before_update(node, view, owner) {
+        Ok(())
+    } else {
         let element = node.element_mut();
         contain_window(|| element.update(view, owner))
     };

@@ -597,3 +597,138 @@ fn a_hello_names_its_role_only_when_it_observes() {
         "a role the app does not know is refused, never read as another"
     );
 }
+
+/// A reload's report spells its reason by `kind`, leaves out a reason it has none of and reads a
+/// report without one, and reads a reason a newer schema added as `Unknown`, keeping the rest of
+/// the report.
+#[test]
+fn a_reload_report_spells_its_reason_and_reads_a_newer_one() {
+    use flui_protocol::reload::{ReloadReason, ReloadReport, ReloadTier, Reloaded};
+
+    let report = round_trips::<ReloadReport>(json!({
+        "outcome": { "applied": { "tier": "restart" } },
+        "elapsed_ms": 900,
+        "reason": { "kind": "shape", "file": "logic/src/lib.rs", "item": "struct Counter" }
+    }));
+    assert_eq!(
+        report,
+        ReloadReport::new(Reloaded::applied(ReloadTier::Restart), 900).reason(
+            ReloadReason::Shape {
+                file: "logic/src/lib.rs".to_owned(),
+                item: "struct Counter".to_owned(),
+            }
+        )
+    );
+    let older = round_trips::<ReloadReport>(json!({ "outcome": "unchanged", "elapsed_ms": 3 }));
+    assert_eq!(older.reason, None, "a tool older than 0.35 gives none");
+    let newer: ReloadReport = serde_json::from_value(json!({
+        "outcome": "unchanged",
+        "elapsed_ms": 3,
+        "reason": { "kind": "a_later_reason", "file": "x" }
+    }))
+    .expect("a newer reason reads");
+    assert_eq!(newer.reason, Some(ReloadReason::Unknown));
+    assert_eq!(newer.outcome, Reloaded::Unchanged);
+    for (reason, kind) in [
+        (ReloadReason::NotRunning, "not_running"),
+        (ReloadReason::Requested, "requested"),
+    ] {
+        assert_eq!(
+            serde_json::to_value(&reason).expect("a reason serializes"),
+            json!({ "kind": kind })
+        );
+    }
+}
+
+/// What the process did with a build is the `reload` event: it names the version and the outcome
+/// by `kind`, no window, leaves out an empty list of settings a restart left unapplied, and reads
+/// an outcome a newer schema added as `Unknown`, keeping the version.
+#[test]
+fn a_reload_event_names_its_version_and_outcome_and_reads_a_newer_outcome() {
+    use flui_protocol::events::ReloadEvent;
+    use flui_protocol::reload::{
+        CodeVersion, ProcessOutcome, RestartFailureKind, UnappliedSetting,
+    };
+
+    let reassembled = round_trips::<Event>(json!({
+        "event": "reload",
+        "params": {
+            "version": { "layout": 1, "revision": 2 },
+            "outcome": { "kind": "reassembled" }
+        }
+    }));
+    assert_eq!(
+        reassembled,
+        Event::Reload(ReloadEvent::new(
+            CodeVersion::try_new(1, 2).expect("1 and 2 are not zero"),
+            ProcessOutcome::Reassembled
+        ))
+    );
+    assert_eq!(reassembled.kind(), EventKind::Reload);
+    assert_eq!(
+        serde_json::to_value(EventKind::Reload).expect("a kind serializes"),
+        json!("reload")
+    );
+    for outcome in [
+        json!({ "kind": "restarted" }),
+        json!({ "kind": "restarted", "unapplied": ["executors"] }),
+        json!({ "kind": "restart_failed", "reason": { "kind": "entry_panicked" } }),
+        json!({ "kind": "restart_failed", "reason": { "kind": "no_application" } }),
+        json!({ "kind": "restart_failed", "reason": { "kind": "compose_panicked" } }),
+        json!({
+            "kind": "restart_failed",
+            "reason": { "kind": "launch", "message": "the window could not open" }
+        }),
+    ] {
+        let _: ProcessOutcome = round_trips(outcome);
+    }
+    assert_eq!(
+        round_trips::<ProcessOutcome>(json!({
+            "kind": "restart_failed",
+            "reason": { "kind": "launch", "message": "the window could not open" }
+        })),
+        ProcessOutcome::RestartFailed {
+            reason: RestartFailureKind::Launch {
+                message: "the window could not open".to_owned(),
+            },
+        }
+    );
+    let newer: Event = serde_json::from_value(json!({
+        "event": "reload",
+        "params": {
+            "version": { "layout": 3, "revision": 9 },
+            "outcome": { "kind": "a_later_outcome", "detail": 1 }
+        }
+    }))
+    .expect("a newer outcome reads");
+    assert_eq!(
+        newer,
+        Event::Reload(ReloadEvent::new(
+            CodeVersion::try_new(3, 9).expect("3 and 9 are not zero"),
+            ProcessOutcome::Unknown
+        ))
+    );
+    let newer: ProcessOutcome =
+        serde_json::from_value(json!({ "kind": "restarted", "unapplied": ["a_later_setting"] }))
+            .expect("a newer setting reads");
+    assert_eq!(
+        newer,
+        ProcessOutcome::Restarted {
+            unapplied: vec![UnappliedSetting::Unknown]
+        }
+    );
+    let newer: ProcessOutcome = serde_json::from_value(
+        json!({ "kind": "restart_failed", "reason": { "kind": "a_later_reason", "detail": 1 } }),
+    )
+    .expect("a newer reason reads");
+    assert_eq!(
+        newer,
+        ProcessOutcome::RestartFailed {
+            reason: RestartFailureKind::Unknown
+        }
+    );
+    assert!(
+        serde_json::from_value::<CodeVersion>(json!({ "layout": 0, "revision": 1 })).is_err(),
+        "a version counts from 1"
+    );
+}

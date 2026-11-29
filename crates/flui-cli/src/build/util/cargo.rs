@@ -37,6 +37,11 @@ impl CargoTarget {
             links_dev_dependencies: self.kind == TargetKind::Example,
         }
     }
+    /// The target's name: the binary's, or the example's.
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
     /// The package id of the workspace member the build compiles.
     pub(crate) fn package_id(&self) -> &PackageId {
         &self.package

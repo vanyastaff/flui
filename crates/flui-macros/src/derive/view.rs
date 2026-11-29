@@ -48,6 +48,14 @@ impl ViewKind {
         }
     }
 
+    /// The element type a view of this kind mounts, as `flui_view::element` names it.
+    fn element_type(self) -> &'static str {
+        match self {
+            Self::Stateless => "StatelessElement",
+            Self::Stateful => "StatefulElement",
+        }
+    }
+
     /// The `ElementKind` constructor that mounts a view of this kind.
     fn element_constructor(self) -> &'static str {
         match self {
@@ -197,6 +205,7 @@ pub(crate) fn expand(input: &DeriveInput, kind: ViewKind) -> syn::Result<TokenSt
     let ident = &input.ident;
     let authoring_trait = format_ident!("{}", kind.authoring_trait());
     let element_constructor = format_ident!("{}", kind.element_constructor());
+    let element_type = format_ident!("{}", kind.element_type());
 
     // The type's own generics and where clause carry over. `Self: <authoring trait>` is what
     // the element constructor needs; stated here, a missing `impl StatelessView for T` is
@@ -263,6 +272,8 @@ pub(crate) fn expand(input: &DeriveInput, kind: ViewKind) -> syn::Result<TokenSt
         impl #impl_generics #runtime::View for #ident #ty_generics
         #where_clause
         {
+            #runtime::__adopt_element!(#runtime::element::#element_type<Self>);
+
             fn create_element(self: ::std::rc::Rc<Self>) -> #runtime::element::ElementKind {
                 #runtime::element::ElementKind::#element_constructor(self)
             }

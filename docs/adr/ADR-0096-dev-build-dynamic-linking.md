@@ -19,7 +19,8 @@
 - **Refs:** decision L in the [decision index](https://github.com/vanyastaff/flui/blob/083b0f75da003030e908d107825e9f4db4e54437/design/decisions.md); the study, with every
   number, command and error, in [`design/dynamic-linking.md`](https://github.com/vanyastaff/flui/blob/083b0f75da003030e908d107825e9f4db4e54437/design/dynamic-linking.md)
 
-Nothing in `crates/` has changed as part of this ADR.
+The tool's side of §3 and the unit check of §4 are in `flui-cli` (`commands/run/dev_dylib.rs`);
+no run uses them before the image of ADR-0394 §1, and §4's export count is not built.
 
 The record stays Proposed with §2's preconditions. Dynamic linking does not address framework
 test and build time, disk use or memory growth (§1); those go to a separate build-footprint study
@@ -95,7 +96,7 @@ binaries cannot use it, and CI builds without incremental compilation
 
 ### 2. The application side waits for its preconditions
 
-Nothing generates a dylib yet. `flui run` does, in the shape of §3, when all of these hold:
+No run builds a dylib yet. `flui run` does, in the shape of §3, when all of these hold:
 
 - the shape of §3 has been built once for a generated FLUI project with Material: a launcher,
   the dylib and two images of the application in one process, with the unit check of §4 passing;
@@ -108,15 +109,22 @@ Nothing generates a dylib yet. `flui run` does, in the shape of §3, when all of
 
 - **What it holds.** Every normal dependency of the application's reloadable crates (ADR-0393 §2)
   that is not itself reloadable: the facade, the official packages the application names, and the
-  application's other dependencies, each with the features cargo resolved for the application.
-  Build dependencies and procedural macros are not in it.
+  application's other dependencies, each with the features the application's own build of its
+  library compiled it with, read from that build's messages: `cargo metadata` resolves every
+  target at once, so it adds what a development dependency turns on. Build dependencies and
+  procedural macros are not in it.
 - **Who builds it.** `flui run` writes, under the project's target directory, a workspace of two
-  crates: the dylib (`crate-type = ["dylib"]`, one `use <crate> as _;` per dependency) and a
-  launcher that depends on it and on the reload package. It copies the application's lock file,
-  its profiles and its `[patch]` tables. The dylib is built again only when the application's
-  dependencies change, which is a process restart (ADR-0393 §2).
+  crates: the dylib (`crate-type = ["dylib"]`, one `extern crate <crate> as _;` per dependency) and
+  a launcher that depends on it and on the reload package. It copies the application's lock file,
+  its profiles, its resolver and its `[patch]` tables, and runs cargo in the application's
+  workspace root, so the build reads the project's toolchain and cargo configuration. The dylib is
+  built again only when the application's dependencies change, which is a process restart
+  (ADR-0393 §2).
 - **One switch.** The tool builds the dylib, the launcher and the image into a target directory
-  of its own and passes every crate of those builds `--cfg flui_dev_reload`. What exists only for
+  of its own, names the host as the build's target, and passes every crate compiled for it
+  `--cfg flui_dev_reload` after the author's rustflags. A build script and a procedural macro run
+  on the host: cargo writes them apart and they take no `cfg`, which changes only the code they
+  emit into a crate that does. What exists only for
   reload is written under that `cfg`: the adopt of ADR-0394 §2 in the framework's crates, and what
   the derives and `#[flui::main]` write into an application's. A plain `cargo build`, which does
   not pass it, shares no artifact with the tool's build and contains none of it.
@@ -150,7 +158,10 @@ Nothing generates a dylib yet. `flui run` does, in the shape of §3, when all of
 - **One unit per crate.** For every crate the dylib holds, the unit cargo compiled for the dylib
   and the unit it resolved for the application's build are the same file. The tool reads both
   from cargo's JSON messages and refuses to start with a mismatch, naming the crate: a mismatch
-  would link a second copy into every image without an error.
+  would link a second copy into every image without an error. Only the units compiled for the
+  target are compared: a build script's dependency and a procedural macro are linked into no
+  image. `flui-cli`: `the_dylib_is_built_with_the_features_of_the_applications_build`,
+  `a_crate_built_differently_for_the_dylib_is_named`.
 - **The export count.** On Windows the tool counts the dylib's export table after it links,
   writes two dylibs above 55,000 exports, and runs the static build with a process restart for
   every edit when the two still do not fit, saying so.
@@ -167,7 +178,7 @@ framework, of each official package and of each dependency serves the launcher a
 
 ## Consequences
 
-- Nothing changes in the code now.
+- A run builds nothing new until §2 holds; `flui-cli` carries the code of §3 and of §4's unit check.
 - Contributors keep the static build, which already relinks in 1.4-3.9 s on the dev host.
   Faster linking remains a per-machine choice (`.cargo/config.toml:11-24`).
 - An application's manifest, its `main` and its release build are untouched by the dylib.

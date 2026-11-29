@@ -1094,9 +1094,11 @@ impl LaidOut {
     /// [`reassemble_render_tree`](Self::reassemble_render_tree) this is the
     /// headless twin of production `Presentation::reassemble`.
     pub fn perform_reassemble(&mut self) {
-        self.host
-            .ui_runtime()
-            .enter(|ui_runtime| ui_runtime.widgets().perform_reassemble());
+        self.host.ui_runtime().enter(|ui_runtime| {
+            ui_runtime
+                .widgets()
+                .perform_reassemble(flui_view::dev_reload::ReassembleImage::Kept);
+        });
     }
 
     /// Hot-reload render half: mark the render tree's layout + paint dirty.

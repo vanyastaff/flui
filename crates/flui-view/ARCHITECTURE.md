@@ -723,6 +723,51 @@ and through the UI runtime by `state_read_across_presentations_during_a_segment_
 by another presentation while the reader's own frame lock is held. For a read from `dispose`
 during detach: **Unasserted:** no test pins this.
 
+### An element moves to the image now loaded by `reload::adopt`
+
+`reload` exists only under `cfg(flui_dev_reload)`, which `flui run` passes to a development
+build, and with the `testing` feature ([ADR-0394](../../docs/adr/ADR-0394-application-code-reloads-as-an-image-the-element-tree-adopts.md) §2).
+`adopt::<E>` is monomorphized in the image that calls it: it compares the element's `TypeId`, and
+its size and alignment through the vtable it arrives with, against `E`'s, then moves the same
+allocation behind this image's vtable, in the `ElementKind` variant `E`'s sealed `Adoptable` impl
+names. The derives and the `impl_*_view!` macros write `View::adopt_element` as `adopt` of the
+element they mount, through `__adopt_element!`, a macro of this crate that expands to nothing
+without the cfg, so only this crate evaluates it. Pinned by
+`each_way_to_implement_view_adopts_its_own_element`,
+`an_adopted_element_keeps_its_state_and_its_allocation` and
+`an_element_of_another_type_is_handed_back` (`tests/reload.rs`).
+
+A view written by hand keeps the default. A framework crate's generic view that mounts a
+family's element (`Memo`, `FutureBuilder`, `FormField`, `Router`) writes `__adopt_element!`
+itself, since its element is compiled in the image of its type arguments, and `BoxedView`
+adopts as the view it boxes. An element type of this crate's own (`LayoutBuilderElement`, the
+root, an error view's) is in the development dylib, never in an image, so it is never behind;
+`SliverAdaptorElement<R>` and `PersistentHeaderElement<R>` over an application's `R` have no
+`Adoptable` impl and stay behind until a restart.
+
+`BuildOwner::reassemble` takes the image to adopt into as a `ReassembleImage` (`dev_reload`,
+outside the cfg): `Lent` with the `ImageCode` the reload hook lent for the UI runtime's version,
+which the owner keeps until the next reassemble to a version; `Without` for a version the hook
+lent none for, after which the owner keeps none, since the one it kept is an earlier version's;
+`Kept` for a rebuild without a version. Before it marks the tree, each element whose
+`ElementBase::code_address` the image does not call current is offered to the adopter the image
+exports for its view type and put back in its node whatever the adopter answered. Between
+reassembles the tree adopts into the kept image at its seams: `ElementTree::try_update` and both
+`GlobalKey` retakes adopt an element that is behind by the new view when that view's
+`View::code_address` is the image's, else by its type, before the update runs its code, and the
+insert adopts a fresh element by its type once its node is recorded, so a panic of the loader's
+`ImageCode` leaves no node stranded. An element whose adopt is refused is not updated: until the
+restart it runs the code its memory matches. What the pass left and what the seams found since is
+`Adoptions` (the view types behind, the first refused), which `reassemble` returns and also
+stores as the owner's copy, which `take_adoptions` drains. A replaced image is retired and
+`WidgetsBinding` drops it after its lock, since its `Drop` is the loader's code;
+`WidgetsBinding::keep_image_of` gives a presentation installed after a reassemble the image the
+others keep. An element or a view answers the address of a function monomorphized for its own
+type, so the address is in the image that compiled its code, or in the development dylib for this
+crate's own types. Pinned by `a_reassemble_adopts_each_element_behind_by_its_type`,
+`an_element_found_behind_after_the_pass_is_adopted_by_its_parents_view` and
+`an_element_refused_at_an_update_is_not_updated`.
+
 ### The development-reload hook lives here, not in the runtime
 
 `dev_reload::DevReloadHook` ([ADR-0311](../../docs/adr/ADR-0311-development-reload-is-a-hook-the-application-installs.md))
@@ -730,7 +775,7 @@ is the only seam between a host and a reload tool.
 It sits in this crate, below the runtime, so the host (`flui-app`) and the tool
 (`flui-hot-reload`) each name it without naming each other, and a package reaches it through
 `flui-sdk`'s `view` glob re-export with no new SDK item. The trait is the driver half — `attach`, `detach`,
-`poll` (a `ReloadEvent::Loaded(CodeVersion)` per new build), `reassemble_requested`, `run_entry`,
+`poll` (a `ReloadEvent::Loaded(CodeVersion)` per new build), `reassemble_requested`, `run_entry`, `image_code`,
 `applied` (a `ReloadOutcome`, ADR-0393 §3) and `scene_frame`; the per-call seam a code patcher needs arrives with its first
 producer (ADR-0311 §7). Its bound is still `Send + 'static` because the instance travels in the
 application's configuration; it is only ever called on the owner thread. ADR-0311 makes it
@@ -745,7 +790,9 @@ callback so a scene built by a plugin image cannot outlive it. Pinned by
 `dev_agent::DevAgentHook` (ADR-0095 §3) is the seam between a host and a tool that serves the
 application's semantics tree to an agent (`flui-app`'s driver agent, ADR-0239). It sits here for the
 reason `DevReloadHook` does: the host and the tool each name it without naming each other, and a
-package reaches it through `flui-sdk`'s `view` glob. Its calls speak `flui-protocol`'s schema,
+package reaches it through `flui-sdk`'s `view` glob. A host hands it each window with content
+(`window_opened`) and each outcome its reload loop reports (`code_reloaded`). Its calls speak
+`flui-protocol`'s schema,
 which is why this crate depends on that contract crate. An `AgentWindow` is built only through
 the hidden `__runtime::agent_window`, over a `Weak<dyn __runtime::AgentPort>` the runtime
 implements, so a package can hold and use one but cannot forge one, and a handle never keeps a
@@ -794,7 +841,7 @@ An item of a closed module is named at the crate root; an item of an open module
 through its module. The closed modules (`binding`, `child`, `context`, `key`, `owner`,
 `reactive`, `seq`, `tree`, `view`) are private, and the root re-exports what a widget, package
 or render-view author writes with. The open modules (`background`, `dev_agent`, `dev_reload`,
-`element`, `environment`, `navigation`, `persist`, `testing`) are namespaces whose items are not
+`element`, `environment`, `navigation`, `persist`, `reload`, `testing`) are namespaces whose items are not
 also at the root: `element` holds what an element author names (`ElementKind`, the element and
 behaviour types, `Lifecycle`, the slots, the builder elements). The root re-exports no other
 crate's items beyond the derives of `flui-macros`, beside the traits they implement, and the

@@ -40,7 +40,8 @@
 //!   twice changes nothing. The first version after `attach` is taken as the
 //!   one the application was composed from, so every UI runtime reassembles
 //!   to it once. Each result goes back through
-//!   [`DevReloadHook::applied`].
+//!   [`DevReloadHook::applied`], then to the loop's development agents
+//!   ([`DevAgentHook::code_reloaded`](crate::dev_agent::DevAgentHook::code_reloaded)).
 //! - [`DevReloadHook::scene_frame`] runs on the owner thread at the start of
 //!   each window's frame, before the widget pipeline, with the window's
 //!   physical size: not while the window's frames are off, nor on a host whose
@@ -53,9 +54,13 @@
 //! call into user code through a patcher's jump table, arrives with a code
 //! patcher that needs it.
 
-use std::{fmt, num::NonZeroU64, sync::Arc};
+use std::{fmt, num::NonZeroU64, rc::Rc, sync::Arc};
 
 use flui_foundation::UiRuntimeId;
+
+mod image;
+
+pub use image::{Adopter, Adoptions, CodeAddress, ImageCode, ReassembleImage};
 
 use flui_layer::Scene;
 
@@ -150,6 +155,9 @@ pub enum ReloadOutcome<'a> {
         version: CodeVersion,
         /// The UI runtime that reassembled.
         runtime: UiRuntimeId,
+        /// The view types whose elements still run the code of an earlier image after it, each
+        /// named once (ADR-0394 §4).
+        behind: &'a [&'static str],
     },
     /// The application was composed again from `version`.
     #[non_exhaustive]
@@ -159,6 +167,9 @@ pub enum ReloadOutcome<'a> {
         /// What the later application configured that the restart left as
         /// the process started it: a process restart applies it.
         unapplied: Unapplied,
+        /// Why a reassemble raised to this restart (ADR-0394 §2); `None` when no reassemble raised
+        /// before it ran. A version of another layout loaded after a raise keeps the raise.
+        raised: Option<RaiseReason>,
     },
     /// The restart did not compose an application; the host has none until a later version
     /// composes one.
@@ -172,23 +183,62 @@ pub enum ReloadOutcome<'a> {
 }
 
 impl<'a> ReloadOutcome<'a> {
-    /// `runtime` reassembled to `version`.
+    /// `runtime` reassembled to `version`, with the elements of the view types `behind` still
+    /// running an earlier image's code.
     #[must_use]
-    pub const fn reassembled(version: CodeVersion, runtime: UiRuntimeId) -> Self {
-        Self::Reassembled { version, runtime }
+    pub const fn reassembled(
+        version: CodeVersion,
+        runtime: UiRuntimeId,
+        behind: &'a [&'static str],
+    ) -> Self {
+        Self::Reassembled {
+            version,
+            runtime,
+            behind,
+        }
     }
 
     /// The application was composed again from `version`; `unapplied` is what
-    /// the later application configured that the restart did not apply.
+    /// the later application configured that the restart did not apply, and `raised` why a
+    /// reassemble raised to it.
     #[must_use]
-    pub const fn restarted(version: CodeVersion, unapplied: Unapplied) -> Self {
-        Self::Restarted { version, unapplied }
+    pub const fn restarted(
+        version: CodeVersion,
+        unapplied: Unapplied,
+        raised: Option<RaiseReason>,
+    ) -> Self {
+        Self::Restarted {
+            version,
+            unapplied,
+            raised,
+        }
     }
 
     /// The restart for `version` composed no application, for `reason`.
     #[must_use]
     pub const fn restart_failed(version: CodeVersion, reason: RestartFailure<'a>) -> Self {
         Self::RestartFailed { version, reason }
+    }
+}
+
+/// Why a reassemble raised to a restart (ADR-0394 §2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RaiseReason {
+    /// The adopt of an element of this view type was refused: its size or alignment changed
+    /// under its type, so only a restart brings it onto the new code.
+    #[non_exhaustive]
+    ElementRefused {
+        /// The view type, as [`core::any::type_name`] names it.
+        view: &'static str,
+    },
+}
+
+impl RaiseReason {
+    /// The adopt of an element of `view` was refused.
+    #[must_use]
+    pub const fn element_refused(view: &'static str) -> Self {
+        Self::ElementRefused { view }
     }
 }
 
@@ -339,6 +389,14 @@ pub trait DevReloadHook: Send + 'static {
     /// What the host did with a version, after the turn that applied it: once per UI runtime
     /// that reassembled and once per restart, succeeded or failed. The default ignores it.
     fn applied(&mut self, _outcome: &ReloadOutcome<'_>) {}
+
+    /// The code of the image built as `version`, if this hook loaded it (ADR-0394 §2): the loop
+    /// asks at each reassemble of a UI runtime to a version, and that runtime's build owner keeps
+    /// it and adopts elements into it until the next. The default is `None`, for a hook that loads
+    /// no images.
+    fn image_code(&self, _version: CodeVersion) -> Option<Rc<dyn ImageCode>> {
+        None
+    }
 
     /// Let a loaded scene plugin draw this frame instead of the widget tree
     /// (a scene plugin, on every native host). Returns `true` when `render`

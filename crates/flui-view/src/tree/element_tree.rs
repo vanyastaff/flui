@@ -24,6 +24,8 @@ pub(crate) use inherited_scope::InheritedScope;
 use inherited_scope::compute_inherited_scope;
 
 mod activation;
+#[cfg(any(flui_dev_reload, feature = "testing"))]
+mod adoption;
 mod element_node;
 mod global_key_retake;
 mod mounting;
@@ -331,6 +333,9 @@ impl ElementTree {
         let Some(node) = self.get_mut(id) else {
             return Ok(());
         };
+        if adopt_before_update(node, view, owner) {
+            return Ok(());
+        }
         let stored_key = view.key().map(ViewKey::clone_key);
         let update_result = {
             let element = node.element_mut();
@@ -1073,4 +1078,23 @@ fn reconcile_guard_rejects_nesting_and_recovers_after_unwind() {
     assert!(tree.is_reconciling_parent(parent));
     drop(recovered);
     assert!(!tree.is_reconciling_parent(parent));
+}
+
+/// Adopt the element of `node` into the image the build owner keeps when an earlier image built
+/// it, before `view` updates it (ADR-0394 §2): by `view` when it is the image's, else by its type.
+/// Returns whether its adopt was refused, in which case the caller does not update it: the
+/// element keeps running the code that matches its memory until the restart the refusal raises.
+/// Every update of an element runs through here, a `GlobalKey` retake's included.
+#[inline]
+pub(super) fn adopt_before_update(
+    node: &mut ElementNode,
+    view: &dyn View,
+    owner: &mut crate::ElementOwner<'_>,
+) -> bool {
+    #[cfg(any(flui_dev_reload, feature = "testing"))]
+    if let Some(image) = &owner.kept_image.image {
+        return adoption::adopt_node(node, &**image, Some(view), &mut owner.kept_image.adoptions);
+    }
+    let _ = (node, view, owner);
+    false
 }

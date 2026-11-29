@@ -16,8 +16,9 @@ use serde_json::Value;
 /// The fields whose strings a trace redacts: the names, values, descriptions and titles the app
 /// shows, the text typed into it (a key's character, an input method's commit, as ADR-0215 §5
 /// redacts them), its announcements, the outline lines that quote them, the token a session is
-/// admitted with, and the source file a build report names (absolute for a file outside the
-/// workspace, so it can name the author's home directory).
+/// admitted with, the source file a build or reload report names (absolute for a file outside the
+/// workspace, so it can name the author's home directory), and the item of the author's code a
+/// reload report names.
 pub const TEXT_FIELDS: &[&str] = &[
     "candidates",
     "character",
@@ -25,6 +26,7 @@ pub const TEXT_FIELDS: &[&str] = &[
     "covered_by",
     "description",
     "file",
+    "item",
     "label",
     "message",
     "name",

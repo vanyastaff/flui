@@ -1175,6 +1175,8 @@ impl<K: Copy + Eq + 'static> AnimatedView for AnchoredDrag<K> {
 }
 
 impl<K: Copy + Eq + 'static> View for AnchoredDrag<K> {
+    flui_view::__adopt_element!(flui_view::element::AnimatedElement<Self>);
+
     fn create_element(self: std::rc::Rc<Self>) -> ElementKind {
         ElementKind::animated(self)
     }

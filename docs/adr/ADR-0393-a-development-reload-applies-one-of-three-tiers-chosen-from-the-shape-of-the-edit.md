@@ -39,7 +39,7 @@ holds:
 | What an application's entry hands the loop is more than a root: capability providers keyed by `TypeId`, plugins, handlers, services, an exit policy and a main-window factory, from which the loop builds state of its own once per run | `Application` in `crates/flui-app/src/app/launch.rs`; `crates/flui-app/src/app/runtime.rs`; `crates/flui-app/src/app/runner/main_window.rs` |
 | `Application::run` starts and drives the platform loop and returns when the run ends; only Android hands something into a run already going | ADR-0326; `hand_android_entry` in `crates/flui-app/src/app/runner/mod.rs` |
 | A UI runtime owns its text context and font collection, and its id is a generational key | `crates/flui-runtime/src/ui_runtime/construct.rs`; `UiRuntimeId` in `crates/flui-foundation/src/id.rs` |
-| An edit that cannot keep `State` replaces the process: every edit in a project from `flui create`, and an edit to the types crate of one from `flui create --hot-reload`. The tool builds beside the running process and replaces it once the build succeeds; on Windows, which refuses to overwrite a running executable, it stops the process first | [`docs/hot-reload.md`](../hot-reload.md); `on_change` of the process strategy in `crates/flui-cli/src/commands/run/process_restart.rs` |
+| An edit that cannot keep `State` replaces the process: every edit in a project from `flui create`, and an edit to the types crate of one from `flui create --hot-reload`. The tool builds beside the running process and replaces it once the build succeeds; the process runs from a staged copy of its executable, so it keeps running through the build on Windows too, which refuses to overwrite a running executable | [`docs/hot-reload.md`](../hot-reload.md); `on_change` of the process strategy in `crates/flui-cli/src/commands/run/process_restart.rs` |
 | A process restart after a one-line edit takes about 2.9 s, of which about 0.25 s is the start to the first frame and the rest is the build; a worker reload takes 1.5–2.0 s | run of 2026-11-23, generated counter, Linux x86_64, 4 cores |
 | Between two builds of one crate with the same `-C metadata`, a type's `TypeId` is unchanged when a field's type changes and when an `async` block keeps more across an `.await`, while its size changes | run of 2026-11-23, rustc 1.100.0 |
 | Flutter keeps `State` across a hot reload and rebuilds every element without running `main`; a hot restart ends the isolates of the running program and runs `main` again in a new isolate, in the same engine and window | Sources |
@@ -194,13 +194,15 @@ pub trait DevReloadHook: 'static {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum ReloadOutcome<'a> {
-    /// One UI runtime reassembled to `version`.
+    /// One UI runtime reassembled to `version`; `behind` names the view types whose elements
+    /// still run an earlier image's code (ADR-0394 §2).
     #[non_exhaustive]
-    Reassembled { version: CodeVersion, runtime: UiRuntimeId },
+    Reassembled { version: CodeVersion, runtime: UiRuntimeId, behind: &'a [&'static str] },
     /// The application was composed again from `version`; `unapplied` is what the later
-    /// application configured that the restart left as the process started it (§4).
+    /// application configured that the restart left as the process started it (§4), and
+    /// `raised` why a reassemble raised to it (ADR-0394 §2).
     #[non_exhaustive]
-    Restarted { version: CodeVersion, unapplied: Unapplied },
+    Restarted { version: CodeVersion, unapplied: Unapplied, raised: Option<RaiseReason> },
     /// The restart did not compose an application; the loop has none until the next one does.
     #[non_exhaustive]
     RestartFailed { version: CodeVersion, reason: RestartFailure<'a> },
@@ -337,13 +339,23 @@ that is kept. The host, at the end of the turn:
 argument: a UI runtime reassembles, and the two higher tiers are not operations on a UI runtime.
 `HotReloadTier` of `packages/flui-hot-reload`, its second statement, is deleted in the same change.
 
-§5. **The tool reports what the process did.** For every outcome `flui run` prints the tier the
-outcome names, the tool's reason (the first changed file and, for a restart, the item whose shape
-changed), the time from the save to the outcome, and the outcome's details: a failure with its
-reason and the process restart that follows it. A build the next one replaced before the process
-loaded it is reported as applied with the next. A build with no outcome within the tool's deadline
-is handled as a failed restart: the tool applies a process restart and says so. When a mechanism
-knows of code an edit replaced that keeps running, its record says how the report names it.
+§5. **The tool reports what the process did.** The process tells the tool what it did with each
+version as the development agent's `reload` event (protocol 0.36): the version and its outcome,
+`reassembled` once for each UI runtime that reassembled, `restarted` with the settings the restart
+left unapplied, or `restart_failed` with its reason. The event names no window, since the outcome
+is the application's: the tool receives it through an observer's subscription to `reload`, which
+leaves the driver's seat to the driver, and a filter that names a window selects none. An
+outcome, a setting or a reason a later schema adds reads as `unknown`, a failure to the tool. The
+event and its kind are values `Event` and `EventKind` had no fallback for, so 0.36 is a break
+(`BREAKING`): an app speaking it refuses an older client. A subscription receives the outcomes
+reported after it was made, so the tool subscribes before it publishes a build. For every
+outcome `flui run` prints the tier the outcome names, the tool's reason (the first changed file
+and, for a restart, the item whose shape changed), the time from the save to the outcome, and the
+outcome's details: a failure with its reason and the process restart that follows it. A build the
+next one replaced before the process loaded it is reported as applied with the next. A build with
+no outcome within the tool's deadline is handled as a failed restart: the tool applies a process
+restart and says so. When a mechanism knows of code an edit replaced that keeps running, its record
+says how the report names it.
 
 §6. **The tiers hold on every host that drives `DevReloadHook`.** Where no mechanism loads new
 code, the tool applies a process restart, or the page reload that stands for it on the web, and
@@ -389,7 +401,7 @@ scripted hook from the testing kit. They replace ADR-0311's
 | §2 placement by shape | `flui-cli` table test `an_edit_is_placed_by_its_shape`: a body edit, a field added, a field's type changed, a doc comment, a `const fn` body, an `async fn` body, an `async` block in a body, an item declared inside a body, an item macro, a body macro with and without an item keyword, a file the build read and the tool does not parse, a manifest, the lock file, a build script, a crate that is not reloadable, the author's two requests, and sources that do not build |
 | §2 versions | `flui-cli`: `a_restart_tier_build_gets_a_new_layout_and_a_reassemble_keeps_it`, `a_process_restart_build_is_staged_only_for_the_next_process` |
 | §2 the worker path restarts the process on a changed worker shape | `flui-cli`: `a_changed_worker_shape_restarts_the_process` |
-| §2 the old process runs until the build succeeds, from staged copies | `flui-cli`: `a_failed_build_leaves_the_running_process`, `a_process_runs_from_staged_copies`; the nightly Windows `flui-cli` scenarios run a process restart |
+| §2 the old process runs until the build succeeds, from staged copies | `flui-cli`: `a_restart_replaces_the_running_build_only_with_one_that_succeeded`, `an_agent_reloads_the_app_through_the_run_that_started_it` (a restart whose build failed leaves the app running), `a_process_runs_from_staged_copies` and `a_run_never_removes_the_copies_of_another_run` |
 | §3 the tier is derived per UI runtime | `flui-app`: `a_window_that_draws_late_reassembles_to_the_latest_revision`, `a_changed_layout_restarts_and_a_later_body_edit_reassembles`, `two_versions_before_a_boundary_apply_once`, `a_version_reported_twice_changes_nothing`, `a_restart_tier_save_then_a_body_save_restart_once` |
 | §3 where the loop polls | `flui-app`: `an_idle_loop_restarts_on_the_wake_that_reported_the_version`, `a_loop_without_a_ui_runtime_polls_on_the_wake` |
 | §3 the outcome | `flui-app`: `each_reassembled_runtime_and_each_restart_is_reported_once`, `a_panicking_applied_retires_the_hook` |
@@ -400,7 +412,8 @@ scripted hook from the testing kit. They replace ADR-0311's
 | §4 step 4 | `flui-app`: `a_resident_application_is_asked_to_exit_by_its_new_policy`, `a_failed_install_into_the_kept_window_fails_the_restart`; `a_kept_install_that_commits_later_settles_when_it_does` in `crates/flui-app/src/app/runner/main_window.rs` |
 | §4 what stays the loop's | `flui-app`: `opened_files_after_a_restart_reach_the_later_application`, `a_restart_reports_the_executors_it_did_not_apply`; a retired `UiRuntimeId` is not issued again because it is a generational key (ADR-0313) |
 | §4 `ReloadTier` and `HotReloadTier` are gone | the compiler |
-| §5 the report | `flui-cli`: `the_report_names_the_tier_the_reason_and_the_outcome`, `a_failed_restart_restarts_the_process`, `a_build_without_an_outcome_restarts_the_process`, `a_replaced_build_is_reported_with_the_next` |
+| §5 the report | `flui-cli`: `a_reload_is_reported_by_its_placement_or_its_cause`, `a_failed_restart_restarts_the_process`, `a_build_without_an_outcome_restarts_the_process`, `a_replaced_build_is_reported_with_the_next` |
+| §5 the `reload` event | `flui-protocol`: the schema golden `protocol-0.36.json` and `a_reload_event_names_its_version_and_outcome_and_reads_a_newer_outcome`; `flui-runtime`: `a_reload_reaches_each_subscription_that_selects_it_after_it_subscribed`, `a_reload_subscriber_that_falls_behind_reads_a_gap_then_the_latest`, `a_hook_panicking_in_code_reloaded_is_dropped_alone`; `flui-app`: `each_outcome_reaches_the_loops_dev_agents_as_the_hook_has_it`, `a_reload_reaches_its_subscriber_and_no_other` |
 | §6 no mechanism | `flui-cli`: `a_target_without_a_mechanism_restarts_the_process` |
 
 What a restart keeps on a real surface (the window does not close, the pipelines are not built

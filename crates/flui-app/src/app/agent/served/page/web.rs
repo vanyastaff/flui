@@ -10,6 +10,7 @@ use flui_native::PlatformError;
 use flui_native::page_export::{
     PageConnection, PageExport, PageExportHandler, PageLine, PageTimer,
 };
+use flui_protocol::events::ReloadEvent;
 use flui_protocol::framing::MAX_LINE;
 use flui_protocol::session::AppDescription;
 use flui_runtime::agent::{Service, ServiceConfig};
@@ -49,6 +50,11 @@ impl Running {
     /// Serve `window` to the drivers that connect.
     pub(in super::super) fn window_opened(&self, window: AgentWindow) {
         self.service.window_opened(window);
+    }
+
+    /// Stream what the process did with a version of the code to the drivers that subscribe.
+    pub(in super::super) fn code_reloaded(&self, event: ReloadEvent) {
+        self.service.code_reloaded(event);
     }
 
     /// Stop serving: every conversation is told the agent is stopping, and at the page's next

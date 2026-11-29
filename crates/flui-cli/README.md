@@ -182,39 +182,46 @@ While the app runs and stdin is a terminal:
 | Key | Action |
 |-----|--------|
 | `r` | Rebuild and reload (worker hot reload keeps state in a `--hot-reload` project) |
-| `R` | Stop, rebuild everything, start again |
+| `R` | Rebuild everything, then start the app again from that build |
 | `c` | Clear the screen |
 | `h` | Show the key legend |
 | `q` or Ctrl-C | Stop the app and exit |
 
 Hot reload works in two modes, chosen automatically:
 
-- **Process restart**: `src/` and `Cargo.toml` are watched; on change the app
-  is rebuilt while it keeps running and replaced only by a build that
-  succeeded (on Windows, which cannot overwrite a running executable, it is
-  stopped first). The run starts the executable the build wrote, with the
-  library path `cargo run` sets but not its other variables (`CARGO_*`, a
-  `.cargo/config.toml` `[env]`) or a configured `runner`; the asset root comes
-  from `FLUI_ASSET_ROOT`. Where the app keeps running through the build, it is
-  left running when cargo built nothing new, so a save and a `flui_reload` of
-  the same edit restart it once; on Windows each rebuild restarts it. The
-  changes saved while a build runs are one rebuild.
+- **Process restart**: `src/` and `Cargo.toml` are watched; on change, and on
+  `R`, the app is rebuilt while it keeps running and replaced only by a build
+  that succeeded. The run starts the executable the build wrote, from a copy
+  staged under `target/<profile>/flui-run/` and named by its content, so the
+  next build never writes the file the app runs (which Windows refuses). It
+  sets the library path `cargo run` sets but not its other variables
+  (`CARGO_*`, a `.cargo/config.toml` `[env]`) or a configured `runner`; the
+  asset root comes from `FLUI_ASSET_ROOT`. A build of the content the app runs
+  leaves it running, so a save and a `flui_reload` of the same edit restart it
+  once, and an edit that builds the same bytes (on Linux, one to a comment
+  alone) does not restart it. The changes saved while a build runs are one
+  rebuild.
 - **Worker host** (projects created with `--hot-reload`): the host keeps
   running and only the worker `cdylib` is rebuilt, so widget state survives a
-  reload. A change to the shared types crate triggers a host restart.
+  reload. A change to the shared types crate, or to the worker's shape (a
+  field, a signature), replaces the host once the build succeeds; the host runs
+  from a staged copy of its executable, started as a process restart's app is
+  (the library path `cargo run` sets, not its other variables or runner), so a
+  build error leaves it running, on `R` too. The run waits up to 10 s for the
+  host's agent to report what it did with the build; a worker it did not load in that
+  time, or failed to, restarts the host, and the run says why.
 
-A debug process restart shows each rebuild over the app's windows, as Vite's and
-Next.js's dev servers do over a page (Flutter's tool writes it to the console
-only): a chip while the build runs, and while the last build failed a panel of
-its errors with their `file:line:column`, until the next build. Nothing of it
+A debug process restart, and a worker project's hot reload, show each rebuild
+over the app's windows, as Vite's and Next.js's dev servers do over a page
+(Flutter's tool writes it to the console only): a chip while the build runs, and
+while the last build failed a panel of its errors with their `file:line:column`, until the next build. Nothing of it
 is in the app's tree and it takes no input, so a test or `flui mcp` that
 drives the app acts on the same app. `flui run --no-build-overlay` turns it
 off; a release run and a profile other than `dev` never show it. The run
 reports it as an observer of the app's agent, over a session of its own that
 writes no session file
 ([ADR-0395](../../docs/adr/ADR-0395-a-rebuild-is-shown-over-the-app-it-will-replace.md)),
-so `flui mcp` still finds and drives the run started with `--agent`. On
-Windows the app is stopped while it builds, so the run sends no report there.
+so `flui mcp` still finds and drives the run started with `--agent`.
 
 Ctrl-C always stops the app before the CLI exits and reports exit code 130;
 `q` stops it and exits 0, so supervisors can tell the two apart. Hot-keys need
@@ -280,7 +287,7 @@ runs. Tools:
 | `flui_act` | Perform an action a node advertises (`invoke`, `toggle`, `set_value`, …). |
 | `flui_wait` | Hold out until an element appears, goes or matches, the window settles or frames present (`timeout_ms`). |
 | `flui_motion` | Read, pause or step the animation clock. |
-| `flui_reload` | Rebuild the app and apply the build (`at_least`: `reassemble`, `restart`, `process_restart`); answers the outcome (`applied` with the tier, `unchanged` when the app already runs the build, or `failed` with the compiler's errors) and `elapsed_ms`. |
+| `flui_reload` | Rebuild the app and apply the build (`at_least`: `reassemble`, `restart`, `process_restart`); answers the outcome (`applied` with the tier, `unchanged` when the app already runs the build, or `failed` with the compiler's errors), `elapsed_ms`, and `reason`, what the reload built: `edited` with the first `file` saved, relative to the run, or `requested`. |
 
 `flui_reload` is answered by the `flui run --agent` that started the app, not
 by the app: a run that rebuilds on each save serves it at a run endpoint of its
@@ -441,7 +448,7 @@ object with an `event` field; human text, if any, goes to stderr.
 | `device`, `devices.summary` | `devices` |
 | `emulator`, `emulators.summary`, `emulator.launch` | `emulators` |
 | `create.start`, `create.file`, `create.done` | `create` (also with `--dry-run`) |
-| `run.start`, `run.build.start`, `run.build.done`, `run.app.start`, `run.app.log`, `run.app.exit`, `run.watch {paths}`, `run.change`, `run.reload {outcome, elapsed_ms}` (the report `flui_reload` answers with: `{"applied": {"tier": …}}`, `"unchanged"` or `{"failed": {"diagnostics": […], "omitted": n}}`), `run.app.stop`, `run.stop` | `run` |
+| `run.start`, `run.build.start`, `run.build.done`, `run.app.start`, `run.app.log`, `run.app.exit`, `run.watch {paths}`, `run.change`, `run.reload {outcome, elapsed_ms, reason}` (the report `flui_reload` answers with: `{"applied": {"tier": …}}`, `"unchanged"` or `{"failed": {"diagnostics": […], "omitted": n}}`), `run.app.stop`, `run.stop` | `run` |
 | `run.web.serve {url, dir}`, `run.web.open {browser, url, agent?}` | `run --device browser:…` |
 | `run.agent.ready {endpoint, session, forwarded?, relayed?, run?}` | `run --agent` (`forwarded` on Android, `relayed` in a browser, `run` where it serves reloads) |
 | `build.start`, `build.phase`, `build.done` | `build` |

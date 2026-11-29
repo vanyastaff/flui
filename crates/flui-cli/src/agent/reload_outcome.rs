@@ -1,0 +1,327 @@
+//! What the running app did with a build `flui run` handed it (ADR-0393 §5): the agent's `reload`
+//! event, read over an observer's subscription.
+//!
+//! An [`OutcomeWatch`] starts as its app does: a thread of its own connects to the app's agent as
+//! an observer, retrying while the app starts, subscribes to `reload` and hands each event over.
+//! A subscription receives only the outcomes reported after it was made, so the run waits for it
+//! ([`OutcomeWatch::subscribed`]) before it publishes a build, and then waits, up to
+//! [`OUTCOME_DEADLINE`], for the outcome of the build it published or of a later one: a build the
+//! next one replaced before the app loaded it is applied with the next. The run decides from it
+//! ([`Settled::of`]) whether the build is applied or the process is restarted.
+
+use std::num::NonZeroU64;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use flui_protocol::events::{Event, EventFilter, EventKind, ReloadEvent};
+use flui_protocol::method::{EventsSubscribe, Method as _};
+use flui_protocol::reload::{ProcessOutcome, ReloadTier, RestartFailureKind};
+use flui_protocol::session::ClientRole;
+
+use super::Credentials;
+use super::client::{Connection, Failure};
+
+/// How long a build handed to the running app may go without an outcome before the run restarts
+/// the process instead (ADR-0393 §5).
+pub(crate) const OUTCOME_DEADLINE: Duration = Duration::from_secs(10);
+
+/// How long the watch's thread retries the app's endpoint: an app that binds none by then (a
+/// build without the agent) is not watched.
+const CONNECT_WAIT: Duration = Duration::from_secs(30);
+
+/// How often the watch's thread looks whether its watch was dropped while no event comes.
+const STOP_POLL: Duration = Duration::from_millis(500);
+
+/// What the watch's thread hands over.
+enum Message {
+    /// The subscription stands: every outcome reported from now on follows.
+    Subscribed,
+    /// One `reload` event.
+    Outcome(ReloadEvent),
+    /// The watch ended: the app could not be reached or refused the subscription, or the
+    /// conversation broke.
+    Ended(String),
+}
+
+/// One app's `reload` events, from a thread that subscribed to them; see the module docs.
+pub(crate) struct OutcomeWatch {
+    messages: mpsc::Receiver<Message>,
+    subscribed: bool,
+    /// Set when the watch is dropped, so its thread ends.
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for OutcomeWatch {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+}
+
+impl OutcomeWatch {
+    /// Start watching the app `credentials` reach.
+    pub(crate) fn start(credentials: Credentials) -> std::io::Result<Self> {
+        let (sender, messages) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::clone(&stop);
+        thread::Builder::new()
+            .name("flui-run-reload-outcomes".into())
+            .spawn(move || watch(&credentials, &sender, &stopped))?;
+        Ok(Self {
+            messages,
+            subscribed: false,
+            stop,
+        })
+    }
+
+    /// Whether the subscription stands, waiting until `deadline` for it: `Ok(false)` when the
+    /// thread is still connecting then, an error once the watch ended.
+    pub(crate) fn subscribed(&mut self, deadline: Instant) -> Result<bool, String> {
+        while !self.subscribed {
+            // No outcome comes before the subscription stands.
+            if self.receive(deadline)?.is_none() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// The outcome of the build at `revision` or a later one, waiting until `deadline`: `None`
+    /// when none came by then, an error once the watch ended.
+    pub(crate) fn wait_for(
+        &mut self,
+        revision: NonZeroU64,
+        deadline: Instant,
+    ) -> Result<Option<ReloadEvent>, String> {
+        outcome_of(revision, || self.receive(deadline))
+    }
+
+    /// The next event, waiting until `deadline`, with the subscription noted on the way.
+    fn receive(&mut self, deadline: Instant) -> Result<Option<ReloadEvent>, String> {
+        loop {
+            let wait = deadline.saturating_duration_since(Instant::now());
+            match self.messages.recv_timeout(wait) {
+                Ok(Message::Subscribed) => self.subscribed = true,
+                Ok(Message::Outcome(event)) => return Ok(Some(event)),
+                Ok(Message::Ended(why)) => return Err(why),
+                Err(RecvTimeoutError::Timeout) => return Ok(None),
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err("the watch's thread ended".to_owned());
+                }
+            }
+        }
+    }
+}
+
+/// The watch's thread: connect, subscribe, then hand over each `reload` event until the watch is
+/// dropped or the conversation breaks.
+fn watch(credentials: &Credentials, sender: &mpsc::Sender<Message>, stop: &AtomicBool) {
+    let ended = |why: String| {
+        // The watch may be gone already, which leaves nobody to tell.
+        let _ = sender.send(Message::Ended(why));
+    };
+    let connection = match subscribe(credentials) {
+        Ok(connection) => connection,
+        Err(why) => return ended(why),
+    };
+    if sender.send(Message::Subscribed).is_err() {
+        return;
+    }
+    while !stop.load(Ordering::SeqCst) {
+        match connection.next_event(Instant::now() + STOP_POLL) {
+            Ok(Some(Event::Reload(event))) => {
+                if sender.send(Message::Outcome(event)).is_err() {
+                    return;
+                }
+            }
+            // A gap, or an event this subscription did not ask for.
+            Ok(Some(_) | None) => {}
+            Err(failure) => return ended(describe_failure(failure)),
+        }
+    }
+}
+
+/// A connection to the app as an observer, so the driver's seat stays free, subscribed to its
+/// `reload` events.
+fn subscribe(credentials: &Credentials) -> Result<Connection, String> {
+    let mut connection = Connection::connect(credentials, ClientRole::Observer, CONNECT_WAIT)?;
+    let params = serde_json::json!({ "events": [EventFilter::new(EventKind::Reload)] });
+    connection
+        .request(EventsSubscribe::NAME, params, Duration::ZERO)
+        .map_err(|failure| match failure {
+            Failure::Wire(error) => format!("the app refused the subscription: {error}"),
+            failure => describe_failure(failure),
+        })?;
+    Ok(connection)
+}
+
+fn describe_failure(failure: Failure) -> String {
+    match failure {
+        Failure::Wire(error) => error.to_string(),
+        Failure::Transport(why) | Failure::Unsent(why) => why,
+    }
+}
+
+/// The first event `next` yields for `revision` or a later one; `None` once `next` yields none.
+/// The outcome of an earlier build is passed over.
+fn outcome_of(
+    revision: NonZeroU64,
+    mut next: impl FnMut() -> Result<Option<ReloadEvent>, String>,
+) -> Result<Option<ReloadEvent>, String> {
+    loop {
+        match next()? {
+            None => return Ok(None),
+            Some(event) if event.version.revision >= revision => return Ok(Some(event)),
+            Some(_) => {}
+        }
+    }
+}
+
+/// What the run does with a build it handed the running app, from the app's answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Settled {
+    /// The app applied the build in its process, at this tier.
+    Applied(ReloadTier),
+    /// The app did not apply the build in its process; the run restarts the process, for the
+    /// reason given.
+    RestartProcess(String),
+}
+
+impl Settled {
+    /// The run's decision from `answer`, the outcome that came by the deadline or none.
+    pub(crate) fn of(answer: Option<&ReloadEvent>) -> Self {
+        let Some(event) = answer else {
+            return Self::RestartProcess(format!(
+                "the app reported no outcome within {} s",
+                OUTCOME_DEADLINE.as_secs()
+            ));
+        };
+        match &event.outcome {
+            ProcessOutcome::Reassembled => Self::Applied(ReloadTier::Reassemble),
+            // A restart that left nothing unapplied runs the build as a new process would.
+            ProcessOutcome::Restarted { unapplied } if unapplied.is_empty() => {
+                Self::Applied(ReloadTier::Restart)
+            }
+            ProcessOutcome::Restarted { .. } => Self::RestartProcess(
+                "the app restarted, but left settings only a new process applies".to_owned(),
+            ),
+            ProcessOutcome::RestartFailed { reason } => {
+                Self::RestartProcess(format!("the app could not restart: {}", describe(reason)))
+            }
+            _ => Self::RestartProcess("the app reported an outcome this tool does not know".into()),
+        }
+    }
+}
+
+/// `reason` as the run prints it.
+fn describe(reason: &RestartFailureKind) -> String {
+    match reason {
+        RestartFailureKind::EntryPanicked => "its entry panicked".to_owned(),
+        RestartFailureKind::NoApplication => "it cannot restart in its process".to_owned(),
+        RestartFailureKind::Launch { message } => format!("its launch failed: {message}"),
+        RestartFailureKind::ComposePanicked => "composing it panicked".to_owned(),
+        _ => "for a reason this tool does not know".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::num::NonZeroU64;
+
+    use flui_protocol::events::ReloadEvent;
+    use flui_protocol::reload::{
+        CodeVersion, ProcessOutcome, ReloadTier, RestartFailureKind, UnappliedSetting,
+    };
+
+    use super::{Settled, outcome_of};
+
+    fn reload(revision: u64, outcome: ProcessOutcome) -> ReloadEvent {
+        ReloadEvent::new(
+            CodeVersion::try_new(1, revision).expect("a test revision is not zero"),
+            outcome,
+        )
+    }
+
+    fn waited(revision: u64, events: Vec<ReloadEvent>) -> Option<ReloadEvent> {
+        let mut events = VecDeque::from(events);
+        outcome_of(
+            NonZeroU64::new(revision).expect("a test revision is not zero"),
+            || Ok(events.pop_front()),
+        )
+        .expect("a test source does not break")
+    }
+
+    /// The outcome of the build the run published, or of a later one that replaced it before
+    /// the app loaded it, settles the build; an earlier build's outcome does not.
+    #[test]
+    fn a_replaced_build_is_reported_with_the_next() {
+        let answer = waited(
+            3,
+            vec![
+                reload(2, ProcessOutcome::Reassembled),
+                reload(4, ProcessOutcome::Reassembled),
+            ],
+        );
+        assert_eq!(answer, Some(reload(4, ProcessOutcome::Reassembled)));
+        assert_eq!(
+            Settled::of(answer.as_ref()),
+            Settled::Applied(ReloadTier::Reassemble)
+        );
+        assert_eq!(
+            waited(3, vec![reload(3, ProcessOutcome::Reassembled)]),
+            Some(reload(3, ProcessOutcome::Reassembled)),
+            "the build's own outcome settles it"
+        );
+    }
+
+    /// No outcome by the deadline, or only an earlier build's, restarts the process.
+    #[test]
+    fn a_build_without_an_outcome_restarts_the_process() {
+        let answer = waited(3, vec![reload(2, ProcessOutcome::Reassembled)]);
+        assert_eq!(answer, None);
+        assert!(matches!(
+            Settled::of(answer.as_ref()),
+            Settled::RestartProcess(why) if why.contains("no outcome within 10 s")
+        ));
+    }
+
+    /// A restart that failed, one that left a setting unapplied, and an outcome this tool does
+    /// not know each restart the process; a restart that applied everything does not.
+    #[test]
+    fn a_failed_restart_restarts_the_process() {
+        let settled = |outcome| Settled::of(Some(&reload(1, outcome)));
+        assert!(matches!(
+            settled(ProcessOutcome::RestartFailed {
+                reason: RestartFailureKind::NoApplication
+            }),
+            Settled::RestartProcess(why) if why.contains("cannot restart in its process")
+        ));
+        assert!(matches!(
+            settled(ProcessOutcome::RestartFailed {
+                reason: RestartFailureKind::Launch {
+                    message: "no window".to_owned()
+                }
+            }),
+            Settled::RestartProcess(why) if why.contains("no window")
+        ));
+        assert!(matches!(
+            settled(ProcessOutcome::Restarted {
+                unapplied: vec![UnappliedSetting::Executors]
+            }),
+            Settled::RestartProcess(_)
+        ));
+        assert!(matches!(
+            settled(ProcessOutcome::Unknown),
+            Settled::RestartProcess(_)
+        ));
+        assert_eq!(
+            settled(ProcessOutcome::Restarted {
+                unapplied: Vec::new()
+            }),
+            Settled::Applied(ReloadTier::Restart)
+        );
+    }
+}

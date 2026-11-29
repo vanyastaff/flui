@@ -438,6 +438,11 @@ impl ElementBase for ElementKind {
         self.element().view_type_id()
     }
 
+    #[cfg(any(flui_dev_reload, feature = "testing"))]
+    fn code_address(&self) -> crate::dev_reload::CodeAddress {
+        self.element().code_address()
+    }
+
     fn view_type_name(&self) -> &'static str {
         self.element().view_type_name()
     }

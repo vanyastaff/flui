@@ -502,6 +502,8 @@ vocabulary! {
         RecordingRow => "recording.row",
         /// One line of a recording's native layer. Sent as its rows are.
         RecordingNativeLine => "recording.native_line",
+        /// What the process did with a version of its code (ADR-0393 §5); no window's.
+        AppReloaded => "app.reloaded",
     }
 }
 
@@ -521,6 +523,7 @@ pub struct EventFilter {
 | `gap` | `events.gap` |
 | `record` | `recording.row` |
 | `record_native` | `recording.native_line` |
+| `reload` | `app.reloaded` |
 
 - An occurrence is a subject and a past participle (`opened`, `snapshot_changed`), as BiDi's
   `browsingContext.contextCreated` (`index.bs:5798`).

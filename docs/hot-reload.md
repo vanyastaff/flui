@@ -26,7 +26,9 @@ flui run
 `--hot-reload` emits the three-crate workspace the protocol requires
 (`my-app-types` + `my-app-logic` + `my-app-host`) and a `[hot_reload]` section
 in `flui.toml`. Edit `my-app-logic/src/lib.rs` and save: `flui run` rebuilds the
-worker, the host reloads it in-process, and `State` is preserved. Edit
+worker, the host reloads it in-process, and `State` is preserved; a worker the
+host has not reloaded within 10 s, by its agent's `reload` event, restarts the
+host (ADR-0393 §5). Edit
 `my-app-types/src/` and the CLI restarts the host instead (the shared type
 layout changed — bump `TYPE_FINGERPRINT`). Each of the three crates depends on
 `flui` and, beside it, on the official package `flui-hot-reload`: the facade
@@ -85,9 +87,10 @@ beside the binary; `reload` turns on `flui-hot-reload/host-hook` and installs
 `WorkerReloadHook`. `flui run` builds and runs the host with
 `--no-default-features --features <host>/reload`, the feature that `flui.toml`
 names in `[hot_reload] reload_feature`, so the running host links no copy of the
-logic crate and is not relinked when it changes (on Windows the running
-executable is locked). CI's `size` job holds the release size of the
-generated host (`hot_reload_host_release_bytes`).
+logic crate and is not relinked when it changes. It runs from a copy of its
+executable staged under `flui-run/` beside it, so a build that relinks
+it, on an edit to the types crate, runs beside it. CI's `size` job holds the
+release size of the generated host (`hot_reload_host_release_bytes`).
 
 ### How the host drives the reload
 
@@ -299,6 +302,7 @@ A `flui-app` application writes no such loop: it installs `ScenePluginHook` with
 - **Sanctioned `dyn` boundary:** `flui_hot_reload::DynLib` is the only approved dynamic loading surface.
 - **No WASM layer 2:** `HotReloadDriver` is `#[cfg(not(target_arch = "wasm32"))]`.
 - **Dev-only:** hot-reload is not shipped in release builds: the generated host links the logic crate unless it is built with its `reload` feature (see "A release build links the logic crate").
+- **Statics start over:** each worker build links its own copy of every `static` and `thread_local!` the worker crate declares, so each reload starts them over. `flui run` warns once for each `static` item and each one a `thread_local!` or `lazy_static!` declares. The warning reads the sources, not the build: a static another macro expands to is not seen, and one under `#[cfg(test)]` or in a file no `mod` reaches is named too (ADR-0394 §5).
 
 ## See Also
 

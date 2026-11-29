@@ -83,6 +83,8 @@ mod reconcile_capture;
 mod recovered_panic_context;
 #[path = "recovered_panics.rs"]
 mod recovered_panics;
+#[path = "reload.rs"]
+mod reload;
 #[path = "runtime_seam.rs"]
 mod runtime_seam;
 #[path = "signal_reads.rs"]

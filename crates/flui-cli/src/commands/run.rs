@@ -20,7 +20,12 @@
 use crate::agent::browser::launch::{LaunchError, LaunchedBrowser};
 use crate::agent::browser::relay::Relay;
 use crate::agent::browser::{self, Dialect};
-use crate::agent::build_report::BuildReporter;
+use crate::agent::build_report::{self, BuildReporter};
+use crate::agent::reload_outcome::{OUTCOME_DEADLINE, OutcomeWatch, Settled};
+
+/// How long a build waits, before it is handed to the running host, for the host's agent to take
+/// the run's subscription: a host still starting takes it within this.
+const SUBSCRIBE_WAIT: Duration = Duration::from_secs(5);
 use crate::agent::supervisor::{ReloadRequest, RunEndpoint};
 use crate::agent::{self, Session};
 use crate::build::web_page::WebPage;
@@ -31,9 +36,10 @@ use crate::serve::DevServer;
 use crate::ui;
 use crate::watch::SourceWatcher;
 use console::style;
-use flui_protocol::build::Diagnostics;
-use flui_protocol::reload::{ReloadReport, ReloadTier, Reloaded};
+use flui_protocol::build::{BuildState, Diagnostics};
+use flui_protocol::reload::{ReloadReason, ReloadReport, ReloadTier, Reloaded};
 use std::io::BufRead;
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -41,9 +47,22 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
 
+// The image path of ADR-0394 §1 builds each image against the dylib; until it lands, only the
+// module's tests build one.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the image build of ADR-0394 §1 is its caller, which follows"
+    )
+)]
+mod dev_dylib;
+mod launch;
 mod placement;
 mod process_restart;
 mod shape;
+mod staged;
+mod statics;
 
 use process_restart::ProcessRestart;
 
@@ -103,12 +122,9 @@ pub(crate) fn execute(
         return super::ios::run(udid, release, profile.as_deref());
     }
 
-    // The overlay is the agent's, which a build keeps only with debug assertions: `dev`'s. Windows
-    // stops the app before it rebuilds, so no window would take a report.
-    let build_overlay = build_overlay
-        && !cfg!(windows)
-        && !release
-        && profile.as_deref().is_none_or(|profile| profile == "dev");
+    // The overlay is the agent's, which a build keeps only with debug assertions: `dev`'s.
+    let build_overlay =
+        build_overlay && !release && profile.as_deref().is_none_or(|profile| profile == "dev");
     let result = run_session(
         project,
         &target,
@@ -216,14 +232,7 @@ fn run_session(
             build
         }
         Project::Worker(project) if !hot_reload => {
-            let unit = crate::build::BuildUnit::Package(project.config.host_package.clone());
-            let selected = select_unit(&project.workspace_root, &unit).map_err(|error| {
-                CliError::NotFluiProject {
-                    reason: format!(
-                        "`[hot_reload] host_package` names no binary of the workspace: {error}"
-                    ),
-                }
-            })?;
+            let selected = host_target(project)?;
             desktop_build(&selected, release, None)
         }
         Project::Worker(_) => DesktopBuild::default(),
@@ -241,40 +250,42 @@ fn run_session(
                 let logic_root =
                     canonical_or_given(&project.config_dir.join(&project.config.logic_watch));
                 let placer = placement::Placer::new(placement::Shapes::read(&logic_root));
+                let host = host_target(&project)?;
+                let host_binary = HostBinary {
+                    package: host.package_id().clone(),
+                    name: host.name().to_owned(),
+                };
+                // `--agent` refuses a worker project, so its host's agent serves only this run:
+                // the overlay, and the outcome of each worker build, which the run reads with
+                // or without the overlay (ADR-0393 §5).
+                let (agent, build_report) = if build_overlay {
+                    overlay_session(agent, build_overlay)?
+                } else {
+                    (Session::create_unlisted().ok(), None)
+                };
                 let mut strategy = WorkerHost {
                     project,
+                    agent,
+                    build_report,
+                    outcomes: Outcomes::Unavailable,
                     profile,
                     verbose,
                     floor_env,
                     register_associations,
                     logic_root,
                     placer,
+                    statics: statics::Warned::default(),
+                    staging: None,
+                    host: None,
+                    running: None,
+                    host_binary,
+                    toolchain_libraries: std::cell::OnceCell::new(),
                 };
                 dev_loop(&mut strategy, None)?;
             }
             Project::Application { .. } => {
                 ui::success("Hot reload enabled (process restart)")?;
-                // The overlay reaches the app through its agent, so a run without `--agent`
-                // opens a session of its own, unlisted: `flui mcp` keeps finding the session
-                // a `flui run --agent` wrote. A run that cannot open one runs without the
-                // overlay.
-                let (agent, build_report) = match agent {
-                    Some(session) if build_overlay => {
-                        let reporter = start_build_reporter(&session)?;
-                        (Some(session), reporter)
-                    }
-                    None if build_overlay => match Session::create_unlisted() {
-                        Ok(session) => {
-                            let reporter = start_build_reporter(&session)?;
-                            (reporter.is_some().then_some(session), reporter)
-                        }
-                        Err(why) => {
-                            ui::warning(format!("rebuilds are not shown in the app: {why}"))?;
-                            (None, None)
-                        }
-                    },
-                    agent => (agent, None),
-                };
+                let (agent, build_report) = overlay_session(agent, build_overlay)?;
                 let mut strategy = ProcessRestart {
                     build,
                     profile,
@@ -282,6 +293,7 @@ fn run_session(
                     agent,
                     build_report,
                     register_associations,
+                    staging: None,
                     started: None,
                     toolchain_libraries: std::cell::OnceCell::new(),
                 };
@@ -299,6 +311,35 @@ fn run_session(
         )?;
     }
     Ok(())
+}
+
+/// The session a hot-reload run starts its app with, and the reporter that shows its builds
+/// over the app's windows (`build.report`, ADR-0395), unless `--no-build-overlay`.
+///
+/// The overlay reaches the app through its agent, so a run without `--agent` opens a session of
+/// its own, unlisted: `flui mcp` keeps finding the session a `flui run --agent` wrote. A run that
+/// cannot open one runs without the overlay.
+fn overlay_session(
+    agent: Option<Session>,
+    build_overlay: bool,
+) -> CliResult<(Option<Session>, Option<BuildReporter>)> {
+    Ok(match agent {
+        Some(session) if build_overlay => {
+            let reporter = start_build_reporter(&session)?;
+            (Some(session), reporter)
+        }
+        None if build_overlay => match Session::create_unlisted() {
+            Ok(session) => {
+                let reporter = start_build_reporter(&session)?;
+                (reporter.is_some().then_some(session), reporter)
+            }
+            Err(why) => {
+                ui::warning(format!("rebuilds are not shown in the app: {why}"))?;
+                (None, None)
+            }
+        },
+        agent => (agent, None),
+    })
 }
 
 /// The thread that shows the run's builds in the app `session` reaches (`build.report`), or
@@ -503,6 +544,16 @@ fn run_selection(
     root: &Path,
 ) -> crate::build::error::BuildResult<crate::build::util::cargo::CargoTarget> {
     select_unit(root, &crate::build::BuildUnit::DefaultBinary)
+}
+
+/// The binary `cargo run -p <host_package>` of a worker project would start.
+fn host_target(
+    project: &WorkerHotReloadProject,
+) -> CliResult<crate::build::util::cargo::CargoTarget> {
+    let unit = crate::build::BuildUnit::Package(project.config.host_package.clone());
+    select_unit(&project.workspace_root, &unit).map_err(|error| CliError::NotFluiProject {
+        reason: format!("`[hot_reload] host_package` names no binary of the workspace: {error}"),
+    })
 }
 
 /// The binary of `unit` in the workspace at `root`, as `flui build` selects it.
@@ -898,7 +949,7 @@ mod env {
 enum HotKey {
     /// `r`: apply the cheapest reload the strategy offers.
     Reload,
-    /// `R`: stop the app, rebuild everything, start again.
+    /// `R`: rebuild everything and start the app again from that build.
     Restart,
     /// `c`: clear the terminal.
     Clear,
@@ -936,6 +987,70 @@ enum LoopEvent {
     WatcherClosed,
 }
 
+/// What a reload came to, and why a strategy that placed its edit applied it at its tier.
+#[derive(Debug)]
+struct Reload {
+    outcome: Reloaded,
+    /// Why the strategy placed the edit where it did; `None` for a strategy that places no
+    /// edit, whose reason is what started the reload (`Cause::reason`).
+    placed: Option<ReloadReason>,
+}
+
+impl From<Reloaded> for Reload {
+    /// A reload whose reason is what started it.
+    fn from(outcome: Reloaded) -> Self {
+        Self {
+            outcome,
+            placed: None,
+        }
+    }
+}
+
+impl Reload {
+    /// `outcome`, placed for `reason`, or for what started it when the placement names none.
+    fn placed(outcome: Reloaded, reason: Option<ReloadReason>) -> Self {
+        Self {
+            outcome,
+            placed: reason,
+        }
+    }
+}
+
+/// What started a reload.
+enum Cause<'a> {
+    /// A save of these paths.
+    Saved(&'a [PathBuf]),
+    /// The author's key or a client's call.
+    Requested,
+}
+
+impl Cause<'_> {
+    /// The reason of a reload no strategy placed: the first file saved, or the request.
+    fn reason(&self) -> ReloadReason {
+        match self {
+            Self::Saved([first, ..]) => ReloadReason::Edited {
+                file: reported_path(first),
+            },
+            Self::Saved([]) | Self::Requested => ReloadReason::Requested,
+        }
+    }
+}
+
+/// `path` as a reload's reason names it: relative to the directory the run runs in, with `/`
+/// between its components, when it is under it, and as given otherwise.
+fn reported_path(path: &Path) -> String {
+    let canonical = canonical_or_given(path);
+    let root = std::env::current_dir().map(|root| root.canonicalize().unwrap_or(root));
+    match root.as_deref().map(|root| canonical.strip_prefix(root)) {
+        Ok(Ok(relative)) => relative
+            .components()
+            .map(|component| component.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/"),
+        _ => path.display().to_string(),
+    }
+}
+
 /// A hot-reload mode: how to build, spawn, and react to a change.
 ///
 /// Strategies borrow the running app through `&mut Option<AppChild>` and never
@@ -949,13 +1064,23 @@ trait ReloadStrategy {
     fn watch_paths(&self) -> Vec<(PathBuf, bool)>;
     /// Build everything and start the app into `child`. Leaves `None` when
     /// the build failed (the loop keeps watching so the user can fix and save).
-    fn build_and_spawn(&mut self, child: &mut Option<AppChild>) -> CliResult<Reloaded>;
+    fn build_and_spawn(&mut self, child: &mut Option<AppChild>) -> CliResult<Reload>;
     /// React to changed sources with the app possibly still running.
-    fn on_change(&mut self, paths: &[PathBuf], child: &mut Option<AppChild>)
-    -> CliResult<Reloaded>;
+    fn on_change(&mut self, paths: &[PathBuf], child: &mut Option<AppChild>) -> CliResult<Reload>;
     /// The cheapest reload (`r`). Defaults to a change with no paths.
-    fn reload(&mut self, child: &mut Option<AppChild>) -> CliResult<Reloaded> {
+    fn reload(&mut self, child: &mut Option<AppChild>) -> CliResult<Reload> {
         self.on_change(&[], child)
+    }
+    /// `R` and a client's restart: build, then start the app again from that build. The
+    /// default stops the app first; a strategy whose app runs from a staged copy builds first,
+    /// so a build error leaves the app running (ADR-0393 §2).
+    fn restart(&mut self, child: &mut Option<AppChild>) -> CliResult<Reload> {
+        stop_and_report(child);
+        let reloaded = self.build_and_spawn(child)?;
+        if matches!(reloaded.outcome, Reloaded::Failed(_)) {
+            ui::warning("Build failed — fix errors and save to retry")?;
+        }
+        Ok(reloaded)
     }
     /// What `r` does, for the legend.
     fn reload_label(&self) -> &'static str;
@@ -1047,15 +1172,19 @@ fn drive(
             LoopEvent::Changed(paths) => {
                 log_changed_paths(&paths);
                 ui::emit("run.change", &serde_json::json!({ "paths": paths }));
-                report_reload(strategy.on_change(&paths, child)?, started);
+                report_reload(
+                    strategy.on_change(&paths, child)?,
+                    &Cause::Saved(&paths),
+                    started,
+                );
             }
             LoopEvent::Key(HotKey::Reload) => {
                 ui::step(format!("{} (r)", strategy.reload_label()))?;
-                report_reload(strategy.reload(child)?, started);
+                report_reload(strategy.reload(child)?, &Cause::Requested, started);
             }
             LoopEvent::Key(HotKey::Restart) => {
                 ui::step("Restarting (R)...")?;
-                report_reload(restart(strategy, child)?, started);
+                report_reload(strategy.restart(child)?, &Cause::Requested, started);
             }
             LoopEvent::Asked(request) => {
                 let reloaded = match request.at_least() {
@@ -1067,10 +1196,10 @@ fn drive(
                     // restart (ADR-0393 §2).
                     Some(_) => {
                         ui::step("Restarting (asked by a client)...")?;
-                        restart(strategy, child)?
+                        strategy.restart(child)?
                     }
                 };
-                request.answer(&report_reload(reloaded, started));
+                request.answer(&report_reload(reloaded, &Cause::Requested, started));
             }
             LoopEvent::Key(HotKey::Clear) => {
                 let _ = console::Term::stderr().clear_screen();
@@ -1080,21 +1209,32 @@ fn drive(
     }
 }
 
-/// `R`: stop the app, then build and start it again.
-fn restart(strategy: &mut dyn ReloadStrategy, child: &mut Option<AppChild>) -> CliResult<Reloaded> {
-    stop_and_report(child);
-    let reloaded = strategy.build_and_spawn(child)?;
-    if matches!(reloaded, Reloaded::Failed(_)) {
-        ui::warning("Build failed — fix errors and save to retry")?;
-    }
-    Ok(reloaded)
-}
-
-/// Reports what a reload `started` at came to (`run.reload`): the report a client that asked
-/// for the reload is answered with.
-fn report_reload(outcome: Reloaded, started: Instant) -> ReloadReport {
+/// Reports what a reload `started` at came to (`run.reload`), and prints its outcome, reason and
+/// time (ADR-0393 §5): the report a client that asked for the reload is answered with.
+fn report_reload(reload: Reload, cause: &Cause<'_>, started: Instant) -> ReloadReport {
     let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let report = ReloadReport::new(outcome, elapsed_ms);
+    let reason = reload.placed.unwrap_or_else(|| cause.reason());
+    let what = match &reload.outcome {
+        Reloaded::Applied { tier, .. } => match tier {
+            ReloadTier::Reassemble => "Reassembled",
+            ReloadTier::Restart => "Restarted",
+            ReloadTier::ProcessRestart => "Process restarted",
+            _ => "Applied",
+        },
+        Reloaded::Unchanged => "Unchanged",
+        Reloaded::Failed(_) => "Build failed",
+        _ => "Reloaded",
+    };
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a reload's milliseconds are printed to a tenth of a second"
+    )]
+    let seconds = elapsed_ms as f64 / 1000.0;
+    let _ = ui::info(format!(
+        "{what} in {seconds:.1}s: {}",
+        describe_reason(&reason)
+    ));
+    let report = ReloadReport::new(reload.outcome, elapsed_ms).reason(reason);
     ui::emit("run.reload", &report);
     report
 }
@@ -1158,7 +1298,7 @@ fn print_key_legend(strategy: &dyn ReloadStrategy) -> CliResult<()> {
     ui::note(
         "Keys",
         format!(
-            "{}  {}\n{}  restart (stop, rebuild all, start)\n{}  clear screen\n{}  this help\n{}  quit (Ctrl-C also stops the app)",
+            "{}  {}\n{}  restart (rebuild all, then start again)\n{}  clear screen\n{}  this help\n{}  quit (Ctrl-C also stops the app)",
             style("r").bold(),
             strategy.reload_label().to_ascii_lowercase(),
             style("R").bold(),
@@ -1812,10 +1952,10 @@ impl ReloadStrategy for BrowserSession {
         ]
     }
 
-    fn build_and_spawn(&mut self, _child: &mut Option<AppChild>) -> CliResult<Reloaded> {
+    fn build_and_spawn(&mut self, _child: &mut Option<AppChild>) -> CliResult<Reload> {
         self.built = self.build()?;
         if !self.built {
-            return Ok(self.reloaded());
+            return Ok(Reload::from(self.reloaded()));
         }
         if let Some(server) = &self.server {
             server.reload();
@@ -1829,7 +1969,7 @@ impl ReloadStrategy for BrowserSession {
                 let url = server.url();
                 self.drive(&url)?;
             }
-            return Ok(self.reloaded());
+            return Ok(Reload::from(self.reloaded()));
         }
         let server = DevServer::start(
             self.output_dir(),
@@ -1851,14 +1991,10 @@ impl ReloadStrategy for BrowserSession {
         } else {
             ui::info(format!("Open {url} in {}", self.browser.name))?;
         }
-        Ok(self.reloaded())
+        Ok(Reload::from(self.reloaded()))
     }
 
-    fn on_change(
-        &mut self,
-        _paths: &[PathBuf],
-        child: &mut Option<AppChild>,
-    ) -> CliResult<Reloaded> {
+    fn on_change(&mut self, _paths: &[PathBuf], child: &mut Option<AppChild>) -> CliResult<Reload> {
         ui::step("Rebuilding...")?;
         let reloaded = self.build_and_spawn(child)?;
         if !self.built {
@@ -2172,7 +2308,7 @@ impl ReloadStrategy for AndroidSession {
 
     /// A build that failed reports no errors: this run does not read cargo's messages for the
     /// Android target.
-    fn build_and_spawn(&mut self, child: &mut Option<AppChild>) -> CliResult<Reloaded> {
+    fn build_and_spawn(&mut self, child: &mut Option<AppChild>) -> CliResult<Reload> {
         let Some(apk) = self.build()? else {
             if !self.hot_reload {
                 return Err(CliError::BuildFailed {
@@ -2180,17 +2316,13 @@ impl ReloadStrategy for AndroidSession {
                     details: "native compilation or APK packaging failed".into(),
                 });
             }
-            return Ok(Reloaded::Failed(Diagnostics::new()));
+            return Ok(Reload::from(Reloaded::Failed(Diagnostics::new())));
         };
         *child = Some(self.install_and_start(&apk)?);
-        Ok(Reloaded::applied(ReloadTier::ProcessRestart))
+        Ok(Reload::from(Reloaded::applied(ReloadTier::ProcessRestart)))
     }
 
-    fn on_change(
-        &mut self,
-        _paths: &[PathBuf],
-        child: &mut Option<AppChild>,
-    ) -> CliResult<Reloaded> {
+    fn on_change(&mut self, _paths: &[PathBuf], child: &mut Option<AppChild>) -> CliResult<Reload> {
         stop_and_report(child);
         ui::step("Rebuilding...")?;
         let reloaded = self.build_and_spawn(child)?;
@@ -2221,10 +2353,19 @@ struct WorkerHotReloadProject {
 /// Keep the host alive, rebuild the worker `cdylib` on save.
 struct WorkerHost {
     project: WorkerHotReloadProject,
+    /// The session the host is started with (its endpoint and token), unlisted: the build
+    /// overlay reaches the host through its agent. `None` with `--no-build-overlay`, or when it
+    /// could not open.
+    agent: Option<Session>,
+    /// Shows each rebuild over the running host's windows (`build.report`), connected to its
+    /// agent as an observer. `None` without a session, or when it could not start.
+    build_report: Option<BuildReporter>,
+    /// What the running host did with each worker build, from its agent.
+    outcomes: Outcomes,
     profile: Option<String>,
     verbose: bool,
-    /// The application's floors (ADR-0244 §10), for both cargo invocations:
-    /// the same values keep the build script from rerunning between them.
+    /// The application's floors (ADR-0244 §10), for the build and for the host it starts, as
+    /// `cargo run` passed them on.
     floor_env: Vec<(&'static str, String)>,
     /// `--register-associations`: the host registers its URL schemes and file
     /// types with Windows.
@@ -2234,6 +2375,40 @@ struct WorkerHost {
     logic_root: PathBuf,
     /// Places each edit and mints the version of each staged build.
     placer: placement::Placer,
+    /// The worker crate's statics the run has warned of (ADR-0394 §5).
+    statics: statics::Warned,
+    /// This run's staging directory, which the first build opens.
+    staging: Option<staged::Staging>,
+    /// The host the last build that succeeded wrote, staged.
+    host: Option<HostBuild>,
+    /// The copy the host started last runs from, which a build keeps while that host may run.
+    running: Option<staged::StagedExecutable>,
+    /// The host's binary, which `cargo run -p <host_package>` would start.
+    host_binary: HostBinary,
+    /// Where the toolchain keeps the target's own dynamic libraries, read once.
+    toolchain_libraries: std::cell::OnceCell<Option<PathBuf>>,
+}
+
+/// Whether `flui run` hears what the running host did with each worker build (ADR-0393 §5).
+enum Outcomes {
+    /// The running host's `reload` events, from its start.
+    Watching(OutcomeWatch),
+    /// No host runs yet, the run has no session, or the host's agent did not answer: its builds
+    /// are taken as handed.
+    Unavailable,
+}
+
+/// A binary of a package: its id and the target's name.
+#[derive(Debug, Clone)]
+struct HostBinary {
+    package: cargo_metadata::PackageId,
+    name: String,
+}
+
+/// The host executable a worker host's build wrote, and the copy it runs from.
+struct HostBuild {
+    built: launch::BuiltExecutable,
+    staged: staged::StagedExecutable,
 }
 
 impl WorkerHost {
@@ -2271,25 +2446,44 @@ impl WorkerHost {
             })
     }
 
-    /// Build worker + host in ONE invocation — see `run_cargo_build_packages`.
-    fn build_both(&self) -> bool {
+    /// Build worker + host in ONE invocation — see `run_cargo_build_packages` — and stage the
+    /// host's executable for the next host to run from; a build that failed answers its
+    /// compiler errors, and one whose host could not be staged answers none, having said why.
+    /// The build is reported done once its host is staged.
+    fn build_both(&mut self) -> Result<(), Diagnostics> {
+        let feature_args = self.host_feature_args();
+        let config = &self.project.config;
+        let host_binary = &self.host_binary;
+        let staging = &mut self.staging;
+        let mut outcome = Err(Diagnostics::new());
         timed_build(|| {
-            run_cargo_build_packages(
-                &[
-                    &self.project.config.worker_package,
-                    &self.project.config.host_package,
-                ],
+            outcome = run_cargo_build_packages(
+                &[&config.worker_package, &config.host_package],
+                launch::Executable::Target {
+                    package: &host_binary.package,
+                    name: &host_binary.name,
+                },
                 self.profile.as_deref(),
                 self.verbose,
                 &self.floor_env,
-                &self.host_feature_args(),
+                &feature_args,
             )
-        })
+            .and_then(|built| stage_host(staging, built, &config.host_package));
+            outcome.is_ok()
+        });
+        let host = outcome?;
+        // A host the build left running keeps its copy; the copies of the builds between go.
+        if let Some(staging) = &self.staging {
+            let running = self.running.iter();
+            staging.remove_others(&running.chain([&host.staged]).collect::<Vec<_>>());
+        }
+        self.host = Some(host);
+        Ok(())
     }
 
     /// Stage the freshly built worker, placed as `placed`, and point the
-    /// sidecar at it with the version the placement mints.
-    fn publish(&mut self, placed: placement::Placed) -> CliResult<PathBuf> {
+    /// sidecar at it with the version the placement mints, which it returns with the staged path.
+    fn publish(&mut self, placed: placement::Placed) -> CliResult<(PathBuf, placement::Version)> {
         let canonical = self.worker_path()?;
         let staged = stage_worker_artifact(&canonical, &canonical, true)?;
         let version = self
@@ -2299,7 +2493,17 @@ impl WorkerHost {
                 details: exhausted.to_string(),
             })?;
         publish_worker_plugin(&canonical, &staged, version)?;
-        Ok(staged)
+        Ok((staged, version))
+    }
+
+    /// Warns of each static of the worker crate that `sources`, as read before the build that
+    /// succeeded, declare and the run has not warned of (ADR-0394 §5).
+    fn warn_statics(&mut self, sources: &placement::Shapes) -> CliResult<()> {
+        let found = self.statics.new_in(sources);
+        if let Some(warning) = statics::warning(&found, reported_path) {
+            ui::warning(warning)?;
+        }
+        Ok(())
     }
 
     /// The worker crate's sources as they are now, read before a build so
@@ -2342,17 +2546,6 @@ impl WorkerHost {
             .collect()
     }
 
-    /// Whether the build of the edit to `paths` may relink the host: an edit
-    /// outside the worker crate does, and so may any edit of a host built
-    /// without a `reload_feature`, whose build may link the worker crate too.
-    /// A host built with it links no copy of the worker crate.
-    fn relinks_host(&self, paths: &[PathBuf]) -> bool {
-        self.project.config.reload_feature.is_none()
-            || paths
-                .iter()
-                .any(|path| !canonical_or_given(path).starts_with(&self.logic_root))
-    }
-
     /// The files the worker's last build read, from the dependency
     /// information cargo writes beside it; empty when there is none yet.
     fn read_by_worker_build(&self) -> std::collections::BTreeSet<PathBuf> {
@@ -2369,16 +2562,48 @@ impl WorkerHost {
         )
     }
 
-    fn spawn_host(&self, staged: &Path) -> CliResult<AppChild> {
-        spawn_host_package(
-            &self.project.config.host_package,
-            staged,
-            self.profile.as_deref(),
-            self.verbose,
-            &self.floor_env,
-            &self.host_feature_args(),
-            self.register_associations,
-        )
+    /// Starts the host the last build staged, on the worker at `worker_plugin`, with the library
+    /// path `cargo run` sets (`launch::command`); the older hosts' copies go, since their processes
+    /// have stopped. The host is given the run's session, whose endpoint the stopped host may
+    /// have left behind.
+    fn spawn_host(&mut self, worker_plugin: &Path) -> CliResult<AppChild> {
+        let host = self.host.as_ref().ok_or_else(|| CliError::RunFailed {
+            details: "no host was built to start".to_owned(),
+        })?;
+        let toolchain = self
+            .toolchain_libraries
+            .get_or_init(launch::toolchain_libraries)
+            .as_deref();
+        let mut cmd = launch::command(&host.staged.path, &host.built, toolchain);
+        cmd.envs(self.floor_env.iter().map(|(name, value)| (*name, value)));
+        if let Some(session) = &self.agent {
+            session.clear_endpoint();
+            session.apply(&mut cmd);
+        }
+        with_registration(&mut cmd, self.register_associations);
+        with_asset_root(
+            &mut cmd,
+            &std::env::current_dir().context("failed to resolve application directory")?,
+        );
+        cmd.env(env::WORKER_PLUGIN, worker_plugin);
+        cmd.env(env::HOT_RELOAD, "1");
+        let spawned = spawn_child(cmd, "Failed to spawn host application")?;
+        // The new host's agent is watched from its start, and the earlier host's watch goes.
+        self.outcomes = match &self.agent {
+            Some(session) => match OutcomeWatch::start(session.credentials().clone()) {
+                Ok(watch) => Outcomes::Watching(watch),
+                Err(why) => {
+                    ui::warning(format!("the host's reload outcomes are not watched: {why}"))?;
+                    Outcomes::Unavailable
+                }
+            },
+            None => Outcomes::Unavailable,
+        };
+        if let Some(staging) = &self.staging {
+            staging.remove_others(&[&host.staged]);
+        }
+        self.running = Some(host.staged.clone());
+        Ok(spawned)
     }
 }
 
@@ -2396,29 +2621,42 @@ impl ReloadStrategy for WorkerHost {
         paths
     }
 
-    /// A build that failed reports no errors: this run does not read cargo's messages for a
-    /// worker and its host.
-    fn build_and_spawn(&mut self, child: &mut Option<AppChild>) -> CliResult<Reloaded> {
+    fn build_and_spawn(&mut self, child: &mut Option<AppChild>) -> CliResult<Reload> {
         let sources = self.sources();
-        if !self.build_both() {
-            return Ok(Reloaded::Failed(Diagnostics::new()));
+        if let Err(errors) = self.build_both() {
+            return Ok(Reload::from(Reloaded::Failed(errors)));
         }
+        self.warn_statics(&sources)?;
         let placed = self.place(sources, &[], Some(placement::Tier::ProcessRestart));
-        self.start_host(placed, child)
+        let reason = placed_reason(&placed.placement, &[]);
+        self.start_host(placed, reason, child)
     }
 
-    fn on_change(
-        &mut self,
-        paths: &[PathBuf],
-        child: &mut Option<AppChild>,
-    ) -> CliResult<Reloaded> {
-        // Windows cannot rewrite the running host's executable, which the
-        // build may relink (`relinks_host`): that host stops first. Elsewhere
-        // the old host runs until the build succeeds, so a build error leaves
-        // its window on screen.
-        if cfg!(windows) && self.relinks_host(paths) {
-            stop_and_report(child);
+    /// `R`: build beside the running host, and replace it with a fresh host on the build once it
+    /// succeeded; a build error leaves the host running.
+    fn restart(&mut self, child: &mut Option<AppChild>) -> CliResult<Reload> {
+        let sources = self.sources();
+        if let Err(errors) = self.build_shown() {
+            reap_exited(child);
+            if child.is_some() {
+                ui::warning(
+                    "Build failed — the host keeps running (fix errors and save to retry)",
+                )?;
+            } else {
+                ui::warning("Build failed — fix errors and save to retry")?;
+            }
+            return Ok(Reload::from(Reloaded::Failed(errors)));
         }
+        self.warn_statics(&sources)?;
+        let placed = self.place(sources, &[], Some(placement::Tier::ProcessRestart));
+        let reason = placed_reason(&placed.placement, &[]);
+        stop_and_report(child);
+        self.start_host(placed, reason, child)
+    }
+
+    fn on_change(&mut self, paths: &[PathBuf], child: &mut Option<AppChild>) -> CliResult<Reload> {
+        // The old host runs until the build succeeds, so a build error leaves its window on
+        // screen: it runs from a staged copy, which the build never writes.
         ui::step("Rebuilding worker...")?;
         // Rebuild the worker TOGETHER with the host, in the normal target dir:
         // building the worker alone gave it a different compiled instance of
@@ -2427,42 +2665,72 @@ impl ReloadStrategy for WorkerHost {
         // The sources are read before the build: an edit saved while it runs
         // is then placed with the build after it, never staged as this one's.
         let sources = self.sources();
-        if !self.build_both() {
-            // The sources are compared whole by the build that next
-            // succeeds; the other files this edit changed are held for it.
+        if let Err(errors) = self.build_shown() {
+            // The failure is reported with the edit it built, placed as the build that next
+            // succeeds will place it; that build compares the sources whole, and the other
+            // files this edit changed are held for it.
+            let reason = placed_reason(&self.place(sources, paths, None).placement, paths);
             let changes = self.changes(paths);
             self.placer.hold(changes);
             ui::warning("Build failed — fix errors and save to retry")?;
-            return Ok(Reloaded::Failed(Diagnostics::new()));
+            return Ok(Reload::placed(Reloaded::Failed(errors), reason));
         }
+        self.warn_statics(&sources)?;
         let placed = self.place(sources, paths, None);
+        let reason = placed_reason(&placed.placement, paths);
         if placed.placement.tier > placement::Tier::Reassemble {
             // The worker cannot restart in the process: its `State` types are
             // linked into the host, so a changed shape replaces the process.
-            ui::step(format!(
-                "{} — restarting the host",
-                describe_placement(&placed.placement)
-            ))?;
+            ui::step("The edit cannot reload in the running host — restarting it")?;
             stop_and_report(child);
-            return self.start_host(placed, child);
+            return self.start_host(placed, reason, child);
         }
         // A host that exited while the worker built is reported as that exit,
         // and one that cannot be polled is stopped, so a successor never runs
         // beside it.
         let host_alive = matches!(child.as_mut().map(|host| host.try_wait()), Some(Ok(None)));
         if host_alive {
-            self.publish(placed)?;
-            // The host's artifact watcher wakes it for the new worker: the build is handed to
-            // the running host, which reports nothing back yet (ADR-0393 §3).
-            ui::success("Worker rebuilt — the running host is reloading it")?;
-            return Ok(Reloaded::applied(ReloadTier::Reassemble));
+            // Subscribed before the build is published: a subscription hears only later
+            // outcomes.
+            let watched = self.outcomes_watched();
+            let (staged, version) = self.publish(placed)?;
+            // The host's artifact watcher wakes it for the new worker, and its agent says what
+            // the host did with it (ADR-0393 §5).
+            if !watched {
+                ui::success("Worker rebuilt — the running host is reloading it")?;
+                return Ok(Reload::placed(
+                    Reloaded::applied(ReloadTier::Reassemble),
+                    reason,
+                ));
+            }
+            ui::step("Worker rebuilt — waiting for the running host to reload it")?;
+            let tier = match self.settle(version) {
+                Settled::Applied(tier) => {
+                    ui::success("The running host reloaded the worker")?;
+                    tier
+                }
+                Settled::RestartProcess(why) => {
+                    ui::warning(format!(
+                        "The host did not reload the worker: {why} — restarting it"
+                    ))?;
+                    stop_and_report(child);
+                    let host = self.spawn_host(&staged)?;
+                    announce_started(&host, "Host restarted");
+                    *child = Some(host);
+                    ReloadTier::ProcessRestart
+                }
+            };
+            return Ok(Reload::placed(Reloaded::applied(tier), reason));
         }
         stop_and_report(child);
-        let staged = self.publish(placed)?;
+        let (staged, _) = self.publish(placed)?;
         let host = self.spawn_host(&staged)?;
         announce_started(&host, "Host restarted");
         *child = Some(host);
-        Ok(Reloaded::applied(ReloadTier::ProcessRestart))
+        Ok(Reload::placed(
+            Reloaded::applied(ReloadTier::ProcessRestart),
+            Some(ReloadReason::NotRunning),
+        ))
     }
 
     fn reload_label(&self) -> &'static str {
@@ -2471,13 +2739,75 @@ impl ReloadStrategy for WorkerHost {
 }
 
 impl WorkerHost {
-    /// Publish the worker built for `placed` and start a host on it.
+    /// [`Self::build_both`] beside a running host, shown over its windows: that it runs, then
+    /// how it ended ([`build_report::finished`]).
+    fn build_shown(&mut self) -> Result<(), Diagnostics> {
+        self.show(BuildState::Building);
+        let built = self.build_both();
+        self.show(build_report::finished(&built));
+        built
+    }
+
+    /// Show `state` over the running host's windows, unless `--no-build-overlay`.
+    fn show(&self, state: BuildState) {
+        if let Some(reporter) = &self.build_report {
+            reporter.report(state);
+        }
+    }
+
+    /// Whether the running host's outcomes are watched for the next build, waiting up to
+    /// [`SUBSCRIBE_WAIT`] for a host that is still starting. A host still connecting then is
+    /// said so and its build taken as handed; one whose watch ended (a build without the agent,
+    /// a refused subscription) is said so once, and its builds are taken as handed.
+    fn outcomes_watched(&mut self) -> bool {
+        let Outcomes::Watching(watch) = &mut self.outcomes else {
+            return false;
+        };
+        match watch.subscribed(Instant::now() + SUBSCRIBE_WAIT) {
+            Ok(true) => true,
+            Ok(false) => {
+                let _ = ui::warning(
+                    "the host's agent does not answer yet; this worker build is taken as loaded",
+                );
+                false
+            }
+            Err(why) => {
+                let _ = ui::warning(format!(
+                    "the host reports no reload outcome ({why}); a worker build it fails to \
+                     load is not restarted"
+                ));
+                self.outcomes = Outcomes::Unavailable;
+                false
+            }
+        }
+    }
+
+    /// What the running host did with the build at `version`, waiting up to
+    /// [`OUTCOME_DEADLINE`] for it. A watch that ended meanwhile (the host exited, its agent
+    /// went) restarts the process.
+    fn settle(&mut self, version: placement::Version) -> Settled {
+        let Outcomes::Watching(watch) = &mut self.outcomes else {
+            return Settled::RestartProcess("the host's outcomes are not watched".to_owned());
+        };
+        let revision =
+            NonZeroU64::new(version.revision).expect("BUG: the placer mints revisions from 1");
+        match watch.wait_for(revision, Instant::now() + OUTCOME_DEADLINE) {
+            Ok(answer) => Settled::of(answer.as_ref()),
+            Err(why) => {
+                self.outcomes = Outcomes::Unavailable;
+                Settled::RestartProcess(format!("its agent's connection ended ({why})"))
+            }
+        }
+    }
+
+    /// Publish the worker built for `placed` and start a host on it, for `reason`.
     fn start_host(
         &mut self,
         placed: placement::Placed,
+        reason: Option<ReloadReason>,
         child: &mut Option<AppChild>,
-    ) -> CliResult<Reloaded> {
-        let staged = self.publish(placed)?;
+    ) -> CliResult<Reload> {
+        let (staged, _) = self.publish(placed)?;
         let host = self.spawn_host(&staged)?;
         ui::emit(
             "run.app.start",
@@ -2489,7 +2819,10 @@ impl WorkerHost {
             style(staged.display()).dim()
         ))?;
         *child = Some(host);
-        Ok(Reloaded::applied(ReloadTier::ProcessRestart))
+        Ok(Reload::placed(
+            Reloaded::applied(ReloadTier::ProcessRestart),
+            reason,
+        ))
     }
 }
 
@@ -2537,22 +2870,50 @@ fn dep_info_paths(dep_info: &str) -> impl Iterator<Item = PathBuf> + '_ {
     })
 }
 
-/// The tool's reason for a placement, as the run prints it.
-fn describe_placement(placement: &placement::Placement) -> String {
+/// `reason` as `flui run` prints it.
+fn describe_reason(reason: &ReloadReason) -> String {
+    match reason {
+        ReloadReason::Bodies { file } => format!("only function bodies changed ({file})"),
+        ReloadReason::Shape { file, item } => format!("the shape of `{item}` changed in {file}"),
+        ReloadReason::Source { file } => format!("{file} was added or removed"),
+        ReloadReason::Unplaced { file } => format!("{file} changed and is not placed by its shape"),
+        ReloadReason::Dependency { file } => format!("{file} is a dependency of the reloaded code"),
+        ReloadReason::Edited { file } => format!("{file} changed"),
+        ReloadReason::NotRunning => "the app was not running, so a new process started".to_owned(),
+        ReloadReason::Requested => "asked for".to_owned(),
+        _ => "for a reason this build does not know".to_owned(),
+    }
+}
+
+/// The reason of `placement`, for an edit that saved `paths`: `None` when it names none, a
+/// placement of function bodies whose save named no Rust source (a file the build does not
+/// read, or `r` with nothing saved), which is then reported by what started it.
+fn placed_reason(placement: &placement::Placement, paths: &[PathBuf]) -> Option<ReloadReason> {
     use placement::Reason;
 
-    match &placement.reason {
-        Reason::Bodies => "Only function bodies changed".to_owned(),
-        Reason::Shape { file, item } => {
-            format!("The shape of `{item}` changed in {}", file.display())
-        }
-        Reason::File { file } => format!("{} was added or removed", file.display()),
-        Reason::Unplaced { file } => {
-            format!("{} changed and is not placed by its shape", file.display())
-        }
-        Reason::Dependency { file } => format!("{} is a dependency of the worker", file.display()),
-        Reason::Requested => "A restart was asked for".to_owned(),
-    }
+    Some(match &placement.reason {
+        Reason::Bodies => ReloadReason::Bodies {
+            file: reported_path(
+                paths
+                    .iter()
+                    .find(|path| path.extension().is_some_and(|extension| extension == "rs"))?,
+            ),
+        },
+        Reason::Shape { file, item } => ReloadReason::Shape {
+            file: reported_path(file),
+            item: item.clone(),
+        },
+        Reason::File { file } => ReloadReason::Source {
+            file: reported_path(file),
+        },
+        Reason::Unplaced { file } => ReloadReason::Unplaced {
+            file: reported_path(file),
+        },
+        Reason::Dependency { file } => ReloadReason::Dependency {
+            file: reported_path(file),
+        },
+        Reason::Requested => ReloadReason::Requested,
+    })
 }
 
 /// Infix marking a staged (versioned) worker artifact, mirroring
@@ -2758,36 +3119,41 @@ fn worker_plugin_manifest_path(canonical: &Path) -> PathBuf {
     )
 }
 
-fn spawn_host_package(
-    package: &str,
-    worker_plugin: &Path,
-    profile: Option<&str>,
-    verbose: bool,
-    floor_env: &[(&'static str, String)],
-    feature_args: &[String],
-    register_associations: bool,
-) -> CliResult<AppChild> {
-    let mut cmd = Command::new("cargo");
-    cmd.args(["run", "-p", package]);
-    cmd.args(feature_args);
-    cmd.envs(floor_env.iter().map(|(name, value)| (*name, value)));
-    with_registration(&mut cmd, register_associations);
-    with_asset_root(
-        &mut cmd,
-        &std::env::current_dir().context("failed to resolve application directory")?,
-    );
-
-    if let Some(prof) = profile {
-        cmd.args(["--profile", prof]);
+/// Stages `built`, the host executable a worker build selected, in `staging`, which the first
+/// build opens under the profile's output and the run keeps; a build that selected none, or a
+/// copy that cannot be made, is refused with no compiler errors, having said why.
+fn stage_host(
+    staging: &mut Option<staged::Staging>,
+    built: Option<launch::BuiltExecutable>,
+    host_package: &str,
+) -> Result<HostBuild, Diagnostics> {
+    let refused = |why: String| {
+        let _ = ui::error(why);
+        Diagnostics::new()
+    };
+    let built = built.ok_or_else(|| {
+        refused(format!(
+            "cargo build reported no binary of `{host_package}` to start"
+        ))
+    })?;
+    if staging.is_none() {
+        let output = launch::profile_output(&built.path).unwrap_or_else(|| Path::new("."));
+        *staging = Some(staged::Staging::open(output).map_err(|error| {
+            refused(format!(
+                "failed to open the host's staging directory: {error}"
+            ))
+        })?);
     }
-
-    if verbose {
-        cmd.arg("--verbose");
-    }
-
-    cmd.env(env::WORKER_PLUGIN, worker_plugin);
-    cmd.env(env::HOT_RELOAD, "1");
-    spawn_child(cmd, "Failed to spawn host application")
+    let staging = staging
+        .as_ref()
+        .expect("BUG: the staging directory is opened above");
+    let staged = staging.stage(&built.path).map_err(|error| {
+        refused(format!(
+            "failed to stage {} for the host to run: {error}",
+            built.path.display()
+        ))
+    })?;
+    Ok(HostBuild { built, staged })
 }
 
 /// Build one or more packages in a **single** cargo invocation.
@@ -2811,16 +3177,16 @@ fn spawn_host_package(
 /// separately. Passing every `-p` flag to one `cargo build` makes cargo unify
 /// once, so both binaries link one instance and the `TypeId`s agree.
 ///
-/// `feature_args` are the host's feature flags (`WorkerHost::host_feature_args`);
-/// `spawn_host_package` passes the same ones, so `cargo run` finds the host built
-/// and does not rebuild it with another feature set.
+/// `feature_args` are the host's feature flags (`WorkerHost::host_feature_args`), and
+/// `executable` names, among the binaries the build wrote, the one `spawn_host` starts.
 fn run_cargo_build_packages(
     packages: &[&str],
+    executable: launch::Executable<'_>,
     profile: Option<&str>,
     verbose: bool,
     floor_env: &[(&'static str, String)],
     feature_args: &[String],
-) -> bool {
+) -> Result<Option<launch::BuiltExecutable>, Diagnostics> {
     let mut cmd = Command::new("cargo");
     cmd.arg("build");
     cmd.envs(floor_env.iter().map(|(name, value)| (*name, value)));
@@ -2837,13 +3203,7 @@ fn run_cargo_build_packages(
         cmd.arg("--verbose");
     }
 
-    match cmd.status() {
-        Ok(status) => status.success(),
-        Err(e) => {
-            let _ = crate::ui::error(format!("failed to run cargo build for {packages:?}: {e}"));
-            false
-        }
-    }
+    launch::build(cmd, executable)
 }
 
 /// Where `cargo build` in `workspace_root` leaves the worker library: the
@@ -3268,6 +3628,9 @@ mod tests {
     #[test]
     fn worker_host_builds_the_reload_feature_it_is_told() {
         let host = |reload_feature: Option<&str>| super::WorkerHost {
+            agent: None,
+            build_report: None,
+            outcomes: super::Outcomes::Unavailable,
             project: super::WorkerHotReloadProject {
                 config: crate::config::HotReloadConfig {
                     host_package: "app-host".to_owned(),
@@ -3286,6 +3649,17 @@ mod tests {
             register_associations: false,
             logic_root: std::path::PathBuf::from("."),
             placer: super::placement::Placer::new(super::placement::Shapes::default()),
+            statics: super::statics::Warned::default(),
+            staging: None,
+            host: None,
+            running: None,
+            host_binary: super::HostBinary {
+                package: cargo_metadata::PackageId {
+                    repr: "path+file:///app/host#0.1.0".to_owned(),
+                },
+                name: "host".to_owned(),
+            },
+            toolchain_libraries: std::cell::OnceCell::new(),
         };
         assert_eq!(
             host(Some("reload")).host_feature_args(),
@@ -3314,7 +3688,10 @@ mod tests {
         let source = logic.join("lib.rs");
         std::fs::write(&source, LOGIC).expect("the worker's source");
         let logic_root = super::canonical_or_given(&logic);
-        let mut host = super::WorkerHost {
+        let host = super::WorkerHost {
+            agent: None,
+            build_report: None,
+            outcomes: super::Outcomes::Unavailable,
             project: super::WorkerHotReloadProject {
                 config: crate::config::HotReloadConfig {
                     host_package: "app-host".to_owned(),
@@ -3332,6 +3709,17 @@ mod tests {
             floor_env: Vec::new(),
             register_associations: false,
             placer: Placer::new(Shapes::read(&logic_root)),
+            statics: super::statics::Warned::default(),
+            staging: None,
+            host: None,
+            running: None,
+            host_binary: super::HostBinary {
+                package: cargo_metadata::PackageId {
+                    repr: "path+file:///app/host#0.1.0".to_owned(),
+                },
+                name: "host".to_owned(),
+            },
+            toolchain_libraries: std::cell::OnceCell::new(),
             logic_root,
         };
         let tier_after = |text: &str, path: &std::path::Path| {
@@ -3362,14 +3750,108 @@ mod tests {
             Tier::Reassemble,
             "a file the build did not read"
         );
+    }
 
-        // On Windows a build the edit may relink stops the host first: any
-        // edit of a host built without a reload feature, which may link the
-        // worker crate, and with one only an edit outside the worker crate.
-        assert!(host.relinks_host(std::slice::from_ref(&source)));
-        host.project.config.reload_feature = Some("reload".to_owned());
-        assert!(!host.relinks_host(std::slice::from_ref(&source)));
-        assert!(host.relinks_host(&[types.join("lib.rs")]));
+    /// A reload's reason names what its placement found, a file by its path relative to the run
+    /// with `/` between its components, and a reload its placement names nothing for by what
+    /// started it: a save by its first file, a key or a call as asked for. A placement of bodies
+    /// names the first Rust source the save named, and none for a save of no source. Fails if a
+    /// placement's reason is mapped to another kind, a body-only edit names a file that is not a
+    /// source, or the loop reports the cause over the placement.
+    #[test]
+    fn a_reload_is_reported_by_its_placement_or_its_cause() {
+        use super::placement::{Placement, Reason, Tier};
+        use super::{Cause, Reload, ReloadReason, Reloaded, placed_reason, report_reload};
+
+        let here = std::env::current_dir().expect("the run's directory");
+        let manifest = here.join("Cargo.toml");
+        let source = here.join("src").join("main.rs");
+        let notes = here.join("README.md");
+        let at = |reason: Reason| Placement {
+            tier: Tier::Restart,
+            reason,
+        };
+        let file = |name: &str| name.to_owned();
+        let rows = [
+            (
+                at(Reason::Bodies),
+                vec![notes.clone(), source.clone()],
+                Some(ReloadReason::Bodies {
+                    file: file("src/main.rs"),
+                }),
+            ),
+            (at(Reason::Bodies), vec![notes.clone()], None),
+            (at(Reason::Bodies), vec![], None),
+            (
+                at(Reason::Shape {
+                    file: source.clone(),
+                    item: "struct Counter".to_owned(),
+                }),
+                vec![],
+                Some(ReloadReason::Shape {
+                    file: file("src/main.rs"),
+                    item: "struct Counter".to_owned(),
+                }),
+            ),
+            (
+                at(Reason::File { file: source }),
+                vec![],
+                Some(ReloadReason::Source {
+                    file: file("src/main.rs"),
+                }),
+            ),
+            (
+                at(Reason::Unplaced { file: notes }),
+                vec![],
+                Some(ReloadReason::Unplaced {
+                    file: file("README.md"),
+                }),
+            ),
+            (
+                at(Reason::Dependency {
+                    file: manifest.clone(),
+                }),
+                vec![],
+                Some(ReloadReason::Dependency {
+                    file: file("Cargo.toml"),
+                }),
+            ),
+            (at(Reason::Requested), vec![], Some(ReloadReason::Requested)),
+        ];
+        for (placement, saved, expected) in rows {
+            assert_eq!(placed_reason(&placement, &saved), expected, "{placement:?}");
+        }
+
+        let outside = std::path::Path::new("/elsewhere/Cargo.toml").to_path_buf();
+        assert_eq!(
+            Cause::Saved(std::slice::from_ref(&outside)).reason(),
+            ReloadReason::Edited {
+                file: outside.display().to_string()
+            },
+            "a file outside the run keeps its path"
+        );
+        assert_eq!(Cause::Requested.reason(), ReloadReason::Requested);
+
+        let saved = [manifest];
+        let started = std::time::Instant::now();
+        let placed = Reload::placed(Reloaded::Unchanged, Some(ReloadReason::NotRunning));
+        assert_eq!(
+            report_reload(placed, &Cause::Saved(&saved), started).reason,
+            Some(ReloadReason::NotRunning),
+            "the placement's reason is the report's"
+        );
+        assert_eq!(
+            report_reload(
+                Reload::from(Reloaded::Unchanged),
+                &Cause::Saved(&saved),
+                started
+            )
+            .reason,
+            Some(ReloadReason::Edited {
+                file: file("Cargo.toml")
+            }),
+            "a reload nothing placed is reported by its cause"
+        );
     }
 
     /// Cargo's dependency information names each file once per line, with a
@@ -3406,7 +3888,15 @@ mod tests {
         if let Some(root) = std::env::var_os(WORKER_FIXTURE) {
             let root = std::path::PathBuf::from(root);
             assert!(
-                super::run_cargo_build_packages(&["worker"], Some("dev"), false, &[], &[]),
+                super::run_cargo_build_packages(
+                    &["worker"],
+                    super::launch::Executable::Selected,
+                    Some("dev"),
+                    false,
+                    &[],
+                    &[]
+                )
+                .is_ok(),
                 "cargo build of the fixture failed"
             );
             let path = super::worker_dylib_path(&root, "worker", Some("dev")).expect("worker path");
