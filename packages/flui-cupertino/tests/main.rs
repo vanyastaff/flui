@@ -43,10 +43,6 @@ mod page_scaffold;
 #[path = "route.rs"]
 mod route;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "tab_scaffold.rs"]
 mod tab_scaffold;
 
