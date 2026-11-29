@@ -70,8 +70,9 @@
   `invalid_argument`) and nothing of it plays; each gesture starts with nothing held, so a pointer
   that goes down before a move of its own in a sequence built by hand is refused too.
   `Tester::measure` measures the steps it runs with
-  `flui_testing::perf::measure`, and counts each frame as the widget harness's `pump_report`
-  does. It returns a `Cost`, which the facade exports as `flui::testing::Cost`.
+  `flui_testing::perf::measure`, and counts each frame's work as the widget harness's `pump_report`
+  does, none of the tester's own steps: its journal and frame reports allocate nothing inside the
+  window. It returns a `Cost`, which the facade exports as `flui::testing::Cost`.
 - `flui_runtime::input_lowering`: `host_input(sequence, start)` lowers an `ActionSequence` into
   `TimedHostInput` rows of `HostInput` with the lowering the development agent's injection plays:
   each input as `HostInput::Platform` at its instant, a `HostInput::Frame` at the end of each
@@ -88,6 +89,9 @@
 - `flui_testing::fixture::Constrain` (`flui::testing::fixture`), a view a test writes around what
   it lays out so its child gets the box constraints it names (`Constrain::tight(size)`,
   `Constrain::loose(size)`, `Constrain::new(constraints)`), even past the window's.
+- `BuildOwner::last_frame_build_report_into` (`flui-view`) writes the last frame's
+  `FrameBuildReport` over a caller's report, reusing its storage, so a harness that reads every
+  frame asks nothing of the heap for it.
 - `HeadlessWindow::with_scale_factor` opens a headless window at a scale factor, its surface at
   the logical size at that scale.
 - `flui_testing::scenarios!` (`flui::testing::scenarios!`; ADR-0400 §1) lists a crate's scenarios

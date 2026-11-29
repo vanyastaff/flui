@@ -1,6 +1,6 @@
 # testing-platform: задачи
 
-- **Статус:** утверждено владельцем 2026-11-24. Сделано: ADR-0400, эта спека, TP1, TP2; TP3 — ядро (на `main`, #3189), шаблоны `flui-cli` и часть перехода (`facade_smoke`, `dialogs`, `self_rescheduling_local_post_frame`, книга, `agent_workflow` без чтений дерева рендера); TP4 — первый срез (`Frame` и типизированные чтения, `Gesture` и `perform`, `Headless<Unobserved>` и `measure`, понижение плана в строки `HostInput` и `perform` у `Unobserved`, `WindowSpec` и `fixture::Constrain`, `scenarios!` с `each`, пометка устаревшими четырёх методов `LaidOut`, у которых замена построена; на них перешли модуль `render_tree` в `agent_workflow` и фикстура `facade_extensions`, кроме одного теста) и пилот на `flui-cupertino` (37 из 60 тестов целиком и один частью; 22 и цель `perf` ждут чтений, которых у тестера нет; E1 — 1,02×). Следующая: остаток TP4 (пометка остальных старых форм по мере постройки их замены, чтения, которых не хватило пилоту: замена корня, предпочтения, реестр кадров, уровень заголовка, `selected` и контекстное меню у `Node`, число элементов), затем остаток перехода TP3 (`perf.rs` двух крейтов, `acceptance_app/testing.rs`, `tests/tester.rs`).
+- **Статус:** утверждено владельцем 2026-11-24. Сделано: ADR-0400, эта спека, TP1, TP2; TP3 — ядро (на `main`, #3189), шаблоны `flui-cli` и часть перехода (`facade_smoke`, `dialogs`, `self_rescheduling_local_post_frame`, книга, `agent_workflow` без чтений дерева рендера); TP4 — первый срез (`Frame` и типизированные чтения, `Gesture` и `perform`, `Headless<Unobserved>` и `measure`, понижение плана в строки `HostInput` и `perform` у `Unobserved`, `WindowSpec` и `fixture::Constrain`, `scenarios!` с `each`, пометка устаревшими четырёх методов `LaidOut`, у которых замена построена; на них перешли модуль `render_tree` в `agent_workflow` и фикстура `facade_extensions`, кроме одного теста) и пилот на `flui-cupertino` (37 из 60 тестов целиком и один частью; 22 и цель `perf` ждут чтений, которых у тестера нет; E1 — 1,02×; E2, E3 и E7 сняты). Следующая: остаток TP4 (пометка остальных старых форм по мере постройки их замены, чтения, которых не хватило пилоту: замена корня, предпочтения, реестр кадров, уровень заголовка, `selected` и контекстное меню у `Node`, число элементов), затем остаток перехода TP3 (`perf.rs` двух крейтов, `acceptance_app/testing.rs`, `tests/tester.rs`).
 - **Дизайн:** [design.md](design.md); требования: [requirements.md](requirements.md); решение:
   [ADR-0400](../../../adr/ADR-0400-a-test-is-one-tester-over-a-connection-and-every-claim-has-one-instrument.md)
 - **База:** `main` @ `aa45aa8`. Числа сняты поиском по именам; перед правкой сверить.
@@ -352,7 +352,7 @@
   `flui_testing::control_cost`: её ключи `elements` и `render_nodes` считает харнесс
   (`element_node_count`, `render_node_count`), у тестера таких чтений нет, а `Tester::measure`
   мерит шаги после монтирования, не само монтирование; ни один ключ не сдвинулся, базовые файлы
-  не тронуты, правило E2 к ней не применялось. Крейт получил dev-зависимости `flui-objects`
+  не тронуты, E2 записывает её несравнимой. Крейт получил dev-зависимости `flui-objects`
   (типы объектов рендера для чтений кадра) и `flui-protocol` (`Role`, `LogicalPoint`,
   `ActionSequence`, которые `scenario` не переэкспортирует).
   Строки `HostInput`, проигранные на headless-хосте без агента, сравниваются в
@@ -365,7 +365,13 @@
   Вне среза: проверка окна устройства
   (`Tester::attach` читает `Placement` и отказывает `TestError::WindowMismatch`; ждёт `Device`),
   цель `device`, которая гоняет `each` над `Device`, пометка остальных старых форм из списка
-  правил, опыты E2 (кроме равенства на одном сценарии), E3, E7.
+  правил. Опыты E2, E3 и E7 сняты (числа и решения — в строках таблицы опытов
+  [design.md](design.md)). E2: ни одна perf-цель не перешла на `measure`. Окно `measure` не
+  держит аллокаций тестера (журнал и отчёт кадра без кучи): у сценариев `flui-widgets` ни один
+  ключ не растёт, у восьми равны все, у пяти на `pump_report` с кадрами со сборкой ключи кучи
+  убывают на отчёт самого харнеса, а шести сценариям нужно то, чего у тестера нет. Цели `flui-material` и
+  `flui-cupertino` несравнимы (`control_cost`). E3: ключи не нулевые, `Unobserved` остаётся.
+  E7: нужен ключ 0 из 154 вызовов, локатор по ключу в протокол не входит (ADR-0400 §2).
   Не закреплено тестом: ход владельца в конце `perform` у `Unobserved` (последняя строка —
   кадр, который сам сливает очередь команд, а виджет не может поставить команду в неё через
   публичный API).
@@ -444,6 +450,35 @@
   вместо `ceil` у `partially_revealed`. E1: медиана трёх прогонов `cargo test` до 1,50 с, после
   1,53 с (1,02×); сам бинарник `cupertino_it`, 11 прогонов, 219 → 227 мс (1,04×). Порог 1,25× не
   достигнут.
+- **Доказательства E2 и E3:** одноразовые модули `e2_probe` и `e3_probe` в
+  `crates/flui-widgets/tests/perf.rs`, коммит `5a3adc421` ветки
+  `claude/project-thread-5mrv8h-experiments-wip`; следующий коммит их удалил. Прогон:
+  `CARGO_INCREMENTAL=0 cargo test --locked -p flui-widgets --test perf -- --nocapture
+  --test-threads=1 e2_ e3_`, 19 прошли. Каждый тест печатает таблицу всех ключей по колонкам. В
+  E2 это сценарий на `pump_report` или `host.pump`, он же на `Tester<Headless<Unobserved>>`
+  (через публичный API и с семантикой, включённой у хоста), на `Observed`, и снова исходный
+  сценарий. Первая и последняя колонки равны между собой и числам базовых файлов
+  `crates/flui-widgets/perf/baseline/`. Два прогона дали одинаковый вывод. С
+  `E2_NO_JOURNAL=1` строка журнала тестера пуста: так рост кучи разложен по причинам. E7:
+  `git grep -ow -E '(try_find_by_render_type|find_all_by_render_type|find_by_render_type)' --
+  crates packages` даёт 165, `git grep -c` — 164 строки в 54 файлах; классы — по чтению каждого
+  места.
+- **Доказательства окна `measure` без аллокаций тестера:** модуль `scenario_frame` в
+  `tests/main.rs` `flui-testing` (цель ставит `CountingAllocator` глобальным распределителем) —
+  `measure_counts_no_allocation_of_the_testers_own_steps` (100 пустых `pump` сохранённой сцены и
+  тик `SlideTransition` без сборки: 0 аллокаций, 0 перераспределений, 0 байт) и
+  `a_measured_rebuild_costs_the_tester_what_it_costs_a_bare_host` (четыре смены сигнала, каждая
+  `pump_for` на два кадра, стоят тестеру столько же, сколько те же кадры `HeadlessHost::pump`).
+  С откатом всего исправления падают оба: 403 аллокации, 303 перераспределения, 20 980 байт
+  против 0; 150, 13 и 16 272 против 125, 0 и 14 700. С откатом только отчёта кадра
+  (`pump_reported_into`, складывание на месте, `last_frame_build_report_into`) падает второй: 133
+  аллокации и 15 212 байт против 125 и 14 700. Зонд E2 (`e2_probe` коммита `5a3adc421`,
+  наложенный без коммита на ветку исправления, тот же прогон) дал числа строки E2 в
+  [design.md](design.md); колонки харнеса равны прогону до исправления и базовым файлам.
+  Прогоны (`cargo test --locked`, `CARGO_INCREMENTAL=0`): `-p flui-testing --test
+  flui_testing_it` 288 прошли; `-p flui-widgets --test perf` 22, `--test widgets_it` 183;
+  `-p flui-view --lib` 39. clippy `--all-targets -D warnings` чист у `flui-view`, `flui-testing`
+  и `flui-widgets`, `cargo fmt --all --check` чист.
 - **Доказательства строк `HostInput`, `settle` и шаблона:** в `driver_it` `flui-driver` —
   `gesture_conformance::each_gesture_kind_routes_the_same_events_through_the_agent_the_os_lowering_and_the_host_rows`
   (таблица на девять видов жеста; падает, когда `host_input` теряет движения указателя); trybuild

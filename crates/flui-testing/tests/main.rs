@@ -21,6 +21,12 @@
     clippy::disallowed_methods,
     reason = "test code catches a panic to assert on it (ADR-0303 §5)"
 )]
+
+/// Counts what each test thread asks of the heap, so `scenario_frame` holds `Tester::measure`
+/// to the counts it reports (ADR-0396 §1); the counters are per thread, so no module sees
+/// another's.
+#[global_allocator]
+static ALLOCATOR: flui_testing::heap::CountingAllocator = flui_testing::heap::CountingAllocator;
 #[path = "a11y_query.rs"]
 mod a11y_query;
 #[path = "async_driver.rs"]
