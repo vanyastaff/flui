@@ -200,7 +200,7 @@ pub(crate) struct KitStorage {
 }
 
 impl HeadlessHost {
-    /// A UI runtime over `window`, whose surface has the window's size.
+    /// A UI runtime over `window`, whose surface has the window's device size.
     ///
     /// # Panics
     ///
@@ -327,12 +327,13 @@ impl HeadlessHost {
         registry: Registry,
         scripted: Option<ScriptedBuiltIns>,
     ) -> Self {
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "the window size came from u32 pixel counts"
-        )]
-        let surface = (window.size.width() as u32, window.size.height() as u32);
+        // The surface has the window's device size at the scale it opens at, as
+        // `size_sink_to_primary` sizes it after a scale change.
+        let device = window.physical_size_i32();
+        let surface = (
+            u32::try_from(device.width).expect("BUG: a window's device size is not negative"),
+            u32::try_from(device.height).expect("BUG: a window's device size is not negative"),
+        );
         let text_store_host = window
             .text_store_host
             .map(RecordingTextStoreHost::with_selection_ui);
@@ -418,7 +419,7 @@ impl HeadlessHost {
             .with_gesture_profiles(gesture_preset)
             .with_occluded_surface(window.occluded_surface)
             .with_platform(platform),
-            1.0,
+            window.scale_factor.get().get(),
             host,
         )
         .expect("BUG: interaction lane identity exhausted");

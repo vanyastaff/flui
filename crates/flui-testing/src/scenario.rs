@@ -51,4 +51,4 @@ pub use matcher::Matcher;
 pub use report::TestReport;
 pub use target::Target;
 pub use tester::{Checks, EXPECT_LIMIT, Settled, SettledAt, Tester};
-pub use window::TestWindow;
+pub use window::{TestWindow, WindowSpec};

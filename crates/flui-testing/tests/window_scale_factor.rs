@@ -190,3 +190,43 @@ pub(crate) fn a_secondary_window_publishes_its_own_media_query() {
         rescaled.device_pixel_ratio
     );
 }
+
+/// A window opened at a scale presents at it from its first frame, the primary window and one
+/// opened beside it alike: its widgets read the ratio at their first build and its semantics
+/// carry bounds in its device pixels, with no change reported.
+pub(crate) fn a_window_opened_at_a_scale_presents_at_it_from_its_first_frame() {
+    let two = flui_foundation::geometry::DevicePixelRatio::try_new(2.0).expect("a ratio in range");
+    let mut host = HeadlessHost::new(HeadlessWindow::new(40, 24).with_scale_factor(two));
+    let primary = host.primary_window();
+    let second = host.open_window(HeadlessWindow::new(40, 24).with_scale_factor(two));
+    let mut reads = Vec::new();
+    for window in [primary, second] {
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        host.attach_to(
+            window,
+            &Semantics::new()
+                .container(true)
+                .label("probe")
+                .child(MediaQueryReader {
+                    seen: std::rc::Rc::clone(&seen),
+                }),
+        )
+        .expect("a freshly opened window has no root yet");
+        host.enable_semantics_on(window);
+        reads.push(seen);
+    }
+    let _ = host.pump(Duration::from_millis(16));
+    for (window, seen) in [primary, second].into_iter().zip(reads) {
+        let first = seen.borrow().first().cloned().expect("the reader built");
+        assert!(
+            (first.device_pixel_ratio - 2.0).abs() < f64::EPSILON,
+            "{window:?}: the first build reads the opening scale, read {}",
+            first.device_pixel_ratio
+        );
+        assert_eq!(
+            probe_bounds(&host, window),
+            A11yRect::new(0.0, 0.0, 80.0, 48.0),
+            "{window:?}: the bounds are in the window's device pixels"
+        );
+    }
+}

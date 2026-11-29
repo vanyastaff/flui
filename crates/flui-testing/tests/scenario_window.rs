@@ -1,0 +1,213 @@
+//! The window a scenario fixes and the box it lays a view out under (ADR-0400 §1, §4): a
+//! `WindowSpec`'s size, scale, platform and safe area reach the application and the agent's
+//! placement of its window, and `fixture::Constrain` gives its child exactly the constraints it
+//! names.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use flui_foundation::geometry::{DevicePixelRatio, EdgeInsets, Size};
+use flui_objects::RenderConstrainedBox;
+use flui_platform::{InvalidInsets, TargetPlatform};
+use flui_protocol::client::Connection as _;
+use flui_protocol::geometry::{LogicalInsets, LogicalSize};
+use flui_protocol::method::WindowPlacement;
+use flui_protocol::session::{Platform, WindowParams};
+use flui_rendering::constraints::BoxConstraints;
+use flui_semantics::SemanticsRole;
+use flui_testing::fixture::Constrain;
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
+use flui_view::environment::{MediaQuery, MediaQueryData, PlatformConvention};
+use flui_view::prelude::*;
+use flui_widgets::{Semantics, SizedBox};
+
+/// What one build of a [`Reader`] read.
+type Read = (MediaQueryData, TargetPlatform);
+
+/// Records the `MediaQuery` and the platform convention each of its builds reads.
+#[derive(Clone, StatelessView)]
+struct Reader {
+    seen: Rc<RefCell<Option<Read>>>,
+}
+
+impl StatelessView for Reader {
+    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+        *self.seen.borrow_mut() = Some((MediaQuery::of(ctx), PlatformConvention::of(ctx)));
+        SizedBox::new(10.0, 10.0)
+    }
+}
+
+/// A notched phone's safe area: a status bar above, a home indicator below.
+const SAFE_AREA: EdgeInsets = EdgeInsets::new(47.0, 0.0, 34.0, 0.0);
+
+/// A window of 390 by 844 logical pixels at scale 3, following iOS's conventions, with
+/// [`SAFE_AREA`] reserved.
+fn notched_phone() -> WindowSpec {
+    WindowSpec::new(390, 844)
+        .scale(DevicePixelRatio::try_new(3.0).expect("3 is a screen's ratio"))
+        .platform(TargetPlatform::iOS)
+        .safe_area(SAFE_AREA)
+}
+
+/// A view mounted in a window built to a spec reads the spec back at its first build, at both
+/// depths: the size, the scale, the safe area as its view padding (and, with no keyboard, its
+/// padding), and the platform's conventions.
+///
+/// Fails if the window opens at scale 1 and moves to the spec's scale later, if the safe area
+/// is dropped, or if the platform is not installed above the root.
+#[test]
+fn a_view_reads_the_window_its_spec_names() {
+    let observed = Rc::new(RefCell::new(None));
+    let t = Tester::mount_in(
+        Reader {
+            seen: Rc::clone(&observed),
+        },
+        TestWindow::new(notched_phone()),
+    );
+    t.finish();
+    let unobserved = Rc::new(RefCell::new(None));
+    let t = Tester::mount_unobserved(
+        Reader {
+            seen: Rc::clone(&unobserved),
+        },
+        TestWindow::new(notched_phone()),
+    );
+    t.finish();
+    for (depth, seen) in [("observed", observed), ("unobserved", unobserved)] {
+        let (media, platform) = seen.borrow().clone().expect("the reader built");
+        assert_eq!(media.size, Size::new(390.0, 844.0), "{depth}");
+        assert_eq!(media.device_pixel_ratio, 3.0, "{depth}");
+        assert_eq!(media.view_padding, SAFE_AREA, "{depth}");
+        assert_eq!(media.padding(), SAFE_AREA, "{depth}");
+        assert_eq!(platform, TargetPlatform::iOS, "{depth}");
+    }
+}
+
+/// The agent places a window built to a spec as the spec names it: its size, scale, platform
+/// and safe area.
+///
+/// Fails if any of the four is the host's default instead of the spec's.
+#[test]
+fn the_agent_places_the_window_its_spec_names() {
+    let seen = Rc::new(RefCell::new(None));
+    let mut t = Tester::mount_in(Reader { seen }, TestWindow::new(notched_phone()));
+    let window = t.window();
+    let placement = t
+        .connection_mut()
+        .call::<WindowPlacement>(WindowParams::new(window))
+        .expect("the agent places its window");
+    assert_eq!(placement.size, LogicalSize::new(390.0, 844.0));
+    assert_eq!(placement.scale, 3.0);
+    assert_eq!(placement.platform, Some(Platform::Ios));
+    assert_eq!(
+        placement.safe_area,
+        Some(LogicalInsets::new(47.0, 0.0, 34.0, 0.0))
+    );
+    t.finish();
+}
+
+/// A spec's presets are the devices they name: the default is `flutter_test`'s surface at scale
+/// 1, a phone the iPhone 15's screen at 3, a desktop the MacBook Air's default at 2; none names
+/// a platform or reserves a safe area.
+#[test]
+fn a_spec_preset_opens_the_screen_it_names() {
+    for (name, spec, size, scale) in [
+        (
+            "default",
+            WindowSpec::default(),
+            Size::new(800.0, 600.0),
+            1.0,
+        ),
+        ("phone", WindowSpec::phone(), Size::new(393.0, 852.0), 3.0),
+        (
+            "desktop",
+            WindowSpec::desktop(),
+            Size::new(1440.0, 900.0),
+            2.0,
+        ),
+    ] {
+        let seen = Rc::new(RefCell::new(None));
+        let t = Tester::mount_unobserved(
+            Reader {
+                seen: Rc::clone(&seen),
+            },
+            TestWindow::new(spec),
+        );
+        t.finish();
+        let (media, platform) = seen.borrow().clone().expect("the reader built");
+        assert_eq!(media.size, size, "{name}");
+        assert_eq!(media.device_pixel_ratio, scale, "{name}");
+        assert_eq!(media.view_padding, EdgeInsets::ZERO, "{name}");
+        assert_eq!(platform, TargetPlatform::Unknown, "{name}");
+    }
+}
+
+/// A child the test finds by `child`: a sized box of 40 by 30 inside a group.
+fn child() -> impl IntoView {
+    Semantics::new()
+        .container(true)
+        .role(SemanticsRole::Group)
+        .identifier("child")
+        .child(SizedBox::new(40.0, 30.0))
+}
+
+/// The size the sized box of [`child`] was laid out at under `constrain`.
+fn laid_out(constrain: Constrain) -> Option<Size> {
+    let mut t = Tester::mount(constrain.child(child()));
+    let size = t
+        .frame()
+        .geometry::<RenderConstrainedBox>(&find::id("child"))
+        .expect("one sized box under the group")
+        .size;
+    t.finish();
+    size
+}
+
+/// Under a loose box the child takes its own size; under a tight one exactly the named size,
+/// past the window's included; under a box with a minimum, at least that minimum.
+///
+/// Fails if `Constrain` passes the window's tight constraints on, loosens a tight box, or clamps
+/// the named constraints to the window.
+#[test]
+fn a_child_under_constrain_is_laid_out_under_the_constraints_it_names() {
+    assert_eq!(
+        laid_out(Constrain::loose(Size::new(300.0, 200.0))),
+        Some(Size::new(40.0, 30.0)),
+        "a loose box lets the child take its own size"
+    );
+    assert_eq!(
+        laid_out(Constrain::tight(Size::new(300.0, 200.0))),
+        Some(Size::new(300.0, 200.0)),
+        "a tight box gives the child exactly its size"
+    );
+    assert_eq!(
+        laid_out(Constrain::tight(Size::new(1000.0, 900.0))),
+        Some(Size::new(1000.0, 900.0)),
+        "a tight box past the 800 by 600 window is not clamped to it"
+    );
+    assert_eq!(
+        laid_out(Constrain::new(BoxConstraints::new(
+            100.0, 300.0, 50.0, 200.0
+        ))),
+        Some(Size::new(100.0, 50.0)),
+        "a box with a minimum lays the child out at least at it"
+    );
+}
+
+/// A safe area with an edge that is not finite or is negative is refused; one a platform could
+/// report is the one `safe_area` sets.
+#[test]
+fn a_safe_area_that_no_platform_reports_is_refused() {
+    assert_eq!(
+        WindowSpec::default().try_safe_area(EdgeInsets::new(f64::NAN, 0.0, 0.0, 0.0)),
+        Err(InvalidInsets::NonFinite)
+    );
+    assert_eq!(
+        WindowSpec::default().try_safe_area(EdgeInsets::new(0.0, 0.0, -1.0, 0.0)),
+        Err(InvalidInsets::Negative)
+    );
+    assert_eq!(
+        WindowSpec::default().try_safe_area(SAFE_AREA),
+        Ok(WindowSpec::default().safe_area(SAFE_AREA))
+    );
+}

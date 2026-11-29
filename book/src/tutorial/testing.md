@@ -64,10 +64,10 @@ hidden above it:
 #     }
 # }
 use flui::testing::scenario::matcher::{exists, value};
-use flui::testing::scenario::{TestWindow, Tester, find};
+use flui::testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
 // In an application this is the body of a `#[test] fn adds_a_note()`.
-let mut t = Tester::mount_in(NotesScreen, TestWindow::new(360, 640));
+let mut t = Tester::mount_in(NotesScreen, TestWindow::new(WindowSpec::new(360, 640)));
 t.expect(&find::text("Notes: 0"), exists());
 
 t.type_text(&find::id("new-note"), "Groceries");
@@ -80,7 +80,8 @@ t.finish();
 ```
 
 - `Tester::mount` mounts a view as `run_app` does, in an 800 by 600 window on a manual clock;
-  `mount_in` takes a `TestWindow` of another size. No window opens and no GPU is needed.
+  `mount_in` takes a `TestWindow` built to a `WindowSpec` of another size, scale, platform or
+  safe area. No window opens and no GPU is needed.
 - `find` builds a `Find` over what the screen exposes to assistive technology: `find::text` for
   a label, `find::button` for a button by its name, `find::id` for an element's `identifier`.
   It names exactly one element: two matches fail the step with both listed, and `.first()`,

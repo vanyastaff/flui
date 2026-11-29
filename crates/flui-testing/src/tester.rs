@@ -68,7 +68,7 @@ pub use flui_protocol::{
 use flui_view::dev_agent::{AgentAnswer, AgentWindow, InputLease};
 use flui_view::{CloseReason, View};
 
-use crate::host::{HeadlessDevAgent, HeadlessHost, HeadlessWindow, KitStorage};
+use crate::host::{HeadlessDevAgent, HeadlessHost, KitStorage};
 use crate::storage::{MemoryStorage, RunId};
 
 /// One frame at 60 Hz: what [`Tester::pump`] advances and what an action or
@@ -337,16 +337,6 @@ impl Tester {
         V: View + Clone + 'static,
     {
         let mut config = window;
-        let mut headless = HeadlessWindow::new(config.width, config.height).with_text_input();
-        if let Some(platform) = config.platform {
-            headless = headless.with_platform(platform);
-        }
-        if config.in_browser {
-            headless = headless.in_browser();
-        }
-        if let Some(handler) = config.close_request_handler.clone() {
-            headless = headless.with_close_request_handler(handler);
-        }
         let storage = match &config.storage {
             WindowStorage::Fresh => Some(MemoryStorage::new()),
             WindowStorage::Given(storage) => Some(storage.clone()),
@@ -360,7 +350,7 @@ impl Tester {
         let mut agent = HeadlessDevAgent::attach(crate::scenario::Windows(opened));
         let (run_storage, run) = storage.as_ref().map(MemoryStorage::for_run).unzip();
         let mut host = HeadlessHost::with_application(
-            headless,
+            config.headless(),
             run_storage.map(|storage| KitStorage {
                 host: Arc::new(storage),
                 provided: None,
@@ -1367,7 +1357,7 @@ impl Tester {
     /// or iOS and does not play the browser, whose page has no trip to the
     /// background.
     fn phone(&self) -> Result<(), TestError> {
-        match self.config.platform {
+        match self.config.platform() {
             Some(flui_platform::TargetPlatform::Android | flui_platform::TargetPlatform::iOS)
                 if !self.config.in_browser =>
             {

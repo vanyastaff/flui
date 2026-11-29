@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use flui_foundation::MonotonicClock as _;
 use flui_testing::find;
+use flui_testing::scenario::WindowSpec;
 use flui_testing::tester::{Locator, TestError, TestWindow, Tester};
 use flui_view::prelude::*;
 use flui_view::{Signal, StatefulView};
@@ -122,7 +123,7 @@ fn a_locator_that_matches_several_elements_lists_them() {
 
 #[test]
 fn a_rect_is_in_the_windows_logical_pixels() {
-    let mut t = Tester::mount_in(Counter, TestWindow::new(480, 320));
+    let mut t = Tester::mount_in(Counter, TestWindow::new(WindowSpec::new(480, 320)));
     let button = t.rect(&find::button("Increment"));
     let centre = button.x + button.width / 2.0;
     assert!((centre - 240.0).abs() <= 1.0, "{button:?}");
@@ -314,7 +315,10 @@ fn a_drag_scrolls_a_default_scroll_view_by_its_distance_and_no_further() {
     let items: Vec<_> = (0..40)
         .map(|index| Text::new(format!("Item {index}")))
         .collect();
-    let mut t = Tester::mount_in(ListView::new(50.0, items), TestWindow::new(200, 300));
+    let mut t = Tester::mount_in(
+        ListView::new(50.0, items),
+        TestWindow::new(WindowSpec::new(200, 300)),
+    );
     let before = t.rect(&find::text("Item 1"));
     t.drag(
         &find::text("Item 1"),
@@ -368,7 +372,7 @@ fn a_drag_from_a_point_presses_there_and_moves_by_the_offset() {
             SizedBox::new(200.0, 300.0)
                 .child(ColoredBox::new(flui_painting::styling::Color::WHITE)),
         );
-    let mut t = Tester::mount_in(surface, TestWindow::new(200, 300));
+    let mut t = Tester::mount_in(surface, TestWindow::new(WindowSpec::new(200, 300)));
 
     t.drag_from(
         LogicalPoint::new(4.0, 150.0),
@@ -1095,7 +1099,7 @@ fn a_trip_to_the_background_pauses_the_application_and_its_return_resumes_it() {
     let (view, opened) = notebook(false);
     let mut t = Tester::mount_in(
         view,
-        TestWindow::default().platform(TargetPlatform::Android),
+        TestWindow::new(WindowSpec::default().platform(TargetPlatform::Android)),
     );
     opened.borrow_mut().lifecycle.clear();
     assert_eq!(t.try_foreground(), Err(TestError::InForeground));
@@ -1140,11 +1144,11 @@ fn a_window_that_names_no_phone_has_no_trip_to_the_background() {
         Some(TargetPlatform::Linux),
     ] {
         let (view, opened) = notebook(false);
-        let mut window = TestWindow::default();
+        let mut spec = WindowSpec::default();
         if let Some(platform) = platform {
-            window = window.platform(platform);
+            spec = spec.platform(platform);
         }
-        let mut t = Tester::mount_in(view, window);
+        let mut t = Tester::mount_in(view, TestWindow::new(spec));
         opened.borrow_mut().lifecycle.clear();
         assert_eq!(
             t.try_background(),
@@ -1159,9 +1163,7 @@ fn a_window_that_names_no_phone_has_no_trip_to_the_background() {
     let (view, opened) = notebook(false);
     let mut t = Tester::mount_in(
         view,
-        TestWindow::default()
-            .platform(TargetPlatform::Android)
-            .in_browser(),
+        TestWindow::new(WindowSpec::default().platform(TargetPlatform::Android)).in_browser(),
     );
     opened.borrow_mut().lifecycle.clear();
     assert_eq!(
@@ -1188,7 +1190,7 @@ fn a_trip_to_the_background_with_a_write_in_flight_holds_the_process() {
     let (view, opened) = notebook(false);
     let mut t = Tester::mount_in(
         view,
-        TestWindow::default().platform(TargetPlatform::Android),
+        TestWindow::new(WindowSpec::default().platform(TargetPlatform::Android)),
     );
     let _ = settle(&mut t, note(&opened).load()).expect("an empty storage loads");
     let storage = t
@@ -1769,7 +1771,7 @@ fn a_row_past_a_lists_viewport_is_found_and_a_tap_on_it_is_not_visible() {
         .map(|index| Text::new(format!("Item {index}")))
         .collect();
     let list = Center::new().child(SizedBox::new(100.0, 100.0).child(ListView::new(50.0, items)));
-    let mut t = Tester::mount_in(list, TestWindow::new(400, 400));
+    let mut t = Tester::mount_in(list, TestWindow::new(WindowSpec::new(400, 400)));
     assert!(t.is_visible(&find::text("Item 1")), "in view");
     for row in ["Item 2", "Item 4"] {
         let past = find::text(row);
