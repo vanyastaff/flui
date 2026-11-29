@@ -62,6 +62,7 @@ mod placement;
 mod process_restart;
 mod shape;
 mod staged;
+mod statics;
 
 use process_restart::ProcessRestart;
 
@@ -273,6 +274,7 @@ fn run_session(
                     register_associations,
                     logic_root,
                     placer,
+                    statics: statics::Warned::default(),
                     staging: None,
                     host: None,
                     running: None,
@@ -2373,6 +2375,8 @@ struct WorkerHost {
     logic_root: PathBuf,
     /// Places each edit and mints the version of each staged build.
     placer: placement::Placer,
+    /// The worker crate's statics the run has warned of (ADR-0394 §5).
+    statics: statics::Warned,
     /// This run's staging directory, which the first build opens.
     staging: Option<staged::Staging>,
     /// The host the last build that succeeded wrote, staged.
@@ -2490,6 +2494,16 @@ impl WorkerHost {
             })?;
         publish_worker_plugin(&canonical, &staged, version)?;
         Ok((staged, version))
+    }
+
+    /// Warns of each static of the worker crate that `sources`, as read before the build that
+    /// succeeded, declare and the run has not warned of (ADR-0394 §5).
+    fn warn_statics(&mut self, sources: &placement::Shapes) -> CliResult<()> {
+        let found = self.statics.new_in(sources);
+        if let Some(warning) = statics::warning(&found, reported_path) {
+            ui::warning(warning)?;
+        }
+        Ok(())
     }
 
     /// The worker crate's sources as they are now, read before a build so
@@ -2612,6 +2626,7 @@ impl ReloadStrategy for WorkerHost {
         if let Err(errors) = self.build_both() {
             return Ok(Reload::from(Reloaded::Failed(errors)));
         }
+        self.warn_statics(&sources)?;
         let placed = self.place(sources, &[], Some(placement::Tier::ProcessRestart));
         let reason = placed_reason(&placed.placement, &[]);
         self.start_host(placed, reason, child)
@@ -2632,6 +2647,7 @@ impl ReloadStrategy for WorkerHost {
             }
             return Ok(Reload::from(Reloaded::Failed(errors)));
         }
+        self.warn_statics(&sources)?;
         let placed = self.place(sources, &[], Some(placement::Tier::ProcessRestart));
         let reason = placed_reason(&placed.placement, &[]);
         stop_and_report(child);
@@ -2659,6 +2675,7 @@ impl ReloadStrategy for WorkerHost {
             ui::warning("Build failed — fix errors and save to retry")?;
             return Ok(Reload::placed(Reloaded::Failed(errors), reason));
         }
+        self.warn_statics(&sources)?;
         let placed = self.place(sources, paths, None);
         let reason = placed_reason(&placed.placement, paths);
         if placed.placement.tier > placement::Tier::Reassemble {
@@ -3632,6 +3649,7 @@ mod tests {
             register_associations: false,
             logic_root: std::path::PathBuf::from("."),
             placer: super::placement::Placer::new(super::placement::Shapes::default()),
+            statics: super::statics::Warned::default(),
             staging: None,
             host: None,
             running: None,
@@ -3691,6 +3709,7 @@ mod tests {
             floor_env: Vec::new(),
             register_associations: false,
             placer: Placer::new(Shapes::read(&logic_root)),
+            statics: super::statics::Warned::default(),
             staging: None,
             host: None,
             running: None,

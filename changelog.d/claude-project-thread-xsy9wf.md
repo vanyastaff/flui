@@ -1,5 +1,9 @@
 ### Added
 
+- **`flui-cli`**: `flui run` warns once for each `static` item, and each `static` a
+  `thread_local!` or `lazy_static!` declares, in the worker crate of a hot-reload project: each
+  reload starts it over (ADR-0394 §5).
+
 - **`flui-cli`**: `flui create` writes a `rust-analyzer.toml` that gives rust-analyzer its own
   target directory (`target/rust-analyzer`), in every editor. Its check on each save no longer
   holds the lock on `target/` that `flui run`'s rebuild of the same save waits on: with the
