@@ -387,7 +387,7 @@ says so. Which hosts have a mechanism is the mechanism's record and
   restart, and each of its Restart-tier edits costs a process restart.
 - Bad, because a thread the earlier application spawned outlives a restart, where Flutter's
   restart ends the isolates the program spawned.
-- Bad, because nothing restarts in the process until a mechanism implements `run_entry`.
+- Bad, because a restart in the process needs a mechanism that implements `run_entry`.
 
 ### Confirmation
 

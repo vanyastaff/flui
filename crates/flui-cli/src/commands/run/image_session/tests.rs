@@ -1,0 +1,297 @@
+use std::path::{Path, PathBuf};
+
+use flui_protocol::reload::{ReloadTier, Reloaded};
+
+use super::{ImageSession, Project};
+use crate::build::util::environment::rust_host_triple;
+use crate::commands::run::dev_dylib::Plan;
+use crate::commands::run::dev_dylib::tests::{Fixture, id};
+use crate::commands::run::{AppChild, DesktopBuild, Reload, ReloadStrategy as _, stop_and_report};
+
+/// The session of the fixture's application, whose stand-in launcher runs for a minute.
+fn session(fixture: &Fixture) -> ImageSession {
+    let app = fixture.app();
+    let metadata = fixture.metadata();
+    let plan = Plan::of(&metadata, &id(&metadata, "app")).expect("a plan");
+    let project = Project {
+        workspace_root: app.clone(),
+        library_manifest: app.join("Cargo.toml"),
+        library_root: super::canonical_or_given(&app.join("src")),
+        target_directory: app.join("target"),
+        host: rust_host_triple(&app).expect("the host"),
+    };
+    ImageSession::new(
+        project,
+        plan,
+        DesktopBuild::default(),
+        None,
+        false,
+        None,
+        None,
+        Vec::new(),
+        false,
+    )
+}
+
+/// The app the session started, stopped when the test ends, whichever way it ends.
+struct Running(Option<AppChild>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        stop_and_report(&mut self.0);
+    }
+}
+
+impl Running {
+    fn pid(&self) -> u32 {
+        self.0.as_ref().expect("the launcher runs").id()
+    }
+}
+
+/// The manifest the launcher reads: the staged image it names and the version.
+fn manifest(session: &ImageSession) -> (PathBuf, u64, u64) {
+    let path = session.manifest().expect("an image was staged");
+    let json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).expect("read the manifest")).expect("JSON");
+    (
+        PathBuf::from(json["path"].as_str().expect("the image's path")),
+        json["layout"].as_u64().expect("the layout"),
+        json["revision"].as_u64().expect("the revision"),
+    )
+}
+
+/// Whether `image` is a staged copy that exports the image entry.
+fn is_staged_image(session: &ImageSession, image: &Path) -> bool {
+    let staging = session.staging.as_ref().expect("the staging directory");
+    image.starts_with(staging.directory())
+        && super::exports_entry(image).expect("the staged image reads")
+}
+
+/// The tier `reload` applied.
+fn tier(reload: &Reload) -> ReloadTier {
+    match &reload.outcome {
+        Reloaded::Applied { tier, .. } => *tier,
+        other => panic!("the build applied nothing: {other:?}"),
+    }
+}
+
+/// The fixture's library with its `run` body edited to add `n`.
+fn edit_body(fixture: &Fixture, n: u32) -> PathBuf {
+    let lib = fixture.app().join("src/lib.rs");
+    let source = std::fs::read_to_string(&lib).expect("read the library");
+    let edited = source.replacen(
+        "dep::value() + member::value()",
+        &format!("dep::value() + member::value() + {n}"),
+        1,
+    );
+    assert_ne!(edited, source, "the fixture's body is edited");
+    std::fs::write(&lib, edited).expect("edit a body");
+    lib
+}
+
+/// The run's start stages the first image as version 1 of layout 1 and starts the launcher on
+/// the manifest naming it. While it runs, a body edit is published to it as a later revision of
+/// the same layout, to reassemble, and a call of an added function as a new layout, to restart in the
+/// process: neither replaces the process, and each names a staged copy of its own.
+#[test]
+fn each_edit_stages_an_image_the_manifest_names_with_its_version() {
+    let fixture = Fixture::new(None);
+    let mut session = session(&fixture);
+    let mut app = Running(None);
+    let started = session
+        .build_and_spawn(&mut app.0)
+        .expect("the first image builds and the launcher starts");
+    assert_eq!(tier(&started), ReloadTier::ProcessRestart);
+    let pid = app.pid();
+    let (first, layout, revision) = manifest(&session);
+    assert_eq!((layout, revision), (1, 1));
+    assert!(is_staged_image(&session, &first));
+
+    let lib = edit_body(&fixture, 1);
+    let body = session
+        .on_change(std::slice::from_ref(&lib), &mut app.0)
+        .expect("the body edit builds");
+    assert_eq!(tier(&body), ReloadTier::Reassemble);
+    let (second, layout, revision) = manifest(&session);
+    assert_eq!((layout, revision), (1, 2), "a body edit keeps the layout");
+    assert!(is_staged_image(&session, &second));
+    assert_ne!(second, first, "the edited image is a copy of its own");
+
+    let source = std::fs::read_to_string(&lib)
+        .expect("read the library")
+        .replacen(
+            "dep::value() + member::value()",
+            "added(dep::value()) + member::value()",
+            1,
+        );
+    std::fs::write(
+        &lib,
+        format!("{source}\npub fn added(value: u32) -> u32 {{ value * 2 }}\n"),
+    )
+    .expect("edit a shape");
+    let shape = session
+        .on_change(&[lib], &mut app.0)
+        .expect("the shape edit builds");
+    assert_eq!(tier(&shape), ReloadTier::Restart);
+    let (third, layout, revision) = manifest(&session);
+    assert_eq!((layout, revision), (2, 3), "a shape edit gets a new layout");
+    assert!(is_staged_image(&session, &third));
+    assert_ne!(third, second);
+    assert_eq!(app.pid(), pid, "the process was not replaced");
+    assert!(
+        first.is_file() && second.is_file(),
+        "the images the process mapped are kept while it runs"
+    );
+}
+
+/// The edit past the images one process may map replaces the process, and the images the
+/// stopped process mapped go.
+#[test]
+fn an_image_past_the_limit_restarts_the_process() {
+    let fixture = Fixture::new(None);
+    let mut session = session(&fixture);
+    session.image_limit = 2;
+    let mut app = Running(None);
+    session.build_and_spawn(&mut app.0).expect("the start");
+    let pid = app.pid();
+    let (first, ..) = manifest(&session);
+    let within = session
+        .on_change(&[edit_body(&fixture, 1)], &mut app.0)
+        .expect("the second image");
+    assert_eq!(tier(&within), ReloadTier::Reassemble);
+    assert_eq!(app.pid(), pid);
+    let past = session
+        .on_change(&[edit_body(&fixture, 2)], &mut app.0)
+        .expect("the third image");
+    assert_eq!(tier(&past), ReloadTier::ProcessRestart);
+    assert_ne!(app.pid(), pid, "a new process maps the third image");
+    let (third, ..) = manifest(&session);
+    assert!(third.is_file());
+    assert!(!first.exists(), "the stopped process's images go");
+}
+
+/// A dependency edit whose dylib build failed leaves the run without a dylib: the next save,
+/// of the library alone, builds the dylib again and replaces the process with the held change.
+#[test]
+fn a_failed_dylib_build_is_built_again_by_the_next_edit() {
+    let fixture = Fixture::new(None);
+    let mut session = session(&fixture);
+    let mut app = Running(None);
+    session.build_and_spawn(&mut app.0).expect("the start");
+    let pid = app.pid();
+    let dylib = session.dev.as_ref().expect("the dylib").dylib.clone();
+    let built_at = || {
+        std::fs::metadata(&dylib)
+            .and_then(|meta| meta.modified())
+            .expect("the dylib's time")
+    };
+    let first_built = built_at();
+    let dep = fixture.root.join("dep/src/lib.rs");
+    let source = std::fs::read_to_string(&dep).expect("read the dependency");
+    std::fs::write(&dep, format!("{source}\nnot rust\n")).expect("break the dependency");
+    let failed = session
+        .on_change(std::slice::from_ref(&dep), &mut app.0)
+        .expect("the run goes on");
+    assert!(matches!(failed.outcome, Reloaded::Failed(_)));
+    assert_eq!(app.pid(), pid, "a failed build leaves the app running");
+    std::fs::write(&dep, source.replace("{ 1 }", "{ 3 }")).expect("fix the dependency");
+    let rebuilt = session
+        .on_change(&[edit_body(&fixture, 1)], &mut app.0)
+        .expect("the library edit builds");
+    assert_eq!(
+        tier(&rebuilt),
+        ReloadTier::ProcessRestart,
+        "the held dependency change replaces the process"
+    );
+    assert_ne!(app.pid(), pid);
+    assert!(built_at() > first_built, "the dylib was built again");
+}
+
+/// A file outside the library's sources is a dependency change, which replaces the process with
+/// the dylib built again; a Rust source of the library is placed by its shape, and another file
+/// of it only when the last image's build read it.
+#[test]
+fn only_a_file_outside_the_library_sources_is_a_dependency_change() {
+    let fixture = Fixture::new(None);
+    let session = session(&fixture);
+    let changes = session.changes(&[
+        fixture.app().join("Cargo.lock"),
+        fixture.app().join("src/lib.rs"),
+        fixture.app().join("src/notes.txt"),
+    ]);
+    assert_eq!(
+        changes,
+        [super::placement::Changed::Dependency {
+            path: super::canonical_or_given(&fixture.app().join("Cargo.lock")),
+        }]
+    );
+}
+
+/// A file of the library's sources that the last image's build read is a `Read` change, which
+/// takes a restart; one it did not read changes nothing.
+#[test]
+fn a_file_the_image_read_is_a_read_change() {
+    let fixture = Fixture::new(None);
+    let lib = fixture.app().join("src/lib.rs");
+    let source = std::fs::read_to_string(&lib).expect("read the library");
+    std::fs::write(
+        &lib,
+        format!("{source}\npub const NOTES: &str = include_str!(\"notes.txt\");\n"),
+    )
+    .expect("include a file");
+    std::fs::write(fixture.app().join("src/notes.txt"), "notes").expect("write the file");
+    let mut session = session(&fixture);
+    let mut app = Running(None);
+    session.build_and_spawn(&mut app.0).expect("the start");
+    let notes = super::canonical_or_given(&fixture.app().join("src/notes.txt"));
+    assert_eq!(
+        session.changes(&[notes.clone(), fixture.app().join("src/scratch.txt")]),
+        [super::placement::Changed::Read { path: notes }]
+    );
+}
+
+/// A client's restart restarts the running app in its process, with a new layout.
+#[test]
+fn a_clients_restart_restarts_in_the_process() {
+    let fixture = Fixture::new(None);
+    let mut session = session(&fixture);
+    let mut app = Running(None);
+    session.build_and_spawn(&mut app.0).expect("the start");
+    let pid = app.pid();
+    let restarted = session
+        .restart_in_process(&mut app.0)
+        .expect("the image builds");
+    assert_eq!(tier(&restarted), ReloadTier::Restart);
+    assert_eq!(app.pid(), pid);
+    let (_, layout, revision) = manifest(&session);
+    assert_eq!((layout, revision), (2, 2));
+}
+
+/// `R` rebuilds the dylib beside the running app; when only the image then fails, the running process
+/// still has the dylib it started with, so the image the next save builds against the new one
+/// replaces the process.
+#[test]
+fn an_image_against_a_dylib_the_process_did_not_start_with_replaces_it() {
+    let fixture = Fixture::new(None);
+    let mut session = session(&fixture);
+    let mut app = Running(None);
+    session.build_and_spawn(&mut app.0).expect("the start");
+    let pid = app.pid();
+    let lib = fixture.app().join("src/lib.rs");
+    let source = std::fs::read_to_string(&lib).expect("read the library");
+    // Only the image fails: the dylib build compiles the library without the image cfg.
+    std::fs::write(
+        &lib,
+        format!("{source}\n#[cfg(flui_dev_image)]\ncompile_error!(\"the image fails\");\n"),
+    )
+    .expect("break the image");
+    let failed = session.restart(&mut app.0).expect("the run goes on");
+    assert!(matches!(failed.outcome, Reloaded::Failed(_)));
+    assert_eq!(app.pid(), pid, "a failed build leaves the app running");
+    std::fs::write(&lib, &source).expect("fix the library");
+    let rebuilt = session
+        .on_change(&[edit_body(&fixture, 1)], &mut app.0)
+        .expect("the body edit builds");
+    assert_eq!(tier(&rebuilt), ReloadTier::ProcessRestart);
+    assert_ne!(app.pid(), pid);
+}

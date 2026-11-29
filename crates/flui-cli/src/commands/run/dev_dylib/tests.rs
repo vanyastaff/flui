@@ -9,15 +9,16 @@ use crate::build::util::environment::rust_host_triple;
 
 /// A project on disk: an application whose library depends on a workspace member, on a crate
 /// outside the workspace with a feature, and on a procedural macro, with a development
-/// dependency that turns on another feature, and a stand-in facade beside it that holds the
+/// dependency that turns on another feature, and a stand-in facade beside it, whose launch runs
+/// for a minute as an application would, that holds the
 /// reload package, which depends on `reload_dep` when given (a dependency spec of `dep`).
-struct Fixture {
+pub(in crate::commands::run) struct Fixture {
     _dir: tempfile::TempDir,
-    root: PathBuf,
+    pub(in crate::commands::run) root: PathBuf,
 }
 
 impl Fixture {
-    fn new(reload_dep: Option<&str>) -> Self {
+    pub(in crate::commands::run) fn new(reload_dep: Option<&str>) -> Self {
         let dir = tempfile::TempDir::new().expect("a temporary directory");
         let root = dir.path().to_path_buf();
         let write = |path: &str, text: &str| {
@@ -94,7 +95,8 @@ impl Fixture {
         write(
             "flui/src/lib.rs",
             "pub mod app { pub mod __entry {\n\
-             pub fn launch<H>(_hook: H) -> Result<(), ()> { Ok(()) }\n} }\n",
+             pub fn launch<H>(_hook: H) -> Result<(), ()> {\n\
+             std::thread::sleep(std::time::Duration::from_secs(60)); Ok(())\n}\n} }\n",
         );
         let reload_deps = reload_dep.map_or_else(String::new, |spec| format!("dep = {spec}\n"));
         write(
@@ -113,11 +115,11 @@ impl Fixture {
         Self { _dir: dir, root }
     }
 
-    fn app(&self) -> PathBuf {
+    pub(in crate::commands::run) fn app(&self) -> PathBuf {
         self.root.join("app")
     }
 
-    fn metadata(&self) -> Metadata {
+    pub(in crate::commands::run) fn metadata(&self) -> Metadata {
         cargo_metadata::MetadataCommand::new()
             .current_dir(self.app())
             .other_options(vec!["--offline".to_owned()])
@@ -126,7 +128,7 @@ impl Fixture {
     }
 }
 
-fn id(metadata: &Metadata, name: &str) -> PackageId {
+pub(in crate::commands::run) fn id(metadata: &Metadata, name: &str) -> PackageId {
     metadata
         .packages
         .iter()
@@ -171,6 +173,8 @@ fn builds<T>(fixture: &Fixture, build: impl FnOnce(&Builds<'_>) -> T) -> T {
         target_directory: &app.join("target"),
         host: &host,
         profile: None,
+        features: &[],
+        env: &[],
     })
 }
 
@@ -191,7 +195,11 @@ fn the_dylib_is_built_with_the_features_of_the_applications_build() {
             .to_string_lossy()
             .ends_with(std::env::consts::DLL_SUFFIX)
     );
-    assert!(built.launcher.is_file(), "{}", built.launcher.display());
+    assert!(
+        built.launcher.path.is_file(),
+        "{}",
+        built.launcher.path.display()
+    );
     let dylib_manifest: toml::Table =
         std::fs::read_to_string(target.join("flui-dev/workspace/dylib/Cargo.toml"))
             .expect("the dylib's manifest")

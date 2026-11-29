@@ -12,9 +12,10 @@ use crate::build::util::cargo_messages;
 
 /// What a build that succeeded wrote: the executable it selected and the directories its build
 /// scripts link from.
-pub(super) struct BuiltExecutable {
-    pub(super) path: PathBuf,
-    pub(super) linked_paths: Vec<PathBuf>,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BuiltExecutable {
+    pub(crate) path: PathBuf,
+    pub(crate) linked_paths: Vec<PathBuf>,
 }
 
 /// Which executable a build answers.

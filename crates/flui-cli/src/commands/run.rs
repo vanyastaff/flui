@@ -47,16 +47,8 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
 
-// The image path of ADR-0394 §1 builds each image against the dylib; until it lands, only the
-// module's tests build one.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the image build of ADR-0394 §1 is its caller, which follows"
-    )
-)]
 mod dev_dylib;
+mod image_session;
 mod launch;
 mod placement;
 mod process_restart;
@@ -283,9 +275,37 @@ fn run_session(
                 };
                 dev_loop(&mut strategy, None)?;
             }
-            Project::Application { .. } => {
-                ui::success("Hot reload enabled (process restart)")?;
+            Project::Application { selected } => {
+                // Linux maps images (ADR-0394 §6); the other desktops restart the process
+                // until their loader reads the code an image maps.
+                let images = if cfg!(target_os = "linux") {
+                    let root = std::env::current_dir()
+                        .context("failed to resolve application directory")?;
+                    let host = crate::build::DesktopBuilder::detect_host_target(&root)?;
+                    image_session::image_project(&selected, &host)?
+                } else {
+                    None
+                };
                 let (agent, build_report) = overlay_session(agent, build_overlay)?;
+                if let Some((image_project, plan)) = images {
+                    ui::success("Hot reload enabled (the library reloads as an image)")?;
+                    let root = std::env::current_dir()
+                        .context("failed to resolve application directory")?;
+                    let floor_env = crate::config::project_floors(&root)?.host_cargo_env();
+                    let mut strategy = image_session::ImageSession::new(
+                        image_project,
+                        plan,
+                        build,
+                        profile,
+                        verbose,
+                        agent,
+                        build_report,
+                        floor_env,
+                        register_associations,
+                    );
+                    return dev_loop(&mut strategy, run_endpoint);
+                }
+                ui::success("Hot reload enabled (process restart)")?;
                 let mut strategy = ProcessRestart {
                     build,
                     profile,
@@ -1071,7 +1091,7 @@ trait ReloadStrategy {
     fn reload(&mut self, child: &mut Option<AppChild>) -> CliResult<Reload> {
         self.on_change(&[], child)
     }
-    /// `R` and a client's restart: build, then start the app again from that build. The
+    /// `R` and a client's process restart: build, then start the app again from that build. The
     /// default stops the app first; a strategy whose app runs from a staged copy builds first,
     /// so a build error leaves the app running (ADR-0393 §2).
     fn restart(&mut self, child: &mut Option<AppChild>) -> CliResult<Reload> {
@@ -1081,6 +1101,11 @@ trait ReloadStrategy {
             ui::warning("Build failed — fix errors and save to retry")?;
         }
         Ok(reloaded)
+    }
+    /// A client's restart in the process (ADR-0393 §4). The default is a process restart: only
+    /// a strategy whose app restarts in its process has a lower tier to offer.
+    fn restart_in_process(&mut self, child: &mut Option<AppChild>) -> CliResult<Reload> {
+        self.restart(child)
     }
     /// What `r` does, for the legend.
     fn reload_label(&self) -> &'static str;
@@ -1192,8 +1217,10 @@ fn drive(
                         ui::step(format!("{} (asked by a client)", strategy.reload_label()))?;
                         strategy.reload(child)?
                     }
-                    // No mechanism restarts in the process yet, so a restart is a process
-                    // restart (ADR-0393 §2).
+                    Some(ReloadTier::Restart) => {
+                        ui::step("Restarting (asked by a client)...")?;
+                        strategy.restart_in_process(child)?
+                    }
                     Some(_) => {
                         ui::step("Restarting (asked by a client)...")?;
                         strategy.restart(child)?
@@ -2398,6 +2425,68 @@ enum Outcomes {
     Unavailable,
 }
 
+impl Outcomes {
+    /// Whether the running app's outcomes are watched for the next build, waiting up to
+    /// [`SUBSCRIBE_WAIT`] for an app that is still starting. An app still connecting then is
+    /// said so and its build taken as handed; one whose watch ended (a build without the agent,
+    /// a refused subscription) is said so once, and its builds are taken as handed.
+    fn watched(&mut self) -> bool {
+        let Self::Watching(watch) = self else {
+            return false;
+        };
+        match watch.subscribed(Instant::now() + SUBSCRIBE_WAIT) {
+            Ok(true) => true,
+            Ok(false) => {
+                let _ = ui::warning(
+                    "the app's agent does not answer yet; this build is taken as loaded",
+                );
+                false
+            }
+            Err(why) => {
+                let _ = ui::warning(format!(
+                    "the app reports no reload outcome ({why}); a build it fails to load is not \
+                     restarted"
+                ));
+                *self = Self::Unavailable;
+                false
+            }
+        }
+    }
+
+    /// What the running app did with the build at `version`, waiting up to
+    /// [`OUTCOME_DEADLINE`] for it. A watch that ended meanwhile (the app exited, its agent
+    /// went) restarts the process.
+    fn settle(&mut self, version: placement::Version) -> Settled {
+        let Self::Watching(watch) = self else {
+            return Settled::RestartProcess("the app's outcomes are not watched".to_owned());
+        };
+        let revision =
+            NonZeroU64::new(version.revision).expect("BUG: the placer mints revisions from 1");
+        match watch.wait_for(revision, Instant::now() + OUTCOME_DEADLINE) {
+            Ok(answer) => Settled::of(answer.as_ref()),
+            Err(why) => {
+                *self = Self::Unavailable;
+                Settled::RestartProcess(format!("its agent's connection ended ({why})"))
+            }
+        }
+    }
+
+    /// The outcomes of an app started with `agent`'s session, watched from its start.
+    fn of_started(agent: Option<&Session>) -> Self {
+        match agent {
+            Some(session) => match OutcomeWatch::start(session.credentials().clone()) {
+                Ok(watch) => Self::Watching(watch),
+                Err(why) => {
+                    let _ =
+                        ui::warning(format!("the app's reload outcomes are not watched: {why}"));
+                    Self::Unavailable
+                }
+            },
+            None => Self::Unavailable,
+        }
+    }
+}
+
 /// A binary of a package: its id and the target's name.
 #[derive(Debug, Clone)]
 struct HostBinary {
@@ -2549,17 +2638,8 @@ impl WorkerHost {
     /// The files the worker's last build read, from the dependency
     /// information cargo writes beside it; empty when there is none yet.
     fn read_by_worker_build(&self) -> std::collections::BTreeSet<PathBuf> {
-        let Ok(artifact) = self.worker_path() else {
-            return std::collections::BTreeSet::new();
-        };
-        std::fs::read_to_string(artifact.with_extension("d")).map_or_else(
-            |_| std::collections::BTreeSet::new(),
-            |dep_info| {
-                dep_info_paths(&dep_info)
-                    .map(|path| canonical_or_given(&path))
-                    .collect()
-            },
-        )
+        self.worker_path()
+            .map_or_default(|artifact| read_by_build(&artifact))
     }
 
     /// Starts the host the last build staged, on the worker at `worker_plugin`, with the library
@@ -2589,16 +2669,7 @@ impl WorkerHost {
         cmd.env(env::HOT_RELOAD, "1");
         let spawned = spawn_child(cmd, "Failed to spawn host application")?;
         // The new host's agent is watched from its start, and the earlier host's watch goes.
-        self.outcomes = match &self.agent {
-            Some(session) => match OutcomeWatch::start(session.credentials().clone()) {
-                Ok(watch) => Outcomes::Watching(watch),
-                Err(why) => {
-                    ui::warning(format!("the host's reload outcomes are not watched: {why}"))?;
-                    Outcomes::Unavailable
-                }
-            },
-            None => Outcomes::Unavailable,
-        };
+        self.outcomes = Outcomes::of_started(self.agent.as_ref());
         if let Some(staging) = &self.staging {
             staging.remove_others(&[&host.staged]);
         }
@@ -2692,7 +2763,7 @@ impl ReloadStrategy for WorkerHost {
         if host_alive {
             // Subscribed before the build is published: a subscription hears only later
             // outcomes.
-            let watched = self.outcomes_watched();
+            let watched = self.outcomes.watched();
             let (staged, version) = self.publish(placed)?;
             // The host's artifact watcher wakes it for the new worker, and its agent says what
             // the host did with it (ADR-0393 §5).
@@ -2704,7 +2775,7 @@ impl ReloadStrategy for WorkerHost {
                 ));
             }
             ui::step("Worker rebuilt — waiting for the running host to reload it")?;
-            let tier = match self.settle(version) {
+            let tier = match self.outcomes.settle(version) {
                 Settled::Applied(tier) => {
                     ui::success("The running host reloaded the worker")?;
                     tier
@@ -2755,51 +2826,6 @@ impl WorkerHost {
         }
     }
 
-    /// Whether the running host's outcomes are watched for the next build, waiting up to
-    /// [`SUBSCRIBE_WAIT`] for a host that is still starting. A host still connecting then is
-    /// said so and its build taken as handed; one whose watch ended (a build without the agent,
-    /// a refused subscription) is said so once, and its builds are taken as handed.
-    fn outcomes_watched(&mut self) -> bool {
-        let Outcomes::Watching(watch) = &mut self.outcomes else {
-            return false;
-        };
-        match watch.subscribed(Instant::now() + SUBSCRIBE_WAIT) {
-            Ok(true) => true,
-            Ok(false) => {
-                let _ = ui::warning(
-                    "the host's agent does not answer yet; this worker build is taken as loaded",
-                );
-                false
-            }
-            Err(why) => {
-                let _ = ui::warning(format!(
-                    "the host reports no reload outcome ({why}); a worker build it fails to \
-                     load is not restarted"
-                ));
-                self.outcomes = Outcomes::Unavailable;
-                false
-            }
-        }
-    }
-
-    /// What the running host did with the build at `version`, waiting up to
-    /// [`OUTCOME_DEADLINE`] for it. A watch that ended meanwhile (the host exited, its agent
-    /// went) restarts the process.
-    fn settle(&mut self, version: placement::Version) -> Settled {
-        let Outcomes::Watching(watch) = &mut self.outcomes else {
-            return Settled::RestartProcess("the host's outcomes are not watched".to_owned());
-        };
-        let revision =
-            NonZeroU64::new(version.revision).expect("BUG: the placer mints revisions from 1");
-        match watch.wait_for(revision, Instant::now() + OUTCOME_DEADLINE) {
-            Ok(answer) => Settled::of(answer.as_ref()),
-            Err(why) => {
-                self.outcomes = Outcomes::Unavailable;
-                Settled::RestartProcess(format!("its agent's connection ended ({why})"))
-            }
-        }
-    }
-
     /// Publish the worker built for `placed` and start a host on it, for `reason`.
     fn start_host(
         &mut self,
@@ -2838,6 +2864,19 @@ fn canonical_or_given(path: &Path) -> PathBuf {
             .map_or_else(|_| path.to_path_buf(), |parent| parent.join(name)),
         _ => path.to_path_buf(),
     }
+}
+
+/// The files the build that wrote `artifact` read, canonical, from the dependency information
+/// cargo writes beside it; empty when there is none.
+fn read_by_build(artifact: &Path) -> std::collections::BTreeSet<PathBuf> {
+    std::fs::read_to_string(artifact.with_extension("d")).map_or_else(
+        |_| std::collections::BTreeSet::new(),
+        |dep_info| {
+            dep_info_paths(&dep_info)
+                .map(|path| canonical_or_given(&path))
+                .collect()
+        },
+    )
 }
 
 /// The files a cargo dependency-information file (`<artifact>.d`) names:
@@ -3069,12 +3108,11 @@ fn prune_stale_staged_workers(parent: &Path, stem: &str, ext: &str, keep: &Path)
     }
 }
 
-/// The sidecar `flui_hot_reload::BuildManifest` reads, written here with a
-/// struct of the CLI's own because the CLI is published without that package;
-/// `the_worker_manifest_is_the_one_flui_hot_reload_reads` holds the two to one
-/// format.
+/// The manifest `flui_hot_reload::BuildManifest` reads, of a worker or an image, written here
+/// with a struct of the CLI's own because the CLI is published without that package;
+/// `the_worker_manifest_is_the_one_flui_hot_reload_reads` holds the two to one format.
 #[derive(serde::Serialize)]
-struct WorkerManifest<'a> {
+struct BuildManifest<'a> {
     path: &'a Path,
     layout: u64,
     revision: u64,
@@ -3082,31 +3120,39 @@ struct WorkerManifest<'a> {
 
 /// Write `.flui_worker_plugin` next to the canonical dylib, naming the staged
 /// image the host loads (so a locked canonical file is never overwritten) and
-/// the version minted for it. Written whole and renamed into place, so the
-/// host never reads half of it.
+/// the version minted for it.
 fn publish_worker_plugin(
     canonical: &Path,
     load_path: &Path,
     version: placement::Version,
 ) -> CliResult<()> {
+    write_build_manifest(&worker_plugin_manifest_path(canonical), load_path, version)
+}
+
+/// Write the build manifest `manifest`, naming the staged file `load_path` and the version
+/// minted for it. Written whole and renamed into place, so the app never reads half of it.
+fn write_build_manifest(
+    manifest: &Path,
+    load_path: &Path,
+    version: placement::Version,
+) -> CliResult<()> {
     use std::io::Write as _;
 
-    let manifest = worker_plugin_manifest_path(canonical);
     let dir = manifest.parent().unwrap_or_else(|| Path::new("."));
-    std::fs::create_dir_all(dir).context("failed to create worker manifest directory")?;
-    let json = serde_json::to_vec(&WorkerManifest {
+    std::fs::create_dir_all(dir).context("failed to create the build manifest's directory")?;
+    let json = serde_json::to_vec(&BuildManifest {
         path: load_path,
         layout: version.layout,
         revision: version.revision,
     })
-    .context("the staged worker's path is not UTF-8")?;
+    .context("the staged build's path is not UTF-8")?;
     let mut temporary =
-        tempfile::NamedTempFile::new_in(dir).context("failed to create the worker manifest")?;
+        tempfile::NamedTempFile::new_in(dir).context("failed to create the build manifest")?;
     temporary
         .write_all(&json)
-        .context("failed to write the worker manifest")?;
+        .context("failed to write the build manifest")?;
     temporary
-        .persist(&manifest)
+        .persist(manifest)
         .map_err(|failure| failure.error)
         .with_context(|| format!("failed to write {}", manifest.display()))?;
     Ok(())

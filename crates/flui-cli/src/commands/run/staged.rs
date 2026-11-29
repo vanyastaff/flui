@@ -115,6 +115,12 @@ impl Staging {
         Ok(StagedExecutable { path, digest })
     }
 
+    /// This run's directory, which holds its copies and what the run writes beside them for the
+    /// app it starts, such as an image's build manifest.
+    pub(super) fn directory(&self) -> &Path {
+        &self.directory
+    }
+
     /// Removes every copy this run staged but those `kept`, once the processes that ran the
     /// others have stopped. A copy a process still runs, which Windows does not let go, stays until
     /// a later call.
