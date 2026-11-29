@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use flui_protocol::events::{Event, EventFilter, EventKind, ReloadEvent};
 use flui_protocol::method::{EventsSubscribe, Method as _};
-use flui_protocol::reload::{ProcessOutcome, ReloadTier, RestartFailureKind};
+use flui_protocol::reload::{ProcessOutcome, ReloadTier, Reloaded, RestartFailureKind};
 use flui_protocol::session::ClientRole;
 
 use super::Credentials;
@@ -182,8 +182,8 @@ fn outcome_of(
 /// What the run does with a build it handed the running app, from the app's answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Settled {
-    /// The app applied the build in its process, at this tier.
-    Applied(ReloadTier),
+    /// The app applied the build in its process: what the reload came to, at its tier.
+    Applied(Reloaded),
     /// The app did not apply the build in its process; the run restarts the process, for the
     /// reason given.
     RestartProcess(String),
@@ -199,10 +199,12 @@ impl Settled {
             ));
         };
         match &event.outcome {
-            ProcessOutcome::Reassembled => Self::Applied(ReloadTier::Reassemble),
+            ProcessOutcome::Reassembled { behind } => {
+                Self::Applied(Reloaded::reassembled(behind.clone()))
+            }
             // A restart that left nothing unapplied runs the build as a new process would.
             ProcessOutcome::Restarted { unapplied } if unapplied.is_empty() => {
-                Self::Applied(ReloadTier::Restart)
+                Self::Applied(Reloaded::applied(ReloadTier::Restart))
             }
             ProcessOutcome::Restarted { .. } => Self::RestartProcess(
                 "the app restarted, but left settings only a new process applies".to_owned(),
@@ -233,7 +235,8 @@ mod tests {
 
     use flui_protocol::events::ReloadEvent;
     use flui_protocol::reload::{
-        CodeVersion, ProcessOutcome, ReloadTier, RestartFailureKind, UnappliedSetting,
+        CodeVersion, ProcessOutcome, ReloadTier, Reloaded, RestartFailureKind, UnappliedSetting,
+        ViewsBehind,
     };
 
     use super::{Settled, outcome_of};
@@ -254,6 +257,23 @@ mod tests {
         .expect("a test source does not break")
     }
 
+    /// The view types the app says a reassemble left behind are what the run reports it came to.
+    #[test]
+    fn a_reassemble_is_reported_with_the_views_it_left_behind() {
+        let behind = ["Column<(Text,)>".to_owned()]
+            .into_iter()
+            .collect::<ViewsBehind>();
+        assert_eq!(
+            Settled::of(Some(&reload(
+                1,
+                ProcessOutcome::Reassembled {
+                    behind: behind.clone()
+                }
+            ))),
+            Settled::Applied(Reloaded::reassembled(behind))
+        );
+    }
+
     /// The outcome of the build the run published, or of a later one that replaced it before
     /// the app loaded it, settles the build; an earlier build's outcome does not.
     #[test]
@@ -261,18 +281,49 @@ mod tests {
         let answer = waited(
             3,
             vec![
-                reload(2, ProcessOutcome::Reassembled),
-                reload(4, ProcessOutcome::Reassembled),
+                reload(
+                    2,
+                    ProcessOutcome::Reassembled {
+                        behind: ViewsBehind::new(),
+                    },
+                ),
+                reload(
+                    4,
+                    ProcessOutcome::Reassembled {
+                        behind: ViewsBehind::new(),
+                    },
+                ),
             ],
         );
-        assert_eq!(answer, Some(reload(4, ProcessOutcome::Reassembled)));
         assert_eq!(
-            Settled::of(answer.as_ref()),
-            Settled::Applied(ReloadTier::Reassemble)
+            answer,
+            Some(reload(
+                4,
+                ProcessOutcome::Reassembled {
+                    behind: ViewsBehind::new()
+                }
+            ))
         );
         assert_eq!(
-            waited(3, vec![reload(3, ProcessOutcome::Reassembled)]),
-            Some(reload(3, ProcessOutcome::Reassembled)),
+            Settled::of(answer.as_ref()),
+            Settled::Applied(Reloaded::reassembled(ViewsBehind::new()))
+        );
+        assert_eq!(
+            waited(
+                3,
+                vec![reload(
+                    3,
+                    ProcessOutcome::Reassembled {
+                        behind: ViewsBehind::new()
+                    }
+                )]
+            ),
+            Some(reload(
+                3,
+                ProcessOutcome::Reassembled {
+                    behind: ViewsBehind::new()
+                }
+            )),
             "the build's own outcome settles it"
         );
     }
@@ -280,7 +331,15 @@ mod tests {
     /// No outcome by the deadline, or only an earlier build's, restarts the process.
     #[test]
     fn a_build_without_an_outcome_restarts_the_process() {
-        let answer = waited(3, vec![reload(2, ProcessOutcome::Reassembled)]);
+        let answer = waited(
+            3,
+            vec![reload(
+                2,
+                ProcessOutcome::Reassembled {
+                    behind: ViewsBehind::new(),
+                },
+            )],
+        );
         assert_eq!(answer, None);
         assert!(matches!(
             Settled::of(answer.as_ref()),
@@ -321,7 +380,7 @@ mod tests {
             settled(ProcessOutcome::Restarted {
                 unapplied: Vec::new()
             }),
-            Settled::Applied(ReloadTier::Restart)
+            Settled::Applied(Reloaded::applied(ReloadTier::Restart))
         );
     }
 }

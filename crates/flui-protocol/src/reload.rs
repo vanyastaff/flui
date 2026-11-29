@@ -167,6 +167,14 @@ pub enum Reloaded {
     Applied {
         /// The tier applied: the one asked for or a higher one.
         tier: ReloadTier,
+        /// The view types whose elements a reassemble left on an earlier build's code, as the
+        /// application reported them: a restart brings them onto this one. Absent when none is
+        /// behind, or the tool heard no outcome.
+        #[cfg_attr(
+            feature = "serde",
+            serde(default, skip_serializing_if = "ViewsBehind::is_empty")
+        )]
+        behind: ViewsBehind,
     },
     /// The build succeeded with nothing new to apply: it is the build the running application
     /// was started from, so the application runs on as it was.
@@ -182,7 +190,20 @@ impl Reloaded {
     /// The build was applied at `tier`.
     #[must_use]
     pub const fn applied(tier: ReloadTier) -> Self {
-        Self::Applied { tier }
+        Self::Applied {
+            tier,
+            behind: ViewsBehind::new(),
+        }
+    }
+
+    /// The build was reassembled into the running application, which left `behind` on an
+    /// earlier build's code.
+    #[must_use]
+    pub const fn reassembled(behind: ViewsBehind) -> Self {
+        Self::Applied {
+            tier: ReloadTier::Reassemble,
+            behind,
+        }
     }
 }
 
@@ -220,10 +241,93 @@ impl CodeVersion {
     }
 }
 
+/// The most view types one outcome names. A reassemble that left more behind says how many it
+/// left out ([`ViewsBehind::omitted`]).
+pub const MAX_VIEWS_BEHIND: usize = 16;
+
+/// The view types whose elements a reassemble left on the code of an earlier build when its frame
+/// ended (ADR-0394 §2): each named once, in the order the element tree was walked, and how many
+/// more there were. Such an element keeps the code it was built with until a restart.
+/// [`push`](Self::push) keeps the first [`MAX_VIEWS_BEHIND`] and counts the rest.
+///
+/// No value holds more than [`MAX_VIEWS_BEHIND`], a decoded one included: decoding refuses the
+/// name past the bound before it reads it. A decoded count of omitted types is the sender's
+/// word: it is shown, not checked.
+///
+/// `{"named": ["Column<(Text, Button)>"], "omitted": 0}`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+pub struct ViewsBehind {
+    #[cfg_attr(feature = "serde", serde(deserialize_with = "views_behind"))]
+    #[cfg_attr(feature = "schemars", schemars(length(max = MAX_VIEWS_BEHIND)))]
+    named: Vec<String>,
+    omitted: u32,
+}
+
+impl ViewsBehind {
+    /// No view type behind.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            named: Vec::new(),
+            omitted: 0,
+        }
+    }
+
+    /// Adds the next view type: named while fewer than [`MAX_VIEWS_BEHIND`] are, counted in
+    /// [`omitted`](Self::omitted) after.
+    pub fn push(&mut self, view: String) {
+        if self.named.len() < MAX_VIEWS_BEHIND {
+            self.named.push(view);
+        } else {
+            self.omitted = self.omitted.saturating_add(1);
+        }
+    }
+
+    /// The view types named: at most [`MAX_VIEWS_BEHIND`].
+    #[must_use]
+    pub fn named(&self) -> &[String] {
+        &self.named
+    }
+
+    /// How many view types were behind past those named.
+    #[must_use]
+    pub const fn omitted(&self) -> u32 {
+        self.omitted
+    }
+
+    /// Whether no view type is behind.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.named.is_empty() && self.omitted == 0
+    }
+}
+
+impl FromIterator<String> for ViewsBehind {
+    fn from_iter<I: IntoIterator<Item = String>>(views: I) -> Self {
+        let mut behind = Self::new();
+        for view in views {
+            behind.push(view);
+        }
+        behind
+    }
+}
+
+/// The named view types, read up to [`MAX_VIEWS_BEHIND`].
+#[cfg(feature = "serde")]
+fn views_behind<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<String>, D::Error> {
+    crate::bounded::at_most::<D, String, MAX_VIEWS_BEHIND>(deserializer, "view types")
+}
+
 /// What the process did with a version of the code (ADR-0393 §5): the application's, not a
 /// window's.
 ///
-/// `{"kind": "reassembled"}`, `{"kind": "restarted", "unapplied": ["executors"]}`,
+/// `{"kind": "reassembled"}`,
+/// `{"kind": "reassembled", "behind": {"named": ["Column<(Text,)>"], "omitted": 0}}`,
+/// `{"kind": "restarted", "unapplied": ["executors"]}`,
 /// `{"kind": "restart_failed", "reason": {"kind": "entry_panicked"}}`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(
@@ -235,9 +339,18 @@ impl CodeVersion {
 #[non_exhaustive]
 pub enum ProcessOutcome {
     /// A UI runtime reassembled to the version: its elements rebuilt with the new code, every
-    /// `State` kept. Reported once for each UI runtime that reassembled, naming none: a tool
-    /// that waits for the version takes the first.
-    Reassembled,
+    /// `State` kept. Reported once for each UI runtime that reassembled, once the frame after the
+    /// reassemble ended, naming no runtime: a tool that waits for the version takes the first.
+    Reassembled {
+        /// The view types whose elements still run an earlier build's code (ADR-0394 §2), which
+        /// a restart brings onto this one. Absent when none is behind, and from an app older than
+        /// protocol 0.37.
+        #[cfg_attr(
+            feature = "serde",
+            serde(default, skip_serializing_if = "ViewsBehind::is_empty")
+        )]
+        behind: ViewsBehind,
+    },
     /// The application was composed again from the version, in the same process and windows.
     Restarted {
         /// What the later application configured that the restart left as the process started

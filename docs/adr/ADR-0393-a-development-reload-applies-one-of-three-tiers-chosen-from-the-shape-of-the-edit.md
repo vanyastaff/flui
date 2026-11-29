@@ -341,11 +341,12 @@ argument: a UI runtime reassembles, and the two higher tiers are not operations 
 
 §5. **The tool reports what the process did.** The process tells the tool what it did with each
 version as the development agent's `reload` event (protocol 0.36): the version and its outcome,
-`reassembled` once for each UI runtime that reassembled, `restarted` with the settings the restart
-left unapplied, or `restart_failed` with its reason. The event names no window, since the outcome
-is the application's: the tool receives it through an observer's subscription to `reload`, which
-leaves the driver's seat to the driver, and a filter that names a window selects none. An
-outcome, a setting or a reason a later schema adds reads as `unknown`, a failure to the tool. The
+`reassembled` once for each UI runtime that reassembled, with the view types its frame left on an
+earlier build's code (`behind`, protocol 0.37, ADR-0394 §4), `restarted` with the settings
+the restart left unapplied, or `restart_failed` with its reason. The event names no window, since
+the outcome is the application's: the tool receives it through an observer's subscription to
+`reload`, which leaves the driver's seat to the driver, and a filter that names a window selects
+none. An outcome, a setting or a reason a later schema adds reads as `unknown`, a failure to the tool. The
 event and its kind are values `Event` and `EventKind` had no fallback for, so 0.36 is a break
 (`BREAKING`): an app speaking it refuses an older client. A subscription receives the outcomes
 reported after it was made, so the tool subscribes before it publishes a build. For every

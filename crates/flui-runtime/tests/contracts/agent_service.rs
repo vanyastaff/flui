@@ -18,8 +18,8 @@ use flui_protocol::{
     build::Diagnostics, build::MAX_DIAGNOSTICS, build::SourceLocation, events::ReloadEvent,
     geometry::LogicalPoint, input::ActionSequence, input::InputParams, input::InputSource,
     input::PointerAction, input::PointerButton, input::PointerDevice, locator::Locator,
-    locator::Target, reload::CodeVersion, reload::ProcessOutcome, session::AppDescription,
-    tree::WindowId, wire::ActionName,
+    locator::Target, reload::CodeVersion, reload::ProcessOutcome, reload::ViewsBehind,
+    session::AppDescription, tree::WindowId, wire::ActionName,
 };
 use flui_runtime::agent::{Limits, Refused, Service, ServiceConfig, Session, Status};
 use flui_runtime::ui_runtime::{NativeForms, NativeLines};
@@ -1412,7 +1412,9 @@ fn a_request_with_bytes_that_are_no_utf8_in_a_field_nobody_reads_is_answered_by_
 fn reassembled(revision: u64) -> ReloadEvent {
     ReloadEvent::new(
         CodeVersion::try_new(1, revision).expect("a test version counts from 1"),
-        ProcessOutcome::Reassembled,
+        ProcessOutcome::Reassembled {
+            behind: ViewsBehind::new(),
+        },
     )
 }
 

@@ -112,6 +112,13 @@
   reload hook's `applied` (`DevAgentHost::code_reloaded`), and the driver agent streams it
   (`agent::Service::code_reloaded`). An app speaking 0.36 refuses older clients.
 
+- **`flui-protocol`**, **`flui-app`**, **`flui-cli`**: protocol 0.37 adds `behind` to the
+  `reassembled` outcome of the `reload` event and to `Reloaded::Applied`, the view types whose
+  elements a reassemble left on an earlier build's code when its frame ended (`ViewsBehind`:
+  at most `MAX_VIEWS_BEHIND` named, the rest counted, a longer list refused while it is
+  decoded). The app sends them, and `flui run` prints them with the restart that brings them
+  onto the build and answers them in `run.reload` and `flui_reload` (ADR-0394 §4).
+
 - **`flui-cli`**: a worker project's `flui run` waits up to 10 s for the running host to report
   what it did with each worker build (the agent's `reload` event, ADR-0393 §5). A build the host
   did not load in that time, a restart that failed or one that left a setting unapplied restarts
