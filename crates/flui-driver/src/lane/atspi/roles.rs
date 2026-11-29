@@ -515,6 +515,18 @@ pub fn wire_role(role: AtspiRole) -> Role {
     }
 }
 
+/// The one-based level of a heading, from the `level` object attribute AT-SPI's `GetAttributes`
+/// gives a node of `role` (as GTK and the browsers write it); `None` for a node of another role,
+/// or one whose attribute is absent or not a level. `accesskit_atspi_common` 0.21 writes no
+/// `level`, so a FLUI app's headings read none through AT-SPI.
+#[must_use]
+pub fn heading_level(role: AtspiRole, level: Option<&str>) -> Option<u8> {
+    if role != AtspiRole::HEADING {
+        return None;
+    }
+    level?.trim().parse::<u8>().ok().filter(|level| *level >= 1)
+}
+
 /// The wire role a node of `row`'s role reads as through AT-SPI.
 #[must_use]
 pub fn expected_wire_role(row: &RoleRow) -> Role {
