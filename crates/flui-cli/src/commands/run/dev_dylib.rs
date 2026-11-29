@@ -20,8 +20,15 @@
 //! build than in the application's (a feature the reload package adds, a profile, a patch), and
 //! such a crate would be linked again into every image without an error, so the build ends with
 //! the two builds' units compared ([`units`]) and a crate whose units differ named.
+//!
+//! The image (ADR-0394 §1) is the application's library built as a `cdylib` against the dylib:
+//! only its own compile takes the image's `cfg`, under which `#[flui::main]` names the dylib, with
+//! the dylib as an `--extern` and the directories its units were written to, so every crate the
+//! dylib holds is linked from it and the image holds the reloadable crates alone. The launcher's
+//! `main` runs the facade's development launch with the reload package's `ImageReloadHook`.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -54,6 +61,13 @@ const LAUNCHER_PACKAGE: &str = "flui-dev-launcher";
 
 /// The package whose `main` the launcher runs (ADR-0394 §1).
 const RELOAD_PACKAGE: &str = "flui-hot-reload";
+
+/// The reload package's feature that builds its host hooks, `ImageReloadHook` among them.
+const RELOAD_HOOK_FEATURE: &str = "host-hook";
+
+/// The `cfg` of the one crate an image build compiles: the application's library, whose
+/// `#[flui::main]` then links the dylib (ADR-0394 §1).
+const IMAGE_CFG: &str = "flui_dev_image";
 
 /// The facade, whose version and source the reload package shares.
 const FACADE_PACKAGE: &str = "flui";
@@ -202,6 +216,8 @@ struct Held {
 /// What the dylib holds for one application: see the [module docs](self).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Plan {
+    /// The application's library.
+    library: PackageId,
     /// The application's library and the workspace members it depends on by path.
     reloadable: BTreeSet<PackageId>,
     /// The dependencies of the reloadable crates the dylib holds, by key.
@@ -284,12 +300,43 @@ impl Plan {
                 }))
             })
             .collect::<Result<Vec<Held>, DevDylibError>>()?;
+        // The launcher links the facade from the dylib: one held copy, never a reloadable one,
+        // which the image would hold beside the launcher's.
+        let facades = held
+            .iter()
+            .filter(|held| held.package == FACADE_PACKAGE)
+            .count();
+        if facades != 1 {
+            let why = if facades > 1 {
+                format!("depends on {facades} packages named `{FACADE_PACKAGE}`")
+            } else if reloadable
+                .iter()
+                .any(|id| metadata[id].name.as_str() == FACADE_PACKAGE)
+            {
+                format!(
+                    "takes `{FACADE_PACKAGE}` from its own workspace, so it would reload with the \
+                     application"
+                )
+            } else {
+                format!("does not depend on `{FACADE_PACKAGE}`")
+            };
+            return Err(DevDylibError::Project(format!(
+                "the application's library {why}: the development dylib needs one `{FACADE_PACKAGE}` \
+                 from outside the application's workspace"
+            )));
+        }
         let reload = reload_source(metadata)?;
         Ok(Self {
+            library: library.clone(),
             reloadable,
             held,
             reload,
         })
+    }
+
+    /// The facade among the held dependencies, which the launcher names too.
+    fn facade(&self) -> Option<&Held> {
+        self.held.iter().find(|held| held.package == FACADE_PACKAGE)
     }
 }
 
@@ -344,6 +391,10 @@ pub(crate) struct DevDylib {
     pub(crate) launcher: PathBuf,
     /// The tool's own target directory, which an image is built into too.
     pub(crate) target_dir: PathBuf,
+    /// The directories of the units the dylib was linked from, which an image's build searches
+    /// for the crates the dylib names: cargo writes each unit to a directory of its own and gives
+    /// a build the directories of its own dependencies alone.
+    pub(crate) unit_dirs: BTreeSet<PathBuf>,
 }
 
 /// How the tool builds for one project.
@@ -375,14 +426,24 @@ impl Builds<'_> {
 
     /// A `cargo build` of the tool's: its target directory, the host named as the target (so the
     /// host's own units, a build script's and a procedural macro's, are written apart and take
-    /// no reload `cfg`), its profile, and the reload `cfg` after the author's rustflags.
+    /// no reload `cfg`), its profile, and the reload `cfg` after the author's rustflags, with the
+    /// image's `cfg` declared, which only an image build sets.
     fn cargo(&self) -> Result<Command, DevDylibError> {
+        self.cargo_running("build")
+    }
+
+    /// [`cargo`](Self::cargo) with `subcommand` in place of `build`.
+    fn cargo_running(&self, subcommand: &str) -> Result<Command, DevDylibError> {
         let source = source_paths::rustflags_source(self.workspace_root, self.host)
             .map_err(|error| DevDylibError::Project(error.to_string()))?;
-        let flags = source.joined(&["--cfg".to_owned(), RELOAD_CFG.to_owned()]);
+        let flags = source.joined(&[
+            "--cfg".to_owned(),
+            RELOAD_CFG.to_owned(),
+            format!("--check-cfg=cfg({IMAGE_CFG})"),
+        ]);
         let mut cmd = Command::new("cargo");
         cmd.current_dir(self.workspace_root)
-            .arg("build")
+            .arg(subcommand)
             .arg("--target-dir")
             .arg(self.target_dir())
             .args(["--target", self.host])
@@ -412,6 +473,15 @@ impl Builds<'_> {
         })?;
         let target_output = self.target_dir().join(self.host);
         let features = units::target_features(&application.libraries, &target_output);
+        if plan
+            .facade()
+            .is_some_and(|facade| !features.contains_key(&facade.id))
+        {
+            return Err(DevDylibError::Project(format!(
+                "the application's build did not compile `{FACADE_PACKAGE}` for {}",
+                self.host
+            )));
+        }
         let dir = self.workspace_dir();
         let root_manifest = self.workspace_root.join("Cargo.toml");
         manifest::write(&dir, plan, &features, &root_manifest).map_err(|error| {
@@ -437,6 +507,12 @@ impl Builds<'_> {
             &target_output,
         )?;
         let dylib = dylib_file(&built.libraries).ok_or(DevDylibError::NoArtifact("dylib"))?;
+        let unit_dirs: BTreeSet<PathBuf> = built
+            .libraries
+            .iter()
+            .flat_map(|built| &built.filenames)
+            .filter_map(|file| file.parent().map(Path::to_path_buf))
+            .collect();
         let launcher = built
             .executables
             .into_iter()
@@ -447,7 +523,54 @@ impl Builds<'_> {
             dylib,
             launcher,
             target_dir: self.target_dir(),
+            unit_dirs,
         })
+    }
+
+    /// Builds the application's library as an image (ADR-0394 §1): a `cdylib` of the reloadable
+    /// crates alone, which links `dev`'s dylib, and std, for every other crate, and answers the
+    /// file the build wrote. The build writes it in place, so the caller stages a copy before
+    /// a launcher maps it.
+    ///
+    /// # Errors
+    ///
+    /// When the build fails or names no image.
+    pub(crate) fn image(&self, plan: &Plan, dev: &DevDylib) -> Result<PathBuf, DevDylibError> {
+        let mut image = self.cargo_running("rustc")?;
+        image
+            .arg("--lib")
+            .arg("--manifest-path")
+            .arg(self.library_manifest)
+            .args(["--crate-type", "cdylib"]);
+        let mut extern_dylib = OsString::from(format!("{DYLIB_CRATE}="));
+        extern_dylib.push(&dev.dylib);
+        let mut rustc: Vec<OsString> = vec![
+            "--cfg".into(),
+            IMAGE_CFG.into(),
+            "--extern".into(),
+            extern_dylib,
+            "-C".into(),
+            "prefer-dynamic".into(),
+        ];
+        for dir in &dev.unit_dirs {
+            let mut search = OsString::from("dependency=");
+            search.push(dir);
+            rustc.extend(["-L".into(), search]);
+        }
+        let built =
+            launch::messages_passing(image, &rustc).map_err(|errors| DevDylibError::Build {
+                what: "application's image",
+                errors,
+            })?;
+        let suffix = std::env::consts::DLL_SUFFIX;
+        built
+            .libraries
+            .iter()
+            .filter(|built| built.package_id == plan.library)
+            .flat_map(|built| &built.filenames)
+            .find(|file| file.to_string_lossy().ends_with(suffix))
+            .cloned()
+            .ok_or(DevDylibError::NoArtifact("image"))
     }
 }
 

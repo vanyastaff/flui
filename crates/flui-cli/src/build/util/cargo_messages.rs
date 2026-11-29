@@ -44,7 +44,8 @@ pub(crate) struct BuiltBinary {
 }
 
 /// A library unit a build compiled, or found fresh: a crate whose code another crate links
-/// (`lib`, `rlib`, `dylib`, a procedural macro), not a binary, a test or a build script.
+/// (`lib`, `rlib`, `dylib`, a procedural macro) or a `cdylib` a loader maps, not a binary, a test
+/// or a build script.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BuiltLibrary {
     /// The package it belongs to.
@@ -111,13 +112,18 @@ pub(crate) fn read(messages: impl BufRead, terminal: &mut impl Write) -> io::Res
     Ok(read)
 }
 
-/// Whether `artifact` is a library unit another crate links ([`BuiltLibrary`]).
+/// Whether `artifact` is a library unit ([`BuiltLibrary`]): one another crate links, or a `cdylib`
+/// a loader maps, such as a development image (ADR-0394 §1).
 fn is_library(artifact: &cargo_metadata::Artifact) -> bool {
     !artifact.profile.test
         && artifact.target.kind.iter().any(|kind| {
             matches!(
                 kind,
-                TargetKind::Lib | TargetKind::RLib | TargetKind::DyLib | TargetKind::ProcMacro
+                TargetKind::Lib
+                    | TargetKind::RLib
+                    | TargetKind::DyLib
+                    | TargetKind::CDyLib
+                    | TargetKind::ProcMacro
             )
         })
 }

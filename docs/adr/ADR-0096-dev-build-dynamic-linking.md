@@ -115,14 +115,16 @@ No run builds a dylib yet. `flui run` does, in the shape of §3, when all of the
   procedural macros are not in it.
 - **Who builds it.** `flui run` writes, under the project's target directory, a workspace of two
   crates: the dylib (`crate-type = ["dylib"]`, one `extern crate <crate> as _;` per dependency) and
-  a launcher that depends on it and on the reload package. It copies the application's lock file,
+  a launcher that depends on it, on the facade with the features the dylib gives it, and on the
+  reload package, whose `ImageReloadHook` its `main` runs (ADR-0394 §1). It copies the application's lock file,
   its profiles, its resolver and its `[patch]` tables, and runs cargo in the application's
   workspace root, so the build reads the project's toolchain and cargo configuration. The dylib is
   built again only when the application's dependencies change, which is a process restart
   (ADR-0393 §2).
 - **One switch.** The tool builds the dylib, the launcher and the image into a target directory
   of its own, names the host as the build's target, and passes every crate compiled for it
-  `--cfg flui_dev_reload` after the author's rustflags. A build script and a procedural macro run
+  `--cfg flui_dev_reload` after the author's rustflags, with `flui_dev_image` declared for the
+  image's own compile (ADR-0394 §1). A build script and a procedural macro run
   on the host: cargo writes them apart and they take no `cfg`, which changes only the code they
   emit into a crate that does. What exists only for
   reload is written under that `cfg`: the adopt of ADR-0394 §2 in the framework's crates, and what
