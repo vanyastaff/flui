@@ -203,7 +203,11 @@ Hot reload works in two modes, chosen automatically:
   rebuild.
 - **Worker host** (projects created with `--hot-reload`): the host keeps
   running and only the worker `cdylib` is rebuilt, so widget state survives a
-  reload. A change to the shared types crate triggers a host restart.
+  reload. A change to the shared types crate, or to the worker's shape (a
+  field, a signature), replaces the host once the build succeeds; the host runs
+  from a staged copy of its executable, started as a process restart's app is
+  (the library path `cargo run` sets, not its other variables or runner), so a
+  build error leaves it running, on `R` too.
 
 A debug process restart shows each rebuild over the app's windows, as Vite's and
 Next.js's dev servers do over a page (Flutter's tool writes it to the console

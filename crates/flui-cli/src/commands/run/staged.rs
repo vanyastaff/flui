@@ -115,9 +115,10 @@ impl Staging {
         Ok(StagedExecutable { path, digest })
     }
 
-    /// Removes every copy this run staged but `kept`, once the process that ran it has stopped.
-    /// A copy a process still runs, which Windows does not let go, stays until a later call.
-    pub(super) fn remove_others(&self, kept: &StagedExecutable) {
+    /// Removes every copy this run staged but those `kept`, once the processes that ran the
+    /// others have stopped. A copy a process still runs, which Windows does not let go, stays until
+    /// a later call.
+    pub(super) fn remove_others(&self, kept: &[&StagedExecutable]) {
         let Ok(entries) = std::fs::read_dir(&self.directory) else {
             return;
         };
@@ -125,7 +126,7 @@ impl Staging {
             let name = entry.file_name();
             if name
                 .to_str()
-                .is_some_and(|name| is_digest(name) && name != kept.digest)
+                .is_some_and(|name| is_digest(name) && kept.iter().all(|kept| name != kept.digest))
             {
                 let _ = std::fs::remove_dir_all(entry.path());
             }
@@ -237,7 +238,7 @@ mod tests {
             "the running copy is not written by the next build"
         );
 
-        staging.remove_others(&second);
+        staging.remove_others(&[&second]);
         assert!(
             !first.path.exists(),
             "an older copy goes once its process stopped"
@@ -266,7 +267,7 @@ mod tests {
         let theirs = other.stage(&built).expect("the other run's copy");
         std::fs::write(&built, b"a later build").expect("a later build");
         let mine = one.stage(&built).expect("this run's copy");
-        one.remove_others(&mine);
+        one.remove_others(&[&mine]);
         drop(Staging::open(&output).expect("a third run, which removes ended runs"));
         assert!(
             theirs.path.is_file(),
