@@ -745,6 +745,15 @@ root, an error view's) is in the development dylib, never in an image, so it is 
 `SliverAdaptorElement<R>` and `PersistentHeaderElement<R>` over an application's `R` have no
 `Adoptable` impl and stay behind until a restart.
 
+`BuildOwner::reassemble` takes the `ImageCode` the reload hook lends for the UI runtime's
+version (`dev_reload`, outside the cfg). Before it marks the tree, each element whose
+`ElementBase::code_address` the image does not call current is taken out of its node, offered to
+the adopter the image exports for its view type, and put back whatever the adopter answered; it
+returns the view types left behind and the first refused (`Adoptions`). An element answers the
+address of a function monomorphized for its own type, so the address is in the image that
+compiled its code, or in the development dylib for this crate's own types. Pinned by
+`a_reassemble_adopts_each_element_behind_by_its_type`.
+
 ### The development-reload hook lives here, not in the runtime
 
 `dev_reload::DevReloadHook` ([ADR-0311](../../docs/adr/ADR-0311-development-reload-is-a-hook-the-application-installs.md))
@@ -752,7 +761,7 @@ is the only seam between a host and a reload tool.
 It sits in this crate, below the runtime, so the host (`flui-app`) and the tool
 (`flui-hot-reload`) each name it without naming each other, and a package reaches it through
 `flui-sdk`'s `view` glob re-export with no new SDK item. The trait is the driver half — `attach`, `detach`,
-`poll` (a `ReloadEvent::Loaded(CodeVersion)` per new build), `reassemble_requested`, `run_entry`,
+`poll` (a `ReloadEvent::Loaded(CodeVersion)` per new build), `reassemble_requested`, `run_entry`, `image_code`,
 `applied` (a `ReloadOutcome`, ADR-0393 §3) and `scene_frame`; the per-call seam a code patcher needs arrives with its first
 producer (ADR-0311 §7). Its bound is still `Send + 'static` because the instance travels in the
 application's configuration; it is only ever called on the owner thread. ADR-0311 makes it

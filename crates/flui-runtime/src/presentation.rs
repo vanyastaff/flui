@@ -1104,17 +1104,23 @@ impl PresentationState {
     }
 
     /// Reassemble this presentation's own element and render trees with the code now loaded,
-    /// keeping every `State` (ADR-0393 §1).
+    /// keeping every `State` (ADR-0393 §1), after adopting into `image` the elements an earlier
+    /// image built (ADR-0394 §2).
     #[cfg(feature = "hot-reload")]
-    pub(crate) fn reassemble(&self) {
+    pub(crate) fn reassemble(
+        &self,
+        image: Option<&dyn flui_view::dev_reload::ImageCode>,
+    ) -> flui_view::dev_reload::Adoptions {
         self.renew_scene();
-        self.widgets.perform_reassemble();
+        let adoptions = self.widgets.perform_reassemble(image);
         self.pipeline
             .with_mut(flui_rendering::pipeline::PipelineOwner::reassemble);
         tracing::info!(
             { flui_foundation::diagnostics::PRESENTATION_ID } = self.id.as_u64(),
+            behind = adoptions.behind().len(),
             "hot reload reassembled element and render trees"
         );
+        adoptions
     }
 
     pub(crate) fn interaction_dispatch(&self) -> Option<&InteractionDispatchHandle> {

@@ -755,20 +755,25 @@ impl WidgetsBinding {
 
     /// Hot reload entry point.
     ///
-    /// Marks every element dirty without unmounting or disposing state. The
-    /// next [`draw_frame`](Self::draw_frame) re-runs all `build()` methods while
-    /// preserving [`StatefulView`](crate::StatefulView) state in the element tree.
-    pub fn perform_reassemble(&self) {
-        {
+    /// Marks every element dirty without unmounting or disposing state, after adopting into
+    /// `image` the elements an earlier image built (ADR-0394 §2). The next
+    /// [`draw_frame`](Self::draw_frame) re-runs all `build()` methods while preserving
+    /// [`StatefulView`](crate::StatefulView) state in the element tree.
+    pub fn perform_reassemble(
+        &self,
+        image: Option<&dyn crate::dev_reload::ImageCode>,
+    ) -> crate::dev_reload::Adoptions {
+        let adoptions = {
             let mut inner = self.inner.write_in(TreePhase::Building);
             let WidgetsBindingInner {
                 ref mut build_owner,
                 ref mut element_tree,
                 ..
             } = *inner;
-            build_owner.reassemble(element_tree);
-        }
+            build_owner.reassemble(element_tree, image)
+        };
         self.handle_build_scheduled();
+        adoptions
     }
 
     // ========================================================================

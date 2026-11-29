@@ -147,22 +147,28 @@ The loader lends the build owner both answers for one version through the hook:
 ```rust
 pub trait DevReloadHook {
     /// The code of the image built as `version`, if this hook loaded it. The default is `None`.
-    fn image_code(&self, version: CodeVersion) -> Option<&dyn ImageCode> { None }
+    fn image_code(&self, version: CodeVersion) -> Option<Rc<dyn ImageCode>> { None }
 }
 
 /// What a loader lends the build owner of one UI runtime, for the image of its version.
 pub trait ImageCode {
-    /// Whether `code`, an address an element answered, is in this image.
+    /// Whether an element whose code is at `code` runs the code of this version: true for an
+    /// address in this image and for one in no image the loader mapped (the development dylib's),
+    /// false for one in an earlier image.
     fn is_current(&self, code: CodeAddress) -> bool;
     /// The adopter this image exports for the view type named `view`.
     fn adopter(&self, view: &'static str) -> Option<Adopter>;
 }
 ```
 
-The loop asks for the runtime's version and lends the answer for the reassemble and for each
+The loop asks for the runtime's version and keeps the answer for the reassemble and for each
 frame of that runtime after it, so an element is only ever adopted into an image whose layout its
-memory has (ADR-0393 §3: a reassemble keeps the layout). `CodeAddress` and `Adopter` are opaque
-types of `flui_view::reload`.
+memory has (ADR-0393 §3: a reassemble keeps the layout). The answer is a handle of its own rather
+than a borrow of the hook, so the hook is not lent while the tree runs code it does not own: a
+panic there would disable the hook. `CodeAddress`, `ImageCode` and `Adopter` are types of
+`flui_view::dev_reload`, outside the cfg, so the signatures of the runtime and the host carry
+none; an element answers its address, and the walk adopts, only under it. The reassemble returns
+what it left (`Adoptions`: the view types still behind, and the first refused).
 
 - In a reassemble the walk that marks every element dirty adopts each element that is behind, by
   its type, before any element rebuilds. An element still behind is adopted by its parent's view
@@ -300,6 +306,8 @@ Each decision and what holds it. "Two images" is a fixture crate built twice, th
 | §1 the entry runs at the start and at a restart only | two images: `a_reassemble_does_not_run_the_entry`, `a_restart_runs_the_entry_of_the_image_now_loaded` |
 | §1 an image that cannot be mapped | `flui-hot-reload`: `an_unmappable_image_is_reported_and_nothing_reloads` |
 | §2 `adopt` | `flui-view`: `an_adopted_element_keeps_its_state_and_its_allocation`, `an_element_of_another_type_is_handed_back` |
+| §2 the reassemble adopts by type, within one image | `flui-view`: `a_reassemble_adopts_each_element_behind_by_its_type` |
+| §2 the loop lends the reassemble the code of its version | `flui-app`: `a_reassemble_asks_the_hook_for_the_code_of_its_version` |
 | §2 every way to implement `View` writes its adopt | `flui-view` table test `each_way_to_implement_view_adopts_its_own_element`, a row per derive and per `impl_*_view!` macro; the default is a row that expects `NotThis` |
 | §2 by type and by view, in and after the pass | two images: `a_body_edit_keeps_state_and_runs_the_new_build`, `an_element_built_by_a_retained_closure_is_adopted_by_its_type`, `a_view_handed_back_unchanged_is_adopted_by_its_type`, `an_element_updated_after_the_pass_is_adopted_then`, `a_generic_view_is_adopted_by_its_parents_view` |
 | §2 a render object | two images: `a_body_edit_to_a_render_object_runs_the_new_paint` |

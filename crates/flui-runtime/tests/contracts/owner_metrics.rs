@@ -101,7 +101,9 @@ fn implicit_opacity_settles_under_reduce() {
         frame(&mut runtime, &clock, &mut sink, 16);
         assert_eq!(sink.alpha, Some(0.2));
         target.set(0.8);
-        runtime.enter(|runtime| runtime.widgets().perform_reassemble());
+        runtime.enter(|runtime| {
+            runtime.widgets().perform_reassemble(None);
+        });
         frame(&mut runtime, &clock, &mut sink, 16);
         frame(&mut runtime, &clock, &mut sink, 16);
         frame(&mut runtime, &clock, &mut sink, 400);

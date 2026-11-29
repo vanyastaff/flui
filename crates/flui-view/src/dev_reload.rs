@@ -54,9 +54,13 @@
 //! call into user code through a patcher's jump table, arrives with a code
 //! patcher that needs it.
 
-use std::{fmt, num::NonZeroU64, sync::Arc};
+use std::{fmt, num::NonZeroU64, rc::Rc, sync::Arc};
 
 use flui_foundation::UiRuntimeId;
+
+mod image;
+
+pub use image::{Adopter, Adoptions, CodeAddress, ImageCode};
 
 use flui_layer::Scene;
 
@@ -340,6 +344,13 @@ pub trait DevReloadHook: Send + 'static {
     /// What the host did with a version, after the turn that applied it: once per UI runtime
     /// that reassembled and once per restart, succeeded or failed. The default ignores it.
     fn applied(&mut self, _outcome: &ReloadOutcome<'_>) {}
+
+    /// The code of the image built as `version`, if this hook loaded it (ADR-0394 §2): the loop
+    /// asks at each reassemble of a UI runtime to a version, and adopts that runtime's elements
+    /// into it. The default is `None`, for a hook that loads no images.
+    fn image_code(&self, _version: CodeVersion) -> Option<Rc<dyn ImageCode>> {
+        None
+    }
 
     /// Let a loaded scene plugin draw this frame instead of the widget tree
     /// (a scene plugin, on every native host). Returns `true` when `render`

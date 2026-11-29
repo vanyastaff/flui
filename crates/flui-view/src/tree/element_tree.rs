@@ -24,6 +24,8 @@ pub(crate) use inherited_scope::InheritedScope;
 use inherited_scope::compute_inherited_scope;
 
 mod activation;
+#[cfg(any(flui_dev_reload, feature = "testing"))]
+mod adoption;
 mod element_node;
 mod global_key_retake;
 mod mounting;
