@@ -1105,6 +1105,14 @@ fn a_read_carries_the_heading_level_the_selection_and_the_context_menu() {
         c.set_label("Away");
         c.set_selected(false);
     });
+    // A radio button with no toggled state is not offered `SelectionItem`, and ARIA lets it
+    // carry no `aria-selected`, which publication drops (`applicability`): it reads no
+    // selection, as UI Automation reads none, and the normalized outlines agree.
+    f.add(Some(root), 6, |c| {
+        c.set_role(SemanticsRole::RadioButton);
+        c.set_label("Choice");
+        c.set_selected(true);
+    });
     f.add(Some(root), 5, move |c| {
         c.set_role(SemanticsRole::Button);
         c.set_label("Tap");
@@ -1132,6 +1140,12 @@ fn a_read_carries_the_heading_level_the_selection_and_the_context_menu() {
             "{item:?}"
         );
     }
+    let term = f.only(e(6));
+    assert_eq!(
+        (term.role, term.selected),
+        (Role::RadioButton, None),
+        "{term:?}"
+    );
     let button = f.only(e(5));
     assert_eq!(button.level, None, "only a heading has a level");
     assert_eq!(button.actions, [ActionName::ShowContextMenu]);

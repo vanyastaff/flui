@@ -762,7 +762,10 @@ pub const OUTLINE_TEXT_LIMIT: usize = 1024;
 
 /// The roles whose selection the normalized outline keeps: the wire roles of the nodes UI
 /// Automation offers as `SelectionItem` (`accesskit_windows` 0.35). A selection on another role
-/// is one UI Automation cannot read.
+/// is one UI Automation cannot read. A FLUI node of one of these roles carries a selection only
+/// where it is offered the pattern: publication drops `aria-selected` from a role ARIA 1.2 does
+/// not give it to (a list item, a term, a radio button), so what folds to these roles without
+/// the pattern reports none.
 const SELECTION_ROLES: [Role; 5] = [
     Role::RadioButton,
     Role::Tab,
