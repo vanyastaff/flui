@@ -17,11 +17,12 @@ use flui_protocol::tree::WindowId;
 use flui_protocol::wait::{
     Condition, SettleScope, UnsettledCause, WaitEnd, WaitOutcome, WaitParams,
 };
-use flui_view::IntoView;
 use flui_view::dev_agent::{AgentAnswer, AgentWindow, DevAgentHook, InputLease};
+use flui_view::{BoxedView, IntoView, ViewExt as _};
 
 use super::clock::{Advanced, VirtualClock};
 use super::report::{TestReport, write_report};
+use super::root::RootSlot;
 use super::target::sealed::Ends;
 use super::window::{TestWindow, WindowStorage};
 use crate::FrameReport;
@@ -86,16 +87,21 @@ pub struct Unobserved {
 ///   turn that drains what its frames queued.
 /// - [`VirtualClock::advance`] moves the clock in frames, and keeps what they did for
 ///   [`Frame::report`](crate::frame::Frame::report).
+/// - The mounted view sits in a slot under a root that forms no render object and publishes no
+///   semantics node, so [`Tester::replace_root`](super::Tester::replace_root) is a rebuild of that
+///   root and a frame.
 ///
 /// `S` is what is attached to the window: [`Observed`], its agent, or [`Unobserved`], nothing.
 pub struct Headless<S = Observed> {
     /// The host; `None` once the end of the test closed its window and retired its runtime.
     host: Option<HeadlessHost>,
+    /// The view under test, which the root attached to the host builds.
+    root: RootSlot,
     attached: S,
     window: WindowId,
     ledger: DropLedger,
-    /// What the frames of the last [`VirtualClock::advance`] did, summed in place: like
-    /// `per_frame`, made with room for every rebuild reason, so an advance inside
+    /// What the frames of the last [`VirtualClock::advance`] or root replacement did, summed in
+    /// place: like `per_frame`, made with room for every rebuild reason, so an advance inside
     /// [`Tester::measure`](super::Tester::measure) adds no allocation of the tester's to the count.
     advanced: FrameReport,
     /// The frame an advance is reading, written over for each one before it joins `advanced`.
@@ -161,7 +167,8 @@ impl Headless<Observed> {
         let (opened, windows): (Sender<AgentWindow>, Receiver<AgentWindow>) = channel();
         let mut agent = HeadlessDevAgent::attach(Windows(opened));
         let mut host = open(window).with_dev_agent(&mut agent);
-        host.attach_root(view)
+        let (root, slot_root) = RootSlot::new(view.into_view().boxed());
+        host.attach_root(slot_root)
             .expect("BUG: a fresh host has no root attached");
         let _ = host.pump(FRAME);
         let agent_window = windows
@@ -175,6 +182,7 @@ impl Headless<Observed> {
         Self {
             window: agent_window.id(),
             host: Some(host),
+            root,
             attached: Observed {
                 lease: Some(lease),
                 _window: agent_window,
@@ -217,7 +225,8 @@ impl Headless<Unobserved> {
     /// When a registration of `window` conflicts with another, or the first frame fails.
     pub(crate) fn mount_unobserved(view: impl IntoView, window: &TestWindow) -> Self {
         let mut host = open(window);
-        host.attach_root(view)
+        let (root, slot_root) = RootSlot::new(view.into_view().boxed());
+        host.attach_root(slot_root)
             .expect("BUG: a fresh host has no root attached");
         let _ = host.pump(FRAME);
         // The agent names a window by its presentation (`w<n>` on the wire): the same name, so a
@@ -226,6 +235,7 @@ impl Headless<Unobserved> {
             .expect("BUG: a presentation id packs a non-zero generation");
         Self {
             host: Some(host),
+            root,
             attached: Unobserved { _private: () },
             window,
             ledger: DropLedger::new(),
@@ -252,13 +262,32 @@ impl<S> Headless<S> {
         self.host.as_ref()
     }
 
-    /// What the frames of the last [`VirtualClock::advance`] did.
+    /// What the frames of the last [`VirtualClock::advance`], or the frame of the last
+    /// [`replace_root`](Self::replace_root), did.
     pub(crate) fn advanced(&self) -> &FrameReport {
         &self.advanced
     }
 
     pub(crate) fn host_mut(&mut self) -> Result<&mut HeadlessHost, CallError> {
         self.host.as_mut().ok_or_else(ended)
+    }
+
+    /// Replace the view under test with `view` and present the next frame: at once, or when a
+    /// dropped frame's retry is due. What that frame did is kept for
+    /// [`Frame::report`](crate::frame::Frame::report), as an advance keeps its frames'.
+    ///
+    /// The slot's copy of the view it replaces is dropped with no borrow of the slot held; the
+    /// element built from that view keeps its own until the frame rebuilds the slot root, which
+    /// updates the tree in place or replaces it. A panic in that frame, a `Drop` or a `dispose`
+    /// of what it replaces among them, unwinds as an advance's does.
+    pub(crate) fn replace_root(&mut self, view: BoxedView) -> Result<(), CallError> {
+        let host = self.host.as_mut().ok_or_else(ended)?;
+        drop(self.root.replace(view));
+        let due = host.time_to_next_frame().unwrap_or(Duration::ZERO);
+        self.advanced.clear();
+        host.pump_reported_into(due, &mut self.per_frame);
+        self.advanced += &self.per_frame;
+        Ok(())
     }
 
     fn reading(&self) -> ClockReading {
@@ -293,6 +322,9 @@ impl<S> Headless<S> {
                 let _ = host.pump(Duration::ZERO);
             });
         }
+        // The slot still holds the view the root last built: what that view holds is let go
+        // before the ledger is read.
+        first.retire(self.root.release());
         // Release the lease, which queues the release of what it holds.
         first.retire(lease);
         if let Some(host) = self.host.as_mut() {

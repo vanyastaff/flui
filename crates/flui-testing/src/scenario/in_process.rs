@@ -1,13 +1,14 @@
 //! What only a [`Tester`] of the in-process [`Headless`] connection has (ADR-0400 §4): a mount
-//! with no agent, a measured window over the tester's own steps, and a [`Gesture`] played as it
-//! was built, on either depth. The reads of its frame are [`crate::frame`]'s.
+//! with no agent, a measured window over the tester's own steps, a replacement of the root view,
+//! and a [`Gesture`] played as it was built, on either depth. The reads of its frame are
+//! [`crate::frame`]'s.
 //!
 //! [`Gesture`]: super::gesture::Gesture
 
 use std::panic::Location;
 
 use flui_protocol::input::ActionSequence;
-use flui_view::IntoView;
+use flui_view::{IntoView, ViewExt as _};
 
 use super::error::{OrRaise as _, TestError};
 use super::headless::{Headless, Unobserved};
@@ -59,6 +60,31 @@ where
     pub fn measure(&mut self, steps: impl FnOnce(&mut Self)) -> Cost {
         let ((), cost) = measure(|| steps(self));
         cost
+    }
+
+    /// Replace the view the test mounted with `view` and present the next frame: at once, or
+    /// when a dropped frame's retry is due. A view of the type and key of the one it replaces
+    /// updates the mounted element in place and keeps its state, as a parent's rebuild does; any
+    /// other view replaces the tree, disposing the state of the one it replaces. The frame's work
+    /// is [`Frame::report`](crate::frame::Frame::report)'s, as after a pump.
+    ///
+    /// The counterpart in Flutter 3.50.1 is `WidgetTester.pumpWidget`. A device has no such step,
+    /// since nothing replaces a running application's root, so a scenario over a [`Connection`]
+    /// cannot call it.
+    ///
+    /// [`Connection`]: super::Connection
+    ///
+    /// # Panics
+    ///
+    /// With the first failure the frame raised, a `dispose` or `Drop` of the replaced tree
+    /// among them, or when the test has ended.
+    #[track_caller]
+    pub fn replace_root(&mut self, view: impl IntoView) {
+        let (step, _running) = self.begin("replace_root", Location::caller());
+        let view = view.into_view().boxed();
+        if let Err(error) = self.connection_mut().replace_root(view) {
+            self.failed(&step, error).raise();
+        }
     }
 
     /// Play `actions`, a [`Gesture`](super::gesture::Gesture) as it was built, on the window's

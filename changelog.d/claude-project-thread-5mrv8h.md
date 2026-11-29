@@ -102,6 +102,12 @@
   Connection>`, which visits the scenarios by name, in order, over any connection.
   `flui_testing::scenario::Connection` re-exports the protocol's `Connection`, so a facade user
   can write the bound.
+- `Tester::replace_root` (`flui-testing`, `flui::testing::scenario`; ADR-0400 §4) on a
+  `Tester<Headless<_>>`, with or without an agent, replaces the view the test mounted and
+  presents the next frame, which `Frame::report` reads, as Flutter's `WidgetTester.pumpWidget`
+  does: a view of the mounted type and key updates in place and keeps its state, any other
+  replaces the tree and disposes the old state. A scenario over a generic `Connection` cannot
+  call it, as a device cannot replace a running application's root.
 
 ### Changed
 
