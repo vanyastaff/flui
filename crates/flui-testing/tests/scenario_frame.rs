@@ -349,11 +349,11 @@ fn harness_report() -> FrameReport {
     let (report, _cost) = measure(|| laid.pump_report(flui_testing::scenario::FRAME));
     report
 }
+
 /// A tester with no agent counts what the widget harness's `pump_report` counts of a frame: the same
 /// change of the same tree costs the same frame counters in each, the perf files' keys (ADR-0396),
 /// so a scenario with no agent keeps its baseline's frame counters when it moves to
 /// `Tester::measure`.
-/// scenario with no agent keeps its baseline when it moves to `Tester::measure`.
 ///
 /// Fails if the frame's report is not kept for the pump the window measured, or if the tester's
 /// pump does other work than the harness's frame.

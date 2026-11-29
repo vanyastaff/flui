@@ -89,6 +89,9 @@
 - `flui_testing::fixture::Constrain` (`flui::testing::fixture`), a view a test writes around what
   it lays out so its child gets the box constraints it names (`Constrain::tight(size)`,
   `Constrain::loose(size)`, `Constrain::new(constraints)`), even past the window's.
+- `BuildOwner::last_frame_build_report_into` (`flui-view`) writes the last frame's
+  `FrameBuildReport` over a caller's report, reusing its storage, so a harness that reads every
+  frame asks nothing of the heap for it.
 - `HeadlessWindow::with_scale_factor` opens a headless window at a scale factor, its surface at
   the logical size at that scale.
 - `flui_testing::scenarios!` (`flui::testing::scenarios!`; ADR-0400 §1) lists a crate's scenarios
