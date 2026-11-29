@@ -22,6 +22,10 @@ use crate::agent::browser::relay::Relay;
 use crate::agent::browser::{self, Dialect};
 use crate::agent::build_report::{self, BuildReporter};
 use crate::agent::reload_outcome::{OUTCOME_DEADLINE, OutcomeWatch, Settled};
+
+/// How long a build waits, before it is handed to the running host, for the host's agent to take
+/// the run's subscription: a host still starting takes it within this.
+const SUBSCRIBE_WAIT: Duration = Duration::from_secs(5);
 use crate::agent::supervisor::{ReloadRequest, RunEndpoint};
 use crate::agent::{self, Session};
 use crate::build::web_page::WebPage;
@@ -252,7 +256,7 @@ fn run_session(
                     project,
                     agent,
                     build_report,
-                    outcomes: Outcomes::Unwatched,
+                    outcomes: Outcomes::Unavailable,
                     profile,
                     verbose,
                     floor_env,
@@ -2373,12 +2377,10 @@ struct WorkerHost {
 
 /// Whether `flui run` hears what the running host did with each worker build (ADR-0393 §5).
 enum Outcomes {
-    /// Not subscribed to the running host yet.
-    Unwatched,
-    /// Subscribed to the running host's `reload` events.
+    /// The running host's `reload` events, from its start.
     Watching(OutcomeWatch),
-    /// The running host's agent did not answer, or the run has no session: its builds are taken
-    /// as handed.
+    /// No host runs yet, the run has no session, or the host's agent did not answer: its builds
+    /// are taken as handed.
     Unavailable,
 }
 
@@ -2554,8 +2556,6 @@ impl WorkerHost {
             session.clear_endpoint();
             session.apply(&mut cmd);
         }
-        // The new host's agent is subscribed to before its first build is handed to it.
-        self.outcomes = Outcomes::Unwatched;
         with_registration(&mut cmd, self.register_associations);
         with_asset_root(
             &mut cmd,
@@ -2564,6 +2564,17 @@ impl WorkerHost {
         cmd.env(env::WORKER_PLUGIN, worker_plugin);
         cmd.env(env::HOT_RELOAD, "1");
         let spawned = spawn_child(cmd, "Failed to spawn host application")?;
+        // The new host's agent is watched from its start, and the earlier host's watch goes.
+        self.outcomes = match &self.agent {
+            Some(session) => match OutcomeWatch::start(session.credentials().clone()) {
+                Ok(watch) => Outcomes::Watching(watch),
+                Err(why) => {
+                    ui::warning(format!("the host's reload outcomes are not watched: {why}"))?;
+                    Outcomes::Unavailable
+                }
+            },
+            None => Outcomes::Unavailable,
+        };
         if let Some(staging) = &self.staging {
             staging.remove_others(&[&host.staged]);
         }
@@ -2654,15 +2665,24 @@ impl ReloadStrategy for WorkerHost {
         if host_alive {
             // Subscribed before the build is published: a subscription hears only later
             // outcomes.
-            self.watch_outcomes();
+            let watched = self.outcomes_watched();
             let (staged, version) = self.publish(placed)?;
             // The host's artifact watcher wakes it for the new worker, and its agent says what
             // the host did with it (ADR-0393 §5).
-            ui::step("Worker rebuilt — the running host is reloading it")?;
+            if !watched {
+                ui::success("Worker rebuilt — the running host is reloading it")?;
+                return Ok(Reload::placed(
+                    Reloaded::applied(ReloadTier::Reassemble),
+                    reason,
+                ));
+            }
+            ui::step("Worker rebuilt — waiting for the running host to reload it")?;
             let tier = match self.settle(version) {
-                None => ReloadTier::Reassemble,
-                Some(Settled::Applied(tier)) => tier,
-                Some(Settled::RestartProcess(why)) => {
+                Settled::Applied(tier) => {
+                    ui::success("The running host reloaded the worker")?;
+                    tier
+                }
+                Settled::RestartProcess(why) => {
                     ui::warning(format!(
                         "The host did not reload the worker: {why} — restarting it"
                     ))?;
@@ -2708,47 +2728,49 @@ impl WorkerHost {
         }
     }
 
-    /// Subscribe to the running host's reload outcomes, once per host: a host whose agent does
-    /// not answer (a run without a session, a build without the agent) is said so once, and its
-    /// builds are taken as handed.
-    fn watch_outcomes(&mut self) {
-        if !matches!(self.outcomes, Outcomes::Unwatched) {
-            return;
-        }
-        let Some(session) = &self.agent else {
-            self.outcomes = Outcomes::Unavailable;
-            return;
+    /// Whether the running host's outcomes are watched for the next build, waiting up to
+    /// [`SUBSCRIBE_WAIT`] for a host that is still starting. A host still connecting then is
+    /// said so and its build taken as handed; one whose watch ended (a build without the agent,
+    /// a refused subscription) is said so once, and its builds are taken as handed.
+    fn outcomes_watched(&mut self) -> bool {
+        let Outcomes::Watching(watch) = &mut self.outcomes else {
+            return false;
         };
-        self.outcomes = match OutcomeWatch::subscribe(session.credentials()) {
-            Ok(watch) => Outcomes::Watching(watch),
+        match watch.subscribed(Instant::now() + SUBSCRIBE_WAIT) {
+            Ok(true) => true,
+            Ok(false) => {
+                let _ = ui::warning(
+                    "the host's agent does not answer yet; this worker build is taken as loaded",
+                );
+                false
+            }
             Err(why) => {
                 let _ = ui::warning(format!(
                     "the host reports no reload outcome ({why}); a worker build it fails to \
                      load is not restarted"
                 ));
-                Outcomes::Unavailable
+                self.outcomes = Outcomes::Unavailable;
+                false
             }
-        };
+        }
     }
 
     /// What the running host did with the build at `version`, waiting up to
-    /// [`OUTCOME_DEADLINE`] for it; `None` when the host's outcomes are not watched. A watch
-    /// whose connection broke restarts the process, and the next host is watched anew.
-    fn settle(&mut self, version: placement::Version) -> Option<Settled> {
-        let Outcomes::Watching(watch) = &self.outcomes else {
-            return None;
+    /// [`OUTCOME_DEADLINE`] for it. A watch that ended meanwhile (the host exited, its agent
+    /// went) restarts the process.
+    fn settle(&mut self, version: placement::Version) -> Settled {
+        let Outcomes::Watching(watch) = &mut self.outcomes else {
+            return Settled::RestartProcess("the host's outcomes are not watched".to_owned());
         };
         let revision =
             NonZeroU64::new(version.revision).expect("BUG: the placer mints revisions from 1");
-        Some(
-            match watch.wait_for(revision, Instant::now() + OUTCOME_DEADLINE) {
-                Ok(answer) => Settled::of(answer.as_ref()),
-                Err(why) => {
-                    self.outcomes = Outcomes::Unwatched;
-                    Settled::RestartProcess(format!("its agent's connection broke ({why})"))
-                }
-            },
-        )
+        match watch.wait_for(revision, Instant::now() + OUTCOME_DEADLINE) {
+            Ok(answer) => Settled::of(answer.as_ref()),
+            Err(why) => {
+                self.outcomes = Outcomes::Unavailable;
+                Settled::RestartProcess(format!("its agent's connection ended ({why})"))
+            }
+        }
     }
 
     /// Publish the worker built for `placed` and start a host on it, for `reason`.
@@ -3581,7 +3603,7 @@ mod tests {
         let host = |reload_feature: Option<&str>| super::WorkerHost {
             agent: None,
             build_report: None,
-            outcomes: super::Outcomes::Unwatched,
+            outcomes: super::Outcomes::Unavailable,
             project: super::WorkerHotReloadProject {
                 config: crate::config::HotReloadConfig {
                     host_package: "app-host".to_owned(),
@@ -3641,7 +3663,7 @@ mod tests {
         let host = super::WorkerHost {
             agent: None,
             build_report: None,
-            outcomes: super::Outcomes::Unwatched,
+            outcomes: super::Outcomes::Unavailable,
             project: super::WorkerHotReloadProject {
                 config: crate::config::HotReloadConfig {
                     host_package: "app-host".to_owned(),
