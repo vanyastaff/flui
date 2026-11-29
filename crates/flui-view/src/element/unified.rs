@@ -322,6 +322,16 @@ where
             .apply_parent_data_config(&self.core, parent_data)
     }
 
+    #[cfg(any(flui_dev_reload, feature = "testing"))]
+    fn rebox_child_parent_data(
+        &self,
+        pipeline: &mut flui_rendering::pipeline::PipelineOwner,
+        child: flui_foundation::RenderId,
+    ) -> bool {
+        self.behavior
+            .rebox_child_parent_data(&self.core, pipeline, child)
+    }
+
     fn parent_data_type_id(&self) -> Option<std::any::TypeId> {
         self.behavior.parent_data_type_id(&self.core)
     }

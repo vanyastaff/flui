@@ -753,9 +753,18 @@ both as they were and the adopt is `Refused`, so an element and its render objec
 image's code. Then `PipelineOwner::rebox_render_object::<P, R>`, monomorphized in the adopting
 image, takes the box out of its `RenderEntry`, puts the same allocation back behind this image's
 vtable and marks the node for layout (which repaints it), compositing bits and semantics. No code
-of the render object runs, and the pipeline's cell is borrowed only for the check and the move. A
-parent data box of an application's type is not moved yet. Pinned by
-`an_adopted_render_views_element_moves_its_render_object`.
+of the render object runs, and the pipeline's cell is borrowed only for the check and the move.
+Pinned by `an_adopted_render_views_element_moves_its_render_object`.
+
+A parent data box sits in the render child's node but was created by the parent-data view's
+element above it (`parent_data_config`), so it carries that element's image. Once a parent-data
+view's element is adopted, at the pass, an update or a key's retake, the tree moves the
+box on each render child that element provides for (the nearest render descendants with no
+nearer parent-data view between) through `ElementBase::rebox_child_parent_data`, which calls
+`PipelineOwner::rebox_parent_data::<V::ParentData>` in the adopting image: the same allocation
+behind this image's vtable, and the render parent that reads it marked for layout. A box of
+another type or layout (which ADR-0393's layout epoch rules out) is left as it was and the
+element is named `behind`. Pinned by `an_adopted_parent_data_views_element_moves_its_childs_parent_data`.
 
 `BuildOwner::reassemble` takes the image to adopt into as a `ReassembleImage` (`dev_reload`,
 outside the cfg): `Lent` with the `ImageCode` the reload hook lent for the UI runtime's version,

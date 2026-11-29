@@ -101,7 +101,9 @@
   `impl_stateful_render_view!`) moves its render object behind the adopting image's vtable too,
   through the new `PipelineOwner::rebox_render_object`, and marks it for layout; an adopt whose
   render object changed its size or alignment moves neither and is refused
-  (`PipelineOwner::can_rebox_render_object`, ADR-0394 §2).
+  (`PipelineOwner::can_rebox_render_object`, ADR-0394 §2). The adopt of a parent-data view's
+  element moves the parent data box it wrote on each render child the same way
+  (`PipelineOwner::rebox_parent_data`) and marks the render parent for layout.
 
 - **`flui-view`**: the build owner keeps the `ImageCode` a reassemble to a version was lent until
   the next one, and adopts into it each element an update or a `GlobalKey` retake finds behind,

@@ -2,12 +2,23 @@
 //! (ADR-0394 §2): every element in a reassemble, and after it each element an update or a mount
 //! finds behind.
 
-use flui_foundation::ElementId;
+use flui_foundation::{ElementId, RenderId};
 
 use super::{ElementNode, ElementTree};
 use crate::dev_reload::{Adoptions, ImageCode};
 use crate::reload::Adoption;
 use crate::view::View;
+
+/// What [`adopt_node`] did with the element of a node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NodeAdoption {
+    /// Its code is the image's, or nothing adopted it: it is as it was.
+    Unchanged,
+    /// It runs the image's code now.
+    Adopted,
+    /// Its adopt was refused: it is as it was, and is not to be updated.
+    Refused,
+}
 
 impl ElementTree {
     /// Adopt into `image` every element whose code is not `image`'s, through the adopter `image`
@@ -21,10 +32,67 @@ impl ElementTree {
             })
             .collect();
         for id in behind {
-            if let Some(node) = self.get_mut(id) {
-                let _refused = adopt_node(node, image, None, adoptions);
+            let Some(node) = self.get_mut(id) else {
+                continue;
+            };
+            if adopt_node(node, image, None, adoptions) == NodeAdoption::Adopted {
+                self.rebox_parent_data_below(id, adoptions);
             }
         }
+    }
+
+    /// After the element at `id` was adopted: when it is a parent-data view's, move the parent
+    /// data it wrote on each render child it provides for behind its new image's vtable too
+    /// (`ElementBase::rebox_child_parent_data`). Those children are the nearest render
+    /// descendants with no nearer parent-data view between, the ones
+    /// `apply_ancestor_parent_data` writes it on. One that does not fit refuses the adopt.
+    pub(super) fn rebox_parent_data_below(&self, id: ElementId, adoptions: &mut Adoptions) {
+        let Some(element) = self.get(id).and_then(ElementNode::element_opt) else {
+            return;
+        };
+        if element.parent_data_type_id().is_none() {
+            return;
+        }
+        let Some(pipeline) = element.pipeline_owner() else {
+            return;
+        };
+        let children = self.provided_render_children(id);
+        if children.is_empty() {
+            return;
+        }
+        // Every child is moved, whether or not one before it fitted.
+        let moved = pipeline.with_mut(|pipeline| {
+            let mut moved = true;
+            for &child in &children {
+                moved &= element.rebox_child_parent_data(pipeline, child);
+            }
+            moved
+        });
+        if !moved {
+            adoptions.refuse(element.view_type_name());
+        }
+    }
+
+    /// The render children a parent-data view at `id` writes its parent data on.
+    fn provided_render_children(&self, id: ElementId) -> Vec<RenderId> {
+        let mut children = Vec::new();
+        let mut stack: Vec<ElementId> = self
+            .get(id)
+            .map_or_else(Vec::new, |node| node.child_ids().to_vec());
+        while let Some(child) = stack.pop() {
+            let Some(node) = self.get(child) else {
+                continue;
+            };
+            let Some(element) = node.element_opt() else {
+                continue;
+            };
+            if let Some(render_id) = element.render_id() {
+                children.push(render_id);
+            } else if element.parent_data_type_id().is_none() {
+                stack.extend(node.child_ids().iter().copied());
+            }
+        }
+        children
     }
 }
 
@@ -36,19 +104,19 @@ impl ElementTree {
 /// The view type and the adopter are read while the element is in its node, so a panic of the
 /// loader's `ImageCode` leaves the node whole. The element is out of its node only across the
 /// adopt, which is [`adopt`](crate::reload::adopt) as an image compiled it and runs no user
-/// code, and it is put back whatever the adopt answered. Returns whether its adopt was refused:
-/// such an element is not updated, so until the restart it runs code that matches its memory.
+/// code, and it is put back whatever the adopt answered. A refused element is not to be
+/// updated, so until the restart it runs code that matches its memory.
 pub(crate) fn adopt_node(
     node: &mut ElementNode,
     image: &dyn ImageCode,
     view: Option<&dyn View>,
     adoptions: &mut Adoptions,
-) -> bool {
+) -> NodeAdoption {
     let Some(element) = node.element_opt() else {
-        return false;
+        return NodeAdoption::Unchanged;
     };
     if image.is_current(element.code_address()) {
-        return false;
+        return NodeAdoption::Unchanged;
     }
     let name = element.view_type_name();
     // A view a retained closure of an earlier image built is that image's code too: only a view of
@@ -57,10 +125,10 @@ pub(crate) fn adopt_node(
     let by_type = image.adopter(name);
     if view.is_none() && by_type.is_none() {
         adoptions.left_behind(name);
-        return false;
+        return NodeAdoption::Unchanged;
     }
     let Some(element) = node.kind.take() else {
-        return false;
+        return NodeAdoption::Unchanged;
     };
     let answer = match view {
         Some(view) => match view.adopt_element(element) {
@@ -69,19 +137,19 @@ pub(crate) fn adopt_node(
         },
         None => adopt_by_type(element, by_type),
     };
-    let refused = matches!(answer, Adoption::Refused(_));
-    node.kind = Some(match answer {
-        Adoption::Adopted(element) => element,
+    let (element, outcome) = match answer {
+        Adoption::Adopted(element) => (element, NodeAdoption::Adopted),
         Adoption::NotThis(element) => {
             adoptions.left_behind(name);
-            element
+            (element, NodeAdoption::Unchanged)
         }
         Adoption::Refused(element) => {
             adoptions.refuse(name);
-            element
+            (element, NodeAdoption::Refused)
         }
-    });
-    refused
+    };
+    node.kind = Some(element);
+    outcome
 }
 
 fn adopt_by_type(

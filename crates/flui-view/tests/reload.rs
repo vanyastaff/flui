@@ -767,3 +767,126 @@ fn an_adopted_render_views_element_moves_its_render_object() {
         );
     }
 }
+
+/// A render view with one child, for a parent-data view under a render parent.
+#[derive(Clone)]
+struct Frame {
+    child: BoxedView,
+}
+
+impl RenderView for Frame {
+    type Protocol = BoxProtocol;
+    type RenderObject = RenderSizedBox;
+
+    fn create_render_object(&self, _ctx: &RenderObjectContext<'_>) -> RenderSizedBox {
+        RenderSizedBox::shrink()
+    }
+
+    fn update_render_object(
+        &self,
+        _ctx: &RenderObjectContext<'_>,
+        _render_object: &mut RenderSizedBox,
+    ) -> RenderUpdateImpact {
+        RenderUpdateImpact::NONE
+    }
+
+    fn has_children(&self) -> bool {
+        true
+    }
+
+    fn visit_child_views(&self, visitor: &mut dyn FnMut(&BoxedView)) {
+        visitor(&self.child);
+    }
+}
+
+flui_view::impl_render_view!(Frame);
+
+/// The adopt of a parent-data view's element moves the parent data it wrote on its render
+/// child too: the same allocation, put back behind the adopting image's vtable, and the render
+/// parent that reads it is marked for layout.
+#[test]
+fn an_adopted_parent_data_views_element_moves_its_childs_parent_data() {
+    let binding = WidgetsBinding::new();
+    binding.set_pipeline_owner(flui_rendering::pipeline::PipelineCell::new(
+        flui_rendering::pipeline::PipelineOwner::new(
+            flui_rendering::TextContextHandle::standalone(),
+        ),
+    ));
+    let root = Frame {
+        child: Placed {
+            child: Leaf.boxed(),
+        }
+        .boxed(),
+    };
+    binding
+        .attach_root_widget(&root.boxed())
+        .expect("a fresh binding attaches");
+    binding.draw_frame();
+    let pipeline = binding
+        .pipeline_owner()
+        .expect("the binding has a pipeline");
+    pipeline.with_mut(|owner| {
+        owner.set_root_constraints(Some(flui_rendering::constraints::BoxConstraints::tight(
+            flui_foundation::geometry::Size::new(100.0, 100.0),
+        )));
+        flui_rendering::testing::SceneHost::new()
+            .run_frame(owner)
+            .expect("the frame lays the tree out");
+    });
+    let render_of = |view: &str| {
+        binding
+            .with_element_tree(|tree| {
+                tree.iter_nodes()
+                    .map(|(_, node)| node.element())
+                    .find(|element| element.view_type_name() == view)
+                    .and_then(ElementBase::render_id)
+            })
+            .expect("the view's render object")
+    };
+    let (frame, leaf) = (
+        render_of(std::any::type_name::<Frame>()),
+        render_of(std::any::type_name::<Leaf>()),
+    );
+    let read = || {
+        pipeline.with(|owner| {
+            let tree = owner.render_tree();
+            let parent_data = tree
+                .get(leaf)
+                .and_then(|node| node.parent_data())
+                .expect("the leaf's parent data");
+            (
+                std::ptr::from_ref(parent_data).cast::<()>(),
+                tree.get(frame).expect("the frame's node").needs_layout(),
+            )
+        })
+    };
+    let (before, dirty) = read();
+    assert!(!dirty, "laid out by the frame");
+    let behind = binding
+        .with_element_tree(|tree| {
+            tree.iter_nodes()
+                .map(|(_, node)| node.element())
+                .find(|element| element.view_type_name() == std::any::type_name::<Placed>())
+                .map(ElementBase::code_address)
+        })
+        .expect("the parent-data view's element");
+
+    let adoptions = binding.perform_reassemble(ReassembleImage::Lent(Rc::new(OneAdopter {
+        behind,
+        view: std::any::type_name::<Placed>(),
+        adopter: Adopter::new(|element| {
+            Placed {
+                child: Leaf.boxed(),
+            }
+            .adopt_element(element)
+        }),
+    })));
+
+    assert!(adoptions.behind().is_empty(), "{:?}", adoptions.behind());
+    let (after, dirty) = read();
+    assert_eq!(after, before, "the same allocation");
+    assert!(
+        dirty,
+        "the render parent that reads it is marked for layout"
+    );
+}

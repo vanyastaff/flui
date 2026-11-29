@@ -895,6 +895,20 @@ pub trait ElementBase: Any + 'static {
         flui_rendering::RenderUpdateImpact::NONE
     }
 
+    /// Move the parent data this element wrote on its render child `child` behind the vtable of
+    /// this element's image (ADR-0394 §2), once the element itself was adopted into it. `true`
+    /// for an element that writes none; `false` when the child's parent data is not this
+    /// element's type with its size and alignment here, which leaves it as it was.
+    #[cfg(any(flui_dev_reload, feature = "testing"))]
+    #[doc(hidden)]
+    fn rebox_child_parent_data(
+        &self,
+        _pipeline: &mut flui_rendering::pipeline::PipelineOwner,
+        _child: flui_foundation::RenderId,
+    ) -> bool {
+        true
+    }
+
     /// [`TypeId`] of the parent-data storage this element contributes, if any.
     ///
     /// Default `None`. `ParentDataElement`s override. Used by
