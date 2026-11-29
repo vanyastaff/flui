@@ -22,6 +22,7 @@ use flui_sdk::view::environment::{MediaQuery, MediaQueryData};
 use flui_sdk::view::prelude::*;
 use flui_sdk::view::{BoxedView, ProxyView};
 use flui_sdk::widgets::SizedBox;
+use flui_testing::scenario::{TestWindow, Tester};
 
 /// Captures `CupertinoColor::Static(sentinel).resolve(ctx)` during `build()`
 /// — proving `resolve` actually runs against a real mounted `BuildContext`
@@ -53,7 +54,7 @@ pub fn static_color_resolves_to_itself_through_a_real_context() {
 
     let mut theme = CupertinoThemeData::default();
     theme.brightness = Some(Brightness::Dark);
-    let _laid = lay_out(
+    let t = Tester::mount_unobserved(
         CupertinoTheme::new(
             theme,
             StaticResolveCapture {
@@ -61,13 +62,14 @@ pub fn static_color_resolves_to_itself_through_a_real_context() {
                 captured: Arc::clone(&captured),
             },
         ),
-        loose(100.0),
+        TestWindow::default(),
     );
 
     let resolved = captured
         .lock()
         .unwrap()
         .expect("build should have run and captured a resolved color");
+    t.finish();
     assert_eq!(resolved, sentinel);
 }
 
@@ -105,6 +107,7 @@ impl StatelessView for ColorReader {
     }
 }
 
+/// Stays on `lay_out`: the tester has no replacement of the root view.
 pub fn retained_colors_follow_contrast_and_explicit_brightness() {
     use std::{cell::RefCell, rc::Rc};
 
@@ -190,6 +193,7 @@ pub fn retained_colors_follow_contrast_and_explicit_brightness() {
     }
 }
 
+/// Stays on `lay_out`: the tester has no replacement of the root view.
 pub fn authored_and_nested_colors_ignore_outer_contrast() {
     use std::{cell::RefCell, rc::Rc};
 
@@ -251,7 +255,7 @@ fn resolved_under(color: CupertinoColor, brightness: Brightness, high_contrast: 
         high_contrast,
         ..MediaQueryData::default()
     };
-    let _laid = lay_out(
+    let t = Tester::mount_unobserved(
         MediaQuery::new(
             data,
             ColorReader {
@@ -259,10 +263,11 @@ fn resolved_under(color: CupertinoColor, brightness: Brightness, high_contrast: 
                 seen: Rc::clone(&seen),
             },
         ),
-        loose(100.0),
+        TestWindow::default(),
     );
-    let seen = seen.borrow();
-    *seen.last().expect("the reader built")
+    let resolved = *seen.borrow().last().expect("the reader built");
+    t.finish();
+    resolved
 }
 
 /// A sample of the palette, the constants Flutter added since the first
@@ -410,6 +415,9 @@ fn at_level(level: Option<CupertinoUserInterfaceLevelData>, child: impl IntoView
 /// base level or with no level above it, the base variant. A retained
 /// reader follows a live change of the level, and a colour with no elevated
 /// variant does not depend on the level.
+///
+/// The live change of the level stays on `lay_out`: the tester has no
+/// replacement of the root view.
 pub fn an_elevated_level_picks_the_elevated_variants() {
     use std::{cell::RefCell, rc::Rc};
 
@@ -502,12 +510,16 @@ pub fn an_elevated_level_picks_the_elevated_variants() {
                 color,
                 seen: Rc::clone(&seen),
             };
-            let _laid = lay_out(MediaQuery::new(data, at_level(level, reader)), loose(100.0));
+            let t = Tester::mount_unobserved(
+                MediaQuery::new(data, at_level(level, reader)),
+                TestWindow::default(),
+            );
             assert_eq!(
                 seen.borrow().last(),
                 Some(&expected),
                 "{color:?} at {level:?} under {brightness:?}, high contrast {high_contrast}"
             );
+            t.finish();
         }
     }
 
@@ -609,7 +621,7 @@ pub fn a_theme_below_an_elevated_level_resolves_apart() {
         if brightness == Brightness::Light {
             data.scaffold_background_color = Some(EIGHT_VARIANTS.into());
         }
-        let _laid = lay_out(
+        let t = Tester::mount_unobserved(
             CupertinoTheme::new(
                 data,
                 Column::new(vec![
@@ -629,7 +641,7 @@ pub fn a_theme_below_an_elevated_level_resolves_apart() {
                     .boxed(),
                 ]),
             ),
-            loose(400.0),
+            TestWindow::default(),
         );
         let (at_base, at_elevated) = (
             Rc::clone(at_base.borrow().last().expect("the base reader built")),
@@ -652,5 +664,6 @@ pub fn a_theme_below_an_elevated_level_resolves_apart() {
             !Rc::ptr_eq(&at_base, &at_elevated),
             "{brightness:?}: the two levels are resolved apart"
         );
+        t.finish();
     }
 }

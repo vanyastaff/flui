@@ -29,6 +29,7 @@ use flui_sdk::platform::Brightness;
 use flui_sdk::view::environment::{MediaQuery, MediaQueryData};
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::SizedBox;
+use flui_testing::scenario::{TestWindow, Tester};
 
 #[derive(Clone, Debug, StatelessView)]
 struct PaintedCupertinoRoles;
@@ -55,6 +56,8 @@ impl StatelessView for PaintedCupertinoRoles {
 
 /// Default Cupertino roles pass through a mounted theme and reach actual glyphs.
 /// This uses supplied numeric answers; it does not evaluate UIKit or claim SF parity.
+///
+/// Stays on `lay_out`: the tester has no replacement of the root view.
 pub fn mounted_text_roles_paint_distinct_numeric_sizing_answers() {
     use flui_painting::glyphs::FontRegistry;
     use flui_painting::{DrawOp, TextSizing};
@@ -166,17 +169,21 @@ fn mount_and_capture(root_builder: impl FnOnce(PrimaryColorCapture) -> BoxedView
         captured: Arc::clone(&captured),
     };
     let root = root_builder(capture);
-    let _laid = lay_out(root, loose(100.0));
-    captured
+    let t = Tester::mount_unobserved(root, TestWindow::default());
+    let primary = captured
         .lock()
         .unwrap()
-        .expect("build should have run and captured a primary color")
+        .expect("build should have run and captured a primary color");
+    t.finish();
+    primary
 }
 
 /// An unset primary colour follows the accent the host reports, live, and
 /// falls back to system blue without one; an authored primary keeps its own.
 /// Goes through the runtime's preference delivery, not an authored
 /// `MediaQuery`. Red-check: resolve an unset primary to system blue always.
+///
+/// Stays on `lay_out`: the tester has no write of the system preferences.
 pub fn an_unset_primary_follows_the_system_accent() {
     use flui_sdk::platform::{SrgbColor, SystemPreferences};
 
@@ -245,12 +252,19 @@ impl StatelessView for ThemeCapture {
 /// platform.
 fn resolved(theme: CupertinoThemeData) -> ResolvedCupertinoTheme {
     let capture = ThemeCapture::new();
-    let _laid = lay_out(CupertinoTheme::new(theme, capture.clone()), loose(100.0));
-    (*capture.last()).clone()
+    let t = Tester::mount_unobserved(
+        CupertinoTheme::new(theme, capture.clone()),
+        TestWindow::default(),
+    );
+    let resolved = (*capture.last()).clone();
+    t.finish();
+    resolved
 }
 
 /// The resolved theme of `theme` on the headless (light) platform, once the
 /// host reports `accent`.
+///
+/// Stays on `lay_out`: the tester has no write of the system preferences.
 fn resolved_under_accent(theme: CupertinoThemeData, accent: Color) -> ResolvedCupertinoTheme {
     use flui_sdk::platform::{SrgbColor, SystemPreferences};
 
@@ -428,6 +442,8 @@ pub fn every_text_role_set_on_the_theme_reaches_a_reader() {
 /// contrast or brightness change through `MediaQuery` rebuilds them with
 /// another; flipping back reuses the first. Red-check: resolve afresh on
 /// every `CupertinoTheme::of`.
+///
+/// Stays on `lay_out`: the tester has no replacement of the root view.
 pub fn readers_under_one_context_share_one_resolution() {
     use flui_sdk::widgets::Column;
 
