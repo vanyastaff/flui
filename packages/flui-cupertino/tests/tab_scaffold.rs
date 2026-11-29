@@ -245,7 +245,7 @@ pub fn controller_mutation_during_build_is_refused() {
 /// before the build that reads it: the new controller's write from the tab
 /// builder is refused, as the first controller's would be.
 ///
-/// Stays on `lay_out`: the tester has no replacement of the root view.
+/// Stays on the widget harness: the tester has no replacement of the root view.
 pub fn a_swapped_in_controller_refuses_writes_during_build() {
     let first = CupertinoTabController::new(0);
     let scaffold = |controller: CupertinoTabController, write: bool| {

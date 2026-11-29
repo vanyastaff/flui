@@ -62,7 +62,7 @@ pub fn leading_middle_and_trailing_all_mount() {
 /// The middle is the page title, so a screen reader's heading navigation
 /// reaches it as a level-one heading named by its text.
 ///
-/// Stays on `lay_out`: the tester's `Node` carries no heading level.
+/// Stays on the widget harness: the tester's `Node` carries no heading level.
 pub fn the_middle_announces_as_a_level_one_heading() {
     let mut laid = lay_out(
         MediaQuery::new(
@@ -392,7 +392,7 @@ impl flui_sdk::view::prelude::ViewState<CountedLeading> for CountedLeadingState 
 /// slots' elements: the leading slot's state is created once, and the filter
 /// is switched rather than mounted or removed.
 ///
-/// Stays on `lay_out`: the tester has no replacement of the root view.
+/// Stays on the widget harness: the tester has no replacement of the root view.
 pub fn a_bar_whose_background_crosses_full_opacity_keeps_its_slots_state() {
     use flui_sdk::painting::styling::Color;
 

@@ -214,7 +214,7 @@ struct Announced {
     context_menu: bool,
 }
 
-/// Stays on `lay_out`: the tester's `Node` lists no context-menu action.
+/// Stays on the widget harness: the tester's `Node` lists no context-menu action.
 fn assert_button_announcement(button: CupertinoButton, expected: Announced) {
     let mut laid = lay_out(button, loose(200.0));
     laid.enable_semantics();

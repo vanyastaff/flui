@@ -52,7 +52,7 @@ pub fn every_item_mounts_its_icon_and_label() {
 /// without one the item offers no click yet is not disabled, as a
 /// `GestureDetector` without a handler is not.
 ///
-/// Stays on `lay_out`: the tester's `Node` reports `selected` only for a
+/// Stays on the widget harness: the tester's `Node` reports `selected` only for a
 /// selection-item role, and an item is a labelled node of none.
 ///
 /// Red-check: drop the item description's `selected` (no item reports its

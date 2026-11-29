@@ -57,7 +57,7 @@ impl StatelessView for PaintedCupertinoRoles {
 /// Default Cupertino roles pass through a mounted theme and reach actual glyphs.
 /// This uses supplied numeric answers; it does not evaluate UIKit or claim SF parity.
 ///
-/// Stays on `lay_out`: the tester has no replacement of the root view.
+/// Stays on the widget harness: the tester has no replacement of the root view.
 pub fn mounted_text_roles_paint_distinct_numeric_sizing_answers() {
     use flui_painting::glyphs::FontRegistry;
     use flui_painting::{DrawOp, TextSizing};
@@ -183,7 +183,7 @@ fn mount_and_capture(root_builder: impl FnOnce(PrimaryColorCapture) -> BoxedView
 /// Goes through the runtime's preference delivery, not an authored
 /// `MediaQuery`. Red-check: resolve an unset primary to system blue always.
 ///
-/// Stays on `lay_out`: the tester has no write of the system preferences.
+/// Stays on the widget harness: the tester has no write of the system preferences.
 pub fn an_unset_primary_follows_the_system_accent() {
     use flui_sdk::platform::{SrgbColor, SystemPreferences};
 
@@ -264,7 +264,7 @@ fn resolved(theme: CupertinoThemeData) -> ResolvedCupertinoTheme {
 /// The resolved theme of `theme` on the headless (light) platform, once the
 /// host reports `accent`.
 ///
-/// Stays on `lay_out`: the tester has no write of the system preferences.
+/// Stays on the widget harness: the tester has no write of the system preferences.
 fn resolved_under_accent(theme: CupertinoThemeData, accent: Color) -> ResolvedCupertinoTheme {
     use flui_sdk::platform::{SrgbColor, SystemPreferences};
 
@@ -443,7 +443,7 @@ pub fn every_text_role_set_on_the_theme_reaches_a_reader() {
 /// another; flipping back reuses the first. Red-check: resolve afresh on
 /// every `CupertinoTheme::of`.
 ///
-/// Stays on `lay_out`: the tester has no replacement of the root view.
+/// Stays on the widget harness: the tester has no replacement of the root view.
 pub fn readers_under_one_context_share_one_resolution() {
     use flui_sdk::widgets::Column;
 
