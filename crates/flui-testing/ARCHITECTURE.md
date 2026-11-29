@@ -326,7 +326,9 @@ Its frame driver is `HeadlessHost`, which pumps a
   to each row, a platform row dispatched, a frame row pumped), then runs an
   owner turn, as an act on the agent's path ends. The lowering is the one the
   agent's injection plays, so a gesture taps alike on both depths
-  (`a_gesture_taps_alike_with_and_without_an_agent`). The host has no lease and
+  (`a_gesture_taps_alike_with_and_without_an_agent`), and the rows played on a
+  host route the events the agent's injection and the driver's OS lowering
+  route for each gesture kind (`flui-driver`'s `gesture_conformance`). The host has no lease and
   the tester keeps no record of held input, so a sequence that ends holding a
   key or a pointer is refused, with the error object the agent answers a
   refusal with (`an_unobserved_gesture_left_holding_a_key_is_refused`). Each
