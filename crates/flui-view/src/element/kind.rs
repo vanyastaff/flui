@@ -611,6 +611,11 @@ impl ElementBase for ElementKind {
         self.element().rebox_child_parent_data(pipeline, child)
     }
 
+    #[cfg(any(flui_dev_reload, feature = "testing"))]
+    fn parent_data_layout(&self) -> Option<std::alloc::Layout> {
+        self.element().parent_data_layout()
+    }
+
     fn parent_data_type_id(&self) -> Option<std::any::TypeId> {
         self.element().parent_data_type_id()
     }

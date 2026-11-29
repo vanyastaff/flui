@@ -638,6 +638,14 @@ where
         true
     }
 
+    /// The layout of the parent data this behavior writes, in this image; `None` for a behavior
+    /// that writes none.
+    #[cfg(any(flui_dev_reload, feature = "testing"))]
+    #[doc(hidden)]
+    fn parent_data_layout(&self) -> Option<std::alloc::Layout> {
+        None
+    }
+
     /// [`TypeId`] of the parent-data storage this element
     /// contributes, if it is a [`ParentDataView`](crate::view::ParentDataView).
     ///
@@ -937,6 +945,11 @@ where
         child: flui_foundation::RenderId,
     ) -> bool {
         pipeline.rebox_parent_data::<V::ParentData>(child)
+    }
+
+    #[cfg(any(flui_dev_reload, feature = "testing"))]
+    fn parent_data_layout(&self) -> Option<std::alloc::Layout> {
+        Some(std::alloc::Layout::new::<V::ParentData>())
     }
 
     fn parent_data_type_id(&self, _core: &ElementCore<V, A>) -> Option<std::any::TypeId> {

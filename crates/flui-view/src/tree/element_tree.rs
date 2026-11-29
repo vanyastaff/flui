@@ -1102,10 +1102,7 @@ impl ElementTree {
             };
             return match adoption::adopt_node(node, &**image, Some(view), adoptions) {
                 adoption::NodeAdoption::Unchanged => false,
-                adoption::NodeAdoption::Adopted => {
-                    self.rebox_parent_data_below(id, adoptions);
-                    false
-                }
+                adoption::NodeAdoption::Adopted => !self.rebox_parent_data_below(id, adoptions),
                 adoption::NodeAdoption::Refused => true,
             };
         }

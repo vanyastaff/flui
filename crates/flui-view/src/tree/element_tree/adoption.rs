@@ -36,7 +36,8 @@ impl ElementTree {
                 continue;
             };
             if adopt_node(node, image, None, adoptions) == NodeAdoption::Adopted {
-                self.rebox_parent_data_below(id, adoptions);
+                // One that does not fit is refused, which raises this reassemble to a restart.
+                let _fits = self.rebox_parent_data_below(id, adoptions);
             }
         }
     }
@@ -45,20 +46,22 @@ impl ElementTree {
     /// data it wrote on each render child it provides for behind its new image's vtable too
     /// (`ElementBase::rebox_child_parent_data`). Those children are the nearest render
     /// descendants with no nearer parent-data view between, the ones
-    /// `apply_ancestor_parent_data` writes it on. One that does not fit refuses the adopt.
-    pub(super) fn rebox_parent_data_below(&self, id: ElementId, adoptions: &mut Adoptions) {
+    /// `apply_ancestor_parent_data` writes it on. `adopt` compared their layout before it moved
+    /// the element, so each fits; `false` when one does not all the same, which refuses the
+    /// element: an update leaves it as it was, and the reassemble is raised to a restart.
+    pub(super) fn rebox_parent_data_below(&self, id: ElementId, adoptions: &mut Adoptions) -> bool {
         let Some(element) = self.get(id).and_then(ElementNode::element_opt) else {
-            return;
+            return true;
         };
         if element.parent_data_type_id().is_none() {
-            return;
+            return true;
         }
         let Some(pipeline) = element.pipeline_owner() else {
-            return;
+            return true;
         };
         let children = self.provided_render_children(id);
         if children.is_empty() {
-            return;
+            return true;
         }
         // Every child is moved, whether or not one before it fitted.
         let moved = pipeline.with_mut(|pipeline| {
@@ -71,6 +74,7 @@ impl ElementTree {
         if !moved {
             adoptions.refuse(element.view_type_name());
         }
+        moved
     }
 
     /// The render children a parent-data view at `id` writes its parent data on.

@@ -803,9 +803,16 @@ flui_view::impl_render_view!(Frame);
 
 /// The adopt of a parent-data view's element moves the parent data it wrote on its render
 /// child too: the same allocation, put back behind the adopting image's vtable, and the render
-/// parent that reads it is marked for layout.
+/// parent that reads it is marked for layout. Both ways an element is adopted do: by its type in
+/// the reassemble's pass, and by its parent's view when the parent updates it after the pass.
 #[test]
 fn an_adopted_parent_data_views_element_moves_its_childs_parent_data() {
+    for by_type in [true, false] {
+        adopt_a_parent_data_views_element(by_type);
+    }
+}
+
+fn adopt_a_parent_data_views_element(by_type: bool) {
     let binding = WidgetsBinding::new();
     binding.set_pipeline_owner(flui_rendering::pipeline::PipelineCell::new(
         flui_rendering::pipeline::PipelineOwner::new(
@@ -871,22 +878,44 @@ fn an_adopted_parent_data_views_element_moves_its_childs_parent_data() {
         })
         .expect("the parent-data view's element");
 
-    let adoptions = binding.perform_reassemble(ReassembleImage::Lent(Rc::new(OneAdopter {
-        behind,
-        view: std::any::type_name::<Placed>(),
-        adopter: Adopter::new(|element| {
-            Placed {
-                child: Leaf.boxed(),
-            }
-            .adopt_element(element)
-        }),
-    })));
+    let image: Rc<dyn ImageCode> = if by_type {
+        Rc::new(OneAdopter {
+            behind,
+            view: std::any::type_name::<Placed>(),
+            adopter: Adopter::new(|element| {
+                Placed {
+                    child: Leaf.boxed(),
+                }
+                .adopt_element(element)
+            }),
+        })
+    } else {
+        Rc::new(NoAdopters {
+            behind: vec![behind],
+        })
+    };
 
-    assert!(adoptions.behind().is_empty(), "{:?}", adoptions.behind());
+    let pass = binding.perform_reassemble(ReassembleImage::Lent(image));
+    assert_eq!(
+        binding.take_adoptions(),
+        pass,
+        "the owner's copy of the reassemble is the pass's"
+    );
+    binding.draw_frame();
+    let after_the_pass = binding.take_adoptions();
+    assert!(
+        after_the_pass.behind().is_empty(),
+        "{:?}",
+        after_the_pass.behind()
+    );
+
+    if by_type {
+        assert!(pass.behind().is_empty(), "{:?}", pass.behind());
+    }
     let (after, dirty) = read();
-    assert_eq!(after, before, "the same allocation");
+    assert_eq!(after, before, "the same allocation (by type: {by_type})");
     assert!(
         dirty,
-        "the render parent that reads it is marked for layout"
+        "the render parent that reads it is marked for layout (by type: {by_type})"
     );
 }

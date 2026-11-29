@@ -76,10 +76,13 @@ pub fn adopt<E: Adoptable>(element: ElementKind) -> Adoption {
     if size_of_val(base) != size_of::<E>() || align_of_val(base) != align_of::<E>() {
         return Adoption::Refused(element);
     }
-    // The element's memory is an `E`'s, so this image may read it as one.
-    let fits = erased
-        .downcast_ref::<E>()
-        .is_some_and(|element| element.adopt_parts(false));
+    // The element's memory is an `E`'s, so this image may read it as one. The parent data it
+    // wrote on its render children was laid out by its own image: `base` answers through the
+    // vtable it arrives with, the downcast through this image's.
+    let fits = erased.downcast_ref::<E>().is_some_and(|element| {
+        ElementBase::parent_data_layout(element) == base.parent_data_layout()
+            && element.adopt_parts(false)
+    });
     if !fits {
         return Adoption::Refused(element);
     }

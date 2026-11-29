@@ -909,6 +909,15 @@ pub trait ElementBase: Any + 'static {
         true
     }
 
+    /// The layout of the parent data this element writes on its render children, as this
+    /// element's image lays it out: `None` for an element that writes none. `adopt` compares
+    /// the answer of the element's own image with the adopting image's (ADR-0394 §2, §3 guard 3).
+    #[cfg(any(flui_dev_reload, feature = "testing"))]
+    #[doc(hidden)]
+    fn parent_data_layout(&self) -> Option<std::alloc::Layout> {
+        None
+    }
+
     /// [`TypeId`] of the parent-data storage this element contributes, if any.
     ///
     /// Default `None`. `ParentDataElement`s override. Used by

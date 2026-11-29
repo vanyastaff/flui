@@ -332,6 +332,11 @@ where
             .rebox_child_parent_data(&self.core, pipeline, child)
     }
 
+    #[cfg(any(flui_dev_reload, feature = "testing"))]
+    fn parent_data_layout(&self) -> Option<std::alloc::Layout> {
+        self.behavior.parent_data_layout()
+    }
+
     fn parent_data_type_id(&self) -> Option<std::any::TypeId> {
         self.behavior.parent_data_type_id(&self.core)
     }
