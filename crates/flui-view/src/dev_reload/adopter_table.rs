@@ -3,7 +3,7 @@
 //!
 //! Each derive and macro writes, under `cfg(flui_dev_reload)` (or this crate's `testing`
 //! feature), one [`AdopterEntry`] in a link section of the image it is compiled into, and the
-//! image's entry, which `#[flui::main]` writes, reads that section with `__adopter_table!`. The
+//! image's entry reads that section with `__adopter_table!` and hands it to its loader. The
 //! section is the image's own: each image's table names only the code compiled into it, and its
 //! names are [`core::any::type_name`] as that image states it, so the table needs no symbol per
 //! view type and two types of one name in two functions do not collide at the link.
@@ -67,7 +67,9 @@ impl AdopterEntry {
     pub unsafe fn section(start: *const Self, stop: *const Self) -> &'static [Self] {
         let bytes = (stop as usize).saturating_sub(start as usize);
         // SAFETY: the caller's bounds enclose `bytes / size_of::<Self>()` initialized entries of
-        // one section; a linker aligns each to its type.
+        // one section; a linker aligns each to its type. The slice spans statics the abstract
+        // machine counts as separate allocations: the section is one range of the image's
+        // memory, and this reads it as the linker laid it out (as `linkme` does).
         unsafe { std::slice::from_raw_parts(start, bytes / size_of::<Self>()) }
     }
 }

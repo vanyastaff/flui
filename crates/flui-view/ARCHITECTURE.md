@@ -781,7 +781,9 @@ entries state gets an adopter that refuses, since `type_name` is not promised to
 derive on a generic type writes no entry, so its element is adopted by its parent's view or
 stays behind. The macros, the section and the table exist only under the cfg, and on the hosts
 that load images (Linux, macOS, iOS, Windows); elsewhere `__adopter_entry!` writes nothing and
-`__adopter_table!` is empty. Pinned by `the_images_adopter_table_names_each_concrete_view_type`
+`__adopter_table!` is empty. An entry's `unsafe(link_section)` carries `#[allow(unsafe_code)]`, which a
+crate that forbids `unsafe_code` refuses under the cfg. Pinned by
+`the_images_adopter_table_names_each_concrete_view_type`
 and `a_name_two_adopter_entries_state_refuses_its_elements`.
 
 `BuildOwner::reassemble` takes the image to adopt into as a `ReassembleImage` (`dev_reload`,

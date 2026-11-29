@@ -1,5 +1,5 @@
 //! What a loader of images lends the build owner of one UI runtime (ADR-0394 §2): which code an
-//! element runs, and the adopter an image exports for a view type.
+//! element runs, and the adopter an image's table holds for a view type.
 
 use std::fmt;
 use std::rc::Rc;
@@ -29,9 +29,11 @@ impl CodeAddress {
     }
 }
 
-/// The adopter an image exports for one view type: [`adopt`](crate::reload::adopt) of the
+/// The adopter an image's table holds for one view type: [`adopt`](crate::reload::adopt) of the
 /// element that view type mounts, monomorphized in that image.
 #[derive(Clone, Copy)]
+// One function pointer, so that an all-zero `Option<Adopter>` in an image's table is `None`.
+#[repr(transparent)]
 pub struct Adopter {
     #[cfg(any(flui_dev_reload, feature = "testing"))]
     adopt: fn(crate::element::ElementKind) -> crate::reload::Adoption,
@@ -70,8 +72,8 @@ pub trait ImageCode {
     /// dylib's, whose code no reload replaces); `false` for one in an earlier image.
     fn is_current(&self, code: CodeAddress) -> bool;
 
-    /// The adopter this image exports for the view type named `view`, as
-    /// [`core::any::type_name`] names it; `None` when it exports none.
+    /// The adopter this image's table holds for the view type named `view`, as
+    /// [`core::any::type_name`] names it; `None` when it holds none.
     fn adopter(&self, view: &'static str) -> Option<Adopter>;
 }
 
