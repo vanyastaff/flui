@@ -1,4 +1,5 @@
-//! The windows the host handed the service, and the conversations to wake when one opens.
+//! The windows the host handed the service, and the conversations to wake when one opens or an
+//! event of the application is queued.
 //!
 //! Locked only to insert, prune, look up or clone a handle out. Nothing that is not this
 //! module's runs under the lock: a window let go and a waker woken are dropped and woken after
@@ -80,7 +81,19 @@ impl Registry {
         open
     }
 
-    /// Wake `wake` whenever a window is handed over, until [`Self::unwatch`].
+    /// The wakes of the live conversations, for the caller to wake once this returns.
+    #[must_use]
+    pub(super) fn watchers(&self) -> Vec<Arc<WakeSlot>> {
+        self.inner
+            .lock()
+            .watchers
+            .values()
+            .map(Arc::clone)
+            .collect()
+    }
+
+    /// Wake `wake` whenever a window is handed over or the application's event is queued
+    /// ([`Self::watchers`]), until [`Self::unwatch`].
     pub(super) fn watch(&self, conversation: u64, wake: Arc<WakeSlot>) {
         self.inner.lock().watchers.insert(conversation, wake);
     }

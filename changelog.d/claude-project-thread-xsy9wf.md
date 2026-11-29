@@ -65,6 +65,17 @@
 - **`flui-cli`**: `flui run` prints each reload's outcome, reason and time from the save
   (`Reassembled in 0.9s: only function bodies changed (logic/src/lib.rs)`), and `run.reload` and
   `flui_reload` answer the reason, a file named relative to the directory the run runs in.
+- **`flui-protocol`**, **`flui-view`**, **`flui-runtime`**, **`flui-app`**: protocol 0.36 adds the
+  `reload` event, `{"version": {"layout", "revision"}, "outcome": {"kind": …}}`, what the app's
+  process did with each version of the code (ADR-0393 §5): `reassembled` once per UI runtime,
+  `restarted` with the settings it left `unapplied`, or `restart_failed` with its reason
+  (`ReloadEvent`, `CodeVersion`, `ProcessOutcome`, `UnappliedSetting`, `RestartFailureKind`; an
+  outcome a newer schema adds reads as `Unknown`). It names no window: a subscription to `reload`
+  that names none receives each one reported after it subscribed, with a `gap` when it fell
+  behind, and a filter naming a window selects none. The desktop and iOS loops report each
+  outcome to their development agents through the new `DevAgentHook::code_reloaded` after the
+  reload hook's `applied` (`DevAgentHost::code_reloaded`), and the driver agent streams it
+  (`agent::Service::code_reloaded`). An app speaking 0.36 refuses older clients.
 
 ### Changed
 

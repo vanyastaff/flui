@@ -31,6 +31,9 @@
 //! - [`DevAgentHook::window_opened`] runs on the owner thread once a window's
 //!   UI runtime is installed, and only between `attach` and `detach`. A window
 //!   whose installation fails is never handed over.
+//! - [`DevAgentHook::code_reloaded`] runs on the owner thread, between `attach`
+//!   and `detach`, for each outcome of a loop that drives a reload hook (the
+//!   desktop and iOS loops; [`dev_reload`](crate::dev_reload) has the table).
 //! - A hook that panics in any method is dropped and never called again;
 //!   the window being opened opens without it.
 //!
@@ -124,6 +127,12 @@ pub trait DevAgentHook: Send + 'static {
 
     /// A window with content to read has opened.
     fn window_opened(&mut self, window: AgentWindow);
+
+    /// What the host's reload loop did with a version of the code (ADR-0393 §5): each outcome
+    /// it gives its reload hook's [`applied`](crate::dev_reload::DevReloadHook::applied), once,
+    /// after the reload hook has it. A version that reassembles is reported once per UI runtime
+    /// that reassembled. The default ignores it.
+    fn code_reloaded(&mut self, _outcome: &crate::dev_reload::ReloadOutcome<'_>) {}
 }
 
 /// The answer to one call on an [`AgentWindow`], filled by the window's

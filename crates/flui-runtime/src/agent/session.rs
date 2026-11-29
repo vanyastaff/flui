@@ -206,7 +206,12 @@ impl Session {
         }
         self.run_requests(now, waker);
         let room = EVENT_ROOM.saturating_sub(self.outgoing.len());
-        let drained = self.subscriptions.drain(&self.shared.registry, room, waker);
+        let drained = self.subscriptions.drain(
+            &self.shared.registry,
+            &self.shared.process_events,
+            room,
+            waker,
+        );
         self.retry_at = if drained.retry {
             now.checked_add(RETRY_SOON)
         } else {

@@ -678,6 +678,78 @@ fn a_panicking_attach_leaves_the_loop_without_reload() {
     assert!(reload.spawn_watcher(no_wake()).is_none());
 }
 
+/// A development agent that records what the loop told it of each reload.
+#[derive(Clone, Default)]
+struct Agent(Arc<Mutex<Vec<Applied>>>);
+
+impl flui_view::dev_agent::DevAgentHook for Agent {
+    fn attach(&mut self) -> bool {
+        true
+    }
+
+    fn window_opened(&mut self, _window: flui_view::dev_agent::AgentWindow) {}
+
+    fn code_reloaded(&mut self, outcome: &ReloadOutcome<'_>) {
+        let applied = match *outcome {
+            ReloadOutcome::Reassembled {
+                version, runtime, ..
+            } => Applied::Reassembled(version, runtime),
+            ReloadOutcome::Restarted { version, .. } => Applied::Restarted(version),
+            ReloadOutcome::RestartFailed { version, .. } => Applied::RestartFailed(version),
+            _ => unreachable!("a test host reports no other outcome"),
+        };
+        self.0.lock().push(applied);
+    }
+}
+
+/// Every outcome the loop gives its reload hook reaches the loop's development agents too, in
+/// the same order, each once: a reassemble per UI runtime, a restart and a failed one. A hook
+/// that panics in `applied` leaves the agents told.
+fn each_outcome_reaches_the_loops_dev_agents_as_the_hook_has_it() {
+    let agent = Agent::default();
+    crate::app::runner::start_dev_agents(&AppConfig::new().dev_agent(agent.clone()));
+    let hook = Scripted::default();
+    let reload = installed(&hook);
+    let ((a, handle_a), (b, handle_b)) = (registered(&reload), registered(&reload));
+    hook.then(ReloadEvent::Loaded(version(1, 1)));
+    for _ in 0..2 {
+        frame_boundary(&handle_a, &a);
+        frame_boundary(&handle_b, &b);
+    }
+    reload.restarted(version(2, 2), Unapplied::default());
+    reload.restart_failed(version(3, 3), RestartFailure::NoApplication);
+    let applied = hook.applied();
+    assert_eq!(
+        applied,
+        [
+            Applied::Reassembled(version(1, 1), a.id()),
+            Applied::Reassembled(version(1, 1), b.id()),
+            Applied::Restarted(version(2, 2)),
+            Applied::RestartFailed(version(3, 3)),
+        ]
+    );
+    assert_eq!(
+        std::mem::take(&mut *agent.0.lock()),
+        applied,
+        "the agents are told what the hook is"
+    );
+
+    let panics = WorkerReload::from_config(&AppConfig::new().dev_reload(Panics {
+        in_applied: true,
+        calls: Arc::default(),
+        drops: Arc::default(),
+        ..Panics::default()
+    }));
+    let (c, handle_c) = registered(&panics);
+    frame_boundary(&handle_c, &c);
+    assert_eq!(
+        std::mem::take(&mut *agent.0.lock()),
+        [Applied::Reassembled(version(1, 1), c.id())],
+        "a hook that panics in `applied` leaves the agents told"
+    );
+    crate::app::runner::end_dev_agents();
+}
+
 #[test]
 fn dev_reload_hook_matrix() {
     crate::table_test::run_table(
@@ -754,6 +826,10 @@ fn dev_reload_hook_matrix() {
             (
                 "a_panicking_attach_leaves_the_loop_without_reload",
                 a_panicking_attach_leaves_the_loop_without_reload as fn(),
+            ),
+            (
+                "each_outcome_reaches_the_loops_dev_agents_as_the_hook_has_it",
+                each_outcome_reaches_the_loops_dev_agents_as_the_hook_has_it as fn(),
             ),
         ],
     );
