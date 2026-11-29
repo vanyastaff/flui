@@ -1767,7 +1767,7 @@ control, checking published extents and the cached items' committed geometry.
 
 ### `PipelineOwner::counters` are monotonic totals; a frame driver differences them
 
-`PipelineOwner::counters()` returns work totals since the owner was constructed. They are monotonic because a frame is not one call on the owner: the layout↔build fixpoint runs `run_layout` several times before the frame's `run_frame`, and the owner has no frame-begin hook. A frame driver reads the counters before and after its frame and takes `after.since(before)`. `flui-testing`'s `LaidOut::pump_report` is that driver headlessly, over a frame of the UI runtime.
+`PipelineOwner::counters()` returns work totals since the owner was constructed. They are monotonic because a frame is not one call on the owner: the layout↔build fixpoint runs `run_layout` several times before the frame's `run_frame`, and the owner has no frame-begin hook. A frame driver reads the counters before and after its frame and takes `after.since(before)`. `flui-testing`'s `HeadlessHost::pump_reported` is that driver headlessly, over a frame of the UI runtime, for the scenario tester's `Frame::report`.
 
 | Counter | Counted where | What it counts |
 |---|---|---|
