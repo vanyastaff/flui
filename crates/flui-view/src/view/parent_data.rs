@@ -187,6 +187,8 @@ pub trait ParentDataView: Clone + 'static + Sized {
 macro_rules! impl_parent_data_view {
     ($ty:ty) => {
         impl $crate::View for $ty {
+            $crate::__adopt_element!($crate::element::ParentDataElement<Self>);
+
             fn create_element(self: std::rc::Rc<Self>) -> $crate::element::ElementKind {
                 $crate::element::ElementKind::parent_data(self)
             }

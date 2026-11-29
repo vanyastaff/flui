@@ -1,0 +1,331 @@
+//! Adoption of an element into the image now loaded (ADR-0394 §2), within one image: what
+//! `adopt` decides from the element alone, and that every way to implement `View` writes the
+//! `adopt_element` of the element it mounts.
+
+use std::any::Any;
+use std::rc::Rc;
+
+use flui_foundation::{ChangeNotifier, Listenable};
+use flui_objects::RenderSizedBox;
+use flui_rendering::RenderUpdateImpact;
+use flui_rendering::parent_data::BoxParentData;
+use flui_rendering::protocol::BoxProtocol;
+use flui_view::__runtime::BuildOwner;
+use flui_view::element::{ElementKind, StatefulBehavior, StatefulElement, StatelessElement};
+use flui_view::prelude::*;
+use flui_view::reload::{Adoption, adopt};
+use flui_view::{
+    AnimatedView, BoxedView, ElementBase, InheritedView, LifecycleContext, ParentDataView,
+    ProxyView, RenderObjectContext, RenderView, RenderViewState, StatefulRenderView, View, ViewExt,
+    ViewState,
+};
+
+#[derive(Clone, StatelessView)]
+struct Label;
+
+impl StatelessView for Label {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        Leaf
+    }
+}
+
+#[derive(Clone, StatefulView)]
+struct Counter {
+    start: u32,
+}
+
+struct CounterState;
+
+impl StatefulView for Counter {
+    type State = CounterState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> CounterState {
+        CounterState
+    }
+}
+
+impl ViewState<Counter> for CounterState {
+    fn build(&self, _view: &Counter, _ctx: &dyn BuildContext) -> impl IntoView {
+        Leaf
+    }
+}
+
+#[derive(Clone)]
+struct Theme {
+    child: BoxedView,
+}
+
+impl InheritedView for Theme {
+    type Data = u32;
+
+    fn data(&self) -> &u32 {
+        &7
+    }
+
+    fn child(&self) -> &BoxedView {
+        &self.child
+    }
+
+    fn update_should_notify(&self, _old: &Self) -> bool {
+        false
+    }
+}
+
+flui_view::impl_inherited_view!(Theme);
+
+#[derive(Clone)]
+struct Pass {
+    child: BoxedView,
+}
+
+impl ProxyView for Pass {
+    fn child(&self) -> &BoxedView {
+        &self.child
+    }
+}
+
+flui_view::impl_proxy_view!(Pass);
+
+#[derive(Clone)]
+struct Placed {
+    child: BoxedView,
+}
+
+impl ParentDataView for Placed {
+    type ParentData = BoxParentData;
+
+    fn child(&self) -> &BoxedView {
+        &self.child
+    }
+
+    fn create_parent_data(&self) -> BoxParentData {
+        BoxParentData::default()
+    }
+
+    fn apply_parent_data(&self, _parent_data: &mut BoxParentData) -> RenderUpdateImpact {
+        RenderUpdateImpact::NONE
+    }
+}
+
+flui_view::impl_parent_data_view!(Placed);
+
+#[derive(Clone)]
+struct Pulse {
+    ticks: Rc<ChangeNotifier>,
+}
+
+struct PulseState;
+
+impl StatefulView for Pulse {
+    type State = PulseState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> PulseState {
+        PulseState
+    }
+}
+
+impl ViewState<Pulse> for PulseState {
+    fn build(&self, _view: &Pulse, _ctx: &dyn BuildContext) -> impl IntoView {
+        Leaf
+    }
+}
+
+impl AnimatedView for Pulse {
+    fn listenable(&self) -> Rc<dyn Listenable> {
+        Rc::clone(&self.ticks) as Rc<dyn Listenable>
+    }
+}
+
+flui_view::impl_animated_view!(Pulse);
+
+#[derive(Clone)]
+struct Leaf;
+
+impl RenderView for Leaf {
+    type Protocol = BoxProtocol;
+    type RenderObject = RenderSizedBox;
+
+    fn create_render_object(&self, _ctx: &RenderObjectContext<'_>) -> RenderSizedBox {
+        RenderSizedBox::shrink()
+    }
+
+    fn update_render_object(
+        &self,
+        _ctx: &RenderObjectContext<'_>,
+        _render_object: &mut RenderSizedBox,
+    ) -> RenderUpdateImpact {
+        RenderUpdateImpact::NONE
+    }
+}
+
+flui_view::impl_render_view!(Leaf);
+
+#[derive(Clone)]
+struct Gauge;
+
+struct GaugeState;
+
+impl StatefulRenderView for Gauge {
+    type Protocol = BoxProtocol;
+    type RenderObject = RenderSizedBox;
+    type State = GaugeState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> GaugeState {
+        GaugeState
+    }
+
+    fn create_render_object(&self, _ctx: &RenderObjectContext<'_>) -> RenderSizedBox {
+        RenderSizedBox::shrink()
+    }
+}
+
+impl RenderViewState<Gauge> for GaugeState {
+    fn update_render_object(
+        &self,
+        _view: &Gauge,
+        _ctx: &RenderObjectContext<'_>,
+        _render_object: &mut RenderSizedBox,
+    ) -> RenderUpdateImpact {
+        RenderUpdateImpact::NONE
+    }
+
+    fn child(&self, _view: &Gauge, _ctx: &dyn BuildContext) -> impl IntoView {
+        Leaf
+    }
+}
+
+flui_view::impl_stateful_render_view!(Gauge);
+
+/// A view written by hand, which takes the default `adopt_element`.
+#[derive(Clone)]
+struct ByHand;
+
+impl StatelessView for ByHand {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        Leaf
+    }
+}
+
+impl View for ByHand {
+    fn create_element(self: Rc<Self>) -> ElementKind {
+        ElementKind::stateless(self)
+    }
+}
+
+/// The address of the element's allocation.
+fn address(element: &ElementKind) -> *const () {
+    std::ptr::from_ref::<dyn ElementBase>(element.element()).cast::<()>()
+}
+
+/// The derives and every `impl_*_view!` macro write the `adopt_element` of the element they
+/// mount: each adopts the element its own view built, as the same allocation in the same
+/// variant, and hands back another view type's. A view written by hand keeps the default, which
+/// hands back even its own.
+#[test]
+fn each_way_to_implement_view_adopts_its_own_element() {
+    let child = || Leaf.boxed();
+    let rows: [(&str, Rc<dyn View>, bool); 9] = [
+        ("derive(StatelessView)", Rc::new(Label), true),
+        ("derive(StatefulView)", Rc::new(Counter { start: 0 }), true),
+        (
+            "impl_inherited_view!",
+            Rc::new(Theme { child: child() }),
+            true,
+        ),
+        ("impl_proxy_view!", Rc::new(Pass { child: child() }), true),
+        (
+            "impl_parent_data_view!",
+            Rc::new(Placed { child: child() }),
+            true,
+        ),
+        (
+            "impl_animated_view!",
+            Rc::new(Pulse {
+                ticks: Rc::new(ChangeNotifier::new()),
+            }),
+            true,
+        ),
+        ("impl_render_view!", Rc::new(Leaf), true),
+        ("impl_stateful_render_view!", Rc::new(Gauge), true),
+        ("a hand-written View", Rc::new(ByHand), false),
+    ];
+    for (way, view, adopts) in rows {
+        let element = Rc::clone(&view).create_element();
+        let (variant, at) = (element.variant_name(), address(&element));
+        match view.adopt_element(element) {
+            Adoption::Adopted(adopted) if adopts => {
+                assert_eq!(adopted.variant_name(), variant, "{way}: the variant");
+                assert_eq!(address(&adopted), at, "{way}: the allocation");
+            }
+            Adoption::NotThis(_) if !adopts => {}
+            other => panic!("{way}: {other:?}"),
+        }
+        let other: Rc<dyn View> = if adopts {
+            Rc::new(ByHand)
+        } else {
+            Rc::new(Label)
+        };
+        let element = other.create_element();
+        assert!(
+            matches!(view.adopt_element(element), Adoption::NotThis(_)),
+            "{way}: another view type's element"
+        );
+    }
+}
+
+/// An adopted element is the allocation it arrived in, with everything the element holds:
+/// mounted where it was, on the view it was built from, which is neither copied nor dropped.
+/// (A state its first build creates sits in the same allocation; the two-image suite of
+/// `flui-hot-reload` reads one across a reload.)
+#[test]
+fn an_adopted_element_keeps_its_state_and_its_allocation() {
+    let view = Rc::new(Counter { start: 41 });
+    let mut element = StatefulElement::new(Rc::clone(&view), StatefulBehavior::new());
+    let mut owner = BuildOwner::new();
+    element.mount(None, 3, &mut owner.element_owner_mut());
+    let element = ElementKind::Stateful(Box::new(element));
+    let (at, lifecycle) = (address(&element), element.lifecycle());
+
+    let Adoption::Adopted(adopted) = adopt::<StatefulElement<Counter>>(element) else {
+        panic!("an element of the type is adopted");
+    };
+    assert_eq!(address(&adopted), at, "the same allocation");
+    assert_eq!(adopted.lifecycle(), lifecycle, "still mounted");
+    assert_eq!(
+        Rc::strong_count(&view),
+        2,
+        "the view is neither copied nor dropped"
+    );
+    let ElementKind::Stateful(adopted) = adopted else {
+        panic!(
+            "stored in its family's variant, not {}",
+            adopted.variant_name()
+        );
+    };
+    let adopted: Box<dyn Any> = adopted;
+    let adopted = adopted
+        .downcast::<StatefulElement<Counter>>()
+        .expect("the element's type");
+    assert!(
+        std::ptr::eq(adopted.core().view(), Rc::as_ptr(&view)),
+        "on the view it was built from"
+    );
+    assert_eq!(adopted.core().view().start, 41);
+}
+
+/// An element of another type is handed back untouched, whatever its family: another view type
+/// of the same family, or of another.
+#[test]
+fn an_element_of_another_type_is_handed_back() {
+    for element in [
+        Rc::new(ByHand).create_element(),
+        Rc::new(Counter { start: 0 }).create_element(),
+        Rc::new(Leaf).create_element(),
+    ] {
+        let (variant, at) = (element.variant_name(), address(&element));
+        let Adoption::NotThis(back) = adopt::<StatelessElement<Label>>(element) else {
+            panic!("a {variant} element of another type is not adopted");
+        };
+        assert_eq!((back.variant_name(), address(&back)), (variant, at));
+    }
+}

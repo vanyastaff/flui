@@ -723,6 +723,20 @@ and through the UI runtime by `state_read_across_presentations_during_a_segment_
 by another presentation while the reader's own frame lock is held. For a read from `dispose`
 during detach: **Unasserted:** no test pins this.
 
+### An element moves to the image now loaded by `reload::adopt`
+
+`reload` exists only under `cfg(flui_dev_reload)`, which `flui run` passes to a development
+build, and with the `testing` feature ([ADR-0394](../../docs/adr/ADR-0394-application-code-reloads-as-an-image-the-element-tree-adopts.md) §2).
+`adopt::<E>` is monomorphized in the image that calls it: it compares the element's `TypeId`, and
+its size and alignment through the vtable it arrives with, against `E`'s, then moves the same
+allocation behind this image's vtable, in the `ElementKind` variant `E`'s sealed `Adoptable` impl
+names. The derives and the `impl_*_view!` macros write `View::adopt_element` as `adopt` of the
+element they mount, through `__adopt_element!`, a macro of this crate that expands to nothing
+without the cfg, so only this crate evaluates it. Pinned by
+`each_way_to_implement_view_adopts_its_own_element`,
+`an_adopted_element_keeps_its_state_and_its_allocation` and
+`an_element_of_another_type_is_handed_back` (`tests/reload.rs`).
+
 ### The development-reload hook lives here, not in the runtime
 
 `dev_reload::DevReloadHook` ([ADR-0311](../../docs/adr/ADR-0311-development-reload-is-a-hook-the-application-installs.md))
@@ -796,7 +810,7 @@ An item of a closed module is named at the crate root; an item of an open module
 through its module. The closed modules (`binding`, `child`, `context`, `key`, `owner`,
 `reactive`, `seq`, `tree`, `view`) are private, and the root re-exports what a widget, package
 or render-view author writes with. The open modules (`background`, `dev_agent`, `dev_reload`,
-`element`, `environment`, `navigation`, `persist`, `testing`) are namespaces whose items are not
+`element`, `environment`, `navigation`, `persist`, `reload`, `testing`) are namespaces whose items are not
 also at the root: `element` holds what an element author names (`ElementKind`, the element and
 behaviour types, `Lifecycle`, the slots, the builder elements). The root re-exports no other
 crate's items beyond the derives of `flui-macros`, beside the traits they implement, and the
