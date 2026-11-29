@@ -54,4 +54,50 @@ impl PipelineOwner {
             "PipelineOwner::reassemble — render objects marked for hot reload"
         );
     }
+
+    /// Whether [`rebox_render_object`](Self::rebox_render_object) would move the render object at
+    /// `id`: it is an `R` whose size and alignment are `R`'s as this image compiled it. A caller
+    /// that moves something else with it (an element, ADR-0394 §2) asks first, so that it moves
+    /// both or neither.
+    #[must_use]
+    pub fn can_rebox_render_object<P, R>(&self, id: RenderId) -> bool
+    where
+        P: crate::protocol::Protocol,
+        R: crate::traits::RenderObject<P>,
+    {
+        self.render_tree
+            .get(id)
+            .and_then(P::entry)
+            .is_some_and(crate::storage::RenderEntry::holds_render_object_of::<R>)
+    }
+
+    /// Moves the render object at `id` behind the vtable this image compiled for `R`, so that
+    /// every call through the tree runs this image's code (ADR-0394 §2), and marks it for layout
+    /// (which repaints it), compositing bits and semantics, which that code may answer differently.
+    ///
+    /// Returns whether it moved: `false` when `id` is stale, holds another type or one of `R`'s
+    /// `TypeId` whose size or alignment differs from `R`'s here, in which case nothing changed.
+    /// Monomorphized in the image that calls it, which is what moves the render object; no code
+    /// of the render object runs.
+    #[must_use]
+    pub fn rebox_render_object<P, R>(&mut self, id: RenderId) -> bool
+    where
+        P: crate::protocol::Protocol,
+        R: crate::traits::RenderObject<P>,
+    {
+        let moved = self
+            .render_tree
+            .get_mut(id)
+            .and_then(P::entry_mut)
+            .is_some_and(crate::storage::RenderEntry::rebox_render_object::<R>);
+        if moved {
+            self.apply_render_update_impact(
+                id,
+                crate::RenderUpdateImpact::LAYOUT
+                    | crate::RenderUpdateImpact::COMPOSITING_BITS
+                    | crate::RenderUpdateImpact::SEMANTICS,
+            );
+        }
+        moved
+    }
 }

@@ -10,6 +10,7 @@ use flui_objects::RenderSizedBox;
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::parent_data::BoxParentData;
 use flui_rendering::protocol::BoxProtocol;
+use flui_view::__runtime::WidgetsBinding;
 use flui_view::__runtime::{BuildOwner, ElementTree};
 use flui_view::dev_reload::{Adopter, CodeAddress, ImageCode, ReassembleImage};
 use flui_view::element::{ElementKind, StatefulBehavior, StatefulElement, StatelessElement};
@@ -628,5 +629,141 @@ fn an_element_refused_at_an_update_is_not_updated() {
             assert_eq!(COUNTER_UPDATES.get(), 0, "a refused element is not updated");
             assert_eq!(after.refused(), Some(std::any::type_name::<Counter>()));
         }
+    }
+}
+
+/// A loader's answer that treats the code at `behind` as an earlier image's and exports `adopter`
+/// for the view type named `view`.
+struct OneAdopter {
+    behind: CodeAddress,
+    view: &'static str,
+    adopter: Adopter,
+}
+
+impl ImageCode for OneAdopter {
+    fn is_current(&self, code: CodeAddress) -> bool {
+        code != self.behind
+    }
+
+    fn adopter(&self, view: &'static str) -> Option<Adopter> {
+        (view == self.view).then_some(self.adopter)
+    }
+}
+
+/// The adopt of a render view's element moves its render object too: the same allocation, put
+/// back in its node of the render tree behind the adopting image's vtable and marked for layout,
+/// which that image's code may answer differently. Both render families do.
+#[test]
+fn an_adopted_render_views_element_moves_its_render_object() {
+    /// The render object of the element of `view`: its id, its allocation, and whether it needs
+    /// layout.
+    fn render_of(
+        binding: &WidgetsBinding,
+        view: &str,
+    ) -> (flui_foundation::RenderId, *const RenderSizedBox, bool) {
+        let id = binding
+            .with_element_tree(|tree| {
+                tree.iter_nodes()
+                    .map(|(_, node)| node.element())
+                    .find(|element| element.view_type_name() == view)
+                    .and_then(ElementBase::render_id)
+            })
+            .expect("the view's render object");
+        let pipeline = binding
+            .pipeline_owner()
+            .expect("the binding has a pipeline");
+        pipeline.with(|pipeline| {
+            let object = pipeline
+                .render_object::<RenderSizedBox>(id)
+                .expect("a sized box");
+            let needs_layout = pipeline
+                .render_tree()
+                .get(id)
+                .expect("its node")
+                .needs_layout();
+            (id, std::ptr::from_ref(object), needs_layout)
+        })
+    }
+
+    let rows: [(&str, BoxedView, &'static str, Adopter); 2] = [
+        (
+            "impl_render_view!",
+            Leaf.boxed(),
+            std::any::type_name::<Leaf>(),
+            Adopter::new(|element| Leaf.adopt_element(element)),
+        ),
+        (
+            "impl_stateful_render_view!",
+            Gauge.boxed(),
+            std::any::type_name::<Gauge>(),
+            Adopter::new(|element| Gauge.adopt_element(element)),
+        ),
+    ];
+    for (way, root, view, adopter) in rows {
+        let binding = WidgetsBinding::new();
+        binding.set_pipeline_owner(flui_rendering::pipeline::PipelineCell::new(
+            flui_rendering::pipeline::PipelineOwner::new(
+                flui_rendering::TextContextHandle::standalone(),
+            ),
+        ));
+        binding
+            .attach_root_widget(&root)
+            .expect("a fresh binding attaches");
+        binding.draw_frame();
+        binding
+            .pipeline_owner()
+            .expect("the binding has a pipeline")
+            .with_mut(|owner| {
+                owner.set_root_constraints(Some(
+                    flui_rendering::constraints::BoxConstraints::tight(
+                        flui_foundation::geometry::Size::new(100.0, 100.0),
+                    ),
+                ));
+                flui_rendering::testing::SceneHost::new()
+                    .run_frame(owner)
+                    .expect("the frame lays the tree out");
+            });
+        let (id, before, dirty) = render_of(&binding, view);
+        assert!(!dirty, "{way}: laid out by the frame");
+        let behind = binding
+            .with_element_tree(|tree| {
+                tree.iter_nodes()
+                    .map(|(_, node)| node.element())
+                    .find(|element| element.view_type_name() == view)
+                    .map(ElementBase::code_address)
+            })
+            .expect("the root view's element");
+
+        let adoptions = binding.perform_reassemble(ReassembleImage::Lent(Rc::new(OneAdopter {
+            behind,
+            view,
+            adopter,
+        })));
+
+        assert!(
+            adoptions.behind().is_empty(),
+            "{way}: {:?}",
+            adoptions.behind()
+        );
+        let (after_id, after, dirty) = render_of(&binding, view);
+        assert_eq!(
+            (after_id, after),
+            (id, before),
+            "{way}: the same node and allocation"
+        );
+        assert!(
+            dirty,
+            "{way}: marked for layout with the adopting image's code"
+        );
+        let moved = binding
+            .pipeline_owner()
+            .expect("the binding has a pipeline")
+            .with_mut(|owner| {
+                owner.rebox_render_object::<BoxProtocol, flui_objects::RenderFlex>(id)
+            });
+        assert!(
+            !moved,
+            "{way}: a render object of another type is left as it was"
+        );
     }
 }

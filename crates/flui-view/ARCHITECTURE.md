@@ -745,6 +745,18 @@ root, an error view's) is in the development dylib, never in an image, so it is 
 `SliverAdaptorElement<R>` and `PersistentHeaderElement<R>` over an application's `R` have no
 `Adoptable` impl and stay behind until a restart.
 
+A render view's element owns its render object outside its allocation, in its node of the render
+tree, so `Adoptable::adopt_parts` of the two render families moves that object too. `adopt` asks
+first, before it moves the element, whether the render object is the view's `RenderObject` with
+its size and alignment here (`PipelineOwner::can_rebox_render_object`); one that is not leaves
+both as they were and the adopt is `Refused`, so an element and its render object always run one
+image's code. Then `PipelineOwner::rebox_render_object::<P, R>`, monomorphized in the adopting
+image, takes the box out of its `RenderEntry`, puts the same allocation back behind this image's
+vtable and marks the node for layout (which repaints it), compositing bits and semantics. No code
+of the render object runs, and the pipeline's cell is borrowed only for the check and the move. A
+parent data box of an application's type is not moved yet. Pinned by
+`an_adopted_render_views_element_moves_its_render_object`.
+
 `BuildOwner::reassemble` takes the image to adopt into as a `ReassembleImage` (`dev_reload`,
 outside the cfg): `Lent` with the `ImageCode` the reload hook lent for the UI runtime's version,
 which the owner keeps until the next reassemble to a version; `Without` for a version the hook
