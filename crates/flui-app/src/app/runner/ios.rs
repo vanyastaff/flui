@@ -501,13 +501,18 @@ impl IosFrameDriver {
         ui_runtime: &mut crate::app::ui_runtime::UiRuntime,
         presentation: flui_foundation::PresentationId,
     ) {
-        let deferred = self.turn(ui_runtime, presentation);
+        // A panic of the turn is contained, so the outcome it owes is reported before it resumes.
+        let mut caught = flui_foundation::panic::FirstPanic::new();
+        let deferred = caught.contain(|| self.turn(ui_runtime, presentation));
         // The outcome of a reassemble the turn ran names what its frame left behind (ADR-0394
-        // §2): a turn whose gate deferred the frame leaves it for the turn that draws.
-        if !deferred {
+        // §2): a turn whose gate deferred the frame leaves it for the turn that draws, and one
+        // that panicked reports it now.
+        if deferred != Some(true) {
             let worker_reload = &self.worker_reload;
-            ui_runtime.enter(|ui_runtime| worker_reload.report_owed(ui_runtime));
+            let _reported = caught
+                .contain(|| ui_runtime.enter(|ui_runtime| worker_reload.report_owed(ui_runtime)));
         }
+        caught.resume();
     }
 
     /// The wake: the gate, then the frame. Answers whether the widget tree's frame is still to
