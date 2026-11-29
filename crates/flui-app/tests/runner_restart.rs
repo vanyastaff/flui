@@ -1039,6 +1039,7 @@ fn a_launch_composes_the_first_images_application_and_installs_its_hook() {
     let run = HeadlessRun::launch(hook.clone()).expect("the entry hands its application over");
     run.run_owner_turn();
     assert_eq!(first.created(), 1, "the handed application is composed");
+    assert_eq!(hook.entries_run(), 1, "the launch runs the entry once");
     hook.load(version(1, 1));
     turns(&run);
     let reports = hook.take_outcomes();
@@ -1065,6 +1066,29 @@ fn a_launch_whose_entry_hands_nothing_over_is_refused() {
         HeadlessRun::launch(hook),
         Err(LaunchError::NoApplication)
     ));
+}
+
+/// ADR-0394 §1: a launch whose entry's `run` refused its application gives
+/// that refusal, and one whose entry panicked gives `NoApplication`.
+fn a_launch_whose_entry_fails_gives_its_failure() {
+    let hook = ScriptedReload::new();
+    hook.entry(|| {
+        let refused = Application::new()
+            .config(AppConfig::new().size(0, 0))
+            .run(note(&Lives::new()));
+        assert!(matches!(refused, Err(LaunchError::InvalidWindowOption(_))));
+    });
+    assert!(matches!(
+        HeadlessRun::launch(hook.clone()),
+        Err(LaunchError::InvalidWindowOption(_))
+    ));
+    assert_eq!(hook.entries_run(), 1);
+    hook.entry(|| panic!("the launched entry fails"));
+    assert!(matches!(
+        HeadlessRun::launch(hook.clone()),
+        Err(LaunchError::NoApplication)
+    ));
+    assert_eq!(hook.entries_run(), 2);
 }
 
 /// What `#[flui::main]` writes for this test binary's image (ADR-0394 §2):
@@ -1143,6 +1167,10 @@ fn runner_restart() {
             (
                 "a_launch_whose_entry_hands_nothing_over_is_refused",
                 a_launch_whose_entry_hands_nothing_over_is_refused,
+            ),
+            (
+                "a_launch_whose_entry_fails_gives_its_failure",
+                a_launch_whose_entry_fails_gives_its_failure,
             ),
             (
                 "a_restart_runs_the_entry_the_image_exports",

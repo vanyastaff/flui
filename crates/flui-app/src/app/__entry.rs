@@ -282,11 +282,27 @@ pub use crate::__image_exports as image_exports;
 ///
 /// As [`Application::run`](crate::Application::run), and
 /// [`LaunchError::NoApplication`](crate::LaunchError::NoApplication) when the
-/// entry hands no application over.
+/// entry hands no application over. Each is logged.
 #[cfg(all(
     any(flui_dev_reload, feature = "testing"),
     any(target_os = "linux", target_os = "macos", windows)
 ))]
 pub fn launch(hook: impl flui_view::dev_reload::DevReloadHook) -> Result<(), crate::LaunchError> {
-    crate::app::runner::run_application(crate::app::hot_reload::launcher::first_run(hook)?)
+    use crate::app::{AppConfig, DiagnosticsProfile, LaunchError};
+    // The launcher has no `AppConfig` before the first image's entry hands
+    // one over, and that run logs (an image not mapped, an entry that panics
+    // or is refused): the development subscriber goes into the empty slot
+    // first, so the application's own installation finds it taken and keeps
+    // it, without the application's identity.
+    let _logging = crate::app::logging::init_managed_logging(
+        &AppConfig::new().diagnostics_profile(DiagnosticsProfile::Development),
+    );
+    let run = crate::app::hot_reload::launcher::first_run(hook).inspect_err(|error| {
+        tracing::error!(%error, "the development launcher has no application to run");
+    })?;
+    crate::app::runner::run_application(run).inspect_err(|error| {
+        if let LaunchError::UnsupportedSystem(unsupported) = error {
+            tracing::error!(%unsupported, "FLUI cannot run on this system");
+        }
+    })
 }

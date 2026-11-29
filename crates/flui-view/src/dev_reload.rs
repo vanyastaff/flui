@@ -384,8 +384,10 @@ pub trait DevReloadHook: Send + 'static {
     }
 
     /// Restart: run the entry of the code now loaded, on the owner thread, while the host's
-    /// hand-over is open (ADR-0393 §4). The default runs nothing, for a mechanism that cannot
-    /// restart in the process.
+    /// hand-over is open (ADR-0393 §4). A development launcher also calls it once before the
+    /// loop [`attach`](Self::attach)es the hook, to compose the first application
+    /// (ADR-0394 §1), so a mechanism loads its first code here when none is loaded yet. The
+    /// default runs nothing, for a mechanism that cannot restart in the process.
     fn run_entry(&mut self) {}
 
     /// What the host did with a version, after the turn that applied it: once per UI runtime
