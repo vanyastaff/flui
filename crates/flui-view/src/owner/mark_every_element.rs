@@ -72,6 +72,26 @@ impl BuildOwner {
         adoptions
     }
 
+    /// The view types of `tree`'s elements whose code is not the image this owner keeps
+    /// (ADR-0394 §2): read when the frame after a reassemble ends, for the outcome, since that
+    /// frame's updates adopt by the parent's view what the pass left behind. Empty without a kept
+    /// image, and in a build without `reload`.
+    #[must_use]
+    pub fn behind(&self, tree: &ElementTree) -> Adoptions {
+        #[cfg(any(flui_dev_reload, feature = "testing"))]
+        let behind = self
+            .kept_image
+            .image
+            .as_ref()
+            .map_or_else(Adoptions::default, |image| tree.behind(&**image));
+        #[cfg(not(any(flui_dev_reload, feature = "testing")))]
+        let behind = {
+            let _ = tree;
+            Adoptions::default()
+        };
+        behind
+    }
+
     /// Record whether the presentation collects its semantics tree. A change
     /// marks every live element dirty, so the next
     /// [`build_scope`](Self::build_scope) pushes each render view's

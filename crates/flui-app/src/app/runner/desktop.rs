@@ -573,6 +573,11 @@ impl DesktopFrameDriver {
         // wake's frame.
         let _paced = caught.contain(|| self.after_settled(settled, web_time::Instant::now()));
         let _ran = caught.contain(|| self.turn(ui_runtime, presentation));
+        // The outcome of a reassemble this turn ran names what its frame left behind (ADR-0394
+        // §2), whichever way the turn ended.
+        let worker_reload = &self.worker_reload;
+        let _reported =
+            caught.contain(|| ui_runtime.enter(|ui_runtime| worker_reload.report_owed(ui_runtime)));
         caught.resume();
     }
 

@@ -237,6 +237,13 @@
 
 ### Fixed
 
+- **`flui-app`**, **`flui-view`**, **`flui-runtime`**: the outcome of a reassemble names the view
+  types still behind once the frame after it ends, as ADR-0394 §2 states, not the ones the
+  reassemble's pass left: that frame adopts by the parent's view each element the pass could not
+  adopt by its type, a generic view's among them, which the outcome used to name on every edit.
+  `BuildOwner::behind`, `WidgetsBinding::behind` and `UiRuntime::behind_entered` read what is
+  behind from the tree as it stands.
+
 - **`flui-hot-reload`**: a rebuilt worker is no longer missed by an idle host. The frame the
   artifact watcher's wake drew read the artifact only once the driver's poll interval had passed
   since the previous frame's read, so a rebuild that landed just after a frame went unseen until

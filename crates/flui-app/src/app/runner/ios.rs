@@ -501,6 +501,19 @@ impl IosFrameDriver {
         ui_runtime: &mut crate::app::ui_runtime::UiRuntime,
         presentation: flui_foundation::PresentationId,
     ) {
+        self.turn(ui_runtime, presentation);
+        // The outcome of a reassemble the turn ran names what its frame left behind (ADR-0394
+        // §2); a turn that panicked has it reported by the next boundary.
+        let worker_reload = &self.worker_reload;
+        ui_runtime.enter(|ui_runtime| worker_reload.report_owed(ui_runtime));
+    }
+
+    /// The wake: the gate, then the frame.
+    fn turn(
+        &mut self,
+        ui_runtime: &mut crate::app::ui_runtime::UiRuntime,
+        presentation: flui_foundation::PresentationId,
+    ) {
         let worker_reload_frame = &self.worker_reload;
         let scene_plugin = &self.scene_plugin;
         let raster = &self.raster;

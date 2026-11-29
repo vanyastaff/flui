@@ -379,6 +379,7 @@ impl WorkerReload {
         RuntimeReload {
             reload: self.clone(),
             runtime,
+            owed: std::cell::Cell::new(None),
         }
     }
 }
@@ -494,6 +495,9 @@ impl WorkerReload {
 pub(crate) struct RuntimeReload {
     reload: WorkerReload,
     runtime: UiRuntimeId,
+    /// The version this UI runtime reassembled to whose outcome is owed: reported once the turn
+    /// that reassembled ends, naming what is still behind after its frame (ADR-0394 §2).
+    owed: std::cell::Cell<Option<CodeVersion>>,
 }
 
 #[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
@@ -525,6 +529,7 @@ impl RuntimeReload {
             id,
             "BUG: a handle polled for another UI runtime"
         );
+        self.report_owed(ui_runtime);
         // After a detach cleared the record, a later loop's poll records the
         // UI runtime again, at the code loaded then.
         reload.0.lock().record.mounted(id);
@@ -592,14 +597,10 @@ impl RuntimeReload {
             if let Some(view) = adoptions.refused() {
                 Self::raise(reload, version, view);
             }
-            if !adoptions.behind().is_empty() {
-                tracing::info!(
-                    behind = ?adoptions.behind(),
-                    "hot reload: these view types keep running the code of an earlier build"
-                );
-            }
+            // Its frame adopts by the parent's view what the pass left behind: the outcome names
+            // what is still behind when the turn ends (`report_owed`).
             if let Some(version) = version {
-                reload.report(&ReloadOutcome::reassembled(version, id, adoptions.behind()));
+                self.owed.set(Some(version));
             }
         } else {
             // An element an update or a mount found behind since and could not adopt raises as
@@ -609,6 +610,31 @@ impl RuntimeReload {
                 Self::raise(reload, None, view);
             }
         }
+    }
+
+    /// Report the outcome of the reassemble this UI runtime's turn ran, once the turn's frame
+    /// rebuilt the tree: it names the view types whose elements are still behind then (ADR-0394
+    /// §2), which the runner calls at the end of every turn. A turn that ended early (its frame
+    /// panicked) has it reported by the next boundary's poll, before it polls the hook.
+    pub(crate) fn report_owed(&self, ui_runtime: &UiRuntime) {
+        let Some(version) = self.owed.take() else {
+            return;
+        };
+        let Some(reload) = &self.reload.0 else {
+            return;
+        };
+        let behind = ui_runtime.behind_entered();
+        if !behind.behind().is_empty() {
+            tracing::info!(
+                behind = ?behind.behind(),
+                "hot reload: these view types keep running the code of an earlier build"
+            );
+        }
+        reload.report(&ReloadOutcome::reassembled(
+            version,
+            self.runtime,
+            behind.behind(),
+        ));
     }
 
     /// A reassemble refused the adopt of an element of `view` (ADR-0394 §2): the UI runtime

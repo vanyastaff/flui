@@ -1130,6 +1130,13 @@ impl PresentationState {
         self.widgets.take_adoptions()
     }
 
+    /// The view types of this presentation's elements still behind the image its tree keeps
+    /// (ADR-0394 §2).
+    #[cfg(feature = "hot-reload")]
+    pub(crate) fn behind(&self) -> flui_view::dev_reload::Adoptions {
+        self.widgets.behind()
+    }
+
     pub(crate) fn interaction_dispatch(&self) -> Option<&InteractionDispatchHandle> {
         self.interaction_dispatch.as_ref()
     }

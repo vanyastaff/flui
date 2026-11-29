@@ -1095,3 +1095,45 @@ impl RenderViewState<SitedGauge> for GaugeState {
 }
 
 flui_view::impl_stateful_render_view!(SitedGauge, site = site);
+
+/// What is behind once a frame ends is read from the tree as it stands, through the image the
+/// owner keeps: an element whose code the image does not run is named by its view type, one that
+/// left the tree is not, and an owner that keeps no image names none (ADR-0394 §2).
+#[test]
+fn what_is_behind_is_read_from_the_tree_as_it_stands() {
+    let mut tree = ElementTree::new();
+    let mut owner = BuildOwner::new();
+    assert!(
+        owner.behind(&tree).behind().is_empty(),
+        "no image, nothing behind"
+    );
+    let root = tree.mount_root(
+        &Pass {
+            child: Leaf.boxed(),
+        }
+        .boxed(),
+        &mut owner.element_owner_mut(),
+    );
+    owner.schedule_build_for(root, 0, RebuildReason::InitialMount);
+    owner.build_scope(&mut tree);
+    let leaf = tree
+        .iter_nodes()
+        .find(|(_, node)| node.element().view_type_name() == std::any::type_name::<Leaf>())
+        .map(|(id, node)| (id, node.element().code_address()))
+        .expect("the leaf is mounted");
+    let _ = owner.reassemble(
+        &mut tree,
+        ReassembleImage::Lent(Rc::new(NoAdopters {
+            behind: vec![leaf.1],
+        })),
+    );
+    assert_eq!(
+        owner.behind(&tree).behind(),
+        [std::any::type_name::<Leaf>()]
+    );
+    tree.remove(leaf.0, &mut owner.element_owner_mut());
+    assert!(
+        owner.behind(&tree).behind().is_empty(),
+        "an element that left the tree is not behind"
+    );
+}
