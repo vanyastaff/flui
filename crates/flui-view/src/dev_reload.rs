@@ -40,7 +40,8 @@
 //!   twice changes nothing. The first version after `attach` is taken as the
 //!   one the application was composed from, so every UI runtime reassembles
 //!   to it once. Each result goes back through
-//!   [`DevReloadHook::applied`].
+//!   [`DevReloadHook::applied`], then to the loop's development agents
+//!   ([`DevAgentHook::code_reloaded`](crate::dev_agent::DevAgentHook::code_reloaded)).
 //! - [`DevReloadHook::scene_frame`] runs on the owner thread at the start of
 //!   each window's frame, before the widget pipeline, with the window's
 //!   physical size: not while the window's frames are off, nor on a host whose

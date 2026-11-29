@@ -1380,7 +1380,12 @@ presentation admits 64 live subscriptions and refuses the next with `TooManySubs
 (`busy`, retry `soon`); a subscription with no filter is `invalid_argument`. Only events after
 the registration are delivered, never a replay. `input` comes from the input journal (above);
 `announcement` is accepted as a filter and not emitted yet (it comes from the announcement fan-out);
-`frame.time_us` is not filled yet. Pinned by `src/ui_runtime/tests/agent_events.rs`.
+`frame.time_us` is not filled yet. Pinned by `src/ui_runtime/tests/agent_events.rs`. `reload` is
+no window's: a window's subscriber never selects it, and the agent service streams it from one
+bounded log of the application's events, which `Service::code_reloaded` feeds and each
+subscription that selects `reload` naming no window reads from where it subscribed, with a
+`gap { missed }` for what the log let go before it read it (`src/agent/process_events.rs`;
+`tests/contracts/agent_service.rs`).
 
 **Inspect.** `inspect.widgets` and `inspect.render` answer at the owner with the typed
 snapshot a tree describes itself with (`flui_foundation::inspect`): `inspect_elements` for

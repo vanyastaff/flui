@@ -24,6 +24,7 @@ enum PanicIn {
     Nowhere,
     Attach,
     WindowOpened,
+    CodeReloaded,
     Detach,
     /// `detach` panics with a payload whose own `Drop` panics.
     DetachWithPanickingPayload,
@@ -45,6 +46,7 @@ struct Record {
     attaches: AtomicUsize,
     detaches: AtomicUsize,
     opened: AtomicUsize,
+    reloads: AtomicUsize,
     drops: AtomicUsize,
     /// A window handed over, kept by a hook that does not panic.
     windows: Mutex<Vec<AgentWindow>>,
@@ -91,6 +93,50 @@ impl DevAgentHook for Hook {
         );
         self.record.windows.lock().push(window);
     }
+
+    fn code_reloaded(&mut self, _outcome: &ReloadOutcome<'_>) {
+        self.record.reloads.fetch_add(1, Ordering::SeqCst);
+        assert!(
+            self.panic_in != PanicIn::CodeReloaded,
+            "hook code_reloaded fails"
+        );
+    }
+}
+
+/// The outcome a loop reports when a restart composed nothing.
+fn no_application() -> ReloadOutcome<'static> {
+    let one = flui_view::dev_reload::LayoutEpoch::try_new(1).expect("1 is not zero");
+    let first = flui_view::dev_reload::Revision::try_new(1).expect("1 is not zero");
+    ReloadOutcome::restart_failed(
+        flui_view::dev_reload::CodeVersion::new(one, first),
+        flui_view::dev_reload::RestartFailure::NoApplication,
+    )
+}
+
+/// Each outcome reaches every hook in order; a hook that panics on one is dropped alone, never
+/// told another, and the next hook is still told this one and the ones after.
+fn a_hook_panicking_in_code_reloaded_is_dropped_alone() {
+    let (failing, failed) = hook(PanicIn::CodeReloaded, false);
+    let (serving, served) = hook(PanicIn::Nowhere, false);
+    let mut host = DevAgentHost::attach(AgentWindowSource::dev_agent(), [failing, serving]);
+    host.code_reloaded(&no_application());
+    assert_eq!(
+        failed.counts(),
+        (1, 0, 0, 1),
+        "the panicking hook is dropped"
+    );
+    assert_eq!(failed.reloads.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        served.reloads.load(Ordering::SeqCst),
+        1,
+        "the next one is told"
+    );
+    assert!(host.is_serving());
+    host.code_reloaded(&no_application());
+    assert_eq!(failed.reloads.load(Ordering::SeqCst), 1, "never told again");
+    assert_eq!(served.reloads.load(Ordering::SeqCst), 2);
+    drop(host);
+    assert_eq!(served.counts(), (1, 1, 0, 1), "detached once, then dropped");
 }
 
 impl Drop for Hook {
@@ -379,6 +425,10 @@ fn dev_agent_host_contains_its_hook() {
             (
                 "nothing_is_vended_while_no_hook_serves",
                 nothing_is_vended_while_no_hook_serves,
+            ),
+            (
+                "a_hook_panicking_in_code_reloaded_is_dropped_alone",
+                a_hook_panicking_in_code_reloaded_is_dropped_alone,
             ),
         ],
     );

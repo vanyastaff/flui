@@ -16,7 +16,8 @@
 //! Nothing is vended while no hook serves, so a hook that does not serve, or
 //! failed to attach, costs no semantics work; a window's semantics work lasts
 //! only while a hook keeps its [`AgentWindow`], so a hook that detached or
-//! panicked ends it too.
+//! panicked ends it too. A loop that drives a reload hook tells the hooks what
+//! it did with each version of the code ([`DevAgentHost::code_reloaded`]).
 //!
 //! # Failure containment
 //!
@@ -37,6 +38,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use flui_foundation::PresentationId;
 use flui_view::dev_agent::{AgentWindow, DevAgentHook};
+use flui_view::dev_reload::ReloadOutcome;
 
 use crate::ui_runtime::UiRuntime;
 
@@ -136,6 +138,21 @@ impl DevAgentHost {
                 kept.push(hook);
             } else {
                 disable("window_opened", hook);
+            }
+        }
+        self.hooks = kept;
+    }
+
+    /// Tell every hook, in the order they were attached, what the loop's reload did with a
+    /// version of the code (ADR-0393 §5). Does nothing when no hook serves.
+    pub fn code_reloaded(&mut self, outcome: &ReloadOutcome<'_>) {
+        let hooks = std::mem::take(&mut self.hooks);
+        let mut kept = Vec::with_capacity(hooks.len());
+        for mut hook in hooks {
+            if contained(|| hook.code_reloaded(outcome)).is_some() {
+                kept.push(hook);
+            } else {
+                disable("code_reloaded", hook);
             }
         }
         self.hooks = kept;

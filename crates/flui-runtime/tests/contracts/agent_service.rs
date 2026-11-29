@@ -15,10 +15,11 @@ use flui_platform::PlatformInput;
 use flui_protocol::native_recording::Line as NativeLine;
 use flui_protocol::{
     act::ActParams, build::BuildReportParams, build::BuildState, build::Diagnostic,
-    build::Diagnostics, build::MAX_DIAGNOSTICS, build::SourceLocation, geometry::LogicalPoint,
-    input::ActionSequence, input::InputParams, input::InputSource, input::PointerAction,
-    input::PointerButton, input::PointerDevice, locator::Locator, locator::Target,
-    session::AppDescription, tree::WindowId, wire::ActionName,
+    build::Diagnostics, build::MAX_DIAGNOSTICS, build::SourceLocation, events::ReloadEvent,
+    geometry::LogicalPoint, input::ActionSequence, input::InputParams, input::InputSource,
+    input::PointerAction, input::PointerButton, input::PointerDevice, locator::Locator,
+    locator::Target, reload::CodeVersion, reload::ProcessOutcome, session::AppDescription,
+    tree::WindowId, wire::ActionName,
 };
 use flui_runtime::agent::{Limits, Refused, Service, ServiceConfig, Session, Status};
 use flui_runtime::ui_runtime::{NativeForms, NativeLines};
@@ -1405,4 +1406,115 @@ fn a_request_with_bytes_that_are_no_utf8_in_a_field_nobody_reads_is_answered_by_
         "{answered:?}"
     );
     client_bytes_are_answered_or_refused_in_whole_lines(true, |_| vec![request]);
+}
+
+/// What the process did with a build, as the agent reports it.
+fn reassembled(revision: u64) -> ReloadEvent {
+    ReloadEvent::new(CodeVersion::new(1, revision), ProcessOutcome::Reassembled)
+}
+
+/// Subscribes `session` to `events` and takes the answer.
+fn subscribed(session: &mut Session, events: Value, now: Instant, waker: &Waker) {
+    session.receive(
+        &line(&json!({ "id": 1, "method": "events.subscribe", "params": { "events": events } })),
+        now,
+    );
+    session.poll(now, waker);
+    let answered = transmitted(session);
+    assert_eq!(answered.len(), 1, "{answered:?}");
+    assert_eq!(answered[0]["result"]["subscription"], 1, "{answered:?}");
+}
+
+/// A `reload` event is the application's: it wakes every conversation, reaches each subscription
+/// that selects `reload` naming no window, and only with the events pushed after the
+/// subscription was made. A subscription to another kind, or to `reload` naming a window, gets
+/// none.
+#[test]
+fn a_reload_reaches_each_subscription_that_selects_it_after_it_subscribed() {
+    let service = service(Limits::default(), None);
+    let wakes = CountingWaker::new().shared();
+    let waker = Waker::from(Arc::clone(&wakes));
+    let now = Instant::now();
+    service.code_reloaded(reassembled(1));
+    let (mut observer, _) = greeted_as(&service, now, &waker, Some("observer"));
+    subscribed(&mut observer, json!([{ "kind": "reload" }]), now, &waker);
+    let elsewhere_waker = CountingWaker::new().shared().waker();
+    let mut elsewhere = greeted(&service, now, &elsewhere_waker);
+    subscribed(
+        &mut elsewhere,
+        json!([{ "kind": "frame" }, { "kind": "reload", "window": "w1" }]),
+        now,
+        &elsewhere_waker,
+    );
+    observer.poll(now, &waker);
+    assert_eq!(
+        transmitted(&mut observer),
+        Vec::<Value>::new(),
+        "an event pushed before the subscription is not its"
+    );
+
+    let woken = wakes.count();
+    service.code_reloaded(reassembled(2));
+    assert!(wakes.count() > woken, "the event woke the transport");
+    observer.poll(now, &waker);
+    assert_eq!(
+        transmitted(&mut observer),
+        [json!({
+            "event": "reload",
+            "params": {
+                "version": { "layout": 1, "revision": 2 },
+                "outcome": { "kind": "reassembled" }
+            }
+        })]
+    );
+    observer.poll(now, &waker);
+    assert_eq!(transmitted(&mut observer), Vec::<Value>::new(), "sent once");
+    elsewhere.poll(now, &elsewhere_waker);
+    assert_eq!(
+        transmitted(&mut elsewhere),
+        Vec::<Value>::new(),
+        "no window's subscription and no window's filter selects it"
+    );
+}
+
+/// A subscriber that does not read while more `reload` events are pushed than the service holds
+/// reads a `gap` counting the ones it lost, then the latest, in order, and none twice.
+#[test]
+fn a_reload_subscriber_that_falls_behind_reads_a_gap_then_the_latest() {
+    let service = service(Limits::default(), None);
+    let waker = CountingWaker::new().shared().waker();
+    let now = Instant::now();
+    let (mut observer, _) = greeted_as(&service, now, &waker, Some("observer"));
+    subscribed(&mut observer, json!([{ "kind": "reload" }]), now, &waker);
+    const PUSHED: u64 = 1000;
+    for revision in 1..=PUSHED {
+        service.code_reloaded(reassembled(revision));
+    }
+    let mut lines = Vec::new();
+    loop {
+        observer.poll(now, &waker);
+        let sent = transmitted(&mut observer);
+        if sent.is_empty() {
+            break;
+        }
+        lines.extend(sent);
+    }
+    let (gap, events) = lines.split_first().expect("the subscriber reads something");
+    assert_eq!(gap["event"], "gap", "{gap}");
+    let missed = gap["params"]["missed"].as_u64().expect("a count");
+    assert!(missed > 0, "the service holds a bounded number: {gap}");
+    let revisions: Vec<u64> = events
+        .iter()
+        .map(|event| {
+            assert_eq!(event["event"], "reload", "{event}");
+            event["params"]["version"]["revision"]
+                .as_u64()
+                .expect("a revision")
+        })
+        .collect();
+    let expected: Vec<u64> = (missed + 1..=PUSHED).collect();
+    assert_eq!(
+        revisions, expected,
+        "the latest, in order, after the ones it missed"
+    );
 }
