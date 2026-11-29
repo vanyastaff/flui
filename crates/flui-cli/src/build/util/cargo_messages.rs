@@ -1,18 +1,20 @@
 //! What a `cargo build` run with `--message-format=json…` reports on its stdout, read while
 //! each message is written to the terminal as cargo would have written it: the compiler's
-//! errors, the executables it built, and the library directories its build scripts link from.
+//! errors, the executables and library units it built, and the library directories its build
+//! scripts link from.
 //!
 //! `flui run` reads them so the running app can show where its next build failed
 //! (`build.report`, ADR-0395), and so it starts the executable the build wrote, as `cargo run`
 //! would, without asking cargo to check the sources again. Only the compiler's errors are kept,
 //! at most [`MAX_DIAGNOSTICS`](flui_protocol::build::MAX_DIAGNOSTICS) of them, and the rest
-//! counted ([`Diagnostics`]).
+//! counted ([`Diagnostics`]). The library units are read so that `flui run` can compare the units
+//! of the development dylib with those of the application's build (ADR-0096 §4).
 
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 
-use cargo_metadata::Message;
 use cargo_metadata::diagnostic::DiagnosticLevel;
+use cargo_metadata::{Message, TargetKind};
 use flui_protocol::build::{Diagnostic, Diagnostics, SourceLocation};
 
 /// What one build reported.
@@ -26,6 +28,8 @@ pub(crate) struct BuildMessages {
     /// The directories the build scripts link native libraries from, as cargo states them
     /// (`native=…`, `dependency=…` or a bare path).
     pub(crate) linked_paths: Vec<PathBuf>,
+    /// The library units the build compiled or found fresh, in the order cargo reported them.
+    pub(crate) libraries: Vec<BuiltLibrary>,
 }
 
 /// An executable a build wrote.
@@ -37,6 +41,21 @@ pub(crate) struct BuiltBinary {
     pub(crate) name: String,
     /// The file the build wrote.
     pub(crate) path: PathBuf,
+}
+
+/// A library unit a build compiled, or found fresh: a crate whose code another crate links
+/// (`lib`, `rlib`, `dylib`, a procedural macro), not a binary, a test or a build script.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BuiltLibrary {
+    /// The package it belongs to.
+    pub(crate) package_id: cargo_metadata::PackageId,
+    /// The library target's name, as a `use` names it.
+    pub(crate) name: String,
+    /// The features cargo compiled it with.
+    pub(crate) features: Vec<String>,
+    /// The files the unit wrote: their names carry the unit's hash, so two builds share a unit
+    /// exactly when they name the same files.
+    pub(crate) filenames: Vec<PathBuf>,
 }
 
 /// Reads cargo's messages from `messages` to their end, writing each compiler message's rendered
@@ -59,6 +78,18 @@ pub(crate) fn read(messages: impl BufRead, terminal: &mut impl Write) -> io::Res
                 }
             }
             Message::CompilerArtifact(artifact) => {
+                if is_library(&artifact) {
+                    read.libraries.push(BuiltLibrary {
+                        package_id: artifact.package_id.clone(),
+                        name: artifact.target.name.clone(),
+                        features: artifact.features.clone(),
+                        filenames: artifact
+                            .filenames
+                            .iter()
+                            .map(|path| path.clone().into_std_path_buf())
+                            .collect(),
+                    });
+                }
                 if let Some(path) = artifact.executable {
                     read.executables.push(BuiltBinary {
                         package_id: artifact.package_id,
@@ -78,6 +109,17 @@ pub(crate) fn read(messages: impl BufRead, terminal: &mut impl Write) -> io::Res
         }
     }
     Ok(read)
+}
+
+/// Whether `artifact` is a library unit another crate links ([`BuiltLibrary`]).
+fn is_library(artifact: &cargo_metadata::Artifact) -> bool {
+    !artifact.profile.test
+        && artifact.target.kind.iter().any(|kind| {
+            matches!(
+                kind,
+                TargetKind::Lib | TargetKind::RLib | TargetKind::DyLib | TargetKind::ProcMacro
+            )
+        })
 }
 
 /// `diagnostic` as the app shows it, when it is an error the author can fix: not the compiler's
@@ -249,6 +291,7 @@ mod tests {
                 read.linked_paths,
                 [PathBuf::from("native=/app/target/debug/build/sys-1/out")]
             );
+            assert!(read.libraries.is_empty(), "a binary is no library");
         }
         let none = read(script.as_bytes(), &mut Vec::new()).expect("read");
         assert!(

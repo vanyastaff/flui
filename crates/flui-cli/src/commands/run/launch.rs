@@ -51,14 +51,26 @@ pub(super) fn command(
 /// Runs `cmd`, a `cargo build`, and answers the executable it selected, `None` when it selected
 /// none (a library alone); a build that failed answers its compiler errors, and one that could
 /// not run answers none, having said why.
-///
-/// Cargo writes its messages as JSON, which the run reads for the errors it shows in the app
-/// and for the executable it starts, and each message's text is written to stderr as cargo
-/// would have written it: in colour on a terminal that takes it.
 pub(super) fn build(
-    mut cmd: Command,
+    cmd: Command,
     executable: Executable<'_>,
 ) -> Result<Option<BuiltExecutable>, Diagnostics> {
+    let messages = messages(cmd)?;
+    Ok(
+        choose(messages.executables, executable).map(|path| BuiltExecutable {
+            path,
+            linked_paths: messages.linked_paths,
+        }),
+    )
+}
+
+/// Runs `cmd`, a cargo build command, and answers what its messages reported; a build that
+/// failed answers its compiler errors, and one that could not run answers none, having said why.
+///
+/// Cargo writes its messages as JSON, which the run reads for the errors it shows in the app
+/// and for what the build wrote, and each message's text is written to stderr as cargo
+/// would have written it: in colour on a terminal that takes it.
+pub(super) fn messages(mut cmd: Command) -> Result<cargo_messages::BuildMessages, Diagnostics> {
     // Cargo's own colour switch decides, then the terminal and `NO_COLOR`.
     let colour = match std::env::var("CARGO_TERM_COLOR").as_deref() {
         Ok("always") => true,
@@ -99,14 +111,7 @@ pub(super) fn build(
     }
     let status = cargo.wait();
     match (messages, status) {
-        (Ok(messages), Ok(status)) if status.success() => {
-            Ok(
-                choose(messages.executables, executable).map(|path| BuiltExecutable {
-                    path,
-                    linked_paths: messages.linked_paths,
-                }),
-            )
-        }
+        (Ok(messages), Ok(status)) if status.success() => Ok(messages),
         (Ok(messages), Ok(_)) => Err(messages.errors),
         (Err(e), _) => failed(format!("failed to read cargo build's messages: {e}")),
         (_, Err(e)) => failed(format!("failed to wait for cargo build: {e}")),

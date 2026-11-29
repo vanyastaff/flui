@@ -47,6 +47,16 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
 
+// The image path of ADR-0394 §1 builds each image against the dylib; until it lands, only the
+// module's tests build one.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the image build of ADR-0394 §1 is its caller, which follows"
+    )
+)]
+mod dev_dylib;
 mod launch;
 mod placement;
 mod process_restart;
