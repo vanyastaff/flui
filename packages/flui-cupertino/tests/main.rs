@@ -31,10 +31,6 @@ mod colors;
 #[path = "cupertino_app.rs"]
 mod cupertino_app;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "nav_bar.rs"]
 mod nav_bar;
 
