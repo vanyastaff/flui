@@ -211,7 +211,7 @@ fn a_failed_dylib_build_is_built_again_by_the_next_edit() {
 /// the dylib built again; a Rust source of the library is placed by its shape, and another file
 /// of it only when the last image's build read it.
 #[test]
-fn only_a_file_outside_the_librarys_sources_is_a_dependency_change() {
+fn only_a_file_outside_the_library_sources_is_a_dependency_change() {
     let fixture = Fixture::new(None);
     let session = session(&fixture);
     let changes = session.changes(&[
