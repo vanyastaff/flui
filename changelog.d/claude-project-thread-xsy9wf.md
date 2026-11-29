@@ -127,8 +127,7 @@
   application, a shape edit restarts it in the process, and an edit to a manifest, the lock file
   or a crate outside the library replaces the process, as the edit after the 200th image does. A
   client's `run.reload {at_least: "restart"}` restarts it in the process. A library without the
-  entry, and macOS and Windows, go on by process restart. In the counter `flui create` writes,
-  a body edit reassembled 2.98 s after the save.
+  entry, and macOS and Windows, go on by process restart.
 
 - **`flui-view`**, **`flui-rendering`**: the adopt of a render view's element (`impl_render_view!`,
   `impl_stateful_render_view!`) moves its render object behind the adopting image's vtable too,

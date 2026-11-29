@@ -226,3 +226,72 @@ fn only_a_file_outside_the_library_sources_is_a_dependency_change() {
         }]
     );
 }
+
+/// A file of the library's sources that the last image's build read is a `Read` change, which
+/// takes a restart; one it did not read changes nothing.
+#[test]
+fn a_file_the_image_read_is_a_read_change() {
+    let fixture = Fixture::new(None);
+    let lib = fixture.app().join("src/lib.rs");
+    let source = std::fs::read_to_string(&lib).expect("read the library");
+    std::fs::write(
+        &lib,
+        format!("{source}\npub const NOTES: &str = include_str!(\"notes.txt\");\n"),
+    )
+    .expect("include a file");
+    std::fs::write(fixture.app().join("src/notes.txt"), "notes").expect("write the file");
+    let mut session = session(&fixture);
+    let mut app = Running(None);
+    session.build_and_spawn(&mut app.0).expect("the start");
+    let notes = super::canonical_or_given(&fixture.app().join("src/notes.txt"));
+    assert_eq!(
+        session.changes(&[notes.clone(), fixture.app().join("src/scratch.txt")]),
+        [super::placement::Changed::Read { path: notes }]
+    );
+}
+
+/// A client's restart restarts the running app in its process, with a new layout.
+#[test]
+fn a_clients_restart_restarts_in_the_process() {
+    let fixture = Fixture::new(None);
+    let mut session = session(&fixture);
+    let mut app = Running(None);
+    session.build_and_spawn(&mut app.0).expect("the start");
+    let pid = app.pid();
+    let restarted = session
+        .restart_in_process(&mut app.0)
+        .expect("the image builds");
+    assert_eq!(tier(&restarted), ReloadTier::Restart);
+    assert_eq!(app.pid(), pid);
+    let (_, layout, revision) = manifest(&session);
+    assert_eq!((layout, revision), (2, 2));
+}
+
+/// `R` rebuilds the dylib beside the running app; when only the image then fails, the running process
+/// still has the dylib it started with, so the image the next save builds against the new one
+/// replaces the process.
+#[test]
+fn an_image_against_a_dylib_the_process_did_not_start_with_replaces_it() {
+    let fixture = Fixture::new(None);
+    let mut session = session(&fixture);
+    let mut app = Running(None);
+    session.build_and_spawn(&mut app.0).expect("the start");
+    let pid = app.pid();
+    let lib = fixture.app().join("src/lib.rs");
+    let source = std::fs::read_to_string(&lib).expect("read the library");
+    // Only the image fails: the dylib build compiles the library without the image cfg.
+    std::fs::write(
+        &lib,
+        format!("{source}\n#[cfg(flui_dev_image)]\ncompile_error!(\"the image fails\");\n"),
+    )
+    .expect("break the image");
+    let failed = session.restart(&mut app.0).expect("the run goes on");
+    assert!(matches!(failed.outcome, Reloaded::Failed(_)));
+    assert_eq!(app.pid(), pid, "a failed build leaves the app running");
+    std::fs::write(&lib, &source).expect("fix the library");
+    let rebuilt = session
+        .on_change(&[edit_body(&fixture, 1)], &mut app.0)
+        .expect("the body edit builds");
+    assert_eq!(tier(&rebuilt), ReloadTier::ProcessRestart);
+    assert_ne!(app.pid(), pid);
+}

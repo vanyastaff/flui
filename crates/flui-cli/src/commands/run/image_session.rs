@@ -87,6 +87,9 @@ pub(super) struct ImageSession {
     statics: statics::Warned,
     /// The dylib and the launcher, built at the start and at each process restart.
     dev: Option<DevDylib>,
+    /// Whether [`dev`](Self::dev) was built after the running process started, which keeps the
+    /// dylib it started with.
+    dylib_unstarted: bool,
     /// This run's staging directory, opened at its first image.
     staging: Option<Staging>,
     /// The images the running process may have mapped, kept while it lives.
@@ -141,6 +144,7 @@ impl ImageSession {
             placer,
             statics: statics::Warned::default(),
             dev: None,
+            dylib_unstarted: false,
             staging: None,
             mapped: Vec::new(),
             image_limit: IMAGES_PER_PROCESS,
@@ -173,6 +177,7 @@ impl ImageSession {
             built.is_ok()
         });
         self.dev = Some(built?);
+        self.dylib_unstarted = true;
         Ok(())
     }
 
@@ -328,6 +333,7 @@ impl ImageSession {
         let spawned = spawn_child(cmd, "Failed to start the application")?;
         announce_started(&spawned, "Application started");
         *child = Some(spawned);
+        self.dylib_unstarted = false;
         // The new process's agent is watched from its start, and the earlier one's watch goes.
         self.outcomes = Outcomes::of_started(self.agent.as_ref());
         self.mapped.retain(|mapped| mapped == staged);
@@ -391,6 +397,13 @@ impl ImageSession {
             || requested == Some(placement::Tier::ProcessRestart)
             || self.dev.is_none();
         let built = self.build_shown(dependency);
+        // A process keeps the dylib it started with: an image built against a newer one runs only
+        // in a new process, whichever edit's build it is.
+        let requested = if self.dylib_unstarted {
+            Some(placement::Tier::ProcessRestart)
+        } else {
+            requested
+        };
         // The app was not polled while the build ran.
         reap_exited(child);
         let staged = match built {
@@ -419,16 +432,16 @@ impl ImageSession {
         if placed.placement.tier == placement::Tier::ProcessRestart {
             return self.replace_process(placed, &staged, reason, child);
         }
+        let alive = matches!(child.as_mut().map(|app| app.try_wait()), Some(Ok(None)));
+        if !alive {
+            return self.replace_process(placed, &staged, Some(ReloadReason::NotRunning), child);
+        }
         if !self.mapped.contains(&staged) && self.mapped.len() >= self.image_limit {
             ui::step(format!(
                 "The application mapped {} images, which it never unmaps: restarting its process",
                 self.mapped.len()
             ))?;
             return self.replace_process(placed, &staged, reason, child);
-        }
-        let alive = matches!(child.as_mut().map(|app| app.try_wait()), Some(Ok(None)));
-        if !alive {
-            return self.replace_process(placed, &staged, Some(ReloadReason::NotRunning), child);
         }
         // Subscribed before the image is published: a subscription hears only later outcomes.
         let watched = self.outcomes.watched();
