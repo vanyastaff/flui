@@ -26,7 +26,9 @@ flui run
 `--hot-reload` emits the three-crate workspace the protocol requires
 (`my-app-types` + `my-app-logic` + `my-app-host`) and a `[hot_reload]` section
 in `flui.toml`. Edit `my-app-logic/src/lib.rs` and save: `flui run` rebuilds the
-worker, the host reloads it in-process, and `State` is preserved. Edit
+worker, the host reloads it in-process, and `State` is preserved; a worker the
+host has not reloaded within 10 s, by its agent's `reload` event, restarts the
+host (ADR-0393 §5). Edit
 `my-app-types/src/` and the CLI restarts the host instead (the shared type
 layout changed — bump `TYPE_FINGERPRINT`). Each of the three crates depends on
 `flui` and, beside it, on the official package `flui-hot-reload`: the facade

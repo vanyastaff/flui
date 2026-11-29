@@ -410,7 +410,7 @@ scripted hook from the testing kit. They replace ADR-0311's
 | §4 step 4 | `flui-app`: `a_resident_application_is_asked_to_exit_by_its_new_policy`, `a_failed_install_into_the_kept_window_fails_the_restart`; `a_kept_install_that_commits_later_settles_when_it_does` in `crates/flui-app/src/app/runner/main_window.rs` |
 | §4 what stays the loop's | `flui-app`: `opened_files_after_a_restart_reach_the_later_application`, `a_restart_reports_the_executors_it_did_not_apply`; a retired `UiRuntimeId` is not issued again because it is a generational key (ADR-0313) |
 | §4 `ReloadTier` and `HotReloadTier` are gone | the compiler |
-| §5 the report | `flui-cli`: `the_report_names_the_tier_the_reason_and_the_outcome`, `a_failed_restart_restarts_the_process`, `a_build_without_an_outcome_restarts_the_process`, `a_replaced_build_is_reported_with_the_next` |
+| §5 the report | `flui-cli`: `a_reload_is_reported_by_its_placement_or_its_cause`, `a_failed_restart_restarts_the_process`, `a_build_without_an_outcome_restarts_the_process`, `a_replaced_build_is_reported_with_the_next` |
 | §5 the `reload` event | `flui-protocol`: the schema golden `protocol-0.36.json` and `a_reload_event_names_its_version_and_outcome_and_reads_a_newer_outcome`; `flui-runtime`: `a_reload_reaches_each_subscription_that_selects_it_after_it_subscribed`, `a_reload_subscriber_that_falls_behind_reads_a_gap_then_the_latest`, `a_hook_panicking_in_code_reloaded_is_dropped_alone`; `flui-app`: `each_outcome_reaches_the_loops_dev_agents_as_the_hook_has_it`, `a_reload_reaches_its_subscriber_and_no_other` |
 | §6 no mechanism | `flui-cli`: `a_target_without_a_mechanism_restarts_the_process` |
 

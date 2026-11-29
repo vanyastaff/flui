@@ -207,7 +207,9 @@ Hot reload works in two modes, chosen automatically:
   field, a signature), replaces the host once the build succeeds; the host runs
   from a staged copy of its executable, started as a process restart's app is
   (the library path `cargo run` sets, not its other variables or runner), so a
-  build error leaves it running, on `R` too.
+  build error leaves it running, on `R` too. The run waits up to 10 s for the
+  host's agent to report that it reassembled; a worker it did not load in that
+  time, or failed to, restarts the host, and the run says why.
 
 A debug process restart, and a worker project's hot reload, show each rebuild
 over the app's windows, as Vite's and Next.js's dev servers do over a page
