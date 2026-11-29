@@ -190,6 +190,19 @@ fn the_dylib_is_built_with_the_features_of_the_applications_build() {
         toml::Value::Integer(1),
         "the application's profiles"
     );
+    // A second build leaves the lock file cargo completed with the generated packages alone.
+    let lock = target.join("flui-dev/workspace/Cargo.lock");
+    let written = std::fs::metadata(&lock)
+        .and_then(|lock| lock.modified())
+        .expect("the workspace's lock file");
+    dev_dylib(&fixture, &plan).expect("the dylib builds again");
+    assert_eq!(
+        std::fs::metadata(&lock)
+            .and_then(|lock| lock.modified())
+            .expect("the workspace's lock file"),
+        written,
+        "a second build copies the application's lock over cargo's"
+    );
 }
 
 /// A crate the reload package builds with another feature than the application would be linked
@@ -272,6 +285,8 @@ fn each_source_is_named_as_a_manifest_names_it() {
         "local+/somewhere",
         "git+https://example.com/dep.git?shallow=1#0123abcd",
         "git+https://example.com/dep.git?branch=bad%G0#0123abcd",
+        "git+https://example.com/dep.git?branch=bad%+f#0123abcd",
+        "git+https://example.com/dep.git?branch=main&rev=0123#0123abcd",
     ] {
         let refused = Source::of(&package(Some(unknown))).expect_err("a source no manifest names");
         assert!(
@@ -331,6 +346,11 @@ fn the_workspace_keeps_the_applications_profiles_resolver_and_patches() {
             "the package's own resolver",
         ),
         ("[package]\nname = \"app\"\n", "1", "no edition"),
+        (
+            "[package]\nname = \"app\"\nedition = \"2027\"\n",
+            "3",
+            "a later edition",
+        ),
     ] {
         let root: toml::Table = root.parse().expect("TOML");
         let manifest: toml::Table = super::manifest::workspace(&root, Path::new("/project"))

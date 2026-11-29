@@ -128,7 +128,7 @@ fn resolver(root: &Table) -> &str {
         })
         .and_then(Value::as_str);
     match edition {
-        Some("2024") => "3",
+        Some(edition) if edition.parse::<u16>().is_ok_and(|year| year >= 2024) => "3",
         Some("2021") => "2",
         _ => "1",
     }

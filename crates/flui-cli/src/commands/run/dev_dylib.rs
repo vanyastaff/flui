@@ -146,7 +146,10 @@ impl Source {
             let (url, query) = location.split_once('?').unwrap_or((location, ""));
             // The reference the lock file's source names: the same source, so cargo keeps the
             // commit it holds.
-            let reference = match query.split_once('=') {
+            let reference = match query
+                .split_once('=')
+                .filter(|(_, value)| !value.contains('&'))
+            {
                 None if query.is_empty() => None,
                 Some((kind @ ("branch" | "tag" | "rev"), value)) => Some((
                     kind.to_owned(),
@@ -170,7 +173,11 @@ fn percent_decoded(text: &str) -> Option<String> {
     let mut rest = text.as_bytes();
     while let Some((&byte, tail)) = rest.split_first() {
         if byte == b'%' {
-            let hex = std::str::from_utf8(tail.get(..2)?).ok()?;
+            let hex = tail.get(..2)?;
+            if !hex.iter().all(u8::is_ascii_hexdigit) {
+                return None;
+            }
+            let hex = std::str::from_utf8(hex).ok()?;
             bytes.push(u8::from_str_radix(hex, 16).ok()?);
             rest = tail.get(2..)?;
         } else {
@@ -265,7 +272,7 @@ impl Plan {
                 let key = if names[name] > 1 {
                     let nth = seen.entry(name).or_default();
                     *nth += 1;
-                    format!("{name}-{nth}")
+                    format!("{name}-dup{nth}")
                 } else {
                     name.to_owned()
                 };
