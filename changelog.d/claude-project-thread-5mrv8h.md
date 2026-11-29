@@ -70,7 +70,7 @@
   `invalid_argument`) and nothing of it plays; each gesture starts with nothing held, so a pointer
   that goes down before a move of its own in a sequence built by hand is refused too.
   `Tester::measure` measures the steps it runs with
-  `flui_testing::perf::measure`, and counts each frame as the widget harness's `pump_report`
+  `flui_testing::perf::measure`, and counts each frame's work as the widget harness's `pump_report`
   does. It returns a `Cost`, which the facade exports as `flui::testing::Cost`.
 - `flui_runtime::input_lowering`: `host_input(sequence, start)` lowers an `ActionSequence` into
   `TimedHostInput` rows of `HostInput` with the lowering the development agent's injection plays:
@@ -164,3 +164,10 @@
 - `Report::to_json` (serialize the report) and `Report::run_scenario` (use
   `Driver::run_scenario`).
 - `TestWindow::platform`: name the platform in the window's spec (`WindowSpec::platform`).
+
+### Fixed
+
+- `Tester::measure` counts what the application asks of the heap and none of the tester's own
+  steps: a step's journal line and the report of each frame no longer allocate inside the window.
+  Its heap counts fall to the application's own: idle pumps of a retained scene and a slide tick
+  that rebuilds nothing count 0.
