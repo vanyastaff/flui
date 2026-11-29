@@ -381,14 +381,33 @@ impl Client {
     }
 
     fn send(&mut self, line: &str) {
+        self.write_line(line).expect("the relay reads");
+    }
+
+    /// [`send`](Self::send) for a client the relay may close before it reads the line, as it does
+    /// one whose page connection timed out: a line refused because the connection is already
+    /// closed is not written, and the caller reads the close.
+    fn send_unless_closed(&mut self, line: &str) {
+        match self.write_line(line) {
+            Ok(()) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
+                ) => {}
+            Err(error) => panic!("the relay reads: {error}"),
+        }
+    }
+
+    fn write_line(&mut self, line: &str) -> std::io::Result<()> {
         let line = format!("{line}\n");
         let mut written = 0;
         while written < line.len() {
             written += until_ready(WAIT, "room for the line", || {
                 (&self.stream).write(&line.as_bytes()[written..])
-            })
-            .expect("the relay reads");
+            })?;
         }
+        Ok(())
     }
 
     /// The next line; `None` once the relay closed the connection.
@@ -611,7 +630,7 @@ fn a_connect_the_page_does_not_answer_is_abandoned_by_its_id() {
     }));
     let (_project, session, _relay) = relayed(Box::new(Tab(Arc::clone(&state))));
     let mut client = Client::connect(&session);
-    client.send("hello");
+    client.send_unless_closed("hello");
     assert_eq!(client.next(), None, "the client is closed at once");
     eventually(&state, |page| page.abandoned == ["0"]);
     let seen = page(&state);
@@ -657,7 +676,7 @@ fn an_abandon_the_page_never_answers_blocks_no_client_past_its_deadline() {
     let (_project, session, relay) =
         relayed_with_backoff(Box::new(Tab(Arc::clone(&state))), BACKOFF);
     let mut unanswered = Client::connect(&session);
-    unanswered.send("hello");
+    unanswered.send_unless_closed("hello");
     assert_eq!(unanswered.next(), None, "the client is closed at once");
     let (mut served, _) = carried(&state, &session);
     let asked = Instant::now();
