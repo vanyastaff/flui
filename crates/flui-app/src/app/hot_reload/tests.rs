@@ -448,12 +448,14 @@ fn a_reassemble_names_what_is_behind_when_its_frame_ends() {
         "nothing is behind once the frame ended"
     );
 
-    // A turn that ended before it reported has its outcome reported by the next boundary,
-    // with what is behind then.
+    // A turn whose gate deferred the frame keeps the outcome owed, past the next boundary that
+    // reassembles nothing; a later reassemble reports it first, with what is behind then.
     hook.0.lock().stale.store(true, Ordering::Relaxed);
     hook.then(ReloadEvent::Loaded(version(1, 2)));
     ui_runtime.enter(|ui_runtime| handle.poll_and_apply(ui_runtime));
-    drain(&ui_runtime);
+    ui_runtime.enter(|ui_runtime| handle.poll_and_apply(ui_runtime));
+    assert_eq!(hook.applied(), [], "the deferred frame keeps it owed");
+    hook.then(ReloadEvent::Loaded(version(1, 3)));
     ui_runtime.enter(|ui_runtime| handle.poll_and_apply(ui_runtime));
     assert_eq!(
         hook.applied(),
@@ -465,7 +467,13 @@ fn a_reassemble_names_what_is_behind_when_its_frame_ends() {
         "the stale tree is behind: {behind:?}"
     );
     ui_runtime.enter(|ui_runtime| handle.report_owed(ui_runtime));
-    assert_eq!(hook.applied(), [], "each outcome is reported once");
+    assert_eq!(
+        hook.applied(),
+        [Applied::Reassembled(version(1, 3), ui_runtime.id())],
+        "each outcome is reported once"
+    );
+    ui_runtime.enter(|ui_runtime| handle.report_owed(ui_runtime));
+    assert_eq!(hook.applied(), []);
 }
 
 fn without_a_hook_the_frame_is_unchanged() {

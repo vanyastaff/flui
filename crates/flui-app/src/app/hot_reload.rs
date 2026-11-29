@@ -31,6 +31,7 @@
 //! continues, and the UI runtime is untouched.
 
 #[cfg(not(target_arch = "wasm32"))]
+use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::{fmt, sync::Arc};
 
@@ -379,7 +380,7 @@ impl WorkerReload {
         RuntimeReload {
             reload: self.clone(),
             runtime,
-            owed: std::cell::Cell::new(None),
+            owed: Cell::new(None),
         }
     }
 }
@@ -497,7 +498,7 @@ pub(crate) struct RuntimeReload {
     runtime: UiRuntimeId,
     /// The version this UI runtime reassembled to whose outcome is owed: reported once the turn
     /// that reassembled ends, naming what is still behind after its frame (ADR-0394 §2).
-    owed: std::cell::Cell<Option<CodeVersion>>,
+    owed: Cell<Option<CodeVersion>>,
 }
 
 #[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
@@ -529,7 +530,6 @@ impl RuntimeReload {
             id,
             "BUG: a handle polled for another UI runtime"
         );
-        self.report_owed(ui_runtime);
         // After a detach cleared the record, a later loop's poll records the
         // UI runtime again, at the code loaded then.
         reload.0.lock().record.mounted(id);
@@ -569,6 +569,8 @@ impl RuntimeReload {
             ));
         }
         if let Due::Reassemble(version) = due {
+            // An outcome a deferred frame still owes is the earlier version's: reported first.
+            self.report_owed(ui_runtime);
             tracing::info!(
                 revision = version.map(|version| version.revision.get()),
                 "hot reload: reassembling"
@@ -594,13 +596,14 @@ impl RuntimeReload {
             // The loop answers this reassemble's adoptions here, so the owners' copy of them is
             // not answered again at the next boundary.
             let _ = ui_runtime.take_adoptions_entered();
-            if let Some(view) = adoptions.refused() {
-                Self::raise(reload, version, view);
-            }
             // Its frame adopts by the parent's view what the pass left behind: the outcome names
-            // what is still behind when the turn ends (`report_owed`).
+            // what is still behind when that frame ends (`report_owed`). Owed before the raise,
+            // whose wake is user code.
             if let Some(version) = version {
                 self.owed.set(Some(version));
+            }
+            if let Some(view) = adoptions.refused() {
+                Self::raise(reload, version, view);
             }
         } else {
             // An element an update or a mount found behind since and could not adopt raises as
@@ -612,10 +615,12 @@ impl RuntimeReload {
         }
     }
 
-    /// Report the outcome of the reassemble this UI runtime's turn ran, once the turn's frame
-    /// rebuilt the tree: it names the view types whose elements are still behind then (ADR-0394
-    /// §2), which the runner calls at the end of every turn. A turn that ended early (its frame
-    /// panicked) has it reported by the next boundary's poll, before it polls the hook.
+    /// Report the outcome of the reassemble this UI runtime ran, once a frame rebuilt the tree: it
+    /// names the view types whose elements are still behind then (ADR-0394 §2). The runner calls
+    /// it after each turn whose gate did not defer the frame, a turn that panicked included, and a
+    /// later reassemble reports one still owed before its pass. It is taken before the walk, which
+    /// asks the loader's image: one that panics there would panic on every turn after, and an
+    /// outcome the app never reports is one `flui run` answers by replacing the process.
     pub(crate) fn report_owed(&self, ui_runtime: &UiRuntime) {
         let Some(version) = self.owed.take() else {
             return;

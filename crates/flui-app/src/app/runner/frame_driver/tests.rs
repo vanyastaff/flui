@@ -1510,13 +1510,33 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
     struct SceneHook {
         answer: Answer,
         asked: Arc<parking_lot::Mutex<Vec<(f64, f64)>>>,
+        /// The reassembles reported to the hook, and whether its first poll delivered its version.
+        reassembled: Arc<std::sync::atomic::AtomicUsize>,
+        loaded: bool,
     }
 
     impl DevReloadHook for SceneHook {
         fn attach(&mut self, _wake: ReloadWake) {}
 
         fn poll(&mut self) -> ReloadEvent {
-            ReloadEvent::Unchanged
+            if std::mem::replace(&mut self.loaded, true) {
+                ReloadEvent::Unchanged
+            } else {
+                ReloadEvent::Loaded(flui_view::dev_reload::CodeVersion::new(
+                    flui_view::dev_reload::LayoutEpoch::try_new(1).expect("not zero"),
+                    flui_view::dev_reload::Revision::try_new(1).expect("not zero"),
+                ))
+            }
+        }
+
+        fn applied(&mut self, outcome: &flui_view::dev_reload::ReloadOutcome<'_>) {
+            if matches!(
+                outcome,
+                flui_view::dev_reload::ReloadOutcome::Reassembled { .. }
+            ) {
+                self.reassembled
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
         }
 
         #[expect(unsafe_code, reason = "implements `scene_frame`, an `unsafe fn`")]
@@ -1556,6 +1576,8 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
         rendered: Option<usize>,
         scheduled: Option<bool>,
         revealed: bool,
+        /// Outcomes of the reassemble the wake's boundary ran, reported to the hook.
+        reassembled: usize,
     }
 
     const SIZE: (u32, u32) = (20, 30);
@@ -1576,6 +1598,7 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
                 rendered: Some(0),
                 scheduled: Some(false),
                 revealed: true,
+                reassembled: 1,
             },
         ),
         // A hook that draws nothing lends no scene: the widget frame runs.
@@ -1591,6 +1614,7 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
                 rendered: Some(1),
                 scheduled: Some(false),
                 revealed: true,
+                reassembled: 1,
             },
         ),
         // A hook that panics is contained and dropped: the widget frame runs.
@@ -1606,6 +1630,7 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
                 rendered: Some(1),
                 scheduled: Some(false),
                 revealed: true,
+                reassembled: 0,
             },
         ),
         // A window whose frames are off is not drawn: the hook is not asked.
@@ -1621,6 +1646,7 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
                 rendered: Some(0),
                 scheduled: Some(false),
                 revealed: false,
+                reassembled: 1,
             },
         ),
         // A raster thread cannot draw a lent scene within the call: the hook
@@ -1637,6 +1663,7 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
                 rendered: None,
                 scheduled: Some(false),
                 revealed: false,
+                reassembled: 1,
             },
         ),
     ] {
@@ -1655,10 +1682,13 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
             .expect("the root attaches");
         let window = crate::app::window_test_support::headless_test_window();
         let asked = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let reassembled = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let reload =
             WorkerReload::from_config(&crate::app::AppConfig::new().dev_reload(SceneHook {
                 answer,
                 asked: Arc::clone(&asked),
+                reassembled: Arc::clone(&reassembled),
+                loaded: false,
             }))
             .register_ui_runtime(&runtime);
         let mut installation =
@@ -1718,6 +1748,7 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
                 .count(),
             rendered: (placement == inline).then(|| slots.renders().len()),
             scheduled: scheduled.get(),
+            reassembled: reassembled.load(std::sync::atomic::Ordering::Relaxed),
             // A window the wake's frame revealed earns no second reveal.
             revealed: !first_reveal.after_frame(true, web_time::Instant::now()),
         };
