@@ -7,10 +7,15 @@ use flui_animation::__runtime::VsyncDriver;
 use std::time::Duration;
 
 use flui_cupertino::CupertinoActivityIndicator;
+use flui_objects::RenderCustomPaint;
+use flui_painting::DrawCommandBuf;
 use flui_sdk::animation::Vsync;
+use flui_sdk::geometry::Size;
 use flui_sdk::painting::DrawOp;
 use flui_sdk::view::environment::VsyncScope;
 use flui_testing::a11y::Role;
+use flui_testing::fixture::Constrain;
+use flui_testing::scenario::{TestWindow, Tester, find};
 
 use crate::common::{LaidOut, lay_out_animated, loose};
 
@@ -22,17 +27,24 @@ fn flutter_alpha(index: i64, millis: i64) -> u8 {
     ALPHAS[usize::try_from((index - active).rem_euclid(8)).expect("0..8")]
 }
 
-/// The alpha of every tick painted in the last frame, in paint order.
-fn tick_alphas(laid: &LaidOut) -> Vec<u8> {
-    laid.draw_ops()
+/// The alpha of every tick among `commands`, in paint order.
+fn alphas<'a>(commands: impl IntoIterator<Item = &'a DrawCommandBuf>) -> Vec<u8> {
+    commands
         .into_iter()
-        .filter_map(|command| match command.op {
+        .filter_map(|command| match &command.op {
             DrawOp::RRect { paint, .. } => Some(paint.color.to_rgba8()[3]),
             _ => None,
         })
         .collect()
 }
 
+/// The alpha of every tick painted in the last frame, in paint order.
+fn tick_alphas(laid: &LaidOut) -> Vec<u8> {
+    alphas(&laid.draw_ops())
+}
+
+/// The indicator mounted, moved to a second registry and back by replacing the
+/// root, and anchored at virtual time zero.
 fn mount() -> (LaidOut, Vsync) {
     let vsync = Vsync::new();
     let mut laid = lay_out_animated(
@@ -60,6 +72,8 @@ fn mount() -> (LaidOut, Vsync) {
     (laid, vsync)
 }
 
+/// Stays on the widget harness: the tester has no replacement of the root view, and no
+/// frame registry a test ticks by hand.
 pub fn ticks_step_once_per_eighth_of_a_second() {
     let (mut laid, vsync) = mount();
     assert_eq!(vsync.len(), 1);
@@ -94,16 +108,21 @@ pub fn ticks_step_once_per_eighth_of_a_second() {
 }
 
 pub fn announced_as_a_loading_spinner() {
-    let (mut laid, _vsync) = mount();
-    laid.enable_semantics();
-    laid.tick();
-    let tree = laid.a11y_tree().expect("semantics enabled");
-    let node = tree
-        .find_by_label("Loading")
-        .expect("the indicator's label");
-    assert_eq!(node.role(), Role::ProgressIndicator);
+    let mut t = Tester::mount_in(
+        Constrain::loose(Size::new(100.0, 100.0)).child(CupertinoActivityIndicator::new()),
+        TestWindow::default(),
+    );
+    let node = t.read(&find::text("Loading"));
+    assert_eq!(
+        node.role,
+        flui_protocol::wire::Role::ProgressIndicator,
+        "{node:?}"
+    );
+    t.finish_unchecked("the indicator spins for as long as it is mounted");
 }
 
+/// Stays on the widget harness: the tester has no replacement of the root view, and no
+/// read of how many controllers a registry holds.
 pub fn unmount_releases_the_controller() {
     let (mut laid, vsync) = mount();
     laid.pump_widget(VsyncScope::new(
@@ -113,6 +132,7 @@ pub fn unmount_releases_the_controller() {
     assert_eq!(vsync.len(), 0);
 }
 
+/// Stays on the widget harness: the tester has no write of the motion preference.
 pub fn reduced_motion_keeps_visible_loading_without_continuation() {
     use flui_sdk::animation::MotionOverride;
     use flui_sdk::widgets::SizedBox;
@@ -172,6 +192,8 @@ pub fn reduced_motion_keeps_visible_loading_without_continuation() {
     crate::common::run_cases(&[("live preference", live), ("initial preference", initial)]);
 }
 
+/// Stays on the widget harness: the tester has no replacement of the root view, and no
+/// read of whether a registry is empty.
 pub fn inactive_loading_stays_visible_and_resumes() {
     use flui_sdk::widgets::{SizedBox, TickerMode};
     fn disabled() {
@@ -215,16 +237,24 @@ pub fn inactive_loading_stays_visible_and_resumes() {
     crate::common::run_cases(&[("disabled", disabled), ("detached", detached)]);
 }
 
-/// Mounts `indicator` on a fresh registry, anchored at virtual time zero.
-fn mount_one(indicator: CupertinoActivityIndicator) -> (LaidOut, Vsync) {
-    let vsync = Vsync::new();
-    let mut laid = lay_out_animated(
-        VsyncScope::new(vsync.clone(), indicator),
-        loose(100.0),
-        vsync.clone(),
-    );
-    laid.pump_for(Duration::ZERO);
-    (laid, vsync)
+/// Mounts `indicator` under loose constraints of 100 points, with its agent.
+fn mount_one(indicator: CupertinoActivityIndicator) -> Tester {
+    Tester::mount_in(
+        Constrain::loose(Size::new(100.0, 100.0)).child(indicator),
+        TestWindow::default(),
+    )
+}
+
+/// The size the indicator laid itself out at: its painter's, which the semantics around it
+/// takes.
+fn laid_out_size(t: &mut Tester) -> (f64, f64) {
+    let size = t
+        .frame()
+        .only::<RenderCustomPaint>()
+        .expect("the indicator paints through one painter")
+        .size
+        .expect("the painter is laid out");
+    (size.width, size.height)
 }
 
 /// `radius` sizes the indicator as a square of twice it, and an invalid
@@ -232,16 +262,16 @@ fn mount_one(indicator: CupertinoActivityIndicator) -> (LaidOut, Vsync) {
 /// resolves to, keeping each tick's own alpha.
 pub fn radius_and_color_size_and_tint_the_ticks() {
     use flui_cupertino::CupertinoColors;
-    let (laid, _vsync) = mount_one(
+    let mut t = mount_one(
         CupertinoActivityIndicator::new()
             .radius(14.0)
             .color(CupertinoColors::SYSTEM_RED),
     );
-    let size = laid.size(laid.root());
-    assert_eq!((size.width, size.height), (28.0, 28.0));
+    assert_eq!(laid_out_size(&mut t), (28.0, 28.0));
     let [red, green, blue, _] = CupertinoColors::SYSTEM_RED.color.to_rgba8();
-    let colors: Vec<[u8; 4]> = laid
-        .draw_ops()
+    let colors: Vec<[u8; 4]> = t
+        .frame()
+        .draw_list()
         .into_iter()
         .filter_map(|command| match command.op {
             DrawOp::RRect { paint, .. } => Some(paint.color.to_rgba8()),
@@ -253,22 +283,30 @@ pub fn radius_and_color_size_and_tint_the_ticks() {
         .map(|alpha| [red, green, blue, *alpha])
         .collect();
     assert_eq!(colors, expected, "light red, each tick at its own alpha");
+    t.finish_unchecked("the indicator spins for as long as it is mounted");
 
     for radius in [0.0, -3.0, f64::NAN, f64::INFINITY, f64::MAX] {
-        let (laid, _vsync) = mount_one(CupertinoActivityIndicator::new().radius(radius));
-        let size = laid.size(laid.root());
+        let mut t = mount_one(CupertinoActivityIndicator::new().radius(radius));
         assert_eq!(
-            (size.width, size.height),
+            laid_out_size(&mut t),
             (20.0, 20.0),
             "radius {radius} keeps the default"
         );
-        assert_eq!(tick_alphas(&laid).len(), 8, "radius {radius} still paints");
+        assert_eq!(
+            alphas(&t.frame().draw_list()).len(),
+            8,
+            "radius {radius} still paints"
+        );
+        t.finish_unchecked("the indicator spins for as long as it is mounted");
     }
 }
 
 /// `animating(false)` paints the ticks at rest and requests no frames; a
 /// rebuild that turns it on starts the cycle, and one that turns it off again
 /// stops it with no continuation frame.
+///
+/// Stays on the widget harness: the tester has no replacement of the root view, and no
+/// read of whether a registry holds a running controller.
 pub fn animating_starts_and_stops_a_mounted_indicator() {
     let vsync = Vsync::new();
     let scoped = |animating: bool| {
@@ -318,27 +356,42 @@ pub fn partially_revealed_shows_still_ticks_for_its_progress() {
         (f64::NAN, vec![], "0%"),
     ];
     for (progress, expected, announced) in rows {
-        let (mut laid, vsync) = mount_one(
+        let mut t = mount_one(
             CupertinoActivityIndicator::partially_revealed(progress)
                 .animating(true)
                 .radius(12.0),
         );
-        assert_eq!(tick_alphas(&laid), expected, "progress {progress}");
-        let size = laid.size(laid.root());
-        assert_eq!((size.width, size.height), (24.0, 24.0));
-        assert!(
-            !vsync.has_running(),
-            "progress {progress} requests no frames"
+        assert_eq!(
+            alphas(&t.frame().draw_list()),
+            expected,
+            "progress {progress}"
         );
-        laid.pump_for(Duration::from_millis(250));
-        assert_eq!(tick_alphas(&laid), expected, "progress {progress} stays");
-        laid.enable_semantics();
-        laid.tick();
-        let tree = laid.a11y_tree().expect("semantics enabled");
-        let node = tree
-            .find_by_label("Loading")
-            .expect("the indicator's label");
-        assert_eq!(node.role(), Role::ProgressIndicator);
-        assert_eq!(node.value(), Some(announced), "progress {progress}");
+        assert_eq!(laid_out_size(&mut t), (24.0, 24.0));
+        {
+            let still = t.freeze_at(Duration::ZERO);
+            assert!(
+                still.running().is_empty(),
+                "progress {progress} requests no frames: {:?}",
+                still.running()
+            );
+        }
+        t.pump_for(Duration::from_millis(250));
+        assert_eq!(
+            alphas(&t.frame().draw_list()),
+            expected,
+            "progress {progress} stays"
+        );
+        let node = t.read(&find::text("Loading"));
+        assert_eq!(
+            node.role,
+            flui_protocol::wire::Role::ProgressIndicator,
+            "{node:?}"
+        );
+        assert_eq!(
+            node.value.as_deref(),
+            Some(announced),
+            "progress {progress}"
+        );
+        t.finish();
     }
 }

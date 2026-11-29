@@ -2,31 +2,38 @@
 //! obstruction answer deciding whether content is padded below the bar or
 //! runs under it, and that a navigation bar mounts as an overlay.
 
-use crate::common;
-
 use std::cell::Cell;
 use std::rc::Rc;
 
-use common::{LaidOut, lay_out, tight};
 use flui_cupertino::{CupertinoNavigationBar, CupertinoPageScaffold};
-use flui_sdk::foundation::RenderId;
+use flui_objects::RenderConstrainedBox;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::view::environment::{MediaQuery, MediaQueryData};
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::SizedBox;
 use flui_sdk::widgets::prelude::EdgeInsets;
+use flui_testing::frame::RenderGeometry;
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
 
-/// The unique `RenderConstrainedBox` sized exactly `width x height` — used
-/// to locate the content marker unambiguously alongside the navigation
-/// bar's own (differently-sized) `SizedBox`.
-pub(crate) fn find_by_size(laid: &LaidOut, width: f64, height: f64) -> RenderId {
-    laid.find_all_by_render_type("RenderConstrainedBox")
-        .into_iter()
-        .find(|&id| {
-            let size = laid.size(id);
-            (size.width - width).abs() < 0.01 && (size.height - height).abs() < 0.01
+/// The one `RenderConstrainedBox` of `boxes` sized exactly `width x height`:
+/// the content marker, told apart by its size from the navigation bar's own
+/// `SizedBox`.
+pub(crate) fn sized(boxes: &[RenderGeometry], width: f64, height: f64) -> RenderGeometry {
+    let found: Vec<&RenderGeometry> = boxes
+        .iter()
+        .filter(|geometry| {
+            geometry.size.is_some_and(|size| {
+                (size.width - width).abs() < 0.01 && (size.height - height).abs() < 0.01
+            })
         })
-        .unwrap_or_else(|| panic!("no RenderConstrainedBox sized {width}x{height}"))
+        .collect();
+    let [one] = found[..] else {
+        panic!(
+            "one RenderConstrainedBox sized {width}x{height}, found {}",
+            found.len()
+        );
+    };
+    *one
 }
 
 /// A content leaf that reports the `MediaQuery` top padding it builds under.
@@ -63,20 +70,22 @@ pub fn content_runs_under_a_translucent_bar_and_below_an_opaque_one() {
             ..MediaQueryData::default()
         };
         let padding_top = Rc::new(Cell::new(None));
-        let laid = lay_out(
+        let mut t = Tester::mount_unobserved(
             MediaQuery::new(
                 media,
                 CupertinoPageScaffold::new(TopPaddingReader(Rc::clone(&padding_top)))
                     .navigation_bar(bar),
             ),
-            tight(400.0, 600.0),
+            TestWindow::new(WindowSpec::new(400, 600)),
         );
 
-        let content = find_by_size(&laid, 60.0, 30.0);
-        let offset = laid.absolute_offset(content);
+        let boxes = t.frame().render_all::<RenderConstrainedBox>();
+        let content = sized(&boxes, 60.0, 30.0)
+            .rect()
+            .unwrap_or_else(|| panic!("{name}: the content is laid out"));
         assert!(
-            (offset.dy - expected_top).abs() < 0.01,
-            "{name}: the content starts at y={expected_top}: {offset:?}"
+            (content.min.y - expected_top).abs() < 0.01,
+            "{name}: the content starts at y={expected_top}: {content:?}"
         );
         let read = padding_top
             .get()
@@ -85,5 +94,6 @@ pub fn content_runs_under_a_translucent_bar_and_below_an_opaque_one() {
             (read - expected_padding_top).abs() < 0.01,
             "{name}: the content reads a top padding of {expected_padding_top}, read {read}"
         );
+        t.finish();
     }
 }

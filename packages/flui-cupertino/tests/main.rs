@@ -18,10 +18,6 @@ mod activity_indicator;
 #[path = "bottom_tab_bar.rs"]
 mod bottom_tab_bar;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "button.rs"]
 mod button;
 
@@ -31,30 +27,18 @@ mod colors;
 #[path = "cupertino_app.rs"]
 mod cupertino_app;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "nav_bar.rs"]
 mod nav_bar;
 
 #[path = "page_control.rs"]
 mod page_control;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "page_scaffold.rs"]
 mod page_scaffold;
 
 #[path = "route.rs"]
 mod route;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "tab_scaffold.rs"]
 mod tab_scaffold;
 

@@ -8,6 +8,7 @@ use flui_cupertino::{CupertinoTabBar, CupertinoTabBarItem};
 use flui_sdk::painting::DrawOp;
 use flui_sdk::view::environment::{MediaQuery, MediaQueryData};
 use flui_sdk::widgets::{Icon, IconData};
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
 
 fn two_items() -> Vec<CupertinoTabBarItem> {
     vec![
@@ -16,17 +17,18 @@ fn two_items() -> Vec<CupertinoTabBarItem> {
     ]
 }
 
+/// The window a bar fills: 400 points across, its default 50 tall.
+fn bar_window() -> TestWindow {
+    TestWindow::new(WindowSpec::new(400, 50))
+}
+
 /// Every item's icon and label reach the submitted paint commands, independently
 /// of the render objects used to compose them. This is not a rasterization test.
 pub fn every_item_mounts_its_icon_and_label() {
-    let laid = lay_out(
-        MediaQuery::new(MediaQueryData::default(), CupertinoTabBar::new(two_items())),
-        tight(400.0, 50.0),
-    );
+    let mut t = Tester::mount_unobserved(CupertinoTabBar::new(two_items()), bar_window());
 
-    assert!(laid.did_paint_last_frame(), "the tab bar must paint");
     let mut painted = Vec::new();
-    for command in laid.draw_ops() {
+    for command in t.frame().draw_list() {
         if let DrawOp::Paragraph { paragraph, .. } = command.op {
             assert!(paragraph.line_count() > 0, "item text must be laid out");
             painted.push(paragraph.text().to_owned());
@@ -35,13 +37,20 @@ pub fn every_item_mounts_its_icon_and_label() {
     painted.sort();
     let mut expected = ["\u{f3a1}", "\u{f3a2}", "Home", "Settings"];
     expected.sort_unstable();
-    assert_eq!(painted, expected, "each icon and label must paint once");
+    assert_eq!(
+        painted, expected,
+        "the bar paints, and each icon and label paints once"
+    );
+    t.finish();
 }
 
 /// Each item is one node that holds its label and says whether it is the
 /// current tab; with `on_tap` a click on the node taps its item, and
 /// without one the item offers no click yet is not disabled, as a
 /// `GestureDetector` without a handler is not.
+///
+/// Stays on the widget harness: the tester's `Node` reports `selected` only for a
+/// selection-item role, and an item is a labelled node of none.
 ///
 /// Red-check: drop the item description's `selected` (no item reports its
 /// selection).
@@ -145,17 +154,19 @@ pub fn the_default_border_is_a_hairline_and_border_replaces_it() {
         if let Some(border) = border {
             bar = bar.border(border);
         }
-        let laid = lay_out(MediaQuery::new(media, bar), tight(400.0, 50.0));
-        let sides: Vec<_> = laid
-            .draw_ops()
+        let mut t = Tester::mount_unobserved(MediaQuery::new(media, bar), bar_window());
+        let sides: Vec<_> = t
+            .frame()
+            .draw_list()
             .into_iter()
             .filter_map(|command| match command.op {
                 DrawOp::Rect { rect, paint } if [light, dark, custom].contains(&paint.color) => {
-                    Some((paint.color, rect))
+                    Some((paint.color, command.transform.transform_rect(&rect)))
                 }
                 _ => None,
             })
             .collect();
+        t.finish();
         match expected {
             None => assert!(sides.is_empty(), "{name}: no border: {sides:?}"),
             Some((color, height)) => {

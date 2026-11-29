@@ -30,11 +30,15 @@ tracing = { workspace = true }
 # SDK surface does not re-export that runtime seam.
 flui-animation = { workspace = true }
 flui-painting = { workspace = true }
-# The headless harness `tests/common/mod.rs` re-exports
-# (`flui_testing::widgets`), and `a11y::Role`, which the button semantics tests
-# assert against; a dev edge only, so the normal build never links the test
-# driver.
+# The headless harness `tests/common/mod.rs` re-exports (`flui_testing::widgets`), the
+# scenario tester (`flui_testing::scenario`), and `a11y::Role`, which the button semantics
+# tests assert against; a dev edge only, so the normal build never links the test driver.
 flui-testing = { workspace = true }
+# The render object types a test reads a frame through (`Tester::frame`, `Frame::only::<R>`),
+# and the agent protocol's vocabulary its finders and gestures name (`Role`, `ActionSequence`,
+# `LogicalPoint`), which `flui_testing::scenario` takes without re-exporting.
+flui-objects = { workspace = true }
+flui-protocol = { workspace = true }
 
 [lints]
 workspace = true
