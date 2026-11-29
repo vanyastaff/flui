@@ -41,10 +41,6 @@ mod nav_bar;
 #[path = "page_control.rs"]
 mod page_control;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "page_scaffold.rs"]
 mod page_scaffold;
 
