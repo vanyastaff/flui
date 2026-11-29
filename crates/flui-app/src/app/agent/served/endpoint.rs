@@ -12,6 +12,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use flui_protocol::events::ReloadEvent;
 use flui_protocol::session::AppDescription;
 use flui_runtime::agent::{Refused, Service, ServiceConfig};
 use flui_view::dev_agent::AgentWindow;
@@ -121,6 +122,11 @@ impl Running {
     /// Serve `window` to the drivers that connect.
     pub(super) fn window_opened(&self, window: AgentWindow) {
         self.service.window_opened(window);
+    }
+
+    /// Stream what the process did with a version of the code to the drivers that subscribe.
+    pub(super) fn code_reloaded(&self, event: ReloadEvent) {
+        self.service.code_reloaded(event);
     }
 
     /// Stop accepting, close every connection, and wait (boundedly) for the threads; the

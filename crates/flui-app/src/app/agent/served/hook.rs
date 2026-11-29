@@ -1,11 +1,17 @@
 //! The driver agent as a development hook: bound at `attach`, handed each
-//! window, stopped at `detach`.
+//! window and what the loop did with each version of the code, stopped at `detach`.
 
 use std::fmt;
 use std::sync::Arc;
 
+use flui_foundation::panic::FirstPanic;
+use flui_protocol::events::ReloadEvent;
+use flui_protocol::reload::{
+    CodeVersion as WireVersion, ProcessOutcome, RestartFailureKind, UnappliedSetting,
+};
 use flui_protocol::session::AppDescription;
 use flui_view::dev_agent::{AgentWindow, DevAgentHook};
+use flui_view::dev_reload::{ReloadOutcome, RestartFailure};
 
 use super::super::Disconnect;
 use super::launch::Launch;
@@ -85,6 +91,58 @@ impl DevAgentHook for DriverAgent {
             running.window_opened(window);
         }
     }
+
+    fn code_reloaded(&mut self, outcome: &ReloadOutcome<'_>) {
+        let Some(running) = &self.running else {
+            return;
+        };
+        if let Some(event) = reload_event(outcome) {
+            running.code_reloaded(event);
+        }
+    }
+}
+
+/// The `reload` event that reports `outcome`; `None` for an outcome this build cannot name, which
+/// the tool then sees as no outcome at all.
+fn reload_event(outcome: &ReloadOutcome<'_>) -> Option<ReloadEvent> {
+    let (version, outcome) = match outcome {
+        ReloadOutcome::Reassembled { version, .. } => (version, ProcessOutcome::Reassembled),
+        ReloadOutcome::Restarted {
+            version, unapplied, ..
+        } => {
+            let unapplied = unapplied
+                .executors
+                .then_some(UnappliedSetting::Executors)
+                .into_iter()
+                .collect::<Vec<UnappliedSetting>>();
+            (version, ProcessOutcome::Restarted { unapplied })
+        }
+        ReloadOutcome::RestartFailed {
+            version, reason, ..
+        } => {
+            let reason = match reason {
+                RestartFailure::EntryPanicked => RestartFailureKind::EntryPanicked,
+                RestartFailure::NoApplication => RestartFailureKind::NoApplication,
+                RestartFailure::Launch(error) => RestartFailureKind::Launch {
+                    message: error_text(*error),
+                },
+                RestartFailure::ComposePanicked => RestartFailureKind::ComposePanicked,
+                _ => return None,
+            };
+            (version, ProcessOutcome::RestartFailed { reason })
+        }
+        _ => return None,
+    };
+    let version = WireVersion::new(version.layout.get(), version.revision.get());
+    Some(ReloadEvent::new(version, outcome))
+}
+
+/// `error` as it displays. Its `Display` is the application's code: one that panics is contained
+/// here, and the event says so instead, so the agent keeps serving.
+fn error_text(error: &(dyn std::error::Error + 'static)) -> String {
+    FirstPanic::new()
+        .contain(|| error.to_string())
+        .unwrap_or_else(|| "the error panicked while it displayed".to_owned())
 }
 
 impl Drop for DriverAgent {

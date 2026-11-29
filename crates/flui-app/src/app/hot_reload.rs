@@ -8,7 +8,8 @@
 //! - `WorkerReload` (desktop and iOS): attaches the hook once per loop,
 //!   polls it at each UI runtime's frame boundary and keeps the loop's record of
 //!   versions (`record`, ADR-0393 §3), which reassembles each UI runtime once
-//!   per version;
+//!   per version, and reports each outcome to the hook's `applied` and to the
+//!   loop's development agents (ADR-0393 §5);
 //! - `ScenePlugin` (every native runner: desktop, iOS and Android): lets the
 //!   hook's scene plugin own a presentation's frame (ADR-0391). Every native
 //!   runner asks it the same way, at the start of each presentation's frame,
@@ -206,12 +207,14 @@ impl DevReload {
         }
     }
 
-    /// Tell the hook what the host did with a version. A hook lent to another
-    /// call (it re-entered the host) misses the report; one that panics in
-    /// `applied` is disabled like in any call.
+    /// Tell the hook what the host did with a version, then the loop's development agents
+    /// (ADR-0393 §5), each with no lock held. A hook lent to another call (it re-entered the
+    /// host) misses the report; one that panics in `applied` is disabled like in any call, and
+    /// the agents are still told.
     #[cfg(not(target_os = "android"))]
     fn report(&self, outcome: &ReloadOutcome<'_>) {
         let _reported = self.lend("applied", |hook| hook.applied(outcome));
+        crate::app::runner::code_reloaded(outcome);
     }
 
     /// The loop ended: detach the hook and forget every UI runtime.

@@ -5,6 +5,8 @@
 use flui_foundation::PresentationId;
 use flui_runtime::dev_agent::DevAgentHost;
 use flui_view::dev_agent::AgentWindow;
+#[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
+use flui_view::dev_reload::ReloadOutcome;
 
 use super::host::APP_RUNTIME;
 use crate::app::AppConfig;
@@ -13,7 +15,7 @@ use crate::app::ui_runtime::UiRuntime;
 
 /// Start this loop's development agents: take `config`'s hooks and attach
 /// them. Agents a loop on this thread failed to end are ended first.
-pub(super) fn start(config: &AppConfig) {
+pub(in crate::app) fn start(config: &AppConfig) {
     // Attached with no borrow of the loop's state held: `attach` is the
     // hooks' code.
     let host = config
@@ -51,10 +53,17 @@ pub(super) fn window_opened(window: AgentWindow) {
     let _: Option<()> = lend(|host| host.window_opened(window));
 }
 
+/// Tell this loop's hooks what its reload did with a version of the code, after the reload hook
+/// was told (`hot_reload`): only the loops that drive a reload hook report one.
+#[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
+pub(in crate::app) fn code_reloaded(outcome: &ReloadOutcome<'_>) {
+    let _: Option<()> = lend(|host| host.code_reloaded(outcome));
+}
+
 /// End this loop's development agents: each hook is detached, then dropped.
 /// The desktop loop ends them with its main window (`shutdown_main_window`).
 #[cfg(any(target_os = "ios", target_os = "android", target_arch = "wasm32", test))]
-pub(super) fn end() {
+pub(in crate::app) fn end() {
     let host = APP_RUNTIME.with(|slot| slot.borrow_mut().loop_dev_agent.end());
     // Detached outside the borrow.
     drop(host);
