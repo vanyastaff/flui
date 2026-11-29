@@ -595,7 +595,11 @@ rust_2018_idioms = { level = "warn", priority = -1 }
 # own: `.cargo/fuzz.toml` sets the first for the fuzz targets, `flui run` the second for a
 # development build (ADR-0096 §3, ADR-0394 §2) and the third for the one crate an image build
 # compiles (ADR-0394 §1).
-unexpected_cfgs = { level = "deny", check-cfg = ['cfg(fuzzing)', 'cfg(flui_dev_reload)', 'cfg(flui_dev_image)'] }
+unexpected_cfgs = { level = "deny", check-cfg = [
+    'cfg(fuzzing)',
+    'cfg(flui_dev_reload)',
+    'cfg(flui_dev_image)',
+] }
 # unsafe_op_in_unsafe_fn: edition 2024 already warns; denying states that an
 # `unsafe fn` body is not itself an unsafe block, so each operation inside it
 # still needs its own justified `unsafe { }`.
