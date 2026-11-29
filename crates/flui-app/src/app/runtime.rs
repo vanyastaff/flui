@@ -72,9 +72,10 @@ pub(crate) struct SharedEngineServices {
     /// The host's faces as the feed delivered them, which a fresh collection
     /// is built from without scanning the host again.
     #[cfg_attr(
-        all(
-            any(target_os = "android", target_os = "ios", target_arch = "wasm32"),
-            not(test)
+        // The tests that use it are not built for iOS either.
+        any(
+            target_os = "ios",
+            all(any(target_os = "android", target_arch = "wasm32"), not(test))
         ),
         expect(
             dead_code,
@@ -809,9 +810,10 @@ impl AppRuntime {
     /// Returns how long the rebuild took: it parses every font file the feed
     /// found again.
     #[cfg_attr(
-        all(
-            any(target_os = "android", target_os = "ios", target_arch = "wasm32"),
-            not(test)
+        // The tests that use it are not built for iOS either.
+        any(
+            target_os = "ios",
+            all(any(target_os = "android", target_arch = "wasm32"), not(test))
         ),
         expect(
             dead_code,
