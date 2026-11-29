@@ -366,9 +366,10 @@
   (`Tester::attach` читает `Placement` и отказывает `TestError::WindowMismatch`; ждёт `Device`),
   цель `device`, которая гоняет `each` над `Device`, пометка остальных старых форм из списка
   правил. Опыты E2, E3 и E7 сняты (числа и решения — в строках таблицы опытов
-  [design.md](design.md)). E2: ни одна perf-цель не перешла на `measure`. У сценариев
-  `flui-widgets` растут ключи кучи, потому что окно держит шаг тестера (строку журнала и
-  складывание отчёта), а шести сценариям нужно то, чего у тестера нет. Цели `flui-material` и
+  [design.md](design.md)). E2: ни одна perf-цель не перешла на `measure`. Окно `measure` не
+  держит аллокаций тестера (журнал и отчёт кадра без кучи): у сценариев `flui-widgets` ни один
+  ключ не растёт, у восьми равны все, у пяти на `pump_report` с кадрами со сборкой ключи кучи
+  убывают на отчёт самого харнеса, а шести сценариям нужно то, чего у тестера нет. Цели `flui-material` и
   `flui-cupertino` несравнимы (`control_cost`). E3: ключи не нулевые, `Unobserved` остаётся.
   E7: нужен ключ 0 из 154 вызовов, локатор по ключу в протокол не входит (ADR-0400 §2).
   Не закреплено тестом: ход владельца в конце `perform` у `Unobserved` (последняя строка —
@@ -462,6 +463,22 @@
   `git grep -ow -E '(try_find_by_render_type|find_all_by_render_type|find_by_render_type)' --
   crates packages` даёт 165, `git grep -c` — 164 строки в 54 файлах; классы — по чтению каждого
   места.
+- **Доказательства окна `measure` без аллокаций тестера:** модуль `scenario_frame` в
+  `tests/main.rs` `flui-testing` (цель ставит `CountingAllocator` глобальным распределителем) —
+  `measure_counts_no_allocation_of_the_testers_own_steps` (100 пустых `pump` сохранённой сцены и
+  тик `SlideTransition` без сборки: 0 аллокаций, 0 перераспределений, 0 байт) и
+  `a_measured_rebuild_costs_the_tester_what_it_costs_a_bare_host` (четыре смены сигнала, каждая
+  `pump_for` на два кадра, стоят тестеру столько же, сколько те же кадры `HeadlessHost::pump`).
+  С откатом всего исправления падают оба: 403 аллокации, 303 перераспределения, 20 980 байт
+  против 0; 150, 13 и 16 272 против 125, 0 и 14 700. С откатом только отчёта кадра
+  (`pump_reported_into`, складывание на месте, `last_frame_build_report_into`) падает второй: 133
+  аллокации и 15 212 байт против 125 и 14 700. Зонд E2 (`e2_probe` коммита `5a3adc421`,
+  наложенный без коммита на ветку исправления, тот же прогон) дал числа строки E2 в
+  [design.md](design.md); колонки харнеса равны прогону до исправления и базовым файлам.
+  Прогоны (`cargo test --locked`, `CARGO_INCREMENTAL=0`): `-p flui-testing --test
+  flui_testing_it` 288 прошли; `-p flui-widgets --test perf` 22, `--test widgets_it` 183;
+  `-p flui-view --lib` 39. clippy `--all-targets -D warnings` чист у `flui-view`, `flui-testing`
+  и `flui-widgets`, `cargo fmt --all --check` чист.
 - **Доказательства строк `HostInput`, `settle` и шаблона:** в `driver_it` `flui-driver` —
   `gesture_conformance::each_gesture_kind_routes_the_same_events_through_the_agent_the_os_lowering_and_the_host_rows`
   (таблица на девять видов жеста; падает, когда `host_input` теряет движения указателя); trybuild
