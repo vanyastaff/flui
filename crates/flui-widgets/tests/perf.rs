@@ -1458,3 +1458,935 @@ fn a_round_that_keeps_its_allocation_breaks_the_plateau() {
 fn a_round_that_allocates_nothing_is_refused() {
     assert_rounds_plateau(|| {});
 }
+
+// E2/E3 THROWAWAY: the perf scenarios measured again on `scenario::Tester`, deleted before the
+// final commit.
+#[allow(
+    clippy::all,
+    clippy::pedantic,
+    missing_docs,
+    reason = "throwaway measurement"
+)]
+mod e2_probe {
+    use super::*;
+    use flui_testing::scenario::{Headless, Observed, TestWindow, Tester, Unobserved};
+
+    type Keys = Vec<(&'static str, u64)>;
+
+    fn keys(report: Option<&FrameReport>, cost: &Cost) -> Keys {
+        let mut keys: Keys = report.map(|r| r.counters().to_vec()).unwrap_or_default();
+        let heap = cost.heap();
+        keys.push(("allocations", heap.allocations));
+        keys.push(("reallocations", heap.reallocations));
+        keys.push(("allocated_bytes", heap.allocated_bytes));
+        keys
+    }
+
+    fn table(scenario: &str, columns: &[(&str, Keys)]) {
+        let mut out = format!("E2TABLE {scenario}\n  {:<24}", "key");
+        for (name, _) in columns {
+            out += &format!(" {name:>12}");
+        }
+        out += "\n";
+        for (index, (key, _)) in columns[0].1.iter().enumerate() {
+            out += &format!("  {key:<24}");
+            let first = columns[0].1[index].1;
+            let mut differs = false;
+            for (_, column) in columns {
+                let value = column.get(index).map(|(_, v)| *v).unwrap_or(u64::MAX);
+                differs |= value != first;
+                out += &format!(" {value:>12}");
+            }
+            if differs {
+                out += "   <-- differs";
+            }
+            out += "\n";
+        }
+        println!("{out}");
+    }
+
+    fn window() -> TestWindow {
+        TestWindow::default()
+    }
+
+    fn perf_app() -> (PerfApp, ScrollOffsetWriter) {
+        let label = SharedSignal::new(String::from("label"));
+        let (position, writer) = ScrollPosition::with_writer(0.0);
+        (PerfApp { label, position }, writer)
+    }
+
+    // ---- list_10k_scroll_one_screen ----
+    fn scroll_a() -> Keys {
+        let mut app = mount();
+        app.laid.pump_for(FRAME);
+        app.writer
+            .set_pixels(HEIGHT, OffsetWriteCause::Programmatic);
+        let (report, cost) = measure(|| app.pump_many(2));
+        keys(Some(&report), &cost)
+    }
+    fn scroll_t<S>(mut t: Tester<Headless<S>>, writer: ScrollOffsetWriter, semantics: bool) -> Keys
+    where
+        Headless<S>: flui_testing::scenario::Target,
+    {
+        if semantics {
+            t.e2_host().enable_semantics();
+        }
+        t.pump();
+        writer.set_pixels(HEIGHT, OffsetWriteCause::Programmatic);
+        let cost = t.measure(|t| t.pump_for(FRAME * 2));
+        let report = t.frame().report().clone();
+        let k = keys(Some(&report), &cost);
+        t.finish_unchecked("probe");
+        k
+    }
+    #[test]
+    fn e2_list_10k_scroll_one_screen() {
+        let a = scroll_a();
+        let (app, w) = perf_app();
+        let u_sem = scroll_t(Tester::mount_unobserved(app, window()), w, true);
+        let (app, w) = perf_app();
+        let u = scroll_t(Tester::mount_unobserved(app, window()), w, false);
+        let (app, w) = perf_app();
+        let o = scroll_t(Tester::mount_in(app, window()), w, false);
+        let a2 = scroll_a();
+        table(
+            "list_10k_scroll_one_screen",
+            &[
+                ("pump_report", a),
+                ("U+sem(host)", u_sem),
+                ("U(public)", u),
+                ("Observed", o),
+                ("pump_report2", a2),
+            ],
+        );
+    }
+
+    // ---- list_10k_scroll_warm (heap only) ----
+    fn warm_host() -> Keys {
+        let (app, writer) = perf_app();
+        let mut host = HeadlessHost::new(HeadlessWindow::new(WIDTH as u32, HEIGHT as u32));
+        host.attach(&app).expect("a fresh host takes a root");
+        host.enable_semantics();
+        let mut scroll_to = |screen: u32| {
+            writer.set_pixels(HEIGHT * f64::from(screen), OffsetWriteCause::Programmatic);
+            let ((), cost) = measure(|| {
+                let _ = host.pump(FRAME);
+            });
+            let _ = host.pump(FRAME);
+            let _ = host.pump(FRAME);
+            cost
+        };
+        for screen in 0..=WARM_SCROLLS {
+            scroll_to(screen);
+        }
+        let first = scroll_to(WARM_SCROLLS + 1);
+        keys(None, &first)
+    }
+    fn warm_t<S>(mut t: Tester<Headless<S>>, writer: ScrollOffsetWriter, semantics: bool) -> Keys
+    where
+        Headless<S>: flui_testing::scenario::Target,
+    {
+        if semantics {
+            t.e2_host().enable_semantics();
+        }
+        let mut scroll_to = |t: &mut Tester<Headless<S>>, screen: u32| {
+            writer.set_pixels(HEIGHT * f64::from(screen), OffsetWriteCause::Programmatic);
+            let cost = t.measure(|t| t.pump());
+            t.pump();
+            t.pump();
+            cost
+        };
+        for screen in 0..=WARM_SCROLLS {
+            scroll_to(&mut t, screen);
+        }
+        let first = scroll_to(&mut t, WARM_SCROLLS + 1);
+        t.finish_unchecked("probe");
+        keys(None, &first)
+    }
+    #[test]
+    fn e2_list_10k_scroll_warm() {
+        let a = warm_host();
+        let (app, w) = perf_app();
+        let u_sem = warm_t(Tester::mount_unobserved(app, window()), w, true);
+        let (app, w) = perf_app();
+        let u = warm_t(Tester::mount_unobserved(app, window()), w, false);
+        let (app, w) = perf_app();
+        let o = warm_t(Tester::mount_in(app, window()), w, false);
+        let a2 = warm_host();
+        table(
+            "list_10k_scroll_warm",
+            &[
+                ("host.pump", a),
+                ("U+sem(host)", u_sem),
+                ("U(public)", u),
+                ("Observed", o),
+                ("host.pump2", a2),
+            ],
+        );
+    }
+
+    // ---- label_change_small / large / kept (heap only) ----
+    fn label_t<S>(mut t: Tester<Headless<S>>, label: SharedSignal<String>, warm: bool) -> Keys
+    where
+        Headless<S>: flui_testing::scenario::Target,
+    {
+        for _ in 0..3 {
+            t.pump();
+        }
+        let texts: Vec<String> = (0..SCALING_FRAMES)
+            .map(|frame| format!("label {}", frame % 2 + 1))
+            .collect();
+        if warm {
+            for text in &texts {
+                label.set(text.clone());
+                t.pump();
+            }
+        }
+        let cost = t.measure(|t| {
+            for text in texts {
+                label.set(text);
+                t.pump();
+            }
+        });
+        t.finish_unchecked("probe");
+        keys(None, &cost)
+    }
+    fn label_case(scenario: &str, buttons: usize, warm: bool) {
+        let a = keys(None, &label_change_cost(buttons, warm));
+        let column = |label: &SharedSignal<String>| ButtonColumn {
+            label: label.clone(),
+            buttons,
+        };
+        let label = SharedSignal::new(String::from("label 0"));
+        let u = label_t(
+            Tester::mount_unobserved(column(&label), window()),
+            label,
+            warm,
+        );
+        let label = SharedSignal::new(String::from("label 0"));
+        let o = label_t(Tester::mount_in(column(&label), window()), label, warm);
+        let a2 = keys(None, &label_change_cost(buttons, warm));
+        table(
+            scenario,
+            &[
+                ("host.pump", a),
+                ("U(public)", u),
+                ("Observed", o),
+                ("host.pump2", a2),
+            ],
+        );
+    }
+    #[test]
+    fn e2_label_change_small() {
+        label_case("label_change_small", SCALING_ROWS[0], false);
+    }
+    #[test]
+    fn e2_label_change_large() {
+        label_case("label_change_large", SCALING_ROWS[1], false);
+    }
+    #[test]
+    fn e2_label_change_kept() {
+        label_case("label_change_kept", SCALING_ROWS[0], true);
+    }
+
+    // ---- filter_3000_keyed_rows / memo ----
+    fn filter_t<S>(mut t: Tester<Headless<S>>, even_only: SharedSignal<bool>) -> Keys
+    where
+        Headless<S>: flui_testing::scenario::Target,
+    {
+        t.pump();
+        let cost = t.measure(|t| {
+            even_only.set(true);
+            t.pump();
+        });
+        let report = t.frame().report().clone();
+        t.finish_unchecked("probe");
+        keys(Some(&report), &cost)
+    }
+    fn filter_case(scenario: &str, memo: bool) {
+        let (r, c) = filter_frame(memo);
+        let a = keys(Some(&r), &c);
+        let even = SharedSignal::new(false);
+        let u = filter_t(
+            Tester::mount_unobserved(
+                FilteredRows {
+                    even_only: even.clone(),
+                    memo,
+                },
+                window(),
+            ),
+            even,
+        );
+        let even = SharedSignal::new(false);
+        let o = filter_t(
+            Tester::mount_in(
+                FilteredRows {
+                    even_only: even.clone(),
+                    memo,
+                },
+                window(),
+            ),
+            even,
+        );
+        let (r, c) = filter_frame(memo);
+        let a2 = keys(Some(&r), &c);
+        table(
+            scenario,
+            &[
+                ("pump_report", a),
+                ("U(public)", u),
+                ("Observed", o),
+                ("pump_report2", a2),
+            ],
+        );
+    }
+    #[test]
+    fn e2_filter_3000_keyed_rows() {
+        filter_case("filter_3000_keyed_rows", false);
+    }
+    #[test]
+    fn e2_filter_3000_memo_rows() {
+        filter_case("filter_3000_memo_rows", true);
+    }
+
+    // ---- caret_blink_in_10k_list ----
+    /// Heap from a window of pumps alone; counters summed from a second, identical run that
+    /// reads the report after each pump.
+    fn caret_t<S>(mount: impl Fn(CaretOverRows) -> Tester<Headless<S>>) -> Keys
+    where
+        Headless<S>: flui_testing::scenario::Target,
+    {
+        let run = |read: bool| {
+            let shown = SharedSignal::new(true);
+            let mut t = mount(CaretOverRows {
+                shown: shown.clone(),
+                rows: 10_000,
+            });
+            t.pump();
+            let mut total = FrameReport::default();
+            let cost = t.measure(|t| {
+                for blink in 0..SCALING_FRAMES {
+                    shown.set(blink % 2 == 1);
+                    t.pump();
+                    if read {
+                        total += t.frame().report();
+                    }
+                }
+            });
+            t.finish_unchecked("probe");
+            (total, cost)
+        };
+        let (_, cost) = run(false);
+        let (total, _) = run(true);
+        keys(Some(&total), &cost)
+    }
+    #[test]
+    fn e2_caret_blink_in_10k_list() {
+        let (r, c) = caret_blinks(10_000);
+        let a = keys(Some(&r), &c);
+        let u = caret_t(|view| Tester::mount_unobserved(view, window()));
+        let o = caret_t(|view| Tester::mount_in(view, window()));
+        let (r, c) = caret_blinks(10_000);
+        let a2 = keys(Some(&r), &c);
+        table(
+            "caret_blink_in_10k_list",
+            &[
+                ("pump_report", a),
+                ("U(public)", u),
+                ("Observed", o),
+                ("pump_report2", a2),
+            ],
+        );
+    }
+
+    // ---- idle_frame_retained_scene (heap only) ----
+    const IDLE_FRAMES: usize = 100;
+    fn idle_host() -> Keys {
+        let (app, _writer) = perf_app();
+        let mut host = HeadlessHost::new(HeadlessWindow::new(WIDTH as u32, HEIGHT as u32));
+        host.attach(&app).expect("a fresh host takes a root");
+        host.enable_semantics();
+        for _ in 0..3 {
+            let _ = host.pump(FRAME);
+        }
+        let ((), cost) = measure(|| {
+            for _ in 0..IDLE_FRAMES {
+                host.request_frame();
+                let _ = host.pump(FRAME);
+            }
+        });
+        keys(None, &cost)
+    }
+    fn idle_t<S>(mut t: Tester<Headless<S>>, semantics: bool, request: bool) -> Keys
+    where
+        Headless<S>: flui_testing::scenario::Target,
+    {
+        if semantics {
+            t.e2_host().enable_semantics();
+        }
+        for _ in 0..3 {
+            t.pump();
+        }
+        let cost = t.measure(|t| {
+            for _ in 0..IDLE_FRAMES {
+                if request {
+                    t.e2_host().request_frame();
+                }
+                t.pump();
+            }
+        });
+        t.finish_unchecked("probe");
+        keys(None, &cost)
+    }
+    #[test]
+    fn e2_idle_frame_retained_scene() {
+        let a = idle_host();
+        let u_sem = idle_t(Tester::mount_unobserved(perf_app().0, window()), true, true);
+        let u = idle_t(
+            Tester::mount_unobserved(perf_app().0, window()),
+            false,
+            false,
+        );
+        let o_req = idle_t(Tester::mount_in(perf_app().0, window()), false, true);
+        let o = idle_t(Tester::mount_in(perf_app().0, window()), false, false);
+        let a2 = idle_host();
+        table(
+            "idle_frame_retained_scene",
+            &[
+                ("host.pump", a),
+                ("U+sem+req", u_sem),
+                ("U(no req)", u),
+                ("O+req", o_req),
+                ("O(no req)", o),
+                ("host.pump2", a2),
+            ],
+        );
+    }
+
+    // ---- not_shown_retry ----
+    fn retry_a() -> Keys {
+        let label = SharedSignal::new(String::from("label"));
+        let (position, _writer) = ScrollPosition::with_writer(0.0);
+        let mut laid = lay_out(
+            PerfApp {
+                label: label.clone(),
+                position,
+            },
+            tight(WIDTH, HEIGHT),
+        );
+        laid.enable_semantics();
+        for _ in 0..3 {
+            laid.pump_for(FRAME);
+        }
+        label.set(String::from("withheld"));
+        laid.leave_unshown(1, flui_testing::host::UnshownFrame::Withdrawn);
+        let _withheld = laid.pump_report(FRAME);
+        let (retry, cost) = measure(|| laid.pump_report(FRAME));
+        keys(Some(&retry), &cost)
+    }
+    fn retry_t<S>(mount: impl Fn(PerfApp) -> Tester<Headless<S>>, semantics: bool) -> Keys
+    where
+        Headless<S>: flui_testing::scenario::Target,
+    {
+        let label = SharedSignal::new(String::from("label"));
+        let (position, _writer) = ScrollPosition::with_writer(0.0);
+        let mut t = mount(PerfApp {
+            label: label.clone(),
+            position,
+        });
+        if semantics {
+            t.e2_host().enable_semantics();
+        }
+        for _ in 0..2 {
+            t.pump();
+        }
+        label.set(String::from("withheld"));
+        t.e2_host()
+            .leave_unshown(1, flui_testing::host::UnshownFrame::Withdrawn);
+        t.pump();
+        let cost = t.measure(|t| t.pump());
+        let report = t.frame().report().clone();
+        t.finish_unchecked("probe");
+        keys(Some(&report), &cost)
+    }
+    #[test]
+    fn e2_not_shown_retry() {
+        let a = retry_a();
+        let u_sem = retry_t(|v| Tester::mount_unobserved(v, window()), true);
+        let o = retry_t(|v| Tester::mount_in(v, window()), false);
+        let a2 = retry_a();
+        table(
+            "not_shown_retry",
+            &[
+                ("pump_report", a),
+                ("U+sem(host)", u_sem),
+                ("Observed", o),
+                ("pump_report2", a2),
+            ],
+        );
+    }
+
+    // ---- texture_frame ----
+    fn texture_a() -> Keys {
+        let (mut laid, _label, feeds) = mount_videos();
+        feed(&feeds, 0, 8);
+        laid.pump_for(FRAME);
+        feed(&feeds, 0, 9);
+        let (report, cost) = measure(|| laid.pump_report(FRAME));
+        keys(Some(&report), &cost)
+    }
+    fn texture_t<S>(mount: impl Fn(VideoApp) -> Tester<Headless<S>>) -> Keys
+    where
+        Headless<S>: flui_testing::scenario::Target,
+    {
+        let feeds = Feeds::default();
+        let mut t = mount(VideoApp {
+            label: SharedSignal::new(String::from("label")),
+            feeds: feeds.clone(),
+        });
+        for _ in 0..2 {
+            t.pump();
+        }
+        assert_eq!(feeds.borrow().len(), 2);
+        feed(&feeds, 0, 8);
+        t.pump();
+        feed(&feeds, 0, 9);
+        let cost = t.measure(|t| t.pump());
+        let report = t.frame().report().clone();
+        t.finish_unchecked("probe");
+        keys(Some(&report), &cost)
+    }
+    #[test]
+    fn e2_texture_frame() {
+        let a = texture_a();
+        let u = texture_t(|v| Tester::mount_unobserved(v, window()));
+        let o = texture_t(|v| Tester::mount_in(v, window()));
+        let a2 = texture_a();
+        table(
+            "texture_frame",
+            &[
+                ("pump_report", a),
+                ("U(public)", u),
+                ("Observed", o),
+                ("pump_report2", a2),
+            ],
+        );
+    }
+
+    // ---- full_reassemble ----
+    fn reassemble_a() -> Keys {
+        let mut app = mount();
+        app.laid.perform_reassemble();
+        app.laid.reassemble_render_tree();
+        let (report, cost) = measure(|| app.laid.pump_report(FRAME));
+        keys(Some(&report), &cost)
+    }
+    fn reassemble_t<S>(mut t: Tester<Headless<S>>, semantics: bool) -> Keys
+    where
+        Headless<S>: flui_testing::scenario::Target,
+    {
+        if semantics {
+            t.e2_host().enable_semantics();
+        }
+        t.e2_reassemble();
+        let cost = t.measure(|t| t.pump());
+        let report = t.frame().report().clone();
+        t.finish_unchecked("probe");
+        keys(Some(&report), &cost)
+    }
+    #[test]
+    fn e2_full_reassemble() {
+        let a = reassemble_a();
+        let u_sem = reassemble_t(Tester::mount_unobserved(perf_app().0, window()), true);
+        let o = reassemble_t(Tester::mount_in(perf_app().0, window()), false);
+        let a2 = reassemble_a();
+        table(
+            "full_reassemble",
+            &[
+                ("pump_report", a),
+                ("U+sem(host)", u_sem),
+                ("Observed", o),
+                ("pump_report2", a2),
+            ],
+        );
+    }
+
+    // ---- slide_transition_tick ----
+    fn slide_app() -> (BoxedView, flui_animation::AnimationController) {
+        use flui_animation::Animatable;
+        use flui_animation::{Animation, AnimationController, Tween};
+        use flui_objects::TranslationFraction;
+        use flui_widgets::{Align, RepaintBoundary, SlideTransition};
+        let controller = AnimationController::builder(Duration::from_millis(300)).build();
+        let position: std::rc::Rc<dyn Animation<TranslationFraction>> = std::rc::Rc::new(
+            Tween::new(
+                TranslationFraction::new(-1.0, 0.0),
+                TranslationFraction::ZERO,
+            )
+            .animate(std::rc::Rc::new(controller.clone()) as std::rc::Rc<dyn Animation<f64>>),
+        );
+        let panel = Column::new(
+            (0..PANEL_ROWS)
+                .map(|_| {
+                    SizedBox::new(WIDTH / 2.0, ROW_HEIGHT)
+                        .child(ColoredBox::new(Color::rgb(40, 80, 120)))
+                        .boxed()
+                })
+                .collect::<Vec<_>>(),
+        );
+        let app = Align::new(flui_painting::Alignment::TOP_LEFT)
+            .child(RepaintBoundary::new().child(SlideTransition::new(position).child(panel)));
+        (app.boxed(), controller)
+    }
+    fn slide_a() -> Keys {
+        let (app, controller) = slide_app();
+        let mut laid = lay_out(app, tight(WIDTH, HEIGHT));
+        laid.enable_semantics();
+        laid.pipeline_owner()
+            .with_mut(|owner| owner.set_semantics_placement_check(false));
+        for value in [0.25, 0.375] {
+            controller.set_value(value).expect("no build is running");
+            laid.pump_for(FRAME);
+        }
+        let (report, cost) = measure(|| {
+            controller.set_value(0.5).expect("no build is running");
+            laid.pump_report(FRAME)
+        });
+        keys(Some(&report), &cost)
+    }
+    fn slide_t<S>(
+        mount: impl Fn(Box<dyn FnOnce() -> BoxedView>) -> Tester<Headless<S>>,
+        semantics: bool,
+    ) -> Keys
+    where
+        Headless<S>: flui_testing::scenario::Target,
+    {
+        let (app, controller) = slide_app();
+        let mut t = mount(Box::new(move || app));
+        if semantics {
+            t.e2_host().enable_semantics();
+        }
+        t.e2_pipeline()
+            .with_mut(|owner| owner.set_semantics_placement_check(false));
+        for value in [0.25, 0.375] {
+            controller.set_value(value).expect("no build is running");
+            t.pump();
+        }
+        let cost = t.measure(|t| {
+            controller.set_value(0.5).expect("no build is running");
+            t.pump();
+        });
+        let report = t.frame().report().clone();
+        t.finish_unchecked("probe");
+        keys(Some(&report), &cost)
+    }
+    #[test]
+    fn e2_slide_transition_tick() {
+        let a = slide_a();
+        let u_sem = slide_t(|f| Tester::mount_unobserved(f(), window()), true);
+        let o = slide_t(|f| Tester::mount_in(f(), window()), false);
+        let a2 = slide_a();
+        table(
+            "slide_transition_tick",
+            &[
+                ("pump_report", a),
+                ("U+sem(host)", u_sem),
+                ("Observed", o),
+                ("pump_report2", a2),
+            ],
+        );
+    }
+}
+
+// E3 THROWAWAY: an attached agent against none, deleted before the final commit.
+#[allow(
+    clippy::all,
+    clippy::pedantic,
+    missing_docs,
+    reason = "throwaway measurement"
+)]
+mod e3_probe {
+    use super::*;
+    use flui_testing::scenario::gesture::{Gesture, Pointer};
+    use flui_testing::scenario::{Headless, TestWindow, Tester};
+    use flui_testing::tester::LogicalPoint;
+
+    type Keys = Vec<(&'static str, u64)>;
+
+    fn keys(report: &FrameReport, cost: &Cost) -> Keys {
+        let mut keys: Keys = report.counters().to_vec();
+        let heap = cost.heap();
+        keys.push(("allocations", heap.allocations));
+        keys.push(("reallocations", heap.reallocations));
+        keys.push(("allocated_bytes", heap.allocated_bytes));
+        keys
+    }
+
+    fn table(scenario: &str, columns: &[(&str, Keys)]) {
+        let mut out = format!("E3TABLE {scenario}\n  {:<24}", "key");
+        for (name, _) in columns {
+            out += &format!(" {name:>12}");
+        }
+        out += "\n";
+        for (index, (key, _)) in columns[0].1.iter().enumerate() {
+            out += &format!("  {key:<24}");
+            let first = columns[0].1[index].1;
+            let mut differs = false;
+            for (_, column) in columns {
+                let value = column[index].1;
+                differs |= value != first;
+                out += &format!(" {value:>12}");
+            }
+            if differs {
+                out += "   <-- differs";
+            }
+            out += "\n";
+        }
+        println!("{out}");
+    }
+
+    #[derive(Clone, Copy)]
+    enum Depth {
+        Unobserved,
+        UnobservedWithSemantics,
+        Observed,
+    }
+
+    const DEPTHS: [(&str, Depth); 3] = [
+        ("Unobserved", Depth::Unobserved),
+        ("U+semantics", Depth::UnobservedWithSemantics),
+        ("Observed", Depth::Observed),
+    ];
+
+    macro_rules! at_depth {
+        ($depth:expr, $view:expr, |$t:ident| $body:block) => {{
+            match $depth {
+                Depth::Unobserved => {
+                    let mut $t = Tester::mount_unobserved($view, TestWindow::default());
+                    $t.pump();
+                    let r = $body;
+                    $t.finish_unchecked("probe");
+                    r
+                }
+                Depth::UnobservedWithSemantics => {
+                    let mut $t = Tester::mount_unobserved($view, TestWindow::default());
+                    $t.e2_host().enable_semantics();
+                    $t.pump();
+                    let r = $body;
+                    $t.finish_unchecked("probe");
+                    r
+                }
+                Depth::Observed => {
+                    let mut $t = Tester::mount_in($view, TestWindow::default());
+                    $t.pump();
+                    let r = $body;
+                    $t.finish_unchecked("probe");
+                    r
+                }
+            }
+        }};
+    }
+
+    fn sum_pumps<S>(
+        t: &mut Tester<Headless<S>>,
+        frames: usize,
+        request: bool,
+        read: bool,
+        total: &mut FrameReport,
+    ) where
+        Headless<S>: flui_testing::scenario::Target,
+    {
+        for _ in 0..frames {
+            if request {
+                t.e2_host().request_frame();
+            }
+            t.pump();
+            if read {
+                *total += t.frame().report();
+            }
+        }
+    }
+
+    fn idle_case(request: bool) -> Vec<(&'static str, Keys)> {
+        DEPTHS
+            .iter()
+            .map(|&(name, depth)| {
+                let heap = at_depth!(depth, perf_app(), |t| {
+                    t.pump();
+                    t.pump();
+                    t.measure(|t| sum_pumps(t, 100, request, false, &mut FrameReport::default()))
+                });
+                let total = at_depth!(depth, perf_app(), |t| {
+                    t.pump();
+                    t.pump();
+                    let mut total = FrameReport::default();
+                    sum_pumps(&mut t, 100, request, true, &mut total);
+                    total
+                });
+                (name, keys(&total, &heap))
+            })
+            .collect()
+    }
+
+    fn perf_app() -> PerfApp {
+        let (position, _writer) = ScrollPosition::with_writer(0.0);
+        PerfApp {
+            label: SharedSignal::new(String::from("label")),
+            position,
+        }
+    }
+
+    #[test]
+    fn e3_idle_100_frames_requested() {
+        table(
+            "idle: 100 frames, each requested (PerfApp)",
+            &idle_case(true),
+        );
+    }
+
+    #[test]
+    fn e3_idle_100_pumps_nothing_due() {
+        table("idle: 100 pumps, nothing due (PerfApp)", &idle_case(false));
+    }
+
+    /// The press counter with its presses counted outside the tree, so the probe sees the taps
+    /// landed at every depth.
+    #[derive(Clone, StatelessView)]
+    struct Counted {
+        hits: std::rc::Rc<std::cell::Cell<u32>>,
+    }
+
+    impl StatelessView for Counted {
+        fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+            let hits = self.hits.clone();
+            Column::new(vec![
+                Text::new("presses").boxed(),
+                RawButton::new(Text::new("Press"))
+                    .on_pressed(move |_ctx| hits.set(hits.get() + 1))
+                    .boxed(),
+            ])
+        }
+    }
+    /// Three taps on the press counter's button, each a touch down and up at its centre played
+    /// through `perform`, then one pump; the counters are the pumps'.
+    #[test]
+    fn e3_tap() {
+        let columns: Vec<(&'static str, Keys)> = DEPTHS
+            .iter()
+            .map(|&(name, depth)| {
+                let tap = |t_center: LogicalPoint| {
+                    Gesture::new()
+                        .pointer(Pointer::touch(t_center).down().up())
+                        .build()
+                };
+                let measure_taps = |read: bool| {
+                    let hits = std::rc::Rc::new(std::cell::Cell::new(0));
+                    at_depth!(depth, Counted { hits: hits.clone() }, |t| {
+                        let rects: Vec<_> = t
+                            .frame()
+                            .render_all::<flui_objects::RenderParagraph>()
+                            .iter()
+                            .filter_map(|g| g.rect())
+                            .collect();
+                        let button = rects[1];
+                        let center = LogicalPoint::new(
+                            (button.left() + button.right()) / 2.0,
+                            (button.top() + button.bottom()) / 2.0,
+                        );
+                        let gesture = tap(center);
+                        let mut total = FrameReport::default();
+                        let cost = t.measure(|t| {
+                            for _ in 0..3 {
+                                t.perform(&gesture);
+                                t.pump();
+                                if read {
+                                    total += t.frame().report();
+                                }
+                            }
+                        });
+                        assert_eq!(hits.get(), 3, "{name}: every tap lands");
+                        (total, cost)
+                    })
+                };
+                let (_, cost) = measure_taps(false);
+                let (total, _) = measure_taps(true);
+                (name, keys(&total, &cost))
+            })
+            .collect();
+        table("tap x3 then pump (Counted)", &columns);
+    }
+
+    /// A 300 ms implicit fade on the presentation's vsync, run as one `pump_for`.
+    #[test]
+    fn e3_animation() {
+        let columns: Vec<(&'static str, Keys)> = DEPTHS
+            .iter()
+            .map(|&(name, depth)| {
+                let shown = SharedSignal::new(true);
+                let (report, cost) = at_depth!(
+                    depth,
+                    Fade {
+                        shown: shown.clone()
+                    },
+                    |t| {
+                        shown.set(false);
+                        let cost = t.measure(|t| t.pump_for(Duration::from_millis(300)));
+                        (t.frame().report().clone(), cost)
+                    }
+                );
+                (name, keys(&report, &cost))
+            })
+            .collect();
+        table("implicit fade, 300 ms pump_for (Fade)", &columns);
+    }
+
+    /// One label change over 500 pressable rows.
+    #[test]
+    fn e3_label_change() {
+        let columns: Vec<(&'static str, Keys)> = DEPTHS
+            .iter()
+            .map(|&(name, depth)| {
+                let label = SharedSignal::new(String::from("label 0"));
+                let view = ButtonColumn {
+                    label: label.clone(),
+                    buttons: 500,
+                };
+                let (report, cost) = at_depth!(depth, view, |t| {
+                    t.pump();
+                    let cost = t.measure(|t| {
+                        label.set(String::from("label 1"));
+                        t.pump();
+                    });
+                    (t.frame().report().clone(), cost)
+                });
+                (name, keys(&report, &cost))
+            })
+            .collect();
+        table("label change over 500 rows (ButtonColumn)", &columns);
+    }
+
+    /// The filter of 3 000 keyed rows.
+    #[test]
+    fn e3_filter() {
+        let columns: Vec<(&'static str, Keys)> = DEPTHS
+            .iter()
+            .map(|&(name, depth)| {
+                let even = SharedSignal::new(false);
+                let view = FilteredRows {
+                    even_only: even.clone(),
+                    memo: false,
+                };
+                let (report, cost) = at_depth!(depth, view, |t| {
+                    t.pump();
+                    let cost = t.measure(|t| {
+                        even.set(true);
+                        t.pump();
+                    });
+                    (t.frame().report().clone(), cost)
+                });
+                (name, keys(&report, &cost))
+            })
+            .collect();
+        table("filter 3000 keyed rows (FilteredRows)", &columns);
+    }
+}

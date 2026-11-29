@@ -122,8 +122,14 @@ impl Journal {
         if self.steps.len() == JOURNAL_KEPT {
             self.steps.pop_front();
         }
-        self.steps
-            .push_back((self.next, format!("{} `{verb}` at {caller}", self.next)));
+        self.steps.push_back((
+            self.next,
+            if *E2_NO_JOURNAL.get_or_init(|| std::env::var_os("E2_NO_JOURNAL").is_some()) {
+                String::new()
+            } else {
+                format!("{} `{verb}` at {caller}", self.next)
+            },
+        ));
         Step {
             number: self.next,
             verb,
@@ -1193,3 +1199,4 @@ mod tests {
         t.finish();
     }
 }
+static E2_NO_JOURNAL: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); // E2 THROWAWAY
