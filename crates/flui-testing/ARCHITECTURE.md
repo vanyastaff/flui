@@ -112,7 +112,8 @@ Its frame driver is `HeadlessHost`, which pumps a
   notices and a surface that shows nothing. A runner contains and logs a
   panicking session-end subscriber; the host contains it the same way, so
   every step still runs, and then raises it, as it raises a dropped frame.
-- **A scale change has one runtime entry.** `HeadlessHost::set_scale_factor`
+- **A scale change has one runtime entry.** A window's opening scale is no change: the
+  runtime and the surface are built at it. `HeadlessHost::set_scale_factor`
   updates its native-window stand-in and surface dimensions through
   `UiRuntime::apply_window_observation` with a `Metrics` observation, the
   runner's path, so a recording holds the change as a row
@@ -267,6 +268,18 @@ Its frame driver is `HeadlessHost`, which pumps a
   subtree in the pipeline, not through `inspect.render`, so no inspection
   cut bounds it
   (`draw_commands_read_the_elements_painting_and_leave_a_siblings_out`).
+- **A scenario's window is its `WindowSpec`, and the harness wraps nothing.**
+  `scenario::WindowSpec` is the window's logical size, scale, platform convention and safe area;
+  a `TestWindow` holds one and nothing else names them. `TestWindow::headless` is the one place
+  a host window is built from a `TestWindow`, for both testers: it opens at the spec's scale
+  (`HeadlessWindow::with_scale_factor`, the runtime and the surface built at it, no change
+  reported) with the safe area as its insets
+  (`a_view_reads_the_window_its_spec_names`, `the_agent_places_the_window_its_spec_names`,
+  `a_window_opened_at_a_scale_presents_at_it_from_its_first_frame`). The root gets the
+  window's tight constraints; a test that needs others writes `fixture::Constrain` around its
+  view, which gives the child exactly the constraints it names, past the window's included
+  (`a_child_under_constrain_is_laid_out_under_the_constraints_it_names`). A device's window is
+  not compared with a spec yet ([gaps](../../docs/gaps.md#accepted-adr-sections-not-built-yet)).
 - **One count of a frame's work.** `HeadlessHost::pump_reported`
   (`src/host/frame_report.rs`) is the frame the widget harness's
   `pump_report` and the scenario tester's `pump` both run, so a scenario

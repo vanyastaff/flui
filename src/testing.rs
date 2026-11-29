@@ -12,6 +12,9 @@
 //! builds multi-pointer, keyed and timed input that `Tester::perform` sends, and [`frame`]
 //! reads the presented frame in process, through types: a render object's
 //! geometry or field, the draw commands under an element, the layer outline.
+//! A `scenario::WindowSpec` fixes the window a test mounts in, and a
+//! [`fixture::Constrain`] written around a view lays it out under constraints
+//! other than the window's.
 //!
 //! ```
 //! use flui::prelude::*;

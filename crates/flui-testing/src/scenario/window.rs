@@ -26,6 +26,10 @@ const THREE: DevicePixelRatio = match DevicePixelRatio::try_new(3.0) {
 /// A headless tester builds its window to it. A preset is a device's documented screen; a test
 /// that needs a notch or a platform's conventions says so with [`safe_area`](Self::safe_area)
 /// and [`platform`](Self::platform), which no preset sets.
+///
+/// The counterpart in Flutter 3.50.1 is what a `flutter_test` author sets on `tester.view`
+/// (`physicalSize`, `devicePixelRatio`, `viewPadding`) and `debugDefaultTargetPlatformOverride`;
+/// here the window is fixed before the mount, so no frame runs at another size or scale.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WindowSpec {
     width: u32,
