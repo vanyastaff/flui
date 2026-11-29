@@ -50,6 +50,8 @@ macro_rules! __generic_render_view_element {
         where
             C: ::flui_view::ViewSeq + ::core::clone::Clone + 'static,
         {
+            ::flui_view::__adopt_element!(::flui_view::element::RenderElement<Self>);
+
             fn create_element(self: std::rc::Rc<Self>) -> ::flui_view::element::ElementKind {
                 ::flui_view::element::ElementKind::render_variable(self)
             }
@@ -60,6 +62,8 @@ macro_rules! __generic_render_view_element {
         where
             C: ::flui_view::ViewSeq + ::core::clone::Clone + 'static,
         {
+            ::flui_view::__adopt_element!(::flui_view::element::RenderElement<Self>);
+
             fn create_element(self: std::rc::Rc<Self>) -> ::flui_view::element::ElementKind {
                 ::flui_view::element::ElementKind::render_variable(self)
             }

@@ -182,6 +182,8 @@ where
     T: 'static,
     E: 'static,
 {
+    crate::__adopt_element!(crate::element::StatefulElement<Self>);
+
     fn create_element(self: std::rc::Rc<Self>) -> crate::element::ElementKind {
         crate::element::ElementKind::stateful(self)
     }

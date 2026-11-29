@@ -29,6 +29,19 @@ impl StatelessView for Label {
     }
 }
 
+/// A generic view type, which no exported adopter serves: its parent's view adopts its element.
+#[derive(Clone, StatelessView)]
+struct Tagged<T: Clone + 'static> {
+    #[expect(dead_code, reason = "the type argument is what the row reads")]
+    tag: T,
+}
+
+impl<T: Clone + 'static> StatelessView for Tagged<T> {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        Leaf
+    }
+}
+
 #[derive(Clone, StatefulView)]
 struct Counter {
     start: u32,
@@ -224,8 +237,14 @@ fn address(element: &ElementKind) -> *const () {
 #[test]
 fn each_way_to_implement_view_adopts_its_own_element() {
     let child = || Leaf.boxed();
-    let rows: [(&str, Rc<dyn View>, bool); 9] = [
+    let rows: [(&str, Rc<dyn View>, bool); 11] = [
         ("derive(StatelessView)", Rc::new(Label), true),
+        (
+            "derive(StatelessView) of a generic type",
+            Rc::new(Tagged { tag: 3_u8 }),
+            true,
+        ),
+        ("a BoxedView, as its view", Rc::new(Label.boxed()), true),
         ("derive(StatefulView)", Rc::new(Counter { start: 0 }), true),
         (
             "impl_inherited_view!",

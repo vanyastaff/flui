@@ -92,6 +92,7 @@ Proposed option: 3.
   the loader cannot map is reported to the tool, which applies a process restart, and the hook
   reports `Unchanged`.
 
+§2. **The tree adopts its elements into the image of its version.** One primitive in
 `flui_view::reload`, compiled only under `cfg(flui_dev_reload)`, which the tool passes to every
 crate its own build compiles for the target (ADR-0096 §3) and to no other, or with `flui-view`'s
 `testing` feature, whose tests adopt within one image. The cfg is evaluated in `flui-view` alone: the
@@ -105,7 +106,7 @@ pub fn adopt<E: Adoptable>(element: ElementKind) -> Adoption;
 
 /// The element types the derives and the `impl_*_view!` macros mount, each with the `ElementKind`
 /// variant its family is stored in. Sealed.
-pub trait Adoptable: ElementBase + Sized { /* fn into_kind(self: Box<Self>) -> ElementKind */ }
+pub trait Adoptable: ElementBase + Sized + Sealed { /* fn into_kind(self: Box<Self>) -> ElementKind */ }
 
 #[non_exhaustive]
 pub enum Adoption {
@@ -200,7 +201,9 @@ fails. A version the hook
 reports before the restart runs replaces the target, not the reason.
 
 A hand-written `View` that takes neither a derive nor a macro keeps the default: its elements
-stay behind and the report names the type.
+stay behind and the report names the type. A framework crate's generic view that mounts a
+family's element writes the `adopt_element` the macros write, since that element is compiled
+in the image of its type arguments, and `BoxedView` adopts as the view it boxes.
 
 §3. **What guards the adopted memory**, in order:
 

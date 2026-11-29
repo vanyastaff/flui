@@ -38,16 +38,6 @@ pub enum Adoption {
     Refused(ElementKind),
 }
 
-impl Adoption {
-    /// The element, adopted or handed back.
-    #[must_use]
-    pub fn into_element(self) -> ElementKind {
-        match self {
-            Self::Adopted(element) | Self::NotThis(element) | Self::Refused(element) => element,
-        }
-    }
-}
-
 /// An element type [`adopt`] can move: one the derives and the `impl_*_view!` macros mount, each
 /// with the [`ElementKind`] variant its family is stored in.
 pub trait Adoptable: ElementBase + Sized + sealed::Sealed {

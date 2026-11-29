@@ -737,6 +737,14 @@ without the cfg, so only this crate evaluates it. Pinned by
 `an_adopted_element_keeps_its_state_and_its_allocation` and
 `an_element_of_another_type_is_handed_back` (`tests/reload.rs`).
 
+A view written by hand keeps the default. A framework crate's generic view that mounts a
+family's element (`Memo`, `FutureBuilder`, `FormField`, `Router`) writes `__adopt_element!`
+itself, since its element is compiled in the image of its type arguments, and `BoxedView`
+adopts as the view it boxes. An element type of this crate's own (`LayoutBuilderElement`, the
+root, an error view's) is in the development dylib, never in an image, so it is never behind;
+`SliverAdaptorElement<R>` over an application's `R` has no `Adoptable` impl and stays behind
+until a restart.
+
 ### The development-reload hook lives here, not in the runtime
 
 `dev_reload::DevReloadHook` ([ADR-0311](../../docs/adr/ADR-0311-development-reload-is-a-hook-the-application-installs.md))
