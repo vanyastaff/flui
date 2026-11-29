@@ -138,13 +138,6 @@ impl DevReload {
 
 /// A restart the loop owes (ADR-0393 §4): its target, and why a reassemble raised to it
 /// (ADR-0394 §2). One value, taken whole, so a reason never outlives the restart it belongs to.
-#[cfg_attr(
-    any(target_arch = "wasm32", target_os = "android"),
-    expect(
-        dead_code,
-        reason = "only the desktop and iOS runners poll the hook for ui_runtimes"
-    )
-)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DueRestart {
     /// The version the restart composes the application from.
