@@ -165,3 +165,28 @@ fn each_manifest_maps_an_image_whose_code_its_build_owner_tells_apart() {
         "a restart runs the entry of the image mapped last"
     );
 }
+
+/// A launcher runs the first image's entry before the loop attaches the hook: the entry maps the
+/// image the manifest names, and the attach finds it mapped and reports it at the first poll.
+#[test]
+fn a_launchers_entry_maps_the_first_image_before_the_attach() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let first = image(directory.path(), "image_launched");
+    let manifest = directory.path().join("image.json");
+    stage(&manifest, &first, 1);
+    let mut hook = ImageReloadHook::new(&manifest);
+
+    hook.run_entry();
+    assert!(
+        directory.path().join("image_launched.ran").exists(),
+        "the entry of the image the manifest names runs"
+    );
+    assert_eq!(hook.loaded_version(), Some(version(1)));
+    hook.attach(ReloadWake::new(|| {}));
+    assert_eq!(
+        hook.poll(),
+        ReloadEvent::Loaded(version(1)),
+        "the first poll reports the image the application was composed from"
+    );
+    assert_eq!(hook.poll(), ReloadEvent::Unchanged, "and maps it once");
+}

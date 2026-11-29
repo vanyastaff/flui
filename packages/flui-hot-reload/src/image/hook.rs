@@ -29,7 +29,8 @@ use crate::{BuildManifest, dynlib, timing};
 ///   cannot be mapped is logged, tried again after a second, and reported as
 ///   [`ReloadEvent::Unchanged`]: the tool, which hears no outcome for its version, restarts the
 ///   process with it (ADR-0394 §1).
-/// - At a restart, [`DevReloadHook::run_entry`] runs the entry of the image mapped last.
+/// - At a restart, [`DevReloadHook::run_entry`] runs the entry of the image mapped last; run
+///   before any attach, by a launcher, it maps the image the manifest names first.
 /// - [`DevReloadHook::image_code`] lends the image built as a version, whose adopter table and
 ///   code ranges the build owner adopts elements by.
 ///
@@ -199,6 +200,11 @@ impl DevReloadHook for ImageReloadHook {
     }
 
     fn run_entry(&mut self) {
+        // A launcher runs the first image's entry before the loop attaches the hook, so the image
+        // its manifest names is mapped here; the attach then finds it mapped.
+        if self.images.is_empty() {
+            let _first = self.refresh();
+        }
         // The hand-over that runs this contains a panic of the entry, which is the image's code;
         // the image stays mapped, so its payload does too.
         if let Some(image) = self.images.last() {

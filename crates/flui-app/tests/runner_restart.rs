@@ -1029,6 +1029,44 @@ fn a_failed_install_into_the_kept_window_fails_the_restart() {
     run.join().expect("the run ends");
 }
 
+/// ADR-0394 §1: a development launcher runs the first image's entry through
+/// the hand-over and starts the loop with what it hands over, the loader
+/// installed as the loop's reload hook, which then restarts as at any start.
+fn a_launch_composes_the_first_images_application_and_installs_its_hook() {
+    let (first, later) = (Lives::new(), Lives::new());
+    let hook = ScriptedReload::new();
+    hook.entry(runs(note(&first)));
+    let run = HeadlessRun::launch(hook.clone()).expect("the entry hands its application over");
+    run.run_owner_turn();
+    assert_eq!(first.created(), 1, "the handed application is composed");
+    hook.load(version(1, 1));
+    turns(&run);
+    let reports = hook.take_outcomes();
+    assert!(
+        !reports.is_empty()
+            && reports
+                .iter()
+                .all(|report| *report == ScriptedOutcome::Reassembled(version(1, 1))),
+        "the loop polls the hook the launch installed: {reports:?}"
+    );
+    hook.entry(runs(note(&later)));
+    hook.load(version(2, 2));
+    turns(&run);
+    assert_eq!(hook.take_outcomes(), [restarted(version(2, 2))]);
+    assert_eq!((first.disposed(), later.created()), (1, 1));
+    run.join().expect("the run ends");
+}
+
+/// ADR-0394 §1: a launch whose entry hands nothing over starts nothing.
+fn a_launch_whose_entry_hands_nothing_over_is_refused() {
+    let hook = ScriptedReload::new();
+    hook.entry(|| {});
+    assert!(matches!(
+        HeadlessRun::launch(hook),
+        Err(LaunchError::NoApplication)
+    ));
+}
+
 /// What `#[flui::main]` writes for this test binary's image (ADR-0394 §2):
 /// its entry runs [`image_entry`], whose root counts its states in
 /// [`IMAGE_LIVES`].
@@ -1098,6 +1136,14 @@ fn runner_restart() {
     crate::run_table(
         "runner_restart",
         &[
+            (
+                "a_launch_composes_the_first_images_application_and_installs_its_hook",
+                a_launch_composes_the_first_images_application_and_installs_its_hook,
+            ),
+            (
+                "a_launch_whose_entry_hands_nothing_over_is_refused",
+                a_launch_whose_entry_hands_nothing_over_is_refused,
+            ),
             (
                 "a_restart_runs_the_entry_the_image_exports",
                 a_restart_runs_the_entry_the_image_exports,

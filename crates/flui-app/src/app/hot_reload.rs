@@ -64,6 +64,11 @@ use flui_foundation::panic::FirstPanic;
     not(target_arch = "wasm32")
 ))]
 pub(crate) mod hand_over;
+#[cfg(all(
+    any(flui_dev_reload, feature = "testing"),
+    any(target_os = "linux", target_os = "macos", windows)
+))]
+pub(crate) mod launcher;
 // Only the desktop and iOS runners poll the hook, so the record is read
 // nowhere else.
 #[cfg_attr(

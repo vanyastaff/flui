@@ -272,3 +272,21 @@ macro_rules! __image_exports {
 }
 
 pub use crate::__image_exports as image_exports;
+
+/// The `main` of a development launcher (ADR-0394 §1): run the entry of the
+/// first image `hook` loaded through a restart's hand-over, and run the
+/// application it hands over with `hook` as its reload hook, which loads each
+/// later image.
+///
+/// # Errors
+///
+/// As [`Application::run`](crate::Application::run), and
+/// [`LaunchError::NoApplication`](crate::LaunchError::NoApplication) when the
+/// entry hands no application over.
+#[cfg(all(
+    any(flui_dev_reload, feature = "testing"),
+    any(target_os = "linux", target_os = "macos", windows)
+))]
+pub fn launch(hook: impl flui_view::dev_reload::DevReloadHook) -> Result<(), crate::LaunchError> {
+    crate::app::runner::run_application(crate::app::hot_reload::launcher::first_run(hook)?)
+}

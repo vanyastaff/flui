@@ -24,6 +24,12 @@
   image's adopter table (`flui_app::__entry::image_exports!`, ADR-0394 §1). A build with neither
   writes nothing. Under them, a crate that forbids `unsafe_code` refuses the attribute's
   `#[allow(unsafe_code)]`, as it refuses a view derive's.
+- **`flui-app`**: `flui_app::__entry::launch(hook)`, under the same cfg, is the `main` of a
+  development launcher (ADR-0394 §1): it runs the first image's entry through the hand-over a
+  restart opens and runs the application it hands over with `hook` as its reload hook. An entry
+  that hands nothing over is the new `LaunchError::NoApplication`. `flui_app::testing::HeadlessRun::launch`
+  does the same on the headless platform. **`flui-hot-reload`**: `ImageReloadHook::run_entry`
+  called before the hook is attached maps the image its manifest names first.
 
 - **`flui-cli`**: `flui run` warns once for each `static` item, and each `static` a
   `thread_local!` or `lazy_static!` declares, in the worker crate of a hot-reload project: each
