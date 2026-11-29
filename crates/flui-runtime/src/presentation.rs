@@ -1109,7 +1109,7 @@ impl PresentationState {
     #[cfg(feature = "hot-reload")]
     pub(crate) fn reassemble(
         &self,
-        image: Option<&dyn flui_view::dev_reload::ImageCode>,
+        image: flui_view::dev_reload::ReassembleImage,
     ) -> flui_view::dev_reload::Adoptions {
         self.renew_scene();
         let adoptions = self.widgets.perform_reassemble(image);
@@ -1121,6 +1121,13 @@ impl PresentationState {
             "hot reload reassembled element and render trees"
         );
         adoptions
+    }
+
+    /// What this presentation's tree did since its last reassemble with the elements an update or
+    /// a mount found behind (ADR-0394 §2), taken.
+    #[cfg(feature = "hot-reload")]
+    pub(crate) fn take_adoptions(&self) -> flui_view::dev_reload::Adoptions {
+        self.widgets.take_adoptions()
     }
 
     pub(crate) fn interaction_dispatch(&self) -> Option<&InteractionDispatchHandle> {

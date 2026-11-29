@@ -2,6 +2,7 @@
 //! element runs, and the adopter an image exports for a view type.
 
 use std::fmt;
+use std::rc::Rc;
 
 /// An address inside the code that implements an element, as the element answers it.
 ///
@@ -61,7 +62,8 @@ impl fmt::Debug for Adopter {
 }
 
 /// What a loader lends the build owner of one UI runtime, for the image of that runtime's
-/// version (ADR-0394 §2), which the loop asks for at a reassemble of that runtime to the version.
+/// version (ADR-0394 §2), which the loop asks for at a reassemble of that runtime to the version
+/// and the runtime's build owner keeps until the next one.
 pub trait ImageCode {
     /// Whether an element whose code is at `code` runs the code of this image's version: `true`
     /// for an address in this image, and for one in no image the loader mapped (the development
@@ -119,5 +121,30 @@ impl Adoptions {
         if self.refused.is_none() {
             self.refused = other.refused;
         }
+    }
+}
+
+/// The image a reassemble adopts into (ADR-0394 §2).
+#[derive(Clone)]
+#[non_exhaustive]
+pub enum ReassembleImage {
+    /// The one the build owner kept from its last reassemble to a version: for a rebuild the
+    /// loaded code asked for, or one the UI runtime ran on its own command.
+    Kept,
+    /// The code of the image of the version the reassemble is to, as the reload hook lent it,
+    /// which the build owner keeps from now on.
+    Lent(Rc<dyn ImageCode>),
+    /// A reassemble to a version the hook lent no image for: nothing is adopted, and the build
+    /// owner keeps no image, since the one it kept is an earlier version's.
+    Without,
+}
+
+impl fmt::Debug for ReassembleImage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Kept => "Kept",
+            Self::Lent(_) => "Lent(..)",
+            Self::Without => "Without",
+        })
     }
 }

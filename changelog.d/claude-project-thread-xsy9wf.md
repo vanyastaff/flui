@@ -97,6 +97,21 @@
 
 ### Changed
 
+- **`flui-view`**: the build owner keeps the `ImageCode` a reassemble to a version was lent until
+  the next one, and adopts into it each element an update or a `GlobalKey` retake finds behind,
+  by the new view when that view is the image's (`View::code_address`) and else by its type, and
+  each element a mount finds behind, by its type. An element whose adopt is refused is not
+  updated, so it keeps running the code its memory matches until the restart.
+  `BuildOwner::reassemble`, `WidgetsBinding::perform_reassemble` and
+  `UiRuntime::perform_reassemble_entered` take the image as the new
+  `dev_reload::ReassembleImage`: `Lent` with the image of the version, `Without` for a version
+  the hook lent none for (the owner then keeps none), or `Kept` for a rebuild without a version.
+  `BuildOwner::take_adoptions`, `WidgetsBinding::take_adoptions` and
+  `UiRuntime::take_adoptions_entered` drain what the tree found since the reassemble, and
+  `WidgetsBinding::keep_image_of` gives a presentation installed later the image the others keep.
+  **`flui-app`**: a refusal found after the loop's reassemble raises to a restart at the next
+  frame boundary (ADR-0394 §2).
+
 - **`flui-view`**: `ReloadOutcome::Reassembled` names the view types still behind (`behind`), and
   `ReloadOutcome::Restarted` why a reassemble raised to it (`raised: Option<RaiseReason>`, new
   `dev_reload::RaiseReason::ElementRefused`); `ReloadOutcome::reassembled` and
@@ -108,7 +123,7 @@
   (`dev_reload::ImageCode`, with `CodeAddress` and `Adopter`), and a reassemble adopts into it
   each element an earlier image built, by its view type, before it marks the tree:
   `WidgetsBinding::perform_reassemble`, `BuildOwner::reassemble` and
-  `UiRuntime::perform_reassemble_entered` now take that `ImageCode` (`None` adopts nothing) and
+  `UiRuntime::perform_reassemble_entered` now take that image and
   return the view types left behind (`Adoptions`), which the hot-reload loop logs (ADR-0394 §2).
 
 - **`flui-cli`**: a project `flui create` writes declares no `cdylib`: the library is an rlib, and

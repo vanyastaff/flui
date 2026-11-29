@@ -126,7 +126,7 @@ pub(crate) fn clean_binding_frames_report_no_builds() {
         assert_no_builds(binding.with_build_owner(BuildOwner::last_frame_build_report));
     }
 
-    let _adoptions = binding.perform_reassemble(None);
+    let _adoptions = binding.perform_reassemble(flui_view::dev_reload::ReassembleImage::Kept);
     binding.draw_frame();
     let rebuilt = binding.with_build_owner(BuildOwner::last_frame_build_report);
     assert!(rebuilt.elements_built > 0, "{rebuilt:?}");

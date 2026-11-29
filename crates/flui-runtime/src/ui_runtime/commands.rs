@@ -622,8 +622,9 @@ impl UiRuntime {
                         clippy::disallowed_methods,
                         reason = "ADR-0287: a failed hot reload keeps redraw demand and the tail live"
                     )]
-                    let outcome =
-                        catch_unwind(AssertUnwindSafe(|| self.reassemble_presentations(None)));
+                    let outcome = catch_unwind(AssertUnwindSafe(|| {
+                        self.reassemble_presentations(flui_view::dev_reload::ReassembleImage::Kept)
+                    }));
                     match outcome {
                         Ok(adoptions) => {
                             if adoptions.is_some() {

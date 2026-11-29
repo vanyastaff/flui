@@ -558,16 +558,26 @@ impl RuntimeReload {
                 "hot reload: reassembling"
             );
             // The code of the image of this version, which the hook lends as a handle of its
-            // own, so no user code runs while the hook is lent (ADR-0394 §2).
-            let image = version.and_then(|version| {
-                match reload.lend("image_code", |hook| hook.image_code(version)) {
-                    Lent::Returned(image) => image,
-                    Lent::Absent | Lent::Panicked => None,
-                }
-            });
+            // own, so no user code runs while the hook is lent (ADR-0394 §2). A reassemble the
+            // loop runs without a version (a rebuild the loaded code asked for) keeps the image
+            // the owners kept; one to a version the hook lends no image for keeps none.
+            let image = match version {
+                None => flui_view::dev_reload::ReassembleImage::Kept,
+                Some(version) => match reload.lend("image_code", |hook| hook.image_code(version)) {
+                    Lent::Returned(Some(image)) => {
+                        flui_view::dev_reload::ReassembleImage::Lent(image)
+                    }
+                    Lent::Returned(None) | Lent::Absent | Lent::Panicked => {
+                        flui_view::dev_reload::ReassembleImage::Without
+                    }
+                },
+            };
             let adoptions = ui_runtime
-                .perform_reassemble_entered(image.as_deref())
+                .perform_reassemble_entered(image)
                 .unwrap_or_default();
+            // The loop answers this reassemble's adoptions here, so the owners' copy of them is
+            // not answered again at the next boundary.
+            let _ = ui_runtime.take_adoptions_entered();
             if let Some(view) = adoptions.refused() {
                 Self::raise(reload, version, view);
             }
@@ -579,6 +589,13 @@ impl RuntimeReload {
             }
             if let Some(version) = version {
                 reload.report(&ReloadOutcome::reassembled(version, id, adoptions.behind()));
+            }
+        } else {
+            // An element an update or a mount found behind since and could not adopt raises as
+            // one the reassemble refused does; the view types still behind are the next
+            // reassemble's to name, which adopts the whole tree again (ADR-0394 §2).
+            if let Some(view) = ui_runtime.take_adoptions_entered().refused() {
+                Self::raise(reload, None, view);
             }
         }
     }

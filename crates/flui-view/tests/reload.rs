@@ -11,7 +11,7 @@ use flui_rendering::RenderUpdateImpact;
 use flui_rendering::parent_data::BoxParentData;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::__runtime::{BuildOwner, ElementTree};
-use flui_view::dev_reload::{Adopter, CodeAddress, ImageCode};
+use flui_view::dev_reload::{Adopter, CodeAddress, ImageCode, ReassembleImage};
 use flui_view::element::{ElementKind, StatefulBehavior, StatefulElement, StatelessElement};
 use flui_view::prelude::*;
 use flui_view::reload::{Adoption, adopt};
@@ -62,6 +62,15 @@ impl ViewState<Counter> for CounterState {
     fn build(&self, _view: &Counter, _ctx: &dyn BuildContext) -> impl IntoView {
         Label
     }
+
+    fn did_update_view(&mut self, _old_view: &Counter, _new_view: &Counter) {
+        COUNTER_UPDATES.set(COUNTER_UPDATES.get() + 1);
+    }
+}
+
+thread_local! {
+    /// How many times a `Counter`'s state saw its view updated on this test's thread.
+    static COUNTER_UPDATES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[derive(Clone)]
@@ -417,7 +426,7 @@ fn a_reassemble_adopts_each_element_behind_by_its_type() {
         .map(|(_, node)| std::ptr::from_ref::<dyn ElementBase>(node.element()).cast::<()>())
         .collect::<Vec<*const ()>>();
 
-    let adoptions = owner.reassemble(&mut tree, Some(&image));
+    let adoptions = owner.reassemble(&mut tree, ReassembleImage::Lent(Rc::new(image)));
 
     let mut behind = adoptions.behind().to_vec();
     behind.sort_unstable();
@@ -446,9 +455,178 @@ fn a_reassemble_adopts_each_element_behind_by_its_type() {
         owner.dirty_count() >= 4,
         "then every element is marked for the build"
     );
+    let mut again = owner
+        .reassemble(&mut tree, ReassembleImage::Kept)
+        .behind()
+        .to_vec();
+    again.sort_unstable();
     assert_eq!(
-        owner.reassemble(&mut tree, None).behind(),
-        &[] as &[&str],
-        "without an image nothing is behind"
+        again, expected,
+        "a reassemble that keeps the image adopts into the one the owner kept"
     );
+    assert!(
+        owner
+            .reassemble(&mut tree, ReassembleImage::Without)
+            .behind()
+            .is_empty(),
+        "a reassemble to a version with no image adopts nothing"
+    );
+    assert!(
+        owner
+            .reassemble(&mut tree, ReassembleImage::Kept)
+            .behind()
+            .is_empty(),
+        "and the owner keeps no earlier version's image after it"
+    );
+}
+
+/// A loader's answer that treats the code at `behind` as an earlier image's and exports no
+/// adopter, so an element behind is adopted only by the view of the current image that updates
+/// it.
+struct NoAdopters {
+    behind: Vec<CodeAddress>,
+}
+
+impl ImageCode for NoAdopters {
+    fn is_current(&self, code: CodeAddress) -> bool {
+        !self.behind.contains(&code)
+    }
+
+    fn adopter(&self, _view: &'static str) -> Option<Adopter> {
+        None
+    }
+}
+
+/// After the reassemble the owner keeps the image: an element an update finds behind is adopted
+/// by the parent's view when that view is the current image's, and stays behind when the view
+/// is an earlier image's too; an element a mount finds behind is adopted by its type, here by
+/// no adopter, so it stays behind.
+#[test]
+fn an_element_found_behind_after_the_pass_is_adopted_by_its_parents_view() {
+    let names = [
+        std::any::type_name::<Pass>(),
+        std::any::type_name::<Counter>(),
+        std::any::type_name::<Label>(),
+        std::any::type_name::<Leaf>(),
+    ];
+    for earlier_views in [false, true] {
+        let mut tree = ElementTree::new();
+        let mut owner = BuildOwner::new();
+        let root = tree.mount_root(
+            &Pass {
+                child: Counter { start: 0 }.boxed(),
+            }
+            .boxed(),
+            &mut owner.element_owner_mut(),
+        );
+        owner.schedule_build_for(root, 0, RebuildReason::InitialMount);
+        owner.build_scope(&mut tree);
+        let mut behind: Vec<CodeAddress> = tree
+            .iter_nodes()
+            .map(|(_, node)| node.element().code_address())
+            .collect();
+        if earlier_views {
+            behind.extend([View::code_address(&Label), View::code_address(&Leaf)]);
+        }
+        let pass = owner.reassemble(
+            &mut tree,
+            ReassembleImage::Lent(Rc::new(NoAdopters { behind })),
+        );
+        let mut found = pass.behind().to_vec();
+        found.sort_unstable();
+        let mut all = names.to_vec();
+        all.sort_unstable();
+        assert_eq!(found, all, "no adopter adopts in the pass");
+        assert_eq!(
+            owner.take_adoptions(),
+            pass,
+            "the owner's copy of the reassemble is the pass's"
+        );
+
+        owner.build_scope(&mut tree);
+        let mut after = owner.take_adoptions().behind().to_vec();
+        after.sort_unstable();
+        let expected: &[&str] = if earlier_views {
+            &[names[2], names[3]]
+        } else {
+            &[]
+        };
+        let mut expected = expected.to_vec();
+        expected.sort_unstable();
+        assert_eq!(
+            after, expected,
+            "each element its parent updated is adopted by the parent's view, unless that view \
+             is an earlier image's (earlier views: {earlier_views})"
+        );
+    }
+
+    let mut tree = ElementTree::new();
+    let mut owner = BuildOwner::new();
+    let root = tree.mount_root(&Leaf.boxed(), &mut owner.element_owner_mut());
+    let behind = vec![
+        tree.get(root)
+            .expect("the root is mounted")
+            .element()
+            .code_address(),
+    ];
+    let _ = owner.reassemble(
+        &mut tree,
+        ReassembleImage::Lent(Rc::new(NoAdopters { behind })),
+    );
+    let _ = owner.take_adoptions();
+    let _child = tree.insert(&Leaf.boxed(), root, 0, &mut owner.element_owner_mut());
+    assert_eq!(
+        owner.take_adoptions().behind(),
+        [names[3]],
+        "a mounted element behind is offered to its type's adopter"
+    );
+}
+
+/// An element an update finds behind whose view is an earlier image's and whose adopter refuses
+/// it is not updated: it keeps the view its memory matches until the restart, and the refusal is
+/// named. With the view of the current image the same element is adopted by it and updated.
+#[test]
+fn an_element_refused_at_an_update_is_not_updated() {
+    for view_is_current in [false, true] {
+        let mut tree = ElementTree::new();
+        let mut owner = BuildOwner::new();
+        let root = tree.mount_root(
+            &Counter { start: 0 }.boxed(),
+            &mut owner.element_owner_mut(),
+        );
+        owner.schedule_build_for(root, 0, RebuildReason::InitialMount);
+        owner.build_scope(&mut tree);
+        let element = tree.get(root).expect("the root is mounted").element();
+        let mut behind = vec![element.code_address()];
+        if !view_is_current {
+            behind.push(View::code_address(&Counter { start: 0 }));
+        }
+        let pass = owner.reassemble(
+            &mut tree,
+            ReassembleImage::Lent(Rc::new(EarlierImage { behind })),
+        );
+        assert_eq!(pass.refused(), Some(std::any::type_name::<Counter>()));
+        let _ = owner.take_adoptions();
+        owner.build_scope(&mut tree);
+        COUNTER_UPDATES.set(0);
+
+        tree.update(
+            root,
+            &Counter { start: 7 }.boxed(),
+            &mut owner.element_owner_mut(),
+        );
+
+        let after = owner.take_adoptions();
+        if view_is_current {
+            assert_eq!(
+                COUNTER_UPDATES.get(),
+                1,
+                "adopted by its view, then updated"
+            );
+            assert_eq!(after.refused(), None);
+        } else {
+            assert_eq!(COUNTER_UPDATES.get(), 0, "a refused element is not updated");
+            assert_eq!(after.refused(), Some(std::any::type_name::<Counter>()));
+        }
+    }
 }

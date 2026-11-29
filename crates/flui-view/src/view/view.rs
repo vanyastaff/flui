@@ -115,6 +115,14 @@ pub trait View: Any + 'static {
         crate::reload::Adoption::NotThis(element)
     }
 
+    /// An address inside the code monomorphized for this view type, in the image that compiled
+    /// it (ADR-0394 §2): whether the view adopts into the current image is whether that image's
+    /// code this is.
+    #[cfg(any(flui_dev_reload, feature = "testing"))]
+    fn code_address(&self) -> crate::dev_reload::CodeAddress {
+        crate::dev_reload::CodeAddress::of::<Self>()
+    }
+
     /// Get the type ID of this View for runtime type checking.
     ///
     /// Used by the framework to determine if two Views are of the same type.

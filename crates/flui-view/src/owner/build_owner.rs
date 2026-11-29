@@ -333,6 +333,9 @@ pub struct BuildOwner {
     /// this holds. `true` until a runtime says otherwise, so a tree mounted
     /// outside one is treated as collected.
     pub(crate) collects_semantics: bool,
+    /// The image a development build adopts into between reassembles (ADR-0394 §2).
+    #[cfg(any(flui_dev_reload, feature = "testing"))]
+    pub(crate) kept_image: super::KeptImage,
     pub(crate) hit_test_handle: Option<flui_interaction::pointer::HitTestHandle>,
 
     /// This owner's identity for [`GlobalKeyScope`] claim tagging (ADR-0043).
@@ -438,6 +441,8 @@ impl BuildOwner {
             flush_registry: None,
             interaction_dispatch: None,
             collects_semantics: true,
+            #[cfg(any(flui_dev_reload, feature = "testing"))]
+            kept_image: super::KeptImage::default(),
             hit_test_handle: None,
             owner_tag,
             global_key_scope: None,
@@ -532,6 +537,8 @@ impl BuildOwner {
             owner_tag: self.owner_tag,
             tree_observer: &mut self.tree_observer,
             recovered_panics: &mut self.recovered_panics,
+            #[cfg(any(flui_dev_reload, feature = "testing"))]
+            kept_image: &mut self.kept_image,
             build_recovered: None,
             reactive: &self.reactive,
             lifecycle_panic_handoff: &self.lifecycle_panic_handoff,
