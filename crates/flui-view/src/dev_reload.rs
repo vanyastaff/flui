@@ -167,8 +167,8 @@ pub enum ReloadOutcome<'a> {
         /// What the later application configured that the restart left as
         /// the process started it: a process restart applies it.
         unapplied: Unapplied,
-        /// Why a reassemble raised to this restart; `None` for a restart to a version of another
-        /// layout (ADR-0394 §2).
+        /// Why a reassemble raised to this restart (ADR-0394 §2); `None` when no reassemble raised
+        /// before it ran. A version of another layout loaded after a raise keeps the raise.
         raised: Option<RaiseReason>,
     },
     /// The restart did not compose an application; the host has none until a later version

@@ -113,13 +113,10 @@ struct Slot {
     /// Whether the log said once that a host whose executor turns on a raster
     /// thread asks the hook for no scene frame.
     unlent_noted: bool,
-    /// A version of another layout the loop is to restart to, from the poll
-    /// that reported it until the owner turn after its frame (ADR-0393 §4).
-    restart_due: Option<flui_view::dev_reload::CodeVersion>,
-    /// The owed raise (ADR-0394 §2): why a reassemble raised to the restart that is due, from
-    /// the reassemble until that restart runs, succeeded or failed. Its target is the newest
-    /// version loaded when it runs.
-    raise_owed: Option<flui_view::dev_reload::RaiseReason>,
+    /// The restart the loop owes, from the poll that found a version of another layout, or the
+    /// reassemble that raised (ADR-0394 §2), until the owner turn after its frame takes it
+    /// (ADR-0393 §4).
+    restart_due: Option<DueRestart>,
     /// Asks the loop for an owner turn, in which a due restart runs: set by
     /// the loop that attached the hook (`LoopReload::attach`).
     turn: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -134,9 +131,41 @@ impl DevReload {
             record: Record::default(),
             unlent_noted: false,
             restart_due: None,
-            raise_owed: None,
             turn: None,
         })))
+    }
+}
+
+/// A restart the loop owes (ADR-0393 §4): its target, and why a reassemble raised to it
+/// (ADR-0394 §2). One value, taken whole, so a reason never outlives the restart it belongs to.
+#[cfg_attr(
+    any(target_arch = "wasm32", target_os = "android"),
+    expect(
+        dead_code,
+        reason = "only the desktop and iOS runners poll the hook for ui_runtimes"
+    )
+)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DueRestart {
+    /// The version the restart composes the application from.
+    pub(crate) version: flui_view::dev_reload::CodeVersion,
+    /// Why a reassemble raised to it; `None` when only a version of another layout made it due.
+    pub(crate) raised: Option<flui_view::dev_reload::RaiseReason>,
+}
+
+#[cfg_attr(
+    any(target_arch = "wasm32", target_os = "android"),
+    expect(
+        dead_code,
+        reason = "only the desktop and iOS runners poll the hook for ui_runtimes"
+    )
+)]
+impl Slot {
+    /// A version of another layout is due: it is the restart's target, and a raise already owed
+    /// stays its reason.
+    fn restart_to(&mut self, version: flui_view::dev_reload::CodeVersion) {
+        let raised = self.restart_due.and_then(|due| due.raised);
+        self.restart_due = Some(DueRestart { version, raised });
     }
 }
 
@@ -233,7 +262,6 @@ impl DevReload {
             slot.attached = false;
             slot.record.clear();
             slot.restart_due = None;
-            slot.raise_owed = None;
             slot.turn.take()
         };
         drop(wake);
@@ -385,7 +413,7 @@ impl WorkerReload {
         if let Lent::Returned((event, rebuild)) = polled {
             let mut slot = reload.0.lock();
             if let Some(version) = slot.record.report(event, rebuild) {
-                slot.restart_due = Some(version);
+                slot.restart_to(version);
             }
         }
     }
@@ -393,17 +421,16 @@ impl WorkerReload {
     /// The restart a poll or a raise found due, taken; `None` when none is. A raised restart
     /// runs to the newest version loaded, so a version reported after the raise replaces its
     /// target and keeps its reason.
-    pub(crate) fn take_restart_due(&self) -> Option<CodeVersion> {
+    pub(crate) fn take_restart_due(&self) -> Option<DueRestart> {
         let mut slot = self.0.as_ref()?.0.lock();
-        let due = slot.restart_due.take()?;
-        Some(if slot.raise_owed.is_some() {
-            slot.record.loaded().unwrap_or(due)
-        } else {
-            due
-        })
+        let mut due = slot.restart_due.take()?;
+        if due.raised.is_some() {
+            due.version = slot.record.loaded().unwrap_or(due.version);
+        }
+        Some(due)
     }
 
-    /// Whether a poll found a restart due that has not run yet.
+    /// Whether a poll or a raise found a restart due that has not run yet.
     pub(crate) fn restart_owed(&self) -> bool {
         self.0
             .as_ref()
@@ -430,18 +457,18 @@ impl WorkerReload {
         }
     }
 
-    /// The restart to `version` composed the application (§4 step 4): later
-    /// versions of its layout reassemble, and `unapplied` is reported.
-    pub(crate) fn restarted(&self, version: CodeVersion, unapplied: Unapplied) {
+    /// The restart `due` composed the application (§4 step 4): later versions
+    /// of its layout reassemble, and `unapplied` and its raise are reported.
+    pub(crate) fn restarted(&self, due: DueRestart, unapplied: Unapplied) {
         let Some(reload) = &self.0 else {
             return;
         };
-        let raised = {
-            let mut slot = reload.0.lock();
-            slot.record.composed_from(version.layout);
-            slot.raise_owed.take()
-        };
-        reload.report(&ReloadOutcome::restarted(version, unapplied, raised));
+        reload.0.lock().record.composed_from(due.version.layout);
+        reload.report(&ReloadOutcome::restarted(
+            due.version,
+            unapplied,
+            due.raised,
+        ));
     }
 
     /// The restart to `version` composed nothing, for `reason`: no version
@@ -450,11 +477,7 @@ impl WorkerReload {
         let Some(reload) = &self.0 else {
             return;
         };
-        {
-            let mut slot = reload.0.lock();
-            slot.record.restart_failed();
-            slot.raise_owed = None;
-        }
+        reload.0.lock().record.restart_failed();
         reload.report(&ReloadOutcome::restart_failed(version, reason));
     }
 }
@@ -486,7 +509,8 @@ impl RuntimeReload {
     /// owner turn after this frame (`WorkerReload::take_restart_due`), which
     /// the hook's wake asks for; no UI runtime reassembles to it. A host that
     /// cannot restart reports [`RestartFailure::NoApplication`], and no later
-    /// version reassembles.
+    /// version reassembles. A reassemble whose adopt is refused raises to a
+    /// restart the same way (ADR-0394 §2, [`Self::raise`]).
     pub(crate) fn poll_and_apply(&self, ui_runtime: &UiRuntime) {
         let Some(reload) = &self.reload.0 else {
             return;
@@ -510,7 +534,7 @@ impl RuntimeReload {
             let restart_owed = RESTARTS_IN_PROCESS && restart.is_some();
             let restart = restart.and_then(|version| {
                 if RESTARTS_IN_PROCESS {
-                    slot.restart_due = Some(version);
+                    slot.restart_to(version);
                     None
                 } else {
                     slot.record.restart_failed();
@@ -582,17 +606,28 @@ impl RuntimeReload {
         }
         let wake = {
             let mut slot = reload.0.lock();
-            let Some(target) = slot.restart_due.or(version).or(slot.record.loaded()) else {
+            // A restart already due keeps its target, and its reason when it has one.
+            let Some(target) = slot
+                .restart_due
+                .map(|due| due.version)
+                .or(version)
+                .or(slot.record.loaded())
+            else {
                 return;
             };
-            slot.restart_due = Some(target);
-            slot.raise_owed
-                .get_or_insert(flui_view::dev_reload::RaiseReason::element_refused(view));
+            let raised = slot
+                .restart_due
+                .and_then(|due| due.raised)
+                .unwrap_or(flui_view::dev_reload::RaiseReason::element_refused(view));
+            slot.restart_due = Some(DueRestart {
+                version: target,
+                raised: Some(raised),
+            });
             slot.turn.clone()
         };
         tracing::info!(
             view,
-            "hot reload: an element's layout changed under its type; restarting the application"
+            "hot reload: an element's layout changed under its type; the application restarts"
         );
         // The turn after this frame runs the restart; asked with no lock held.
         if let Some(wake) = wake {

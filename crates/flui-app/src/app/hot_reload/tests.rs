@@ -291,7 +291,8 @@ fn a_reassemble_asks_the_hook_for_the_code_of_its_version() {
 
 /// A reassemble whose adopt is refused raises to a restart (ADR-0394 §2): the UI runtime keeps
 /// the revision it reassembled to and reports the view types behind, the restart is due to the
-/// newest version loaded when it runs, and the restart carries the reason once.
+/// newest version loaded when it runs, and it carries its own reason, which a raise after it does
+/// not take.
 fn a_refused_adopt_raises_the_reassemble_to_a_restart() {
     let hook = Scripted::default();
     let reload = installed(&hook);
@@ -300,7 +301,7 @@ fn a_refused_adopt_raises_the_reassemble_to_a_restart() {
     frame_boundary(&handle, &ui_runtime);
     drain(&ui_runtime);
     assert_eq!(
-        reload.take_restart_due(),
+        reload.take_restart_due().map(|due| due.version),
         None,
         "an adopting image raises nothing"
     );
@@ -328,19 +329,41 @@ fn a_refused_adopt_raises_the_reassemble_to_a_restart() {
         "the UI runtime keeps the revision it reassembled to"
     );
 
-    hook.0.lock().refuse = false;
     hook.then(ReloadEvent::Loaded(version(1, 3)));
     frame_boundary(&handle, &ui_runtime);
     drain(&ui_runtime);
+    let due = reload.take_restart_due().expect("the raise is due");
     assert_eq!(
-        reload.take_restart_due(),
-        Some(version(1, 3)),
+        due.version,
+        version(1, 3),
         "a version loaded before the restart runs is its target"
     );
-    reload.restarted(version(1, 3), Unapplied::default());
+    assert!(matches!(
+        due.raised,
+        Some(flui_view::dev_reload::RaiseReason::ElementRefused { .. })
+    ));
+
+    // A raise while that restart has not reported yet is the next restart's, with its own
+    // reason; a version of another layout loaded before it runs is its target.
+    hook.then(ReloadEvent::Loaded(version(1, 4)));
+    frame_boundary(&handle, &ui_runtime);
+    hook.then(ReloadEvent::Loaded(version(2, 5)));
+    frame_boundary(&handle, &ui_runtime);
+    reload.restarted(due, Unapplied::default());
+    let next = reload.take_restart_due().expect("the second raise is due");
+    assert_eq!(next.version, version(2, 5));
+    assert!(
+        next.raised.is_some(),
+        "the layout's version keeps the raise"
+    );
+    reload.restart_failed(next.version, RestartFailure::NoApplication);
+    assert_eq!(reload.take_restart_due(), None, "each raise is taken once");
     assert_eq!(
-        hook.applied().last(),
-        Some(&Applied::Restarted(version(1, 3)))
+        hook.applied()[2..],
+        [
+            Applied::Restarted(version(1, 3)),
+            Applied::RestartFailed(version(2, 5)),
+        ]
     );
     let raised = std::mem::take(&mut hook.0.lock().raised);
     assert!(
@@ -351,20 +374,6 @@ fn a_refused_adopt_raises_the_reassemble_to_a_restart() {
             )]
         ),
         "the restart names why it was raised: {raised:?}"
-    );
-
-    hook.then(ReloadEvent::Loaded(version(1, 4)));
-    frame_boundary(&handle, &ui_runtime);
-    assert_eq!(
-        reload.take_restart_due(),
-        None,
-        "the raise was cleared by its restart"
-    );
-    reload.restarted(version(1, 4), Unapplied::default());
-    assert_eq!(
-        std::mem::take(&mut hook.0.lock().raised),
-        [None],
-        "a later restart carries no raise"
     );
 }
 
@@ -574,18 +583,18 @@ fn a_changed_layout_is_a_due_restart_and_nothing_reassembles() {
         "the loop reports the restart, not a frame"
     );
     assert_eq!(
-        reload.take_restart_due(),
+        reload.take_restart_due().map(|due| due.version),
         Some(version(2, 2)),
         "it is due once"
     );
-    assert_eq!(reload.take_restart_due(), None);
+    assert_eq!(reload.take_restart_due().map(|due| due.version), None);
 
     reload.restart_failed(version(2, 2), RestartFailure::NoApplication);
     assert_eq!(hook.applied(), [Applied::RestartFailed(version(2, 2))]);
     hook.then(ReloadEvent::Loaded(version(2, 2)));
     frame_boundary(&handle_a, &a);
     assert_eq!(
-        reload.take_restart_due(),
+        reload.take_restart_due().map(|due| due.version),
         None,
         "a failed restart is not tried again for the same version"
     );
@@ -596,9 +605,18 @@ fn a_changed_layout_is_a_due_restart_and_nothing_reassembles() {
         !a.widgets().has_pending_builds(),
         "after a failed restart no application runs the composed layout"
     );
-    assert_eq!(reload.take_restart_due(), Some(version(1, 3)));
+    assert_eq!(
+        reload.take_restart_due().map(|due| due.version),
+        Some(version(1, 3))
+    );
 
-    reload.restarted(version(1, 3), Unapplied::default());
+    reload.restarted(
+        DueRestart {
+            version: version(1, 3),
+            raised: None,
+        },
+        Unapplied::default(),
+    );
     assert_eq!(hook.applied(), [Applied::Restarted(version(1, 3))]);
     hook.then(ReloadEvent::Loaded(version(1, 4)));
     frame_boundary(&handle_b, &b);
@@ -606,7 +624,7 @@ fn a_changed_layout_is_a_due_restart_and_nothing_reassembles() {
         b.widgets().has_pending_builds(),
         "the restart's layout reassembles again"
     );
-    assert_eq!(reload.take_restart_due(), None);
+    assert_eq!(reload.take_restart_due().map(|due| due.version), None);
 }
 
 fn each_reassembled_runtime_and_each_restart_is_reported_once() {
@@ -631,8 +649,17 @@ fn each_reassembled_runtime_and_each_restart_is_reported_once() {
         ],
         "a restart the loop has not run yet is not reported"
     );
-    assert_eq!(reload.take_restart_due(), Some(version(2, 2)));
-    reload.restarted(version(2, 2), Unapplied::default());
+    assert_eq!(
+        reload.take_restart_due().map(|due| due.version),
+        Some(version(2, 2))
+    );
+    reload.restarted(
+        DueRestart {
+            version: version(2, 2),
+            raised: None,
+        },
+        Unapplied::default(),
+    );
     assert_eq!(hook.applied(), [Applied::Restarted(version(2, 2))]);
 }
 
@@ -875,7 +902,13 @@ fn each_outcome_reaches_the_loops_dev_agents_as_the_hook_has_it() {
         frame_boundary(&handle_a, &a);
         frame_boundary(&handle_b, &b);
     }
-    reload.restarted(version(2, 2), Unapplied::default());
+    reload.restarted(
+        DueRestart {
+            version: version(2, 2),
+            raised: None,
+        },
+        Unapplied::default(),
+    );
     reload.restart_failed(version(3, 3), RestartFailure::NoApplication);
     let applied = hook.applied();
     assert_eq!(

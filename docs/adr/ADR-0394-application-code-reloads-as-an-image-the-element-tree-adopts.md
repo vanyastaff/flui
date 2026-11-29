@@ -191,7 +191,7 @@ behind: &'a [&'static str],
 // ReloadOutcome::Restarted gains
 raised: Option<RaiseReason>,
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RaiseReason {
     /// The adopt of an element of this view type returned `Refused`.
@@ -199,12 +199,14 @@ pub enum RaiseReason {
 }
 ```
 
-The loop's record gains one entry, the *owed raise*: the reason a reassemble raised. A UI runtime
-that raises still records the revision it reassembled to, so it does not reassemble again; the
-loop restarts to `loaded` at the end of that turn, as it restarts for a changed layout, carries
-the reason in `Restarted`, and clears the entry when the restart runs, whether it succeeds or
-fails. A version the hook
-reports before the restart runs replaces the target, not the reason.
+The restart the loop owes carries one more field, the *owed raise*: the reason a reassemble
+raised. A UI runtime that raises still records the revision it reassembled to, so it does not
+reassemble again; the loop restarts to `loaded` at the end of that turn, as it restarts for a
+changed layout, and carries the reason in `Restarted`. The owner turn takes the due restart whole,
+its reason with it, so a raise while that restart waits for its install is the next restart's. A
+version the hook reports before the restart runs replaces the target, not the reason. A host that
+cannot restart in the process (iOS until its runner does) logs the refusal instead, and the
+refused element runs the code that matches its memory until the application is restarted.
 
 A hand-written `View` that takes neither a derive nor a macro keeps the default: its elements
 stay behind and the report names the type. A framework crate's generic view that mounts a

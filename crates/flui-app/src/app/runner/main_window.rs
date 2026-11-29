@@ -22,7 +22,7 @@ use crate::app::{
 use flui_engine::RasterPlacement;
 use flui_native::{HostWindow, PendingWindow, PlatformProxy, WindowOpen};
 use flui_view::View;
-use flui_view::dev_reload::{CodeVersion, Unapplied};
+use flui_view::dev_reload::Unapplied;
 use std::{
     cell::RefCell,
     future::Future,
@@ -1254,10 +1254,10 @@ pub(in crate::app) struct DesktopLoop {
     /// A restart was due while a UI runtime was checked out, and the owner's
     /// next turn was asked for once; cleared when a restart runs.
     pub(super) restart_turn_asked: bool,
-    /// The version a restart composed and what it left unapplied, while its
+    /// The restart that composed and what it left unapplied, while its
     /// install into the kept window still commits: the restart is reported
     /// once that install settles, and the next one waits for it.
-    pub(super) restarting: Option<(CodeVersion, Unapplied)>,
+    pub(super) restarting: Option<(crate::app::hot_reload::DueRestart, Unapplied)>,
 }
 
 /// The main window a development restart keeps open (ADR-0393 §4): the
