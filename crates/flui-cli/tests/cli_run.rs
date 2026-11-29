@@ -313,8 +313,8 @@ fn json_mode_streams_the_app_lifecycle_as_ndjson() {
 /// with a build that succeeded: after a compile error the previous build is
 /// still running, its window still up while the author fixes the error; the
 /// fix replaces it; and an app that exits while a rebuild runs is reported as
-/// that exit before its successor starts. Windows cannot overwrite a running
-/// executable and stops the app first.
+/// that exit before its successor starts. The test drives the run with `kill -INT`, which
+/// Windows has no counterpart for.
 #[cfg(not(windows))]
 #[test]
 fn a_restart_replaces_the_running_build_only_with_one_that_succeeded() {

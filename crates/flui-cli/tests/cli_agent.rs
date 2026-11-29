@@ -330,17 +330,24 @@ fn an_agent_reloads_the_app_through_the_run_that_started_it() {
     // by the run itself rather than by a `cargo run` that would build again.
     let source = app.join("src/main.rs");
     let mut edited = std::fs::read_to_string(&source).unwrap();
-    edited.push_str("\n// edited\n");
+    // A change of the code: an edit of a comment alone builds the same executable, which the
+    // app already runs.
+    edited.push_str("\n#[used]\nstatic EDITED: [u8; 6] = *b\"edited\";\n");
     std::fs::write(&source, edited).unwrap();
-    let (saved, seen) = until_reload();
+    let (saved, saved_seen) = until_reload();
     assert_eq!(saved["outcome"], restarted, "{saved}");
-    assert!(stopped(&seen), "the save's build replaced the app");
+    assert!(stopped(&saved_seen), "the save's build replaced the app");
+    // The restarted app's lines may come before the reload's report: the ones the report's
+    // events hold are read first.
     let deadline = Instant::now() + Duration::from_secs(120);
     let mut package = None;
+    let mut earlier = saved_seen.iter().cloned();
     let library_path = loop {
-        let event = events
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .expect("the restarted app");
+        let event = earlier.next().unwrap_or_else(|| {
+            events
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("the restarted app")
+        });
         let line = event["line"].as_str().unwrap_or_default();
         if let Some(name) = line.strip_prefix("FIXTURE_PACKAGE ") {
             package = Some(name.to_owned());
@@ -368,19 +375,16 @@ fn an_agent_reloads_the_app_through_the_run_that_started_it() {
     let (_, seen) = until_reload();
     assert!(!stopped(&seen), "the reload after the save kept the app");
 
-    // An executable written since the app started, by a build cargo did not report to this run,
-    // is a change: the reload starts it.
-    std::fs::File::open(target.join("debug/app"))
-        .unwrap()
-        .set_modified(std::time::SystemTime::now() + Duration::from_secs(5))
-        .unwrap();
-    let (failed, report) = tool(7, "flui_reload", serde_json::json!({}));
-    assert!(!failed, "{report}");
-    assert_eq!(report["outcome"], restarted, "{report}");
-    let (_, seen) = until_reload();
-    assert!(stopped(&seen), "the reload replaced the app");
-    // An app that is gone runs no build: the reload starts the one cargo did not redo.
-    let started = seen
+    // A build of the content the app runs leaves it running, though cargo built it again: an
+    // edit of a comment alone builds the same executable.
+    let mut commented = std::fs::read_to_string(&source).unwrap();
+    commented.push_str("\n// a comment\n");
+    std::fs::write(&source, commented).unwrap();
+    let (commented, seen) = until_reload();
+    assert_eq!(commented["outcome"], unchanged, "{commented}");
+    assert!(!stopped(&seen), "a build of the same content kept the app");
+    // An app that is gone runs no build: the reload starts the build the app ran again.
+    let started = saved_seen
         .iter()
         .find(|event| event["event"] == "run.app.start")
         .and_then(|event| event["pid"].as_u64())
@@ -430,19 +434,22 @@ fn an_agent_reloads_the_app_through_the_run_that_started_it() {
         errors[0]["message"].as_str().is_some_and(|m| !m.is_empty()),
         "the compiler's error comes back: {report}"
     );
-    // A restart stops the app before it builds, as `R` does; the rebuild a save starts keeps
-    // it running through a failed build.
-    let mut stopped_first = false;
+    // A restart builds before it stops the app, as `R` does: its failed build leaves the app
+    // running, as the rebuild a save starts does (ADR-0393 §2).
+    let mut app_stopped = false;
     loop {
         let event = events
             .recv_timeout(Duration::from_secs(60))
             .expect("the restart's report");
-        stopped_first |= event["event"] == "run.app.stop";
+        app_stopped |= event["event"] == "run.app.stop";
         if event["event"] == "run.reload" && event["elapsed_ms"] == report["elapsed_ms"] {
             break;
         }
     }
-    assert!(stopped_first, "the restart stopped the app first");
+    assert!(
+        !app_stopped,
+        "a restart whose build failed leaves the app running"
+    );
 
     let (failed, refused) = tool(6, "flui_reload", serde_json::json!({ "at_least": "hot" }));
     assert!(failed, "an unknown tier is refused: {refused}");

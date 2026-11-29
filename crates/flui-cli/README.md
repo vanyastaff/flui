@@ -182,23 +182,25 @@ While the app runs and stdin is a terminal:
 | Key | Action |
 |-----|--------|
 | `r` | Rebuild and reload (worker hot reload keeps state in a `--hot-reload` project) |
-| `R` | Stop, rebuild everything, start again |
+| `R` | Rebuild everything, then start the app again from that build |
 | `c` | Clear the screen |
 | `h` | Show the key legend |
 | `q` or Ctrl-C | Stop the app and exit |
 
 Hot reload works in two modes, chosen automatically:
 
-- **Process restart**: `src/` and `Cargo.toml` are watched; on change the app
-  is rebuilt while it keeps running and replaced only by a build that
-  succeeded (on Windows, which cannot overwrite a running executable, it is
-  stopped first). The run starts the executable the build wrote, with the
-  library path `cargo run` sets but not its other variables (`CARGO_*`, a
-  `.cargo/config.toml` `[env]`) or a configured `runner`; the asset root comes
-  from `FLUI_ASSET_ROOT`. Where the app keeps running through the build, it is
-  left running when cargo built nothing new, so a save and a `flui_reload` of
-  the same edit restart it once; on Windows each rebuild restarts it. The
-  changes saved while a build runs are one rebuild.
+- **Process restart**: `src/` and `Cargo.toml` are watched; on change, and on
+  `R`, the app is rebuilt while it keeps running and replaced only by a build
+  that succeeded. The run starts the executable the build wrote, from a copy
+  staged under `target/<profile>/flui-run/` and named by its content, so the
+  next build never writes the file the app runs (which Windows refuses). It
+  sets the library path `cargo run` sets but not its other variables
+  (`CARGO_*`, a `.cargo/config.toml` `[env]`) or a configured `runner`; the
+  asset root comes from `FLUI_ASSET_ROOT`. A build of the content the app runs
+  leaves it running, so a save and a `flui_reload` of the same edit restart it
+  once, and an edit that builds the same bytes (on Linux, one to a comment
+  alone) does not restart it. The changes saved while a build runs are one
+  rebuild.
 - **Worker host** (projects created with `--hot-reload`): the host keeps
   running and only the worker `cdylib` is rebuilt, so widget state survives a
   reload. A change to the shared types crate triggers a host restart.
@@ -213,8 +215,7 @@ off; a release run and a profile other than `dev` never show it. The run
 reports it as an observer of the app's agent, over a session of its own that
 writes no session file
 ([ADR-0395](../../docs/adr/ADR-0395-a-rebuild-is-shown-over-the-app-it-will-replace.md)),
-so `flui mcp` still finds and drives the run started with `--agent`. On
-Windows the app is stopped while it builds, so the run sends no report there.
+so `flui mcp` still finds and drives the run started with `--agent`.
 
 Ctrl-C always stops the app before the CLI exits and reports exit code 130;
 `q` stops it and exits 0, so supervisors can tell the two apart. Hot-keys need

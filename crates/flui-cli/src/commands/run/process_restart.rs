@@ -2,26 +2,29 @@
 //! build on each change and replaces that build only with one that succeeded and changed,
 //! showing each rebuild over the app's windows (`build.report`, ADR-0395).
 //!
-//! The run starts the executable its build wrote, as `cargo run` would after the same build:
-//! `cargo run` checks the sources once more as it starts, so an edit saved while the app starts
-//! would run a build nobody reported. A build cargo did not redo leaves the app running.
+//! The run starts the executable its build wrote, as `cargo run` would after the same build,
+//! from a copy staged under its content in a directory of the run's own
+//! ([`staged`](super::staged)): `cargo run` checks the sources once more as it starts, so an
+//! edit saved while the app starts would run a build nobody reported, and the next build never
+//! writes the file the app runs, which Windows refuses. A build of the content the app runs
+//! leaves the app running.
 
 use std::cell::OnceCell;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::SystemTime;
 
 use flui_protocol::build::{BuildState, Diagnostics};
 use flui_protocol::reload::{ReloadTier, Reloaded};
 
+use super::staged::{StagedExecutable, Staging};
 use super::{
     AppChild, DesktopBuild, ReloadStrategy, announce_started, env, reap_exited, spawn_child,
     stop_and_report, timed_build, with_asset_root, with_build, with_registration,
 };
 use crate::agent::Session;
 use crate::agent::build_report::BuildReporter;
-use crate::build::util::cargo_messages::{self, Executable};
+use crate::build::util::cargo_messages;
 use crate::error::{CliError, CliResult, ResultExt as _};
 use crate::ui;
 
@@ -41,32 +44,19 @@ pub(super) struct ProcessRestart {
     /// `--register-associations`: the app registers its URL schemes and file
     /// types with Windows.
     pub(super) register_associations: bool,
-    /// The build the running child was started from.
-    pub(super) started: Option<Stamp>,
+    /// This run's staging directory, opened at its first build.
+    pub(super) staging: Option<Staging>,
+    /// The staged copy the running child was started from.
+    pub(super) started: Option<StagedExecutable>,
     /// Where the toolchain keeps the target's own dynamic libraries, read once.
     pub(super) toolchain_libraries: OnceCell<Option<PathBuf>>,
 }
 
-/// Which build of the executable a child was started from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Stamp {
-    modified: SystemTime,
-    len: u64,
-}
-
-impl Stamp {
-    fn of(path: &Path) -> Option<Self> {
-        let metadata = std::fs::metadata(path).ok()?;
-        Some(Self {
-            modified: metadata.modified().ok()?,
-            len: metadata.len(),
-        })
-    }
-}
-
-/// A build that succeeded: the executable it wrote and the directories it links from.
+/// A build that succeeded: the executable it wrote, staged, and the directories it links from.
 struct Built {
-    executable: Executable,
+    /// The executable the build wrote in the profile's output.
+    executable: PathBuf,
+    staged: StagedExecutable,
     linked_paths: Vec<PathBuf>,
 }
 
@@ -91,11 +81,9 @@ impl ReloadStrategy for ProcessRestart {
     /// Rebuild while the app keeps running, and replace it only with a build
     /// that succeeded: a compile error leaves the window up with the
     /// previous build while the author fixes it, and a good build replaces
-    /// it without the app being gone for the length of the build. A build
-    /// cargo did not redo, of the executable the app was started from, leaves
-    /// the app as it runs: a save and a reload of one edit restart it once.
-    /// Windows refuses to overwrite a running executable, so there the app
-    /// stops before the build, and a failed build leaves no app running.
+    /// it without the app being gone for the length of the build. A build of
+    /// the content the app was started from leaves the app as it runs: a save
+    /// and a reload of one edit restart it once.
     ///
     /// The app that keeps running shows the build over its windows: that it
     /// runs, then where it failed. A build that succeeded is reported too
@@ -106,10 +94,25 @@ impl ReloadStrategy for ProcessRestart {
         _paths: &[PathBuf],
         child: &mut Option<AppChild>,
     ) -> CliResult<Reloaded> {
-        if cfg!(windows) {
-            stop_and_report(child);
-        }
         ui::step("Rebuilding...")?;
+        self.replace(child, false)
+    }
+
+    /// `R`: build beside the running app, and replace it with the build, changed or not, once it
+    /// succeeded; a build error leaves the app running.
+    fn restart(&mut self, child: &mut Option<AppChild>) -> CliResult<Reloaded> {
+        self.replace(child, true)
+    }
+
+    fn reload_label(&self) -> &'static str {
+        "Rebuild, and restart if it changed"
+    }
+}
+
+impl ProcessRestart {
+    /// Builds beside the running app and replaces it with a build that succeeded: with any
+    /// such build when `always`, otherwise only with one of other content than the app runs.
+    fn replace(&mut self, child: &mut Option<AppChild>, always: bool) -> CliResult<Reloaded> {
         self.show(BuildState::Building);
         let built = self.build();
         // The app was not polled while the build ran.
@@ -117,7 +120,7 @@ impl ReloadStrategy for ProcessRestart {
         let errors = match built {
             Ok(built) => {
                 self.show(BuildState::Succeeded);
-                if self.runs(&built, child.as_ref()) {
+                if !always && self.runs(&built, child.as_ref()) {
                     ui::info("The application already runs this build")?;
                     return Ok(Reloaded::Unchanged);
                 }
@@ -139,27 +142,15 @@ impl ReloadStrategy for ProcessRestart {
         Ok(Reloaded::Failed(errors))
     }
 
-    fn reload_label(&self) -> &'static str {
-        "Rebuild, and restart if it changed"
-    }
-}
-
-impl ProcessRestart {
-    /// Whether `child` runs the executable `built` names, as that build left it: cargo did not
-    /// build it again, and it is the file the child was started from, so a build of another
-    /// terminal's that replaced it is a change. Both are read: a file system that keeps
-    /// modification times to the second can give a build in the same second the same stamp.
+    /// Whether `child` runs the content `built` staged: the same bytes, whichever build wrote them.
     fn runs(&self, built: &Built, child: Option<&AppChild>) -> bool {
-        child.is_some()
-            && built.executable.fresh
-            && self
-                .started
-                .is_some_and(|started| Stamp::of(&built.executable.path) == Some(started))
+        child.is_some() && self.started.as_ref() == Some(&built.staged)
     }
 
-    /// `cargo build` of the application, reported as `run.build.*`; a build
-    /// that failed answers its compiler errors.
-    fn build(&self) -> Result<Built, Diagnostics> {
+    /// `cargo build` of the application, reported as `run.build.*`, and its executable staged; a
+    /// build that failed answers its compiler errors, and one whose executable could not be
+    /// staged answers none, having said why.
+    fn build(&mut self) -> Result<Built, Diagnostics> {
         let mut outcome = None;
         timed_build(|| {
             let built = run_cargo_build(
@@ -172,7 +163,33 @@ impl ProcessRestart {
             outcome = Some(built);
             ok
         });
-        outcome.unwrap_or_else(|| Err(Diagnostics::new()))
+        let (executable, linked_paths) = outcome.unwrap_or_else(|| Err(Diagnostics::new()))?;
+        let output = profile_output(&executable).unwrap_or_else(|| Path::new("."));
+        match self.stage(&executable, output) {
+            Ok(staged) => Ok(Built {
+                executable,
+                staged,
+                linked_paths,
+            }),
+            Err(error) => {
+                let _ = ui::error(format!(
+                    "failed to stage {} for the app to run: {error}",
+                    executable.display()
+                ));
+                Err(Diagnostics::new())
+            }
+        }
+    }
+
+    /// Stages `executable` in this run's staging directory, which its first build opens under
+    /// the profile's `output`; the run keeps it, so the copy the app runs is never removed while
+    /// the run lives.
+    fn stage(&mut self, executable: &Path, output: &Path) -> std::io::Result<StagedExecutable> {
+        let staging = match self.staging.take() {
+            Some(staging) => staging,
+            None => Staging::open(output)?,
+        };
+        self.staging.insert(staging).stage(executable)
     }
 
     /// Show `state` over the running app's windows, unless `--no-build-overlay`.
@@ -182,13 +199,13 @@ impl ProcessRestart {
         }
     }
 
-    /// Start the executable `built` wrote into `child`.
+    /// Start the copy `built` staged into `child`.
     fn spawn(&mut self, built: &Built, child: &mut Option<AppChild>) -> CliResult<()> {
         if let Some(session) = &self.agent {
             session.clear_endpoint();
         }
         let root = std::env::current_dir().context("failed to resolve application directory")?;
-        let mut cmd = Command::new(&built.executable.path);
+        let mut cmd = Command::new(&built.staged.path);
         cmd.envs(crate::config::project_floors(&root)?.host_cargo_env());
         if let Some(session) = &self.agent {
             session.apply(&mut cmd);
@@ -200,7 +217,7 @@ impl ProcessRestart {
             .toolchain_libraries
             .get_or_init(toolchain_libraries)
             .as_deref();
-        let output = profile_output(&built.executable.path);
+        let output = profile_output(&built.executable);
         let (variable, value) = library_path(
             &built.linked_paths,
             output,
@@ -208,11 +225,14 @@ impl ProcessRestart {
             std::env::var_os(LIBRARY_PATH_VARIABLE),
         );
         cmd.env(variable, value);
-        let started = Stamp::of(&built.executable.path);
         let spawned = spawn_child(cmd, "Failed to start the application")?;
         announce_started(&spawned, "Application started");
         *child = Some(spawned);
-        self.started = started;
+        // The app the copies before this one ran has stopped.
+        if let Some(staging) = &self.staging {
+            staging.remove_others(&built.staged);
+        }
+        self.started = Some(built.staged.clone());
         Ok(())
     }
 }
@@ -310,7 +330,8 @@ fn toolchain_libraries() -> Option<PathBuf> {
     (!directory.is_empty()).then(|| PathBuf::from(directory))
 }
 
-/// Run `cargo build`; a build that failed answers its compiler errors.
+/// Run `cargo build`, answering the executable it wrote and the directories it links from; a
+/// build that failed answers its compiler errors.
 ///
 /// Cargo writes its messages as JSON, which the run reads for the errors it
 /// shows in the app and for the executable it starts, and each message's text
@@ -321,7 +342,7 @@ fn run_cargo_build(
     profile: Option<&str>,
     verbose: bool,
     agent: Option<&Session>,
-) -> Result<Built, Diagnostics> {
+) -> Result<(PathBuf, Vec<PathBuf>), Diagnostics> {
     let mut cmd = Command::new("cargo");
     cmd.arg("build");
 
@@ -383,10 +404,7 @@ fn run_cargo_build(
     let status = cargo.wait();
     match (messages, status) {
         (Ok(messages), Ok(status)) if status.success() => match messages.executable {
-            Some(executable) => Ok(Built {
-                executable,
-                linked_paths: messages.linked_paths,
-            }),
+            Some(executable) => Ok((executable, messages.linked_paths)),
             None => failed("cargo build reported no executable to start".to_owned()),
         },
         (Ok(messages), Ok(_)) => Err(messages.errors),

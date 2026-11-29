@@ -82,8 +82,8 @@ process restart opens an agent session (unlisted, writing no session file, when 
 the app, `failed` with cargo's errors, read from its JSON messages while each message still
 reaches the terminal as cargo writes it. It sends from a thread of its own and folds waiting
 reports into the latest, so a report never holds up a build. `flui run --no-build-overlay`, a
-release run, a profile other than `dev` and a run on Windows send none, and a run that cannot
-open the session or start the thread warns and runs without the overlay.
+release run and a profile other than `dev` send none, and a run that cannot open the
+session or start the thread warns and runs without the overlay.
 
 §4. **A call that timed out.** A call with no answer within its budget is answered `timeout`:
 retry `soon` when its effect does not change the app (a read or an annotation, which a resend
@@ -100,8 +100,6 @@ generator read the same `changes_app`.
 - Bad: the panel covers part of the window until the next build; the author cannot put it away.
 - Bad: a capture of the presented frame shows the banner, as it shows the performance overlay.
 - Bad: a window opened after a report shows nothing until the next one.
-- Bad: on Windows the running executable cannot be overwritten, so `flui run` stops the app
-  before it builds and no window is there to show a report; a run there sends none.
 - Bad: the Android, browser and worker-host runs do not report yet
   ([gaps](../gaps.md#accepted-adr-sections-not-built-yet)).
 
