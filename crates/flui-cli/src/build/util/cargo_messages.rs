@@ -31,8 +31,8 @@ pub(crate) struct BuildMessages {
 /// An executable a build wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BuiltBinary {
-    /// The manifest of the package it belongs to.
-    pub(crate) manifest_path: PathBuf,
+    /// The package it belongs to.
+    pub(crate) package_id: cargo_metadata::PackageId,
     /// The target's name: the binary's, or the example's.
     pub(crate) name: String,
     /// The file the build wrote.
@@ -61,7 +61,7 @@ pub(crate) fn read(messages: impl BufRead, terminal: &mut impl Write) -> io::Res
             Message::CompilerArtifact(artifact) => {
                 if let Some(path) = artifact.executable {
                     read.executables.push(BuiltBinary {
-                        manifest_path: artifact.manifest_path.into_std_path_buf(),
+                        package_id: artifact.package_id,
                         name: artifact.target.name,
                         path: path.into_std_path_buf(),
                     });

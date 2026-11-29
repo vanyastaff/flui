@@ -113,8 +113,9 @@
   `flui run` starts a desktop application, with the library path `cargo run` sets but not its
   `CARGO_*` variables, `[env]` or runner, instead of by `cargo run`. The reason is printed with
   the step, and a failed build reports the compiler's errors in `run.reload` and to
-  `flui_reload`, where it reported none. A host package of several binaries runs its `default-run`,
-  as `cargo run` does, and one without it is refused.
+  `flui_reload`, where it reported none. A host package of several binaries runs its
+  `default-run`, the binary `flui run` without hot reload starts, and one without it is refused
+  as the run starts.
 
 ### Removed
 

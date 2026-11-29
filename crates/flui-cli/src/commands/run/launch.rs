@@ -17,14 +17,17 @@ pub(super) struct BuiltExecutable {
     pub(super) linked_paths: Vec<PathBuf>,
 }
 
-/// Which executable a build answers, as `cargo run` chooses it.
+/// Which executable a build answers.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Executable<'a> {
     /// The one the command selected (`--bin`, `--example`).
     Selected,
-    /// The binary of the package named so, of the several packages the command built: its only
-    /// binary, or the one its manifest names `default-run`.
-    OfPackage(&'a str),
+    /// The binary of this package and name, of the several packages the command built: the one
+    /// `cargo run` of the package would start, as `select_target` chose it.
+    Target {
+        package: &'a cargo_metadata::PackageId,
+        name: &'a str,
+    },
 }
 
 /// The command that starts `program`, a copy of `built`'s executable, with the library path
@@ -97,14 +100,12 @@ pub(super) fn build(
     let status = cargo.wait();
     match (messages, status) {
         (Ok(messages), Ok(status)) if status.success() => {
-            match choose(messages.executables, executable) {
-                Ok(Some(path)) => Ok(Some(BuiltExecutable {
+            Ok(
+                choose(messages.executables, executable).map(|path| BuiltExecutable {
                     path,
                     linked_paths: messages.linked_paths,
-                })),
-                Ok(None) => Ok(None),
-                Err(why) => failed(why),
-            }
+                }),
+            )
         }
         (Ok(messages), Ok(_)) => Err(messages.errors),
         (Err(e), _) => failed(format!("failed to read cargo build's messages: {e}")),
@@ -112,71 +113,16 @@ pub(super) fn build(
     }
 }
 
-/// The executable of `built` that `executable` names, as `cargo run` would choose it; an error
-/// says why none can be, as `cargo run` refuses a package of several binaries none of which is
-/// its `default-run`.
-fn choose(
-    built: Vec<cargo_messages::BuiltBinary>,
-    executable: Executable<'_>,
-) -> Result<Option<PathBuf>, String> {
-    let package = match executable {
-        Executable::Selected => return Ok(built.into_iter().last().map(|binary| binary.path)),
-        Executable::OfPackage(package) => package,
-    };
-    let mut default_run = None;
-    let mut candidates = Vec::new();
-    for binary in built {
-        let read = read_package(&binary.manifest_path)?;
-        if read.name == package {
-            default_run = read.default_run;
-            candidates.push(binary);
+/// The executable of `built` that `executable` names.
+fn choose(built: Vec<cargo_messages::BuiltBinary>, executable: Executable<'_>) -> Option<PathBuf> {
+    let mut built = built.into_iter();
+    match executable {
+        Executable::Selected => built.last(),
+        Executable::Target { package, name } => {
+            built.find(|binary| binary.package_id == *package && binary.name == name)
         }
     }
-    if let [only] = candidates.as_slice() {
-        return Ok(Some(only.path.clone()));
-    }
-    if candidates.is_empty() {
-        return Ok(None);
-    }
-    let Some(default_run) = default_run else {
-        return Err(format!(
-            "package `{package}` has several binaries: name the one to run with `default-run` \
-             in its Cargo.toml"
-        ));
-    };
-    candidates
-        .into_iter()
-        .find(|binary| binary.name == default_run)
-        .map(|binary| Some(binary.path))
-        .ok_or_else(|| {
-            format!("package `{package}` built no binary named `{default_run}`, its `default-run`")
-        })
-}
-
-/// The `[package]` fields of a manifest that choose its binary.
-struct PackageFields {
-    name: String,
-    default_run: Option<String>,
-}
-
-fn read_package(manifest: &Path) -> Result<PackageFields, String> {
-    let text = std::fs::read_to_string(manifest)
-        .map_err(|e| format!("failed to read {}: {e}", manifest.display()))?;
-    let table = text
-        .parse::<toml::Table>()
-        .map_err(|e| format!("failed to parse {}: {e}", manifest.display()))?;
-    let package = table.get("package").and_then(toml::Value::as_table);
-    let field = |name: &str| {
-        package
-            .and_then(|package| package.get(name))
-            .and_then(toml::Value::as_str)
-            .map(str::to_owned)
-    };
-    let name = field("name").ok_or_else(|| format!("{} names no package", manifest.display()))?;
-    Ok(PackageFields {
-        name,
-        default_run: field("default-run"),
-    })
+    .map(|binary| binary.path)
 }
 
 /// The variable the platform's loader searches for dynamic libraries, which `cargo run` sets.
@@ -325,63 +271,52 @@ mod tests {
         );
     }
 
-    /// A worker build of two packages starts the host package's binary, as `cargo run -p host`
-    /// would: its only one, whatever order cargo reported the binaries in, or its `default-run`
-    /// among several, and a package of several without one is refused. Fails if the run starts
-    /// the last binary any package built.
+    /// A worker build of two packages starts the host's binary, as `select_target` chose it
+    /// for `cargo run -p host`, whatever order cargo reported the binaries in: not a binary of
+    /// the worker, nor another of the host's. Fails if the run starts the last binary any package
+    /// built.
     #[test]
     fn the_host_package_s_binary_is_the_one_started() {
-        let temp = tempfile::tempdir().expect("fixture dir");
-        let manifest = |package: &str, extra: &str| {
-            let path = temp.path().join(package).join("Cargo.toml");
-            std::fs::create_dir_all(path.parent().expect("a package directory")).expect("dir");
-            std::fs::write(
-                &path,
-                format!("[package]\nname = \"{package}\"\nversion = \"0.1.0\"\n{extra}"),
-            )
-            .expect("manifest");
-            path
+        let package = |repr: &str| cargo_metadata::PackageId {
+            repr: repr.to_owned(),
         };
-        let binary = |manifest: &Path, name: &str| BuiltBinary {
-            manifest_path: manifest.to_path_buf(),
+        let host = package("path+file:///app/host#0.1.0");
+        let worker = package("path+file:///app/worker#0.1.0");
+        let binary = |package: &cargo_metadata::PackageId, name: &str, file: &str| BuiltBinary {
+            package_id: package.clone(),
             name: name.to_owned(),
-            path: PathBuf::from("/target/debug").join(name),
+            path: PathBuf::from("/target/debug").join(file),
         };
-        let host = manifest("host", "");
-        let worker = manifest("worker", "");
-        let tool = binary(&worker, "tool");
-        let started = choose(
-            vec![binary(&host, "host"), tool.clone()],
-            Executable::OfPackage("host"),
-        );
-        assert_eq!(started, Ok(Some(PathBuf::from("/target/debug/host"))));
+        let built = vec![
+            binary(&host, "app", "host-app"),
+            binary(&host, "helper", "host-helper"),
+            binary(&worker, "app", "worker-app"),
+        ];
         assert_eq!(
-            choose(vec![tool.clone()], Executable::Selected),
-            Ok(Some(tool.path.clone())),
-            "a selected executable is the one built"
+            choose(
+                built.clone(),
+                Executable::Target {
+                    package: &host,
+                    name: "app"
+                }
+            ),
+            Some(PathBuf::from("/target/debug/host-app")),
         );
         assert_eq!(
-            choose(vec![tool], Executable::OfPackage("host")),
-            Ok(None),
-            "a build of no host binary"
+            choose(
+                built.clone(),
+                Executable::Target {
+                    package: &host,
+                    name: "missing"
+                }
+            ),
+            None,
+            "a build of no such binary"
         );
-
-        let several = manifest("several", "default-run = \"app\"\n");
-        let started = choose(
-            vec![binary(&several, "app"), binary(&several, "helper")],
-            Executable::OfPackage("several"),
-        );
-        assert_eq!(started, Ok(Some(PathBuf::from("/target/debug/app"))));
-        let ambiguous = manifest("ambiguous", "");
-        let refused = choose(
-            vec![binary(&ambiguous, "app"), binary(&ambiguous, "helper")],
-            Executable::OfPackage("ambiguous"),
-        );
-        assert!(
-            refused
-                .as_ref()
-                .is_err_and(|why| why.contains("default-run")),
-            "{refused:?}"
+        assert_eq!(
+            choose(built, Executable::Selected),
+            Some(PathBuf::from("/target/debug/worker-app")),
+            "a selected executable is the last one built"
         );
     }
 }

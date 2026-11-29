@@ -86,7 +86,7 @@ beside the binary; `reload` turns on `flui-hot-reload/host-hook` and installs
 `--no-default-features --features <host>/reload`, the feature that `flui.toml`
 names in `[hot_reload] reload_feature`, so the running host links no copy of the
 logic crate and is not relinked when it changes. It runs from a copy of its
-executable staged under `target/<profile>/flui-run/`, so a build that relinks
+executable staged under `flui-run/` beside it, so a build that relinks
 it, on an edit to the types crate, runs beside it. CI's `size` job holds the
 release size of the generated host (`hot_reload_host_release_bytes`).
 

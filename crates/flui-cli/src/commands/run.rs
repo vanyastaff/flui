@@ -215,14 +215,7 @@ fn run_session(
             build
         }
         Project::Worker(project) if !hot_reload => {
-            let unit = crate::build::BuildUnit::Package(project.config.host_package.clone());
-            let selected = select_unit(&project.workspace_root, &unit).map_err(|error| {
-                CliError::NotFluiProject {
-                    reason: format!(
-                        "`[hot_reload] host_package` names no binary of the workspace: {error}"
-                    ),
-                }
-            })?;
+            let selected = host_target(project)?;
             desktop_build(&selected, release, None)
         }
         Project::Worker(_) => DesktopBuild::default(),
@@ -240,6 +233,11 @@ fn run_session(
                 let logic_root =
                     canonical_or_given(&project.config_dir.join(&project.config.logic_watch));
                 let placer = placement::Placer::new(placement::Shapes::read(&logic_root));
+                let host = host_target(&project)?;
+                let host_binary = HostBinary {
+                    package: host.package_id().clone(),
+                    name: host.name().to_owned(),
+                };
                 let mut strategy = WorkerHost {
                     project,
                     profile,
@@ -251,6 +249,7 @@ fn run_session(
                     staging: None,
                     host: None,
                     running: None,
+                    host_binary,
                     toolchain_libraries: std::cell::OnceCell::new(),
                 };
                 dev_loop(&mut strategy, None)?;
@@ -507,6 +506,16 @@ fn run_selection(
     root: &Path,
 ) -> crate::build::error::BuildResult<crate::build::util::cargo::CargoTarget> {
     select_unit(root, &crate::build::BuildUnit::DefaultBinary)
+}
+
+/// The binary `cargo run -p <host_package>` of a worker project would start.
+fn host_target(
+    project: &WorkerHotReloadProject,
+) -> CliResult<crate::build::util::cargo::CargoTarget> {
+    let unit = crate::build::BuildUnit::Package(project.config.host_package.clone());
+    select_unit(&project.workspace_root, &unit).map_err(|error| CliError::NotFluiProject {
+        reason: format!("`[hot_reload] host_package` names no binary of the workspace: {error}"),
+    })
 }
 
 /// The binary of `unit` in the workspace at `root`, as `flui build` selects it.
@@ -2243,10 +2252,19 @@ struct WorkerHost {
     staging: Option<staged::Staging>,
     /// The host the last build that succeeded wrote, staged.
     host: Option<HostBuild>,
-    /// The copy the running host was started from, which a build never removes.
+    /// The copy the host started last runs from, which a build keeps while that host may run.
     running: Option<staged::StagedExecutable>,
+    /// The host's binary, which `cargo run -p <host_package>` would start.
+    host_binary: HostBinary,
     /// Where the toolchain keeps the target's own dynamic libraries, read once.
     toolchain_libraries: std::cell::OnceCell<Option<PathBuf>>,
+}
+
+/// A binary of a package: its id and the target's name.
+#[derive(Debug, Clone)]
+struct HostBinary {
+    package: cargo_metadata::PackageId,
+    name: String,
 }
 
 /// The host executable a worker host's build wrote, and the copy it runs from.
@@ -2297,12 +2315,16 @@ impl WorkerHost {
     fn build_both(&mut self) -> Result<(), Diagnostics> {
         let feature_args = self.host_feature_args();
         let config = &self.project.config;
+        let host_binary = &self.host_binary;
         let staging = &mut self.staging;
         let mut outcome = Err(Diagnostics::new());
         timed_build(|| {
             outcome = run_cargo_build_packages(
                 &[&config.worker_package, &config.host_package],
-                launch::Executable::OfPackage(&config.host_package),
+                launch::Executable::Target {
+                    package: &host_binary.package,
+                    name: &host_binary.name,
+                },
                 self.profile.as_deref(),
                 self.verbose,
                 &self.floor_env,
@@ -2810,29 +2832,6 @@ fn worker_plugin_manifest_path(canonical: &Path) -> PathBuf {
     )
 }
 
-/// Build one or more packages in a **single** cargo invocation.
-///
-/// The worker `cdylib` and the host binary are not independent: both link the
-/// shared framework crates (`flui-view`, `flui-widgets`, …), and each of those
-/// crates must be the *same compiled instance* on both sides. Cargo unifies
-/// dependency features **per invocation**, so building the worker with
-/// `cargo build -p worker` and the host with `cargo build -p host` can resolve a
-/// shared crate with different feature sets. Two instances of `flui-widgets`
-/// mean two `-C metadata` hashes and therefore two different
-/// `TypeId::of::<T>()` values for the *same* type — Rust's `TypeId` is stable
-/// only within one compiled instance of a crate.
-///
-/// This is not theoretical: the inherited-view lookup that `GestureDetector`
-/// performs in `init_state` (`GestureArenaScope::of`) keys a `HashMap<TypeId,
-/// ElementId>` on the host side. With a split instance the worker's `TypeId`
-/// misses the host's map and the first frame panics with
-/// "gesture consumers must be mounted beneath GestureArenaScope" — the exact
-/// failure that made `flui run` unusable whenever host and worker were built
-/// separately. Passing every `-p` flag to one `cargo build` makes cargo unify
-/// once, so both binaries link one instance and the `TypeId`s agree.
-///
-/// `feature_args` are the host's feature flags (`WorkerHost::host_feature_args`);
-/// and `spawn_host` starts the host it built, as `cargo run` with those features would.
 /// Stages `built`, the host executable a worker build selected, in `staging`, which the first
 /// build opens under the profile's output and the run keeps; a build that selected none, or a
 /// copy that cannot be made, is refused with no compiler errors, having said why.
@@ -2870,6 +2869,29 @@ fn stage_host(
     Ok(HostBuild { built, staged })
 }
 
+/// Build one or more packages in a **single** cargo invocation.
+///
+/// The worker `cdylib` and the host binary are not independent: both link the
+/// shared framework crates (`flui-view`, `flui-widgets`, …), and each of those
+/// crates must be the *same compiled instance* on both sides. Cargo unifies
+/// dependency features **per invocation**, so building the worker with
+/// `cargo build -p worker` and the host with `cargo build -p host` can resolve a
+/// shared crate with different feature sets. Two instances of `flui-widgets`
+/// mean two `-C metadata` hashes and therefore two different
+/// `TypeId::of::<T>()` values for the *same* type — Rust's `TypeId` is stable
+/// only within one compiled instance of a crate.
+///
+/// This is not theoretical: the inherited-view lookup that `GestureDetector`
+/// performs in `init_state` (`GestureArenaScope::of`) keys a `HashMap<TypeId,
+/// ElementId>` on the host side. With a split instance the worker's `TypeId`
+/// misses the host's map and the first frame panics with
+/// "gesture consumers must be mounted beneath GestureArenaScope" — the exact
+/// failure that made `flui run` unusable whenever host and worker were built
+/// separately. Passing every `-p` flag to one `cargo build` makes cargo unify
+/// once, so both binaries link one instance and the `TypeId`s agree.
+///
+/// `feature_args` are the host's feature flags (`WorkerHost::host_feature_args`), and
+/// `executable` names, among the binaries the build wrote, the one `spawn_host` starts.
 fn run_cargo_build_packages(
     packages: &[&str],
     executable: launch::Executable<'_>,
@@ -3340,6 +3362,12 @@ mod tests {
             staging: None,
             host: None,
             running: None,
+            host_binary: super::HostBinary {
+                package: cargo_metadata::PackageId {
+                    repr: "path+file:///app/host#0.1.0".to_owned(),
+                },
+                name: "host".to_owned(),
+            },
             toolchain_libraries: std::cell::OnceCell::new(),
         };
         assert_eq!(
@@ -3390,6 +3418,12 @@ mod tests {
             staging: None,
             host: None,
             running: None,
+            host_binary: super::HostBinary {
+                package: cargo_metadata::PackageId {
+                    repr: "path+file:///app/host#0.1.0".to_owned(),
+                },
+                name: "host".to_owned(),
+            },
             toolchain_libraries: std::cell::OnceCell::new(),
             logic_root,
         };
