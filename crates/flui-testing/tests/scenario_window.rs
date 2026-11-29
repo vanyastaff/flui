@@ -21,10 +21,11 @@ use flui_view::environment::{MediaQuery, MediaQueryData, PlatformConvention};
 use flui_view::prelude::*;
 use flui_widgets::{Semantics, SizedBox};
 
-/// What one build of a [`Reader`] read.
+/// What the first build of a [`Reader`] read.
 type Read = (MediaQueryData, TargetPlatform);
 
-/// Records the `MediaQuery` and the platform convention each of its builds reads.
+/// Records the `MediaQuery` and the platform convention its first build reads: a window that
+/// opened at another scale and moved to the spec's later is caught there.
 #[derive(Clone, StatelessView)]
 struct Reader {
     seen: Rc<RefCell<Option<Read>>>,
@@ -32,7 +33,8 @@ struct Reader {
 
 impl StatelessView for Reader {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
-        *self.seen.borrow_mut() = Some((MediaQuery::of(ctx), PlatformConvention::of(ctx)));
+        let read = (MediaQuery::of(ctx), PlatformConvention::of(ctx));
+        self.seen.borrow_mut().get_or_insert(read);
         SizedBox::new(10.0, 10.0)
     }
 }
@@ -74,7 +76,7 @@ fn a_view_reads_the_window_its_spec_names() {
     );
     t.finish();
     for (depth, seen) in [("observed", observed), ("unobserved", unobserved)] {
-        let (media, platform) = seen.borrow().clone().expect("the reader built");
+        let (media, platform) = seen.borrow().clone().expect("the reader built once");
         assert_eq!(media.size, Size::new(390.0, 844.0), "{depth}");
         assert_eq!(media.device_pixel_ratio, 3.0, "{depth}");
         assert_eq!(media.view_padding, SAFE_AREA, "{depth}");
@@ -134,7 +136,7 @@ fn a_spec_preset_opens_the_screen_it_names() {
             TestWindow::new(spec),
         );
         t.finish();
-        let (media, platform) = seen.borrow().clone().expect("the reader built");
+        let (media, platform) = seen.borrow().clone().expect("the reader built once");
         assert_eq!(media.size, size, "{name}");
         assert_eq!(media.device_pixel_ratio, scale, "{name}");
         assert_eq!(media.view_padding, EdgeInsets::ZERO, "{name}");
