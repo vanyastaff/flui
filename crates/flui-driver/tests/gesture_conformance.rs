@@ -229,10 +229,11 @@ fn routed_of(input: &PlatformInput) -> Vec<Routed> {
 }
 
 /// The events a headless host with no agent applied for the conformance rows `sequence` lowers
-/// into (`input_lowering::host_input`), played as `HeadlessHost::play` plays them for
-/// `Tester<Headless<Unobserved>>::perform`: the clock advanced to each row's offset from now, a
-/// platform row dispatched to the window and a frame row pumped. The host's input tap records
-/// each input the runtime applied.
+/// into (`input_lowering::host_input`), played by a loop of this file: the clock advanced to each
+/// row's offset from now, a platform row dispatched to the window and a frame row pumped. The
+/// host's own player, `HeadlessHost::play`, which `Tester<Headless<Unobserved>>::perform` runs,
+/// is crate-private; `flui-testing`'s `a_gesture_taps_alike_with_and_without_an_agent` pins it
+/// against the agent. The host's input tap records each input the runtime applied.
 fn through_the_rows(sequence: &ActionSequence) -> Vec<Routed> {
     let probe = Probe::default();
     // The window the headless driver's app opens: 800 by 600, with text input.
