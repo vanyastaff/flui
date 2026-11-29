@@ -23,7 +23,10 @@ scenario over another connection does not compile with; `Tester::perform` plays 
 window's own input path, through the agent, whose input lease keeps what the gesture leaves held
 for the next step; and `Tester::mount_unobserved` mounts with no agent, for a perf scenario that
 `Tester::measure`s its frames, where `perform` plays the gesture as host input and refuses one
-that ends holding a key or a pointer, since no lease keeps it. The
+that ends holding a key or a pointer, since no lease keeps it. `Tester::mount_in` takes a
+`TestWindow` built to a `scenario::WindowSpec` (size, scale, platform convention, safe area;
+`WindowSpec::phone()` and `desktop()` are documented screens), and a view laid out under other
+constraints than the window's is written inside a `flui::testing::fixture::Constrain`. The
 `flui::testing::{Tester, find}` at the module's root are the tester this replaces, deprecated
 until their users move ([gaps](gaps.md#accepted-adr-sections-not-built-yet)).
 `flui::testing::rendering::{RenderTester,

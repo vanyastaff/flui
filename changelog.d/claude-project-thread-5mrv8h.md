@@ -77,6 +77,18 @@
   tick, the agent's pointer ids and device. It fails with `LoweringError`, which refuses what the
   agent refuses and a sequence that ends holding input; `LoweringError::into_error` gives the
   error object the agent answers it with.
+- `flui_testing::scenario::WindowSpec` (`flui::testing::scenario::WindowSpec`), the window a
+  scenario fixes (ADR-0400 §1): a logical size (`WindowSpec::new(width, height)`), a scale factor
+  (`scale`), a platform convention (`platform`) and a safe area (`safe_area`, or `try_safe_area`
+  for edges that may not be one). `WindowSpec::default()` is 800 by 600 at scale 1; `phone()` is
+  the iPhone 15's 393 by 852 at 3 and `desktop()` the MacBook Air (M1, 2020)'s default 1440 by
+  900 at 2, neither with a platform convention or a safe area. A headless tester opens its window
+  at the spec's scale, and the application reads the safe area as its `MediaQuery`'s view padding.
+- `flui_testing::fixture::Constrain` (`flui::testing::fixture`), a view a test writes around what
+  it lays out so its child gets the box constraints it names (`Constrain::tight(size)`,
+  `Constrain::loose(size)`, `Constrain::new(constraints)`), even past the window's.
+- `HeadlessWindow::with_scale_factor` opens a headless window at a scale factor, its surface at
+  the logical size at that scale.
 
 ### Changed
 
@@ -115,6 +127,9 @@
 - The book's tutorial chapters, the testing cookbook page and the `Tester` row of the Flutter
   mapping teach `flui::testing::scenario::Tester`: `find` builds a `Find` that names one element,
   and `t.expect(&find, exists())` takes a matcher.
+- `TestWindow::new(width, height)` is `TestWindow::new(spec)`, a window built to a `WindowSpec`:
+  `TestWindow::new(WindowSpec::new(480, 320))`. The deprecated `flui_testing::tester::Tester`
+  builds its window from the spec too.
 
 ### Deprecated
 
@@ -130,3 +145,4 @@
 - `flui_driver::steps::{STEP, MAX_STEPS}`: they are `flui_protocol::input::{STEP, MAX_STEPS}`.
 - `Report::to_json` (serialize the report) and `Report::run_scenario` (use
   `Driver::run_scenario`).
+- `TestWindow::platform`: name the platform in the window's spec (`WindowSpec::platform`).
