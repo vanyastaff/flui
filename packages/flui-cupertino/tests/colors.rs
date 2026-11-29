@@ -107,7 +107,7 @@ impl StatelessView for ColorReader {
     }
 }
 
-/// Stays on `lay_out`: the tester has no replacement of the root view.
+/// Stays on the widget harness: the tester has no replacement of the root view.
 pub fn retained_colors_follow_contrast_and_explicit_brightness() {
     use std::{cell::RefCell, rc::Rc};
 
@@ -193,7 +193,7 @@ pub fn retained_colors_follow_contrast_and_explicit_brightness() {
     }
 }
 
-/// Stays on `lay_out`: the tester has no replacement of the root view.
+/// Stays on the widget harness: the tester has no replacement of the root view.
 pub fn authored_and_nested_colors_ignore_outer_contrast() {
     use std::{cell::RefCell, rc::Rc};
 
@@ -416,7 +416,7 @@ fn at_level(level: Option<CupertinoUserInterfaceLevelData>, child: impl IntoView
 /// reader follows a live change of the level, and a colour with no elevated
 /// variant does not depend on the level.
 ///
-/// The live change of the level stays on `lay_out`: the tester has no
+/// The live change of the level stays on the widget harness: the tester has no
 /// replacement of the root view.
 pub fn an_elevated_level_picks_the_elevated_variants() {
     use std::{cell::RefCell, rc::Rc};

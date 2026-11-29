@@ -72,7 +72,7 @@ fn mount() -> (LaidOut, Vsync) {
     (laid, vsync)
 }
 
-/// Stays on `lay_out`: the tester has no replacement of the root view, and no
+/// Stays on the widget harness: the tester has no replacement of the root view, and no
 /// frame registry a test ticks by hand.
 pub fn ticks_step_once_per_eighth_of_a_second() {
     let (mut laid, vsync) = mount();
@@ -121,7 +121,7 @@ pub fn announced_as_a_loading_spinner() {
     t.finish_unchecked("the indicator spins for as long as it is mounted");
 }
 
-/// Stays on `lay_out`: the tester has no replacement of the root view, and no
+/// Stays on the widget harness: the tester has no replacement of the root view, and no
 /// read of how many controllers a registry holds.
 pub fn unmount_releases_the_controller() {
     let (mut laid, vsync) = mount();
@@ -132,7 +132,7 @@ pub fn unmount_releases_the_controller() {
     assert_eq!(vsync.len(), 0);
 }
 
-/// Stays on `lay_out`: the tester has no write of the motion preference.
+/// Stays on the widget harness: the tester has no write of the motion preference.
 pub fn reduced_motion_keeps_visible_loading_without_continuation() {
     use flui_sdk::animation::MotionOverride;
     use flui_sdk::widgets::SizedBox;
@@ -192,7 +192,7 @@ pub fn reduced_motion_keeps_visible_loading_without_continuation() {
     crate::common::run_cases(&[("live preference", live), ("initial preference", initial)]);
 }
 
-/// Stays on `lay_out`: the tester has no replacement of the root view, and no
+/// Stays on the widget harness: the tester has no replacement of the root view, and no
 /// read of whether a registry is empty.
 pub fn inactive_loading_stays_visible_and_resumes() {
     use flui_sdk::widgets::{SizedBox, TickerMode};
@@ -237,15 +237,12 @@ pub fn inactive_loading_stays_visible_and_resumes() {
     crate::common::run_cases(&[("disabled", disabled), ("detached", detached)]);
 }
 
-/// Mounts `indicator` under loose constraints of 100 points, with its agent, anchored at
-/// virtual time zero.
+/// Mounts `indicator` under loose constraints of 100 points, with its agent.
 fn mount_one(indicator: CupertinoActivityIndicator) -> Tester {
-    let mut t = Tester::mount_in(
+    Tester::mount_in(
         Constrain::loose(Size::new(100.0, 100.0)).child(indicator),
         TestWindow::default(),
-    );
-    t.pump_for(Duration::ZERO);
-    t
+    )
 }
 
 /// The size the indicator laid itself out at: its painter's, which the semantics around it
@@ -308,7 +305,7 @@ pub fn radius_and_color_size_and_tint_the_ticks() {
 /// rebuild that turns it on starts the cycle, and one that turns it off again
 /// stops it with no continuation frame.
 ///
-/// Stays on `lay_out`: the tester has no replacement of the root view, and no
+/// Stays on the widget harness: the tester has no replacement of the root view, and no
 /// read of whether a registry holds a running controller.
 pub fn animating_starts_and_stops_a_mounted_indicator() {
     let vsync = Vsync::new();
