@@ -61,8 +61,7 @@ impl fmt::Debug for Adopter {
 }
 
 /// What a loader lends the build owner of one UI runtime, for the image of that runtime's
-/// version (ADR-0394 §2). The loop keeps it for the reassemble and for each frame after it, until
-/// the runtime's version changes.
+/// version (ADR-0394 §2), which the loop asks for at a reassemble of that runtime to the version.
 pub trait ImageCode {
     /// Whether an element whose code is at `code` runs the code of this image's version: `true`
     /// for an address in this image, and for one in no image the loader mapped (the development
@@ -91,14 +90,13 @@ impl Adoptions {
     }
 
     /// The view type of the first element whose adopt was refused (its size or alignment
-    /// changed), which raises the reassemble to a restart.
+    /// changed), which only a restart brings onto the new code.
     #[must_use]
     pub const fn refused(&self) -> Option<&'static str> {
         self.refused
     }
 
-    /// An element of `view` stays behind.
-    #[cfg(any(flui_dev_reload, feature = "testing"))]
+    /// An element of `view` stays behind; each view type is named once.
     pub(crate) fn left_behind(&mut self, view: &'static str) {
         if !self.behind.contains(&view) {
             self.behind.push(view);
@@ -112,12 +110,11 @@ impl Adoptions {
         self.left_behind(view);
     }
 
-    /// Both reassembles' elements, as one UI runtime's.
+    /// Fold `other`, the reassemble of another presentation of the same UI runtime, into these:
+    /// each view type behind in either is named once, and the first refused stays the first.
     pub fn merge(&mut self, other: Self) {
         for view in other.behind {
-            if !self.behind.contains(&view) {
-                self.behind.push(view);
-            }
+            self.left_behind(view);
         }
         if self.refused.is_none() {
             self.refused = other.refused;

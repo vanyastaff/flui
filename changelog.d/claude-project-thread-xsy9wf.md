@@ -102,7 +102,7 @@
   each element an earlier image built, by its view type, before it marks the tree:
   `WidgetsBinding::perform_reassemble`, `BuildOwner::reassemble` and
   `UiRuntime::perform_reassemble_entered` now take that `ImageCode` (`None` adopts nothing) and
-  return the view types left behind (`Adoptions`), which a debug run logs (ADR-0394 §2).
+  return the view types left behind (`Adoptions`), which the hot-reload loop logs (ADR-0394 §2).
 
 - **`flui-cli`**: a project `flui create` writes declares no `cdylib`: the library is an rlib, and
   `flui build android` and `flui run` on an Android device compile it as the `cdylib`

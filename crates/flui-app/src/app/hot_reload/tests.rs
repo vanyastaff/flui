@@ -31,10 +31,26 @@ struct Script {
     during_poll: Option<Box<dyn FnOnce() + Send>>,
     /// The versions `image_code` was asked for.
     images_asked: Vec<CodeVersion>,
+    /// How many elements the lent images were asked about.
+    consulted: Arc<AtomicUsize>,
 }
 
 #[derive(Clone, Default)]
 struct Scripted(Arc<Mutex<Script>>);
+
+/// An image whose code every element runs already, counting the elements it is asked about.
+struct ConsultedImage(Arc<AtomicUsize>);
+
+impl flui_view::dev_reload::ImageCode for ConsultedImage {
+    fn is_current(&self, _code: flui_view::dev_reload::CodeAddress) -> bool {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        true
+    }
+
+    fn adopter(&self, _view: &'static str) -> Option<flui_view::dev_reload::Adopter> {
+        None
+    }
+}
 
 impl Scripted {
     fn then(&self, event: ReloadEvent) {
@@ -82,8 +98,11 @@ impl DevReloadHook for Scripted {
         &self,
         version: CodeVersion,
     ) -> Option<std::rc::Rc<dyn flui_view::dev_reload::ImageCode>> {
-        self.0.lock().images_asked.push(version);
-        None
+        let mut script = self.0.lock();
+        script.images_asked.push(version);
+        Some(std::rc::Rc::new(ConsultedImage(Arc::clone(
+            &script.consulted,
+        ))))
     }
 
     fn reassemble_requested(&mut self) -> bool {
@@ -239,6 +258,10 @@ fn a_reassemble_asks_the_hook_for_the_code_of_its_version() {
     assert_eq!(
         std::mem::take(&mut hook.0.lock().images_asked),
         [version(1, 1), version(1, 2)]
+    );
+    assert!(
+        hook.0.lock().consulted.load(Ordering::Relaxed) > 0,
+        "the reassemble asked the lent image about the tree's elements"
     );
 }
 

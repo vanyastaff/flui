@@ -367,16 +367,23 @@ impl ImageCode for EarlierImage {
     }
 
     fn adopter(&self, view: &'static str) -> Option<Adopter> {
-        // Counter's adopter is a wrong one, which hands its element back.
-        (view == std::any::type_name::<Label>() || view == std::any::type_name::<Counter>())
-            .then_some(Adopter::new(adopt::<StatelessElement<Label>>))
+        // Label's adopter is its own; Pass's is a wrong one, which hands its element back;
+        // Counter's refuses, as one whose layout changed would; Leaf has none.
+        if view == std::any::type_name::<Label>() || view == std::any::type_name::<Pass>() {
+            Some(Adopter::new(adopt::<StatelessElement<Label>>))
+        } else if view == std::any::type_name::<Counter>() {
+            Some(Adopter::new(Adoption::Refused))
+        } else {
+            None
+        }
     }
 }
 
 /// A reassemble adopts each element whose code is an earlier image's through the adopter the
 /// image exports for its view type, before it marks the tree for the build: an element with no
-/// adopter, or whose adopter hands it back, stays behind and is named once; an element whose
-/// code is current is not offered to any adopter.
+/// adopter, whose adopter hands it back or whose adopter refuses it stays behind and is named
+/// once, the first refused named as such; an element whose code is current is not offered to any
+/// adopter.
 #[test]
 fn a_reassemble_adopts_each_element_behind_by_its_type() {
     let mut tree = ElementTree::new();
@@ -400,6 +407,7 @@ fn a_reassemble_adopts_each_element_behind_by_its_type() {
         std::any::type_name::<Pass>(),
         std::any::type_name::<Counter>(),
         std::any::type_name::<Label>(),
+        std::any::type_name::<Leaf>(),
     ];
     let image = EarlierImage {
         behind: names.iter().map(|name| address_of(name)).collect(),
@@ -413,13 +421,20 @@ fn a_reassemble_adopts_each_element_behind_by_its_type() {
 
     let mut behind = adoptions.behind().to_vec();
     behind.sort_unstable();
-    let mut expected = vec![names[0], names[1]];
+    let mut expected = vec![names[0], names[1], names[3]];
     expected.sort_unstable();
     assert_eq!(
         behind, expected,
-        "no adopter, and an adopter that hands back"
+        "no adopter, an adopter that hands back and one that refuses"
     );
-    assert_eq!(adoptions.refused(), None);
+    assert_eq!(adoptions.refused(), Some(names[1]));
+    let mut merged = flui_view::dev_reload::Adoptions::default();
+    merged.merge(adoptions.clone());
+    merged.merge(adoptions.clone());
+    assert_eq!(
+        merged, adoptions,
+        "two presentations' reassembles name each view type once"
+    );
     assert_eq!(
         tree.iter_nodes()
             .map(|(_, node)| std::ptr::from_ref::<dyn ElementBase>(node.element()).cast::<()>())

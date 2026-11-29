@@ -346,8 +346,8 @@ pub trait DevReloadHook: Send + 'static {
     fn applied(&mut self, _outcome: &ReloadOutcome<'_>) {}
 
     /// The code of the image built as `version`, if this hook loaded it (ADR-0394 §2): the loop
-    /// asks for a UI runtime's version and keeps the answer for its reassemble and for each frame
-    /// of that runtime after it. The default is `None`, for a hook that loads no images.
+    /// asks at each reassemble of a UI runtime to a version, and adopts that runtime's elements
+    /// into it. The default is `None`, for a hook that loads no images.
     fn image_code(&self, _version: CodeVersion) -> Option<Rc<dyn ImageCode>> {
         None
     }
