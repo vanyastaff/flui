@@ -296,13 +296,26 @@ Its frame driver is `HeadlessHost`, which pumps a
   (`each_visits_the_scenarios_in_the_order_listed`, `a_scenarios_test_is_named_after_it`, the
   facade's `each_lists_the_scenarios_in_order`). No target runs `each` over a device yet
   ([gaps](../../docs/gaps.md#accepted-adr-sections-not-built-yet)).
-- **One count of a frame's work.** `HeadlessHost::pump_reported`
+- **One count of a frame's work.** `HeadlessHost::pump_reported_into`
   (`src/host/frame_report.rs`) is the frame the widget harness's deprecated
-  `pump_report` and the scenario tester's `pump` both run, so a scenario
-  that moves from `lay_out` to `Tester::measure` keeps its baseline's keys
+  `pump_report` (through `pump_reported`, into a fresh report) and the
+  scenario tester's `pump` both run, so a scenario that moves from `lay_out`
+  to `Tester::measure` keeps its baseline's frame counters
   (`measure_unobserved_matches_pump_report`); `Frame::report` reads the
   frames of the tester's last move of its clock (`pump`, `pump_for`,
   `freeze_at`).
+- **`measure`'s window holds no allocation of the tester's.** What it counts
+  of the heap is the application's (ADR-0396 §1): a journal step is kept as
+  its number, verb and caller in storage sized for the steps the journal
+  keeps, and written as a line only when a failure reads it; `Headless`
+  reads each frame into a report it keeps and sums an advance's frames in
+  place, both made with room for every `RebuildReason`
+  (`measure_counts_no_allocation_of_the_testers_own_steps`,
+  `a_measured_rebuild_costs_the_tester_what_it_costs_a_bare_host`; the
+  target installs the counting allocator). `pump_report` returns a new
+  report, whose per-reason list it allocates inside the scenario's window
+  when the frame built: a scenario held on it counts that list for each
+  such frame, and the same steps under `measure` do not.
 - **A gesture is a plan each depth plays.** `scenario::gesture::Gesture`
   builds the protocol's `ActionSequence` and checks it with
   `flui_protocol::input::plan`, the check every player makes; it refuses a

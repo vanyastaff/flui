@@ -49,6 +49,11 @@ where
     /// counts instructions runs again under callgrind. What their frames did, phase by phase, is
     /// the [frame's report](crate::frame::Frame::report) after the last pump in them.
     ///
+    /// None of the tester's own bookkeeping is counted: its journal of the steps and its reports
+    /// of their frames are kept in storage made with the tester, so they ask nothing inside the
+    /// window. An attached agent's work is counted, which is why a cost scenario mounts with
+    /// [`Tester::mount_unobserved`].
+    ///
     /// The counterpart in Flutter 3.50.1 is `traceAction`, whose timeline a benchmark reads in
     /// time; FLUI counts, so a baseline is held exactly.
     pub fn measure(&mut self, steps: impl FnOnce(&mut Self)) -> Cost {
