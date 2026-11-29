@@ -56,26 +56,38 @@ impl StatelessView for PaintedCupertinoRoles {
 
 /// Default Cupertino roles pass through a mounted theme and reach actual glyphs.
 /// This uses supplied numeric answers; it does not evaluate UIKit or claim SF parity.
-///
-/// Stays on the widget harness: the tester has no replacement of the root view.
 pub fn mounted_text_roles_paint_distinct_numeric_sizing_answers() {
+    use flui_objects::RenderParagraph;
     use flui_painting::glyphs::FontRegistry;
     use flui_painting::{DrawOp, TextSizing};
     use flui_sdk::foundation::{TextScaleProfile, TextSize, TextSizeRequest};
+    use flui_sdk::geometry::Size;
+    use flui_testing::fixture::Constrain;
+    use flui_testing::scenario::{Connection as _, find};
 
     let view = |text_sizing| {
-        MediaQuery::new(
+        Constrain::loose(Size::new(1000.0, 1000.0)).child(MediaQuery::new(
             MediaQueryData {
                 text_sizing,
                 ..MediaQueryData::default()
             },
             CupertinoTheme::new(CupertinoThemeData::default(), PaintedCupertinoRoles),
-        )
+        ))
     };
-    let mut laid = lay_out(view(TextSizing::fixed()), loose(1000.0));
+    // Each role's paragraph: the render object that shows it, and its laid-out height.
+    let shown = |t: &mut Tester, name: &str| {
+        let geometry = t
+            .frame()
+            .geometry::<RenderParagraph>(&find::text(name))
+            .expect("mounted Cupertino text");
+        let height = geometry.size.expect("the paragraph is laid out").height;
+        (geometry.render, height)
+    };
+    let mut t = Tester::mount(view(TextSizing::fixed()));
     let names = ["content role", "navigation role", "small action role"];
-    let ids = names.map(|name| laid.find_text(name).expect("mounted Cupertino text"));
-    let heights = ids.map(|id| laid.size(id).height);
+    let mounted = names.map(|name| shown(&mut t, name));
+    let ids = mounted.map(|(id, _)| id);
+    let heights = mounted.map(|(_, height)| height);
     let exact = TextSizing::exact(
         [
             (17.0, TextScaleProfile::Body, 34.0),
@@ -98,14 +110,15 @@ pub fn mounted_text_roles_paint_distinct_numeric_sizing_answers() {
         (exact, [34.0, 51.0, 30.0]),
         (TextSizing::fixed(), [17.0, 17.0, 15.0]),
     ] {
-        laid.pump_widget(view(policy));
+        let presented = t.connection().now().frame;
+        t.replace_root(view(policy));
         assert!(
-            laid.did_paint_last_frame(),
+            t.connection().now().frame > presented,
             "sizing publication must repaint"
         );
         let mut registry = FontRegistry::new();
         let mut observed = [false; 3];
-        for command in laid.draw_ops() {
+        for command in t.frame().draw_list() {
             let DrawOp::Paragraph { paragraph, .. } = command.op else {
                 continue;
             };
@@ -133,20 +146,19 @@ pub fn mounted_text_roles_paint_distinct_numeric_sizing_answers() {
             "each role must produce actual painted glyphs"
         );
         for (index, id) in ids.into_iter().enumerate() {
-            assert_eq!(laid.find_text(names[index]), Some(id));
+            let (now, height) = shown(&mut t, names[index]);
+            assert_eq!(now, id, "{} keeps its paragraph", names[index]);
             if expected == [17.0, 17.0, 15.0] {
                 assert!(
-                    (laid.size(id).height - heights[index]).abs() < 0.01,
+                    (height - heights[index]).abs() < 0.01,
                     "removing answers restores authored layout"
                 );
             } else {
-                assert!(
-                    laid.size(id).height > heights[index],
-                    "numeric sizing affects layout"
-                );
+                assert!(height > heights[index], "numeric sizing affects layout");
             }
         }
     }
+    t.finish();
 }
 
 /// Captures `CupertinoTheme::of(ctx).primary_color` during `build()`.
@@ -442,8 +454,6 @@ pub fn every_text_role_set_on_the_theme_reaches_a_reader() {
 /// contrast or brightness change through `MediaQuery` rebuilds them with
 /// another; flipping back reuses the first. Red-check: resolve afresh on
 /// every `CupertinoTheme::of`.
-///
-/// Stays on the widget harness: the tester has no replacement of the root view.
 pub fn readers_under_one_context_share_one_resolution() {
     use flui_sdk::widgets::Column;
 
@@ -456,7 +466,10 @@ pub fn readers_under_one_context_share_one_resolution() {
         .boxed(),
     );
     let mut data = MediaQueryData::default();
-    let mut tree = lay_out(MediaQuery::new(data.clone(), child.clone()), loose(400.0));
+    let mut t = Tester::mount_unobserved(
+        MediaQuery::new(data.clone(), child.clone()),
+        TestWindow::default(),
+    );
     let light = first.last();
     assert!(
         Rc::ptr_eq(&light, &second.last()),
@@ -465,7 +478,7 @@ pub fn readers_under_one_context_share_one_resolution() {
 
     data.high_contrast = true;
     let builds = first.builds();
-    tree.pump_widget(MediaQuery::new(data.clone(), child.clone()));
+    t.replace_root(MediaQuery::new(data.clone(), child.clone()));
     assert_eq!(first.builds(), builds + 1, "a contrast change rebuilds");
     let contrast = first.last();
     assert!(!Rc::ptr_eq(&light, &contrast), "contrast resolves anew");
@@ -473,7 +486,7 @@ pub fn readers_under_one_context_share_one_resolution() {
     assert!(Rc::ptr_eq(&contrast, &second.last()));
 
     data.high_contrast = false;
-    tree.pump_widget(MediaQuery::new(data.clone(), child.clone()));
+    t.replace_root(MediaQuery::new(data.clone(), child.clone()));
     assert!(
         Rc::ptr_eq(&light, &first.last()),
         "the light resolution is reused when contrast flips back"
@@ -481,7 +494,7 @@ pub fn readers_under_one_context_share_one_resolution() {
 
     data.platform_brightness = Brightness::Dark;
     let builds = first.builds();
-    tree.pump_widget(MediaQuery::new(data, child));
+    t.replace_root(MediaQuery::new(data, child));
     assert_eq!(first.builds(), builds + 1, "a brightness change rebuilds");
     let dark = first.last();
     assert_eq!(
@@ -489,4 +502,5 @@ pub fn readers_under_one_context_share_one_resolution() {
         (Brightness::Dark, Color::rgb(10, 132, 255))
     );
     assert!(Rc::ptr_eq(&dark, &second.last()));
+    t.finish();
 }

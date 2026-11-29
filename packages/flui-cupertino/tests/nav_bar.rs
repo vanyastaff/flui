@@ -378,29 +378,25 @@ impl flui_sdk::view::prelude::ViewState<CountedLeading> for CountedLeadingState 
 /// A bar whose background crosses full opacity, either way, keeps its
 /// slots' elements: the leading slot's state is created once, and the filter
 /// is switched rather than mounted or removed.
-///
-/// Stays on the widget harness: the tester has no replacement of the root view.
 pub fn a_bar_whose_background_crosses_full_opacity_keeps_its_slots_state() {
     use flui_sdk::painting::styling::Color;
 
     let created = std::rc::Rc::new(std::cell::Cell::new(0));
     let bar = |background: Color| {
-        MediaQuery::new(
-            MediaQueryData::default(),
-            CupertinoNavigationBar::new()
-                .leading(CountedLeading(std::rc::Rc::clone(&created)))
-                .background_color(background),
-        )
+        CupertinoNavigationBar::new()
+            .leading(CountedLeading(std::rc::Rc::clone(&created)))
+            .background_color(background)
     };
     let translucent = Color::from_argb(0xF0F9_F9F9);
     let opaque = Color::from_argb(0xFFF9_F9F9);
-    let mut laid = lay_out(bar(translucent), tight(400.0, 44.0));
+    let mut t = Tester::mount_unobserved(bar(translucent), bar_window(44));
     for (step, background) in [("opaque", opaque), ("translucent again", translucent)] {
-        laid.pump_widget(bar(background));
+        t.replace_root(bar(background));
         assert_eq!(
             created.get(),
             1,
             "{step}: the leading slot keeps the state it was created with"
         );
     }
+    t.finish();
 }

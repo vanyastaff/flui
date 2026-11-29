@@ -72,8 +72,8 @@ fn mount() -> (LaidOut, Vsync) {
     (laid, vsync)
 }
 
-/// Stays on the widget harness: the tester has no replacement of the root view, and no
-/// frame registry a test ticks by hand.
+/// Stays on the widget harness: the tester has no frame registry of the test's own, to move the
+/// indicator to or to tick by hand.
 pub fn ticks_step_once_per_eighth_of_a_second() {
     let (mut laid, vsync) = mount();
     assert_eq!(vsync.len(), 1);
@@ -121,8 +121,8 @@ pub fn announced_as_a_loading_spinner() {
     t.finish_unchecked("the indicator spins for as long as it is mounted");
 }
 
-/// Stays on the widget harness: the tester has no replacement of the root view, and no
-/// read of how many controllers a registry holds.
+/// Stays on the widget harness: the tester has no frame registry of the test's own, and no read
+/// of how many controllers a registry holds.
 pub fn unmount_releases_the_controller() {
     let (mut laid, vsync) = mount();
     laid.pump_widget(VsyncScope::new(
@@ -192,8 +192,8 @@ pub fn reduced_motion_keeps_visible_loading_without_continuation() {
     crate::common::run_cases(&[("live preference", live), ("initial preference", initial)]);
 }
 
-/// Stays on the widget harness: the tester has no replacement of the root view, and no
-/// read of whether a registry is empty.
+/// Stays on the widget harness: the tester has no frame registry of the test's own to attach the
+/// detached indicator to, and no read of whether a registry is empty.
 pub fn inactive_loading_stays_visible_and_resumes() {
     use flui_sdk::widgets::{SizedBox, TickerMode};
     fn disabled() {
@@ -304,40 +304,44 @@ pub fn radius_and_color_size_and_tint_the_ticks() {
 /// `animating(false)` paints the ticks at rest and requests no frames; a
 /// rebuild that turns it on starts the cycle, and one that turns it off again
 /// stops it with no continuation frame.
-///
-/// Stays on the widget harness: the tester has no replacement of the root view, and no
-/// read of whether a registry holds a running controller.
 pub fn animating_starts_and_stops_a_mounted_indicator() {
-    let vsync = Vsync::new();
-    let scoped = |animating: bool| {
-        VsyncScope::new(
-            vsync.clone(),
-            CupertinoActivityIndicator::new().animating(animating),
-        )
+    use flui_protocol::wait::UnsettledReason;
+
+    let indicator = |animating: bool| {
+        Constrain::loose(Size::new(100.0, 100.0))
+            .child(CupertinoActivityIndicator::new().animating(animating))
     };
-    let mut laid = lay_out_animated(scoped(false), loose(100.0), vsync.clone());
-    laid.pump_for(Duration::ZERO);
-    assert_eq!(tick_alphas(&laid), ALPHAS, "still ticks at rest");
-    assert!(!vsync.has_running(), "a still indicator requests no frames");
-    laid.pump_for(Duration::from_millis(250));
-    assert_eq!(tick_alphas(&laid), ALPHAS);
-
-    laid.pump_widget(scoped(true));
-    laid.pump_for(Duration::ZERO);
-    assert!(vsync.has_running(), "turning it on starts the cycle");
-    let started = tick_alphas(&laid);
-    laid.pump_for(Duration::from_millis(125));
-    assert_ne!(tick_alphas(&laid), started, "the ticks move");
-
-    laid.pump_widget(scoped(false));
-    laid.pump_for(Duration::ZERO);
-    assert!(
-        !vsync.has_running(),
-        "turning it off leaves no continuation"
+    // Whether a running ticker keeps the window busy at this instant.
+    let ticking = |t: &mut Tester| {
+        t.freeze_at(Duration::ZERO)
+            .running()
+            .iter()
+            .any(|cause| cause.reason == UnsettledReason::Ticker)
+    };
+    let mut t = Tester::mount_in(indicator(false), TestWindow::default());
+    assert_eq!(
+        alphas(&t.frame().draw_list()),
+        ALPHAS,
+        "still ticks at rest"
     );
-    assert_eq!(tick_alphas(&laid), ALPHAS, "back at rest");
-    laid.pump_for(Duration::from_millis(375));
-    assert_eq!(tick_alphas(&laid), ALPHAS);
+    assert!(!ticking(&mut t), "a still indicator requests no frames");
+    t.pump_for(Duration::from_millis(250));
+    assert_eq!(alphas(&t.frame().draw_list()), ALPHAS);
+
+    t.replace_root(indicator(true));
+    assert!(ticking(&mut t), "turning it on starts the cycle");
+    // The first tick after the start anchors the cycle.
+    t.pump();
+    let started = alphas(&t.frame().draw_list());
+    t.pump_for(Duration::from_millis(125));
+    assert_ne!(alphas(&t.frame().draw_list()), started, "the ticks move");
+
+    t.replace_root(indicator(false));
+    assert!(!ticking(&mut t), "turning it off leaves no continuation");
+    assert_eq!(alphas(&t.frame().draw_list()), ALPHAS, "back at rest");
+    t.pump_for(Duration::from_millis(375));
+    assert_eq!(alphas(&t.frame().draw_list()), ALPHAS);
+    t.finish();
 }
 
 /// `partially_revealed(p)` shows `ceil(8 · p)` ticks from 12 o'clock at
