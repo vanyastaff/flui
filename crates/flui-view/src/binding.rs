@@ -773,10 +773,11 @@ impl WidgetsBinding {
             let adoptions = build_owner.reassemble(element_tree, image);
             (adoptions, retired_images(build_owner))
         };
-        // The image the reassemble replaced is dropped with the tree free: its `Drop` is the
-        // loader's code.
-        drop(retired);
         self.handle_build_scheduled();
+        // The image the reassemble replaced is dropped with the tree free, after the build is
+        // scheduled: its `Drop` is the loader's code, and a panic there leaves the marked tree
+        // with its wake.
+        drop(retired);
         adoptions
     }
 
