@@ -3,11 +3,10 @@
 //! resolution against the theme, the top safe-area inset, and that
 //! leading/middle/trailing all actually reach the mounted render tree.
 //!
-//! Every mount wraps the bar in a [`MediaQuery`] ancestor: `SafeArea`
-//! (`nav_bar.rs`'s own self-padding, matching `flui-material`'s `AppBar`
-//! and its identical contract) reads `MediaQuery::of` unconditionally and panics
-//! with no ancestor — see `flui-material/tests/app_bar.rs` for the same
-//! precedent.
+//! `SafeArea` (`nav_bar.rs`'s own self-padding, as `flui-material`'s `AppBar`)
+//! reads `MediaQuery::of` unconditionally. A test on the scenario tester reads
+//! the `MediaQuery` the runtime publishes for its window; a test on the widget
+//! harness, which publishes none, wraps the bar in one.
 
 use crate::common;
 
@@ -206,13 +205,10 @@ pub fn the_middle_is_centred_until_it_would_reach_a_side() {
         let mut t = Tester::mount_unobserved(
             Directionality::new(
                 case.direction,
-                MediaQuery::new(
-                    MediaQueryData::default(),
-                    CupertinoNavigationBar::new()
-                        .leading(SizedBox::new(case.leading_width, 10.0))
-                        .middle(SizedBox::new(case.middle_width, 14.0))
-                        .trailing(SizedBox::new(case.trailing_width, 12.0)),
-                ),
+                CupertinoNavigationBar::new()
+                    .leading(SizedBox::new(case.leading_width, 10.0))
+                    .middle(SizedBox::new(case.middle_width, 14.0))
+                    .trailing(SizedBox::new(case.trailing_width, 12.0)),
             ),
             bar_window(44),
         );
@@ -305,10 +301,7 @@ pub fn a_translucent_bar_blurs_its_backdrop_and_an_opaque_one_does_not() {
         ),
     ];
     for (name, bar, blurs, height) in cases {
-        let mut t = Tester::mount_in(
-            MediaQuery::new(MediaQueryData::default(), bar),
-            bar_window(height),
-        );
+        let mut t = Tester::mount_in(bar, bar_window(height));
         let mut frame = t.frame();
         let filter = frame
             .only::<RenderBackdropFilter>()
