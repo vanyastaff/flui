@@ -17,6 +17,8 @@
 //! - [`WindowSpec`]: the window a scenario fixes (size, scale, platform, safe area), which a
 //!   [`TestWindow`] is built to.
 //! - [`TestError`] and its [`Diagnosis`]; [`TestReport`], what a test's end found.
+//! - [`scenarios!`](crate::scenarios): a crate's scenarios for every target, listed once with
+//!   their root and window, as a headless `#[test]` of each and an `each` over any connection.
 //!
 //! ```
 //! use flui_testing::scenario::{Tester, find, matcher::exists};
@@ -25,8 +27,6 @@
 //! let mut t = Tester::mount(Center::new().child(Text::new("Hello")));
 //! t.expect(&find::text("Hello"), exists());
 //! ```
-//!
-//! [`Connection`]: flui_protocol::client::Connection
 
 mod clock;
 mod error;
@@ -36,6 +36,7 @@ mod headless;
 mod in_process;
 pub mod matcher;
 mod report;
+mod scenarios;
 mod target;
 mod tester;
 #[cfg(test)]
@@ -47,6 +48,8 @@ pub(crate) use tester::Step;
 pub use clock::{Advanced, VirtualClock};
 pub use error::{Diagnosis, TestError};
 pub use find::Find;
+/// The connection a scenario for every target is written over (`fn name<C: Connection>`).
+pub use flui_protocol::client::Connection;
 pub use gesture::Gesture;
 pub use headless::{FRAME, Headless, Observed, Unobserved};
 pub use matcher::Matcher;

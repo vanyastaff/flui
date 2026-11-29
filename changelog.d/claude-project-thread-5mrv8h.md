@@ -38,7 +38,8 @@
   gesture aimed at many elements does not compile. Its matchers are data that `Tester::expect`
   waits on. A read runs no frame, and an act ends with an owner turn that drains what its frames
   queued. Each verb has a `try_` twin returning a `TestError` with its `Diagnosis`. The end of a
-  test (`finish`, `try_finish`, or `Drop`, which only reports) settles, audits unnamed elements,
+  test (`finish`, `try_finish`, or `Drop`, which only reports) settles, failing when the window is
+  still busy at the limit and naming each cause still listed, audits unnamed elements,
   unmounts the root, releases held input and checks the `DropLedger` and that no timer, ticker or
   background work was left behind. It skips those checks, and says why, while a failure is on its
   way to the caller.
@@ -89,6 +90,14 @@
   `Constrain::loose(size)`, `Constrain::new(constraints)`), even past the window's.
 - `HeadlessWindow::with_scale_factor` opens a headless window at a scale factor, its surface at
   the logical size at that scale.
+- `flui_testing::scenarios!` (`flui::testing::scenarios!`; ADR-0400 §1) lists a crate's scenarios
+  for every target once: `scenarios! { root: counter, window: WindowSpec::phone(), [increments,
+  …] }`, each scenario a `fn name<C: Connection>(t: &mut Tester<C>)`. It writes a headless
+  `#[test]` of each, `headless::<scenario>`, over `Tester::mount_in(counter(),
+  TestWindow::new(window))` with the attributes written before the name, and `pub fn each<C:
+  Connection>`, which visits the scenarios by name, in order, over any connection.
+  `flui_testing::scenario::Connection` re-exports the protocol's `Connection`, so a facade user
+  can write the bound.
 
 ### Changed
 

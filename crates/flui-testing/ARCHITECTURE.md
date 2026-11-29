@@ -280,6 +280,16 @@ Its frame driver is `HeadlessHost`, which pumps a
   view, which gives the child exactly the constraints it names, past the window's included
   (`a_child_under_constrain_is_laid_out_under_the_constraints_it_names`). A device's window is
   not compared with a spec yet ([gaps](../../docs/gaps.md#accepted-adr-sections-not-built-yet)).
+- **A scenario for every target is listed once.** `scenarios!` (`src/scenario/scenarios.rs`,
+  a `macro_rules!` that names the testing kit only through `$crate`, so the facade's re-export
+  expands alone; the root and the scenarios are named in the invoking module)
+  takes the root's constructor, the `WindowSpec` and the scenarios, each a function generic over
+  one `C: Connection`. It writes `headless::<scenario>`, a `#[test]` over
+  `Tester::mount_in(root(), TestWindow::new(window))` carrying the attributes written before the
+  name, and `each`, which visits the list in order for any `C`
+  (`each_visits_the_scenarios_in_the_order_listed`, `a_scenarios_test_is_named_after_it`, the
+  facade's `each_lists_the_scenarios_in_order`). No target runs `each` over a device yet
+  ([gaps](../../docs/gaps.md#accepted-adr-sections-not-built-yet)).
 - **One count of a frame's work.** `HeadlessHost::pump_reported`
   (`src/host/frame_report.rs`) is the frame the widget harness's
   `pump_report` and the scenario tester's `pump` both run, so a scenario

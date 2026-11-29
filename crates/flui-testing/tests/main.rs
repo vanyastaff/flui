@@ -322,6 +322,8 @@ mod runtime_input_lifecycle;
 mod scenario;
 #[path = "scenario_frame.rs"]
 mod scenario_frame;
+#[path = "scenario_macro.rs"]
+mod scenario_macro;
 #[path = "scenario_window.rs"]
 mod scenario_window;
 #[path = "scripts.rs"]
