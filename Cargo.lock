@@ -1933,7 +1933,9 @@ name = "flui-cupertino"
 version = "0.2.0-dev"
 dependencies = [
  "flui-animation",
+ "flui-objects",
  "flui-painting",
+ "flui-protocol",
  "flui-sdk",
  "flui-testing",
  "tracing",

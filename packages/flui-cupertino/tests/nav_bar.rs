@@ -11,7 +11,18 @@
 
 use crate::common;
 
-use crate::page_scaffold::find_by_size;
+use common::LaidOut;
+use flui_sdk::foundation::RenderId;
+
+fn find_by_size(laid: &LaidOut, width: f64, height: f64) -> RenderId {
+    laid.find_all_by_render_type("RenderConstrainedBox")
+        .into_iter()
+        .find(|&id| {
+            let size = laid.size(id);
+            (size.width - width).abs() < 0.01 && (size.height - height).abs() < 0.01
+        })
+        .unwrap_or_else(|| panic!("no RenderConstrainedBox sized {width}x{height}"))
+}
 use common::{lay_out, tight};
 use flui_cupertino::CupertinoNavigationBar;
 use flui_sdk::view::environment::{MediaQuery, MediaQueryData};
