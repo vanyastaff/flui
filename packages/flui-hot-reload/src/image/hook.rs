@@ -13,7 +13,8 @@ use std::{
 
 use flui_sdk::view::dev_reload::{CodeVersion, DevReloadHook, ImageCode, ReloadEvent, ReloadWake};
 
-use super::{ImageOf, MappedImage};
+use super::{LentImage, MappedImage};
+use crate::dynlib::LoadRefusal;
 use crate::hook::{ArtifactWatch, ArtifactWatcher};
 use crate::{BuildManifest, dynlib, timing};
 
@@ -25,8 +26,9 @@ use crate::{BuildManifest, dynlib, timing};
 /// - **Polled**, it maps the image a new manifest names and reports
 ///   [`ReloadEvent::Loaded`] with the manifest's version; the first poll after `attach` reports
 ///   the version already mapped, which the host composed its application from. An image that
-///   cannot be mapped is logged and reported as [`ReloadEvent::Unchanged`]: the tool restarts the
-///   process with it.
+///   cannot be mapped is logged, tried again after a second, and reported as
+///   [`ReloadEvent::Unchanged`]: the tool, which hears no outcome for its version, restarts the
+///   process with it (ADR-0394 §1).
 /// - At a restart, [`DevReloadHook::run_entry`] runs the entry of the image mapped last.
 /// - [`DevReloadHook::image_code`] lends the image built as a version, whose adopter table and
 ///   code ranges the build owner adopts elements by.
@@ -39,7 +41,9 @@ pub struct ImageReloadHook {
     /// The manifest the last read found, so that reading it again unchanged maps nothing, and
     /// the stamp it had then.
     read: Option<BuildManifest>,
-    read_stamp: Option<std::time::SystemTime>,
+    read_stamp: Option<(PathBuf, Option<std::time::SystemTime>)>,
+    /// The image last refused, tried again after a while.
+    refusal: LoadRefusal,
     watch_interval: Duration,
     /// The watcher saw the manifest change since the last poll.
     changed: Arc<AtomicBool>,
@@ -67,6 +71,7 @@ impl ImageReloadHook {
             images: Vec::new(),
             read: None,
             read_stamp: None,
+            refusal: LoadRefusal::default(),
             watch_interval: timing::WATCHER_POLL,
             changed: Arc::new(AtomicBool::new(false)),
             watcher: None,
@@ -80,9 +85,17 @@ impl ImageReloadHook {
         self.images.last().map(|image| image.version)
     }
 
+    /// Whether the manifest last read names an image not mapped yet, which a poll tries again.
+    fn owes_a_map(&self) -> bool {
+        self.read.as_ref().is_some_and(|read| {
+            read.version()
+                .is_some_and(|version| !self.images.iter().any(|image| image.version == version))
+        })
+    }
+
     /// Read the manifest and map the image it names when that is new: the version newly mapped.
     fn refresh(&mut self) -> Option<CodeVersion> {
-        self.read_stamp = dynlib::file_revision(&self.manifest);
+        self.read_stamp = Some(manifest_stamp(&self.manifest));
         let manifest = match BuildManifest::read_file(&self.manifest) {
             Ok(Some(manifest)) => manifest,
             Ok(None) => return None,
@@ -95,14 +108,13 @@ impl ImageReloadHook {
                 return None;
             }
         };
-        if self.read.as_ref() == Some(&manifest) {
-            return None;
-        }
         let Some(version) = manifest.version() else {
-            tracing::warn!(
-                manifest = %self.manifest.display(),
-                "hot reload: the image manifest names no version; start the app with `flui run`"
-            );
+            if self.read.as_ref() != Some(&manifest) {
+                tracing::warn!(
+                    manifest = %self.manifest.display(),
+                    "hot reload: the image manifest names no version; start the app with `flui run`"
+                );
+            }
             self.read = Some(manifest);
             return None;
         };
@@ -111,32 +123,30 @@ impl ImageReloadHook {
         if self.images.iter().any(|image| image.version == version) {
             return None;
         }
-        match MappedImage::map(&path, version) {
-            Ok(image) => {
-                tracing::info!(
-                    image = %path.display(),
-                    revision = version.revision.get(),
-                    "hot reload: image mapped"
-                );
-                self.images.push(Arc::new(image));
-                Some(version)
-            }
-            Err(error) => {
-                tracing::error!(
-                    image = %path.display(),
-                    %error,
-                    "hot reload: the image could not be mapped; `flui run` restarts the app with it"
-                );
-                None
-            }
-        }
+        // A refused image is tried again after a while, and logged once per revision of its file:
+        // a map can fail for a reason outside its bytes (a scanner still holding the file).
+        let image = self
+            .refusal
+            .load(&path, |path| MappedImage::map(path, version))?;
+        tracing::info!(
+            image = %path.display(),
+            revision = version.revision.get(),
+            "hot reload: image mapped"
+        );
+        self.images.push(Arc::new(image));
+        Some(version)
     }
 }
 
-/// The stamp the watcher compares: the manifest's own revision, since `flui run` replaces it in
-/// one rename once the image it names is staged.
+/// The stamp the watcher and the poll compare: the image the manifest names, by its path, and
+/// the manifest's own revision. `flui run` names each image by its content, so two builds staged
+/// within one tick of the file system's clock still differ in the path.
 fn manifest_stamp(path: &Path) -> (PathBuf, Option<std::time::SystemTime>) {
-    (path.to_path_buf(), dynlib::file_revision(path))
+    let named = BuildManifest::read_file(path).ok().flatten().map_or_else(
+        || path.to_path_buf(),
+        |manifest| manifest.path().to_path_buf(),
+    );
+    (named, dynlib::file_revision(path))
 }
 
 impl DevReloadHook for ImageReloadHook {
@@ -165,10 +175,17 @@ impl DevReloadHook for ImageReloadHook {
     }
 
     fn poll(&mut self) -> ReloadEvent {
-        // The watcher wakes the host; the stamp read here is what decides, so a manifest
-        // replaced while no watcher runs is read too.
+        // The watcher wakes the host and flags a manifest that names another image, which a
+        // revision of the same tick hides from the stamp read here. The revision read here finds
+        // a manifest replaced while no watcher runs, and an image refused before is tried again.
         let flagged = self.changed.swap(false, Ordering::AcqRel);
-        let mapped = if flagged || dynlib::file_revision(&self.manifest) != self.read_stamp {
+        let replaced = || {
+            let revision = dynlib::file_revision(&self.manifest);
+            self.read_stamp
+                .as_ref()
+                .is_none_or(|(_, read)| *read != revision)
+        };
+        let mapped = if flagged || self.owes_a_map() || replaced() {
             self.refresh()
         } else {
             None
@@ -190,14 +207,16 @@ impl DevReloadHook for ImageReloadHook {
     }
 
     fn image_code(&self, version: CodeVersion) -> Option<Rc<dyn ImageCode>> {
-        let image = self
+        // A version is mapped once, so its image is the one at this index.
+        let at = self
             .images
             .iter()
-            .rev()
-            .find(|image| image.version == version)?;
-        Some(Rc::new(ImageOf {
-            image: Arc::clone(image),
-            mapped: self.images.clone(),
+            .position(|image| image.version == version)?;
+        // The images up to this one: an address of an image mapped after it is newer code, which
+        // reads as current, as the development dylib's does.
+        Some(Rc::new(LentImage {
+            image: Arc::clone(&self.images[at]),
+            mapped: self.images[..=at].to_vec(),
         }))
     }
 }

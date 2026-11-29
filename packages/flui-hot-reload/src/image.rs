@@ -96,16 +96,16 @@ impl MappedImage {
     }
 }
 
-/// The code of one mapped image, as a build owner keeps it (ADR-0394 §2), with the images the
-/// hook had mapped when it lent it. An address of an image mapped later is in none of them, so
+/// The code of one mapped image, as a build owner keeps it (ADR-0394 §2), with the images mapped
+/// up to it. An address of an image mapped after it is in none of them, so
 /// it reads as current: its code is newer than this image's, and adopting it here would take it
 /// back.
-struct ImageOf {
+struct LentImage {
     image: Arc<MappedImage>,
     mapped: Vec<Arc<MappedImage>>,
 }
 
-impl ImageCode for ImageOf {
+impl ImageCode for LentImage {
     fn is_current(&self, code: CodeAddress) -> bool {
         // An address in no image is the development dylib's, whose code no reload replaces.
         self.image.holds(code) || !self.mapped.iter().any(|image| image.holds(code))

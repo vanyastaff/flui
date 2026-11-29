@@ -214,12 +214,15 @@ vtable an image made may run its code until the process exits (ADR-0111). The ad
 read only once the library can no longer close, so a panic in it unwinds through mapped code.
 
 The hook is `Send` (`DevReloadHook` requires it), so a mapped image is plain data behind an
-`Arc`, and the `ImageCode` it lends a build owner (`image::ImageOf`) holds that image and the
-images mapped up to then: an address in that image is current, one in an earlier image is behind,
+`Arc`, and the `ImageCode` it lends a build owner (`image::LentImage`) holds that image and the
+images mapped up to it: an address in that image is current, one in an earlier image is behind,
 and one in no image it knows is current, both the development dylib's, which no reload replaces,
-and an image mapped after it, whose code is newer. The watcher only wakes the host; each poll
-compares the manifest's stamp with the one it last read, so a manifest replaced while no watcher
-runs is read too. Pinned by `each_manifest_maps_an_image_whose_code_its_build_owner_tells_apart`.
+and an image mapped after it, whose code is newer. The watcher compares the image the manifest
+names, which `flui run` names by its content, with the manifest's revision, so two builds staged
+within one tick of the file system's clock still wake the host. Each poll reads the manifest
+again when the watcher flagged it, when its revision changed since the last read, which finds a
+manifest replaced while no watcher runs, or when the image it names is not mapped yet: a refused
+image is tried again after a second (`LoadRefusal`). Pinned by `each_manifest_maps_an_image_whose_code_its_build_owner_tells_apart`.
 
 ### Worker builds belong to the thread that loads the worker
 

@@ -7,8 +7,8 @@
 //! The loader reads it before each load. The CLI is published without this package, so it writes
 //! the same JSON with a private struct of its own, and its test
 //! `the_worker_manifest_is_the_one_flui_hot_reload_reads` reads what it wrote through
-
 //! [`BuildManifest::read`]: this type is the one statement of the format.
+
 use std::{
     io,
     path::{Path, PathBuf},

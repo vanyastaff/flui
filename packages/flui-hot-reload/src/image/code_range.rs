@@ -3,8 +3,8 @@
 //!
 //! An image is found by an address inside it, the address of a symbol the loader resolved, and
 //! its ranges are the executable segments the platform's loader mapped for it. Only Linux reads
-//! them yet; on another host [`code_ranges`] answers `None`, and an image without ranges is not
-//! mapped for adoption (`flui run` restarts the process instead).
+//! them yet; on another host [`code_ranges`] answers `None`, and the hook refuses the image with
+//! `LoadError::Unmapped`, so its version is never loaded and `flui run` restarts the process.
 
 use std::ops::Range;
 

@@ -15,17 +15,30 @@ use flui_sdk::view::dev_reload::{
 
 use crate::worker_lifetime::compile_fixture;
 
-/// An image as `#[flui::main]` exports one, with an empty adopter table and an entry that
-/// records that it ran in the file `MARK` names.
+/// An image as `#[flui::main]` exports one, with an entry that records that it ran in the file
+/// `MARK` names and an adopter table of one entry, for the view named `VIEW`. The entry has the
+/// layout of `AdopterEntry`, two pointers whose all-zero form is empty; its adopter is never
+/// called, so a plain `fn()` stands in for it.
 const IMAGE: &str = r#"
 #[unsafe(no_mangle)]
 pub extern "Rust" fn flui_image_entry() {
     std::fs::write("MARK", b"ran").expect("the entry marks that it ran");
 }
 
+#[repr(C)]
+pub struct Entry(Option<fn() -> &'static str>, Option<fn()>);
+
+fn view() -> &'static str {
+    "VIEW"
+}
+
+fn adopt() {}
+
+static TABLE: [Entry; 1] = [Entry(Some(view), Some(adopt))];
+
 #[unsafe(no_mangle)]
-pub extern "Rust" fn flui_image_adopters() -> &'static [[usize; 2]] {
-    &[]
+pub extern "Rust" fn flui_image_adopters() -> &'static [Entry] {
+    &TABLE
 }
 "#;
 
@@ -59,7 +72,9 @@ fn image(directory: &Path, name: &str) -> PathBuf {
     compile_fixture(
         directory,
         name,
-        &IMAGE.replace("MARK", &mark.to_string_lossy()),
+        &IMAGE
+            .replace("MARK", &mark.to_string_lossy())
+            .replace("VIEW", &format!("fixture::{name}")),
     )
 }
 
@@ -117,10 +132,13 @@ fn each_manifest_maps_an_image_whose_code_its_build_owner_tells_apart() {
     let second_code = hook
         .image_code(version(3))
         .expect("the second image is mapped");
+    let late_first_code = hook
+        .image_code(version(1))
+        .expect("an image stays mapped once a later one is");
     assert!(first_code.is_current(in_first));
     assert!(
-        first_code.is_current(in_second),
-        "the code of an image mapped after it reads as current: it is newer"
+        first_code.is_current(in_second) && late_first_code.is_current(in_second),
+        "the code of an image mapped after it reads as current, whenever it was lent: it is newer"
     );
     assert!(second_code.is_current(in_second));
     assert!(
@@ -132,7 +150,18 @@ fn each_manifest_maps_an_image_whose_code_its_build_owner_tells_apart() {
         "code in no image is the development dylib's, which no reload replaces"
     );
     assert!(
-        second_code.adopter("any::View").is_none(),
-        "an empty table adopts nothing"
+        second_code.adopter("fixture::image_second").is_some(),
+        "an image adopts the views its table names"
+    );
+    assert!(
+        second_code.adopter("fixture::image_first").is_none()
+            && late_first_code.adopter("fixture::image_first").is_some(),
+        "each image adopts by its own table"
+    );
+
+    hook.run_entry();
+    assert!(
+        directory.path().join("image_second.ran").exists(),
+        "a restart runs the entry of the image mapped last"
     );
 }
