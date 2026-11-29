@@ -28,8 +28,8 @@ use super::process_restart::ProcessRestart;
 use super::staged::{StagedExecutable, Staging};
 use super::{
     AppChild, DesktopBuild, Outcomes, Reload, ReloadStrategy, Settled, announce_started,
-    canonical_or_given, env, placed_reason, placement, reap_exited, reported_path, spawn_child,
-    statics, stop_and_report, timed_build, with_asset_root, with_registration,
+    canonical_or_given, env, placed_reason, placement, read_by_build, reap_exited, reported_path,
+    spawn_child, statics, stop_and_report, timed_build, with_asset_root, with_registration,
     write_build_manifest,
 };
 use crate::agent::Session;
@@ -42,6 +42,10 @@ const IMAGE_ENTRY: &[u8] = b"flui_image_entry";
 
 /// The build manifest's name in the run's staging directory.
 const MANIFEST: &str = "image.json";
+
+/// The images one process maps before the run replaces it (ADR-0394 §4): a process never unmaps
+/// an image, so each one it maps stays in its memory until it exits.
+const IMAGES_PER_PROCESS: usize = 200;
 
 /// Where the tool builds for the application, owned for the run.
 #[derive(Debug, Clone)]
@@ -87,6 +91,10 @@ pub(super) struct ImageSession {
     staging: Option<Staging>,
     /// The images the running process may have mapped, kept while it lives.
     mapped: Vec<StagedExecutable>,
+    /// How many images [`mapped`](Self::mapped) holds before an edit replaces the process.
+    image_limit: usize,
+    /// The image the last build wrote, whose dependency information names what it read.
+    last_built: Option<PathBuf>,
     /// Where the toolchain keeps the target's own dynamic libraries, read once.
     toolchain_libraries: OnceCell<Option<PathBuf>>,
     /// The process restart the run goes on with once it found that the library writes no image
@@ -135,6 +143,8 @@ impl ImageSession {
             dev: None,
             staging: None,
             mapped: Vec::new(),
+            image_limit: IMAGES_PER_PROCESS,
+            last_built: None,
             toolchain_libraries: OnceCell::new(),
             fallback: None,
         }
@@ -147,12 +157,16 @@ impl ImageSession {
             target_directory: &self.project.target_directory,
             host: &self.project.host,
             profile: self.profile.as_deref(),
+            features: &self.build.features,
+            env: &self.floor_env,
         }
     }
 
     /// Builds the dylib and the launcher; a failure is reported as its compiler errors, or as
-    /// none, having said why.
+    /// none, having said why. A failed build leaves no dylib, so the next edit builds it again
+    /// whatever it changed.
     fn build_dev(&mut self) -> Result<(), Diagnostics> {
+        self.dev = None;
         let mut built = Err(Diagnostics::new());
         timed_build(|| {
             built = self.builds().dev_dylib(&self.plan).map_err(refused);
@@ -174,6 +188,7 @@ impl ImageSession {
             built.is_ok()
         });
         let built = built?;
+        self.last_built = Some(built.clone());
         match exports_entry(&built) {
             Ok(true) => {}
             Ok(false) => return Ok(Image::NoEntry),
@@ -187,8 +202,13 @@ impl ImageSession {
             Diagnostics::new()
         };
         if self.staging.is_none() {
-            let output =
-                super::launch::profile_output(&dev.launcher.path).unwrap_or_else(|| Path::new("."));
+            let Some(output) = super::launch::profile_output(&dev.launcher.path) else {
+                let _ = ui::error(format!(
+                    "the launcher {} is outside a profile's output directory",
+                    dev.launcher.path.display()
+                ));
+                return Err(Diagnostics::new());
+            };
             self.staging = Some(Staging::open(output).map_err(refused)?);
         }
         let staging = self
@@ -224,14 +244,24 @@ impl ImageSession {
         placement::Shapes::read(&self.project.library_root)
     }
 
-    /// The files of `paths` outside the library's sources: each one replaces the process, with
-    /// the dylib built again.
+    /// The files of `paths` that change what a build places: one outside the library's sources
+    /// replaces the process, with the dylib built again, and another file of the sources that
+    /// the last image's build read (an `include_str!`) takes a restart. A Rust source is placed
+    /// by its shape, and a file no build read (an editor's scratch file) changes nothing.
     fn changes(&self, paths: &[PathBuf]) -> Vec<placement::Changed> {
+        let read = self.last_built.as_deref().map_or_default(read_by_build);
         paths
             .iter()
             .map(|path| canonical_or_given(path))
-            .filter(|path| !path.starts_with(&self.project.library_root))
-            .map(|path| placement::Changed::Dependency { path })
+            .filter_map(|path| {
+                if !path.starts_with(&self.project.library_root) {
+                    Some(placement::Changed::Dependency { path })
+                } else if path.extension().is_some_and(|ext| ext == "rs") || !read.contains(&path) {
+                    None
+                } else {
+                    Some(placement::Changed::Read { path })
+                }
+            })
             .collect()
     }
 
@@ -324,13 +354,13 @@ impl ImageSession {
         ))
     }
 
-    /// Goes on by process restart: the library writes no image entry.
+    /// Goes on by process restart: the library writes no image entry. The build of the binary
+    /// runs beside the app, which a build error leaves running.
     fn fall_back(&mut self, child: &mut Option<AppChild>) -> CliResult<Reload> {
         ui::warning(
             "The application's library has no `#[flui::main]` function, which an image needs: \
              reloading by process restart",
         )?;
-        stop_and_report(child);
         let fallback = self.fallback.insert(ProcessRestart {
             build: std::mem::take(&mut self.build),
             profile: self.profile.clone(),
@@ -342,7 +372,7 @@ impl ImageSession {
             started: None,
             toolchain_libraries: OnceCell::new(),
         });
-        fallback.build_and_spawn(child)
+        fallback.restart(child)
     }
 
     /// Builds the image of `paths`' edit beside the running process and hands it over, or
@@ -356,7 +386,10 @@ impl ImageSession {
     ) -> CliResult<Reload> {
         let sources = self.sources();
         let changes = self.changes(paths);
-        let dependency = !changes.is_empty() || requested == Some(placement::Tier::ProcessRestart);
+        // A dylib whose last build failed is built again by any edit.
+        let dependency = !changes.is_empty()
+            || requested == Some(placement::Tier::ProcessRestart)
+            || self.dev.is_none();
         let built = self.build_shown(dependency);
         // The app was not polled while the build ran.
         reap_exited(child);
@@ -384,6 +417,13 @@ impl ImageSession {
         let placed = self.placer.place(sources, &changes, requested);
         let reason = placed_reason(&placed.placement, paths);
         if placed.placement.tier == placement::Tier::ProcessRestart {
+            return self.replace_process(placed, &staged, reason, child);
+        }
+        if !self.mapped.contains(&staged) && self.mapped.len() >= self.image_limit {
+            ui::step(format!(
+                "The application mapped {} images, which it never unmaps: restarting its process",
+                self.mapped.len()
+            ))?;
             return self.replace_process(placed, &staged, reason, child);
         }
         let alive = matches!(child.as_mut().map(|app| app.try_wait()), Some(Ok(None)));
@@ -460,6 +500,14 @@ impl ReloadStrategy for ImageSession {
             return fallback.restart(child);
         }
         self.apply(&[], Some(placement::Tier::ProcessRestart), child)
+    }
+
+    /// A client's restart in the process: the image built now, placed at least at a restart.
+    fn restart_in_process(&mut self, child: &mut Option<AppChild>) -> CliResult<Reload> {
+        if let Some(fallback) = &mut self.fallback {
+            return fallback.restart(child);
+        }
+        self.apply(&[], Some(placement::Tier::Restart), child)
     }
 
     fn reload_label(&self) -> &'static str {

@@ -1091,7 +1091,7 @@ trait ReloadStrategy {
     fn reload(&mut self, child: &mut Option<AppChild>) -> CliResult<Reload> {
         self.on_change(&[], child)
     }
-    /// `R` and a client's restart: build, then start the app again from that build. The
+    /// `R` and a client's process restart: build, then start the app again from that build. The
     /// default stops the app first; a strategy whose app runs from a staged copy builds first,
     /// so a build error leaves the app running (ADR-0393 §2).
     fn restart(&mut self, child: &mut Option<AppChild>) -> CliResult<Reload> {
@@ -1101,6 +1101,11 @@ trait ReloadStrategy {
             ui::warning("Build failed — fix errors and save to retry")?;
         }
         Ok(reloaded)
+    }
+    /// A client's restart in the process (ADR-0393 §4). The default is a process restart: only
+    /// a strategy whose app restarts in its process has a lower tier to offer.
+    fn restart_in_process(&mut self, child: &mut Option<AppChild>) -> CliResult<Reload> {
+        self.restart(child)
     }
     /// What `r` does, for the legend.
     fn reload_label(&self) -> &'static str;
@@ -1212,8 +1217,10 @@ fn drive(
                         ui::step(format!("{} (asked by a client)", strategy.reload_label()))?;
                         strategy.reload(child)?
                     }
-                    // No mechanism restarts in the process yet, so a restart is a process
-                    // restart (ADR-0393 §2).
+                    Some(ReloadTier::Restart) => {
+                        ui::step("Restarting (asked by a client)...")?;
+                        strategy.restart_in_process(child)?
+                    }
                     Some(_) => {
                         ui::step("Restarting (asked by a client)...")?;
                         strategy.restart(child)?
@@ -2631,17 +2638,8 @@ impl WorkerHost {
     /// The files the worker's last build read, from the dependency
     /// information cargo writes beside it; empty when there is none yet.
     fn read_by_worker_build(&self) -> std::collections::BTreeSet<PathBuf> {
-        let Ok(artifact) = self.worker_path() else {
-            return std::collections::BTreeSet::new();
-        };
-        std::fs::read_to_string(artifact.with_extension("d")).map_or_else(
-            |_| std::collections::BTreeSet::new(),
-            |dep_info| {
-                dep_info_paths(&dep_info)
-                    .map(|path| canonical_or_given(&path))
-                    .collect()
-            },
-        )
+        self.worker_path()
+            .map_or_default(|artifact| read_by_build(&artifact))
     }
 
     /// Starts the host the last build staged, on the worker at `worker_plugin`, with the library
@@ -2866,6 +2864,19 @@ fn canonical_or_given(path: &Path) -> PathBuf {
             .map_or_else(|_| path.to_path_buf(), |parent| parent.join(name)),
         _ => path.to_path_buf(),
     }
+}
+
+/// The files the build that wrote `artifact` read, canonical, from the dependency information
+/// cargo writes beside it; empty when there is none.
+fn read_by_build(artifact: &Path) -> std::collections::BTreeSet<PathBuf> {
+    std::fs::read_to_string(artifact.with_extension("d")).map_or_else(
+        |_| std::collections::BTreeSet::new(),
+        |dep_info| {
+            dep_info_paths(&dep_info)
+                .map(|path| canonical_or_given(&path))
+                .collect()
+        },
+    )
 }
 
 /// The files a cargo dependency-information file (`<artifact>.d`) names:

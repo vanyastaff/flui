@@ -412,6 +412,11 @@ pub(crate) struct Builds<'a> {
     pub(crate) host: &'a str,
     /// The cargo profile, `dev` when `None`.
     pub(crate) profile: Option<&'a str>,
+    /// The features the run's mode turns on beyond the package's defaults, for the application's
+    /// library and its image (`DesktopBuild::features`); the dylib takes the ones its build chose.
+    pub(crate) features: &'a [String],
+    /// The environment the application's floors give every build (ADR-0244 §10).
+    pub(crate) env: &'a [(&'static str, String)],
 }
 
 impl Builds<'_> {
@@ -449,10 +454,26 @@ impl Builds<'_> {
             .arg(self.target_dir())
             .args(["--target", self.host])
             .args(&flags.args)
-            .envs(flags.env.iter().map(|(name, value)| (*name, value)));
+            .envs(flags.env.iter().map(|(name, value)| (*name, value)))
+            .envs(self.env.iter().map(|(name, value)| (*name, value)));
         if let Some(profile) = self.profile {
             cmd.args(["--profile", profile]);
         }
+        Ok(cmd)
+    }
+
+    /// [`cargo_running`](Self::cargo_running) `subcommand` of the application's library, with
+    /// the run's features.
+    fn library(&self, subcommand: &str) -> Result<Command, DevDylibError> {
+        let mut cmd = self.cargo_running(subcommand)?;
+        cmd.arg("--lib")
+            .arg("--manifest-path")
+            .arg(self.library_manifest)
+            .args(
+                self.features
+                    .iter()
+                    .flat_map(|feature| ["--features", feature.as_str()]),
+            );
         Ok(cmd)
     }
 
@@ -463,11 +484,7 @@ impl Builds<'_> {
     ///
     /// When a build fails, the workspace cannot be written, or a crate's units differ.
     pub(crate) fn dev_dylib(&self, plan: &Plan) -> Result<DevDylib, DevDylibError> {
-        let mut library = self.cargo()?;
-        library
-            .arg("--lib")
-            .arg("--manifest-path")
-            .arg(self.library_manifest);
+        let library = self.library("build")?;
         let application = launch::messages(library).map_err(|errors| DevDylibError::Build {
             what: "application's library",
             errors,
@@ -540,12 +557,8 @@ impl Builds<'_> {
     ///
     /// When the build fails or names no image.
     pub(crate) fn image(&self, plan: &Plan, dev: &DevDylib) -> Result<PathBuf, DevDylibError> {
-        let mut image = self.cargo_running("rustc")?;
-        image
-            .arg("--lib")
-            .arg("--manifest-path")
-            .arg(self.library_manifest)
-            .args(["--crate-type", "cdylib"]);
+        let mut image = self.library("rustc")?;
+        image.args(["--crate-type", "cdylib"]);
         let mut extern_dylib = OsString::from(format!("{DYLIB_CRATE}="));
         extern_dylib.push(&dev.dylib);
         let mut rustc: Vec<OsString> = vec![
