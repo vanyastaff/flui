@@ -40,6 +40,11 @@ impl FrameBuildCounts {
     }
 
     fn by_reason(&self) -> Vec<(RebuildReason, usize)> {
+        self.reasons().collect()
+    }
+
+    /// Each cause seen this frame with its count, in stable diagnostic-name order.
+    fn reasons(&self) -> impl Iterator<Item = (RebuildReason, usize)> + '_ {
         self.seen
             .into_iter()
             .flat_map(RebuildReasons::iter)
@@ -49,7 +54,6 @@ impl FrameBuildCounts {
                     self.counts.get(reason as u8 as usize).copied().unwrap_or(0),
                 )
             })
-            .collect()
     }
 }
 
@@ -95,6 +99,17 @@ impl BuildOwner {
             builds_run: self.frame_builds.builds_run,
             by_reason: self.frame_builds.by_reason(),
         }
+    }
+
+    /// Write [`last_frame_build_report`](Self::last_frame_build_report) over `report`, reusing
+    /// its `by_reason` storage: a `report` with room for [`RebuildReason::COUNT`] causes is
+    /// written without asking anything of the heap, so a harness that reads every frame keeps
+    /// its reading out of the allocations it measures.
+    pub fn last_frame_build_report_into(&self, report: &mut FrameBuildReport) {
+        report.elements_built = self.built_this_frame.len();
+        report.builds_run = self.frame_builds.builds_run;
+        report.by_reason.clear();
+        report.by_reason.extend(self.frame_builds.reasons());
     }
 
     /// Start a fresh telemetry report without routing or draining build work.
