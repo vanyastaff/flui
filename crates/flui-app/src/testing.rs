@@ -103,6 +103,25 @@ impl HeadlessRun {
         Self::start_run(application.into_run(factory, StartupWindow::None), platform)
     }
 
+    /// Run the application `hook`'s entry hands over, as a development
+    /// launcher's `main` does (ADR-0394 §1), on a fresh [`HeadlessPlatform`],
+    /// until it is up, with `hook` installed as its reload hook.
+    ///
+    /// # Errors
+    ///
+    /// [`LaunchError::NoApplication`](crate::LaunchError::NoApplication) when
+    /// the entry hands no application over, or the error its `run` refused
+    /// its application with.
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    pub fn launch(
+        hook: impl flui_view::dev_reload::DevReloadHook,
+    ) -> Result<HeadlessRunHandle, crate::LaunchError> {
+        Ok(Self::start_run(
+            crate::app::hot_reload::launcher::first_run(hook)?,
+            HeadlessPlatform::new(),
+        ))
+    }
+
     fn start_run<V, F>(
         application: DesktopRun<V, F>,
         platform: HeadlessPlatform,

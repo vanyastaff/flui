@@ -283,6 +283,16 @@ pub enum LaunchError {
          `run` once"
     )]
     AlreadyHandedOver,
+    /// The development launcher ran the first image's entry, and it handed
+    /// no application over: it panicked, which is logged, or returned without
+    /// calling `run` (ADR-0394 §1).
+    #[cfg(all(
+        not(target_os = "android"),
+        not(target_os = "ios"),
+        not(target_arch = "wasm32")
+    ))]
+    #[error("the application's entry handed no application to the development launcher")]
+    NoApplication,
     /// The `on_ready` observer unwound before the first window was created.
     #[error("application on_ready callback panicked")]
     OnReadyPanicked,

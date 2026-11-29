@@ -222,7 +222,11 @@ names, which `flui run` names by its content, with the manifest's revision, so t
 within one tick of the file system's clock still wake the host. Each poll reads the manifest
 again when the watcher flagged it, when its revision changed since the last read, which finds a
 manifest replaced while no watcher runs, or when the image it names is not mapped yet: a refused
-image is tried again after a second (`LoadRefusal`). Pinned by `each_manifest_maps_an_image_whose_code_its_build_owner_tells_apart`.
+image is tried again after a second (`LoadRefusal`). A launcher runs the first image's entry before
+the loop attaches the hook (`flui_app::__entry::launch`), so `run_entry` with no image mapped maps
+the one the manifest names first. Pinned by
+`each_manifest_maps_an_image_whose_code_its_build_owner_tells_apart` and
+`a_launchers_entry_maps_the_first_image_before_the_attach`.
 
 ### Worker builds belong to the thread that loads the worker
 
