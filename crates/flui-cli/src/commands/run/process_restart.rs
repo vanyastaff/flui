@@ -23,7 +23,7 @@ use super::{
     spawn_child, stop_and_report, timed_build, with_asset_root, with_build, with_registration,
 };
 use crate::agent::Session;
-use crate::agent::build_report::BuildReporter;
+use crate::agent::build_report::{self, BuildReporter};
 use crate::error::{CliError, CliResult, ResultExt as _};
 use crate::ui;
 
@@ -108,11 +108,11 @@ impl ProcessRestart {
     fn replace(&mut self, child: &mut Option<AppChild>, always: bool) -> CliResult<Reload> {
         self.show(BuildState::Building);
         let built = self.build();
+        self.show(build_report::finished(&built));
         // The app was not polled while the build ran.
         reap_exited(child);
         let errors = match built {
             Ok(built) => {
-                self.show(BuildState::Succeeded);
                 if !always && self.runs(&built, child.as_ref()) {
                     ui::info("The application already runs this build")?;
                     return Ok(Reload::from(Reloaded::Unchanged));
@@ -123,7 +123,6 @@ impl ProcessRestart {
             }
             Err(errors) => errors,
         };
-        self.show(BuildState::Failed(errors.clone()));
         if self.is_running(child.as_ref()) {
             ui::warning(
                 "Build failed. The application keeps running its previous build... \
