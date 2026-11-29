@@ -342,7 +342,11 @@ version as the development agent's `reload` event (protocol 0.36): the version a
 `reassembled` once for each UI runtime that reassembled, `restarted` with the settings the restart
 left unapplied, or `restart_failed` with its reason. The event names no window, since the outcome
 is the application's: the tool receives it through an observer's subscription to `reload`, which
-leaves the driver's seat to the driver, and a filter that names a window selects none. For every
+leaves the driver's seat to the driver, and a filter that names a window selects none. An
+outcome, a setting or a reason a later schema adds reads as `unknown`, a failure to the tool. The
+event and its kind are values `Event` and `EventKind` had no fallback for, so 0.36 is a break
+(`BREAKING`): an app speaking it refuses an older client. A subscription receives the outcomes
+reported after it was made, so the tool subscribes before it publishes a build. For every
 outcome `flui run` prints the tier the outcome names, the tool's reason (the first changed file
 and, for a restart, the item whose shape changed), the time from the save to the outcome, and the
 outcome's details: a failure with its reason and the process restart that follows it. A build the

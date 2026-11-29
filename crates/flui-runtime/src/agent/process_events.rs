@@ -55,6 +55,11 @@ impl ProcessEvents {
         Cursor(self.inner.lock().end)
     }
 
+    /// Whether `cursor` has an event to read: one pushed since, or a gap.
+    pub(super) fn pending(&self, cursor: Cursor) -> bool {
+        cursor.0 < self.inner.lock().end
+    }
+
     /// The next event at `cursor`, which moves past it: a `gap` first when the events it had not
     /// read went out of the log; `None` when it read every event pushed.
     pub(super) fn next(&self, cursor: &mut Cursor) -> Option<Event> {

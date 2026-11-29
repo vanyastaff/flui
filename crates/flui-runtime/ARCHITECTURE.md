@@ -1491,7 +1491,8 @@ loop; the conversation over it is `agent::Service`'s (ADR-0288), which `flui-app
 an event loop owns it (ADR-0288 §7): `DevAgentHost::attach` attaches the hooks the loop took when
 it starts (a hook whose `attach` answers that it does not serve, or panics, is dropped and never
 detached), each window with content is handed to every hook in order, and dropping the host
-detaches each hook, then drops it. The host is `!Send + !Sync` and a plain value: every call that
+detaches each hook, then drops it; each outcome of the loop's reload hook is handed to every hook
+the same way (`code_reloaded`). The host is `!Send + !Sync` and a plain value: every call that
 runs a hook takes `&mut self`, so a hook cannot reach the host, nothing re-enters it, and no lock
 is held while a hook runs. A panic drops that hook alone (its `Drop` contained too, its payload
 discarded under containment) and the others keep being served; the host's own drop, unwinding or
@@ -1531,7 +1532,8 @@ that installed no side fails them.
 ### The agent's conversation is one service, and it does no I/O
 
 **Rule.** `agent::Service` serves the windows a development-agent hook is handed (the hook calls
-`Service::window_opened`) to every conversation it accepts: the token, `Limits`, the app's
+`Service::window_opened`), and the application's events it is told (`Service::code_reloaded`), to
+every conversation it accepts: the token, `Limits`, the app's
 introduction and the driver's seat are the service's, and a `Session` is one conversation. A
 session never reads, writes, sleeps, spawns or reads a clock. A transport hands it what it read
 (`receive`, `peer_closed`) with the current instant, writes what `transmit` gives, and calls

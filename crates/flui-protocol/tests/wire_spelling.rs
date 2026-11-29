@@ -646,7 +646,9 @@ fn a_reload_report_spells_its_reason_and_reads_a_newer_one() {
 #[test]
 fn a_reload_event_names_its_version_and_outcome_and_reads_a_newer_outcome() {
     use flui_protocol::events::ReloadEvent;
-    use flui_protocol::reload::{CodeVersion, ProcessOutcome, RestartFailureKind};
+    use flui_protocol::reload::{
+        CodeVersion, ProcessOutcome, RestartFailureKind, UnappliedSetting,
+    };
 
     let reassembled = round_trips::<Event>(json!({
         "event": "reload",
@@ -658,7 +660,7 @@ fn a_reload_event_names_its_version_and_outcome_and_reads_a_newer_outcome() {
     assert_eq!(
         reassembled,
         Event::Reload(ReloadEvent::new(
-            CodeVersion::new(1, 2),
+            CodeVersion::try_new(1, 2).expect("1 and 2 are not zero"),
             ProcessOutcome::Reassembled
         ))
     );
@@ -702,8 +704,31 @@ fn a_reload_event_names_its_version_and_outcome_and_reads_a_newer_outcome() {
     assert_eq!(
         newer,
         Event::Reload(ReloadEvent::new(
-            CodeVersion::new(3, 9),
+            CodeVersion::try_new(3, 9).expect("3 and 9 are not zero"),
             ProcessOutcome::Unknown
         ))
+    );
+    let newer: ProcessOutcome =
+        serde_json::from_value(json!({ "kind": "restarted", "unapplied": ["a_later_setting"] }))
+            .expect("a newer setting reads");
+    assert_eq!(
+        newer,
+        ProcessOutcome::Restarted {
+            unapplied: vec![UnappliedSetting::Unknown]
+        }
+    );
+    let newer: ProcessOutcome = serde_json::from_value(
+        json!({ "kind": "restart_failed", "reason": { "kind": "a_later_reason", "detail": 1 } }),
+    )
+    .expect("a newer reason reads");
+    assert_eq!(
+        newer,
+        ProcessOutcome::RestartFailed {
+            reason: RestartFailureKind::Unknown
+        }
+    );
+    assert!(
+        serde_json::from_value::<CodeVersion>(json!({ "layout": 0, "revision": 1 })).is_err(),
+        "a version counts from 1"
     );
 }

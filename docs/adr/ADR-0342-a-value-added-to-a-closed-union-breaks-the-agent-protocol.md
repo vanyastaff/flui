@@ -53,7 +53,8 @@ externally tagged one) and a union's values by their container, and reports `var
 §2. A union is open to a new value or variant exactly when its reader reads an unknown one as a
 fallback. The test lists those unions by their definition's exact name, each with its reader's
 file and the fallback there, which a test checks is present: `Role` and `ErrorCode`
-(`#[serde(other)]`), `TreeDiagnostic`, `ReloadReason` and `ProcessOutcome` (`#[serde(other)] Unknown`) and
+(`#[serde(other)]`), `TreeDiagnostic`, `ReloadReason`, `ProcessOutcome`, `UnappliedSetting` and
+`RestartFailureKind` (`#[serde(other)] Unknown`) and
 `ActionName` (the node reader `known_actions` drops an unknown name). No union is open for any
 other reason: a union delivered only on request is closed like any other.
 

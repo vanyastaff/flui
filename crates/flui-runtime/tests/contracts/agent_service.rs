@@ -1410,7 +1410,10 @@ fn a_request_with_bytes_that_are_no_utf8_in_a_field_nobody_reads_is_answered_by_
 
 /// What the process did with a build, as the agent reports it.
 fn reassembled(revision: u64) -> ReloadEvent {
-    ReloadEvent::new(CodeVersion::new(1, revision), ProcessOutcome::Reassembled)
+    ReloadEvent::new(
+        CodeVersion::try_new(1, revision).expect("a test version counts from 1"),
+        ProcessOutcome::Reassembled,
+    )
 }
 
 /// Subscribes `session` to `events` and takes the answer.
@@ -1423,6 +1426,27 @@ fn subscribed(session: &mut Session, events: Value, now: Instant, waker: &Waker)
     let answered = transmitted(session);
     assert_eq!(answered.len(), 1, "{answered:?}");
     assert_eq!(answered[0]["result"]["subscription"], 1, "{answered:?}");
+}
+
+/// A subscription that names no event is refused, whether or not a window is open to ask: one
+/// that stood would stream nothing.
+#[test]
+fn a_subscription_that_names_no_event_is_refused() {
+    let service = service(Limits::default(), None);
+    let waker = CountingWaker::new().shared().waker();
+    let now = Instant::now();
+    let mut session = greeted(&service, now, &waker);
+    session.receive(
+        &line(&json!({ "id": 1, "method": "events.subscribe", "params": { "events": [] } })),
+        now,
+    );
+    session.poll(now, &waker);
+    let answered = transmitted(&mut session);
+    assert_eq!(answered.len(), 1, "{answered:?}");
+    assert_eq!(
+        answered[0]["error"]["code"], "invalid_argument",
+        "{answered:?}"
+    );
 }
 
 /// A `reload` event is the application's: it wakes every conversation, reaches each subscription

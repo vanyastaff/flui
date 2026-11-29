@@ -9,6 +9,8 @@
 //! `reload` event ([`ReloadEvent`](crate::events::ReloadEvent)): a [`CodeVersion`] and its
 //! [`ProcessOutcome`].
 
+use std::num::NonZeroU64;
+
 use crate::build::Diagnostics;
 
 vocabulary! {
@@ -196,16 +198,25 @@ impl Reloaded {
 #[non_exhaustive]
 pub struct CodeVersion {
     /// Equal for two builds whose kept values the later build may read; from 1.
-    pub layout: u64,
+    pub layout: NonZeroU64,
     /// The build's own; from 1.
-    pub revision: u64,
+    pub revision: NonZeroU64,
 }
 
 impl CodeVersion {
     /// The build `revision` of layout `layout`.
     #[must_use]
-    pub const fn new(layout: u64, revision: u64) -> Self {
+    pub const fn new(layout: NonZeroU64, revision: NonZeroU64) -> Self {
         Self { layout, revision }
+    }
+
+    /// The build `revision` of layout `layout`; `None` when either is 0.
+    #[must_use]
+    pub const fn try_new(layout: u64, revision: u64) -> Option<Self> {
+        match (NonZeroU64::new(layout), NonZeroU64::new(revision)) {
+            (Some(layout), Some(revision)) => Some(Self::new(layout, revision)),
+            _ => None,
+        }
     }
 }
 
@@ -224,7 +235,8 @@ impl CodeVersion {
 #[non_exhaustive]
 pub enum ProcessOutcome {
     /// A UI runtime reassembled to the version: its elements rebuilt with the new code, every
-    /// `State` kept. Reported once for each UI runtime that reassembled.
+    /// `State` kept. Reported once for each UI runtime that reassembled, naming none: a tool
+    /// that waits for the version takes the first.
     Reassembled,
     /// The application was composed again from the version, in the same process and windows.
     Restarted {
@@ -261,6 +273,9 @@ vocabulary! {
         /// The application configures its executors: the process keeps the pools it started
         /// with.
         Executors => "executors",
+        /// A setting a newer schema added: a process restart applies it too.
+        #[cfg_attr(feature = "serde", serde(other))]
+        Unknown => "unknown",
     }
 }
 
@@ -288,4 +303,7 @@ pub enum RestartFailureKind {
     },
     /// User code that composing runs (a plugin's registration, a service's start) panicked.
     ComposePanicked,
+    /// A reason a newer schema added.
+    #[cfg_attr(feature = "serde", serde(other))]
+    Unknown,
 }

@@ -429,6 +429,14 @@ fn only_window(registry: &Registry) -> Result<AgentWindow, ErrorObject> {
 /// Start `events.subscribe`: ask a stream of every open window, when a filter selects a window's
 /// events, and read the application's events from now on, when one selects them.
 fn subscribe(shared: &Shared, subscriptions: &Subscriptions, filters: Vec<EventFilter>) -> Work {
+    // Refused here, not by the windows: a subscription that asks no window would otherwise
+    // stand with nothing to stream.
+    if filters.is_empty() {
+        return Work::Done(Some(Err(ErrorObject::new(
+            ErrorCode::InvalidArgument,
+            "a subscription names at least one event",
+        ))));
+    }
     if subscriptions.live.len() >= shared.limits.subscriptions {
         return Work::Done(Some(Err(ErrorObject::new(
             ErrorCode::Busy,
@@ -623,7 +631,9 @@ impl Subscriptions {
                 }
                 if let Some(cursor) = &mut subscribed.process {
                     if drained.events.len() >= room {
-                        drained.held = true;
+                        // Held only for an event that waits, so a full connection does not keep
+                        // polling for a log it has read out.
+                        drained.held |= process_events.pending(*cursor);
                         break 'drain;
                     }
                     if let Some(event) = process_events.next(cursor) {

@@ -1416,12 +1416,12 @@
       "properties": {
         "layout": {
           "format": "uint64",
-          "minimum": 0,
+          "minimum": 1,
           "type": "integer"
         },
         "revision": {
           "format": "uint64",
-          "minimum": 0,
+          "minimum": 1,
           "type": "integer"
         }
       },
@@ -9270,6 +9270,18 @@
             "kind"
           ],
           "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "unknown",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -11812,6 +11824,10 @@
       "oneOf": [
         {
           "const": "executors",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
           "type": "string"
         }
       ]
