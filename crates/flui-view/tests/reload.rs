@@ -806,7 +806,7 @@ flui_view::impl_render_view!(Frame);
 /// parent that reads it is marked for layout. Both ways an element is adopted do: by its type in
 /// the reassemble's pass, and by its parent's view when the parent updates it after the pass.
 #[test]
-fn an_adopted_parent_data_views_element_moves_its_childs_parent_data() {
+fn an_adopted_parent_data_views_element_moves_the_parent_data_it_wrote() {
     for by_type in [true, false] {
         adopt_a_parent_data_views_element(by_type);
     }

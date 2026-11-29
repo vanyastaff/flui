@@ -770,7 +770,7 @@ the element and the boxes it wrote move together or not at all (ADR-0393's layou
 the difference out before it). A box that still does not fit is refused after the move: the update
 does not run, and the reassemble is raised to a restart. Pinned, by type in the
 pass and by the parent's view at an update, by
-`an_adopted_parent_data_views_element_moves_its_childs_parent_data`.
+`an_adopted_parent_data_views_element_moves_the_parent_data_it_wrote`.
 
 `BuildOwner::reassemble` takes the image to adopt into as a `ReassembleImage` (`dev_reload`,
 outside the cfg): `Lent` with the `ImageCode` the reload hook lent for the UI runtime's version,
