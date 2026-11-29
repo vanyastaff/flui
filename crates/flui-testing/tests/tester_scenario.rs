@@ -18,7 +18,9 @@ use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
 use flui_testing::drop_ledger::DropSentinel;
 use flui_testing::log_capture::{CapturedLog, capture};
 use flui_testing::scenario::gesture::{Gesture, Keys};
-use flui_testing::scenario::{TestError, TestReport, TestWindow, Tester, find, matcher};
+use flui_testing::scenario::{
+    Headless, Target, TestError, TestReport, TestWindow, Tester, find, matcher,
+};
 use flui_testing::widgets::SharedSignal;
 use flui_view::environment::VsyncScope;
 use flui_view::prelude::*;
@@ -1032,6 +1034,254 @@ fn a_panic_in_the_replacing_frame_is_the_failure_and_poisons_the_tester() {
         assert!(
             skipped.contains("poisoned") && skipped.contains("replace_root"),
             "{row}: the reason names the poison and the step: {skipped}"
+        );
+    }
+}
+
+/// The high-contrast preference and the motion policy a build read from `MediaQuery`.
+type MediaQueryRead = (Option<bool>, Option<flui_animation::MotionPolicy>);
+
+/// Records the high-contrast preference and the motion policy `MediaQuery` hands it, one pair per
+/// build.
+#[derive(Clone, StatelessView)]
+struct ReadsMediaQuery {
+    reads: Rc<RefCell<Vec<MediaQueryRead>>>,
+}
+
+impl StatelessView for ReadsMediaQuery {
+    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+        let read = (
+            flui_view::environment::MediaQuery::high_contrast_of(ctx),
+            flui_view::environment::MediaQuery::motion_of(ctx),
+        );
+        self.reads.borrow_mut().push(read);
+        SizedBox::new(10.0, 10.0)
+    }
+}
+
+/// A system preference the test reports through the platform reaches a `MediaQuery` reader at
+/// the next pump and not before, on a tester with no agent; a revision without it withdraws it.
+///
+/// Fails against a write that drops the revision, and against one that pumps.
+#[test]
+fn a_reported_system_preference_reaches_a_reader_at_the_next_pump() {
+    use flui_platform::SystemPreferences;
+
+    let reads = Rc::new(RefCell::new(Vec::new()));
+    let mut t = Tester::mount_unobserved(
+        ReadsMediaQuery {
+            reads: Rc::clone(&reads),
+        },
+        TestWindow::default(),
+    );
+    let high_contrast = || reads.borrow().last().expect("the reader built").0;
+    assert_eq!(high_contrast(), Some(false), "the platform reports none");
+    let built = reads.borrow().len();
+    t.platform()
+        .set_system_preferences(SystemPreferences::default().with_high_contrast(true));
+    assert_eq!(reads.borrow().len(), built, "the write runs no frame");
+    t.pump();
+    assert_eq!(high_contrast(), Some(true), "the next pump builds it");
+    t.platform()
+        .set_system_preferences(SystemPreferences::default());
+    t.pump();
+    assert_eq!(
+        high_contrast(),
+        Some(false),
+        "a later revision withdraws it"
+    );
+    t.finish();
+}
+
+/// The motion policy the test applies reaches a `MediaQuery` reader at the next pump, over the
+/// motion preference the platform reports: `Reduce` reduces under a platform that asks for full
+/// motion, and `Full` restores it under one that asks for less.
+///
+/// Fails against a write that leaves the policy as it was, and against one that pumps.
+#[test]
+fn an_applied_motion_policy_reaches_a_reader_at_the_next_pump() {
+    use flui_animation::{MotionOverride, MotionPolicy};
+    use flui_platform::{MotionPreference, SystemPreferences};
+
+    let reads = Rc::new(RefCell::new(Vec::new()));
+    let mut t = Tester::mount(ReadsMediaQuery {
+        reads: Rc::clone(&reads),
+    });
+    let motion = || reads.borrow().last().expect("the reader built").1;
+    assert_eq!(motion(), Some(MotionPolicy::Full));
+    let built = reads.borrow().len();
+    t.platform().set_motion(MotionOverride::Reduce);
+    assert_eq!(reads.borrow().len(), built, "the write runs no frame");
+    t.pump();
+    assert_eq!(
+        motion(),
+        Some(MotionPolicy::Reduce),
+        "Reduce over full motion"
+    );
+    t.platform()
+        .set_system_preferences(SystemPreferences::default().with_motion(MotionPreference::Reduce))
+        .set_motion(MotionOverride::Full);
+    t.pump();
+    assert_eq!(
+        motion(),
+        Some(MotionPolicy::Full),
+        "Full over reduced motion"
+    );
+    t.platform().set_motion(MotionOverride::FollowSystem);
+    t.pump();
+    assert_eq!(
+        motion(),
+        Some(MotionPolicy::Reduce),
+        "following the platform again reduces"
+    );
+    t.finish();
+}
+
+/// Records every lifecycle state its window's lifecycle reports after the mount.
+#[derive(Clone, StatefulView)]
+struct HearsLifecycle {
+    heard: Rc<RefCell<Vec<flui_view::AppLifecycleState>>>,
+}
+
+/// Born subscribed: the subscription lives as long as the state.
+struct HearsLifecycleState {
+    _subscription: flui_view::LifecycleSubscription,
+}
+
+impl StatefulView for HearsLifecycle {
+    type State = HearsLifecycleState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        let heard = Rc::clone(&self.heard);
+        let (_initial, subscription) = ctx
+            .lifecycle_handle()
+            .expect("a mounted window has a lifecycle")
+            .subscribe(move |state| heard.borrow_mut().push(state))
+            .expect("the window is open");
+        HearsLifecycleState {
+            _subscription: subscription,
+        }
+    }
+}
+
+impl ViewState<HearsLifecycle> for HearsLifecycleState {
+    fn build(&self, _view: &HearsLifecycle, _ctx: &dyn BuildContext) -> impl IntoView {
+        SizedBox::new(10.0, 10.0)
+    }
+}
+
+/// One report of the window a lifecycle test makes through the platform.
+#[derive(Clone, Copy)]
+enum WindowReport {
+    Focused(bool),
+    Visible(bool),
+}
+
+/// Reports the window unfocused, hidden, shown and focused again, in that order, checking after
+/// each write what `heard` holds, and after a pump that the frame adds nothing to it.
+fn report_focus_and_visibility<S>(
+    t: &mut Tester<Headless<S>>,
+    heard: &RefCell<Vec<flui_view::AppLifecycleState>>,
+) where
+    Headless<S>: Target,
+{
+    use flui_view::AppLifecycleState::{Hidden, Inactive, Resumed};
+
+    let rows = [
+        ("unfocused", WindowReport::Focused(false), Inactive),
+        ("hidden", WindowReport::Visible(false), Hidden),
+        ("shown", WindowReport::Visible(true), Inactive),
+        ("focused", WindowReport::Focused(true), Resumed),
+    ];
+    for (count, (case, report, state)) in rows.into_iter().enumerate() {
+        match report {
+            WindowReport::Focused(focused) => {
+                t.platform().set_window_focused(focused);
+            }
+            WindowReport::Visible(visible) => {
+                t.platform().set_window_visible(visible);
+            }
+        }
+        assert_eq!(
+            heard.borrow().len(),
+            count + 1,
+            "{case}: heard at the write"
+        );
+        assert_eq!(heard.borrow().last(), Some(&state), "{case}");
+        t.pump();
+        assert_eq!(
+            heard.borrow().len(),
+            count + 1,
+            "{case}: the frame reports no more"
+        );
+    }
+}
+
+/// The window's focus and visibility the test reports through the platform reach a lifecycle
+/// listener as the write runs, as a backend's callbacks do, on either depth: losing the focus
+/// makes the window inactive, hiding it hidden, showing it inactive again and focusing it
+/// resumes it.
+///
+/// Fails against a write of either that the host does not deliver, or that reports the other.
+#[test]
+fn reported_focus_and_visibility_reach_a_lifecycle_listener() {
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let view = HearsLifecycle {
+        heard: Rc::clone(&heard),
+    };
+    let mut t = Tester::mount(view.clone());
+    report_focus_and_visibility(&mut t, &heard);
+    t.finish();
+
+    heard.borrow_mut().clear();
+    let mut t = Tester::mount_unobserved(view, TestWindow::default());
+    report_focus_and_visibility(&mut t, &heard);
+    t.finish();
+}
+
+/// A write to the platform after the test's connection ended fails as every step then does,
+/// naming the end and the step, and poisons the tester: its `Drop` checks nothing and says why.
+///
+/// Fails against a write that reaches a retired host, or that fails without naming its step.
+#[test]
+fn a_platform_write_after_the_end_fails_and_names_the_step() {
+    type Write = fn(&mut Tester);
+    let rows: [(&str, Write); 4] = [
+        ("platform.set_system_preferences", |t| {
+            t.platform()
+                .set_system_preferences(flui_platform::SystemPreferences::default());
+        }),
+        ("platform.set_motion", |t| {
+            t.platform()
+                .set_motion(flui_animation::MotionOverride::Reduce);
+        }),
+        ("platform.set_window_focused", |t| {
+            t.platform().set_window_focused(false);
+        }),
+        ("platform.set_window_visible", |t| {
+            t.platform().set_window_visible(false);
+        }),
+    ];
+    for (verb, write) in rows {
+        let ((), log) = capture(|| {
+            let mut t = Tester::mount(SizedBox::shrink());
+            let unpassed = t
+                .connection_mut()
+                .finish(&flui_protocol::client::EndChecks::default());
+            assert!(unpassed.is_empty(), "{verb}: {unpassed:?}");
+            let caught = catch_unwind(AssertUnwindSafe(|| write(&mut t)));
+            let payload = caught.expect_err("a write after the end fails");
+            let message = payload_text(&*payload).unwrap_or_default().to_owned();
+            assert!(
+                message.contains("the test has ended") && message.contains(verb),
+                "{verb}: the failure names the end and the step: {message}"
+            );
+            drop(t);
+        });
+        let skipped = skipped_because(&log).expect("the end says its checks did not run");
+        assert!(
+            skipped.contains("poisoned") && skipped.contains("the test has ended"),
+            "{verb}: the reason names the poison and the end: {skipped}"
         );
     }
 }

@@ -15,6 +15,7 @@ struct in `crates/`.
 | `WidgetsApp` | `WidgetsApp` (`WidgetsApp::new(home)` or `WidgetsApp::router(router)`) | `crates/flui-widgets/src/app/widgets_app.rs` |
 | `MaterialApp` / `CupertinoApp` | `MaterialApp` / `CupertinoApp` | `packages/flui-material/src/app.rs`, `packages/flui-cupertino/src/app.rs` |
 | `WidgetTester` (`testWidgets`, `pumpWidget`, `pump`, `pumpAndSettle`, `tap`, `enterText`, `sendKeyEvent`) | `scenario::Tester` (`Tester::mount`, `replace_root`, `pump`, `pump_for`, `settle`, `tap`, `type_text`, `press_keys`), synchronous | `crates/flui-testing/src/scenario/tester.rs`, `crates/flui-testing/src/scenario/in_process.rs` |
+| `tester.platformDispatcher` (`textScaleFactorTestValue`, `accessibilityFeaturesTestValue`, …), `tester.view` | `Tester::platform` on a headless tester (`set_system_preferences`, `set_motion`, `set_window_focused`, `set_window_visible`): each is heard at once, and the next `pump` builds what it changed | `crates/flui-testing/src/scenario/platform.rs` |
 | `find.text`, `find.byKey`, `find.bySemanticsLabel` | `find::text`, `find::id`, `find::button`, `find::role`: each a `Find` over the semantics tree, naming one element (`.all()`, `.first()`, `.nth(n)` widen it) | `crates/flui-testing/src/scenario/find.rs`, `crates/flui-protocol/src/locator.rs` |
 | `expect(finder, findsOneWidget)` | `t.expect(&find, exists())` (`gone()`, `count(n)`, `name`, `checked()`, `enabled()`, …) | `crates/flui-testing/src/scenario/matcher.rs` |
 
