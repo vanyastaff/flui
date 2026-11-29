@@ -297,6 +297,7 @@ const OPEN_UNIONS: &[(&str, &str, &str)] = &[
     ("ErrorCode", "src/error.rs", "serde(other)"),
     ("TreeDiagnostic", "src/tree.rs", "serde(other)"),
     ("ActionName", "src/tree.rs", "fn known_actions"),
+    ("ReloadReason", "src/reload.rs", "serde(other)"),
 ];
 
 /// The published versions that added a variant or a value before the check could see one (it

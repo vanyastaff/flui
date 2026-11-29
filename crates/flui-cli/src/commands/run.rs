@@ -32,7 +32,7 @@ use crate::ui;
 use crate::watch::SourceWatcher;
 use console::style;
 use flui_protocol::build::Diagnostics;
-use flui_protocol::reload::{ReloadReport, ReloadTier, Reloaded};
+use flui_protocol::reload::{ReloadReason, ReloadReport, ReloadTier, Reloaded};
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -949,6 +949,71 @@ enum LoopEvent {
     WatcherClosed,
 }
 
+/// What a reload came to, and why a strategy that placed its edit applied it at its tier.
+#[derive(Debug)]
+struct Reload {
+    outcome: Reloaded,
+    /// Why the strategy placed the edit where it did; `None` for a strategy that places no
+    /// edit, whose reason is what started the reload (`Cause::reason`).
+    placed: Option<ReloadReason>,
+}
+
+impl From<Reloaded> for Reload {
+    /// A reload whose reason is what started it.
+    fn from(outcome: Reloaded) -> Self {
+        Self {
+            outcome,
+            placed: None,
+        }
+    }
+}
+
+impl Reload {
+    /// `outcome`, placed for `reason`.
+    fn placed(outcome: Reloaded, reason: ReloadReason) -> Self {
+        Self {
+            outcome,
+            placed: Some(reason),
+        }
+    }
+}
+
+/// What started a reload.
+enum Cause<'a> {
+    /// A save of these paths.
+    Saved(&'a [PathBuf]),
+    /// The author's key or a client's call.
+    Requested,
+}
+
+impl Cause<'_> {
+    /// The reason of a reload no strategy placed: the first file saved, or the request.
+    fn reason(&self) -> ReloadReason {
+        match self {
+            Self::Saved([first, ..]) => ReloadReason::Edited {
+                file: reported_path(first),
+            },
+            Self::Saved([]) | Self::Requested => ReloadReason::Requested,
+        }
+    }
+}
+
+/// `path` as a reload's reason names it: relative to the directory the run runs in when it is
+/// under it.
+fn reported_path(path: &Path) -> String {
+    let relative = std::env::current_dir()
+        .ok()
+        .and_then(|root| {
+            let root = root.canonicalize().unwrap_or(root);
+            canonical_or_given(path)
+                .strip_prefix(&root)
+                .ok()
+                .map(Path::to_path_buf)
+        })
+        .unwrap_or_else(|| path.to_path_buf());
+    relative.display().to_string()
+}
+
 /// A hot-reload mode: how to build, spawn, and react to a change.
 ///
 /// Strategies borrow the running app through `&mut Option<AppChild>` and never
@@ -962,21 +1027,20 @@ trait ReloadStrategy {
     fn watch_paths(&self) -> Vec<(PathBuf, bool)>;
     /// Build everything and start the app into `child`. Leaves `None` when
     /// the build failed (the loop keeps watching so the user can fix and save).
-    fn build_and_spawn(&mut self, child: &mut Option<AppChild>) -> CliResult<Reloaded>;
+    fn build_and_spawn(&mut self, child: &mut Option<AppChild>) -> CliResult<Reload>;
     /// React to changed sources with the app possibly still running.
-    fn on_change(&mut self, paths: &[PathBuf], child: &mut Option<AppChild>)
-    -> CliResult<Reloaded>;
+    fn on_change(&mut self, paths: &[PathBuf], child: &mut Option<AppChild>) -> CliResult<Reload>;
     /// The cheapest reload (`r`). Defaults to a change with no paths.
-    fn reload(&mut self, child: &mut Option<AppChild>) -> CliResult<Reloaded> {
+    fn reload(&mut self, child: &mut Option<AppChild>) -> CliResult<Reload> {
         self.on_change(&[], child)
     }
     /// `R` and a client's restart: build, then start the app again from that build. The
     /// default stops the app first; a strategy whose app runs from a staged copy builds first,
     /// so a build error leaves the app running (ADR-0393 §2).
-    fn restart(&mut self, child: &mut Option<AppChild>) -> CliResult<Reloaded> {
+    fn restart(&mut self, child: &mut Option<AppChild>) -> CliResult<Reload> {
         stop_and_report(child);
         let reloaded = self.build_and_spawn(child)?;
-        if matches!(reloaded, Reloaded::Failed(_)) {
+        if matches!(reloaded.outcome, Reloaded::Failed(_)) {
             ui::warning("Build failed — fix errors and save to retry")?;
         }
         Ok(reloaded)
@@ -1071,15 +1135,19 @@ fn drive(
             LoopEvent::Changed(paths) => {
                 log_changed_paths(&paths);
                 ui::emit("run.change", &serde_json::json!({ "paths": paths }));
-                report_reload(strategy.on_change(&paths, child)?, started);
+                report_reload(
+                    strategy.on_change(&paths, child)?,
+                    &Cause::Saved(&paths),
+                    started,
+                );
             }
             LoopEvent::Key(HotKey::Reload) => {
                 ui::step(format!("{} (r)", strategy.reload_label()))?;
-                report_reload(strategy.reload(child)?, started);
+                report_reload(strategy.reload(child)?, &Cause::Requested, started);
             }
             LoopEvent::Key(HotKey::Restart) => {
                 ui::step("Restarting (R)...")?;
-                report_reload(strategy.restart(child)?, started);
+                report_reload(strategy.restart(child)?, &Cause::Requested, started);
             }
             LoopEvent::Asked(request) => {
                 let reloaded = match request.at_least() {
@@ -1094,7 +1162,7 @@ fn drive(
                         strategy.restart(child)?
                     }
                 };
-                request.answer(&report_reload(reloaded, started));
+                request.answer(&report_reload(reloaded, &Cause::Requested, started));
             }
             LoopEvent::Key(HotKey::Clear) => {
                 let _ = console::Term::stderr().clear_screen();
@@ -1104,11 +1172,32 @@ fn drive(
     }
 }
 
-/// Reports what a reload `started` at came to (`run.reload`): the report a client that asked
-/// for the reload is answered with.
-fn report_reload(outcome: Reloaded, started: Instant) -> ReloadReport {
+/// Reports what a reload `started` at came to (`run.reload`), and prints its outcome, reason and
+/// time (ADR-0393 §5): the report a client that asked for the reload is answered with.
+fn report_reload(reload: Reload, cause: &Cause<'_>, started: Instant) -> ReloadReport {
     let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let report = ReloadReport::new(outcome, elapsed_ms);
+    let reason = reload.placed.unwrap_or_else(|| cause.reason());
+    let what = match &reload.outcome {
+        Reloaded::Applied { tier, .. } => match tier {
+            ReloadTier::Reassemble => "Reassembled",
+            ReloadTier::Restart => "Restarted",
+            ReloadTier::ProcessRestart => "Process restarted",
+            _ => "Applied",
+        },
+        Reloaded::Unchanged => "Unchanged",
+        Reloaded::Failed(_) => "Build failed",
+        _ => "Reloaded",
+    };
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a reload's milliseconds are printed to a tenth of a second"
+    )]
+    let seconds = elapsed_ms as f64 / 1000.0;
+    let _ = ui::info(format!(
+        "{what} in {seconds:.1}s: {}",
+        describe_reason(&reason)
+    ));
+    let report = ReloadReport::new(reload.outcome, elapsed_ms).reason(reason);
     ui::emit("run.reload", &report);
     report
 }
@@ -1826,10 +1915,10 @@ impl ReloadStrategy for BrowserSession {
         ]
     }
 
-    fn build_and_spawn(&mut self, _child: &mut Option<AppChild>) -> CliResult<Reloaded> {
+    fn build_and_spawn(&mut self, _child: &mut Option<AppChild>) -> CliResult<Reload> {
         self.built = self.build()?;
         if !self.built {
-            return Ok(self.reloaded());
+            return Ok(Reload::from(self.reloaded()));
         }
         if let Some(server) = &self.server {
             server.reload();
@@ -1843,7 +1932,7 @@ impl ReloadStrategy for BrowserSession {
                 let url = server.url();
                 self.drive(&url)?;
             }
-            return Ok(self.reloaded());
+            return Ok(Reload::from(self.reloaded()));
         }
         let server = DevServer::start(
             self.output_dir(),
@@ -1865,14 +1954,10 @@ impl ReloadStrategy for BrowserSession {
         } else {
             ui::info(format!("Open {url} in {}", self.browser.name))?;
         }
-        Ok(self.reloaded())
+        Ok(Reload::from(self.reloaded()))
     }
 
-    fn on_change(
-        &mut self,
-        _paths: &[PathBuf],
-        child: &mut Option<AppChild>,
-    ) -> CliResult<Reloaded> {
+    fn on_change(&mut self, _paths: &[PathBuf], child: &mut Option<AppChild>) -> CliResult<Reload> {
         ui::step("Rebuilding...")?;
         let reloaded = self.build_and_spawn(child)?;
         if !self.built {
@@ -2186,7 +2271,7 @@ impl ReloadStrategy for AndroidSession {
 
     /// A build that failed reports no errors: this run does not read cargo's messages for the
     /// Android target.
-    fn build_and_spawn(&mut self, child: &mut Option<AppChild>) -> CliResult<Reloaded> {
+    fn build_and_spawn(&mut self, child: &mut Option<AppChild>) -> CliResult<Reload> {
         let Some(apk) = self.build()? else {
             if !self.hot_reload {
                 return Err(CliError::BuildFailed {
@@ -2194,17 +2279,13 @@ impl ReloadStrategy for AndroidSession {
                     details: "native compilation or APK packaging failed".into(),
                 });
             }
-            return Ok(Reloaded::Failed(Diagnostics::new()));
+            return Ok(Reload::from(Reloaded::Failed(Diagnostics::new())));
         };
         *child = Some(self.install_and_start(&apk)?);
-        Ok(Reloaded::applied(ReloadTier::ProcessRestart))
+        Ok(Reload::from(Reloaded::applied(ReloadTier::ProcessRestart)))
     }
 
-    fn on_change(
-        &mut self,
-        _paths: &[PathBuf],
-        child: &mut Option<AppChild>,
-    ) -> CliResult<Reloaded> {
+    fn on_change(&mut self, _paths: &[PathBuf], child: &mut Option<AppChild>) -> CliResult<Reload> {
         stop_and_report(child);
         ui::step("Rebuilding...")?;
         let reloaded = self.build_and_spawn(child)?;
@@ -2457,18 +2538,19 @@ impl ReloadStrategy for WorkerHost {
         paths
     }
 
-    fn build_and_spawn(&mut self, child: &mut Option<AppChild>) -> CliResult<Reloaded> {
+    fn build_and_spawn(&mut self, child: &mut Option<AppChild>) -> CliResult<Reload> {
         let sources = self.sources();
         if let Err(errors) = self.build_both() {
-            return Ok(Reloaded::Failed(errors));
+            return Ok(Reload::from(Reloaded::Failed(errors)));
         }
         let placed = self.place(sources, &[], Some(placement::Tier::ProcessRestart));
-        self.start_host(placed, child)
+        let reason = placed_reason(&placed.placement, &[]);
+        self.start_host(placed, reason, child)
     }
 
     /// `R`: build beside the running host, and replace it with a fresh host on the build once it
     /// succeeded; a build error leaves the host running.
-    fn restart(&mut self, child: &mut Option<AppChild>) -> CliResult<Reloaded> {
+    fn restart(&mut self, child: &mut Option<AppChild>) -> CliResult<Reload> {
         let sources = self.sources();
         if let Err(errors) = self.build_both() {
             reap_exited(child);
@@ -2479,18 +2561,15 @@ impl ReloadStrategy for WorkerHost {
             } else {
                 ui::warning("Build failed — fix errors and save to retry")?;
             }
-            return Ok(Reloaded::Failed(errors));
+            return Ok(Reload::from(Reloaded::Failed(errors)));
         }
         let placed = self.place(sources, &[], Some(placement::Tier::ProcessRestart));
+        let reason = placed_reason(&placed.placement, &[]);
         stop_and_report(child);
-        self.start_host(placed, child)
+        self.start_host(placed, reason, child)
     }
 
-    fn on_change(
-        &mut self,
-        paths: &[PathBuf],
-        child: &mut Option<AppChild>,
-    ) -> CliResult<Reloaded> {
+    fn on_change(&mut self, paths: &[PathBuf], child: &mut Option<AppChild>) -> CliResult<Reload> {
         // The old host runs until the build succeeds, so a build error leaves its window on
         // screen: it runs from a staged copy, which the build never writes.
         ui::step("Rebuilding worker...")?;
@@ -2507,18 +2586,16 @@ impl ReloadStrategy for WorkerHost {
             let changes = self.changes(paths);
             self.placer.hold(changes);
             ui::warning("Build failed — fix errors and save to retry")?;
-            return Ok(Reloaded::Failed(errors));
+            return Ok(Reload::from(Reloaded::Failed(errors)));
         }
         let placed = self.place(sources, paths, None);
+        let reason = placed_reason(&placed.placement, paths);
         if placed.placement.tier > placement::Tier::Reassemble {
             // The worker cannot restart in the process: its `State` types are
             // linked into the host, so a changed shape replaces the process.
-            ui::step(format!(
-                "{} — restarting the host",
-                describe_placement(&placed.placement)
-            ))?;
+            ui::step("The edit cannot reload in the running host — restarting it")?;
             stop_and_report(child);
-            return self.start_host(placed, child);
+            return self.start_host(placed, reason, child);
         }
         // A host that exited while the worker built is reported as that exit,
         // and one that cannot be polled is stopped, so a successor never runs
@@ -2529,14 +2606,20 @@ impl ReloadStrategy for WorkerHost {
             // The host's artifact watcher wakes it for the new worker: the build is handed to
             // the running host, which reports nothing back yet (ADR-0393 §3).
             ui::success("Worker rebuilt — the running host is reloading it")?;
-            return Ok(Reloaded::applied(ReloadTier::Reassemble));
+            return Ok(Reload::placed(
+                Reloaded::applied(ReloadTier::Reassemble),
+                reason,
+            ));
         }
         stop_and_report(child);
         let staged = self.publish(placed)?;
         let host = self.spawn_host(&staged)?;
         announce_started(&host, "Host restarted");
         *child = Some(host);
-        Ok(Reloaded::applied(ReloadTier::ProcessRestart))
+        Ok(Reload::placed(
+            Reloaded::applied(ReloadTier::ProcessRestart),
+            reason,
+        ))
     }
 
     fn reload_label(&self) -> &'static str {
@@ -2545,12 +2628,13 @@ impl ReloadStrategy for WorkerHost {
 }
 
 impl WorkerHost {
-    /// Publish the worker built for `placed` and start a host on it.
+    /// Publish the worker built for `placed` and start a host on it, for `reason`.
     fn start_host(
         &mut self,
         placed: placement::Placed,
+        reason: ReloadReason,
         child: &mut Option<AppChild>,
-    ) -> CliResult<Reloaded> {
+    ) -> CliResult<Reload> {
         let staged = self.publish(placed)?;
         let host = self.spawn_host(&staged)?;
         ui::emit(
@@ -2563,7 +2647,10 @@ impl WorkerHost {
             style(staged.display()).dim()
         ))?;
         *child = Some(host);
-        Ok(Reloaded::applied(ReloadTier::ProcessRestart))
+        Ok(Reload::placed(
+            Reloaded::applied(ReloadTier::ProcessRestart),
+            reason,
+        ))
     }
 }
 
@@ -2612,20 +2699,46 @@ fn dep_info_paths(dep_info: &str) -> impl Iterator<Item = PathBuf> + '_ {
 }
 
 /// The tool's reason for a placement, as the run prints it.
-fn describe_placement(placement: &placement::Placement) -> String {
+/// `reason` as `flui run` prints it.
+fn describe_reason(reason: &ReloadReason) -> String {
+    match reason {
+        ReloadReason::Bodies { file } => format!("only function bodies changed ({file})"),
+        ReloadReason::Shape { file, item } => format!("the shape of `{item}` changed in {file}"),
+        ReloadReason::Source { file } => format!("{file} was added or removed"),
+        ReloadReason::Unplaced { file } => format!("{file} changed and is not placed by its shape"),
+        ReloadReason::Dependency { file } => format!("{file} is a dependency of the reloaded code"),
+        ReloadReason::Edited { file } => format!("{file} changed"),
+        ReloadReason::Requested => "asked for".to_owned(),
+        _ => "for a reason this build does not know".to_owned(),
+    }
+}
+
+/// The reason of `placement`, for an edit that saved `paths`.
+fn placed_reason(placement: &placement::Placement, paths: &[PathBuf]) -> ReloadReason {
     use placement::Reason;
 
     match &placement.reason {
-        Reason::Bodies => "Only function bodies changed".to_owned(),
-        Reason::Shape { file, item } => {
-            format!("The shape of `{item}` changed in {}", file.display())
+        Reason::Bodies => {
+            paths
+                .first()
+                .map_or(ReloadReason::Requested, |first| ReloadReason::Bodies {
+                    file: reported_path(first),
+                })
         }
-        Reason::File { file } => format!("{} was added or removed", file.display()),
-        Reason::Unplaced { file } => {
-            format!("{} changed and is not placed by its shape", file.display())
-        }
-        Reason::Dependency { file } => format!("{} is a dependency of the worker", file.display()),
-        Reason::Requested => "A restart was asked for".to_owned(),
+        Reason::Shape { file, item } => ReloadReason::Shape {
+            file: reported_path(file),
+            item: item.clone(),
+        },
+        Reason::File { file } => ReloadReason::Source {
+            file: reported_path(file),
+        },
+        Reason::Unplaced { file } => ReloadReason::Unplaced {
+            file: reported_path(file),
+        },
+        Reason::Dependency { file } => ReloadReason::Dependency {
+            file: reported_path(file),
+        },
+        Reason::Requested => ReloadReason::Requested,
     }
 }
 

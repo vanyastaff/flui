@@ -56,6 +56,15 @@
   scan of the host, with the `FallbackOrder` that writes it. One built before the feed lands is
   the collection the feed feeds.
 
+- **`flui-protocol`**: protocol 0.35 adds `ReloadReason` and `ReloadReport::reason`, why the tool
+  applied a reload at its tier (ADR-0393 §5): only function bodies changed, the shape of an item
+  changed, a source was added or removed, a file the tool does not place by its shape, a
+  dependency, an edit of a project whose every edit replaces its process, or a request. A reason
+  a newer schema adds reads as `Unknown`.
+- **`flui-cli`**: `flui run` prints each reload's outcome, reason and time from the save
+  (`Reassembled in 0.9s: only function bodies changed (logic/src/lib.rs)`), and `run.reload` and
+  `flui_reload` answer the reason, a file named relative to the directory the run runs in.
+
 ### Changed
 
 - **`flui-cli`**: a project `flui create` writes declares no `cdylib`: the library is an rlib, and

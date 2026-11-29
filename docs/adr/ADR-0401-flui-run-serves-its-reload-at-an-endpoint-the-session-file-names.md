@@ -53,8 +53,9 @@ Which process answers a reload, how does a client find it, and what does it answ
 the app and rebuilds it. Protocol 0.31 adds `run.reload { at_least? }`, served by the supervisor,
 effect `destructive` (a restart loses the app's state), tier `session`. `at_least` is the
 cheapest `ReloadTier` (`reassemble`, `restart`, `process_restart`) the reload may apply; absent,
-the run places it. The answer is a `ReloadReport { outcome, elapsed_ms }`, its outcome
-`applied { tier }`, `unchanged` or `failed(Diagnostics)`. No agent serves the method, and
+the run places it. The answer is a `ReloadReport { outcome, elapsed_ms, reason? }`, its outcome
+`applied { tier }`, `unchanged` or `failed(Diagnostics)`, and its reason the `ReloadReason`
+ADR-0393 §5 prints (protocol 0.35). No agent serves the method, and
 `flui-driver` refuses it `not_supported`, naming the run endpoint.
 
 §2. **The run endpoint.** A `flui run --agent` that rebuilds on saves (a desktop application,
