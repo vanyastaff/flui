@@ -29,6 +29,8 @@ struct Script {
     /// Run inside the next `poll`, standing in for a hook that re-enters the
     /// host while it is lent.
     during_poll: Option<Box<dyn FnOnce() + Send>>,
+    /// The versions `image_code` was asked for.
+    images_asked: Vec<CodeVersion>,
 }
 
 #[derive(Clone, Default)]
@@ -74,6 +76,14 @@ impl DevReloadHook for Scripted {
             during();
         }
         event
+    }
+
+    fn image_code(
+        &self,
+        version: CodeVersion,
+    ) -> Option<std::rc::Rc<dyn flui_view::dev_reload::ImageCode>> {
+        self.0.lock().images_asked.push(version);
+        None
     }
 
     fn reassemble_requested(&mut self) -> bool {
@@ -206,6 +216,29 @@ fn a_version_polled_through_the_hook_reassembles_the_ui_runtime() {
         ui_runtime.widgets().has_pending_builds(),
         "the first version is the one the application was composed from, and the ui_runtime \
          reassembles to it: every element dirty"
+    );
+}
+
+/// A reassemble to a version asks the hook for the code of that version's image, which the
+/// reassemble adopts elements into (ADR-0394 §2); a rebuild the loaded code asks for delivers no
+/// version and asks for none.
+fn a_reassemble_asks_the_hook_for_the_code_of_its_version() {
+    let hook = Scripted::default();
+    let reload = installed(&hook);
+    let (ui_runtime, handle) = registered(&reload);
+
+    hook.then(ReloadEvent::Loaded(version(1, 1)));
+    frame_boundary(&handle, &ui_runtime);
+    hook.then(ReloadEvent::Loaded(version(1, 2)));
+    drain(&ui_runtime);
+    frame_boundary(&handle, &ui_runtime);
+    hook.0.lock().rebuild = true;
+    drain(&ui_runtime);
+    frame_boundary(&handle, &ui_runtime);
+
+    assert_eq!(
+        std::mem::take(&mut hook.0.lock().images_asked),
+        [version(1, 1), version(1, 2)]
     );
 }
 
@@ -758,6 +791,10 @@ fn dev_reload_hook_matrix() {
             (
                 "a_version_polled_through_the_hook_reassembles_the_ui_runtime",
                 a_version_polled_through_the_hook_reassembles_the_ui_runtime as fn(),
+            ),
+            (
+                "a_reassemble_asks_the_hook_for_the_code_of_its_version",
+                a_reassemble_asks_the_hook_for_the_code_of_its_version as fn(),
             ),
             (
                 "without_a_hook_the_frame_is_unchanged",

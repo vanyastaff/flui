@@ -349,6 +349,14 @@ pub trait ElementBase: Any + 'static {
     /// Get the TypeId of the View that created this Element.
     fn view_type_id(&self) -> TypeId;
 
+    /// An address inside the code that implements this element (ADR-0394 §2): the image that
+    /// monomorphized it, which a loader tells from the development dylib and from the other
+    /// images it mapped.
+    #[cfg(any(flui_dev_reload, feature = "testing"))]
+    fn code_address(&self) -> crate::dev_reload::CodeAddress {
+        crate::dev_reload::CodeAddress::of::<Self>()
+    }
+
     /// The [`core::any::type_name`] of the View that created this Element, which names the
     /// element in inspection. The default names the element's own type.
     fn view_type_name(&self) -> &'static str {

@@ -518,7 +518,30 @@ impl RuntimeReload {
                 revision = version.map(|version| version.revision.get()),
                 "hot reload: reassembling"
             );
-            ui_runtime.perform_reassemble_entered();
+            // The code of the image of this version, which the hook lends as a handle of its
+            // own, so no user code runs while the hook is lent (ADR-0394 §2).
+            let image = version.and_then(|version| {
+                match reload.lend("image_code", |hook| hook.image_code(version)) {
+                    Lent::Returned(image) => image,
+                    Lent::Absent | Lent::Panicked => None,
+                }
+            });
+            let adoptions = ui_runtime.perform_reassemble_entered(image.as_deref());
+            if let Some(adoptions) = &adoptions {
+                if let Some(view) = adoptions.refused() {
+                    tracing::warn!(
+                        view,
+                        "hot reload: an element's layout changed under its type; restart the \
+                         application to run the new code there"
+                    );
+                }
+                if !adoptions.behind().is_empty() {
+                    tracing::info!(
+                        behind = ?adoptions.behind(),
+                        "hot reload: these view types keep running the code of an earlier build"
+                    );
+                }
+            }
             if let Some(version) = version {
                 reload.report(&ReloadOutcome::reassembled(version, id));
             }

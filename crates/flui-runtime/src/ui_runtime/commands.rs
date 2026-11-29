@@ -623,10 +623,10 @@ impl UiRuntime {
                         reason = "ADR-0287: a failed hot reload keeps redraw demand and the tail live"
                     )]
                     let outcome =
-                        catch_unwind(AssertUnwindSafe(|| self.reassemble_presentations()));
+                        catch_unwind(AssertUnwindSafe(|| self.reassemble_presentations(None)));
                     match outcome {
-                        Ok(changed) => {
-                            if changed {
+                        Ok(adoptions) => {
+                            if adoptions.is_some() {
                                 self.redraw_pending.store(true, Ordering::Release);
                             }
                         }

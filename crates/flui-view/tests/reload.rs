@@ -10,7 +10,8 @@ use flui_objects::RenderSizedBox;
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::parent_data::BoxParentData;
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::__runtime::BuildOwner;
+use flui_view::__runtime::{BuildOwner, ElementTree};
+use flui_view::dev_reload::{Adopter, CodeAddress, ImageCode};
 use flui_view::element::{ElementKind, StatefulBehavior, StatefulElement, StatelessElement};
 use flui_view::prelude::*;
 use flui_view::reload::{Adoption, adopt};
@@ -59,7 +60,7 @@ impl StatefulView for Counter {
 
 impl ViewState<Counter> for CounterState {
     fn build(&self, _view: &Counter, _ctx: &dyn BuildContext) -> impl IntoView {
-        Leaf
+        Label
     }
 }
 
@@ -352,4 +353,87 @@ fn an_element_of_another_type_is_handed_back() {
         };
         assert_eq!((back.variant_name(), address(&back)), (variant, at));
     }
+}
+
+/// A loader's answer that treats the elements at `behind` as built by an earlier image, and
+/// exports an adopter for `Label` and a wrong one for `Counter`.
+struct EarlierImage {
+    behind: Vec<CodeAddress>,
+}
+
+impl ImageCode for EarlierImage {
+    fn is_current(&self, code: CodeAddress) -> bool {
+        !self.behind.contains(&code)
+    }
+
+    fn adopter(&self, view: &'static str) -> Option<Adopter> {
+        // Counter's adopter is a wrong one, which hands its element back.
+        (view == std::any::type_name::<Label>() || view == std::any::type_name::<Counter>())
+            .then_some(Adopter::new(adopt::<StatelessElement<Label>>))
+    }
+}
+
+/// A reassemble adopts each element whose code is an earlier image's through the adopter the
+/// image exports for its view type, before it marks the tree for the build: an element with no
+/// adopter, or whose adopter hands it back, stays behind and is named once; an element whose
+/// code is current is not offered to any adopter.
+#[test]
+fn a_reassemble_adopts_each_element_behind_by_its_type() {
+    let mut tree = ElementTree::new();
+    let mut owner = BuildOwner::new();
+    let root = tree.mount_root(
+        &Pass {
+            child: Counter { start: 0 }.boxed(),
+        }
+        .boxed(),
+        &mut owner.element_owner_mut(),
+    );
+    owner.schedule_build_for(root, 0, RebuildReason::InitialMount);
+    owner.build_scope(&mut tree);
+    let address_of = |view: &str| {
+        tree.iter_nodes()
+            .map(|(_, node)| node.element())
+            .find(|element| element.view_type_name() == view)
+            .map_or_else(|| panic!("an element of {view}"), ElementBase::code_address)
+    };
+    let names = [
+        std::any::type_name::<Pass>(),
+        std::any::type_name::<Counter>(),
+        std::any::type_name::<Label>(),
+    ];
+    let image = EarlierImage {
+        behind: names.iter().map(|name| address_of(name)).collect(),
+    };
+    let addresses = tree
+        .iter_nodes()
+        .map(|(_, node)| std::ptr::from_ref::<dyn ElementBase>(node.element()).cast::<()>())
+        .collect::<Vec<*const ()>>();
+
+    let adoptions = owner.reassemble(&mut tree, Some(&image));
+
+    let mut behind = adoptions.behind().to_vec();
+    behind.sort_unstable();
+    let mut expected = vec![names[0], names[1]];
+    expected.sort_unstable();
+    assert_eq!(
+        behind, expected,
+        "no adopter, and an adopter that hands back"
+    );
+    assert_eq!(adoptions.refused(), None);
+    assert_eq!(
+        tree.iter_nodes()
+            .map(|(_, node)| std::ptr::from_ref::<dyn ElementBase>(node.element()).cast::<()>())
+            .collect::<Vec<*const ()>>(),
+        addresses,
+        "every element is put back in its node, the adopted one in its own allocation"
+    );
+    assert!(
+        owner.dirty_count() >= 4,
+        "then every element is marked for the build"
+    );
+    assert_eq!(
+        owner.reassemble(&mut tree, None).behind(),
+        &[] as &[&str],
+        "without an image nothing is behind"
+    );
 }
