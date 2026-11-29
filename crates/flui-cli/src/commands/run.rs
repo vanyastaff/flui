@@ -41,6 +41,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
 
+mod launch;
 mod placement;
 mod process_restart;
 mod shape;
@@ -247,6 +248,9 @@ fn run_session(
                     register_associations,
                     logic_root,
                     placer,
+                    staging: None,
+                    host: None,
+                    toolchain_libraries: std::cell::OnceCell::new(),
                 };
                 dev_loop(&mut strategy, None)?;
             }
@@ -961,7 +965,11 @@ trait ReloadStrategy {
     /// so a build error leaves the app running (ADR-0393 §2).
     fn restart(&mut self, child: &mut Option<AppChild>) -> CliResult<Reloaded> {
         stop_and_report(child);
-        self.build_and_spawn(child)
+        let reloaded = self.build_and_spawn(child)?;
+        if matches!(reloaded, Reloaded::Failed(_)) {
+            ui::warning("Build failed — fix errors and save to retry")?;
+        }
+        Ok(reloaded)
     }
     /// What `r` does, for the legend.
     fn reload_label(&self) -> &'static str;
@@ -1061,7 +1069,7 @@ fn drive(
             }
             LoopEvent::Key(HotKey::Restart) => {
                 ui::step("Restarting (R)...")?;
-                report_reload(restart(strategy, child)?, started);
+                report_reload(strategy.restart(child)?, started);
             }
             LoopEvent::Asked(request) => {
                 let reloaded = match request.at_least() {
@@ -1073,7 +1081,7 @@ fn drive(
                     // restart (ADR-0393 §2).
                     Some(_) => {
                         ui::step("Restarting (asked by a client)...")?;
-                        restart(strategy, child)?
+                        strategy.restart(child)?
                     }
                 };
                 request.answer(&report_reload(reloaded, started));
@@ -1084,15 +1092,6 @@ fn drive(
             LoopEvent::Key(HotKey::Help) => print_key_legend(strategy)?,
         }
     }
-}
-
-/// `R`: build, and start the app again from that build.
-fn restart(strategy: &mut dyn ReloadStrategy, child: &mut Option<AppChild>) -> CliResult<Reloaded> {
-    let reloaded = strategy.restart(child)?;
-    if matches!(reloaded, Reloaded::Failed(_)) {
-        ui::warning("Build failed — fix errors and save to retry")?;
-    }
-    Ok(reloaded)
 }
 
 /// Reports what a reload `started` at came to (`run.reload`): the report a client that asked
@@ -2228,8 +2227,8 @@ struct WorkerHost {
     project: WorkerHotReloadProject,
     profile: Option<String>,
     verbose: bool,
-    /// The application's floors (ADR-0244 §10), for both cargo invocations:
-    /// the same values keep the build script from rerunning between them.
+    /// The application's floors (ADR-0244 §10), for the build and for the host it starts, as
+    /// `cargo run` passed them on.
     floor_env: Vec<(&'static str, String)>,
     /// `--register-associations`: the host registers its URL schemes and file
     /// types with Windows.
@@ -2239,6 +2238,18 @@ struct WorkerHost {
     logic_root: PathBuf,
     /// Places each edit and mints the version of each staged build.
     placer: placement::Placer,
+    /// This run's staging directory, which the first build opens.
+    staging: Option<staged::Staging>,
+    /// The host the last build that succeeded wrote, staged.
+    host: Option<HostBuild>,
+    /// Where the toolchain keeps the target's own dynamic libraries, read once.
+    toolchain_libraries: std::cell::OnceCell<Option<PathBuf>>,
+}
+
+/// The host executable a worker host's build wrote, and the copy it runs from.
+struct HostBuild {
+    built: launch::BuiltExecutable,
+    staged: staged::StagedExecutable,
 }
 
 impl WorkerHost {
@@ -2276,10 +2287,13 @@ impl WorkerHost {
             })
     }
 
-    /// Build worker + host in ONE invocation — see `run_cargo_build_packages`.
-    fn build_both(&self) -> bool {
+    /// Build worker + host in ONE invocation — see `run_cargo_build_packages` — and stage the
+    /// host's executable for the next host to run from; a build that failed answers its
+    /// compiler errors, and one whose host could not be staged answers none, having said why.
+    fn build_both(&mut self) -> Result<(), Diagnostics> {
+        let mut outcome = None;
         timed_build(|| {
-            run_cargo_build_packages(
+            let built = run_cargo_build_packages(
                 &[
                     &self.project.config.worker_package,
                     &self.project.config.host_package,
@@ -2288,8 +2302,41 @@ impl WorkerHost {
                 self.verbose,
                 &self.floor_env,
                 &self.host_feature_args(),
-            )
-        })
+            );
+            let ok = matches!(built, Ok(Some(_)));
+            outcome = Some(built);
+            ok
+        });
+        let not_staged = |why: String| {
+            let _ = ui::error(why);
+            Diagnostics::new()
+        };
+        let Some(built) = outcome.unwrap_or_else(|| Err(Diagnostics::new()))? else {
+            return Err(not_staged(
+                "cargo build reported no host executable to start".to_owned(),
+            ));
+        };
+        let output = launch::profile_output(&built.path).unwrap_or_else(|| Path::new("."));
+        let staging = match self.staging.take() {
+            Some(staging) => staging,
+            None => staged::Staging::open(output).map_err(|error| {
+                not_staged(format!(
+                    "failed to open the host's staging directory: {error}"
+                ))
+            })?,
+        };
+        let staged = self
+            .staging
+            .insert(staging)
+            .stage(&built.path)
+            .map_err(|error| {
+                not_staged(format!(
+                    "failed to stage {} for the host to run: {error}",
+                    built.path.display()
+                ))
+            })?;
+        self.host = Some(HostBuild { built, staged });
+        Ok(())
     }
 
     /// Stage the freshly built worker, placed as `placed`, and point the
@@ -2347,17 +2394,6 @@ impl WorkerHost {
             .collect()
     }
 
-    /// Whether the build of the edit to `paths` may relink the host: an edit
-    /// outside the worker crate does, and so may any edit of a host built
-    /// without a `reload_feature`, whose build may link the worker crate too.
-    /// A host built with it links no copy of the worker crate.
-    fn relinks_host(&self, paths: &[PathBuf]) -> bool {
-        self.project.config.reload_feature.is_none()
-            || paths
-                .iter()
-                .any(|path| !canonical_or_given(path).starts_with(&self.logic_root))
-    }
-
     /// The files the worker's last build read, from the dependency
     /// information cargo writes beside it; empty when there is none yet.
     fn read_by_worker_build(&self) -> std::collections::BTreeSet<PathBuf> {
@@ -2374,16 +2410,31 @@ impl WorkerHost {
         )
     }
 
-    fn spawn_host(&self, staged: &Path) -> CliResult<AppChild> {
-        spawn_host_package(
-            &self.project.config.host_package,
-            staged,
-            self.profile.as_deref(),
-            self.verbose,
-            &self.floor_env,
-            &self.host_feature_args(),
-            self.register_associations,
-        )
+    /// Starts the host the last build staged, on the worker at `worker_plugin`, as `cargo run`
+    /// would have started the host it built; the older hosts' copies go, since their processes
+    /// have stopped.
+    fn spawn_host(&self, worker_plugin: &Path) -> CliResult<AppChild> {
+        let host = self.host.as_ref().ok_or_else(|| CliError::RunFailed {
+            details: "no host was built to start".to_owned(),
+        })?;
+        let toolchain = self
+            .toolchain_libraries
+            .get_or_init(launch::toolchain_libraries)
+            .as_deref();
+        let mut cmd = launch::command(&host.staged.path, &host.built, toolchain);
+        cmd.envs(self.floor_env.iter().map(|(name, value)| (*name, value)));
+        with_registration(&mut cmd, self.register_associations);
+        with_asset_root(
+            &mut cmd,
+            &std::env::current_dir().context("failed to resolve application directory")?,
+        );
+        cmd.env(env::WORKER_PLUGIN, worker_plugin);
+        cmd.env(env::HOT_RELOAD, "1");
+        let spawned = spawn_child(cmd, "Failed to spawn host application")?;
+        if let Some(staging) = &self.staging {
+            staging.remove_others(&host.staged);
+        }
+        Ok(spawned)
     }
 }
 
@@ -2401,14 +2452,25 @@ impl ReloadStrategy for WorkerHost {
         paths
     }
 
-    /// A build that failed reports no errors: this run does not read cargo's messages for a
-    /// worker and its host.
     fn build_and_spawn(&mut self, child: &mut Option<AppChild>) -> CliResult<Reloaded> {
         let sources = self.sources();
-        if !self.build_both() {
-            return Ok(Reloaded::Failed(Diagnostics::new()));
+        if let Err(errors) = self.build_both() {
+            return Ok(Reloaded::Failed(errors));
         }
         let placed = self.place(sources, &[], Some(placement::Tier::ProcessRestart));
+        self.start_host(placed, child)
+    }
+
+    /// `R`: build beside the running host, and replace it with a fresh host on the build once it
+    /// succeeded; a build error leaves the host running.
+    fn restart(&mut self, child: &mut Option<AppChild>) -> CliResult<Reloaded> {
+        let sources = self.sources();
+        if let Err(errors) = self.build_both() {
+            ui::warning("Build failed — the host keeps running (fix errors and save to retry)")?;
+            return Ok(Reloaded::Failed(errors));
+        }
+        let placed = self.place(sources, &[], Some(placement::Tier::ProcessRestart));
+        stop_and_report(child);
         self.start_host(placed, child)
     }
 
@@ -2417,13 +2479,8 @@ impl ReloadStrategy for WorkerHost {
         paths: &[PathBuf],
         child: &mut Option<AppChild>,
     ) -> CliResult<Reloaded> {
-        // Windows cannot rewrite the running host's executable, which the
-        // build may relink (`relinks_host`): that host stops first. Elsewhere
-        // the old host runs until the build succeeds, so a build error leaves
-        // its window on screen.
-        if cfg!(windows) && self.relinks_host(paths) {
-            stop_and_report(child);
-        }
+        // The old host runs until the build succeeds, so a build error leaves its window on
+        // screen: it runs from a staged copy, which the build never writes.
         ui::step("Rebuilding worker...")?;
         // Rebuild the worker TOGETHER with the host, in the normal target dir:
         // building the worker alone gave it a different compiled instance of
@@ -2432,13 +2489,13 @@ impl ReloadStrategy for WorkerHost {
         // The sources are read before the build: an edit saved while it runs
         // is then placed with the build after it, never staged as this one's.
         let sources = self.sources();
-        if !self.build_both() {
+        if let Err(errors) = self.build_both() {
             // The sources are compared whole by the build that next
             // succeeds; the other files this edit changed are held for it.
             let changes = self.changes(paths);
             self.placer.hold(changes);
             ui::warning("Build failed — fix errors and save to retry")?;
-            return Ok(Reloaded::Failed(Diagnostics::new()));
+            return Ok(Reloaded::Failed(errors));
         }
         let placed = self.place(sources, paths, None);
         if placed.placement.tier > placement::Tier::Reassemble {
@@ -2763,38 +2820,6 @@ fn worker_plugin_manifest_path(canonical: &Path) -> PathBuf {
     )
 }
 
-fn spawn_host_package(
-    package: &str,
-    worker_plugin: &Path,
-    profile: Option<&str>,
-    verbose: bool,
-    floor_env: &[(&'static str, String)],
-    feature_args: &[String],
-    register_associations: bool,
-) -> CliResult<AppChild> {
-    let mut cmd = Command::new("cargo");
-    cmd.args(["run", "-p", package]);
-    cmd.args(feature_args);
-    cmd.envs(floor_env.iter().map(|(name, value)| (*name, value)));
-    with_registration(&mut cmd, register_associations);
-    with_asset_root(
-        &mut cmd,
-        &std::env::current_dir().context("failed to resolve application directory")?,
-    );
-
-    if let Some(prof) = profile {
-        cmd.args(["--profile", prof]);
-    }
-
-    if verbose {
-        cmd.arg("--verbose");
-    }
-
-    cmd.env(env::WORKER_PLUGIN, worker_plugin);
-    cmd.env(env::HOT_RELOAD, "1");
-    spawn_child(cmd, "Failed to spawn host application")
-}
-
 /// Build one or more packages in a **single** cargo invocation.
 ///
 /// The worker `cdylib` and the host binary are not independent: both link the
@@ -2817,15 +2842,14 @@ fn spawn_host_package(
 /// once, so both binaries link one instance and the `TypeId`s agree.
 ///
 /// `feature_args` are the host's feature flags (`WorkerHost::host_feature_args`);
-/// `spawn_host_package` passes the same ones, so `cargo run` finds the host built
-/// and does not rebuild it with another feature set.
+/// and `spawn_host` starts the host it built, as `cargo run` with those features would.
 fn run_cargo_build_packages(
     packages: &[&str],
     profile: Option<&str>,
     verbose: bool,
     floor_env: &[(&'static str, String)],
     feature_args: &[String],
-) -> bool {
+) -> Result<Option<launch::BuiltExecutable>, Diagnostics> {
     let mut cmd = Command::new("cargo");
     cmd.arg("build");
     cmd.envs(floor_env.iter().map(|(name, value)| (*name, value)));
@@ -2842,13 +2866,7 @@ fn run_cargo_build_packages(
         cmd.arg("--verbose");
     }
 
-    match cmd.status() {
-        Ok(status) => status.success(),
-        Err(e) => {
-            let _ = crate::ui::error(format!("failed to run cargo build for {packages:?}: {e}"));
-            false
-        }
-    }
+    launch::build(cmd)
 }
 
 /// Where `cargo build` in `workspace_root` leaves the worker library: the
@@ -3291,6 +3309,9 @@ mod tests {
             register_associations: false,
             logic_root: std::path::PathBuf::from("."),
             placer: super::placement::Placer::new(super::placement::Shapes::default()),
+            staging: None,
+            host: None,
+            toolchain_libraries: std::cell::OnceCell::new(),
         };
         assert_eq!(
             host(Some("reload")).host_feature_args(),
@@ -3319,7 +3340,7 @@ mod tests {
         let source = logic.join("lib.rs");
         std::fs::write(&source, LOGIC).expect("the worker's source");
         let logic_root = super::canonical_or_given(&logic);
-        let mut host = super::WorkerHost {
+        let host = super::WorkerHost {
             project: super::WorkerHotReloadProject {
                 config: crate::config::HotReloadConfig {
                     host_package: "app-host".to_owned(),
@@ -3337,6 +3358,9 @@ mod tests {
             floor_env: Vec::new(),
             register_associations: false,
             placer: Placer::new(Shapes::read(&logic_root)),
+            staging: None,
+            host: None,
+            toolchain_libraries: std::cell::OnceCell::new(),
             logic_root,
         };
         let tier_after = |text: &str, path: &std::path::Path| {
@@ -3367,14 +3391,6 @@ mod tests {
             Tier::Reassemble,
             "a file the build did not read"
         );
-
-        // On Windows a build the edit may relink stops the host first: any
-        // edit of a host built without a reload feature, which may link the
-        // worker crate, and with one only an edit outside the worker crate.
-        assert!(host.relinks_host(std::slice::from_ref(&source)));
-        host.project.config.reload_feature = Some("reload".to_owned());
-        assert!(!host.relinks_host(std::slice::from_ref(&source)));
-        assert!(host.relinks_host(&[types.join("lib.rs")]));
     }
 
     /// Cargo's dependency information names each file once per line, with a
@@ -3411,7 +3427,7 @@ mod tests {
         if let Some(root) = std::env::var_os(WORKER_FIXTURE) {
             let root = std::path::PathBuf::from(root);
             assert!(
-                super::run_cargo_build_packages(&["worker"], Some("dev"), false, &[], &[]),
+                super::run_cargo_build_packages(&["worker"], Some("dev"), false, &[], &[]).is_ok(),
                 "cargo build of the fixture failed"
             );
             let path = super::worker_dylib_path(&root, "worker", Some("dev")).expect("worker path");
