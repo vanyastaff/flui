@@ -842,6 +842,7 @@ macro_rules! impl_render_view {
                 $crate::element::ElementKind::render_variable(self)
             }
         }
+        $crate::__adopter_entry!($ty, $crate::element::RenderElement<$ty>);
     };
     ($ty:ty, site = $field:ident) => {
         impl $crate::View for $ty {
@@ -855,6 +856,7 @@ macro_rules! impl_render_view {
                 self.$field
             }
         }
+        $crate::__adopter_entry!($ty, $crate::element::RenderElement<$ty>);
     };
 }
 

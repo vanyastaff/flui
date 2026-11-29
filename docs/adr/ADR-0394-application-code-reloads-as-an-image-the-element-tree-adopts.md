@@ -129,14 +129,22 @@ pub trait View {
 
 New code reaches an element in two ways, and both end in `adopt`:
 
-- **By the element's type.** For every view type they are on that has no generic parameter and is
-  declared in a module, the derives and the `impl_*_view!` macros write, under that `cfg`,
-  an exported adopter whose name is built from the type's path. The loader resolves it in the
-  image of the UI runtime's version from the element's view type name. The name only finds the function: the
-  adopter's own `TypeId` check decides.
+- **By the element's type.** For every concrete view type they implement, the derives and the
+  `impl_*_view!` macros write, under that `cfg`, an entry in the image's *adopter table*: the
+  view type's `type_name`, as the image states it, and `adopt` of the element it mounts. The
+  entries are statics in one link section of the image (`flui_adopters`: ELF and Mach-O, and
+  `.flui_ad$m` on Windows, between bounds of the image's own), which the image's entry reads
+  through `__adopter_table!` and hands its loader; the loader resolves an element's view type
+  name in the table of the UI runtime's version (`AdopterTable`). The name only finds the
+  adopter: its own `TypeId` check decides. A name two entries state is refused rather than one
+  picked, since `type_name` is not promised to be unique, and so raises a restart. The section is
+  the image's alone, so two types of one name in two functions never collide at the link, and
+  no symbol is exported per type. A derive on a generic type writes no entry, and a macro names
+  one instance; the web and Android write and read nothing, and no build without the cfg carries
+  the section.
 - **By the view its parent hands it.** The same derives and macros write `adopt_element` beside
-  `create_element`. It serves a generic view type and a type declared inside a body, which have
-  no exported adopter.
+  `create_element`. It serves a generic view type, whose instances have no entry, and an
+  element whose type the table does not name.
 
 An element is *behind* when its code is not in the image of its UI runtime's version: each
 element answers an address inside the code that implements it, and the loader knows each image's
@@ -156,7 +164,7 @@ pub trait ImageCode {
     /// address in this image and for one in no image the loader mapped (the development dylib's),
     /// false for one in an earlier image.
     fn is_current(&self, code: CodeAddress) -> bool;
-    /// The adopter this image exports for the view type named `view`.
+    /// The adopter this image's table holds for the view type named `view`.
     fn adopter(&self, view: &'static str) -> Option<Adopter>;
 }
 ```
@@ -317,6 +325,7 @@ Each decision and what holds it. "Two images" is a fixture crate built twice, th
 | §2 the loop lends the reassemble the code of its version | `flui-app`: `a_reassemble_asks_the_hook_for_the_code_of_its_version` |
 | §2 by view and by type after the pass, within one image | `flui-view`: `an_element_found_behind_after_the_pass_is_adopted_by_its_parents_view`, `an_element_refused_at_an_update_is_not_updated`; `flui-runtime`: `a_presentation_installed_after_a_reassemble_keeps_its_image`; `flui-app`: `a_refusal_after_a_reassemble_raises_at_the_next_boundary` |
 | §2 every way to implement `View` writes its adopt | `flui-view` table test `each_way_to_implement_view_adopts_its_own_element`, a row per derive and per `impl_*_view!` macro; the default is a row that expects `NotThis` |
+| §2 the adopter table, within one image | `flui-view`: `the_images_adopter_table_names_each_concrete_view_type` (every derive and `impl_*_view!` macro writes its entry, a generic type writes none), `a_name_two_adopter_entries_state_refuses_its_elements` |
 | §2 by type and by view, in and after the pass | two images: `a_body_edit_keeps_state_and_runs_the_new_build`, `an_element_built_by_a_retained_closure_is_adopted_by_its_type`, `a_view_handed_back_unchanged_is_adopted_by_its_type`, `an_element_updated_after_the_pass_is_adopted_then`, `a_generic_view_is_adopted_by_its_parents_view` |
 | §2 a render object and the parent data a view wrote, within one image | `flui-view`: `an_adopted_render_views_element_moves_its_render_object`, `an_adopted_parent_data_views_element_moves_the_parent_data_it_wrote` |
 | §2 a render object | two images: `a_body_edit_to_a_render_object_runs_the_new_paint` |

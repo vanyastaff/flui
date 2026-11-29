@@ -93,8 +93,13 @@ pub(in crate::app) use installed_host::InstalledHost;
 #[cfg(target_os = "ios")]
 use ios::run_ios;
 pub(crate) use opened::OpenSettings;
-// The reload loop's tests install a loop's agents as a runner does.
-#[cfg(all(test, not(target_os = "android"), not(target_arch = "wasm32")))]
+// The reload loop's restart tests install a loop's agents as a runner does.
+#[cfg(all(
+    test,
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
 pub(in crate::app) use dev_agents::{end as end_dev_agents, start as start_dev_agents};
 #[cfg(all(
     not(target_os = "android"),

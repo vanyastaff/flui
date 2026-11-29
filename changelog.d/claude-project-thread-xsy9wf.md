@@ -7,6 +7,10 @@
   of `E`'s `TypeId` whose size or alignment differs. `View::adopt_element` defaults to `NotThis`;
   `#[derive(StatelessView)]`, `#[derive(StatefulView)]` and every `impl_*_view!` macro write it
   as `adopt` of the element they mount (ADR-0394 §2).
+  Under the same cfg each derive and macro of a concrete view type also writes an entry in its
+  image's adopter table, a link section that `dev_reload::AdopterTable` reads by `type_name`, so
+  a loader can adopt an element by its type; a name two entries state refuses its elements, and a
+  generic type writes none (ADR-0394 §2).
 
 - **`flui-cli`**: `flui run` warns once for each `static` item, and each `static` a
   `thread_local!` or `lazy_static!` declares, in the worker crate of a hot-reload project: each

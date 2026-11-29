@@ -12,7 +12,9 @@ use flui_rendering::parent_data::BoxParentData;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::__runtime::WidgetsBinding;
 use flui_view::__runtime::{BuildOwner, ElementTree};
-use flui_view::dev_reload::{Adopter, CodeAddress, ImageCode, ReassembleImage};
+use flui_view::dev_reload::{
+    Adopter, AdopterEntry, AdopterTable, CodeAddress, ImageCode, ReassembleImage,
+};
 use flui_view::element::{ElementKind, StatefulBehavior, StatefulElement, StatelessElement};
 use flui_view::prelude::*;
 use flui_view::reload::{Adoption, adopt};
@@ -31,7 +33,8 @@ impl StatelessView for Label {
     }
 }
 
-/// A generic view type, which no exported adopter serves: its parent's view adopts its element.
+/// A generic view type, which the image's adopter table has no entry for: its parent's view
+/// adopts its element.
 #[derive(Clone, StatelessView)]
 struct Tagged<T: Clone + 'static> {
     #[expect(dead_code, reason = "the type argument is what the row reads")]
@@ -366,7 +369,7 @@ fn an_element_of_another_type_is_handed_back() {
 }
 
 /// A loader's answer that treats the elements at `behind` as built by an earlier image, and
-/// exports an adopter for `Label` and a wrong one for `Counter`.
+/// holds an adopter for `Label` and a wrong one for `Counter`.
 struct EarlierImage {
     behind: Vec<CodeAddress>,
 }
@@ -390,7 +393,7 @@ impl ImageCode for EarlierImage {
 }
 
 /// A reassemble adopts each element whose code is an earlier image's through the adopter the
-/// image exports for its view type, before it marks the tree for the build: an element with no
+/// image's table holds for its view type, before it marks the tree for the build: an element with no
 /// adopter, whose adopter hands it back or whose adopter refuses it stays behind and is named
 /// once, the first refused named as such; an element whose code is current is not offered to any
 /// adopter.
@@ -481,7 +484,7 @@ fn a_reassemble_adopts_each_element_behind_by_its_type() {
     );
 }
 
-/// A loader's answer that treats the code at `behind` as an earlier image's and exports no
+/// A loader's answer that treats the code at `behind` as an earlier image's and holds no
 /// adopter, so an element behind is adopted only by the view of the current image that updates
 /// it.
 struct NoAdopters {
@@ -632,7 +635,7 @@ fn an_element_refused_at_an_update_is_not_updated() {
     }
 }
 
-/// A loader's answer that treats the code at `behind` as an earlier image's and exports `adopter`
+/// A loader's answer that treats the code at `behind` as an earlier image's and holds `adopter`
 /// for the view type named `view`.
 struct OneAdopter {
     behind: CodeAddress,
@@ -919,3 +922,176 @@ fn adopt_a_parent_data_views_element(by_type: bool) {
         "the render parent that reads it is marked for layout (by type: {by_type})"
     );
 }
+
+/// The adopter table of this test's image names each concrete view type its derives and macros
+/// implement, and each adopter adopts an element of its type. A generic view type has no entry,
+/// so a lookup of its name misses and its element is left to its parent's view.
+#[test]
+fn the_images_adopter_table_names_each_concrete_view_type() {
+    let table = AdopterTable::new(flui_view::__adopter_table!());
+    /// A view type's name, and the element a fresh one of its views mounts.
+    type Row = (&'static str, fn() -> ElementKind);
+    let concrete: [Row; 11] = [
+        (std::any::type_name::<SitedLeaf>(), || {
+            Rc::new(SitedLeaf {
+                site: flui_foundation::CreationSite::unknown(),
+            })
+            .create_element()
+        }),
+        (std::any::type_name::<SitedGauge>(), || {
+            Rc::new(SitedGauge {
+                site: flui_foundation::CreationSite::unknown(),
+            })
+            .create_element()
+        }),
+        (std::any::type_name::<Label>(), || {
+            Rc::new(Label).create_element()
+        }),
+        (std::any::type_name::<Counter>(), || {
+            Rc::new(Counter { start: 0 }).create_element()
+        }),
+        (std::any::type_name::<Theme>(), || {
+            Rc::new(Theme {
+                child: Leaf.boxed(),
+            })
+            .create_element()
+        }),
+        (std::any::type_name::<Pass>(), || {
+            Rc::new(Pass {
+                child: Leaf.boxed(),
+            })
+            .create_element()
+        }),
+        (std::any::type_name::<Placed>(), || {
+            Rc::new(Placed {
+                child: Leaf.boxed(),
+            })
+            .create_element()
+        }),
+        (std::any::type_name::<Pulse>(), || {
+            Rc::new(Pulse {
+                ticks: Rc::new(ChangeNotifier::new()),
+            })
+            .create_element()
+        }),
+        (std::any::type_name::<Leaf>(), || {
+            Rc::new(Leaf).create_element()
+        }),
+        (std::any::type_name::<Gauge>(), || {
+            Rc::new(Gauge).create_element()
+        }),
+        (std::any::type_name::<Frame>(), || {
+            Rc::new(Frame {
+                child: Leaf.boxed(),
+            })
+            .create_element()
+        }),
+    ];
+    for (view, element) in concrete {
+        let adopter = table
+            .adopter(view)
+            .unwrap_or_else(|| panic!("the table names {view}"));
+        assert!(
+            matches!(adopter.adopt(element()), Adoption::Adopted(_)),
+            "the adopter of {view} adopts its element"
+        );
+    }
+    assert!(
+        table.adopter(std::any::type_name::<Tagged<u8>>()).is_none(),
+        "a generic view type has no entry"
+    );
+}
+
+/// `type_name` is not promised to be unique: a name two entries state adopts no element, which
+/// refuses it, so the reassemble is raised to a restart rather than one of them picked.
+#[test]
+fn a_name_two_adopter_entries_state_refuses_its_elements() {
+    fn label() -> &'static str {
+        "the same name"
+    }
+    let entries = [
+        AdopterEntry::NONE,
+        AdopterEntry::new(label, Adopter::new(adopt::<StatelessElement<Label>>)),
+        AdopterEntry::new(label, Adopter::new(adopt::<StatelessElement<Label>>)),
+    ];
+    let one = AdopterTable::new(&entries[..2]);
+    assert_eq!(one.len(), 1, "the empty entry is skipped");
+    assert!(matches!(
+        one.adopter(label())
+            .expect("one entry names it")
+            .adopt(Rc::new(Label).create_element()),
+        Adoption::Adopted(_)
+    ));
+    let two = AdopterTable::new(&entries);
+    assert!(
+        matches!(
+            two.adopter(label())
+                .expect("the name is in the table")
+                .adopt(Rc::new(Label).create_element()),
+            Adoption::Refused(_)
+        ),
+        "an ambiguous name refuses"
+    );
+}
+
+/// `impl_render_view!`'s `site =` form, which writes its own adopter entry.
+#[derive(Clone)]
+struct SitedLeaf {
+    site: flui_foundation::CreationSite,
+}
+
+impl RenderView for SitedLeaf {
+    type Protocol = BoxProtocol;
+    type RenderObject = RenderSizedBox;
+
+    fn create_render_object(&self, _ctx: &RenderObjectContext<'_>) -> RenderSizedBox {
+        RenderSizedBox::shrink()
+    }
+
+    fn update_render_object(
+        &self,
+        _ctx: &RenderObjectContext<'_>,
+        _render_object: &mut RenderSizedBox,
+    ) -> RenderUpdateImpact {
+        RenderUpdateImpact::NONE
+    }
+}
+
+flui_view::impl_render_view!(SitedLeaf, site = site);
+
+/// `impl_stateful_render_view!`'s `site =` form.
+#[derive(Clone)]
+struct SitedGauge {
+    site: flui_foundation::CreationSite,
+}
+
+impl StatefulRenderView for SitedGauge {
+    type Protocol = BoxProtocol;
+    type RenderObject = RenderSizedBox;
+    type State = GaugeState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> GaugeState {
+        GaugeState
+    }
+
+    fn create_render_object(&self, _ctx: &RenderObjectContext<'_>) -> RenderSizedBox {
+        RenderSizedBox::shrink()
+    }
+}
+
+impl RenderViewState<SitedGauge> for GaugeState {
+    fn update_render_object(
+        &self,
+        _view: &SitedGauge,
+        _ctx: &RenderObjectContext<'_>,
+        _render_object: &mut RenderSizedBox,
+    ) -> RenderUpdateImpact {
+        RenderUpdateImpact::NONE
+    }
+
+    fn child(&self, _view: &SitedGauge, _ctx: &dyn BuildContext) -> impl IntoView {
+        Leaf
+    }
+}
+
+flui_view::impl_stateful_render_view!(SitedGauge, site = site);

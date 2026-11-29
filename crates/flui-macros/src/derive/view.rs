@@ -267,6 +267,14 @@ pub(crate) fn expand(input: &DeriveInput, kind: ViewKind) -> syn::Result<TokenSt
         }
     }
 
+    // The image's table names each concrete view type (ADR-0394 §2); a generic one has no single
+    // instance to name, and its elements are adopted by the view their parent hands them.
+    let adopter_entry = input.generics.params.is_empty().then(|| {
+        quote! {
+            #runtime::__adopter_entry!(#ident, #runtime::element::#element_type<#ident>);
+        }
+    });
+
     Ok(quote! {
         #[automatically_derived]
         impl #impl_generics #runtime::View for #ident #ty_generics
@@ -280,6 +288,8 @@ pub(crate) fn expand(input: &DeriveInput, kind: ViewKind) -> syn::Result<TokenSt
 
             #methods
         }
+
+        #adopter_entry
     })
 }
 

@@ -234,3 +234,11 @@ pub(crate) use flui_foundation::panic::drop_contained;
 macro_rules! __adopt_element {
     ($element:ty) => {};
 }
+
+/// Without `reload` the derives and macros write no adopter entry.
+#[cfg(not(any(flui_dev_reload, feature = "testing")))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __adopter_entry {
+    ($view:ty, $element:ty) => {};
+}

@@ -192,3 +192,119 @@ macro_rules! __adopt_element {
         }
     };
 }
+
+/// One adopter entry in the table of the image this expands in (ADR-0394 §2), for the concrete
+/// view type `$view` whose element is `$element`. ELF and PE give a section's bounds to a section
+/// named for them; Mach-O names a segment and a section.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "ios", windows))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __adopter_entry {
+    ($view:ty, $element:ty) => {
+        const _: () = {
+            #[allow(
+                unsafe_code,
+                reason = "ADR-0394 §2: the image's adopter table is a link section, read only by its own entry"
+            )]
+            #[used]
+            #[cfg_attr(target_os = "linux", unsafe(link_section = "flui_adopters"))]
+            #[cfg_attr(
+                any(target_os = "macos", target_os = "ios"),
+                unsafe(link_section = "__DATA,__flui_adopters,regular,no_dead_strip")
+            )]
+            #[cfg_attr(windows, unsafe(link_section = ".flui_ad$m"))]
+            static ENTRY: $crate::dev_reload::AdopterEntry = $crate::dev_reload::AdopterEntry::new(
+                ::core::any::type_name::<$view>,
+                $crate::dev_reload::Adopter::new($crate::reload::adopt::<$element>),
+            );
+        };
+    };
+}
+
+/// A host that loads no image writes no entry (ADR-0394 §6).
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "ios", windows)))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __adopter_entry {
+    ($view:ty, $element:ty) => {};
+}
+
+/// The adopter table of the image this expands in, as a `&'static [AdopterEntry]`. The image's
+/// entry calls it, so the section bounds it names are that image's own. It writes one empty
+/// entry, so that every image has the section its bounds name.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "ios"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __adopter_table {
+    () => {{
+        #[allow(
+            unsafe_code,
+            reason = "ADR-0394 §2: the bounds of this image's adopter section, which only its entries fill"
+        )]
+        fn table() -> &'static [$crate::dev_reload::AdopterEntry] {
+            #[used]
+            #[cfg_attr(target_os = "linux", unsafe(link_section = "flui_adopters"))]
+            #[cfg_attr(
+                any(target_os = "macos", target_os = "ios"),
+                unsafe(link_section = "__DATA,__flui_adopters,regular,no_dead_strip")
+            )]
+            static EMPTY: $crate::dev_reload::AdopterEntry = $crate::dev_reload::AdopterEntry::NONE;
+            unsafe extern "Rust" {
+                #[cfg_attr(target_os = "linux", link_name = "__start_flui_adopters")]
+                #[cfg_attr(
+                    any(target_os = "macos", target_os = "ios"),
+                    link_name = "\x01section$start$__DATA$__flui_adopters"
+                )]
+                static START: $crate::dev_reload::AdopterEntry;
+                #[cfg_attr(target_os = "linux", link_name = "__stop_flui_adopters")]
+                #[cfg_attr(
+                    any(target_os = "macos", target_os = "ios"),
+                    link_name = "\x01section$end$__DATA$__flui_adopters"
+                )]
+                static STOP: $crate::dev_reload::AdopterEntry;
+            }
+            let _ = &EMPTY;
+            // SAFETY: the linker bounds this image's section with these two symbols, and only
+            // `__adopter_entry!` and the empty entry above write it.
+            unsafe { $crate::dev_reload::AdopterEntry::section(&raw const START, &raw const STOP) }
+        }
+        table()
+    }};
+}
+
+/// On Windows the linker orders the sections of one name by the suffix after `$`, so the bounds
+/// are two empty arrays of this image in `$a` and `$z` around the `$m` the entries are written in.
+#[cfg(windows)]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __adopter_table {
+    () => {{
+        #[allow(
+            unsafe_code,
+            reason = "ADR-0394 §2: the bounds of this image's adopter section, which only its entries fill"
+        )]
+        fn table() -> &'static [$crate::dev_reload::AdopterEntry] {
+            #[used]
+            #[unsafe(link_section = ".flui_ad$a")]
+            static START: [$crate::dev_reload::AdopterEntry; 0] = [];
+            #[used]
+            #[unsafe(link_section = ".flui_ad$z")]
+            static STOP: [$crate::dev_reload::AdopterEntry; 0] = [];
+            // SAFETY: the linker places this image's `.flui_ad$m` between the two bounds, padded
+            // only with zeros, which are empty entries.
+            unsafe { $crate::dev_reload::AdopterEntry::section(START.as_ptr(), STOP.as_ptr()) }
+        }
+        table()
+    }};
+}
+
+/// A host that loads no image has an empty table (ADR-0394 §6).
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "ios", windows)))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __adopter_table {
+    () => {{
+        let table: &'static [$crate::dev_reload::AdopterEntry] = &[];
+        table
+    }};
+}

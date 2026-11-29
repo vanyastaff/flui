@@ -4433,7 +4433,7 @@ fn pointer_stream_and_keyboard_survive_interleaved_resize() {
     }
 }
 
-/// A loader's answer that calls no code current and exports no adopter: every element a tree
+/// A loader's answer that calls no code current and holds no adopter: every element a tree
 /// mounts while its owner keeps this image is behind.
 #[cfg(feature = "hot-reload")]
 struct NothingCurrent;
