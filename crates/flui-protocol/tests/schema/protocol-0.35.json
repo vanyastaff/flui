@@ -8904,6 +8904,18 @@
         {
           "properties": {
             "kind": {
+              "const": "not_running",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
               "const": "requested",
               "type": "string"
             }

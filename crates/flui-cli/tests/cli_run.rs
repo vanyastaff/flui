@@ -513,6 +513,11 @@ fn serve_agent() {
         "the broken build failed with its error: {seen:?}"
     );
     assert_eq!(
+        reload["reason"],
+        serde_json::json!({ "kind": "edited", "file": "src/main.rs" }),
+        "a failed build is reported with the edit it built: {reload}"
+    );
+    assert_eq!(
         names(&seen[mark..]),
         Vec::<String>::new(),
         "the previous build was stopped for a build that failed: {seen:?}"

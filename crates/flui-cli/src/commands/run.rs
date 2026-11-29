@@ -969,11 +969,11 @@ impl From<Reloaded> for Reload {
 }
 
 impl Reload {
-    /// `outcome`, placed for `reason`.
-    fn placed(outcome: Reloaded, reason: ReloadReason) -> Self {
+    /// `outcome`, placed for `reason`, or for what started it when the placement names none.
+    fn placed(outcome: Reloaded, reason: Option<ReloadReason>) -> Self {
         Self {
             outcome,
-            placed: Some(reason),
+            placed: reason,
         }
     }
 }
@@ -998,20 +998,19 @@ impl Cause<'_> {
     }
 }
 
-/// `path` as a reload's reason names it: relative to the directory the run runs in when it is
-/// under it.
+/// `path` as a reload's reason names it: relative to the directory the run runs in, with `/`
+/// between its components, when it is under it, and its full path otherwise.
 fn reported_path(path: &Path) -> String {
-    let relative = std::env::current_dir()
-        .ok()
-        .and_then(|root| {
-            let root = root.canonicalize().unwrap_or(root);
-            canonical_or_given(path)
-                .strip_prefix(&root)
-                .ok()
-                .map(Path::to_path_buf)
-        })
-        .unwrap_or_else(|| path.to_path_buf());
-    relative.display().to_string()
+    let path = canonical_or_given(path);
+    let root = std::env::current_dir().map(|root| root.canonicalize().unwrap_or(root));
+    match root.as_deref().map(|root| path.strip_prefix(root)) {
+        Ok(Ok(relative)) => relative
+            .components()
+            .map(|component| component.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/"),
+        _ => path.display().to_string(),
+    }
 }
 
 /// A hot-reload mode: how to build, spawn, and react to a change.
@@ -2581,12 +2580,14 @@ impl ReloadStrategy for WorkerHost {
         // is then placed with the build after it, never staged as this one's.
         let sources = self.sources();
         if let Err(errors) = self.build_both() {
-            // The sources are compared whole by the build that next
-            // succeeds; the other files this edit changed are held for it.
+            // The failure is reported with the edit it built, placed as the build that next
+            // succeeds will place it; that build compares the sources whole, and the other
+            // files this edit changed are held for it.
+            let reason = placed_reason(&self.place(sources, paths, None).placement, paths);
             let changes = self.changes(paths);
             self.placer.hold(changes);
             ui::warning("Build failed — fix errors and save to retry")?;
-            return Ok(Reload::from(Reloaded::Failed(errors)));
+            return Ok(Reload::placed(Reloaded::Failed(errors), reason));
         }
         let placed = self.place(sources, paths, None);
         let reason = placed_reason(&placed.placement, paths);
@@ -2618,7 +2619,7 @@ impl ReloadStrategy for WorkerHost {
         *child = Some(host);
         Ok(Reload::placed(
             Reloaded::applied(ReloadTier::ProcessRestart),
-            reason,
+            Some(ReloadReason::NotRunning),
         ))
     }
 
@@ -2632,7 +2633,7 @@ impl WorkerHost {
     fn start_host(
         &mut self,
         placed: placement::Placed,
-        reason: ReloadReason,
+        reason: Option<ReloadReason>,
         child: &mut Option<AppChild>,
     ) -> CliResult<Reload> {
         let staged = self.publish(placed)?;
@@ -2698,7 +2699,6 @@ fn dep_info_paths(dep_info: &str) -> impl Iterator<Item = PathBuf> + '_ {
     })
 }
 
-/// The tool's reason for a placement, as the run prints it.
 /// `reason` as `flui run` prints it.
 fn describe_reason(reason: &ReloadReason) -> String {
     match reason {
@@ -2708,23 +2708,26 @@ fn describe_reason(reason: &ReloadReason) -> String {
         ReloadReason::Unplaced { file } => format!("{file} changed and is not placed by its shape"),
         ReloadReason::Dependency { file } => format!("{file} is a dependency of the reloaded code"),
         ReloadReason::Edited { file } => format!("{file} changed"),
+        ReloadReason::NotRunning => "the app was not running, so a new process started".to_owned(),
         ReloadReason::Requested => "asked for".to_owned(),
         _ => "for a reason this build does not know".to_owned(),
     }
 }
 
-/// The reason of `placement`, for an edit that saved `paths`.
-fn placed_reason(placement: &placement::Placement, paths: &[PathBuf]) -> ReloadReason {
+/// The reason of `placement`, for an edit that saved `paths`: `None` when it names none, a
+/// placement of function bodies whose save named no Rust source (a file the build does not
+/// read, or `r` with nothing saved), which is then reported by what started it.
+fn placed_reason(placement: &placement::Placement, paths: &[PathBuf]) -> Option<ReloadReason> {
     use placement::Reason;
 
-    match &placement.reason {
-        Reason::Bodies => {
-            paths
-                .first()
-                .map_or(ReloadReason::Requested, |first| ReloadReason::Bodies {
-                    file: reported_path(first),
-                })
-        }
+    Some(match &placement.reason {
+        Reason::Bodies => ReloadReason::Bodies {
+            file: reported_path(
+                paths
+                    .iter()
+                    .find(|path| path.extension().is_some_and(|extension| extension == "rs"))?,
+            ),
+        },
         Reason::Shape { file, item } => ReloadReason::Shape {
             file: reported_path(file),
             item: item.clone(),
@@ -2739,7 +2742,7 @@ fn placed_reason(placement: &placement::Placement, paths: &[PathBuf]) -> ReloadR
             file: reported_path(file),
         },
         Reason::Requested => ReloadReason::Requested,
-    }
+    })
 }
 
 /// Infix marking a staged (versioned) worker artifact, mirroring
@@ -3570,45 +3573,76 @@ mod tests {
         );
     }
 
-    /// A reload's reason names what its placement found, a file by its path relative to the run,
-    /// and a reload nothing placed by what started it: a save by its first file, a key or a call
-    /// as asked for. Fails if a body-only edit loses its file, or a shape change its item.
+    /// A reload's reason names what its placement found, a file by its path relative to the run
+    /// with `/` between its components, and a reload its placement names nothing for by what
+    /// started it: a save by its first file, a key or a call as asked for. A placement of bodies
+    /// names the first Rust source the save named, and none for a save of no source. Fails if a
+    /// placement's reason is mapped to another kind, a body-only edit names a file that is not a
+    /// source, or the loop reports the cause over the placement.
     #[test]
     fn a_reload_is_reported_by_its_placement_or_its_cause() {
         use super::placement::{Placement, Reason, Tier};
-        use super::{Cause, ReloadReason, placed_reason};
+        use super::{Cause, Reload, ReloadReason, Reloaded, placed_reason, report_reload};
 
         let here = std::env::current_dir().expect("the run's directory");
-        let source = here.join("src/lib.rs");
-        let bodies = Placement {
-            tier: Tier::Reassemble,
-            reason: Reason::Bodies,
-        };
-        assert_eq!(
-            placed_reason(&bodies, std::slice::from_ref(&source)),
-            ReloadReason::Bodies {
-                file: "src/lib.rs".to_owned()
-            }
-        );
-        assert_eq!(
-            placed_reason(&bodies, &[]),
-            ReloadReason::Requested,
-            "`r` with nothing changed"
-        );
-        let shape = Placement {
+        let manifest = here.join("Cargo.toml");
+        let source = here.join("src").join("main.rs");
+        let notes = here.join("README.md");
+        let at = |reason: Reason| Placement {
             tier: Tier::Restart,
-            reason: Reason::Shape {
-                file: source,
-                item: "struct Counter".to_owned(),
-            },
+            reason,
         };
-        assert_eq!(
-            placed_reason(&shape, &[]),
-            ReloadReason::Shape {
-                file: "src/lib.rs".to_owned(),
-                item: "struct Counter".to_owned()
-            }
-        );
+        let file = |name: &str| name.to_owned();
+        let rows = [
+            (
+                at(Reason::Bodies),
+                vec![notes.clone(), source.clone()],
+                Some(ReloadReason::Bodies {
+                    file: file("src/main.rs"),
+                }),
+            ),
+            (at(Reason::Bodies), vec![notes.clone()], None),
+            (at(Reason::Bodies), vec![], None),
+            (
+                at(Reason::Shape {
+                    file: source.clone(),
+                    item: "struct Counter".to_owned(),
+                }),
+                vec![],
+                Some(ReloadReason::Shape {
+                    file: file("src/main.rs"),
+                    item: "struct Counter".to_owned(),
+                }),
+            ),
+            (
+                at(Reason::File { file: source }),
+                vec![],
+                Some(ReloadReason::Source {
+                    file: file("src/main.rs"),
+                }),
+            ),
+            (
+                at(Reason::Unplaced { file: notes }),
+                vec![],
+                Some(ReloadReason::Unplaced {
+                    file: file("README.md"),
+                }),
+            ),
+            (
+                at(Reason::Dependency {
+                    file: manifest.clone(),
+                }),
+                vec![],
+                Some(ReloadReason::Dependency {
+                    file: file("Cargo.toml"),
+                }),
+            ),
+            (at(Reason::Requested), vec![], Some(ReloadReason::Requested)),
+        ];
+        for (placement, saved, expected) in rows {
+            assert_eq!(placed_reason(&placement, &saved), expected, "{placement:?}");
+        }
+
         let outside = std::path::Path::new("/elsewhere/Cargo.toml").to_path_buf();
         assert_eq!(
             Cause::Saved(std::slice::from_ref(&outside)).reason(),
@@ -3618,6 +3652,27 @@ mod tests {
             "a file outside the run keeps its path"
         );
         assert_eq!(Cause::Requested.reason(), ReloadReason::Requested);
+
+        let saved = [manifest];
+        let started = std::time::Instant::now();
+        let placed = Reload::placed(Reloaded::Unchanged, Some(ReloadReason::NotRunning));
+        assert_eq!(
+            report_reload(placed, &Cause::Saved(&saved), started).reason,
+            Some(ReloadReason::NotRunning),
+            "the placement's reason is the report's"
+        );
+        assert_eq!(
+            report_reload(
+                Reload::from(Reloaded::Unchanged),
+                &Cause::Saved(&saved),
+                started
+            )
+            .reason,
+            Some(ReloadReason::Edited {
+                file: file("Cargo.toml")
+            }),
+            "a reload nothing placed is reported by its cause"
+        );
     }
 
     /// Cargo's dependency information names each file once per line, with a

@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use flui_protocol::build::{BuildState, Diagnostics};
-use flui_protocol::reload::{ReloadTier, Reloaded};
+use flui_protocol::reload::{ReloadReason, ReloadTier, Reloaded};
 
 use super::launch::{self, BuiltExecutable};
 use super::staged::{StagedExecutable, Staging};
@@ -117,9 +117,14 @@ impl ProcessRestart {
                     ui::info("The application already runs this build")?;
                     return Ok(Reload::from(Reloaded::Unchanged));
                 }
+                // An app that was not running is started whatever the edit was.
+                let reason = child.is_none().then_some(ReloadReason::NotRunning);
                 stop_and_report(child);
                 self.spawn(&built, child)?;
-                return Ok(Reload::from(Reloaded::applied(ReloadTier::ProcessRestart)));
+                return Ok(Reload::placed(
+                    Reloaded::applied(ReloadTier::ProcessRestart),
+                    reason,
+                ));
             }
             Err(errors) => errors,
         };

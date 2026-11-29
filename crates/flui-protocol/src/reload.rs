@@ -45,8 +45,9 @@ pub struct ReloadParams {
 }
 
 /// Why the tool applied a reload at its tier (ADR-0393 §5): what the edit changed, as the tool
-/// placed it. A file is named as the tool names it: relative to the directory `flui run` runs in
-/// for a file under it.
+/// placed it; for a reload that changed nothing or failed, the edit it built. A file under the
+/// directory `flui run` runs in is named relative to it, with `/` between its components, and
+/// any other by its full path.
 ///
 /// `{"kind": "shape", "file": "logic/src/lib.rs", "item": "struct Counter"}`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,6 +93,9 @@ pub enum ReloadReason {
         /// The first changed file.
         file: String,
     },
+    /// No process ran the application to reload it in, so the build started one, whatever the
+    /// edit was.
+    NotRunning,
     /// The author or a client asked for the reload, and no edit placed it higher.
     Requested,
     /// A reason a newer schema added.

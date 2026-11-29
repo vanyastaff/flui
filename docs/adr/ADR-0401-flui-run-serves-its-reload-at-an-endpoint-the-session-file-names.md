@@ -128,7 +128,8 @@ first call after a restart reaches the new app.
 ### Confirmation
 
 - `flui-protocol`'s schema goldens `protocol-0.31.json` (the method, its types and
-  `supervisor`) and `protocol-0.34.json` (`unchanged`)
+  `supervisor`), `protocol-0.34.json` (`unchanged`) and `protocol-0.35.json` (`ReloadReason`),
+  with `a_reload_report_spells_its_reason_and_reads_a_newer_one`,
   and `what_ends_the_app_is_destructive_and_reads_never_act`.
 - `flui-cli`'s `a_reload_reaches_the_loop_and_its_client_reads_the_report`,
   `a_reload_the_run_drops_is_answered_shutting_down`,
