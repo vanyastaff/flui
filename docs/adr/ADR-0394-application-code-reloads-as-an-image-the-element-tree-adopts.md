@@ -94,12 +94,19 @@ Proposed option: 3.
 
 §2. **The tree adopts its elements into the image of its version.** One primitive in
 `flui_view::reload`, compiled only under `cfg(flui_dev_reload)`, which the tool passes to every
-crate its own build compiles for the target (ADR-0096 §3) and to no other:
+crate its own build compiles for the target (ADR-0096 §3) and to no other, or with `flui-view`'s
+`testing` feature, whose tests adopt within one image. The cfg is evaluated in `flui-view` alone: the
+derives and macros write `adopt_element` through a macro of `flui-view` that expands to nothing
+without it, so an application's crate names no cfg of its own:
 
 ```rust
 /// Take an element an earlier image built and return it behind this image's vtable.
 /// Monomorphized in the image that calls it, which is what moves the element.
-pub fn adopt<E: ElementBase>(element: ElementKind) -> Adoption;
+pub fn adopt<E: Adoptable>(element: ElementKind) -> Adoption;
+
+/// The element types the derives and the `impl_*_view!` macros mount, each with the `ElementKind`
+/// variant its family is stored in. Sealed.
+pub trait Adoptable: ElementBase + Sized + Sealed { /* fn into_kind(self: Box<Self>) -> ElementKind */ }
 
 #[non_exhaustive]
 pub enum Adoption {
@@ -194,7 +201,9 @@ fails. A version the hook
 reports before the restart runs replaces the target, not the reason.
 
 A hand-written `View` that takes neither a derive nor a macro keeps the default: its elements
-stay behind and the report names the type.
+stay behind and the report names the type. A framework crate's generic view that mounts a
+family's element writes the `adopt_element` the macros write, since that element is compiled
+in the image of its type arguments, and `BoxedView` adopts as the view it boxes.
 
 §3. **What guards the adopted memory**, in order:
 
@@ -211,6 +220,12 @@ What they do not cover: a type that a macro invocation inside a body declares fr
 no item keyword (ADR-0393 §2), when an edit changes its fields without changing its size. An
 edit to an `async` body is in the shape, so a future held unboxed never meets new code that reads
 its interior differently.
+
+`adopt` is safe code: it compares the `TypeId` and the size and alignment through the vtable the
+element arrives with, then moves the allocation with `Box<dyn Any>::downcast`. What could break
+memory is the premise the guards above hold, that an allocation of an earlier image is an `E` of
+this one, and that premise lives across two images `dlopen` mapped. Miri runs one image and maps
+none, so it checks only std's downcast here; the two-image suite is what reaches it.
 
 §4. **What keeps running the code that made it, and how the report names it.**
 
@@ -293,7 +308,7 @@ Each decision and what holds it. "Two images" is a fixture crate built twice, th
 | §3 guard 3, and the raise | two images, with a view type that a body macro declares from a count the edit changes, so its size changes and its `TypeId` does not: `an_element_whose_size_changed_raises_a_restart`, `a_raised_runtime_does_not_reassemble_again` |
 | §4 the tool's part of the report | `flui-cli`: `a_changed_init_state_is_named_in_the_report`, `a_changed_helper_a_stored_closure_calls_is_named`, `the_two_hundredth_image_restarts_the_process` |
 | §5 | `flui-cli`: `a_static_in_a_reloadable_crate_is_warned_once`; two images: `a_static_of_a_dependency_is_shared_by_both_images` |
-| Nothing of it outside the tool's build | the compiler: without `cfg(flui_dev_reload)` `flui-view` has no `reload` module and `View` no `adopt_element`, and the workspace's lints name the `cfg` |
+| Nothing of it outside the tool's build | the compiler: without `cfg(flui_dev_reload)` or `testing` `flui-view` has no `reload` module and `View` no `adopt_element`, and the workspace's lints name the `cfg` |
 | The generated project | a `flui-cli` scenario generates a project, loads two images and reads the counter after the second |
 
 Runs owed on devices are rows of `crates/flui-native/platform-parity.toml`: the Windows and macOS

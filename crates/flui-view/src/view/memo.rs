@@ -100,6 +100,8 @@ impl<V: View + PartialEq + Clone> Memo<V> {
 }
 
 impl<V: View + PartialEq + Clone> View for Memo<V> {
+    crate::__adopt_element!(crate::element::ProxyElement<Self>);
+
     fn create_element(self: std::rc::Rc<Self>) -> crate::element::ElementKind {
         crate::element::ElementKind::proxy(self)
     }

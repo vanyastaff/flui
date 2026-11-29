@@ -1,5 +1,13 @@
 ### Added
 
+- **`flui-view`**: `flui_view::reload` (under `cfg(flui_dev_reload)`, which `flui run` passes to a
+  development build, or with the `testing` feature) moves an element an earlier image of the
+  application built behind the vtable of the image now loaded: `adopt::<E>` hands back
+  `Adoption::Adopted` with the same allocation, `NotThis` for another type, and `Refused` for one
+  of `E`'s `TypeId` whose size or alignment differs. `View::adopt_element` defaults to `NotThis`;
+  `#[derive(StatelessView)]`, `#[derive(StatefulView)]` and every `impl_*_view!` macro write it
+  as `adopt` of the element they mount (ADR-0394 §2).
+
 - **`flui-cli`**: `flui run` warns once for each `static` item, and each `static` a
   `thread_local!` or `lazy_static!` declares, in the worker crate of a hot-reload project: each
   reload starts it over (ADR-0394 §5).

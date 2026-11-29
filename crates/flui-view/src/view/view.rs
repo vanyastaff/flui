@@ -106,6 +106,15 @@ pub trait View: Any + 'static {
     /// A boxed Element that will manage this View's lifecycle.
     fn create_element(self: std::rc::Rc<Self>) -> crate::element::ElementKind;
 
+    /// Adopt the element an earlier image of the application built for this view type
+    /// (ADR-0394 §2). The derives and the `impl_*_view!` macros write it beside
+    /// [`Self::create_element`] as [`crate::reload::adopt`] of the element they mount; the
+    /// default hands the element back as [`Adoption::NotThis`](crate::reload::Adoption::NotThis).
+    #[cfg(any(flui_dev_reload, feature = "testing"))]
+    fn adopt_element(&self, element: crate::element::ElementKind) -> crate::reload::Adoption {
+        crate::reload::Adoption::NotThis(element)
+    }
+
     /// Get the type ID of this View for runtime type checking.
     ///
     /// Used by the framework to determine if two Views are of the same type.

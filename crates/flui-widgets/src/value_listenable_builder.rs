@@ -137,6 +137,8 @@ impl<T: 'static> StatefulView for ValueListenableBuilder<T> {
 }
 
 impl<T: 'static> View for ValueListenableBuilder<T> {
+    flui_view::__adopt_element!(flui_view::element::StatefulElement<Self>);
+
     fn create_element(self: std::rc::Rc<Self>) -> ElementKind {
         ElementKind::stateful(self)
     }
