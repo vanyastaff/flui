@@ -115,3 +115,67 @@ fn a_scenarios_test_is_named_after_it() {
         );
     }
 }
+
+/// The end of a scenario's test is the tester's `finish`: a scenario that passes every step
+/// of its own but leaves an animation running fails at that end, under its own name.
+mod ending {
+    use std::time::Duration;
+
+    use flui_testing::scenario::{Connection, Tester, WindowSpec};
+    use flui_view::StatefulView;
+    use flui_view::prelude::*;
+    use flui_widgets::Text;
+
+    /// A repeating animation, which keeps the window from settling.
+    #[derive(Clone, StatefulView)]
+    struct Spinner;
+
+    struct SpinnerState {
+        controller: flui_animation::DrivenController,
+    }
+
+    impl StatefulView for Spinner {
+        type State = SpinnerState;
+
+        fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+            SpinnerState {
+                controller: flui_animation::AnimationController::builder(Duration::from_millis(
+                    300,
+                ))
+                .build_on(None),
+            }
+        }
+    }
+
+    impl ViewState<Spinner> for SpinnerState {
+        fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+            self.controller
+                .rebind(flui_view::environment::VsyncScope::maybe_of(ctx).as_ref())
+                .expect("the window's frame registry takes the controller");
+            let _ = self
+                .controller
+                .controller()
+                .repeat(flui_animation::RepeatMode::Restart);
+        }
+
+        fn build(&self, _view: &Spinner, _ctx: &dyn BuildContext) -> impl IntoView {
+            Text::new("spinning")
+        }
+    }
+
+    fn spinner() -> Spinner {
+        Spinner
+    }
+
+    /// Does nothing: only the end of its test can fail it.
+    fn leaves_an_animation_running<C: Connection>(_t: &mut Tester<C>) {}
+
+    flui_testing::scenarios! {
+        root: spinner,
+        window: WindowSpec::default(),
+        [
+            #[should_panic(expected = "settle")]
+            leaves_an_animation_running,
+        ]
+    }
+}

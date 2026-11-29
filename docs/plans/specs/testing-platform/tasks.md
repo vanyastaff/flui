@@ -361,13 +361,13 @@
   `UnconstrainedBox`, `loose` как `tight`, другой масштаб пресета, безопасная зона не
   записана). Модуль `scenario_macro` в `tests/main.rs` `flui-testing`: `headless::increments`,
   `headless::is_centred_in_the_window_it_names`, `headless::fails_under_its_own_name`
-  (`should_panic`), `each_visits_the_scenarios_in_the_order_listed`,
+  (`should_panic`), `ending::headless::leaves_an_animation_running` (падает только в `finish`), `each_visits_the_scenarios_in_the_order_listed`,
   `a_scenarios_test_is_named_after_it`; в фасаде — модуль `facade_scenarios`
   (`each_lists_the_scenarios_in_order` и два теста `headless::…`), только через `flui::testing`.
   Падают с ручной поломкой (окно по умолчанию вместо `window:`, сценарий не вызван, одно имя у
   всех в `each`).
   Прогоны:
-  `cargo test -p flui-testing --all-features --test flui_testing_it` (285 прошли),
+  `cargo test -p flui-testing --all-features --test flui_testing_it` (286 прошли),
   `cargo test -p flui-runtime --all-features` (178 модульных, 186 в `tests/main.rs`, 7 doc-тестов),
   `--test scenario_ui`, `-p flui --test facade_it -- agent_workflow` и
   `facade_consumer::external_consumers_extend_and_test_through_the_facade`,

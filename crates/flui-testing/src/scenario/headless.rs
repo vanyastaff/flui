@@ -361,6 +361,26 @@ impl<S> Headless<S> {
     }
 }
 
+/// The end's `settle` check from the wait that ran it, the one rule both depths' ends follow:
+/// a wait that failed fails the check with its error, and one that ended other than
+/// [`WaitEnd::Satisfied`] fails it naming each cause still listed. `None` when it passed, or
+/// when the wait panicked, which the end resumes once its cleanup ran.
+fn settle_check(waited: Option<Result<WaitOutcome, CallError>>) -> Option<Check> {
+    match waited? {
+        Err(error) => Some(Check::new("settle", Outcome::of_failure(&error))),
+        Ok(outcome) if outcome.end != WaitEnd::Satisfied => {
+            let check = Check::new(
+                "settle",
+                Outcome::Failed {
+                    reason: format!("the application did not settle within {SETTLE_LIMIT:?}"),
+                },
+            );
+            Some(naming(check, outcome.unsettled.iter()))
+        }
+        Ok(_) => None,
+    }
+}
+
 /// `check` with each of `causes` as its evidence.
 fn naming<'a>(mut check: Check, causes: impl Iterator<Item = &'a UnsettledCause>) -> Check {
     for cause in causes {
@@ -480,12 +500,9 @@ impl Connection for Headless<Observed> {
         if checks.settle {
             // A cause that repeats keeps the frame at the limit: the checks after it read that
             // frame, and what the unmount does not clear fails `left_behind`.
-            if let Some(Err(error)) = first.contain(|| self.wait(&Condition::Settled, SETTLE_LIMIT))
-            {
-                unpassed.extend(UnpassedCheck::try_from_check(Check::new(
-                    "settle",
-                    Outcome::of_failure(&error),
-                )));
+            let waited = first.contain(|| self.wait(&Condition::Settled, SETTLE_LIMIT));
+            if let Some(check) = settle_check(waited) {
+                unpassed.extend(UnpassedCheck::try_from_check(check));
             }
         }
         if !checks.audit.is_empty() {
@@ -565,19 +582,9 @@ impl Ends for Headless<Unobserved> {
         // still runs.
         let mut first = FirstPanic::new();
         if checks.settle
-            && let Some(Ok(outcome)) = first.contain(|| self.settle(SETTLE_LIMIT))
-            && outcome.end != WaitEnd::Satisfied
+            && let Some(check) = settle_check(first.contain(|| self.settle(SETTLE_LIMIT)))
         {
-            let check = Check::new(
-                "settle",
-                Outcome::Failed {
-                    reason: format!("the application did not settle within {SETTLE_LIMIT:?}"),
-                },
-            );
-            unpassed.extend(UnpassedCheck::try_from_check(naming(
-                check,
-                outcome.unsettled.iter(),
-            )));
+            unpassed.extend(UnpassedCheck::try_from_check(check));
         }
         let first = self.teardown(first, None, checks, &mut unpassed);
         self.conclude(first, None, unpassed)

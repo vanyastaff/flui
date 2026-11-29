@@ -154,3 +154,10 @@
 - `Report::to_json` (serialize the report) and `Report::run_scenario` (use
   `Driver::run_scenario`).
 - `TestWindow::platform`: name the platform in the window's spec (`WindowSpec::platform`).
+
+### Fixed
+
+- The end of a `flui_testing::scenario::Tester` with an agent (`finish`, `try_finish`) failed
+  its `settle` check only when the wait could not be made: a window still busy at the limit (a
+  repeating animation) passed. It now fails, naming each cause still listed, by the one rule
+  the end of a tester with no agent follows.

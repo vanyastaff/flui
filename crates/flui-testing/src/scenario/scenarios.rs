@@ -17,7 +17,8 @@
 /// agent (`Tester::mount_in`, the in-process `Headless` connection), runs the scenario and ends
 /// the tester with `finish`. So a scenario that fails is reported under its own name, and the
 /// attributes written before it (`#[ignore = "…"]`, `#[should_panic(expected = "…")]`) are that
-/// test's. It also writes
+/// test's alone: `each` visits every scenario listed, so a target that runs it holds its own
+/// exceptions. It also writes
 /// `pub fn each<C: Connection>(visit: impl FnMut(&'static str, fn(&mut Tester<C>)))`, which
 /// calls `visit` with each scenario's name and its instance for `C`, in the order listed: a
 /// target with another connection runs the same list.
@@ -27,7 +28,8 @@
 /// application. `window:` is evaluated once in each test too.
 ///
 /// The macro is written at a module's top level, once per module, since it defines the module
-/// `headless` and the function `each` there. Its paths are `$crate`'s, so it expands with only
+/// `headless` and the function `each` there. The root and the scenarios are named in that module;
+/// the testing kit is named only through `$crate`, so the macro expands with only
 /// `flui::testing::scenarios` (or `flui_testing::scenarios`) in scope.
 ///
 /// ```
@@ -77,6 +79,10 @@ macro_rules! scenarios {
 
         /// Visit each scenario `scenarios!` lists, by its name and its instance over `C`, in
         /// the order listed.
+        #[allow(
+            dead_code,
+            reason = "a crate whose only target is headless lists its scenarios and calls no `each`"
+        )]
         pub fn each<C: $crate::scenario::Connection>(
             mut visit: impl FnMut(&'static str, fn(&mut $crate::scenario::Tester<C>)),
         ) {

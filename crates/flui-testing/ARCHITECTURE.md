@@ -281,7 +281,8 @@ Its frame driver is `HeadlessHost`, which pumps a
   (`a_child_under_constrain_is_laid_out_under_the_constraints_it_names`). A device's window is
   not compared with a spec yet ([gaps](../../docs/gaps.md#accepted-adr-sections-not-built-yet)).
 - **A scenario for every target is listed once.** `scenarios!` (`src/scenario/scenarios.rs`,
-  a `macro_rules!` whose paths are all `$crate`'s, so the facade's re-export expands alone)
+  a `macro_rules!` that names the testing kit only through `$crate`, so the facade's re-export
+  expands alone; the root and the scenarios are named in the invoking module)
   takes the root's constructor, the `WindowSpec` and the scenarios, each a function generic over
   one `C: Connection`. It writes `headless::<scenario>`, a `#[test]` over
   `Tester::mount_in(root(), TestWindow::new(window))` carrying the attributes written before the
