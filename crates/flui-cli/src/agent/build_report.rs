@@ -13,7 +13,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use flui_protocol::build::{BuildReportParams, BuildState};
+use flui_protocol::build::{BuildReportParams, BuildState, Diagnostics};
 use flui_protocol::method::{BuildReport, Method as _, WindowsList};
 use flui_protocol::session::{ClientRole, WindowList};
 
@@ -45,6 +45,16 @@ impl BuildReporter {
         // The thread ends only once every sender is gone, so this send cannot fail while `self`
         // lives unless the thread panicked, which leaves nothing to report to.
         let _ = self.reports.send(state);
+    }
+}
+
+/// The state a build that ended shows: `succeeded` before its app is replaced or loads it, so a
+/// report still on its way lands on a state that shows nothing, whichever app it reaches; or
+/// `failed` with its errors.
+pub(crate) fn finished<T>(built: &Result<T, Diagnostics>) -> BuildState {
+    match built {
+        Ok(_) => BuildState::Succeeded,
+        Err(errors) => BuildState::Failed(errors.clone()),
     }
 }
 
@@ -116,8 +126,6 @@ fn describe(failure: &Failure) -> String {
 
 #[cfg(test)]
 mod tests {
-    use flui_protocol::build::Diagnostics;
-
     use super::*;
 
     /// The reports that waited while one was sent fold into the newest: the window shows only

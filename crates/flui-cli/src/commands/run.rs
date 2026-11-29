@@ -20,7 +20,7 @@
 use crate::agent::browser::launch::{LaunchError, LaunchedBrowser};
 use crate::agent::browser::relay::Relay;
 use crate::agent::browser::{self, Dialect};
-use crate::agent::build_report::BuildReporter;
+use crate::agent::build_report::{self, BuildReporter};
 use crate::agent::supervisor::{ReloadRequest, RunEndpoint};
 use crate::agent::{self, Session};
 use crate::build::web_page::WebPage;
@@ -2655,16 +2655,11 @@ impl ReloadStrategy for WorkerHost {
 
 impl WorkerHost {
     /// [`Self::build_both`] beside a running host, shown over its windows: that it runs, then
-    /// that it succeeded or where it failed. A success is shown before the host loads the worker
-    /// or is replaced, so a report still on its way lands on a state that shows nothing,
-    /// whichever host it reaches.
+    /// how it ended ([`build_report::finished`]).
     fn build_shown(&mut self) -> Result<(), Diagnostics> {
         self.show(BuildState::Building);
         let built = self.build_both();
-        self.show(match &built {
-            Ok(()) => BuildState::Succeeded,
-            Err(errors) => BuildState::Failed(errors.clone()),
-        });
+        self.show(build_report::finished(&built));
         built
     }
 

@@ -75,10 +75,10 @@ draws the latest report beside the performance overlay: a chip while a build run
 errors while the last build failed, nothing after a success. The banner takes no input: every
 pointer event reaches the app as it would without it.
 
-§3. **`flui run` reports as an observer.** A debug `flui run` of a desktop application with a
-process restart opens an agent session (unlisted, writing no session file, when the run has no
-`--agent`), connects to it as an observer and calls `build.report` in every window
-`windows.list` names: `building` when a rebuild starts, `succeeded` before the new build replaces
+§3. **`flui run` reports as an observer.** A debug `flui run` on the desktop, of an application
+with a process restart or of a worker project's host, opens an agent session (unlisted, writing
+no session file, when the run has no `--agent`), connects to it as an observer and calls
+`build.report` in every window `windows.list` names: `building` when a rebuild starts, `succeeded` before the new build replaces
 the app, `failed` with cargo's errors, read from its JSON messages while each message still
 reaches the terminal as cargo writes it. It sends from a thread of its own and folds waiting
 reports into the latest, so a report never holds up a build. `flui run --no-build-overlay`, a
