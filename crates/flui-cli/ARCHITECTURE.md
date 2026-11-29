@@ -393,12 +393,16 @@ born bound to its element. The Increment button's `on_pressed` callback updates
 the signal, which rebuilds the element that read it in `build`; `build` only
 describes the current count, and there is no message type.
 
-The generated tests (`GENERATED_COUNTER_TESTS` in `tests/cli_create.rs`) mount
+The generated tests (`GENERATED_COUNTER_TESTS` in `tests/cli_create.rs`) drive
 the view with `flui::testing::scenario::Tester`, locate widgets with its `find` and
-check them with its matchers (`t.expect(&find::text("1"), exists())`):
-`counter_increments` taps `find::button("Increment")` and checks the text from
-0 to 1 to 2, `each_app_owns_its_state` checks that a second mount starts at 0,
-and `counter_content_is_centred` measures the content on a 480 by 320 surface.
+check them with its matchers (`t.expect(&find::text("1"), exists())`). Two are
+scenarios over any connection, listed by `flui::testing::scenarios!` with the
+root they mount and a 480 by 320 window, so each runs as the headless test
+`tests::headless::<scenario>` and the list's `each` visits them over another
+connection: `counter_increments` taps `find::button("Increment")` and checks the
+text from 0 to 1 to 2, and `counter_content_is_centred` measures the content.
+`each_app_owns_its_state` mounts two testers and checks that the second starts
+at 0, so it stays a plain `#[test]`.
 The external CLI regression runs `cargo test --lib` in the generated project and
 requires each named test to pass and the passed count to equal that list. The
 sole framework dependency remains `flui`; its `testing` feature is enabled only

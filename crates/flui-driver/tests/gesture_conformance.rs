@@ -1,12 +1,19 @@
-//! One composition, two paths (ADR-0400 §2, "Confirmation"): each gesture kind's action sequence,
-//! planned once by `input::plan`, gives the same routed events through the app agent's injection,
-//! read back from the window's input journal, and through the driver's OS lowering
-//! (`steps::os_events`), wherever both paths carry the event.
+//! One composition, three paths (ADR-0400 §2, "Confirmation"): each gesture kind's action
+//! sequence, planned once by `input::plan`, gives the same routed events through the app agent's
+//! injection, read back from the window's input journal; through the driver's OS lowering
+//! (`steps::os_events`), wherever both paths carry the event; and through the conformance rows
+//! `flui_runtime::input_lowering::host_input` lowers it into, played on a headless host with no
+//! agent as `Tester<Headless<Unobserved>>::perform` plays them and read back from the host's
+//! input tap.
 //!
-//! What the two cannot be compared on: the instants (the journal keeps the runtime's clock, the
+//! What the paths cannot be compared on: the instants (the journal keeps the runtime's clock, the
 //! lowering only the pauses between events), a key's name (the journal records its kind), and a
 //! touch contact's moves while it is up, which a window never sees and an OS lane sends to place
-//! the contact. The row a conformance table replays is a later comparison.
+//! the contact.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::Duration;
 
 use flui_driver::coordinates::WindowGeometry;
 use flui_driver::protocol::geometry::{LogicalPoint, LogicalRect, LogicalSize};
@@ -17,10 +24,16 @@ use flui_driver::protocol::input::{
 use flui_driver::protocol::method;
 use flui_driver::steps::{OsEvent, os_events};
 use flui_driver::{Driver, Launch};
+use flui_interaction::events::PointerEventExt;
+use flui_platform::input::keyboard::KeyState;
+use flui_platform::input::pointer::{ButtonChange, PointerEvent, PointerKind};
+use flui_platform::{EventTime, ImeEvent, PlatformInput};
+use flui_runtime::{HostInput, InputRecord};
+use flui_testing::host::{HeadlessHost, HeadlessWindow};
 
 use crate::fixtures::{Counter, Probe};
 
-/// One event as both paths can say it: what it is, from what kind of device, and where for a
+/// One event as every path can say it: what it is, from what kind of device, and where for a
 /// pointer, in the whole device pixels a window at scale 1 and origin 0 maps it to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Routed {
@@ -161,10 +174,114 @@ fn through_the_agent(driver: &mut Driver, sequence: ActionSequence) -> Vec<Route
         .collect::<Vec<Routed>>()
 }
 
+/// What the window's journal makes of `input`: an entry for each press, release, move, cancel
+/// and scroll of a pointer, each key and each composition or commit, from the device class of
+/// its pointer's kind, at its position (`agent_journal::steps_of` in `flui-runtime`).
+fn routed_of(input: &PlatformInput) -> Vec<Routed> {
+    let pointer = |event: &PointerEvent| {
+        let kind = match event {
+            PointerEvent::Down(_) | PointerEvent::ButtonChange(ButtonChange::Pressed(_)) => {
+                InputKind::PointerDown
+            }
+            PointerEvent::Up(_) | PointerEvent::ButtonChange(ButtonChange::Released(_)) => {
+                InputKind::PointerUp
+            }
+            PointerEvent::Move(_) => InputKind::PointerMove,
+            PointerEvent::Cancel(_) => InputKind::PointerCancel,
+            PointerEvent::Scroll(_) => InputKind::Scroll,
+            _ => return None,
+        };
+        let device = match event.pointer_kind() {
+            Some(PointerKind::Mouse) => DeviceClass::Mouse,
+            Some(PointerKind::Touch) => DeviceClass::Touch,
+            Some(PointerKind::Pen { .. }) => DeviceClass::Pen,
+            Some(PointerKind::Trackpad) => DeviceClass::Trackpad,
+            Some(_) | None => DeviceClass::Other,
+        };
+        Some(Routed {
+            kind,
+            device,
+            at: event
+                .position()
+                .map(|at| device_pixel(LogicalPoint::new(at.dx, at.dy))),
+        })
+    };
+    let other = |kind: InputKind, device: DeviceClass| {
+        vec![Routed {
+            kind,
+            device,
+            at: None,
+        }]
+    };
+    match input {
+        PlatformInput::Pointer(event) => pointer(event).into_iter().collect(),
+        PlatformInput::PointerFrame(frame) => frame.events().iter().filter_map(pointer).collect(),
+        PlatformInput::Keyboard(key) => match key.state {
+            KeyState::Down(_) => other(InputKind::KeyDown, DeviceClass::Keyboard),
+            KeyState::Up => other(InputKind::KeyUp, DeviceClass::Keyboard),
+        },
+        PlatformInput::Ime(ImeEvent::Commit(_)) => other(InputKind::Text, DeviceClass::Ime),
+        PlatformInput::Ime(ImeEvent::Preedit { .. }) => {
+            other(InputKind::Composition, DeviceClass::Ime)
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The events a headless host with no agent applied for the conformance rows `sequence` lowers
+/// into (`input_lowering::host_input`), played by a loop of this file: the clock advanced to each
+/// row's offset from now, a platform row dispatched to the window and a frame row pumped. The
+/// host's own player, `HeadlessHost::play`, which `Tester<Headless<Unobserved>>::perform` runs,
+/// is crate-private; `flui-testing`'s `a_gesture_taps_alike_with_and_without_an_agent` pins it
+/// against the agent. The host's input tap records each input the runtime applied.
+fn through_the_rows(sequence: &ActionSequence) -> Vec<Routed> {
+    let probe = Probe::default();
+    // The window the headless driver's app opens: 800 by 600, with text input.
+    let mut host = HeadlessHost::new(HeadlessWindow::new(800, 600).with_text_input());
+    host.attach(&Counter { probe })
+        .expect("the counter attaches");
+    // The two frames the headless app runs before its first call.
+    for _ in 0..2 {
+        let _ = host.pump(Duration::from_millis(16));
+    }
+    let applied: Rc<RefCell<Vec<PlatformInput>>> = Rc::default();
+    let tap = {
+        let applied = Rc::clone(&applied);
+        move |record: &InputRecord| {
+            if let InputRecord::Input(row) = record
+                && let HostInput::Platform(input) = &row.input
+            {
+                applied.borrow_mut().push(input.clone());
+            }
+        }
+    };
+    let _tap = host.input_taps().install(tap).expect("a tap installs");
+    // The host's event timeline is its clock's reading since it started.
+    let start = host.clock().elapsed();
+    let base = EventTime::from_nanos(u64::try_from(start.as_nanos()).expect("a test's time fits"));
+    let rows = flui_runtime::input_lowering::host_input(sequence, base)
+        .expect("the sequence lowers into rows");
+    let window = host.primary_window();
+    for row in rows {
+        let due = start.saturating_add(row.at);
+        host.advance(due.saturating_sub(host.clock().elapsed()));
+        match row.input {
+            HostInput::Platform(input) => host.dispatch_to(window, input),
+            HostInput::Frame { .. } => {
+                let _ = host.pump(Duration::ZERO);
+            }
+            other => panic!("a lowered sequence holds platform input and frames: {other:?}"),
+        }
+    }
+    let applied = applied.borrow();
+    applied.iter().flat_map(routed_of).collect::<Vec<Routed>>()
+}
+
 /// Each gesture kind's sequence, as `gestures` composes it, routes the same events through the
-/// agent's injection and the OS lowering.
+/// agent's injection, the OS lowering and the conformance rows played on a host with no agent:
+/// a table whose row fails when any path diverges from the agent's.
 #[test]
-fn each_gesture_kind_routes_the_same_events_through_the_agent_and_the_os_lowering() {
+fn each_gesture_kind_routes_the_same_events_through_the_agent_the_os_lowering_and_the_host_rows() {
     let point = LogicalPoint::new(200.0, 150.0);
     let aim = Aim::new(point, Some(LogicalRect::new(150.0, 100.0, 100.0, 100.0)));
     let cases: [(&str, ActionSequence); 9] = [
@@ -218,8 +335,16 @@ fn each_gesture_kind_routes_the_same_events_through_the_agent_and_the_os_lowerin
         let mut driver = Driver::launch(Launch::headless(move || Counter { probe }))
             .expect("the headless app starts");
         let lane = through_the_lane(&sequence);
+        let rows = through_the_rows(&sequence);
         let agent = through_the_agent(&mut driver, sequence);
-        assert!(!lane.is_empty(), "{case} sends something");
-        assert_eq!(agent, lane, "{case}");
+        assert!(!agent.is_empty(), "{case} routes something");
+        assert_eq!(
+            lane, agent,
+            "{case}: the OS lowering against the agent's injection"
+        );
+        assert_eq!(
+            rows, agent,
+            "{case}: the host rows against the agent's injection"
+        );
     }
 }

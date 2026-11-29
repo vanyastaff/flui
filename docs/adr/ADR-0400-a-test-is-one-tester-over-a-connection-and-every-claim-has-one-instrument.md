@@ -603,10 +603,10 @@ link-time test registry; a testing crate beside `flui-testing`.
   chord after a `Gesture` that left a key down sends no second down; a golden off the canonical
   adapter is `CannotVerify`; a mismatch writes a diff and a failed run blesses nothing.
 - A conformance test: one `ActionSequence` per gesture kind, planned once, gives the same routed
-  events through the agent's injection, a platform lowering and a conformance row. `flui-driver`'s
-  `gesture_conformance` compares the first two. The rows are those
-  `flui_runtime::input_lowering::host_input` lowers a plan into, with the lowering the injection
-  plays; the comparison with them is open (`docs/gaps.md`).
+  events through the agent's injection, a platform lowering and a conformance row. The rows are
+  those `flui_runtime::input_lowering::host_input` lowers a plan into, with the lowering the
+  injection plays, played on a headless host with no agent; `flui-driver`'s
+  `gesture_conformance` compares the three for nine gesture kinds.
 - One scenario of an example package runs headless in its `#[test]` and on a device in the
   nightly platform lanes through `each::<Device>`.
 - `flui-driver` has no `headless` feature and no edge to `flui-testing`.

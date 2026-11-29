@@ -1,6 +1,6 @@
 # testing-platform: задачи
 
-- **Статус:** утверждено владельцем 2026-11-24. Сделано: ADR-0400, эта спека, TP1, TP2; TP3 — ядро (на `main`, #3189), шаблоны `flui-cli` и часть перехода (`facade_smoke`, `dialogs`, `self_rescheduling_local_post_frame`, книга, `agent_workflow` без чтений дерева рендера); TP4 — первый срез (`Frame` и типизированные чтения, `Gesture` и `perform`, `Headless<Unobserved>` и `measure`, понижение плана в строки `HostInput` и `perform` у `Unobserved`, `WindowSpec` и `fixture::Constrain`, `scenarios!` с `each`, пометка устаревшими четырёх методов `LaidOut`, у которых замена построена; на них перешли модуль `render_tree` в `agent_workflow` и фикстура `facade_extensions`, кроме одного теста) и пилот на `flui-cupertino` (37 из 60 тестов целиком и один частью; 22 и цель `perf` ждут чтений, которых у тестера нет; E1 — 1,02×). Следующая: остаток TP4 (строка таблицы соответствия по строкам `HostInput`, пометка остальных старых форм по мере постройки их замены, чтения, которых не хватило пилоту: замена корня, предпочтения, реестр кадров, уровень заголовка, `selected` и контекстное меню у `Node`, число элементов), затем остаток перехода TP3 (`perf.rs` двух крейтов, `acceptance_app/testing.rs`, `tests/tester.rs`).
+- **Статус:** утверждено владельцем 2026-11-24. Сделано: ADR-0400, эта спека, TP1, TP2; TP3 — ядро (на `main`, #3189), шаблоны `flui-cli` и часть перехода (`facade_smoke`, `dialogs`, `self_rescheduling_local_post_frame`, книга, `agent_workflow` без чтений дерева рендера); TP4 — первый срез (`Frame` и типизированные чтения, `Gesture` и `perform`, `Headless<Unobserved>` и `measure`, понижение плана в строки `HostInput` и `perform` у `Unobserved`, `WindowSpec` и `fixture::Constrain`, `scenarios!` с `each`, пометка устаревшими четырёх методов `LaidOut`, у которых замена построена; на них перешли модуль `render_tree` в `agent_workflow` и фикстура `facade_extensions`, кроме одного теста) и пилот на `flui-cupertino` (37 из 60 тестов целиком и один частью; 22 и цель `perf` ждут чтений, которых у тестера нет; E1 — 1,02×). Следующая: остаток TP4 (пометка остальных старых форм по мере постройки их замены, чтения, которых не хватило пилоту: замена корня, предпочтения, реестр кадров, уровень заголовка, `selected` и контекстное меню у `Node`, число элементов), затем остаток перехода TP3 (`perf.rs` двух крейтов, `acceptance_app/testing.rs`, `tests/tester.rs`).
 - **Дизайн:** [design.md](design.md); требования: [requirements.md](requirements.md); решение:
   [ADR-0400](../../../adr/ADR-0400-a-test-is-one-tester-over-a-connection-and-every-claim-has-one-instrument.md)
 - **База:** `main` @ `aa45aa8`. Числа сняты поиском по именам; перед правкой сверить.
@@ -355,14 +355,17 @@
   не тронуты, правило E2 к ней не применялось. Крейт получил dev-зависимости `flui-objects`
   (типы объектов рендера для чтений кадра) и `flui-protocol` (`Role`, `LogicalPoint`,
   `ActionSequence`, которые `scenario` не переэкспортирует).
+  Строки `HostInput`, проигранные на headless-хосте без агента, сравниваются в
+  `gesture_conformance` с инъекцией агента и путём ОС: девять видов жеста, расхождений 0 (E8).
+  `settle`, `try_settle` и `freeze_at` у `Tester<C>` с обобщённым `C: Connection` не компилируются
+  (нужен `VirtualClock`). Пример шаблона `counter` перечисляет свои сценарии `scenarios!`:
+  `counter_increments` и `counter_content_is_centred` — функции над любым соединением в окне 480
+  на 320, их тесты `tests::headless::<сценарий>`, и `cli_create` проверяет эти имена;
+  `each_app_owns_its_state` монтирует два тестера и остался `#[test]`.
   Вне среза: проверка окна устройства
   (`Tester::attach` читает `Placement` и отказывает `TestError::WindowMismatch`; ждёт `Device`),
-  строка таблицы соответствия, которая сравнивает строки `HostInput` с инъекцией и
-  путём ОС (`gesture_conformance` сравнивает два последних), цель `device`, которая гоняет
-  `each` над `Device`, переход примера шаблона `counter` на `scenarios!` (его тесты держат имена,
-  которые проверяет `cli_create`, и один из них монтирует два тестера), пометка
-  остальных старых форм из списка правил, опыты E2 (кроме
-  равенства на одном сценарии), E3, E7; compile-fail на `settle` у не-`VirtualClock`.
+  цель `device`, которая гоняет `each` над `Device`, пометка остальных старых форм из списка
+  правил, опыты E2 (кроме равенства на одном сценарии), E3, E7.
   Не закреплено тестом: ход владельца в конце `perform` у `Unobserved` (последняя строка —
   кадр, который сам сливает очередь команд, а виджет не может поставить команду в неё через
   публичный API).
@@ -441,6 +444,16 @@
   вместо `ceil` у `partially_revealed`. E1: медиана трёх прогонов `cargo test` до 1,50 с, после
   1,53 с (1,02×); сам бинарник `cupertino_it`, 11 прогонов, 219 → 227 мс (1,04×). Порог 1,25× не
   достигнут.
+- **Доказательства строк `HostInput`, `settle` и шаблона:** в `driver_it` `flui-driver` —
+  `gesture_conformance::each_gesture_kind_routes_the_same_events_through_the_agent_the_os_lowering_and_the_host_rows`
+  (таблица на девять видов жеста; падает, когда `host_input` теряет движения указателя); trybuild
+  `scenario_ui` `flui-testing` — `settle_on_a_connection` (падает, когда `settle` и `try_settle`
+  требуют только `Target`); `cli_create::generated_counter_project_compiles` `flui-cli` (падает,
+  когда `window:` шаблона — окно по умолчанию). Прогоны (`cargo test --locked`, `CARGO_INCREMENTAL=0`):
+  `-p flui-driver --test driver_it` 511 прошли; `-p flui-testing --all-features --test
+  flui_testing_it --test scenario_ui` 286 и 1; `-p flui-cli -- --skip generated_` 263 и 59,
+  `generated_counter_project_compiles` отдельно (581 с). clippy `--all-targets --all-features -D
+  warnings` чист у `flui-driver`, `flui-testing` и `flui-cli`.
 
 ## Перенос
 

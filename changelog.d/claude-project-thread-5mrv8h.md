@@ -136,6 +136,10 @@
 - The book's tutorial chapters, the testing cookbook page and the `Tester` row of the Flutter
   mapping teach `flui::testing::scenario::Tester`: `find` builds a `Find` that names one element,
   and `t.expect(&find, exists())` takes a matcher.
+- A project `flui create` makes from the counter template lists its scenarios with
+  `flui::testing::scenarios!`: `counter_increments` and `counter_content_is_centred` are
+  functions over any `Connection`, run as the headless tests `tests::headless::<scenario>` in a
+  480 by 320 window, and `each_app_owns_its_state`, which mounts two testers, stays a `#[test]`.
 - `TestWindow::new(width, height)` is `TestWindow::new(spec)`, a window built to a `WindowSpec`:
   `TestWindow::new(WindowSpec::new(480, 320))`. The deprecated `flui_testing::tester::Tester`
   builds its window from the spec too.
