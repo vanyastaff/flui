@@ -11,13 +11,13 @@ use crate::build::util::environment::rust_host_triple;
 /// outside the workspace with a feature, and on a procedural macro, with a development
 /// dependency that turns on another feature, and a stand-in facade beside it that holds the
 /// reload package, which depends on `reload_dep` when given (a dependency spec of `dep`).
-struct Fixture {
+pub(in crate::commands::run) struct Fixture {
     _dir: tempfile::TempDir,
-    root: PathBuf,
+    pub(in crate::commands::run) root: PathBuf,
 }
 
 impl Fixture {
-    fn new(reload_dep: Option<&str>) -> Self {
+    pub(in crate::commands::run) fn new(reload_dep: Option<&str>) -> Self {
         let dir = tempfile::TempDir::new().expect("a temporary directory");
         let root = dir.path().to_path_buf();
         let write = |path: &str, text: &str| {
@@ -113,11 +113,11 @@ impl Fixture {
         Self { _dir: dir, root }
     }
 
-    fn app(&self) -> PathBuf {
+    pub(in crate::commands::run) fn app(&self) -> PathBuf {
         self.root.join("app")
     }
 
-    fn metadata(&self) -> Metadata {
+    pub(in crate::commands::run) fn metadata(&self) -> Metadata {
         cargo_metadata::MetadataCommand::new()
             .current_dir(self.app())
             .other_options(vec!["--offline".to_owned()])
@@ -126,7 +126,7 @@ impl Fixture {
     }
 }
 
-fn id(metadata: &Metadata, name: &str) -> PackageId {
+pub(in crate::commands::run) fn id(metadata: &Metadata, name: &str) -> PackageId {
     metadata
         .packages
         .iter()
@@ -191,7 +191,11 @@ fn the_dylib_is_built_with_the_features_of_the_applications_build() {
             .to_string_lossy()
             .ends_with(std::env::consts::DLL_SUFFIX)
     );
-    assert!(built.launcher.is_file(), "{}", built.launcher.display());
+    assert!(
+        built.launcher.path.is_file(),
+        "{}",
+        built.launcher.path.display()
+    );
     let dylib_manifest: toml::Table =
         std::fs::read_to_string(target.join("flui-dev/workspace/dylib/Cargo.toml"))
             .expect("the dylib's manifest")

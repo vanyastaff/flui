@@ -387,8 +387,9 @@ fn reload_source(metadata: &Metadata) -> Result<Source, DevDylibError> {
 pub(crate) struct DevDylib {
     /// The dylib.
     pub(crate) dylib: PathBuf,
-    /// The launcher's executable.
-    pub(crate) launcher: PathBuf,
+    /// The launcher's executable, with the paths the build linked it from, which its library
+    /// path names.
+    pub(crate) launcher: launch::BuiltExecutable,
     /// The tool's own target directory, which an image is built into too.
     pub(crate) target_dir: PathBuf,
     /// The directories of the units the dylib was linked from, which an image's build searches
@@ -513,12 +514,15 @@ impl Builds<'_> {
             .flat_map(|built| &built.filenames)
             .filter_map(|file| file.parent().map(Path::to_path_buf))
             .collect();
-        let launcher = built
-            .executables
-            .into_iter()
-            .find(|binary| binary.name == LAUNCHER_PACKAGE)
-            .ok_or(DevDylibError::NoArtifact("launcher"))?
-            .path;
+        let launcher = launch::BuiltExecutable {
+            path: built
+                .executables
+                .into_iter()
+                .find(|binary| binary.name == LAUNCHER_PACKAGE)
+                .ok_or(DevDylibError::NoArtifact("launcher"))?
+                .path,
+            linked_paths: built.linked_paths,
+        };
         Ok(DevDylib {
             dylib,
             launcher,
@@ -586,4 +590,4 @@ fn dylib_file(libraries: &[BuiltLibrary]) -> Option<PathBuf> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

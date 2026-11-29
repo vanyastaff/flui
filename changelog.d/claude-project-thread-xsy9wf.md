@@ -120,6 +120,14 @@
 
 ### Changed
 
+- **`flui-cli`**: on Linux, `flui run` of a desktop application whose library holds its
+  `#[flui::main]` function reloads the library as images in one process (ADR-0394 §1): it builds
+  the development dylib and the launcher once, then an image of the library for each edit, which
+  it stages and names in the image manifest with its version. A body edit reassembles the running
+  application, a shape edit restarts it in the process, and an edit to a manifest, the lock file
+  or a crate outside the library replaces the process. A library without the entry, and macOS and
+  Windows, go on by process restart.
+
 - **`flui-view`**, **`flui-rendering`**: the adopt of a render view's element (`impl_render_view!`,
   `impl_stateful_render_view!`) moves its render object behind the adopting image's vtable too,
   through the new `PipelineOwner::rebox_render_object`, and marks it for layout; an adopt whose
