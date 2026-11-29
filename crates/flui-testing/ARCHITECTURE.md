@@ -291,7 +291,7 @@ Its frame driver is `HeadlessHost`, which pumps a
   facade's `each_lists_the_scenarios_in_order`). No target runs `each` over a device yet
   ([gaps](../../docs/gaps.md#accepted-adr-sections-not-built-yet)).
 - **One count of a frame's work.** `HeadlessHost::pump_reported`
-  (`src/host/frame_report.rs`) is the frame the widget harness's
+  (`src/host/frame_report.rs`) is the frame the widget harness's deprecated
   `pump_report` and the scenario tester's `pump` both run, so a scenario
   that moves from `lay_out` to `Tester::measure` keeps its baseline's keys
   (`measure_unobserved_matches_pump_report`); `Frame::report` reads the
