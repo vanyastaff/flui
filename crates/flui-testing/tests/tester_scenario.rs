@@ -804,3 +804,234 @@ fn a_panic_while_the_end_settles_still_unmounts_and_is_the_failure_raised() {
         assert!(disposed, "the root was unmounted (observed: {observed})");
     }
 }
+
+/// What the [`Counted`] roots of one test did: the states they created and disposed, and the
+/// label each build showed.
+#[derive(Default)]
+struct Lifecycle {
+    created: std::cell::Cell<u32>,
+    disposed: std::cell::Cell<u32>,
+    built: RefCell<Vec<&'static str>>,
+}
+
+/// Shows its label, counting in its [`Lifecycle`] each state it creates and disposes.
+#[derive(Clone, StatefulView)]
+struct Counted {
+    label: &'static str,
+    lifecycle: Rc<Lifecycle>,
+}
+
+struct CountedState {
+    lifecycle: Rc<Lifecycle>,
+}
+
+impl StatefulView for Counted {
+    type State = CountedState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        self.lifecycle.created.set(self.lifecycle.created.get() + 1);
+        CountedState {
+            lifecycle: Rc::clone(&self.lifecycle),
+        }
+    }
+}
+
+impl ViewState<Counted> for CountedState {
+    fn build(&self, view: &Counted, _ctx: &dyn BuildContext) -> impl IntoView {
+        self.lifecycle.built.borrow_mut().push(view.label);
+        Text::new(view.label)
+    }
+
+    fn dispose(&mut self) {
+        self.lifecycle
+            .disposed
+            .set(self.lifecycle.disposed.get() + 1);
+    }
+}
+
+/// A root of the type the test mounted updates the mounted element in place, as Flutter's
+/// `pumpWidget` does: the state is the one created at the mount, and the frame `replace_root`
+/// presented, read with no frame of its own, shows the new view's text.
+///
+/// Fails against a replacement that writes the slot without scheduling the slot root's rebuild
+/// or without presenting a frame, and against one that remounts the tree.
+#[test]
+fn a_root_of_the_mounted_type_updates_in_place_and_keeps_its_state() {
+    let lifecycle = Rc::new(Lifecycle::default());
+    let mut t = Tester::mount(Counted {
+        label: "First",
+        lifecycle: Rc::clone(&lifecycle),
+    });
+    t.replace_root(Counted {
+        label: "Second",
+        lifecycle: Rc::clone(&lifecycle),
+    });
+    let shown = t.read(&find::text("Second"));
+    assert_eq!(shown.name.as_deref(), Some("Second"));
+    t.expect(&find::text("First"), matcher::gone());
+    assert_eq!(
+        (lifecycle.created.get(), lifecycle.disposed.get()),
+        (1, 0),
+        "the state created at the mount is the one kept"
+    );
+    t.finish();
+    assert_eq!(
+        lifecycle.disposed.get(),
+        1,
+        "the end disposes the kept state"
+    );
+}
+
+/// A root of another type replaces the tree: the state of the one it replaces is disposed in
+/// that frame, letting go of what it held, and the new tree is what a find reads.
+///
+/// Fails against a replacement that keeps the old tree, or that leaves its disposal to the end.
+#[test]
+fn a_root_of_another_type_replaces_the_tree_and_disposes_its_state() {
+    let slot = Rc::new(RefCell::new(None));
+    let mut t = Tester::mount(Holding {
+        slot: Rc::clone(&slot),
+    });
+    *slot.borrow_mut() = Some(t.ledger().plant());
+    t.replace_root(Text::new("Replaced"));
+    assert_eq!(
+        t.ledger().live(),
+        0,
+        "the replaced state let go of its sentinel as it was disposed"
+    );
+    let shown = t.read(&find::text("Replaced"));
+    assert_eq!(shown.name.as_deref(), Some("Replaced"));
+    t.expect(&find::text("Holding"), matcher::gone());
+    t.finish();
+}
+
+/// A tester with no agent replaces its root as one with an agent does, and the frame it presents
+/// is the frame's report: one rebuild of the same type keeps the state and builds the new label,
+/// and one of another type disposes it.
+///
+/// Fails against a replacement that only an observed connection serves, or whose frame the
+/// report does not keep.
+#[test]
+fn an_unobserved_tester_replaces_its_root() {
+    let lifecycle = Rc::new(Lifecycle::default());
+    let mut t = Tester::mount_unobserved(
+        Counted {
+            label: "First",
+            lifecycle: Rc::clone(&lifecycle),
+        },
+        TestWindow::default(),
+    );
+    t.replace_root(Counted {
+        label: "Second",
+        lifecycle: Rc::clone(&lifecycle),
+    });
+    assert_eq!(*lifecycle.built.borrow(), ["First", "Second"]);
+    assert_eq!(lifecycle.created.get(), 1, "the mounted state is kept");
+    let first = t.frame().report().build.elements_built;
+    assert!(first > 0, "the report is the replacement's frame");
+    t.replace_root(Counted {
+        label: "Third",
+        lifecycle: Rc::clone(&lifecycle),
+    });
+    assert_eq!(
+        t.frame().report().build.elements_built,
+        first,
+        "each replacement reports its own frame alone"
+    );
+    t.replace_root(SizedBox::new(10.0, 10.0));
+    assert_eq!(
+        lifecycle.disposed.get(),
+        1,
+        "another type disposes the state"
+    );
+    assert_eq!(
+        lifecycle.built.borrow().len(),
+        3,
+        "and builds no more of it"
+    );
+    t.finish();
+}
+
+/// Holds the sentinel it was made with as a field of the view itself, not of a state.
+#[derive(Clone, StatelessView)]
+struct HoldsInView {
+    _held: Rc<DropSentinel>,
+}
+
+impl StatelessView for HoldsInView {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        Text::new("Held")
+    }
+}
+
+/// The end lets go of the view under test before it reads the ledger, though the tester keeps
+/// that view where it could replace it: a sentinel the view itself holds, not its state, is
+/// dropped by then, on either depth.
+///
+/// Fails against an end that keeps the view under test until the tester drops.
+#[test]
+fn the_end_lets_go_of_the_view_it_could_replace() {
+    for observed in [true, false] {
+        let result = if observed {
+            let mut t = Tester::mount(SizedBox::shrink());
+            let held = Rc::new(t.ledger().plant());
+            t.replace_root(HoldsInView { _held: held });
+            t.try_finish()
+        } else {
+            let mut t = Tester::mount_unobserved(SizedBox::shrink(), TestWindow::default());
+            let held = Rc::new(t.ledger().plant());
+            t.replace_root(HoldsInView { _held: held });
+            t.try_finish()
+        };
+        assert!(result.is_ok(), "observed: {observed}: {result:?}");
+    }
+}
+
+/// A panic in the frame that replaces the root (the replacement's paint, the drop of the state it
+/// replaces) unwinds out of `replace_root` as a pump's does, and poisons the tester: its `Drop`
+/// checks nothing and names the step.
+///
+/// Fails against a replacement that contains the frame's panic, or that runs outside the step's
+/// guard.
+#[test]
+fn a_panic_in_the_replacing_frame_is_the_failure_and_poisons_the_tester() {
+    type Root = fn() -> BoxedView;
+    let rows: [(&str, Root, Root, &str); 2] = [
+        (
+            "the replacement's paint",
+            || Text::new("Shown").into_view().boxed(),
+            || {
+                CustomPaint::new()
+                    .painter(FailingPaint(true))
+                    .size(Size::new(20.0, 20.0))
+                    .into_view()
+                    .boxed()
+            },
+            "panicked during paint",
+        ),
+        (
+            "the drop of the replaced state",
+            || PanicsOnDispose.into_view().boxed(),
+            || Text::new("Shown").into_view().boxed(),
+            "a drop failed",
+        ),
+    ];
+    for (row, mounted, replacement, failure) in rows {
+        let ((), log) = capture(|| {
+            let mut t = Tester::mount(mounted());
+            let caught = catch_unwind(AssertUnwindSafe(|| t.replace_root(replacement())));
+            let payload = caught.expect_err("the replacing frame panics");
+            let message = payload_text(&*payload).unwrap_or_default().to_owned();
+            assert!(
+                message.contains(failure),
+                "{row}: the application's panic is the failure: {message}"
+            );
+            drop(t);
+        });
+        let skipped = skipped_because(&log).expect("the end says its checks did not run");
+        assert!(
+            skipped.contains("poisoned") && skipped.contains("replace_root"),
+            "{row}: the reason names the poison and the step: {skipped}"
+        );
+    }
+}

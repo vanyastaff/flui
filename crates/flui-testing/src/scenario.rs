@@ -13,7 +13,8 @@
 //!   [`Tester::perform`] sends.
 //! - [`Headless`]: a view mounted in process on a [`VirtualClock`], with its agent
 //!   ([`Observed`]) or without ([`Unobserved`], for cost scenarios); its frame is read in process
-//!   through [`Tester::frame`] ([`crate::frame`]).
+//!   through [`Tester::frame`] ([`crate::frame`]), and its root view replaced with
+//!   [`Tester::replace_root`].
 //! - [`WindowSpec`]: the window a scenario fixes (size, scale, platform, safe area), which a
 //!   [`TestWindow`] is built to.
 //! - [`TestError`] and its [`Diagnosis`]; [`TestReport`], what a test's end found.
@@ -36,6 +37,7 @@ mod headless;
 mod in_process;
 pub mod matcher;
 mod report;
+mod root;
 mod scenarios;
 mod target;
 mod tester;

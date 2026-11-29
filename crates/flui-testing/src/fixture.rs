@@ -1,5 +1,6 @@
 //! Views a test writes into the tree it mounts, so what the harness adds is what the test reads
-//! (ADR-0400 §4): a [`Tester`](crate::scenario::Tester) wraps nothing around its root.
+//! (ADR-0400 §4): a [`Tester`](crate::scenario::Tester) wraps its root in nothing that lays out,
+//! paints or publishes semantics.
 //!
 //! - [`Constrain`]: lays its child out under the box constraints the test names.
 

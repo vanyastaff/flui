@@ -52,11 +52,11 @@ pub fn an_active_button_release_fade_migrates_and_retires() {
     exercise_button_fade_migration(true);
 }
 
-/// The fade of a button moved to another frame registry: the tester has no
-/// replacement of the root view or of its registry.
+/// The fade of a button moved to another frame registry: the tester has no frame registry of
+/// the test's own to move it to.
 #[expect(
     deprecated,
-    reason = "ADR-0400: the tester replaces no root view and adopts no frame registry"
+    reason = "ADR-0400: the tester adopts no frame registry of the test's own"
 )]
 fn exercise_button_fade_migration(releasing: bool) {
     use std::cell::Cell;

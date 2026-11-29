@@ -362,6 +362,7 @@ impl<S> Tester<Headless<S>> {
     pub fn measure(&mut self, steps: impl FnOnce(&mut Self)) -> Cost;   // ADR-0396 §1's perf::measure
     pub fn perform(&mut self, actions: &ActionSequence);             // panics; §2's rule for verbs
     pub fn try_perform(&mut self, actions: &ActionSequence) -> Result<(), TestError>;
+    pub fn replace_root(&mut self, view: impl IntoView);             // presents the next frame
     pub fn clock(&self) -> &HostClock;
     pub fn work(&mut self) -> Work<'_>;        // hold and run background work
     pub fn double<D: TestDouble>(&self) -> &D::Double;
@@ -389,12 +390,23 @@ replaces `LaidOut`'s one-off probes (`opacity_paint_alpha`, `clip_rrect_border_r
 counterpart is `tester.renderObject<T>` (`controller.dart:987`). No `Tester` exists before its
 first presented frame, so a read before a frame cannot be written. A test that needs a loose or
 tight constraint mounts a visible `fixture::Constrain` view; the harness wraps nothing around the
-root that the test did not write.
+root that the test did not write but the slot `replace_root` writes, which lays out, paints and
+publishes nothing.
 
 A read is one owner turn with no frame (`UiRuntime::drain_owner_inbox`): it applies commands
 queued since the last turn and presents nothing. Geometry read through one `Frame` is that of one
 presented frame. `Frame::report` is what the frames of the tester's last move of its clock
-(`pump`, `pump_for`, `freeze_at`) did; a step that runs frames otherwise is measured with `measure`.
+(`pump`, `pump_for`, `freeze_at`) or of its last `replace_root` did; a step that runs frames
+otherwise is measured with `measure`.
+
+`replace_root` replaces the view the test mounted and presents the next frame, at once or when a
+dropped frame's retry is due, as Flutter's `WidgetTester.pumpWidget` does: a view of the type and
+key of the one it replaces updates the mounted element in place and keeps its state, any other
+replaces the tree. `Headless` mounts the test's view under a root of its own that forms no render
+object and publishes no semantics node, so no read finds it, and a replacement is that root's
+rebuild; the end lets the view go before it reads the `DropLedger`. A panic in the frame unwinds
+as a `pump`'s does. A device has no such step, since nothing replaces a running application's
+root, so it is not a verb of `Tester<C>`.
 
 `Tester<Headless<S>>::perform` plans a sequence with `input::plan` and plays it on the window's own
 input path, lowered by the one function the agent's injection uses

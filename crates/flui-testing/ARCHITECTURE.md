@@ -274,7 +274,7 @@ Its frame driver is `HeadlessHost`, which pumps a
   subtree in the pipeline, not through `inspect.render`, so no inspection
   cut bounds it
   (`draw_commands_read_the_elements_painting_and_leave_a_siblings_out`).
-- **A scenario's window is its `WindowSpec`, and the harness wraps nothing.**
+- **A scenario's window is its `WindowSpec`, and the harness wraps nothing that lays out.**
   `scenario::WindowSpec` is the window's logical size, scale, platform convention and safe area;
   a `TestWindow` holds one and nothing else names them. `TestWindow::headless` is the one place
   a host window is built from a `TestWindow`, for both testers: it opens at the spec's scale
@@ -282,7 +282,7 @@ Its frame driver is `HeadlessHost`, which pumps a
   reported) with the safe area as its insets
   (`a_view_reads_the_window_its_spec_names`, `the_agent_places_the_window_its_spec_names`,
   `a_window_opened_at_a_scale_presents_at_it_from_its_first_frame`). The root gets the
-  window's tight constraints; a test that needs others writes `fixture::Constrain` around its
+  window's tight constraints (the slot root around it, below, lays out nothing); a test that needs others writes `fixture::Constrain` around its
   view, which gives the child exactly the constraints it names, past the window's included
   (`a_child_under_constrain_is_laid_out_under_the_constraints_it_names`). A device's window is
   not compared with a spec yet ([gaps](../../docs/gaps.md#accepted-adr-sections-not-built-yet)).
@@ -303,7 +303,24 @@ Its frame driver is `HeadlessHost`, which pumps a
   to `Tester::measure` keeps its baseline's frame counters
   (`measure_unobserved_matches_pump_report`); `Frame::report` reads the
   frames of the tester's last move of its clock (`pump`, `pump_for`,
-  `freeze_at`).
+  `freeze_at`) or the frame of its last `replace_root`.
+- **A root replacement is a rebuild of a root no read sees.** `Headless`
+  attaches a slot root (`src/scenario/root.rs`) around the test's view: a stateful
+  view that builds the view its slot holds and forms no render object and no
+  semantics node, so every read finds the tree the test mounted. Its state is
+  born with the element's rebuild handle, which it gives the slot.
+  `Tester::replace_root` (on both depths, as Flutter's `pumpWidget`; a
+  device has none) writes the slot and schedules that rebuild, then drops the
+  slot's copy of the old view with no borrow of it held and presents the next
+  frame, so the runtime's reconciliation keeps an element of the same type
+  and key with its state and replaces any other
+  (`a_root_of_the_mounted_type_updates_in_place_and_keeps_its_state`,
+  `a_root_of_another_type_replaces_the_tree_and_disposes_its_state`,
+  `an_unobserved_tester_replaces_its_root`); a panic in that frame unwinds
+  under the step's guard, as a pump's does
+  (`a_panic_in_the_replacing_frame_is_the_failure_and_poisons_the_tester`).
+  The end takes the view out of the slot after the unmount and before it
+  reads the ledger (`the_end_lets_go_of_the_view_it_could_replace`).
 - **`measure`'s window holds no allocation of the tester's.** What it counts
   of the heap is the application's (ADR-0396 §1): a journal step is kept as
   its number, verb and caller in storage sized for the steps the journal
