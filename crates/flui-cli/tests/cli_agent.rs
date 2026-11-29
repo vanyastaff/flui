@@ -324,6 +324,14 @@ fn an_agent_reloads_the_app_through_the_run_that_started_it() {
     let (reported, seen) = until_reload();
     assert_eq!(reported["outcome"], report["outcome"], "{reported}");
     assert_eq!(reported["elapsed_ms"], report["elapsed_ms"], "{reported}");
+    // A reload a client asked for, and no edit placed higher, is reported as asked for, with
+    // the reason the terminal prints (ADR-0393 §5).
+    assert_eq!(
+        report["reason"],
+        serde_json::json!({ "kind": "requested" }),
+        "{report}"
+    );
+    assert_eq!(reported["reason"], report["reason"], "{reported}");
     assert!(!stopped(&seen), "an unchanged build leaves the app running");
 
     // A save rebuilds and restarts the app, which runs the executable the build wrote, started
@@ -336,6 +344,11 @@ fn an_agent_reloads_the_app_through_the_run_that_started_it() {
     std::fs::write(&source, edited).unwrap();
     let (saved, saved_seen) = until_reload();
     assert_eq!(saved["outcome"], restarted, "{saved}");
+    assert_eq!(
+        saved["reason"],
+        serde_json::json!({ "kind": "edited", "file": "src/main.rs" }),
+        "a save is reported by the file it changed, relative to the run: {saved}"
+    );
     assert!(stopped(&saved_seen), "the save's build replaced the app");
     // The restarted app's lines may come before the reload's report: the ones the report's
     // events hold are read first.

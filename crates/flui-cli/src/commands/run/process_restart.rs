@@ -19,8 +19,8 @@ use flui_protocol::reload::{ReloadTier, Reloaded};
 use super::launch::{self, BuiltExecutable};
 use super::staged::{StagedExecutable, Staging};
 use super::{
-    AppChild, DesktopBuild, ReloadStrategy, announce_started, env, reap_exited, spawn_child,
-    stop_and_report, timed_build, with_asset_root, with_build, with_registration,
+    AppChild, DesktopBuild, Reload, ReloadStrategy, announce_started, env, reap_exited,
+    spawn_child, stop_and_report, timed_build, with_asset_root, with_build, with_registration,
 };
 use crate::agent::Session;
 use crate::agent::build_report::BuildReporter;
@@ -65,13 +65,13 @@ impl ReloadStrategy for ProcessRestart {
         ]
     }
 
-    fn build_and_spawn(&mut self, child: &mut Option<AppChild>) -> CliResult<Reloaded> {
+    fn build_and_spawn(&mut self, child: &mut Option<AppChild>) -> CliResult<Reload> {
         match self.build() {
             Ok(built) => {
                 self.spawn(&built, child)?;
-                Ok(Reloaded::applied(ReloadTier::ProcessRestart))
+                Ok(Reload::from(Reloaded::applied(ReloadTier::ProcessRestart)))
             }
-            Err(errors) => Ok(Reloaded::Failed(errors)),
+            Err(errors) => Ok(Reload::from(Reloaded::Failed(errors))),
         }
     }
 
@@ -86,18 +86,14 @@ impl ReloadStrategy for ProcessRestart {
     /// runs, then where it failed. A build that succeeded is reported too
     /// before the app is replaced, so a report still on its way lands on a
     /// state that shows nothing, whichever app it reaches.
-    fn on_change(
-        &mut self,
-        _paths: &[PathBuf],
-        child: &mut Option<AppChild>,
-    ) -> CliResult<Reloaded> {
+    fn on_change(&mut self, _paths: &[PathBuf], child: &mut Option<AppChild>) -> CliResult<Reload> {
         ui::step("Rebuilding...")?;
         self.replace(child, false)
     }
 
     /// `R`: build beside the running app, and replace it with the build, changed or not, once it
     /// succeeded; a build error leaves the app running.
-    fn restart(&mut self, child: &mut Option<AppChild>) -> CliResult<Reloaded> {
+    fn restart(&mut self, child: &mut Option<AppChild>) -> CliResult<Reload> {
         self.replace(child, true)
     }
 
@@ -109,7 +105,7 @@ impl ReloadStrategy for ProcessRestart {
 impl ProcessRestart {
     /// Builds beside the running app and replaces it with a build that succeeded: with any
     /// such build when `always`, otherwise only with one of other content than the app runs.
-    fn replace(&mut self, child: &mut Option<AppChild>, always: bool) -> CliResult<Reloaded> {
+    fn replace(&mut self, child: &mut Option<AppChild>, always: bool) -> CliResult<Reload> {
         self.show(BuildState::Building);
         let built = self.build();
         // The app was not polled while the build ran.
@@ -119,11 +115,11 @@ impl ProcessRestart {
                 self.show(BuildState::Succeeded);
                 if !always && self.runs(&built, child.as_ref()) {
                     ui::info("The application already runs this build")?;
-                    return Ok(Reloaded::Unchanged);
+                    return Ok(Reload::from(Reloaded::Unchanged));
                 }
                 stop_and_report(child);
                 self.spawn(&built, child)?;
-                return Ok(Reloaded::applied(ReloadTier::ProcessRestart));
+                return Ok(Reload::from(Reloaded::applied(ReloadTier::ProcessRestart)));
             }
             Err(errors) => errors,
         };
@@ -136,7 +132,7 @@ impl ProcessRestart {
         } else {
             ui::warning("Build failed. Watching for changes... (fix errors and save to retry)")?;
         }
-        Ok(Reloaded::Failed(errors))
+        Ok(Reload::from(Reloaded::Failed(errors)))
     }
 
     /// Whether `child` runs the content `built` staged: the same bytes, whichever build wrote them.

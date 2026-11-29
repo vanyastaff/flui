@@ -597,3 +597,45 @@ fn a_hello_names_its_role_only_when_it_observes() {
         "a role the app does not know is refused, never read as another"
     );
 }
+
+/// A reload's report spells its reason by `kind`, leaves out a reason it has none of and reads a
+/// report without one, and reads a reason a newer schema added as `Unknown`, keeping the rest of
+/// the report.
+#[test]
+fn a_reload_report_spells_its_reason_and_reads_a_newer_one() {
+    use flui_protocol::reload::{ReloadReason, ReloadReport, ReloadTier, Reloaded};
+
+    let report = round_trips::<ReloadReport>(json!({
+        "outcome": { "applied": { "tier": "restart" } },
+        "elapsed_ms": 900,
+        "reason": { "kind": "shape", "file": "logic/src/lib.rs", "item": "struct Counter" }
+    }));
+    assert_eq!(
+        report,
+        ReloadReport::new(Reloaded::applied(ReloadTier::Restart), 900).reason(
+            ReloadReason::Shape {
+                file: "logic/src/lib.rs".to_owned(),
+                item: "struct Counter".to_owned(),
+            }
+        )
+    );
+    let older = round_trips::<ReloadReport>(json!({ "outcome": "unchanged", "elapsed_ms": 3 }));
+    assert_eq!(older.reason, None, "a tool older than 0.35 gives none");
+    let newer: ReloadReport = serde_json::from_value(json!({
+        "outcome": "unchanged",
+        "elapsed_ms": 3,
+        "reason": { "kind": "a_later_reason", "file": "x" }
+    }))
+    .expect("a newer reason reads");
+    assert_eq!(newer.reason, Some(ReloadReason::Unknown));
+    assert_eq!(newer.outcome, Reloaded::Unchanged);
+    for (reason, kind) in [
+        (ReloadReason::NotRunning, "not_running"),
+        (ReloadReason::Requested, "requested"),
+    ] {
+        assert_eq!(
+            serde_json::to_value(&reason).expect("a reason serializes"),
+            json!({ "kind": kind })
+        );
+    }
+}
