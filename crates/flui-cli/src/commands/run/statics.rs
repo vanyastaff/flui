@@ -4,7 +4,10 @@
 //! What is found is what the source spells: each `static` item, and each `static` a
 //! `thread_local!` or `lazy_static!` declares. A static another macro expands to (one of the
 //! crate's own `macro_rules!`, `cfg_if!`) is not seen, and neither is an `extern` block's, which
-//! names a static the image does not own.
+//! names a static the image does not own, nor one in a nested group of a `thread_local!` body.
+//! The sources are read as files, not as the build compiles them: a static under `#[cfg(test)]`
+//! or in a file no `mod` reaches is named too, and a static moved to another file is named again
+//! there.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
