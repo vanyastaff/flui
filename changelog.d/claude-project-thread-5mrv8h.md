@@ -89,6 +89,14 @@
   `Constrain::loose(size)`, `Constrain::new(constraints)`), even past the window's.
 - `HeadlessWindow::with_scale_factor` opens a headless window at a scale factor, its surface at
   the logical size at that scale.
+- `flui_testing::scenarios!` (`flui::testing::scenarios!`; ADR-0400 §1) lists a crate's scenarios
+  for every target once: `scenarios! { root: counter, window: WindowSpec::phone(), [increments,
+  …] }`, each scenario a `fn name<C: Connection>(t: &mut Tester<C>)`. It writes a headless
+  `#[test]` of each, `headless::<scenario>`, over `Tester::mount_in(counter(),
+  TestWindow::new(window))` with the attributes written before the name, and `pub fn each<C:
+  Connection>`, which visits the scenarios by name, in order, over any connection.
+  `flui_testing::scenario::Connection` re-exports the protocol's `Connection`, so a facade user
+  can write the bound.
 
 ### Changed
 
