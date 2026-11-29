@@ -26,7 +26,11 @@ for the next step; and `Tester::mount_unobserved` mounts with no agent, for a pe
 that ends holding a key or a pointer, since no lease keeps it. `Tester::mount_in` takes a
 `TestWindow` built to a `scenario::WindowSpec` (size, scale, platform convention, safe area;
 `WindowSpec::phone()` and `desktop()` are documented screens), and a view laid out under other
-constraints than the window's is written inside a `flui::testing::fixture::Constrain`. The
+constraints than the window's is written inside a `flui::testing::fixture::Constrain`. A
+scenario meant for every target is a function generic over `scenario::Connection`, and
+`flui::testing::scenarios! { root: counter, window: WindowSpec::phone(), [increments] }` lists
+such scenarios once: a headless `#[test]` of each, named after it, and an `each` that visits them
+over another connection. The
 `flui::testing::{Tester, find}` at the module's root are the tester this replaces, deprecated
 until their users move ([gaps](gaps.md#accepted-adr-sections-not-built-yet)).
 `flui::testing::rendering::{RenderTester,
