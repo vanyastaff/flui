@@ -201,7 +201,9 @@ This settles ADR-0080's open item:
 
 - roles folded to the subset UI Automation can express;
 - OS chrome (window frame, title bar, system menu buttons) removed;
-- native fields (`native_role`, `automation_id`, `class_name`) dropped;
+- native fields (`native_role`, `automation_id`, `class_name`) dropped, and with them what one
+  backend reports and another cannot: rectangles, focus, actions, a heading's level, and a
+  selection on a role UI Automation does not offer as `SelectionItem`;
 - handles renumbered in traversal order, one node per line, deterministic.
 
 For the same application state, the projection of the UIA backend's tree and the projection of
@@ -219,7 +221,8 @@ recorded by one is a valid golden file for the other.
 
 ### Versioning
 
-The schema carries its own version, `flui_protocol::version::PROTOCOL_VERSION` (`0.4`), serialized
+The schema carries its own version, `flui_protocol::version::PROTOCOL_VERSION` (the one place
+its number is written), serialized
 as the `protocol` field of a `Tree`. Each version's JSON schema is a golden file
 (`crates/flui-protocol/tests/schema/protocol-<version>.json`), and a test refuses a schema that
 differs from its version's file. Any change to the schema bumps `minor` and adds a golden

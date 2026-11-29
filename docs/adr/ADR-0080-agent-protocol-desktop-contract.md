@@ -64,9 +64,12 @@ takes two such locations as `from` and `to`.
 `role` is an AccessKit role name in snake case (`button`, `check_box`, `text_input`,
 `list_item`, `window`, ...; `unknown` when the vocabulary has no name), with the OS's own
 name in `native_role`. `actions` lists the tools the element supports (`invoke`,
-`toggle`, `set_value`, `select`, `focus`, `expand`, `collapse`, `scroll_into_view`),
-spelled as the tools are named. State is flat and left out at its default: `disabled`,
-`focused`, `focusable`, `checked` (`true` / `false` / `"mixed"`), `expanded`, `selected`.
+`toggle`, `set_value`, `select`, `focus`, `expand`, `collapse`, `scroll_into_view`,
+`show_context_menu`), spelled as the tools are named; `show_context_menu` is an action of the
+app's own agent alone, since UI Automation offers no pattern that says an element has one. State
+is flat and left out at its default: `disabled`, `focused`, `focusable`, `checked` (`true` /
+`false` / `"mixed"`), `expanded`, `selected` (on any element with a selected state, where the
+backend's API reads one), and a heading's `level` (1 for the topmost).
 A node may carry a `description`, UI Automation's `FullDescription`: supplementary text, and the
 text of an element whose role may not be named (a paragraph). Native identifiers stay
 (`automation_id`, `class_name`): they are how applications are
