@@ -17,6 +17,11 @@
   build owner the image of its version, which tells its code from an earlier image's by the
   address ranges the platform mapped. Linux reads those ranges; on another host an image is
   refused with `LoadError::Unmapped`, which the hook logs.
+- **`flui-app`**, **`flui-macros`**: under `cfg(flui_dev_reload)`, on Linux, macOS and Windows,
+  `#[flui::main]` writes the two symbols `ImageReloadHook` resolves in an application's image:
+  `flui_image_entry`, which runs the function for a restart, and `flui_image_adopters`, the
+  image's adopter table (`flui_app::__entry::image_exports!`, ADR-0394 §1). A release build
+  writes neither.
 
 - **`flui-cli`**: `flui run` warns once for each `static` item, and each `static` a
   `thread_local!` or `lazy_static!` declares, in the worker crate of a hot-reload project: each

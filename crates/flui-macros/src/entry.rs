@@ -68,6 +68,11 @@ pub(crate) fn expand(args: TokenStream, item: TokenStream) -> syn::Result<TokenS
         // target, so a signature Android would refuse fails on the desktop too.
         const _: fn() = || #app::__entry::check(#name);
 
+        // The image's entry and adopter table, which a development loader
+        // resolves by name; a build without the reload cfg writes neither
+        // (ADR-0394 §2).
+        #app::__entry::image_exports!(#name);
+
         /// The entry Android's `NativeActivity` calls once it has loaded this
         /// crate as a `cdylib`: it hands the run the system's `AndroidApp`.
         #[cfg(target_os = "android")]

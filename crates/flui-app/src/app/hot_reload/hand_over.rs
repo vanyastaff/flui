@@ -53,6 +53,11 @@ pub(crate) fn is_open() -> bool {
     with_hand_over(|hand_over| !matches!(hand_over, EntrySlot::Closed)).unwrap_or(false)
 }
 
+/// Whether the open hand-over refused the application its entry handed it.
+pub(crate) fn is_refused() -> bool {
+    with_hand_over(|hand_over| matches!(hand_over, EntrySlot::Refused(_))).unwrap_or(false)
+}
+
 /// Hand `run` over to the open hand-over, as `run` does inside a restart.
 ///
 /// # Errors
