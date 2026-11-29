@@ -1029,11 +1029,87 @@ fn a_failed_install_into_the_kept_window_fails_the_restart() {
     run.join().expect("the run ends");
 }
 
+/// What `#[flui::main]` writes for this test binary's image (ADR-0394 §2):
+/// its entry runs [`image_entry`], whose root counts its states in
+/// [`IMAGE_LIVES`].
+mod image {
+    use std::sync::{Arc, LazyLock};
+
+    use flui_app::{Application, LaunchError};
+
+    use super::{Lives, note};
+
+    pub(super) static IMAGE_LIVES: LazyLock<Arc<Lives>> = LazyLock::new(Lives::new);
+
+    pub(super) fn image_entry() -> Result<(), LaunchError> {
+        Application::new().run(note(&IMAGE_LIVES))
+    }
+
+    flui_app::__entry::image_exports!(image_entry);
+}
+
+/// §4 step 2 through an image: the restart runs the entry the image exports,
+/// and the application that entry's `run` hands over is composed.
+fn a_restart_runs_the_entry_the_image_exports() {
+    let hook = ScriptedReload::new();
+    hook.entry(image::flui_image_entry);
+    let run = running(&hook, note(&Lives::new()));
+    let before = image::IMAGE_LIVES.created();
+    hook.load(version(2, 2));
+    turns(&run);
+    assert_eq!(hook.take_outcomes(), [restarted(version(2, 2))]);
+    assert_eq!(
+        image::IMAGE_LIVES.created(),
+        before + 1,
+        "the exported entry's root is composed"
+    );
+    run.join().expect("the run ends");
+}
+
+/// ADR-0394 §1: the image's entry called with no hand-over open runs nothing,
+/// where the entry's `run` would start a second loop.
+fn an_images_entry_outside_a_hand_over_runs_nothing() {
+    let before = image::IMAGE_LIVES.created();
+    image::flui_image_entry();
+    assert_eq!(
+        image::IMAGE_LIVES.created(),
+        before,
+        "no application started"
+    );
+}
+/// ADR-0394 §2: the adopter table the image exports is this image's own, so
+/// it holds an adopter for a view type the image's code declares.
+fn the_image_exports_its_own_adopter_table() {
+    let table = flui_view::dev_reload::AdopterTable::new(image::flui_image_adopters());
+    assert!(
+        table
+            .adopter(std::any::type_name::<flui_widgets::SizedBox>())
+            .is_some(),
+        "a view the image declares has its adopter"
+    );
+    assert!(
+        table.adopter(std::any::type_name::<Note>()).is_none(),
+        "a view implemented by hand writes no entry"
+    );
+}
+
 #[test]
 fn runner_restart() {
     crate::run_table(
         "runner_restart",
         &[
+            (
+                "a_restart_runs_the_entry_the_image_exports",
+                a_restart_runs_the_entry_the_image_exports,
+            ),
+            (
+                "the_image_exports_its_own_adopter_table",
+                the_image_exports_its_own_adopter_table,
+            ),
+            (
+                "an_images_entry_outside_a_hand_over_runs_nothing",
+                an_images_entry_outside_a_hand_over_runs_nothing,
+            ),
             (
                 "a_failed_install_into_the_kept_window_fails_the_restart",
                 a_failed_install_into_the_kept_window_fails_the_restart,
