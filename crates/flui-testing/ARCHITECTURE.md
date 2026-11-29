@@ -16,7 +16,8 @@ Its frame driver is `HeadlessHost`, which pumps a
   run completion across refusal and corrected adoption (ADR-0191).
 
 - **Application motion preference uses the runtime's publication path.**
-  `HeadlessHost::set_motion_override` and the widget harness's matching method
+  `HeadlessHost::set_motion_override`, the widget harness's matching method and
+  the scenario tester's `TestPlatform::set_motion`
   call `UiRuntime::set_motion_override` inside the owner entry. The runtime
   updates presentation clocks and inherited data; the harness owns no second
   policy resolver. Material's `press_highlight_lasts_its_delay_under_reduced_motion`
@@ -321,6 +322,22 @@ Its frame driver is `HeadlessHost`, which pumps a
   (`a_panic_in_the_replacing_frame_is_the_failure_and_poisons_the_tester`).
   The end takes the view out of the slot after the unmount and before it
   reads the ledger (`the_end_lets_go_of_the_view_it_could_replace`).
+- **What the platform reports is written through the host's entries.**
+  `Tester::platform` (`src/scenario/platform.rs`, on both depths; a device's
+  operating system owns these values) lends a `TestPlatform` whose writes,
+  each a step of the journal, call `HeadlessHost::set_system_preferences`,
+  `set_motion_override`, `set_window_focused` and `set_window_visible`, the
+  host's own entries for those reports: the tester resolves no preference
+  and keeps no copy of the window's state. A write runs no frame; the
+  runtime hears it at once, so a lifecycle listener runs inside the write,
+  and the next pump builds what it changed
+  (`a_reported_system_preference_reaches_a_reader_at_the_next_pump`,
+  `an_applied_motion_policy_reaches_a_reader_at_the_next_pump`,
+  `reported_focus_and_visibility_reach_a_lifecycle_listener`). After the end
+  a write fails as every step does
+  (`a_platform_write_after_the_end_fails_and_names_the_step`). Closing the
+  window is not one of them: it retires the runtime the tester runs
+  ([gaps](../../docs/gaps.md#accepted-adr-sections-not-built-yet)).
 - **`measure`'s window holds no allocation of the tester's.** What it counts
   of the heap is the application's (ADR-0396 §1): a journal step is kept as
   its number, verb and caller in storage sized for the steps the journal

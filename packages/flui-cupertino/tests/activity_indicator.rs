@@ -132,7 +132,8 @@ pub fn unmount_releases_the_controller() {
     assert_eq!(vsync.len(), 0);
 }
 
-/// Stays on the widget harness: the tester has no write of the motion preference.
+/// Stays on the widget harness: the tester has no frame registry of the test's own, and no read
+/// of whether a registry is empty.
 pub fn reduced_motion_keeps_visible_loading_without_continuation() {
     use flui_sdk::animation::MotionOverride;
     use flui_sdk::widgets::SizedBox;

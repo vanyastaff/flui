@@ -1,6 +1,6 @@
 # testing-platform: задачи
 
-- **Статус:** утверждено владельцем 2026-11-24. Сделано: ADR-0400, эта спека, TP1, TP2; TP3 — ядро (на `main`, #3189), шаблоны `flui-cli` и часть перехода (`facade_smoke`, `dialogs`, `self_rescheduling_local_post_frame`, книга, `agent_workflow` без чтений дерева рендера); TP4 — первый срез (`Frame` и типизированные чтения, `Gesture` и `perform`, `Headless<Unobserved>` и `measure`, понижение плана в строки `HostInput` и `perform` у `Unobserved`, `WindowSpec` и `fixture::Constrain`, `scenarios!` с `each`, `Tester::replace_root`, пометка устаревшими четырёх методов `LaidOut`, у которых замена построена; на них перешли модуль `render_tree` в `agent_workflow` и фикстура `facade_extensions`, кроме одного теста) и пилот на `flui-cupertino` (45 из 60 тестов; 15 и цель `perf` ждут чтений, которых у тестера нет; E1 — 1,02×; E2, E3 и E7 сняты). Следующая: остаток TP4 (пометка остальных старых форм по мере постройки их замены, чтения, которых не хватило пилоту: предпочтения, собственный реестр кадров теста, уровень заголовка, `selected` и контекстное меню у `Node`, число элементов), затем остаток перехода TP3 (`perf.rs` двух крейтов, `acceptance_app/testing.rs`, `tests/tester.rs`).
+- **Статус:** утверждено владельцем 2026-11-24. Сделано: ADR-0400, эта спека, TP1, TP2; TP3 — ядро (на `main`, #3189), шаблоны `flui-cli` и часть перехода (`facade_smoke`, `dialogs`, `self_rescheduling_local_post_frame`, книга, `agent_workflow` без чтений дерева рендера); TP4 — первый срез (`Frame` и типизированные чтения, `Gesture` и `perform`, `Headless<Unobserved>` и `measure`, понижение плана в строки `HostInput` и `perform` у `Unobserved`, `WindowSpec` и `fixture::Constrain`, `scenarios!` с `each`, `Tester::replace_root`, `Tester::platform`, пометка устаревшими четырёх методов `LaidOut`, у которых замена построена; на них перешли модуль `render_tree` в `agent_workflow` и фикстура `facade_extensions`, кроме одного теста) и пилот на `flui-cupertino` (47 из 60 тестов; 13 и цель `perf` ждут чтений, которых у тестера нет; E1 — 1,02×; E2, E3 и E7 сняты). Следующая: остаток TP4 (пометка остальных старых форм по мере постройки их замены, чтения, которых не хватило пилоту: собственный реестр кадров теста, уровень заголовка, `selected` и контекстное меню у `Node`, число элементов), затем остаток перехода TP3 (`perf.rs` двух крейтов, `acceptance_app/testing.rs`, `tests/tester.rs`).
 - **Дизайн:** [design.md](design.md); требования: [requirements.md](requirements.md); решение:
   [ADR-0400](../../../adr/ADR-0400-a-test-is-one-tester-over-a-connection-and-every-claim-has-one-instrument.md)
 - **База:** `main` @ `aa45aa8`. Числа сняты поиском по именам; перед правкой сверить.
@@ -249,7 +249,7 @@
   `perf.rs` у `flui-widgets` и
   `flui-material`, тест `presentation_lifecycle_subscription_runs_through_the_facade` фикстуры
   `tests/fixtures/facade_extensions.rs` и фикстура `tests/fixtures/acceptance_app/testing.rs` (им
-  нужны управление окном, перезапуск приложения, чтение дерева виджетов и ввод через метод ввода,
+  нужны закрытие окна, перезапуск приложения, чтение дерева виджетов и ввод через метод ввода,
   которых у `scenario` нет) и собственный набор старого `Tester`
   `crates/flui-testing/tests/tester.rs` (уходит вместе с ним).
   `rg '\.to_(exist|be_|have_)' --glob '!crates/flui-driver/**' crates packages src tests book`
@@ -275,7 +275,7 @@
   окном сбора `flui_perf_collected_window`);
   `input::plan` понижается в строки `HostInput`, которые воспроизводит таблица соответствия
   (ADR-0400 §2), одной функцией для них, инъекции и пути ОС;
-  `scenarios!` с `each`; `Tester::replace_root` у `Headless`; старые формы с построенной заменой
+  `scenarios!` с `each`; `Tester::replace_root` и `Tester::platform` у `Headless`; старые формы с построенной заменой
   помечены устаревшими, пункт ADR-0400 в `docs/gaps.md` называет их; тесты `flui-cupertino`
   (11 файлов и его цель `perf`) переходят там, где у тестера есть нужное чтение, остальные
   называют чтение, которого ждут.
@@ -287,7 +287,7 @@
   `freeze_at` на `ActivityIndicator` даёт снимок, повторяющийся байт в байт; compile-fail на
   `Frame` при обобщённом `C: Connection` и на `settle` у не-`VirtualClock`.
 - **Состояние:** сделаны первый срез и пилот на `flui-cupertino`; счётчик по крейту из
-  проверки — 39, а не 0: остаток ждёт чтений, которых у тестера нет (ниже). Построено: модуль
+  проверки — 36, а не 0: остаток ждёт чтений, которых у тестера нет (ниже). Построено: модуль
   `flui_testing::frame` (`Tester::frame` у
   `Tester<Headless<_>>`, `Frame` с чтениями всего кадра `only`, `render_all`, `layers`,
   `draw_list`, `report` и чтениями у элемента `geometry`, `read`, `draw_commands` у `Observed`;
@@ -316,6 +316,14 @@
   или когда наступит повтор пропущенного), который сохраняет `Frame::report`; вид того же типа и
   ключа обновляется на месте с состоянием, другой заменяет дерево; конец отпускает вид слота до
   чтения `DropLedger`.
+  `Tester::platform` у `Tester<Headless<_>>` (модуль `scenario::platform`; как
+  `tester.platformDispatcher` с его `*TestValue` и `tester.view` Flutter 3.50.1) даёт
+  `TestPlatform` с `set_system_preferences`, `set_motion` (`MotionOverride` приложения),
+  `set_window_focused` и `set_window_visible`: каждая запись — шаг журнала, идёт через собственный
+  вход `HeadlessHost` для этого сообщения и не запускает кадр; среда выполнения слышит её сразу
+  (слушатель жизненного цикла срабатывает внутри записи), а то, что она меняет в дереве, строит
+  следующий `pump`. Запись после конца падает, как любой шаг. Закрытия окна среди них нет: оно
+  выводит из работы среду выполнения тестера.
   Помечены `#[deprecated]` формы, у которых замена на `main`: `LaidOut::find_by_render_type`,
   `try_find_by_render_type` и `find_all_by_render_type` (`Tester::frame` с `Frame::only`,
   `render_all`, `geometry`) и `LaidOut::pump_report` (`Frame::report` после `Tester::pump`,
@@ -327,7 +335,7 @@
   `runtime_driver` и `harness_report` в `scenario_frame` `flui-testing`, `not_shown_retry`
   `flui-runtime`. Остальные формы списка не помечены, потому что их замены нет: `lay_out` и
   `LaidOut` (у тестера нет чтений числа элементов, зависимых от унаследованного,
-  reassemble, предпочтений, масштаба, менеджера фокуса, реестра кадров), `Harness` и
+  reassemble, масштаба, менеджера фокуса, реестра кадров), `Harness` и
   `harness::mount*` (нет
   чтения дерева виджетов), `dispatch_pointer_*` и `PointerScript` (их пользователи ведут
   `LaidOut`, `Harness` или сам хост), `A11yQuery` (нет чтения опубликованного дерева AccessKit),
@@ -336,18 +344,22 @@
   `docs/gaps.md`.
   Перешли: модуль `render_tree` в `tests/agent_workflow.rs`, `tests/fixtures/facade_extensions.rs`
   (рисование, долгое нажатие с удержанием, перетаскивание), кроме теста
-  `presentation_lifecycle_subscription_runs_through_the_facade` (управление окном).
+  `presentation_lifecycle_subscription_runs_through_the_facade` (закрытие окна).
   `tests/fixtures/acceptance_app/testing.rs` не перешёл: ему нужны перезапуск, управление окном,
   `inspect_widgets` и ввод через метод ввода. `settle` и `freeze_at` у `Unobserved` ждут по
   собственному списку причин хоста, как и его конец.
-  Пилот на `flui-cupertino`: из 60 тестов крейта, которые монтировали харнесс виджетов, 45
-  перешли, 15 остались, и у каждого документация или причина `#[expect]` называет чтение,
+  Пилот на `flui-cupertino`: из 60 тестов крейта, которые монтировали харнесс виджетов, 47
+  перешли, 13 остались, и у каждого документация или причина `#[expect]` называет чтение,
   которого у тестера нет: собственный реестр кадров теста, на который тест переносит контроллер,
-  тикает его сам или читает, пуст ли он (5: три теста `CupertinoActivityIndicator` и два
-  переноса затухания `CupertinoButton`), запись системных предпочтений или предпочтения движения
-  (3), у `Node` нет уровня заголовка, `selected` вне элемента выбора и действия контекстного меню
-  (5), удержанный контакт, при котором тест читает затухание кнопки (1: `Gesture` кончается
-  отпущенным касанием), нет чтения, держит ли реестр `Vsync` контроллер (1). Восемь из 45 —
+  тикает его сам или читает, пуст ли он (6: четыре теста `CupertinoActivityIndicator`, среди них
+  `reduced_motion_keeps_visible_loading_without_continuation`, которому запись движения уже есть,
+  а чтения, пуст ли реестр после размонтирования, нет, и два переноса затухания
+  `CupertinoButton`), у `Node` нет уровня заголовка, `selected` вне элемента выбора и действия
+  контекстного меню (5), удержанный контакт, при котором тест читает затухание кнопки (1:
+  `Gesture` кончается отпущенным касанием), нет чтения, держит ли реестр `Vsync` контроллер (1).
+  Два теста акцента `theme.rs` (`an_unset_primary_follows_the_system_accent` и
+  `a_forced_brightness_or_a_light_accent_keeps_the_theme_legible`) пишут предпочтения через
+  `Tester::platform` на `Unobserved`. Восемь из 47 —
   тесты замены корня (`pump_widget`): шесть без своего реестра кадров, живая смена уровня в
   `an_elevated_level_picks_the_elevated_variants` и
   `animating_starts_and_stops_a_mounted_indicator`, у которого бегущий контроллер реестра читает
@@ -475,6 +487,20 @@
   такой же поломкой `pump_widget`); конец без отпуска вида слота — падает
   `the_end_lets_go_of_the_view_it_could_replace`; кадр замены не в `Frame::report` — падает
   `an_unobserved_tester_replaces_its_root`.
+- **Доказательства записи платформы:** модуль `tester_scenario` в `tests/main.rs` `flui-testing`:
+  `a_reported_system_preference_reaches_a_reader_at_the_next_pump` (на `Unobserved`),
+  `an_applied_motion_policy_reaches_a_reader_at_the_next_pump`,
+  `reported_focus_and_visibility_reach_a_lifecycle_listener` (обе глубины),
+  `a_platform_write_after_the_end_fails_and_names_the_step` (таблица на четыре записи); doc-тест
+  `TestPlatform`. Ручные поломки (запись не доходит до хоста): `set_system_preferences` —
+  падают тесты предпочтения и движения и оба перешедших теста акцента `flui-cupertino`;
+  `set_motion` — тест движения; `set_window_focused` и `set_window_visible` — тест жизненного
+  цикла. Счётчик использований из правил по `packages/flui-cupertino`: 39 → 36 (`theme.rs`
+  больше не зовёт `lay_out`). Прогоны (`cargo test --locked`): `-p flui-testing --lib --tests`
+  23, 297 и 1 (`scenario_ui`); `-p flui-cupertino --tests` — `cupertino_it` 6, `perf` 3; clippy
+  `--all-targets -D warnings` чист у `flui-testing` и `flui-cupertino`; `cargo doc --no-deps -p
+  flui-testing` с `-D warnings` чист; `cargo check -p flui --all-targets --features
+  testing,material` чист.
 - **Доказательства E2 и E3:** одноразовые модули `e2_probe` и `e3_probe` в
   `crates/flui-widgets/tests/perf.rs`, коммит `5a3adc421` ветки
   `claude/project-thread-5mrv8h-experiments-wip`; следующий коммит их удалил. Прогон:

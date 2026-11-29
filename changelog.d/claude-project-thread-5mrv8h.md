@@ -108,6 +108,14 @@
   does: a view of the mounted type and key updates in place and keeps its state, any other
   replaces the tree and disposes the old state. A scenario over a generic `Connection` cannot
   call it, as a device cannot replace a running application's root.
+- `Tester::platform` (`flui-testing`, `flui::testing::scenario`; ADR-0400 §4) on a
+  `Tester<Headless<_>>`, with or without an agent, lends a `TestPlatform` that writes what the
+  window's platform reports, as Flutter's `tester.platformDispatcher` test values do:
+  `set_system_preferences`, `set_motion` (the application's `MotionOverride`),
+  `set_window_focused` and `set_window_visible`. Each write is a step of the tester's journal and
+  runs no frame: a lifecycle listener hears it at once, and the next `pump` builds what it
+  changed. A scenario over a generic `Connection` cannot call it, as a device's operating system
+  owns these values.
 
 ### Changed
 

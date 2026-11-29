@@ -363,6 +363,7 @@ impl<S> Tester<Headless<S>> {
     pub fn perform(&mut self, actions: &ActionSequence);             // panics; §2's rule for verbs
     pub fn try_perform(&mut self, actions: &ActionSequence) -> Result<(), TestError>;
     pub fn replace_root(&mut self, view: impl IntoView);             // presents the next frame
+    pub fn platform(&mut self) -> TestPlatform<'_, S>;              // what the platform reports
     pub fn clock(&self) -> &HostClock;
     pub fn work(&mut self) -> Work<'_>;        // hold and run background work
     pub fn double<D: TestDouble>(&self) -> &D::Double;
@@ -378,6 +379,12 @@ impl Frame<'_, Observed> {
     pub fn geometry<R: Any>(&mut self, at: &Find) -> Result<RenderGeometry, TestError>;
     pub fn read<R: Any, T>(&mut self, at: &Find, read: fn(&R) -> T) -> Result<T, TestError>;
     pub fn draw_commands(&mut self, at: &Find) -> Result<DrawList, TestError>;
+}
+impl<S> TestPlatform<'_, S> {                  // each a step; none runs a frame
+    pub fn set_system_preferences(&mut self, values: SystemPreferences) -> &mut Self;
+    pub fn set_motion(&mut self, motion: MotionOverride) -> &mut Self;
+    pub fn set_window_focused(&mut self, focused: bool) -> &mut Self;
+    pub fn set_window_visible(&mut self, visible: bool) -> &mut Self;
 }
 ```
 
@@ -407,6 +414,17 @@ object and publishes no semantics node, so no read finds it, and a replacement i
 rebuild; the end lets the view go before it reads the `DropLedger`. A panic in the frame unwinds
 as a `pump`'s does. A device has no such step, since nothing replaces a running application's
 root, so it is not a verb of `Tester<C>`.
+
+`platform` lends what the window's platform reports, for the test to write, as Flutter's
+`tester.platformDispatcher` test values and `tester.view` do: the system preferences, the
+application's motion policy over the platform's motion preference, and whether the window is
+focused and shown. Each write is a step, delivered through the host's own entry for that report
+(`HeadlessHost::set_system_preferences`, `set_motion_override`, `set_window_focused`,
+`set_window_visible`), so no preference is resolved twice; it runs no frame. The runtime hears it at
+once, as from a backend's callback, so a lifecycle listener runs inside the write, and the next
+`pump`, `pump_for` or `settle` builds what it changed. A device's operating system owns these
+values, so they are no verb of `Tester<C>`. Closing the window is not among them: the last
+window's close retires the runtime the tester runs, which the end of the test does.
 
 `Tester<Headless<S>>::perform` plans a sequence with `input::plan` and plays it on the window's own
 input path, lowered by the one function the agent's injection uses

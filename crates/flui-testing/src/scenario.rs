@@ -13,8 +13,9 @@
 //!   [`Tester::perform`] sends.
 //! - [`Headless`]: a view mounted in process on a [`VirtualClock`], with its agent
 //!   ([`Observed`]) or without ([`Unobserved`], for cost scenarios); its frame is read in process
-//!   through [`Tester::frame`] ([`crate::frame`]), and its root view replaced with
-//!   [`Tester::replace_root`].
+//!   through [`Tester::frame`] ([`crate::frame`]), its root view replaced with
+//!   [`Tester::replace_root`], and what its platform reports written through
+//!   [`Tester::platform`] ([`TestPlatform`]).
 //! - [`WindowSpec`]: the window a scenario fixes (size, scale, platform, safe area), which a
 //!   [`TestWindow`] is built to.
 //! - [`TestError`] and its [`Diagnosis`]; [`TestReport`], what a test's end found.
@@ -36,6 +37,7 @@ pub mod gesture;
 mod headless;
 mod in_process;
 pub mod matcher;
+mod platform;
 mod report;
 mod root;
 mod scenarios;
@@ -55,6 +57,7 @@ pub use flui_protocol::client::Connection;
 pub use gesture::Gesture;
 pub use headless::{FRAME, Headless, Observed, Unobserved};
 pub use matcher::Matcher;
+pub use platform::TestPlatform;
 pub use report::TestReport;
 pub use target::Target;
 pub use tester::{Checks, EXPECT_LIMIT, Settled, SettledAt, Tester};

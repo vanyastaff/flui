@@ -172,8 +172,9 @@ leg's start and keeps its run future pending. A saturated selected timeline also
 work and parks infinite work; that timeline cannot resume until the owner is rebound to a
 registry with time available.
 
-In headless tests, `HeadlessHost::set_motion_override` and `LaidOut::set_motion_override` use
-the runtime's application override path; pump a frame after changing it.
+In headless tests, the scenario tester's `t.platform().set_motion(…)` (as do
+`HeadlessHost::set_motion_override` and `LaidOut::set_motion_override`) uses the runtime's
+application override path; pump a frame after changing it.
 
 ## AnimationController
 
