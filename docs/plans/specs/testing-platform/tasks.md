@@ -275,12 +275,13 @@
   окном сбора `flui_perf_collected_window`);
   `input::plan` понижается в строки `HostInput`, которые воспроизводит таблица соответствия
   (ADR-0400 §2), одной функцией для них, инъекции и пути ОС;
-  `scenarios!` с `each`; старые формы из списка правил помечены устаревшими, пункт ADR-0400 в
-  `docs/gaps.md` называет их; весь `flui-cupertino` (11 файлов, 55 мест и его цель `perf`)
-  переходит.
+  `scenarios!` с `each`; старые формы с построенной заменой помечены устаревшими, пункт ADR-0400 в
+  `docs/gaps.md` называет их; тесты `flui-cupertino` (11 файлов и его цель `perf`) переходят
+  там, где у тестера есть нужное чтение, остальные называют чтение, которого ждут.
 - **Опыт:** E1, E2, E3, E7.
 - **Проверка:** nextest `flui-cupertino`; счётчик использований из правил по
-  `packages/flui-cupertino` = 0, и `rg -w HeadlessHost --glob '*.rs' packages/flui-cupertino` = 0;
+  `packages/flui-cupertino` только убывает и равен числу мест, ждущих названного чтения (0, когда
+  все чтения построены), и `rg -w HeadlessHost --glob '*.rs' packages/flui-cupertino` = 0;
   `FLUI_PERF_BASELINE=check` по правилу E2; `measure_unobserved_matches_pump_report`;
   `freeze_at` на `ActivityIndicator` даёт снимок, повторяющийся байт в байт; compile-fail на
   `Frame` при обобщённом `C: Connection` и на `settle` у не-`VirtualClock`.

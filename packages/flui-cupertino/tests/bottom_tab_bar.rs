@@ -25,10 +25,7 @@ fn bar_window() -> TestWindow {
 /// Every item's icon and label reach the submitted paint commands, independently
 /// of the render objects used to compose them. This is not a rasterization test.
 pub fn every_item_mounts_its_icon_and_label() {
-    let mut t = Tester::mount_unobserved(
-        MediaQuery::new(MediaQueryData::default(), CupertinoTabBar::new(two_items())),
-        bar_window(),
-    );
+    let mut t = Tester::mount_unobserved(CupertinoTabBar::new(two_items()), bar_window());
 
     let mut painted = Vec::new();
     for command in t.frame().draw_list() {

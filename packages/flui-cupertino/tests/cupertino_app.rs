@@ -253,10 +253,7 @@ pub fn a_nested_media_query_resolves_the_app_theme_below_it() {
         )
         .boxed(),
     ]);
-    let t = Tester::mount_unobserved(
-        MediaQuery::new(MediaQueryData::default(), CupertinoApp::new(home)),
-        TestWindow::default(),
-    );
+    let t = Tester::mount_unobserved(CupertinoApp::new(home), TestWindow::default());
     let outer = observed(&outer_seen);
     assert_eq!(
         (outer.brightness, outer.published_primary, outer.text_color),

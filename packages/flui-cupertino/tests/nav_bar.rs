@@ -30,21 +30,15 @@ fn bar_window(height: u32) -> TestWindow {
 /// none of the three set (whose own outer `SizedBox` already contributes one
 /// `RenderConstrainedBox`, so an absolute count would be misleading).
 pub fn leading_middle_and_trailing_all_mount() {
-    let mut empty = Tester::mount_unobserved(
-        MediaQuery::new(MediaQueryData::default(), CupertinoNavigationBar::new()),
-        bar_window(44),
-    );
+    let mut empty = Tester::mount_unobserved(CupertinoNavigationBar::new(), bar_window(44));
     let empty_constrained_box_count = empty.frame().render_all::<RenderConstrainedBox>().len();
     empty.finish();
 
     let mut t = Tester::mount_unobserved(
-        MediaQuery::new(
-            MediaQueryData::default(),
-            CupertinoNavigationBar::new()
-                .leading(SizedBox::new(20.0, 20.0))
-                .middle(Text::new("Settings"))
-                .trailing(SizedBox::new(20.0, 20.0)),
-        ),
+        CupertinoNavigationBar::new()
+            .leading(SizedBox::new(20.0, 20.0))
+            .middle(Text::new("Settings"))
+            .trailing(SizedBox::new(20.0, 20.0)),
         bar_window(44),
     );
     let mut frame = t.frame();

@@ -80,10 +80,7 @@ pub fn an_inactive_tabs_state_survives_switching_away_and_back() {
             }
         });
 
-    let mut t = Tester::mount_unobserved(
-        MediaQuery::new(MediaQueryData::default(), scaffold),
-        scaffold_window(),
-    );
+    let mut t = Tester::mount_unobserved(scaffold, scaffold_window());
     t.pump();
     assert_eq!(
         created.get(),
@@ -118,10 +115,7 @@ pub fn tapping_a_tab_item_switches_the_active_tab() {
         }
     });
 
-    let mut t = Tester::mount_in(
-        MediaQuery::new(MediaQueryData::default(), scaffold),
-        scaffold_window(),
-    );
+    let mut t = Tester::mount_in(scaffold, scaffold_window());
     assert_eq!(controller.index(), 0);
 
     t.tap(&find::text("Settings"));
@@ -144,7 +138,7 @@ pub fn out_of_range_controller_selection_reports_error_and_recovers() {
     let mut t = Tester::mount_in(
         // Keep the root's render object mounted while the scaffold replaces
         // its own subtree with ErrorView, then builds valid tabs again.
-        SizedBox::new(400.0, 800.0).child(MediaQuery::new(MediaQueryData::default(), scaffold)),
+        SizedBox::new(400.0, 800.0).child(scaffold),
         scaffold_window(),
     );
     assert_eq!(t.frame().render_all::<RenderErrorBox>(), []);
@@ -216,10 +210,7 @@ pub fn controller_mutation_during_build_is_refused() {
         SizedBox::new(10.0, 10.0).into_view().boxed()
     });
 
-    let mut t = Tester::mount_unobserved(
-        MediaQuery::new(MediaQueryData::default(), scaffold),
-        scaffold_window(),
-    );
+    let mut t = Tester::mount_unobserved(scaffold, scaffold_window());
     t.pump();
 
     let refused = flui_sdk::foundation::MutatedDuringBuild {
