@@ -37,7 +37,8 @@ use super::lifecycle::{
 };
 use super::runner::{FontRegistrationError, InstalledHost};
 pub(crate) use application_scope::ApplicationScope;
-#[cfg(test)]
+// Read by the owner-dispatch tests, which are not built for Android or the web.
+#[cfg(all(test, not(target_os = "android"), not(target_arch = "wasm32")))]
 pub(super) use fallback_rescan::Request as FallbackRequest;
 use fallback_rescan::{AskHost, FallbackRescan, Request};
 #[cfg(not(target_arch = "wasm32"))]
