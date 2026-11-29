@@ -192,44 +192,7 @@ impl SourcePathRemap {
     /// What cargo is given so that the flags join the author's rustflags from
     /// `source` (see [`RustflagsSource::of_build`]).
     pub(crate) fn onto(&self, source: &RustflagsSource) -> CargoRustflags {
-        let flags = self.flags();
-        if flags.is_empty() {
-            return CargoRustflags::default();
-        }
-        let encoded = |author: Vec<String>| {
-            let all: Vec<String> = author.into_iter().chain(flags.iter().cloned()).collect();
-            CargoRustflags {
-                args: Vec::new(),
-                env: vec![(
-                    "CARGO_ENCODED_RUSTFLAGS",
-                    all.join(&ENCODED_SEPARATOR.to_string()),
-                )],
-            }
-        };
-        match source {
-            RustflagsSource::Encoded(author) => encoded(
-                author
-                    .split(ENCODED_SEPARATOR)
-                    .filter(|flag| !flag.is_empty())
-                    .map(str::to_owned)
-                    .collect(),
-            ),
-            // `CARGO_ENCODED_RUSTFLAGS` comes before `RUSTFLAGS`, which cargo
-            // splits at whitespace: the same flags, then these, whose paths
-            // may hold a space.
-            RustflagsSource::Plain(author) => {
-                encoded(author.split_whitespace().map(str::to_owned).collect())
-            }
-            // A `--config` array joins the arrays of the same key from every
-            // configuration file and variable.
-            RustflagsSource::Target(triple) => {
-                CargoRustflags::config(&format!("target.{}.rustflags", toml_key(triple)), &flags)
-            }
-            RustflagsSource::Build => CargoRustflags::config("build.rustflags", &flags),
-            // `CARGO_ENCODED_RUSTFLAGS` comes before every configuration, so
-            // it carries the configured flags themselves.
-            RustflagsSource::Configured(author) => encoded(author.clone()),
-        }
+        source.joined(&self.flags())
     }
 }
 
@@ -244,14 +207,23 @@ impl SourcePathRemap {
 pub(crate) fn release_rustflags(dir: &Path, triple: &str) -> BuildResult<CargoRustflags> {
     let cargo_home = cargo_config::cargo_home(dir);
     let remap = SourcePathRemap::of_project(dir, cargo_home.as_deref())?;
-    let configs = cargo_config::tables_by_precedence(dir, cargo_home);
-    let source = RustflagsSource::of_build(
+    Ok(remap.onto(&rustflags_source(dir, triple)?))
+}
+
+/// The source a build for `triple` run in `dir` reads its rustflags from: this process's
+/// environment, then the cargo configuration `dir` sees.
+///
+/// # Errors
+///
+/// When `rustc` cannot list the target's cfgs that a `target.'cfg(…)'` table needs.
+pub(crate) fn rustflags_source(dir: &Path, triple: &str) -> BuildResult<RustflagsSource> {
+    let configs = cargo_config::tables_by_precedence(dir, cargo_config::cargo_home(dir));
+    RustflagsSource::of_build(
         triple,
         |name| std::env::var(name).ok(),
         &configs,
         || environment::target_cfg(dir, triple),
-    )?;
-    Ok(remap.onto(&source))
+    )
 }
 
 /// The source cargo reads a build's rustflags from, of the four it tries in
@@ -359,6 +331,46 @@ impl RustflagsSource {
                 .flat_map(|value| value.split_whitespace().map(str::to_owned)),
         );
         Ok(Self::Configured(flags))
+    }
+
+    /// What cargo is given so that `flags` follow the author's rustflags from this source:
+    /// nothing when there are none to add.
+    pub(crate) fn joined(&self, flags: &[String]) -> CargoRustflags {
+        if flags.is_empty() {
+            return CargoRustflags::default();
+        }
+        let encoded = |author: Vec<String>| {
+            let all: Vec<String> = author.into_iter().chain(flags.iter().cloned()).collect();
+            CargoRustflags {
+                args: Vec::new(),
+                env: vec![(
+                    "CARGO_ENCODED_RUSTFLAGS",
+                    all.join(&ENCODED_SEPARATOR.to_string()),
+                )],
+            }
+        };
+        match self {
+            Self::Encoded(author) => encoded(
+                author
+                    .split(ENCODED_SEPARATOR)
+                    .filter(|flag| !flag.is_empty())
+                    .map(str::to_owned)
+                    .collect(),
+            ),
+            // `CARGO_ENCODED_RUSTFLAGS` comes before `RUSTFLAGS`, which cargo
+            // splits at whitespace: the same flags, then these, whose paths
+            // may hold a space.
+            Self::Plain(author) => encoded(author.split_whitespace().map(str::to_owned).collect()),
+            // A `--config` array joins the arrays of the same key from every
+            // configuration file and variable.
+            Self::Target(triple) => {
+                CargoRustflags::config(&format!("target.{}.rustflags", toml_key(triple)), flags)
+            }
+            Self::Build => CargoRustflags::config("build.rustflags", flags),
+            // `CARGO_ENCODED_RUSTFLAGS` comes before every configuration, so
+            // it carries the configured flags themselves.
+            Self::Configured(author) => encoded(author.clone()),
+        }
     }
 }
 

@@ -94,7 +94,7 @@ Proposed option: 3.
 
 §2. **The tree adopts its elements into the image of its version.** One primitive in
 `flui_view::reload`, compiled only under `cfg(flui_dev_reload)`, which the tool passes to every
-crate of its own build and to no other:
+crate its own build compiles for the target (ADR-0096 §3) and to no other:
 
 ```rust
 /// Take an element an earlier image built and return it behind this image's vtable.
