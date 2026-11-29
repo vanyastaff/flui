@@ -38,7 +38,8 @@
   gesture aimed at many elements does not compile. Its matchers are data that `Tester::expect`
   waits on. A read runs no frame, and an act ends with an owner turn that drains what its frames
   queued. Each verb has a `try_` twin returning a `TestError` with its `Diagnosis`. The end of a
-  test (`finish`, `try_finish`, or `Drop`, which only reports) settles, audits unnamed elements,
+  test (`finish`, `try_finish`, or `Drop`, which only reports) settles, failing when the window is
+  still busy at the limit and naming each cause still listed, audits unnamed elements,
   unmounts the root, releases held input and checks the `DropLedger` and that no timer, ticker or
   background work was left behind. It skips those checks, and says why, while a failure is on its
   way to the caller.
@@ -154,10 +155,3 @@
 - `Report::to_json` (serialize the report) and `Report::run_scenario` (use
   `Driver::run_scenario`).
 - `TestWindow::platform`: name the platform in the window's spec (`WindowSpec::platform`).
-
-### Fixed
-
-- The end of a `flui_testing::scenario::Tester` with an agent (`finish`, `try_finish`) failed
-  its `settle` check only when the wait could not be made: a window still busy at the limit (a
-  repeating animation) passed. It now fails, naming each cause still listed, by the one rule
-  the end of a tester with no agent follows.

@@ -174,7 +174,7 @@ mod ending {
         root: spinner,
         window: WindowSpec::default(),
         [
-            #[should_panic(expected = "settle")]
+            #[should_panic(expected = "Ticker, cleared by NextFrame")]
             leaves_an_animation_running,
         ]
     }
