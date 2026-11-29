@@ -322,6 +322,8 @@ mod runtime_input_lifecycle;
 mod scenario;
 #[path = "scenario_frame.rs"]
 mod scenario_frame;
+#[path = "scenario_window.rs"]
+mod scenario_window;
 #[path = "scripts.rs"]
 mod scripts;
 #[path = "self_rescheduling_local_post_frame.rs"]
@@ -430,6 +432,7 @@ fn containment_and_isolation_matrix() {
             ("window_scale_factor::rescaling_a_secondary_window_updates_only_its_semantics_bounds",window_scale_factor::rescaling_a_secondary_window_updates_only_its_semantics_bounds as fn()),
             ("window_scale_factor::rescaling_the_primary_window_updates_only_its_semantics_bounds", window_scale_factor::rescaling_the_primary_window_updates_only_its_semantics_bounds as fn()),
             ("window_scale_factor::a_secondary_window_publishes_its_own_media_query", window_scale_factor::a_secondary_window_publishes_its_own_media_query as fn()),
+            ("window_scale_factor::a_window_opened_at_a_scale_presents_at_it_from_its_first_frame", window_scale_factor::a_window_opened_at_a_scale_presents_at_it_from_its_first_frame as fn()),
             ("window_insets::a_keyboard_motion_lays_out_each_frame_at_its_time", window_insets::a_keyboard_motion_lays_out_each_frame_at_its_time as fn()),
             ("window_insets::reported_insets_reach_their_media_query_fields", window_insets::reported_insets_reach_their_media_query_fields as fn()),
             ("window_insets::a_floating_keyboard_reaches_the_media_query_as_a_frame", window_insets::a_floating_keyboard_reaches_the_media_query_as_a_frame as fn()),

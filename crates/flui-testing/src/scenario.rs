@@ -14,6 +14,8 @@
 //! - [`Headless`]: a view mounted in process on a [`VirtualClock`], with its agent
 //!   ([`Observed`]) or without ([`Unobserved`], for cost scenarios); its frame is read in process
 //!   through [`Tester::frame`] ([`crate::frame`]).
+//! - [`WindowSpec`]: the window a scenario fixes (size, scale, platform, safe area), which a
+//!   [`TestWindow`] is built to.
 //! - [`TestError`] and its [`Diagnosis`]; [`TestReport`], what a test's end found.
 //!
 //! ```
@@ -51,4 +53,4 @@ pub use matcher::Matcher;
 pub use report::TestReport;
 pub use target::Target;
 pub use tester::{Checks, EXPECT_LIMIT, Settled, SettledAt, Tester};
-pub use window::TestWindow;
+pub use window::{TestWindow, WindowSpec};

@@ -1,6 +1,6 @@
 # testing-platform: задачи
 
-- **Статус:** утверждено владельцем 2026-11-24. Сделано: ADR-0400, эта спека, TP1, TP2; TP3 — ядро (на `main`, #3189), шаблоны `flui-cli` и часть перехода (`facade_smoke`, `dialogs`, `self_rescheduling_local_post_frame`, книга, `agent_workflow` без чтений дерева рендера); TP4 — первый срез (`Frame` и типизированные чтения, `Gesture` и `perform`, `Headless<Unobserved>` и `measure`, понижение плана в строки `HostInput` и `perform` у `Unobserved`; на них перешли модуль `render_tree` в `agent_workflow` и фикстура `facade_extensions`, кроме одного теста). Следующая: остаток TP4 (`fixture::Constrain`, `WindowSpec`, строка таблицы соответствия по строкам `HostInput`, `scenarios!` с `each`, пометка старых форм, `flui-cupertino` с целью `perf`), затем остаток перехода TP3 (`perf.rs` двух крейтов, `acceptance_app/testing.rs`, `tests/tester.rs`).
+- **Статус:** утверждено владельцем 2026-11-24. Сделано: ADR-0400, эта спека, TP1, TP2; TP3 — ядро (на `main`, #3189), шаблоны `flui-cli` и часть перехода (`facade_smoke`, `dialogs`, `self_rescheduling_local_post_frame`, книга, `agent_workflow` без чтений дерева рендера); TP4 — первый срез (`Frame` и типизированные чтения, `Gesture` и `perform`, `Headless<Unobserved>` и `measure`, понижение плана в строки `HostInput` и `perform` у `Unobserved`, `WindowSpec` и `fixture::Constrain`; на них перешли модуль `render_tree` в `agent_workflow` и фикстура `facade_extensions`, кроме одного теста). Следующая: остаток TP4 (строка таблицы соответствия по строкам `HostInput`, `scenarios!` с `each`, пометка старых форм, `flui-cupertino` с целью `perf`), затем остаток перехода TP3 (`perf.rs` двух крейтов, `acceptance_app/testing.rs`, `tests/tester.rs`).
 - **Дизайн:** [design.md](design.md); требования: [requirements.md](requirements.md); решение:
   [ADR-0400](../../../adr/ADR-0400-a-test-is-one-tester-over-a-connection-and-every-claim-has-one-instrument.md)
 - **База:** `main` @ `aa45aa8`. Числа сняты поиском по именам; перед правкой сверить.
@@ -294,14 +294,20 @@
   нажатым, отказана: аренды нет); `Headless<Unobserved>` (`Tester::mount_unobserved`) с `pump`,
   `pump_for`, `frame`, `settle`, `freeze_at` и концом без аудита;
   `Tester::measure`; запечатанная граница `scenario::Target`; `TestError::NoRenderObject` и
-  `RenderObjectCount`; один счёт кадра `HeadlessHost::pump_reported` у `pump_report` и тестера.
+  `RenderObjectCount`; один счёт кадра `HeadlessHost::pump_reported` у `pump_report` и тестера;
+  `scenario::WindowSpec` (размер, масштаб, платформа, безопасная зона; `default`, `phone` по
+  iPhone 15, `desktop` по MacBook Air M1; `try_safe_area`), который держит `TestWindow`
+  (`TestWindow::new(spec)`, `TestWindow::platform` удалён), одна сборка окна хоста из
+  `TestWindow` у обоих тестеров и `HeadlessWindow::with_scale_factor`, открывающий окно в его
+  масштабе; `fixture::Constrain` (`tight`, `loose`, `new`) и `flui::testing::fixture` в фасаде.
   Перешли: модуль `render_tree` в `tests/agent_workflow.rs`, `tests/fixtures/facade_extensions.rs`
   (рисование, долгое нажатие с удержанием, перетаскивание), кроме теста
   `presentation_lifecycle_subscription_runs_through_the_facade` (управление окном).
   `tests/fixtures/acceptance_app/testing.rs` не перешёл: ему нужны перезапуск, управление окном,
   `inspect_widgets` и ввод через метод ввода. `settle` и `freeze_at` у `Unobserved` ждут по
-  собственному списку причин хоста, как и его конец. Вне среза: `fixture::Constrain`,
-  `WindowSpec`, строка таблицы соответствия, которая сравнивает строки `HostInput` с инъекцией и
+  собственному списку причин хоста, как и его конец. Вне среза: проверка окна устройства
+  (`Tester::attach` читает `Placement` и отказывает `TestError::WindowMismatch`; ждёт `Device`),
+  строка таблицы соответствия, которая сравнивает строки `HostInput` с инъекцией и
   путём ОС (`gesture_conformance` сравнивает два последних), `scenarios!` с `each`, пометка
   старых форм из списка правил, `flui-cupertino` (11 файлов) с целью `perf`, опыты E1, E2 (кроме
   равенства на одном сценарии), E3, E7; compile-fail на `settle` у не-`VirtualClock`.
@@ -338,11 +344,25 @@
   нуля, а не от начала; смещение в такте отброшено; проверка нажатого снята; `not_supported`
   отображён в `invalid_argument`; в таблице — видимое движение поднятого касания, повтор как
   первое нажатие, второй контакт как основной, насыщение вместо отказа за концом шкалы времени).
+  Модуль `scenario_window` в `tests/main.rs` `flui-testing`:
+  `a_view_reads_the_window_its_spec_names`, `the_agent_places_the_window_its_spec_names`,
+  `a_spec_preset_opens_the_screen_it_names`,
+  `a_child_under_constrain_is_laid_out_under_the_constraints_it_names`,
+  `a_safe_area_that_no_platform_reports_is_refused`; в `window_scale_factor` —
+  `a_window_opened_at_a_scale_presents_at_it_from_its_first_frame`. Каждый падает с ручной
+  поломкой (окно без `with_scale_factor`, среда выполнения построена в масштабе 1, поверхность в
+  логическом размере, окно без вставок, платформа не передана, `Align` вместо
+  `UnconstrainedBox`, `loose` как `tight`, другой масштаб пресета, безопасная зона не
+  записана).
   Прогоны:
-  `cargo test -p flui-testing --all-features --test flui_testing_it` (275 прошли),
+  `cargo test -p flui-testing --all-features --test flui_testing_it` (280 прошли),
   `cargo test -p flui-runtime --all-features` (178 модульных, 186 в `tests/main.rs`, 7 doc-тестов),
   `--test scenario_ui`, `-p flui --test facade_it -- agent_workflow` и
-  `facade_consumer::external_consumers_extend_and_test_through_the_facade`, clippy обоих крейтов
+  `facade_consumer::external_consumers_extend_and_test_through_the_facade`,
+  `-p flui-cupertino --test cupertino_it` (6 прошли), `-p flui --test facade_it -- acceptance`,
+  doc-тесты книги (`-p flui --doc book::`, 20 прошли), `-p flui-cli --test cli_it --
+  generated_counter_project_compiles` (собирает и прогоняет тесты шаблона `counter`), clippy
+  `flui-testing`, `flui-runtime`, `flui-cupertino`, `flui-cli` и `flui`
   с `-D warnings`.
 
 ## Перенос

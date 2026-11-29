@@ -26,7 +26,7 @@ use super::target::sealed::Ends;
 use super::window::{TestWindow, WindowStorage};
 use crate::FrameReport;
 use crate::drop_ledger::DropLedger;
-use crate::host::{HeadlessDevAgent, HeadlessHost, HeadlessWindow, KitStorage};
+use crate::host::{HeadlessDevAgent, HeadlessHost, KitStorage};
 use crate::storage::MemoryStorage;
 
 /// One frame at 60 Hz: what a tester's `pump` advances, and the frame period the host's loop
@@ -129,16 +129,6 @@ impl DevAgentHook for Windows {
 ///
 /// When a registration of `window` conflicts with another.
 fn open(window: &TestWindow) -> HeadlessHost {
-    let mut headless = HeadlessWindow::new(window.width, window.height).with_text_input();
-    if let Some(platform) = window.platform {
-        headless = headless.with_platform(platform);
-    }
-    if window.in_browser {
-        headless = headless.in_browser();
-    }
-    if let Some(handler) = window.close_request_handler.clone() {
-        headless = headless.with_close_request_handler(handler);
-    }
     let storage = match &window.storage {
         WindowStorage::Fresh => Some(MemoryStorage::new()),
         WindowStorage::Given(storage) => Some(storage.clone()),
@@ -146,7 +136,7 @@ fn open(window: &TestWindow) -> HeadlessHost {
     };
     let run_storage = storage.as_ref().map(|storage| storage.for_run().0);
     HeadlessHost::with_application(
-        headless,
+        window.headless(),
         run_storage.map(|storage| KitStorage {
             host: std::sync::Arc::new(storage),
             provided: None,

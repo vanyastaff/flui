@@ -1,19 +1,126 @@
-//! [`TestWindow`]: the window a [`Tester`](super::Tester) mounts its view in.
+//! [`WindowSpec`], the window a scenario fixes, and [`TestWindow`], the window a
+//! [`Tester`](super::Tester) mounts its view in.
 
+use flui_foundation::geometry::{DevicePixelRatio, EdgeInsets};
+use flui_platform::{InvalidInsets, TargetPlatform, WindowInsets};
 use flui_runtime::owner_turn::CloseRequestHandler;
 
-use crate::host::AppRegistrations;
+use crate::host::{AppRegistrations, HeadlessWindow};
 use crate::storage::MemoryStorage;
 
-/// The window a [`Tester`](super::Tester) mounts its view in: its logical size, the
-/// platform whose conventions the application follows, the storage its
-/// documents are kept in, and the capability providers the application
+/// Two device pixels per logical pixel, checked when it is compiled.
+const TWO: DevicePixelRatio = match DevicePixelRatio::try_new(2.0) {
+    Some(ratio) => ratio,
+    None => panic!("BUG: 2 is within a screen's ratios"),
+};
+
+/// Three device pixels per logical pixel, checked when it is compiled.
+const THREE: DevicePixelRatio = match DevicePixelRatio::try_new(3.0) {
+    Some(ratio) => ratio,
+    None => panic!("BUG: 3 is within a screen's ratios"),
+};
+
+/// The window a scenario fixes (ADR-0400 §1): its logical size, its scale factor, the platform
+/// whose conventions the application follows, and the safe area the platform reserves on it.
+///
+/// A headless tester builds its window to it. A preset is a device's documented screen; a test
+/// that needs a notch or a platform's conventions says so with [`safe_area`](Self::safe_area)
+/// and [`platform`](Self::platform), which no preset sets.
+///
+/// The counterpart in Flutter 3.50.1 is what a `flutter_test` author sets on `tester.view`
+/// (`physicalSize`, `devicePixelRatio`, `viewPadding`) and `debugDefaultTargetPlatformOverride`;
+/// here the window is fixed before the mount, so no frame runs at another size or scale.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WindowSpec {
+    width: u32,
+    height: u32,
+    scale: DevicePixelRatio,
+    platform: Option<TargetPlatform>,
+    /// The safe area alone, checked where it was given: no keyboard, no system gestures.
+    insets: WindowInsets,
+}
+
+impl WindowSpec {
+    /// A window of `width` by `height` logical pixels at scale factor 1, following no
+    /// platform's conventions, with no safe area.
+    #[must_use]
+    pub const fn new(width: u32, height: u32) -> Self {
+        Self {
+            width,
+            height,
+            scale: DevicePixelRatio::ONE,
+            platform: None,
+            insets: WindowInsets::ZERO,
+        }
+    }
+
+    /// A phone's portrait screen: 393 by 852 points at 3 device pixels each, the iPhone 15's,
+    /// as Apple's Human Interface Guidelines list its screen ("Layout", device screen sizes).
+    #[must_use]
+    pub const fn phone() -> Self {
+        Self::new(393, 852).scale(THREE)
+    }
+
+    /// A laptop's screen: 1440 by 900 points at 2 device pixels each, the default scaled
+    /// resolution of the MacBook Air (M1, 2020)'s 2560 by 1600 panel, as Apple's technical
+    /// specifications of that model list it.
+    #[must_use]
+    pub const fn desktop() -> Self {
+        Self::new(1440, 900).scale(TWO)
+    }
+
+    /// Open at `scale` device pixels per logical pixel; the logical size stays.
+    #[must_use]
+    pub const fn scale(mut self, scale: DevicePixelRatio) -> Self {
+        self.scale = scale;
+        self
+    }
+
+    /// Follow `platform`'s conventions (chords, handles, menus, transitions) instead of the
+    /// platform-neutral ones a headless window follows.
+    #[must_use]
+    pub const fn platform(mut self, platform: TargetPlatform) -> Self {
+        self.platform = Some(platform);
+        self
+    }
+
+    /// Reserve `safe_area` on the window's edges, in logical pixels, as a notch, a status bar
+    /// or a home indicator does: the application reads it as its `MediaQuery`'s view padding.
+    ///
+    /// # Panics
+    ///
+    /// When an edge of `safe_area` is not finite or is negative;
+    /// [`try_safe_area`](Self::try_safe_area) answers that instead.
+    #[must_use]
+    pub fn safe_area(self, safe_area: EdgeInsets) -> Self {
+        self.try_safe_area(safe_area)
+            .expect("finite, non-negative safe-area edges; try_safe_area answers others")
+    }
+
+    /// [`safe_area`](Self::safe_area) for edges that may not be a safe area.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidInsets`] when an edge of `safe_area` is not finite or is negative.
+    pub fn try_safe_area(mut self, safe_area: EdgeInsets) -> Result<Self, InvalidInsets> {
+        self.insets = WindowInsets::ZERO.try_with_safe_area(safe_area)?;
+        Ok(self)
+    }
+}
+
+impl Default for WindowSpec {
+    /// 800 by 600 logical pixels at scale factor 1, as `flutter_test` sizes its surface.
+    fn default() -> Self {
+        Self::new(800, 600)
+    }
+}
+
+/// The window a [`Tester`](super::Tester) mounts its view in: the [`WindowSpec`] it is built to,
+/// the storage its documents are kept in, and the capability providers the application
 /// registers.
 #[derive(Clone)]
 pub struct TestWindow {
-    pub(crate) width: u32,
-    pub(crate) height: u32,
-    pub(crate) platform: Option<flui_platform::TargetPlatform>,
+    spec: WindowSpec,
     /// Whether the window plays a browser's page ([`TestWindow::in_browser`]).
     pub(crate) in_browser: bool,
     pub(crate) storage: WindowStorage,
@@ -25,9 +132,7 @@ impl std::fmt::Debug for TestWindow {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let (overrides, plugins) = self.registrations.counts();
         f.debug_struct("TestWindow")
-            .field("width", &self.width)
-            .field("height", &self.height)
-            .field("platform", &self.platform)
+            .field("spec", &self.spec)
             .field("in_browser", &self.in_browser)
             .field("storage", &self.storage)
             .field("overrides", &overrides)
@@ -49,14 +154,12 @@ pub(crate) enum WindowStorage {
 }
 
 impl TestWindow {
-    /// A window of `width` by `height` logical pixels, its application
-    /// keeping its documents in a fresh, empty [`MemoryStorage`].
+    /// A window built to `spec`, its application keeping its documents in a fresh, empty
+    /// [`MemoryStorage`].
     #[must_use]
-    pub const fn new(width: u32, height: u32) -> Self {
+    pub const fn new(spec: WindowSpec) -> Self {
         Self {
-            width,
-            height,
-            platform: None,
+            spec,
             in_browser: false,
             storage: WindowStorage::Fresh,
             registrations: AppRegistrations::new(),
@@ -64,6 +167,32 @@ impl TestWindow {
         }
     }
 
+    /// The headless window this one is built as: its spec's size, scale, platform and safe
+    /// area, a recording text input, the browser's window system when it plays one, and its
+    /// close handler. Its storage and registrations are the host's to wire.
+    pub(crate) fn headless(&self) -> HeadlessWindow {
+        let spec = &self.spec;
+        let mut headless = HeadlessWindow::new(spec.width, spec.height)
+            .with_scale_factor(spec.scale)
+            .with_insets(spec.insets)
+            .with_text_input();
+        if let Some(platform) = spec.platform {
+            headless = headless.with_platform(platform);
+        }
+        if self.in_browser {
+            headless = headless.in_browser();
+        }
+        if let Some(handler) = self.close_request_handler.clone() {
+            headless = headless.with_close_request_handler(handler);
+        }
+        headless
+    }
+
+    /// The platform whose conventions the window follows, `None` for the platform-neutral
+    /// ones.
+    pub(crate) const fn platform(&self) -> Option<TargetPlatform> {
+        self.spec.platform
+    }
     /// Answer the window's close requests with `handler`, as
     /// `AppConfig::close_request_handler` does: asked after the window's close
     /// guard for the user's close and a quit, and first at the session's end,
@@ -99,14 +228,6 @@ impl TestWindow {
         self
     }
 
-    /// Follow `platform`'s conventions (chords, handles, menus, transitions)
-    /// instead of the platform-neutral ones a headless window follows.
-    #[must_use]
-    pub fn platform(mut self, platform: flui_platform::TargetPlatform) -> Self {
-        self.platform = Some(platform);
-        self
-    }
-
     /// Play a browser's page, on whatever target the test runs
     /// ([`HeadlessWindow::in_browser`](crate::host::HeadlessWindow::in_browser)): no close is put to the window's
     /// guard or handler, and the session's end delivers its notice alone.
@@ -135,8 +256,8 @@ impl TestWindow {
 }
 
 impl Default for TestWindow {
-    /// 800 by 600 logical pixels, as `flutter_test` sizes its surface.
+    /// A window built to [`WindowSpec::default`].
     fn default() -> Self {
-        Self::new(800, 600)
+        Self::new(WindowSpec::default())
     }
 }

@@ -115,7 +115,7 @@ impl ViewState<CounterView> for CounterState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flui::testing::scenario::{TestWindow, Tester, find, matcher::exists};
+    use flui::testing::scenario::{TestWindow, Tester, WindowSpec, find, matcher::exists};
 
     #[test]
     fn counter_increments() {
@@ -141,7 +141,7 @@ mod tests {
     /// (`MainAxisAlignment::Center`).
     #[test]
     fn counter_content_is_centred() {
-        let mut t = Tester::mount_in(CounterView, TestWindow::new(480, 320));
+        let mut t = Tester::mount_in(CounterView, TestWindow::new(WindowSpec::new(480, 320)));
         let top = t.rect(&find::text("You have pushed the button this many times:"));
         let bottom = t.rect(&find::button("Increment"));
         let centre = (top.y + bottom.y + bottom.height) / 2.0;

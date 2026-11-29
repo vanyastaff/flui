@@ -42,8 +42,8 @@ The view under test is a counter like the one in
 definition is hidden here.
 
 `Tester::mount` mounts the view as `run_app` does, with the runtime's root scopes, in an 800 by
-600 window on a manual clock (`Tester::mount_in` with a `TestWindow` for another size or
-platform). `find` builds the same `Find`s the driver and an agent use, over the semantics tree,
+600 window on a manual clock (`Tester::mount_in` with a `TestWindow` built to a `WindowSpec` for
+another size, scale, platform or safe area). `find` builds the same `Find`s the driver and an agent use, over the semantics tree,
 so the test reads what a screen reader reads. A tap lands at the centre of the element's visible
 part through the window's own input path, after the tester checked it is visible, enabled and
 not covered; it returns once the frame after the input ran. An expectation waits while the

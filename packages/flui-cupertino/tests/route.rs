@@ -23,6 +23,7 @@ use flui_sdk::view::environment::VsyncScope;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{ColoredBox, Routable, Router, RouterHandle, Text};
 use flui_testing::find;
+use flui_testing::scenario::WindowSpec;
 use flui_testing::tester::{LogicalPoint, TestWindow, Tester};
 
 /// `CupertinoRouteTransitionMixin.kTransitionDuration`
@@ -389,7 +390,10 @@ pub fn cupertino_app_page_pops_on_an_edge_swipe_through_the_tester() {
         Screen::Home => OpensNext.boxed(),
         Screen::Next => Text::new("Next page").boxed(),
     });
-    let mut tester = Tester::mount_in(CupertinoApp::router(router), TestWindow::new(400, 800));
+    let mut tester = Tester::mount_in(
+        CupertinoApp::router(router),
+        TestWindow::new(WindowSpec::new(400, 800)),
+    );
     tester.tap(&find::button("Open next"));
     tester.pump_and_settle();
     tester.expect(find::text("Next page")).to_exist();

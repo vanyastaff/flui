@@ -19,6 +19,7 @@ use flui::interaction::FocusManager;
 use flui::platform::ImeEvent;
 use flui::interaction::{Modifiers, NamedKey};
 use flui::prelude::*;
+use flui::testing::scenario::WindowSpec;
 use flui::testing::{
     InspectNode, InspectValue, Locator, MemoryStorage, Node, Role, TestWindow, Tester, TextMatch,
     find,
@@ -97,14 +98,14 @@ impl AppRun {
 
     /// Start `app` over `storage`, as a launch over what earlier runs left.
     pub fn start_over(app: AcceptanceApp, storage: MemoryStorage) -> Self {
-        Self::launch(app, TestWindow::new(WIDTH, HEIGHT).storage(storage))
+        Self::launch(app, TestWindow::new(WindowSpec::new(WIDTH, HEIGHT)).storage(storage))
     }
 
     /// Start `app` on a host with no storage at all, as a platform without
     /// files runs it. [`storage`](Self::storage) is an empty one nothing
     /// reads or writes.
     pub fn start_without_storage(app: AcceptanceApp) -> Self {
-        Self::launch(app, TestWindow::new(WIDTH, HEIGHT).without_storage())
+        Self::launch(app, TestWindow::new(WindowSpec::new(WIDTH, HEIGHT)).without_storage())
     }
 
     fn launch(app: AcceptanceApp, window: TestWindow) -> Self {

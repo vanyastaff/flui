@@ -17,7 +17,7 @@ use flui_protocol::wait::UnsettledReason;
 use flui_protocol::wire::Role;
 use flui_semantics::{SemanticsRole, Toggled};
 use flui_testing::scenario::matcher::{self, Matcher};
-use flui_testing::scenario::{Find, TestError, TestWindow, Tester, find};
+use flui_testing::scenario::{Find, TestError, TestWindow, Tester, WindowSpec, find};
 use flui_view::prelude::*;
 use flui_widgets::{
     ActivityIndicator, Column, EditableText, GestureDetector, ListView, RawButton, Semantics,
@@ -55,7 +55,7 @@ fn items() -> Tester {
     .semantics_label("Items");
     Tester::mount_in(
         Column::new((SizedBox::new(200.0, 200.0).child(rows),)),
-        TestWindow::new(200, 300).platform(TargetPlatform::Android),
+        TestWindow::new(WindowSpec::new(200, 300).platform(TargetPlatform::Android)),
     )
 }
 
