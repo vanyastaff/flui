@@ -533,9 +533,10 @@ evaluates them (§2, §3). D6 is replaced: an exception is stated at its site, a
 `#[expect(lint, reason = "…")]` where a lint holds the rule and a comment naming the reason where a
 reader does, and no allowlist is kept.
 
-During the migration each old form is `#[deprecated(note = "use Tester …")]`, `docs/gaps.md` has
-the bullet for this record's unbuilt sections, and an item still on an old form carries
-`#[expect(deprecated, reason = "ADR-0400: moves to Tester")]` on its `mod` line, or on the item
+During the migration each old form is `#[deprecated(note = "use …")]` once its replacement is on
+`main`, `docs/gaps.md` has the bullet for this record's unbuilt sections and what each unmarked
+form lacks, and an item still on an old form carries
+`#[expect(deprecated, reason = "ADR-0400: moves to Tester …")]` on its `mod` line, or on the item
 itself where there is no module (a bench, a unit test in `src/`). A new module on an old form
 fails `clippy`, and a migrated one whose attribute stays fails as an unfulfilled expectation; a new
 use inside a module that already carries the attribute is not seen by the lint, so the migration's

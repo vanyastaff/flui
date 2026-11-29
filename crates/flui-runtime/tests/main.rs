@@ -142,6 +142,10 @@ mod input_tap;
 #[path = "contracts/io_runtime.rs"]
 #[cfg(not(target_arch = "wasm32"))]
 mod io_runtime;
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "contracts/not_shown_retry.rs"]
 mod not_shown_retry;
 #[path = "contracts/numeric_text_answers.rs"]

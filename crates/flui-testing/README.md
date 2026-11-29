@@ -45,10 +45,11 @@ Implemented:
 - **Accessibility queries** (`a11y`) — the assembled semantics tree as AccessKit
   nodes, queried by role.
 - **The text-store conformance kit** (`text_store_kit`, ADR-0090).
-- **Per-frame work counts** — `LaidOut::pump_report` drives a frame of the UI
-  runtime and returns a `FrameReport`: the build owner's report, the pipeline's
-  phase counters and the scene patch's cost, differenced across the frame. The
-  counted perf scenarios built on it live in `flui-widgets`' `perf` test target
+- **Per-frame work counts** — `Frame::report` after a scenario tester's `pump` is
+  a `FrameReport`: the build owner's report, the pipeline's phase counters and
+  the scene patch's cost, differenced across the frame; `Tester::measure` counts
+  what a step asks of the heap. The counted perf scenarios, still on the
+  deprecated `LaidOut::pump_report`, live in `flui-widgets`' `perf` test target
   (held to their baseline by `FLUI_PERF_BASELINE`; see docs/testing.md).
 
 This crate is the workspace's **test-support** package, not just one driver.

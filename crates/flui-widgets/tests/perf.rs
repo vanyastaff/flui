@@ -45,6 +45,11 @@
 // A scenario's `perf::Held` writes a bless when it drops; `let _ =` would
 // drop it before the scenario's budget assertions run.
 #![deny(let_underscore_drop)]
+// The scenarios count their frames with `LaidOut::pump_report` until they move.
+#![expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester::measure with its lay_out harness"
+)]
 
 use std::time::Duration;
 

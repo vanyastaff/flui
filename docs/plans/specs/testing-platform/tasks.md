@@ -1,6 +1,6 @@
 # testing-platform: задачи
 
-- **Статус:** утверждено владельцем 2026-11-24. Сделано: ADR-0400, эта спека, TP1, TP2; TP3 — ядро (на `main`, #3189), шаблоны `flui-cli` и часть перехода (`facade_smoke`, `dialogs`, `self_rescheduling_local_post_frame`, книга, `agent_workflow` без чтений дерева рендера); TP4 — первый срез (`Frame` и типизированные чтения, `Gesture` и `perform`, `Headless<Unobserved>` и `measure`, понижение плана в строки `HostInput` и `perform` у `Unobserved`, `WindowSpec` и `fixture::Constrain`, `scenarios!` с `each`; на них перешли модуль `render_tree` в `agent_workflow` и фикстура `facade_extensions`, кроме одного теста). Следующая: остаток TP4 (строка таблицы соответствия по строкам `HostInput`, пометка старых форм, `flui-cupertino` с целью `perf`), затем остаток перехода TP3 (`perf.rs` двух крейтов, `acceptance_app/testing.rs`, `tests/tester.rs`).
+- **Статус:** утверждено владельцем 2026-11-24. Сделано: ADR-0400, эта спека, TP1, TP2; TP3 — ядро (на `main`, #3189), шаблоны `flui-cli` и часть перехода (`facade_smoke`, `dialogs`, `self_rescheduling_local_post_frame`, книга, `agent_workflow` без чтений дерева рендера); TP4 — первый срез (`Frame` и типизированные чтения, `Gesture` и `perform`, `Headless<Unobserved>` и `measure`, понижение плана в строки `HostInput` и `perform` у `Unobserved`, `WindowSpec` и `fixture::Constrain`, `scenarios!` с `each`, пометка устаревшими четырёх методов `LaidOut`, у которых замена построена; на них перешли модуль `render_tree` в `agent_workflow` и фикстура `facade_extensions`, кроме одного теста). Следующая: остаток TP4 (строка таблицы соответствия по строкам `HostInput`, пометка остальных старых форм по мере постройки их замены, `flui-cupertino` с целью `perf`), затем остаток перехода TP3 (`perf.rs` двух крейтов, `acceptance_app/testing.rs`, `tests/tester.rs`).
 - **Дизайн:** [design.md](design.md); требования: [requirements.md](requirements.md); решение:
   [ADR-0400](../../../adr/ADR-0400-a-test-is-one-tester-over-a-connection-and-every-claim-has-one-instrument.md)
 - **База:** `main` @ `aa45aa8`. Числа сняты поиском по именам; перед правкой сверить.
@@ -21,14 +21,16 @@
   фрагмент `changelog.d/`. Принятый ADR, который предписывает убираемую форму (например,
   ADR-0083, ADR-0264, ADR-0272 про `HeadlessHost`), получает в том же PR пару `Supersedes` /
   `Superseded-by` на ту часть, которую PR меняет; его тело не переписывается.
-- Старые формы, которые TP4 помечает `#[deprecated(note = "use Tester …")]`: `lay_out` и все
-  `lay_out_*`, `LaidOut`, `Harness`, `harness::mount*`, `dispatch_pointer_*`, `PointerScript` и
-  его четыре построителя, `find_by_render_type` и его `try_`/`find_all_` формы, `A11yQuery`,
-  `ProbeRoot`, `StateCreations`, `ScriptedSink`, `HeadlessSink`, `pump_report`; `HeadlessHost`
-  как публичный тип с TP17; `Window`, `ElementLocator`, `Element`, `Expect`, `SoftExpect` драйвера
-  с TP18. Ещё не перенесённый модуль тестов несёт на строке `mod`, а где модуля нет (бенч,
-  модульный тест в `src/`) на самом элементе,
-  `#[expect(deprecated, reason = "ADR-0400: moves to Tester")]`.
+- Старые формы, которые уходят: `lay_out` и все `lay_out_*`, `LaidOut`, `Harness`,
+  `harness::mount*`, `dispatch_pointer_*`, `PointerScript` и его четыре построителя,
+  `find_by_render_type` и его `try_`/`find_all_` формы, `A11yQuery`, `ProbeRoot`,
+  `StateCreations`, `ScriptedSink`, `HeadlessSink`, `pump_report`; `HeadlessHost` как публичный
+  тип с TP17; `Window`, `ElementLocator`, `Element`, `Expect`, `SoftExpect` драйвера с TP18.
+  Форма получает `#[deprecated(note = "use …")]` в том PR, где на `main` есть её замена; до
+  этого её строка в `docs/gaps.md` называет, чего замене не хватает. Ещё не перенесённый модуль
+  тестов несёт на строке `mod`, а где модуля нет (бенч, модульный тест в `src/`) на самом
+  элементе, `#[expect(deprecated, reason = "ADR-0400: moves to Tester with its lay_out
+  harness")]` или причину, которая называет свою форму.
 - Прогресс считает использования, а не маркеры (маркер на модуле не видит новый вызов внутри):
   `rg -c '\b(lay_out\w*|LaidOut|harness::mount\w*|dispatch_pointer_\w+|PointerScript|(try_)?find(_all)?_by_render_type|A11yQuery|pump_report)\b' --glob '*.rs' crates packages src tests`,
   число только падает.
@@ -304,6 +306,23 @@
   функции, которая строит корень, `window:` — выражение `WindowSpec`, список сценариев с
   атрибутами; на каждый — `#[test]` `headless::<сценарий>` над `Tester::mount_in` и
   `pub fn each<C: Connection>`; `scenario::Connection` переэкспортирует соединение протокола.
+  Помечены `#[deprecated]` формы, у которых замена на `main`: `LaidOut::find_by_render_type`,
+  `try_find_by_render_type` и `find_all_by_render_type` (`Tester::frame` с `Frame::only`,
+  `render_all`, `geometry`) и `LaidOut::pump_report` (`Frame::report` после `Tester::pump`,
+  `Tester::measure`); внутри крейта их тела идут через закрытый `render_ids_named`. Их
+  пользователи несут `#[expect(deprecated, reason = "ADR-0400: …")]` на строке `mod` или на
+  элементе: 28 модулей `widgets_it` и цель `perf` `flui-widgets`, 22 модуля `material_it` и
+  модульный тест `ink_well` `flui-material`, 4 модуля `cupertino_it` `flui-cupertino`
+  (`tests/route.rs` под своим прежним маркером), `lifecycle_panic_containment`,
+  `runtime_driver` и `harness_report` в `scenario_frame` `flui-testing`, `not_shown_retry`
+  `flui-runtime`. Остальные формы списка не помечены, потому что их замены нет: `lay_out` и
+  `LaidOut` (у тестера нет чтений числа элементов, зависимых от унаследованного, замены корня,
+  reassemble, предпочтений, масштаба, менеджера фокуса), `Harness` и `harness::mount*` (нет
+  чтения дерева виджетов), `dispatch_pointer_*` и `PointerScript` (их пользователи ведут
+  `LaidOut`, `Harness` или сам хост), `A11yQuery` (нет чтения опубликованного дерева AccessKit),
+  `ProbeRoot` и `StateCreations` (нет `Recorder<V>`), `ScriptedSink` и `HeadlessSink` (нет
+  `TestSink`), публичный `HeadlessHost` (TP17), типы драйвера (TP18); список с причинами — в
+  `docs/gaps.md`.
   Перешли: модуль `render_tree` в `tests/agent_workflow.rs`, `tests/fixtures/facade_extensions.rs`
   (рисование, долгое нажатие с удержанием, перетаскивание), кроме теста
   `presentation_lifecycle_subscription_runs_through_the_facade` (управление окном).
@@ -315,7 +334,7 @@
   путём ОС (`gesture_conformance` сравнивает два последних), цель `device`, которая гоняет
   `each` над `Device`, переход примера шаблона `counter` на `scenarios!` (его тесты держат имена,
   которые проверяет `cli_create`, и один из них монтирует два тестера), пометка
-  старых форм из списка правил, `flui-cupertino` (11 файлов) с целью `perf`, опыты E1, E2 (кроме
+  остальных старых форм из списка правил, `flui-cupertino` (11 файлов) с целью `perf`, опыты E1, E2 (кроме
   равенства на одном сценарии), E3, E7; compile-fail на `settle` у не-`VirtualClock`.
   Не закреплено тестом: ход владельца в конце `perform` у `Unobserved` (последняя строка —
   кадр, который сам сливает очередь команд, а виджет не может поставить команду в неё через

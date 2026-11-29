@@ -804,9 +804,12 @@ pipeline did per phase — layout passes and roots, nodes laid out and painted,
 layers produced and grafted from retained boundaries, semantics nodes
 published, frames produced — as monotonic totals (a frame's work is the
 difference across it; see `crates/flui-rendering/ARCHITECTURE.md`, "Phase
-counters"). `LaidOut::pump_report(dt)` drives one frame of the UI runtime and
-pairs that difference with `BuildOwner::last_frame_build_report()` (distinct
-elements rebuilt and builds run) and the cost of the frame's scene patch.
+counters"). After `Tester::pump(dt)` drives a frame of the UI runtime,
+`Frame::report` pairs that difference with `BuildOwner::last_frame_build_report()`
+(distinct elements rebuilt and builds run) and the cost of the frame's scene
+patch; the perf scenarios below still count with the deprecated
+`LaidOut::pump_report`, which counts a frame alike
+(`measure_unobserved_matches_pump_report`).
 
 `crates/flui-widgets/tests/perf.rs` drives a fixed app — a label over a lazy
 10 000-row list — through a one-screen scroll (measured once as the first after
