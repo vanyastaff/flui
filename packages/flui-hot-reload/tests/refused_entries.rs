@@ -198,7 +198,7 @@ pub extern "C" fn flui_worker_abi_token() -> u64 { TOKEN }
     let mut revision = 0;
     let mut stage = |image: &Path| {
         revision += 1;
-        let manifest = flui_hot_reload::WorkerManifest::new(
+        let manifest = flui_hot_reload::BuildManifest::new(
             image.to_path_buf(),
             flui_sdk::view::dev_reload::CodeVersion::new(
                 flui_sdk::view::dev_reload::LayoutEpoch::try_new(1).expect("not zero"),
@@ -206,7 +206,7 @@ pub extern "C" fn flui_worker_abi_token() -> u64 { TOKEN }
             ),
         );
         std::fs::write(
-            flui_hot_reload::WorkerManifest::beside(&watched),
+            flui_hot_reload::BuildManifest::beside(&watched),
             serde_json::to_vec(&manifest).expect("a manifest serializes"),
         )
         .expect("write the manifest");

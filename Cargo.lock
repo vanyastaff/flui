@@ -2115,6 +2115,7 @@ dependencies = [
  "flui-painting",
  "flui-rendering",
  "flui-sdk",
+ "flui-view",
  "image",
  "libc",
  "parking_lot",

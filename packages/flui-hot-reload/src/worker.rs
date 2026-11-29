@@ -15,7 +15,7 @@ use flui_sdk::view::dev_reload::CodeVersion;
 
 use crate::LoadError;
 use crate::dynlib::{self, DynLib};
-use crate::manifest::WorkerManifest;
+use crate::manifest::BuildManifest;
 
 /// Default fingerprint when the worker omits `flui_worker_fingerprint`.
 pub const DEFAULT_FINGERPRINT: u64 = 0;
@@ -371,10 +371,10 @@ impl Unresolved {
 }
 
 /// The image to load for the canonical library `lib_path`: the one its
-/// sidecar [`WorkerManifest`] names, else, with no manifest, `lib_path`
+/// sidecar [`BuildManifest`] names, else, with no manifest, `lib_path`
 /// itself with no version.
 fn resolve_worker(lib_path: &Path) -> Result<Resolved, Unresolved> {
-    match WorkerManifest::read(lib_path) {
+    match BuildManifest::read(lib_path) {
         Ok(Some(manifest)) if manifest.path().is_file() => Ok(Resolved {
             version: manifest.version(),
             path: manifest.path().to_path_buf(),

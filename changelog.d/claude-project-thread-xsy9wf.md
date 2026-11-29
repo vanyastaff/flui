@@ -11,6 +11,12 @@
   image's adopter table, a link section that `dev_reload::AdopterTable` reads by `type_name`, so
   a loader can adopt an element by its type; a name two entries state refuses its elements, and a
   generic type writes none (ADR-0394 §2).
+- **`flui-hot-reload`**: `ImageReloadHook` (feature `host-hook`) loads the images of an
+  application's code that a `BuildManifest` names (ADR-0394 §1): it maps each one, keeps it mapped
+  until the process exits, runs the entry of the last one at a restart and lends a UI runtime's
+  build owner the image of its version, which tells its code from an earlier image's by the
+  address ranges the platform mapped. Linux reads those ranges; on another host an image is
+  refused with `LoadError::Unmapped`, which the hook logs.
 
 - **`flui-cli`**: `flui run` warns once for each `static` item, and each `static` a
   `thread_local!` or `lazy_static!` declares, in the worker crate of a hot-reload project: each
@@ -180,7 +186,7 @@
   reassembles to the latest one, and a version reported twice changes nothing.
 - **`flui-cli`**, **`flui-hot-reload`**: `flui run` writes the worker's `.flui_worker_plugin`
   manifest as JSON, `{"path", "layout", "revision"}`, with a new revision for each staged build
-  (`flui_hot_reload::WorkerManifest`). A worker loaded without a manifest has no version and is
+  (`flui_hot_reload::BuildManifest`, which an image's manifest is too). A worker loaded without a manifest has no version and is
   not reassembled, and `WorkerReloadDriver::loaded_version` reads the version of the loaded image.
 - **`flui-cli`**: `flui run` of a host/worker project places each edit by the shape of the worker
   crate (ADR-0393 §2): an edit to function bodies alone reloads the worker in the running host,

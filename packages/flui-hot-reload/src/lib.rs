@@ -241,6 +241,10 @@ mod worker;
 #[cfg(all(not(target_arch = "wasm32"), any(test, feature = "host-hook")))]
 mod hook;
 
+// The images an application's code is built as (ADR-0394), loaded by `ImageReloadHook`.
+#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "host-hook")))]
+pub mod image;
+
 #[cfg(not(target_arch = "wasm32"))]
 pub use driver::HotReloadDriver;
 #[cfg(not(target_arch = "wasm32"))]
@@ -249,8 +253,10 @@ pub use dynlib::DynLib;
 pub use hook::{ScenePluginHook, WorkerReloadHook};
 #[cfg(not(target_arch = "wasm32"))]
 pub use host::{PluginKind, PluginScene, ScenePlugin};
+#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "host-hook")))]
+pub use image::ImageReloadHook;
 #[cfg(not(target_arch = "wasm32"))]
-pub use manifest::WorkerManifest;
+pub use manifest::BuildManifest;
 #[cfg(not(target_arch = "wasm32"))]
 pub use worker::{
     DEFAULT_FINGERPRINT, HostRequestRebuildFn, RegisterWorkerBuildFn, WorkerPlugin,

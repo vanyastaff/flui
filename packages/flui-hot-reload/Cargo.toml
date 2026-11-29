@@ -54,6 +54,8 @@ libc = "0.2"
 windows = { workspace = true, features = ["Win32_Foundation", "Win32_System_LibraryLoader"] }
 
 [dev-dependencies]
+# `tests/image_hook.rs` states addresses inside the images it maps (`CodeAddress::new`).
+flui-view = { workspace = true, features = ["testing"] }
 tempfile = { workspace = true }
 # `tests/plugin_pipeline_text.rs` reads which text context a plugin's layout
 # was lent (`flui_painting::testing::text_context_lends`, through
