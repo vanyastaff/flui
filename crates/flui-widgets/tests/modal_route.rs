@@ -213,4 +213,9 @@ pub(crate) fn dropping_the_last_navigator_handle_after_push_clears_the_modal_reg
         1,
         "the last handle's drop releases the route and its modal registry entry"
     );
+    assert_eq!(
+        recording.count(Record::Disposed),
+        recording.count(Record::StateCreated),
+        "every page state the route built is disposed: {recording:?}"
+    );
 }
