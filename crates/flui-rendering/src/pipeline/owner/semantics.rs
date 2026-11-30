@@ -896,12 +896,9 @@ fn build_semantics_fragments_impl<'f>(
         });
     }
 
-    if let Some(mut control) = sole_control_it_names(
-        &config,
-        &decisions,
-        clipped.hidden,
-        &mut child_fragments,
-    ) {
+    if let Some(mut control) =
+        sole_control_it_names(&config, &decisions, clipped.hidden, &mut child_fragments)
+    {
         // The annotation was the item's root: the position stamped on it is
         // the control's now.
         apply_lazy_child_semantic_index(
@@ -959,7 +956,7 @@ fn build_semantics_fragments_impl<'f>(
 /// The control node an annotation names when the control is all it holds: a
 /// `Semantics` around a button, a chip or a FAB names the control's own node
 /// instead of forming one above it, as one around a switch does by joining it
-/// (ADR-0407 §1). Flutter forms the node above, so a screen reader stops
+/// (ADR-0407 §2). Flutter forms the node above, so a screen reader stops
 /// twice, once on a name with no action and once on the nameless button.
 ///
 /// The annotation is none of a boundary, a merge or a part of one, its only

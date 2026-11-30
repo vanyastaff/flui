@@ -857,7 +857,7 @@ platform (`a_selection_only_annotation_reaches_the_platform`).
 AccessKit `author_id` and as the wire `Node.identifier`, and never as text. Setting it neither marks
 the configuration annotated nor makes it a boundary, so a configuration with only an identifier
 contributes nothing and names no node. `absorb` carries it, first wins
-([ADR-0407](../../docs/adr/ADR-0407-a-control-joins-the-semantics-annotation-above-it.md)): a
+([ADR-0407](../../docs/adr/ADR-0407-an-annotation-names-the-control-it-holds.md)): a
 configuration absorbed into an ancestor or a `MergeSemantics` names that node when the node has no
 identifier of its own, and the receiver keeps its own when it has one. So a control that joins the
 `Semantics` above it keeps its identifier on the node it joined, as Flutter's
@@ -866,7 +866,9 @@ identifier of its own, and the receiver keeps its own when it has one. So a cont
 outside a merge two different ones are two nodes: `can_absorb` and `can_join` refuse a
 configuration whose identifier differs from the node's or a sibling's, and it forms a node of its
 own that keeps its id (Flutter keeps the first and drops the other). A `MergeSemantics` takes
-everything, its own identifier or the first merged one. A node AccessKit's filter lifts into its
+everything, its own identifier or the first merged one. A control's node that takes the `Semantics`
+holding only it (`absorb_enclosing`) reads that annotation first, so its identifier wins there as
+its label reads first. A node AccessKit's filter lifts into its
 parent (no role, label or text, or the `Generic` or `Presentation` role) takes its identifier with
 it, so no agent or OS automation locator selects it (the web mirror still writes `data-flui-id`).
 `read_wire` lists a `TreeDiagnostic::UnpublishedIdentifier` for each identifier and node it is

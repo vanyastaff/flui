@@ -130,7 +130,7 @@ its precedence, in which a control outranks content, so the node keeps the contr
 content's label and hint concatenate onto the control's in traversal order, which is what
 names the control. The identifier of absorbed content names the control's node when the control
 has none, and content named otherwise than its control is refused and forms a node of its own
-(ADR-0407 §2); content that must stay a stop of its own forms one with
+(ADR-0407 §3); content that must stay a stop of its own forms one with
 `Semantics::container(true)`.
 
 ## Consequences

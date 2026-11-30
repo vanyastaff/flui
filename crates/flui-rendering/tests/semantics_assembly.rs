@@ -1334,7 +1334,7 @@ fn labelled(label: &str) -> SemanticsConfiguration {
 }
 
 /// An annotation whose only content is a control's node names that node
-/// (ADR-0407 §1): the control's node takes the annotation's label before its
+/// (ADR-0407 §2): the control's node takes the annotation's label before its
 /// own, and no node forms above it. An annotation over the control and other
 /// content still forms the node above both.
 pub(crate) fn an_annotation_around_a_control_alone_names_the_controls_node() {

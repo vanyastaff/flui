@@ -4,7 +4,7 @@
 - **Date:** 2026-10-17
 - **Amended:** 2026-10-21 — §4: an identifier is unique among its siblings, as AccessKit's
   `author_id` requires; a clash is reported, not repaired.
-- **Superseded-by:** [ADR-0407](ADR-0407-a-control-joins-the-semantics-annotation-above-it.md)
+- **Superseded-by:** [ADR-0407](ADR-0407-an-annotation-names-the-control-it-holds.md)
   for an absorbed identifier (§1): it names the node that absorbs it, first wins.
 - **Related:** [ADR-0238](ADR-0238-flui-driver-protocol.md),
   [ADR-0203](ADR-0203-semantics-vocabulary.md),
@@ -44,7 +44,7 @@ its driver), Compose's `testTag`, Android `resource-id`, iOS `accessibilityIdent
 4. An identifier is unique among its siblings by contract, as AccessKit requires of `author_id`:
    an OS automation client matching it on two siblings finds only one. It need not be unique
    anywhere else, so a row template can name its "delete" button in every row while the button is
-   a node of its own. A control that joins its row's node names the row (ADR-0407 §2), so a
+   a node of its own. A control that joins its row's node names the row (ADR-0407 §3), so a
    template whose control joins names each row instead, or keeps the control apart. A clash is the
    author's defect and is reported, never repaired: translation publishes the identifiers as
    written, debug builds report the clash to the log naming the parent, and a wire read lists a

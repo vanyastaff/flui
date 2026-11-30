@@ -1361,7 +1361,7 @@ pub(crate) fn a_listener_panic_under_a_new_hold_leaves_no_hold_behind() {
 /// `RawButton` is a container, as `RawMaterialButton` is in Flutter 3.50.1
 /// (`packages/flutter/lib/src/material/button.dart:433`), so a `Semantics`
 /// label around it does not join it: the button's node takes the label whose
-/// only content it is, read before the name its child gives (ADR-0407 §1).
+/// only content it is, read before the name its child gives (ADR-0407 §2).
 /// A label around the button and something else stays a node above them.
 #[test]
 fn a_label_around_a_raw_button_names_the_buttons_node() {
@@ -1387,6 +1387,9 @@ fn a_label_around_a_raw_button_names_the_buttons_node() {
     ),)));
     let button = t.read(&find::button("Go"));
     let label = t.read(&find::text_containing("Send"));
-    assert_ne!(label.id, button.id, "a label over more than the button stays above it");
+    assert_ne!(
+        label.id, button.id,
+        "a label over more than the button stays above it"
+    );
     t.finish();
 }

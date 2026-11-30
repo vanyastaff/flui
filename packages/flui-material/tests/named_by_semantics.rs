@@ -143,7 +143,10 @@ pub fn a_label_around_a_control_names_the_controls_own_node() {
             row.control
         );
         assert!(
-            named.name.as_deref().is_some_and(|name| name.starts_with(LABEL)),
+            named
+                .name
+                .as_deref()
+                .is_some_and(|name| name.starts_with(LABEL)),
             "{}: the label reads first, got {:?}",
             row.control,
             named.name
@@ -179,7 +182,7 @@ pub fn a_label_around_a_control_names_the_controls_own_node() {
 }
 
 /// A control named by its identifier keeps it when it joins the label's node, which has none of
-/// its own; under a node named otherwise it forms its own node and keeps its id (ADR-0407 §2).
+/// its own; under a node named otherwise it forms its own node and keeps its id (ADR-0407 §3).
 pub fn a_toggle_keeps_its_identifier_whatever_names_the_node_above_it() {
     let toggle = || {
         Switch::new(false)
@@ -218,7 +221,7 @@ pub fn a_toggle_keeps_its_identifier_whatever_names_the_node_above_it() {
 }
 
 /// A disabled toggle inside a tappable row does not join the row's node: folded, the node would
-/// read as disabled and refuse the row's own tap (ADR-0407 §2). The row keeps its tap, and the
+/// read as disabled and refuse the row's own tap (ADR-0407 §3). The row keeps its tap, and the
 /// toggle is a disabled node of its own.
 pub fn a_disabled_toggle_does_not_join_a_row_that_taps() {
     let taps = Rc::new(Cell::new(0_u32));

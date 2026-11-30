@@ -115,7 +115,7 @@ enum NodeForm {
     /// Joins the annotation above it unless its parent asks for explicit
     /// children: `Semantics` with `container` off.
     Annotation,
-    /// A node of its own wherever it is: `Semantics::container(true)`.
+    /// A node of its own beside other content: `Semantics::container(true)`.
     Container,
     /// A node of its own that folds every node beneath it into itself:
     /// [`MergeSemantics`](crate::MergeSemantics).
@@ -138,10 +138,11 @@ impl Description {
         Self::of(role, NodeForm::Annotation)
     }
 
-    /// A node of `role` of its own wherever the control is, as
+    /// A node of `role` of its own beside the content around it, as
     /// `Semantics::container(true)` is: a control whose Flutter counterpart
     /// is a container (`ButtonStyleButton`, `RawMaterialButton`, `RawChip`).
-    /// A label around such a control is a node of its own above it.
+    /// It stays apart from the content beside it, and a `Semantics` that
+    /// holds only the control still names its node (ADR-0407 §2).
     #[must_use]
     pub fn container(role: SemanticsRole) -> Self {
         Self::of(role, NodeForm::Container)

@@ -1628,7 +1628,7 @@ impl SemanticsConfiguration {
 
     /// Whether `joining`, a configuration that would be folded into this one's
     /// node (as a descendant or a sibling), must form a node of its own
-    /// instead (ADR-0407 §2). Read only for an annotated `joining`: one that
+    /// instead (ADR-0407 §3). Read only for an annotated `joining`: one that
     /// says nothing but its identifier contributes nothing and is never
     /// folded. This configuration is read whether or not it is annotated,
     /// since an identifier annotates nothing and a container that only names
@@ -1801,7 +1801,7 @@ impl SemanticsConfiguration {
     /// - **Anchors, relations** — union.
     /// - **Label / hint** — joined with a space.
     /// - **Identifier** — first wins: the receiver keeps its own and takes the
-    ///   contributor's when it has none (ADR-0407 §2). Two different ones never
+    ///   contributor's when it has none (ADR-0407 §3). Two different ones never
     ///   reach one fold of an ordinary merge, since `can_absorb` and `can_join`
     ///   refuse them; a forced merge keeps the first.
     /// - **Everything else** — first wins: the receiver keeps what it has.
@@ -1815,7 +1815,7 @@ impl SemanticsConfiguration {
 
     /// Absorbs `enclosing`, an annotation whose only content is the control
     /// this configuration forms, so that a `Semantics` around a button names
-    /// the button's node instead of forming one above it (ADR-0407 §1).
+    /// the button's node instead of forming one above it (ADR-0407 §2).
     ///
     /// The rules are [`absorb`](Self::absorb)'s with `enclosing` read first,
     /// as it reads above the control: its label and hint come before this
@@ -1825,7 +1825,9 @@ impl SemanticsConfiguration {
         let label = self.attributes.label.take();
         let hint = self.attributes.hint.take();
         let identifier = self.attributes.identifier.take();
-        self.attributes.identifier.clone_from(&enclosing.attributes.identifier);
+        self.attributes
+            .identifier
+            .clone_from(&enclosing.attributes.identifier);
         self.absorb(enclosing);
         let append = |target: &mut Option<SmolStr>, own: Option<SmolStr>| {
             *target = match (target.take(), own) {
