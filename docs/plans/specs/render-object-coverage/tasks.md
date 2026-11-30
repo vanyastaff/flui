@@ -78,7 +78,7 @@
 | RC2 | Sliver pass-through base; seven proxies move to it | R3, R4 | `flui-objects` | RC0 | | done |
 | RC3 | `MaxPaintRect`, `RenderSliverClip<S>`, `SliverClipRect`, `SliverClipRRect` | R3 | `flui-objects`, `flui-widgets` | RC43, RC2 | | not started |
 | RC4 | `RenderDecoratedSliver`, `DecoratedSliver` | R4 | `flui-objects`, `flui-widgets` | RC3 | | not started |
-| RC5 | `BlockSemantics`, `SliverVisibility` | R9 | `flui-widgets`, `flui-material` docs | — | | not started |
+| RC5 | `BlockSemantics`, `SliverVisibility` | R9 | `flui-widgets`, `flui-material` docs | — | | in review |
 | RC6 | `RenderOverflowBar`, `OverflowBar` | R9 | `flui-objects`, `flui-widgets` | RC0 | | not started |
 | RC7 | `RenderImage` colour, blend mode and opacity | R10 | `flui-objects`, `flui-widgets` | RC0 | | not started |
 | RC8 | The walk takes its extent source; `RenderSliverVariedExtentList` with authored extents, `SliverVariedExtentList`, the `ListView` constructor | R5 | `flui-objects`, `flui-view`, `flui-widgets` | RC0, RC42, RC43 | | not started |
@@ -344,7 +344,8 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
   `removing_block_semantics_restores_earlier_siblings_without_an_announcement`,
   `a_hidden_sliver_takes_no_extent_and_no_hits`,
   `a_hidden_sliver_that_maintains_size_keeps_its_extent`,
-  `a_hidden_sliver_that_maintains_semantics_is_still_published`.
+  `a_hidden_sliver_that_maintains_semantics_is_still_published`,
+  `a_hidden_offstage_sliver_mutes_its_animations_unless_it_maintains_them`.
 - **Checks:** clippy and nextest for `flui-widgets`; clippy for `flui-material` (a doc comment
   changed).
 - **Depends:** — **Size:** S
@@ -1151,3 +1152,31 @@ reads a correcting geometry past its correction (the viewport returns it at once
 the main-axis group and the padding answer a fresh correction), and the next pass lays the
 sliver out again, so no row can see the guard; the correction row holds that the correction
 reaches the viewport. Typos was not run.
+
+### RC5
+
+`cargo test --locked -p flui-widgets --tests`: 35 unit, 190 `widgets_it`, 22 perf and the
+image, nested-scroll and routable targets passed; `cargo test --locked -p flui-widgets --doc`:
+passed. `cargo clippy --locked -p flui-widgets --all-targets -- -D warnings`,
+`cargo clippy --locked -p flui-material --all-targets -- -D warnings` and `cargo fmt --all
+--check`: clean. Heli and nextest were not installed, so plain cargo ran. The tests are modules
+`block_semantics` and `sliver_visibility` of `widgets_it`, over `flui_testing::scenario::Tester`:
+`block_semantics_hides_what_was_painted_before_it`,
+`removing_block_semantics_restores_earlier_siblings_without_an_announcement`,
+`a_hidden_sliver_takes_no_extent_and_no_hits`,
+`a_hidden_sliver_that_maintains_size_keeps_its_extent`,
+`a_hidden_sliver_that_maintains_semantics_is_still_published` and
+`a_hidden_offstage_sliver_mutes_its_animations_unless_it_maintains_them`. cargo-gamma was not
+available, so each line of the two builds was mutated by hand, one at a time, and the two modules
+run. Caught: the barrier set to `false` by both semantics tests; the offstage flag held `false`
+and the replacement swapped for the sliver by the no-extent test; the opacity held at `1.0`,
+or at `0.0` when shown, and the size branch skipped by the size test; `always_include_semantics`
+held `false`, the ignore-pointer held `false` or `hidden`, by the semantics test; the
+ignore-pointer without `hidden` by the size test; the ticker mode held enabled, or always
+added, by the animation test. Not caught: the four `debug_assert!`s of an invalid combination,
+which only an error view a debug build substitutes would show, and which `Visibility` asserts in
+the same words; `BlockSemantics::default` and its childless arm. R9's record was read
+(requirements.md, the corrected rows): a barrier that removes nodes cannot keep a platform
+adapter from announcing a live region added back to its tree, so the restore test holds that the
+page returns under the identities it had, not that no adapter announces. Typos and lychee were
+not run.
