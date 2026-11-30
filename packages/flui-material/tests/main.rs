@@ -153,10 +153,6 @@ mod switch;
 #[path = "tab_bar_view.rs"]
 mod tab_bar_view;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "tabs.rs"]
 mod tabs;
 
