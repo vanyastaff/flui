@@ -296,7 +296,9 @@ recordings of native traces. Every concrete `RenderBox`/`RenderSliver` has a
 crate's integration tests are modules of one `tests/main.rs`. Tests are cited by name in docs
 and ADRs: `rg` before renaming one. A test reaches its assertion on every path
 (`let … else { return }` passes when the thing under test is missing), and a body stubbed so
-that it compiles leaves the task open.
+that it compiles leaves the task open. The regression test of a fix is a test of the crate that
+owns the fixed line and reaches it with no layer above it mounted; where no test pinned what the
+application saw, a scenario of the widget is added beside it, not instead (ADR-0406 §6).
 
 ## Before each push
 
