@@ -88,10 +88,6 @@ mod elevated_button;
 #[path = "flexible_space_bar.rs"]
 mod flexible_space_bar;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "floating_action_button.rs"]
 mod floating_action_button;
 
