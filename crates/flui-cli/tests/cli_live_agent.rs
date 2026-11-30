@@ -303,7 +303,8 @@ enum Edits {
 
 /// `flui run --agent --device <device>` in `project`, its JSON events on the
 /// returned channel, and whether the app started: an `Err` carries the
-/// message `flui run` reported instead. `env` is added to the run's
+/// message `flui run` reported instead. `edits` says what a saved edit does,
+/// and `env` is added to the run's
 /// environment. The channel comes first, so bound in this order it drops
 /// after the run on every exit and still takes the run's last events while
 /// the run stops (locals drop in reverse order).
@@ -469,13 +470,12 @@ fn shows(tree: &Value, label: &str) -> bool {
 /// restart, which keeps no state.
 #[test]
 fn an_edited_counter_keeps_its_count_across_two_images() {
-    if std::env::var("FLUI_CLI_LIVE_DEVICE").as_deref() != Ok("desktop")
-        || !cfg!(target_os = "linux")
-    {
-        eprintln!(
-            "skipping an_edited_counter_keeps_its_count_across_two_images: set \
-             FLUI_CLI_LIVE_DEVICE=desktop on Linux to run it"
-        );
+    const TEST: &str = "an_edited_counter_keeps_its_count_across_two_images";
+    if !on_the_desktop(TEST) {
+        return;
+    }
+    if !cfg!(target_os = "linux") {
+        eprintln!("skipping {TEST}: only Linux loads an edit as an image yet");
         return;
     }
     let workdir = TempDir::new().expect("scaffold workdir");
@@ -504,10 +504,15 @@ fn an_edited_counter_keeps_its_count_across_two_images() {
         std::fs::write(&lib, source.replacen(&label, edited, 1)).expect("save the edit");
         let reload = next_reload(&received, edited);
         assert_eq!(
+            reload["reason"],
+            json!({ "kind": "bodies", "file": "src/lib.rs" }),
+            "the report is the edit's: {reload}"
+        );
+        assert_eq!(
             reload["outcome"],
             json!({ "applied": { "tier": "reassemble" } }),
-            "an edit of `build` is reassembled into the running app, which leaves no view on \
-             the earlier image and no changed body to kept state: {reload}"
+            "an edit of `build` is reassembled, and the report names no view behind and no \
+             changed body kept state runs: {reload}"
         );
         mcp.read_until(
             &received,
