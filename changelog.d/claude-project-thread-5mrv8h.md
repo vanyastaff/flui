@@ -116,12 +116,25 @@
   runs no frame: a lifecycle listener hears it at once, and the next `pump` builds what it
   changed. A scenario over a generic `Connection` cannot call it, as a device's operating system
   owns these values.
+- Protocol 0.37: `Node::level`, a heading's outline level (1 for the topmost), which the app's
+  agent reads from the node's semantics, and the UI Automation and AT-SPI lanes of `flui-driver`
+  from the OS (`HeadingLevel`, or UI Automation's `Level` on a heading; the `level` attribute);
+  the action `ActionName::ShowContextMenu` (`show_context_menu`), which the app's agent lists on
+  a node that offers a context menu, a long press among them, and performs through
+  `semantics.act`.
 
 ### Changed
 
 - Protocol 0.32 is breaking (`BREAKING`: `UnsettledCause.cleared_by` and `WaitOutcome.end` are
   required, `WaitOutcome.satisfied` is removed): an app speaking 0.32 refuses older clients, an
   older `flui-driver` or CLI among them, with `version`.
+- Protocol 0.37 is additive: an older client reads its replies, dropping `level` and the
+  `show_context_menu` action.
+- The app's agent reports `Node::selected` on any node whose semantics carry a selected state,
+  whatever its role, as Flutter's `SemanticsFlag.isSelected` has no role; before, only on a node
+  UI Automation offers as `SelectionItem`. `normalized_outline` keeps a selection only on those
+  roles (radio button, tab, list item, tree item, grid cell), which UI Automation reads, so the
+  in-process and OS outlines of one state stay equal.
 - Every gesture method (`element.tap`, `element.drag_to`, … `element.type_text`) is a window
   method of the agent's in the method table. A gesture an agent lists in its hello goes to that
   agent, unless the call or the session asks for the `os` path; the driver composes the others,

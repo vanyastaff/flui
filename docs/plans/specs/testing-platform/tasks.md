@@ -1,6 +1,6 @@
 # testing-platform: задачи
 
-- **Статус:** утверждено владельцем 2026-11-24. Сделано: ADR-0400, эта спека, TP1, TP2; TP3 — ядро (на `main`, #3189), шаблоны `flui-cli` и часть перехода (`facade_smoke`, `dialogs`, `self_rescheduling_local_post_frame`, книга, `agent_workflow` без чтений дерева рендера); TP4 — первый срез (`Frame` и типизированные чтения, `Gesture` и `perform`, `Headless<Unobserved>` и `measure`, понижение плана в строки `HostInput` и `perform` у `Unobserved`, `WindowSpec` и `fixture::Constrain`, `scenarios!` с `each`, `Tester::replace_root`, `Tester::platform`, пометка устаревшими четырёх методов `LaidOut`, у которых замена построена; на них перешли модуль `render_tree` в `agent_workflow` и фикстура `facade_extensions`, кроме одного теста) и пилот на `flui-cupertino` (47 из 60 тестов; 13 и цель `perf` ждут чтений, которых у тестера нет; E1 — 1,02×; E2, E3 и E7 сняты). Следующая: остаток TP4 (пометка остальных старых форм по мере постройки их замены, чтения, которых не хватило пилоту: собственный реестр кадров теста, уровень заголовка, `selected` и контекстное меню у `Node`, число элементов), затем остаток перехода TP3 (`perf.rs` двух крейтов, `acceptance_app/testing.rs`, `tests/tester.rs`).
+- **Статус:** утверждено владельцем 2026-11-24. Сделано: ADR-0400, эта спека, TP1, TP2; TP3 — ядро (на `main`, #3189), шаблоны `flui-cli` и часть перехода (`facade_smoke`, `dialogs`, `self_rescheduling_local_post_frame`, книга, `agent_workflow` без чтений дерева рендера); TP4 — первый срез (`Frame` и типизированные чтения, `Gesture` и `perform`, `Headless<Unobserved>` и `measure`, понижение плана в строки `HostInput` и `perform` у `Unobserved`, `WindowSpec` и `fixture::Constrain`, `scenarios!` с `each`, `Tester::replace_root`, `Tester::platform`, уровень заголовка, `selected` у узла любой роли и действие `show_context_menu` у `Node` (протокол 0.37), пометка устаревшими четырёх методов `LaidOut`, у которых замена построена; на них перешли модуль `render_tree` в `agent_workflow` и фикстура `facade_extensions`, кроме одного теста) и пилот на `flui-cupertino` (51 из 60 тестов; 9 и цель `perf` ждут чтений, которых у тестера нет; E1 — 1,02×; E2, E3 и E7 сняты). Следующая: остаток TP4 (пометка остальных старых форм по мере постройки их замены, чтения, которых не хватило пилоту: собственный реестр кадров теста, щелчок по узлу с выбором вне элемента выбора, число элементов), затем остаток перехода TP3 (`perf.rs` двух крейтов, `acceptance_app/testing.rs`, `tests/tester.rs`).
 - **Дизайн:** [design.md](design.md); требования: [requirements.md](requirements.md); решение:
   [ADR-0400](../../../adr/ADR-0400-a-test-is-one-tester-over-a-connection-and-every-claim-has-one-instrument.md)
 - **База:** `main` @ `aa45aa8`. Числа сняты поиском по именам; перед правкой сверить.
@@ -287,7 +287,7 @@
   `freeze_at` на `ActivityIndicator` даёт снимок, повторяющийся байт в байт; compile-fail на
   `Frame` при обобщённом `C: Connection` и на `settle` у не-`VirtualClock`.
 - **Состояние:** сделаны первый срез и пилот на `flui-cupertino`; счётчик по крейту из
-  проверки — 36, а не 0: остаток ждёт чтений, которых у тестера нет (ниже). Построено: модуль
+  проверки — 32, а не 0: остаток ждёт чтений, которых у тестера нет (ниже). Построено: модуль
   `flui_testing::frame` (`Tester::frame` у
   `Tester<Headless<_>>`, `Frame` с чтениями всего кадра `only`, `render_all`, `layers`,
   `draw_list`, `report` и чтениями у элемента `geometry`, `read`, `draw_commands` у `Observed`;
@@ -324,6 +324,16 @@
   (слушатель жизненного цикла срабатывает внутри записи), а то, что она меняет в дереве, строит
   следующий `pump`. Запись после конца падает, как любой шаг. Закрытия окна среди них нет: оно
   выводит из работы среду выполнения тестера.
+  `Node` протокола 0.37 (`Tester::read`, `Tester::snapshot`) несёт `level`, уровень заголовка
+  с единицы, у узла роли `heading`, и `selected` у любого узла, семантика которого несёт
+  состояние выбора, какой бы ни была его роль (как `SemanticsFlag.isSelected` Flutter 3.50.1);
+  `ActionName::ShowContextMenu` (`show_context_menu`) агент в процессе перечисляет у узла с
+  действием AccessKit `ShowContextMenu` (его даёт долгое нажатие) и выполняет через
+  `semantics.act`. Нормализованная проекция оставляет выбор только у ролей, которые UI
+  Automation даёт как `SelectionItem`, и не пишет уровень, так что проекции процесса и ОС одного
+  состояния совпадают. Линия UI Automation читает `HeadingLevel` или `Level` заголовка, линия
+  AT-SPI — его атрибут `level`; линии macOS, симулятора iOS и Android уровня не читают, и
+  модуль каждой говорит почему.
   Помечены `#[deprecated]` формы, у которых замена на `main`: `LaidOut::find_by_render_type`,
   `try_find_by_render_type` и `find_all_by_render_type` (`Tester::frame` с `Frame::only`,
   `render_all`, `geometry`) и `LaidOut::pump_report` (`Frame::report` после `Tester::pump`,
@@ -335,7 +345,8 @@
   `runtime_driver` и `harness_report` в `scenario_frame` `flui-testing`, `not_shown_retry`
   `flui-runtime`. Остальные формы списка не помечены, потому что их замены нет: `lay_out` и
   `LaidOut` (у тестера нет чтений числа элементов, зависимых от унаследованного,
-  reassemble, масштаба, менеджера фокуса, реестра кадров), `Harness` и
+  reassemble, масштаба, менеджера фокуса, реестра кадров, нет щелчка по узлу с выбором вне
+  элемента выбора), `Harness` и
   `harness::mount*` (нет
   чтения дерева виджетов), `dispatch_pointer_*` и `PointerScript` (их пользователи ведут
   `LaidOut`, `Harness` или сам хост), `A11yQuery` (нет чтения опубликованного дерева AccessKit),
@@ -348,18 +359,23 @@
   `tests/fixtures/acceptance_app/testing.rs` не перешёл: ему нужны перезапуск, управление окном,
   `inspect_widgets` и ввод через метод ввода. `settle` и `freeze_at` у `Unobserved` ждут по
   собственному списку причин хоста, как и его конец.
-  Пилот на `flui-cupertino`: из 60 тестов крейта, которые монтировали харнесс виджетов, 47
-  перешли, 13 остались, и у каждого документация или причина `#[expect]` называет чтение,
+  Пилот на `flui-cupertino`: из 60 тестов крейта, которые монтировали харнесс виджетов, 51
+  перешёл, 9 остались, и у каждого документация или причина `#[expect]` называет чтение,
   которого у тестера нет: собственный реестр кадров теста, на который тест переносит контроллер,
   тикает его сам или читает, пуст ли он (6: четыре теста `CupertinoActivityIndicator`, среди них
   `reduced_motion_keeps_visible_loading_without_continuation`, которому запись движения уже есть,
   а чтения, пуст ли реестр после размонтирования, нет, и два переноса затухания
-  `CupertinoButton`), у `Node` нет уровня заголовка, `selected` вне элемента выбора и действия
-  контекстного меню (5), удержанный контакт, при котором тест читает затухание кнопки (1:
-  `Gesture` кончается отпущенным касанием), нет чтения, держит ли реестр `Vsync` контроллер (1).
+  `CupertinoButton`), щелчок по элементу `CupertinoTabBar` (1: `Node` перечисляет `invoke` там,
+  где UI Automation даёт шаблон `Invoke`, а AccessKit не даёт его узлу с состоянием выбора;
+  `selected` этого узла `Node` уже читает), удержанный контакт, при котором тест читает
+  затухание кнопки (1: `Gesture` кончается отпущенным касанием), нет чтения, держит ли реестр
+  `Vsync` контроллер (1).
   Два теста акцента `theme.rs` (`an_unset_primary_follows_the_system_accent` и
   `a_forced_brightness_or_a_light_accent_keeps_the_theme_legible`) пишут предпочтения через
-  `Tester::platform` на `Unobserved`. Восемь из 47 —
+  `Tester::platform` на `Unobserved`. Четыре из 51 читают у `Node` то, что дал протокол 0.37:
+  `the_middle_announces_as_a_level_one_heading` — уровень заголовка, три теста
+  `assert_button_announcement` `CupertinoButton` — действие `show_context_menu`, а то, что метка
+  слита в один узел, — в `Tester::snapshot`. Восемь из 51 —
   тесты замены корня (`pump_widget`): шесть без своего реестра кадров, живая смена уровня в
   `an_elevated_level_picks_the_elevated_variants` и
   `animating_starts_and_stops_a_mounted_indicator`, у которого бегущий контроллер реестра читает
@@ -501,6 +517,33 @@
   `--all-targets -D warnings` чист у `flui-testing` и `flui-cupertino`; `cargo doc --no-deps -p
   flui-testing` с `-D warnings` чист; `cargo check -p flui --all-targets --features
   testing,material` чист.
+- **Доказательства `Node` протокола 0.37:** `flui-protocol`:
+  `a_reported_level_selection_or_context_menu_is_written_and_read_back`,
+  `a_level_is_outlined_and_a_selection_off_a_selection_role_is_not_normalized`,
+  `the_advertised_action_names_are_adr_0080s`, схема `protocol-0.37.json`; `flui-semantics`:
+  `a_read_carries_the_heading_level_the_selection_and_the_context_menu`,
+  `a_changed_level_or_selection_is_a_change_of_state`, строка `show_context_menu` в
+  `every_wire_action_routes_to_a_semantics_action`; `flui-testing`:
+  `a_read_reports_a_heading_level_a_selection_of_any_role_and_the_context_menu`; `flui-driver`:
+  `a_heading_reads_its_level_from_heading_level_else_level`,
+  `an_atspi_heading_reads_its_level_attribute`, новая строка
+  `a_selection_roles_toggled_state_the_read_does_not_report_is_no_mismatch`. Ручные поломки в
+  `flui-semantics/src/agent.rs`: уровень без `+ 1` — падают тест чтения `flui-semantics`, тест
+  `flui-testing` и `the_middle_announces_as_a_level_one_heading`; `show_context_menu` не
+  перечислен — тест `flui-semantics`, тест `flui-testing` и
+  `long_press_only_button_announces_enabled`; `selected` только у элемента выбора — тест
+  `flui-semantics` и тест `flui-testing`; без маршрута `ShowContextMenu` — тест `flui-semantics`;
+  без `level` в сравнении `delta.rs` — `a_changed_level_or_selection_is_a_change_of_state`; у
+  линий: уровень `HeadingLevel` без `+ 1`, уровень AT-SPI 0 допущен и прежнее правило Android
+  (`selected` без `select` — элемент выбора) — каждый свой тест. Счётчик использований из правил
+  по `packages/flui-cupertino`: 36 → 32. Прогоны (`cargo test --locked`): `-p flui-protocol
+  --all-features --lib --tests` 22 и 72; `-p flui-semantics --lib --tests` 70 и 88; `-p
+  flui-driver --lib --tests` 4 и 513; `-p flui-testing --lib --tests` 23, 299 и 1; `-p
+  flui-runtime --lib --tests` 177, 1 и 189; `-p flui-app --lib` 153; `-p flui-cupertino
+  --all-features --tests` — `cupertino_it` 6, `perf` 3; clippy `--all-targets -D warnings` чист
+  у `flui-protocol`, `flui-semantics`, `flui-driver`, `flui-testing` и `flui-cupertino`; под
+  `x86_64-pc-windows-msvc` — у `flui-driver` (lib) и `flui-desktop-mcp` (bin и тесты);
+  `cargo check -p flui --all-targets --features testing,material` чист.
 - **Доказательства E2 и E3:** одноразовые модули `e2_probe` и `e3_probe` в
   `crates/flui-widgets/tests/perf.rs`, коммит `5a3adc421` ветки
   `claude/project-thread-5mrv8h-experiments-wip`; следующий коммит их удалил. Прогон:

@@ -345,6 +345,10 @@
         {
           "const": "scroll_into_view",
           "type": "string"
+        },
+        {
+          "const": "show_context_menu",
+          "type": "string"
         }
       ]
     },
@@ -6991,6 +6995,15 @@
             "null"
           ]
         },
+        "level": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "name": {
           "type": [
             "string",
@@ -8353,9 +8366,6 @@
       "oneOf": [
         {
           "properties": {
-            "behind": {
-              "$ref": "#/$defs/ViewsBehind"
-            },
             "kind": {
               "const": "reassembled",
               "type": "string"
@@ -9108,9 +9118,6 @@
           "properties": {
             "applied": {
               "properties": {
-                "behind": {
-                  "$ref": "#/$defs/ViewsBehind"
-                },
                 "tier": {
                   "$ref": "#/$defs/ReloadTier"
                 }
@@ -12045,27 +12052,6 @@
         }
       ]
     },
-    "ViewsBehind": {
-      "properties": {
-        "named": {
-          "items": {
-            "type": "string"
-          },
-          "maxItems": 16,
-          "type": "array"
-        },
-        "omitted": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
-        }
-      },
-      "required": [
-        "named",
-        "omitted"
-      ],
-      "type": "object"
-    },
     "WaitEnd": {
       "oneOf": [
         {
@@ -12852,6 +12838,10 @@
           {
             "const": "scroll_into_view",
             "type": "string"
+          },
+          {
+            "const": "show_context_menu",
+            "type": "string"
           }
         ]
       },
@@ -13043,6 +13033,10 @@
           },
           {
             "const": "scroll_into_view",
+            "type": "string"
+          },
+          {
+            "const": "show_context_menu",
             "type": "string"
           }
         ]
@@ -13339,6 +13333,15 @@
           "null"
         ]
       },
+      "level": {
+        "format": "uint8",
+        "maximum": 255,
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
       "name": {
         "type": [
           "string",
@@ -13502,6 +13505,10 @@
           {
             "const": "scroll_into_view",
             "type": "string"
+          },
+          {
+            "const": "show_context_menu",
+            "type": "string"
           }
         ]
       },
@@ -13588,6 +13595,15 @@
           "identifier": {
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "level": {
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": [
+              "integer",
               "null"
             ]
           },

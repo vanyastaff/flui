@@ -55,7 +55,7 @@ effect `destructive` (a restart loses the app's state), tier `session`. `at_leas
 cheapest `ReloadTier` (`reassemble`, `restart`, `process_restart`) the reload may apply; absent,
 the run places it. The answer is a `ReloadReport { outcome, elapsed_ms, reason? }`, its outcome
 `applied { tier, behind? }` (with the view types a reassemble left on an earlier build's code,
-protocol 0.37, ADR-0394 §4), `unchanged` or `failed(Diagnostics)`, and its reason the `ReloadReason`
+protocol 0.38, ADR-0394 §4), `unchanged` or `failed(Diagnostics)`, and its reason the `ReloadReason`
 ADR-0393 §5 prints (protocol 0.35). No agent serves the method, and
 `flui-driver` refuses it `not_supported`, naming the run endpoint.
 

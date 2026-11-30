@@ -125,6 +125,24 @@ fn every_role_that_publishes_a_node_has_an_atspi_row_in_vocabulary_order() {
     );
 }
 
+/// A heading reads its level from its `level` attribute; a node of another role, or one whose
+/// attribute is absent or no level, has none.
+#[test]
+fn an_atspi_heading_reads_its_level_attribute() {
+    let rows: &[(&str, AtspiRole, Option<&str>, Option<u8>)] = &[
+        ("level 1", AtspiRole::HEADING, Some("1"), Some(1)),
+        ("level 6", AtspiRole::HEADING, Some(" 6 "), Some(6)),
+        ("level 0", AtspiRole::HEADING, Some("0"), None),
+        ("not a number", AtspiRole::HEADING, Some("two"), None),
+        ("past a byte", AtspiRole::HEADING, Some("256"), None),
+        ("absent", AtspiRole::HEADING, None, None),
+        ("a label", AtspiRole::LABEL, Some("1"), None),
+    ];
+    for (name, role, level, expected) in rows {
+        assert_eq!(atspi::heading_level(*role, *level), *expected, "{name}");
+    }
+}
+
 #[test]
 fn an_atspi_role_reads_back_by_its_name() {
     assert_eq!(AtspiRole::BUTTON.name(), Some("button"));

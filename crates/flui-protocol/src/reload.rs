@@ -349,7 +349,7 @@ pub enum ProcessOutcome {
     Reassembled {
         /// The view types whose elements still run an earlier build's code (ADR-0394 §2), which
         /// a restart brings onto this one. Absent when none is behind, and from an app older than
-        /// protocol 0.37.
+        /// protocol 0.38.
         #[cfg_attr(
             feature = "serde",
             serde(default, skip_serializing_if = "ViewsBehind::is_empty")

@@ -150,6 +150,9 @@ vocabulary! {
         Collapse => "collapse",
         /// Scroll the element's container until the element is visible.
         ScrollIntoView => "scroll_into_view",
+        /// Open the element's context menu, as a secondary click or a long press would:
+        /// AccessKit's `ShowContextMenu`, which a FLUI node offers for its long press.
+        ShowContextMenu => "show_context_menu",
     }
 }
 
@@ -250,6 +253,7 @@ mod tests {
                 "expand",
                 "collapse",
                 "scroll_into_view",
+                "show_context_menu",
             ],
         );
     }

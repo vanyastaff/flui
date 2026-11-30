@@ -479,3 +479,26 @@ pub fn expected_wire_role(row: &RoleRow) -> Role {
     );
     wire_role(row.control, row.aria, flags)
 }
+
+/// `HeadingLevel1`, the first of UI Automation's nine heading levels: `HeadingLevel1` through
+/// `HeadingLevel9` are 80051 to 80059, and `HeadingLevel_None` is 80050.
+const HEADING_LEVEL_1: i32 = 80_051;
+
+/// The one-based level of a heading, from what UI Automation reports of an element that folds to
+/// `role`: its `HeadingLevel` (`UIA_HeadingLevelPropertyId`, one of `HeadingLevel1` to
+/// `HeadingLevel9`), else its `Level` (`UIA_LevelPropertyId`, one-based), which
+/// `accesskit_windows` 0.35 fills from a heading's AccessKit level while it leaves `HeadingLevel`
+/// at `HeadingLevel_None`. `None` for an element of another role, or one that reports neither.
+#[must_use]
+pub fn heading_level(role: Role, heading_level: Option<i32>, level: Option<i32>) -> Option<u8> {
+    if role != Role::Heading {
+        return None;
+    }
+    let named = heading_level
+        .and_then(|id| id.checked_sub(HEADING_LEVEL_1))
+        .filter(|offset| (0..9).contains(offset))
+        .map(|offset| offset + 1);
+    named
+        .or_else(|| level.filter(|level| *level >= 1))
+        .and_then(|level| u8::try_from(level).ok())
+}

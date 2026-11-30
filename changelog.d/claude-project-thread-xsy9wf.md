@@ -120,7 +120,7 @@
 
 ### Changed
 
-- **`flui-protocol`**, **`flui-app`**, **`flui-cli`**: protocol 0.37 adds `behind` to the
+- **`flui-protocol`**, **`flui-app`**, **`flui-cli`**: protocol 0.38 adds `behind` to the
   `reassembled` outcome of the `reload` event and to `Reloaded::Applied`. It lists the view types
   whose elements a reassemble left on an earlier build's code when its frame ended
   (`ViewsBehind`). At most `MAX_VIEWS_BEHIND` are named, the rest are counted, and a longer list

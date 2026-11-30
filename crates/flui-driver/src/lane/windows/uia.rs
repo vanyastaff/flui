@@ -1,7 +1,10 @@
 //! The app's window as UI Automation shows it, the tree Narrator reads, projected onto the wire's
-//! nodes: each element's role folded by [`roles::wire_role`], its name,
-//! automation id, value, toggle, expansion and selection, whether it is enabled and focusable,
-//! and its bounds in screen device pixels.
+//! nodes: each element's role folded by [`roles::wire_role`], its name, automation id, value,
+//! toggle, expansion and selection, a heading's level ([`roles::heading_level`]), whether it is
+//! enabled and focusable, and its bounds in screen device pixels. A selection is read through the
+//! `SelectionItem` pattern, the one UI Automation reads it through, so an element that offers no
+//! such pattern reports none, though its semantics may carry one. A node lists no actions; a
+//! context menu, which no UI Automation pattern announces, could not be read in any case.
 //!
 //! The raw view is walked, so nothing the app's adapter published is filtered out before the
 //! projection sees it, through the bounded walk of [`walk`]: a walk cut short says so
@@ -24,9 +27,10 @@ use windows::Win32::UI::Accessibility::{
     CUIAutomation, CUIAutomation8, ExpandCollapseState_Collapsed, ExpandCollapseState_Expanded,
     IUIAutomation, IUIAutomation2, IUIAutomationElement, IUIAutomationInvokePattern,
     IUIAutomationTreeWalker, UIA_ExpandCollapseExpandCollapseStatePropertyId,
-    UIA_FullDescriptionPropertyId, UIA_InvokePatternId, UIA_IsDialogPropertyId,
-    UIA_IsExpandCollapsePatternAvailablePropertyId, UIA_IsSelectionItemPatternAvailablePropertyId,
-    UIA_IsTogglePatternAvailablePropertyId, UIA_IsValuePatternAvailablePropertyId, UIA_PROPERTY_ID,
+    UIA_FullDescriptionPropertyId, UIA_HeadingLevelPropertyId, UIA_InvokePatternId,
+    UIA_IsDialogPropertyId, UIA_IsExpandCollapsePatternAvailablePropertyId,
+    UIA_IsSelectionItemPatternAvailablePropertyId, UIA_IsTogglePatternAvailablePropertyId,
+    UIA_IsValuePatternAvailablePropertyId, UIA_LevelPropertyId, UIA_PROPERTY_ID,
     UIA_SelectionItemIsSelectedPropertyId, UIA_ToggleToggleStatePropertyId,
     UIA_ValueValuePropertyId,
 };
@@ -298,6 +302,11 @@ impl Reader<'_> {
         }
         if self.flag(UIA_IsSelectionItemPatternAvailablePropertyId) == Some(true) {
             node.selected = self.flag(UIA_SelectionItemIsSelectedPropertyId);
+        }
+        if role == flui_protocol::wire::Role::Heading {
+            let heading_level = self.integer(UIA_HeadingLevelPropertyId);
+            let level = self.integer(UIA_LevelPropertyId);
+            node.level = roles::heading_level(role, heading_level, level);
         }
         // SAFETY: as above.
         node.disabled = self

@@ -41,11 +41,12 @@
 //! app node fits carries the coarse role its class stands for ([`roles::wire_role`]) and no
 //! identifier, so a projection shows it as a difference. The adapter hands Android no description
 //! and no expanded state, so an app node that publishes one projects without it: TalkBack does
-//! not read it either.
+//! not read it either. A dump writes no heading level, so a heading projects with none, and a
+//! node lists no actions.
 
 use flui_protocol::error::ErrorCode;
 use flui_protocol::tree::{ElementId, Node, Rect, Tree};
-use flui_protocol::wire::Checked;
+use flui_protocol::wire::{ActionName, Checked};
 
 use super::roles;
 use super::uiautomator::{Bounds, UiDump, UiNode};
@@ -217,9 +218,11 @@ fn fits(app: &Node, os: &UiNode, mapping: Mapping) -> bool {
 /// with one as checkable and checked.
 ///
 /// The read follows UI Automation, which offers a node of a selection role as `SelectionItem`
-/// (`agent::offers_selection_item` in `flui-semantics` decides which): such a node reads
-/// `selected` and no `checked`, and no other node reads `selected`. A radio button's selection is
-/// its toggled state; any other's toggled state the read does not report.
+/// (`agent::offers_selection_item` in `flui-semantics` decides which): such a node lists the
+/// `select` action, reads `selected` and no `checked`, and no other node lists `select`. A
+/// radio button's selection is its toggled state; any other's toggled state the read does not
+/// report. A node of another role may read `selected` too, from its selected state, beside the
+/// `checked` of its toggled state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Toggle {
     /// The read reports it as `checked`: none, or the state.
@@ -234,9 +237,10 @@ enum Toggle {
 
 impl Toggle {
     fn of(app: &Node) -> Self {
-        // The read reports `selected` on a node it offers as `SelectionItem` and on no other, and
-        // then no `checked`: the selection roles are its decision, which the driver does not copy.
-        let selection = app.checked.is_none() && app.selected.is_some();
+        // The read lists `select` on a node it offers as `SelectionItem` and on no other, and then
+        // reports no `checked`: the selection roles are its decision, which the driver does not
+        // copy. A `selected` alone does not tell, since any node with a selected state reads one.
+        let selection = app.actions.contains(&ActionName::Select);
         match app.native_role.as_str() {
             "RadioButton" | "MenuItemRadio" if selection => {
                 Self::RadioSelection(app.selected == Some(true))
