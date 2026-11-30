@@ -101,7 +101,7 @@
 //! | `RenderViewport` | `harness_viewport_*` | yes | — | — | yes | — |
 //! | `RenderShrinkWrappingViewport` | `harness_shrink_wrapping_viewport_*` | yes | — | — | yes | — |
 //! | `RenderWrap` | `harness_render_wrap_*`, `harness_wrap_*` | yes | yes | yes | yes | shown clip |
-//! | `RenderOverflowBar` | `harness_overflow_bar_*` | yes | yes | — | — | dry layout, intrinsics, rtl |
+//! | `RenderOverflowBar` | `harness_overflow_bar_*` | yes | yes | — | — | dry layout, intrinsics, baseline, rtl, updates |
 //! | `RenderIntrinsicWidth` | `harness_intrinsic_width_*` | yes | — | — | yes | queries |
 //! | `RenderIntrinsicHeight` | `harness_intrinsic_height_*` | yes | — | — | yes | queries |
 //! | `RenderConstrainedOverflowBox` | `harness_constrained_overflow_box_*` | yes | — | — | yes | — |
@@ -16360,6 +16360,18 @@ fn family_overflow_bar() {
             (
                 "overflow_bar_mirrors_its_row_in_rtl",
                 overflow_bar::harness_overflow_bar_mirrors_its_row_in_rtl,
+            ),
+            (
+                "overflow_bar_reports_its_highest_baseline",
+                overflow_bar::harness_overflow_bar_reports_its_highest_baseline,
+            ),
+            (
+                "overflow_bar_reports_no_baseline_after_a_layout_that_fails",
+                overflow_bar::harness_overflow_bar_reports_no_baseline_after_a_layout_that_fails,
+            ),
+            (
+                "overflow_bar_relays_out_only_for_a_changed_configuration",
+                overflow_bar::harness_overflow_bar_relays_out_only_for_a_changed_configuration,
             ),
         ],
     );

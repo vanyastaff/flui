@@ -4,20 +4,24 @@
 //! from either end and places its children across the width by its alignment; and a
 //! right-to-left bar is the left-to-right one mirrored.
 
-use super::RenderTestBox;
+use std::cell::Cell;
+use std::rc::Rc;
+
+use super::{RenderTestBox, SizedBaselineProbe};
 use flui_foundation::geometry::{Offset, Size};
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_foundation::{Leaf, TextDirection};
 use flui_objects::{
-    MainAxisAlignment, OverflowBarAlignment, RenderColoredBox, RenderOverflowBar, VerticalDirection,
+    CrossAxisAlignment, MainAxisAlignment, OverflowBarAlignment, RenderCenter, RenderColoredBox,
+    RenderFlex, RenderOverflowBar, VerticalDirection,
 };
 use flui_rendering::{
-    RenderResult,
+    RenderError, RenderResult, RenderUpdateImpact,
     constraints::BoxConstraints,
     context::{BoxDryLayoutContext, BoxHitTestContext, BoxIntrinsicsContext, BoxLayoutContext},
     parent_data::BoxParentData,
-    testing::{BoxQueryRun, FrameRun, Probe, RenderTester, TreeNode, box_node},
-    traits::RenderBox,
+    testing::{BoxQueryRun, FrameRun, Probe, RenderTester, TreeNode, box_node, edit_render_object},
+    traits::{RenderBox, TextBaseline},
 };
 
 /// The gap between two children of the row.
@@ -585,4 +589,269 @@ pub(super) fn harness_overflow_bar_mirrors_its_row_in_rtl() {
         up_to(100.0),
     );
     assert_eq!(offsets(&end).map(|offset| offset.dx), [0.0, 0.0, 0.0]);
+}
+
+/// A child with an alphabetic baseline `alphabetic` (from its top), or none.
+fn with_baseline(width: f64, height: f64, alphabetic: Option<f64>) -> TreeNode {
+    box_node(SizedBaselineProbe {
+        box_size: Size::new(width, height),
+        alphabetic_offset: alphabetic,
+    })
+}
+
+/// The bar's actual baseline of `kind` after its layout.
+fn actual_baseline(run: &mut FrameRun, kind: TextBaseline) -> Option<f64> {
+    let root = run.root();
+    edit_render_object::<RenderOverflowBar, _>(run.owner_mut(), root, |bar| {
+        bar.compute_distance_to_actual_baseline(kind)
+            .expect("BUG: a laid-out bar answers its baseline")
+    })
+}
+
+pub(super) fn harness_overflow_bar_reports_its_highest_baseline() {
+    // `a` 30×20 with its baseline at 15, `b` 40×40 at 10, `c` 20×10 with none: a row of 90.
+    let tree = |bar: RenderOverflowBar| {
+        box_node(bar)
+            .child(with_baseline(30.0, 20.0, Some(15.0)))
+            .child(with_baseline(40.0, 40.0, Some(10.0)))
+            .child(with_baseline(20.0, 10.0, None))
+    };
+    for (case, bar, width, expected) in [
+        // The row centres `a` 10 down: 25 against `b`'s 10.
+        ("row", RenderOverflowBar::new(), 200.0, 10.0),
+        // The column: `a` on top at 15, `b` 20 down at 30.
+        ("column", RenderOverflowBar::new(), 80.0, 15.0),
+        // From the bottom: `c` on top, `b` 10 down at 20, `a` 50 down at 65.
+        (
+            "upward column",
+            RenderOverflowBar::new().with_overflow_direction(VerticalDirection::Up),
+            80.0,
+            20.0,
+        ),
+    ] {
+        let constraints = up_to(width);
+        let mut run = lay_out(tree(bar), constraints);
+        let root = run.root();
+        assert_eq!(
+            actual_baseline(&mut run, TextBaseline::Alphabetic),
+            Some(expected),
+            "{case}: actual"
+        );
+        assert_eq!(
+            run.dry_baseline(root, constraints, TextBaseline::Alphabetic),
+            Some(expected),
+            "{case}: dry"
+        );
+        assert_eq!(
+            actual_baseline(&mut run, TextBaseline::Ideographic),
+            None,
+            "{case}: no child has an ideographic baseline"
+        );
+        assert_eq!(
+            run.dry_baseline(root, constraints, TextBaseline::Ideographic),
+            None,
+            "{case}: dry ideographic"
+        );
+    }
+
+    // A child's non-finite baseline is left out rather than published.
+    for (case, child) in [("infinite", f64::INFINITY), ("NaN", f64::NAN)] {
+        let constraints = up_to(200.0);
+        let mut run = lay_out(
+            box_node(RenderOverflowBar::new()).child(with_baseline(30.0, 20.0, Some(child))),
+            constraints,
+        );
+        let root = run.root();
+        assert_eq!(
+            actual_baseline(&mut run, TextBaseline::Alphabetic),
+            None,
+            "{case}: actual"
+        );
+        assert_eq!(
+            run.dry_baseline(root, constraints, TextBaseline::Alphabetic),
+            None,
+            "{case}: dry"
+        );
+    }
+
+    // A dry baseline asks its children under the loosened constraints a layout hands them: a
+    // centre as tall as its child is 20 tall, not the 100 the bar is held to.
+    let constraints = BoxConstraints::tight(Size::new(200.0, 100.0));
+    let mut run = lay_out(
+        box_node(RenderOverflowBar::new()).child(
+            box_node(RenderCenter::new().with_height_factor(1.0)).child(with_baseline(
+                30.0,
+                20.0,
+                Some(15.0),
+            )),
+        ),
+        constraints,
+    );
+    let root = run.root();
+    assert_eq!(
+        actual_baseline(&mut run, TextBaseline::Alphabetic),
+        Some(15.0)
+    );
+    assert_eq!(
+        run.dry_baseline(root, constraints, TextBaseline::Alphabetic),
+        Some(15.0)
+    );
+
+    // A row aligned on baselines reads the bar's: the bar's 10 meets the peer's 40.
+    let run = RenderTester::mount(
+        box_node(
+            RenderFlex::row()
+                .with_cross_axis_alignment(CrossAxisAlignment::Baseline)
+                .with_text_baseline(TextBaseline::Alphabetic),
+        )
+        .child(tree(RenderOverflowBar::new()).label("bar"))
+        .child(with_baseline(10.0, 50.0, Some(40.0)).label("peer")),
+    )
+    .with_constraints(up_to(400.0))
+    .run_frame();
+    assert_eq!(run.offset(run.id("bar")), Offset::new(0.0, 30.0));
+    assert_eq!(run.offset(run.id("peer")), Offset::new(90.0, 0.0));
+}
+
+pub(super) fn harness_overflow_bar_relays_out_only_for_a_changed_configuration() {
+    let configured = || {
+        RenderOverflowBar::new()
+            .with_spacing(SPACING)
+            .with_alignment(Some(MainAxisAlignment::End))
+            .with_overflow_spacing(OVERFLOW_SPACING)
+            .with_overflow_alignment(OverflowBarAlignment::Center)
+            .with_overflow_direction(VerticalDirection::Up)
+            .with_text_direction(TextDirection::Rtl)
+    };
+    // Laid out first, so the bar holds reported baselines the configuration does not.
+    let mut run = lay_out(
+        box_node(configured()).child(with_baseline(30.0, 20.0, Some(15.0))),
+        up_to(120.0),
+    );
+    let root = run.root();
+    let mut update = |configured: RenderOverflowBar| {
+        edit_render_object::<RenderOverflowBar, _>(run.owner_mut(), root, |bar| {
+            bar.update_configuration(configured)
+        })
+    };
+    assert_eq!(
+        update(configured()),
+        RenderUpdateImpact::NONE,
+        "the same configuration"
+    );
+    for (field, changed) in [
+        ("spacing", configured().with_spacing(SPACING + 1.0)),
+        ("alignment", configured().with_alignment(None)),
+        (
+            "overflow_spacing",
+            configured().with_overflow_spacing(OVERFLOW_SPACING + 1.0),
+        ),
+        (
+            "overflow_alignment",
+            configured().with_overflow_alignment(OverflowBarAlignment::End),
+        ),
+        (
+            "overflow_direction",
+            configured().with_overflow_direction(VerticalDirection::Down),
+        ),
+        (
+            "text_direction",
+            configured().with_text_direction(TextDirection::Ltr),
+        ),
+    ] {
+        assert_eq!(update(changed), RenderUpdateImpact::LAYOUT, "{field}");
+        assert_eq!(
+            update(configured()),
+            RenderUpdateImpact::LAYOUT,
+            "{field} back"
+        );
+    }
+}
+
+/// A 30×20 leaf with its alphabetic baseline at 15 whose layout returns an error while armed.
+#[derive(Debug)]
+struct RefusesWhenArmed {
+    armed: Rc<Cell<bool>>,
+}
+
+impl Inspect for RefusesWhenArmed {
+    fn kind(&self) -> &'static str {
+        "RefusesWhenArmed"
+    }
+
+    fn inspect(&self, _out: &mut Fields<'_>) {}
+}
+
+impl RenderBox for RefusesWhenArmed {
+    type Arity = Leaf;
+    type ParentData = BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut BoxLayoutContext<'_, Leaf, BoxParentData>,
+    ) -> RenderResult<Size> {
+        if self.armed.get() {
+            return Err(RenderError::TextContextBusy);
+        }
+        Ok(ctx.constraints().constrain(Size::new(30.0, 20.0)))
+    }
+
+    fn compute_dry_layout(
+        &self,
+        constraints: BoxConstraints,
+        _ctx: &mut BoxDryLayoutContext<'_>,
+    ) -> RenderResult<Size> {
+        Ok(constraints.constrain(Size::new(30.0, 20.0)))
+    }
+
+    fn compute_distance_to_actual_baseline(
+        &self,
+        baseline: TextBaseline,
+    ) -> RenderResult<Option<f64>> {
+        Ok(match baseline {
+            TextBaseline::Alphabetic => Some(15.0),
+            TextBaseline::Ideographic => None,
+        })
+    }
+}
+
+pub(super) fn harness_overflow_bar_reports_no_baseline_after_a_layout_that_fails() {
+    let armed = Rc::new(Cell::new(false));
+    let mut run = lay_out(
+        box_node(RenderOverflowBar::new()).child(
+            box_node(RefusesWhenArmed {
+                armed: Rc::clone(&armed),
+            })
+            .label("leaf"),
+        ),
+        up_to(100.0),
+    );
+    assert_eq!(
+        actual_baseline(&mut run, TextBaseline::Alphabetic),
+        Some(15.0)
+    );
+
+    armed.set(true);
+    let (leaf, root) = (run.id("leaf"), run.root());
+    run.owner_mut().mark_needs_layout(leaf);
+    run.owner_mut().mark_needs_layout(root);
+    assert!(
+        run.try_pump().is_err(),
+        "the child's refusal reaches the frame"
+    );
+    assert_eq!(
+        actual_baseline(&mut run, TextBaseline::Alphabetic),
+        None,
+        "a failed layout reports no baseline, not the last pass's"
+    );
+
+    armed.set(false);
+    run.owner_mut().mark_needs_layout(leaf);
+    run.owner_mut().mark_needs_layout(root);
+    run.pump();
+    assert_eq!(
+        actual_baseline(&mut run, TextBaseline::Alphabetic),
+        Some(15.0),
+        "the next good layout reports again"
+    );
 }

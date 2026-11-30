@@ -15,7 +15,8 @@
 //! and `End` name the reading edges.
 //!
 //! The bar does not clip: a column taller than a bounded height paints below the bar, and hit
-//! testing stops at the bar's own size. It reports no baseline.
+//! testing stops at the bar's own size. Its baseline is the highest of its children's where
+//! they are placed, in a layout and in a dry layout alike.
 
 use flui_foundation::geometry::{Offset, PRECISION_ERROR_TOLERANCE, Size};
 use flui_foundation::{TextDirection, Variable};
@@ -23,11 +24,11 @@ use flui_rendering::{
     RenderResult, RenderUpdateImpact,
     constraints::BoxConstraints,
     context::{
-        BoxDryLayoutContext, BoxHitTestContext, BoxIntrinsicsContext, BoxLayoutContext,
-        PaintContext,
+        BoxDryBaselineContext, BoxDryLayoutContext, BoxHitTestContext, BoxIntrinsicsContext,
+        BoxLayoutContext, PaintContext,
     },
     parent_data::BoxParentData,
-    traits::RenderBox,
+    traits::{RenderBox, TextBaseline},
 };
 
 use super::flex::MainAxisAlignment;
@@ -50,9 +51,9 @@ pub enum OverflowBarAlignment {
 /// does not (the module documentation gives the rule).
 ///
 /// Children carry [`BoxParentData`], so a child that brings flex parent data (an `Expanded`, a
-/// `Flexible` or a `Spacer`) is refused when it is mounted under the bar. Every field is
-/// configuration: layout keeps nothing between passes.
-#[derive(Debug, Clone, PartialEq)]
+/// `Flexible` or a `Spacer`) is refused when it is mounted under the bar. Every field but the
+/// reported baselines is configuration, which `update_configuration` takes whole.
+#[derive(Debug, Clone)]
 pub struct RenderOverflowBar {
     /// The gap between two children of the row, in logical pixels.
     spacing: f64,
@@ -67,6 +68,9 @@ pub struct RenderOverflowBar {
     overflow_direction: VerticalDirection,
     /// The reading direction, which mirrors the row and names the column's edges.
     text_direction: TextDirection,
+    /// The highest alphabetic and ideographic baselines of the children, where the last layout
+    /// placed them: `None` before a layout, after one that failed, and where no child has one.
+    reported_baselines: [Option<f64>; 2],
 }
 
 impl Default for RenderOverflowBar {
@@ -78,6 +82,7 @@ impl Default for RenderOverflowBar {
             overflow_alignment: OverflowBarAlignment::Start,
             overflow_direction: VerticalDirection::Down,
             text_direction: TextDirection::Ltr,
+            reported_baselines: [None; 2],
         }
     }
 }
@@ -153,13 +158,38 @@ impl RenderOverflowBar {
         self
     }
 
-    /// Takes the configuration of `configured`, reporting a layout when any of it differs.
+    /// Takes the configuration of `configured`, reporting a layout when any of it differs. The
+    /// baselines this bar's last layout reported stay until the next layout replaces them.
     pub fn update_configuration(&mut self, configured: RenderOverflowBar) -> RenderUpdateImpact {
-        if *self == configured {
+        if self.same_configuration(&configured) {
             return RenderUpdateImpact::NONE;
         }
-        *self = configured;
+        let reported_baselines = self.reported_baselines;
+        *self = RenderOverflowBar {
+            reported_baselines,
+            ..configured
+        };
         RenderUpdateImpact::LAYOUT
+    }
+
+    /// Whether `other` is configured as this bar is. The destructuring names every field, so a
+    /// field added to the bar is a compile error here until it is compared or set aside.
+    fn same_configuration(&self, other: &RenderOverflowBar) -> bool {
+        let RenderOverflowBar {
+            spacing,
+            alignment,
+            overflow_spacing,
+            overflow_alignment,
+            overflow_direction,
+            text_direction,
+            reported_baselines: _,
+        } = self;
+        *spacing == other.spacing
+            && *alignment == other.alignment
+            && *overflow_spacing == other.overflow_spacing
+            && *overflow_alignment == other.overflow_alignment
+            && *overflow_direction == other.overflow_direction
+            && *text_direction == other.text_direction
     }
 
     /// The width of a row of children `widths` wide, with `spacing` between each two.
@@ -290,6 +320,13 @@ impl RenderOverflowBar {
         }
     }
 
+    /// Each child's index with its offset, as [`Self::place`] visits them.
+    fn offsets(&self, measured: &Measured) -> Vec<(usize, Offset)> {
+        let mut offsets = Vec::with_capacity(measured.child_sizes.len());
+        self.place(measured, |index, offset| offsets.push((index, offset)));
+        offsets
+    }
+
     /// The bar's height at `width` from each child's height at that width (`child_height`),
     /// in the form a layout at that maximum width takes. A child's width in the row is its
     /// maximum intrinsic width, bounded by `width` as the loosened constraints bound it.
@@ -322,6 +359,29 @@ impl RenderOverflowBar {
         } else {
             self.column_height(heights, child_count)
         })
+    }
+}
+
+/// The baselines a layout records, in the order of [`baseline_slot`].
+const BASELINES: [TextBaseline; 2] = [TextBaseline::Alphabetic, TextBaseline::Ideographic];
+
+/// Where `baseline` is kept in the reported baselines.
+const fn baseline_slot(baseline: TextBaseline) -> usize {
+    match baseline {
+        TextBaseline::Alphabetic => 0,
+        TextBaseline::Ideographic => 1,
+    }
+}
+
+/// The higher of `highest` and a child's baseline `child` (from the child's top) placed `dy`
+/// down the bar, a non-finite one left out.
+fn higher(highest: Option<f64>, child: Option<f64>, dy: f64) -> Option<f64> {
+    match child
+        .map(|child| child + dy)
+        .filter(|placed| placed.is_finite())
+    {
+        Some(placed) => Some(highest.map_or(placed, |highest| highest.min(placed))),
+        None => highest,
     }
 }
 
@@ -390,14 +450,51 @@ impl RenderBox for RenderOverflowBar {
         &mut self,
         ctx: &mut BoxLayoutContext<'_, Variable, BoxParentData>,
     ) -> RenderResult<Size> {
+        // A layout that fails reports no baseline rather than the last pass's.
+        self.reported_baselines = [None; 2];
         let constraints = *ctx.constraints();
         let measured = self.measure(
             constraints,
             ctx.child_count(),
             |index, child_constraints| ctx.layout_child(index, child_constraints),
         )?;
-        self.place(&measured, |index, offset| ctx.position_child(index, offset));
+        let mut highest = [None; 2];
+        for (index, offset) in self.offsets(&measured) {
+            ctx.position_child(index, offset);
+            for (slot, baseline) in BASELINES.into_iter().enumerate() {
+                let child = ctx.child_distance_to_actual_baseline(index, baseline)?;
+                highest[slot] = higher(highest[slot], child, offset.dy);
+            }
+        }
+        self.reported_baselines = highest;
         Ok(measured.size)
+    }
+
+    fn compute_distance_to_actual_baseline(
+        &self,
+        baseline: TextBaseline,
+    ) -> RenderResult<Option<f64>> {
+        Ok(self.reported_baselines[baseline_slot(baseline)])
+    }
+
+    fn compute_dry_baseline(
+        &self,
+        constraints: BoxConstraints,
+        baseline: TextBaseline,
+        ctx: &mut BoxDryBaselineContext<'_>,
+    ) -> RenderResult<Option<f64>> {
+        let measured = self.measure(
+            constraints,
+            ctx.child_count(),
+            |index, child_constraints| ctx.child_dry_layout(index, child_constraints),
+        )?;
+        let child_constraints = constraints.loosen();
+        let mut highest = None;
+        for (index, offset) in self.offsets(&measured) {
+            let child = ctx.child_dry_baseline(index, child_constraints, baseline)?;
+            highest = higher(highest, child, offset.dy);
+        }
+        Ok(highest)
     }
 
     fn compute_dry_layout(
