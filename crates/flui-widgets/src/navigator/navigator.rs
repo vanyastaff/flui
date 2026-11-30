@@ -1001,7 +1001,8 @@ impl NavigatorHandle {
     /// Crate-internal: `WidgetsApp` calls it after writing an updated `home`
     /// into the cell its home route's builder reads, and `Router` after taking
     /// a new page builder. A push, a pop or an offstage change does not: those
-    /// rebuild a route's transitions and keep its page. Inert after unmount.
+    /// rebuild a route's transitions and keep its page. After unmount the
+    /// marks reach no entry: their rebuild handles are revoked with the tree.
     pub(crate) fn rebuild_pages(&self) {
         self.shared.registries.rebuild_pages();
     }

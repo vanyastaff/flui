@@ -427,9 +427,6 @@ impl RouteRegistries {
     /// are cloned out first: a build that runs from the mark never finds the
     /// map borrowed.
     pub(crate) fn rebuild_pages(&self) {
-        if self.closed.get() {
-            return;
-        }
         let generation = self
             .page_generation
             .get()

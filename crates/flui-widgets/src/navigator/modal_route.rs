@@ -29,9 +29,10 @@
 //! one entry: `opaque`, `maintain_state` and `mark_needs_build()`.
 //!
 //! The barrier sits below the page either way, so paint and hit-test order are
-//! unchanged. Two costs, both recorded: a rebuild for the barrier alone rebuilds
-//! the page too, and a covered `maintain_state` route keeps its barrier subtree
-//! mounted (the barrier is stateless).
+//! unchanged. Two costs, both recorded: a rebuild for the barrier alone builds
+//! the route's scope and transitions again (its page is kept, see
+//! [`ModalScopeState`]), and a covered `maintain_state` route keeps its barrier
+//! subtree mounted (the barrier is stateless).
 //!
 //! # Current limits
 //!
@@ -409,9 +410,10 @@ impl ModalInner {
     ///
     /// The proxies, not the controller: `ProxyAnimation::set_parent` moves the
     /// listeners with it *and* notifies them, so an offstage swap rebuilds the scope
-    /// by itself. That is what carries the completed animation into the page builder
-    /// within the same frame. (Nothing ticks an offstage route afterwards — its
-    /// parent is a constant — which is fine: there is nothing left to animate.)
+    /// by itself. That is what carries the completed animation into the
+    /// transitions within the same frame. (Nothing ticks an offstage route
+    /// afterwards — its parent is a constant — which is fine: there is nothing
+    /// left to animate.)
     fn open_relay(self: &Rc<Self>) {
         let animations: [RouteAnimation; 2] = [
             Rc::clone(&self.primary) as RouteAnimation,
