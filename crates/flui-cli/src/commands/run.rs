@@ -49,6 +49,7 @@ use std::time::{Duration, Instant};
 
 mod dev_dylib;
 mod image_session;
+mod kept_code;
 mod launch;
 mod placement;
 mod process_restart;
@@ -2769,6 +2770,9 @@ impl ReloadStrategy for WorkerHost {
             // Subscribed before the build is published: a subscription hears only later
             // outcomes.
             let watched = self.outcomes.watched();
+            if let Some(warning) = kept_code::warning(&placed.kept, reported_path) {
+                ui::warning(warning)?;
+            }
             let (staged, version) = self.publish(placed)?;
             // The host's artifact watcher wakes it for the new worker, and its agent says what
             // the host did with it (ADR-0393 §5).

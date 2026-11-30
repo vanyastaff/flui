@@ -28,9 +28,9 @@ use super::process_restart::ProcessRestart;
 use super::staged::{StagedExecutable, Staging};
 use super::{
     AppChild, DesktopBuild, Outcomes, Reload, ReloadStrategy, Settled, announce_started,
-    canonical_or_given, env, placed_reason, placement, read_by_build, reap_exited, reported_path,
-    spawn_child, statics, stop_and_report, timed_build, with_asset_root, with_registration,
-    write_build_manifest,
+    canonical_or_given, env, kept_code, placed_reason, placement, read_by_build, reap_exited,
+    reported_path, spawn_child, statics, stop_and_report, timed_build, with_asset_root,
+    with_registration, write_build_manifest,
 };
 use crate::agent::Session;
 use crate::agent::build_report::{self, BuildReporter};
@@ -450,6 +450,9 @@ impl ImageSession {
         } else {
             ReloadTier::Reassemble
         };
+        if let Some(warning) = kept_code::warning(&placed.kept, reported_path) {
+            ui::warning(warning)?;
+        }
         let version = self.publish(placed, &staged)?;
         if !watched {
             ui::success("Image rebuilt — the running application is loading it")?;

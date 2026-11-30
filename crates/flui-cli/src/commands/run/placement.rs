@@ -69,12 +69,15 @@ pub(crate) enum Changed {
     Dependency { path: PathBuf },
 }
 
-/// The shapes of a reloadable crate's sources, by path, and the statics each declares.
+/// The shapes of a reloadable crate's sources, by path, and the statics and bodies each declares.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Shapes {
     files: BTreeMap<PathBuf, SourceShape>,
     /// The statics each source that parses declares (ADR-0394 §5), by path.
     statics: BTreeMap<PathBuf, Vec<String>>,
+    /// The bodies each source that parses declares, for the code a kept value runs (ADR-0394
+    /// §4), by path.
+    bodies: BTreeMap<PathBuf, super::kept_code::FileBodies>,
 }
 
 /// One source's shape, or that it does not parse or cannot be read.
@@ -97,6 +100,8 @@ impl Shapes {
             },
             SourceShape::Parsed,
         );
+        self.bodies
+            .insert(path.clone(), super::kept_code::FileBodies::of(text));
         let statics = super::statics::declared(text);
         if statics.is_empty() {
             self.statics.remove(&path);
@@ -161,6 +166,9 @@ pub(crate) struct Version {
 #[must_use = "a placement is staged only once its build succeeds"]
 pub(crate) struct Placed {
     pub(crate) placement: Placement,
+    /// The changed bodies a kept value runs as they were (ADR-0394 §4): what a reassemble of
+    /// this edit does not apply. Empty at a higher tier, which applies every body.
+    pub(crate) kept: Vec<super::kept_code::KeptEdit>,
     /// The crate's shapes the edit leaves.
     shapes: Shapes,
 }
@@ -244,8 +252,14 @@ impl Placer {
         if let Some(requested) = requested {
             raise(requested, Reason::Requested);
         }
+        let kept = if placement.tier == Tier::Reassemble {
+            super::kept_code::kept_edits(&self.staged.bodies, &sources.bodies)
+        } else {
+            Vec::new()
+        };
         Placed {
             placement,
+            kept,
             shapes: sources,
         }
     }
