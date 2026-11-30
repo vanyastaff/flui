@@ -807,7 +807,8 @@ difference across it; see `crates/flui-rendering/ARCHITECTURE.md`, "Phase
 counters"). After `Tester::pump(dt)` drives a frame of the UI runtime,
 `Frame::report` pairs that difference with `BuildOwner::last_frame_build_report()`
 (distinct elements rebuilt and builds run) and the cost of the frame's scene
-patch; the perf scenarios below still count with the deprecated
+patch. `crates/flui-view/tests/perf.rs` reads its frames that way; the scenarios
+of `crates/flui-widgets/tests/perf.rs` still count with the deprecated
 `LaidOut::pump_report`, which counts a frame alike
 (`measure_unobserved_matches_pump_report`).
 
@@ -834,11 +835,19 @@ leaf's size, color or label on 500 and on 5 000 rows
 equal on both trees), and holds what inserting 1 000 rows and their first frame
 cost.
 
+`crates/flui-view/tests/perf.rs` holds the element tree through a `Tester` with
+no agent, over a column of stateful rows whose leaves a rebuild leaves alone,
+so layout and paint stay out of a change's cost. It rebuilds one row, and
+changes an inherited value that 10 rows depend on, on 500 and on 5 000 rows
+(`perf_scaling_` scenarios, which also assert that the last frame's counters
+are equal on both trees), and holds what replacing a leaf with 1 000 rows
+costs.
+
 With `FLUI_PERF_BASELINE` set, each scenario holds every count to its file
 under its target's `perf/baseline/` before it asserts its budget, through the
 one holder every perf target uses, `flui_testing::perf::Baselines`
 ([ADR-0396](adr/ADR-0396-a-perf-scenario-is-one-workload-every-instrument-measures-and-its-costs-are-a-file-beside-it.md) §2).
-The `perf` targets of flui-rendering, flui-widgets, flui-material and flui-cupertino hold
+The `perf` targets of flui-rendering, flui-view, flui-widgets, flui-material and flui-cupertino hold
 their files this way:
 
 ```bash
