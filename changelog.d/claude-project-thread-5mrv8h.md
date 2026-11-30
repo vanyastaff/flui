@@ -197,6 +197,7 @@
 - `Report::to_json` (serialize the report) and `Report::run_scenario` (use
   `Driver::run_scenario`).
 - `TestWindow::platform`: name the platform in the window's spec (`WindowSpec::platform`).
+- `LaidOut::element_node_count`: count a window's elements with `Frame::element_count`.
 
 ### Fixed
 
