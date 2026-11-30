@@ -559,8 +559,10 @@ impl RouteBinding {
 
     /// Rebuild **this route's** overlay entry, not the navigator.
     ///
-    /// Reached only through `ModalRoute::changed_internal_state`, whose caller is
-    /// `ModalHandle::set_offstage` — the `HeroController` seam.
+    /// Two callers: `ModalRoute::changed_internal_state`, whose caller is
+    /// `ModalHandle::set_offstage` (the `HeroController` seam), when the route
+    /// goes on or off stage; and a dismissible route's `ModalRoute::did_pop`,
+    /// so its barrier stops publishing its node.
     pub(crate) fn mark_entry_needs_build(&self) {
         if let Some(entry) = self.entry() {
             entry.mark_needs_build();

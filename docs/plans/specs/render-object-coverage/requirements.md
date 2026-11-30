@@ -93,7 +93,7 @@ more than their name suggests:
 
 | Flutter object | What the code shows | Consequence |
 |----------------|---------------------|-------------|
-| `RenderBlockSemantics` | `Semantics::block_previous_siblings` sets the sibling barrier of ADR-0226. No `BlockSemantics` widget exists, and three documents say FLUI has none | A widget by composition (R9), no render object |
+| `RenderBlockSemantics` | `Semantics::block_previous_siblings` sets the sibling barrier of ADR-0226. No `BlockSemantics` widget exists, and one document (`packages/flui-material/src/drawer.rs`) says FLUI has none | A widget by composition (R9), no render object |
 | `RenderPerformanceOverlay` | `crates/flui-runtime/src/performance_overlay.rs` and `UiRuntime::set_performance_overlay` draw the overlay as a runtime-composed scene node | Covered by a different design (R18) |
 | `Magnifier` (`_RenderMagnification`) | `crates/flui-widgets/src/magnifier.rs` has `RawMagnifier`, a composition over `BackdropFilter` and clips | Covered, nothing to build |
 | `RenderSliverClipRect`, `RenderSliverClipRRect` | `rendering/sliver_clip.dart` gives them a `ClipOverlapBehavior` | R3 takes the overlap behaviour too |
@@ -609,8 +609,9 @@ Acceptance: `block_semantics_hides_what_was_painted_before_it`,
 `harness_overflow_bar_intrinsics_match_its_layout`,
 `harness_overflow_bar_orders_its_column_by_direction`,
 `harness_overflow_bar_mirrors_its_row_in_rtl`,
-`an_expanded_child_of_an_overflow_bar_is_refused`. The three documents that say FLUI has no
-`BlockSemantics` are corrected in the same change.
+`an_expanded_child_of_an_overflow_bar_is_refused`. The one document that says FLUI has no
+`BlockSemantics`, `packages/flui-material/src/drawer.rs`, is corrected in the same change;
+ADR-0020's "Not carried" line, which lists what the modal route carries, stays.
 
 Flutter's record:
 

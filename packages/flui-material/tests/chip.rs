@@ -553,6 +553,12 @@ pub fn a_chip_names_its_delete_button_from_the_localizations() {
         fn delete_button_tooltip(&self) -> &'static str {
             "Löschen"
         }
+        fn modal_barrier_dismiss_label(&self) -> &'static str {
+            DefaultWidgetsLocalizations.modal_barrier_dismiss_label()
+        }
+        fn menu_dismiss_label(&self) -> &'static str {
+            DefaultWidgetsLocalizations.menu_dismiss_label()
+        }
         fn radio_button_unselected_label(&self) -> &'static str {
             DefaultWidgetsLocalizations.radio_button_unselected_label()
         }
