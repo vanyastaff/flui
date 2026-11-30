@@ -719,7 +719,26 @@
 
 ### TP6–TP8. `flui-material`
 
-- **Что:** 42 файла тремя PR по областям.
+- **Что:** 42 файла `tests/` тремя PR по областям; счётчик из правил по крейту до переноса —
+  640 (из них 22 — причины `#[expect(deprecated)]` на строках `mod` в `tests/main.rs`, 8 —
+  модульный тест `ink_well` в `src/ink_well.rs`, 1 — `src/scaffold_messenger.rs`, 1 — документ
+  `tests/common/mod.rs`). Область файла считает и строку его `mod` в `tests/main.rs`.
+  - **TP6. Кнопки и элементы выбора** (7 файлов, 76 мест и 4 строки `mod`):
+    `elevated_button.rs`, `icon_button.rs`, `floating_action_button.rs`, `checkbox.rs`,
+    `switch.rs`, `radio.rs`, `chip.rs`.
+  - **TP7. Поверхности и чернила, списки, поля ввода, тема, прогресс, значки** (20 файлов,
+    242 места, 9 строк `mod` и 8 мест в `src/ink_well.rs`): `material.rs`, `card.rs`,
+    `divider.rs`, `ink_well.rs`, `ink_ripple.rs`, `list_tile.rs`, `data_table.rs`,
+    `carousel_view.rs`, `text_field.rs`, `text_form_field.rs`, `input_decorator.rs`,
+    `child_form.rs`, `theme.rs`, `theme_fields.rs`, `rebuild_exactness.rs`,
+    `progress_indicator.rs`, `progress_variants.rs`, `icon_face.rs`, `animated_icons.rs`,
+    `animated_icon_data.rs`. Чернила здесь, а не в TP6: `InkWell` и `InkRipple` рисуют на
+    контроллере чернил `Material`, и их тесты — самые большие в крейте после `drawer.rs`.
+  - **TP8. Навигация, диалоги, приложение и каркас, переходы** (15 файлов, 290 мест, 9 строк
+    `mod` и 1 место в `src/scaffold_messenger.rs`): `navigation_bar.rs`, `tabs.rs`,
+    `tab_bar_view.rs`, `gesture_alternatives.rs`, `drawer.rs`, `dialog.rs`, `show_dialog.rs`,
+    `snack_bar.rs`, `material_app.rs`, `scaffold.rs`, `app_bar.rs`, `sliver_app_bar.rs`,
+    `flexible_space_bar.rs`, `page_transitions.rs`, `open_container.rs`.
 - **Проверка в каждом:** nextest; счётчик использований по области = 0; perf по правилу E2.
 
 ### TP9–TP14. `flui-widgets`
