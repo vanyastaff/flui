@@ -13,9 +13,9 @@ use flui_foundation::RenderId;
 use flui_foundation::geometry::Offset;
 use flui_interaction::focus::FocusNode;
 use flui_painting::typography::TextStyle;
-use flui_platform::EventTime;
 use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState, NamedKey};
 use flui_platform::input::pointer::PointerButton;
+use flui_platform::{EventTime, TargetPlatform};
 use flui_testing::a11y::{A11yTree, Action, ActionRequest, Role, TreeId};
 use flui_testing::replay::{MouseScript, PointerScript};
 use flui_view::prelude::{Signal, SignalWriteExt};
@@ -25,7 +25,7 @@ use flui_widgets::{
     GestureCommand, Intent, SelectionArea, ShowContextMenuIntent, SizedBox, Text, WidgetsApp,
 };
 
-use crate::common::{LaidOut, SignalProbe, lay_out, tight};
+use crate::common::{LaidOut, SignalProbe, lay_out, lay_out_on, tight};
 
 const WORDS: &str = "alpha beta gamma";
 const READING: [&str; 2] = ["Copy", "Select all"];
@@ -66,6 +66,18 @@ impl Scene {
         controls: Option<fn(DefaultSelectionControls) -> DefaultSelectionControls>,
         frame: impl FnOnce(BoxedView) -> BoxedView,
     ) -> Self {
+        Self::build_in(TargetPlatform::Unknown, |app| app, area, controls, frame)
+    }
+
+    /// As [`build`](Self::build), in a window following `platform`'s
+    /// conventions, the app configured by `app`.
+    fn build_in(
+        platform: TargetPlatform,
+        app: impl FnOnce(WidgetsApp) -> WidgetsApp,
+        area: impl FnOnce(SelectionArea) -> SelectionArea,
+        controls: Option<fn(DefaultSelectionControls) -> DefaultSelectionControls>,
+        frame: impl FnOnce(BoxedView) -> BoxedView,
+    ) -> Self {
         let elsewhere = FocusNode::with_debug_label("elsewhere");
         let log: Rc<RefCell<Vec<&'static str>>> = Rc::default();
         let heard: Rc<RefCell<Option<String>>> = Rc::default();
@@ -100,8 +112,8 @@ impl Scene {
         // The area sits a toolbar's room below the top, so the toolbar goes
         // over the line.
         let room = Focus::new(SizedBox::new(400.0, 80.0)).focus_node(Rc::clone(&elsewhere));
-        let app = WidgetsApp::new(frame(Column::new((room, home)).boxed()));
-        let mut laid = lay_out(app, tight(400.0, 300.0));
+        let app = app(WidgetsApp::new(frame(Column::new((room, home)).boxed())));
+        let mut laid = lay_out_on(app, tight(400.0, 300.0), platform);
         laid.enable_semantics();
         laid.pump();
         let paragraph = laid.find_all_by_render_type("RenderParagraph")[0];
@@ -322,6 +334,55 @@ pub(crate) fn an_area_s_secondary_click_opens_its_popup() {
     }
     scene.key(NamedKey::Escape);
     assert!(scene.popup().is_empty(), "Escape closes the popup");
+}
+
+/// The popup's barrier is a button named by the app locale's "Dismiss menu"
+/// where the screen reader dismisses through it (Android here), as a context
+/// menu's is (`modal_barrier`), and its action closes the popup.
+///
+/// Red-check: take the localized menu label off the popup's route (it reads
+/// "Dismiss"); build the field and area presenter without a navigator (no
+/// popup).
+pub(crate) fn an_area_s_popup_barrier_is_named_dismiss_menu() {
+    use flui_widgets::BoxedLocalizationsDelegate;
+
+    for (german, name) in [(false, "Dismiss menu"), (true, "Menü schließen")] {
+        let mut scene = Scene::build_in(
+            TargetPlatform::Android,
+            |app| {
+                if german {
+                    app.localizations_delegates(vec![BoxedLocalizationsDelegate::new(
+                        crate::modal_barrier::GermanDelegate,
+                    )])
+                } else {
+                    app
+                }
+            },
+            |area| area,
+            None,
+            |page| page,
+        );
+        scene.secondary_click(scene.along(width_of("alpha be")));
+        assert_eq!(scene.popup(), strings(&["Select all"]), "{name}");
+        let tree = scene.tree();
+        let barrier = tree
+            .find_by_role_and_label(Role::Button, name)
+            .unwrap_or_else(|error| panic!("the popup's barrier is named {name}: {error}"));
+        scene
+            .laid
+            .invoke_semantics_action(ActionRequest {
+                action: Action::Click,
+                target_tree: TreeId::ROOT,
+                target_node: barrier.id(),
+                data: None,
+            })
+            .expect("the barrier takes its click");
+        scene.settle();
+        assert!(
+            scene.popup().is_empty(),
+            "the barrier's click closes the popup"
+        );
+    }
 }
 
 /// The menu key in an area that holds the focus, and assistive

@@ -64,10 +64,12 @@
 //!   (`DismissIntent`), and the barrier publishes nothing; nor does one that
 //!   is not dismissible, or one an opaque page covers. Such a barrier absorbs
 //!   pointers only.
-//! * **The barrier is not pointer-ignoring while the route pops.** It absorbs
-//!   pointers, and keeps its node, for the whole life of the route, including
-//!   while it pops; a tap or a click on it then pops nothing, since the route
-//!   is no longer the current one.
+//! * **A dismissible barrier stops answering once its route pops.** From the
+//!   pop on, while the route leaves, it publishes no node and its tap pops
+//!   nothing: one predicate, the edge Flutter 3.50.1's barrier reads as
+//!   `animation.isForwardOrCompleted`. It still absorbs pointers until the
+//!   route is removed, as every barrier does here, where Flutter's
+//!   `IgnorePointer` lets them through to the route below.
 //! * **No `filter` / `BackdropFilter`, and no cached modal scope.**
 
 // `ModalRoute` is private; `PageRoute` / `PopupRoute` are its production
@@ -148,23 +150,24 @@ fn platform_dismisses_through_barrier(platform: TargetPlatform) -> bool {
     )
 }
 
-/// What a dismissible barrier's semantics node is called.
-///
-/// Sixteen bytes: the [`Given`](Self::Given) pointer's niche carries the
-/// variant. Every route holds one, opaque pages included, so it holds no
-/// resolved string until the barrier is built.
+/// Whether a dismissible barrier answers: its route has not popped
+/// ([`TransitionHandle::is_active`]). One predicate for the barrier's
+/// semantics node and its tap.
+fn barrier_is_live(transition: Option<&TransitionHandle>) -> bool {
+    transition.is_some_and(TransitionHandle::is_active)
+}
+
+/// What a dismissible barrier's semantics node is called, when it is not
+/// the localized "Dismiss" (Flutter 3.50.1's `DialogRoute` default,
+/// `MaterialLocalizations.modalBarrierDismissLabel`). A route holds one
+/// behind an optional pointer, set only by the routes that name their
+/// barrier, so every other route pays one word for it.
 enum BarrierLabel {
     /// A string of the [`WidgetsLocalizations`] in scope where the barrier is
-    /// built, so a route needs no localizations until its barrier is built.
+    /// built, so a route reads no localizations until its barrier is built.
     Localized(fn(&dyn WidgetsLocalizations) -> &'static str),
     /// The route author's own label.
     Given(Rc<str>),
-}
-
-impl BarrierLabel {
-    /// Flutter 3.50.1's `DialogRoute` default,
-    /// `MaterialLocalizations.modalBarrierDismissLabel`.
-    const DISMISS: Self = Self::Localized(<dyn WidgetsLocalizations>::modal_barrier_dismiss_label);
 }
 
 /// The default transitions builder: a jump cut.
@@ -194,13 +197,18 @@ struct ModalInner {
     /// never flips (`ModalScopeState::build` reads it once per build, but the
     /// value itself never changes after construction).
     back_gesture_enabled: Cell<bool>,
-    /// The barrier colour. `None` means an invisible barrier that still absorbs
-    /// pointers.
-    barrier_color: Cell<Option<Color>>,
+    /// The barrier colour. Transparent, the default, means an invisible
+    /// barrier that still absorbs pointers.
+    ///
+    /// A colour and not an `Option`: the barrier paints nothing for a
+    /// transparent one either way, and the option's tag would cost every route
+    /// a word beside `barrier_label` (the perf scenarios' baselines hold this
+    /// struct's size).
+    barrier_color: Cell<Color>,
     /// What a dismissible barrier's semantics node is called, resolved where
-    /// the barrier is built. Set only before the route is pushed, as
-    /// `barrier_dismissible`.
-    barrier_label: Cell<BarrierLabel>,
+    /// the barrier is built; `None` is the localized "Dismiss". Set only before
+    /// the route is pushed, as `barrier_dismissible`.
+    barrier_label: Cell<Option<Rc<BarrierLabel>>>,
 
     /// Builds the page.
     page: super::lifecycle::Terminal<RoutePageBuilder>,
@@ -345,41 +353,38 @@ impl ModalInner {
             return AbsorbPointer::new().absorbing(false).boxed();
         }
 
+        let dismissible = self.barrier_dismissible.get();
         let mut barrier = AbsorbPointer::new().absorbing(true);
-        if let Some(color) = self
-            .barrier_color
-            .get()
-            .filter(|color| !color.is_transparent())
-        {
+        let color = self.barrier_color.get();
+        if !color.is_transparent() {
             barrier = barrier.child(self.barrier_fill(color));
         }
 
-        if !self.barrier_dismissible.get() {
+        if !dismissible {
             return barrier.boxed();
         }
 
-        // A tap on the barrier pops the route while it is the current one. The handle is
-        // cloned out from under the tree borrow here and popped later, from the gesture
-        // callback. Once the route has popped, the route below is current while this one
-        // leaves, and a tap or click on the leaving barrier must not pop that one too. The
-        // detector publishes its tap as a click, which the barrier's node takes as its own
-        // action, so assistive technology dismisses through this same callback.
+        // A dismissible barrier answers only until its route pops, the edge Flutter 3.50.1's
+        // barrier reads as `animation.isForwardOrCompleted`: a popped route's barrier publishes
+        // no node and its tap pops nothing, since the route below is the current one by then.
+        // `ModalRoute::did_pop` rebuilds the entry, so this build sees the pop, and the tap
+        // reads the same predicate when it lands. The handle is cloned out from under the tree
+        // borrow here and popped later, from the gesture callback. The detector publishes its
+        // tap as a click, which the barrier's node takes as its own action, so assistive
+        // technology dismisses through this same callback.
+        let live = barrier_is_live(self.transition.get());
         let navigator = NavigatorHandle::maybe_of(ctx);
-        let route = self
-            .transition
-            .get()
-            .and_then(TransitionHandle::binding)
-            .map(|binding| binding.route_id());
+        let transition = self.transition.get().cloned();
         let detector = GestureDetector::new()
             .on_tap(move |_ctx| {
-                if let (Some(navigator), Some(route)) = (&navigator, route)
-                    && navigator.current() == Some(route)
+                if let Some(navigator) = &navigator
+                    && barrier_is_live(transition.as_ref())
                 {
                     navigator.maybe_pop();
                 }
             })
             .child(barrier);
-        self.barrier_semantics(ctx).child(detector).boxed()
+        self.barrier_semantics(ctx, live).child(detector).boxed()
     }
 
     /// Whether this route's barrier can publish a semantics node: it is
@@ -420,16 +425,17 @@ impl ModalInner {
             .boxed()
     }
 
-    /// The semantics over a dismissible barrier's gesture detector: on the
-    /// platforms whose screen readers dismiss through the barrier, one node, a
-    /// button named by [`barrier_label_at`](Self::barrier_label_at) whose click
-    /// is the detector's tap; elsewhere an annotation that adds nothing, kept so
-    /// the detector's place in the tree does not depend on the platform.
+    /// The semantics over a dismissible barrier's gesture detector: while the
+    /// barrier is `live` and on the platforms whose screen readers dismiss
+    /// through it, one node, a button named by
+    /// [`barrier_label_at`](Self::barrier_label_at) whose click is the
+    /// detector's tap; otherwise an annotation that adds nothing, kept so the
+    /// detector's place in the tree does not depend on the platform or the pop.
     ///
     /// The node has no sort key, so it follows the page, which has one
     /// ([`ordered_scope`](Self::ordered_scope)).
-    fn barrier_semantics(&self, ctx: &dyn BuildContext) -> Semantics {
-        if !self.barrier_publishes(ctx) {
+    fn barrier_semantics(&self, ctx: &dyn BuildContext, live: bool) -> Semantics {
+        if !live || !self.barrier_publishes(ctx) {
             return Semantics::new();
         }
         Semantics::new()
@@ -441,18 +447,21 @@ impl ModalInner {
     /// The route's own barrier label, or its string of the
     /// [`WidgetsLocalizations`] at `ctx` ("Dismiss" unless a menu set another).
     fn barrier_label_at(&self, ctx: &dyn BuildContext) -> Rc<str> {
-        let label = self.barrier_label.replace(BarrierLabel::DISMISS);
-        let resolved = match &label {
-            BarrierLabel::Given(given) => Rc::clone(given),
-            BarrierLabel::Localized(pick) => {
-                Rc::from(BoxedWidgetsLocalizations::maybe_of(ctx).map_or_else(
-                    || pick(&DefaultWidgetsLocalizations),
-                    |boxed| pick(&**boxed),
-                ))
+        let label = self.barrier_label.take();
+        let pick = match label.as_deref() {
+            Some(BarrierLabel::Given(given)) => {
+                let given = Rc::clone(given);
+                self.barrier_label.set(label);
+                return given;
             }
+            Some(BarrierLabel::Localized(pick)) => *pick,
+            None => <dyn WidgetsLocalizations>::modal_barrier_dismiss_label,
         };
         self.barrier_label.set(label);
-        resolved
+        Rc::from(BoxedWidgetsLocalizations::maybe_of(ctx).map_or_else(
+            || pick(&DefaultWidgetsLocalizations),
+            |boxed| pick(&**boxed),
+        ))
     }
 
     /// Build the modal scope, without `Semantics` or a primary scroll controller.
@@ -854,7 +863,9 @@ impl ExplicitTransition {
             inner.back_gesture_enabled.set(chrome.back_gesture);
         }
         if !self.barrier_color {
-            inner.barrier_color.set(chrome.barrier_color);
+            inner
+                .barrier_color
+                .set(chrome.barrier_color.unwrap_or(Color::TRANSPARENT));
         }
     }
 
@@ -892,8 +903,8 @@ impl<T: 'static> ModalRoute<T> {
             maintain_state: Cell::new(true),
             barrier_dismissible: Cell::new(false),
             back_gesture_enabled: Cell::new(false),
-            barrier_color: Cell::new(None),
-            barrier_label: Cell::new(BarrierLabel::DISMISS),
+            barrier_color: Cell::new(Color::TRANSPARENT),
+            barrier_label: Cell::new(None),
             page: super::lifecycle::Terminal::new(page),
             transitions: super::lifecycle::Terminal::new(RefCell::new(
                 default_transitions_builder(),
@@ -1127,7 +1138,7 @@ impl<T: 'static> ModalRoute<T> {
     /// The barrier colour.
     #[must_use]
     pub fn barrier_color(mut self, color: Color) -> Self {
-        self.inner.barrier_color.set(Some(color));
+        self.inner.barrier_color.set(color);
         self.explicit.barrier_color = true;
         self
     }
@@ -1139,7 +1150,7 @@ impl<T: 'static> ModalRoute<T> {
         let outgoing = self
             .inner
             .barrier_label
-            .replace(BarrierLabel::Given(Rc::from(label.as_ref())));
+            .replace(Some(Rc::new(BarrierLabel::Given(Rc::from(label.as_ref())))));
         drop(outgoing);
         self
     }
@@ -1154,7 +1165,7 @@ impl<T: 'static> ModalRoute<T> {
         let outgoing = self
             .inner
             .barrier_label
-            .replace(BarrierLabel::Localized(label));
+            .replace(Some(Rc::new(BarrierLabel::Localized(label))));
         drop(outgoing);
         self
     }
@@ -1430,11 +1441,23 @@ impl<T: 'static> Route for ModalRoute<T> {
     /// `changed_internal_state`) are **owed**, not fired: this runs under the
     /// history borrow, and `NavigatorShared::apply` delivers them outside it
     /// (ADR-0025).
+    ///
+    /// A route that pops marks its entry for a rebuild when its barrier is
+    /// dismissible, so the barrier stops answering (`build_barrier`). Marking
+    /// only queues the entry's id, so it runs no code of the application's
+    /// under the borrow.
     fn did_pop(&mut self) -> bool {
         if self.inner.local_history.pop_last_deferred() {
             return false;
         }
-        self.transition.did_pop()
+        let popped = self.transition.did_pop();
+        if popped
+            && self.inner.barrier_dismissible.get()
+            && let Some(binding) = self.binding()
+        {
+            binding.mark_entry_needs_build();
+        }
+        popped
     }
 
     fn did_complete(&mut self, result: Option<&T>) {

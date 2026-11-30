@@ -135,8 +135,8 @@ pub(crate) fn modal_opaque_route_occludes_the_route_below_once_its_transition_co
 // ============================================================================
 
 /// A non-dismissible modal builds an `AbsorbPointer` and no gesture recogniser;
-/// a dismissible one wraps it in a `GestureDetector` whose tap pops the route
-/// (`on_dismiss` or `maybe_pop`).
+/// a dismissible one wraps it in a `GestureDetector` whose tap calls
+/// `maybe_pop` until the route pops, and pops nothing after.
 ///
 /// FLUI has no `ModalBarrier` widget: the route builds its barrier from these
 /// primitives, and what a dismissible one publishes for assistive technology is

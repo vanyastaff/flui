@@ -9,13 +9,16 @@
 //! popup, whose action pops the route with no value. It is published under the
 //! Android, iOS and macOS conventions only, as Flutter 3.50.1's `ModalBarrier`
 //! publishes it; a barrier that is not dismissible, or one an opaque page
-//! covers, offers nothing anywhere. A click on a barrier whose route has popped
-//! and is still leaving pops nothing more.
+//! covers, offers nothing anywhere. A barrier whose route has popped and is
+//! still leaving offers nothing. A text selection's popup takes the menu's
+//! route builder; its barrier is pinned in `selection_area_menu`, whose
+//! harness opens that popup.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use flui_foundation::TextDirection;
+use flui_objects::RenderSemanticsAnnotations;
 use flui_platform::TargetPlatform;
 use flui_protocol::input::{GestureOptions, InputPath, InputPolicy};
 use flui_protocol::tree::Node;
@@ -212,13 +215,24 @@ fn a_dismissible_barrier_publishes_only_where_screen_readers_dismiss_through_it(
     }
 }
 
-/// A barrier that is not dismissible offers no action and has no node.
+/// A barrier that is not dismissible offers no action and has no node, and
+/// the popup's page is not ordered before it: no semantics annotation on
+/// screen carries a sort key.
 #[test]
 fn a_barrier_that_is_not_dismissible_offers_no_action() {
     let (mut t, page) = mounted(TargetPlatform::Android);
     let _result = show(&mut t, &page, popup());
     t.expect(&find::button("Dismiss"), matcher::gone());
     assert_eq!(invocable(&mut t), Vec::<Option<String>>::new());
+    let keyed = t
+        .frame()
+        .read_all::<RenderSemanticsAnnotations, bool>(|annotations| {
+            annotations.configuration().sort_key().is_some()
+        })
+        .into_iter()
+        .filter(|(_, keyed)| *keyed)
+        .count();
+    assert_eq!(keyed, 0, "nothing orders the popup's page");
     assert!(!page.is_current(), "the popup stays up");
     t.finish();
 }
@@ -249,14 +263,20 @@ fn an_opaque_route_publishes_no_barrier() {
     t.finish();
 }
 
-/// A menu's barrier is named "Dismiss menu", as Flutter 3.50.1's `showMenu`
-/// names it, and its action closes the menu.
-#[test]
-fn a_menu_barrier_is_named_dismiss_menu() {
-    let (mut t, _page) = mounted_with(TargetPlatform::Android, |child| child);
+/// Open the context menu of the area named "Alice".
+fn open_context_menu(t: &mut Tester) {
     t.with(forced()).long_press(&find::text("Alice"));
     t.wait_settled();
     t.expect(&find::text(ARCHIVE), matcher::exists());
+}
+
+/// A menu's barrier is named "Dismiss menu", as Flutter 3.50.1's `showMenu`
+/// names it, and its action closes the menu. A text selection's popup takes
+/// the same route builder (`selection_area_menu`).
+#[test]
+fn a_menu_barrier_is_named_dismiss_menu() {
+    let (mut t, _page) = mounted_with(TargetPlatform::Android, |child| child);
+    open_context_menu(&mut t);
     let barrier = find::button("Dismiss menu");
     t.expect(&barrier, matcher::count(1));
     t.with(semantic_only()).tap(&barrier);
@@ -287,8 +307,7 @@ fn the_barrier_names_follow_the_locale() {
     t.wait_settled();
     t.expect(&find::text("Popup body"), matcher::gone());
 
-    t.with(forced()).long_press(&find::text("Alice"));
-    t.wait_settled();
+    open_context_menu(&mut t);
     t.expect(&find::button("Menü schließen"), matcher::count(1));
     t.finish();
 }
@@ -434,7 +453,7 @@ impl WidgetsLocalizations for German {
 }
 
 #[derive(Debug)]
-struct GermanDelegate;
+pub(crate) struct GermanDelegate;
 
 impl LocalizationsDelegate for GermanDelegate {
     type Resources = BoxedWidgetsLocalizations;
@@ -454,8 +473,9 @@ fn forced() -> GestureOptions {
     options
 }
 
-/// A barrier acted on again while its route leaves pops nothing more: the
-/// route under it stays, as it does under a second tap.
+/// A barrier whose route has popped stops answering while the route leaves:
+/// it offers no action, so a screen reader cannot pop the popup under it
+/// through the leaving one.
 #[test]
 fn a_leaving_barrier_pops_nothing_more() {
     let (mut t, page) = mounted(TargetPlatform::Android);
@@ -470,11 +490,16 @@ fn a_leaving_barrier_pops_nothing_more() {
         )
         .expect("the home page is mounted");
     t.wait_settled();
-    let barrier = find::button("Dismiss");
-    t.with(semantic_only()).tap(&barrier);
-    assert!(top.is_completed(), "the first click popped the top popup");
-    // The top popup is still leaving, and its barrier still offers the click.
-    t.with(semantic_only()).tap(&barrier);
+    t.with(semantic_only()).tap(&find::button("Dismiss"));
+    assert!(top.is_completed(), "the click popped the top popup");
+    // One frame into the exit, which a popup takes 300 ms over.
+    t.pump();
+    t.expect(&find::text("Top popup"), matcher::exists());
+    assert_eq!(
+        invocable(&mut t),
+        Vec::<Option<String>>::new(),
+        "the leaving barrier offers no action"
+    );
     t.wait_settled();
     t.expect(&find::text("Top popup"), matcher::gone());
     t.expect(&find::text("Popup body"), matcher::exists());

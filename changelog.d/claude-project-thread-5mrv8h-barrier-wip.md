@@ -13,5 +13,5 @@
   the localized "Dismiss" ("Dismiss menu" for a menu), read after the popup, and its action pops
   the route with no value, as a tap on the barrier does. A screen-reader user there can now
   dismiss a dialog or a menu.
-- A tap or a click on a barrier whose route has already popped and is still leaving no longer pops
-  the route under it.
+- A dismissible barrier whose route has popped and is still leaving offers no action, and a tap
+  or a click on it no longer pops the route under it.

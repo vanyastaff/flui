@@ -3059,10 +3059,13 @@ late `autofocus` does not take it back. The route's key actions answer `BackInte
 at the bottom of the stack) and, for a dismissible barrier, `DismissIntent`, so Escape never
 pops a page. Under the Android, iOS and macOS conventions a popup's dismissible barrier is also one
 semantics node, a button named by the route's `barrier_label` or the localized "Dismiss", read after
-the page (the page carries a sort key, the barrier none), whose click is the barrier's tap; that tap
-pops the route only while it is the current one, so a barrier still leaving after its pop cannot pop
-the route under it. Elsewhere Escape is the screen reader's way out and the barrier publishes
-nothing. The route keys sit around the route's scope, not inside it, so they answer with the focus on
+the page (the page carries a sort key, the barrier none), whose click is the barrier's tap. The
+name is resolved where the barrier is built, from the localizations above the navigator, so a route
+holds which string to read and no string. From its pop on, a dismissible barrier publishes no node
+and its tap pops nothing, one predicate for both (the edge Flutter's barrier reads as
+`isForwardOrCompleted`), so a barrier still leaving cannot pop the route under it; unlike Flutter's,
+it keeps absorbing pointers until the route is removed. Elsewhere Escape is the screen reader's way
+out and the barrier publishes nothing. The route keys sit around the route's scope, not inside it, so they answer with the focus on
 the scope itself, as it is on a page with nothing focusable (an `ErrorView` in place of a page
 whose build failed). `SimpleRoute` is the instant, scope-less bootstrap route: it has no scope to
 disable or restore, so none of this applies to it, and an app that wants keyboard
