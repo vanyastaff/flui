@@ -82,3 +82,13 @@ pub fn finish_with_unnamed(
         ))
     }
 }
+
+/// Whether a running ticker keeps the window busy at this instant, through the causes the window
+/// names. A controller that is registered but stopped names no cause: what an application sees
+/// of a frame registry is the frames it asks for.
+pub fn ticking(t: &mut flui_testing::scenario::Tester) -> bool {
+    t.freeze_at(std::time::Duration::ZERO)
+        .running()
+        .iter()
+        .any(|cause| cause.reason == flui_protocol::wait::UnsettledReason::Ticker)
+}
