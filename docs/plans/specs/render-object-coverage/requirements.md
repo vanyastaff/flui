@@ -202,7 +202,8 @@ For `RenderStack`, `RenderIndexedStack`, `RenderWrap`, `RenderFittedBox`, `Rende
 - the answer that paint, semantics and input regions read is the one written by the last layout
   that returned `Ok` from a pass the walk accepts. Every such layout writes it, one that
   returns early included (no children, a hidden index). After a layout that fails or panics,
-  one in which a descendant's layout was degraded to a stand-in, or one whose size the walk
+  one in which a descendant's layout was degraded to a stand-in (for an indexed stack, one its
+  displayed child read; a hidden child's failure does not count), or one whose size the walk
   refuses, the box clips to the size it keeps: such a pass has moved children or measured a
   stand-in, so no earlier answer is true of them. A degraded pass keeps the clip until the box
   lays out again; a descendant that recovers below a relayout boundary does not lay it out

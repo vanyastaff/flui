@@ -185,7 +185,16 @@ skip.
           ctx: &BoxLayoutContext<'_, A, PD>,
           laid_out: RenderResult<(Size, bool)>,
       ) -> RenderResult<Size>;
-      /// Whether a child of `child_size` at `offset` leaves a box of `size` on any side.
+      /// Ends it for a box that lays out children it does not show (an indexed stack):
+      /// `Some(overflows)` is read from the shown child, `None` is a pass whose shown child
+      /// read a stand-in. A hidden child's stand-in holds nothing back.
+      pub(crate) fn commit_shown(
+          &mut self,
+          ctx: &BoxLayoutContext<'_, A, PD>,
+          laid_out: RenderResult<(Size, Option<bool>)>,
+      ) -> RenderResult<Size>;
+      /// Whether a child of `child_size` at `offset` leaves a box of `size` on any side by
+      /// more than `PRECISION_ERROR_TOLERANCE`.
       pub(crate) fn leaves(size: Size, offset: Offset, child_size: Size) -> bool;
       /// The box's rectangle when it must clip and `behavior` clips, else `None`.
       pub(crate) fn clip(&self, behavior: Clip, size: Size) -> Option<Rect>;
@@ -242,7 +251,8 @@ skip.
      empty. The failed pass has already moved children with `position_child`, so no earlier
      answer is true of them. A pass in which a descendant's layout was degraded to a stand-in,
      or whose size the walk refuses after `perform_layout` returns, commits no overflow answer
-     either: the clip stays until the box lays out again. A descendant that recovers below a
+     either: the clip stays until the box lays out again. An indexed stack counts only a
+     stand-in its displayed child read (`commit_shown`). A descendant that recovers below a
      relayout boundary does not lay the box out again ([gaps.md](../../../gaps.md), "A layout
      that recovers below a relayout boundary leaves the nodes above it degraded"). The picture stays
      the last one painted, since paint skips a node
