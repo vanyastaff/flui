@@ -4,8 +4,8 @@
 //!
 //! # Scenarios
 //!
-//! A dismissible popup's barrier is one button, named by the route's own label
-//! or the localized "Dismiss" ("Dismiss menu" behind a menu), read after the
+//! A dismissible popup's barrier is one button, named by the localized
+//! "Dismiss" ("Dismiss menu" behind a menu), read after the
 //! popup, whose action pops the route with no value. It is published under the
 //! Android, iOS and macOS conventions only, as Flutter 3.50.1's `ModalBarrier`
 //! publishes it; a barrier that is not dismissible, or one an opaque page
@@ -170,22 +170,6 @@ fn a_dismissible_barrier_is_a_dismiss_button_whose_action_pops_the_route() {
         matches!(result.try_take(), Some(Ok(None))),
         "a dismissal pops with no value"
     );
-    t.finish();
-}
-
-/// The route's own label names the barrier in place of "Dismiss".
-#[test]
-fn a_barrier_label_names_the_dismiss_button() {
-    let (mut t, page) = mounted(TargetPlatform::iOS);
-    let _result = show(
-        &mut t,
-        &page,
-        popup()
-            .barrier_dismissible(true)
-            .barrier_label("Close sheet"),
-    );
-    t.expect(&find::button("Close sheet"), matcher::count(1));
-    t.expect(&find::button("Dismiss"), matcher::gone());
     t.finish();
 }
 

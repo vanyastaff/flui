@@ -109,9 +109,9 @@ the build sees it.
 
 Under the Android, iOS and macOS conventions (`PlatformConvention`), as Flutter 3.50.1's
 `ModalBarrier` gates it, a dismissible barrier of a route that is not opaque is one semantics
-node: a button named by the route's label (`PopupRoute::barrier_label`), else by a string of the
-`WidgetsLocalizations` above the navigator, read where the barrier is built: "Dismiss"
-(`modal_barrier_dismiss_label`), and "Dismiss menu" (`menu_dismiss_label`) for a menu. Its one
+node: a button named by a string of the `WidgetsLocalizations` above the navigator, read where
+the barrier is built: "Dismiss" (`modal_barrier_dismiss_label`), and "Dismiss menu"
+(`menu_dismiss_label`) for a menu; a route takes no label of its own. Its one
 action is a click, the detector's tap merged into the node: FLUI's `SemanticsAction` follows
 `accesskit::Action` (ADR-0203), which has no dismiss action, so VoiceOver's escape and TalkBack's
 `ACTION_DISMISS` reach no node (`docs/gaps.md`, "Accessibility bridge fidelity"). The page of such
@@ -145,9 +145,9 @@ route, so a popup over a page drives no secondary animation on it.
 - `canSizeOverlay`/`alwaysSizeToContent` are not ported; under unbounded constraints
   `RenderTheater` falls back to `constraints.smallest()` instead of throwing.
 - `TransitionRoute.opaque` defaults to `false`.
-- The barrier: a dismissible one with no label of its own takes the localized "Dismiss", where
-  Flutter's `showGeneralDialog` asserts that it has a label; its node offers a click and no
-  dismiss action; and an opaque route's barrier publishes nothing, where Flutter's overlay skips
+- The barrier: a dismissible one is named by the localized "Dismiss" and a route takes no label of
+  its own, where Flutter's `showGeneralDialog` takes a `barrierLabel` and asserts that it has one;
+  its node offers a click and no dismiss action; and an opaque route's barrier publishes nothing, where Flutter's overlay skips
   its entry once the page has entered.
 - **Not carried:** `didReplace` controller-value inheritance, `BlockSemantics`,
   `AnimatedModalBarrier`/`barrierCurve`, `IgnorePointer(ignoring: !isForwardOrCompleted)` (a

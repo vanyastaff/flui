@@ -548,12 +548,13 @@ const BARRIER_COLOR: Color = Color::from_argb(0x8A00_0000);
 ///   it, which under a nested `Router` is that Router's area.
 /// - **No `barrierDismissible`/`barrierColor`/`barrierLabel` knobs.** These
 ///   are `showDialog` *parameters* in Flutter, not internal constants;
-///   `show_dialog` hardcodes them (see above), so a non-dismissible dialog,
-///   a custom barrier color, or a custom barrier label is unreachable
-///   through this function. Construct a [`PopupRoute`] directly (with
-///   `.barrier_dismissible(false)`/`.barrier_color(...)`/`.barrier_label(...)`,
-///   wrapping the same [`Dialog`]/[`AlertDialog`] content this function
-///   builds) when any of those need to vary.
+///   `show_dialog` hardcodes them (see above), so a non-dismissible dialog
+///   or a custom barrier color is unreachable through this function.
+///   Construct a [`PopupRoute`] directly (with
+///   `.barrier_dismissible(false)`/`.barrier_color(...)`, wrapping the same
+///   [`Dialog`]/[`AlertDialog`] content this function builds) when either
+///   needs to vary. A custom barrier label is reachable through no route:
+///   a public one waits for `show_dialog` to need it.
 /// - Flutter's `InheritedTheme` capture/replay (`CapturedThemes`) that
 ///   lets a dialog pushed onto a *different* navigator scope still see the
 ///   calling context's `Theme`. FLUI relies on the pushed route's page

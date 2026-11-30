@@ -31,10 +31,10 @@
 //!
 //! The limits `modal_route.rs` records hold for both, and predictive back is
 //! absent. Plus, here: no fullscreen-dialog flag, no snapshotting, no backdrop
-//! filter. None of these is claimed. A [`PopupRoute`] names its dismissible
-//! barrier for assistive technology ([`PopupRoute::barrier_label`]); a
-//! [`PageRoute`] covers its barrier with its page, so the barrier publishes
-//! nothing and has no label.
+//! filter. None of these is claimed. A [`PopupRoute`]'s dismissible barrier
+//! is a button for assistive technology, named by the localized "Dismiss"
+//! (a menu's "Dismiss menu"); a [`PageRoute`] covers its barrier with its
+//! page, so the barrier publishes nothing and has no label.
 //!
 //! [`RouteTransitionsBuilder`]: super::overlay_route::RouteTransitionsBuilder
 
@@ -464,22 +464,13 @@ impl<T: 'static> PopupRoute<T> {
     /// When `true`, a tap on the barrier pops this route with no value, and on
     /// Android, iOS and macOS the barrier is also a button for assistive
     /// technology, after the page in reading order, whose click pops the route
-    /// the same way. It is named by [`barrier_label`](Self::barrier_label).
-    #[must_use]
-    pub fn barrier_dismissible(mut self, dismissible: bool) -> Self {
-        self.modal = self.modal.barrier_dismissible(dismissible);
-        self
-    }
-
-    /// What assistive technology calls a dismissible barrier; default the
-    /// [`WidgetsLocalizations::modal_barrier_dismiss_label`] of the locale the
-    /// route is shown in ("Dismiss"). A barrier that is not dismissible
-    /// publishes no node, so it has no name.
+    /// the same way. The button is named by the localized "Dismiss"
+    /// ([`WidgetsLocalizations::modal_barrier_dismiss_label`]).
     ///
     /// [`WidgetsLocalizations::modal_barrier_dismiss_label`]: crate::WidgetsLocalizations::modal_barrier_dismiss_label
     #[must_use]
-    pub fn barrier_label(mut self, label: impl AsRef<str>) -> Self {
-        self.modal = self.modal.barrier_label(label);
+    pub fn barrier_dismissible(mut self, dismissible: bool) -> Self {
+        self.modal = self.modal.barrier_dismissible(dismissible);
         self
     }
 

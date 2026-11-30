@@ -3058,7 +3058,7 @@ moves the focus; returning to a route restores the focus it had and that is fina
 late `autofocus` does not take it back. The route's key actions answer `BackIntent` (pop, declined
 at the bottom of the stack) and, for a dismissible barrier, `DismissIntent`, so Escape never
 pops a page. Under the Android, iOS and macOS conventions a popup's dismissible barrier is also one
-semantics node, a button named by the route's `barrier_label` or the localized "Dismiss", read after
+semantics node, a button named by the localized "Dismiss" ("Dismiss menu" for a menu), read after
 the page (the page carries a sort key, the barrier none), whose click is the barrier's tap. The
 name is resolved where the barrier is built, from the localizations above the navigator, so a route
 holds which string to read and no string. From its pop on, a dismissible barrier publishes no node
