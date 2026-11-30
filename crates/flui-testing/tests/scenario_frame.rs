@@ -1024,3 +1024,64 @@ fn the_frame_counts_the_elements_and_render_objects_of_the_whole_window() {
         "the root scopes and the presentation are counted: {three:?}"
     );
 }
+
+/// A tester with no agent picks one of several render objects of a type by a value read off
+/// each, and aims a gesture at it: of three labels that each count their taps, a tap at the
+/// centre of the one that reads "two" taps that one alone.
+///
+/// Fails if the read hands the function another object than the geometry beside it, if the
+/// list leaves tree order, or if the geometry is not placed in the window.
+#[test]
+fn an_unobserved_tester_aims_at_the_render_object_a_read_picks() {
+    let taps: [Rc<Cell<u32>>; 3] = std::array::from_fn(|_| Rc::new(Cell::new(0_u32)));
+    let label = |text: &'static str, count: &Rc<Cell<u32>>| {
+        let count = Rc::clone(count);
+        GestureDetector::new()
+            .on_tap(move |_ctx| count.set(count.get() + 1))
+            .behavior(HitTestBehavior::Opaque)
+            .child(SizedBox::new(120.0, 40.0).child(Text::new(text)))
+    };
+    let mut t = Tester::mount_unobserved(
+        Center::new().child(Column::new((
+            label("one", &taps[0]),
+            label("two", &taps[1]),
+            label("three", &taps[2]),
+        ))),
+        TestWindow::default(),
+    );
+    let read = t.frame().read_all::<RenderParagraph, String>(|paragraph| {
+        paragraph
+            .painter()
+            .text()
+            .map_or_default(flui_painting::typography::InlineSpan::to_plain_text)
+    });
+    let texts: Vec<&str> = read.iter().map(|(_, text)| text.as_str()).collect();
+    assert_eq!(
+        texts,
+        ["one", "two", "three"],
+        "the paragraphs in tree order"
+    );
+    let (two, _) = read
+        .iter()
+        .find(|(_, text)| text == "two")
+        .expect("a paragraph reads \"two\"");
+    let centre = two
+        .rect()
+        .expect("a laid-out paragraph has bounds")
+        .center();
+    t.perform(
+        &Gesture::new()
+            .pointer(
+                Pointer::touch(LogicalPoint::new(centre.x, centre.y))
+                    .down()
+                    .up(),
+            )
+            .build(),
+    );
+    assert_eq!(
+        taps.each_ref().map(|count| count.get()),
+        [0, 1, 0],
+        "the tap reached the label the read picked"
+    );
+    t.finish();
+}

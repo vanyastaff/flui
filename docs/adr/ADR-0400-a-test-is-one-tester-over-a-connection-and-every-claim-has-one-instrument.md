@@ -371,6 +371,7 @@ impl<S> Tester<Headless<S>> {
 impl<S> Frame<'_, S> {
     pub fn only<R: Any>(&mut self) -> Result<RenderGeometry, TestError>;
     pub fn render_all<R: Any>(&mut self) -> Vec<RenderGeometry>;
+    pub fn read_all<R: Any, T>(&mut self, read: fn(&R) -> T) -> Vec<(RenderGeometry, T)>;
     pub fn layers(&self) -> LayerOutline;
     pub fn draw_list(&self) -> DrawList;
     pub fn report(&self) -> &FrameReport;
@@ -431,8 +432,9 @@ input path, lowered by the one function the agent's injection uses
 (`flui_runtime::input_lowering`). On `Observed` the sequence goes to the agent through the
 connection, and the window's input lease keeps what it leaves held (a key, a contact, a pointer's
 position) for the next step. On `Unobserved` nothing resolves a locator, so a sequence there aims
-at points taken from a typed read, and the host delivers the `HostInput` rows it is lowered into
-on its virtual clock, then runs an owner turn. No lease holds input there, so each sequence starts
+at points taken from a typed read (`Frame::read_all` tells the render objects of one type apart by
+a value read off each, as a label picks one paragraph of many), and the host delivers the
+`HostInput` rows it is lowered into on its virtual clock, then runs an owner turn. No lease holds input there, so each sequence starts
 with nothing held: one that ends holding a key, a button or a contact is refused before any of it
 plays, as is one whose pointer goes down before a move of its own, each with the error object the
 agent answers a refusal with (`invalid_argument`). A cost scenario therefore drives input, pumps
