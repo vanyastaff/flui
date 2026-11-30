@@ -27,11 +27,11 @@ use std::{
 /// only a new range supplied by the parent changes its thumb or semantics value.
 /// Missing `on_changed` disables input and focus. Keyboard/assistive increments
 /// use the range's step; assistive setters preserve exact admitted values.
+/// `Semantics::label` around the slider names its node (ADR-0407 §2).
 #[derive(StatefulView)]
 pub struct Slider {
     range: NumericRange,
     direction: Option<TextDirection>,
-    label: String,
     identifier: Option<Arc<str>>,
     on_changed: Terminal<Option<ValueCallback<f64>>>,
 }
@@ -41,7 +41,6 @@ impl Clone for Slider {
         Self {
             range: self.range,
             direction: self.direction,
-            label: self.label.clone(),
             identifier: self.identifier.clone(),
             on_changed,
         }
@@ -52,7 +51,6 @@ impl std::fmt::Debug for Slider {
         f.debug_struct("Slider")
             .field("range", &self.range)
             .field("direction", &self.direction)
-            .field("label", &self.label)
             .field("identifier", &self.identifier)
             .field("enabled", &self.on_changed.is_some())
             .finish()
@@ -65,7 +63,6 @@ impl Slider {
         Self {
             range,
             direction: None,
-            label: String::new(),
             identifier: None,
             on_changed: Terminal::new(None),
         }
@@ -87,12 +84,6 @@ impl Slider {
     #[must_use]
     pub fn text_direction(mut self, direction: TextDirection) -> Self {
         self.direction = Some(direction);
-        self
-    }
-    /// Labels the numeric control for assistive technology.
-    #[must_use]
-    pub fn label(mut self, label: impl Into<String>) -> Self {
-        self.label = label.into();
         self
     }
     /// Name the slider's node for tests and automation (ADR-0240); see
@@ -317,7 +308,6 @@ impl ViewState<Slider> for SliderState {
         let enabled = self.live.usable();
         let mut semantics = Semantics::new()
             .numeric_range(range)
-            .label(view.label.clone())
             .identifier_if(view.identifier.as_ref())
             .enabled(enabled)
             .text_direction(direction);

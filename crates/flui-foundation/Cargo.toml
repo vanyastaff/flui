@@ -104,8 +104,9 @@ default = []
 ## Keep creation sites (`CreationSite`) in release builds; debug builds always keep them.
 creation-site = []
 serde = ["dep:serde"]
-## Test support (ADR-0243): `testing::CountingWaker`, `testing::panicking_waker` and the
-## counting global allocator `testing::heap::CountingAllocator`.
+## Test support (ADR-0243): `testing::CountingWaker`, `testing::panicking_waker`, the
+## counting global allocator `testing::heap::CountingAllocator` and the writer of a seam's
+## record `testing::seam::Record` (ADR-0406).
 testing = []
 ## `testing::heap::CountingAllocator` forwards to DHAT's allocator, which records the stack
 ## of each allocation while a profiler runs (`flui-testing`'s `dhat` feature turns it on).

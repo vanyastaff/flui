@@ -176,8 +176,9 @@ serde = ["dep:serde", "flui-painting/serde"]
 # enabled automatically for this crate's own dev targets via the self
 # dev-dependency above. Downstream crates (e.g. flui-app) opt in explicitly.
 # Forwards to `flui-layer/testing` so the layer-tree walkers (`structure`,
-# `first_picture_bounds`, diagnostics dump) are reused rather than duplicated.
-testing = ["flui-layer/testing", "flui-semantics/testing"]
+# `first_picture_bounds`, diagnostics dump) are reused rather than duplicated,
+# and to `flui-foundation/testing` for the writer `testing::seam` prints with.
+testing = ["flui-foundation/testing", "flui-layer/testing", "flui-semantics/testing"]
 
 [lints]
 workspace = true

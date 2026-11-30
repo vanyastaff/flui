@@ -23,7 +23,7 @@ mod diff;
 mod fields;
 mod node_ref;
 mod render;
-mod snapshot;
+pub(crate) mod snapshot;
 mod tree;
 mod type_name;
 mod value;

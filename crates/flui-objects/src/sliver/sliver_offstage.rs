@@ -24,6 +24,8 @@ use flui_rendering::{
     traits::RenderSliver,
 };
 
+use super::pass_through;
+
 // ============================================================================
 // RenderSliverOffstage
 // ============================================================================
@@ -107,23 +109,14 @@ impl RenderSliver for RenderSliverOffstage {
         ctx: &mut SliverLayoutContext<'_, Single, SliverPhysicalParentData>,
     ) -> flui_rendering::RenderResult<SliverGeometry> {
         let constraints = *ctx.constraints();
-
+        let geometry = pass_through::lay_out_child(ctx, constraints)?;
         if self.offstage {
             // The child is still laid out, but when offstage the geometry is
             // zero *unconditionally* — a hidden sliver must not forward the
             // child's scroll_offset_correction to the viewport.
-            if ctx.child_count() > 0 {
-                ctx.layout_child(0, constraints)?;
-            }
             return Ok(SliverGeometry::ZERO);
         }
-
-        // Transparent passthrough.
-        if ctx.child_count() > 0 {
-            ctx.layout_child(0, constraints)
-        } else {
-            Ok(SliverGeometry::ZERO)
-        }
+        Ok(geometry)
     }
 
     fn hit_test(
@@ -135,10 +128,12 @@ impl RenderSliver for RenderSliverOffstage {
             return false;
         }
 
-        // Transparent passthrough — forward the current position to
-        // the child unchanged. See the note in
-        // [`crate::RenderSliverIgnorePointer`] on
-        // the sliver hit-test API surface.
+        // Forward the current position to the child unchanged, not through
+        // `pass_through::hit_test_child`, which has the walk derive the child's
+        // position from its paint offset and, in a reversed axis, from both
+        // paint extents, so it can differ from this one by a rounding. The
+        // child is never positioned, so its offset stays zero, which the walk
+        // asserts for a forwarded position.
         let position = ctx.main_axis_position();
         ctx.hit_test_child(0, position)
     }

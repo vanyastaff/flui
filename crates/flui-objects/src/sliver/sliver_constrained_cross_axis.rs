@@ -9,6 +9,8 @@ use flui_rendering::{
     traits::RenderSliver,
 };
 
+use super::pass_through;
+
 /// A cross-axis limit must be finite and nonnegative.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("sliver cross-axis extent must be finite and nonnegative")]
@@ -83,14 +85,13 @@ impl RenderSliver for RenderSliverConstrainedCrossAxis {
         ctx: &mut SliverLayoutContext<'_, Single, Self::ParentData>,
     ) -> flui_rendering::RenderResult<SliverGeometry> {
         let constraints = *ctx.constraints();
-        if ctx.child_count() == 0 {
-            return Ok(SliverGeometry::ZERO);
-        }
         let extent = constraints.cross_axis_extent.min(self.max_extent);
         let mut child_constraints = constraints;
         child_constraints.cross_axis_extent = extent;
-        let mut geometry = ctx.layout_child(0, child_constraints)?;
-        if geometry.scroll_offset_correction.is_some() {
+        let mut geometry = pass_through::lay_out_child(ctx, child_constraints)?;
+        // Without a child there is no claim to publish; a correction is
+        // forwarded as the child stated it.
+        if ctx.child_count() == 0 || geometry.scroll_offset_correction.is_some() {
             return Ok(geometry);
         }
         geometry.cross_axis_extent = Some(extent);
@@ -99,6 +100,6 @@ impl RenderSliver for RenderSliverConstrainedCrossAxis {
     }
 
     fn hit_test(&self, ctx: &mut SliverHitTestContext<'_, Single, Self::ParentData>) -> bool {
-        ctx.hit_test_child_at_layout_offset(0)
+        pass_through::hit_test_child(ctx)
     }
 }
