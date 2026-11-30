@@ -371,8 +371,9 @@ Two choices in it:
 - **One feature slice.** The facade turns no catalog on by default, so both
   (`material`, `cupertino`) are named and join the workspace run through
   feature unification, with `serde`, which the acceptance application's perf
-  scenarios (`tests/perf.rs`) need for its session document. The
-  alternative, a second `cargo nextest run -p flui --features ...`, resolves
+  scenarios (`tests/perf.rs`) need for its session document; through the
+  same unification it turns on the `serde` feature of every crate the facade
+  forwards it to, so their serde tests run here too. The alternative, a second `cargo nextest run -p flui --features ...`, resolves
   features for `flui`'s own graph, without the dev-dependency features other
   members switch on (`testing` and friends), so every crate the two runs share
   was built twice under different hashes. No test is lost: the root crate has

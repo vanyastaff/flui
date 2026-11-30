@@ -751,7 +751,7 @@ unused_async_trait_impl = "allow"
 publish = ["crates-io"]
 name = "flui"
 # The integration suites compile as modules of ONE test binary (`tests/main.rs`),
-# declared under `[[test]]` below; `thread_boundary_ui` and `wasm_consumer` are
+# declared under `[[test]]` below; `thread_boundary_ui`, `wasm_consumer` and `perf` are
 # targets of their own.
 autotests = false
 # What the published archive carries: the sources a consumer compiles and the
@@ -771,6 +771,8 @@ include = [
     "/src/**",
     "/examples/**",
     "/tests/**",
+    # The baseline files the shipped `perf` target reads.
+    "/perf/baseline/**",
 ]
 version.workspace = true
 edition.workspace = true
@@ -1004,9 +1006,10 @@ path = "tests/thread_boundary_ui.rs"
 name = "wasm_consumer"
 path = "tests/wasm_consumer.rs"
 
-# The acceptance application's counted perf scenarios (ADR-0396 §5), which hold
-# `perf/baseline/` when `FLUI_PERF_BASELINE` asks (CI's `perf-gates` job). A
-# target of its own: it installs the kit's counting global allocator.
+# The acceptance application's counted perf scenarios (ADR-0396 §5), held to
+# `perf/baseline/` when `FLUI_PERF_BASELINE` asks: the counts by CI's `test` job,
+# `instructions` by `perf-gates`. A target of its own: it installs the kit's
+# counting global allocator.
 [[test]]
 name = "perf"
 path = "tests/perf.rs"

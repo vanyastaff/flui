@@ -14,8 +14,9 @@
 //! with no agent to aim its gestures (docs/gaps.md).
 //!
 //! The counts are held to one file per scenario in `perf/baseline/` as
-//! `FLUI_PERF_BASELINE` says; the header of `flui-widgets`' `perf` target says
-//! how CI checks and blesses them.
+//! `FLUI_PERF_BASELINE` says; `flui_testing::perf::BLESS_COMMAND` and
+//! `docs/testing.md` ("Phase counters and the perf baseline") say how CI checks
+//! and blesses them.
 //!
 //! A target of its own, not a module of `tests/main.rs`: it installs the
 //! kit's counting global allocator and reads the environment.
@@ -45,7 +46,8 @@ static ALLOCATOR: CountingAllocator = CountingAllocator;
 /// Every scenario that may hold a file, kept sorted.
 const SCENARIOS: &[&str] = &["app_idle_frame", "app_start"];
 
-/// The window the application's own rows run it in.
+/// The window the application's own rows run it in (the fixture's `testing.rs`,
+/// which drives it through the window's agent and so is not a module here).
 const WIDTH: u32 = 640;
 const HEIGHT: u32 = 720;
 
@@ -90,7 +92,7 @@ fn perf_the_application_starts_to_its_home_screen() {
     let _held = baselines().hold_measured("app_start", &work, &cost);
     assert!(
         work[0].1 > 100,
-        "the loaded Home screen is built (518 elements when written), not the Loading screen alone (38)"
+        "the start reaches the loaded Home screen, not the Loading screen alone"
     );
     t.finish();
 }
