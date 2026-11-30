@@ -229,7 +229,7 @@ impl Switch {
 
     /// Names the switch's node for tests and automation (ADR-0240): exported
     /// as UI Automation's `AutomationId`, never announced. It names the node
-    /// the switch's semantics form; see `Semantics::identifier`.
+    /// the switch's semantics form or join (ADR-0407); see `Semantics::identifier`.
     #[must_use]
     pub fn identifier(mut self, identifier: impl Into<std::sync::Arc<str>>) -> Self {
         self.identifier = Some(identifier.into());

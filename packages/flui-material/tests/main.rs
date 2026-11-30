@@ -523,6 +523,10 @@ fn selection_control_contracts() {
             named_by_semantics::a_label_around_a_container_control_is_a_node_above_it,
         ),
         (
+            "named_by_semantics::a disabled toggle does not join a row that taps",
+            named_by_semantics::a_disabled_toggle_does_not_join_a_row_that_taps,
+        ),
+        (
             "radio::a mounted radio announces as a radio button",
             radio::a_mounted_radio_announces_as_a_radio_button,
         ),

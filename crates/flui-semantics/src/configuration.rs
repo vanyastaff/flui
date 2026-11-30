@@ -1606,7 +1606,7 @@ impl SemanticsConfiguration {
     /// one named button, not a nameless button with an image beneath it.
     #[must_use]
     pub fn can_absorb(&self, descendant: &SemanticsConfiguration, names_a_control: bool) -> bool {
-        !(descendant.has_been_annotated && self.names_another_node(descendant))
+        !self.keeps_apart(descendant)
             && self.shares_a_node_with(descendant, names_a_control && descendant.has_naming_role())
     }
 
@@ -1621,22 +1621,44 @@ impl SemanticsConfiguration {
     #[must_use]
     pub fn can_join(&self, sibling: &SemanticsConfiguration, names_a_control: bool) -> bool {
         let folds = names_a_control && self.has_naming_role() && sibling.has_naming_role();
-        !self.names_another_node(sibling) && self.shares_a_node_with(sibling, folds)
+        !self.keeps_apart(sibling)
+            && !sibling.keeps_apart(self)
+            && self.shares_a_node_with(sibling, folds)
     }
 
-    /// Whether this configuration and `other` name different nodes: both carry
-    /// an identifier and the two differ. A node publishes one identifier, so a
-    /// control that would join a node named otherwise forms its own and keeps
-    /// the id its author gave it (ADR-0407 §2). The receiver is read whether
-    /// or not it is annotated, since an identifier annotates nothing and a
-    /// container that only names itself still refuses a control named
-    /// otherwise; an absorbed configuration that says nothing but its
-    /// identifier contributes nothing, so `can_absorb` takes it as before.
-    fn names_another_node(&self, other: &SemanticsConfiguration) -> bool {
-        matches!(
-            (self.identifier(), other.identifier()),
+    /// Whether `joining`, a configuration that would be folded into this one's
+    /// node (as a descendant or a sibling), must form a node of its own
+    /// instead (ADR-0407 §2). Read only for an annotated `joining`: one that
+    /// says nothing but its identifier contributes nothing and is never
+    /// folded. This configuration is read whether or not it is annotated,
+    /// since an identifier annotates nothing and a container that only names
+    /// itself still keeps a control named otherwise apart.
+    ///
+    /// - **Two identifiers.** A node publishes one, so a control named
+    ///   otherwise than the node keeps its own node and the id its author
+    ///   gave it.
+    /// - **A disabled control beside actions.** One side says it is disabled
+    ///   and the other offers a user action: folded, the node would read as
+    ///   disabled and refuse the other's action (`SemanticsOwner` refuses
+    ///   every action but focus, blur and reveal on a disabled node).
+    fn keeps_apart(&self, joining: &SemanticsConfiguration) -> bool {
+        if !joining.has_been_annotated {
+            return false;
+        }
+        let names_another = matches!(
+            (self.identifier(), joining.identifier()),
             (Some(mine), Some(theirs)) if mine != theirs
-        )
+        );
+        names_another || self.disables_actions_of(joining) || joining.disables_actions_of(self)
+    }
+
+    /// Whether this configuration says it is disabled while `other` offers a
+    /// user action, one that a disabled node refuses.
+    fn disables_actions_of(&self, other: &SemanticsConfiguration) -> bool {
+        const STAY_AVAILABLE: u64 = SemanticsAction::Focus.value()
+            | SemanticsAction::Blur.value()
+            | SemanticsAction::ScrollIntoView.value();
+        self.is_enabled() == Some(false) && other.actions_as_bits() & !STAY_AVAILABLE != 0
     }
 
     /// Returns whether this configuration, absorbed by the configuration
@@ -1684,7 +1706,7 @@ impl SemanticsConfiguration {
             label: _,
             value,
             hint: _,
-            // Compared by `names_another_node`, which `can_absorb` and
+            // Compared by `keeps_apart`, which `can_absorb` and
             // `can_join` read and `can_stay_beside` does not.
             identifier: _,
             text_direction: _,

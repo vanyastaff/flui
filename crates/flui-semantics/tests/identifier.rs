@@ -191,14 +191,36 @@ fn the_identifier_is_exported_unannounced_no_boundary_and_joins_first_wins() {
         Claim {
             claim: "no boundary: an identifier alone contributes nothing to a parent",
             holds: || {
-                let mut parent = named("Row 7", "row-7");
+                // A parent with no identifier, so a carried one would show.
+                let mut parent = SemanticsConfiguration::new();
+                parent.set_label("Row 7");
                 let before = parent.clone();
                 let mut child = SemanticsConfiguration::new();
                 child.set_identifier(IDENTIFIER);
                 parent.can_absorb(&child, false) && {
                     parent.absorb(&child);
-                    parent == before
+                    parent == before && parent.identifier().is_none()
                 }
+            },
+        },
+        Claim {
+            claim: "a disabled control and a node with a user action are two nodes, either way",
+            holds: || {
+                let mut row = SemanticsConfiguration::new();
+                row.set_label("Row 7");
+                row.add_action(
+                    flui_semantics::SemanticsAction::Click,
+                    std::rc::Rc::new(|_| {}),
+                );
+                let mut toggle = SemanticsConfiguration::new();
+                toggle.set_label("Wi-Fi");
+                toggle.set_enabled(Some(false));
+                let mut label = SemanticsConfiguration::new();
+                label.set_label("Network");
+                !row.can_absorb(&toggle, false)
+                    && !toggle.can_absorb(&row, false)
+                    && !row.can_join(&toggle, false)
+                    && label.can_absorb(&toggle, false)
             },
         },
     ];

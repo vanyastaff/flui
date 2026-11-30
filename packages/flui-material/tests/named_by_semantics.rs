@@ -7,12 +7,12 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use flui_material::{
-    Checkbox, ElevatedButton, FilterChip, FloatingActionButton, ListTile, Radio, Switch, Theme,
-    ThemeData,
+    Checkbox, ElevatedButton, FilterChip, FloatingActionButton, InkWell, ListTile, Radio, Switch,
+    Theme, ThemeData,
 };
 use flui_protocol::wire::Role;
 use flui_sdk::view::{BoxedView, ViewExt};
-use flui_sdk::widgets::{Semantics, Text};
+use flui_sdk::widgets::{Row, Semantics, Text};
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
 const LABEL: &str = "Wi-Fi";
@@ -234,4 +234,38 @@ pub fn a_label_around_a_container_control_is_a_node_above_it() {
         assert_ne!(label.role, Role::Button, "{}", row.control);
         t.finish();
     }
+}
+
+/// A disabled toggle inside a tappable row does not join the row's node: folded, the node would
+/// read as disabled and refuse the row's own tap (ADR-0407 §2). The row keeps its tap, and the
+/// toggle is a disabled node of its own.
+pub fn a_disabled_toggle_does_not_join_a_row_that_taps() {
+    let taps = Rc::new(Cell::new(0_u32));
+    let counter = Rc::clone(&taps);
+    let row = InkWell::new()
+        .on_tap(move |_ctx| counter.set(counter.get() + 1))
+        .child(Row::new((Text::new(LABEL), Switch::new(false))));
+    let mut t = Tester::mount_in(Theme::new(ThemeData::light(), row), window());
+
+    let named = t.read(&find::text(LABEL));
+    assert!(!named.disabled, "the row reads as enabled");
+    let switch = t.read(&find::role(Role::Switch));
+    assert_ne!(
+        switch.id, named.id,
+        "the disabled toggle is a node of its own"
+    );
+    assert!(switch.disabled);
+    t.tap(&find::text(LABEL));
+    assert_eq!(taps.get(), 1, "the row's tap is not refused");
+
+    // The toggle apart has no name of its own, and the audit says so.
+    let report = t
+        .try_finish()
+        .expect_err("a switch outside the row's node has no name");
+    assert!(
+        report
+            .to_string()
+            .contains("this switch has no accessible name"),
+        "{report}"
+    );
 }

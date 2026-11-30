@@ -34,10 +34,9 @@ of its own, and it is the same `Semantics(label:)` written inside the control.
 FLUI's controls describe themselves through `InteractiveNode`'s `Description` (ADR-0322 §1),
 which built every description as `Semantics::container(true)`. A container always forms its own
 node, so the label around a switch formed a second node above it and the switch stayed nameless.
-The end-of-test audit refuses a nameless control, so the testing platform's move of
-`flui-material`'s tests (#3264) named `Switch` and `Radio` by adding `semantic_label` to each,
-a builder Flutter does not have, and the next control would repeat it. The assembly already
-follows Flutter's rule (a configuration that is no boundary is absorbed by the node above it,
+The end-of-test audit refuses a nameless control, so each control would need a label builder of
+its own, which Flutter has only on `Checkbox`, and every new control would repeat it. The assembly
+already follows Flutter's rule (a configuration that is no boundary is absorbed by the node above it,
 and conflicting ones split, ADR-0206); the container flag is what kept a control out of it.
 
 A second rule stood in the way: `SemanticsConfiguration::absorb` dropped the identifier of what it
@@ -106,18 +105,20 @@ and `Semantics::new().label("Send").child(ElevatedButton::new(Text::new("Go")))`
 above a button "Go", as in Flutter. A control that names itself, as `Checkbox::semantic_label`
 does, writes the same label inside the control. `Switch` and `Radio` take no label builder.
 
-A disabled toggle joins too: the label's node reads as that disabled switch, which is what the
-label names. The departure is the tile's alone, because a tile is a row of content whose
+A disabled toggle joins a label too: the label's node reads as that disabled switch, which is what
+the label names. It does not join a node that offers a user action of its own (a tappable row, an
+`InkWell`): folded, that node would read as disabled and refuse its own action, so the two stay
+apart (§2). The tile's departure is its own, because a tile is a row of content whose
 `enabled: false` would otherwise be read as the state of the list holding it; a toggle's node is
 the toggle. The carousel item and the cupertino tab item sit where their parent asks for explicit
 children (another item's tap, the tab list's `explicit_child_nodes`), so their two forms publish
 the same tree; they follow Flutter for the next parent that does not.
 
 Where two annotations cannot share a node (two roles, two handlers for one action, ADR-0206
-decision 4, or two identifiers, §2), they split as before: a switch inside a tappable `ListTile`
-is a node of its own.
+decision 4, or two identifiers or a disabled control beside an action, §2), they split as
+before: a switch inside a tappable `ListTile` is a node of its own.
 
-### §2 A node carries one identifier, and the one a control joins with is kept
+### §2 A node carries one identifier and one enablement for its actions
 
 `SemanticsConfiguration::absorb` keeps the receiver's identifier and takes the absorbed
 configuration's when the receiver has none, as Flutter's `absorb` does
@@ -136,6 +137,11 @@ identifier in every row therefore repeats it among the rows, which are siblings,
 reports the clash. The template names each row (the control, named otherwise, then keeps a node
 of its own), or puts the control under a container of its own.
 
+A disabled control and a node that offers a user action of its own stay apart the same way
+(`keeps_apart`, read by `can_absorb` and `can_join`): folded, the node would read as disabled and
+`SemanticsOwner` would refuse every action on it but focus, blur and reveal, the row's tap
+included. Flutter merges the two; its merged node is disabled with the row's tap on it.
+
 ### Flutter counterparts
 
 | Here | Flutter | Why it differs |
@@ -144,6 +150,7 @@ of its own), or puts the control under a container of its own.
 | A disabled `ListTile` is a container | `Semantics(enabled: false)` joins the node above | an enclosing list or row would read as disabled |
 | Two identifiers are two nodes | `absorb` keeps the first, the other is dropped | a control's id is a test's handle on it, and dropping it silently loses the control |
 | An identifier alone annotates nothing | setting `identifier` sets `hasBeenAnnotated` | ADR-0240 §1: an id added for a test does not change the tree a screen reader reads |
+| A disabled control and a node with a user action are two nodes | they merge, and the node reads as disabled | the merged node would refuse the action it offers |
 
 ### Consequences
 
@@ -154,7 +161,7 @@ of its own), or puts the control under a container of its own.
 - Good, because nothing is added to a control's element, render node or view: the form replaces
   a `bool` in `Description`, and the perf baselines of `flui-widgets`, `flui-material` and
   `flui-cupertino` hold unchanged.
-- Bad, because an annotation joins whatever annotation is above it: a toggle, disabled or not,
+- Bad, because an annotation joins whatever annotation above it can take it: a toggle
   inside a `Semantics` that is no container and holds other content folds into that node, as it
   does in Flutter. An author who wants the toggle apart writes a container around it.
 - Bad, because a row template whose control joins its row moves the control's identifier to the
