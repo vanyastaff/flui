@@ -155,7 +155,7 @@ impl<T> Signal<T> {
 
 ### 5.2 Read-is-subscribe through the existing `BuildContext`
 
-- `ElementBuildContext` knows the building `ElementId`. `Signal::get(ctx)` subscribes it,
+- `LiveBuildContext` knows the building `ElementId`. `Signal::get(ctx)` subscribes it,
   appending `slot → element` to the reader set — exactly what `depend_on_inherited` does for a
   provider, with a signal slot in place of a provider node. (ADR-0085 §2 routes this through
   the context's `ReadScope` and a sink bound to the element; the method `ctx.signal_read(slot)`

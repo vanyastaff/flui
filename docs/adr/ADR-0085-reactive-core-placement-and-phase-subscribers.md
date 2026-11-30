@@ -141,8 +141,8 @@ Branch `spike/readscope`, commits `28ed25536` (variant A, reads take `&dyn ReadS
   - `PaintContext::with_read_scope` has no production caller.
   - The trybuild snapshot `tests/ui/build_context_is_sealed.stderr` lists every `ReadScope`
     implementor.
-  - The new tests go through `ElementBuildContext`, which production never constructs
-    (production uses `LiveBuildContext`).
+  - The tests read inside the build of a mounted view, through the `LiveBuildContext`
+    production uses.
 
 ## Decision
 
@@ -240,7 +240,7 @@ pub struct SignalSender<T: 'static>; // Send + Sync; attach() -> Signal<T>; slot
 - **Subscription is not a method of the graph.** `Reactive` implements `ReadGraph`, which is
   enough for `peek`, and never `ReaderSink`. Sinks are private types in `flui-view`. Today the
   one sink is `ElementReads` (a graph plus one `ElementId`), minted by `make_build_ctx` for the
-  element about to build and by `ElementBuildContext` for its own element; from §6 step 2 the
+  element about to build; from §6 step 2 the
   drivers of §3 mint them (`ElementDriver` for `LiveBuildContext` during `build`, `RenderDriver` for
   layout and paint). A `ScopeRef` built outside `flui-view` can subscribe only through a sink
   its builder was given, so a forged scope reads and cannot subscribe anyone on a real graph.
@@ -486,9 +486,8 @@ What exists:
   and for a foreign graph, and the owning presentation's frame request.
 
 - §2, in `crates/flui-view/tests/signal_reads.rs` (the `view_it` binary). The production read
-  path (`make_build_ctx`, `LiveBuildContext::scope`) has no `debug_assertions` branch, so the file runs
-  in the debug profile only; the one debug-gated read branch, `ElementBuildContext::is_building`,
-  belongs to the test seam, which subscribes nobody in release:
+  path (`make_build_ctx`, `LiveBuildContext::scope`) has no `debug_assertions` branch, and the
+  tests read through it in the build of a mounted view:
   - `sig.get(ctx)` for `&dyn BuildContext`, `&&dyn BuildContext`, `&Box<dyn BuildContext>`,
     generic `C: BuildContext` with and without `?Sized`, `&dyn ReadScope`,
     `&dyn LifecycleContext` and a closure. **Unasserted:** no test pins this.
