@@ -130,8 +130,9 @@ pub struct Shared<'a> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SharedKey<'a> {
-    /// The object's address, kept only while the borrow of it lasts.
-    Live(usize, PhantomData<&'a ()>),
+    /// The object's address, kept only while the borrow of it lasts, or an identity the
+    /// process minted and never mints again.
+    Live(u64, PhantomData<&'a ()>),
     /// The number a snapshot gave it.
     Numbered(NonZeroU32),
 }
@@ -142,7 +143,18 @@ impl<'a> Shared<'a> {
     pub fn arc<T: ?Sized>(ty: &'static str, arc: &'a Arc<T>) -> Self {
         Self {
             ty,
-            key: SharedKey::Live(Arc::as_ptr(arc).cast::<()>().addr(), PhantomData),
+            key: SharedKey::Live(address(Arc::as_ptr(arc).cast::<()>()), PhantomData),
+        }
+    }
+
+    /// The object the process minted `id` for, named `ty`: a token copied between nodes, such
+    /// as a layer link or a registered texture, whose number no other live object of that type
+    /// is given. A type is named by this constructor or by [`arc`](Self::arc), never by both.
+    #[must_use]
+    pub const fn minted(ty: &'static str, id: u64) -> Shared<'static> {
+        Shared {
+            ty,
+            key: SharedKey::Live(id, PhantomData),
         }
     }
 
@@ -168,7 +180,7 @@ impl<'a> Shared<'a> {
         }
     }
 
-    pub(super) const fn address(&self) -> Option<usize> {
+    pub(super) const fn address(&self) -> Option<u64> {
         match self.key {
             SharedKey::Live(address, _) => Some(address),
             SharedKey::Numbered(_) => None,
@@ -181,6 +193,12 @@ impl PartialEq for Shared<'_> {
     fn eq(&self, other: &Self) -> bool {
         self.ty == other.ty && self.key == other.key
     }
+}
+
+/// `pointer`'s address as the key of a [`Shared`]: an address fits in 64 bits on every target
+/// FLUI builds for.
+fn address(pointer: *const ()) -> u64 {
+    pointer.addr() as u64
 }
 
 /// `BackdropGroup#2` once numbered; the type alone before.

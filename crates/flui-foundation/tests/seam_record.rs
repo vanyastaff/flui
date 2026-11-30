@@ -10,7 +10,7 @@ use flui_foundation::inspect::{
     Fields, Inspect, InspectId, InspectTree, Level, Link, Links, NodeView, Rgba, Shared, Untyped,
     Value,
 };
-use flui_foundation::testing::seam::{Kept, Minted, Names, Record};
+use flui_foundation::testing::seam::{Kept, Names, Record};
 
 fn render(slot: u32) -> RenderId {
     RenderId::new_gen(slot, Generation::FIRST)
@@ -205,83 +205,67 @@ fn a_value_stays_on_its_line() {
     );
 }
 
+/// A link the process minted `id` for.
+fn link(id: u64) -> Shared<'static> {
+    Shared::minted("Link", id)
+}
+
+/// A texture the process minted `id` for.
+fn texture(id: u64) -> Shared<'static> {
+    Shared::minted("Texture", id)
+}
+
 fn linked(out: &mut Fields<'_>) {
     out.field("painter", &render(41));
     out.field("children", &vec![render(42), render(43)]);
-    out.field("link", &7_u64);
-    out.field("texture", &7_u64);
+    out.value("link", Value::Shared(link(7)));
+    out.value("texture", Value::Shared(texture(7)));
     out.field("extent", &2.5_f64).level(Level::Debug);
 }
 
 fn relinked(out: &mut Fields<'_>) {
-    out.field("link", &900_u64);
-    out.field("links", &vec![7_u64, 55, 900]);
-    out.field("texture", &55_u64);
+    out.value("link", Value::Shared(link(900)));
+    out.value("texture", Value::Shared(texture(55)));
     out.field("content", &12_u64);
 }
 
-fn mistyped(out: &mut Fields<'_>) {
-    out.field("link", "a name");
-    out.field("links", &vec![1.5_f64, 2.5]);
-}
-
 /// Nothing a process minted is printed. A field that links another tree prints its name
-/// alone, and in a sequence a mark an item. A field the caller names as minted prints the
-/// order its value was first met in, across the whole record, so the same identity reads the
-/// same on two nodes and two identities read apart, and each kind of identity numbers apart.
-/// A value of another type there prints its name alone, and in a sequence a mark an item.
+/// alone, and in a sequence a mark an item. An identity the process minted prints as its type
+/// and the order it was first met in among those of its type, across the whole record, so the
+/// same identity reads the same on two nodes and two identities read apart, and each type
+/// numbers apart. A line the caller writes names one by the number a node's field gives it.
 ///
 /// Fails if a link's id or a minted value reaches the text, if the numbering starts over on
-/// the next node, if two kinds of identity share one numbering, or if `Except` keeps a field it
-/// names.
+/// the next node, if two types share one numbering, or if `Except` keeps a field it names.
 #[test]
 fn an_identity_prints_as_where_it_was_met() {
-    let minted = [
-        Minted::new("link", &["link", "links"]),
-        Minted::new("texture", &["texture"]),
-    ];
-    let kept = Kept::kind()
-        .fields(Names::Except(&["content"]))
-        .minted(&minted);
+    let kept = Kept::kind().fields(Names::Except(&["content"]));
     let nodes = [
         Node::new("Leader", linked),
         Node::new("Follower", relinked),
         Node::new("Leader", linked),
-        Node::new("Other", mistyped),
     ];
     let mut record = Record::new();
     record.node(0, &nodes[0], kept);
     record.node(0, &nodes[1], kept);
     record.node(0, &nodes[2], kept);
-    record.node(0, &nodes[3], kept);
-    // A kind numbers apart, though the process gave one of its identities a number a link has,
-    // and an identity already met keeps its place on a line the caller writes.
-    assert_eq!(record.place("texture", 55), 2);
-    assert_eq!(record.place("texture", 7), 1);
-    assert_eq!(record.place("texture", 5), 3);
+    // A type numbers apart, though the process gave one of its identities a number a link has,
+    // and an identity already met keeps its number on a line the caller writes.
+    let numbers = [55, 7, 5].map(|id| record.number(texture(id)).get());
+    assert_eq!(numbers, [2, 1, 3]);
     assert_eq!(
-        record.place("link", 900),
+        record.number(link(900)).get(),
         2,
         "the second link the record met"
     );
     assert_eq!(
         record.finish(),
         concat!(
-            "Leader  painter  children=[_, _]  link=#1  texture=#1  extent=2.5\n",
-            "Follower  link=#2  links=[#1, #3, #2]  texture=#2\n",
-            "Leader  painter  children=[_, _]  link=#1  texture=#1  extent=2.5\n",
-            "Other  link  links=[_, _]\n",
+            "Leader  painter  children=[_, _]  link=Link#1  texture=Texture#1  extent=2.5\n",
+            "Follower  link=Link#2  texture=Texture#2\n",
+            "Leader  painter  children=[_, _]  link=Link#1  texture=Texture#1  extent=2.5\n",
         )
     );
-
-    // Unless it is named as minted, a number is a number.
-    let mut plain = Record::new();
-    plain.node(
-        0,
-        &nodes[1],
-        Kept::kind().fields(Names::Only(&["link", "content"])),
-    );
-    assert_eq!(plain.finish(), "Follower  link=900  content=12\n");
 }
 
 fn tinted(out: &mut Fields<'_>) {

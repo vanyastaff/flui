@@ -9,12 +9,27 @@
 //! needs to lay out: a sliver stands in a viewport, a list holds more children than the
 //! smaller viewport shows, a parent-data view stands over a parent that reads it.
 
-use flui_foundation::geometry::Size;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use flui_animation::{MotionSpec, ProxyAnimation, SharedCurve, curves};
+use flui_foundation::TextDirection;
+use flui_foundation::geometry::{EdgeInsets, Matrix4, Offset, RelativeRect, Size};
+use flui_interaction::pointer::HitTestBehavior;
+use flui_layer::LayerLink;
 use flui_objects::*;
+use flui_painting::paint::{Clip, FilterQuality, ImageFilter, Shader, TextureId};
+use flui_painting::styling::{BoxDecoration, Color};
+use flui_painting::typography::{TextSpan, TextStyle};
+use flui_painting::{Alignment, BoxFit, ImagePlacement};
 use flui_rendering::constraints::{AxisDirection, BoxConstraints};
 use flui_rendering::delegates::SliverGridDelegateWithFixedCrossAxisCount;
+use flui_rendering::input_regions::InputRegionKind;
+use flui_rendering::parent_data::{SliverMultiBoxAdaptorParentData, StackParentData};
 use flui_rendering::testing::seam;
-use flui_rendering::testing::{RenderTester, TreeNode, box_node, sliver_node};
+use flui_rendering::testing::{ParentDataSeed, RenderTester, TreeNode, box_node, sliver_node};
+use flui_rendering::traits::TextBaseline;
 
 use super::RENDER_OBJECT_TYPES;
 
@@ -37,36 +52,538 @@ fn in_viewport(sliver: TreeNode) -> TreeNode {
     box_node(RenderViewport::new(AxisDirection::TopToBottom)).child(sliver)
 }
 
+/// A sliver that adapts one box, for a row whose sliver needs a sliver child.
+fn adapter() -> TreeNode {
+    sliver_node(RenderSliverToBoxAdapter::new()).child(leaf())
+}
+
+/// `node` holding twelve boxes seeded with their index, more than the smaller window shows.
+fn with_items(mut node: TreeNode) -> TreeNode {
+    for index in 0..12 {
+        node = node.child(
+            leaf().with_parent_data_seed(ParentDataSeed::SliverMultiBoxAdaptor(
+                SliverMultiBoxAdaptorParentData::new(index),
+            )),
+        );
+    }
+    in_viewport(node)
+}
+
+/// A header sliver over one tall box, in a viewport.
+fn header(sliver: impl flui_rendering::traits::RenderSliver + 'static) -> TreeNode {
+    in_viewport(sliver_node(sliver).child(box_node(RenderColoredBox::red(300.0, 1000.0))))
+}
+
+/// An animation that stays at `value`.
+fn held<T: Clone + 'static>(value: T) -> ProxyAnimation<T> {
+    super::held(value)
+}
+
+fn size_motion() -> SizeMotionHandle {
+    SizeMotion::new(
+        MotionSpec::Curve {
+            duration: Duration::from_millis(100),
+            curve: SharedCurve::new(curves::LINEAR),
+        },
+        None,
+    )
+    .handle()
+}
+
+/// A stack holding a leader and a follower of one link.
+fn leader_and_follower() -> TreeNode {
+    let link = LayerLink::new();
+    box_node(RenderStack::new())
+        .child(
+            box_node(RenderLeaderLayer::new(link))
+                .with_stack_parent_data(StackParentData::new().with_top(5.0).with_left(5.0))
+                .child(leaf()),
+        )
+        .child(super::follower_overlay(RenderFollowerLayer::new(link)))
+}
+
+/// What builds a row's tree, each time the row mounts it.
+type BuildTree = fn() -> TreeNode;
+
 /// Each type of `RENDER_OBJECT_TYPES`, with the tree that holds it.
-const ROWS: &[(&str, fn() -> TreeNode)] = &[
-    ("RenderSizedBox", || box_node(RenderSizedBox::fixed(50.0, 40.0))),
+const ROWS: &[(&str, BuildTree)] = &[
+    ("RenderAlign", || {
+        box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(leaf())
+    }),
+    ("RenderSizedBox", || {
+        box_node(RenderSizedBox::new(Some(50.0), Some(40.0)))
+    }),
     ("RenderColoredBox", leaf),
+    ("RenderErrorBox", || {
+        box_node(RenderErrorBox::new("boom", None))
+    }),
+    ("RenderCustomPaint", || {
+        box_node(RenderCustomPaint::new(
+            Some(super::custom_painter(Color::RED)),
+            Some(super::custom_painter(Color::GREEN)),
+            Size::new(20.0, 20.0),
+        ))
+    }),
+    ("RenderImage", || {
+        box_node(RenderImage::new(
+            Size::new(50.0, 50.0),
+            ImagePlacement::fitted(BoxFit::Cover, Alignment::CENTER),
+        ))
+    }),
+    ("RenderTexture", || {
+        box_node(RenderTexture::new(TextureId::new(7), FilterQuality::Low))
+    }),
+    ("RenderParagraph", || {
+        box_node(RenderParagraph::new(
+            TextSpan::new("a paragraph of text"),
+            TextDirection::Ltr,
+        ))
+    }),
+    ("RenderIcon", || {
+        box_node(RenderIcon::new(20.0, Some('A'), TextStyle::default()))
+    }),
+    ("RenderEditable", || {
+        box_node(
+            RenderEditable::new(TextSpan::new("edit me"), TextDirection::Ltr)
+                .with_caret_byte_offset(3)
+                .with_show_caret(true)
+                .with_caret_width(2.0)
+                .with_caret_height(18.0),
+        )
+    }),
     ("RenderPadding", || {
-        box_node(RenderPadding::new(flui_foundation::geometry::EdgeInsets::all(4.0))).child(leaf())
+        box_node(RenderPadding::new(EdgeInsets::all(4.0))).child(leaf())
+    }),
+    ("RenderCustomSingleChildLayoutBox", || {
+        box_node(RenderCustomSingleChildLayoutBox::new(
+            super::custom_single_child_delegate(
+                Size::new(80.0, 60.0),
+                BoxConstraints::loose(Size::new(30.0, 30.0)),
+                Offset::new(5.0, 5.0),
+            ),
+        ))
+        .child(leaf())
+    }),
+    ("RenderCustomMultiChildLayoutBox", || {
+        box_node(RenderCustomMultiChildLayoutBox::new(
+            super::custom_multi_child_delegate(Size::new(120.0, 90.0)),
+        ))
+        .child(
+            leaf().with_multi_child_layout_parent_data(super::multi_child_layout_parent_data(
+                "header",
+            )),
+        )
+        .child(
+            leaf()
+                .with_multi_child_layout_parent_data(super::multi_child_layout_parent_data("body")),
+        )
+    }),
+    ("RenderCenter", || {
+        box_node(RenderCenter::new()).child(leaf())
+    }),
+    ("RenderAspectRatio", || {
+        box_node(RenderAspectRatio::new(AspectRatioFactor::new_unchecked(
+            2.0,
+        )))
+        .child(leaf())
+    }),
+    ("RenderBaseline", || {
+        box_node(RenderBaseline::new(TextBaseline::Alphabetic, 10.0)).child(leaf())
+    }),
+    ("RenderConstrainedBox", || {
+        box_node(RenderConstrainedBox::new(BoxConstraints::loose(Size::new(
+            30.0, 30.0,
+        ))))
+        .child(leaf())
+    }),
+    ("RenderContainer", || {
+        box_node(
+            RenderContainer::new()
+                .with_margin(EdgeInsets::all(2.0))
+                .with_padding(EdgeInsets::all(3.0)),
+        )
+        .child(leaf())
+    }),
+    ("RenderLayoutBuilder", || {
+        box_node(RenderLayoutBuilder::new(Rc::new(
+            LayoutConstraintsCell::new(),
+        )))
+        .child(leaf())
+    }),
+    ("RenderLimitedBox", || {
+        box_node(RenderLimitedBox::width(60.0)).child(leaf())
+    }),
+    ("RenderOffstage", || {
+        box_node(RenderOffstage::hidden()).child(leaf())
+    }),
+    ("RenderOpacity", || {
+        box_node(RenderOpacity::new(0.5)).child(leaf())
+    }),
+    ("RenderVisibility", || {
+        box_node(RenderVisibility::new(true)).child(leaf())
+    }),
+    ("RenderAnimatedOpacity", || {
+        box_node(RenderAnimatedOpacity::new(held(0.5), false)).child(leaf())
+    }),
+    ("RenderAnimatedTransform", || {
+        box_node(RenderAnimatedTransform::new(TransformMotion::Scale {
+            scale: held(1.5),
+        }))
+        .child(leaf())
+    }),
+    ("RenderAnimatedAlign", || {
+        box_node(RenderAnimatedAlign::new(AlignMotion::Alignment(held(
+            Alignment::BOTTOM_RIGHT,
+        ))))
+        .child(leaf())
+    }),
+    ("RenderAnimatedInset", || {
+        box_node(RenderAnimatedInset::new(held(RelativeRect::from_ltrb(
+            1.0, 2.0, 3.0, 4.0,
+        ))))
+        .child(leaf())
+    }),
+    ("RenderAnimatedDecoratedBox", || {
+        box_node(RenderAnimatedDecoratedBox::new(held(
+            BoxDecoration::with_color(Color::RED),
+        )))
+    }),
+    ("RenderPaintAnchor", || {
+        box_node(RenderPaintAnchor::new()).child(leaf())
+    }),
+    ("RenderSkeleton", || {
+        box_node(RenderSkeleton::new(
+            Color::rgb(200, 200, 200),
+            Some(ShimmerBand::new(Color::rgb(250, 250, 250))),
+            held(0.5),
+        ))
+    }),
+    ("RenderShimmerMask", || {
+        box_node(RenderShimmerMask::new(held(Some(ShimmerSweep {
+            band: ShimmerBand::new(Color::rgb(250, 250, 250)),
+            progress: 0.5,
+        }))))
+        .child(leaf())
+    }),
+    ("RenderTransform", || {
+        box_node(RenderTransform::new(Matrix4::translation(5.0, 5.0, 0.0))).child(leaf())
+    }),
+    ("RenderFittedBox", || {
+        box_node(RenderFittedBox::new(
+            BoxFit::Contain,
+            Alignment::CENTER,
+            Clip::None,
+        ))
+        .child(leaf())
+    }),
+    ("RenderFractionallySizedBox", || {
+        box_node(RenderFractionallySizedBox::new().with_width_factor(FractionFactor::HALF))
+            .child(leaf())
+    }),
+    ("RenderFractionalTranslation", || {
+        box_node(RenderFractionalTranslation::translated(
+            TranslationFraction::new(1.0, 0.0),
+        ))
+        .child(leaf())
+    }),
+    ("RenderDecoratedBox", || {
+        box_node(RenderDecoratedBox::new(BoxDecoration::with_color(
+            Color::RED,
+        )))
+        .child(leaf())
+    }),
+    ("RenderClipRect", || {
+        box_node(RenderClipRect::new(Clip::HardEdge)).child(leaf())
+    }),
+    ("RenderClipRRect", || {
+        box_node(RenderClipRRect::new(Clip::AntiAlias)).child(leaf())
+    }),
+    ("RenderClipRSuperellipse", || {
+        box_node(RenderClipRSuperellipse::new(Clip::AntiAlias)).child(leaf())
+    }),
+    ("RenderClipOval", || {
+        box_node(RenderClipOval::new(Clip::AntiAlias)).child(leaf())
+    }),
+    ("RenderClipPath", || {
+        box_node(RenderClipPath::new(Clip::AntiAlias)).child(leaf())
+    }),
+    ("RenderShaderMask", || {
+        box_node(RenderShaderMask::new(Shader::solid(Color::WHITE))).child(leaf())
+    }),
+    ("RenderBackdropFilter", || {
+        box_node(RenderBackdropFilter::new(ImageFilter::blur(5.0))).child(leaf())
+    }),
+    ("RenderAnnotatedRegion", || {
+        box_node(RenderAnnotatedRegion::new(Arc::new("toolbar"))).child(leaf())
+    }),
+    ("RenderLeaderLayer", || {
+        box_node(RenderLeaderLayer::new(LayerLink::new())).child(leaf())
+    }),
+    ("RenderFollowerLayer", leader_and_follower),
+    ("RenderPhysicalModel", || {
+        box_node(RenderPhysicalModel::new(Color::WHITE).with_elevation(4.0)).child(leaf())
+    }),
+    ("RenderPhysicalShape", || {
+        box_node(RenderPhysicalShape::new(Color::WHITE)).child(leaf())
+    }),
+    ("RenderRepaintBoundary", || {
+        box_node(RenderRepaintBoundary::new()).child(leaf())
+    }),
+    ("RenderSubtreeAnchor", || {
+        box_node(RenderSubtreeAnchor::new(SubtreeAnchor::new())).child(leaf())
+    }),
+    ("RenderSemanticsAnnotations", || {
+        box_node(
+            RenderSemanticsAnnotations::from_configuration(super::labelled("label"))
+                .with_container(true),
+        )
+        .child(leaf())
+    }),
+    ("RenderSliverSemanticsAnnotations", || {
+        in_viewport(
+            sliver_node(RenderSliverSemanticsAnnotations::from_configuration(
+                super::labelled("label"),
+            ))
+            .child(adapter()),
+        )
+    }),
+    ("RenderSliverConstrainedCrossAxis", || {
+        in_viewport(
+            sliver_node(
+                RenderSliverConstrainedCrossAxis::try_new(40.0)
+                    .expect("a finite nonnegative limit is valid"),
+            )
+            .child(adapter()),
+        )
+    }),
+    ("RenderIndexedSemantics", || {
+        box_node(RenderIndexedSemantics::new(11)).child(leaf())
+    }),
+    ("RenderMergeSemantics", || {
+        box_node(RenderMergeSemantics::default()).child(leaf())
+    }),
+    ("RenderExcludeSemantics", || {
+        box_node(RenderExcludeSemantics::default()).child(leaf())
+    }),
+    ("RenderMetaData", || {
+        box_node(RenderMetaData::new().with_metadata(42u32)).child(leaf())
     }),
     ("RenderFlex", || {
-        box_node(RenderFlex::row()).child(leaf()).child(leaf()).child(leaf())
+        box_node(RenderFlex::row())
+            .child(leaf())
+            .child(leaf())
+            .child(leaf())
+    }),
+    ("RenderStack", || {
+        box_node(RenderStack::new()).child(leaf()).child(
+            leaf().with_stack_parent_data(StackParentData::new().with_top(8.0).with_left(16.0)),
+        )
+    }),
+    ("RenderIndexedStack", || {
+        box_node(RenderIndexedStack::new().with_index(Some(1)))
+            .child(leaf())
+            .child(leaf())
+    }),
+    ("RenderListBody", || {
+        in_viewport(
+            sliver_node(RenderSliverToBoxAdapter::new())
+                .child(box_node(RenderListBody::new()).child(leaf()).child(leaf())),
+        )
+    }),
+    ("RenderFlow", || {
+        box_node(RenderFlow::new(Rc::new(super::StepFlowDelegate {
+            step: 10.0,
+            opacity: flui_rendering::traits::PaintOpacity::new(0.5),
+        })))
+        .child(leaf())
+        .child(leaf())
+    }),
+    ("RenderTable", || {
+        box_node(RenderTable::new(2))
+            .child(leaf())
+            .child(leaf())
+            .child(leaf())
+            .child(leaf())
+    }),
+    ("RenderTheater", || {
+        box_node(RenderTheater::new().with_skip_count(1))
+            .child(leaf())
+            .child(leaf())
+    }),
+    ("RenderToolbarItems", || {
+        box_node(RenderToolbarItems::new(ToolbarItemsSplit::new()).with_expanded(true))
+            .child(leaf())
+            .child(leaf())
+            .child(leaf())
+    }),
+    ("RenderAbsorbPointer", || {
+        box_node(RenderAbsorbPointer::new(true)).child(leaf())
+    }),
+    ("RenderContentShape", || {
+        box_node(RenderContentShape::new(HitShape::Oval)).child(leaf())
+    }),
+    ("RenderHitSlop", || {
+        box_node(RenderHitSlop::new(EdgeInsets::all(10.0), 44.0)).child(leaf())
+    }),
+    ("RenderInputRegion", || {
+        box_node(RenderInputRegion::new(InputRegionKind::WindowMove)).child(leaf())
+    }),
+    ("RenderPressPassThrough", || {
+        box_node(RenderPressPassThrough::new()).child(leaf())
+    }),
+    ("RenderIgnorePointer", || {
+        box_node(RenderIgnorePointer::new(true)).child(leaf())
+    }),
+    ("RenderIgnoreBaseline", || {
+        box_node(RenderIgnoreBaseline::new()).child(leaf())
+    }),
+    ("RenderListener", || {
+        box_node(RenderListener::new(None, HitTestBehavior::Opaque)).child(leaf())
+    }),
+    ("RenderInteractive", || {
+        box_node(RenderInteractive::new(RenderListener::new(
+            None,
+            HitTestBehavior::Opaque,
+        )))
+        .child(leaf())
+    }),
+    ("RenderMouseRegion", || {
+        box_node(RenderMouseRegion::new()).child(leaf())
+    }),
+    ("RenderSliverCarousel", || {
+        let layout = CarouselLayout::uncontained(100.0).expect("a positive extent");
+        with_items(sliver_node(RenderSliverCarousel::new(
+            CarouselConfig::new(layout, 0.0),
+            12,
+            CarouselItemFrames::new(),
+        )))
+    }),
+    ("RenderSliverFixedExtentList", || {
+        with_items(sliver_node(RenderSliverFixedExtentList::new(50.0, 12)))
     }),
     ("RenderSliverGrid", || {
-        let count = 12;
-        let mut grid = sliver_node(RenderSliverGrid::new(
+        with_items(sliver_node(RenderSliverGrid::new(
             SliverGridDelegateWithFixedCrossAxisCount::new(2),
-            count,
-        ));
-        for index in 0..count {
-            grid = grid.child(leaf().with_parent_data_seed(
-                flui_rendering::testing::ParentDataSeed::SliverMultiBoxAdaptor(
-                    flui_rendering::parent_data::SliverMultiBoxAdaptorParentData::new(index),
-                ),
-            ));
-        }
-        in_viewport(grid)
+            12,
+        )))
+    }),
+    ("RenderSliverPadding", || {
+        in_viewport(sliver_node(RenderSliverPadding::symmetric(10.0, 4.0)).child(adapter()))
+    }),
+    ("RenderSliverMainAxisGroup", || {
+        in_viewport(
+            sliver_node(RenderSliverMainAxisGroup::new())
+                .child(adapter())
+                .child(adapter()),
+        )
+    }),
+    ("RenderSliverCrossAxisGroup", || {
+        in_viewport(
+            sliver_node(RenderSliverCrossAxisGroup::new())
+                .child(adapter())
+                .child(adapter()),
+        )
+    }),
+    ("RenderSliverToBoxAdapter", || in_viewport(adapter())),
+    ("RenderSliverFillViewport", || {
+        in_viewport(sliver_node(RenderSliverFillViewport::new(0.5)).child(leaf()))
+    }),
+    ("RenderSliverFillRemaining", || {
+        in_viewport(sliver_node(RenderSliverFillRemaining::new()).child(leaf()))
+    }),
+    ("RenderSliverFillRemainingAndOverscroll", || {
+        in_viewport(sliver_node(RenderSliverFillRemainingAndOverscroll::new()).child(leaf()))
+    }),
+    ("RenderSliverFillRemainingWithScrollable", || {
+        in_viewport(sliver_node(RenderSliverFillRemainingWithScrollable::new()).child(leaf()))
+    }),
+    ("RenderSliverIgnorePointer", || {
+        in_viewport(sliver_node(RenderSliverIgnorePointer::new(true)).child(adapter()))
+    }),
+    ("RenderSliverSubtreeAnchor", || {
+        in_viewport(
+            sliver_node(RenderSliverSubtreeAnchor::new(SubtreeAnchor::new())).child(adapter()),
+        )
+    }),
+    ("RenderSliverList", || {
+        with_items(sliver_node(RenderSliverList::new(12, 50.0)))
+    }),
+    ("RenderSliverOffstage", || {
+        in_viewport(sliver_node(RenderSliverOffstage::hidden()).child(adapter()))
+    }),
+    ("RenderSliverOpacity", || {
+        in_viewport(sliver_node(RenderSliverOpacity::new(0.5)).child(adapter()))
+    }),
+    ("RenderSliverAnimatedOpacity", || {
+        in_viewport(
+            sliver_node(RenderSliverAnimatedOpacity::new(held(0.5), false)).child(adapter()),
+        )
+    }),
+    ("RenderViewport", || {
+        box_node(RenderViewport::new(AxisDirection::TopToBottom)).child(adapter())
+    }),
+    ("RenderShrinkWrappingViewport", || {
+        box_node(RenderShrinkWrappingViewport::new(
+            AxisDirection::TopToBottom,
+        ))
+        .child(adapter())
+    }),
+    ("RenderWrap", || {
+        box_node(RenderWrap::new().with_run_spacing(10.0))
+            .child(leaf())
+            .child(leaf())
+            .child(leaf())
+    }),
+    ("RenderIntrinsicWidth", || {
+        box_node(RenderIntrinsicWidth::unconstrained()).child(leaf())
+    }),
+    ("RenderIntrinsicHeight", || {
+        box_node(RenderIntrinsicHeight::new()).child(leaf())
+    }),
+    ("RenderConstrainedOverflowBox", || {
+        box_node(RenderConstrainedOverflowBox::centered()).child(leaf())
+    }),
+    ("RenderSizedOverflowBox", || {
+        box_node(RenderSizedOverflowBox::centered(80.0, 60.0)).child(leaf())
+    }),
+    ("RenderConstraintsTransformBox", || {
+        box_node(RenderConstraintsTransformBox::new(
+            Alignment::CENTER,
+            None,
+            Clip::None,
+        ))
+        .child(leaf())
+    }),
+    ("RenderRotatedBox", || {
+        box_node(RenderRotatedBox::new(1)).child(leaf())
+    }),
+    ("RenderAnimatedSize", || {
+        box_node(RenderAnimatedSize::new(
+            size_motion(),
+            Alignment::CENTER,
+            Clip::HardEdge,
+        ))
+        .child(leaf())
+    }),
+    ("RenderSliverScrollingPersistentHeader", || {
+        header(RenderSliverScrollingPersistentHeader::new(40.0, 120.0))
+    }),
+    ("RenderSliverPinnedPersistentHeader", || {
+        header(RenderSliverPinnedPersistentHeader::new(40.0, 120.0))
+    }),
+    ("RenderSliverFloatingPersistentHeader", || {
+        header(RenderSliverFloatingPersistentHeader::new(40.0, 120.0, None))
+    }),
+    ("RenderSliverFloatingPinnedPersistentHeader", || {
+        header(RenderSliverFloatingPinnedPersistentHeader::new(
+            40.0, 120.0, None,
+        ))
     }),
 ];
 
 /// The `Configuration` records of `tree` mounted and not laid out, laid out under the first
 /// constraints, then laid out again under the second.
-fn configurations(tree: fn() -> TreeNode) -> [String; 3] {
+fn configurations(tree: BuildTree) -> [String; 3] {
     let [first, second] = constraints();
     let mut run = RenderTester::mount(tree())
         .with_constraints(first)
@@ -104,5 +621,8 @@ fn a_layout_leaves_the_configuration_as_it_was() {
         "a layout changed what these types describe themselves by:\n{}",
         differing.join("\n")
     );
-    assert_eq!(rows, types, "a row for each render object type, and one only");
+    assert_eq!(
+        rows, types,
+        "a row for each render object type, and one only"
+    );
 }

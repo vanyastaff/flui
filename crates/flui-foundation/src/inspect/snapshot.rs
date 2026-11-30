@@ -414,12 +414,12 @@ pub(crate) fn describe<N: Inspect + ?Sized>(
 /// Numbers shared objects per type, in the order a walk meets them.
 #[derive(Default)]
 pub(crate) struct Numbering {
-    numbers: HashMap<(&'static str, usize), NonZeroU32>,
+    numbers: HashMap<(&'static str, u64), NonZeroU32>,
     last: HashMap<&'static str, NonZeroU32>,
 }
 
 impl Numbering {
-    fn number(&mut self, shared: Shared<'_>) -> NonZeroU32 {
+    pub(crate) fn number(&mut self, shared: Shared<'_>) -> NonZeroU32 {
         let Some(address) = shared.address() else {
             return shared
                 .number()

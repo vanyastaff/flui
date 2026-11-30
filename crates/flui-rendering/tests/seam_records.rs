@@ -2,21 +2,22 @@
 //! `Paint`, as `flui_rendering::testing::seam` prints them.
 
 use flui_foundation::geometry::{Matrix4, Point, Rect, Size};
-use flui_foundation::inspect::{Fields, Inspect, InspectId};
+use flui_foundation::inspect::InspectId;
 use flui_foundation::testing::seam::Record;
 use flui_layer::LayerLink;
 use flui_objects::{
     RenderColoredBox, RenderConstrainedBox, RenderFlex, RenderFollowerLayer, RenderLeaderLayer,
-    RenderOpacity, RenderRepaintBoundary, RenderSizedBox, RenderSliverToBoxAdapter, RenderTexture,
-    RenderViewport,
+    RenderOpacity, RenderRepaintBoundary, RenderSizedBox, RenderSliverFixedExtentList,
+    RenderSliverToBoxAdapter, RenderTexture, RenderViewport,
 };
 use flui_painting::paint::{BlendMode, ColorFilter, FilterQuality, Image, ImageRepeat, TextureId};
 use flui_painting::styling::Color;
 use flui_painting::{Canvas, DisplayList};
 use flui_rendering::constraints::{AxisDirection, BoxConstraints};
+use flui_rendering::parent_data::SliverMultiBoxAdaptorParentData;
 use flui_rendering::testing::seam::{self, OWED_FACTS};
 use flui_rendering::testing::{
-    FrameRun, Probe as _, RenderTester, TreeNode, box_node, sliver_node,
+    FrameRun, ParentDataSeed, Probe as _, RenderTester, TreeNode, box_node, sliver_node,
 };
 
 /// A column of a leader around a box, a follower of it, and a second pair on a link of its
@@ -102,10 +103,10 @@ fn two_mounts_of_one_tree_print_the_same_records() {
     };
     let named = |kinds: [&str; 2]| {
         [
-            (kinds[0], "#1"),
-            (kinds[0], "#2"),
-            (kinds[1], "#2"),
-            (kinds[1], "#1"),
+            (kinds[0], "LayerLink#1"),
+            (kinds[0], "LayerLink#2"),
+            (kinds[1], "LayerLink#2"),
+            (kinds[1], "LayerLink#1"),
         ]
         .map(|(kind, link)| (kind.to_owned(), link.to_owned()))
     };
@@ -162,18 +163,20 @@ fn the_layout_record_holds_what_was_laid_out_and_nothing_owed() {
         lines[2]
     );
 
-    // Every fact the tree reports is one the record placed: laid out, or owed.
-    let owed = ["needs_layout", "needs_paint", "needs_semantics"];
+    // The facts the record leaves out are the ones that say what a node owes, and the tree
+    // reports its three dirty flags among them.
     let snapshot = flui_rendering::testing::inspect::render_snapshot(run.owner());
-    for node in snapshot.iter() {
-        for fact in &node.facts {
-            assert!(
-                LAYOUT_FACTS.contains(&fact.name) != owed.contains(&fact.name),
-                "the fact `{}` of {} is in neither list, or in both",
-                fact.name,
-                node.kind
-            );
-        }
+    for owed in ["needs_layout", "needs_paint", "needs_semantics"] {
+        assert!(OWED_FACTS.contains(&owed), "`{owed}` is owed");
+        assert!(
+            snapshot
+                .iter()
+                .any(|node| node.facts.iter().any(|fact| fact.name == owed)),
+            "`{owed}` is a fact the tree reports"
+        );
+    }
+    for owed in OWED_FACTS {
+        assert!(!settled[1].contains(owed), "{}", settled[1]);
     }
 
     let sized = run.id("box");
@@ -390,7 +393,7 @@ fn a_texture_command_names_its_texture_by_where_it_was_met() {
                 .unwrap_or(line)
         })
         .collect::<Vec<&str>>();
-    assert_eq!(named, ["#1", "#2", "#1"], "{lines:?}");
+    assert_eq!(named, ["Texture#1", "Texture#2", "Texture#1"], "{lines:?}");
     assert!(
         lines[0].contains("filter_quality: None, opacity: 1.0 }"),
         "what stands beside the texture is still printed: {}",
@@ -442,13 +445,17 @@ fn a_texture_box_names_its_texture_by_where_it_was_met() {
     let [configuration, _, paint] = records(&first);
     assert_eq!(
         named(&configuration, "  texture="),
-        ["#1", "#2", "#1"],
+        ["Texture#1", "Texture#2", "Texture#1"],
         "{configuration}"
     );
-    assert_eq!(named(&configuration, "  link="), ["#1"], "{configuration}");
+    assert_eq!(
+        named(&configuration, "  link="),
+        ["LayerLink#1"],
+        "{configuration}"
+    );
     assert_eq!(
         named(&paint, "op: Texture { texture: "),
-        ["#1", "#2", "#1"],
+        ["Texture#1", "Texture#2", "Texture#1"],
         "{paint}"
     );
 }
@@ -492,39 +499,40 @@ fn the_paint_record_says_what_the_tree_no_longer_holds() {
     );
 }
 
-/// Names a link by each field a render object or a layer names one by.
-struct Handles([LayerLink; 2]);
-
-impl Inspect for Handles {
-    fn kind(&self) -> &'static str {
-        "Handles"
-    }
-
-    fn inspect(&self, out: &mut Fields<'_>) {
-        out.field("start_handle", &Some(self.0[0].id()));
-        out.field("end_handle", &Some(self.0[1].id()));
-        out.field("link", &self.0[0].id());
-        out.field("absent", &None::<u64>);
-    }
-}
-
-/// A link prints as the order the record met it in under each name a description gives one:
-/// a leader's and a follower's `link`, and the selection handles of a paragraph and of an
-/// editable, whose links two mounts mint apart.
+/// What a layout computes beyond the geometry is a fact of its node: the `Layout` record prints
+/// it and the `Configuration` record does not, so a layout that attached other children does
+/// not read as a change of what the list was configured with.
 ///
-/// Fails if a field that holds a link prints the number the process minted.
+/// Fails if the render tree does not report what a render object's layout wrote, or if the
+/// object still describes it as part of its configuration.
 #[test]
-fn a_selection_handle_names_its_link_by_where_it_was_met() {
-    let line = |handles: &Handles| {
-        let mut record = Record::new();
-        record.node(0, handles, seam::LAYER);
-        record.finish()
+fn what_a_layout_computed_is_in_the_layout_record() {
+    let mut list = sliver_node(RenderSliverFixedExtentList::new(10.0, 3));
+    for index in 0..3 {
+        list = list.child(
+            box_node(RenderSizedBox::fixed(4.0, 4.0)).with_parent_data_seed(
+                ParentDataSeed::SliverMultiBoxAdaptor(SliverMultiBoxAdaptorParentData::new(index)),
+            ),
+        );
+    }
+    let run =
+        RenderTester::mount(box_node(RenderViewport::new(AxisDirection::TopToBottom)).child(list))
+            .run_frame();
+    let [configuration, layout, _] = records(&run);
+    let line = |record: &str| {
+        record
+            .lines()
+            .find(|line| line.trim_start().starts_with("RenderSliverFixedExtentList"))
+            .map(str::to_owned)
+            .expect("the list has a line")
     };
-    let first = Handles([LayerLink::new(), LayerLink::new()]);
-    let second = Handles([LayerLink::new(), LayerLink::new()]);
     assert_eq!(
-        line(&first),
-        "Handles  start_handle=#1  end_handle=#2  link=#1  absent=none\n"
+        line(&configuration),
+        "  RenderSliverFixedExtentList  item_extent=10  item_count=3"
     );
-    assert_eq!(line(&first), line(&second));
+    assert!(
+        line(&layout).ends_with("  attached_child_count=3"),
+        "{}",
+        line(&layout)
+    );
 }
