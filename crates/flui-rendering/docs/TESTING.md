@@ -169,9 +169,9 @@ The text of what a pipeline holds once a frame has run, for comparing two frames
 | Function | Record |
 |----------|--------|
 | `configuration(&owner)` | Each render object's kind and the fields it describes itself by |
-| `layout(&owner)` | Each render object's protocol, constraints, size or sliver geometry and offset (`LAYOUT_FACTS`) |
+| `layout(&owner)` | Each render object's protocol, constraints, size or sliver geometry, offset and what its layout computed beyond them (`inspect_layout`): every fact but the owed ones (`OWED_FACTS`) |
 | `paint(&owner)` | The frame's content and each published boundary's: effect layers, paint runs with their commands, child slots |
-| `write_command(&mut record, depth, command)` | One draw command as a line: an image by its size and a digest of its pixels, a paragraph with its spans, a texture by the order the record met it in |
+| `write_command(&mut record, depth, command)` | One draw command as a line: an image by its size and a digest of its pixels, a paragraph with its spans, a texture by its number among the textures of the record (`Texture#2`) |
 
 ### `FrameReport`
 

@@ -6,11 +6,11 @@
   seam whose record differs while every seam it reads (`Seam::reads`) is equal (ADR-0406 §1,
   §2). A record holds no id, address or dirty flag, so two mounts of one view capture alike.
 - `flui_foundation::testing::seam`: `Record`, the writer of a seam's record, a node a line,
-  over the tree's snapshot, with `Kept`, `Names` and `Minted`, which say what of a node it
+  over the tree's snapshot, with `Kept` and `Names`, which say what of a node it
   prints.
 - `flui_view::testing::seam::build` and `flui_rendering::testing::seam::{configuration, layout,
-  paint, write_command}`: the records of the seams each crate computes, with `LAYOUT_FACTS`
-  and `LAYER`, what the `Layout` record and a layer's line keep.
+  paint, write_command}`: the records of the seams each crate computes, with `OWED_FACTS`
+  and `LAYER`, what the `Layout` record leaves out and what a layer's line keeps.
 
 ### Fixed
 

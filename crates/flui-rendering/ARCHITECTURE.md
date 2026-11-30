@@ -1265,6 +1265,16 @@ Isolation is deliberately strict: a panic in `paint_effects` (`PoisonPhase::Pain
 
 `Inspect::kind(&self) -> &'static str`, the supertrait of every render object, is the static identifier embedded in `RenderError::Poisoned`; `RenderNode::kind` forwards it. A type that does not override it gets the last path segment of `core::any::type_name::<Self>()`.
 
+What a render object writes in `Inspect::inspect` is its configuration: what the view that
+built it set, which no layout changes. What its layout computes and keeps beyond its geometry
+(a count of children laid out, a pending scroll correction, an overflow) it writes in
+`RenderBox::inspect_layout` or `RenderSliver::inspect_layout`, and `RenderInspect::facts`
+reports it as a fact of the node after its constraints, size and offset. A frame record of
+the configuration so stays put under a layout, and a record of the layout holds all of it
+(ADR-0406 §1). flui-objects' harness holds every exported type to this: its configuration is
+the same before its first layout, after it and after a layout under other constraints
+(`a_layout_leaves_the_configuration_as_it_was`).
+
 **Alternatives:**
 
 - **Process-wide `panic::set_hook`** -- rejected, leaks pipeline concerns into global process state and can't differentiate phase-of-origin.
