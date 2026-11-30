@@ -57,6 +57,8 @@ struct FlakyLeaf {
     attempts: Arc<AtomicUsize>,
     fail: bool,
     mode: FailMode,
+    /// Whether the reload hook panics once it has replaced the failing code.
+    reload_hook_panics: bool,
 }
 
 impl flui_foundation::inspect::Inspect for FlakyLeaf {
@@ -108,6 +110,10 @@ impl RenderObject<BoxProtocol> for FlakyLeaf {
     /// Stands for a reload that replaced the failing code: after it the leaf lays out.
     fn reassemble(&mut self) {
         self.fail = false;
+        assert!(
+            !self.reload_hook_panics,
+            "FlakyLeaf: the reload hook failed"
+        );
     }
 }
 
@@ -118,12 +124,21 @@ impl RenderObject<BoxProtocol> for FlakyLeaf {
 /// must be constraint-valid or its "recovery" layout would fail output
 /// validation instead of committing.
 fn mount_failing(mode: FailMode) -> (FrameRun, RenderId, RenderId, Arc<AtomicUsize>) {
+    mount_failing_with(mode, false)
+}
+
+/// [`mount_failing`], with a leaf whose reload hook panics when `reload_hook_panics`.
+fn mount_failing_with(
+    mode: FailMode,
+    reload_hook_panics: bool,
+) -> (FrameRun, RenderId, RenderId, Arc<AtomicUsize>) {
     let attempts = Arc::new(AtomicUsize::new(0));
     let run = RenderTester::mount(
         box_node(RenderPadding::all(5.0)).child(
             box_node(FlakyLeaf {
                 attempts: Arc::clone(&attempts),
                 fail: true,
+                reload_hook_panics,
                 mode,
             })
             .label("leaf"),
@@ -258,6 +273,52 @@ pub(crate) fn a_reassemble_lifts_poison_and_layout_recovers() {
     run.pump_idle_frames(2);
 }
 
+/// What a reassemble runs that the owner does not own is contained, so the reload reaches every
+/// node whichever of it panics: the host's wake, which the first mark of the root delivers
+/// before the leaf is reached, or the leaf's own hook. The poisoned leaf is tried by the next
+/// frame in both cases, and the panic is the one the reassemble raises.
+pub(crate) fn a_reassemble_reaches_every_node_when_a_wake_or_a_hook_panics() {
+    for (case, wake_panics, hook_panics, raised) in [
+        ("wake", true, false, "the host's wake failed"),
+        ("hook", false, true, "FlakyLeaf: the reload hook failed"),
+        ("wake and hook", true, true, "the host's wake failed"),
+    ] {
+        let (mut run, root, leaf, attempts) = mount_failing_with(FailMode::Structural, hook_panics);
+        run.owner_mut().mark_needs_layout(root);
+        run.pump();
+        assert_eq!(
+            attempts.load(Ordering::Relaxed),
+            1,
+            "{case}: precondition, the leaf is poisoned",
+        );
+
+        if wake_panics {
+            run.owner_mut()
+                .set_on_need_visual_update(|| panic!("the host's wake failed"));
+        }
+        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run.owner_mut().reassemble();
+        }))
+        .expect_err("the first panic is raised once everything has run");
+        assert_eq!(
+            flui_foundation::panic::payload_text(&*payload),
+            Some(raised),
+            "{case}: the first of the panics is the one raised",
+        );
+        run.owner_mut().set_on_need_visual_update(|| {});
+
+        run.pump();
+        assert_eq!(
+            attempts.load(Ordering::Relaxed),
+            2,
+            "{case}: the leaf was marked and its poison lifted, so the frame tried it",
+        );
+        assert_eq!(run.box_geometry(leaf), Size::new(40.0, 40.0), "{case}");
+        assert_eq!(run.box_geometry(root), Size::new(50.0, 50.0), "{case}");
+        run.pump_idle_frames(2);
+    }
+}
+
 // ============================================================================
 // (c) A single transient failure does NOT poison
 // ============================================================================
@@ -312,6 +373,7 @@ pub(crate) fn a_failed_dirty_root_keeps_the_rest_of_its_batch() {
         let leaf = |attempts: &Arc<AtomicUsize>| FlakyLeaf {
             attempts: Arc::clone(attempts),
             fail: false,
+            reload_hook_panics: false,
             mode,
         };
         // Each leaf sits under a tight 40×40 box, so each is its own relayout
