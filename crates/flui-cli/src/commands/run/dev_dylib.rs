@@ -349,7 +349,14 @@ fn is_proc_macro(package: &Package) -> bool {
 
 /// Whether `package` has a library another crate can link.
 fn has_library(package: &Package) -> bool {
-    package.targets.iter().any(|target| {
+    linkable_library(package).is_some()
+}
+
+/// The library of `package` another crate can link, whatever crate types it declares beside
+/// the default (`lib`, `rlib`, `dylib`): `None` for a package of binaries, a `cdylib` or
+/// `staticlib` alone, or a procedural macro.
+pub(super) fn linkable_library(package: &Package) -> Option<&cargo_metadata::Target> {
+    package.targets.iter().find(|target| {
         target
             .kind
             .iter()
