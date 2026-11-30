@@ -145,6 +145,8 @@
 mod harness_snapshot;
 
 // Family files of rows, listed in `FAMILY_FILES`.
+#[path = "harness/configuration.rs"]
+mod configuration;
 #[path = "harness/shown.rs"]
 mod shown;
 #[path = "harness/sliver_pass_through.rs"]

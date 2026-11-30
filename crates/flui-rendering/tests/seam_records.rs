@@ -14,7 +14,7 @@ use flui_painting::paint::{BlendMode, ColorFilter, FilterQuality, Image, ImageRe
 use flui_painting::styling::Color;
 use flui_painting::{Canvas, DisplayList};
 use flui_rendering::constraints::{AxisDirection, BoxConstraints};
-use flui_rendering::testing::seam::{self, LAYOUT_FACTS};
+use flui_rendering::testing::seam::{self, OWED_FACTS};
 use flui_rendering::testing::{
     FrameRun, Probe as _, RenderTester, TreeNode, box_node, sliver_node,
 };

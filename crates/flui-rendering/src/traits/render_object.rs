@@ -890,6 +890,18 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
         None
     }
 
+    /// Writes what this render object's last layout computed and keeps beyond its geometry: a
+    /// count of children laid out, a pending scroll correction, whether its content overflows.
+    /// The render tree reports these as facts of the node, beside its constraints and size, so
+    /// a snapshot reads them and a record of the frame's layout prints them.
+    ///
+    /// What [`Inspect::inspect`] writes is the object's configuration, which a layout never
+    /// changes: a value a layout writes belongs here. The render-object harness holds every
+    /// type of `flui-objects` to that by laying it out under two constraints.
+    ///
+    /// Default: nothing.
+    fn inspect_layout(&self, _out: &mut flui_foundation::inspect::Fields<'_>) {}
+
     /// Marks this render object for reprocessing after hot reload.
     ///
     /// Default: no-op. The tree-wide reload work is

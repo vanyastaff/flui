@@ -19,20 +19,11 @@ use rustc_hash::{FxHashMap, FxHasher};
 
 use crate::pipeline::PipelineOwner;
 
-/// The facts of a render object that are its layout: what it was asked, what it answered and
-/// where its parent put it. The tree's other facts say what is owed (`needs_layout`,
-/// `needs_paint`, `needs_semantics`), which is how a frame was reached and not what it is.
-pub const LAYOUT_FACTS: &[&str] = &[
-    "protocol",
-    "constraints_min_width",
-    "constraints_min_height",
-    "constraints_max_width",
-    "constraints_max_height",
-    "constraints",
-    "size",
-    "geometry",
-    "offset",
-];
+/// The facts the render tree reports of a node that say what the node owes: how a frame was
+/// reached, not what it is. Every other fact is its layout: its protocol, what it was asked,
+/// what it answered, where its parent put it, and what its layout computed beyond that
+/// ([`RenderObject::inspect_layout`](crate::traits::RenderObject::inspect_layout)).
+pub const OWED_FACTS: &[&str] = &["needs_layout", "needs_paint", "needs_semantics"];
 
 /// The kind a record numbers textures under.
 const TEXTURE: &str = "texture";
@@ -55,10 +46,10 @@ pub const LAYER: Kept<'static> = Kept::kind()
     .minted(MINTED);
 
 /// The `Configuration` record: each render object's type and the fields it describes itself by,
-/// a line a node, indented by its depth. A field that links another tree prints its name alone.
+/// a line a node, indented by its depth.
 ///
-/// A field is printed whoever wrote it: one a render object's layout writes (a sliver list's
-/// `attached_child_count`) is in this record and not in `Layout`.
+/// A layout writes none of these: what it computes beyond the geometry is a fact of the node,
+/// in the `Layout` record. A field that links another tree prints its name alone.
 #[must_use]
 pub fn configuration(owner: &PipelineOwner) -> String {
     let tree = owner.inspect();
@@ -68,13 +59,18 @@ pub fn configuration(owner: &PipelineOwner) -> String {
 }
 
 /// The `Layout` record: each render object's type, its protocol, the constraints it was laid
-/// out under, the size or sliver geometry it answered and its offset in its parent
-/// ([`LAYOUT_FACTS`]), a line a node, indented by its depth.
+/// out under, the size or sliver geometry it answered, its offset in its parent and what its
+/// layout computed beyond that, a line a node, indented by its depth: every fact of the node
+/// but what it owes ([`OWED_FACTS`]).
 #[must_use]
 pub fn layout(owner: &PipelineOwner) -> String {
     let tree = owner.inspect();
     let mut record = Record::new();
-    record.tree(0, &tree, Kept::kind().facts(Names::Only(LAYOUT_FACTS)));
+    record.tree(
+        0,
+        &tree,
+        Kept::kind().facts(Names::Except(OWED_FACTS)).minted(MINTED),
+    );
     record.finish()
 }
 

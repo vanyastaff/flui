@@ -194,6 +194,18 @@ impl RenderTester {
         (owner, root_id, registry)
     }
 
+    /// Mounts the tree and lays out nothing: the [`LayoutRun`] holds every render object as its
+    /// view configured it, and its [`relayout`](LayoutRun::relayout) runs the first layout.
+    #[must_use]
+    pub fn run_mount(self) -> LayoutRun {
+        let (owner, root_id, registry) = self.build();
+        LayoutRun {
+            owner,
+            root_id,
+            registry,
+        }
+    }
+
     /// Drives the tree through layout only, returning a [`LayoutRun`].
     #[must_use]
     pub fn run_layout(self) -> LayoutRun {
@@ -259,9 +271,9 @@ impl RenderTester {
         })
     }
 }
-
 /// The result of a [`RenderTester::run_layout`]: a pipeline parked in the
-/// `Layout` phase with committed geometry/offsets ready to inspect.
+/// `Layout` phase with committed geometry/offsets ready to inspect; or of a
+/// [`RenderTester::run_mount`], whose tree is not laid out yet.
 #[derive(Debug)]
 pub struct LayoutRun {
     owner: PipelineOwner,
