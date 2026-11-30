@@ -196,6 +196,13 @@ fn captures_of_two_mounts_of_one_view_are_equal() {
             "the {seam} record holds the frame"
         );
     }
+    // A picture of the scene prints its commands and not their fingerprint, which a build
+    // fixes and the commands already say.
+    let scene = first
+        .record(Seam::Scene)
+        .expect("the window presented a scene");
+    assert!(scene.contains("Picture  commands="), "{scene}");
+    assert!(!scene.contains("content="), "{scene}");
     assert_eq!(first, second);
     assert_eq!(
         first.taken_on().size,

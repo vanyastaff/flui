@@ -66,7 +66,7 @@ impl InspectTree for Tree {
     type Node = Node;
 
     fn root(&self) -> Option<InspectId> {
-        (!self.0.is_empty()).then(|| render(0).into())
+        (!self.0.is_empty()).then(|| InspectId::from(render(0)))
     }
 
     fn node(&self, id: InspectId) -> Option<NodeView<'_, Node>> {
@@ -81,7 +81,7 @@ impl InspectTree for Tree {
         self.held(id)
             .map_or_default(|(_, children)| children.as_slice())
             .iter()
-            .map(|slot| render(*slot).into())
+            .map(|slot| InspectId::from(render(*slot)))
     }
 
     fn facts(&self, id: InspectId, out: &mut Fields<'_>) {
@@ -101,7 +101,8 @@ fn extent(out: &mut Fields<'_>) {
 
 /// A tree prints a node a line in tree order, indented by depth from the depth it was given,
 /// with the facts and fields the caller keeps, and returns the nodes in the order of their
-/// lines. A child the tree names and does not hold is left out with what is under it.
+/// lines. A node the tree names and does not hold, its root included, is left out with what is
+/// under it.
 ///
 /// Fails if a line carries an id, if the walk leaves tree order or loses a depth, if a fact
 /// the caller did not keep is printed, or if the returned order is not the lines'.
@@ -153,6 +154,35 @@ fn a_tree_prints_a_node_a_line_in_tree_order() {
         Vec::<InspectId>::new()
     );
     assert_eq!(empty.finish(), "");
+
+    let mut uprooted = Record::new();
+    assert_eq!(
+        uprooted.tree(0, &Uprooted, Kept::kind()),
+        Vec::<InspectId>::new(),
+        "a root the tree names and does not hold has no line"
+    );
+    assert_eq!(uprooted.finish(), "");
+}
+
+/// A tree that names a root it does not hold.
+struct Uprooted;
+
+impl InspectTree for Uprooted {
+    type Node = Node;
+
+    fn root(&self) -> Option<InspectId> {
+        Some(InspectId::from(render(0)))
+    }
+
+    fn node(&self, _: InspectId) -> Option<NodeView<'_, Node>> {
+        None
+    }
+
+    fn children(&self, _: InspectId) -> impl Iterator<Item = InspectId> + '_ {
+        core::iter::empty()
+    }
+
+    fn facts(&self, _: InspectId, _: &mut Fields<'_>) {}
 }
 
 /// Writes a line feed and a carriage return in its `Debug`.
@@ -205,7 +235,7 @@ fn relinked(out: &mut Fields<'_>) {
 
 fn mistyped(out: &mut Fields<'_>) {
     out.field("link", "a name");
-    out.field("links", &vec![render(1)]);
+    out.field("links", &vec![1.5_f64, 2.5]);
 }
 
 /// Nothing a process minted is printed. A field that links another tree prints its name
@@ -232,7 +262,7 @@ fn an_identity_prints_as_where_it_was_met() {
             "Leader  painter  children=[_, _]  link=#1  extent=2.5\n",
             "Follower  link=#2  links=[#1, #3, #2]\n",
             "Leader  painter  children=[_, _]  link=#1  extent=2.5\n",
-            "Other  link  links=[_]\n",
+            "Other  link  links=[_, _]\n",
         )
     );
 

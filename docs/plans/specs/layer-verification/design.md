@@ -52,8 +52,8 @@ flowchart TB
 | Шов | Что есть на `main` | Что добавляется |
 |---|---|---|
 | `Build` | `Frame::element_count` | очертание: тип вида и глубина каждого элемента, `flui_view::testing` |
-| `Configuration` | `render_snapshot`: собственные поля каждого узла | печать полей строкой на узел |
-| `Layout` | тот же снимок: размер, геометрия, позиция | ограничения узла рядом с размером |
+| `Configuration` | `PipelineOwner::inspect`: собственные поля каждого узла | печать полей строкой на узел, `flui_rendering::testing::record::configuration` |
+| `Layout` | то же дерево: ограничения, размер, геометрия, позиция | печать строкой на узел, `record::layout` |
 | `Paint` | содержимое каждой опубликованной границы хранит конвейер (`BoundaryRecord`, закрыт) | чтение этого содержимого в `flui_rendering::testing` и печать |
 | `Semantics` | `flui_protocol::tree::outline` | ничего |
 | `Scene` | `Frame::layers` и `Frame::draw_list`, оба из показанной сцены | печать `DrawList` текстом |

@@ -40,7 +40,7 @@
 
 - **Что:** `Seam` с `reads`, `FrameCapture`, `CaptureHeader` (с шагом, номером кадра и списком
   швов), `Divergences` в `flui_testing::frame`; `Frame::capture`; записи `Build`
-  (`flui_view::testing`), `Configuration` и `Layout` (печать `render_snapshot`, ограничения
+  (`flui_view::testing`), `Configuration` и `Layout` (печать дерева `PipelineOwner::inspect`, ограничения
   рядом с размером), `Paint` (чтение содержимого границ в `flui_rendering::testing`),
   `Semantics`, `Scene`; `write`, который очищает каталог, и `try_read`, который читает по
   списку заголовка, вне `wasm32`; путь `<корень>/<бинарник>/<тест>/<тестер>/<шаг>/`; одна

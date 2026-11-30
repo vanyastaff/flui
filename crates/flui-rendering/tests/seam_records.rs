@@ -287,18 +287,18 @@ fn command_lines(list: &DisplayList) -> Vec<String> {
 /// the six operations that take one: the same pixels in another allocation print the same
 /// line, one changed pixel prints another, and no line carries the pixels themselves.
 ///
-/// Fails if an operation prints its image by `Debug` (16 384 bytes a line here), by its
+/// Fails if an operation prints its image by `Debug` (8 192 bytes a line here), by its
 /// address, or by its size alone.
 #[test]
 fn an_image_command_names_its_image_by_size_and_pixels() {
     let pixels = |shade: u8| {
-        let mut data = vec![shade; 64 * 64 * 4];
+        let mut data = vec![shade; 64 * 32 * 4];
         data[0] = 7;
         data
     };
-    let lines = command_lines(&image_list(&Image::from_rgba8(64, 64, pixels(200))));
-    let again = command_lines(&image_list(&Image::from_rgba8(64, 64, pixels(200))));
-    let other = command_lines(&image_list(&Image::from_rgba8(64, 64, pixels(201))));
+    let lines = command_lines(&image_list(&Image::from_rgba8(64, 32, pixels(200))));
+    let again = command_lines(&image_list(&Image::from_rgba8(64, 32, pixels(200))));
+    let other = command_lines(&image_list(&Image::from_rgba8(64, 32, pixels(201))));
     assert_eq!(lines.len(), 6, "a line a command");
     assert_eq!(lines, again, "the same pixels are the same image");
     for (index, line) in lines.iter().enumerate() {
@@ -311,7 +311,7 @@ fn an_image_command_names_its_image_by_size_and_pixels() {
             "Atlas",
         ][index];
         assert!(
-            line.contains(&format!("op: {op} {{ image: 64x64 #")),
+            line.contains(&format!("op: {op} {{ image: 64x32 #")),
             "{op} names its image by size and digest: {line}"
         );
         assert!(
