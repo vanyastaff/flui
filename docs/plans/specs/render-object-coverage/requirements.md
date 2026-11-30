@@ -617,8 +617,8 @@ Flutter's record:
 | Issue | Scenario | Answer |
 |-------|----------|--------|
 | #188272, PR #191751 (open) | A `Spacer` in `AlertDialog.actions`: the parent data is the overflow bar's, a cast fails in release and debug shows nothing | **pin**: the refused-child test, run in the release profile too |
-| #166258†, #134297† | A live region announces again when a dialog closes; an expanded menu leaves other nodes focusable | **pin**: the restore test |
-| #44290†, #45182† | `SliverVisibility` was built from sliver opacity, ignore-pointer and offstage | The same composition |
+| #166258 (open), #134297 (open) | #166258: on Android a live region announces its unchanged text each time a dialog over it closes; the thread lays it on the barrier, which removes the page's nodes, and proposes leaving the page beneath published but unfocusable instead (waiting on #165857). #134297: an expanded `DropdownMenu` leaves the page reachable to TalkBack, where `BlockSemantics` is the expected cure | **pin** what a barrier controls: the restore test holds that the page returns as the nodes it was, under the identities it had. A barrier that removes nodes cannot keep an adapter from announcing a live region added back to its tree: AccessKit's Windows (0.35) and macOS (0.27) adapters raise a live-region event for a named live node that is added. `block_semantics_hides_what_was_painted_before_it` pins #134297's cure |
+| #44290, #45182 (closed by PR #45582) | `SliverVisibility` waited on `SliverOpacity` (#44289), `SliverIgnorePointer` (#45127) and `SliverOffstage` (#45128) | The same composition |
 
 ### R10. An image is tinted, faded, inverted and sampled as asked
 
