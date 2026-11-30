@@ -4,5 +4,4 @@
   tick rebuilds only the transitions around the page, as Flutter's modal route caches its page.
   A builder that read `primary.value()` directly now reads it once; a page that follows the
   animation wraps the part that moves in an `AnimatedView` or a transition widget. The builder's
-  `ctx` now sits below the route's hero and pop scopes. Pushing and popping a page of a whole
-  application costs 81% fewer instructions under callgrind.
+  `ctx` now sits below the route's hero and pop scopes.

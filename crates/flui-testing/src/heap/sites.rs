@@ -8,7 +8,7 @@
 //! first frame of a stack that is neither the allocator, the standard library nor a
 //! dependency, which is the line of FLUI code that asked.
 //!
-//! Without the feature [`SiteProfiler::start`] answers `None`, so a bench or a test calls it
+//! Without the feature [`SiteProfiler::start`] answers `None`, so a test calls it
 //! unconditionally and a run turns the feature on from the command line:
 //!
 //! ```text
