@@ -306,3 +306,39 @@ pub(crate) fn back_gesture_edge_drag_normalizes_against_the_routes_real_width_no
 
     harness.dispatch_pointer_up(19.9, 300.0);
 }
+
+// ============================================================================
+// The page a route keeps
+// ============================================================================
+
+/// The route below a popped one keeps the page its builder made: becoming current again
+/// rebuilds the route's scope, not its page, as Flutter's modal route keeps `_page` across
+/// `didPopNext` and clears it only when a dependency changes (`routes.dart`,
+/// `_ModalScopeState`).
+pub(crate) fn popping_the_route_above_keeps_the_page_below() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use flui_testing::scenario::Tester;
+
+    let built = Rc::new(Cell::new(0_usize));
+    let navigator = NavigatorHandle::new(flui_foundation::BuildPhase::default());
+    navigator.seed_initial(plain_page());
+    let mut t = Tester::mount(Navigator::new(navigator.clone()));
+    let counted = Rc::clone(&built);
+    let _below = navigator.push(PageRoute::<i32>::new(move |_, _, _| {
+        counted.set(counted.get() + 1);
+        SizedBox::new(10.0, 10.0).into_view().boxed()
+    }));
+    t.settle();
+    let _above = navigator.push(PageRoute::<i32>::new(leaf));
+    t.settle();
+    let before = built.get();
+    assert!(navigator.pop());
+    t.settle();
+    assert_eq!(
+        built.get(),
+        before,
+        "the pop ran the page builder of the route it revealed"
+    );
+}

@@ -333,6 +333,9 @@ impl ModalInner {
                 pop_entries: super::lifecycle::Terminal::new(self.pop_entries.clone()),
                 local_history: super::lifecycle::Terminal::new(self.local_history_handle()),
                 back_gesture_enabled: self.back_gesture_enabled.get(),
+                page_generation: transition
+                    .binding()
+                    .map_or(0, |binding| binding.page_generation()),
             }
             .boxed(),
             // Unreachable in a pushed route: `install()` seeds the `OnceCell`
@@ -441,9 +444,10 @@ impl ModalInner {
 /// ticks, around a page it builds once.
 ///
 /// The page and the scopes around it are built into one [`BoxedView`] when the
-/// scope first builds and again only when the overlay entry hands it a new
-/// `ModalScope` (Flutter's `_ModalScopeState._page`, dropped on
-/// `changedExternalState`). A tick offers the transitions that same view, so
+/// scope first builds and again only when the navigator rebuilds its pages
+/// (Flutter's `_ModalScopeState._page`, dropped on `changedExternalState`): a
+/// new `ModalScope` from a push, a pop or an offstage change keeps it. A tick
+/// offers the transitions that same view, so
 /// the page's element finds it unchanged and builds nothing below it. A page
 /// builder that reads an animation's value therefore reads it once: a page that
 /// follows the animation does it with an [`AnimatedView`] of its own, as in
@@ -478,6 +482,9 @@ struct ModalScope {
     /// detector — a per-route, construction-time flag (`ModalRoute::back_gesture`),
     /// never toggled mid-life.
     back_gesture_enabled: bool,
+    /// The navigator's page generation when this view was made: the scope
+    /// builds its page again only for a view of another generation.
+    page_generation: u64,
 }
 
 impl Clone for ModalScope {
@@ -494,6 +501,7 @@ impl Clone for ModalScope {
             local_history: super::lifecycle::Terminal::new(self.local_history.clone()),
             subtree: self.subtree.clone(),
             back_gesture_enabled: self.back_gesture_enabled,
+            page_generation: self.page_generation,
         }
     }
 }
@@ -535,20 +543,31 @@ impl StatefulView for ModalScope {
     type State = ModalScopeState;
 
     fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
-        ModalScopeState { page: None }
+        ModalScopeState {
+            page: None,
+            page_generation: None,
+        }
     }
 }
 
-/// The page the scope built for its current `ModalScope`, offered unchanged to
-/// every build a tick asks for.
+/// The page the scope built for its route, offered unchanged to every build a
+/// tick asks for and to every `ModalScope` the overlay entry hands it.
 pub(crate) struct ModalScopeState {
     page: Option<BoxedView>,
+    /// The page generation `page` was built for. The overlay entry hands the
+    /// scope a new `ModalScope` whenever it rebuilds (a push, a pop, an
+    /// offstage or local-history change, a new navigator configuration), and
+    /// only the last moves the generation.
+    page_generation: Option<u64>,
 }
 
 impl ViewState<ModalScope> for ModalScopeState {
-    /// Builds the page and its scopes for this `ModalScope`: before the first
-    /// build, and again after the overlay entry hands the scope a new one
-    /// (`apply_view` runs then, and not before a build a tick asked for).
+    /// Builds the page and its scopes once per page generation: a later
+    /// `ModalScope` of the same generation keeps the page, so a route covered
+    /// by a push or uncovered by a pop rebuilds its transitions and not its
+    /// page, as Flutter's `_ModalScopeState` keeps `_page` until the route's
+    /// `changedExternalState`. The page's own element still rebuilds when
+    /// something it depends on changes.
     ///
     /// The [`RouteSubtreeAnchor`] wraps **only** the page, inside the transitions.
     /// Anchoring outside the transitions would give `HeroController` the transition's coordinate
@@ -557,6 +576,9 @@ impl ViewState<ModalScope> for ModalScopeState {
     /// root and every hero is a descendant of it — which is what
     /// `transform_to(hero, route_subtree)` needs.
     fn apply_view(&mut self, view: &ModalScope, _ctx: &dyn BuildContext) {
+        if self.page_generation == Some(view.page_generation) {
+            return;
+        }
         let page = RoutePage {
             page: super::lifecycle::Terminal::new(Rc::clone(&view.page)),
             primary: super::lifecycle::Terminal::new(Rc::clone(&view.primary)),
@@ -573,6 +595,7 @@ impl ViewState<ModalScope> for ModalScopeState {
             ),
         )
         .boxed();
+        self.page_generation = Some(view.page_generation);
         // The replaced page is dropped after the new one is in place: its
         // `Drop` may run captures the application owns.
         drop(self.page.replace(anchored));
@@ -624,11 +647,12 @@ impl ViewState<ModalScope> for ModalScopeState {
 
 /// The route's page, built by its page builder with this element's context.
 ///
-/// [`ModalScopeState`] builds it once per `ModalScope` and offers the same
-/// view on every tick, so the builder runs when this element first builds,
-/// when the scope rebuilds the page, and when something the page depends on
-/// changes, never because an animation ticked (Flutter's `Builder` inside
-/// `_ModalScopeState._page`).
+/// [`ModalScopeState`] builds it once per page generation and offers the same
+/// view on every tick and every rebuild of the overlay entry, so the builder
+/// runs when this element first builds, when the navigator rebuilds its pages
+/// (a new `Router` or `WidgetsApp` view) and when something the page depends on
+/// changes, never because an animation ticked or a route was pushed or popped
+/// (Flutter's `Builder` inside `_ModalScopeState._page`).
 struct RoutePage {
     page: super::lifecycle::Terminal<RoutePageBuilder>,
     primary: super::lifecycle::Terminal<Rc<ProxyAnimation<f64>>>,

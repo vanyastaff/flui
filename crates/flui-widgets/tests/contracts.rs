@@ -1250,6 +1250,7 @@ fn route_transitions() {
             ("modal_route::modal_opaque_route_occludes_the_route_below_once_its_transition_completes", crate::modal_route::modal_opaque_route_occludes_the_route_below_once_its_transition_completes),
             ("page_route::page_route_occludes_the_route_below_once_its_transition_completes", crate::page_route::page_route_occludes_the_route_below_once_its_transition_completes),
             ("page_route::page_route_paints_its_separate_entrance_and_exit_durations", crate::page_route::page_route_paints_its_separate_entrance_and_exit_durations),
+            ("page_route::popping_the_route_above_keeps_the_page_below", crate::page_route::popping_the_route_above_keeps_the_page_below),
             ("page_route::secondary_animation_runs_on_the_previous_page_route_when_pushing_and_popping", crate::page_route::secondary_animation_runs_on_the_previous_page_route_when_pushing_and_popping),
             ("page_transitions::a_page_route_adopts_the_ambient_builder_and_its_duration", crate::page_transitions::a_page_route_adopts_the_ambient_builder_and_its_duration),
             ("page_transitions::a_route_with_no_hook_in_scope_keeps_the_jump_cut", crate::page_transitions::a_route_with_no_hook_in_scope_keeps_the_jump_cut),
