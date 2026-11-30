@@ -38,6 +38,8 @@ struct Script {
     /// The lent images find every element behind and adopt none, as an image no adopter of
     /// which names the tree's view types would.
     stale: Arc<std::sync::atomic::AtomicBool>,
+    /// The next lent image to be consulted panics, once.
+    panics: Arc<std::sync::atomic::AtomicBool>,
     /// Each restart's raise, in the order reported.
     raised: Vec<Option<flui_view::dev_reload::RaiseReason>>,
     /// Each reassemble's view types behind, in the order reported.
@@ -49,16 +51,22 @@ struct Scripted(Arc<Mutex<Script>>);
 
 /// An image whose code every element runs already, counting the elements it is asked about; or,
 /// when it refuses, one that every element is behind and whose adopters refuse each; when stale,
-/// one that every element is behind and that adopts none.
+/// one that every element is behind and that adopts none; when it panics, one whose first
+/// answer is a panic.
 struct ConsultedImage {
     consulted: Arc<AtomicUsize>,
     refuse: Arc<std::sync::atomic::AtomicBool>,
     stale: Arc<std::sync::atomic::AtomicBool>,
+    panics: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl flui_view::dev_reload::ImageCode for ConsultedImage {
     fn is_current(&self, _code: flui_view::dev_reload::CodeAddress) -> bool {
         self.consulted.fetch_add(1, Ordering::Relaxed);
+        assert!(
+            !self.panics.swap(false, Ordering::Relaxed),
+            "the lent image panicked"
+        );
         !self.refuse.load(Ordering::Relaxed) && !self.stale.load(Ordering::Relaxed)
     }
 
@@ -123,6 +131,7 @@ impl DevReloadHook for Scripted {
             consulted: Arc::clone(&script.consulted),
             refuse: Arc::clone(&script.refuse),
             stale: Arc::clone(&script.stale),
+            panics: Arc::clone(&script.panics),
         }))
     }
 
@@ -423,9 +432,37 @@ fn a_refusal_after_a_reassemble_raises_at_the_next_boundary() {
     assert!(due.raised.is_some());
 }
 
+/// A reassemble whose image panics is recorded before its panic is raised: the panic reaches the
+/// loop's caller, and the wake that caught it still reports the outcome (ADR-0394 §2, ADR-0281).
+#[cfg(not(target_os = "ios"))]
+fn a_panicking_reassemble_is_recorded_before_it_is_raised() {
+    let hook = Scripted::default();
+    let reload = installed(&hook);
+    let (ui_runtime, handle) = registered(&reload);
+    hook.0.lock().panics.store(true, Ordering::Relaxed);
+    hook.then(ReloadEvent::Loaded(version(1, 1)));
+    let mut first = flui_foundation::panic::FirstPanic::new();
+    first.contain(|| ui_runtime.enter(|ui_runtime| handle.poll_and_apply(ui_runtime)));
+    assert_eq!(
+        first
+            .held()
+            .and_then(|payload| payload.downcast_ref::<&str>())
+            .copied(),
+        Some("the lent image panicked"),
+        "the image's panic reaches the loop's caller"
+    );
+    ui_runtime.enter(|ui_runtime| handle.report_owed(ui_runtime));
+    assert_eq!(
+        hook.applied(),
+        [Applied::Reassembled(version(1, 1), ui_runtime.id())],
+        "the reassemble was owed before its panic was raised"
+    );
+}
+
 /// The outcome of a reassemble names what is still behind when the turn's frame ends, not what
 /// the pass left (ADR-0394 §2): that frame adopts by the parent's view each element the pass
 /// could not adopt by its type, a generic view's among them.
+#[cfg(not(target_os = "ios"))]
 fn a_reassemble_names_what_is_behind_when_its_frame_ends() {
     let hook = Scripted::default();
     let reload = installed(&hook);
@@ -1141,6 +1178,10 @@ fn dev_reload_restart_matrix() {
             (
                 "a_reassemble_names_what_is_behind_when_its_frame_ends",
                 a_reassemble_names_what_is_behind_when_its_frame_ends as fn(),
+            ),
+            (
+                "a_panicking_reassemble_is_recorded_before_it_is_raised",
+                a_panicking_reassemble_is_recorded_before_it_is_raised as fn(),
             ),
             (
                 "a_changed_layout_is_a_due_restart_and_nothing_reassembles",

@@ -43,7 +43,6 @@ use flui_sdk::{
 };
 
 use crate::color_scheme::ColorScheme;
-use crate::control_names::ControlNames;
 use crate::ink_well::InkWell;
 use crate::material::Material;
 use crate::shape::MaterialShape;
@@ -394,7 +393,8 @@ pub struct Chip {
     on_pressed: Option<ChipTapCallback>,
     on_deleted: Option<ChipTapCallback>,
     enabled: bool,
-    names: ControlNames,
+    identifier: Option<std::sync::Arc<str>>,
+    delete_button_label: Option<String>,
 }
 
 impl std::fmt::Debug for Chip {
@@ -418,7 +418,8 @@ impl Chip {
             on_pressed: None,
             on_deleted: None,
             enabled: true,
-            names: ControlNames::default(),
+            identifier: None,
+            delete_button_label: None,
         }
     }
 
@@ -444,9 +445,10 @@ impl Chip {
     /// own: Flutter 3.50.1's `deleteButtonTooltipMessage`, whose fallback
     /// (`MaterialLocalizations.deleteButtonTooltip`) waits on localization support here, so a
     /// chip with [`on_deleted`](Self::on_deleted) and no label has an unnamed delete button.
+    /// The delete button is the chip's own, so no `Semantics` an application writes can name it.
     #[must_use]
     pub fn delete_button_label(mut self, label: impl Into<String>) -> Self {
-        self.names.set_label(label);
+        self.delete_button_label = Some(label.into());
         self
     }
 
@@ -474,7 +476,7 @@ impl Chip {
     /// the chip's semantics form; see `Semantics::identifier`.
     #[must_use]
     pub fn identifier(mut self, identifier: impl Into<std::sync::Arc<str>>) -> Self {
-        self.names.set_identifier(identifier);
+        self.identifier = Some(identifier.into());
         self
     }
 
@@ -556,7 +558,7 @@ impl StatelessView for Chip {
                 delete_icon_color,
                 self.enabled,
                 on_deleted,
-                self.names.label(),
+                self.delete_button_label.as_deref(),
             )
         });
 
@@ -589,7 +591,7 @@ impl StatelessView for Chip {
             .child(padded_content)
             .shape(shape)
             .enabled(self.enabled)
-            .description(Description::new(role).identifier(self.names.identifier()));
+            .description(Description::container(role).identifier(self.identifier.clone()));
         if let Some(on_pressed) = self.on_pressed.clone() {
             ink_well = ink_well.on_tap(move |ctx| on_pressed(ctx));
         }
@@ -628,7 +630,8 @@ pub struct FilterChip {
     selected: bool,
     on_selected: Option<FilterChipSelectCallback>,
     on_deleted: Option<ChipTapCallback>,
-    names: ControlNames,
+    identifier: Option<std::sync::Arc<str>>,
+    delete_button_label: Option<String>,
 }
 
 impl std::fmt::Debug for FilterChip {
@@ -652,7 +655,8 @@ impl FilterChip {
             selected: false,
             on_selected: None,
             on_deleted: None,
-            names: ControlNames::default(),
+            identifier: None,
+            delete_button_label: None,
         }
     }
 
@@ -676,7 +680,7 @@ impl FilterChip {
     /// the filter chip's semantics form; see `Semantics::identifier`.
     #[must_use]
     pub fn identifier(mut self, identifier: impl Into<std::sync::Arc<str>>) -> Self {
-        self.names.set_identifier(identifier);
+        self.identifier = Some(identifier.into());
         self
     }
 
@@ -696,9 +700,10 @@ impl FilterChip {
     /// own: Flutter 3.50.1's `deleteButtonTooltipMessage`, whose fallback
     /// (`MaterialLocalizations.deleteButtonTooltip`) waits on localization support here, so a
     /// chip with [`on_deleted`](Self::on_deleted) and no label has an unnamed delete button.
+    /// The delete button is the chip's own, so no `Semantics` an application writes can name it.
     #[must_use]
     pub fn delete_button_label(mut self, label: impl Into<String>) -> Self {
-        self.names.set_label(label);
+        self.delete_button_label = Some(label.into());
         self
     }
 
@@ -857,7 +862,7 @@ impl StatelessView for FilterChip {
                 delete_icon_color,
                 enabled,
                 on_deleted,
-                self.names.label(),
+                self.delete_button_label.as_deref(),
             )
         });
 
@@ -876,14 +881,16 @@ impl StatelessView for FilterChip {
 
         // A filter chip is a toggle button: ARIA carries its selection as the
         // button's pressed state, which `aria-selected` on a button is not.
-        // Flutter's `Semantics(button: true, toggled: …, enabled: …)` around
-        // the chip is the well's node, enabled while the well has its tap.
+        // `RawChip`'s `Semantics(container: true, button: …, …)` around the
+        // chip (flutter/flutter@3.50.1
+        // `packages/flutter/lib/src/material/chip.dart:1503`) is the well's
+        // node, enabled while the well has its tap.
         let mut ink_well = InkWell::new()
             .child(padded_content)
             .shape(shape)
             .description(
-                Description::new(SemanticsRole::Button)
-                    .identifier(self.names.identifier())
+                Description::container(SemanticsRole::Button)
+                    .identifier(self.identifier.clone())
                     .toggled(Toggled::from_bool(selected)),
             );
         if enabled {
@@ -909,11 +916,13 @@ impl StatelessView for FilterChip {
 /// A chip's delete button: a well of its own over the delete glyph, a button
 /// node whether or not the chip has a handler of its own, so activating the
 /// chip never deletes it and the delete button's node does not come and go
-/// with the chip's `on_pressed`. Flutter wraps it in `Semantics(container:
-/// true, button: true, label: deleteButtonTooltipMessage)`; here `label` names
-/// it through the glyph's label, which a labelled icon gives the button it sits
-/// in, and with no `label` it is unnamed (see [`Chip`]'s docs' deferrals). Off,
-/// it is a disabled button that takes no tap.
+/// with the chip's `on_pressed`. Flutter wraps it in a semantics boundary of
+/// its own (`_RenderEnsureMinSemanticsSize`, flutter/flutter@3.50.1
+/// `packages/flutter/lib/src/material/chip.dart:2470`) over a `Tooltip` of
+/// `deleteButtonTooltipMessage`. Here `label` names it through the glyph's
+/// label, which a labelled icon gives the button it sits in, and with no
+/// `label` it is unnamed (see [`Chip`]'s docs' deferrals). Off, it is a
+/// disabled button that takes no tap.
 fn delete_button(
     glyph: IconData,
     color: Color,
@@ -932,7 +941,7 @@ fn delete_button(
         ))
         .shape(MaterialShape::Stadium)
         .enabled(enabled)
-        .description(Description::new(SemanticsRole::Button));
+        .description(Description::container(SemanticsRole::Button));
     if enabled {
         button = button.on_tap(move |ctx| on_deleted(ctx));
     }

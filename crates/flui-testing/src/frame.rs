@@ -51,8 +51,9 @@ use crate::scenario::{Find, Headless, Observed, Target, TestError, Tester};
 /// pumps while it lives, so every read through it reads the same frame.
 ///
 /// The reads of the whole frame ([`only`](Self::only), [`render_all`](Self::render_all),
-/// [`layers`](Self::layers), [`draw_list`](Self::draw_list), [`report`](Self::report),
-/// [`element_count`](Self::element_count), [`render_object_count`](Self::render_object_count))
+/// [`read_all`](Self::read_all), [`layers`](Self::layers), [`draw_list`](Self::draw_list),
+/// [`report`](Self::report), [`element_count`](Self::element_count),
+/// [`render_object_count`](Self::render_object_count))
 /// exist on both depths; the reads at an element a [`Find`] names ([`geometry`](Self::geometry),
 /// [`read`](Self::read), [`draw_commands`](Self::draw_commands)) need the window's agent to
 /// resolve the find, and so exist on [`Observed`] alone.
@@ -119,6 +120,29 @@ where
     pub fn render_all<R: Any>(&mut self) -> Vec<RenderGeometry> {
         let (_step, _running) = self.tester.begin("frame.render_all", Location::caller());
         self.with_pipeline(|owner| geometry::of_type::<R>(owner, None))
+    }
+
+    /// Every render object of type `R` in the frame, in tree order, each with its geometry and the
+    /// value `read` copies out of it: how a test with no agent tells apart the render objects of
+    /// one type (the paragraph that shows a label, the one switch that is on) and aims a gesture
+    /// at the one it picks, since nothing resolves a [`Find`] there (ADR-0400 §4).
+    #[track_caller]
+    #[must_use]
+    pub fn read_all<R: Any, T>(&mut self, read: fn(&R) -> T) -> Vec<(RenderGeometry, T)> {
+        let (_step, _running) = self.tester.begin("frame.read_all", Location::caller());
+        self.with_pipeline(|owner| {
+            geometry::ids_of_type::<R>(owner, None)
+                .into_iter()
+                .map(|id| {
+                    let render = owner
+                        .render_tree()
+                        .get(id)
+                        .and_then(|node| node.downcast_render_object::<R>())
+                        .expect("BUG: the selection found a render object of this type at this id");
+                    (RenderGeometry::of(owner, id), read(render))
+                })
+                .collect::<Vec<(RenderGeometry, T)>>()
+        })
     }
 
     /// The layers of the scene the window presented last, depth first.

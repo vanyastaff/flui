@@ -50,8 +50,9 @@ impl MergeSemantics {
 
     /// Set the merged node's stable identifier for tests and automation
     /// (ADR-0240). The merge forms the node, so this, not a descendant's
-    /// [`Semantics::identifier`], names it: a descendant's identifier is
-    /// dropped by the merge. A merged node that publishes nothing (no role,
+    /// [`Semantics::identifier`], names it: a descendant's identifier names
+    /// the merged node only when this is unset, the first one merged winning
+    /// (ADR-0407). A merged node that publishes nothing (no role,
     /// label or text) is lifted into its parent with its identifier, as
     /// [`Semantics::identifier`] describes.
     #[must_use]

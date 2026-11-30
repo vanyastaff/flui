@@ -3,8 +3,9 @@
 //! role and toggle state, and the toggle motion.
 //!
 //! Complements `switch.rs`'s own unit tests (M3 default token-table probes,
-//! thumb-radius selection, painter `should_repaint`). Each switch here is named by its
-//! `semantic_label`, since the end of a test audits the window and refuses an unnamed control.
+//! thumb-radius selection, painter `should_repaint`). Each switch here is named the way an
+//! application names one, by a `Semantics` label around it that its own node joins (ADR-0407),
+//! since the end of a test audits the window and refuses an unnamed control.
 //!
 //! The toggle motion is read from the frame's draw list at virtual times, on the window's own
 //! frame clock: the thumb circle's centre and radius and the track fill.
@@ -26,7 +27,7 @@ use flui_sdk::animation::MotionOverride;
 use flui_sdk::foundation::TextDirection;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::view::IntoView;
-use flui_sdk::widgets::Directionality;
+use flui_sdk::widgets::{Directionality, Semantics};
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
 /// The window a switch fills: its full tap target (track + M3 default horizontal padding),
@@ -38,7 +39,10 @@ fn switch_window() -> TestWindow {
 /// Every `Switch` needs a [`Theme`] ancestor (`Theme::of` panics without
 /// one) — mirrors `tests/checkbox.rs`'s own `themed` helper — and a name.
 fn themed(switch: Switch) -> Theme {
-    Theme::new(ThemeData::light(), switch.semantic_label("Wi-Fi"))
+    Theme::new(
+        ThemeData::light(),
+        Semantics::new().label("Wi-Fi").child(switch),
+    )
 }
 
 pub fn tap_fires_on_changed_with_the_flipped_value() {
@@ -51,7 +55,7 @@ pub fn tap_fires_on_changed_with_the_flipped_value() {
         switch_window(),
     );
 
-    t.tap(&find::role(Role::Switch));
+    t.tap(&find::text("Wi-Fi"));
 
     assert_eq!(
         *observed.borrow(),
@@ -69,7 +73,7 @@ pub fn tap_fires_on_changed_with_the_flipped_value() {
 /// disabled-state coverage.
 pub fn disabled_switch_swallows_a_tap_then_resyncs_once_a_handler_is_added() {
     let taps = Rc::new(RefCell::new(0_u32));
-    let switch = find::role(Role::Switch);
+    let switch = find::text("Wi-Fi");
 
     let mut t = Tester::mount_in(themed(Switch::new(false)), switch_window());
     assert!(t.read(&switch).disabled, "a switch without a handler");
@@ -98,7 +102,12 @@ pub fn mounted_switch_exports_its_role_and_toggle_state() {
             themed(Switch::new(value).on_changed(|_ctx, _| {})),
             switch_window(),
         );
-        let switch = t.read(&find::role(Role::Switch));
+        let switch = t.read(&find::text("Wi-Fi"));
+        assert_eq!(
+            switch.role,
+            Role::Switch,
+            "the label names the switch's own node"
+        );
         assert_eq!(switch.checked, Some(expected), "a switch set to {value}");
         t.finish();
     }

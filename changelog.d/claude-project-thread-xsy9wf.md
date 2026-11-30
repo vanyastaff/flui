@@ -23,7 +23,7 @@
   application's code that a `BuildManifest` names (ADR-0394 §1): it maps each one, keeps it mapped
   until the process exits, runs the entry of the last one at a restart and lends a UI runtime's
   build owner the image of its version, which tells its code from an earlier image's by the
-  address ranges the platform mapped. Linux reads those ranges; on another host an image is
+  address ranges the platform mapped, on Linux, macOS and Windows; on another host an image is
   refused with `LoadError::Unmapped`, which the hook logs.
 - **`flui-app`**, **`flui-macros`**: under `cfg(flui_dev_reload)` (or `flui-app`'s `testing`
   feature), on Linux, macOS and Windows, `#[flui::main]` writes the two symbols
@@ -298,3 +298,9 @@
   longer stays resolvable after it, and the bytes the later application registers again are
   not held twice. A family it registers that the host also has now joins the host's family,
   where at a start the host's copy is skipped.
+- **`flui-runtime`**, **`flui-app`**: a reassemble whose pass panics in one presentation still
+  reassembles the others, merges what they adopted and requests the redraw. The loop then
+  records the reassemble and raises the first panic, and the wake that caught it reports the
+  outcome. It used to stop at the panicking presentation, so the ones after it kept the earlier
+  build's elements and the loop lost the outcome. `UiRuntime::perform_reassemble_entered` takes a
+  `&mut FirstPanic` that holds the panic for its caller to raise.

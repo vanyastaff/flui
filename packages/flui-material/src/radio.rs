@@ -42,11 +42,10 @@ use flui_sdk::semantics::{SemanticsRole, Toggled};
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::__private::node::Description;
 use flui_sdk::widgets::{
-    CustomPaint, Semantics, WidgetState, WidgetStateProperty, WidgetStates, WidgetStatesController,
+    CustomPaint, WidgetState, WidgetStateProperty, WidgetStates, WidgetStatesController,
 };
 
 use crate::color_scheme::ColorScheme;
-use crate::control_names::ControlNames;
 use crate::ink_well::{FocusIndicator, InkWell};
 use crate::ripple::StateLayerAlpha;
 use crate::shape::MaterialShape;
@@ -164,7 +163,7 @@ where
     group_value: Option<T>,
     on_changed: Option<RadioChangeCallback<T>>,
     active_color: Option<Color>,
-    names: ControlNames,
+    identifier: Option<std::sync::Arc<str>>,
 }
 
 impl<T: PartialEq + Clone + std::fmt::Debug + 'static> std::fmt::Debug for Radio<T> {
@@ -188,7 +187,7 @@ impl<T: PartialEq + Clone + 'static> Radio<T> {
             group_value,
             on_changed: None,
             active_color: None,
-            names: ControlNames::default(),
+            identifier: None,
         }
     }
 
@@ -214,26 +213,12 @@ impl<T: PartialEq + Clone + 'static> Radio<T> {
         self
     }
 
-    /// Sets the accessible label announced by assistive technology, on the radio's own node.
-    ///
-    /// The radio forms its node on its well, so a `Semantics` label around it forms a node of
-    /// its own and leaves the radio unnamed, where Flutter 3.50.1's `Radio` (a `Semantics`
-    /// that is no container) takes the label of a `Semantics` around it; and a
-    /// `MergeSemantics` that names it drops its [`identifier`](Self::identifier), which names
-    /// only the node the radio forms (ADR-0240). This label merges into the radio's node as
-    /// `Checkbox::semantic_label` does.
-    #[must_use]
-    pub fn semantic_label(mut self, label: impl Into<String>) -> Self {
-        self.names.set_label(label);
-        self
-    }
-
     /// Names the radio's node for tests and automation (ADR-0240): exported
     /// as UI Automation's `AutomationId`, never announced. It names the node
-    /// the radio's semantics form; see `Semantics::identifier`.
+    /// the radio's semantics form or join (ADR-0407); see `Semantics::identifier`.
     #[must_use]
     pub fn identifier(mut self, identifier: impl Into<std::sync::Arc<str>>) -> Self {
-        self.names.set_identifier(identifier);
+        self.identifier = Some(identifier.into());
         self
     }
 
@@ -345,17 +330,12 @@ impl<T: PartialEq + Clone + 'static> ViewState<Radio<T>> for RadioState {
         let interactive = view.is_interactive();
         let next_value = view.value.clone();
         let on_changed = view.on_changed.clone();
-        let dot = CustomPaint::new()
-            .size(Size::new(RADIO_TAP_TARGET_SIZE, RADIO_TAP_TARGET_SIZE))
-            .painter(painter);
-        // The label merges into the well's node as a child `Text`'s would,
-        // so only a labelled radio pays for the element that carries it.
-        let child = match view.names.label() {
-            Some(label) => Semantics::new().label(label).child(dot).boxed(),
-            None => dot.boxed(),
-        };
         let mut ink_well = InkWell::new()
-            .child(child)
+            .child(
+                CustomPaint::new()
+                    .size(Size::new(RADIO_TAP_TARGET_SIZE, RADIO_TAP_TARGET_SIZE))
+                    .painter(painter),
+            )
             .shape(MaterialShape::Stadium)
             .overlay_color(overlay_color)
             .states_controller(self.states.clone())
@@ -363,10 +343,12 @@ impl<T: PartialEq + Clone + 'static> ViewState<Radio<T>> for RadioState {
             .focus_indicator(FocusIndicator::Halo)
             // Flutter's `Semantics(checked: …, inMutuallyExclusiveGroup: true,
             // enabled: …)` around the radio: the well's node is that one node,
-            // enabled while the well has its tap.
+            // enabled while the well has its tap. No container, so a
+            // `Semantics` label around the radio names it (flutter/flutter@3.50.1
+            // `packages/flutter/lib/src/widgets/raw_radio.dart:224`, ADR-0407).
             .description(
                 Description::new(SemanticsRole::RadioButton)
-                    .identifier(view.names.identifier())
+                    .identifier(view.identifier.clone())
                     .toggled(Toggled::from_bool(selected)),
             );
         if interactive {

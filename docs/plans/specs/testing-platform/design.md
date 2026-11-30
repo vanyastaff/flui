@@ -136,7 +136,7 @@ BASELINES.hold("label_change_kept", &cost);
 | `doubles` | `MemoryStorage` и его удержания, реэкспорт двойников швов | `storage.rs`, `clipboard.rs`, `primary_selection.rs` (уходят в крейты, владеющие швом) |
 | `ownership` | `DropLedger` | `drop_ledger.rs` |
 | `fixture` | `Constrain`, `SharedSignal` | `widgets/shared_signal.rs`, новое |
-| `golden` (фича) | `Goldens`, `GoldenName`, шов `Rasterize`, `goldens.toml` с названным адаптером, точное сравнение | новое; метрика, хранилище и кодек приходят из `flui-painting` (фичи `pixels` и `codec`), растеризацию даёт фича `testing` `flui-engine` через фасад, потому что кит в ярусе K ниже движка |
+| `golden` (фича) | `Goldens`, `GoldenName`, шов `Rasterize`, `goldens.toml` с названным адаптером, точное сравнение | новое; метрика, хранилище и кодек приходят из `flui-painting` (фичи `pixels` и `codec`), растеризацию даёт фича `testing` `flui-engine` через фасад, потому что кит в ярусе K стоит выше движка и не может его называть; шов объявлен в `flui_layer::testing` и реэкспортирован китом (ADR-0400 §6) |
 | `model` (фича) | `Model`, реэкспорт стратегий | новое |
 | `conformance` (фича, не в фасаде) | наборы для авторов бэкендов и хранилищ | `backend_conformance*`, `window_conformance.rs`, `window_handler.rs`, `text_store_kit*`, `text_store_host.rs`, `ownership.rs`, `gesture_alternatives.rs`, `a11y.rs` без `A11yQuery` |
 

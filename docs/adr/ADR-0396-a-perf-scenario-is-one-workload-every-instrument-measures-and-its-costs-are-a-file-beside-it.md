@@ -37,7 +37,7 @@ FLUI measures performance in several shapes that grew one at a time:
 | Allocations of one hot path | 13 tests below `flui-widgets`, each with its own `GlobalAlloc` | an assertion in the test |
 | Instructions | a shell loop in `perf-gates` over `perf_scaling_` | the large tree within 5% of the small one; no absolute count |
 | Wall time | 36 criterion targets in 14 crates | nothing: CI builds them and no run compares them |
-| A whole application | `packages/flui-material/benches/app_scenarios.rs`, written for one audit | nothing |
+| A whole application | a bench in `flui-material`, written for one audit | nothing |
 
 Each new question has brought a new harness, and a hotspot audit brought a bench that is the
 seventh. The question is how FLUI measures performance across the project, so that a cost
@@ -210,7 +210,7 @@ names are stabilised once the framework's own scenarios have run on it.
 
 - Good, because nothing changes.
 - Bad, because two holders disagree on what a work counter is, the widgets' counts are checked on
-  `main` only, and each new question brings a harness, as `app_scenarios` did.
+  `main` only, and each new question brings a harness, as the audit's bench did.
 
 ### 2. A hosted benchmark service
 

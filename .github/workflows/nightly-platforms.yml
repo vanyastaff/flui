@@ -4,13 +4,15 @@ name: Nightly platforms
 # night on GitHub's hosted runners against main (the repository is public, so
 # they are free). On a pull request ci.yml runs Linux alone, and stays that fast:
 # this workflow runs on a schedule, by hand, and on a pull request that edits
-# this file or the live scenario, never on any other.
+# this file, the live scenario, the image session `flui run` drives it with, or the
+# reader of an image's code ranges, never on any other.
 #
 #   desktop — on windows-latest and macos-latest: flui-native's suite
 #             (Win32 on the run's own desktop, then the Win32 cases that
 #             need the input desktop on the runner's; AppKit), the GPU
 #             readback suites on Direct3D 12, which a runner
-#             without a GPU answers with WARP (ADR-0244 §1), and on Metal, and
+#             without a GPU answers with WARP (ADR-0244 §1), and on Metal, the
+#             reader of an image's code ranges (Mach-O, PE), and
 #             the counter and acceptance scenarios on the desktop.
 #   linux   — the counter and acceptance scenarios on the native X11 host
 #             under Xvfb.
@@ -24,8 +26,10 @@ name: Nightly platforms
 # drive the device yet it fails as that device's docs/gaps.md entry.
 #
 # The reload scenario, `an_edited_counter_keeps_its_count_across_two_images` in the same file,
-# runs on the Linux leg (the others skip it): it presses Increment, saves two edits of the
-# counter's label and reads the new label with the count kept after each reload.
+# runs on the Linux and macOS legs (Windows skips it): it presses Increment, saves two edits
+# of the counter's label and reads the new label with the count kept after each reload, then
+# adds a field to the counter's state and reads the new label with the count at 0 after the
+# restart.
 #
 # The acceptance scenario, `an_agent_drives_the_acceptance_app_on_the_desktop` in the same
 # file, runs on the desktop legs: it builds tests/fixtures/acceptance_app/ as a project of
@@ -53,6 +57,8 @@ on:
     paths:
       - ".github/workflows/nightly-platforms.yml"
       - "crates/flui-cli/tests/cli_live_agent.rs"
+      - "packages/flui-hot-reload/src/image/code_range.rs"
+      - "crates/flui-cli/src/commands/run/image_session.rs"
 
 permissions:
   contents: read
@@ -75,8 +81,8 @@ env:
   RUST_BACKTRACE: 1
   RUSTUP_HOME: ${{ github.workspace }}/../flui-nightly-rustup
   SCENARIO: cli_live_agent::an_agent_presses_the_counter_on_a_live_device
-  # The desktop legs also run the reload scenario (Linux alone loads images; the others
-  # skip it) and drive the acceptance application through `flui mcp`.
+  # The desktop legs also run the reload scenario (Windows loads no images yet and
+  # skips it) and drive the acceptance application through `flui mcp`.
   DESKTOP_SCENARIOS: "test(=cli_live_agent::an_agent_presses_the_counter_on_a_live_device) | test(=cli_live_agent::an_edited_counter_keeps_its_count_across_two_images) | test(=cli_live_agent::the_acceptance_app_builds_and_answers_on_the_desktop) | test(=cli_live_agent::an_agent_drives_the_acceptance_app_on_the_desktop)"
 
 jobs:
@@ -147,6 +153,12 @@ jobs:
       - name: cargo nextest run -p test-desktop
         if: ${{ !cancelled() && matrix.os == 'windows-latest' }}
         run: cargo nextest run -p test-desktop --locked --no-fail-fast
+
+      # The reader of an image's code ranges, whose Mach-O and PE parts no
+      # Linux job compiles to run (ADR-0394 §2).
+      - name: cargo nextest run -p flui-hot-reload (code ranges)
+        if: ${{ !cancelled() }}
+        run: cargo nextest run -p flui-hot-reload --locked --lib -E 'test(/code_range/)'
 
       # The GPU readback suites, as ci.yml's `test` job runs them on Linux.
       # `FLUI_REQUIRE_GPU` turns a missing adapter into a failure. A Windows

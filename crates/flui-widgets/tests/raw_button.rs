@@ -1357,3 +1357,39 @@ pub(crate) fn a_listener_panic_under_a_new_hold_leaves_no_hold_behind() {
     drop(hold);
     assert!(!pressed(&states), "and its drop releases");
 }
+
+/// `RawButton` is a container, as `RawMaterialButton` is in Flutter 3.50.1
+/// (`packages/flutter/lib/src/material/button.dart:433`), so a `Semantics`
+/// label around it does not join it: the button's node takes the label whose
+/// only content it is, read before the name its child gives (ADR-0407 §2).
+/// A label around the button and something else stays a node above them.
+#[test]
+fn a_label_around_a_raw_button_names_the_buttons_node() {
+    use flui_testing::scenario::{Tester, find};
+    use flui_widgets::{Column, Semantics};
+
+    let mut t = Tester::mount(Column::new((Semantics::new()
+        .label("Send")
+        .child(RawButton::new(Text::new("Go")).on_pressed(|_ctx| {})),)));
+    let button = t.read(&find::button("Send Go"));
+    assert_eq!(
+        t.read(&find::text_containing("Send")).id,
+        button.id,
+        "no node above the button"
+    );
+    t.finish();
+
+    let mut t = Tester::mount(Column::new((Semantics::new().label("Send").child(
+        Column::new((
+            Text::new("Draft"),
+            RawButton::new(Text::new("Go")).on_pressed(|_ctx| {}),
+        )),
+    ),)));
+    let button = t.read(&find::button("Go"));
+    let label = t.read(&find::text_containing("Send"));
+    assert_ne!(
+        label.id, button.id,
+        "a label over more than the button stays above it"
+    );
+    t.finish();
+}

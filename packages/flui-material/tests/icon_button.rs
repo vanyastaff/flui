@@ -154,70 +154,54 @@ pub fn a_selected_icon_button_takes_the_primary_color() {
 }
 
 /// Selecting a toggle with a selected icon cross-fades from the plain icon to it, and only
-/// the selected icon's label is heard from the first frame.
-///
-/// Stays on the widget harness: the scenario tester reads a field of the one render object of a
-/// type at a find (`Frame::read`) and the geometry of every one (`Frame::render_all`), but not a
-/// field of each of several render objects of one type, here the `RenderAnimatedOpacity::opacity`
-/// of both icons mid-fade.
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness once a frame reads a field of \
-              every render object of a type"
-)]
+/// the selected icon's label is heard from the first frame. The fade is read as the opacity of
+/// each `RenderAnimatedOpacity` in the frame, one at rest and two mid-fade.
 pub fn a_toggle_cross_fades_to_its_selected_icon() {
     use std::time::Duration;
 
-    use common::{lay_out_animated, tight};
-    use flui_sdk::animation::Vsync;
-    use flui_sdk::view::environment::VsyncScope;
-    use flui_sdk::widgets::Icon;
+    use flui_objects::RenderAnimatedOpacity;
     use flui_sdk::widgets::IconData;
 
-    let button = |vsync: &Vsync, selected| {
-        VsyncScope::new(
-            vsync.clone(),
-            Theme::new(
-                ThemeData::light(),
-                IconButton::new(Icon::new(IconData::new(0xE87E)).semantic_label("Not favorite"))
-                    .selected_icon(Icon::new(IconData::new(0xE87D)).semantic_label("Favorite"))
-                    .selected(selected)
-                    .on_pressed(|_ctx| {}),
-            ),
+    let button = |selected| {
+        Theme::new(
+            ThemeData::light(),
+            IconButton::new(Icon::new(IconData::new(0xE87E)).semantic_label("Not favorite"))
+                .selected_icon(Icon::new(IconData::new(0xE87D)).semantic_label("Favorite"))
+                .selected(selected)
+                .on_pressed(|_ctx| {}),
         )
     };
-    let opacities = |laid: &common::LaidOut| -> Vec<f64> {
-        laid.find_all_by_render_type("RenderAnimatedOpacity")
+    let opacities = |t: &mut Tester| -> Vec<f64> {
+        t.frame()
+            .read_all::<RenderAnimatedOpacity, f64>(RenderAnimatedOpacity::opacity)
             .into_iter()
-            .map(|id| laid.opacity(id))
+            .map(|(_, opacity)| opacity)
             .collect()
     };
-    let vsync = Vsync::new();
-    let mut laid = lay_out_animated(button(&vsync, false), tight(40.0, 40.0), vsync.clone());
-    laid.enable_semantics();
-    laid.pump_for(Duration::ZERO);
-    assert_eq!(opacities(&laid), [1.0], "one icon at rest");
+    let mut t = Tester::mount_in(button(false), TestWindow::new(WindowSpec::new(40, 40)));
+    assert_eq!(opacities(&mut t), [1.0], "one icon at rest");
 
-    laid.pump_widget(button(&vsync, true));
-    laid.pump_for(Duration::ZERO);
-    let tree = laid.a11y_tree().expect("semantics enabled");
-    assert!(
-        tree.find_by_label("Favorite").is_ok(),
-        "the selected icon's label"
+    t.replace_root(button(true));
+    t.pump();
+    assert_eq!(
+        t.read(&find::text("Favorite")).role,
+        Role::Button,
+        "the selected icon's label names the button"
     );
     assert!(
-        tree.find_by_label("Not favorite").is_err(),
+        t.try_read(&find::text("Not favorite")).is_err(),
         "the plain icon's label is gone at once"
     );
-    laid.pump_for(Duration::from_millis(125));
-    let fading = opacities(&laid);
+    t.pump_for(Duration::from_millis(125));
+    let fading = opacities(&mut t);
     assert_eq!(fading.len(), 2, "both icons mid-fade: {fading:?}");
     assert!(
         fading.iter().all(|opacity| (opacity - 0.5).abs() < 0.05),
         "half in, half out: {fading:?}"
     );
-    laid.pump_for(Duration::from_millis(200));
-    assert_eq!(opacities(&laid), [1.0], "the plain icon is gone");
+    t.pump_for(Duration::from_millis(200));
+    assert_eq!(opacities(&mut t), [1.0], "the plain icon is gone");
+    t.finish();
 }
 
 /// A hovered toggle lays its state layer in `primary` while selected and in
