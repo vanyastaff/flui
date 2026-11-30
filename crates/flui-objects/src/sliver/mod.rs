@@ -1,5 +1,5 @@
 mod carousel;
-mod pass_through;
+pub(crate) mod pass_through;
 mod pinned;
 mod placement;
 mod sliver_animated_opacity;

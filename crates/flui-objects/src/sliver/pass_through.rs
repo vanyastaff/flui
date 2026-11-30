@@ -1,10 +1,20 @@
 //! The two rules a sliver that passes layout through to its one child shares.
 //!
 //! A pass-through sliver (`Arity = Single`, `SliverPhysicalParentData`) reports
-//! its child's geometry as its own and finds hits where the child was laid out.
-//! Each such sliver calls these from its own `perform_layout` and `hit_test`,
+//! its child's geometry as its own and finds hits where the child was laid out,
 //! so what it adds (a paint effect, a hit gate, semantics, a narrower cross
-//! axis) stays in its own file beside one copy of the childless rule.
+//! axis, a published identity) stays in its own file beside one copy of the
+//! childless rule. `RenderSliverSemanticsAnnotations`,
+//! `RenderSliverIgnorePointer`, `RenderSliverOpacity`,
+//! `RenderSliverAnimatedOpacity`, `RenderSliverConstrainedCrossAxis` and
+//! `RenderSliverSubtreeAnchor` (in `proxy/`, so the rules are crate-visible)
+//! call both from their `perform_layout` and `hit_test`.
+//!
+//! `RenderSliverOffstage` calls the layout rule only. Its hit test forwards the
+//! position it was given to the child instead of calling [`hit_test_child`]:
+//! the layout-offset walk derives the child's position from the child's paint
+//! offset and, in a reversed axis, from both paint extents, which can differ
+//! from the forwarded position by a rounding.
 
 use flui_foundation::Single;
 use flui_rendering::{
@@ -15,12 +25,13 @@ use flui_rendering::{
 };
 
 /// Lays the child out under `child_constraints` and returns its geometry
-/// unchanged, or [`SliverGeometry::ZERO`] when there is no child.
+/// unchanged, a scroll-offset correction included, or
+/// [`SliverGeometry::ZERO`] when there is no child.
 ///
 /// A sliver that gives its child other constraints than its own (a narrower
 /// cross axis) passes them here and adjusts the returned geometry itself;
 /// the child is not positioned.
-pub(super) fn lay_out_child(
+pub(crate) fn lay_out_child(
     ctx: &mut SliverLayoutContext<'_, Single, SliverPhysicalParentData>,
     child_constraints: SliverConstraints,
 ) -> RenderResult<SliverGeometry> {
@@ -31,8 +42,9 @@ pub(super) fn lay_out_child(
 }
 
 /// Hit-tests the child at the offset its layout committed. Without a child
-/// the walk finds nothing to visit and this is a miss.
-pub(super) fn hit_test_child(
+/// the walk finds nothing to visit and this is a miss. `RenderSliverOffstage`
+/// does not call it (see the module documentation).
+pub(crate) fn hit_test_child(
     ctx: &mut SliverHitTestContext<'_, Single, SliverPhysicalParentData>,
 ) -> bool {
     ctx.hit_test_child_at_layout_offset(0)

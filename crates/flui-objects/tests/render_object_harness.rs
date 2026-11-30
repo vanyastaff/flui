@@ -16325,6 +16325,10 @@ fn family_sliver_pass_through() {
                 sliver_pass_through::harness_a_sliver_proxy_reports_its_child_geometry_and_passes_hits_to_it,
             ),
             (
+                "a_sliver_proxy_forwards_its_child_correction_unless_hidden",
+                sliver_pass_through::harness_a_sliver_proxy_forwards_its_child_correction_unless_hidden,
+            ),
+            (
                 "a_childless_sliver_proxy_has_zero_geometry",
                 sliver_pass_through::harness_a_childless_sliver_proxy_has_zero_geometry,
             ),
