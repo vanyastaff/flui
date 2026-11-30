@@ -41,10 +41,6 @@ mod chip;
 #[path = "data_table.rs"]
 mod data_table;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "dialog.rs"]
 mod dialog;
 
@@ -61,10 +57,6 @@ mod drawer;
 #[path = "elevated_button.rs"]
 mod elevated_button;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "flexible_space_bar.rs"]
 mod flexible_space_bar;
 
@@ -161,10 +153,6 @@ mod scaffold;
 #[path = "show_dialog.rs"]
 mod show_dialog;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "sliver_app_bar.rs"]
 mod sliver_app_bar;
 
