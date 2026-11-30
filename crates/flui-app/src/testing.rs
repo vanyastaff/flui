@@ -109,9 +109,8 @@ impl HeadlessRun {
     ///
     /// # Errors
     ///
-    /// [`LaunchError::NoApplication`](crate::LaunchError::NoApplication) when
-    /// the entry hands no application over, or the error its `run` refused
-    /// its application with.
+    /// [`LaunchError::NoApplication`] when the entry hands no application
+    /// over, or the error its `run` refused its application with.
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub fn launch(
         hook: impl flui_view::dev_reload::DevReloadHook,
