@@ -52,10 +52,12 @@
   a type (`RenderGeometry`: size, sliver geometry, offset and the transform into the window),
   `geometry::<R>`, `read::<R, T>` and `draw_commands` at the element a `Find` names, `draw_list`,
   `layers` (`LayerOutline`) and `report`, the `FrameReport` of the tester's last move of its
-  clock (`pump`, `pump_for`, `freeze_at`). A scenario over a generic `Connection` that calls
-  `frame` does not compile. A read of one render object fails with `TestError::RenderObjectCount`
-  when it finds another number, and a read at an element no render object forms with
-  `TestError::NoRenderObject`.
+  clock (`pump`, `pump_for`, `freeze_at`), and `element_count` and `render_object_count`, every
+  element and render object of the window, the ones above the mounted view included, as Flutter's
+  `tester.allElements` and `tester.allRenderObjects` count them. A scenario over a generic
+  `Connection` that calls `frame` does not compile. A read of one render object fails with
+  `TestError::RenderObjectCount` when it finds another number, and a read at an element no render
+  object forms with `TestError::NoRenderObject`.
 - **Gestures** (`flui-testing`, `flui::testing::scenario::gesture`; ADR-0400 §2): `Gesture`,
   `Pointer` and `Keys` build the protocol's `ActionSequence` for several pointers, keys and text,
   with a press held for a stated time (`Pointer::hold`); `try_build` refuses a press the gesture

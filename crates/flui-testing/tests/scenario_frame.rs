@@ -984,3 +984,43 @@ fn an_unobserved_gesture_held_past_the_long_press_delay_is_a_long_press() {
     assert_eq!(fired.get(), 1, "a press held for 550 ms is a long press");
     t.finish();
 }
+
+/// An empty box under a view of its own: two elements and one render object.
+#[derive(Clone, StatelessView)]
+struct WrappedBox;
+
+impl StatelessView for WrappedBox {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        SizedBox::shrink()
+    }
+}
+
+/// The elements and render objects of a column of `boxes` wrapped boxes, mounted with no agent:
+/// what the frame counts of the whole window.
+fn counts_of_wrapped_boxes(boxes: usize) -> (usize, usize) {
+    let column = Column::new((0..boxes).map(|_| WrappedBox.boxed()).collect::<Vec<_>>());
+    let mut t = Tester::mount_unobserved(column, TestWindow::default());
+    let frame = t.frame();
+    let counts = (frame.element_count(), frame.render_object_count());
+    t.finish();
+    counts
+}
+
+/// The frame counts every element and every render object of the window, the ones above the
+/// mounted view included: two more wrapped boxes in one window spec add their four elements and
+/// two render objects, and the count of three boxes holds more than the three boxes' own.
+///
+/// Fails if a count reads one tree for the other, or reads only the view's part of a tree.
+#[test]
+fn the_frame_counts_the_elements_and_render_objects_of_the_whole_window() {
+    let (three, five) = (counts_of_wrapped_boxes(3), counts_of_wrapped_boxes(5));
+    assert_eq!(
+        (five.0 - three.0, five.1 - three.1),
+        (4, 2),
+        "two wrapped boxes add four elements and two render objects"
+    );
+    assert!(
+        three.0 > 2 * 3 + 1 && three.1 > 3 + 1,
+        "the root scopes and the presentation are counted: {three:?}"
+    );
+}

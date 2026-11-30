@@ -51,8 +51,9 @@ use crate::scenario::{Find, Headless, Observed, Target, TestError, Tester};
 /// pumps while it lives, so every read through it reads the same frame.
 ///
 /// The reads of the whole frame ([`only`](Self::only), [`render_all`](Self::render_all),
-/// [`layers`](Self::layers), [`draw_list`](Self::draw_list), [`report`](Self::report)) exist on
-/// both depths; the reads at an element a [`Find`] names ([`geometry`](Self::geometry),
+/// [`layers`](Self::layers), [`draw_list`](Self::draw_list), [`report`](Self::report),
+/// [`element_count`](Self::element_count), [`render_object_count`](Self::render_object_count))
+/// exist on both depths; the reads at an element a [`Find`] names ([`geometry`](Self::geometry),
 /// [`read`](Self::read), [`draw_commands`](Self::draw_commands)) need the window's agent to
 /// resolve the find, and so exist on [`Observed`] alone.
 pub struct Frame<'t, S>
@@ -154,6 +155,33 @@ where
     #[must_use]
     pub fn report(&self) -> &FrameReport {
         self.tester.connection().advanced()
+    }
+
+    /// How many elements the window's tree holds: every one, the runtime's root scopes above the
+    /// mounted view and the tester's root slot among them, as `tester.allElements` walks from
+    /// the binding's root element in Flutter 3.50.1. Two mounts in windows of one spec hold the
+    /// same elements above the view, so their counts differ by what their views build. Zero
+    /// once the test has ended.
+    #[must_use]
+    pub fn element_count(&self) -> usize {
+        self.tester
+            .connection()
+            .host()
+            .and_then(|host| host.try_ui_runtime())
+            .map_or(0, |runtime| {
+                runtime
+                    .widgets()
+                    .with_element_tree(flui_view::__runtime::ElementTree::len)
+            })
+    }
+
+    /// How many render objects the window's pipeline holds: every one, the presentation's own
+    /// among them, as `tester.allRenderObjects` walks from the root in Flutter 3.50.1. Two mounts
+    /// in windows of one spec hold the same render objects above the view, so their counts
+    /// differ by what their views lay out. Zero once the test has ended.
+    #[must_use]
+    pub fn render_object_count(&self) -> usize {
+        self.with_pipeline(|owner| owner.render_tree().len())
     }
 
     /// `read` over the window's pipeline; nothing when the test has ended.
