@@ -824,11 +824,20 @@ record also carries what the measured frames asked of the heap on the test
 thread, counted by the target's `#[global_allocator]`: `allocations` (a
 `realloc` included), `reallocations` (buffers that outgrew their capacity) and
 `allocated_bytes`.
+
+`crates/flui-rendering/tests/perf.rs` holds the pipeline alone, with no views,
+text or window: a bare `PipelineOwner` whose frames apply to a `SceneHost`,
+over a root of rows that are repaint and semantics boundaries, each over one
+leaf. It changes one leaf's size, color or label on 500 and on 5 000 rows
+(`perf_scaling_` scenarios, which also assert that the pipeline's counters are
+equal on both trees), and holds what inserting 1 000 rows and their first frame
+cost.
+
 With `FLUI_PERF_BASELINE` set, each scenario holds every count to its file
 under its target's `perf/baseline/` before it asserts its budget, through the
 one holder every perf target uses, `flui_testing::perf::Baselines`
 ([ADR-0396](adr/ADR-0396-a-perf-scenario-is-one-workload-every-instrument-measures-and-its-costs-are-a-file-beside-it.md) §2).
-The `perf` targets of flui-widgets, flui-material and flui-cupertino hold
+The `perf` targets of flui-rendering, flui-widgets, flui-material and flui-cupertino hold
 their files this way:
 
 ```bash
@@ -1509,7 +1518,7 @@ needs. One row per job:
 | `test-trybuild` | `cargo nextest run --workspace --exclude flui-native --locked --no-fail-fast --features flui/material,flui/cupertino,flui/native -E 'group(trybuild)'`, then `cargo nextest run -p flui-native --test compiler_guards --locked --no-fail-fast` | compile-fail suites in three shards (`facade`, `core`, `view`) on three runners, because every trybuild project builds under Cargo's lock on `target/tests/trybuild` and suites on one runner wait for each other; a shard adds its `--test` list and its binaries' `binary_id` filter from the job's matrix, so it builds only its own test targets with the whole run's features; locally the command above runs every suite |
 | `test-features` | the job's `cargo nextest run` lines | — |
 | `doc` | `RUSTDOCFLAGS=-D warnings cargo doc --workspace --no-deps --locked --document-private-items --features <every package's testing feature>` | the job reads the feature list from `cargo metadata`; its step shows how |
-| `perf-gates` | the job's callgrind loop over the `perf_scaling_` scenarios of flui-widgets' `perf` target | main only; needs valgrind (Linux); the baseline files are checked by `test` |
+| `perf-gates` | the job's `cargo nextest run --release --test perf` under `FLUI_PERF_INSTRUCTIONS=callgrind`, over every `perf` target, which holds the `instructions` lines | main only; needs valgrind (Linux); the baseline files are checked by `test` |
 | `size` | the job's step: `flui create --local` twice, three `cargo build --release` runs with the facade's release ceiling (the build `flui build --release` makes, less its rewrites of the build machine's source paths) and their binaries' bytes, and the counter's element code bytes from `nm` of the same build linked again unstripped, against `perf/size.toml` | main only, CI only: three cold release builds and one more fat-LTO link on Linux x86_64, the baseline's host |
 | `deps` | `cargo deny --workspace --locked check bans licenses sources`, `cargo deny --workspace --locked check advisories`, then for each triple `cargo tree --locked --quiet --edges normal --prefix none --package flui --target <triple> \| awk 'NF >= 2 { print $1, $2 }' \| LC_ALL=C sort -u \| wc -l` against `perf/size.toml` | an unused or misplaced dependency is not this job's: cargo's `unused_dependencies` lint fails every build under `CARGO_BUILD_WARNINGS=deny`; every lane but `docs` runs it; the advisories step blocks on main and only reports on a pull request, because a new RustSec entry can fail a commit that passed the day before; `advisories.yml` runs the same step against main every day |
 | `doc-test` | `cargo test --workspace --locked --doc --features flui/testing,flui/material,flui/cupertino` | — |
