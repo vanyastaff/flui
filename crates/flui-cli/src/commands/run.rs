@@ -37,7 +37,7 @@ use crate::ui;
 use crate::watch::SourceWatcher;
 use console::style;
 use flui_protocol::build::{BuildState, Diagnostics};
-use flui_protocol::reload::{ReloadReason, ReloadReport, ReloadTier, Reloaded};
+use flui_protocol::reload::{ReloadReason, ReloadReport, ReloadTier, Reloaded, ViewsBehind};
 use std::io::BufRead;
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
@@ -1261,6 +1261,11 @@ fn report_reload(reload: Reload, cause: &Cause<'_>, started: Instant) -> ReloadR
         "{what} in {seconds:.1}s: {}",
         describe_reason(&reason)
     ));
+    if let Reloaded::Applied { behind, .. } = &reload.outcome
+        && let Some(warning) = describe_behind(behind)
+    {
+        let _ = ui::warning(warning);
+    }
     let report = ReloadReport::new(reload.outcome, elapsed_ms).reason(reason);
     ui::emit("run.reload", &report);
     report
@@ -2775,10 +2780,10 @@ impl ReloadStrategy for WorkerHost {
                 ));
             }
             ui::step("Worker rebuilt — waiting for the running host to reload it")?;
-            let tier = match self.outcomes.settle(version) {
-                Settled::Applied(tier) => {
+            let reloaded = match self.outcomes.settle(version) {
+                Settled::Applied(reloaded) => {
                     ui::success("The running host reloaded the worker")?;
-                    tier
+                    reloaded
                 }
                 Settled::RestartProcess(why) => {
                     ui::warning(format!(
@@ -2788,10 +2793,10 @@ impl ReloadStrategy for WorkerHost {
                     let host = self.spawn_host(&staged)?;
                     announce_started(&host, "Host restarted");
                     *child = Some(host);
-                    ReloadTier::ProcessRestart
+                    Reloaded::applied(ReloadTier::ProcessRestart)
                 }
             };
-            return Ok(Reload::placed(Reloaded::applied(tier), reason));
+            return Ok(Reload::placed(reloaded, reason));
         }
         stop_and_report(child);
         let (staged, _) = self.publish(placed)?;
@@ -2907,6 +2912,22 @@ fn dep_info_paths(dep_info: &str) -> impl Iterator<Item = PathBuf> + '_ {
         }
         names
     })
+}
+
+/// The warning `flui run` prints for the view types a reassemble left on an earlier build's code
+/// (ADR-0394 §4), offering the restart that brings them onto this one; `None` when none is.
+fn describe_behind(behind: &ViewsBehind) -> Option<String> {
+    let named = behind.named().join(", ");
+    let views = match (named.is_empty(), behind.omitted()) {
+        (true, 0) => return None,
+        (true, more) => format!("{more} view types"),
+        (false, 0) => named,
+        (false, more) => format!("{named} and {more} more"),
+    };
+    Some(format!(
+        "These views keep running the code of an earlier build until a restart (R, or a \
+         `flui_reload` at least at `restart`): {views}"
+    ))
 }
 
 /// `reason` as `flui run` prints it.
@@ -3612,6 +3633,45 @@ pub(crate) fn execute_scene(
 #[cfg(test)]
 mod tests {
     use super::env;
+
+    /// The views a reassemble left behind are named in the order the app gave them, with how many
+    /// more there were and the restart that brings them onto the build; none is no warning.
+    #[test]
+    fn the_views_left_behind_are_named_with_the_restart_offered() {
+        use flui_protocol::reload::{MAX_VIEWS_BEHIND, ViewsBehind};
+
+        assert_eq!(super::describe_behind(&ViewsBehind::new()), None);
+        let two = ["Column<(Text,)>", "Row<(Text,)>"]
+            .map(str::to_owned)
+            .into_iter()
+            .collect::<ViewsBehind>();
+        assert_eq!(
+            super::describe_behind(&two).as_deref(),
+            Some(
+                "These views keep running the code of an earlier build until a restart (R, or a \
+                 `flui_reload` at least at `restart`): \
+                 Column<(Text,)>, Row<(Text,)>"
+            )
+        );
+        let past = (0..MAX_VIEWS_BEHIND + 2)
+            .map(|n| format!("V{n}"))
+            .collect::<ViewsBehind>();
+        let warning = super::describe_behind(&past).expect("views are behind");
+        assert!(warning.ends_with(", V15 and 2 more"), "{warning}");
+        let counted =
+            serde_json::from_value::<ViewsBehind>(serde_json::json!({ "named": [], "omitted": 5 }))
+                .expect("a count alone reads");
+        let warning = super::describe_behind(&counted).expect("views are behind");
+        assert!(warning.ends_with("): 5 view types"), "{warning}");
+
+        // What the reload came to is what its report answers, the views behind included.
+        let report = super::report_reload(
+            super::Reload::from(super::Reloaded::reassembled(two.clone())),
+            &super::Cause::Requested,
+            std::time::Instant::now(),
+        );
+        assert_eq!(report.outcome, super::Reloaded::reassembled(two));
+    }
 
     /// A stop of the app gives up at its bound when `adb` never answers, so a
     /// session's start and its end (`q`, Ctrl-C) cannot hang on a stuck server.

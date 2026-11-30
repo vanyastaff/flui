@@ -456,10 +456,10 @@ impl ImageSession {
             return Ok(Reload::placed(Reloaded::applied(tier), reason));
         }
         ui::step("Image rebuilt — waiting for the running application to load it")?;
-        let tier = match self.outcomes.settle(version) {
-            Settled::Applied(tier) => {
+        let reloaded = match self.outcomes.settle(version) {
+            Settled::Applied(reloaded) => {
                 ui::success("The running application loaded the image")?;
-                tier
+                reloaded
             }
             Settled::RestartProcess(why) => {
                 ui::warning(format!(
@@ -467,10 +467,10 @@ impl ImageSession {
                 ))?;
                 stop_and_report(child);
                 self.spawn(&staged, child)?;
-                ReloadTier::ProcessRestart
+                Reloaded::applied(ReloadTier::ProcessRestart)
             }
         };
-        Ok(Reload::placed(Reloaded::applied(tier), reason))
+        Ok(Reload::placed(reloaded, reason))
     }
 }
 

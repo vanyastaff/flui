@@ -647,7 +647,7 @@ fn a_reload_report_spells_its_reason_and_reads_a_newer_one() {
 fn a_reload_event_names_its_version_and_outcome_and_reads_a_newer_outcome() {
     use flui_protocol::events::ReloadEvent;
     use flui_protocol::reload::{
-        CodeVersion, ProcessOutcome, RestartFailureKind, UnappliedSetting,
+        CodeVersion, ProcessOutcome, RestartFailureKind, UnappliedSetting, ViewsBehind,
     };
 
     let reassembled = round_trips::<Event>(json!({
@@ -661,7 +661,7 @@ fn a_reload_event_names_its_version_and_outcome_and_reads_a_newer_outcome() {
         reassembled,
         Event::Reload(ReloadEvent::new(
             CodeVersion::try_new(1, 2).expect("1 and 2 are not zero"),
-            ProcessOutcome::Reassembled
+            ProcessOutcome::reassembled(ViewsBehind::new())
         ))
     );
     assert_eq!(reassembled.kind(), EventKind::Reload);
@@ -730,5 +730,72 @@ fn a_reload_event_names_its_version_and_outcome_and_reads_a_newer_outcome() {
     assert!(
         serde_json::from_value::<CodeVersion>(json!({ "layout": 0, "revision": 1 })).is_err(),
         "a version counts from 1"
+    );
+}
+
+/// The view types a reassemble left behind ride on the app's outcome and on the run's report:
+/// named in the order the app gave them, left out when there are none, counted past the bound,
+/// and refused at decode past it before the name past it is read.
+#[test]
+fn the_views_a_reassemble_left_behind_are_named_up_to_their_bound() {
+    use flui_protocol::reload::{
+        MAX_VIEWS_BEHIND, ProcessOutcome, ReloadReport, Reloaded, ViewsBehind,
+    };
+
+    let behind = ["Column<(Text,)>", "Row<(Text,)>"]
+        .map(str::to_owned)
+        .into_iter()
+        .collect::<ViewsBehind>();
+    assert_eq!(
+        round_trips::<ProcessOutcome>(json!({
+            "kind": "reassembled",
+            "behind": { "named": ["Column<(Text,)>", "Row<(Text,)>"], "omitted": 0 }
+        })),
+        ProcessOutcome::reassembled(behind.clone())
+    );
+    assert_eq!(
+        round_trips::<ReloadReport>(json!({
+            "outcome": {
+                "applied": {
+                    "tier": "reassemble",
+                    "behind": { "named": ["Column<(Text,)>", "Row<(Text,)>"], "omitted": 0 }
+                }
+            },
+            "elapsed_ms": 2560
+        })),
+        ReloadReport::new(Reloaded::reassembled(behind), 2560)
+    );
+    assert_eq!(
+        serde_json::to_value(Reloaded::reassembled(ViewsBehind::new())).expect("serializes"),
+        json!({ "applied": { "tier": "reassemble" } }),
+        "none behind is left out"
+    );
+
+    let past = (0..=MAX_VIEWS_BEHIND + 2)
+        .map(|n| format!("View{n}"))
+        .collect::<ViewsBehind>();
+    assert_eq!(past.named().len(), MAX_VIEWS_BEHIND);
+    assert_eq!(past.named()[0], "View0");
+    assert_eq!(past.omitted(), 3);
+    let at_bound = (0..MAX_VIEWS_BEHIND)
+        .map(|n| format!("View{n}"))
+        .collect::<Vec<String>>();
+    let _: ProcessOutcome = round_trips(json!({
+        "kind": "reassembled",
+        "behind": { "named": at_bound, "omitted": 4 }
+    }));
+    // The value past the bound is not a name: it is refused for the count before it is decoded.
+    let mut over = serde_json::to_value(at_bound).expect("names serialize");
+    over.as_array_mut()
+        .expect("an array")
+        .push(json!({ "not": "a name" }));
+    let refused = serde_json::from_value::<ProcessOutcome>(json!({
+        "kind": "reassembled",
+        "behind": { "named": over, "omitted": 0 }
+    }))
+    .expect_err("more than the bound is refused");
+    assert!(
+        refused.to_string().contains("more than 16 view types"),
+        "{refused}"
     );
 }
