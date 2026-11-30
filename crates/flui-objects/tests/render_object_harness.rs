@@ -16321,8 +16321,8 @@ fn family_sliver_pass_through() {
         "sliver_pass_through",
         &[
             (
-                "a_sliver_proxy_reports_its_childs_geometry_and_passes_hits_to_it",
-                sliver_pass_through::harness_a_sliver_proxy_reports_its_childs_geometry_and_passes_hits_to_it,
+                "a_sliver_proxy_reports_its_child_geometry_and_passes_hits_to_it",
+                sliver_pass_through::harness_a_sliver_proxy_reports_its_child_geometry_and_passes_hits_to_it,
             ),
             (
                 "a_childless_sliver_proxy_has_zero_geometry",

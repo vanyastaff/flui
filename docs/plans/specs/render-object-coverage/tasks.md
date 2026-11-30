@@ -278,7 +278,7 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
   caught by an existing row, or the task adds the row that catches it
   (`harness_a_childless_sliver_proxy_has_zero_geometry`, one table over the six objects), and
   the mutation of each call site of a rule is caught too
-  (`harness_a_sliver_proxy_reports_its_childs_geometry_and_passes_hits_to_it`, one table over
+  (`harness_a_sliver_proxy_reports_its_child_geometry_and_passes_hits_to_it`, one table over
   the six in the four axis directions). Both rows are the family file
   `tests/harness/sliver_pass_through.rs`.
 - **Checks:** clippy and nextest for `flui-objects`.
@@ -1133,7 +1133,7 @@ changed call site was mutated by hand, one at a time, and the harness run: every
 caught (the childless geometry and the cross axis's childless claim by
 `harness_a_childless_sliver_proxy_has_zero_geometry`; the ignore-pointer layout, the onstage
 offstage geometry and the hit tests of the ignore pointer and both opacities by
-`harness_a_sliver_proxy_reports_its_childs_geometry_and_passes_hits_to_it`; the rest by
+`harness_a_sliver_proxy_reports_its_child_geometry_and_passes_hits_to_it`; the rest by
 existing rows of the semantics, sliver-wrapper and sliver-list families) except one equivalent
 mutant: the layout rule without its childless branch lays out child 0 of a childless node, and
 both sliver layout contexts answer a missing child with `SliverGeometry::ZERO` themselves

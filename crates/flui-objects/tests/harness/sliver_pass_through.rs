@@ -134,7 +134,7 @@ fn inside_the_content(axis: AxisDirection) -> (f64, f64) {
 /// A pass-through sliver that does not gate its child reports the child's geometry as its own
 /// (a cross-axis limit adds only its claim) and passes a hit inside the child to it, in each
 /// axis direction. Opacity does not gate hits: a fully transparent sliver still passes them.
-pub(super) fn harness_a_sliver_proxy_reports_its_childs_geometry_and_passes_hits_to_it() {
+pub(super) fn harness_a_sliver_proxy_reports_its_child_geometry_and_passes_hits_to_it() {
     for axis in [
         AxisDirection::TopToBottom,
         AxisDirection::BottomToTop,
