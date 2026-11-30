@@ -346,12 +346,11 @@
   `render_all`, `geometry`) и `LaidOut::pump_report` (`Frame::report` после `Tester::pump`,
   `Tester::measure`); внутри крейта их тела идут через закрытый `render_ids_named`. Их
   пользователи несут `#[expect(deprecated, reason = "ADR-0400: …")]` на строке `mod` или на
-  элементе: 28 модулей `widgets_it` и цель `perf` `flui-widgets`, 18 модулей `material_it`, тест
-  `a_toggle_cross_fades_to_its_selected_icon` модуля `icon_button` и модульный тест `ink_well`
+  элементе: 28 модулей `widgets_it` и цель `perf` `flui-widgets`, 18 модулей `material_it` и модульный тест `ink_well`
   `flui-material`, `lifecycle_panic_containment`,
   `runtime_driver` и `harness_report` в `scenario_frame` `flui-testing`, `not_shown_retry`
   `flui-runtime`. Остальные формы списка не помечены, потому что их замены нет: `lay_out` и
-  `LaidOut` (у тестера нет чтений поля каждого из нескольких объектов рендера одного типа, числа элементов, зависимых от унаследованного,
+  `LaidOut` (у тестера нет числа элементов, зависимых от унаследованного,
   reassemble, масштаба, менеджера фокуса), `Harness` и
   `harness::mount*` (нет
   чтения дерева виджетов), `dispatch_pointer_*` и `PointerScript` (их пользователи ведут
@@ -773,7 +772,8 @@
   проглоченное нажатие выключенного `Switch` читается как `disabled` и отказ `try_tap`;
   место FAB в `Scaffold` читается как прямоугольник узла кнопки, а не бокс ребёнка раскладки.
 - **Доказательства TP6:** счётчик из правил по области 80 (76 мест и 4 строки `mod`) → 0: в семи
-  файлах нет ни одной формы старого харнеса; по крейту 640 → 560; строк `mod` с причиной
+  файлах нет ни `lay_out`, ни `LaidOut`, ни старого `Tester`; `SignalProbe` остаётся в одном тесте
+  `chip.rs`, его замены нет (см. TP4); по крейту 640 → 560; строк `mod` с причиной
   ADR-0400 в `tests/main.rs` 22 → 18. `cargo test --locked -p flui-material --tests` (heli и
   nextest на машине нет): lib 8, `material_it` 23, `perf` 12 — все зелёные; clippy
   `--all-targets -D warnings` и `cargo fmt --all --check` чистые. E2:

@@ -141,6 +141,9 @@
 
 ### Changed
 
+- `WidgetsLocalizations` gains the required method `delete_button_tooltip` (`BREAKING` for an
+  implementor outside the framework, which adds it; `DefaultWidgetsLocalizations` returns
+  "Delete").
 - Protocol 0.32 is breaking (`BREAKING`: `UnsettledCause.cleared_by` and `WaitOutcome.end` are
   required, `WaitOutcome.satisfied` is removed): an app speaking 0.32 refuses older clients, an
   older `flui-driver` or CLI among them, with `version`.
