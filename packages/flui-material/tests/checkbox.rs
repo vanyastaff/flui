@@ -94,12 +94,12 @@ pub fn indeterminate_tristate_exports_mixed_semantics() {
 /// describe themselves on their well as `Checkbox` does, so they are rows here too.
 ///
 /// Every row names its control by its own label (a chip by its text), since the end's audit
-/// refuses a control without a name, so whether a bare control invents a label of its own is
-/// not read here. A disabled toggle's lack of a click is not on the wire: a toggle lists its
-/// `toggle` action from its checked state whatever its click, as UI Automation's Toggle
-/// pattern does, so a disabled toggle's row reads `disabled` and no focus, and a disabled
-/// chip's row also reads that it offers no `invoke`. A radio reports its state as
-/// `selected`, the selection item UI Automation reads it through.
+/// refuses a control without a name; that a bare toggle invents no label of its own is read by
+/// [`a_bare_toggle_invents_no_label_and_the_audit_names_it`]. A disabled toggle's lack of a
+/// click is not on the wire: a toggle lists its `toggle` action from its checked state whatever
+/// its click, as UI Automation's Toggle pattern does, so a disabled toggle's row reads
+/// `disabled` and no focus, and a disabled chip's row also reads that it offers no `invoke`. A
+/// radio reports its state as `selected`, the selection item UI Automation reads it through.
 pub fn toggles_and_chips_are_one_node_with_their_state() {
     use flui_material::{Chip, FilterChip, Radio, Switch};
     use flui_protocol::act::ActParams;
@@ -352,6 +352,81 @@ pub fn toggles_and_chips_are_one_node_with_their_state() {
             failed.push(format!("{}: a disabled control offers invoke", row.name));
         }
         t.finish();
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// A toggle given no label invents none: its node has no name, and the end's audit refuses
+/// exactly that node as unnamed. The end is read through `Tester::try_finish`, whose report must
+/// hold the audit's one finding and nothing else, so the other end checks still pass.
+pub fn a_bare_toggle_invents_no_label_and_the_audit_names_it() {
+    use flui_material::{Radio, Switch};
+    use flui_protocol::audit::AuditRule;
+    use flui_protocol::report::{Check, UnpassedCheck};
+    use flui_protocol::tree::{ElementRef, outline};
+    use flui_sdk::view::prelude::*;
+
+    /// A toggle without a label, and how to build it.
+    type Bare = (&'static str, fn() -> BoxedView);
+    let rows: [Bare; 6] = [
+        ("checkbox", || {
+            Checkbox::new(false).on_changed(|_ctx, _value| {}).boxed()
+        }),
+        ("checkbox disabled", || Checkbox::new(true).boxed()),
+        ("switch", || {
+            Switch::new(true).on_changed(|_ctx, _value| {}).boxed()
+        }),
+        ("switch disabled", || Switch::new(false).boxed()),
+        ("radio", || {
+            Radio::new("a", Some("a"))
+                .on_changed(|_ctx, _value| {})
+                .boxed()
+        }),
+        ("radio disabled", || Radio::new("a", Some("b")).boxed()),
+    ];
+
+    let mut failed = Vec::new();
+    for (name, view) in rows {
+        let mut t = Tester::mount_in(
+            Theme::new(ThemeData::light(), view()),
+            TestWindow::new(WindowSpec::new(200, 56)),
+        );
+        let tree = t.snapshot();
+        let nodes = common::nodes_below_window(&tree);
+        let [node] = nodes.as_slice() else {
+            failed.push(format!(
+                "{name}: {} nodes\n{}",
+                nodes.len(),
+                outline(&tree.roots)
+            ));
+            let _report = t.try_finish();
+            continue;
+        };
+        if node.name.as_deref().is_some_and(|label| !label.is_empty()) {
+            failed.push(format!("{name}: invents the label {:?}", node.name));
+        }
+        let finding = format!(
+            "{:?} at {}: ",
+            AuditRule::Unnamed,
+            ElementRef::new(t.window(), node.id)
+        );
+        let Err(report) = t.try_finish() else {
+            failed.push(format!(
+                "{name}: the end passes, so the audit refused nothing"
+            ));
+            continue;
+        };
+        let audits: Vec<&Check> = report.unpassed.iter().map(UnpassedCheck::check).collect();
+        let named_exactly_this = matches!(
+            audits.as_slice(),
+            [check] if check.name == "audit"
+                && matches!(check.evidence.as_slice(), [only] if only.starts_with(&finding))
+        );
+        if !named_exactly_this || !report.soft.is_empty() || report.skipped.is_some() {
+            failed.push(format!(
+                "{name}: the end reports more or other than `{finding}…`:\n{report}"
+            ));
+        }
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }

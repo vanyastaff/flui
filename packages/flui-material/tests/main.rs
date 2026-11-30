@@ -492,6 +492,10 @@ fn selection_control_contracts() {
             checkbox::toggles_and_chips_are_one_node_with_their_state,
         ),
         (
+            "checkbox::a bare toggle invents no label and the audit names it",
+            checkbox::a_bare_toggle_invents_no_label_and_the_audit_names_it,
+        ),
+        (
             "radio::a mounted radio announces as a radio button",
             radio::a_mounted_radio_announces_as_a_radio_button,
         ),
