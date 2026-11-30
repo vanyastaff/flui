@@ -1,6 +1,6 @@
 # testing-platform: задачи
 
-- **Статус:** утверждено владельцем 2026-11-24. Сделано: ADR-0400, эта спека, TP1, TP2, TP5; TP3 — ядро (на `main`, #3189), шаблоны `flui-cli` и часть перехода (`facade_smoke`, `dialogs`, `self_rescheduling_local_post_frame`, книга, `agent_workflow` без чтений дерева рендера, раунды плато `perf.rs` у `flui-widgets` и `flui-material`); TP4 — первый срез (`Frame` и типизированные чтения, `Gesture` и `perform`, `Headless<Unobserved>` и `measure`, понижение плана в строки `HostInput` и `perform` у `Unobserved`, `WindowSpec` и `fixture::Constrain`, `scenarios!` с `each`, `Tester::replace_root`, `Tester::platform`, уровень заголовка, `selected` у узла любой роли и действие `show_context_menu` у `Node` (протокол 0.37), пометка устаревшими четырёх методов `LaidOut`, у которых замена построена; на них перешли модуль `render_tree` в `agent_workflow` и фикстура `facade_extensions`, кроме одного теста, число элементов и объектов рендера окна у `Frame`, на котором `control_cost` считает их вместо `lay_out`) и пилот на `flui-cupertino` (60 из 60 тестов и цель `perf`; E1 — 1,02×; E2, E3 и E7 сняты); TP6 — кнопки и элементы выбора `flui-material` (кроме одного теста `icon_button`); TP7 — поверхности и чернила, списки, поля ввода, тема, прогресс и значки `flui-material` (кроме тестов, названных в его состоянии). Следующая: TP8, затем остаток TP4 (пометка остальных старых форм по мере постройки их замены; кучу `control_cost` мерит на голом `HeadlessHost`, а перенос на тестер поднимает `text_bytes` у `raw_button_over_text` и ждёт решения владельца), затем остаток перехода TP3 (`acceptance_app/testing.rs`, `tests/tester.rs`).
+- **Статус:** утверждено владельцем 2026-11-24. Сделано: ADR-0400, эта спека, TP1, TP2, TP5; TP3 — ядро (на `main`, #3189), шаблоны `flui-cli` и часть перехода (`facade_smoke`, `dialogs`, `self_rescheduling_local_post_frame`, книга, `agent_workflow` без чтений дерева рендера, раунды плато `perf.rs` у `flui-widgets` и `flui-material`); TP4 — первый срез (`Frame` и типизированные чтения, `Gesture` и `perform`, `Headless<Unobserved>` и `measure`, понижение плана в строки `HostInput` и `perform` у `Unobserved`, `WindowSpec` и `fixture::Constrain`, `scenarios!` с `each`, `Tester::replace_root`, `Tester::platform`, уровень заголовка, `selected` у узла любой роли и действие `show_context_menu` у `Node` (протокол 0.37), пометка устаревшими четырёх методов `LaidOut`, у которых замена построена; на них перешли модуль `render_tree` в `agent_workflow` и фикстура `facade_extensions`, кроме одного теста, число элементов и объектов рендера окна у `Frame`, на котором `control_cost` считает их вместо `lay_out`) и пилот на `flui-cupertino` (60 из 60 тестов и цель `perf`; E1 — 1,02×; E2, E3 и E7 сняты); TP6 — кнопки и элементы выбора `flui-material` (кроме одного теста `icon_button`); TP7 — поверхности и чернила, списки, поля ввода, тема, прогресс и значки `flui-material` (кроме тестов, названных в его состоянии); TP8 — навигация, диалоги, приложение и каркас `flui-material` (кроме тестов, названных в его состоянии). Следующая: остаток TP4 (пометка остальных старых форм по мере постройки их замены; кучу `control_cost` мерит на голом `HeadlessHost`, а перенос на тестер поднимает `text_bytes` у `raw_button_over_text` и ждёт решения владельца), затем остаток перехода TP3 (`acceptance_app/testing.rs`, `tests/tester.rs`).
 - **Дизайн:** [design.md](design.md); требования: [requirements.md](requirements.md); решение:
   [ADR-0400](../../../adr/ADR-0400-a-test-is-one-tester-over-a-connection-and-every-claim-has-one-instrument.md)
 - **База:** `main` @ `aa45aa8`. Числа сняты поиском по именам; перед правкой сверить.
@@ -864,6 +864,88 @@
   фокус по Tab в `ink_well`. Выжила одна: `HitTestBehavior::Translucent` вместо `Opaque` у узла
   `InkWell` — `a_disabled_ink_well_is_disabled_in_every_part` её не видит (утверждение
   перенесено с `lay_out` без изменений).
+- **Состояние TP8:** сделано. На `flui_testing::scenario::Tester` перешли целиком `dialog.rs`,
+  `show_dialog.rs`, `navigation_bar.rs`, `app_bar.rs`, `sliver_app_bar.rs`,
+  `flexible_space_bar.rs`, `tab_bar_view.rs` и модульные случаи `src/scaffold_messenger.rs`
+  (`mounted_handle` монтирует `Tester` без `VsyncScope`); остальные файлы — кроме тестов ниже. На
+  `lay_out` остались, и документ каждого называет недостающее чтение:
+  `material_app::two_presentations_resolve_different_themes_simultaneously` и
+  `material_app::contrast_selects_authored_themes_in_a_retained_app` (у окна тестера нет яркости
+  платформы и смены размера); `scaffold::floating_action_button_floats_above_the_keyboard`
+  (у окна нет вставки клавиатуры; `#[expect(deprecated)]` на нём);
+  `snack_bar::a_shown_snack_bar_is_announced_as_a_polite_status` (у `Node` нет live);
+  `gesture_alternatives::the_end_tabs_have_no_step_beyond_them` и
+  `gesture_alternatives::replacing_the_controller_moves_the_pager_and_bar_to_the_new_one`
+  (дерево окна не перечисляет custom actions, и тестер их не вызывает), а проверка комплекта
+  `assert_gesture_alternatives` сама монтирует субъект на обвязке со своим `PointerScript`;
+  `tabs::a_tab_is_one_node_that_takes_its_contents_and_their_actions` (тестер не шлёт действие
+  фокуса доступности и не читает менеджер фокуса); `drawer::grabbing_a_closing_drawer_preserves_its_panel`
+  (снятие регистрации тикера ящика при размонтировании: `Settled::ticking` видит идущие тикеры,
+  а не зарегистрированные) и `drawer::drawer_slides_without_rebuilding_per_frame` (сборки кадра,
+  который доставляет движение указателя), оба через помощник модуля с `#[expect(deprecated)]`;
+  `page_transitions.rs` (два теста) и `open_container.rs` (таблица) целиком — они читают
+  альфу, с которой страница и закрытое содержимое композитятся, а `Frame::draw_list` ставит
+  команду через слои над ней без их непрозрачности. Строк `mod` с причиной ADR-0400 в
+  `tests/main.rs` не осталось. Корневых областей тесты не оборачивают (`MediaQuery` и
+  `VsyncScope` убраны; `MediaQuery` осталась только как область одного поддерева, где тест
+  уменьшает движение в нём, `GestureArenaScope` — как переопределение настроек жестов внутри
+  дерева), навигация идёт через `Router` и `PageHandle`, каждый тест кончается `t.finish()`;
+  `try_finish` — там, где тест ловит панику наблюдателя (`snack_bar`, `tabs`) и утверждает, что
+  конец пропустил проверки отравленного тестера. Аудит конца ни одного виджета не назвал:
+  безымянные элементы названы, как их называет приложение (`TextButton` с `Text` в
+  `AlertDialog`, `Semantics(label:)` у значка вкладки без текста и у панели ящика), а
+  безымянный `BackButton` в `app_bar` уходит со страницей до конца теста. Ящик открывается
+  кнопкой, которая зовёт `DrawerHandle::open_drawer` (вызов ручки вне хода владельца не
+  разрешает `GlobalKey`). Переформулированные и ослабленные утверждения, каждое в документе
+  теста: у диалога `show_dialog` не читаются флаг modal и `labelled_by` (у `Node` их нет), читаются
+  имя диалога, его заголовок и что тело страницы ушло из дерева; барьер и детектор страницы
+  узла не публикуют, и касания по ним идут через `perform` в точку; второе нажатие действия
+  снэкбара и вкладки «до пересборки» идёт после кадра и с `GestureOptions::force`; тёмный
+  слот `MaterialApp` выбирается `ThemeMode::Dark`, а не яркостью; смена выбора вкладок читается
+  в двух окнах (без наблюдателя и с ним), так как окно не включает семантику посреди теста;
+  отскок значка `NavigationBar` читается из масштабов команд отрисовки; покой снэкбара —
+  `frames_produced == 0` после `pump_for(3 s)`; прогоны, начатые сменой корня или извне,
+  якорятся на следующем кадре (`t.pump()`); ввод идёт кадрами окна, так что образцы касания
+  идут через кадр (16 мс), и скорость отпускания ящика сверяется со скоростью пальца 15 px за
+  кадр (937,5 px/с) вместо 1500 px/с при 10 мс, а положение ящика в кадре отпускания —
+  с пройденным пальцем путём, а не с кадром до отпускания (отпускание идёт тем же жестом, что
+  и движения);
+  `a_display_timer_counts_for_one_entry` доводит выход до конца кадрами окна (`t.settle()`)
+  вместо ручного `set_value(0.0)` и запроса кадра.
+- **Доказательства TP8:** счётчик из правил по крейту 346 → 102, по области 300 (290 мест, 9
+  строк `mod` и 1 место в `src/scaffold_messenger.rs`) → 56, все в тестах, названных выше
+  (`drawer` 20, `page_transitions` 9, `open_container` 9, `gesture_alternatives` 7,
+  `material_app` 4, `scaffold` 3, `tabs` 2, `snack_bar` 2); строк `mod` с причиной ADR-0400 в
+  `tests/main.rs` 9 → 0. `cargo test --locked -p flui-material --tests`: lib 8, `material_it`
+  23, `perf` 12 — все зелёные; clippy `--all-targets -D warnings` (`flui-material`,
+  `flui-testing`) и `cargo fmt --check` чистые; комплект не менялся. E2:
+  `FLUI_PERF_BASELINE=check cargo test --locked -p flui-material --test perf` зелёный, файлы
+  базовых линий не менялись. E1: бинарник `material_it` базы `ca72fb771` и головы, запущенный
+  напрямую двумя сериями по 7 раз попеременно, медиана: при потоках по умолчанию 463 → 535 мс
+  (1,16×) и 457 → 496 мс (1,09×), при `--test-threads=1` 1 342 → 1 595 мс (1,19×) и 1 312 →
+  1 441 мс (1,10×); порог 1,25× не достигнут. Намеренные поломки, каждая откачена: действия
+  `AlertDialog` не строятся — тест `dialog`; фон `FlexibleSpaceBar` не гаснет —
+  `collapsed_background_fades_out_and_parallaxes_up`; `min_extent` делегата `SliverAppBar` +10 —
+  `a_pinned_bar_holds_its_collapsed_height_at_deep_scroll` (текущая высота делегата +10 видна
+  только тесту `flexible_space_bar`); тело `Scaffold` на 0 вместо высоты панели —
+  `body_is_positioned_below_the_app_bar_with_no_padding`; заголовок `AppBar` уровня 2 —
+  `the_title_announces_as_a_level_one_heading`; `ThemeMode::Dark` не выбирает тёмную тему —
+  четыре теста `material_app`; `show_dialog` с недопускающим барьером — два теста
+  `show_dialog`; назначение `NavigationBar` всегда не выбрано —
+  `destinations_announce_as_tabs_with_their_selection`; действие снэкбара не закрывает его —
+  `action_press_closes_the_snack_bar_and_is_single_fire`; `TabBar` не регистрирует компаньона —
+  четыре теста `gesture_alternatives`; левый край индикатора +1 % — девять тестов `tabs` и
+  `a_drag_moves_the_position_and_indicator_but_not_the_index`; отпускание пейджера не
+  фиксирует страницу — `a_released_drag_commits_the_page_it_settles_on`,
+  `a_view_mounted_again_commits_a_released_drag` и проверка `gesture_alternatives`; касание
+  скрима не закрывает ящик — `scrim_mounts_when_open_and_a_tap_closes_the_drawer` и
+  `drawer_slides_without_rebuilding_per_frame`; таймер показа снэкбара вдвое длиннее — случай
+  `a display timer counts for one entry`. Выжили две: `page.round()` → `page.floor()` у страницы,
+  которую фиксирует `TabController` при покое пейджера (тесты кладут пейджер только на целую
+  страницу или на четверть), и снятый `failure.retire(self.display.take())` при выталкивании
+  записи `ScaffoldMessenger` (случай таймера показа его не видит). Снятая защита от второго
+  таймера в `start_display_timer` не роняет случай, а зацикливает его: каждый кадр заводит
+  новый таймер.
 
 
 ### TP9–TP14. `flui-widgets`
