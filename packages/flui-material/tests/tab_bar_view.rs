@@ -15,7 +15,8 @@ use flui_material::{TabBar, TabBarView, TabController, Theme, ThemeData};
 use flui_objects::RenderViewport;
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::{
-    ActionSequence, InputSource, PointerAction, PointerButton, PointerDevice, WheelAction,
+    ActionSequence, InputSource, PointerAction, PointerButton, PointerDevice, ScrollUnit,
+    WheelAction,
 };
 use flui_sdk::animation::{MotionOverride, MotionPolicy, MotionSpec, SharedCurve};
 use flui_sdk::view::BoxedView;
@@ -409,7 +410,7 @@ pub fn a_wheel_pulse_settles_onto_the_committed_page() {
             at: LogicalPoint::new(200.0, 200.0),
             delta_x: WIDTH / 4.0,
             delta_y: 0.0,
-            unit: Default::default(),
+            unit: ScrollUnit::Pixel,
         }],
     }]));
     t.settle();
