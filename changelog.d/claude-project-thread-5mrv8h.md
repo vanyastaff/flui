@@ -134,6 +134,8 @@
   `testing`): what a render-object frame painted, `opacities()` (every opacity layer's alpha in
   pre-order) and `pictures()` (how many picture layers); `flui_layer::testing::inspect::opacity_alphas`
   and `picture_count`, the walkers it reads through.
+- `Chip::delete_button_label` and `FilterChip::delete_button_label` (`flui-material`): the label
+  of the chip's delete button.
 
 ### Changed
 
@@ -225,3 +227,9 @@
   a tab carrying its selection, whose activation (AccessKit's click, sent for UI Automation's
   `Select`) runs `on_tap`. Before, an item had a selected state and no role, and AccessKit offers
   no action on such a node, so no assistive technology and no `semantics.act` could tap it.
+- A material chip's delete button can be named: `Chip::delete_button_label` and
+  `FilterChip::delete_button_label` name its node, as Flutter 3.50.1's
+  `deleteButtonTooltipMessage` names the delete button through its tooltip. The delete button is
+  the chip's own, so no `Semantics` an application writes can name it, and every chip with
+  `on_deleted` had an unnamed button no reader could announce; without the label it still has,
+  since no localization supplies Flutter's fallback (`MaterialLocalizations.deleteButtonTooltip`).
