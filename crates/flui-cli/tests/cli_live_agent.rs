@@ -465,9 +465,10 @@ fn shows(tree: &Value, label: &str) -> bool {
 
 /// A `flui create` counter keeps its count across two edits on Linux and macOS: each saved edit
 /// of its library is built as an image the running app loads, and the element tree adopts it
-/// with its `State`, so the label changes and the count the button raised stays (ADR-0394). Run
-/// where `FLUI_CLI_LIVE_DEVICE` is `desktop`; Windows loads no image yet and goes on by process
-/// restart, which keeps no state.
+/// with its `State`, so the label changes and the count the button raised stays (ADR-0394). A
+/// third edit adds a field to the state, which loads its image at a restart: the entry runs again
+/// and the count starts over (ADR-0393 §4). Run where `FLUI_CLI_LIVE_DEVICE` is `desktop`;
+/// Windows loads no image yet and goes on by process restart, which keeps no state.
 #[test]
 fn an_edited_counter_keeps_its_count_across_two_images() {
     const TEST: &str = "an_edited_counter_keeps_its_count_across_two_images";
@@ -521,6 +522,42 @@ fn an_edited_counter_keeps_its_count_across_two_images() {
         );
         label = edited.to_owned();
     }
+
+    // A field added to the state is a shape edit (ADR-0393 §2): the image is loaded at a
+    // restart, which runs its entry and composes a new application, so the count starts over.
+    let edited = "Pushed since the restart:";
+    let source = std::fs::read_to_string(&lib).expect("read the counter's library");
+    let reshaped = source
+        .replacen(&label, edited, 1)
+        .replacen(
+            "    count: Signal<usize>,\n}",
+            "    count: Signal<usize>,\n    pub step: u8,\n}",
+            1,
+        )
+        .replacen(
+            "count: ctx.signal(0),",
+            "count: ctx.signal(0),\n            step: 1,",
+            1,
+        );
+    assert!(
+        reshaped.contains("pub step: u8") && reshaped.contains("step: 1,"),
+        "the counter's state takes the new field"
+    );
+    std::fs::write(&lib, reshaped).expect("save the edit");
+    let reload = next_reload(&received, edited);
+    assert_eq!(
+        reload["reason"]["kind"], "shape",
+        "the report is the edit's: {reload}"
+    );
+    assert_eq!(
+        reload["outcome"]["applied"]["tier"], "restart",
+        "a changed state is restarted in the process: {reload}"
+    );
+    mcp.read_until(
+        &received,
+        &format!("{edited:?} with the count of 0"),
+        |tree| (shows(tree, edited) && count(tree) == Some(0)).then_some(()),
+    );
 }
 
 /// The acceptance application (`tests/fixtures/acceptance_app/`) as a

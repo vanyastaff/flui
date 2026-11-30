@@ -5,14 +5,14 @@
 //! 1. a walk memoizes EVERY level — re-querying the root or the child
 //!    costs zero recomputation, and the extent is part of the key;
 //! 2. `mark_needs_layout` clears the caches along the walk and the
-//!    next query recomputes;
+//!    next query recomputes; a reassemble clears every level;
 //! 3. THE control pair: with no cached intrinsics a leaf invalidation
 //!    stops at a relayout boundary; with cached intrinsics it
 //!    escalates past the boundary to the ancestor that consumed them;
 //! 4. dry layout flows child-aware through real objects and memoizes.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use flui_foundation::geometry::Size;
 use flui_foundation::{Leaf, Variable};
@@ -37,13 +37,22 @@ use crate::common::BoxedRenderObject;
 struct CountingLeaf {
     intrinsic_runs: Arc<AtomicUsize>,
     dry_runs: Arc<AtomicUsize>,
+    reassembles: Arc<AtomicUsize>,
+    reassemble_panics: Arc<AtomicBool>,
 }
 
 impl CountingLeaf {
-    fn new(intrinsic_runs: Arc<AtomicUsize>, dry_runs: Arc<AtomicUsize>) -> Self {
+    fn new(
+        intrinsic_runs: Arc<AtomicUsize>,
+        dry_runs: Arc<AtomicUsize>,
+        reassembles: Arc<AtomicUsize>,
+        reassemble_panics: Arc<AtomicBool>,
+    ) -> Self {
         Self {
             intrinsic_runs,
             dry_runs,
+            reassembles,
+            reassemble_panics,
         }
     }
 }
@@ -92,6 +101,14 @@ impl RenderBox for CountingLeaf {
             constraints.constrain(Size::new(40.0, 40.0))
         })
     }
+
+    fn reassemble(&mut self) {
+        self.reassembles.fetch_add(1, Ordering::Relaxed);
+        assert!(
+            !self.reassemble_panics.load(Ordering::Relaxed),
+            "CountingLeaf: the reassemble hook failed"
+        );
+    }
 }
 
 /// Variable-arity container that folds children's min intrinsic widths
@@ -100,11 +117,15 @@ impl RenderBox for CountingLeaf {
 #[derive(Debug)]
 struct CountingRoot {
     layout_runs: Arc<AtomicUsize>,
+    reassemble_panics: Arc<AtomicBool>,
 }
 
 impl CountingRoot {
-    fn new(layout_runs: Arc<AtomicUsize>) -> Self {
-        Self { layout_runs }
+    fn new(layout_runs: Arc<AtomicUsize>, reassemble_panics: Arc<AtomicBool>) -> Self {
+        Self {
+            layout_runs,
+            reassemble_panics,
+        }
     }
 }
 
@@ -151,6 +172,13 @@ impl RenderBox for CountingRoot {
             max
         })
     }
+
+    fn reassemble(&mut self) {
+        assert!(
+            !self.reassemble_panics.load(Ordering::Relaxed),
+            "CountingRoot: the reassemble hook failed"
+        );
+    }
 }
 
 // ============================================================================
@@ -162,6 +190,8 @@ struct Fixture {
     root: flui_foundation::RenderId,
     leaf: flui_foundation::RenderId,
     intrinsic_runs: Arc<AtomicUsize>,
+    leaf_reassembles: Arc<AtomicUsize>,
+    reassemble_hooks_panic: Arc<AtomicBool>,
 }
 
 /// root (CountingRoot) → mid (RenderConstrainedBox, loose) → leaf
@@ -171,10 +201,14 @@ fn fixture() -> Fixture {
     let intrinsic_runs = Arc::new(AtomicUsize::new(0));
     let dry_runs = Arc::new(AtomicUsize::new(0));
     let layout_runs = Arc::new(AtomicUsize::new(0));
+    let leaf_reassembles = Arc::new(AtomicUsize::new(0));
+    let reassemble_hooks_panic = Arc::new(AtomicBool::new(false));
 
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
-    let root =
-        owner.insert(Box::new(CountingRoot::new(Arc::clone(&layout_runs))) as BoxedRenderObject);
+    let root = owner.insert(Box::new(CountingRoot::new(
+        Arc::clone(&layout_runs),
+        Arc::clone(&reassemble_hooks_panic),
+    )) as BoxedRenderObject);
     let mid = owner
         .insert_child_render_object(
             root,
@@ -189,6 +223,8 @@ fn fixture() -> Fixture {
             Box::new(CountingLeaf::new(
                 Arc::clone(&intrinsic_runs),
                 Arc::clone(&dry_runs),
+                Arc::clone(&leaf_reassembles),
+                Arc::clone(&reassemble_hooks_panic),
             )),
         )
         .expect("leaf insert");
@@ -200,6 +236,8 @@ fn fixture() -> Fixture {
         root,
         leaf,
         intrinsic_runs,
+        leaf_reassembles,
+        reassemble_hooks_panic,
     }
 }
 
@@ -256,6 +294,140 @@ pub(crate) fn intrinsic_walk_memoizes_every_level() {
 // ============================================================================
 // 2. Invalidation clears the chain
 // ============================================================================
+
+/// A hot reload can change the code a memoized answer came from, so the reassemble that follows
+/// it discards the cache at every level: the root's, the forwarding box's and the leaf's.
+pub(crate) fn a_reassemble_forgets_a_memoized_intrinsic() {
+    let mut f = fixture();
+
+    f.owner
+        .box_intrinsic_dimension(f.root, IntrinsicDimension::MinWidth, 100.0)
+        .expect("intrinsic query");
+    assert_eq!(
+        f.intrinsic_runs.load(Ordering::Relaxed),
+        1,
+        "precondition: the walk computed the leaf once and memoized every level"
+    );
+
+    f.owner.reassemble();
+
+    let v = f
+        .owner
+        .box_intrinsic_dimension(f.root, IntrinsicDimension::MinWidth, 100.0)
+        .expect("intrinsic query after the reassemble");
+    assert_eq!(v, 40.0);
+    assert_eq!(
+        f.intrinsic_runs.load(Ordering::Relaxed),
+        2,
+        "no level answered from the cache it held before the reassemble"
+    );
+}
+
+/// A subscriber that panics on the event a reassemble emits, counting the events it saw.
+struct PanicsOnTheReassembleEvent(Arc<AtomicUsize>);
+
+impl tracing::Subscriber for PanicsOnTheReassembleEvent {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        metadata.is_event()
+            && metadata.module_path() == Some("flui_rendering::pipeline::owner::reassemble")
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, _: &tracing::Event<'_>) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        panic!("the subscriber failed");
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// A render object's reassemble hook is user code, and so is the subscriber of the event a
+/// reassemble emits. Here the root's hook, the leaf's and the subscriber all panic, and the
+/// root's runs first: the leaf's still runs, no node is left with the cache the reload
+/// outdated, and the panic the reassemble raises is the first one, the root's.
+pub(crate) fn a_panicking_reassemble_hook_leaves_every_node_reassembled() {
+    let mut f = fixture();
+    f.owner
+        .box_intrinsic_dimension(f.root, IntrinsicDimension::MinWidth, 100.0)
+        .expect("intrinsic query");
+    assert_eq!(f.intrinsic_runs.load(Ordering::Relaxed), 1);
+
+    f.reassemble_hooks_panic.store(true, Ordering::Relaxed);
+    let events = Arc::new(AtomicUsize::new(0));
+    // A second dispatcher keeps the callsite's interest from being cached against another
+    // thread's empty default.
+    let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    let raised =
+        tracing::subscriber::with_default(PanicsOnTheReassembleEvent(Arc::clone(&events)), || {
+            tracing::callsite::rebuild_interest_cache();
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f.owner.reassemble()))
+        })
+        .expect_err("a hook's panic is raised once every hook has run");
+    tracing::callsite::rebuild_interest_cache();
+    assert_eq!(
+        flui_foundation::panic::payload_text(&*raised),
+        Some("CountingRoot: the reassemble hook failed"),
+        "of the three panics, the first is the one raised"
+    );
+    assert_eq!(
+        f.leaf_reassembles.load(Ordering::Relaxed),
+        1,
+        "the leaf's hook ran after the root's panicked"
+    );
+    assert_eq!(
+        events.load(Ordering::Relaxed),
+        1,
+        "the event was emitted, and its subscriber's panic did not replace the hook's"
+    );
+
+    f.owner
+        .box_intrinsic_dimension(f.root, IntrinsicDimension::MinWidth, 100.0)
+        .expect("intrinsic query after the reassemble");
+    assert_eq!(
+        f.intrinsic_runs.load(Ordering::Relaxed),
+        2,
+        "every level's cache was discarded before the first hook ran"
+    );
+}
+
+/// With semantics on, a node's semantics mark wakes the host too. Enabling them queued the
+/// root, so the first such wake is the mid node's: a wake that panics there keeps the leaf
+/// below it from nothing, neither its cleared cache nor its hook, and is the panic raised.
+pub(crate) fn a_reassemble_with_semantics_on_reaches_every_node_when_its_wake_panics() {
+    let mut f = fixture();
+    f.owner.set_semantics_enabled(true);
+    f.owner
+        .box_intrinsic_dimension(f.root, IntrinsicDimension::MinWidth, 100.0)
+        .expect("intrinsic query");
+    assert_eq!(f.intrinsic_runs.load(Ordering::Relaxed), 1);
+
+    f.owner
+        .set_on_need_visual_update(|| panic!("the host's wake failed"));
+    let raised = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f.owner.reassemble()))
+        .expect_err("the wake's panic is raised once everything has run");
+    assert_eq!(
+        flui_foundation::panic::payload_text(&*raised),
+        Some("the host's wake failed"),
+    );
+    f.owner.set_on_need_visual_update(|| {});
+
+    assert_eq!(
+        f.leaf_reassembles.load(Ordering::Relaxed),
+        1,
+        "the leaf's hook ran"
+    );
+    f.owner
+        .box_intrinsic_dimension(f.root, IntrinsicDimension::MinWidth, 100.0)
+        .expect("intrinsic query after the reassemble");
+    assert_eq!(
+        f.intrinsic_runs.load(Ordering::Relaxed),
+        2,
+        "the leaf's cache was discarded"
+    );
+}
 
 // ============================================================================
 // 3. Control pair: boundary stops the walk ⇔ cached intrinsics escalate

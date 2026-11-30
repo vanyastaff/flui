@@ -133,7 +133,7 @@ impl Kind {
 /// job, which checks them. The `instructions` lines are blessed by CI's
 /// `perf-gates` job alone, since callgrind's counts follow the host's
 /// valgrind and processor.
-pub const BLESS_COMMAND: &str = "FLUI_PERF_BASELINE=bless CARGO_PROFILE_DEV_OPT_LEVEL=0 cargo nextest run --locked --no-fail-fast --workspace --exclude flui-native --features flui/material,flui/cupertino,flui/native --test perf";
+pub const BLESS_COMMAND: &str = "FLUI_PERF_BASELINE=bless CARGO_PROFILE_DEV_OPT_LEVEL=0 cargo nextest run --locked --no-fail-fast --workspace --exclude flui-native --features flui/material,flui/cupertino,flui/native,flui/serde --test perf";
 
 /// One target's baseline files: where they live and which scenarios may hold
 /// one.

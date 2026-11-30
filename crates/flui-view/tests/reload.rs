@@ -313,8 +313,8 @@ fn each_way_to_implement_view_adopts_its_own_element() {
 
 /// An adopted element is the allocation it arrived in, with everything the element holds:
 /// mounted where it was, on the view it was built from, which is neither copied nor dropped.
-/// (A state its first build creates sits in the same allocation; the two-image suite of
-/// `flui-hot-reload` reads one across a reload.)
+/// (A state its first build creates sits in the same allocation; across two images `flui-cli`'s
+/// live scenario `an_edited_counter_keeps_its_count_across_two_images` reads one.)
 #[test]
 fn an_adopted_element_keeps_its_state_and_its_allocation() {
     let view = Rc::new(Counter { start: 41 });
