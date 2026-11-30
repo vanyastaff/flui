@@ -796,15 +796,6 @@ impl LaidOut {
         })
     }
 
-    /// Number of elements currently in the element tree (mounted + soft-removed
-    /// pending `finalize_tree`). Grows with each `ensure` call, shrinks after
-    /// each `finalize_tree` or eager `remove`. Useful for asserting that
-    /// `SparseChildren::evict` + `finalize_tree` fully drains lazy children from
-    /// both trees, not just the render tree.
-    pub fn element_node_count(&mut self) -> usize {
-        self.host.with_tree(|tree| tree.len())
-    }
-
     /// Count live elements whose concrete view type is `V` in the tree under
     /// test (the UI runtime's root scopes above it are not counted).
     ///
