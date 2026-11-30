@@ -312,6 +312,91 @@ nonrectangular paths, as with ordinary path clips.
 `harness_physical_shape_clips_accessible_bounds_and_updates_without_layout`
 checks initial clipping and transitions through the mounted pipeline.
 
+### An overflow clip is one answer, written when layout commits
+
+`RenderStack`, `RenderIndexedStack`, `RenderWrap`, `RenderFittedBox`,
+`RenderAnimatedSize`, `RenderConstraintsTransformBox` and `RenderAnimatedInset`
+keep whether they must clip to their size in one `OverflowClip`
+(`src/shown.rs`), and nothing else writes it. `perform_layout` is three statements: `begin`, the object's own
+`lay_out`, which returns its size with the answer, and `commit`. An early
+return (no child, a hidden index, an empty wrap) therefore answers like the last
+line. A layout that returns `Err`, or panics and is caught by the pipeline,
+leaves what `begin` wrote: the box clips to the size it keeps, because the
+failed pass already moved children. `paint` pushes the clip, and
+`describe_approximate_paint_clip` returns the same rectangle, so the semantics
+walk and the input-region walk cut a child where paint does, as they do under a
+`RenderClipRect`. No object overrides the semantics clip: a child wholly outside
+publishes what it would publish under `RenderClipRect` (nothing alone, hidden
+under a scrollable). The public `has_visual_overflow()` reads the record, so it
+is `true` before the first layout and after a pass that commits no answer, and
+`RenderIndexedStack` answers for the displayed child only. The record is a bool,
+not a rectangle: the hook builds the rectangle from the size the walk hands it
+(ADR-0224).
+
+A descendant whose own layout fails hands the box a stand-in size, one this pass
+did not compute: zero in the pass where its layout fails, its last committed size
+in a later pass that skips it as poisoned. The box therefore takes no answer from
+a degraded pass: `commit` reads `descendant_layout_degraded()` and keeps
+`begin`'s answer, so a degraded pass keeps the clip until the box lays out again
+in a pass without a stand-in, as after a layout of its own that failed. An
+indexed stack refuses only a stand-in its displayed child read
+(`OverflowClip::commit_shown`): it lays that child out before the children it
+does not wait on and reads the report right after it, so a hidden child that
+stays poisoned does not keep the shown one clipped. A positioned displayed
+child waits on the non-positioned children that size the stack, so a stand-in
+among them counts for it. A descendant that recovers below a relayout boundary does not lay the box out
+again, so the clip can outlast the failure
+([gaps](../../docs/gaps.md#a-layout-that-recovers-below-a-relayout-boundary-leaves-the-nodes-above-it-degraded)).
+A size the walk refuses once `perform_layout` returns fails the pass as well, and
+the box keeps its old geometry: `commit` stores an answer only when
+`Protocol::validate_layout_output` accepts the size. Of that check's two halves
+the boxes can meet only the non-finite one (a tight infinite constraint): each
+derives its size from `constrain`, `smallest` or `biggest` of its constraints,
+so it never passes them; the other half is the walk's rule, kept so that
+`commit` and the walk agree. A child that fits exactly is no overflow:
+`OverflowClip::leaves` and the fitted box's crop test allow
+`PRECISION_ERROR_TOLERANCE`, since placing a child at the far edge as
+`size - child` and adding the child back can round past the box. The tolerance
+is absolute, 1e-10 px, more than one `f64` ulp of a side shorter than 2^19 px (524,288
+px); past that a child that fits can again read as leaving by an ulp. The answer of a box that
+places its child by offset is the child's rectangle against the box
+(`OverflowClip::leaves`), for every child it shows: the stacks test an aligned
+child as they test a positioned one, since an alignment beyond -1..=1 carries it
+outside. The fitted box does not place its child by offset: it answers whether
+its fit crops the child, and its alignment, a paint property, can still carry
+the fitted child outside the box unclipped. `RenderAnimatedSize` answers from where its aligned
+child lies, not from the size it animates toward, which a refused resize leaves
+behind the child, and its tight fast path aligns the child too, so no offset
+kept from an earlier, larger child draws it outside the box.
+`RenderAnimatedInset` answers from the child's rectangle at its insets, which
+negative insets move outside the box.
+
+At `Clip::None` an overflowing child is painted and published in full, but a
+box hit test rejects a point outside the box's own size, so the child is hit
+only inside the box (Flutter #19445). A parent sized to contain the child is
+the remedy, not a hit test that reaches outside the box.
+
+`RenderToolbarItems` still clips its paint from a flag of its own and reports
+no clip to the walks ([gaps](../../docs/gaps.md#a-toolbars-overflow-clip-cuts-off-paint-but-not-semantics-or-input-regions)).
+
+Tests: the `harness_<object>_hits_and_publishes_a_child_only_where_it_paints`
+and `harness_<object>_cuts_semantics_and_regions_at_its_overflow_clip` rows,
+`harness_overflow_clip_publishes_what_a_clip_rect_publishes`,
+`harness_an_overflow_box_clips_after_a_layout_that_fails` (a returned error, a
+panic in the box's layout, and a child's panic that leaves a stand-in),
+`harness_an_indexed_stack_answers_through_a_hidden_child_that_fails`,
+`harness_an_overflow_box_clips_after_a_size_the_walk_refuses`,
+`harness_an_overflow_box_clips_before_its_first_layout`,
+`harness_an_overflow_answer_is_cleared_by_a_layout_that_returns_early`,
+`harness_no_overflow_reports_no_clip`,
+`harness_an_overflow_by_one_operand_alone_clips`,
+`harness_a_child_that_fits_exactly_does_not_clip`,
+`harness_an_animated_size_answers_from_where_its_child_lies`,
+`harness_an_animated_size_serves_the_baseline_of_the_child_it_laid_out`,
+`harness_an_unclipped_overflow_is_painted_and_published_but_hit_only_inside_the_box`,
+and `every_keeper_of_a_shown_record_runs_the_shared_row`, which fails the
+crate's tests for a type that keeps a record without running the shared row.
+
 ### An animated translation keeps its transform layer
 
 **Rule:** `RenderTransform` paints a pure translation as a plain child offset,
@@ -369,7 +454,9 @@ configuration rather than duplicating its sizing rules. `RenderAnimatedInset`
 admits negative insets, which `RenderPadding` rejects, because a positioned
 stack child may sit partly outside its stack. Filling its stack slot exactly,
 it hides that overflow from the stack's clip, so it clips the child to its own
-bounds itself (`harness_animated_inset_clips_a_child_outside_its_box`).
+bounds itself, from the `OverflowClip` answer of "An overflow clip is one
+answer, written when layout commits"
+(`harness_animated_inset_clips_a_child_outside_its_box`).
 
 **Tests:** `harness_animated_align_tick_moves_the_child`,
 `harness_animated_inset_tick_places_the_child_at_the_rect`,

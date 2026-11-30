@@ -104,8 +104,9 @@ Two tiers. Tier A is Flutter parity, in the order the tasks build it:
 
 1. the harness accepts rows from per-family modules, so parallel tasks stop meeting in one
    16,000-line file (R1);
-2. one owner for what a layout decided to show, starting with the open gap "An overflow clip cuts
-   off paint but not semantics or input regions" ([gaps.md](../../../gaps.md)) (R2). Every object
+2. one owner for what a layout decided to show, starting with the overflow clip, which cut off
+   paint but not semantics or input regions; the toolbar's clip is what is left of that gap
+   ([gaps.md](../../../gaps.md)) (R2). Every object
    below that clips, hides or transforms a child reads the same answer in paint, hit testing,
    semantics and input regions;
 3. the missing sliver objects: clips, decoration, varied-extent list, tree, child-sized headers,
@@ -187,8 +188,9 @@ failing with the matcher as it stands at `fcab477`), `family_files_are_mounted_a
 
 ### R2. What a layout decided to show is one answer, read by paint, hits, semantics and regions
 
-For `RenderStack`, `RenderIndexedStack`, `RenderWrap`, `RenderFittedBox`, `RenderAnimatedSize`
-and `RenderConstraintsTransformBox`, with a clip behaviour other than `Clip::None`:
+For `RenderStack`, `RenderIndexedStack`, `RenderWrap`, `RenderFittedBox`, `RenderAnimatedSize`,
+`RenderConstraintsTransformBox` and `RenderAnimatedInset`, with a clip behaviour other than
+`Clip::None`:
 
 - a child that overflows the box publishes a semantics rectangle cut to the box, and an input
   region cut to the box;
@@ -198,9 +200,15 @@ and `RenderConstraintsTransformBox`, with a clip behaviour other than `Clip::Non
   published and hidden;
 - when nothing overflows, no clip is reported and no clip scope is pushed;
 - the answer that paint, semantics and input regions read is the one written by the last layout
-  that returned `Ok`. Every such layout writes it, one that returns early included (no
-  children, a hidden index). After a layout that fails or panics the box clips to the size it
-  keeps: a failed pass has moved children, so no earlier answer is true of them;
+  that returned `Ok` from a pass the walk accepts. Every such layout writes it, one that
+  returns early included (no children, a hidden index). After a layout that fails or panics,
+  one in which a descendant's layout was degraded to a stand-in (for an indexed stack, one its
+  displayed child read; a hidden child's failure does not count), or one whose size the walk
+  refuses, the box clips to the size it keeps: such a pass has moved children or measured a
+  stand-in, so no earlier answer is true of them. A degraded pass keeps the clip until the box
+  lays out again; a descendant that recovers below a relayout boundary does not lay it out
+  again, an open defect of the pipeline ([gaps.md](../../../gaps.md), "A layout that recovers
+  below a relayout boundary leaves the nodes above it degraded");
 - the objects' public `has_visual_overflow()` reads the same answer.
 
 For every object of this spec that clips, hides or transforms a child (R3, R5, R6, R7, R13, R15,
@@ -228,9 +236,13 @@ already works this way, and the list, the fixed-extent list and the grid, which 
 
 Acceptance: one row per object for the semantics and region cut-off
 (`harness_<object>_cuts_semantics_and_regions_at_its_overflow_clip`),
-`harness_<object>_overflow_clip_publishes_what_a_clip_rect_publishes` (one table over the six
+`harness_overflow_clip_publishes_what_a_clip_rect_publishes` (one table over the overflow
 objects, alone and under a scrollable, with a child partly outside and one wholly outside),
-`harness_an_overflow_box_clips_after_a_layout_that_fails` (a returned error and a panic),
+`harness_an_overflow_box_clips_after_a_layout_that_fails` (a returned error, a panic, and a
+child's panic that leaves a stand-in),
+`harness_an_indexed_stack_answers_through_a_hidden_child_that_fails` (a hidden child that
+panics, then stays poisoned, leaves the shown child unclipped),
+`harness_an_overflow_box_clips_after_a_size_the_walk_refuses`,
 `harness_an_overflow_answer_is_cleared_by_a_layout_that_returns_early` (an overflowing stack
 loses its children; an indexed stack's index becomes none),
 `harness_no_overflow_reports_no_clip`,
@@ -245,8 +257,10 @@ and for every object that keeps a record the shared row
 scrollable, with a layout that shows and one that takes the early exit. The four lazy
 slivers' existing rows stay green over the shared record, with a pinned-slot row for each
 (`harness_<sliver>_publishes_its_pinned_child_without_painting_it`, named or added), and `rg
-is_pinned_slot crates/` finds nothing. The gap entry leaves [gaps.md](../../../gaps.md) with
-the overflow objects' change.
+is_pinned_slot crates/` finds nothing. With the overflow objects' change the gap entry of
+[gaps.md](../../../gaps.md) narrows to `RenderToolbarItems`, which still clips its paint from a
+flag of its own ("A toolbar's overflow clip cuts off paint but not semantics or input
+regions"); it closes when the toolbar keeps an `OverflowClip`.
 
 Flutter edge cases: `Clip::None` reports no clip even when content overflows; `RenderFittedBox`
 with `BoxFit::None` and an empty child reports no overflow.

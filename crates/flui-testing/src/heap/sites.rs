@@ -8,11 +8,11 @@
 //! first frame of a stack that is neither the allocator, the standard library nor a
 //! dependency, which is the line of FLUI code that asked.
 //!
-//! Without the feature [`SiteProfiler::start`] answers `None`, so a bench or a test calls it
+//! Without the feature [`SiteProfiler::start`] answers `None`, so a test calls it
 //! unconditionally and a run turns the feature on from the command line:
 //!
 //! ```text
-//! cargo bench -p flui-material --bench app_scenarios --features flui-testing/dhat
+//! cargo nextest run -p flui --features material,serde,flui-testing/dhat --test perf --no-capture
 //! ```
 //!
 //! Recording a stack per allocation makes the profiled work many times slower; its timings
@@ -448,14 +448,14 @@ mod tests {
                 "0x2: alloc::raw_vec::RawVec<T>::grow (/rustc/abc/library/alloc/src/raw_vec.rs:10:5)",
                 "0x3: <alloc::vec::Vec<T> as kurbo::Shape>::push (/root/.cargo/registry/src/x/kurbo-0.13.1/src/bezpath.rs:1:1)",
                 "0x4: flui_view::tree::build (crates/flui-view/src/tree.rs:120:9)",
-                "0x5: app_scenarios::scenario_measured (/home/user/flui/packages/flui-material/benches/app_scenarios.rs:60:5)",
+                "0x5: flui_testing::perf::window::measure (/home/user/flui/crates/flui-testing/src/perf/window.rs:72:9)",
                 "0x6: smallvec::SmallVec<A>::push (/root/.cargo/registry/src/x/smallvec-1.16.3/src/lib.rs:1:1)",
-                "0x7: app_scenarios::mount (/home/user/flui/packages/flui-material/benches/app_scenarios.rs:99:5)"
+                "0x7: perf::settled_home (/home/user/flui/tests/perf.rs:200:5)"
               ]
             }"#,
         );
         let stacks = stacks_as_written(&profile);
-        let sites = sum_sites(&profile, &stacks, "scenario_measured");
+        let sites = sum_sites(&profile, &stacks, "perf::window::measure");
         assert_eq!(
             sites,
             vec![
@@ -466,8 +466,8 @@ mod tests {
                     bytes: 96,
                 },
                 AllocationSite {
-                    function: "app_scenarios::scenario_measured".to_owned(),
-                    location: "packages/flui-material/benches/app_scenarios.rs:60".to_owned(),
+                    function: "flui_testing::perf::window::measure".to_owned(),
+                    location: "crates/flui-testing/src/perf/window.rs:72".to_owned(),
                     blocks: 1,
                     bytes: 16,
                 },
