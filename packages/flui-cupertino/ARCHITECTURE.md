@@ -153,7 +153,9 @@ destinations have, because AccessKit, which every host publishes through,
 offers no action on a node with a selected state outside a selection-item
 role. A tab's activation (UI Automation's `Select`, AT-SPI's `select_child`) is
 AccessKit's click, which reaches the item's tap. An item without `on_tap` stays
-enabled and refuses the click.
+enabled and still lists `select`: UI Automation offers the selection-item
+pattern by role and state, whatever the node handles, and the agent lists what
+it offers. Its activation is refused as an action the item does not take.
 
 `each_item_is_one_node_its_click_reaches_on_tap` reads the roles and the
 selection and activates an item through `semantics.act`.
