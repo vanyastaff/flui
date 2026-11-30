@@ -71,7 +71,8 @@ fn a_hidden_sliver_takes_no_extent_and_no_hits() {
 }
 
 /// Hidden with `maintain_size`, a sliver keeps its extent: the next sliver
-/// stays where it was. Its semantics are published only while it is shown.
+/// stays where it was. Its semantics are published only while it is shown,
+/// and shown, it takes taps.
 #[test]
 fn a_hidden_sliver_that_maintains_size_keeps_its_extent() {
     for visible in [false, true] {
@@ -83,12 +84,12 @@ fn a_hidden_sliver_that_maintains_size_keeps_its_extent() {
                 .maintain_size(true)
         }));
         assert_eq!(t.rect(&find::text("After")).y, HIDDEN_EXTENT);
-        let published = if visible {
-            matcher::exists()
+        if visible {
+            t.tap(&find::button("Hidden"));
+            assert_eq!(presses.get(), 1, "a shown sliver takes taps");
         } else {
-            matcher::gone()
-        };
-        t.expect(&find::button("Hidden"), published);
+            t.expect(&find::button("Hidden"), matcher::gone());
+        }
         t.finish();
     }
 }
