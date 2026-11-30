@@ -74,6 +74,8 @@ mod pipeline_scenarios;
 mod presented_placement;
 #[path = "render_viewport.rs"]
 mod render_viewport;
+#[path = "seam_records.rs"]
+mod seam_records;
 #[path = "semantics_assembly.rs"]
 mod semantics_assembly;
 #[path = "sliver_direction_matrix.rs"]

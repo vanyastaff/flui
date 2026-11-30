@@ -310,6 +310,22 @@ which the workspace has left. Invariants:
   (`8,8 344x32`), `EdgeInsets` (`8` or `top,right,bottom,left`) and every `Value` prints numbers
   in Rust's shortest round-trip form, and `geometry_text_parses_back_to_the_same_values` parses
   them back bit for bit. `Debug` is not an output format.
+- **A seam record is a snapshot printed without what a process mints.** `testing::seam::Record`
+  (the `testing` feature, ADR-0406 §1) prints the snapshot of an `InspectTree` a node a line
+  in the snapshot's order: the kind, then the kept facts and fields as `name=value` in the
+  pinned text form, a colour by its channels since its `Display` rounds them to bytes. It
+  walks nothing itself, so what the snapshot decides holds in a record: a node whose
+  description panics, in its `inspect` or in what its tree says of it, keeps its line with
+  `inspect_failed` (`a_description_that_panics_keeps_its_line`,
+  `a_panic_over_a_node_s_facts_is_recorded_on_that_node_and_the_walk_goes_on`), and a shared
+  object prints its number, one
+  numbering for everything written into a record, which borrows it all for its lifetime so
+  that no address is taken twice (`a_shared_object_prints_its_number_in_the_record`). A
+  node has no id, a `Value::Link` field prints its name alone, and a field `Kept::minted`
+  names prints the order its value was first met in among the identities of its kind, so
+  two mounts of one tree print one text and two nodes that hold one identity still read as
+  holding one (`an_identity_prints_as_where_it_was_met`). A line break inside a value is
+  escaped, so a line is always a node.
 - **The diff's tolerance is the unit's.** Pixels for geometry and `logical_px`/`device_px`
   fields, and an exact comparison for a field with no unit.
 

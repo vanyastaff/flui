@@ -75,6 +75,7 @@ pub mod queries;
 pub mod raw_tree;
 mod report;
 pub mod scene;
+pub mod seam;
 pub mod sliver;
 pub mod snapshot;
 pub mod tree;
