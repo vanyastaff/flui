@@ -40,12 +40,12 @@ use flui::geometry::Rect;
 use flui::painting::typography::InlineSpan;
 use flui::rendering::objects::{RenderEditable, RenderParagraph};
 use flui::widgets::SizedBox;
+use flui_protocol::geometry::LogicalPoint;
 use flui_testing::heap::CountingAllocator;
 use flui_testing::perf::Baselines;
 use flui_testing::scenario::gesture::{Gesture, Pointer};
 use flui_testing::scenario::{Headless, TestWindow, Tester, Unobserved, WindowSpec};
 use flui_testing::storage::MemoryStorage;
-use flui_testing::tester::LogicalPoint;
 
 use crate::app::{AcceptanceApp, Faults};
 
@@ -57,7 +57,8 @@ const SCENARIOS: &[&str] = &[
     "app_idle_frame",
     "app_open_note",
     "app_scroll_notes",
-    "app_settings_and_back",
+    "app_settings_close",
+    "app_settings_open",
     "app_start",
     "app_toggle_compact",
     "app_type_title",
@@ -86,11 +87,11 @@ fn every_baseline_file_is_a_scenario() {
     baselines().assert_files_are_scenarios();
 }
 
-/// A window of the application's size over fresh storage, as a first launch
-/// finds it.
 /// The tester every scenario drives: no agent, so its counts are the application's.
 type UnobservedTester = Tester<Headless<Unobserved>>;
 
+/// A window of the application's size over fresh storage, as a first launch
+/// finds it.
 fn window() -> TestWindow {
     TestWindow::new(WindowSpec::new(WIDTH, HEIGHT)).storage(MemoryStorage::new())
 }
@@ -160,10 +161,12 @@ fn shows(t: &mut UnobservedTester, text: &str) -> bool {
         .any(|(rect, shown)| shown == text && window.contains_rect(rect))
 }
 
-/// Tap the centre of the paragraph that reads `text`, then run until the application settles.
-/// Of several, the last in tree order is taken: the page on top of the router's stack is built
-/// after the pages it covers.
-fn tap(t: &mut UnobservedTester, text: &str) {
+/// The centre of the paragraph that reads `text`. Of several, the last in tree order is taken:
+/// the page on top of the router's stack is built after the pages it covers.
+///
+/// A scenario aims before its measured window opens: the read walks the render tree and copies
+/// every paragraph's text, which is the test's work, not the application's.
+fn aim(t: &mut UnobservedTester, text: &str) -> LogicalPoint {
     let rect = paragraphs(t)
         .into_iter()
         .filter(|(_, shown)| shown == text)
@@ -171,16 +174,23 @@ fn tap(t: &mut UnobservedTester, text: &str) {
         .next_back()
         .unwrap_or_else(|| panic!("a paragraph reads {text:?}"));
     let centre = rect.center();
+    LogicalPoint::new(centre.x, centre.y)
+}
+
+/// Tap `at`, then run until the application settles.
+fn tap_at(t: &mut UnobservedTester, at: LogicalPoint) {
     t.perform(
         &Gesture::new()
-            .pointer(
-                Pointer::touch(LogicalPoint::new(centre.x, centre.y))
-                    .down()
-                    .up(),
-            )
+            .pointer(Pointer::touch(at).down().up())
             .build(),
     );
     t.settle();
+}
+
+/// Tap the paragraph that reads `text`, outside a measured window.
+fn tap(t: &mut UnobservedTester, text: &str) {
+    let at = aim(t, text);
+    tap_at(t, at);
 }
 
 /// The settled application on its Home screen.
@@ -205,27 +215,39 @@ fn tree(t: &mut UnobservedTester) -> [(&'static str, u64); 2] {
 #[test]
 fn perf_a_note_opens_from_the_list() {
     let mut t = settled_home();
-    let cost = t.measure(|t| tap(t, "Note 1"));
+    let row = aim(&mut t, "Note 1");
+    let cost = t.measure(|t| tap_at(t, row));
     let work = tree(&mut t);
     let _held = baselines().hold_measured("app_open_note", &work, &cost);
     assert!(shows(&mut t, "Editing note 1"), "the Note page is on top");
     t.finish();
 }
 
-/// Settings pushed over Home and popped again: two page transitions, and Home's tree as it
-/// was before.
+/// Settings pushed over Home: the page is built and its transition runs to its end.
 #[test]
-fn perf_settings_opens_and_closes() {
+fn perf_settings_opens_over_home() {
     let mut t = settled_home();
-    let before = tree(&mut t);
-    let cost = t.measure(|t| {
-        tap(t, "Settings");
-        tap(t, "Back");
-    });
+    let settings = aim(&mut t, "Settings");
+    let cost = t.measure(|t| tap_at(t, settings));
     let work = tree(&mut t);
-    let _held = baselines().hold_measured("app_settings_and_back", &work, &cost);
+    let _held = baselines().hold_measured("app_settings_open", &work, &cost);
+    assert!(shows(&mut t, "Compact rows are off"), "Settings is on top");
+    t.finish();
+}
+
+/// Settings popped back to Home: the page's transition runs out and the page is disposed,
+/// leaving Home's tree as it was before Settings opened.
+#[test]
+fn perf_settings_closes_to_home() {
+    let mut t = settled_home();
+    let home = tree(&mut t);
+    tap(&mut t, "Settings");
+    let back = aim(&mut t, "Back");
+    let cost = t.measure(|t| tap_at(t, back));
+    let work = tree(&mut t);
+    let _held = baselines().hold_measured("app_settings_close", &work, &cost);
     assert!(shows(&mut t, "Compact rows: off"), "Back returns to Home");
-    assert_eq!(work, before, "the popped page leaves nothing in the tree");
+    assert_eq!(work, home, "the popped page leaves nothing in the tree");
     t.finish();
 }
 
@@ -234,7 +256,8 @@ fn perf_settings_opens_and_closes() {
 #[test]
 fn perf_compact_rows_toggle() {
     let mut t = settled_home();
-    let cost = t.measure(|t| tap(t, "Compact rows: off"));
+    let toggle = aim(&mut t, "Compact rows: off");
+    let cost = t.measure(|t| tap_at(t, toggle));
     let work = tree(&mut t);
     let _held = baselines().hold_measured("app_toggle_compact", &work, &cost);
     assert!(shows(&mut t, "Compact rows: on"), "the toggle took");

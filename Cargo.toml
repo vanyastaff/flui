@@ -837,6 +837,9 @@ toml.workspace = true
 # `tests/facade_consumer.rs` reads `cargo metadata`'s `target_directory` so its
 # nested consumer builds follow a relocated `CARGO_TARGET_DIR`.
 cargo_metadata.workspace = true
+# `tests/perf.rs` aims its gestures at points of the agent protocol's geometry,
+# which `flui_testing::scenario::gesture::Pointer` takes.
+flui-protocol = { workspace = true }
 # === Core ===
 flui-layer = { workspace = true }
 # === Rendering ("testing" for the readback test's render-tree inspection) ===
