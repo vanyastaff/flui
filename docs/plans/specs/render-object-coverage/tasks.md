@@ -264,23 +264,26 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
 
 ### RC2. The sliver pass-through base
 
-- **What:** W3, the pass-through half: `sliver/pass_through.rs`; the six pass-through slivers
-  call the shared rules, the layout rule taking the child's constraints as a parameter. No
+- **What:** W3, the pass-through half: `sliver/pass_through.rs`, crate-visible; the seven
+  pass-through slivers (the six of `sliver/` and `RenderSliverSubtreeAnchor` in `proxy/`) call
+  the shared rules, the layout rule taking the child's constraints as a parameter. No
   behaviour change, so `RenderSliverOffstage` keeps forwarding its own hit position to the
   child (the walk's override path) instead of the hit rule's layout offset, which in a reversed
   axis re-derives the position through both paint extents. `MaxPaintRect` is not built here:
   it is `pub(crate)` and its first caller is RC3, which brings it.
 - **Owns:** the new file, `sliver_semantics.rs`, `sliver_ignore_pointer.rs`,
   `sliver_opacity.rs`, `sliver_offstage.rs`, `sliver_animated_opacity.rs`,
-  `sliver_constrained_cross_axis.rs` under `crates/flui-objects/src/sliver/`.
+  `sliver_constrained_cross_axis.rs` under `crates/flui-objects/src/sliver/`; the
+  `RenderSliver` implementation of `crates/flui-objects/src/proxy/subtree_anchor.rs`;
+  `crates/flui-objects/tests/harness/sliver_pass_through.rs` (new) and the seven types' rows of
+  the harness header's coverage map; W3 of [design-parity.md](design-parity.md).
 - **Tests:** the existing rows of `family_sliver_wrappers` unchanged and green. The change is a
-  refactoring, so its evidence is the mutation run over the two shared rules: each mutant is
-  caught by an existing row, or the task adds the row that catches it
-  (`harness_a_childless_sliver_proxy_has_zero_geometry`, one table over the six objects), and
-  the mutation of each call site of a rule is caught too
-  (`harness_a_sliver_proxy_reports_its_child_geometry_and_passes_hits_to_it`, one table over
-  the six in the four axis directions). Both rows are the family file
-  `tests/harness/sliver_pass_through.rs`.
+  refactoring, so its evidence is the mutation run over the two shared rules and their call
+  sites: each mutant is caught by an existing row or by a row of the family file
+  `tests/harness/sliver_pass_through.rs`, each one table over the seven objects:
+  `harness_a_childless_sliver_proxy_has_zero_geometry`,
+  `harness_a_sliver_proxy_reports_its_child_geometry_and_passes_hits_to_it` (the four axis
+  directions) and `harness_a_sliver_proxy_forwards_its_child_correction_unless_hidden`.
 - **Checks:** clippy and nextest for `flui-objects`.
 - **Depends:** RC0 **Size:** S
 
@@ -1127,16 +1130,24 @@ branch. Pull request: #3186.
 
 `cargo test --locked -p flui-objects`: 10 unit, 41 harness, 19 and 2 doc tests passed.
 `cargo clippy --locked -p flui-objects --all-targets -- -D warnings` and `cargo fmt --all
---check`: clean. The two rows of `family_sliver_pass_through` pass over the six objects as
+--check`: clean. The three rows of `family_sliver_pass_through` pass over the seven objects as
 `main` has them too. cargo-gamma was not available, so each line of the two rules and each
-changed call site was mutated by hand, one at a time, and the harness run: every mutant is
-caught (the childless geometry and the cross axis's childless claim by
-`harness_a_childless_sliver_proxy_has_zero_geometry`; the ignore-pointer layout, the onstage
-offstage geometry and the hit tests of the ignore pointer and both opacities by
-`harness_a_sliver_proxy_reports_its_child_geometry_and_passes_hits_to_it`; the rest by
-existing rows of the semantics, sliver-wrapper and sliver-list families) except one equivalent
-mutant: the layout rule without its childless branch lays out child 0 of a childless node, and
-both sliver layout contexts answer a missing child with `SliverGeometry::ZERO` themselves
+changed call site was mutated by hand, one at a time, and the harness run. Caught: the
+childless geometry and the cross axis's childless claim by
+`harness_a_childless_sliver_proxy_has_zero_geometry`; the ignore-pointer and anchor layouts,
+the onstage offstage geometry and the hit tests of the ignore pointer, both opacities and the
+anchor by `harness_a_sliver_proxy_reports_its_child_geometry_and_passes_hits_to_it`; a layout
+rule that drops a correction and a hidden offstage that forwards its child's geometry by
+`harness_a_sliver_proxy_forwards_its_child_correction_unless_hidden`; the rest by existing rows
+of the semantics, sliver-wrapper and sliver-list families. Two mutants survive, each
+equivalent. The layout rule without its childless branch lays out child 0 of a childless node,
+and both sliver layout contexts answer a missing child with `SliverGeometry::ZERO` themselves
 (`DriverSliverLayoutContext::layout_child` and the direct storage of
 `RawSliverLayoutContext::layout_child` in `flui-rendering/src/protocol/sliver_protocol.rs`).
-Typos was not run.
+The cross axis without `|| geometry.scroll_offset_correction.is_some()` puts its claim on a
+correcting geometry and positions its child at the zero offset it already has; no consumer
+reads a correcting geometry past its correction (the viewport returns it at once in
+`sliver/viewport/core.rs` and caches no correcting geometry, the cross-axis group returns it,
+the main-axis group and the padding answer a fresh correction), and the next pass lays the
+sliver out again, so no row can see the guard; the correction row holds that the correction
+reaches the viewport. Typos was not run.
