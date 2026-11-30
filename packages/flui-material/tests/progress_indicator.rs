@@ -2,19 +2,28 @@
 //! Material 3's published timing (1750 ms cycle; bar ends delayed 0, 250, 650
 //! and 900 ms, running 1000, 1000, 850 and 850 ms with emphasized-accelerate
 //! easing), and the switch to a determinate fraction.
+//!
+//! The tests on the scenario tester read the window's own frame registry through the causes it
+//! names: a ticker that runs keeps the window busy, and a controller registered but stopped asks
+//! for no frame, so it is not what they see. Two stay on the widget harness, each for what its
+//! subject is: a second frame registry on a clock of its own origin, and an indicator under a
+//! detached `VsyncScope`.
 
 use flui_animation::__runtime::VsyncDriver;
 use std::time::Duration;
 
-use flui_sdk::animation::{Cubic, Curve, Vsync};
+use flui_protocol::wire::Role as WireRole;
+use flui_sdk::animation::{Cubic, Curve, MotionOverride, Vsync};
 use flui_sdk::foundation::TextDirection;
 use flui_sdk::painting::DrawOp;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::view::environment::VsyncScope;
-use flui_sdk::widgets::Directionality;
+use flui_sdk::view::prelude::*;
+use flui_sdk::widgets::{Directionality, SizedBox, TickerMode};
 use flui_testing::a11y::Role;
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
-use crate::common::{LaidOut, lay_out_animated, tight};
+use crate::common::{LaidOut, lay_out_animated, ticking, tight};
 use flui_material::{LinearProgressIndicator, Theme, ThemeData};
 
 const WIDTH: f64 = 240.0;
@@ -115,6 +124,10 @@ fn assert_bars(mounted: &Mounted, t: u64) {
     }
 }
 
+/// Stays on the widget harness: it hands the indicator a second frame registry driven on a
+/// clock of its own origin (`VsyncDriver`), where its first tick keeps the painted phase; the
+/// frame registries of a scenario window share the window's clock. It is also the test that
+/// moves the retained indicator to a new registry and back as it mounts.
 pub fn indeterminate_bars_follow_the_published_timing() {
     let mut mounted = mount(LinearProgressIndicator::new());
     let mut now = 0;
@@ -152,56 +165,115 @@ pub fn indeterminate_bars_follow_the_published_timing() {
     assert_bars(&mounted, 450);
 }
 
+/// The light theme's primary color, which the bars paint in.
+fn primary() -> Color {
+    ThemeData::light().color_scheme.primary
+}
+
+/// `indicator` under the light theme, laid out in `direction`.
+fn view(direction: TextDirection, indicator: LinearProgressIndicator) -> impl View {
+    Directionality::new(direction, Theme::new(ThemeData::light(), indicator))
+}
+
+/// A window the size of the bar.
+fn window() -> TestWindow {
+    TestWindow::new(WindowSpec::new(WIDTH as u32, HEIGHT as u32))
+}
+
+/// `indicator` mounted in `direction`. A run the mount starts is anchored on the mount's frame,
+/// so times below count from it; a run a later frame starts is anchored on the frame after it,
+/// where its first tick comes.
+fn mount_bar(direction: TextDirection, indicator: LinearProgressIndicator) -> Tester {
+    Tester::mount_in(view(direction, indicator), window())
+}
+
+/// The bars the last frame painted in the primary color, as `(left, right)` in pixels.
+fn bars(t: &mut Tester) -> Vec<(f64, f64)> {
+    let primary = primary();
+    t.frame()
+        .draw_list()
+        .into_iter()
+        .filter_map(|command| match command.op {
+            DrawOp::Rect { rect, paint } if paint.color == primary => {
+                Some((rect.left(), rect.right()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The bars at `at` ms into a cycle, as [`expected_bars`] places them.
+fn assert_bars_at(t: &mut Tester, at: u64) {
+    let painted = bars(t);
+    let expected: Vec<(f64, f64)> = expected_bars(at as f64)
+        .into_iter()
+        .filter(|(tail, head)| head > tail)
+        .map(|(tail, head)| (tail * WIDTH, head * WIDTH))
+        .collect();
+    assert_eq!(painted.len(), expected.len(), "{at} ms: {painted:?}");
+    for (bar, want) in painted.iter().zip(&expected) {
+        assert!(
+            (bar.0 - want.0).abs() < 1e-6 && (bar.1 - want.1).abs() < 1e-6,
+            "{at} ms: painted {bar:?}, expected {want:?}"
+        );
+    }
+}
+
+/// The value assistive technology reads for the one progress bar, which carries `label`.
+fn announced(t: &mut Tester, label: &str) -> Option<String> {
+    let node = t.read(&find::role(WireRole::ProgressIndicator));
+    assert_eq!(node.name.as_deref(), Some(label), "the indicator's label");
+    node.value
+}
+
+/// The indicator runs for as long as it is mounted, so the end does not wait for it to settle.
+const RUNS: &str = "an indeterminate indicator runs for as long as it is mounted";
+
 pub fn switching_to_a_value_stops_the_bars() {
-    let mut mounted = mount(LinearProgressIndicator::new());
-    mounted.laid.pump_for(ms(1749));
-    assert_eq!(mounted.vsync.len(), 1, "indeterminate: registered");
-    let theme = ThemeData::light();
-    mounted.laid.pump_widget(VsyncScope::new(
-        mounted.vsync.clone(),
-        Theme::new(theme, LinearProgressIndicator::new().value(Some(0.25))),
+    let mut t = mount_bar(TextDirection::Ltr, LinearProgressIndicator::new());
+    t.pump_for(ms(1749));
+    assert!(ticking(&mut t), "indeterminate: running");
+    t.replace_root(view(
+        TextDirection::Ltr,
+        LinearProgressIndicator::new().value(Some(0.25)),
     ));
-    assert_eq!(
-        mounted.vsync.len(),
-        0,
-        "determinate: the controller is released"
-    );
-    assert_eq!(painted_bars(&mounted.laid, mounted.primary), [(0.0, 60.0)]);
-    mounted.laid.pump_for(ms(500));
-    assert_eq!(painted_bars(&mounted.laid, mounted.primary), [(0.0, 60.0)]);
-    mounted.laid.pump_widget(VsyncScope::new(
-        mounted.vsync.clone(),
-        Theme::new(ThemeData::light(), LinearProgressIndicator::new()),
-    ));
-    mounted.laid.pump_for(Duration::ZERO);
-    assert_bars(&mounted, 0);
-    mounted.laid.pump_for(ms(200));
-    assert_bars(&mounted, 200);
+    assert!(!ticking(&mut t), "determinate: the controller is released");
+    assert_eq!(bars(&mut t), [(0.0, 60.0)]);
+    t.pump_for(ms(500));
+    assert_eq!(bars(&mut t), [(0.0, 60.0)]);
+    t.replace_root(view(TextDirection::Ltr, LinearProgressIndicator::new()));
+    t.pump();
+    assert_bars_at(&mut t, 0);
+    t.pump_for(ms(200));
+    assert_bars_at(&mut t, 200);
+    t.finish_unchecked(RUNS);
 }
 
 pub fn values_outside_the_range_are_clamped() {
     for (value, right) in [(Some(-1.0), 0.0), (Some(f64::NAN), 0.0), (Some(3.0), WIDTH)] {
-        let mounted = mount(LinearProgressIndicator::new().value(value));
-        let bars = painted_bars(&mounted.laid, mounted.primary);
-        let painted_right = bars.first().map_or(0.0, |bar| bar.1);
+        let mut t = mount_bar(
+            TextDirection::Ltr,
+            LinearProgressIndicator::new().value(value),
+        );
+        let painted = bars(&mut t);
+        let painted_right = painted.first().map_or(0.0, |bar| bar.1);
         assert_eq!(painted_right, right, "{value:?}");
-        assert_eq!(mounted.vsync.len(), 0, "a value runs no controller");
+        assert!(!ticking(&mut t), "a value runs no controller");
+        t.finish();
     }
 }
 
 pub fn right_to_left_progress_starts_at_the_right() {
-    let mounted = mount_in(
+    let mut t = mount_bar(
         TextDirection::Rtl,
         LinearProgressIndicator::new().value(Some(0.25)),
     );
-    assert_eq!(
-        painted_bars(&mounted.laid, mounted.primary),
-        [(180.0, 240.0)]
-    );
+    assert_eq!(bars(&mut t), [(180.0, 240.0)]);
+    t.finish();
 
-    let mut mounted = mount_in(TextDirection::Rtl, LinearProgressIndicator::new());
-    mounted.laid.pump_for(ms(1100));
-    let painted = painted_bars(&mounted.laid, mounted.primary);
+    let mut t = mount_bar(TextDirection::Rtl, LinearProgressIndicator::new());
+    t.pump_for(ms(1100));
+    let painted = bars(&mut t);
     // Both bars are on the track at 1100 ms; each is its LTR span mirrored
     // about the centre.
     let expected: Vec<(f64, f64)> = expected_bars(1100.0)
@@ -215,41 +287,36 @@ pub fn right_to_left_progress_starts_at_the_right() {
             "painted {bar:?}, expected {want:?}"
         );
     }
+    t.finish_unchecked(RUNS);
 }
 
 pub fn negative_zero_announces_zero_percent() {
-    let mut mounted = mount(LinearProgressIndicator::new().value(Some(-0.0)));
-    mounted.laid.enable_semantics();
-    mounted.laid.tick();
-    let tree = mounted.laid.a11y_tree().expect("semantics enabled");
-    let node = tree.find_by_label("Loading").expect("the default label");
-    assert_eq!(node.value(), Some("0%"));
+    let mut t = mount_bar(
+        TextDirection::Ltr,
+        LinearProgressIndicator::new().value(Some(-0.0)),
+    );
+    assert_eq!(announced(&mut t, "Loading").as_deref(), Some("0%"));
+    t.finish();
 }
 
 pub fn announced_as_progress() {
-    let mut mounted = mount(
+    let mut t = mount_bar(
+        TextDirection::Ltr,
         LinearProgressIndicator::new()
             .value(Some(0.4))
             .label("Upload"),
     );
-    mounted.laid.enable_semantics();
-    mounted.laid.tick();
-    let tree = mounted.laid.a11y_tree().expect("semantics enabled");
-    let node = tree.find_by_label("Upload").expect("the indicator's label");
-    assert_eq!(node.role(), Role::ProgressIndicator);
-    assert_eq!(node.value(), Some("40%"));
+    assert_eq!(announced(&mut t, "Upload").as_deref(), Some("40%"));
+    t.finish();
 
-    let mut mounted = mount(LinearProgressIndicator::new());
-    mounted.laid.enable_semantics();
-    mounted.laid.tick();
-    let tree = mounted.laid.a11y_tree().expect("semantics enabled");
-    let node = tree.find_by_label("Loading").expect("the default label");
-    assert_eq!(node.role(), Role::ProgressIndicator);
+    let mut t = mount_bar(TextDirection::Ltr, LinearProgressIndicator::new());
+    let _ = announced(&mut t, "Loading");
+    t.finish_unchecked(RUNS);
 }
 
+/// Each case sets the motion policy before the indicator mounts or while it runs, then reads
+/// the parked bars, the window's tickers and the announcement.
 pub fn reduced_motion_keeps_visible_loading_without_continuation() {
-    use flui_sdk::animation::MotionOverride;
-    use flui_sdk::widgets::SizedBox;
     fn live_ltr() {
         policy_case(TextDirection::Ltr, false);
     }
@@ -263,32 +330,20 @@ pub fn reduced_motion_keeps_visible_loading_without_continuation() {
         policy_case(TextDirection::Rtl, true);
     }
     fn policy_case(direction: TextDirection, initially_reduced: bool) {
-        let theme = ThemeData::light();
-        let vsync = Vsync::new();
-        let mut laid = lay_out_animated(
-            VsyncScope::new(vsync.clone(), SizedBox::shrink()),
-            tight(WIDTH, HEIGHT),
-            vsync.clone(),
-        );
-        laid.set_motion_override(if initially_reduced {
+        let mut t = Tester::mount_in(SizedBox::shrink(), window());
+        t.platform().set_motion(if initially_reduced {
             MotionOverride::Reduce
         } else {
             MotionOverride::Full
         });
-        laid.pump_widget(VsyncScope::new(
-            vsync.clone(),
-            Directionality::new(
-                direction,
-                Theme::new(theme.clone(), LinearProgressIndicator::new()),
-            ),
-        ));
-        laid.pump_for(Duration::ZERO);
+        t.replace_root(view(direction, LinearProgressIndicator::new()));
+        t.pump();
         if !initially_reduced {
-            laid.pump_for(ms(200));
-            laid.set_motion_override(MotionOverride::Reduce);
-            laid.pump_for(Duration::ZERO);
+            t.pump_for(ms(200));
+            t.platform().set_motion(MotionOverride::Reduce);
+            t.pump();
         }
-        let stopped = painted_bars(&laid, theme.color_scheme.primary);
+        let stopped = bars(&mut t);
         assert!(
             !stopped.is_empty(),
             "static unknown-total loading stays visible"
@@ -298,35 +353,22 @@ pub fn reduced_motion_keeps_visible_loading_without_continuation() {
             [(90.0, 150.0)],
             "unknown work is centered, not a fraction filled"
         );
-        laid.pump_for(ms(350));
+        t.pump_for(ms(350));
+        assert_eq!(bars(&mut t), stopped, "Reduce stops visible motion");
+        assert!(!ticking(&mut t), "a parked indicator needs no continuation");
         assert_eq!(
-            painted_bars(&laid, theme.color_scheme.primary),
-            stopped,
-            "Reduce stops visible motion"
+            announced(&mut t, "Loading"),
+            None,
+            "unknown work has no percentage"
         );
-        assert!(
-            !vsync.has_running(),
-            "a parked indicator needs no continuation"
-        );
-        laid.enable_semantics();
-        laid.tick();
-        let tree = laid.a11y_tree().expect("semantics enabled");
-        let node = tree
-            .find_by_label("Loading")
-            .expect("loading label retained");
-        assert_eq!(node.role(), Role::ProgressIndicator);
-        assert_eq!(node.value(), None, "unknown work has no percentage");
-        laid.set_motion_override(MotionOverride::Full);
-        laid.pump_for(Duration::ZERO);
-        let resumed = painted_bars(&laid, theme.color_scheme.primary);
-        laid.pump_for(ms(200));
-        assert_ne!(
-            painted_bars(&laid, theme.color_scheme.primary),
-            resumed,
-            "Full resumes visible motion"
-        );
-        laid.pump_widget(VsyncScope::new(vsync.clone(), SizedBox::shrink()));
-        assert!(vsync.is_empty());
+        t.platform().set_motion(MotionOverride::Full);
+        t.pump();
+        let resumed = bars(&mut t);
+        t.pump_for(ms(200));
+        assert_ne!(bars(&mut t), resumed, "Full resumes visible motion");
+        t.replace_root(SizedBox::shrink());
+        assert!(!ticking(&mut t), "an unmounted indicator runs nothing");
+        t.finish();
     }
     crate::common::run_cases(&[
         ("live LTR", live_ltr),
@@ -336,25 +378,52 @@ pub fn reduced_motion_keeps_visible_loading_without_continuation() {
     ]);
 }
 
+/// The disabled ticker mode runs on the scenario tester. The detached scope stays on the widget
+/// harness: its subject is an indicator under a detached `VsyncScope`, and the scenario tester's
+/// window installs its own frame clock, which a test does not wrap.
 pub fn initially_inactive_loading_stays_visible_without_a_percentage() {
-    use flui_sdk::animation::MotionOverride;
-    use flui_sdk::widgets::TickerMode;
     fn disabled_mode() {
-        inactive_case(false);
+        let tree = |enabled: bool| {
+            TickerMode::new(Theme::new(
+                ThemeData::light(),
+                LinearProgressIndicator::new(),
+            ))
+            .enabled(enabled)
+        };
+        let mut t = Tester::mount_in(tree(false), window());
+        t.platform().set_motion(MotionOverride::Full);
+        t.pump();
+        let stopped = bars(&mut t);
+        assert!(
+            !stopped.is_empty(),
+            "initially inactive loading needs visible busy feedback"
+        );
+        assert_eq!(stopped, [(90.0, 150.0)]);
+        t.pump_for(ms(500));
+        assert_eq!(bars(&mut t), stopped);
+        assert_eq!(announced(&mut t, "Loading"), None);
+        t.replace_root(tree(true));
+        t.pump();
+        let resumed = bars(&mut t);
+        t.pump_for(ms(200));
+        assert_ne!(
+            bars(&mut t),
+            resumed,
+            "binding or enabling the retained indicator restores motion"
+        );
+        t.replace_root(SizedBox::shrink());
+        assert!(!ticking(&mut t), "an unmounted indicator runs nothing");
+        t.finish();
     }
     fn detached_scope() {
-        inactive_case(true);
-    }
-    fn inactive_case(detached: bool) {
         let vsync = Vsync::new();
         let theme = ThemeData::light();
         let indicator = Theme::new(theme.clone(), LinearProgressIndicator::new());
-        let root = if detached {
-            VsyncScope::detached(TickerMode::new(indicator))
-        } else {
-            VsyncScope::new(vsync.clone(), TickerMode::new(indicator).enabled(false))
-        };
-        let mut laid = lay_out_animated(root, tight(WIDTH, HEIGHT), vsync.clone());
+        let mut laid = lay_out_animated(
+            VsyncScope::detached(TickerMode::new(indicator)),
+            tight(WIDTH, HEIGHT),
+            vsync.clone(),
+        );
         laid.set_motion_override(MotionOverride::Full);
         laid.pump_for(Duration::ZERO);
         let stopped = painted_bars(&laid, theme.color_scheme.primary);
@@ -385,10 +454,7 @@ pub fn initially_inactive_loading_stays_visible_without_a_percentage() {
             resumed,
             "binding or enabling the retained indicator restores motion"
         );
-        laid.pump_widget(VsyncScope::new(
-            vsync.clone(),
-            flui_sdk::widgets::SizedBox::shrink(),
-        ));
+        laid.pump_widget(VsyncScope::new(vsync.clone(), SizedBox::shrink()));
         assert!(vsync.is_empty());
     }
     crate::common::run_cases(&[
@@ -397,67 +463,61 @@ pub fn initially_inactive_loading_stays_visible_without_a_percentage() {
     ]);
 }
 
+/// A disabled ancestor ticker mode holds the indicator still whatever its own mode says, the
+/// motion policy and the ancestor's resumption each keep it still while the other holds, and a
+/// live pause replaces the moving painter at once. The window's frame registry is the one the
+/// indicator ticks with throughout: a registry swapped under the pause is not something a test
+/// of the window can make.
 pub fn nested_pause_and_policy_changes_retain_visible_loading() {
-    use flui_sdk::animation::MotionOverride;
-    use flui_sdk::widgets::{SizedBox, TickerMode};
-    let vsync = Vsync::new();
-    let theme = ThemeData::light();
-    let tree = |registry: &Vsync, enabled| {
-        VsyncScope::new(
-            registry.clone(),
-            TickerMode::new(TickerMode::new(Theme::new(
-                theme.clone(),
-                LinearProgressIndicator::new(),
-            )))
-            .enabled(enabled),
-        )
+    let tree = |enabled: bool| {
+        TickerMode::new(TickerMode::new(Theme::new(
+            ThemeData::light(),
+            LinearProgressIndicator::new(),
+        )))
+        .enabled(enabled)
     };
-    let mut laid = lay_out_animated(tree(&vsync, false), tight(WIDTH, HEIGHT), vsync.clone());
-    laid.set_motion_override(MotionOverride::Full);
-    laid.pump_for(Duration::ZERO);
-    let stopped = painted_bars(&laid, theme.color_scheme.primary);
+    let mut t = Tester::mount_in(tree(false), window());
+    t.platform().set_motion(MotionOverride::Full);
+    t.pump();
+    let stopped = bars(&mut t);
     assert!(
         !stopped.is_empty(),
         "enabled child cannot override a disabled ancestor"
     );
     assert_eq!(stopped, [(90.0, 150.0)]);
-    laid.pump_for(ms(500));
-    assert_eq!(painted_bars(&laid, theme.color_scheme.primary), stopped);
-    laid.set_motion_override(MotionOverride::Reduce);
-    laid.pump_for(Duration::ZERO);
-    laid.set_motion_override(MotionOverride::Reduce);
-    laid.pump_for(ms(350));
-    assert_eq!(painted_bars(&laid, theme.color_scheme.primary), stopped);
-    let next = Vsync::new();
-    laid.pump_widget(tree(&next, false));
-    laid.adopt_vsync(next.clone())
-        .expect("replacement registry remains admissible");
-    laid.pump_widget(tree(&next, true));
-    laid.pump_for(ms(350));
+    t.pump_for(ms(500));
+    assert_eq!(bars(&mut t), stopped);
+    t.platform().set_motion(MotionOverride::Reduce);
+    t.pump();
+    t.platform().set_motion(MotionOverride::Reduce);
+    t.pump_for(ms(350));
+    assert_eq!(bars(&mut t), stopped);
+    t.replace_root(tree(false));
+    t.replace_root(tree(true));
+    t.pump_for(ms(350));
     assert_eq!(
-        painted_bars(&laid, theme.color_scheme.primary),
+        bars(&mut t),
         stopped,
         "resuming the configured mode does not override Reduce"
     );
-    assert!(!next.has_running());
-    laid.set_motion_override(MotionOverride::Full);
-    laid.pump_for(Duration::ZERO);
-    let resumed = painted_bars(&laid, theme.color_scheme.primary);
-    laid.pump_for(ms(200));
-    assert_ne!(painted_bars(&laid, theme.color_scheme.primary), resumed);
-    laid.pump_widget(tree(&next, false));
+    assert!(!ticking(&mut t));
+    t.platform().set_motion(MotionOverride::Full);
+    t.pump();
+    let resumed = bars(&mut t);
+    t.pump_for(ms(200));
+    assert_ne!(bars(&mut t), resumed);
+    t.replace_root(tree(false));
     assert_eq!(
-        painted_bars(&laid, theme.color_scheme.primary),
+        bars(&mut t),
         stopped,
         "live pause replaces the animated painter immediately"
     );
-    laid.pump_widget(VsyncScope::new(next.clone(), SizedBox::shrink()));
-    assert!(!next.has_running());
-    assert!(!vsync.has_running());
+    t.replace_root(SizedBox::shrink());
+    assert!(!ticking(&mut t));
+    t.finish();
 }
 
 pub fn reduced_motion_determinate_switches_keep_their_meaning() {
-    use flui_sdk::animation::MotionOverride;
     fn ltr() {
         switch_case(TextDirection::Ltr);
     }
@@ -465,47 +525,29 @@ pub fn reduced_motion_determinate_switches_keep_their_meaning() {
         switch_case(TextDirection::Rtl);
     }
     fn switch_case(direction: TextDirection) {
-        let mut mounted = mount_in(direction, LinearProgressIndicator::new());
-        mounted.laid.set_motion_override(MotionOverride::Reduce);
-        mounted.laid.pump_for(Duration::ZERO);
-        let unknown = painted_bars(&mounted.laid, mounted.primary);
+        let mut t = mount_bar(direction, LinearProgressIndicator::new());
+        t.platform().set_motion(MotionOverride::Reduce);
+        t.pump();
+        let unknown = bars(&mut t);
         assert_eq!(unknown, [(90.0, 150.0)]);
-        mounted.laid.pump_widget(VsyncScope::new(
-            mounted.vsync.clone(),
-            Directionality::new(
-                direction,
-                Theme::new(
-                    ThemeData::light(),
-                    LinearProgressIndicator::new().value(Some(0.25)),
-                ),
-            ),
+        t.replace_root(view(
+            direction,
+            LinearProgressIndicator::new().value(Some(0.25)),
         ));
         let expected = if direction == TextDirection::Ltr {
             (0.0, 60.0)
         } else {
             (180.0, 240.0)
         };
-        assert_eq!(painted_bars(&mounted.laid, mounted.primary), [expected]);
-        assert!(mounted.vsync.is_empty());
-        mounted.laid.enable_semantics();
-        mounted.laid.tick();
-        let tree = mounted.laid.a11y_tree().expect("semantics enabled");
-        assert_eq!(
-            tree.find_by_label("Loading").expect("label").value(),
-            Some("25%")
-        );
-        mounted.laid.pump_widget(VsyncScope::new(
-            mounted.vsync.clone(),
-            Directionality::new(
-                direction,
-                Theme::new(ThemeData::light(), LinearProgressIndicator::new()),
-            ),
-        ));
-        mounted.laid.pump_for(ms(500));
-        assert_eq!(painted_bars(&mounted.laid, mounted.primary), unknown);
-        assert!(!mounted.vsync.has_running());
-        let tree = mounted.laid.a11y_tree().expect("semantics enabled");
-        assert_eq!(tree.find_by_label("Loading").expect("label").value(), None);
+        assert_eq!(bars(&mut t), [expected]);
+        assert!(!ticking(&mut t));
+        assert_eq!(announced(&mut t, "Loading").as_deref(), Some("25%"));
+        t.replace_root(view(direction, LinearProgressIndicator::new()));
+        t.pump_for(ms(500));
+        assert_eq!(bars(&mut t), unknown);
+        assert!(!ticking(&mut t));
+        assert_eq!(announced(&mut t, "Loading"), None);
+        t.finish();
     }
     crate::common::run_cases(&[("LTR", ltr), ("RTL", rtl)]);
 }

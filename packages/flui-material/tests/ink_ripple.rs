@@ -395,7 +395,7 @@ pub fn a_press_without_a_wave_shows_the_pressed_state_layer() {
     let states = WidgetStatesController::default();
     let mut t = mount(tinted(well().states_controller(states.clone())));
     states.update(WidgetState::Pressed, true);
-    t.pump_for(Duration::ZERO);
+    t.pump();
     t.pump_for(ms(16));
     t.pump_for(ms(16));
     assert!(waves(&mut t).is_empty(), "no contact, no wave");
