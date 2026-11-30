@@ -420,7 +420,6 @@ fn gesture_recognizer_uses_headless_virtual_time() {
             .container(true)
             .role(SemanticsRole::Group)
             .identifier("press")
-            .label("Press and hold")
             .child(
                 GestureDetector::new()
                     .on_long_press(move |_ctx| {

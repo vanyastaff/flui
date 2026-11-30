@@ -931,8 +931,8 @@ a second place to be wrong.
 **Rule.** `SemanticsOwner::audit_unnamed` and `audit_target_size` walk the nodes an agent reads
 (the agent filter, past a scroll view's edge included) and answer the protocol's `AuditFinding`s
 with each element's `ElementRef`. An element is interactive when it advertises `invoke`,
-`toggle`, `set_value`, `select`, `expand`, `collapse` or `show_context_menu` (a long press, which
-Flutter's tap-target guidelines count too); `unnamed` reports one whose wire name is
+`toggle`, `set_value`, `select`, `expand` or `collapse`, not `show_context_menu`, which a
+`SelectionArea` offers on its text (`a_context_menu_region_is_no_target`); `unnamed` reports one whose wire name is
 empty. `target_size` judges an element's bounds inside the window and every clip that does not
 scroll, against a `MinimumTarget` the caller passes. A scrollable is a node that clips its
 children (`clips_children`) and publishes a scroll position or extent along an axis (`scroll_x`,
