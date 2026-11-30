@@ -5,7 +5,7 @@
 //! 1. a walk memoizes EVERY level — re-querying the root or the child
 //!    costs zero recomputation, and the extent is part of the key;
 //! 2. `mark_needs_layout` clears the caches along the walk and the
-//!    next query recomputes;
+//!    next query recomputes; a reassemble clears every level;
 //! 3. THE control pair: with no cached intrinsics a leaf invalidation
 //!    stops at a relayout boundary; with cached intrinsics it
 //!    escalates past the boundary to the ancestor that consumed them;
@@ -256,6 +256,34 @@ pub(crate) fn intrinsic_walk_memoizes_every_level() {
 // ============================================================================
 // 2. Invalidation clears the chain
 // ============================================================================
+
+/// A hot reload can change the code a memoized answer came from, so the reassemble that follows
+/// it discards the cache at every level: the root's, the forwarding box's and the leaf's.
+pub(crate) fn a_reassemble_forgets_a_memoized_intrinsic() {
+    let mut f = fixture();
+
+    f.owner
+        .box_intrinsic_dimension(f.root, IntrinsicDimension::MinWidth, 100.0)
+        .expect("intrinsic query");
+    assert_eq!(
+        f.intrinsic_runs.load(Ordering::Relaxed),
+        1,
+        "precondition: the walk computed the leaf once and memoized every level"
+    );
+
+    f.owner.reassemble();
+
+    let v = f
+        .owner
+        .box_intrinsic_dimension(f.root, IntrinsicDimension::MinWidth, 100.0)
+        .expect("intrinsic query after the reassemble");
+    assert_eq!(v, 40.0);
+    assert_eq!(
+        f.intrinsic_runs.load(Ordering::Relaxed),
+        2,
+        "no level answered from the cache it held before the reassemble"
+    );
+}
 
 // ============================================================================
 // 3. Control pair: boundary stops the walk ⇔ cached intrinsics escalate

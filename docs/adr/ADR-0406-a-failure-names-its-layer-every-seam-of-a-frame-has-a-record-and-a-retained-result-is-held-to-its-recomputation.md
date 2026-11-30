@@ -254,13 +254,12 @@ discard what it kept.
 
 `recompute` sees a retained result only if the reassemble discards it: one the reassemble keeps
 is equal in both captures. So the rows below are a list of what the reassemble must discard, and
-each is held by a planted case. One of them does not hold at `af8d59a`:
-`PipelineOwner::reassemble` sets the layout flag on every node without the walk that clears a
-node's layout cache (`crates/flui-rendering/src/pipeline/scheduler.rs:302` is that walk's only
-call of `clear_layout_cache`), so a memoized intrinsic, dry layout or baseline outlives a hot
-reload. Flutter's `reassemble` goes through `markNeedsLayout`
-(`rendering/object.dart:2033`), which clears the box's cache (`rendering/box.dart:2861`). That is
-a defect of hot reload, and its fix comes before the verb.
+each is held by a planted case. The layout cache is among them: `PipelineOwner::reassemble` sets
+the layout flag on every node directly, not through the invalidation walk that clears a node's
+layout cache on its way up, so it clears each node's cache itself, and a memoized intrinsic, dry
+layout or baseline does not outlive a hot reload. Flutter's `reassemble` goes through
+`markNeedsLayout` (`rendering/object.dart:2033`), which clears the box's cache
+(`rendering/box.dart:2861`).
 
 At a window mounted with the renderer the engine is recomputed with the tree: the second
 capture's `Pixels` are the scene drawn whole by a renderer that kept nothing (§5).
