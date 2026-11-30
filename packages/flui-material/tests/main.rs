@@ -43,10 +43,6 @@ mod dialog;
 #[path = "divider.rs"]
 mod divider;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "drawer.rs"]
 mod drawer;
 
