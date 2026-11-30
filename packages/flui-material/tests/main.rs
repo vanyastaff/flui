@@ -122,10 +122,6 @@ fn gesture_alternatives() {
     ]);
 }
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "icon_button.rs"]
 mod icon_button;
 
