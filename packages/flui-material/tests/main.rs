@@ -174,6 +174,9 @@ mod material;
 #[path = "material_app.rs"]
 mod material_app;
 
+#[path = "named_by_semantics.rs"]
+mod named_by_semantics;
+
 #[path = "navigation_bar.rs"]
 mod navigation_bar;
 
@@ -506,6 +509,14 @@ fn selection_control_contracts() {
         (
             "checkbox::toggles and chips are one node with their state",
             checkbox::toggles_and_chips_are_one_node_with_their_state,
+        ),
+        (
+            "named_by_semantics::a label around a toggle names the toggles own node",
+            named_by_semantics::a_label_around_a_toggle_names_the_toggles_own_node,
+        ),
+        (
+            "named_by_semantics::a label around a container control is a node above it",
+            named_by_semantics::a_label_around_a_container_control_is_a_node_above_it,
         ),
         (
             "radio::a mounted radio announces as a radio button",
