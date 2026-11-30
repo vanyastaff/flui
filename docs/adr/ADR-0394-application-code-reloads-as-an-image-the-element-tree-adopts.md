@@ -1,11 +1,13 @@
 # ADR-0394: Application code reloads as an image the element tree adopts
 
-- **Status:** Proposed (2026-11-23)
+- **Status:** Accepted (2026-11-30)
 - **Date:** 2026-11-23
+- **Supersedes:** [ADR-0311](ADR-0311-development-reload-is-a-hook-the-application-installs.md)
+  §7's exit only: the dlopen path goes when images load, not when a code patcher arrives (§7)
 - **Related:** [ADR-0393](ADR-0393-a-development-reload-applies-one-of-three-tiers-chosen-from-the-shape-of-the-edit.md)
   (the tiers, the version a hook reports and what a restart does);
   [ADR-0311](ADR-0311-development-reload-is-a-hook-the-application-installs.md) (the hook, and §7's
-  exit of the dlopen worker path, which this record would be);
+  exit of the dlopen worker path, which this record is);
   [ADR-0096](ADR-0096-dev-build-dynamic-linking.md) (the development dylib an image links);
   [ADR-0326](ADR-0326-one-entry-starts-an-application-on-every-platform.md) (the entry, which
   gains a second export in a development build);
@@ -66,7 +68,7 @@ How does a one-crate application load new code into a running process and keep i
 
 ## Decision
 
-Proposed option: 3.
+Chosen option: 3.
 
 §1. **The application's code is an image, started by a launcher the tool writes.**
 
@@ -102,8 +104,10 @@ Proposed option: 3.
   §4), where `DevReloadHook::run_entry` runs the entry of the image now loaded. It does not run
   on a reassemble.
 - The hook reports `Loaded(version)` once the image named by a new manifest is mapped. An image
-  the loader cannot map is reported to the tool, which applies a process restart, and the hook
-  reports `Unchanged`.
+  the loader cannot map is logged and tried again after a second, and the hook reports
+  `Unchanged`. A tool that watches the application's outcomes (an agent or the build overlay)
+  hears none for its version and applies a process restart; one that watches none reports the
+  reload as applied.
 
 §2. **The tree adopts its elements into the image of its version.** One primitive in
 `flui_view::reload`, compiled only under `cfg(flui_dev_reload)`, which the tool passes to every
@@ -259,7 +263,8 @@ its interior differently.
 element arrives with, then moves the allocation with `Box<dyn Any>::downcast`. What could break
 memory is the premise the guards above hold, that an allocation of an earlier image is an `E` of
 this one, and that premise lives across two images `dlopen` mapped. Miri runs one image and maps
-none, so it checks only std's downcast here; the two-image suite is what reaches it.
+none, so it checks only std's downcast here; the two-image suite of "Confirmation" is what reaches
+it.
 
 §4. **What keeps running the code that made it, and how the report names it.**
 
@@ -328,7 +333,7 @@ Simulator deletes them. The scene plugin stays.
 ### Confirmation
 
 Each decision and what holds it. "Two images" is a fixture crate built twice, the way
-`reload_lifecycle` builds its fixture today, in `flui-hot-reload`'s suite.
+`reload_lifecycle` builds its fixture, in `flui-hot-reload`'s suite.
 
 | Decision | Held by |
 |---|---|
@@ -339,7 +344,7 @@ Each decision and what holds it. "Two images" is a fixture crate built twice, th
 | §1 the image is a `cdylib` of the reloadable crates that takes every other crate from the dylib | `flui-cli`: `the_image_exports_its_entry_and_imports_what_the_dylib_holds` |
 | §1 `flui run` stages each image and names it in the manifest with the version its edit was placed at | `flui-cli`: `each_edit_stages_an_image_the_manifest_names_with_its_version`, `only_a_file_outside_the_library_sources_is_a_dependency_change`, `a_file_the_image_read_is_a_read_change`, `a_clients_restart_restarts_in_the_process` |
 | §1 an image runs in a process started on the dylib it was built against | `flui-cli`: `a_failed_dylib_build_is_built_again_by_the_next_edit`, `an_image_against_a_dylib_the_process_did_not_start_with_replaces_it` |
-| §1 an image that cannot be mapped | `flui-hot-reload`: `an_unmappable_image_is_reported_and_nothing_reloads` |
+| §1 an image that cannot be mapped | `flui-hot-reload`: `each_manifest_maps_an_image_whose_code_its_build_owner_tells_apart` (a manifest that names a missing file reports `Unchanged` and keeps the version loaded); `flui-cli`: `a_build_without_an_outcome_restarts_the_process` |
 | §2 `adopt` | `flui-view`: `an_adopted_element_keeps_its_state_and_its_allocation`, `an_element_of_another_type_is_handed_back` |
 | §2 the reassemble adopts by type, within one image | `flui-view`: `a_reassemble_adopts_each_element_behind_by_its_type` |
 | §2 the loop lends the reassemble the code of its version | `flui-app`: `a_reassemble_asks_the_hook_for_the_code_of_its_version` |
@@ -384,7 +389,7 @@ loaders, export names that contain `::` on Windows, the iOS Simulator.
 - Bad, because a patch reaches only the calls a hook wraps, and patch addresses must be mapped
   back to the first build's.
 
-### 3. An image the tree adopts (proposed)
+### 3. An image the tree adopts (chosen)
 
 - Good, because it is built from parts the repository already has: the loader, content-addressed
   staging, images that stay mapped, the reload hook, and an entry the attribute writes.
@@ -402,12 +407,22 @@ loaders, export names that contain `::` on Windows, the iOS Simulator.
 
 ## More information
 
-- The record is accepted when the dylib of ADR-0096 exists, the tests above pass on Linux, and a
-  time-boxed Linux run of option 2 has been compared with it on four questions, each with the
-  answer that blocks acceptance: `State` survives a body edit (it must); a `State` that holds an
-  async runtime's handle still spawns after a body edit (it must); the part of `flui run` each
-  needs (the image's must not need a tool the project does not build); Windows is reachable
-  without an upstream release (it must be).
+- Accepted after a time-boxed Linux run of option 2 (`dioxus-cli` and `subsecond` 0.7.10, rustc
+  1.100.0) beside this record's build of a `flui create` counter, on the four questions whose
+  answers could block it. The runs were by hand except where a test is named:
+  - `State` survives a body edit: both. The image keeps it through the reassemble
+    (`an_edited_counter_keeps_its_count_across_two_images`). Subsecond applies an edit only to a
+    function a `HotFn` enters, so FLUI would route every build and callback through one, and an
+    edited helper whose callers are all unchanged still runs old code.
+  - A `State` that holds an async runtime's handle still spawns after a body edit: both, and the
+    spawned task runs the new code. An edit inside an `async` block is a shape edit here (§3) and
+    restarts (`an_edit_is_placed_by_its_shape`'s async rows).
+  - What `flui run` needs: the image needs `cargo` and `rustc`; Subsecond needs `dx` as its build
+    driver and linker, whose patching lives only in that binary, at the `subsecond` crate's
+    version.
+  - Windows without an upstream release: the image's loader is the repository's to write.
+    `dioxus-cli` 0.7.10 still writes the Windows x64 stub through RAX (`src/build/patch.rs`
+    lines 1015-1025 of the published crate, read, not run), as the pinned source above does.
 - Weighed inside option 3, where new code gets its way in. Running the entry again on every
   reload gives each image a typed root; it repeats whatever the entry does before `run` (a
   second log subscriber, a second runtime, a second bind) on every
