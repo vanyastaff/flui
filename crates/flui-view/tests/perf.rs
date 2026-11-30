@@ -4,9 +4,10 @@
 //! The tree is the view layer's own shape with nothing of a catalog in it: a
 //! column of rows, each row a stateful element over one leaf whose render
 //! object a rebuild leaves alone, so a frame's layout and paint stay out of
-//! what a scenario's change costs. A frame is a [`Tester`] pump of a window
-//! with no agent ([`Tester::mount_unobserved`]), which is what an application
-//! runs, without text or a catalog widget.
+//! what a scenario's change costs. A frame is one a [`Tester`] presents for a
+//! window with no agent ([`Tester::mount_unobserved`]), after a pump or a
+//! replacement of its root: what an application runs, without text or a
+//! catalog widget.
 //!
 //! Each `perf_scaling_` scenario makes the same change, frame after frame, on
 //! a tree of 500 rows and on one of 5 000, and holds both windows with
@@ -30,11 +31,9 @@
 
 use std::rc::Rc;
 
-use flui_foundation::TextDirection;
-use flui_objects::{FlexDirection, RenderFlex, RenderSizedBox};
+use flui_objects::{RenderFlex, RenderSizedBox};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::protocol::BoxProtocol;
-use flui_rendering::traits::TextBaseline;
 use flui_testing::FrameReport;
 use flui_testing::heap::CountingAllocator;
 use flui_testing::perf::{Baselines, Cost, Held};
@@ -82,7 +81,7 @@ const SCALING_FRAMES: u32 = 8;
 /// The rows of the inherited scenario that depend on the provider above them.
 const DEPENDENTS: usize = 10;
 
-type Scenario = Tester<Headless<Unobserved>>;
+type UnobservedTester = Tester<Headless<Unobserved>>;
 
 /// Stacks its children top to bottom.
 #[derive(Clone)]
@@ -95,13 +94,7 @@ impl RenderView for Column {
     type RenderObject = RenderFlex;
 
     fn create_render_object(&self, _ctx: &RenderObjectContext<'_>) -> Self::RenderObject {
-        let mut flex = RenderFlex::new();
-        let _: RenderUpdateImpact = flex.update_directions(
-            FlexDirection::Vertical,
-            TextDirection::Ltr,
-            TextBaseline::Alphabetic,
-        );
-        flex
+        RenderFlex::column()
     }
 
     fn update_render_object(
@@ -241,31 +234,31 @@ impl View for Shade {
 /// rebuild hands the provider the same child view, so the subtree below it
 /// is kept as it is and only the rows that depend on the shade rebuild.
 #[derive(Clone, StatefulView)]
-struct Shaded {
+struct ShadeHost {
     value: SharedSignal<u32>,
     child: BoxedView,
 }
 
-struct ShadedState {
+struct ShadeHostState {
     value: SharedSignal<u32>,
 }
 
-impl StatefulView for Shaded {
-    type State = ShadedState;
+impl StatefulView for ShadeHost {
+    type State = ShadeHostState;
 
     fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
-        ShadedState {
+        ShadeHostState {
             value: self.value.clone(),
         }
     }
 }
 
-impl ViewState<Shaded> for ShadedState {
+impl ViewState<ShadeHost> for ShadeHostState {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
         self.value.bind(ctx);
     }
 
-    fn build(&self, view: &Shaded, ctx: &dyn BuildContext) -> impl IntoView {
+    fn build(&self, view: &ShadeHost, ctx: &dyn BuildContext) -> impl IntoView {
         Shade {
             value: self.value.get(ctx),
             child: view.child.clone(),
@@ -283,15 +276,20 @@ fn rows(rows: usize, changed: Option<&SharedSignal<u32>>) -> Column {
                 }
                 .boxed()
             })
-            .collect(),
+            .collect::<Vec<BoxedView>>(),
     }
 }
 
-/// A [`Shaded`] column of `rows` rows, [`DEPENDENTS`] of them spread through
-/// it depending on the shade.
-fn shaded_rows(rows: usize, shade: &SharedSignal<u32>) -> Shaded {
+/// A [`ShadeHost`] column of `rows` rows, [`DEPENDENTS`] of them spread through
+/// it depending on the shade. `rows` is a multiple of [`DEPENDENTS`], as both
+/// of [`SCALING_ROWS`] are, so exactly that many depend.
+fn shaded_rows(rows: usize, shade: &SharedSignal<u32>) -> ShadeHost {
+    assert!(
+        rows.is_multiple_of(DEPENDENTS) && rows > 0,
+        "BUG: {rows} rows hold no whole spacing of {DEPENDENTS} dependents"
+    );
     let spacing = rows / DEPENDENTS;
-    Shaded {
+    ShadeHost {
         value: shade.clone(),
         child: Column {
             children: (0..rows)
@@ -302,7 +300,7 @@ fn shaded_rows(rows: usize, shade: &SharedSignal<u32>) -> Shaded {
                         Row { value: None }.boxed()
                     }
                 })
-                .collect(),
+                .collect::<Vec<BoxedView>>(),
         }
         .boxed(),
     }
@@ -311,7 +309,7 @@ fn shaded_rows(rows: usize, shade: &SharedSignal<u32>) -> Shaded {
 /// Writes [`SCALING_FRAMES`] values to `signal`, one per frame, after two warm
 /// frames, and returns what the measured frames cost and what the last one
 /// did.
-fn change_cost(t: &mut Scenario, signal: &SharedSignal<u32>) -> (FrameReport, Cost) {
+fn change_cost(t: &mut UnobservedTester, signal: &SharedSignal<u32>) -> (FrameReport, Cost) {
     for value in 1..=2 {
         signal.set(value);
         t.pump();
@@ -390,6 +388,11 @@ fn perf_scaling_an_inherited_change_rebuilds_only_its_dependents() {
         work.build.elements_built,
         2 + 2 * DEPENDENTS,
         "the shade's host, the provider, and each dependent row and its leaf"
+    );
+    assert_eq!(
+        work.build.builds_run,
+        2 + 2 * DEPENDENTS,
+        "each of them, once"
     );
     assert_eq!(
         work.pipeline.nodes_laid_out, 0,

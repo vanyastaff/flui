@@ -807,7 +807,8 @@ difference across it; see `crates/flui-rendering/ARCHITECTURE.md`, "Phase
 counters"). After `Tester::pump(dt)` drives a frame of the UI runtime,
 `Frame::report` pairs that difference with `BuildOwner::last_frame_build_report()`
 (distinct elements rebuilt and builds run) and the cost of the frame's scene
-patch; the perf scenarios below still count with the deprecated
+patch. `crates/flui-view/tests/perf.rs` reads its frames that way; the scenarios
+of `crates/flui-widgets/tests/perf.rs` still count with the deprecated
 `LaidOut::pump_report`, which counts a frame alike
 (`measure_unobserved_matches_pump_report`).
 
