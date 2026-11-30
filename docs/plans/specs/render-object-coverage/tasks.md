@@ -79,7 +79,7 @@
 | RC3 | `MaxPaintRect`, `RenderSliverClip<S>`, `SliverClipRect`, `SliverClipRRect` | R3 | `flui-objects`, `flui-widgets` | RC43, RC2 | | not started |
 | RC4 | `RenderDecoratedSliver`, `DecoratedSliver` | R4 | `flui-objects`, `flui-widgets` | RC3 | | not started |
 | RC5 | `BlockSemantics`, `SliverVisibility` | R9 | `flui-widgets`, `flui-material` docs | — | | not started |
-| RC6 | `RenderOverflowBar`, `OverflowBar` | R9 | `flui-objects`, `flui-widgets` | RC0 | | not started |
+| RC6 | `RenderOverflowBar`, `OverflowBar` | R9 | `flui-objects`, `flui-widgets` | RC0 | | in review |
 | RC7 | `RenderImage` colour, blend mode and opacity | R10 | `flui-objects`, `flui-widgets` | RC0 | | not started |
 | RC8 | The walk takes its extent source; `RenderSliverVariedExtentList` with authored extents, `SliverVariedExtentList`, the `ListView` constructor | R5 | `flui-objects`, `flui-view`, `flui-widgets` | RC0, RC42, RC43 | | not started |
 | RC9 | `RenderTreeSliver` with the reveal map and roster snapshots, `TreeSliver` and its roster | R6 | `flui-objects`, `flui-view`, `flui-widgets` | RC8, RC43, RC42 | | not started |
@@ -354,12 +354,16 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
 - **What:** W6, `RenderOverflowBar` and `OverflowBar`.
 - **Owns:** `crates/flui-objects/src/layout/overflow_bar.rs` (new),
   `crates/flui-objects/tests/harness/overflow_bar.rs` (new),
-  `crates/flui-widgets/src/layout/overflow_bar.rs` (new) and its test module.
+  `crates/flui-widgets/src/layout/overflow_bar.rs` (new) and its test module
+  `crates/flui-widgets/tests/overflow_bar.rs` (new); W6's sentence on the child constraints
+  in design-parity.md, which said they were unconstrained in width.
 - **Tests:** `harness_overflow_bar_wraps_to_a_column_when_its_row_does_not_fit`,
   `harness_overflow_bar_intrinsics_match_its_layout`,
   `harness_overflow_bar_orders_its_column_by_direction`,
   `harness_overflow_bar_mirrors_its_row_in_rtl`,
-  `an_expanded_child_of_an_overflow_bar_is_refused`.
+  `an_expanded_child_of_an_overflow_bar_is_refused`,
+  `an_overflow_bar_lays_its_row_out_in_the_ambient_direction`,
+  `an_overflow_bar_hands_its_settings_to_its_layout`.
 - **Checks:** clippy and nextest for `flui-objects` and `flui-widgets`.
 - **Depends:** RC0 **Size:** S
 
@@ -1151,3 +1155,28 @@ reads a correcting geometry past its correction (the viewport returns it at once
 the main-axis group and the padding answer a fresh correction), and the next pass lays the
 sliver out again, so no row can see the guard; the correction row holds that the correction
 reaches the viewport. Typos was not run.
+
+### RC6
+
+`cargo test --locked -p flui-objects`: 10 unit, 42 harness, 19 and 2 doc tests passed.
+`cargo test --locked --no-fail-fast -p flui-widgets`: passed, the three `overflow_bar` tests
+among them. `cargo test --locked --release -p flui-widgets --test widgets_it
+an_expanded_child_of_an_overflow_bar_is_refused`: 1 passed, so the refusal holds in the release
+profile (#188272). `cargo clippy --locked -p flui-objects -p flui-widgets --all-targets -- -D
+warnings` (one crate at a time) and `cargo fmt --all --check`: clean. The rows are the four of
+`family_overflow_bar` and the three tests of `crates/flui-widgets/tests/overflow_bar.rs` listed
+under RC6's Tests. Flutter 3.50.1's `_RenderOverflowBar` was read for the behaviour; the bar
+keeps its loosened child constraints and its centring of row children, and departs where
+`crates/flui-objects/ARCHITECTURE.md` ("An overflow bar decides its form once…") says. The
+right-to-left case of PR #82380 (a bar held wider than its row) is a case of
+`harness_overflow_bar_mirrors_its_row_in_rtl`. cargo-gamma was not available, so 28 mutations of
+the render object and 9 of the widget and its update path were applied by hand, one at a time,
+and the rows run; the render object's parent data was also switched to `FlexParentData` to see
+the refusal test fail. Every mutant was caught but three. A clamp of the row's free width at
+zero changed nothing past the tolerance a fitting row may exceed the bar by, and was removed.
+The other two are equivalent: a `SpaceBetween` row of one child without its guard computes a
+gap after the last child that nothing reads, and `create_render_object` handed a fixed
+direction is reconfigured by the element's first build before the first layout
+(`Directionality::of_render_object`). The hit test's reverse order was not mutated: neither
+form overlaps two children, so the order finds the same child. Typos was not run. Pull request:
+not opened.

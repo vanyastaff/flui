@@ -272,8 +272,9 @@ rounding, so moving it would change where its child is hit. W4, W5 and W11 add f
   `maintain_animation`, `maintain_size`, `maintain_semantics`, `maintain_interactivity`).
   Flutter has a private render object for it; FLUI has every part as a sliver proxy already.
 - **`RenderOverflowBar`** *(proposed, `layout/overflow_bar.rs`)*, `Arity = Variable`,
-  `ParentData = BoxParentData` (what `RenderWrap` uses). Children are laid out unconstrained in
-  width; if their widths plus spacing fit the maximum width they form a row aligned by the
+  `ParentData = BoxParentData` (what `RenderWrap` uses). Children are laid out under the bar's
+  constraints loosened, as Flutter's are, so no child is wider than the bar may be; if their
+  widths plus spacing fit the maximum width they form a row aligned by the
   main-axis alignment, otherwise a column with `overflow_spacing`, `overflow_alignment` and a
   vertical direction. Intrinsics follow the same branch (the row's when it fits at that width),
   and the dry layout is the layout without placement. No baseline. Widget `OverflowBar`.
