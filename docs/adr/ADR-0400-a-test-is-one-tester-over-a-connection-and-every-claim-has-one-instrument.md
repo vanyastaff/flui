@@ -390,16 +390,18 @@ impl<S> TestPlatform<'_, S> {                  // each a step; none runs a frame
 ```
 
 A typed read selects render objects by `TypeId` (`downcast_ref::<R>`; the bound is `Any`, since
-`RenderObject` is generic over its protocol and a box and a sliver are read alike) at or under
-the element a `Find` names, requires exactly one, and copies an owned value out inside the
-pipeline's closure-scoped access; no borrow of a render object leaves the frame. `Frame::read`
-replaces `LaidOut`'s one-off probes (`opacity_paint_alpha`, `clip_rrect_border_radius`,
-`fitted_box_transform`, `image_paint_rect`, …) and the name-based `find_by_render_type`; its
-counterpart is `tester.renderObject<T>` (`controller.dart:987`). No `Tester` exists before its
-first presented frame, so a read before a frame cannot be written. A test that needs a loose or
-tight constraint mounts a visible `fixture::Constrain` view; the harness wraps nothing around the
-root that the test did not write but the slot `replace_root` writes, which lays out, paints and
-publishes nothing.
+`RenderObject` is generic over its protocol and a box and a sliver are read alike) and copies an
+owned value out inside the pipeline's closure-scoped access; no borrow of a render object leaves
+the frame. A read at an element (`geometry`, `read`, `draw_commands`) selects at or under the
+element a `Find` names and requires exactly one; `only` reads the whole frame and requires
+exactly one; `render_all` and `read_all` read the whole frame and list every match in tree order,
+`read_all` with a value copied out of each. `Frame::read` replaces `LaidOut`'s one-off probes
+(`opacity_paint_alpha`, `clip_rrect_border_radius`, `fitted_box_transform`, `image_paint_rect`,
+…) and the name-based `find_by_render_type`; its counterpart is `tester.renderObject<T>`
+(`controller.dart:987`). No `Tester` exists before its first presented frame, so a read before a
+frame cannot be written. A test that needs a loose or tight constraint mounts a visible
+`fixture::Constrain` view; the harness wraps nothing around the root that the test did not write
+but the slot `replace_root` writes, which lays out, paints and publishes nothing.
 
 A read is one owner turn with no frame (`UiRuntime::drain_owner_inbox`): it applies commands
 queued since the last turn and presents nothing. Geometry read through one `Frame` is that of one
@@ -434,10 +436,11 @@ connection, and the window's input lease keeps what it leaves held (a key, a con
 position) for the next step. On `Unobserved` nothing resolves a locator, so a sequence there aims
 at points taken from a typed read (`Frame::read_all` tells the render objects of one type apart by
 a value read off each, as a label picks one paragraph of many), and the host delivers the
-`HostInput` rows it is lowered into on its virtual clock, then runs an owner turn. No lease holds input there, so each sequence starts
-with nothing held: one that ends holding a key, a button or a contact is refused before any of it
-plays, as is one whose pointer goes down before a move of its own, each with the error object the
-agent answers a refusal with (`invalid_argument`). A cost scenario therefore drives input, pumps
+`HostInput` rows it is lowered into on its virtual clock, then runs an owner turn. No lease holds
+input there, so each sequence starts with nothing held: one that ends holding a key, a button or a
+contact is refused before any of it plays, as is one whose pointer goes down before a move of its
+own, each with the error object the agent answers a refusal with (`invalid_argument`). A cost
+scenario therefore drives input, pumps
 and settles with the one vocabulary and no agent in the measured state.
 
 ### §5. Every claim has one instrument
