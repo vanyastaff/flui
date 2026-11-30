@@ -71,19 +71,26 @@ fn a_hidden_sliver_takes_no_extent_and_no_hits() {
 }
 
 /// Hidden with `maintain_size`, a sliver keeps its extent: the next sliver
-/// stays where it was. Its semantics are not published.
+/// stays where it was. Its semantics are published only while it is shown.
 #[test]
 fn a_hidden_sliver_that_maintains_size_keeps_its_extent() {
-    let presses = Rc::new(Cell::new(0));
-    let mut t = Tester::mount(scroll_view(&presses, |s| {
-        s.visible(false)
-            .maintain_state(true)
-            .maintain_animation(true)
-            .maintain_size(true)
-    }));
-    assert_eq!(t.rect(&find::text("After")).y, HIDDEN_EXTENT);
-    t.expect(&find::button("Hidden"), matcher::gone());
-    t.finish();
+    for visible in [false, true] {
+        let presses = Rc::new(Cell::new(0));
+        let mut t = Tester::mount(scroll_view(&presses, |s| {
+            s.visible(visible)
+                .maintain_state(true)
+                .maintain_animation(true)
+                .maintain_size(true)
+        }));
+        assert_eq!(t.rect(&find::text("After")).y, HIDDEN_EXTENT);
+        let published = if visible {
+            matcher::exists()
+        } else {
+            matcher::gone()
+        };
+        t.expect(&find::button("Hidden"), published);
+        t.finish();
+    }
 }
 
 /// Hidden with `maintain_semantics`, a sliver is still published, where it is
