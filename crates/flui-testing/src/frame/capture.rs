@@ -8,6 +8,9 @@
 //! alike, and when two captures differ, [`FrameCapture::divergence`] names the first seam that
 //! does while everything it was computed from does not: the layer the difference was made in.
 //!
+//! A draw command prints as its `Debug`, which one build fixes, so two captures are compared
+//! when one build took both.
+//!
 //! ```
 //! use flui_testing::frame::Seam;
 //! use flui_testing::scenario::Tester;
@@ -28,7 +31,7 @@
 
 use std::fmt;
 
-use flui_foundation::geometry::{DevicePixelRatio, Size};
+use flui_foundation::geometry::{DevicePixelRatio, Size, WindowMetrics};
 use flui_foundation::testing::record::Record;
 use flui_layer::SceneVersion;
 use flui_platform::PlatformWindow as _;
@@ -304,7 +307,7 @@ where
         let window = host.window().state();
         capture.header = CaptureHeader {
             size: window.content_size.get(),
-            scale: window.metrics.map(|metrics| metrics.scale()),
+            scale: window.metrics.map(WindowMetrics::scale),
             frame: host.sink().submits(),
         };
         let mut hold = |seam: Seam, record: String| {
@@ -335,5 +338,173 @@ where
             hold(Seam::Scene, scene_record(version));
         }
         capture
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CaptureHeader, Divergence, FrameCapture, Seam};
+    use flui_foundation::geometry::{DevicePixelRatio, Size};
+
+    /// A capture holding `records`, on an 800 by 600 window at scale 1.
+    fn capture(records: &[(Seam, &str)]) -> FrameCapture {
+        FrameCapture {
+            header: CaptureHeader {
+                size: Size::new(800.0, 600.0),
+                scale: Some(DevicePixelRatio::ONE),
+                frame: 2,
+            },
+            seams: records.iter().map(|(seam, _)| *seam).collect::<Vec<Seam>>(),
+            records: records
+                .iter()
+                .map(|(_, record)| (*record).to_owned())
+                .collect::<Vec<String>>(),
+        }
+    }
+
+    fn blamed(ours: &FrameCapture, theirs: &FrameCapture) -> Vec<Seam> {
+        let parted = ours.divergence(theirs).expect("one window");
+        parted
+            .blamed
+            .into_iter()
+            .map(|parted| parted.seam)
+            .collect::<Vec<Seam>>()
+    }
+
+    /// A seam is blamed when its record differs and nothing it reads does; a seam that only
+    /// one capture holds is listed and not compared, and a reader of it is held to what that
+    /// seam reads.
+    ///
+    /// Fails if a difference computed from another seam's is blamed beside it, if a seam is
+    /// blamed across a seam one capture lacks, or if an absent seam is compared as empty.
+    #[test]
+    fn a_seam_is_blamed_when_nothing_it_reads_differs() {
+        let ours = capture(&[
+            (Seam::Build, "a\n"),
+            (Seam::Configuration, "b\n"),
+            (Seam::Layout, "c\n"),
+            (Seam::Paint, "d\n"),
+            (Seam::Scene, "e\n"),
+            (Seam::Pixels, "f\n"),
+        ]);
+        assert_eq!(blamed(&ours, &ours), []);
+
+        // Layout parts, and with it the paint, the scene and the pixels computed from it.
+        let theirs = capture(&[
+            (Seam::Build, "a\n"),
+            (Seam::Configuration, "b\n"),
+            (Seam::Layout, "C\n"),
+            (Seam::Paint, "D\n"),
+            (Seam::Scene, "E\n"),
+            (Seam::Pixels, "F\n"),
+        ]);
+        assert_eq!(blamed(&ours, &theirs), [Seam::Layout]);
+        assert_eq!(
+            ours.divergence(&theirs).map(|parted| parted.absent),
+            Ok(Vec::new()),
+            "both hold the same seams; the raster seam neither holds is absent from neither"
+        );
+
+        // Two seams that read nothing of each other part on their own.
+        let theirs = capture(&[
+            (Seam::Build, "a\n"),
+            (Seam::Configuration, "b\n"),
+            (Seam::Layout, "c\n"),
+            (Seam::Paint, "D\n"),
+            (Seam::Scene, "E\n"),
+            (Seam::Semantics, "s\n"),
+        ]);
+        let parted = ours.divergence(&theirs).expect("one window");
+        assert_eq!(
+            parted
+                .blamed
+                .iter()
+                .map(|parted| parted.seam)
+                .collect::<Vec<Seam>>(),
+            [Seam::Paint]
+        );
+        assert_eq!(parted.absent, [Seam::Semantics, Seam::Pixels]);
+
+        // The pixels differ and the raster seam between them and the scene is held by neither:
+        // the scene they were drawn from differs, so the pixels are not where the frames part.
+        let theirs = capture(&[
+            (Seam::Build, "a\n"),
+            (Seam::Configuration, "b\n"),
+            (Seam::Layout, "c\n"),
+            (Seam::Paint, "d\n"),
+            (Seam::Scene, "E\n"),
+            (Seam::Pixels, "F\n"),
+        ]);
+        assert_eq!(blamed(&ours, &theirs), [Seam::Scene]);
+        // With the scene equal, they are.
+        let theirs = capture(&[
+            (Seam::Build, "a\n"),
+            (Seam::Configuration, "b\n"),
+            (Seam::Layout, "c\n"),
+            (Seam::Paint, "d\n"),
+            (Seam::Scene, "e\n"),
+            (Seam::Pixels, "F\n"),
+        ]);
+        assert_eq!(blamed(&ours, &theirs), [Seam::Pixels]);
+    }
+
+    /// A divergence quotes the first line that differs, from 1, in each capture, and a line
+    /// past the end of the shorter record as empty.
+    ///
+    /// Fails if the line is counted from 0, if a later difference is quoted, or if a record
+    /// that only grew is reported equal.
+    #[test]
+    fn a_divergence_quotes_the_first_line_that_differs() {
+        let ours = capture(&[(Seam::Build, "Root\n  Padding\n  Text\n")]);
+        let theirs = capture(&[(Seam::Build, "Root\n  Center\n  Image\n")]);
+        let parted = ours.divergence(&theirs).expect("one window");
+        assert_eq!(
+            parted.blamed,
+            [Divergence {
+                seam: Seam::Build,
+                line: 2,
+                ours: "  Padding".to_owned(),
+                theirs: "  Center".to_owned(),
+            }]
+        );
+        assert_eq!(
+            parted.blamed[0].to_string(),
+            "build line 2:\n  -   Padding\n  +   Center"
+        );
+
+        let longer = capture(&[(Seam::Build, "Root\n  Padding\n  Text\n    RichText\n")]);
+        let parted = ours.divergence(&longer).expect("one window");
+        assert_eq!(
+            parted.blamed,
+            [Divergence {
+                seam: Seam::Build,
+                line: 4,
+                ours: String::new(),
+                theirs: "    RichText".to_owned(),
+            }]
+        );
+    }
+
+    /// Every seam a seam reads comes before it in the order of a frame, so a walk of `reads`
+    /// ends, and each seam's name is its own.
+    #[test]
+    fn a_seam_reads_only_seams_before_it() {
+        for (place, seam) in Seam::ALL.into_iter().enumerate() {
+            for read in seam.reads() {
+                let read_place = Seam::ALL.iter().position(|other| other == read);
+                assert!(
+                    read_place.is_some_and(|read_place| read_place < place),
+                    "{seam} reads {read}, which does not come before it"
+                );
+            }
+            assert_eq!(
+                Seam::ALL
+                    .iter()
+                    .filter(|other| other.name() == seam.name())
+                    .count(),
+                1,
+                "{seam}"
+            );
+        }
     }
 }

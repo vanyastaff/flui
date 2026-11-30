@@ -167,7 +167,7 @@ impl Record {
 
     /// Writes `object` as one line at `depth`. An object outside a tree has no facts.
     pub fn node<N: Inspect + ?Sized>(&mut self, depth: usize, object: &N, kept: Kept<'_>) {
-        self.described(depth, object, kept.facts(Names::None), |_| {});
+        self.described(depth, object, kept, |_| {});
     }
 
     fn described<N: Inspect + ?Sized>(

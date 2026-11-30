@@ -1,7 +1,8 @@
 # layer-verification: задачи
 
 - **Статус:** утверждена 2026-11-30 (решение координатора по поручению владельца). Сделано:
-  ADR-0406, эта спека, правило закрепления в `AGENTS.md`. Следующая задача: LV1.
+  ADR-0406, эта спека, правило закрепления в `AGENTS.md`, исправление `reassemble` из LV2,
+  первая часть LV1. Следующая задача: вторая часть LV1.
 - **Дизайн:** [design.md](design.md); требования: [requirements.md](requirements.md); решение:
   [ADR-0406](../../../adr/ADR-0406-a-failure-names-its-layer-every-seam-of-a-frame-has-a-record-and-a-retained-result-is-held-to-its-recomputation.md)
 - **База:** `main` @ `af8d59a`. Имена сняты поиском; перед правкой сверить.
@@ -23,7 +24,7 @@
 
 | Задача | Состояние | Зависит от |
 |---|---|---|
-| LV1. Слепок кадра | не начата | `Frame` из TP4 (на `main`) |
+| LV1. Слепок кадра | часть 1 сделана: слепок в памяти и сравнение; часть 2 (файлы, `Semantics`, остаток заголовка) не начата | `Frame` из TP4 (на `main`) |
 | LV2. `recompute` | исправление `reassemble` сделано (кэш layout и layout-poison); глагол не начат | LV1 |
 | LV3. Пересчёт в конце теста | не начата | LV2; опыты X2, X3 |
 | LV4. Перекрёстные проверки | не начата | LV1; опыт X4 |
@@ -56,6 +57,27 @@
   (строка на паникующий глагол, `checks` среди них), `a_connection_without_a_frame_says_so`,
   `measure_counts_no_capture`; compile-fail `capture` на `Tester` над обобщённым `Connection`;
   ожидаемая ошибка `try_`-формы файлов не оставляет.
+
+**Сделано (часть 1).** `Seam` с `reads`, `FrameCapture`, `CaptureHeader` (размер, масштаб,
+номер кадра), `Divergences`, `NotComparable`, `Frame::capture` с записями `Build`
+(`flui_view::testing::record::build`), `Configuration`, `Layout`, `Paint`
+(`flui_rendering::testing::record`) и `Scene`; текст записи пишет один писатель,
+`flui_foundation::testing::record`. Держат: `captures_of_two_mounts_of_one_view_are_equal`,
+`a_frame_reached_by_patches_and_the_frame_painted_whole_capture_alike`,
+`a_planted_change_moves_its_seam_and_its_readers` (строки `Build`, `Configuration`, `Layout`,
+`Paint` и каждое ребро `reads` между швами, которые слепок держит),
+`captures_of_other_windows_are_not_compared`, `a_restyled_span_moves_the_paint_record`,
+`a_capture_leaves_the_frame_as_it_was` и `frame::capture::tests` в `flui-testing`;
+`seam_records` в `flui-rendering`; `seam_record` в `flui-foundation`. Compile-fail на
+обобщённом `Connection` держит существующий `frame_on_a_connection`: `capture` есть только у
+`Frame`.
+
+**Осталось (часть 2).** Шов `Semantics` (нужен вызов агента через соединение); поля
+заголовка: платформенная конвенция, устоялся ли кадр, шаг журнала; `write` и `try_read`;
+путь; писатель тестера и хук соединения; `FLUI_TEST_CAPTURE` и `FLUI_TEST_CAPTURE_EVERY`;
+вторая половина X1 (набор `flui-cupertino` со слепком каждого шага); строка `Scene` таблицы
+подложенных изменений (нужен приёмник, который подкладывает сцену: приходит с LV5).
+Проверки части 2: `a_capture_survives_its_text` и все тесты записи на диск из списка выше.
 
 ### LV2. `recompute`
 

@@ -310,6 +310,13 @@ which the workspace has left. Invariants:
   (`8,8 344x32`), `EdgeInsets` (`8` or `top,right,bottom,left`) and every `Value` prints numbers
   in Rust's shortest round-trip form, and `geometry_text_parses_back_to_the_same_values` parses
   them back bit for bit. `Debug` is not an output format.
+- **A seam record prints a tree without what a process mints.** `testing::record::Record`
+  (the `testing` feature, ADR-0406 §1) writes an `InspectTree` a node a line in tree order:
+  the kind, then the kept facts and fields as `name=value` in the pinned text form. A node
+  has no id, a `Value::Link` field prints its name alone, and a field `Kept::minted` names
+  prints the order its value was first met in, so two mounts of one tree print one text
+  and two nodes that hold one identity still read as holding one (`seam_record`). A line
+  break inside a value is escaped, so a line is always a node.
 - **The diff's tolerance is the unit's.** Pixels for geometry and `logical_px`/`device_px`
   fields, and an exact comparison for a field with no unit.
 

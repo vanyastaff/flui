@@ -148,7 +148,10 @@ fn a_tree_prints_a_node_a_line_in_tree_order() {
     assert_eq!(tree.0[1].0.asked.get(), asked_before);
 
     let mut empty = Record::new();
-    assert!(empty.tree(0, &Tree(Vec::new()), Kept::kind()).is_empty());
+    assert_eq!(
+        empty.tree(0, &Tree(Vec::new()), Kept::kind()),
+        Vec::<InspectId>::new()
+    );
     assert_eq!(empty.finish(), "");
 }
 
