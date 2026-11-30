@@ -87,14 +87,15 @@ impl ViewState<Page> for PageState {
 }
 
 /// Closing the dialog publishes the page again as the nodes it was: the live
-/// region returns under the identity it had before the dialog opened, with
-/// its text unchanged, so nothing about it is new to the published tree.
+/// region returns under the id it had before the dialog opened, with its text
+/// unchanged, and the page's button takes taps again.
 ///
-/// A platform adapter still sees the node leave and return: AccessKit's
-/// Windows and macOS adapters raise a live-region event for a named live node
-/// that is added, which a barrier that removes nodes cannot prevent.
+/// Whether a platform adapter announces the returning live region is the
+/// adapter's: the node left the tree and came back, and AccessKit's Windows
+/// and macOS adapters raise a live-region event for a named live node that is
+/// added.
 #[test]
-fn removing_block_semantics_restores_earlier_siblings_without_an_announcement() {
+fn removing_block_semantics_restores_earlier_siblings_with_their_ids_and_text() {
     let mut t = Tester::mount(Page);
     let live = t.read(&find::id("unread"));
     assert_eq!(live.name.as_deref(), Some("3 unread"), "premise: published");
