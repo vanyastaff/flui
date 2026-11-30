@@ -467,8 +467,8 @@ fn shows(tree: &Value, label: &str) -> bool {
 /// of its library is built as an image the running app loads, and the element tree adopts it
 /// with its `State`, so the label changes and the count the button raised stays (ADR-0394). A
 /// third edit adds a field to the state, which loads its image at a restart: the entry runs again
-/// and the count starts over (ADR-0393 §4). Run where `FLUI_CLI_LIVE_DEVICE` is `desktop`; Windows loads no image yet and goes on by process
-/// restart, which keeps no state.
+/// and the count starts over (ADR-0393 §4). Run where `FLUI_CLI_LIVE_DEVICE` is `desktop`;
+/// Windows loads no image yet and goes on by process restart, which keeps no state.
 #[test]
 fn an_edited_counter_keeps_its_count_across_two_images() {
     const TEST: &str = "an_edited_counter_keeps_its_count_across_two_images";
