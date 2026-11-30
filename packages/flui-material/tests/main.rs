@@ -192,10 +192,6 @@ mod tab_bar_view;
 #[path = "tabs.rs"]
 mod tabs;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "text_field.rs"]
 mod text_field;
 
