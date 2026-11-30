@@ -35,15 +35,20 @@ const SIZES: [Size; 3] = [
 ];
 const LABELS: [&str; 3] = ["a", "b", "c"];
 
-/// `bar` over `a`, `b` and `c`.
+/// `bar` over `a`, `b` and `c`, with [`SPACING`] and [`OVERFLOW_SPACING`].
 fn bar(bar: RenderOverflowBar) -> TreeNode {
-    box_node(
+    over_three(
         bar.with_spacing(SPACING)
             .with_overflow_spacing(OVERFLOW_SPACING),
     )
-    .child(box_node(RenderColoredBox::red(30.0, 20.0)).label("a"))
-    .child(box_node(RenderColoredBox::green(40.0, 10.0)).label("b"))
-    .child(box_node(RenderColoredBox::blue(20.0, 30.0)).label("c"))
+}
+
+/// `bar` over `a`, `b` and `c`, with the gaps `bar` has.
+fn over_three(bar: RenderOverflowBar) -> TreeNode {
+    box_node(bar)
+        .child(box_node(RenderColoredBox::red(30.0, 20.0)).label("a"))
+        .child(box_node(RenderColoredBox::green(40.0, 10.0)).label("b"))
+        .child(box_node(RenderColoredBox::blue(20.0, 30.0)).label("c"))
 }
 
 /// At most `width` wide and 200 tall.
@@ -153,12 +158,83 @@ pub(super) fn harness_overflow_bar_wraps_to_a_column_when_its_row_does_not_fit()
     assert_eq!(run.box_geometry(run.root()), Size::new(ROW_WIDTH, 30.0));
     assert_eq!(run.offset(run.id("a")), Offset::new(0.0, 5.0));
 
-    // No children: the smallest size.
-    let run = lay_out(
-        box_node(RenderOverflowBar::new()),
+    // A row a rounding error wider than the bar is still a row: 0.1 + 0.2 is
+    // 0.30000000000000004. Its free width is that error below zero, which moves no child out of
+    // the bar, whatever the alignment.
+    for alignment in [
+        None,
+        Some(MainAxisAlignment::End),
+        Some(MainAxisAlignment::Center),
+        Some(MainAxisAlignment::SpaceBetween),
+    ] {
+        let run = lay_out(
+            box_node(RenderOverflowBar::new().with_alignment(alignment))
+                .child(box_node(RenderColoredBox::red(0.1, 10.0)).label("first"))
+                .child(box_node(RenderColoredBox::green(0.2, 10.0)).label("second")),
+            up_to(0.3),
+        );
+        assert_eq!(
+            run.box_geometry(run.root()),
+            Size::new(0.3, 10.0),
+            "{alignment:?}"
+        );
+        let first = run.offset(run.id("first"));
+        let second = run.offset(run.id("second"));
+        assert_eq!(
+            (first.dy, second.dy),
+            (0.0, 0.0),
+            "{alignment:?}: the children are stacked as a column"
+        );
+        assert!(
+            first.dx.abs() < 1e-9 && (second.dx - 0.1).abs() < 1e-9,
+            "{alignment:?}: the children at {first:?} and {second:?}"
+        );
+    }
+
+    // A negative or non-finite gap is no gap, in the row and in the column alike, so no two
+    // children overlap and no geometry is non-finite.
+    for spacing in [-10.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let run = lay_out(
+            over_three(RenderOverflowBar::new().with_spacing(spacing)),
+            up_to(120.0),
+        );
+        assert_eq!(
+            run.box_geometry(run.root()),
+            Size::new(90.0, 30.0),
+            "spacing {spacing}"
+        );
+        assert_eq!(
+            offsets(&run).map(|offset| offset.dx),
+            [0.0, 30.0, 70.0],
+            "spacing {spacing}"
+        );
+        let run = lay_out(
+            over_three(RenderOverflowBar::new().with_overflow_spacing(spacing)),
+            up_to(80.0),
+        );
+        assert_eq!(
+            run.box_geometry(run.root()),
+            Size::new(80.0, 60.0),
+            "overflow spacing {spacing}"
+        );
+        assert_eq!(
+            offsets(&run).map(|offset| offset.dy),
+            [0.0, 20.0, 30.0],
+            "overflow spacing {spacing}"
+        );
+    }
+
+    // No children: the smallest size, and no intrinsic extent.
+    let mut run = lay_out(
+        box_node(RenderOverflowBar::new().with_spacing(SPACING)),
         BoxConstraints::new(15.0, 120.0, 25.0, 200.0),
     );
-    assert_eq!(run.box_geometry(run.root()), Size::new(15.0, 25.0));
+    let root = run.root();
+    assert_eq!(run.box_geometry(root), Size::new(15.0, 25.0));
+    assert_eq!(run.min_intrinsic_width(root, f64::INFINITY), 0.0);
+    assert_eq!(run.max_intrinsic_width(root, f64::INFINITY), 0.0);
+    assert_eq!(run.min_intrinsic_height(root, 100.0), 0.0);
+    assert_eq!(run.max_intrinsic_height(root, 100.0), 0.0);
 }
 
 /// The height of one line of a [`LineOfWords`].
@@ -449,6 +525,44 @@ pub(super) fn harness_overflow_bar_mirrors_its_row_in_rtl() {
             }),
             &format!("{alignment:?} right to left"),
         );
+    }
+
+    // A row of one child: the spread alignments have no gap to spread into, and every offset
+    // is finite.
+    for (alignment, width, left_to_right) in [
+        (None, 30.0, 0.0),
+        (Some(MainAxisAlignment::Start), 150.0, 0.0),
+        (Some(MainAxisAlignment::End), 150.0, 120.0),
+        (Some(MainAxisAlignment::Center), 150.0, 60.0),
+        (Some(MainAxisAlignment::SpaceBetween), 150.0, 0.0),
+        (Some(MainAxisAlignment::SpaceAround), 150.0, 60.0),
+        (Some(MainAxisAlignment::SpaceEvenly), 150.0, 60.0),
+    ] {
+        for (direction, x) in [
+            (TextDirection::Ltr, left_to_right),
+            (TextDirection::Rtl, width - left_to_right - 30.0),
+        ] {
+            let run = lay_out(
+                box_node(
+                    RenderOverflowBar::new()
+                        .with_spacing(SPACING)
+                        .with_alignment(alignment)
+                        .with_text_direction(direction),
+                )
+                .child(box_node(RenderColoredBox::red(30.0, 20.0)).label("only")),
+                up_to(150.0),
+            );
+            assert_eq!(
+                run.box_geometry(run.root()),
+                Size::new(width, 20.0),
+                "{alignment:?} {direction:?}"
+            );
+            assert_eq!(
+                run.offset(run.id("only")),
+                Offset::new(x, 0.0),
+                "{alignment:?} {direction:?}"
+            );
+        }
     }
 
     // A bar held wider than its row starts the row at the right edge, not at the row's width.

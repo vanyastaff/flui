@@ -64,7 +64,8 @@ impl<C> OverflowBar<C> {
         }
     }
 
-    /// The gap between two children of the row, in logical pixels (0 by default).
+    /// The gap between two children of the row, in logical pixels (0 by default). A negative
+    /// or non-finite gap is taken as 0.
     #[must_use]
     pub fn spacing(mut self, spacing: f64) -> Self {
         self.spacing = spacing;
@@ -79,7 +80,8 @@ impl<C> OverflowBar<C> {
         self
     }
 
-    /// The gap between two children of the column, in logical pixels (0 by default).
+    /// The gap between two children of the column, in logical pixels (0 by default). A
+    /// negative or non-finite gap is taken as 0.
     #[must_use]
     pub fn overflow_spacing(mut self, overflow_spacing: f64) -> Self {
         self.overflow_spacing = overflow_spacing;

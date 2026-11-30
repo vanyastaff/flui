@@ -108,14 +108,11 @@ impl RenderOverflowBar {
         Self::default()
     }
 
-    /// Builder: the gap between two children of the row, in logical pixels.
+    /// Builder: the gap between two children of the row, in logical pixels. A negative or
+    /// non-finite gap is taken as 0, in every build profile.
     #[must_use]
     pub fn with_spacing(mut self, spacing: f64) -> Self {
-        debug_assert!(
-            spacing.is_finite(),
-            "spacing must be finite (got {spacing})"
-        );
-        self.spacing = spacing;
+        self.spacing = gap(spacing);
         self
     }
 
@@ -127,14 +124,11 @@ impl RenderOverflowBar {
         self
     }
 
-    /// Builder: the gap between two children of the column, in logical pixels.
+    /// Builder: the gap between two children of the column, in logical pixels. A negative or
+    /// non-finite gap is taken as 0, in every build profile.
     #[must_use]
     pub fn with_overflow_spacing(mut self, overflow_spacing: f64) -> Self {
-        debug_assert!(
-            overflow_spacing.is_finite(),
-            "overflow_spacing must be finite (got {overflow_spacing})"
-        );
-        self.overflow_spacing = overflow_spacing;
+        self.overflow_spacing = gap(overflow_spacing);
         self
     }
 
@@ -328,6 +322,17 @@ impl RenderOverflowBar {
         } else {
             self.column_height(heights, child_count)
         })
+    }
+}
+
+/// `spacing` as a gap between two children: itself when it is finite and not negative, else 0.
+/// A non-finite gap would publish non-finite geometry and a negative one would lay children
+/// over each other: with 0 no two children of either form overlap.
+fn gap(spacing: f64) -> f64 {
+    if spacing.is_finite() && spacing > 0.0 {
+        spacing
+    } else {
+        0.0
     }
 }
 
