@@ -143,6 +143,21 @@ The `component_contracts` family checks the labelled tap button,
 and `the_activation_key_presses_a_focused_button_and_a_disabled_one_takes_no_focus`
 through a `Tester`'s Tab and Enter.
 
+### Tab bar items are tabs in a tab list
+
+A `CupertinoTabBar`'s item row is a tab list and each item one interactive
+node of the tab role, carrying its selected state, its label's text and, while
+the bar has `on_tap`, the click. Flutter's cupertino item has no role, only a
+selected state; FLUI gives it the tab role material's `NavigationBar`
+destinations have, because AccessKit, which every host publishes through,
+offers no action on a node with a selected state outside a selection-item
+role. A tab's activation (UI Automation's `Select`, AT-SPI's `select_child`) is
+AccessKit's click, which reaches the item's tap. An item without `on_tap` stays
+enabled and refuses the click.
+
+`each_item_is_one_node_its_click_reaches_on_tap` reads the roles and the
+selection and activates an item through `semantics.act`.
+
 ### A button's fill keeps its resolved alpha
 
 A plain or filled button paints its colour as the ambient brightness and

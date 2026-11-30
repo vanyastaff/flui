@@ -195,3 +195,10 @@
 - `Report::to_json` (serialize the report) and `Report::run_scenario` (use
   `Driver::run_scenario`).
 - `TestWindow::platform`: name the platform in the window's spec (`WindowSpec::platform`).
+
+### Fixed
+
+- A screen reader can activate a `CupertinoTabBar` item: the item row is a tab list and each item
+  a tab carrying its selection, whose activation (AccessKit's click, sent for UI Automation's
+  `Select`) runs `on_tap`. Before, an item had a selected state and no role, and AccessKit offers
+  no action on such a node, so no assistive technology and no `semantics.act` could tap it.
