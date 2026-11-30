@@ -550,11 +550,17 @@ pub(super) fn exports_symbol(file: &object::File<'_>, name: &[u8]) -> Result<boo
     } else {
         b""
     };
-    let exports = file.exports().map_err(|error| error.to_string())?;
-    Ok(exports.filter_map(Result::ok).any(|export| {
-        matches!(export.name(), object::NameOrOrdinal::Name(exported)
+    // An export that cannot be read ends the walk: a corrupt export trie can fail at one node
+    // without moving past it, and skipping the failure would read that node forever.
+    for export in file.exports().map_err(|error| error.to_string())? {
+        let export = export.map_err(|error| error.to_string())?;
+        if matches!(export.name(), object::NameOrOrdinal::Name(exported)
             if exported.strip_prefix(prefix) == Some(name))
-    }))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// A build that failed: its compiler errors, or none, having said why.
