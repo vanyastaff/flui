@@ -344,7 +344,14 @@ again, so the clip can outlast the failure
 ([gaps](../../docs/gaps.md#a-layout-that-recovers-below-a-relayout-boundary-leaves-the-nodes-above-it-degraded)).
 A size the walk refuses once `perform_layout` returns fails the pass as well, and
 the box keeps its old geometry: `commit` stores an answer only when
-`Protocol::validate_layout_output` accepts the size. The answer of a box that
+`Protocol::validate_layout_output` accepts the size. Of that check's two halves
+the boxes can meet only the non-finite one (a tight infinite constraint): each
+derives its size from `constrain`, `smallest` or `biggest` of its constraints,
+so it never passes them; the other half is the walk's rule, kept so that
+`commit` and the walk agree. A child that fits exactly is no overflow:
+`OverflowClip::leaves` and the fitted box's crop test allow
+`PRECISION_ERROR_TOLERANCE`, since placing a child at the far edge as
+`size - child` and adding the child back can round one ulp past the box. The answer of a box that
 places its child by offset is the child's rectangle against the box
 (`OverflowClip::leaves`): `RenderAnimatedSize` answers from where its aligned
 child lies, not from the size it animates toward, which a refused resize leaves
@@ -371,6 +378,7 @@ panic in the box's layout, and a child's panic that leaves a stand-in),
 `harness_an_overflow_answer_is_cleared_by_a_layout_that_returns_early`,
 `harness_no_overflow_reports_no_clip`,
 `harness_an_overflow_by_one_operand_alone_clips`,
+`harness_a_child_that_fits_exactly_does_not_clip`,
 `harness_an_animated_size_answers_from_where_its_child_lies`,
 `harness_an_animated_size_serves_the_baseline_of_the_child_it_laid_out`,
 `harness_an_unclipped_overflow_is_painted_and_published_but_hit_only_inside_the_box`,

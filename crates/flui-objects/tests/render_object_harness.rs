@@ -16278,6 +16278,10 @@ fn family_shown() {
                 shown::harness_an_overflow_by_one_operand_alone_clips,
             ),
             (
+                "a_child_that_fits_exactly_does_not_clip",
+                shown::harness_a_child_that_fits_exactly_does_not_clip,
+            ),
+            (
                 "an_animated_size_answers_from_where_its_child_lies",
                 shown::harness_an_animated_size_answers_from_where_its_child_lies,
             ),

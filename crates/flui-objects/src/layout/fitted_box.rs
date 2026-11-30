@@ -51,7 +51,7 @@
 
 use crate::shown::OverflowClip;
 use flui_foundation::Single;
-use flui_foundation::geometry::{Matrix4, Offset, Rect, Size};
+use flui_foundation::geometry::{Matrix4, Offset, PRECISION_ERROR_TOLERANCE, Rect, Size};
 use flui_painting::paint::Clip;
 use flui_painting::{Alignment, BoxFit, FittedSizes};
 
@@ -266,10 +266,14 @@ impl RenderFittedBox {
     }
 
     /// Whether the fit crops a child of `child_size` in a box of `size`: the
-    /// source region it shows is smaller than the child on either axis.
+    /// source region it shows is smaller than the child on either axis by
+    /// more than the precision tolerance. A covering fit of a child with the
+    /// box's own aspect ratio computes a source a rounding error short of the
+    /// child, which crops nothing.
     fn crops(&self, size: Size, child_size: Size) -> bool {
         let source = self.fit.apply(child_size, size).source;
-        source.width < child_size.width || source.height < child_size.height
+        child_size.width - source.width > PRECISION_ERROR_TOLERANCE
+            || child_size.height - source.height > PRECISION_ERROR_TOLERANCE
     }
 
     /// Recomputes the fit transform from the most recent layout sizes. It is

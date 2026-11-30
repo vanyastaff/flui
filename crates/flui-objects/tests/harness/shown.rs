@@ -877,6 +877,110 @@ pub(super) fn harness_an_overflow_answer_is_cleared_by_a_layout_that_returns_ear
     }
 }
 
+/// Asserts the box labelled `box` neither answers an overflow nor clips.
+fn assert_fits(run: &FrameRun, object: OverflowBox, case: &str) {
+    let id = run.id("box");
+    assert!(!(object.overflows)(run.owner(), id), "{case}: no overflow");
+    assert_eq!(
+        (object.clip_of)(run.owner(), id, run.box_geometry(id)),
+        None,
+        "{case}: reports no clip"
+    );
+    assert!(!records_a_clip(run), "{case}: pushes no clip");
+}
+
+/// A child that fits exactly is no overflow, though the arithmetic that
+/// places it rounds past the box. A child against the far edge sits at
+/// `size - child`, and adding the child back rounds one ulp past the box
+/// (101.11 − 16.9 + 16.9 > 101.11 in `f64`); a covering fit of a child with
+/// the box's own aspect ratio computes a source a rounding error short of the
+/// child. The boxes here are the ones that place a smaller child against a
+/// far edge from what the caller authors; an animated size does so only in
+/// the middle of a resize, and it and the inset share `leaves` with them.
+pub(super) fn harness_a_child_that_fits_exactly_does_not_clip() {
+    let edge: f64 = 101.11;
+    let child_extent: f64 = 16.9;
+    assert!(
+        (edge - child_extent) + child_extent > edge,
+        "precondition: placing the child at the far edge rounds past the box"
+    );
+    let sized = |object: TreeNode| {
+        box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
+            edge, edge,
+        ))))
+        .child(object.label("box"))
+    };
+    let leaf = || leaf_of(Rect::from_ltrb(0.0, 0.0, child_extent, child_extent));
+    let far = || StackParentData::new().with_right(0.0).with_bottom(0.0);
+
+    let run = mount(
+        Host::Alone,
+        sized(
+            box_node(RenderStack::new().with_clip_behavior(Clip::HardEdge))
+                .child(leaf().with_stack_parent_data(far())),
+        ),
+    );
+    assert_fits(&run, STACK, "stack positioned at the far edge");
+
+    let run = mount(
+        Host::Alone,
+        sized(
+            box_node(
+                RenderIndexedStack::new()
+                    .with_index(Some(0))
+                    .with_clip_behavior(Clip::HardEdge),
+            )
+            .child(leaf().with_stack_parent_data(far())),
+        ),
+    );
+    assert_fits(
+        &run,
+        INDEXED_STACK,
+        "indexed_stack positioned at the far edge",
+    );
+
+    let run = mount(
+        Host::Alone,
+        sized(
+            box_node(RenderConstraintsTransformBox::new(
+                Alignment::BOTTOM_RIGHT,
+                None,
+                Clip::HardEdge,
+            ))
+            .child(leaf()),
+        ),
+    );
+    assert_fits(
+        &run,
+        CONSTRAINTS_TRANSFORM_BOX,
+        "constraints_transform_box aligned to the far edge",
+    );
+
+    let child = Size::new(1.1, 1.2);
+    let size = Size::new(child.width * 3.0, child.height * 3.0);
+    assert!(
+        BoxFit::Cover.apply(child, size).source.height < child.height,
+        "precondition: the covering source rounds short of the child"
+    );
+    let run = mount(
+        Host::Alone,
+        box_node(RenderConstrainedBox::new(BoxConstraints::tight(size))).child(
+            box_node(RenderFittedBox::new(
+                BoxFit::Cover,
+                Alignment::TOP_LEFT,
+                Clip::HardEdge,
+            ))
+            .label("box")
+            .child(leaf_of(Rect::from_origin_size(Point::ZERO, child))),
+        ),
+    );
+    assert_fits(
+        &run,
+        FITTED_BOX,
+        "fitted_box covering with the child's aspect",
+    );
+}
+
 /// When nothing overflows, a box reports no clip and pushes none. Under
 /// `Clip::None` a box that overflows reports no clip either, and a fitted box
 /// over an empty child, which paints nothing, does not overflow.
@@ -1400,49 +1504,98 @@ pub(super) fn harness_an_animated_size_serves_the_baseline_of_the_child_it_laid_
 
 /// A size the walk refuses after `perform_layout` returned fails the pass
 /// like an error does: a box that answered "no clip" from it keeps clipping.
-/// An expanding parent in a scrollable hands the box an infinite height, and
-/// the box returns a size that is not finite.
+/// An expanding parent in a scrollable hands the box a tight infinite height,
+/// and the box, whose size is its constraints applied to its content, returns
+/// a size that is not finite. That is the only refusal the boxes can meet: each
+/// one's size comes from `constrain`, `smallest` or `biggest` of its
+/// constraints, so it never passes constraints the walk has normalized.
+/// The animated size and the animated inset are built without a child: each
+/// hands its child the infinite height, which the child's own size fails
+/// first, degrading the pass instead of reaching the box's refusal.
 pub(super) fn harness_an_overflow_box_clips_after_a_size_the_walk_refuses() {
-    /// The box over a child, clipping by a clip, with no constraints around it.
-    type Bare = fn(Clip, TreeNode) -> TreeNode;
-    let boxes: [(&str, Bare, OverflowBox); 2] = [
-        (
-            "constraints_transform_box",
-            |clip, child| {
-                box_node(RenderConstraintsTransformBox::new(
-                    Alignment::TOP_LEFT,
-                    None,
-                    clip,
-                ))
-                .child(child)
-            },
-            CONSTRAINTS_TRANSFORM_BOX,
-        ),
-        (
-            "animated_size",
-            |clip, child| {
-                box_node(RenderAnimatedSize::new(
-                    released_motion(),
-                    Alignment::TOP_LEFT,
-                    clip,
-                ))
-                .child(child)
-            },
-            ANIMATED_SIZE,
-        ),
-    ];
-    for (name, build, object) in boxes {
+    fn fitting() -> TreeNode {
+        leaf_of(Rect::from_ltrb(0.0, 0.0, 50.0, 50.0)).label("leaf")
+    }
+    /// The box clipping with a hard edge, over a child that fits it where it
+    /// has one, with no constraints around it.
+    type Bare = fn() -> TreeNode;
+    let boxes: [(Bare, OverflowBox); 7] =
+        [
+            (
+                || {
+                    box_node(RenderStack::new().with_clip_behavior(Clip::HardEdge)).child(
+                        fitting().with_stack_parent_data(
+                            StackParentData::new().with_left(0.0).with_top(0.0),
+                        ),
+                    )
+                },
+                STACK,
+            ),
+            (
+                || {
+                    box_node(
+                        RenderIndexedStack::new()
+                            .with_index(Some(0))
+                            .with_clip_behavior(Clip::HardEdge),
+                    )
+                    .child(fitting().with_stack_parent_data(
+                        StackParentData::new().with_left(0.0).with_top(0.0),
+                    ))
+                },
+                INDEXED_STACK,
+            ),
+            (
+                || box_node(RenderWrap::new().with_clip_behavior(Clip::HardEdge)).child(fitting()),
+                WRAP,
+            ),
+            (
+                || {
+                    box_node(RenderFittedBox::new(
+                        BoxFit::None,
+                        Alignment::TOP_LEFT,
+                        Clip::HardEdge,
+                    ))
+                    .child(fitting())
+                },
+                FITTED_BOX,
+            ),
+            (
+                || {
+                    box_node(RenderAnimatedSize::new(
+                        released_motion(),
+                        Alignment::TOP_LEFT,
+                        Clip::HardEdge,
+                    ))
+                },
+                ANIMATED_SIZE,
+            ),
+            (
+                || {
+                    box_node(RenderConstraintsTransformBox::new(
+                        Alignment::TOP_LEFT,
+                        None,
+                        Clip::HardEdge,
+                    ))
+                    .child(fitting())
+                },
+                CONSTRAINTS_TRANSFORM_BOX,
+            ),
+            (
+                || {
+                    box_node(RenderAnimatedInset::new(ProxyAnimation::new(Rc::new(
+                        ConstantAnimation::new(RelativeRect::from_ltrb(0.0, 0.0, 0.0, 0.0)),
+                    ))))
+                },
+                ANIMATED_INSET,
+            ),
+        ];
+    for (build, object) in boxes {
+        let name = object.name;
         let mut run = mount(
             Host::Scrollable,
             box_node(RenderConstrainedBox::new(BoxConstraints::tight(BOX.size())))
                 .label("parent")
-                .child(
-                    build(
-                        Clip::HardEdge,
-                        leaf_of(Rect::from_ltrb(0.0, 0.0, 50.0, 50.0)),
-                    )
-                    .label("box"),
-                ),
+                .child(build().label("box")),
         );
         let id = run.id("box");
         assert!(
@@ -1462,6 +1615,13 @@ pub(super) fn harness_an_overflow_box_clips_after_a_size_the_walk_refuses() {
             BOX.size(),
             "{name}: precondition: the walk refused the new size and kept the old one"
         );
+        if let Some(leaf) = run.try_id("leaf") {
+            assert_eq!(
+                run.box_geometry(leaf),
+                Size::new(50.0, 50.0),
+                "{name}: precondition: the child laid out at its own size, so the refusal is the box's"
+            );
+        }
         assert!(
             (object.overflows)(run.owner(), id),
             "{name}: a refused size leaves the box clipping"

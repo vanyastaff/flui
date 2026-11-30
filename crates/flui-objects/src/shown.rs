@@ -40,7 +40,7 @@
 //! (ADR-0224).
 
 use flui_foundation::Arity;
-use flui_foundation::geometry::{Offset, Point, Rect, Size};
+use flui_foundation::geometry::{Offset, PRECISION_ERROR_TOLERANCE, Point, Rect, Size};
 use flui_painting::paint::Clip;
 use flui_rendering::{
     BoxLayoutContext, BoxProtocol, LayoutContextApi, ParentData, Protocol, RenderResult,
@@ -95,12 +95,15 @@ impl OverflowClip {
         Ok(size)
     }
 
-    /// Whether a child of `child_size` at `offset` leaves a box of `size` on any side.
+    /// Whether a child of `child_size` at `offset` leaves a box of `size` on any side by more
+    /// than [`PRECISION_ERROR_TOLERANCE`]. A child aligned to the far edge sits at
+    /// `size - child_size`, and adding `child_size` back can round one ulp past `size`: the
+    /// tolerance keeps a child that fits from reading as one that overflows.
     pub(crate) fn leaves(size: Size, offset: Offset, child_size: Size) -> bool {
-        offset.dx < 0.0
-            || offset.dy < 0.0
-            || offset.dx + child_size.width > size.width
-            || offset.dy + child_size.height > size.height
+        offset.dx < -PRECISION_ERROR_TOLERANCE
+            || offset.dy < -PRECISION_ERROR_TOLERANCE
+            || offset.dx + child_size.width - size.width > PRECISION_ERROR_TOLERANCE
+            || offset.dy + child_size.height - size.height > PRECISION_ERROR_TOLERANCE
     }
 
     /// The box's rectangle when it must clip and `behavior` clips, else `None`.
