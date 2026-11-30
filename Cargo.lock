@@ -2420,6 +2420,7 @@ dependencies = [
  "flui-rendering",
  "flui-scheduler",
  "flui-semantics",
+ "flui-testing",
  "parking_lot",
  "proptest",
  "rustc-hash 2.1.3",

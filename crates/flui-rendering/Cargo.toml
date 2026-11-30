@@ -12,7 +12,7 @@ categories = ["gui", "rendering"]
 
 # Dev-only files a `cargo package --list` sweep found leaking into the
 # published archive (internal architecture docs, criterion benches, etc.):
-exclude = ["/ARCHITECTURE.md", "/benches/", "/docs/"]
+exclude = ["/ARCHITECTURE.md", "/benches/", "/docs/", "/perf/"]
 repository.workspace = true
 # Benches are declared explicitly below; disable auto-discovery so the shared
 # `benches/helpers.rs` module is not itself compiled as a standalone bench target.
@@ -41,6 +41,14 @@ path = "tests/transform_allocations.rs"
 [[test]]
 name = "trace_allocation"
 path = "tests/trace_allocation.rs"
+
+# The counted perf scenarios, which hold `perf/baseline/` when
+# `FLUI_PERF_BASELINE` asks (ADR-0396). A target of its own, not a module of
+# `rendering_it`: it installs a counting global allocator and reads the
+# environment.
+[[test]]
+name = "perf"
+path = "tests/perf.rs"
 
 [dependencies]
 serde = { workspace = true, optional = true }
@@ -148,6 +156,12 @@ flui-objects = { path = "../flui-objects", features = ["testing"] }
 # The text-context tests count the loans of a UI runtime's context
 # (`flui_painting::testing::text_context_lends`).
 flui-painting = { workspace = true, features = ["testing"] }
+# `perf::Baselines` and `perf::measure`, which the `perf` target holds its
+# scenarios with. A dev-only cycle: flui-testing depends on this crate
+# normally, which cargo permits for dev-dependencies, and the integration
+# target links the one normally built library.
+# Checkout-only test edge: versionless, so Cargo drops it from the published manifest.
+flui-testing = { path = "../flui-testing" }
 
 [features]
 default = []
