@@ -2,8 +2,8 @@
 //! [`PipelineOwner`] costs, counted rather than timed (ADR-0396 §5).
 //!
 //! The tree is the pipeline's own shape with nothing of a catalog in it: a
-//! root that stacks rows in tight strips, each row a repaint and semantics
-//! boundary over one leaf bar. A frame here is [`PipelineOwner::run_frame`]
+//! root that stacks rows in tight strips, each row a repaint boundary over
+//! one leaf bar. A frame here is [`PipelineOwner::run_frame`]
 //! applied to a [`SceneHost`], which is what a UI runtime does with a
 //! presentation's frame, without views, text or a window.
 //!
@@ -39,7 +39,6 @@ use flui_rendering::pipeline::{PipelineCounters, PipelineOwner, TextContextHandl
 use flui_rendering::testing::SceneHost;
 use flui_rendering::traits::RenderBox;
 use flui_rendering::{RenderResult, RenderUpdateImpact};
-use flui_semantics::SemanticsConfiguration;
 use flui_testing::heap::CountingAllocator;
 use flui_testing::perf::{Baselines, Cost, Held, measure};
 
@@ -53,8 +52,6 @@ const SCENARIOS: &[&str] = &[
     "layout_change_small",
     "paint_change_large",
     "paint_change_small",
-    "semantics_change_large",
-    "semantics_change_small",
 ];
 
 /// This target's baseline files.
@@ -81,10 +78,9 @@ const SCALING_FRAMES: usize = 8;
 /// The height of one row's strip, in logical pixels.
 const ROW_HEIGHT: f64 = 20.0;
 
-/// The two widths, colors and labels a changed bar alternates between.
+/// The two widths and colors a changed bar alternates between.
 const WIDTHS: [f64; 2] = [100.0, 200.0];
 const COLORS: [Color; 2] = [Color::RED, Color::BLUE];
-const LABELS: [&str; 2] = ["first", "second"];
 
 /// Stacks its children top to bottom, each in a strip as wide as itself and
 /// [`ROW_HEIGHT`] tall: tight constraints, so each child is a relayout
@@ -119,8 +115,8 @@ impl RenderBox for Strips {
     }
 }
 
-/// A row: a repaint and semantics boundary that fills its strip and lays its
-/// bar out loosely, so a bar's change stops at its row in every phase.
+/// A row: a repaint boundary that fills its strip and lays its
+/// bar out loosely, so a bar's change stops at its row in layout and paint.
 #[derive(Debug)]
 struct Row;
 
@@ -148,18 +144,13 @@ impl RenderBox for Row {
     fn is_repaint_boundary(&self) -> bool {
         true
     }
-
-    fn describe_semantics_configuration(&self, config: &mut SemanticsConfiguration) {
-        config.set_semantics_boundary(true);
-    }
 }
 
-/// A leaf bar: a filled rectangle of its width, labeled for semantics.
+/// A leaf bar: a filled rectangle of its width.
 #[derive(Debug)]
 struct Bar {
     width: f64,
     color: Color,
-    label: &'static str,
 }
 
 impl Default for Bar {
@@ -167,7 +158,6 @@ impl Default for Bar {
         Self {
             width: WIDTHS[0],
             color: COLORS[0],
-            label: LABELS[0],
         }
     }
 }
@@ -197,10 +187,6 @@ impl RenderBox for Bar {
         let bounds = Rect::from_origin_size(Point::ZERO, ctx.size());
         ctx.canvas().draw_rect(bounds, &Paint::fill(self.color));
     }
-
-    fn describe_semantics_configuration(&self, config: &mut SemanticsConfiguration) {
-        config.set_label(self.label);
-    }
 }
 
 /// A pipeline over a tree of `rows` rows and the scene its frames apply to.
@@ -212,13 +198,12 @@ struct Rows {
 }
 
 impl Rows {
-    /// Inserts a tree of `rows` rows under an 800×600 root, with semantics on
-    /// when `semantics` says, and runs no frame.
-    fn insert(rows: usize, semantics: bool) -> Self {
+    /// Inserts a tree of `rows` rows under an 800×600 root and runs no
+    /// frame.
+    fn insert(rows: usize) -> Self {
         let mut owner = PipelineOwner::new(TextContextHandle::standalone());
         let root = owner.set_root_render_object(Box::new(Strips));
         owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(800.0, 600.0))));
-        owner.set_semantics_enabled(semantics);
         let mut changed = None;
         for index in 0..rows {
             let row = owner
@@ -239,8 +224,8 @@ impl Rows {
     }
 
     /// Inserts the tree and runs its first frame.
-    fn settled(rows: usize, semantics: bool) -> Self {
-        let mut rows = Self::insert(rows, semantics);
+    fn settled(rows: usize) -> Self {
+        let mut rows = Self::insert(rows);
         rows.frame();
         rows
     }
@@ -267,10 +252,6 @@ impl Rows {
                     bar.color = COLORS[pick];
                     RenderUpdateImpact::PAINT
                 }
-                Change::Semantics => {
-                    bar.label = LABELS[pick];
-                    RenderUpdateImpact::SEMANTICS
-                }
             });
         assert!(applied.is_some(), "BUG: the changed bar is live");
         self.frame();
@@ -282,7 +263,6 @@ impl Rows {
 enum Change {
     Layout,
     Paint,
-    Semantics,
 }
 
 /// The pipeline counters a scenario holds as its work, by their baseline
@@ -306,7 +286,7 @@ fn work(counters: PipelineCounters) -> [(&'static str, u64); 10] {
 /// `rows` rows, after one warm frame for each alternative, and the
 /// pipeline's work across them.
 fn change_cost(rows: usize, change: Change) -> (PipelineCounters, Cost) {
-    let mut tree = Rows::settled(rows, matches!(change, Change::Semantics));
+    let mut tree = Rows::settled(rows);
     for frame in 0..2 {
         tree.change(change, frame);
     }
@@ -374,33 +354,14 @@ fn perf_scaling_a_repaint_inside_a_boundary_costs_the_same_on_any_tree_size() {
     );
 }
 
-/// A bar's label changes: semantics assembles its row's boundary again and
-/// updates one node, nothing is laid out or painted. The same over 500 rows
-/// as over 5 000 (the question of the `semantics_assembly` bench's
-/// `one_mark`).
-#[test]
-fn perf_scaling_a_semantics_change_inside_a_boundary_costs_the_same_on_any_tree_size() {
-    let (_held, work) = hold_scaling(
-        Change::Semantics,
-        "semantics_change_small",
-        "semantics_change_large",
-    );
-    assert_eq!(work.nodes_laid_out, 0, "a label change lays nothing out");
-    assert_eq!(work.nodes_painted, 0, "a label change paints nothing");
-    assert!(
-        work.semantics_nodes_updated >= SCALING_FRAMES as u64,
-        "each frame updates the changed bar's node: {work:?}"
-    );
-}
-
 /// A tree of 1 000 rows inserted and taken through its first frame: what a
-/// node costs the pipeline the first time, held per node in its file.
+/// node costs the pipeline the first time.
 #[test]
 fn perf_the_first_frame_of_1000_rows() {
     const ROWS: usize = 1_000;
     let mut tree = None;
     let ((), cost) = measure(|| {
-        let mut rows = Rows::insert(ROWS, false);
+        let mut rows = Rows::insert(ROWS);
         rows.frame();
         tree = Some(rows);
     });
@@ -413,7 +374,4 @@ fn perf_the_first_frame_of_1000_rows() {
         "every node is laid out once"
     );
     assert_eq!(counters.frames_produced, 1);
-    // `tree` drops here, outside the window: a scenario holds what a first
-    // frame costs, not what tearing the tree down does.
-    drop(tree);
 }
