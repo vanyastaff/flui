@@ -264,7 +264,8 @@ element arrives with, then moves the allocation with `Box<dyn Any>::downcast`. W
 memory is the premise the guards above hold, that an allocation of an earlier image is an `E` of
 this one, and that premise lives across two images `dlopen` mapped. Miri runs one image and maps
 none, so it checks only std's downcast here. Across two images the live counter scenario reaches
-it for a body edit, and the size guard is read for before a merge ("Confirmation").
+it for a body edit, and the size guard for an edit that makes a type a body declares larger
+("Confirmation").
 
 §4. **What keeps running the code that made it, and how the report names it.**
 
@@ -333,15 +334,20 @@ Simulator deletes them. The scene plugin stays.
 ### Confirmation
 
 Each decision and what holds it. A test of one image builds elements and asks the reassemble to
-adopt them into the image the process already runs. Across two images, only the live counter
-scenario of the first row runs: a body edit to a `build`, adopted by type, and a restart. The
-paths that differ only between two images (the size guard of §3, and adoption by view, of a
-render object and after the pass when the element's code is an earlier image's) are read for
-before a merge (ADR-0371).
+adopt them into the image the process already runs. Across two images, the live counter scenario
+of the first row runs on the Linux and macOS legs. It reaches:
+- adoption by type of a `build`;
+- adoption by the parent's view after the pass (the counter's `Column` is generic and writes no
+  adopter entry);
+- a render object of the application's own;
+- the size guard of §3, through a view a macro declares in a body (the case "What they do not
+  cover" names) whose state the edit makes larger;
+- a restart.
 
 | Decision | Held by |
 |---|---|
-| A `flui create` project reloads with `State` kept, end to end | `flui-cli`: `an_edited_counter_keeps_its_count_across_two_images`, on the Linux and macOS legs of `nightly-platforms.yml` (a counter, Increment pressed, two edits of its label saved: each reported as a reassemble that names no view behind, and the new label shown with the count kept; then a field added to its state, reported as a restart, and the new label shown with the count at 0) |
+| A `flui create` project reloads with `State` kept, end to end | `flui-cli`: `an_edited_counter_keeps_its_count_across_two_images`, on the Linux and macOS legs of `nightly-platforms.yml` (a counter with a render object of its own, Increment pressed, two edits of its label saved: each reported as a reassemble that names no view behind, and the new label shown with the count kept; an edit of the size its render object lays out at, reported as a reassemble that names no view behind, and the node shown at the new size with the count kept; an edit that doubles the state of a view a macro declares in a body, reported as a reassemble that names it behind, and the application restarted with the count at 0; then a field added to its state, reported as a restart, and the new label shown with the count at 0) |
+| §2 by the parent's view after the pass, and a render object, across two images | `flui-cli`: `an_edited_counter_keeps_its_count_across_two_images` (the generic `Column` is behind after the pass and adopted by its parent's view, since the outcome names no view behind; the swatch's render object lays out at the size of the second image's code) |
 | §1 the entry runs at the start and at a restart only, across two images | `flui-cli`: `an_edited_counter_keeps_its_count_across_two_images` (the two reassembles keep the count, so neither ran the entry; the restart composes the application again) |
 | §1 the image's exports, within one image | `flui-app`: `a_restart_runs_the_entry_the_image_exports`, `the_image_exports_its_own_adopter_table`, `an_images_entry_outside_a_hand_over_runs_nothing` |
 | §1 the launcher runs the first image's entry through the hand-over | `flui-app`: `a_launch_composes_the_first_images_application_and_installs_its_hook`, `a_launch_whose_entry_hands_nothing_over_is_refused`; `flui-hot-reload`: `a_launchers_entry_maps_the_first_image_before_the_attach` |
@@ -359,7 +365,7 @@ before a merge (ADR-0371).
 | §2 `behind` and the owed raise, within one image | `flui-app`: `a_refused_adopt_raises_the_reassemble_to_a_restart`, `a_reassemble_names_what_is_behind_when_its_frame_ends`, `a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame` (a turn that draws a frame reports it); `flui-view`: `what_is_behind_is_read_from_the_tree_as_it_stands` |
 | §2 a loaded build with a new layout adopts nothing before its restart | `flui-app`: `a_changed_layout_is_a_due_restart_and_nothing_reassembles` |
 | §3 guards 1 and 2 | `flui-app`: `a_changed_layout_is_a_due_restart_and_nothing_reassembles`; `flui-view`: `an_element_of_another_type_is_handed_back` |
-| §3 guard 3 | read for before a merge: one image has one size per type, and no test builds two images in which one type has two sizes; its refusal raises as any other (`a_refused_adopt_raises_the_reassemble_to_a_restart`) |
+| §3 guard 3 | `flui-cli`: `an_edited_counter_keeps_its_count_across_two_images` (a view `padded!` declares in a body gets a state twice as large: the edit is reported as one of bodies and a reassemble that names that view behind, and the application restarts with the count at 0); its refusal raises as any other (`a_refused_adopt_raises_the_reassemble_to_a_restart`) |
 | §4 the views behind reach the tool, which names them and offers the restart | `flui-protocol`: `the_views_a_reassemble_left_behind_are_named_up_to_their_bound` and the schema golden `protocol-0.38.json`; `flui-app`: `each_outcome_is_named_on_the_wire_with_its_version`; `flui-cli`: `a_reassemble_is_reported_with_the_views_it_left_behind` (the app's outcome to what the reload came to), `the_views_left_behind_are_named_with_the_restart_offered` (the warning and the report). A session's pass of the one to the other is not pinned by a test |
 | §4 the tool's part of the report | `flui-cli`: `a_changed_init_state_is_named_in_the_report`, `a_changed_helper_a_stored_closure_calls_is_named`, `values_handed_to_kept_state_are_followed`, `bodies_of_one_label_are_told_apart_by_file_and_place`, `the_kept_bodies_are_named_with_the_restart_offered`, `an_image_past_the_limit_restarts_the_process` |
 | §5 | `flui-cli`: `a_static_in_a_reloadable_crate_is_warned_once`, `the_image_exports_its_entry_and_imports_what_the_dylib_holds` (the image imports a held crate's static and defines no copy of it) |

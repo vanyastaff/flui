@@ -255,6 +255,11 @@ fn assert_running(run: &mpsc::Receiver<Value>, what: &str) {
         if matches!(event["event"].as_str(), Some("run.app.exit" | "error")) {
             panic!("the app ended before the {what}: {event}");
         }
+        // A failed build leaves `flui run` watching for an edit no scenario makes.
+        assert!(
+            !(event["event"] == "run.build.done" && event["ok"] == false),
+            "the app failed to build before the {what}: {event}"
+        );
     }
 }
 
@@ -463,12 +468,131 @@ fn shows(tree: &Value, label: &str) -> bool {
         .any(|node| node["name"] == label || node["value"] == label)
 }
 
+/// A module the scenario of two images adds to the counter. A render object of the application's
+/// own states its size in its layout, under a semantics node the agent reads its bounds from: an
+/// edit of that size is a body edit, its image adopts the element and moves the render object
+/// behind the image's code (ADR-0394 §2), so the next layout runs the new size. A stateful view
+/// a macro declares inside a body holds a state of a size the invocation states: an edit of that
+/// size is a body edit too, and the adopt is refused by the element's size (§3, guard 3).
+const SWATCH: &str = r#"//! A render object of the application's own.
+
+use flui::geometry::Size;
+use flui::prelude::*;
+use flui::rendering::{
+    BoxConstraints, BoxDryLayoutContext, BoxLayoutContext, BoxParentData, BoxProtocol, Leaf,
+    PaintContext, RenderBox, RenderResult, RenderUpdateImpact,
+};
+use flui::view::{BoxedView, RenderObjectContext, RenderView};
+use flui::widgets::Semantics;
+
+#[derive(Debug, flui::foundation::inspect::Inspect)]
+pub struct SwatchBox;
+
+impl RenderBox for SwatchBox {
+    type Arity = Leaf;
+    type ParentData = BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut BoxLayoutContext<'_, Leaf, BoxParentData>,
+    ) -> RenderResult<Size> {
+        Ok(ctx.constrain(Size::new(24.0, 16.0)))
+    }
+
+    fn compute_dry_layout(
+        &self,
+        constraints: BoxConstraints,
+        _ctx: &mut BoxDryLayoutContext<'_>,
+    ) -> RenderResult<Size> {
+        Ok(constraints.constrain(Size::new(24.0, 16.0)))
+    }
+
+    fn paint(&self, _ctx: &mut PaintContext<'_, Leaf>) {}
+}
+
+#[derive(Clone)]
+pub struct SwatchView;
+
+impl RenderView for SwatchView {
+    type Protocol = BoxProtocol;
+    type RenderObject = SwatchBox;
+
+    fn create_render_object(&self, _: &RenderObjectContext<'_>) -> SwatchBox {
+        SwatchBox
+    }
+
+    fn update_render_object(
+        &self,
+        _: &RenderObjectContext<'_>,
+        _: &mut SwatchBox,
+    ) -> RenderUpdateImpact {
+        RenderUpdateImpact::NONE
+    }
+}
+
+flui::view::impl_render_view!(SwatchView);
+
+/// The swatch under a node of its own, named `Swatch`.
+pub fn swatch() -> Semantics {
+    Semantics::new()
+        .container(true)
+        .label("Swatch")
+        .child(SwatchView)
+}
+
+/// Declares a stateful view `$view` whose state `$state` holds `$bytes` bytes.
+macro_rules! padded {
+    ($view:ident, $state:ident, $bytes:expr) => {
+        #[derive(Clone, StatefulView)]
+        pub struct $view;
+
+        pub struct $state {
+            bytes: [u8; $bytes],
+        }
+
+        impl StatefulView for $view {
+            type State = $state;
+
+            fn create_state(&self, _ctx: &dyn LifecycleContext) -> $state {
+                $state { bytes: [0; $bytes] }
+            }
+        }
+
+        impl ViewState<$view> for $state {
+            fn build(&self, _view: &$view, _ctx: &dyn BuildContext) -> impl IntoView {
+                Text::new(format!("{} bytes", self.bytes.len()))
+            }
+        }
+    };
+}
+
+/// A view declared inside this body: the invocation's tokens hold no item keyword, so an edit of
+/// its size is an edit of the body. The type has no name outside it, so it leaves erased.
+pub fn padded() -> BoxedView {
+    padded!(PaddedView, PaddedState, 4);
+    BoxedView::new(PaddedView)
+}
+"#;
+
+/// The width of the node named `Swatch`, in the surface's pixels.
+fn swatch_width(tree: &Value) -> Option<f64> {
+    nodes(tree)
+        .into_iter()
+        .find(|node| node["name"] == "Swatch")?["surface_rect"]["width"]
+        .as_f64()
+}
+
 /// A `flui create` counter keeps its count across two edits on Linux and macOS: each saved edit
 /// of its library is built as an image the running app loads, and the element tree adopts it
-/// with its `State`, so the label changes and the count the button raised stays (ADR-0394). A
-/// third edit adds a field to the state, which loads its image at a restart: the entry runs again
-/// and the count starts over (ADR-0393 §4). Run where `FLUI_CLI_LIVE_DEVICE` is `desktop`;
-/// Windows loads no image yet and goes on by process restart, which keeps no state.
+/// with its `State`, so the label changes and the count the button raised stays (ADR-0394). The
+/// counter's generic `Column` writes no adopter entry, so the outcome naming no view behind shows
+/// it adopted by its parent's view after the pass. A third image changes the size the
+/// application's own render object lays out at (`SWATCH`): its render object runs the new code.
+/// A fourth doubles the state of a view a macro declares in a body: placement reads it as a body
+/// edit, and the element's size refuses its adopt, which the app raises to a restart. A fifth
+/// edit adds a field to the state, which loads its image at a restart: the entry runs
+/// again and the count starts over (ADR-0393 §4). Run where `FLUI_CLI_LIVE_DEVICE` is
+/// `desktop`; Windows loads no image yet and goes on by process restart, which keeps no state.
 #[test]
 fn an_edited_counter_keeps_its_count_across_two_images() {
     const TEST: &str = "an_edited_counter_keeps_its_count_across_two_images";
@@ -482,6 +606,25 @@ fn an_edited_counter_keeps_its_count_across_two_images() {
     let workdir = TempDir::new().expect("scaffold workdir");
     let project = counter_project(workdir.path(), "flui_two_images");
     let lib = project.join("src/lib.rs");
+    let swatch = project.join("src/swatch.rs");
+    std::fs::write(&swatch, SWATCH).expect("write the swatch module");
+    let counter = std::fs::read_to_string(&lib).expect("read the counter's library");
+    let with_swatch = counter
+        .replacen(
+            "use flui::widgets::SafeArea;\n",
+            "use flui::widgets::SafeArea;\n\nmod swatch;\n",
+            1,
+        )
+        .replacen(
+            "                    SizedBox::height(16.0),\n                    Text::new(count",
+            "                    swatch::swatch(),\n                    swatch::padded(),\n                    SizedBox::height(16.0),\n                    Text::new(count",
+            1,
+        );
+    assert!(
+        with_swatch.contains("mod swatch;") && with_swatch.contains("swatch::swatch(),"),
+        "the counter shows the swatch"
+    );
+    std::fs::write(&lib, with_swatch).expect("save the counter with its swatch");
     let (received, _run, started) = launch(&project, "desktop", Edits::Reloaded, &[]);
     started.unwrap_or_else(|message| panic!("{message}"));
 
@@ -522,6 +665,72 @@ fn an_edited_counter_keeps_its_count_across_two_images() {
         );
         label = edited.to_owned();
     }
+
+    // The swatch's layout states a size twice as wide: the render object adopted with its element
+    // lays out with the new image's code, so its node is twice as wide, and the count stays.
+    let narrow = mcp.read_until(&received, "the swatch's width", swatch_width);
+    let source = std::fs::read_to_string(&swatch).expect("read the swatch module");
+    assert_eq!(
+        source.matches("24.0").count(),
+        2,
+        "the swatch states its width twice"
+    );
+    std::fs::write(&swatch, source.replace("24.0", "48.0")).expect("save the edit");
+    let reload = next_reload(&received, "the swatch's width");
+    assert_eq!(
+        reload["reason"],
+        json!({ "kind": "bodies", "file": "src/swatch.rs" }),
+        "the report is the edit's: {reload}"
+    );
+    assert_eq!(
+        reload["outcome"],
+        json!({ "applied": { "tier": "reassemble" } }),
+        "an edit of `perform_layout` is reassembled, and the render object's element is not \
+         behind: {reload}"
+    );
+    mcp.read_until(
+        &received,
+        &format!("a swatch twice {narrow} wide with the count of 1"),
+        |tree| {
+            let wide = swatch_width(tree)?;
+            ((wide - 2.0 * narrow).abs() <= 1.0 && count(tree) == Some(1)).then_some(())
+        },
+    );
+
+    // The view `padded!` declares in a body gets a state twice as large. Placement reads the edit
+    // as one of bodies, but the element's size differs between the two images: its adopt is
+    // refused (ADR-0394 §3, guard 3), the reassemble names it behind, and the app raises it to a
+    // restart, which composes the application again with the count at 0.
+    let source = std::fs::read_to_string(&swatch).expect("read the swatch module");
+    let declared = "padded!(PaddedView, PaddedState, 4);";
+    assert!(
+        source.contains(declared),
+        "the swatch module declares the padded view"
+    );
+    std::fs::write(
+        &swatch,
+        source.replacen(declared, "padded!(PaddedView, PaddedState, 8);", 1),
+    )
+    .expect("save the edit");
+    let reload = next_reload(&received, "the padded view's state");
+    assert_eq!(
+        reload["reason"],
+        json!({ "kind": "bodies", "file": "src/swatch.rs" }),
+        "the edit is in a body: {reload}"
+    );
+    assert_eq!(
+        reload["outcome"]["applied"]["tier"], "reassemble",
+        "the image is reassembled before the refusal raises it: {reload}"
+    );
+    assert!(
+        reload["outcome"].to_string().contains("PaddedView"),
+        "the refused view is behind: {reload}"
+    );
+    mcp.read_until(
+        &received,
+        "the padded view's 8 bytes with the count of 0",
+        |tree| (shows(tree, "8 bytes") && count(tree) == Some(0)).then_some(()),
+    );
 
     // A field added to the state is a shape edit (ADR-0393 §2): the image is loaded at a
     // restart, which runs its entry and composes a new application, so the count starts over.
