@@ -1188,6 +1188,7 @@ jobs:
   perf-gates:
     name: perf-gates
     needs: [checks, plan]
+    if: needs.plan.outputs.lane == 'full'
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     env:
@@ -1229,7 +1230,7 @@ jobs:
           FLUI_PERF_BASELINE: check
 
       - name: Bless the instructions that moved
-        if: always()
+        if: failure() && steps.instructions.outcome == 'failure'
         run: |
           set -euo pipefail
           FLUI_PERF_BASELINE=bless cargo nextest run --locked --release --no-fail-fast \
