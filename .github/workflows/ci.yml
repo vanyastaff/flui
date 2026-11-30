@@ -1229,7 +1229,7 @@ jobs:
           FLUI_PERF_BASELINE: check
 
       - name: Bless the instructions that moved
-        if: failure() && steps.instructions.outcome == 'failure'
+        if: always()
         run: |
           set -euo pipefail
           FLUI_PERF_BASELINE=bless cargo nextest run --locked --release --no-fail-fast \
