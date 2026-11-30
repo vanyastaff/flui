@@ -496,16 +496,23 @@ impl MessengerCore {
         }
     }
 
+    /// Only a pop is read again: it can leave the status `ReverseSettled`
+    /// with another entry at the front (one whose entrance the controller
+    /// refused). Starting a timer changes no status, so it ends the settle
+    /// and the loop never rests on the timer's own guard.
     fn settle(&self, origin: ReconcileOrigin) {
         loop {
-            let acted = match self.entry_controller.status() {
+            let popped = match self.entry_controller.status() {
                 AnimationStatus::ReverseSettled => {
                     !self.queue.borrow().is_empty() && self.pop_and_advance(origin)
                 }
-                AnimationStatus::ForwardSettled => self.start_display_timer(),
+                AnimationStatus::ForwardSettled => {
+                    self.start_display_timer();
+                    false
+                }
                 AnimationStatus::Forward | AnimationStatus::Reverse => false,
             };
-            if !acted {
+            if !popped {
                 break;
             }
         }
