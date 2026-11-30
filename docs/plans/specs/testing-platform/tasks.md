@@ -1,6 +1,6 @@
 # testing-platform: задачи
 
-- **Статус:** утверждено владельцем 2026-11-24. Сделано: ADR-0400, эта спека, TP1, TP2; TP3 — ядро (на `main`, #3189), шаблоны `flui-cli` и часть перехода (`facade_smoke`, `dialogs`, `self_rescheduling_local_post_frame`, книга, `agent_workflow` без чтений дерева рендера); TP4 — первый срез (`Frame` и типизированные чтения, `Gesture` и `perform`, `Headless<Unobserved>` и `measure`, понижение плана в строки `HostInput` и `perform` у `Unobserved`, `WindowSpec` и `fixture::Constrain`, `scenarios!` с `each`, `Tester::replace_root`, `Tester::platform`, уровень заголовка, `selected` у узла любой роли и действие `show_context_menu` у `Node` (протокол 0.37), пометка устаревшими четырёх методов `LaidOut`, у которых замена построена; на них перешли модуль `render_tree` в `agent_workflow` и фикстура `facade_extensions`, кроме одного теста) и пилот на `flui-cupertino` (59 из 60 тестов; один и цель `perf` ждут чтений, которых у тестера нет; E1 — 1,02×; E2, E3 и E7 сняты). Следующая: остаток TP4 (пометка остальных старых форм по мере постройки их замены, чтения, которых не хватило пилоту: щелчок по узлу с выбором вне элемента выбора, число элементов), затем остаток перехода TP3 (`perf.rs` двух крейтов, `acceptance_app/testing.rs`, `tests/tester.rs`).
+- **Статус:** утверждено владельцем 2026-11-24. Сделано: ADR-0400, эта спека, TP1, TP2; TP3 — ядро (на `main`, #3189), шаблоны `flui-cli` и часть перехода (`facade_smoke`, `dialogs`, `self_rescheduling_local_post_frame`, книга, `agent_workflow` без чтений дерева рендера); TP4 — первый срез (`Frame` и типизированные чтения, `Gesture` и `perform`, `Headless<Unobserved>` и `measure`, понижение плана в строки `HostInput` и `perform` у `Unobserved`, `WindowSpec` и `fixture::Constrain`, `scenarios!` с `each`, `Tester::replace_root`, `Tester::platform`, уровень заголовка, `selected` у узла любой роли и действие `show_context_menu` у `Node` (протокол 0.37), пометка устаревшими четырёх методов `LaidOut`, у которых замена построена; на них перешли модуль `render_tree` в `agent_workflow` и фикстура `facade_extensions`, кроме одного теста) и пилот на `flui-cupertino` (60 из 60 тестов; цель `perf` ждёт числа элементов: её `control_cost` монтирует через `lay_out`; E1 — 1,02×; E2, E3 и E7 сняты). Следующая: остаток TP4 (пометка остальных старых форм по мере постройки их замены, чтение, которого не хватило пилоту: число элементов), затем остаток перехода TP3 (`perf.rs` двух крейтов, `acceptance_app/testing.rs`, `tests/tester.rs`).
 - **Дизайн:** [design.md](design.md); требования: [requirements.md](requirements.md); решение:
   [ADR-0400](../../../adr/ADR-0400-a-test-is-one-tester-over-a-connection-and-every-claim-has-one-instrument.md)
 - **База:** `main` @ `aa45aa8`. Числа сняты поиском по именам; перед правкой сверить.
@@ -287,7 +287,8 @@
   `freeze_at` на `ActivityIndicator` даёт снимок, повторяющийся байт в байт; compile-fail на
   `Frame` при обобщённом `C: Connection` и на `settle` у не-`VirtualClock`.
 - **Состояние:** сделаны первый срез и пилот на `flui-cupertino`; счётчик по крейту из
-  проверки — 2, а не 0: остаток ждёт чтения, которого у тестера нет (ниже). Построено: модуль
+  проверки — 0; цель `perf` крейта ждёт чтения числа элементов: `control_cost`, через который
+  она мерит, монтирует через `lay_out`. Построено: модуль
   `flui_testing::frame` (`Tester::frame` у
   `Tester<Headless<_>>`, `Frame` с чтениями всего кадра `only`, `render_all`, `layers`,
   `draw_list`, `report` и чтениями у элемента `geometry`, `read`, `draw_commands` у `Observed`;
@@ -344,8 +345,7 @@
   `runtime_driver` и `harness_report` в `scenario_frame` `flui-testing`, `not_shown_retry`
   `flui-runtime`. Остальные формы списка не помечены, потому что их замены нет: `lay_out` и
   `LaidOut` (у тестера нет чтений числа элементов, зависимых от унаследованного,
-  reassemble, масштаба, менеджера фокуса, нет щелчка по узлу с выбором вне
-  элемента выбора), `Harness` и
+  reassemble, масштаба, менеджера фокуса), `Harness` и
   `harness::mount*` (нет
   чтения дерева виджетов), `dispatch_pointer_*` и `PointerScript` (их пользователи ведут
   `LaidOut`, `Harness` или сам хост), `A11yQuery` (нет чтения опубликованного дерева AccessKit),
@@ -358,13 +358,13 @@
   `tests/fixtures/acceptance_app/testing.rs` не перешёл: ему нужны перезапуск, управление окном,
   `inspect_widgets` и ввод через метод ввода. `settle` и `freeze_at` у `Unobserved` ждут по
   собственному списку причин хоста, как и его конец.
-  Пилот на `flui-cupertino`: из 60 тестов крейта, которые монтировали харнесс виджетов, 59
-  перешли, 1 остался, и его документация называет чтение, которого у тестера нет: щелчок по
-  элементу `CupertinoTabBar` (`Node` перечисляет `invoke` там, где UI Automation даёт шаблон
-  `Invoke`, а AccessKit не даёт его узлу с состоянием выбора, и `select` — только элементу
-  выбора, так что `semantics.act` до щелчка элемента не доходит; `selected` этого узла `Node`
-  уже читает, а `Tester::tap` доходит до `on_tap` указателем, не щелчком вспомогательной
-  технологии). Восемь тестов, которые держали собственный реестр кадров (`Vsync` в
+  Пилот на `flui-cupertino`: все 60 тестов крейта, которые монтировали харнесс виджетов,
+  перешли. Последний, `each_item_is_one_node_its_click_reaches_on_tap`, ждал не чтения, а
+  исправления: элемент `CupertinoTabBar` не нёс роли, а AccessKit не даёт действия узлу с
+  состоянием выбора вне роли элемента выбора, так что щёлкнуть элемент не могли ни программа
+  чтения с экрана, ни `semantics.act`. Теперь ряд элементов — список вкладок, элемент — вкладка
+  (как назначение `NavigationBar` material во Flutter 3.50.1), и `select` (щелчок AccessKit)
+  доходит до `on_tap`. Восемь тестов, которые держали собственный реестр кадров (`Vsync` в
   `VsyncScope`), читают то же через окно: бегущий контроллер — причина `Ticker` в
   `freeze_at(Duration::ZERO)`, «реестр пуст после размонтирования» — ни одной такой причины после
   него (в `unmount_releases_the_controller` и переносе затухания кнопки — при двух смонтированных
@@ -576,6 +576,18 @@
   ушли с переписанной документацией `tests/common`). Прогоны (`cargo test --locked`): `-p
   flui-cupertino --tests` — `cupertino_it` 6, `perf` 3; clippy `-p flui-cupertino --all-targets
   -D warnings` чист.
+- **Доказательства перехода теста элемента `CupertinoTabBar`:**
+  `each_item_is_one_node_its_click_reaches_on_tap` на `Tester`: у каждого элемента — узел роли
+  `tab` в узле `tab_list` без детей, `selected` у текущего, `select` через `semantics.act` с
+  `on_tap` доходит до `on_tap(0)`, без него отказан `action_unsupported`, а узел не отключён.
+  Ручные поломки: описание элемента с `SemanticsRole::None` вместо `Tab` — тест падает на роли
+  (`with on_tap: Home`); ряд с `SemanticsRole::None` вместо `TabList` — тест падает: ничто не
+  находится внутри списка вкладок. Счётчик использований из правил по
+  `packages/flui-cupertino`: 2 → 0 (`rg -n 'lay_out|LaidOut' packages/flui-cupertino` пуст);
+  переэкспорт `flui_testing::widgets::*` в `tests/common` сужен до `SignalProbe`. Прогоны
+  (`CARGO_INCREMENTAL=0 cargo test --locked`): `-p flui-cupertino --tests` — `cupertino_it` 6,
+  `perf` 3; clippy `-p flui-cupertino --all-targets -D warnings` чист; `cargo fmt -p
+  flui-cupertino --check` чист.
 - **Доказательства E2 и E3:** одноразовые модули `e2_probe` и `e3_probe` в
   `crates/flui-widgets/tests/perf.rs`, коммит `5a3adc421` ветки
   `claude/project-thread-5mrv8h-experiments-wip`; следующий коммит их удалил. Прогон:
