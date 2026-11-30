@@ -394,7 +394,7 @@ pub struct Chip {
     on_pressed: Option<ChipTapCallback>,
     on_deleted: Option<ChipTapCallback>,
     enabled: bool,
-    names: Option<Box<ControlNames>>,
+    names: ControlNames,
 }
 
 impl std::fmt::Debug for Chip {
@@ -418,7 +418,7 @@ impl Chip {
             on_pressed: None,
             on_deleted: None,
             enabled: true,
-            names: None,
+            names: ControlNames::default(),
         }
     }
 
@@ -446,7 +446,7 @@ impl Chip {
     /// chip with [`on_deleted`](Self::on_deleted) and no label has an unnamed delete button.
     #[must_use]
     pub fn delete_button_label(mut self, label: impl Into<String>) -> Self {
-        ControlNames::of(&mut self.names).label = Some(label.into());
+        self.names.set_label(label);
         self
     }
 
@@ -474,7 +474,7 @@ impl Chip {
     /// the chip's semantics form; see `Semantics::identifier`.
     #[must_use]
     pub fn identifier(mut self, identifier: impl Into<std::sync::Arc<str>>) -> Self {
-        ControlNames::of(&mut self.names).identifier = Some(identifier.into());
+        self.names.set_identifier(identifier);
         self
     }
 
@@ -556,7 +556,7 @@ impl StatelessView for Chip {
                 delete_icon_color,
                 self.enabled,
                 on_deleted,
-                ControlNames::label(self.names.as_deref()),
+                self.names.label(),
             )
         });
 
@@ -589,9 +589,7 @@ impl StatelessView for Chip {
             .child(padded_content)
             .shape(shape)
             .enabled(self.enabled)
-            .description(
-                Description::new(role).identifier(ControlNames::identifier(self.names.as_deref())),
-            );
+            .description(Description::new(role).identifier(self.names.identifier()));
         if let Some(on_pressed) = self.on_pressed.clone() {
             ink_well = ink_well.on_tap(move |ctx| on_pressed(ctx));
         }
@@ -630,7 +628,7 @@ pub struct FilterChip {
     selected: bool,
     on_selected: Option<FilterChipSelectCallback>,
     on_deleted: Option<ChipTapCallback>,
-    names: Option<Box<ControlNames>>,
+    names: ControlNames,
 }
 
 impl std::fmt::Debug for FilterChip {
@@ -654,7 +652,7 @@ impl FilterChip {
             selected: false,
             on_selected: None,
             on_deleted: None,
-            names: None,
+            names: ControlNames::default(),
         }
     }
 
@@ -678,7 +676,7 @@ impl FilterChip {
     /// the filter chip's semantics form; see `Semantics::identifier`.
     #[must_use]
     pub fn identifier(mut self, identifier: impl Into<std::sync::Arc<str>>) -> Self {
-        ControlNames::of(&mut self.names).identifier = Some(identifier.into());
+        self.names.set_identifier(identifier);
         self
     }
 
@@ -700,7 +698,7 @@ impl FilterChip {
     /// chip with [`on_deleted`](Self::on_deleted) and no label has an unnamed delete button.
     #[must_use]
     pub fn delete_button_label(mut self, label: impl Into<String>) -> Self {
-        ControlNames::of(&mut self.names).label = Some(label.into());
+        self.names.set_label(label);
         self
     }
 
@@ -859,7 +857,7 @@ impl StatelessView for FilterChip {
                 delete_icon_color,
                 enabled,
                 on_deleted,
-                ControlNames::label(self.names.as_deref()),
+                self.names.label(),
             )
         });
 
@@ -885,7 +883,7 @@ impl StatelessView for FilterChip {
             .shape(shape)
             .description(
                 Description::new(SemanticsRole::Button)
-                    .identifier(ControlNames::identifier(self.names.as_deref()))
+                    .identifier(self.names.identifier())
                     .toggled(Toggled::from_bool(selected)),
             );
         if enabled {

@@ -176,7 +176,7 @@ pub struct Switch {
     on_changed: Option<SwitchChangeCallback>,
     active_thumb_color: Option<Color>,
     motion: MotionSpec,
-    names: Option<Box<ControlNames>>,
+    names: ControlNames,
 }
 
 impl std::fmt::Debug for Switch {
@@ -205,7 +205,7 @@ impl Switch {
             on_changed: None,
             active_thumb_color: None,
             motion: MotionSpec::default(),
-            names: None,
+            names: ControlNames::default(),
         }
     }
 
@@ -238,7 +238,7 @@ impl Switch {
     /// switch's node as `Checkbox::semantic_label` does.
     #[must_use]
     pub fn semantic_label(mut self, label: impl Into<String>) -> Self {
-        ControlNames::of(&mut self.names).label = Some(label.into());
+        self.names.set_label(label);
         self
     }
 
@@ -247,7 +247,7 @@ impl Switch {
     /// the switch's semantics form; see `Semantics::identifier`.
     #[must_use]
     pub fn identifier(mut self, identifier: impl Into<std::sync::Arc<str>>) -> Self {
-        ControlNames::of(&mut self.names).identifier = Some(identifier.into());
+        self.names.set_identifier(identifier);
         self
     }
 
@@ -412,7 +412,7 @@ impl ViewState<Switch> for SwitchState {
             .painter(painter);
         // The label merges into the well's node as a child `Text`'s would,
         // so only a labelled switch pays for the element that carries it.
-        let child = match ControlNames::label(view.names.as_deref()) {
+        let child = match view.names.label() {
             Some(label) => Semantics::new().label(label).child(track).boxed(),
             None => track.boxed(),
         };
@@ -428,7 +428,7 @@ impl ViewState<Switch> for SwitchState {
             // tap.
             .description(
                 Description::new(SemanticsRole::Switch)
-                    .identifier(ControlNames::identifier(view.names.as_deref()))
+                    .identifier(view.names.identifier())
                     .toggled(Toggled::from_bool(view.value)),
             );
         if interactive {

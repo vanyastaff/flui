@@ -164,7 +164,7 @@ where
     group_value: Option<T>,
     on_changed: Option<RadioChangeCallback<T>>,
     active_color: Option<Color>,
-    names: Option<Box<ControlNames>>,
+    names: ControlNames,
 }
 
 impl<T: PartialEq + Clone + std::fmt::Debug + 'static> std::fmt::Debug for Radio<T> {
@@ -188,7 +188,7 @@ impl<T: PartialEq + Clone + 'static> Radio<T> {
             group_value,
             on_changed: None,
             active_color: None,
-            names: None,
+            names: ControlNames::default(),
         }
     }
 
@@ -224,7 +224,7 @@ impl<T: PartialEq + Clone + 'static> Radio<T> {
     /// `Checkbox::semantic_label` does.
     #[must_use]
     pub fn semantic_label(mut self, label: impl Into<String>) -> Self {
-        ControlNames::of(&mut self.names).label = Some(label.into());
+        self.names.set_label(label);
         self
     }
 
@@ -233,7 +233,7 @@ impl<T: PartialEq + Clone + 'static> Radio<T> {
     /// the radio's semantics form; see `Semantics::identifier`.
     #[must_use]
     pub fn identifier(mut self, identifier: impl Into<std::sync::Arc<str>>) -> Self {
-        ControlNames::of(&mut self.names).identifier = Some(identifier.into());
+        self.names.set_identifier(identifier);
         self
     }
 
@@ -350,7 +350,7 @@ impl<T: PartialEq + Clone + 'static> ViewState<Radio<T>> for RadioState {
             .painter(painter);
         // The label merges into the well's node as a child `Text`'s would,
         // so only a labelled radio pays for the element that carries it.
-        let child = match ControlNames::label(view.names.as_deref()) {
+        let child = match view.names.label() {
             Some(label) => Semantics::new().label(label).child(dot).boxed(),
             None => dot.boxed(),
         };
@@ -366,7 +366,7 @@ impl<T: PartialEq + Clone + 'static> ViewState<Radio<T>> for RadioState {
             // enabled while the well has its tap.
             .description(
                 Description::new(SemanticsRole::RadioButton)
-                    .identifier(ControlNames::identifier(view.names.as_deref()))
+                    .identifier(view.names.identifier())
                     .toggled(Toggled::from_bool(selected)),
             );
         if interactive {

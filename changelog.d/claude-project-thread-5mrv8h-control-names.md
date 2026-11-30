@@ -1,3 +1,10 @@
+### Added
+
+- `Switch::semantic_label` and `Radio::semantic_label` (`flui-material`): the label of the
+  control's own node, as `Checkbox::semantic_label`.
+- `Chip::delete_button_label` and `FilterChip::delete_button_label` (`flui-material`): the label
+  of the chip's delete button.
+
 ### Fixed
 
 - A material `Switch` or `Radio` can be named on its own node, with the new `semantic_label`

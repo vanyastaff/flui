@@ -243,7 +243,7 @@ pub fn a_selected_icon_button_hovers_in_primary() {
         t.perform(&Gesture::new().pointer(Pointer::mouse(at)).build());
         t.pump();
         t.pump();
-        let painted = t
+        let painted: Vec<Color> = t
             .frame()
             .draw_list()
             .iter()

@@ -752,8 +752,8 @@
   свой коммит и строка `### Fixed`: `Switch` и `Radio` не принимали `semantic_label`
   (Flutter 3.50.1 называет их через `Semantics(label:)` своей сборки), кнопка удаления чипа
   не имела имени (`deleteButtonTooltipMessage`, `MaterialLocalizations.deleteButtonTooltip`) —
-  добавлен `delete_button_label` у `Chip` и `FilterChip`. Метка и идентификатор `Switch`,
-  `Radio`, `Chip` и `FilterChip` лежат в одном `Option<Box<ControlNames>>`
+  добавлен `delete_button_label` у `Chip` и `FilterChip`. Метка и идентификатор `Checkbox`, `Switch`,
+  `Radio`, `Chip` и `FilterChip` лежат в одном `ControlNames` (один указатель)
   (`src/control_names.rs`), так что вид не вырос и базовые линии perf не тронуты.
   Ослабленные утверждения, каждое записано в документе теста: строки таблицы
   `toggles_and_chips_are_one_node_with_their_state` названы своими метками, а то, что голый

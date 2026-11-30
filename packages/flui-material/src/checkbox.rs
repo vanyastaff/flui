@@ -43,6 +43,7 @@ use flui_sdk::{
 };
 
 use crate::color_scheme::ColorScheme;
+use crate::control_names::ControlNames;
 use crate::ink_well::{FocusIndicator, InkWell};
 use crate::ripple::StateLayerAlpha;
 use crate::shape::MaterialShape;
@@ -147,8 +148,7 @@ pub struct Checkbox {
     active_color: Option<Color>,
     check_color: Option<Color>,
     is_error: bool,
-    semantic_label: Option<String>,
-    identifier: Option<std::sync::Arc<str>>,
+    names: ControlNames,
 }
 
 /// Binary vs tristate value storage. Keeping these as one enum (not independent
@@ -209,8 +209,7 @@ impl Checkbox {
             active_color: None,
             check_color: None,
             is_error: false,
-            semantic_label: None,
-            identifier: None,
+            names: ControlNames::default(),
         }
     }
 
@@ -225,8 +224,7 @@ impl Checkbox {
             active_color: None,
             check_color: None,
             is_error: false,
-            semantic_label: None,
-            identifier: None,
+            names: ControlNames::default(),
         }
     }
 
@@ -270,7 +268,7 @@ impl Checkbox {
     /// Sets the accessible label announced by assistive technology.
     #[must_use]
     pub fn semantic_label(mut self, label: impl Into<String>) -> Self {
-        self.semantic_label = Some(label.into());
+        self.names.set_label(label);
         self
     }
 
@@ -279,7 +277,7 @@ impl Checkbox {
     /// the checkbox's semantics form; see `Semantics::identifier`.
     #[must_use]
     pub fn identifier(mut self, identifier: impl Into<std::sync::Arc<str>>) -> Self {
-        self.identifier = Some(identifier.into());
+        self.names.set_identifier(identifier);
         self
     }
 
@@ -438,8 +436,8 @@ impl ViewState<Checkbox> for CheckboxState {
             .painter(painter);
         // The label merges into the well's node as a child `Text`'s would,
         // so only a labelled checkbox pays for the element that carries it.
-        let child = match &view.semantic_label {
-            Some(label) => Semantics::new().label(label.as_str()).child(square).boxed(),
+        let child = match view.names.label() {
+            Some(label) => Semantics::new().label(label).child(square).boxed(),
             None => square.boxed(),
         };
         let mut ink_well = InkWell::new()
@@ -454,7 +452,7 @@ impl ViewState<Checkbox> for CheckboxState {
             // the well has its tap.
             .description(
                 Description::new(SemanticsRole::CheckBox)
-                    .identifier(view.identifier.clone())
+                    .identifier(view.names.identifier())
                     .toggled(checkbox_state(view.mode)),
             );
         if interactive {
