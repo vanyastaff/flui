@@ -1190,12 +1190,28 @@ cargo-gamma was not available, so each line of the two builds and of the sliver 
 - The size mode: the opacity held at `1.0`, or at `0.0` when shown, the branch skipped, and the
   ignore-pointer without `hidden` by the size test; `always_include_semantics` held `false`
   and the ignore-pointer held `false` or `hidden` by the semantics test.
-- Focus: the exclusion held off by the eviction rows of `a_hidden_retained_sliver_gives_up_focus`,
-  the exclusion ignoring `maintain_focusability` by its focusable row, and `ExcludeFocus`
-  building the box form around a sliver by five of the module's tests.
+- Focus: `focusable_sliver()` replaced by the bare sliver in one arm at a time, by that arm's
+  row of `a_hidden_retained_sliver_gives_up_focus` ("offstage", "offstage, animating", "size
+  kept"), each at the key pressed after hiding, which still reaches the hidden button (2 presses
+  against 1); traversal alone skips an offstage sliver, so before that key the offstage rows did
+  not catch it. The exclusion held off in all arms by the same three rows, the exclusion
+  ignoring `maintain_focusability` by its focusable row, and `ExcludeFocus` building the box
+  form around a sliver by five of the module's tests.
 - Each of the five `debug_assert!`s, removed one at a time, by
   `a_switch_without_the_one_it_requires_does_not_build_in_a_debug_build`, whose rows publish the
   content in a mode of their own once the check is gone.
+
+Each retained arm, and what pins each wrapper it adds or leaves out (a dash: the arm builds no
+such wrapper, and an offstage sliver neither paints nor takes hits, so none would show):
+
+| Arm | Offstage | Ticker | Ignore-pointer | Opacity | Focus |
+|-----|----------|--------|----------------|---------|-------|
+| offstage | added: no-extent test, "offstage" | added: animation test, `maintain_animation` false | — | — | "offstage" focus row |
+| offstage, animating | added: no-extent test, "offstage, animating" | absent: animation test, `maintain_animation` true | — | — | "offstage, animating" focus row |
+| size kept | absent: size test | absent: toggle test, "size kept" (runs hidden) | size test; semantics test, both `maintain_interactivity` rows | size test; semantics test | "size kept" focus row; focusable row |
+
+The toggle test's replaced row asserts no ticker state while hidden: its probe is unmounted
+then, and the cell it would read holds the last value the shown probe wrote.
 
 None survived. The mutations of the size and offstage arms other than the toggle's were run
 before the focus wrapper went in; the wrapper sits inside each arm around the sliver and
