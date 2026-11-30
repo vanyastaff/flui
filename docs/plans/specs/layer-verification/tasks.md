@@ -24,7 +24,7 @@
 | Задача | Состояние | Зависит от |
 |---|---|---|
 | LV1. Слепок кадра | не начата | `Frame` из TP4 (на `main`) |
-| LV2. `recompute` | не начата | LV1; исправление `reassemble` идёт первым и ничего не ждёт |
+| LV2. `recompute` | исправление `reassemble` сделано (кэш layout и layout-poison); глагол не начат | LV1 |
 | LV3. Пересчёт в конце теста | не начата | LV2; опыты X2, X3 |
 | LV4. Перекрёстные проверки | не начата | LV1; опыт X4 |
 | LV5. Движок под тестом: `Raster` и `Pixels` | не начата | TP20; LV2; перенос в `RasterBase` не ждёт ничего |
@@ -59,9 +59,11 @@
 
 ### LV2. `recompute`
 
-- **Что:** первым PR исправление дефекта: `PipelineOwner::reassemble` чистит кэш layout каждого
-  узла, как `markNeedsLayout` во Flutter (`a_reassemble_forgets_a_memoized_intrinsic` в
-  `flui-rendering`). Затем `Tester::recompute` и `try_recompute` над `request_reassemble`;
+- **Что:** `PipelineOwner::reassemble` чистит кэш layout каждого узла, как `markNeedsLayout` во
+  Flutter, и снимает с узла layout-poison: сделано, держат
+  `a_reassemble_forgets_a_memoized_intrinsic` и `a_reassemble_lifts_poison_and_layout_recovers`
+  в `flui-rendering`.
+  Осталось: `Tester::recompute` и `try_recompute` над `request_reassemble`;
   `Recomputation`; `TestError::Stale` с диагнозом и `TestError::NotRecomputed`; оба слепка
   разошедшегося `recompute` (`<шаг>/` и `<шаг>.recomputed/`).
 - **Проверка:** `a_planted_stale_result_is_named_at_its_seam`, строка на дефект таблицы

@@ -117,11 +117,11 @@ Reassemble обновляет родословную сцены (следующ�
 
 `recompute` видит только то, что reassemble сбрасывает: результат, который reassemble оставил,
 равен в обоих слепках. Поэтому таблица ADR-0406 §3 это список того, что reassemble обязан
-сбросить, и каждую строку держит подложенный случай. Одна строка на `af8d59a` не держится:
+сбросить, и каждую строку держит подложенный случай. Кэш layout среди них:
 `PipelineOwner::reassemble` ставит флаг layout каждому узлу мимо обхода, который очищает кэш
-layout узла, так что запомненный intrinsic, сухой layout или baseline переживает горячую
-перезагрузку. Flutter идёт через `markNeedsLayout`, который кэш чистит. Это дефект горячей
-перезагрузки, и его исправление идёт первым PR задачи LV2.
+layout узла, поэтому чистит кэш каждого узла сам, и запомненный intrinsic, сухой layout или
+baseline горячую перезагрузку не переживает. Flutter идёт через `markNeedsLayout`, который кэш
+чистит.
 
 - Окно, которое не показывает кадр (скрыто), даёт `TestError::NotRecomputed`: число показанных
   кадров читается, а не предполагается.
@@ -240,7 +240,7 @@ render-объекта, из которого он собран; hit-test в це
 | `flui_testing::scenario` | `Tester::recompute` и `try_recompute`, `TestError::Stale` и `NotRecomputed`; запись слепка на закрытии шага и хук соединения | фичи кита |
 | `flui_view::testing` | очертание элементов | `testing` |
 | `flui_rendering::testing` | печать снимка как `Configuration` и `Layout`; чтение содержимого границ как `Paint`; контракт intrinsic, сухого layout и сухого baseline мимо кэша | `testing` |
-| `flui-rendering` | `PipelineOwner::reassemble` чистит кэш layout узла | исправление дефекта |
+| `flui-rendering` | `PipelineOwner::reassemble` чистит кэш layout узла и снимает с него layout-poison | исправление дефекта |
 | `flui_layer::testing` | трейты `Rasterize` (с `record`) и `Present`, `RasterImage`, `RasterCounts` | `testing` |
 | `flui-layer`, `flui-app` | damage пользователей текстур кадра переезжает из `RasterHost` в `RasterBase` | продуктовый код, перенос |
 | `flui_testing::golden` | реэкспорт трейтов; рендерер кита для тестов без адаптера; приёмник окна с рендерером | фичи кита |
