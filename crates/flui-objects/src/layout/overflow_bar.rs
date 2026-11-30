@@ -5,12 +5,14 @@
 //!
 //! Each child is laid out once, under the bar's constraints loosened, so no child is wider
 //! than the bar may be. The row is the children's widths plus `spacing` between each two; it
-//! fits when it is no wider than the maximum width. A row that fits places its children by the
-//! main-axis alignment and centres each vertically on the tallest. Otherwise the bar is as wide
-//! as the maximum width and stacks its children with `overflow_spacing` between them, in child
-//! order from the top (`VerticalDirection::Down`) or from the bottom (`Up`), each placed across
-//! the width by `overflow_alignment`. The reading direction mirrors both forms: a row starts at
-//! the right in a right-to-left bar, and `Start` and `End` name the reading edges.
+//! fits when it is no wider than the maximum width, within `PRECISION_ERROR_TOLERANCE` (a sum
+//! of fractional widths a rounding error past the maximum is still a row). A row that fits
+//! places its children by the main-axis alignment and centres each vertically on the tallest.
+//! Otherwise the bar is as wide as the maximum width and stacks its children with
+//! `overflow_spacing` between them, in child order from the top (`VerticalDirection::Down`) or
+//! from the bottom (`Up`), each placed across the width by `overflow_alignment`. The reading
+//! direction mirrors both forms: a row starts at the right in a right-to-left bar, and `Start`
+//! and `End` name the reading edges.
 //!
 //! The bar does not clip: a column taller than a bounded height paints below the bar, and hit
 //! testing stops at the bar's own size. It reports no baseline.
@@ -418,7 +420,9 @@ impl RenderBox for RenderOverflowBar {
         })
     }
 
-    /// The row's: the narrowest width at which the bar is a row.
+    /// The row's: the children's maximum intrinsic widths and the spacing between them. The
+    /// bar is a row at this width; it can be a row at a narrower one too, since a child wider
+    /// than the bar is laid out as wide as the bar.
     fn compute_max_intrinsic_width(
         &self,
         _height: f64,
