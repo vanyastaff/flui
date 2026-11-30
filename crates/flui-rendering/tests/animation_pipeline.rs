@@ -22,12 +22,16 @@ use std::time::Duration;
 
 use flui_animation::{Animation, AnimationController};
 use flui_foundation::geometry::Size;
-use flui_layer::{Layer, LayerTree};
+use flui_layer::LayerTree;
 use flui_objects::{RenderColoredBox, RenderOpacity};
 use flui_rendering::{
     constraints::BoxConstraints,
     pipeline::PipelineOwner,
-    testing::{SceneHost, update_render_object},
+    testing::{
+        SceneHost,
+        inspect::{opacity_alphas, picture_count},
+        update_render_object,
+    },
 };
 
 use crate::common::BoxedRenderObject;
@@ -62,27 +66,6 @@ pub(crate) fn animated_opacity_layer_follows_and_zero_alpha_skips() {
     let mut scene = SceneHost::new();
     ctrl.forward().expect("forward");
 
-    fn opacity_alpha(tree: &LayerTree) -> Option<f64> {
-        fn find(tree: &LayerTree, id: flui_foundation::LayerId) -> Option<f64> {
-            let node = tree.get(id)?;
-            if let Layer::Opacity(o) = node.layer() {
-                return Some(o.alpha());
-            }
-            node.children().iter().find_map(|&c| find(tree, c))
-        }
-        find(tree, tree.root())
-    }
-    fn has_picture(tree: &LayerTree) -> bool {
-        fn find(tree: &LayerTree, id: flui_foundation::LayerId) -> bool {
-            let Some(node) = tree.get(id) else {
-                return false;
-            };
-            matches!(node.layer(), Layer::Picture(_))
-                || node.children().iter().any(|&c| find(tree, c))
-        }
-        find(tree, tree.root())
-    }
-
     // Frame at t=0: still fully opaque. `paint_effects().opacity` is `None`
     // at alpha 255 (a fully opaque RenderOpacity pushes no
     // layer) — the child paints directly, with no OpacityLayer to pay for.
@@ -92,10 +75,13 @@ pub(crate) fn animated_opacity_layer_follows_and_zero_alpha_skips() {
     let tree = frame(&mut scene, &mut owner);
     let tree = tree.expect("fully-opaque frame paints");
     assert!(
-        opacity_alpha(&tree).is_none(),
+        opacity_alphas(&tree).is_empty(),
         "alpha == 255 must not pay for an OpacityLayer",
     );
-    assert!(has_picture(&tree), "fully-opaque child paints directly");
+    assert!(
+        picture_count(&tree) > 0,
+        "fully-opaque child paints directly"
+    );
 
     // Fade out: opacity = 1 - value, the layer alpha tracks per frame.
     for (i, t) in [0.25f64, 0.5].iter().enumerate() {
@@ -105,12 +91,14 @@ pub(crate) fn animated_opacity_layer_follows_and_zero_alpha_skips() {
         let tree = frame(&mut scene, &mut owner);
         let tree = tree.unwrap_or_else(|| panic!("fade frame {i} must paint"));
 
-        let alpha = opacity_alpha(&tree).expect("opacity layer present while 0 < alpha < 1");
+        let alpha = *opacity_alphas(&tree)
+            .first()
+            .expect("opacity layer present while 0 < alpha < 1");
         assert!(
             (alpha - opacity).abs() < 0.01,
             "frame {i}: layer alpha {alpha} must track the animated opacity {opacity}",
         );
-        assert!(has_picture(&tree), "frame {i}: child still paints");
+        assert!(picture_count(&tree) > 0, "frame {i}: child still paints");
     }
 
     // Final frame: opacity 0 — the subtree is skipped entirely.
@@ -120,7 +108,7 @@ pub(crate) fn animated_opacity_layer_follows_and_zero_alpha_skips() {
     let tree = frame(&mut scene, &mut owner);
     let tree = tree.expect("the zero-alpha frame still produces a (empty) tree");
     assert!(
-        !has_picture(&tree),
+        picture_count(&tree) == 0,
         "alpha == 0 must skip recording the subtree — no picture at all",
     );
 }

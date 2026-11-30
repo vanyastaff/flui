@@ -130,6 +130,10 @@
   `Recording` the test keeps, and runs the test's `on_create_state`, `on_dependencies_changed`
   and `on_build` hooks with each call's context. A test reads a `BuildContext` inside a build
   through it instead of a hand-written probe view.
+- `FrameRun::paint` and `flui_rendering::testing::FramePaint` (`flui-rendering`, behind
+  `testing`): what a render-object frame painted, `opacities()` (every opacity layer's alpha in
+  pre-order) and `pictures()` (how many picture layers); `flui_layer::testing::inspect::opacity_alphas`
+  and `picture_count`, the walkers it reads through.
 
 ### Changed
 
@@ -207,6 +211,10 @@
 - `flui_view::testing::ElementBuildContext`, the detached context a test built for a mounted
   element: read the context inside a build, with `flui_view::testing::Recorder` and its
   `on_build` hook.
+- `FrameRun::opacity_alpha` and `FrameRun::has_picture_layer`: use `FrameRun::paint` and its
+  `opacities` and `pictures`; `flui_layer::testing::inspect::first_opacity_alpha` and
+  `has_picture_layer` (and their `flui_rendering::testing::inspect` re-exports): use
+  `opacity_alphas` and `picture_count`.
 
 ### Fixed
 

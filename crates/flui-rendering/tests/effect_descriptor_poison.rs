@@ -18,7 +18,7 @@ use flui_rendering::{
     constraints::BoxConstraints,
     error::PoisonPhase,
     pipeline::PipelineOwner,
-    testing::{SceneHost, box_node, edit_render_object, inspect::first_opacity_alpha, tree},
+    testing::{SceneHost, box_node, edit_render_object, inspect::opacity_alphas, tree},
 };
 
 /// A `Single`-arity proxy whose `paint_effects` panics while `armed`, for
@@ -176,7 +176,7 @@ pub(crate) fn a_panicking_descriptor_under_a_repaint_poisons_the_frame_in_the_pa
     drop(owner);
 
     assert_eq!(
-        first_opacity_alpha(&tree).map(|a| (a * 100.0).round()),
+        opacity_alphas(&tree).first().map(|a| (a * 100.0).round()),
         Some(50.0),
         "the disarmed retry must produce a correct, ordinary repaint",
     );

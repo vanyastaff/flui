@@ -681,7 +681,9 @@ fn group_opacity_retains_fractional_alpha_until_composition() {
         let result = scene.run_frame(&mut owner);
         let layers = result.expect("opacity frame").expect("painted layer tree");
         assert_eq!(
-            flui_rendering::testing::inspect::first_opacity_alpha(&layers),
+            flui_rendering::testing::inspect::opacity_alphas(&layers)
+                .first()
+                .copied(),
             Some(alpha),
             "group opacity must reach the layer without byte quantization"
         );

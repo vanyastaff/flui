@@ -1147,8 +1147,8 @@ supports deterministic multi-frame scenarios (no wall clock):
 
 Pair with `AnimationController::tick_at(t)` inside `simulate` for
 production-faithful animation tests. Assert per frame via `Probe` (`offset`,
-`box_geometry`, `picture_bounds`, `property`) and layer helpers
-(`opacity_alpha`, `has_picture_layer`). See
+`box_geometry`, `picture_bounds`, `property`) and what the frame painted
+(`FrameRun::paint`: `opacities`, `pictures`). See
 `crates/flui-rendering/tests/animation_pipeline.rs`.
 
 ## Headless frames and widget trees
