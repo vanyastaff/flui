@@ -73,7 +73,7 @@
 | Task | Content | Req. | Crates | Depends on | Gated | Status |
 |------|---------|------|--------|------------|:-----:|--------|
 | RC0 | Harness reads family modules; the guard counts `pub` rows, whole names and mounted files; `docs/testing.md` drops the copied count | R1 | `flui-objects` (tests), docs | — | | done |
-| RC1 | The `shown` module with `OverflowClip`, the shared row and its guard; seven overflow objects move onto it; the gap entry narrows to the toolbar and the pipeline's recovery defect gets one | R2 | `flui-objects`, docs | RC0 | | in review |
+| RC1 | The `shown` module with `OverflowClip`, the shared row and its guard; seven overflow objects move onto it; the gap entry narrows to the toolbar and the pipeline's recovery defect gets one | R2 | `flui-objects`, `flui-widgets`, `flui-testing`, docs | RC0 | | in review |
 | RC43 | `ShownChildren` and the sliver frame; the carousel, the list, the fixed-extent list and the grid move onto it; `PinnedChildren` returns its slots and keeps none | R2 | `flui-objects`, docs | RC1 | | not started |
 | RC2 | Sliver pass-through base; six proxies move to it | R3, R4 | `flui-objects` | RC0 | | not started |
 | RC3 | `MaxPaintRect`, `RenderSliverClip<S>`, `SliverClipRect`, `SliverClipRRect` | R3 | `flui-objects`, `flui-widgets` | RC43, RC2 | | not started |
@@ -216,19 +216,28 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
 - **Owns:** `crates/flui-objects/src/shown.rs` (new), `layout/stack.rs`, `wrap.rs`,
   `fitted_box.rs`, `animated_size.rs`, `constraints_transform_box.rs`, `animated_inset.rs`;
   `crates/flui-objects/tests/harness/shown.rs` (new); that entry of `docs/gaps.md` and the
-  new entry for the pipeline's recovery defect; the clip docs of the `Wrap`, `FittedBox`,
-  `AnimatedSize` and `UnconstrainedBox` widgets; the overflow probe of
-  `crates/flui-testing/src/widgets.rs`; `flui-rendering`'s `docs/TESTING.md` section on
-  reading an overflow answer. No `flui-rendering` code.
+  new entry for the pipeline's recovery defect; the clip docs of the `Stack`, `IndexedStack`,
+  `Wrap`, `FittedBox`, `AnimatedSize` and `UnconstrainedBox` widgets; the overflow probe of
+  `crates/flui-testing/src/widgets.rs` and its test,
+  `crates/flui-widgets/tests/overflow_probe.rs` (new); in `crates/flui-widgets/tests/`, the
+  doc of the fitted-box case in `semantics.rs` and the stack case of
+  `system_gesture_exclusion.rs`, sized so the stack's clip keeps every region; in
+  `flui-rendering`, the `docs/TESTING.md` section on reading an overflow answer, the
+  overflow-gated clips of `ARCHITECTURE.md` (the paint-scope producers and the deferred
+  producers' row), and two stale comments in `src/testing/harness.rs` and `src/testing/mod.rs`,
+  which change no code there.
 - **Tests:** R2's rows for the seven overflow objects, as named there, among them
   `harness_overflow_clip_publishes_what_a_clip_rect_publishes`; the shared row and the
   semantics row for each; `harness_an_overflow_box_clips_after_a_size_the_walk_refuses`,
+  `harness_an_indexed_stack_answers_through_a_hidden_child_that_fails`,
+  `harness_a_child_that_fits_exactly_does_not_clip`,
   `harness_an_animated_size_serves_the_baseline_of_the_child_it_laid_out`,
-  `every_keeper_of_a_shown_record_runs_the_shared_row` and
-  `the_keeper_guard_finds_a_record_field_in_literal_source`.
+  `every_keeper_of_a_shown_record_runs_the_shared_row`,
+  `the_keeper_guard_finds_a_record_field_in_literal_source` and, in `flui-widgets`,
+  `the_overflow_probe_reads_every_box_that_clips_at_its_overflow`.
 - **Checks:** clippy and nextest for `flui-objects`, `flui-widgets` and `flui-testing` (the
-  objects' widgets and the overflow probe have tests there); `flui-rendering`'s for its
-  harness documentation.
+  objects' widgets and the overflow probe have tests in `flui-widgets`); `flui-rendering`'s
+  for its harness documentation.
 - **Depends:** RC0 **Size:** M
 
 ### RC43. The shown answer: the per-child record and the lazy slivers `main` has
