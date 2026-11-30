@@ -9,20 +9,36 @@ use flui_widgets::{BlockSemantics, Column, RawButton, Semantics, SizedBox, Text}
 /// The barrier hides the siblings painted before it, a control's node and its
 /// action included, up to the nearest semantics boundary: the barrier's child,
 /// the siblings after it and what lies outside the boundary stay published.
-/// With `blocking(false)` it hides nothing.
+/// With `blocking(false)` it hides nothing; a default barrier blocks, with a
+/// child or without one.
 #[test]
 fn block_semantics_hides_what_was_painted_before_it() {
     // Each text a node of its own, so a hidden one cannot hide inside a merge.
     let node = |text| Semantics::new().container(true).child(Text::new(text));
-    for blocking in [true, false] {
+    let rows = [
+        (
+            "blocking",
+            BlockSemantics::new()
+                .blocking(true)
+                .child(node("Discard draft?")),
+            true,
+        ),
+        (
+            "not blocking",
+            BlockSemantics::new()
+                .blocking(false)
+                .child(node("Discard draft?")),
+            false,
+        ),
+        ("default, childless", BlockSemantics::default(), true),
+    ];
+    for (case, barrier, blocking) in rows {
         let mut t = Tester::mount(Column::new((
             node("Mail"),
             Semantics::new().container(true).child(Column::new((
                 node("Inbox"),
                 RawButton::new(Text::new("Compose")).on_pressed(|_ctx| {}),
-                BlockSemantics::new()
-                    .blocking(blocking)
-                    .child(node("Discard draft?")),
+                barrier,
                 node("Status bar"),
             ))),
         )));
@@ -35,7 +51,13 @@ fn block_semantics_hides_what_was_painted_before_it() {
         };
         t.expect(&find::text("Inbox"), behind());
         t.expect(&find::button("Compose"), behind());
-        for kept in ["Mail", "Discard draft?", "Status bar"] {
+        let child = if case == "default, childless" {
+            matcher::gone()
+        } else {
+            matcher::exists()
+        };
+        t.expect(&find::text("Discard draft?"), child);
+        for kept in ["Mail", "Status bar"] {
             t.expect(&find::text(kept), matcher::exists());
         }
         t.finish();
