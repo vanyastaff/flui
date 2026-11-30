@@ -17,10 +17,6 @@ mod animated_icon_data;
 #[path = "animated_icons.rs"]
 mod animated_icons;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "app_bar.rs"]
 mod app_bar;
 
@@ -139,10 +135,6 @@ mod radio;
 #[path = "rebuild_exactness.rs"]
 mod rebuild_exactness;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "scaffold.rs"]
 mod scaffold;
 
