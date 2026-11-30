@@ -343,7 +343,9 @@ impl<T: PartialEq + Clone + 'static> ViewState<Radio<T>> for RadioState {
             .focus_indicator(FocusIndicator::Halo)
             // Flutter's `Semantics(checked: …, inMutuallyExclusiveGroup: true,
             // enabled: …)` around the radio: the well's node is that one node,
-            // enabled while the well has its tap.
+            // enabled while the well has its tap. No container, so a
+            // `Semantics` label around the radio names it (flutter/flutter@3.50.1
+            // `packages/flutter/lib/src/widgets/raw_radio.dart:224`, ADR-0407).
             .description(
                 Description::new(SemanticsRole::RadioButton)
                     .identifier(view.identifier.clone())

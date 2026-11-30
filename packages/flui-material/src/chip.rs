@@ -574,7 +574,11 @@ impl StatelessView for Chip {
             .child(padded_content)
             .shape(shape)
             .enabled(self.enabled)
-            .description(Description::new(role).identifier(self.identifier.clone()));
+            .description(
+                Description::new(role)
+                    .container()
+                    .identifier(self.identifier.clone()),
+            );
         if let Some(on_pressed) = self.on_pressed.clone() {
             ink_well = ink_well.on_tap(move |ctx| on_pressed(ctx));
         }
@@ -845,13 +849,16 @@ impl StatelessView for FilterChip {
 
         // A filter chip is a toggle button: ARIA carries its selection as the
         // button's pressed state, which `aria-selected` on a button is not.
-        // Flutter's `Semantics(button: true, toggled: …, enabled: …)` around
-        // the chip is the well's node, enabled while the well has its tap.
+        // `RawChip`'s `Semantics(container: true, button: …, …)` around the
+        // chip (flutter/flutter@3.50.1
+        // `packages/flutter/lib/src/material/chip.dart:1503`) is the well's
+        // node, enabled while the well has its tap.
         let mut ink_well = InkWell::new()
             .child(padded_content)
             .shape(shape)
             .description(
                 Description::new(SemanticsRole::Button)
+                    .container()
                     .identifier(self.identifier.clone())
                     .toggled(Toggled::from_bool(selected)),
             );
@@ -878,10 +885,12 @@ impl StatelessView for FilterChip {
 /// A chip's delete button: a well of its own over the delete glyph, a button
 /// node whether or not the chip has a handler of its own, so activating the
 /// chip never deletes it and the delete button's node does not come and go
-/// with the chip's `on_pressed`. Flutter wraps it in `Semantics(container:
-/// true, button: true, label: deleteButtonTooltipMessage)`; the label waits on
-/// localization support (see [`Chip`]'s docs' deferrals). Off, it is a
-/// disabled button that takes no tap.
+/// with the chip's `on_pressed`. Flutter wraps it in a semantics boundary of
+/// its own (`_RenderEnsureMinSemanticsSize`, flutter/flutter@3.50.1
+/// `packages/flutter/lib/src/material/chip.dart:2470`) over a `Tooltip` of
+/// `deleteButtonTooltipMessage`; the label waits on localization support
+/// (see [`Chip`]'s docs' deferrals). Off, it is a disabled button that takes
+/// no tap.
 fn delete_button(
     glyph: IconData,
     color: Color,
@@ -895,7 +904,7 @@ fn delete_button(
         ))
         .shape(MaterialShape::Stadium)
         .enabled(enabled)
-        .description(Description::new(SemanticsRole::Button));
+        .description(Description::new(SemanticsRole::Button).container());
     if enabled {
         button = button.on_tap(move |ctx| on_deleted(ctx));
     }
