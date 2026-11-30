@@ -534,14 +534,27 @@ impl ReloadStrategy for ImageSession {
 
 /// Whether the file at `path` exports the image entry; why it cannot be read, otherwise.
 fn exports_entry(path: &Path) -> Result<bool, String> {
-    use object::Object as _;
-
     let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
     let file = object::File::parse(&*bytes).map_err(|error| error.to_string())?;
+    exports_symbol(&file, IMAGE_ENTRY)
+}
+
+/// Whether `file` exports the symbol a `#[unsafe(no_mangle)]` item named `name` writes. Mach-O
+/// prefixes a C symbol with `_`, so `_flui_image_entry` there is `flui_image_entry` in the source;
+/// ELF and PE write the name as it is.
+pub(super) fn exports_symbol(file: &object::File<'_>, name: &[u8]) -> Result<bool, String> {
+    use object::Object as _;
+
+    let prefix: &[u8] = if file.format() == object::BinaryFormat::MachO {
+        b"_"
+    } else {
+        b""
+    };
     let exports = file.exports().map_err(|error| error.to_string())?;
-    Ok(exports
-        .filter_map(Result::ok)
-        .any(|export| export.name() == object::NameOrOrdinal::Name(IMAGE_ENTRY)))
+    Ok(exports.filter_map(Result::ok).any(|export| {
+        matches!(export.name(), object::NameOrOrdinal::Name(exported)
+            if exported.strip_prefix(prefix) == Some(name))
+    }))
 }
 
 /// A build that failed: its compiler errors, or none, having said why.
