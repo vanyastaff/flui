@@ -13,8 +13,10 @@
 //!   target.
 //!
 //! An element is interactive when it advertises an action that operates it
-//! (`invoke`, `toggle`, `set_value`, `select`, `expand`, `collapse`); focus and
-//! reveal alone move the cursor or the viewport, not the control.
+//! (`invoke`, `toggle`, `set_value`, `select`, `expand`, `collapse`,
+//! `show_context_menu`: a long press, which Flutter 3.50.1's tap-target
+//! guidelines count beside a tap); focus and reveal alone move the cursor or
+//! the viewport, not the control.
 //!
 //! The hit region is read from the published tree, never from pixels: the
 //! element's bounds inside the window and every clip that does not scroll
@@ -366,6 +368,7 @@ fn is_interactive(actions: &[ActionName]) -> bool {
                 | ActionName::Select
                 | ActionName::Expand
                 | ActionName::Collapse
+                | ActionName::ShowContextMenu
         )
     })
 }

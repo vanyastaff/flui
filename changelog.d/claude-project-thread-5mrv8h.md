@@ -186,6 +186,13 @@
 - `LaidOut::pump_report`: use `Frame::report` after `Tester::pump`, or `Tester::measure` for the
   steps it runs, which count each frame as it does.
 
+### Fixed
+
+- The accessibility audit (`audit.a11y`, the end of a scenario test) counts an element that
+  offers only a context menu, a long press, as a control: an unnamed one is an `unnamed`
+  finding and a small one a `target_size` finding, as Flutter 3.50.1's tap-target guidelines
+  judge a long press beside a tap.
+
 ### Removed
 
 - `WaitOutcome::satisfied`: a wait's answer says how it ended in `end` (`WaitEnd`).

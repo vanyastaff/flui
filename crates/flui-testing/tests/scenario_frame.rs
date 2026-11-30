@@ -229,14 +229,21 @@ fn draw_commands_read_the_elements_painting_and_leave_a_siblings_out() {
 fn a_gesture_held_past_the_long_press_delay_is_a_long_press_and_one_held_short_is_not() {
     let fired = Rc::new(Cell::new(0_u32));
     let counted = Rc::clone(&fired);
+    // A long press operates the control, so the end's audit wants it named.
     let mut t = Tester::mount(
-        Center::new().child(group(
-            "press",
-            GestureDetector::new()
-                .on_long_press(move |_ctx| counted.set(counted.get() + 1))
-                .behavior(HitTestBehavior::Opaque)
-                .child(SizedBox::new(40.0, 30.0)),
-        )),
+        Center::new().child(
+            Semantics::new()
+                .container(true)
+                .role(SemanticsRole::Group)
+                .identifier("press")
+                .label("Press and hold")
+                .child(
+                    GestureDetector::new()
+                        .on_long_press(move |_ctx| counted.set(counted.get() + 1))
+                        .behavior(HitTestBehavior::Opaque)
+                        .child(SizedBox::new(40.0, 30.0)),
+                ),
+        ),
     );
     let at = t.rect(&find::id("press")).center();
     let press = |hold| {

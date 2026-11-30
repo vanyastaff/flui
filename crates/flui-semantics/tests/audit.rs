@@ -431,8 +431,8 @@ fn a_link_that_is_the_whole_tree_is_judged() {
 
 /// An element is interactive by any action that operates it, not only
 /// `invoke`: an unnamed control that advertises only `toggle`, `set_value`,
-/// `select`, `expand` or `collapse` is reported, and one that only takes focus
-/// is not.
+/// `select`, `expand`, `collapse` or a context menu (a long press) is reported,
+/// and one that only takes focus is not.
 #[test]
 fn each_action_that_operates_a_control_makes_it_interactive() {
     let noop = || Rc::new(|_| {});
@@ -467,13 +467,17 @@ fn each_action_that_operates_a_control_makes_it_interactive() {
         c.set_read_only(true);
         c.add_action(SemanticsAction::Focus, noop());
     });
+    f.add(Some(1), 8, (10.0, 200.0, 60.0, 60.0), |c| {
+        c.set_role(SemanticsRole::Button);
+        c.add_action(SemanticsAction::ShowContextMenu, noop());
+    });
     f.flush();
     let findings = f
         .owner
         .audit_unnamed(placement())
         .expect("the published tree reads");
     let nodes: Vec<_> = findings.iter().map(|finding| finding.node).collect();
-    let wanted: Vec<_> = [2, 3, 4, 5, 6].into_iter().map(element).collect();
+    let wanted: Vec<_> = [2, 3, 4, 5, 6, 8].into_iter().map(element).collect();
     assert_eq!(nodes, wanted, "{findings:#?}");
     // A finding names the role in words: `check_box` reads as "check box".
     assert!(
