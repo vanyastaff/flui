@@ -9,6 +9,9 @@
   envelopes invoked at most once. Success destroys captures after framework finalization.
 - **Revised:** 2026-11-03 — after a callback panic the opaque bundle is destroyed under
   containment instead of retained (ADR-0281 §3).
+- **Revised:** 2026-11-30 — §2 and Verification: the test-seam context `ElementBuildContext`
+  is gone, so `make_build_ctx` mints the one sink and the §2 tests read through the
+  `LiveBuildContext` a mounted view builds with.
 - **Amends:** [ADR-0074](ADR-0074-realm-scoped-signals.md) — §5.1 ("`Reactive` … lives beside
   `BuildOwner`", "reachable as `ctx.reactive()`"), §5.2 (reads take `&dyn BuildContext`; now any
   `&S` where `S: ReadScope`), and the `signals` feature named in its Status line
@@ -240,9 +243,8 @@ pub struct SignalSender<T: 'static>; // Send + Sync; attach() -> Signal<T>; slot
 - **Subscription is not a method of the graph.** `Reactive` implements `ReadGraph`, which is
   enough for `peek`, and never `ReaderSink`. Sinks are private types in `flui-view`. Today the
   one sink is `ElementReads` (a graph plus one `ElementId`), minted by `make_build_ctx` for the
-  element about to build and by `ElementBuildContext` for its own element; from §6 step 2 the
-  drivers of §3 mint them (`ElementDriver` for `LiveBuildContext` during `build`, `RenderDriver` for
-  layout and paint). A `ScopeRef` built outside `flui-view` can subscribe only through a sink
+  element about to build; from §6 step 2 the drivers of §3 mint them (`ElementDriver` for
+  `LiveBuildContext` during `build`, `RenderDriver` for layout and paint). A `ScopeRef` built outside `flui-view` can subscribe only through a sink
   its builder was given, so a forged scope reads and cannot subscribe anyone on a real graph.
 - **A handle of the wrong `T` is a typed error.** `try_with`/`try_get` return
   `SignalError::TypeMismatch`; `with`/`get` panic with a documented `# Panics` message, not a
@@ -486,9 +488,8 @@ What exists:
   and for a foreign graph, and the owning presentation's frame request.
 
 - §2, in `crates/flui-view/tests/signal_reads.rs` (the `view_it` binary). The production read
-  path (`make_build_ctx`, `LiveBuildContext::scope`) has no `debug_assertions` branch, so the file runs
-  in the debug profile only; the one debug-gated read branch, `ElementBuildContext::is_building`,
-  belongs to the test seam, which subscribes nobody in release:
+  path (`make_build_ctx`, `LiveBuildContext::scope`) has no `debug_assertions` branch, and the
+  tests read through it in the build of a mounted view:
   - `sig.get(ctx)` for `&dyn BuildContext`, `&&dyn BuildContext`, `&Box<dyn BuildContext>`,
     generic `C: BuildContext` with and without `?Sized`, `&dyn ReadScope`,
     `&dyn LifecycleContext` and a closure. **Unasserted:** no test pins this.

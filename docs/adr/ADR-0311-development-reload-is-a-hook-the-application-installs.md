@@ -15,6 +15,9 @@
   for §1's two-variant `ReloadEvent`, §2's rule that a reported reload is always a reassemble and
   the sentences of §1 and §7 that a restart event arrives with a code patcher only: the hook
   reports the version loaded, and the loop derives a reassemble or a restart from its own record.
+  [ADR-0394](ADR-0394-application-code-reloads-as-an-image-the-element-tree-adopts.md) for §7's
+  exit only: the dlopen path goes when images load on the three desktops and then on the iOS
+  Simulator (ADR-0394 §7), with no code patcher.
 - **Related:** [ADR-0094](ADR-0094-hot-reload-through-subsecond.md) (the rejected Subsecond
   record this one takes the seam from); [ADR-0108](ADR-0108-plugin-scene-render-callback-safety.md)
   (the scene callback's lifetime contract); [ADR-0111](ADR-0111-worker-image-lifetime.md) (worker
@@ -258,7 +261,7 @@ user code:
   globals` and `cargo xtask reach` report any that is left as stale. The patcher's record says
   whether the Android scene plugin, and the entries it needs, stay.
 - A code patcher arrives as its own `Proposed` record, with the per-call seam it needs. Subsecond
-  is the candidate, under the condition in "More information". ADR-0394 proposes an exit that
+  is the candidate, under the condition in "More information". ADR-0394 is the exit, and it
   needs no patcher.
 
 ### Consequences

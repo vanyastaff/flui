@@ -7,7 +7,7 @@
   always a reassemble, and the sentence that a restart event arrives with a code patcher's record
 - **Related:** [ADR-0311](ADR-0311-development-reload-is-a-hook-the-application-installs.md) (the
   hook that reports a reload);
-  [ADR-0394](ADR-0394-application-code-reloads-as-an-image-the-element-tree-adopts.md) (a proposed
+  [ADR-0394](ADR-0394-application-code-reloads-as-an-image-the-element-tree-adopts.md) (the
   mechanism that loads new code); [ADR-0094](ADR-0094-hot-reload-through-subsecond.md) (the
   rejected patcher, whose structural hash is option 4 here);
   [ADR-0083](ADR-0083-one-frame-transaction-in-flui-runtime.md) (the runtime names no tool);
@@ -259,7 +259,7 @@ pub enum RestartFailure<'a> {
   that restart and the hook stays.
 - **A mechanism may add ways for a reassemble to stop.** A mechanism whose record lets an element
   refuse new code, or leave code of an earlier build running, extends `Reassembled` and this
-  record with them (ADR-0394 proposes both). Without one a reassemble always completes.
+  record with them (ADR-0394 adds both). Without one a reassemble always completes.
 
 §4. **A restart retires the application and composes it again.** The loop holds what it builds
 from an `Application` (the capability registry, plugins, handlers, services, the exit policy, the

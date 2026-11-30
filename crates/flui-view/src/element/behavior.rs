@@ -30,8 +30,9 @@ use crate::{
 /// carries a [`BuildHandle`](crate::ElementOwner) — a borrowed live view of
 /// the real tree — so the variant resolves to [`LiveBuildContext`] and ancestor
 /// walks / `depend_on` hit real nodes. A component build outside a
-/// `build_scope` drain is a framework bug: it would otherwise resurrect the
-/// inert `new_minimal` context and make `InheritedView` reads silently fail.
+/// `build_scope` drain has no tree to read, so [`make_build_ctx`] refuses it
+/// with a `BUG:` panic rather than hand user code a context whose
+/// `InheritedView` reads would silently fail.
 ///
 /// Holding the concrete value in a local lets the caller hand out a
 /// `&dyn BuildContext` whose borrow outlives the user `build()` closure.
@@ -304,8 +305,8 @@ fn live_build_ctx<'a>(
     owner: &crate::ElementOwner<'a>,
 ) -> LiveBuildContextChoice<'a> {
     let handle = owner.build_view.expect(
-        "component build requires BuildOwner::build_scope live BuildHandle; \
-         ElementBuildContext::new_minimal is not a production fallback",
+        "BUG: a component builds only inside BuildOwner::build_scope, which lends the live \
+         BuildHandle",
     );
     let element_id = core
         .self_id
