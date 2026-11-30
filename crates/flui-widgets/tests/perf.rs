@@ -1297,18 +1297,16 @@ fn round_of_a_scrolled_lazy_list() {
 
 /// Presses through the window's agent: the gesture arena, the recognizers, a state's signal
 /// and the semantics tree the locators read.
-#[expect(deprecated, reason = "ADR-0400: this case moves to `scenario::Tester`")]
 fn round_of_presses() {
-    use flui_testing::find;
-    use flui_testing::tester::Tester;
+    use flui_testing::scenario::matcher::exists;
+    use flui_testing::scenario::{Tester, find};
 
     let mut tester = Tester::mount(PressCounter);
     for presses in 1..=3 {
         tester.tap(&find::button("Press"));
-        tester
-            .expect(find::text(format!("{presses} presses")))
-            .to_exist();
+        tester.expect(&find::text(format!("{presses} presses")), exists());
     }
+    tester.finish();
 }
 
 /// A transition whose controller the round steps by hand: each value repaints the

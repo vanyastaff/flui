@@ -1,6 +1,6 @@
 # testing-platform: задачи
 
-- **Статус:** утверждено владельцем 2026-11-24. Сделано: ADR-0400, эта спека, TP1, TP2; TP3 — ядро (на `main`, #3189), шаблоны `flui-cli` и часть перехода (`facade_smoke`, `dialogs`, `self_rescheduling_local_post_frame`, книга, `agent_workflow` без чтений дерева рендера); TP4 — первый срез (`Frame` и типизированные чтения, `Gesture` и `perform`, `Headless<Unobserved>` и `measure`, понижение плана в строки `HostInput` и `perform` у `Unobserved`, `WindowSpec` и `fixture::Constrain`, `scenarios!` с `each`, `Tester::replace_root`, `Tester::platform`, уровень заголовка, `selected` у узла любой роли и действие `show_context_menu` у `Node` (протокол 0.37), пометка устаревшими четырёх методов `LaidOut`, у которых замена построена; на них перешли модуль `render_tree` в `agent_workflow` и фикстура `facade_extensions`, кроме одного теста) и пилот на `flui-cupertino` (60 из 60 тестов; цель `perf` ждёт числа элементов: её `control_cost` монтирует через `lay_out`; E1 — 1,02×; E2, E3 и E7 сняты). Следующая: остаток TP4 (пометка остальных старых форм по мере постройки их замены, чтение, которого не хватило пилоту: число элементов), затем остаток перехода TP3 (`perf.rs` двух крейтов, `acceptance_app/testing.rs`, `tests/tester.rs`).
+- **Статус:** утверждено владельцем 2026-11-24. Сделано: ADR-0400, эта спека, TP1, TP2; TP3 — ядро (на `main`, #3189), шаблоны `flui-cli` и часть перехода (`facade_smoke`, `dialogs`, `self_rescheduling_local_post_frame`, книга, `agent_workflow` без чтений дерева рендера, раунды плато `perf.rs` у `flui-widgets` и `flui-material`); TP4 — первый срез (`Frame` и типизированные чтения, `Gesture` и `perform`, `Headless<Unobserved>` и `measure`, понижение плана в строки `HostInput` и `perform` у `Unobserved`, `WindowSpec` и `fixture::Constrain`, `scenarios!` с `each`, `Tester::replace_root`, `Tester::platform`, уровень заголовка, `selected` у узла любой роли и действие `show_context_menu` у `Node` (протокол 0.37), пометка устаревшими четырёх методов `LaidOut`, у которых замена построена; на них перешли модуль `render_tree` в `agent_workflow` и фикстура `facade_extensions`, кроме одного теста, число элементов и объектов рендера окна у `Frame`, на котором `control_cost` считает их вместо `lay_out`) и пилот на `flui-cupertino` (60 из 60 тестов и цель `perf`; E1 — 1,02×; E2, E3 и E7 сняты). Следующая: остаток TP4 (пометка остальных старых форм по мере постройки их замены; кучу `control_cost` мерит на голом `HeadlessHost`, а перенос на тестер поднимает `text_bytes` у `raw_button_over_text` и ждёт решения владельца), затем остаток перехода TP3 (`acceptance_app/testing.rs`, `tests/tester.rs`).
 - **Дизайн:** [design.md](design.md); требования: [requirements.md](requirements.md); решение:
   [ADR-0400](../../../adr/ADR-0400-a-test-is-one-tester-over-a-connection-and-every-claim-has-one-instrument.md)
 - **База:** `main` @ `aa45aa8`. Числа сняты поиском по именам; перед правкой сверить.
@@ -245,16 +245,21 @@
   `crates/flui-testing/tests/self_rescheduling_local_post_frame.rs` (простой кадров проверяется
   через `connection_mut().advance(FRAME)`), все файлы `book/src/tutorial`,
   `book/src/cookbook/testing.md` и `book/src/mapping.md`, а `tests/agent_workflow.rs` — всё,
-  кроме чтений дерева рендера (их перенёс первый срез TP4). Остаётся на старом `Tester`:
-  `perf.rs` у `flui-widgets` и
-  `flui-material`, тест `presentation_lifecycle_subscription_runs_through_the_facade` фикстуры
+  кроме чтений дерева рендера (их перенёс первый срез TP4). Раунды плато `perf.rs` у
+  `flui-widgets` (`round_of_presses`) и `flui-material` (четыре раунда почтового приложения)
+  перешли на `scenario::Tester`: раунд, который кончается устоявшимся, кончается `finish` с
+  проверками конца (у флажка и переключателя почтового приложения появились подписи: аудит конца
+  отказывает элементу без имени), а три раунда с работой в полёте кончаются `finish_unchecked`
+  с причиной, так что тестер снимает корень с этой работой и затем закрывает окно; прежний
+  `Tester` ронял хост, не снимая корня. Остаётся на старом `Tester`: тест
+  `presentation_lifecycle_subscription_runs_through_the_facade` фикстуры
   `tests/fixtures/facade_extensions.rs` и фикстура `tests/fixtures/acceptance_app/testing.rs` (им
   нужны закрытие окна, перезапуск приложения, чтение дерева виджетов и ввод через метод ввода,
   которых у `scenario` нет) и собственный набор старого `Tester`
   `crates/flui-testing/tests/tester.rs` (уходит вместе с ним).
   `rg '\.to_(exist|be_|have_)' --glob '!crates/flui-driver/**' crates packages src tests book`
-  даёт 48 строк вместо 95: из них около 33 — старый `Tester` (`src/tester.rs`, `tests/tester.rs`,
-  `perf.rs`), остальное — другие методы с тем же префиксом (`to_be_bytes` и
+  даёт 41 строку вместо 95: из них 26 — старый `Tester` (`src/tester.rs`,
+  `tests/tester.rs`), остальное — другие методы с тем же префиксом (`to_be_bytes` и
   подобные), которые поиск не отделяет; ноль наступит, когда уйдёт старый `Tester`.
 - **Доказательства:** модуль `tester_scenario` в `tests/main.rs` `flui-testing`:
   `a_read_leaves_the_frame_number_unchanged`, `a_caught_panic_then_drop_skips_the_end_checks`,
@@ -287,10 +292,11 @@
   `freeze_at` на `ActivityIndicator` даёт снимок, повторяющийся байт в байт; compile-fail на
   `Frame` при обобщённом `C: Connection` и на `settle` у не-`VirtualClock`.
 - **Состояние:** сделаны первый срез и пилот на `flui-cupertino`; счётчик по крейту из
-  проверки — 0; цель `perf` крейта ждёт чтения числа элементов: `control_cost`, через который
-  она мерит, монтирует через `lay_out`. Построено: модуль
+  проверки — 0, его цель `perf` тоже: `control_cost`, через который она мерит, считает элементы
+  и объекты рендера на тестере. Построено: модуль
   `flui_testing::frame` (`Tester::frame` у
   `Tester<Headless<_>>`, `Frame` с чтениями всего кадра `only`, `render_all`, `layers`,
+  `element_count`, `render_object_count`,
   `draw_list`, `report` и чтениями у элемента `geometry`, `read`, `draw_commands` у `Observed`;
   `RenderGeometry`, `DrawList`, `LayerOutline`), `flui::testing::frame` в фасаде;
   `scenario::gesture` (`Gesture`, `Pointer`, `Keys`, `GestureError`) и
@@ -402,11 +408,18 @@
   ограничения — `fixture::Constrain`; `settle` заменил счёт кадров до конца перехода,
   `freeze_at(Duration::ZERO)` без причин — проверку «кадров не просит». Кнопки этих тестов
   получили подпись: аудит конца отказывает кнопке без имени. Индикатор, который крутится, пока
-  смонтирован, кончается `finish_unchecked` с причиной. Цель `perf` осталась на
-  `flui_testing::control_cost`: её ключи `elements` и `render_nodes` считает харнесс
-  (`element_node_count`, `render_node_count`), у тестера таких чтений нет, а `Tester::measure`
-  мерит шаги после монтирования, не само монтирование; ни один ключ не сдвинулся, базовые файлы
-  не тронуты, E2 записывает её несравнимой. Крейт получил dev-зависимости `flui-objects`
+  смонтирован, кончается `finish_unchecked` с причиной. Цель `perf` мерит через
+  `flui_testing::control_cost`, который монтирует колонку строк дважды: на
+  `Tester::mount_unobserved`, где ключи `elements` и `render_nodes` — разность
+  `Frame::element_count` и `Frame::render_object_count` двух колонок на строку (тестер затем
+  кончается `finish` с проверками), и на голом `HeadlessHost`, где он мерит кучу монтирования и
+  первого кадра. `Tester::measure` для монтирования не подходит: тестер появляется, когда
+  монтирование кончилось, а `Cost` не несёт живых байт. Кучу на тестере не мерит: собственное
+  состояние тестера (журнал шагов, два отчёта кадра, книга дропов, хранилище окна, корень-
+  слот) — 14 аллокаций и 2 560 живых байт на монтирование; разности контролов от этого не
+  меняются, а `text_bytes` у `raw_button_over_text` (живые байты всей колонки голых `Text`,
+  делённые на строки) растёт с 8 588 до 8 591, и такой сдвиг базового файла решает владелец.
+  Ни один ключ не сдвинулся, базовые файлы не тронуты. Крейт получил dev-зависимости `flui-objects`
   (типы объектов рендера для чтений кадра) и `flui-protocol` (`Role`, `LogicalPoint`,
   `ActionSequence`, которые `scenario` не переэкспортирует).
   Строки `HostInput`, проигранные на headless-хосте без агента, сравниваются в
@@ -588,6 +601,25 @@
   (`CARGO_INCREMENTAL=0 cargo test --locked`): `-p flui-cupertino --tests` — `cupertino_it` 6,
   `perf` 3; clippy `-p flui-cupertino --all-targets -D warnings` чист; `cargo fmt -p
   flui-cupertino --check` чист.
+- **Доказательства чисел кадра и перехода perf-целей:** модуль `scenario_frame` в
+  `tests/main.rs` `flui-testing`:
+  `the_frame_counts_the_elements_and_render_objects_of_the_whole_window` (две обёрнутые коробки
+  добавляют четыре элемента и два объекта рендера; три коробки дают больше своих: корневые
+  области и представление считаются). Ручная поломка: `element_count` читает число объектов
+  рендера — тест падает, `(2, 2)` вместо `(4, 2)`. Перенос `control_cost` на тестер не двигает
+  ни одного ключа: прогон `FLUI_PERF_BASELINE=check CARGO_PROFILE_DEV_OPT_LEVEL=0
+  CARGO_INCREMENTAL=0 cargo test --locked --no-fail-fast --workspace --exclude flui-native
+  --features flui/material,flui/cupertino,flui/native --test perf` с `FLUI_PERF_OUT` до
+  изменения и после даёт одинаковые записи всех 27 сценариев (`perf` `flui-cupertino` 3,
+  `flui-material` 12, `flui-widgets` 22 прошли), базовые файлы не тронуты. Одноразовый зонд в
+  `control_cost` (не закоммичен) мерил ту же колонку голых `Text` на тестере и на голом хосте:
+  44 100 и 44 086 аллокаций, 156 перераспределений у обоих, 8 591 210 и 8 588 650 живых байт;
+  та же куча на тестере подняла `text_bytes` у `raw_button_over_text` с 8 588 до 8 591, и
+  проверка упала, поэтому куча осталась на хосте. `rg '\.to_(exist|be_|have_)'` по трём
+  `perf.rs` пуст. Прогоны (`CARGO_INCREMENTAL=0`): `cargo test --locked -p flui-testing --tests`
+  — 23, 300 и 1; clippy `--all-targets -D warnings` у `flui-testing`, `flui-widgets`,
+  `flui-material` и `flui-cupertino` чист; `RUSTDOCFLAGS='-D warnings' cargo doc --no-deps -p
+  flui-testing` чист; `cargo fmt --check` этих крейтов чист.
 - **Доказательства E2 и E3:** одноразовые модули `e2_probe` и `e3_probe` в
   `crates/flui-widgets/tests/perf.rs`, коммит `5a3adc421` ветки
   `claude/project-thread-5mrv8h-experiments-wip`; следующий коммит их удалил. Прогон:
