@@ -796,6 +796,69 @@ pub(super) fn harness_an_overflow_box_clips_after_a_layout_that_fails() {
     }
 }
 
+/// Whether the committed geometry of the node labelled `label` came from a
+/// pass that read a stand-in.
+fn degraded(run: &FrameRun, label: &str) -> bool {
+    run.owner()
+        .render_tree()
+        .get(run.id(label))
+        .expect("the node is in the tree")
+        .geometry_degraded()
+}
+
+/// A box that clipped because a descendant failed answers again once that
+/// descendant recovers, though the recovery is laid out below a relayout
+/// boundary whose walk does not reach the box: the recovered boundary hands
+/// the relayout up to every node whose geometry came from the degraded pass.
+pub(super) fn harness_an_overflow_box_answers_again_once_a_failed_descendant_recovers() {
+    for object in OVERFLOW_BOXES {
+        let name = object.name;
+        // The leaf fails in the mount frame, which lays out the box, so the
+        // box and every node between it and the leaf commit degraded.
+        let armed = Rc::new(Cell::new(Some(Failure::PanicsInLayout)));
+        let leaf = box_node(FailsWhenArmed {
+            failure: Rc::clone(&armed),
+        })
+        .label("leaf");
+        // `boundary` gets tight constraints from `between`, so it is a
+        // relayout boundary: marking the leaf relays out only it.
+        let chain = box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
+            50.0, 50.0,
+        ))))
+        .label("between")
+        .child(
+            box_node(RenderConstrainedBox::new(BoxConstraints::new(
+                0.0,
+                f64::INFINITY,
+                0.0,
+                f64::INFINITY,
+            )))
+            .label("boundary")
+            .child(leaf),
+        );
+        let mut run = mount(Host::Alone, (object.over)(Clip::HardEdge, chain));
+        let id = run.id("box");
+        assert_eq!(armed.get(), None, "{name}: precondition: the leaf failed");
+        assert!(
+            degraded(&run, "box") && (object.overflows)(run.owner(), id),
+            "{name}: precondition: the degraded box clips"
+        );
+
+        let leaf = run.id("leaf");
+        run.owner_mut().mark_needs_layout(leaf);
+        run.pump();
+        assert!(
+            !degraded(&run, "boundary") && !degraded(&run, "between") && !degraded(&run, "box"),
+            "{name}: the recovery clears every degraded geometry above it"
+        );
+        assert!(
+            !(object.overflows)(run.owner(), id),
+            "{name}: the box answers from the recovered child"
+        );
+        assert!(!records_a_clip(&run), "{name}: and pushes no clip");
+    }
+}
+
 /// A layout that returns early answers like one that runs to the end: an
 /// overflowing box that loses its child, and an indexed stack whose index
 /// becomes none, no longer clip.
@@ -1315,7 +1378,9 @@ pub(super) fn harness_an_animated_size_serves_the_baseline_of_the_child_it_laid_
 /// An expanding parent in a scrollable hands the box an infinite height, and
 /// the box returns a size that is not finite.
 pub(super) fn harness_an_overflow_box_clips_after_a_size_the_walk_refuses() {
-    let boxes: [(&str, fn(Clip, TreeNode) -> TreeNode, OverflowBox); 2] = [
+    /// The box over a child, clipping by a clip, with no constraints around it.
+    type Bare = fn(Clip, TreeNode) -> TreeNode;
+    let boxes: [(&str, Bare, OverflowBox); 2] = [
         (
             "constraints_transform_box",
             |clip, child| {
@@ -1366,7 +1431,7 @@ pub(super) fn harness_an_overflow_box_clips_after_a_size_the_walk_refuses() {
             |parent| parent.set_additional_constraints(BoxConstraints::expand()),
         );
         // The walk contains the refusal, so the frame itself may finish.
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.try_pump()));
+        let _frame = run.try_pump();
         assert_eq!(
             run.box_geometry(id),
             BOX.size(),

@@ -7,6 +7,7 @@ use crate::{constraints::BoxConstraints, pipeline::scheduler::PhaseKind};
 
 use super::{PipelineOwner, poison::LayoutFailureKind, subtree_arena::SubtreeArena};
 use crate::pipeline::dirty::DirtyNode;
+use crate::storage::RenderNode;
 
 // ============================================================================
 // Layout phase: run_layout + helpers
@@ -588,6 +589,36 @@ impl PipelineOwner {
         }
     }
 
+    /// Schedules the layout of the parent of relayout root `id` when the walk
+    /// that just finished cleared `id`'s degraded geometry and the parent's
+    /// own geometry came from that degraded pass.
+    ///
+    /// A relayout root's walk does not lay out its parent, so a parent that
+    /// consumed the stand-in keeps `GEOMETRY_DEGRADED`, and keeps whatever it
+    /// decided from the stand-in (an overflow box's clip, a viewport's
+    /// withheld scroll dimensions), until something else relays it out. The
+    /// mark reaches the parent's own relayout root, whose walk serves `id`
+    /// from its now healthy cache; the recovery chains up as far as the
+    /// degraded geometry went and no further.
+    fn relayout_degraded_parent(&mut self, id: RenderId, was_degraded: bool) {
+        let recovered = was_degraded
+            && self
+                .render_tree
+                .get(id)
+                .is_some_and(|node| !node.geometry_degraded());
+        if !recovered {
+            return;
+        }
+        if let Some(parent) = self.render_tree.parent(id)
+            && self
+                .render_tree
+                .get(parent)
+                .is_some_and(RenderNode::geometry_degraded)
+        {
+            self.mark_needs_layout(parent);
+        }
+    }
+
     /// [`Self::layout_dirty_root`] without its wake: a new paint or semantics
     /// queue entry sets `queued`, and the caller announces the work once.
     ///
@@ -609,6 +640,10 @@ impl PipelineOwner {
     ) {
         // Layout clears flags and fills caches under any stamped walk path.
         self.scheduler.forget_layout_walks();
+        let was_degraded = self
+            .render_tree
+            .get(id)
+            .is_some_and(RenderNode::geometry_degraded);
         // Steps 1–2: lease the tree and wrap the lease in a SubtreeArena, which
         // acquires nodes by id as the recursive walk reaches them.  The unsafe aliasing machinery lives entirely inside
         // `subtree_arena::SubtreeArena`; this call site is safe.  The arena
@@ -737,6 +772,10 @@ impl PipelineOwner {
             *queued |= self
                 .scheduler
                 .commit_node_needing_semantics(id, usize::from(node.depth()));
+        }
+
+        if matches!(walked, Ok(Ok(_))) {
+            self.relayout_degraded_parent(id, was_degraded);
         }
 
         // A poison report reaches a `tracing` subscriber, which is user code.
