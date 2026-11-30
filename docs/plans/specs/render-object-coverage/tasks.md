@@ -339,19 +339,27 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
 - **Owns:** `crates/flui-widgets/src/semantics/block_semantics.rs` (new),
   `crates/flui-widgets/src/scroll/sliver_visibility.rs` (new), their test modules; the doc
   comments in `crates/flui-widgets/src/navigator/page_route.rs`,
-  `crates/flui-widgets/tests/modal_route.rs`, `packages/flui-material/src/drawer.rs`.
+  `crates/flui-widgets/tests/modal_route.rs`, `packages/flui-material/src/drawer.rs`; the
+  sliver form of `ExcludeFocus` in `crates/flui-widgets/src/interaction/focus.rs` and the
+  replacement docs of `crates/flui-widgets/src/interaction/visibility.rs`.
 - **Tests:** `block_semantics_hides_what_was_painted_before_it`,
   `removing_block_semantics_restores_earlier_siblings_with_their_ids_and_text`,
   `a_hidden_sliver_takes_no_extent_and_no_hits`,
   `a_hidden_sliver_that_maintains_size_keeps_its_extent`,
   `a_hidden_sliver_that_maintains_semantics_is_still_published`,
-  `a_hidden_offstage_sliver_mutes_its_animations_unless_it_maintains_them`.
+  `a_hidden_offstage_sliver_mutes_its_animations_unless_it_maintains_them`,
+  `toggling_visible_keeps_state_only_in_a_retained_sliver`,
+  `a_hidden_sliver_shows_its_replacement`, `a_hidden_retained_sliver_gives_up_focus`,
+  `a_switch_without_the_one_it_requires_does_not_build_in_a_debug_build`.
 - **Checks:** clippy and nextest for `flui-widgets`; clippy for `flui-material` (a doc comment
   changed).
 - **Follow-up:** neither widget has a production caller here. The first callers of
   `BlockSemantics` are the material `Drawer` and `BottomSheet` wrapping their panels in it, the
   catalog row "`BottomSheet`, `Drawer` semantics" of [design.md](design.md), "What the catalogs
-  need from the render layer", a catalog task outside this spec.
+  need from the render layer", a catalog task outside this spec. `SliverVisibility` has no
+  caller in `crates/` or `packages/` and no catalog row of design.md needs one: like
+  `Visibility`, which no framework widget calls either, it is for applications, and no
+  follow-up gives it a production caller.
 - **Depends:** — **Size:** S
 
 ### RC6. Overflow bar
@@ -1159,29 +1167,40 @@ reaches the viewport. Typos was not run.
 
 ### RC5
 
-`cargo test --locked -p flui-widgets --tests`: 35 unit, 190 `widgets_it`, 22 perf and the
+`cargo test --locked -p flui-widgets --tests`: 35 unit, 194 `widgets_it`, 22 perf and the
 image, nested-scroll and routable targets passed; `cargo test --locked -p flui-widgets --doc`:
 passed. `cargo clippy --locked -p flui-widgets --all-targets -- -D warnings`,
 `cargo clippy --locked -p flui-material --all-targets -- -D warnings` and `cargo fmt --all
 --check`: clean. Heli and nextest were not installed, so plain cargo ran. The tests are modules
-`block_semantics` and `sliver_visibility` of `widgets_it`, over `flui_testing::scenario::Tester`:
-`block_semantics_hides_what_was_painted_before_it`,
-`removing_block_semantics_restores_earlier_siblings_with_their_ids_and_text`,
-`a_hidden_sliver_takes_no_extent_and_no_hits`,
-`a_hidden_sliver_that_maintains_size_keeps_its_extent`,
-`a_hidden_sliver_that_maintains_semantics_is_still_published` and
-`a_hidden_offstage_sliver_mutes_its_animations_unless_it_maintains_them`. cargo-gamma was not
-available, so each line of the two builds was mutated by hand, one at a time, and the two modules
-run. Caught: the barrier set to `false` by both semantics tests; the offstage flag held `false`
-and the replacement swapped for the sliver by the no-extent test; the opacity held at `1.0`,
-or at `0.0` when shown, and the size branch skipped by the size test; `always_include_semantics`
-held `false`, the ignore-pointer held `false` or `hidden`, by the semantics test; the
-ignore-pointer without `hidden` by the size test; the ticker mode held enabled, or always
-added, by the animation test. Not caught: the four `debug_assert!`s of an invalid combination,
-which only an error view a debug build substitutes would show, and which `Visibility` asserts in
-the same words; `BlockSemantics::default` and its childless arm. R9's record was read
-(requirements.md, the corrected rows): a barrier that removes nodes cannot keep a platform
-adapter from announcing a live region added back to its tree (AccessKit's `node_added` on
-Windows and macOS), so the restore test holds that the page's nodes return under the ids and with
-the text they had, and R9, W6 and the test's name say that and no more. Typos and lychee were
-not run.
+`block_semantics` and `sliver_visibility` of `widgets_it`, over `flui_testing::scenario::Tester`,
+named under RC5's Tests; the toggle and focus tests rebuild one mounted tree through a
+`SharedSignal`.
+
+cargo-gamma was not available, so each line of the two builds and of the sliver form of
+`ExcludeFocus` was mutated by hand, one at a time, and the two modules run. Caught:
+
+- `BlockSemantics`: the barrier set to `false` by both semantics tests; `default` made
+  non-blocking, and the childless arm built without the barrier, by the default row of
+  `block_semantics_hides_what_was_painted_before_it`.
+- The default mode: the replacement swapped for the sliver by the no-extent test; the
+  replacement ignored by `a_hidden_sliver_shows_its_replacement`.
+- The offstage mode: the offstage flag held `false` by the no-extent test; the arm taken only
+  while hidden (a remount on each toggle) by the toggle test; the ticker mode held enabled, or
+  always added, by the animation test.
+- The size mode: the opacity held at `1.0`, or at `0.0` when shown, the branch skipped, and the
+  ignore-pointer without `hidden` by the size test; `always_include_semantics` held `false`
+  and the ignore-pointer held `false` or `hidden` by the semantics test.
+- Focus: the exclusion held off by the eviction rows of `a_hidden_retained_sliver_gives_up_focus`,
+  the exclusion ignoring `maintain_focusability` by its focusable row, and `ExcludeFocus`
+  building the box form around a sliver by five of the module's tests.
+- Each of the five `debug_assert!`s, removed one at a time, by
+  `a_switch_without_the_one_it_requires_does_not_build_in_a_debug_build`, whose rows publish the
+  content in a mode of their own once the check is gone.
+
+None survived. The mutations of the size and offstage arms other than the toggle's were run
+before the focus wrapper went in; the wrapper sits inside each arm around the sliver and
+changes none of what those lines decide. R9's record was read (requirements.md, the corrected rows): a barrier that
+removes nodes cannot keep a platform adapter from announcing a live region added back to its
+tree (AccessKit's `node_added` on Windows and macOS), so the restore test holds that the page's
+nodes return under the ids and with the text they had, and R9, W6 and the test's name say that
+and no more. Typos and lychee were not run.
