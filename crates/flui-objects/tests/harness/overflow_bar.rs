@@ -119,6 +119,23 @@ pub(super) fn harness_overflow_bar_wraps_to_a_column_when_its_row_does_not_fit()
     );
     assert_eq!(run.hit_first(5.0, 30.0), Some(run.id("b")));
 
+    // A column taller than the height it may take keeps its children where they are and is
+    // hit only inside its own size.
+    let run = lay_out(
+        bar(RenderOverflowBar::new()),
+        BoxConstraints::new(0.0, ROW_WIDTH - 1.0, 0.0, 50.0),
+    );
+    assert_eq!(
+        run.box_geometry(run.root()),
+        Size::new(ROW_WIDTH - 1.0, 50.0)
+    );
+    assert_eq!(run.offset(run.id("c")), Offset::new(0.0, 40.0));
+    assert_eq!(run.hit_first(5.0, 45.0), Some(run.id("c")));
+    assert!(
+        run.hit(5.0, 60.0).is_empty(),
+        "the part of `c` below the bar is hit"
+    );
+
     // An aligned row takes the whole width it may.
     let run = lay_out(
         bar(RenderOverflowBar::new().with_alignment(Some(MainAxisAlignment::End))),
@@ -278,6 +295,19 @@ pub(super) fn harness_overflow_bar_intrinsics_match_its_layout() {
             "maximum intrinsic height at width {width}"
         );
     }
+
+    // A child wider than the bar is as wide as the bar in the row, so beside a child of no
+    // width and with no spacing the row still fits.
+    let wide = || {
+        box_node(RenderOverflowBar::new())
+            .child(box_node(RenderColoredBox::red(100.0, 20.0)))
+            .child(box_node(RenderColoredBox::green(0.0, 10.0)))
+    };
+    let mut run = lay_out(wide(), unbounded_height(50.0));
+    let root = run.root();
+    assert_eq!(run.box_geometry(root), Size::new(50.0, 20.0));
+    assert_eq!(run.min_intrinsic_height(root, 50.0), 20.0);
+    assert_eq!(run.max_intrinsic_height(root, 50.0), 20.0);
 
     // The maximum intrinsic width is the row's, and an unbounded layout is that wide.
     let mut run = lay_out(tree(), unbounded_height(f64::INFINITY));
