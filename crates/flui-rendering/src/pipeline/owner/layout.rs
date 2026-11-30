@@ -333,7 +333,7 @@ impl PipelineOwner {
                                      failed with a structural error (or \
                                      exhausted its retry budget); the node is \
                                      skipped in later layout passes until \
-                                     freshly invalidated (mark_needs_layout).",
+                                     freshly invalidated (mark_needs_layout) or reassembled.",
                                 );
                             }
                             return Err(BatchStop {
@@ -793,7 +793,8 @@ fn report_layout_poison(
             ?kind,
             "layout poison engaged: node failed layout with a structural \
              error (or exhausted its retry budget); skipping it in layout \
-             until it is freshly invalidated (mark_needs_layout). Its last \
+             until it is freshly invalidated (mark_needs_layout) or \
+             reassembled. Its last \
              committed geometry (or ZERO) stands in.",
         );
     } else {
