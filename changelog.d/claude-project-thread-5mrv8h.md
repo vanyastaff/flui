@@ -208,9 +208,12 @@
   `Driver::run_scenario`).
 - `TestWindow::platform`: name the platform in the window's spec (`WindowSpec::platform`).
 - `LaidOut::element_node_count`: count a window's elements with `Frame::element_count`.
-- `flui_view::testing::ElementBuildContext`, the detached context a test built for a mounted
-  element: read the context inside a build, with `flui_view::testing::Recorder` and its
-  `on_build` hook.
+- `ElementBuildContext` with its builder `ElementBuildContextBuilder` (`flui-view`), the context
+  a test built for a mounted element outside `BuildOwner::build_scope`: it recorded dependencies
+  the production context never records, and through its `tree` and `build_owner` build code held
+  the element tree's and the build owner's shared handles, so it could keep one's guard across a
+  call that takes the other. Read the context inside a build, with
+  `flui_view::testing::Recorder` and its `on_build` hook.
 - `FrameRun::opacity_alpha` and `FrameRun::has_picture_layer`: use `FrameRun::paint` and its
   `opacities` and `pictures`; `flui_layer::testing::inspect::first_opacity_alpha` and
   `has_picture_layer` (and their `flui_rendering::testing::inspect` re-exports): use
