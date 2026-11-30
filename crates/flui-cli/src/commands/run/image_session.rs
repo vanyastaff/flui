@@ -28,9 +28,9 @@ use super::process_restart::ProcessRestart;
 use super::staged::{StagedExecutable, Staging};
 use super::{
     AppChild, DesktopBuild, Outcomes, Reload, ReloadStrategy, Settled, announce_started,
-    canonical_or_given, env, placed_reason, placement, read_by_build, reap_exited, reported_path,
-    spawn_child, statics, stop_and_report, timed_build, with_asset_root, with_registration,
-    write_build_manifest,
+    canonical_or_given, env, kept_code, placed_reason, placement, read_by_build, reap_exited,
+    reported_path, spawn_child, statics, stop_and_report, timed_build, with_asset_root,
+    with_registration, write_build_manifest,
 };
 use crate::agent::Session;
 use crate::agent::build_report::{self, BuildReporter};
@@ -450,10 +450,11 @@ impl ImageSession {
         } else {
             ReloadTier::Reassemble
         };
+        let kept = kept_code::reported(&placed.kept, reported_path);
         let version = self.publish(placed, &staged)?;
         if !watched {
             ui::success("Image rebuilt — the running application is loading it")?;
-            return Ok(Reload::placed(Reloaded::applied(tier), reason));
+            return Ok(Reload::placed(Reloaded::applied(tier).kept(kept), reason));
         }
         ui::step("Image rebuilt — waiting for the running application to load it")?;
         let reloaded = match self.outcomes.settle(version) {
@@ -470,7 +471,7 @@ impl ImageSession {
                 Reloaded::applied(ReloadTier::ProcessRestart)
             }
         };
-        Ok(Reload::placed(reloaded, reason))
+        Ok(Reload::placed(reloaded.kept(kept), reason))
     }
 }
 

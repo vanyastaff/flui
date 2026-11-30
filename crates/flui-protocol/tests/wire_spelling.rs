@@ -799,3 +799,62 @@ fn the_views_a_reassemble_left_behind_are_named_up_to_their_bound() {
         "{refused}"
     );
 }
+
+/// A reassemble's report names the bodies state the app keeps runs as they were, up to their
+/// bound, leaves them out when there are none, and a reload at a higher tier names none.
+#[test]
+fn a_reassembles_kept_bodies_are_named_up_to_their_bound() {
+    use flui_protocol::reload::{KeptBody, MAX_KEPT_BODIES, ReloadReport, ReloadTier, Reloaded};
+
+    let body = |n: usize| KeptBody::new("src/lib.rs".to_owned(), format!("helper{n}"));
+    assert_eq!(
+        round_trips::<ReloadReport>(json!({
+            "outcome": {
+                "applied": {
+                    "tier": "reassemble",
+                    "kept": [{ "file": "src/lib.rs", "body": "helper0" }]
+                }
+            },
+            "elapsed_ms": 900
+        })),
+        ReloadReport::new(
+            Reloaded::applied(ReloadTier::Reassemble).kept([body(0)]),
+            900
+        )
+    );
+    let named = Reloaded::applied(ReloadTier::Reassemble).kept((0..MAX_KEPT_BODIES + 3).map(body));
+    let Reloaded::Applied { kept, .. } = &named else {
+        panic!("a reassemble stays applied: {named:?}");
+    };
+    assert_eq!(kept.len(), MAX_KEPT_BODIES);
+    assert_eq!(
+        Reloaded::applied(ReloadTier::Reassemble)
+            .kept([body(0)])
+            .kept([body(1)]),
+        Reloaded::applied(ReloadTier::Reassemble).kept([body(1)]),
+        "the bodies named last replace the earlier ones"
+    );
+    assert_eq!(
+        Reloaded::applied(ReloadTier::Restart).kept([body(0)]),
+        Reloaded::applied(ReloadTier::Restart),
+        "a restart applies every body"
+    );
+    assert_eq!(
+        serde_json::to_value(Reloaded::applied(ReloadTier::Reassemble).kept([]))
+            .expect("serializes"),
+        json!({ "applied": { "tier": "reassemble" } })
+    );
+    let mut over = serde_json::to_value((0..MAX_KEPT_BODIES).map(body).collect::<Vec<KeptBody>>())
+        .expect("bodies serialize");
+    over.as_array_mut()
+        .expect("an array")
+        .push(json!("not a body"));
+    let refused = serde_json::from_value::<Reloaded>(json!({
+        "applied": { "tier": "reassemble", "kept": over }
+    }))
+    .expect_err("more than the bound is refused");
+    assert!(
+        refused.to_string().contains("more than 16 kept bodies"),
+        "{refused}"
+    );
+}

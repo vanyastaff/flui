@@ -270,9 +270,10 @@ none, so it checks only std's downcast here; the two-image suite is what reaches
   of the image that made it, which stays mapped (ADR-0111), and so does the body of a closure a
   `State` retains, such as a route's page builder. Flutter gives such a closure the new code and,
   like this, does not run `initState` again. The process cannot see them, so the tool names them
-  from the edit. It follows calls by name from every closure written in a `create_state`, an
-  `init_state` or the entry, and from every closure a `State` stores, through the reloadable
-  crates: a path call to its function, a method call to every method of that name, a call it
+  from the edit. It follows calls, and functions passed as values, by name from every closure,
+  `async` block and function value written in a `create_state`, an `init_state` or the entry, and
+  from every one a method hands to a field of `self`, through the reloadable crates:
+  a path to every function of its name, a method call to every method of that name, a call it
   cannot resolve (through a function pointer or a trait object) to every changed body. A
   reassemble whose changed bodies include one it reached, or one of those functions themselves,
   says that the edit applies on a restart, names the bodies and offers the restart.
@@ -352,7 +353,7 @@ Each decision and what holds it. "Two images" is a fixture crate built twice, th
 | §2 the version an element is adopted into | two images: `a_loaded_build_with_a_new_layout_adopts_nothing_before_the_restart` |
 | §3 guard 3, and the raise | two images, with a view type that a body macro declares from a count the edit changes, so its size changes and its `TypeId` does not: `an_element_whose_size_changed_raises_a_restart`, `a_raised_runtime_does_not_reassemble_again` |
 | §4 the views behind reach the tool, which names them and offers the restart | `flui-protocol`: `the_views_a_reassemble_left_behind_are_named_up_to_their_bound` and the schema golden `protocol-0.38.json`; `flui-app`: `each_outcome_is_named_on_the_wire_with_its_version`; `flui-cli`: `a_reassemble_is_reported_with_the_views_it_left_behind` (the app's outcome to what the reload came to), `the_views_left_behind_are_named_with_the_restart_offered` (the warning and the report). A session's pass of the one to the other is not pinned by a test |
-| §4 the tool's part of the report | `flui-cli`: `a_changed_init_state_is_named_in_the_report`, `a_changed_helper_a_stored_closure_calls_is_named`, `an_image_past_the_limit_restarts_the_process` |
+| §4 the tool's part of the report | `flui-cli`: `a_changed_init_state_is_named_in_the_report`, `a_changed_helper_a_stored_closure_calls_is_named`, `values_handed_to_kept_state_are_followed`, `bodies_of_one_label_are_told_apart_by_file_and_place`, `the_kept_bodies_are_named_with_the_restart_offered`, `an_image_past_the_limit_restarts_the_process` |
 | §5 | `flui-cli`: `a_static_in_a_reloadable_crate_is_warned_once`; two images: `a_static_of_a_dependency_is_shared_by_both_images` |
 | Nothing of it outside the tool's build | the compiler: without `cfg(flui_dev_reload)` or `testing` `flui-view` has no `reload` module and `View` no `adopt_element`, and the workspace's lints name the `cfg` |
 | The generated project | a `flui-cli` scenario generates a project, loads two images and reads the counter after the second |
