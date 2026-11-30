@@ -28,9 +28,9 @@
   now has its semantics rectangle and its input regions cut where its paint is cut, as under a
   `RenderClipRect`; a child wholly outside such a box reports no input region
   ([mapping decisions](/crates/flui-objects/ARCHITECTURE.md)).
-- **`flui-objects`**: a child that fits exactly against a box's far edge, and a covering fit of a
-  child with the box's own aspect ratio, no longer read as overflowing by a rounding error and push
-  a clip that cuts nothing.
+- **`flui-objects`**: on a side shorter than 2^19 px, a child that fits exactly against a box's far
+  or near edge, and a covering fit of a child with the box's own aspect ratio, no longer read as
+  overflowing by a rounding error and push a clip that cuts nothing.
 - **`flui-objects`**: `RenderAnimatedSize` clips when its aligned child lies outside it, including
   after a resize its motion refused, and under tight constraints it aligns its child in the box
   instead of leaving it at an offset kept from an earlier, larger child. Under tight constraints it

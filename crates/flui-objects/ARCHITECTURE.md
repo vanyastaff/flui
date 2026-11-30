@@ -356,7 +356,9 @@ so it never passes them; the other half is the walk's rule, kept so that
 `commit` and the walk agree. A child that fits exactly is no overflow:
 `OverflowClip::leaves` and the fitted box's crop test allow
 `PRECISION_ERROR_TOLERANCE`, since placing a child at the far edge as
-`size - child` and adding the child back can round one ulp past the box. The answer of a box that
+`size - child` and adding the child back can round past the box. The tolerance
+is absolute, 1e-10 px, more than one `f64` ulp of a side shorter than 2^19 px (524,288
+px); past that a child that fits can again read as leaving by an ulp. The answer of a box that
 places its child by offset is the child's rectangle against the box
 (`OverflowClip::leaves`), for every child it shows: the stacks test an aligned
 child as they test a positioned one, since an alignment beyond -1..=1 carries it

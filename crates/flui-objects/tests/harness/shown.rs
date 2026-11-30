@@ -965,12 +965,15 @@ fn assert_fits(run: &FrameRun, object: OverflowBox, case: &str) {
 
 /// A child that fits exactly is no overflow, though the arithmetic that
 /// places it rounds past the box. A child against the far edge sits at
-/// `size - child`, and adding the child back rounds one ulp past the box
-/// (101.11 − 16.9 + 16.9 > 101.11 in `f64`); a covering fit of a child with
-/// the box's own aspect ratio computes a source a rounding error short of the
-/// child. The boxes here are the ones that place a smaller child against a
-/// far edge from what the caller authors; an animated size does so only in
-/// the middle of a resize, and it and the inset share `leaves` with them.
+/// `size - child`, and adding the child back rounds past the box
+/// (101.11 − 16.9 + 16.9 > 101.11 in `f64`): a stack's positioned child, a
+/// constraints transform box's aligned child, an inset with no room on its far
+/// sides, and an animated size whose refused resize leaves a smaller child
+/// aligned in the size it keeps. A wrap's runs can sum the same error past
+/// its extent, and a covering fit of a child with the box's own aspect ratio
+/// computes a source a rounding error short of the child. A child placed from
+/// the far edge can also land a rounding error before the near edge, which
+/// reaches the left and top operands.
 pub(super) fn harness_a_child_that_fits_exactly_does_not_clip() {
     let edge: f64 = 101.11;
     let child_extent: f64 = 16.9;
@@ -1053,6 +1056,145 @@ pub(super) fn harness_a_child_that_fits_exactly_does_not_clip() {
         FITTED_BOX,
         "fitted_box covering with the child's aspect",
     );
+
+    // An inset that leaves no room on the right and bottom lays its child out
+    // at `edge - left` and places it at `left`.
+    let run = mount(
+        Host::Alone,
+        box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
+            edge, edge,
+        ))))
+        .child(
+            box_node(RenderAnimatedInset::new(ProxyAnimation::new(Rc::new(
+                ConstantAnimation::new(RelativeRect::from_ltrb(
+                    child_extent,
+                    child_extent,
+                    0.0,
+                    0.0,
+                )),
+            ))))
+            .label("box")
+            .child(leaf()),
+        ),
+    );
+    assert_fits(
+        &run,
+        ANIMATED_INSET,
+        "animated_inset with no room on the far sides",
+    );
+
+    // A wrap compares its content with its own extent: two runs, one per
+    // full-width child, whose heights sum a rounding error past the box.
+    let run = mount(
+        Host::Alone,
+        sized(
+            box_node(RenderWrap::new().with_clip_behavior(Clip::HardEdge))
+                .child(leaf_of(Rect::from_ltrb(0.0, 0.0, edge, child_extent)))
+                .child(leaf_of(Rect::from_ltrb(
+                    0.0,
+                    0.0,
+                    edge,
+                    edge - child_extent,
+                ))),
+        ),
+    );
+    assert_fits(&run, WRAP, "wrap whose runs fill the box");
+
+    // An animated size whose motion refuses the resize keeps showing the first
+    // child's size while the child shrinks; aligned bottom-right, the child
+    // then sits at `edge - child`.
+    let stiff = SpringDescription::with_damping_ratio(1e-300, 1e8, 1.0)
+        .expect("ω = 1e154 and ω² are finite");
+    let refusing = SizeMotion::new(MotionSpec::Spring(stiff), None);
+    let mut run = mount(
+        Host::Alone,
+        box_node(RenderConstrainedBox::new(BoxConstraints::new(
+            0.0, 200.0, 0.0, 200.0,
+        )))
+        .child(
+            box_node(RenderAnimatedSize::new(
+                refusing.handle(),
+                Alignment::BOTTOM_RIGHT,
+                Clip::HardEdge,
+            ))
+            .label("box")
+            .child(
+                box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
+                    edge, edge,
+                ))))
+                .label("shrinks")
+                .child(leaf()),
+            ),
+        ),
+    );
+    let shrinks = run.id("shrinks");
+    flui_rendering::testing::update_render_object::<RenderConstrainedBox>(
+        run.owner_mut(),
+        shrinks,
+        |shrinks| {
+            shrinks.set_additional_constraints(BoxConstraints::tight(Size::new(
+                child_extent,
+                child_extent,
+            )))
+        },
+    );
+    run.pump();
+    let id = run.id("box");
+    assert_eq!(
+        (run.box_geometry(id), run.box_geometry(shrinks)),
+        (Size::new(edge, edge), Size::new(child_extent, child_extent)),
+        "precondition: the resize is refused, so the box keeps the first size"
+    );
+    assert_fits(
+        &run,
+        ANIMATED_SIZE,
+        "animated_size aligning a smaller child to the far edge",
+    );
+    drop(refusing);
+
+    // A child placed from the far edge can land a rounding error before the
+    // near edge: `width - right - child` is negative here.
+    let width: f64 = 50.91;
+    let (gap, extent) = (1.49, 49.42);
+    assert!(
+        width - gap - extent < 0.0,
+        "precondition: the near offset rounds below zero"
+    );
+    for (along, from_far) in [
+        (
+            "left",
+            StackParentData::new()
+                .with_right(gap)
+                .with_width(extent)
+                .with_top(0.0)
+                .with_height(10.0),
+        ),
+        (
+            "top",
+            StackParentData::new()
+                .with_bottom(gap)
+                .with_height(extent)
+                .with_left(0.0)
+                .with_width(10.0),
+        ),
+    ] {
+        let run = mount(
+            Host::Alone,
+            box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
+                width, width,
+            ))))
+            .child(
+                box_node(RenderStack::new().with_clip_behavior(Clip::HardEdge))
+                    .label("box")
+                    .child(leaf().with_stack_parent_data(from_far)),
+            ),
+        );
+        assert_fits(
+            &run,
+            STACK,
+            &format!("stack child placed from the far edge, {along}"),
+        );
+    }
 }
 
 /// When nothing overflows, a box reports no clip and pushes none. Under
@@ -1222,6 +1364,18 @@ impl Side {
         StackParentData::new().with_left(left).with_top(top)
     }
 
+    /// Where a 50×50 positioned child leaves a 100×100 stack by `by` past
+    /// this side alone.
+    fn positioned_past(self, by: f64) -> StackParentData {
+        let (left, top) = match self {
+            Self::Left => (-by, 20.0),
+            Self::Top => (20.0, -by),
+            Self::Right => (50.0 + by, 20.0),
+            Self::Bottom => (20.0, 50.0 + by),
+        };
+        StackParentData::new().with_left(left).with_top(top)
+    }
+
     /// Insets that put the child of a 100×100 animated inset 20 past this
     /// side alone: the child grows by 20 on this side's axis and starts at
     /// the box's top left unless this side is the left or the top.
@@ -1262,7 +1416,9 @@ fn assert_clips(run: &FrameRun, object: OverflowBox, case: &str) {
 /// (positioned, or not positioned under an alignment beyond -1..=1), a
 /// constraints transform box, an animated size or an animated inset by one
 /// side only, a fit that crops one axis only, and an indexed stack whose
-/// displayed child overflows while the hidden one does not. A hidden child
+/// displayed child overflows while the hidden one does not. A stack child or
+/// a crop a hundredth of a pixel past the box clips too: the tolerance absorbs
+/// rounding only. A hidden child
 /// that overflows does not make the box clip. A wrap's cross-axis operand is
 /// reached by the table rows, whose content is taller than the box; its
 /// main-axis operand is reached by no layout (`RenderWrap::lay_out` says
@@ -1278,6 +1434,16 @@ pub(super) fn harness_an_overflow_by_one_operand_alone_clips() {
             ),
         );
         assert_clips(&run, STACK, &format!("stack {side:?}"));
+
+        // The tolerance absorbs rounding, not a visible fraction of a pixel.
+        let run = mount(
+            Host::Alone,
+            tight_box(
+                box_node(RenderStack::new().with_clip_behavior(Clip::HardEdge))
+                    .child(leaf().with_stack_parent_data(side.positioned_past(0.01))),
+            ),
+        );
+        assert_clips(&run, STACK, &format!("stack {side:?} by 0.01"));
 
         // A child that is not positioned leaves a stack under an alignment
         // beyond -1..=1, and the stacks test it as they test a positioned one.
@@ -1344,6 +1510,20 @@ pub(super) fn harness_an_overflow_by_one_operand_alone_clips() {
         );
         assert_clips(&run, ANIMATED_INSET, &format!("animated_inset {side:?}"));
     }
+
+    // A child a hundredth of a pixel wider than the box is cropped.
+    let run = mount(
+        Host::Alone,
+        tight_box(
+            box_node(RenderFittedBox::new(
+                BoxFit::None,
+                Alignment::TOP_LEFT,
+                Clip::HardEdge,
+            ))
+            .child(leaf_of(Rect::from_ltrb(0.0, 0.0, 100.01, 50.0))),
+        ),
+    );
+    assert_clips(&run, FITTED_BOX, "fitted_box cropping 0.01");
 
     // A covering fit crops the axis the child is longer on, and only it; the
     // clip cuts the scaled child's semantics to the box.
@@ -1616,9 +1796,9 @@ pub(super) fn harness_an_animated_size_serves_the_baseline_of_the_child_it_laid_
 /// a size that is not finite. That is the only refusal the boxes can meet: each
 /// one's size comes from `constrain`, `smallest` or `biggest` of its
 /// constraints, so it never passes constraints the walk has normalized.
-/// The animated size and the animated inset are built without a child: each
-/// hands its child the infinite height, which the child's own size fails
-/// first, degrading the pass instead of reaching the box's refusal.
+/// The animated size and the animated inset are built without a child: with
+/// one, each would hand it the infinite height, and the child's own size would
+/// fail first, degrading the pass before the box's refusal is reached.
 pub(super) fn harness_an_overflow_box_clips_after_a_size_the_walk_refuses() {
     fn fitting() -> TreeNode {
         leaf_of(Rect::from_ltrb(0.0, 0.0, 50.0, 50.0)).label("leaf")

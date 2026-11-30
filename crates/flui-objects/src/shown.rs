@@ -143,8 +143,11 @@ impl OverflowClip {
 
     /// Whether a child of `child_size` at `offset` leaves a box of `size` on any side by more
     /// than [`PRECISION_ERROR_TOLERANCE`]. A child aligned to the far edge sits at
-    /// `size - child_size`, and adding `child_size` back can round one ulp past `size`: the
-    /// tolerance keeps a child that fits from reading as one that overflows.
+    /// `size - child_size`, and adding `child_size` back can round past `size`: the tolerance
+    /// keeps a child that fits from reading as one that overflows. It is absolute, 1e-10 px,
+    /// more than one `f64` ulp of a side shorter than 2^19 px (524,288 px); on a longer side
+    /// a child that fits can still read as leaving it by an ulp, and the box clips nothing of
+    /// it.
     pub(crate) fn leaves(size: Size, offset: Offset, child_size: Size) -> bool {
         offset.dx < -PRECISION_ERROR_TOLERANCE
             || offset.dy < -PRECISION_ERROR_TOLERANCE
