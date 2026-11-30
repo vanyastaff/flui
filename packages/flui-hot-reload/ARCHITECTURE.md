@@ -100,7 +100,7 @@ one were passed.
 
 The cost: a face the host app registers does not reach the plugin's text.
 Carrying the font bytes across the FFI into the plugin's collection is a
-follow-up: the scene plugin keeps its boundary when images replace the worker path (ADR-0394 §7).
+follow-up: ADR-0394 §7 keeps the scene plugin when images replace the worker path.
 
 Pinned by `a_plugin_pipeline_measures_through_the_context_it_is_given`
 (`tests/plugin_pipeline_text.rs`, under `app-plugin`).

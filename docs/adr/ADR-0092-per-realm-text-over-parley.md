@@ -619,7 +619,7 @@ that wires what it adds.
      on `TextContext`'s layout if one were passed. The plugin image is therefore a UI runtime of its
      own for text, and faces the host app registers do
      not reach it; carrying font bytes across the FFI into the plugin's collection is a
-     follow-up; the scene plugin keeps this boundary when images replace the worker path (ADR-0394 §7).
+     follow-up; ADR-0394 §7 keeps the scene plugin when images replace the worker path.
    - *Acceptance (3a):* two UI runtimes over two collections measure through their own contexts, and
      a frame on one lends nothing of the other's; every presentation's pipeline holds the
      UI runtime's handle; a painter measures through the context it is given, and a registration on
