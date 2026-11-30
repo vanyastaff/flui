@@ -29,7 +29,7 @@
 use std::fmt;
 
 use flui_foundation::geometry::{DevicePixelRatio, Size};
-use flui_foundation::testing::record::{Kept, Names, Record};
+use flui_foundation::testing::record::Record;
 use flui_layer::SceneVersion;
 use flui_platform::PlatformWindow as _;
 use flui_rendering::testing::record as render_record;
@@ -266,19 +266,12 @@ fn shown(scale: Option<DevicePixelRatio>) -> String {
     scale.map_or_else(|| "none".to_owned(), |scale| scale.get().to_string())
 }
 
-/// The fields of a node of the presented scene a record prints: all but a picture's
-/// fingerprint, which holds across one build only and whose commands the record prints in
-/// full. A leader's or a follower's `link` is an identity the process minted.
-const SCENE: Kept<'static> = Kept::kind()
-    .fields(Names::Except(&["content"]))
-    .minted(&["link"]);
-
 /// The `Scene` record: the layers of `version` by depth, each with its fields, then every
 /// command of the scene in paint order, placed in the window.
 fn scene_record(version: &SceneVersion) -> String {
     let mut record = Record::new();
     record.line(0, format_args!("layers"));
-    record.tree(1, version, SCENE);
+    record.tree(1, version, render_record::LAYER);
     record.line(0, format_args!("commands"));
     for command in &DrawList::of_scene(Some(version), |_| true) {
         render_record::write_command(&mut record, 1, command.command());

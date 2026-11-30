@@ -354,9 +354,19 @@ impl PipelineOwner {
         self.boundary_records.get(&id).map(BoundaryRecord::node)
     }
 
-    /// The content this owner keeps for the repaint boundary `id`, as its paint last published
-    /// it; `None` without a record. The owner's own copy, which the `Paint` record of a frame
-    /// prints (ADR-0406 §1): the scene holds the one it was handed.
+    /// The content this owner keeps for its frame node, as the last patch reported applied left
+    /// it: the root's slot, or its paint where the root is no boundary, under the layers the
+    /// frame adds. `None` before the first. The `Paint` record of a frame opens with it
+    /// (ADR-0406 §1).
+    #[cfg(any(test, feature = "testing"))]
+    #[must_use]
+    pub fn frame_content(&self) -> Option<&flui_layer::BoundaryContent> {
+        self.scene_frame.as_ref().map(|frame| &*frame.content)
+    }
+
+    /// The content this owner keeps for the repaint boundary `id`, as the last patch reported
+    /// applied left it; `None` without a record. The owner's own copy, which the `Paint` record
+    /// of a frame prints (ADR-0406 §1): the scene holds the one it was handed.
     #[cfg(any(test, feature = "testing"))]
     #[must_use]
     pub fn boundary_content(&self, id: RenderId) -> Option<&flui_layer::BoundaryContent> {

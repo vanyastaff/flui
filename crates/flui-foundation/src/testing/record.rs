@@ -304,8 +304,11 @@ fn write_one_line(out: &mut String, text: fmt::Arguments<'_>) {
             let mut rest = piece;
             while let Some(at) = rest.find(['\n', '\r']) {
                 self.0.push_str(&rest[..at]);
-                self.0
-                    .push_str(if rest.as_bytes()[at] == b'\n' { "\\n" } else { "\\r" });
+                self.0.push_str(if rest.as_bytes()[at] == b'\n' {
+                    "\\n"
+                } else {
+                    "\\r"
+                });
                 rest = &rest[at + 1..];
             }
             self.0.push_str(rest);

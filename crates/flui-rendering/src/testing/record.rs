@@ -33,19 +33,27 @@ pub const LAYOUT_FACTS: &[&str] = &[
     "offset",
 ];
 
-/// The fields of an effect layer a record prints: all but a picture's fingerprint, which holds
-/// across one build only and whose commands the record prints in full. A leader's or a
-/// follower's `link` is an identity the process minted.
-const EFFECT: Kept<'static> = Kept::kind()
+/// The field a leader or a follower, the render object and its layer alike, names its link by:
+/// an identity the process minted, which a record prints as the order it met it in.
+const MINTED: &[&str] = &["link"];
+
+/// The fields of a layer a record prints, in a boundary's content and in a presented scene: all
+/// but a picture's fingerprint, which holds across one build only and whose commands the
+/// record prints in full, and a link as the order it was met in.
+pub const LAYER: Kept<'static> = Kept::kind()
     .fields(Names::Except(&["content"]))
-    .minted(&["link"]);
+    .minted(MINTED);
 
 /// The `Configuration` record: each render object's type and the fields it describes itself by,
-/// a line a node, indented by its depth.
+/// a line a node, indented by its depth. A field that links another tree prints its name alone.
 #[must_use]
 pub fn configuration(owner: &PipelineOwner) -> String {
     let mut record = Record::new();
-    record.tree(0, &owner.inspect(), Kept::kind().fields(Names::All));
+    record.tree(
+        0,
+        &owner.inspect(),
+        Kept::kind().fields(Names::All).minted(MINTED),
+    );
     record.finish()
 }
 
@@ -63,11 +71,13 @@ pub fn layout(owner: &PipelineOwner) -> String {
     record.finish()
 }
 
-/// The `Paint` record: the content the pipeline keeps for each repaint boundary it published,
-/// boundaries in tree order, each entry of a content in paint order and in the boundary's own
-/// coordinates.
+/// The `Paint` record: the content the pipeline keeps for its frame node and for each repaint
+/// boundary it published, boundaries in tree order, each entry of a content in paint order and
+/// in the coordinates of the boundary it belongs to.
 ///
 /// ```text
+/// frame
+///   slot 1
 /// boundary 1 RenderView
 ///   Opacity  alpha=0.5  blend=SrcOver  offset=0,0
 ///     chunk 3
@@ -80,7 +90,8 @@ pub fn layout(owner: &PipelineOwner) -> String {
 ///
 /// An effect layer prints as its kind and fields with what sits under it indented, a paint run
 /// as `chunk` and the line of the render object that painted it, then its commands
-/// ([`write_command`]), and a child boundary as `slot` and its line.
+/// ([`write_command`]), and a child boundary as `slot` and its line. The frame's content comes
+/// first: the root's slot, or the root's own paint where it is no boundary.
 #[must_use]
 pub fn paint(owner: &PipelineOwner) -> String {
     let tree = owner.inspect();
@@ -96,13 +107,17 @@ pub fn paint(owner: &PipelineOwner) -> String {
         .collect();
 
     let mut record = Record::new();
+    if let Some(frame) = owner.frame_content() {
+        record.line(0, format_args!("frame"));
+        write_content(&mut record, frame, &lines, &boundaries);
+    }
     for id in &order {
         let Some(content) = owner.boundary_content(*id) else {
             continue;
         };
-        let kind = tree
-            .node(InspectId::from(*id))
-            .map_or("", |view| flui_foundation::inspect::Inspect::kind(view.object));
+        let kind = tree.node(InspectId::from(*id)).map_or("", |view| {
+            flui_foundation::inspect::Inspect::kind(view.object)
+        });
         record.line(0, format_args!("boundary {} {kind}", lines[id]));
         write_content(&mut record, content, &lines, &boundaries);
     }
@@ -139,16 +154,14 @@ fn write_content(
     // The depth each entry so far was written at, which an entry under it adds one to.
     let mut depths: Vec<usize> = Vec::with_capacity(content.entries().len());
     for entry in content.entries() {
-        let depth = entry
-            .parent()
-            .map_or(1, |effect| depths[effect.get()] + 1);
+        let depth = entry.parent().map_or(1, |effect| depths[effect.get()] + 1);
         depths.push(depth);
         match entry {
             Entry::Effect { .. } => {
                 let (_, layer) = effects
                     .next()
                     .expect("BUG: each effect entry has a layer, in paint order");
-                record.node(depth, layer, EFFECT);
+                record.node(depth, layer, LAYER);
             }
             Entry::Chunk { chunk, .. } => {
                 match lines.get(&chunk.owner()) {
