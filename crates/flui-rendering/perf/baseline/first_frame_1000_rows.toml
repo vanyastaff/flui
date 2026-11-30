@@ -1,10 +1,12 @@
-# Written by `FLUI_PERF_BASELINE=bless CARGO_PROFILE_DEV_OPT_LEVEL=0 cargo nextest run --locked --no-fail-fast --workspace --exclude flui-native --features flui/material,flui/cupertino,flui/native --test perf`;
+# Written by `FLUI_PERF_BASELINE=bless CARGO_PROFILE_DEV_OPT_LEVEL=0 cargo nextest run --locked --no-fail-fast --workspace --exclude flui-native --features flui/material,flui/cupertino,flui/native --test perf`,
+# `instructions` by CI's perf-gates job;
 # counts, not timings.
 
 [first_frame_1000_rows]
 allocated_bytes = 7240164
 allocations = 10460
 frames_produced = 1
+instructions = 23122997
 layers_produced = 1001
 layers_reused = 0
 layout_mark_steps = 1001
