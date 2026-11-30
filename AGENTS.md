@@ -379,8 +379,10 @@ change read it to break it, all at once, and a judge decides what the author mus
 - **A finding is a failure scenario**, in the form [`REVIEW.md`](REVIEW.md) asks for: the state,
   the operation, the wrong result, the `file:line`. A reader that finds none names the scenarios
   it tried.
-- **A judge merges and verifies.** One more fresh context, on the strongest model the account
-  can start, merges the findings that share a cause, opens each cited line and follows its
+- **A judge merges and verifies.** One more fresh context, on the model of the change's tier (the
+  workflow's `tier`: `sonnet` for tests, documents and mechanical changes, `opus` for ordinary
+  code, `fable` for public API, an ADR, unsafe code, concurrency or architecture; no reader runs
+  above it either), merges the findings that share a cause, opens each cited line and follows its
   scenario, rejects only what a line or a test rules out, and ranks the rest by
   [`REVIEW.md`](REVIEW.md). In Claude Code the workflow `review-before-merge`
   ([`.claude/workflows/`](.claude/workflows/review-before-merge.js)) runs the readers and the

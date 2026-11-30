@@ -90,10 +90,10 @@ for (const base of ['origin/ma’in', '--upload-pack=x', 42]) {
 }
 
 // 3. A mistyped unread is reported; readers get numbers they cannot override; a confirmed entry
-//    reaches the list without judge prose; an unaccounted finding is listed; a refused fable judge
-//    falls to opus and says so.
+//    reaches the list without judge prose; an unaccounted finding is listed; at the fable tier a
+//    refused fable judge falls to opus and says so.
 {
-  const { result, calls } = await run({ since: 'HEAD~1', unread: ['unwind'] }, (p, o) => {
+  const { result, calls } = await run({ since: 'HEAD~1', unread: ['unwind'], tier: 'fable' }, (p, o) => {
     if (o.label === 'scope') return scope({ since: SHA('c'), since_base: SHA('a') })
     if (o.label === 'read:records') return { findings: [finding('one', { n: 99, lens: 'forged' }), finding('two')], tried: [] }
     if (o.label.startsWith('read:')) return { findings: [], tried: ['t'] }
@@ -126,7 +126,8 @@ for (const base of ['origin/ma’in', '--upload-pack=x', 42]) {
   assert.match(result.markdown, /Not read through the obligations lens \(opus: no result.*; then sonnet: no result/)
   assert.match(result.markdown, /No judge could be started/)
   assert.equal(result.findings.length, 6)
-  assert.match(result.markdown, /No judge: fable returned .*; opus returned/)
+  // A change reads at the opus tier unless told otherwise, so opus judges first and sonnet after.
+  assert.match(result.markdown, /No judge: opus returned .*; sonnet returned/)
 }
 
 // 5. A judge that throws (a spent token target) is caught like a refusal.
@@ -137,7 +138,7 @@ for (const base of ['origin/ma’in', '--upload-pack=x', 42]) {
     throw new Error('budget spent')
   })
   assert.equal(result.judge, null)
-  assert.match(result.markdown, /fable returned budget spent; opus returned budget spent/)
+  assert.match(result.markdown, /opus returned budget spent; sonnet returned budget spent/)
 }
 
 // 6. A rebased since compares the series.
@@ -162,7 +163,7 @@ for (const since of ['', null]) {
   // Readers write prose and are read as they wrote: blankQuotes reads only the agents that report
   // command output (the scope step, the diff check, the mutation read).
   assert.match(result.markdown, /it tried: ""/)
-  assert.equal(result.judge, 'fable')
+  assert.equal(result.judge, 'opus')
 }
 
 // 8. A reader's own top-level lens cannot replace the script's; a confirmed entry credits the
@@ -378,7 +379,7 @@ for (const mutants of ["D:/it's", 42]) {
     return { confirmed: [], rejected: [], not_kept: [] }
   })
   assert.equal(result.unavailable, undefined)
-  assert.equal(result.judge, 'fable')
+  assert.equal(result.judge, 'opus')
   assert.match(result.markdown, /The earlier head [0-9a-f]{40} could not be placed/)
   assert.match(result.markdown, /Scope: fetch failed\./)
   assert.doesNotMatch(result.markdown, /Scope: (""|\s*)\./)
@@ -387,5 +388,53 @@ for (const mode of ['Design', 'adr', 7]) {
   const { result, calls } = await run({ mode }, () => assert.fail('no agent may run'))
   assert.match(result.markdown, /^Independent read unavailable: mode .* is neither "change" nor "design"/)
   assert.equal(calls.length, 0)
+}
+
+// 12. The tier caps every model: no reader and no judge starts above it, a lens written for a
+//     stronger model reads on the tier's with no second attempt on the same model, and the judge
+//     at the sonnet tier has none below it. A design reads at fable unless told otherwise. A tier
+//     that names no model is refused before any agent runs.
+{
+  const RANK = { haiku: 0, sonnet: 1, opus: 2, fable: 3 }
+  for (const [args, top, judge] of [
+    [{ tier: 'sonnet' }, 'sonnet', 'sonnet'],
+    [{}, 'opus', 'opus'],
+    [{ tier: 'fable' }, 'fable', 'fable'],
+    [{ mode: 'design' }, 'fable', 'fable'],
+    [{ mode: 'design', tier: 'opus' }, 'opus', 'opus'],
+  ]) {
+    const models = []
+    const { result } = await run(args, (p, o) => {
+      models.push([o.label, o.model])
+      if (o.label === 'scope') return scope({ files: ['docs/adr/0001-x.md'] })
+      if (o.label.startsWith('read:')) return { findings: [], tried: ['t'] }
+      return { confirmed: [], rejected: [], not_kept: [] }
+    })
+    for (const [label, model] of models) assert.ok(RANK[model] <= RANK[top], `${JSON.stringify(args)}: ${label} on ${model}`)
+    assert.equal(result.judge, judge, JSON.stringify(args))
+    assert.ok(models.some(([, m]) => m === top), JSON.stringify(args))
+  }
+  // At the sonnet tier an opus lens that fails is not tried again on sonnet, and a failed judge
+  // leaves no judge rather than one below sonnet.
+  {
+    const labels = []
+    const { result } = await run({ tier: 'sonnet' }, (p, o) => {
+      labels.push(o.label)
+      if (o.label === 'scope') return scope()
+      if (o.label.startsWith('read:obligations')) return null
+      if (o.label.startsWith('read:')) return { findings: [], tried: ['t'] }
+      return null
+    })
+    assert.ok(!labels.includes('read:obligations:sonnet'))
+    assert.ok(!labels.some((l) => l.startsWith('judge:')))
+    assert.equal(result.judge, null)
+    assert.match(result.markdown, /Not read through the obligations lens \(sonnet: no result/)
+    assert.match(result.markdown, /No judge: sonnet returned no result/)
+  }
+  for (const tier of ['haiku', 'Opus', 3]) {
+    const { result, calls } = await run({ tier }, () => assert.fail('no agent may run'))
+    assert.match(result.markdown, /^Independent read unavailable: tier .* is none of "sonnet", "opus" and "fable"/)
+    assert.equal(calls.length, 0)
+  }
 }
 console.log('all branches behave')
