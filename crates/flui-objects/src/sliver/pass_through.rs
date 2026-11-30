@@ -1,0 +1,39 @@
+//! The two rules a sliver that passes layout through to its one child shares.
+//!
+//! A pass-through sliver (`Arity = Single`, `SliverPhysicalParentData`) reports
+//! its child's geometry as its own and finds hits where the child was laid out.
+//! Each such sliver calls these from its own `perform_layout` and `hit_test`,
+//! so what it adds (a paint effect, a hit gate, semantics, a narrower cross
+//! axis) stays in its own file beside one copy of the childless rule.
+
+use flui_foundation::Single;
+use flui_rendering::{
+    RenderResult,
+    constraints::{SliverConstraints, SliverGeometry},
+    context::{SliverHitTestContext, SliverLayoutContext},
+    parent_data::SliverPhysicalParentData,
+};
+
+/// Lays the child out under `child_constraints` and returns its geometry
+/// unchanged, or [`SliverGeometry::ZERO`] when there is no child.
+///
+/// A sliver that gives its child other constraints than its own (a narrower
+/// cross axis) passes them here and adjusts the returned geometry itself;
+/// the child is not positioned.
+pub(super) fn lay_out_child(
+    ctx: &mut SliverLayoutContext<'_, Single, SliverPhysicalParentData>,
+    child_constraints: SliverConstraints,
+) -> RenderResult<SliverGeometry> {
+    if ctx.child_count() == 0 {
+        return Ok(SliverGeometry::ZERO);
+    }
+    ctx.layout_child(0, child_constraints)
+}
+
+/// Hit-tests the child at the offset its layout committed. Without a child
+/// the walk finds nothing to visit and this is a miss.
+pub(super) fn hit_test_child(
+    ctx: &mut SliverHitTestContext<'_, Single, SliverPhysicalParentData>,
+) -> bool {
+    ctx.hit_test_child_at_layout_offset(0)
+}
