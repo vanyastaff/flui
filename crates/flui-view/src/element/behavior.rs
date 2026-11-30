@@ -305,7 +305,7 @@ fn live_build_ctx<'a>(
 ) -> LiveBuildContextChoice<'a> {
     let handle = owner.build_view.expect(
         "component build requires BuildOwner::build_scope live BuildHandle; \
-         ElementBuildContext::new_minimal is not a production fallback",
+         a component never builds without one",
     );
     let element_id = core
         .self_id

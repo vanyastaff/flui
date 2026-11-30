@@ -124,6 +124,12 @@
   the action `ActionName::ShowContextMenu` (`show_context_menu`), which the app's agent lists on
   a node that offers a context menu, a long press among them, and performs through
   `semantics.act`.
+- `flui_view::testing::Recorder<V>` (`flui-view`, behind `testing`): a stateful view that builds
+  `V` as its only child and records its element's lifecycle calls (`Record`: state created,
+  dependencies changed, view updated, built, deactivated, activated, disposed) into a
+  `Recording` the test keeps, and runs the test's `on_create_state`, `on_dependencies_changed`
+  and `on_build` hooks with each call's context. A test reads a `BuildContext` inside a build
+  through it instead of a hand-written probe view.
 
 ### Changed
 
@@ -198,6 +204,9 @@
   `Driver::run_scenario`).
 - `TestWindow::platform`: name the platform in the window's spec (`WindowSpec::platform`).
 - `LaidOut::element_node_count`: count a window's elements with `Frame::element_count`.
+- `flui_view::testing::ElementBuildContext`, the detached context a test built for a mounted
+  element: read the context inside a build, with `flui_view::testing::Recorder` and its
+  `on_build` hook.
 
 ### Fixed
 
