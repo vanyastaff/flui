@@ -131,9 +131,8 @@ children, its only child fragment is a node whose role its content names (a butt
 checkable, a tab, an option), and the two can share a node (`can_absorb`, §3). An annotation over
 the control and other content forms or joins the node above both, as before.
 
-A control has no builder that only sets its name (the ones still on `main` are listed in
-[gaps](../gaps.md#accepted-adr-sections-not-built-yet)). A builder that changes what a control
-shows (a slider's value indicator, a tab's label) or replaces the name its content gives
+A control has no builder that only sets its name. A builder that changes what a control
+shows (a value indicator's text, a tab's label) or replaces the name its content gives
 (`Disclosure::label`) is not a naming builder.
 
 A disabled toggle joins a label too: the label's node reads as that disabled switch, which is what
