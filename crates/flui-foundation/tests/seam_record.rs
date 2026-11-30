@@ -1,0 +1,391 @@
+//! The text of a seam's record (`flui_foundation::testing::seam`, ADR-0406 §1): a node a
+//! line, nothing a process mints, and a value whole and on its line.
+
+use std::fmt;
+use std::sync::Arc;
+
+use flui_foundation::RenderId;
+use flui_foundation::generation::Generation;
+use flui_foundation::inspect::{
+    Fields, Inspect, InspectId, InspectTree, Level, Link, Links, NodeView, Rgba, Shared, Untyped,
+    Value,
+};
+use flui_foundation::testing::seam::{Kept, Minted, Names, Record};
+
+fn render(slot: u32) -> RenderId {
+    RenderId::new_gen(slot, Generation::FIRST)
+}
+
+/// A node that writes the fields its test gives it.
+struct Node {
+    kind: &'static str,
+    args: &'static [&'static str],
+    write: fn(&mut Fields<'_>),
+}
+
+impl Node {
+    fn new(kind: &'static str, write: fn(&mut Fields<'_>)) -> Self {
+        Self {
+            kind,
+            args: &[],
+            write,
+        }
+    }
+}
+
+impl Inspect for Node {
+    fn kind(&self) -> &'static str {
+        self.kind
+    }
+
+    fn kind_args(&self, args: &mut dyn FnMut(&'static str)) {
+        self.args.iter().copied().for_each(args);
+    }
+
+    fn inspect(&self, out: &mut Fields<'_>) {
+        (self.write)(out);
+    }
+}
+
+/// Nodes by slot, each with the slots of its children; a child slot past the end is one the
+/// tree names and does not hold.
+struct Tree<N = Node>(Vec<(N, Vec<u32>)>);
+
+impl<N> Tree<N> {
+    fn held(&self, id: InspectId) -> Option<&(N, Vec<u32>)> {
+        match id.link() {
+            Link::Render(id) => self.0.get(id.index() as usize),
+            _ => None,
+        }
+    }
+}
+
+impl<N: Inspect> InspectTree for Tree<N> {
+    type Node = N;
+
+    fn root(&self) -> Option<InspectId> {
+        (!self.0.is_empty()).then(|| InspectId::from(render(0)))
+    }
+
+    fn node(&self, id: InspectId) -> Option<NodeView<'_, N>> {
+        self.held(id).map(|(object, _)| NodeView {
+            object,
+            rect: None,
+            links: Links::default(),
+        })
+    }
+
+    fn children(&self, id: InspectId) -> impl Iterator<Item = InspectId> + '_ {
+        self.held(id)
+            .map_or_default(|(_, children)| children.as_slice())
+            .iter()
+            .map(|slot| InspectId::from(render(*slot)))
+    }
+
+    fn facts(&self, id: InspectId, out: &mut Fields<'_>) {
+        if let Link::Render(id) = id.link() {
+            out.field("slot", &id.index());
+            out.field("owed", &true);
+        }
+    }
+}
+
+fn nothing(_: &mut Fields<'_>) {}
+
+fn extent(out: &mut Fields<'_>) {
+    out.field("extent", &(0.1_f64 + 0.2));
+    out.field("label", "two\nlines");
+}
+
+/// A tree prints a node a line in tree order, indented by depth from the depth it was given,
+/// with the facts and fields the caller keeps. A node the tree names and does not hold, its
+/// root included, is left out with what is under it.
+///
+/// Fails if a line carries an id, if the walk leaves tree order or loses a depth, if a fact
+/// the caller did not keep is printed, or if a node the tree does not hold gets a line.
+#[test]
+fn a_tree_prints_a_node_a_line_in_tree_order() {
+    // 0 Row<A, B>(1 Gap(3 Leaf), 9 nothing held, 2 Gap)
+    let mut row = Node::new("Row", nothing);
+    row.args = &["A", "B"];
+    let tree = Tree(vec![
+        (row, vec![1, 9, 2]),
+        (Node::new("Gap", extent), vec![3]),
+        (Node::new("Gap", extent), vec![]),
+        (Node::new("Leaf", nothing), vec![]),
+    ]);
+
+    let mut record = Record::new();
+    record.tree(
+        2,
+        &tree,
+        Kept::kind()
+            .facts(Names::Only(&["slot"]))
+            .fields(Names::All),
+    );
+    assert_eq!(
+        record.finish(),
+        concat!(
+            "    Row<A, B>  slot=0\n",
+            "      Gap  slot=1  extent=0.30000000000000004  label=\"two\\nlines\"\n",
+            "        Leaf  slot=3\n",
+            "      Gap  slot=2  extent=0.30000000000000004  label=\"two\\nlines\"\n",
+        )
+    );
+    // The kind alone.
+    let mut kinds = Record::new();
+    kinds.tree(0, &tree, Kept::kind());
+    assert_eq!(kinds.finish(), "Row<A, B>\n  Gap\n    Leaf\n  Gap\n");
+
+    let nothing_held = Tree::<Node>(Vec::new());
+    let mut empty = Record::new();
+    empty.tree(0, &nothing_held, Kept::kind());
+    assert_eq!(empty.finish(), "");
+
+    let mut uprooted = Record::new();
+    uprooted.tree(0, &Uprooted, Kept::kind());
+    uprooted.line(0, format_args!("after"));
+    assert_eq!(
+        uprooted.finish(),
+        "after\n",
+        "a root the tree names and does not hold has no line"
+    );
+}
+
+/// A tree that names a root it does not hold.
+struct Uprooted;
+
+impl InspectTree for Uprooted {
+    type Node = Node;
+
+    fn root(&self) -> Option<InspectId> {
+        Some(InspectId::from(render(0)))
+    }
+
+    fn node(&self, _: InspectId) -> Option<NodeView<'_, Node>> {
+        None
+    }
+
+    fn children(&self, _: InspectId) -> impl Iterator<Item = InspectId> + '_ {
+        core::iter::empty()
+    }
+
+    fn facts(&self, _: InspectId, _: &mut Fields<'_>) {}
+}
+
+/// Writes a line feed and a carriage return in its `Debug`.
+struct Broken;
+
+impl fmt::Debug for Broken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("first\nsecond\rthird")
+    }
+}
+
+fn broken(out: &mut Fields<'_>) {
+    #[expect(deprecated, reason = "the case is a value that only has `Debug`")]
+    out.value("shape", Value::Debug(Untyped::new(&Broken)));
+    out.field("sides", &vec![3_u32, 4]);
+    out.field("absent", &None::<u32>);
+}
+
+/// A value never starts a line: a line break a `Debug` writes, or the text of a line the
+/// caller writes, is escaped; a sequence prints its items in brackets.
+///
+/// Fails if a record of one node has more than one line.
+#[test]
+fn a_value_stays_on_its_line() {
+    let shape = Node::new("Shape", broken);
+    let mut record = Record::new();
+    record.node(1, &shape, Kept::kind().fields(Names::All));
+    record.line(0, format_args!("said\r\n{}", "so"));
+    assert_eq!(
+        record.finish(),
+        "  Shape  shape=first\\nsecond\\rthird  sides=[3, 4]  absent=none\nsaid\\r\\nso\n"
+    );
+}
+
+fn linked(out: &mut Fields<'_>) {
+    out.field("painter", &render(41));
+    out.field("children", &vec![render(42), render(43)]);
+    out.field("link", &7_u64);
+    out.field("texture", &7_u64);
+    out.field("extent", &2.5_f64).level(Level::Debug);
+}
+
+fn relinked(out: &mut Fields<'_>) {
+    out.field("link", &900_u64);
+    out.field("links", &vec![7_u64, 55, 900]);
+    out.field("texture", &55_u64);
+    out.field("content", &12_u64);
+}
+
+fn mistyped(out: &mut Fields<'_>) {
+    out.field("link", "a name");
+    out.field("links", &vec![1.5_f64, 2.5]);
+}
+
+/// Nothing a process minted is printed. A field that links another tree prints its name
+/// alone, and in a sequence a mark an item. A field the caller names as minted prints the
+/// order its value was first met in, across the whole record, so the same identity reads the
+/// same on two nodes and two identities read apart, and each kind of identity numbers apart.
+/// A value of another type there prints its name alone, and in a sequence a mark an item.
+///
+/// Fails if a link's id or a minted value reaches the text, if the numbering starts over on
+/// the next node, if two kinds of identity share one numbering, or if `Except` keeps a field it
+/// names.
+#[test]
+fn an_identity_prints_as_where_it_was_met() {
+    let minted = [
+        Minted::new("link", &["link", "links"]),
+        Minted::new("texture", &["texture"]),
+    ];
+    let kept = Kept::kind()
+        .fields(Names::Except(&["content"]))
+        .minted(&minted);
+    let nodes = [
+        Node::new("Leader", linked),
+        Node::new("Follower", relinked),
+        Node::new("Leader", linked),
+        Node::new("Other", mistyped),
+    ];
+    let mut record = Record::new();
+    record.node(0, &nodes[0], kept);
+    record.node(0, &nodes[1], kept);
+    record.node(0, &nodes[2], kept);
+    record.node(0, &nodes[3], kept);
+    // A kind numbers apart, though the process gave one of its identities a number a link has,
+    // and an identity already met keeps its place on a line the caller writes.
+    assert_eq!(record.place("texture", 55), 2);
+    assert_eq!(record.place("texture", 7), 1);
+    assert_eq!(record.place("texture", 5), 3);
+    assert_eq!(
+        record.place("link", 900),
+        2,
+        "the second link the record met"
+    );
+    assert_eq!(
+        record.finish(),
+        concat!(
+            "Leader  painter  children=[_, _]  link=#1  texture=#1  extent=2.5\n",
+            "Follower  link=#2  links=[#1, #3, #2]  texture=#2\n",
+            "Leader  painter  children=[_, _]  link=#1  texture=#1  extent=2.5\n",
+            "Other  link  links=[_, _]\n",
+        )
+    );
+
+    // Unless it is named as minted, a number is a number.
+    let mut plain = Record::new();
+    plain.node(
+        0,
+        &nodes[1],
+        Kept::kind().fields(Names::Only(&["link", "content"])),
+    );
+    assert_eq!(plain.finish(), "Follower  link=900  content=12\n");
+}
+
+fn tinted(out: &mut Fields<'_>) {
+    out.field("tint", &Rgba::new(1.0, 0.5, 0.0, 0.5));
+}
+
+fn tinted_a_hair_more(out: &mut Fields<'_>) {
+    out.field("tint", &Rgba::new(1.0, 0.5, 0.0, 0.502));
+    out.field("tints", &vec![Rgba::new(0.0, 0.0, 0.0, 0.25)]);
+}
+
+/// A colour prints the channels it holds. Its `Display` rounds each to a byte, so two colours
+/// under one byte apart would read alike in the record of the object that holds them and apart
+/// in the commands painted with them.
+///
+/// Fails if a colour prints as `#RRGGBBAA`.
+#[test]
+fn a_colour_prints_the_channels_it_holds() {
+    let nodes = [
+        Node::new("Box", tinted),
+        Node::new("Box", tinted_a_hair_more),
+    ];
+    let mut record = Record::new();
+    record.node(0, &nodes[0], Kept::kind().fields(Names::All));
+    record.node(0, &nodes[1], Kept::kind().fields(Names::All));
+    assert_eq!(
+        record.finish(),
+        concat!(
+            "Box  tint=rgba(1, 0.5, 0, 0.5)\n",
+            "Box  tint=rgba(1, 0.5, 0, 0.502)  tints=[rgba(0, 0, 0, 0.25)]\n",
+        )
+    );
+}
+
+/// A node that holds an object others may hold too.
+struct Grouped(Arc<u8>);
+
+impl Inspect for Grouped {
+    fn kind(&self) -> &'static str {
+        "Grouped"
+    }
+
+    fn inspect(&self, out: &mut Fields<'_>) {
+        out.value("group", Value::Shared(Shared::arc("Group", &self.0)));
+    }
+}
+
+/// An object nodes share prints as its type and its number among the objects of that type the
+/// record met, whether a node came from a tree or was written alone: two nodes that hold one
+/// object read as holding one, and two equal objects read apart.
+///
+/// Fails if a shared object prints as its type alone, or if the numbering starts over between
+/// a tree and the nodes written after it.
+#[test]
+fn a_shared_object_prints_its_number_in_the_record() {
+    let (first, second) = (Arc::new(7_u8), Arc::new(7_u8));
+    let tree = Tree(vec![
+        (Grouped(Arc::clone(&first)), vec![1]),
+        (Grouped(Arc::clone(&second)), vec![]),
+    ]);
+    let alone = [Grouped(Arc::clone(&second)), Grouped(Arc::new(7))];
+    let mut record = Record::new();
+    record.tree(0, &tree, Kept::kind().fields(Names::All));
+    record.node(0, &alone[0], Kept::kind().fields(Names::All));
+    record.node(0, &alone[1], Kept::kind().fields(Names::All));
+    assert_eq!(
+        record.finish(),
+        concat!(
+            "Grouped  group=Group#1\n",
+            "  Grouped  group=Group#2\n",
+            "Grouped  group=Group#2\n",
+            "Grouped  group=Group#3\n",
+        )
+    );
+}
+
+fn raises(out: &mut Fields<'_>) {
+    out.field("before", &1_u32);
+    panic!("the description gave up");
+}
+
+/// An object whose description panics keeps its line, with the fields it wrote before and the
+/// failure as a fact, in a tree and alone, and the nodes after it are written: one object's
+/// defect does not cost the record of the frame. The failure is printed whatever is kept.
+///
+/// Fails if the panic leaves the record, or if a record that keeps no field hides it.
+#[test]
+fn a_description_that_panics_keeps_its_line() {
+    let tree = Tree(vec![
+        (Node::new("Row", nothing), vec![1, 2]),
+        (Node::new("Bad", raises), vec![]),
+        (Node::new("Leaf", extent), vec![]),
+    ]);
+    let alone = Node::new("Bad", raises);
+    let mut record = Record::new();
+    record.tree(0, &tree, Kept::kind());
+    record.node(0, &alone, Kept::kind().fields(Names::All));
+    assert_eq!(
+        record.finish(),
+        concat!(
+            "Row\n",
+            "  Bad  inspect_failed=\"the description gave up\"\n",
+            "  Leaf\n",
+            "Bad  inspect_failed=\"the description gave up\"  before=1\n",
+        )
+    );
+}

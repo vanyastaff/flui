@@ -1,6 +1,7 @@
 //! A frame's internals, read in process through types (ADR-0400 §4): [`Frame`], what
 //! [`Tester::frame`] lends a test of a [`Headless`] connection, and the owned values its reads
-//! copy out, [`RenderGeometry`], [`DrawList`] and [`LayerOutline`].
+//! copy out, [`RenderGeometry`], [`DrawList`], [`LayerOutline`] and, for the whole frame as the
+//! text of each of its seams, [`FrameCapture`] (ADR-0406 §1).
 //!
 //! A typed read selects render objects by `TypeId` (`downcast_ref::<R>`), in the whole frame or
 //! at and under the element a [`Find`] names, requires exactly one where it reads one, and copies
@@ -29,6 +30,7 @@
 //! assert_eq!(shown, "Hello");
 //! ```
 
+mod capture;
 mod draw_list;
 mod geometry;
 mod layers;
@@ -40,6 +42,9 @@ use flui_foundation::RenderId;
 use flui_protocol::locator::Match;
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
 
+pub use self::capture::{
+    CaptureHeader, Divergence, Divergences, FrameCapture, NotComparable, Seam,
+};
 pub use self::draw_list::DrawList;
 pub(crate) use self::draw_list::scene_commands;
 pub use self::geometry::RenderGeometry;
@@ -52,7 +57,7 @@ use crate::scenario::{Find, Headless, Observed, Target, TestError, Tester};
 ///
 /// The reads of the whole frame ([`only`](Self::only), [`render_all`](Self::render_all),
 /// [`read_all`](Self::read_all), [`layers`](Self::layers), [`draw_list`](Self::draw_list),
-/// [`report`](Self::report), [`element_count`](Self::element_count),
+/// [`report`](Self::report), [`capture`](Self::capture), [`element_count`](Self::element_count),
 /// [`render_object_count`](Self::render_object_count))
 /// exist on both depths; the reads at an element a [`Find`] names ([`geometry`](Self::geometry),
 /// [`read`](Self::read), [`draw_commands`](Self::draw_commands)) need the window's agent to

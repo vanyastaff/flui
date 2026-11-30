@@ -173,7 +173,7 @@ impl StatelessView for RawButton {
         let enabled = self.on_pressed.is_some();
         let press = Rc::new(Press(self.on_pressed.clone()));
         // One node for assistive technology: the button.
-        let description = Description::new(flui_semantics::SemanticsRole::Button)
+        let description = Description::container(flui_semantics::SemanticsRole::Button)
             .identifier(self.identifier.clone());
         // The bindings are the node's own, so its focus node records them
         // and the root bindings resolve the activation here (ADR-0079).

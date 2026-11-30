@@ -68,6 +68,9 @@ pub(crate) fn run_table(cases: &[(&str, fn())]) {
 #[path = "inspect.rs"]
 mod inspect;
 
+#[path = "seam_record.rs"]
+mod seam_record;
+
 #[path = "geometry/window_metrics.rs"]
 mod window_metrics;
 

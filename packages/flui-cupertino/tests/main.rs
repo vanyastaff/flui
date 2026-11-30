@@ -110,6 +110,10 @@ fn component_contracts() {
             button::button_publishes_its_identifier,
         ),
         (
+            "button::a label around a button names the buttons own node",
+            button::a_label_around_a_button_names_the_buttons_own_node,
+        ),
+        (
             "button::an active press fade migrates and retires",
             button::an_active_button_press_fade_migrates_and_retires,
         ),

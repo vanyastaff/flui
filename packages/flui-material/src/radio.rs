@@ -215,7 +215,7 @@ impl<T: PartialEq + Clone + 'static> Radio<T> {
 
     /// Names the radio's node for tests and automation (ADR-0240): exported
     /// as UI Automation's `AutomationId`, never announced. It names the node
-    /// the radio's semantics form; see `Semantics::identifier`.
+    /// the radio's semantics form or join (ADR-0407); see `Semantics::identifier`.
     #[must_use]
     pub fn identifier(mut self, identifier: impl Into<std::sync::Arc<str>>) -> Self {
         self.identifier = Some(identifier.into());
@@ -343,7 +343,9 @@ impl<T: PartialEq + Clone + 'static> ViewState<Radio<T>> for RadioState {
             .focus_indicator(FocusIndicator::Halo)
             // Flutter's `Semantics(checked: …, inMutuallyExclusiveGroup: true,
             // enabled: …)` around the radio: the well's node is that one node,
-            // enabled while the well has its tap.
+            // enabled while the well has its tap. No container, so a
+            // `Semantics` label around the radio names it (flutter/flutter@3.50.1
+            // `packages/flutter/lib/src/widgets/raw_radio.dart:224`, ADR-0407).
             .description(
                 Description::new(SemanticsRole::RadioButton)
                     .identifier(view.identifier.clone())
