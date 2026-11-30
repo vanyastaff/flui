@@ -123,7 +123,7 @@ fn a_widget_draws_the_glyph_the_face_names_for_its_icon() {
             // `MaterialLocalizations.backButtonTooltip`: it stays the end's one finding until it
             // can be named.
             let button = t.read(&find::role(Role::Button));
-            if let Err(why) = crate::common::finish_with_one_unnamed(t, button.id) {
+            if let Err(why) = crate::common::finish_with_unnamed(t, &[button.id]) {
                 panic!("{widget}: {why}");
             }
         } else {

@@ -42,10 +42,6 @@ mod child_form;
 #[path = "chip.rs"]
 mod chip;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "data_table.rs"]
 mod data_table;
 

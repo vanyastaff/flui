@@ -404,7 +404,7 @@ pub fn a_bare_toggle_invents_no_label_and_the_audit_names_it() {
         if node.name.as_deref().is_some_and(|label| !label.is_empty()) {
             failed.push(format!("{name}: invents the label {:?}", node.name));
         }
-        if let Err(why) = common::finish_with_one_unnamed(t, node.id) {
+        if let Err(why) = common::finish_with_unnamed(t, &[node.id]) {
             failed.push(format!("{name}: {why}"));
         }
     }
