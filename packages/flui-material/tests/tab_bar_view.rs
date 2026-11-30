@@ -398,30 +398,38 @@ pub fn an_updated_view_that_fails_releases_its_claim() {
 }
 
 /// A precise wheel or touchpad pulse scrolls the pages by an arbitrary
-/// offset; the view then settles onto the page that was committed, so the
+/// offset and ends without paging physics; the controller commits the page
+/// nearest to where the pulse left the pager (a pulse short of half a page
+/// stays, one past half a page moves on) and the view settles onto it, so the
 /// position agrees with the index.
 pub fn a_wheel_pulse_settles_onto_the_committed_page() {
-    let controller = TabController::new(4, 0);
-    let mut t = mount_tabs_over_pages(&controller);
+    for (pages, settled) in [(0.25, 0), (0.6, 1)] {
+        let controller = TabController::new(4, 0);
+        let mut t = mount_tabs_over_pages(&controller);
 
-    t.perform(&ActionSequence::new(vec![InputSource::Wheel {
-        id: "wheel".to_owned(),
-        actions: vec![WheelAction::Scroll {
-            at: LogicalPoint::new(200.0, 200.0),
-            delta_x: WIDTH / 4.0,
-            delta_y: 0.0,
-            unit: ScrollUnit::Pixel,
-        }],
-    }]));
-    t.settle();
+        t.perform(&ActionSequence::new(vec![InputSource::Wheel {
+            id: "wheel".to_owned(),
+            actions: vec![WheelAction::Scroll {
+                at: LogicalPoint::new(200.0, 200.0),
+                delta_x: pages * WIDTH,
+                delta_y: 0.0,
+                unit: ScrollUnit::Pixel,
+            }],
+        }]));
+        t.settle();
 
-    let position = controller.position().value();
-    assert!(
-        (position - controller.index() as f64).abs() < 1e-6,
-        "position {position} rests on index {}",
-        controller.index()
-    );
-    t.finish();
+        assert_eq!(
+            controller.index(),
+            settled,
+            "a pulse of {pages} page commits the nearest page"
+        );
+        let position = controller.position().value();
+        assert!(
+            (position - settled as f64).abs() < 1e-6,
+            "a pulse of {pages} page rests on page {settled}, got {position}"
+        );
+        t.finish();
+    }
 }
 
 /// A custom curve the motion core refuses must not strand an attached pager
