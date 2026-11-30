@@ -1,6 +1,6 @@
 # testing-platform: задачи
 
-- **Статус:** утверждено владельцем 2026-11-24. Сделано: ADR-0400, эта спека, TP1, TP2, TP5; TP3 — ядро (на `main`, #3189), шаблоны `flui-cli` и часть перехода (`facade_smoke`, `dialogs`, `self_rescheduling_local_post_frame`, книга, `agent_workflow` без чтений дерева рендера, раунды плато `perf.rs` у `flui-widgets` и `flui-material`); TP4 — первый срез (`Frame` и типизированные чтения, `Gesture` и `perform`, `Headless<Unobserved>` и `measure`, понижение плана в строки `HostInput` и `perform` у `Unobserved`, `WindowSpec` и `fixture::Constrain`, `scenarios!` с `each`, `Tester::replace_root`, `Tester::platform`, уровень заголовка, `selected` у узла любой роли и действие `show_context_menu` у `Node` (протокол 0.37), пометка устаревшими четырёх методов `LaidOut`, у которых замена построена; на них перешли модуль `render_tree` в `agent_workflow` и фикстура `facade_extensions`, кроме одного теста, число элементов и объектов рендера окна у `Frame`, на котором `control_cost` считает их вместо `lay_out`) и пилот на `flui-cupertino` (60 из 60 тестов и цель `perf`; E1 — 1,02×; E2, E3 и E7 сняты); TP6 — кнопки и элементы выбора `flui-material` (кроме одного теста `icon_button`). Следующая: остаток TP4 (пометка остальных старых форм по мере постройки их замены; кучу `control_cost` мерит на голом `HeadlessHost`, а перенос на тестер поднимает `text_bytes` у `raw_button_over_text` и ждёт решения владельца), затем остаток перехода TP3 (`acceptance_app/testing.rs`, `tests/tester.rs`).
+- **Статус:** утверждено владельцем 2026-11-24. Сделано: ADR-0400, эта спека, TP1, TP2, TP5; TP3 — ядро (на `main`, #3189), шаблоны `flui-cli` и часть перехода (`facade_smoke`, `dialogs`, `self_rescheduling_local_post_frame`, книга, `agent_workflow` без чтений дерева рендера, раунды плато `perf.rs` у `flui-widgets` и `flui-material`); TP4 — первый срез (`Frame` и типизированные чтения, `Gesture` и `perform`, `Headless<Unobserved>` и `measure`, понижение плана в строки `HostInput` и `perform` у `Unobserved`, `WindowSpec` и `fixture::Constrain`, `scenarios!` с `each`, `Tester::replace_root`, `Tester::platform`, уровень заголовка, `selected` у узла любой роли и действие `show_context_menu` у `Node` (протокол 0.37), пометка устаревшими четырёх методов `LaidOut`, у которых замена построена; на них перешли модуль `render_tree` в `agent_workflow` и фикстура `facade_extensions`, кроме одного теста, число элементов и объектов рендера окна у `Frame`, на котором `control_cost` считает их вместо `lay_out`) и пилот на `flui-cupertino` (60 из 60 тестов и цель `perf`; E1 — 1,02×; E2, E3 и E7 сняты); TP6 — кнопки и элементы выбора `flui-material` (кроме одного теста `icon_button`); TP7 — поверхности и чернила, списки, поля ввода, тема, прогресс и значки `flui-material` (кроме тестов, названных в его состоянии). Следующая: TP8, затем остаток TP4 (пометка остальных старых форм по мере постройки их замены; кучу `control_cost` мерит на голом `HeadlessHost`, а перенос на тестер поднимает `text_bytes` у `raw_button_over_text` и ждёт решения владельца), затем остаток перехода TP3 (`acceptance_app/testing.rs`, `tests/tester.rs`).
 - **Дизайн:** [design.md](design.md); требования: [requirements.md](requirements.md); решение:
   [ADR-0400](../../../adr/ADR-0400-a-test-is-one-tester-over-a-connection-and-every-claim-has-one-instrument.md)
 - **База:** `main` @ `aa45aa8`. Числа сняты поиском по именам; перед правкой сверить.
@@ -790,6 +790,81 @@
   `checkbox` через находку аудита `Unnamed`; `Switch`, выдумывающий метку «Switch» без
   `semantic_label`, — `a_bare_toggle_invents_no_label_and_the_audit_names_it` (строки
   `switch` и `switch disabled`: выдуманная метка и конец без находки аудита).
+- **Состояние TP7:** сделано. Сначала `children_of` и `nodes_below_window` из `tests/common`
+  `flui-cupertino` и `flui-material` переехали в комплект как `flui_testing::scenario::tree`
+  (тест `the_tree_reads_name_a_nodes_children_and_every_node_below_the_window_in_order`,
+  строка `### Added`). На `flui_testing::scenario::Tester` перешли целиком `material.rs`,
+  `card.rs`, `divider.rs`, `child_form.rs`, `theme_fields.rs`, `rebuild_exactness.rs`,
+  `icon_face.rs`, `animated_icons.rs`, `list_tile.rs`, `input_decorator.rs`,
+  `text_form_field.rs`, `data_table.rs`, `carousel_view.rs` и три модульных теста
+  `src/ink_well.rs` (они остались в крейте: им нужен закрытый `InkWell::enabled`);
+  в `animated_icon_data.rs` старой обвязки не было. На `lay_out` остались, и документ
+  каждого называет недостающее чтение:
+  `ink_well::a_well_with_its_painter_attached_follows_its_states_without_rebuilding` (сборки
+  кадра, который доставляет событие указателя; `Frame::report` отчитывает кадры последнего
+  хода часов тестера; `#[expect(deprecated)]` на нём);
+  `text_field::replacing_and_unmounting_the_field_withdraws_its_node_subscription` (ожидающие
+  внешние сборки и узел в корневой области фокуса; `#[expect(deprecated)]` на нём),
+  `text_field::the_field_carries_its_label_hint_and_error_for_assistive_technology` (у `Node`
+  нет placeholder, invalid, required и live), `text_field::the_text_input_reaches_the_text_store`
+  (`mount_with_ime` и активное хранилище текста);
+  `theme::retained_theme_roles_paint_distinct_numeric_sizing_answers` (точные ответы
+  `TextSizing` по профилю на ближайшем `MediaQuery`, а `SystemPreferences` задаёт только
+  линейный масштаб); `ink_ripple::a_well_without_a_frame_clock_shows_the_pressed_layer`, случай
+  `detached scope` в `progress_indicator::initially_inactive_loading_stays_visible_without_a_percentage`
+  и часть «без тикающей области» в `progress_variants::loading_indicator_stands_still` (окно
+  тестера всегда ставит свои часы кадров, а отсоединённый `VsyncScope` тест не оборачивает);
+  `progress_indicator::indeterminate_bars_follow_the_published_timing` (второй реестр кадров на
+  часах своего начала, `VsyncDriver`); `progress_variants::circular_determinate_arcs` (числовое
+  значение узла и его максимум). Корневых областей тесты не оборачивают: `MediaQuery` в
+  `list_tile` и `VsyncScope` в `animated_icons`, `carousel_view`, `ink_ripple` и `progress_*`
+  убраны. Каждый тест кончается `t.finish()`; `finish_unchecked` — только там, где предмет теста
+  — работа, идущая, пока виджет смонтирован: неопределённый индикатор, бегущая волна,
+  обновление, которое не завершается. Аудит конца назвал два безымянных элемента управления, и
+  виджеты не правились (имя элемента управления переходит в `flui_widgets::Description`
+  отдельным изменением): `BackButton` имени не берёт (Flutter 3.50.1 называет его
+  `MaterialLocalizations.backButtonTooltip`), чекбоксы строк `DataTable` безымянны (как
+  `_buildCheckbox` у Flutter); строка `BackButton` в `icon_face` и тесты чекбоксов `data_table`
+  кончаются `try_finish` ровно с находками `Unnamed` на эти узлы. Остальные элементы названы,
+  как их называет приложение: колодцы и поля — подписью (`Text`, `InputDecoration::label_text`),
+  элементы выбора — `semantic_label`. Переформулированные и ослабленные утверждения, каждое в
+  документе теста: пустота и число записей реестра кадров (`Vsync::is_empty`, `len`) читаются
+  как «ни один тикер не держит окно занятым» (`ticking` в `tests/common`), и зарегистрированный,
+  но остановленный контроллер этим не виден (`ink_ripple::a_resting_well_holds_no_state_layer_animation`,
+  `progress_*`); замена реестра под паузой в
+  `nested_pause_and_policy_changes_retain_visible_loading` убрана (у окна один реестр), а перенос
+  в новый реестр и обратно при монтировании остался только в тесте на `lay_out`; ввод идёт
+  кадрами окна: касание — шаг движения (16 мс) и нажатие в его конце, и отсчёт после движения
+  вычитает `STEP`; долгое нажатие выигрывает в свой срок 500 мс на кадре, а не в конце прыжка
+  часов; `pointer_and_keyboard_activation_write_the_owning_signal` читает `[0, 1, 2]` вместо
+  `[0, 2]` (кадры касания пересобирают читателя до клавиши); `KeyEventResult::Handled`
+  читается как действие клавиши (запись, фокус, `form.validate()`); наличие части мыши у
+  колодца — из `Debug` `RenderInteractive` (аксессора нет); прогон неопределённой полосы,
+  начатый сменой корня, якорится на кадре после неё (`t.pump()` вместо `pump_for(ZERO)`, который
+  у тестера не играет кадра); `ink_well_a11y_tree_matches_wrappers` сравнивает деревья `Node` с
+  перенумерованными id и окном. Усилено: тест тристейта `data_table` проверяет и то, что
+  обработчик позван.
+- **Доказательства TP7:** счётчик из правил по крейту 565 → 346, по области 259 (242 места, 9
+  строк `mod` и 8 мест в `src/ink_well.rs`) → 40, все в тестах, названных выше (`ink_well` 14,
+  `text_field` 8, `progress_variants` 7, `progress_indicator` 5, `ink_ripple` 4, `theme` 2);
+  строк `mod` с причиной ADR-0400 в `tests/main.rs` 18 → 9. `cargo test --locked -p
+  flui-material --tests`: lib 8, `material_it` 23, `perf` 12 — все зелёные; clippy
+  `--all-targets -D warnings` и `cargo fmt --check` чистые; `flui-testing` (23, 301, 1, 0) и
+  `flui-cupertino` (6, 3) зелёные после переезда чтений дерева. E2: `FLUI_PERF_BASELINE=check
+  cargo test --locked -p flui-material --test perf` зелёный, файлы базовых линий не менялись.
+  E1: бинарник `material_it` базы `07c4c5cd6` (с уже собранным `scenario::tree`) и головы, запущенный напрямую по 7 раз
+  попеременно, медиана: при потоках по умолчанию 384 → 386 мс (1,01×), при
+  `--test-threads=1` 1 024 → 1 151 мс (1,12×); порог 1,25× не достигнут. Намеренные поломки,
+  каждая откачена: цвет `Material` без цвета из `on_surface` вместо `surface` — тест
+  `material`; задержка снятия нажатия `InkWell` 100 → 60 мс — `press_highlight_lasts_its_delay_under_reduced_motion`;
+  угасание волны 150 → 200 мс — шесть тестов `ink_ripple`; зазор полосы прогресса 4 → 6 —
+  `linear_gap_and_stop` и `circular_determinate_arcs`; цвет `Divider`, не переданный теме, —
+  тест `divider`; поле чекбоксов из темы поверх поля виджета — тест поля `data_table`; процент
+  «40 %» вместо «40%» — пять тестов прогресса; `InkWell` без `focusable` — дерево доступности и
+  фокус по Tab в `ink_well`. Выжила одна: `HitTestBehavior::Translucent` вместо `Opaque` у узла
+  `InkWell` — `a_disabled_ink_well_is_disabled_in_every_part` её не видит (утверждение
+  перенесено с `lay_out` без изменений).
+
 
 ### TP9–TP14. `flui-widgets`
 
