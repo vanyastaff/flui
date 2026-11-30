@@ -701,8 +701,8 @@
   `LiveBuildContext` со строкой `Revised:` (правило пары `Supersedes`/`Superseded-by` выше — для
   ADR, который предписывает убираемую форму). ADR-0400 называет `StateCreations` и `ProbeRoot`
   как формы, которые заменяет `Recorder`. `cargo test --locked --tests` зелёный: `flui-view`
-  (`--features testing`: 39 + 1 + 107, с trybuild), `flui-layer` (44 + 25 + 41),
-  `flui-rendering` (`rendering_it` 105 + 1 пропуск, `compile_fail`, `trace_allocation`,
+  (`--features testing`: 39 + 1 + 107, с trybuild), `flui-layer` (44 + 26),
+  `flui-rendering` (41, `rendering_it` 105 + 1 пропуск, `compile_fail`, `trace_allocation`,
   `transform_allocations`), `flui-objects` (10 + 37), в `flui-widgets` таблицы
   `navigator_and_overlay` и `navigation_teardown`; `cargo check -p flui --test facade_it`;
   clippy `-D warnings` по каждому крейту, `cargo doc -D warnings` для `flui-view`,
@@ -710,7 +710,12 @@
   или при обновлении с новым ребёнком (проверка тождества ребёнка) падает
   `recorder::a_recorder_records_each_lifecycle_call_and_runs_its_hooks`; `opacities()`,
   отдающий пустой список, роняет три семейства `render_object_harness`, `pictures()`, равный
-  нулю, — два.
+  нулю, — два; без `self.hooks = …` в `did_update_view` падает
+  `recorder::an_updated_recorder_records_into_the_new_recording_with_the_new_hooks`; обходчики
+  `opacity_alphas` (только первая альфа, обратный порядок) и `picture_count` (есть ли картинка)
+  роняют `inspect::the_walkers_read_every_opacity_in_pre_order_and_count_every_picture`;
+  `try_pump`, оставляющий дерево прошлого кадра, роняет
+  `effect_descriptor_poison::a_failed_frame_reads_as_a_frame_that_painted_nothing`.
 
 ### TP6–TP8. `flui-material`
 
