@@ -592,8 +592,10 @@ Flutter's record:
 ### R9. Three widgets are reached by composition or one new layout
 
 - `BlockSemantics` hides the semantics of everything painted before it in its parent, through
-  the sibling barrier of ADR-0226. Removing it restores the earlier siblings without announcing
-  them again.
+  the sibling barrier of ADR-0226. Removing it restores the earlier siblings under the ids and
+  with the text they had. Whether a platform adapter announces a live region that returns is the
+  adapter's: the barrier removes nodes, and an adapter sees a returning node as added (#166258
+  below).
 - `SliverVisibility` shows, hides or replaces a sliver, with the same maintain switches as
   `Visibility`.
 - `OverflowBar` lays its children in a row when they fit the available width and in a column
@@ -601,7 +603,7 @@ Flutter's record:
   is refused in every build profile.
 
 Acceptance: `block_semantics_hides_what_was_painted_before_it`,
-`removing_block_semantics_restores_earlier_siblings_without_an_announcement`,
+`removing_block_semantics_restores_earlier_siblings_with_their_ids_and_text`,
 `a_hidden_sliver_takes_no_extent_and_no_hits`,
 `a_hidden_sliver_that_maintains_size_keeps_its_extent`,
 `a_hidden_sliver_that_maintains_semantics_is_still_published`,

@@ -341,13 +341,17 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
   comments in `crates/flui-widgets/src/navigator/page_route.rs`,
   `crates/flui-widgets/tests/modal_route.rs`, `packages/flui-material/src/drawer.rs`.
 - **Tests:** `block_semantics_hides_what_was_painted_before_it`,
-  `removing_block_semantics_restores_earlier_siblings_without_an_announcement`,
+  `removing_block_semantics_restores_earlier_siblings_with_their_ids_and_text`,
   `a_hidden_sliver_takes_no_extent_and_no_hits`,
   `a_hidden_sliver_that_maintains_size_keeps_its_extent`,
   `a_hidden_sliver_that_maintains_semantics_is_still_published`,
   `a_hidden_offstage_sliver_mutes_its_animations_unless_it_maintains_them`.
 - **Checks:** clippy and nextest for `flui-widgets`; clippy for `flui-material` (a doc comment
   changed).
+- **Follow-up:** neither widget has a production caller here. The first callers of
+  `BlockSemantics` are the material `Drawer` and `BottomSheet` wrapping their panels in it, the
+  catalog row "`BottomSheet`, `Drawer` semantics" of [design.md](design.md), "What the catalogs
+  need from the render layer", a catalog task outside this spec.
 - **Depends:** — **Size:** S
 
 ### RC6. Overflow bar
@@ -1162,7 +1166,7 @@ passed. `cargo clippy --locked -p flui-widgets --all-targets -- -D warnings`,
 --check`: clean. Heli and nextest were not installed, so plain cargo ran. The tests are modules
 `block_semantics` and `sliver_visibility` of `widgets_it`, over `flui_testing::scenario::Tester`:
 `block_semantics_hides_what_was_painted_before_it`,
-`removing_block_semantics_restores_earlier_siblings_without_an_announcement`,
+`removing_block_semantics_restores_earlier_siblings_with_their_ids_and_text`,
 `a_hidden_sliver_takes_no_extent_and_no_hits`,
 `a_hidden_sliver_that_maintains_size_keeps_its_extent`,
 `a_hidden_sliver_that_maintains_semantics_is_still_published` and
@@ -1177,6 +1181,7 @@ added, by the animation test. Not caught: the four `debug_assert!`s of an invali
 which only an error view a debug build substitutes would show, and which `Visibility` asserts in
 the same words; `BlockSemantics::default` and its childless arm. R9's record was read
 (requirements.md, the corrected rows): a barrier that removes nodes cannot keep a platform
-adapter from announcing a live region added back to its tree, so the restore test holds that the
-page returns under the identities it had, not that no adapter announces. Typos and lychee were
+adapter from announcing a live region added back to its tree (AccessKit's `node_added` on
+Windows and macOS), so the restore test holds that the page's nodes return under the ids and with
+the text they had, and R9, W6 and the test's name say that and no more. Typos and lychee were
 not run.
