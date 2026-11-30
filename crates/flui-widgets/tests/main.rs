@@ -72,6 +72,8 @@ mod back_gesture;
 )]
 #[path = "binding_animation.rs"]
 mod binding_animation;
+#[path = "block_semantics.rs"]
+mod block_semantics;
 #[path = "carousel.rs"]
 mod carousel;
 #[path = "child_form.rs"]
@@ -289,6 +291,8 @@ mod signals;
 mod signals_legal_shapes;
 #[path = "sliver_persistent_header.rs"]
 mod sliver_persistent_header;
+#[path = "sliver_visibility.rs"]
+mod sliver_visibility;
 #[path = "stack_positioned.rs"]
 mod stack_positioned;
 #[path = "stream_builder.rs"]

@@ -2,7 +2,8 @@
 //!
 //! These widgets are thin `RenderView` wrappers over the semantics proxy render
 //! objects in `flui-objects`, split into `Semantics`, `MergeSemantics`, and
-//! `ExcludeSemantics`.
+//! `ExcludeSemantics`. [`BlockSemantics`] is a composition: a `Semantics` that
+//! sets the sibling barrier.
 //!
 //! # Action handlers are owner-local and receive an `EventContext`
 //!
@@ -30,6 +31,7 @@
 
 mod actions;
 mod annotation;
+mod block_semantics;
 mod exclude;
 mod indexed;
 mod merge;
@@ -37,6 +39,7 @@ mod sliver;
 
 pub use annotation::Semantics;
 pub(crate) use annotation::release_part;
+pub use block_semantics::BlockSemantics;
 pub use exclude::ExcludeSemantics;
 pub use indexed::IndexedSemantics;
 pub use merge::MergeSemantics;
