@@ -1,11 +1,11 @@
 //! Slot storage for the render tree, with a lease for the layout walk.
 //!
 //! A [`NodeSlab`] is a `Vec` of slots with a free list, and the only place that mints a
-//! [`RenderId`] or empties a slot. Each slot has a header (its generation, an in-flight bit and
-//! the parent link, all outside the `UnsafeCell`) and a state: vacant, occupied by a
-//! [`RenderNode`], or retired. The layout walk takes one [`TreeLease`] and enters slots one at a
-//! time as it reaches them, instead of borrowing every node of the dirty subtree up front; an
-//! [`EnteredNode`] is the walk's only way to a node.
+//! [`RenderId`] or empties a slot. Each slot has a header (its generation, an in-flight bit, the
+//! parent link and where it last sat among its siblings, all outside the `UnsafeCell`) and a
+//! state: vacant, occupied by a [`RenderNode`], or retired. The layout walk takes one
+//! [`TreeLease`] and enters slots one at a time as it reaches them, instead of borrowing every node
+//! of the dirty subtree up front; an [`EnteredNode`] is the walk's only way to a node.
 //!
 //! # Generations
 //!
@@ -82,7 +82,8 @@ struct Slot {
     /// Where the occupant last sat in its parent's child list, written by
     /// [`NodeSlab::set_index_in_parent`] when a lookup finds it there. A hint, not a link: every
     /// read checks it against the list, so an edit of the list that moves the child leaves it
-    /// stale and nothing else. A `u16`, so the header stays in the padding before `state`.
+    /// stale and nothing else, as does a new occupant that finds its predecessor's place here. A
+    /// `u16`, so the header stays in the padding before `state`.
     index_in_parent: Cell<u16>,
     state: UnsafeCell<SlotState>,
 }
@@ -237,7 +238,6 @@ impl NodeSlab {
             unreachable!("BUG: checked occupied just above");
         };
         slot.parent.set(None);
-        slot.index_in_parent.set(0);
         slot.in_flight.set(false);
         slot.generation = next.unwrap_or(RETIRED);
         if next.is_some() {

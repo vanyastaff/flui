@@ -1006,9 +1006,9 @@ mod tests {
             "a stale hint rescans"
         );
         assert_eq!(
-            tree.child_index(root, third),
+            tree.nodes.index_in_parent(third),
             Some(1),
-            "and keeps the new slot"
+            "and writes the place it found back as the hint"
         );
         assert_eq!(
             tree.child_index(root, first),
