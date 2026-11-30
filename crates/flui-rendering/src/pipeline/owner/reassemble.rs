@@ -1,6 +1,7 @@
 //! Hot-reload hooks on the render pipeline owner.
 
 use flui_foundation::RenderId;
+use flui_foundation::panic::FirstPanic;
 
 use crate::parent_data::ParentData;
 
@@ -21,6 +22,13 @@ impl PipelineOwner {
     /// same key. Its layout poison is lifted: the reload is the usual cure of a layout that
     /// failed until it was poisoned, and the pass this asks for skips a poisoned node.
     ///
+    /// Each render object's own [`reassemble`](crate::traits::RenderObject::reassemble) hook
+    /// runs after every node is marked. A hook is code this owner does not own, and so are the
+    /// wake of the host a mark delivers and the subscriber of the event this emits: each runs
+    /// contained, so one that panics leaves no node without its marks, its cleared cache or
+    /// its lifted poison and keeps no hook from running. The first panic is raised when the
+    /// last of them has returned.
+    ///
     /// All four marks are made: layout, compositing bits, paint and
     /// semantics, plus a child walk. A hot reload can change code that affects
     /// compositing or semantics without touching layout or paint, so omitting
@@ -39,13 +47,18 @@ impl PipelineOwner {
         let ids: Vec<RenderId> = self.render_tree.collect_subtree_ids(root_id);
         let node_count = ids.len();
 
-        for id in ids {
+        // Everything below that this owner does not own runs contained: a mark's wake of the
+        // host, an object's hook, the subscriber of the event. A mark commits its entry
+        // before it wakes, so one of them that panics leaves nothing undone and keeps
+        // nothing later from running; the first panic is raised at the end.
+        let mut first = FirstPanic::new();
+
+        for &id in &ids {
             let depth = self
                 .render_tree
                 .get(id)
                 .map_or(0, |node| node.depth() as usize);
             if let Some(node) = self.render_tree.get_mut(id) {
-                node.reassemble();
                 node.clear_layout_cache();
             }
             self.layout_poison.unpoison(id);
@@ -54,16 +67,25 @@ impl PipelineOwner {
             if let Some(node) = self.render_tree.get(id) {
                 node.mark_layout_flag();
             }
-            self.add_node_needing_layout(id, depth);
-            self.mark_needs_compositing_bits_update(id);
-            self.mark_needs_paint(id);
-            self.mark_needs_semantics(id);
+            first.contain(|| self.add_node_needing_layout(id, depth));
+            first.contain(|| self.mark_needs_compositing_bits_update(id));
+            first.contain(|| self.mark_needs_paint(id));
+            first.contain(|| self.mark_needs_semantics(id));
         }
 
-        tracing::info!(
-            nodes = node_count,
-            "PipelineOwner::reassemble — render objects marked for hot reload"
-        );
+        for id in ids {
+            if let Some(node) = self.render_tree.get_mut(id) {
+                first.contain(|| node.reassemble());
+            }
+        }
+
+        first.contain(|| {
+            tracing::info!(
+                nodes = node_count,
+                "PipelineOwner::reassemble — render objects marked for hot reload"
+            );
+        });
+        first.resume();
     }
 
     /// Whether [`rebox_render_object`](Self::rebox_render_object) would move the render object at
