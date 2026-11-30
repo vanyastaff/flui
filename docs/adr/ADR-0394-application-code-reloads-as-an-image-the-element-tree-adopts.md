@@ -1,11 +1,13 @@
 # ADR-0394: Application code reloads as an image the element tree adopts
 
-- **Status:** Proposed (2026-11-23)
+- **Status:** Accepted (2026-11-30)
 - **Date:** 2026-11-23
+- **Supersedes:** [ADR-0311](ADR-0311-development-reload-is-a-hook-the-application-installs.md)
+  §7's exit only: the dlopen path goes when images load, not when a code patcher arrives (§7)
 - **Related:** [ADR-0393](ADR-0393-a-development-reload-applies-one-of-three-tiers-chosen-from-the-shape-of-the-edit.md)
   (the tiers, the version a hook reports and what a restart does);
   [ADR-0311](ADR-0311-development-reload-is-a-hook-the-application-installs.md) (the hook, and §7's
-  exit of the dlopen worker path, which this record would be);
+  exit of the dlopen worker path, which this record is);
   [ADR-0096](ADR-0096-dev-build-dynamic-linking.md) (the development dylib an image links);
   [ADR-0326](ADR-0326-one-entry-starts-an-application-on-every-platform.md) (the entry, which
   gains a second export in a development build);
@@ -66,7 +68,7 @@ How does a one-crate application load new code into a running process and keep i
 
 ## Decision
 
-Proposed option: 3.
+Chosen option: 3.
 
 §1. **The application's code is an image, started by a launcher the tool writes.**
 
@@ -384,7 +386,7 @@ loaders, export names that contain `::` on Windows, the iOS Simulator.
 - Bad, because a patch reaches only the calls a hook wraps, and patch addresses must be mapped
   back to the first build's.
 
-### 3. An image the tree adopts (proposed)
+### 3. An image the tree adopts (chosen)
 
 - Good, because it is built from parts the repository already has: the loader, content-addressed
   staging, images that stay mapped, the reload hook, and an entry the attribute writes.
@@ -402,12 +404,20 @@ loaders, export names that contain `::` on Windows, the iOS Simulator.
 
 ## More information
 
-- The record is accepted when the dylib of ADR-0096 exists, the tests above pass on Linux, and a
-  time-boxed Linux run of option 2 has been compared with it on four questions, each with the
-  answer that blocks acceptance: `State` survives a body edit (it must); a `State` that holds an
-  async runtime's handle still spawns after a body edit (it must); the part of `flui run` each
-  needs (the image's must not need a tool the project does not build); Windows is reachable
-  without an upstream release (it must be).
+- Accepted after a time-boxed Linux run of option 2 (`dioxus-cli` and `subsecond` 0.7.10, rustc
+  1.100.0) beside this record's build, on the four questions whose answers could block it:
+  - `State` survives a body edit: both. The image keeps it through the reassemble
+    (`an_edited_counter_keeps_its_count_across_two_images`). Subsecond applies an edit only to a
+    function a `HotFn` enters, so FLUI would route every build and callback through one, and an
+    edited helper whose callers are all unchanged still runs old code.
+  - A `State` that holds an async runtime's handle still spawns after a body edit: both, and the
+    spawned task runs the new code. An edit inside an `async` block is a shape edit here (§3) and
+    restarts.
+  - What `flui run` needs: the image needs `cargo` and `rustc`; Subsecond needs `dx` as its build
+    driver and linker, whose patching lives only in that binary, at the `subsecond` crate's
+    version.
+  - Windows without an upstream release: the image's loader is the repository's to write;
+    Subsecond 0.7.10 still writes its Windows x64 stub through RAX.
 - Weighed inside option 3, where new code gets its way in. Running the entry again on every
   reload gives each image a typed root; it repeats whatever the entry does before `run` (a
   second log subscriber, a second runtime, a second bind) on every

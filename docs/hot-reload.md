@@ -10,7 +10,7 @@ FLUI targets **hot reload** (state preserved, `build()` re-run). The operational
 |------------|------------|-------------|
 | Hot reload (state kept) | Yes — `flui run` worker dylib swap (`perform_reassemble`) | Keep |
 | Restart (state lost, window kept) | On Linux, for a one-crate application: a shape edit of its library restarts it in the process. A worker project's types-crate edit replaces the host process | The loop retires the application and runs the entry again in the same window, and `flui run` chooses that tier from the shape of the edit ([ADR-0393](adr/ADR-0393-a-development-reload-applies-one-of-three-tiers-chosen-from-the-shape-of-the-edit.md)) |
-| Reload of a one-crate project | On Linux: `flui run` reloads the library of an application whose `#[flui::main]` sits in it as images. Elsewhere `State` survives only in the three-crate project below | An application image the element tree adopts (proposed, [ADR-0394](adr/ADR-0394-application-code-reloads-as-an-image-the-element-tree-adopts.md)) |
+| Reload of a one-crate project | On Linux: `flui run` reloads the library of an application whose `#[flui::main]` sits in it as images. Elsewhere `State` survives only in the three-crate project below | An application image the element tree adopts ([ADR-0394](adr/ADR-0394-application-code-reloads-as-an-image-the-element-tree-adopts.md)) |
 | Scene plugin reload | Yes | Keep for GPU demos |
 
 **Critical insight:** state must live in the **host binary** (Element tree), not in the reloadable `.so`.
