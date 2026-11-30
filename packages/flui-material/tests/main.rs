@@ -56,10 +56,6 @@ mod data_table;
 #[path = "dialog.rs"]
 mod dialog;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "divider.rs"]
 mod divider;
 
@@ -144,10 +140,6 @@ mod input_decorator;
 #[path = "list_tile.rs"]
 mod list_tile;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "material.rs"]
 mod material;
 

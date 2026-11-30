@@ -1,4 +1,4 @@
-//! `Material` widget-level coverage — proves the shape actually reaches
+//! `Material` mounted in a window — proves the shape actually reaches
 //! paint/hit-test through the real owner-lane path-clip registration, not
 //! just that `MaterialShape::to_path` computes the right geometry in
 //! isolation.
@@ -15,65 +15,58 @@
 //! `sync_path_clip_target` ever stopped forwarding the configured `shape`
 //! (e.g. closed over a stale/default value instead), these tests would flip.
 
-use crate::common;
+use std::cell::Cell;
+use std::rc::Rc;
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
-
-use common::{LaidOut, lay_out, rgba, tight};
 use flui_material::{Material, MaterialShape, Theme, ThemeData};
-use flui_sdk::foundation::inspect::Rgba;
+use flui_objects::RenderPhysicalShape;
+use flui_protocol::geometry::LogicalPoint;
 use flui_sdk::painting::styling::Color;
-use flui_sdk::view::EventContext;
 use flui_sdk::widgets::{ColoredBox, GestureDetector, SizedBox};
+use flui_testing::scenario::gesture::{Gesture, Pointer};
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
 /// A point near the top-left corner of a 120x40 rect: outside the Stadium's
 /// inscribed corner circle (radius = shortest_side/2 = 20, centered at
 /// (20, 20); distance from (2, 2) is ≈25.5 > 20) but inside the plain
 /// bounding rectangle a sharp-cornered shape would fill.
-const CORNER_PROBE: (f64, f64) = (2.0, 2.0);
-
-fn tap_counter() -> (Arc<AtomicUsize>, impl Fn(&mut EventContext<'_>) + 'static) {
-    let taps = Arc::new(AtomicUsize::new(0));
-    let counted = Arc::clone(&taps);
-    (taps, move |_ctx: &mut EventContext<'_>| {
-        counted.fetch_add(1, Ordering::SeqCst);
-    })
-}
+const CORNER_PROBE: LogicalPoint = LogicalPoint::new(2.0, 2.0);
 
 pub fn stadium_shape_excludes_a_corner_a_sharp_rectangle_would_include() {
-    let (taps, on_tap) = tap_counter();
-    let laid = lay_out(
+    let taps = Rc::new(Cell::new(0_u32));
+    let counted = Rc::clone(&taps);
+    let mut t = Tester::mount_in(
         Material::new()
             .color(Color::WHITE)
             .shape(MaterialShape::Stadium)
             .child(
                 GestureDetector::new()
-                    .on_tap(on_tap)
+                    .on_tap(move |_ctx| counted.set(counted.get() + 1))
                     .child(ColoredBox::new(Color::rgb(200, 10, 10))),
             ),
-        tight(120.0, 40.0),
+        TestWindow::new(WindowSpec::new(120, 40)),
     );
 
-    laid.dispatch_pointer_down(CORNER_PROBE.0, CORNER_PROBE.1);
-    laid.dispatch_pointer_up(CORNER_PROBE.0, CORNER_PROBE.1);
+    t.perform(
+        &Gesture::new()
+            .pointer(Pointer::touch(CORNER_PROBE).down().up())
+            .build(),
+    );
 
     assert_eq!(
-        taps.load(Ordering::SeqCst),
+        taps.get(),
         0,
         "Material's registered Stadium clip must exclude this corner point from hit-testing, \
          so the wrapped GestureDetector never sees the tap"
     );
+    t.finish();
 }
 
 /// The fill color the one mounted `Material` paints.
-fn painted_color(laid: &LaidOut) -> Rgba {
-    let surface = laid
-        .try_find_by_render_type("RenderPhysicalShape")
-        .expect("one Material surface is mounted");
-    laid.render_node(surface)
-        .get::<Rgba>("color")
-        .expect("the surface reports its fill color")
+fn painted_color(t: &mut Tester) -> Color {
+    t.frame()
+        .read::<RenderPhysicalShape, Color>(&find::root(), RenderPhysicalShape::color)
+        .expect("one Material surface is mounted")
 }
 
 /// A `Material` given no color paints the theme's `color_scheme.surface`
@@ -86,35 +79,39 @@ pub fn a_material_without_a_color_paints_the_theme_surface() {
         theme
     };
     let surface = || Material::new().child(SizedBox::new(10.0, 10.0));
+    let window = || TestWindow::new(WindowSpec::new(40, 40));
 
-    let mut laid = lay_out(Theme::new(ThemeData::light(), surface()), tight(40.0, 40.0));
+    let mut t = Tester::mount_in(Theme::new(ThemeData::light(), surface()), window());
     assert_eq!(
-        painted_color(&laid),
-        rgba(ThemeData::light().color_scheme.surface)
+        painted_color(&mut t),
+        ThemeData::light().color_scheme.surface
     );
 
-    laid.pump_widget(Theme::new(recolored.clone(), surface()));
-    assert_eq!(painted_color(&laid), rgba(Color::rgb(12, 34, 56)));
+    t.replace_root(Theme::new(recolored.clone(), surface()));
+    assert_eq!(painted_color(&mut t), Color::rgb(12, 34, 56));
 
-    laid.pump_widget(Theme::new(ThemeData::dark(), surface()));
+    t.replace_root(Theme::new(ThemeData::dark(), surface()));
     assert_eq!(
-        painted_color(&laid),
-        rgba(ThemeData::dark().color_scheme.surface)
+        painted_color(&mut t),
+        ThemeData::dark().color_scheme.surface
     );
+    t.finish();
 
     let own = Color::rgb(200, 10, 10);
-    let mut laid = lay_out(
+    let mut t = Tester::mount_in(
         Theme::new(ThemeData::light(), surface().color(own)),
-        tight(40.0, 40.0),
+        window(),
     );
-    assert_eq!(painted_color(&laid), rgba(own));
-    laid.pump_widget(Theme::new(recolored, surface().color(own)));
-    assert_eq!(painted_color(&laid), rgba(own));
+    assert_eq!(painted_color(&mut t), own);
+    t.replace_root(Theme::new(recolored, surface().color(own)));
+    assert_eq!(painted_color(&mut t), own);
+    t.finish();
 
     // No `Theme` above: the light baseline, as Flutter's `ThemeData.fallback()`.
-    let laid = lay_out(surface(), tight(40.0, 40.0));
+    let mut t = Tester::mount_in(surface(), window());
     assert_eq!(
-        painted_color(&laid),
-        rgba(ThemeData::light().color_scheme.surface)
+        painted_color(&mut t),
+        ThemeData::light().color_scheme.surface
     );
+    t.finish();
 }

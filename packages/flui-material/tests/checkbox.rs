@@ -12,6 +12,8 @@
 //! (`CheckboxMode`); the a11y case below proves indeterminate still exports
 //! a mixed checked state.
 
+use crate::common;
+
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -360,9 +362,7 @@ pub fn toggles_and_chips_are_one_node_with_their_state() {
 /// hold the audit's one finding and nothing else, so the other end checks still pass.
 pub fn a_bare_toggle_invents_no_label_and_the_audit_names_it() {
     use flui_material::{Radio, Switch};
-    use flui_protocol::audit::AuditRule;
-    use flui_protocol::report::{Check, UnpassedCheck};
-    use flui_protocol::tree::{ElementRef, outline};
+    use flui_protocol::tree::outline;
     use flui_sdk::view::prelude::*;
 
     /// A toggle without a label, and how to build it.
@@ -404,27 +404,8 @@ pub fn a_bare_toggle_invents_no_label_and_the_audit_names_it() {
         if node.name.as_deref().is_some_and(|label| !label.is_empty()) {
             failed.push(format!("{name}: invents the label {:?}", node.name));
         }
-        let finding = format!(
-            "{:?} at {}: ",
-            AuditRule::Unnamed,
-            ElementRef::new(t.window(), node.id)
-        );
-        let Err(report) = t.try_finish() else {
-            failed.push(format!(
-                "{name}: the end passes, so the audit refused nothing"
-            ));
-            continue;
-        };
-        let audits: Vec<&Check> = report.unpassed.iter().map(UnpassedCheck::check).collect();
-        let named_exactly_this = matches!(
-            audits.as_slice(),
-            [check] if check.name == "audit"
-                && matches!(check.evidence.as_slice(), [only] if only.starts_with(&finding))
-        );
-        if !named_exactly_this || !report.soft.is_empty() || report.skipped.is_some() {
-            failed.push(format!(
-                "{name}: the end reports more or other than `{finding}…`:\n{report}"
-            ));
+        if let Err(why) = common::finish_with_one_unnamed(t, node.id) {
+            failed.push(format!("{name}: {why}"));
         }
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));

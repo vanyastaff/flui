@@ -9,7 +9,10 @@ use flui_sdk::foundation::TextDirection;
 use flui_sdk::view::{BoxedView, ViewExt};
 use flui_sdk::widgets::Text;
 
-use crate::common::{lay_out, loose};
+use flui_protocol::wire::Role;
+use flui_sdk::geometry::Size;
+use flui_testing::fixture::Constrain;
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
 /// The glyph indexes `text` shapes to in Material Icons on a new collection.
 fn glyphs_of(text: &str) -> Vec<u16> {
@@ -53,14 +56,22 @@ fn an_icon_of_the_family_shapes_to_a_glyph_of_the_embedded_face() {
 /// Each icon a widget of this package draws by itself is the glyph the face
 /// names so: the face's own ligature of the icon's name gives the expected
 /// glyph, so a codepoint taken from another numbering of the icon set (it
-/// then draws `.notdef` or another icon) fails its row.
+/// then draws `.notdef` or another icon) fails its row. Each row ends with the
+/// end's checks; the `BackButton` row, whose button no application can name
+/// yet, ends with exactly the audit's finding on that button.
 #[test]
 fn a_widget_draws_the_glyph_the_face_names_for_its_icon() {
     let back_button = || -> BoxedView { BackButton::new().on_pressed(|_ctx| {}).boxed() };
-    let chip = || -> BoxedView { Chip::new(Text::new("Tag")).on_deleted(|_ctx| {}).boxed() };
+    let chip = || -> BoxedView {
+        Chip::new(Text::new("Tag"))
+            .on_deleted(|_ctx| {})
+            .delete_button_label("Delete")
+            .boxed()
+    };
     let filter_chip = || -> BoxedView {
         FilterChip::new(Text::new("Tag"))
             .on_deleted(|_ctx| {})
+            .delete_button_label("Delete")
             .boxed()
     };
     // The label's own glyphs come from the text face; an icon is the one
@@ -82,11 +93,16 @@ fn a_widget_draws_the_glyph_the_face_names_for_its_icon() {
         );
         assert_ne!(named[0], 0, "`{icon_name}` is a glyph of the face");
 
-        let laid = lay_out(Theme::new(ThemeData::light(), build()), loose(300.0));
-        let single_glyphs: Vec<u16> = laid
-            .draw_ops()
-            .into_iter()
-            .filter_map(|command| match command.op {
+        let mut t = Tester::mount_in(
+            Constrain::loose(Size::new(300.0, 300.0))
+                .child(Theme::new(ThemeData::light(), build())),
+            TestWindow::new(WindowSpec::new(300, 300)),
+        );
+        let single_glyphs: Vec<u16> = t
+            .frame()
+            .draw_list()
+            .iter()
+            .filter_map(|command| match &command.op {
                 DrawOp::Paragraph { paragraph, .. } => {
                     let glyphs: Vec<u16> = paragraph
                         .runs()
@@ -102,5 +118,16 @@ fn a_widget_draws_the_glyph_the_face_names_for_its_icon() {
             [named[0]],
             "{widget} draws the face's `{icon_name}`"
         );
+        if widget == "BackButton" {
+            // A `BackButton` takes no label, where Flutter 3.50.1 names it with
+            // `MaterialLocalizations.backButtonTooltip`: it stays the end's one finding until it
+            // can be named.
+            let button = t.read(&find::role(Role::Button));
+            if let Err(why) = crate::common::finish_with_one_unnamed(t, button.id) {
+                panic!("{widget}: {why}");
+            }
+        } else {
+            t.finish();
+        }
     }
 }
