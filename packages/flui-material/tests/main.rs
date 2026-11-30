@@ -671,6 +671,10 @@ fn overlay_contracts() {
             show_dialog::a_shown_dialog_hides_the_page_beneath_from_assistive_technology,
         ),
         (
+            "show_dialog::a dialog barrier is a dismiss button that closes it",
+            show_dialog::a_dialog_barrier_is_a_dismiss_button_that_closes_it,
+        ),
+        (
             "snack_bar::a snack bar completion cannot write another presentations signal",
             snack_bar::a_snack_bar_completion_cannot_write_another_presentations_signal,
         ),

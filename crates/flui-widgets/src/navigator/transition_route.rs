@@ -567,6 +567,13 @@ impl TransitionHandle {
         }
     }
 
+    /// Whether the route has not popped. A pushed route's animation runs
+    /// forward or rests completed until `did_pop` reverses it, so this is the
+    /// edge Flutter's barrier reads as `animation.isForwardOrCompleted`.
+    pub(crate) fn is_active(&self) -> bool {
+        self.inner.is_active()
+    }
+
     /// Whether the route covers the routes beneath it once its entrance
     /// completes.
     pub(crate) fn is_opaque(&self) -> bool {

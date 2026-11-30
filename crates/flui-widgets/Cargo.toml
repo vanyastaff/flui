@@ -115,6 +115,9 @@ flui-interaction = { workspace = true, features = ["testing"] }
 # Cargo omits this versionless dev edge from archives, breaking the publication
 # cycle while retaining the public, versioned testing-to-widgets dependency.
 flui-testing = { path = "../flui-testing", features = ["http", "images"] }
+# The agent protocol's vocabulary a scenario test names: the input path a
+# gesture takes (`GestureOptions`) and the nodes and actions a read returns.
+flui-protocol = { workspace = true }
 # A capability registry without the background lanes, for the `Image` test of
 # a host that has none. Checkout-only test edge, like `flui-testing` above.
 flui-runtime = { path = "../flui-runtime" }

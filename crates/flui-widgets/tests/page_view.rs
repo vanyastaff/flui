@@ -663,6 +663,12 @@ fn the_page_label_comes_from_the_widgets_localizations() {
         fn close_window_label(&self) -> &'static str {
             DefaultWidgetsLocalizations.close_window_label()
         }
+        fn modal_barrier_dismiss_label(&self) -> &'static str {
+            DefaultWidgetsLocalizations.modal_barrier_dismiss_label()
+        }
+        fn menu_dismiss_label(&self) -> &'static str {
+            DefaultWidgetsLocalizations.menu_dismiss_label()
+        }
     }
     #[derive(Debug)]
     struct GermanDelegate;
