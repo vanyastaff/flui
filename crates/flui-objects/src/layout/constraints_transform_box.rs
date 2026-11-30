@@ -102,8 +102,8 @@ impl RenderConstraintsTransformBox {
 
     /// Returns whether the aligned child left this box's own size at the
     /// last layout. `true` before the first layout and after a layout that
-    /// failed: the box then clips to the size it keeps.
-    /// A layout in which a descendant failed counts as one that failed.
+    /// failed, that a descendant degraded or whose size the walk refused: the
+    /// box then clips to the size it keeps.
     #[inline]
     pub fn has_visual_overflow(&self) -> bool {
         self.overflow.clips()

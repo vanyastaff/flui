@@ -180,14 +180,15 @@ pub struct RenderWrap {
     /// Cached child count from the most recent `perform_layout` call; used by
     /// `hit_test` which executes after layout.
     child_count: usize,
-    /// How content that overflows this wrap is clipped when it paints.
+    /// How content that overflows this wrap is clipped: paint, semantics and
+    /// the input regions are cut alike.
     ///
     /// `Clip::None` by default — a `Wrap` is a layout, not a viewport, and
     /// most of them never overflow, so they do not pay
     /// for a clip layer they do not need.
     clip_behavior: Clip,
-    /// Whether the last accepted layout produced content larger than the box
-    /// it was constrained to, written by `perform_layout` alone
+    /// Whether the wrap must clip: its content was larger than the box at the
+    /// last layout whose answer was committed, or no layout has committed one
     /// (`crate::shown`).
     overflow: OverflowClip,
     reported_baselines: [Option<f64>; 2],
@@ -373,7 +374,8 @@ impl RenderWrap {
         }
     }
 
-    /// How content that overflows this wrap is clipped when it paints.
+    /// How content that overflows this wrap is clipped: paint, semantics and
+    /// the input regions are cut alike.
     #[must_use]
     pub const fn clip_behavior(&self) -> Clip {
         self.clip_behavior
@@ -397,10 +399,10 @@ impl RenderWrap {
         self
     }
 
-    /// Whether the last accepted layout overflowed its constraints. `true`
-    /// before the first layout and after a layout that failed: the wrap then
+    /// Whether the content overflowed the wrap at the last layout. `true`
+    /// before the first layout and after a layout that failed, that a
+    /// descendant degraded or whose size the walk refused: the wrap then
     /// clips to the size it keeps.
-    /// A layout in which a descendant failed counts as one that failed.
     #[must_use]
     pub const fn has_visual_overflow(&self) -> bool {
         self.overflow.clips()

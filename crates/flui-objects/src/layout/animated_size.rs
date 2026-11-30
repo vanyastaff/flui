@@ -515,9 +515,9 @@ impl RenderAnimatedSize {
 
     /// Whether the aligned child left the shown size at the last layout, so
     /// paint, semantics and input regions clip to the box. `true` before the
-    /// first layout and after a layout that failed: the box then clips to the
-    /// size it keeps.
-    /// A layout in which a descendant failed counts as one that failed.
+    /// first layout and after a layout that failed, that a descendant degraded
+    /// or whose size the walk refused: the box then clips to the size it
+    /// keeps.
     pub fn has_visual_overflow(&self) -> bool {
         self.overflow.clips()
     }
