@@ -10,8 +10,8 @@
 //! - structural failures poison immediately and the node is skipped inside
 //!   later walks until freshly invalidated;
 //! - retriable failures poison only after a budget of consecutive attempts;
-//! - a fresh invalidation (`mark_needs_layout`) lifts the poison, and a
-//!   success fully clears the failure record;
+//! - a fresh invalidation (`mark_needs_layout`) lifts the poison, a reassemble lifts every
+//!   node's, and a success fully clears the failure record;
 //! - a poisoned node's stand-in geometry is its LAST COMMITTED size when it
 //!   once succeeded, and exactly `Size::ZERO` when it never did — never a
 //!   value the node would produce if re-attempted right now. The retention
@@ -103,6 +103,11 @@ impl RenderObject<BoxProtocol> for FlakyLeaf {
         _hit_child: &mut dyn FnMut(usize, Option<Offset>, Option<Matrix4>) -> bool,
     ) -> HitTestOutcome {
         HitTestOutcome::miss()
+    }
+
+    /// Stands for a reload that replaced the failing code: after it the leaf lays out.
+    fn reassemble(&mut self) {
+        self.fail = false;
     }
 }
 
@@ -212,6 +217,44 @@ pub(crate) fn fresh_invalidation_lifts_poison_and_layout_recovers() {
     );
 
     // The failure record was cleared by the success: normal operation.
+    run.pump_idle_frames(2);
+}
+
+// ============================================================================
+// A reassemble lifts the poison; the reloaded code is tried
+// ============================================================================
+
+/// A hot reload is the usual cure for a layout that fails, and its reassemble sets the layout
+/// flag of every node past the invalidation walk that lifts poison. It lifts the poison itself:
+/// a node left poisoned would be skipped by the pass the reassemble asks for and keep its
+/// stand-in under the code that now lays out.
+pub(crate) fn a_reassemble_lifts_poison_and_layout_recovers() {
+    let (mut run, root, leaf, attempts) = mount_failing(FailMode::Structural);
+    assert_eq!(attempts.load(Ordering::Relaxed), 1);
+
+    run.owner_mut().mark_needs_layout(root);
+    run.pump();
+    assert_eq!(
+        attempts.load(Ordering::Relaxed),
+        1,
+        "precondition: the leaf is poisoned, a relayout of its parent does not try it",
+    );
+
+    // `FlakyLeaf::reassemble` is the reload: the leaf's layout no longer fails.
+    run.owner_mut().reassemble();
+    run.pump();
+    assert_eq!(
+        attempts.load(Ordering::Relaxed),
+        2,
+        "the reassemble lifted the poison and the pass it asked for tried the leaf",
+    );
+    assert_eq!(run.box_geometry(leaf), Size::new(40.0, 40.0));
+    assert_eq!(
+        run.box_geometry(root),
+        Size::new(50.0, 50.0),
+        "the parent is laid out around the recovered child (40 + 2×5 padding)",
+    );
+
     run.pump_idle_frames(2);
 }
 

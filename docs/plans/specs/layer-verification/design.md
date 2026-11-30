@@ -240,7 +240,7 @@ render-объекта, из которого он собран; hit-test в це
 | `flui_testing::scenario` | `Tester::recompute` и `try_recompute`, `TestError::Stale` и `NotRecomputed`; запись слепка на закрытии шага и хук соединения | фичи кита |
 | `flui_view::testing` | очертание элементов | `testing` |
 | `flui_rendering::testing` | печать снимка как `Configuration` и `Layout`; чтение содержимого границ как `Paint`; контракт intrinsic, сухого layout и сухого baseline мимо кэша | `testing` |
-| `flui-rendering` | `PipelineOwner::reassemble` чистит кэш layout узла | исправление дефекта |
+| `flui-rendering` | `PipelineOwner::reassemble` чистит кэш layout узла и снимает с него layout-poison | исправление дефекта |
 | `flui_layer::testing` | трейты `Rasterize` (с `record`) и `Present`, `RasterImage`, `RasterCounts` | `testing` |
 | `flui-layer`, `flui-app` | damage пользователей текстур кадра переезжает из `RasterHost` в `RasterBase` | продуктовый код, перенос |
 | `flui_testing::golden` | реэкспорт трейтов; рендерер кита для тестов без адаптера; приёмник окна с рендерером | фичи кита |

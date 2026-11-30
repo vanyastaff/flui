@@ -169,7 +169,7 @@ impl PipelineOwner {
 
             // Layout-poison backstop: a poisoned node that still
             // landed in the dirty queue (queue pushes do not lift
-            // poison; only the mark_needs_layout walk does) is
+            // poison; the mark_needs_layout walk and a reassemble do) is
             // skipped.  Clearing NEEDS_LAYOUT here too keeps paint
             // from treating the node as perpetually mid-layout.
             if self.layout_poison.is_poisoned(dirty_node.id) {
