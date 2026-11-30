@@ -2,8 +2,9 @@
 //!
 //! One binary for the package (`facade_it`): each suite is a module of this file, so the
 //! dependency stack links once. `thread_boundary_ui` (trybuild, a member of nextest's `trybuild`
-//! group) and `wasm_consumer` (compiled for wasm32 by CI's `wasm-check` job) are targets of
-//! their own.
+//! group), `wasm_consumer` (compiled for wasm32 by CI's `wasm-check` job) and `perf` (the
+//! acceptance application's perf scenarios, which install a counting global allocator) are
+//! targets of their own.
 
 // The counter template's tree: `flui::testing` exists only with `testing`, and the tree
 // includes an `ElevatedButton`, which needs `material`.
