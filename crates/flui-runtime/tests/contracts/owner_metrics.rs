@@ -4483,10 +4483,13 @@ fn a_presentation_installed_after_a_reassemble_keeps_its_image() {
         .attach_root_widget(&flui_widgets::SizedBox::square(10.0))
         .expect("first root");
     pump_once(&mut runtime);
-    let _ = runtime.enter(|runtime| {
-        runtime.perform_reassemble_entered(flui_view::dev_reload::ReassembleImage::Lent(Rc::new(
-            NothingCurrent,
-        )))
+    runtime.enter(|runtime| {
+        let mut first = flui_foundation::panic::FirstPanic::new();
+        let _ = runtime.perform_reassemble_entered(
+            flui_view::dev_reload::ReassembleImage::Lent(Rc::new(NothingCurrent)),
+            &mut first,
+        );
+        first.resume();
     });
     pump_once(&mut runtime);
     let _ = runtime.enter(UiRuntime::take_adoptions_entered);
@@ -4503,5 +4506,76 @@ fn a_presentation_installed_after_a_reassemble_keeps_its_image() {
         found.behind().contains(&std::any::type_name::<LateRoot>()),
         "the later presentation's root is found behind: {:?}",
         found.behind()
+    );
+}
+
+/// An image whose code panics the first time a presentation asks it, and answers as
+/// `NothingCurrent` after.
+#[cfg(feature = "hot-reload")]
+#[derive(Default)]
+struct PanicsOnce(Cell<bool>);
+
+#[cfg(feature = "hot-reload")]
+impl flui_view::dev_reload::ImageCode for PanicsOnce {
+    fn is_current(&self, _code: flui_view::dev_reload::CodeAddress) -> bool {
+        assert!(self.0.replace(true), "the image's code panicked");
+        false
+    }
+
+    fn adopter(&self, _view: &'static str) -> Option<flui_view::dev_reload::Adopter> {
+        None
+    }
+}
+
+/// A presentation whose reassemble panics does not stop the others: each later one still adopts
+/// and reports what is behind, and the first panic is held for the caller to raise once it has
+/// recorded the reassemble (ADR-0394 §2, ADR-0281).
+#[cfg(feature = "hot-reload")]
+#[test]
+fn a_panicking_presentation_leaves_the_others_reassembled() {
+    use flui_runtime::ui_runtime::RuntimeHostServices;
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    let mut runtime = UiRuntime::try_new(
+        crate::owner_publication::window(),
+        1.0,
+        RuntimeHostServices::new(
+            Arc::new(|| {}),
+            Arc::new(AtomicBool::new(false)),
+            &flui_painting::FontCollection::new(),
+            flui_scheduler::ClockSource::Platform,
+        ),
+    )
+    .expect("runtime");
+    runtime
+        .attach_root_widget(&flui_widgets::SizedBox::square(10.0))
+        .expect("first root");
+    let second = runtime
+        .install_presentation(runtime.assemble_presentation(crate::owner_publication::window()));
+    runtime
+        .attach_root_widget_to(second, &LateRoot)
+        .expect("second root");
+    pump_once(&mut runtime);
+
+    let mut first = flui_foundation::panic::FirstPanic::new();
+    let reassembled = runtime.enter(|runtime| {
+        runtime.perform_reassemble_entered(
+            flui_view::dev_reload::ReassembleImage::Lent(Rc::new(PanicsOnce::default())),
+            &mut first,
+        )
+    });
+    assert_eq!(
+        first
+            .held()
+            .and_then(|payload| payload.downcast_ref::<&str>())
+            .copied(),
+        Some("the image's code panicked"),
+        "the first presentation's panic is held for the caller"
+    );
+    let behind = reassembled.expect("two presentations are mounted");
+    assert!(
+        behind.behind().contains(&std::any::type_name::<LateRoot>()),
+        "the second presentation reassembled after the first panicked: {:?}",
+        behind.behind()
     );
 }
