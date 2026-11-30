@@ -19,11 +19,6 @@
 //!   one-time reads (settings/theme captured at mount).
 //! - Edge: no ancestor of `T` -> returns `None`, no dependent-set write.
 
-#![expect(
-    deprecated,
-    reason = "these tests still read a detached `ElementBuildContext`; docs/gaps.md tracks moving them into a build"
-)]
-
 // Target-level lint relaxations — crate-level allows don't reach this
 // target. `unwrap` in test/example code: a panic IS the failure report
 // (docs/PANIC-POLICY.md); style items here are ship-wave debt.
@@ -34,10 +29,10 @@ use flui_objects::RenderSizedBox;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::__runtime::{BuildOwner, ElementTree};
 use flui_view::element::InheritedElement;
-use flui_view::testing::ElementBuildContext;
+use flui_view::testing::{Record, Recorder, Recording};
 use flui_view::{
-    BoxedView, BuildContext, BuildContextExt, ElementBase, InheritedView, IntoView, RenderView,
-    StatelessView, View, ViewExt,
+    BoxedView, BuildContext, BuildContextExt, ElementBase, InheritedView, IntoView, RebuildReason,
+    RenderView, StatelessView, View, ViewExt,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -151,6 +146,37 @@ fn create_tree_and_owner() -> (Rc<RefCell<ElementTree>>, Rc<RefCell<BuildOwner>>
     (tree, owner)
 }
 
+/// A dependent of `ThemeProvider`: a recorder whose build reads the theme.
+fn theme_reader(recording: &Recording) -> BoxedView {
+    Recorder::new(LeafView, recording)
+        .on_build(|ctx| {
+            let _ = ctx.depend_on::<ThemeProvider, ()>(|_| ());
+        })
+        .boxed()
+}
+
+/// Inserts `view` at `slot` under the root `parent` and builds it, as the drain
+/// builds a newly mounted child.
+fn insert_built(
+    tree: &Rc<RefCell<ElementTree>>,
+    owner: &Rc<RefCell<BuildOwner>>,
+    view: &BoxedView,
+    parent: flui_foundation::ElementId,
+    slot: usize,
+) -> flui_foundation::ElementId {
+    let id = tree.borrow_mut().insert(
+        view,
+        parent,
+        slot,
+        &mut owner.borrow_mut().element_owner_mut(),
+    );
+    owner
+        .borrow_mut()
+        .schedule_build_for(id, 1, RebuildReason::InitialMount);
+    owner.borrow_mut().build_scope(&mut tree.borrow_mut());
+    id
+}
+
 // ============================================================================
 // depend_on returns Some(value) and records the dependent
 // ============================================================================
@@ -174,19 +200,14 @@ pub(crate) fn inherited_update_notifies_dependents() {
         &mut owner.borrow_mut().element_owner_mut(),
     );
 
-    let child_id = tree.borrow_mut().insert(
-        &DummyChild.boxed(),
+    // A child whose build records its dependency via depend_on.
+    let _reader = insert_built(
+        &tree,
+        &owner,
+        &theme_reader(&Recording::new()),
         provider_id,
         0,
-        &mut owner.borrow_mut().element_owner_mut(),
     );
-
-    // Record dependency via depend_on
-    {
-        let ctx = ElementBuildContext::for_element(child_id, tree.clone(), owner.clone())
-            .expect("the child element is live");
-        let _ = ctx.depend_on::<ThemeProvider, ()>(|_| ());
-    }
 
     // Confirm the dirty list is currently empty (registration alone does
     // not schedule a build).
@@ -228,88 +249,60 @@ pub(crate) fn inherited_update_notifies_dependents() {
 // ============================================================================
 
 pub(crate) fn missing_inherited_reads_refresh_lifecycle_and_survive_build_recovery() {
-    #[derive(Clone)]
-    struct Probe {
-        changes: std::rc::Rc<std::cell::Cell<usize>>,
-        read_in_build: bool,
-        fail_build: std::rc::Rc<std::cell::Cell<bool>>,
-    }
-    struct ProbeState(std::rc::Rc<std::cell::Cell<usize>>);
-    impl View for Probe {
-        fn create_element(self: std::rc::Rc<Self>) -> flui_view::element::ElementKind {
-            flui_view::element::ElementKind::stateful(self)
-        }
-    }
-    impl flui_view::StatefulView for Probe {
-        type State = ProbeState;
-        fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
-            ProbeState(std::rc::Rc::clone(&self.changes))
-        }
-    }
-    impl flui_view::ViewState<Probe> for ProbeState {
-        fn did_change_dependencies(&mut self, ctx: &dyn flui_view::LifecycleContext) {
-            self.0.set(self.0.get() + 1);
-            assert!(ctx.depend_on::<ThemeProvider, _>(|_| ()).is_none());
-        }
-        fn build(&self, view: &Probe, ctx: &dyn BuildContext) -> impl IntoView {
-            assert!(
-                !view.fail_build.replace(false),
-                "authored build failure before reading dependencies"
-            );
-            if view.read_in_build {
-                assert!(ctx.depend_on::<ThemeProvider, _>(|_| ()).is_none());
-            }
-            LeafView
-        }
-    }
-
-    for (subscribe, read_in_build, failed_rebuild) in [
-        (false, false, false),
-        (true, false, false),
-        (false, true, false),
-        (false, true, true),
-    ] {
+    // `depend_on` subscribes the build's element to a provider it did not
+    // find; `get` reads without subscribing. A failed rebuild keeps the
+    // dependencies the last successful build recorded.
+    for (depend_on, failed_rebuild) in [(false, false), (true, false), (false, true), (true, true)]
+    {
         let (tree, owner) = create_tree_and_owner();
-        let changes = std::rc::Rc::new(std::cell::Cell::new(0));
-        let fail_build = std::rc::Rc::new(std::cell::Cell::new(false));
+        let recording = Recording::new();
+        let fail_build = Rc::new(std::cell::Cell::new(false));
+        // Whether each read found a provider, kept for the test thread: a
+        // panic inside a hook is recovered by the build, not raised here.
+        let found_in_build: Rc<RefCell<Vec<bool>>> = Rc::default();
+        let found_in_refresh: Rc<RefCell<Vec<bool>>> = Rc::default();
+        let reader = Recorder::new(LeafView, &recording)
+            .on_dependencies_changed({
+                let found_in_refresh = Rc::clone(&found_in_refresh);
+                move |ctx| {
+                    let found = ctx.depend_on::<ThemeProvider, _>(|_| ()).is_some();
+                    found_in_refresh.borrow_mut().push(found);
+                }
+            })
+            .on_build({
+                let fail_build = Rc::clone(&fail_build);
+                let found_in_build = Rc::clone(&found_in_build);
+                move |ctx| {
+                    assert!(
+                        !fail_build.replace(false),
+                        "authored build failure before reading dependencies"
+                    );
+                    let found = if depend_on {
+                        ctx.depend_on::<ThemeProvider, _>(|_| ())
+                    } else {
+                        ctx.get::<ThemeProvider, _>(|_| ())
+                    };
+                    found_in_build.borrow_mut().push(found.is_some());
+                }
+            });
         let root = tree.borrow_mut().mount_root(
-            &Probe {
-                changes: std::rc::Rc::clone(&changes),
-                read_in_build,
-                fail_build: std::rc::Rc::clone(&fail_build),
-            }
-            .boxed(),
+            &reader.clone().boxed(),
             &mut owner.borrow_mut().element_owner_mut(),
         );
         owner
             .borrow_mut()
-            .schedule_build_for(root, 0, flui_view::RebuildReason::InitialMount);
+            .schedule_build_for(root, 0, RebuildReason::InitialMount);
         owner.borrow_mut().build_scope(&mut tree.borrow_mut());
         if failed_rebuild {
             fail_build.set(true);
-            tree.borrow_mut().update(
-                root,
-                &Probe {
-                    changes: std::rc::Rc::clone(&changes),
-                    read_in_build,
-                    fail_build: std::rc::Rc::clone(&fail_build),
-                },
-                &mut owner.borrow_mut().element_owner_mut(),
-            );
+            tree.borrow_mut()
+                .update(root, &reader, &mut owner.borrow_mut().element_owner_mut());
             owner
                 .borrow_mut()
-                .schedule_build_for(root, 0, flui_view::RebuildReason::ParentUpdate);
+                .schedule_build_for(root, 0, RebuildReason::ParentUpdate);
             owner.borrow_mut().build_scope(&mut tree.borrow_mut());
             assert_eq!(owner.borrow_mut().take_recovered_panics().len(), 1);
         }
-        let ctx = ElementBuildContext::for_element(root, tree.clone(), owner.clone())
-            .expect("the probe is mounted");
-        let found = if subscribe {
-            ctx.depend_on::<ThemeProvider, _>(|_| ())
-        } else {
-            ctx.get::<ThemeProvider, _>(|_| ())
-        };
-        assert!(found.is_none());
         for cycle in 1..=2 {
             tree.borrow_mut()
                 .deactivate(root, &mut owner.borrow_mut().element_owner_mut());
@@ -317,13 +310,25 @@ pub(crate) fn missing_inherited_reads_refresh_lifecycle_and_survive_build_recove
                 .activate(root, &mut owner.borrow_mut().element_owner_mut());
             owner.borrow_mut().build_scope(&mut tree.borrow_mut());
             assert_eq!(
-                changes.get(),
-                if subscribe || read_in_build { cycle } else { 0 },
-                "only dependency reads refresh lifecycle after activation"
+                recording.count(Record::DependenciesChanged),
+                if depend_on { cycle } else { 0 },
+                "only dependency reads refresh lifecycle after activation: {recording:?}"
             );
         }
         tree.borrow_mut()
             .remove(root, &mut owner.borrow_mut().element_owner_mut());
+        // The authored failure is recorded as a build and fails before its read.
+        assert_eq!(
+            *found_in_build.borrow(),
+            vec![false; recording.count(Record::Built) - usize::from(failed_rebuild)],
+            "every build read reaches the read and finds no provider: {recording:?}"
+        );
+        assert_eq!(
+            *found_in_refresh.borrow(),
+            vec![false; recording.count(Record::DependenciesChanged)],
+            "every refresh read finds no provider"
+        );
+        assert!(owner.borrow_mut().take_recovered_panics().is_empty());
     }
 }
 
@@ -340,18 +345,23 @@ pub(crate) fn unmounted_dependent_is_removed_from_provider_before_next_notificat
         &mut owner.borrow_mut().element_owner_mut(),
     );
 
-    let child_id = tree.borrow_mut().insert(
-        &DummyChild.boxed(),
+    // A child whose build registers it as a dependent.
+    let child_id = insert_built(
+        &tree,
+        &owner,
+        &theme_reader(&Recording::new()),
         provider_id,
         0,
-        &mut owner.borrow_mut().element_owner_mut(),
     );
-
-    // Register as dependent.
     {
-        let ctx = ElementBuildContext::for_element(child_id, tree.clone(), owner.clone())
-            .expect("the child element is live");
-        let _ = ctx.depend_on::<ThemeProvider, ()>(|_| ());
+        let tree_guard = tree.borrow();
+        let provider_node = tree_guard.get(provider_id).expect("provider exists");
+        let provider = theme_provider_element(provider_node.element())
+            .expect("provider is InheritedElement<ThemeProvider>");
+        assert!(
+            provider.dependent(child_id).is_some(),
+            "the build registered the dependent",
+        );
     }
 
     // Remove the dependent from the tree before updating the inherited.
@@ -404,16 +414,13 @@ pub(crate) fn a_provider_with_many_dependents_keeps_exactly_the_mounted_ones() {
     );
     let children: Vec<_> = (0..20)
         .map(|slot| {
-            let child = tree.borrow_mut().insert(
-                &DummyChild.boxed(),
+            insert_built(
+                &tree,
+                &owner,
+                &theme_reader(&Recording::new()),
                 provider_id,
                 slot,
-                &mut owner.borrow_mut().element_owner_mut(),
-            );
-            let ctx = ElementBuildContext::for_element(child, tree.clone(), owner.clone())
-                .expect("the child element is live");
-            let _ = ctx.depend_on::<ThemeProvider, ()>(|_| ());
-            child
+            )
         })
         .collect();
     // Remove from the front, the back and the middle, past the point where
@@ -550,17 +557,12 @@ pub(crate) fn a_provider_with_many_dependents_finds_ones_added_after_compaction(
     children.extend((20..25).map(mount));
     assert_eq!(dependents_of_provider(), 13);
 
-    // A survivor reads again from a rebuild and from a detached context.
+    // A survivor reads again from a rebuild.
     let survivor = children[4];
     owner
         .borrow_mut()
         .schedule_build_for(survivor, 1, flui_view::RebuildReason::StateChange);
     owner.borrow_mut().build_scope(&mut tree.borrow_mut());
-    {
-        let ctx = ElementBuildContext::for_element(survivor, tree.clone(), owner.clone())
-            .expect("the survivor is live");
-        let _ = ctx.depend_on::<ThemeProvider, ()>(|_| ());
-    }
     assert_eq!(
         dependents_of_provider(),
         13,

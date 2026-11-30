@@ -58,10 +58,10 @@ pub fn first_picture_bounds(tree: &LayerTree) -> Option<Rect> {
     })
 }
 
-/// The alpha of the first `Opacity` layer.
+/// Every `Opacity` layer's alpha, in pre-order.
 #[must_use]
-pub fn first_opacity_alpha(tree: &LayerTree) -> Option<f64> {
-    find_first(tree, |layer| match layer {
+pub fn opacity_alphas(tree: &LayerTree) -> Vec<f64> {
+    collect(tree, |layer| match layer {
         Layer::Opacity(opacity) => Some(opacity.alpha()),
         _ => None,
     })
@@ -114,11 +114,10 @@ pub fn clip_paths(tree: &LayerTree) -> Vec<&Path> {
     })
 }
 
-/// Whether any `Picture` layer exists.
+/// How many `Picture` layers the tree holds.
 #[must_use]
-pub fn has_picture_layer(tree: &LayerTree) -> bool {
-    find_first(tree, |layer| {
-        matches!(layer, Layer::Picture(_)).then_some(())
-    })
-    .is_some()
+pub fn picture_count(tree: &LayerTree) -> usize {
+    walk(tree)
+        .filter(|(_, layer)| matches!(layer, Layer::Picture(_)))
+        .count()
 }

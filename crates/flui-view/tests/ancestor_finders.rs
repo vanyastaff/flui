@@ -9,23 +9,54 @@
 //!   `RenderElement` ancestor.
 //!
 //! Test fixtures use the same `mount_root` / `insert` shape as
-//! `inherited_dependency.rs`. The dependent-tracking concerns of the
+//! `inherited_dependency.rs`, and the finder runs inside the build of a
+//! `Recorder` at the reading position. The dependent-tracking concerns of the
 //! inherited-lookup APIs are out of scope here: these finders are read-only walks.
 
-#![expect(
-    deprecated,
-    reason = "these tests still read a detached `ElementBuildContext`; docs/gaps.md tracks moving them into a build"
-)]
-
+use flui_objects::RenderSizedBox;
+use flui_rendering::protocol::BoxProtocol;
 use flui_view::__runtime::{BuildOwner, ElementTree};
-use flui_view::testing::ElementBuildContext;
-use flui_view::{BuildContext, BuildContextExt, IntoView, StatelessView, View, ViewExt};
-use std::cell::RefCell;
+use flui_view::testing::{Recorder, Recording};
+use flui_view::{
+    BuildContext, BuildContextExt, IntoView, RebuildReason, RenderView, StatelessView, View,
+    ViewExt,
+};
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 // ============================================================================
 // Test fixtures
 // ============================================================================
+
+/// A render leaf the reading recorder builds, so its build chain bottoms out.
+#[derive(Clone)]
+struct LeafView;
+
+impl RenderView for LeafView {
+    type Protocol = BoxProtocol;
+    type RenderObject = RenderSizedBox;
+
+    fn create_render_object(
+        &self,
+        _ctx: &flui_view::RenderObjectContext<'_>,
+    ) -> Self::RenderObject {
+        RenderSizedBox::shrink()
+    }
+
+    fn update_render_object(
+        &self,
+        _ctx: &flui_view::RenderObjectContext<'_>,
+        _render_object: &mut Self::RenderObject,
+    ) -> flui_rendering::RenderUpdateImpact {
+        flui_rendering::RenderUpdateImpact::NONE
+    }
+}
+
+impl View for LeafView {
+    fn create_element(self: std::rc::Rc<Self>) -> flui_view::element::ElementKind {
+        flui_view::element::ElementKind::render_variable(self)
+    }
+}
 
 /// A leaf StatelessView used to anchor the dependent in the tree shape.
 #[derive(Clone)]
@@ -100,8 +131,8 @@ fn create_tree_and_owner() -> (Rc<RefCell<ElementTree>>, Rc<RefCell<BuildOwner>>
 // ============================================================================
 
 pub(crate) fn find_ancestor_view_returns_nearest_match() {
-    // Tree shape: LabeledView(42) -> Spacer -> DummyChild.
-    // From DummyChild, find_ancestor::<LabeledView> should yield 42.
+    // Tree shape: LabeledView(42) -> Spacer -> Recorder.
+    // From the recorder's build, find_ancestor::<LabeledView> should yield 42.
     let (tree, owner) = create_tree_and_owner();
 
     let labeled = LabeledView { value: 42 };
@@ -117,20 +148,29 @@ pub(crate) fn find_ancestor_view_returns_nearest_match() {
         &mut owner.borrow_mut().element_owner_mut(),
     );
 
-    let child_id = tree.borrow_mut().insert(
-        &DummyChild.boxed(),
+    let found = Rc::new(Cell::new(None));
+    let reader = Recorder::new(LeafView, &Recording::new()).on_build({
+        let found = Rc::clone(&found);
+        move |ctx| {
+            found.set(Some(
+                ctx.find_ancestor::<LabeledView, u32>(LabeledView::value),
+            ));
+        }
+    });
+    let reader_id = tree.borrow_mut().insert(
+        &reader.boxed(),
         spacer_id,
         0,
         &mut owner.borrow_mut().element_owner_mut(),
     );
+    owner
+        .borrow_mut()
+        .schedule_build_for(reader_id, 2, RebuildReason::InitialMount);
+    owner.borrow_mut().build_scope(&mut tree.borrow_mut());
 
-    let ctx =
-        ElementBuildContext::for_element(child_id, tree, owner).expect("the child element is live");
-
-    let value = ctx.find_ancestor::<LabeledView, u32>(LabeledView::value);
     assert_eq!(
-        value,
-        Some(42),
+        found.get(),
+        Some(Some(42)),
         "find_ancestor should return the nearest LabeledView's value"
     );
 }

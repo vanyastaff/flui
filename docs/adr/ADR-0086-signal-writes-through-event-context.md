@@ -506,7 +506,7 @@ Marked **(exists)** where the item is in the repository.
   **(exists**: `static_assertions` in `reactive/writer.rs`**)**.
 - A test that a widget invoking a user callback synchronously inside its own `build`, through a
   captured `WriterSource`, is refused by the guard **(exists**:
-  `flui-view/tests/writer_source.rs::a_callback_run_inside_its_widgets_build_is_refused_by_the_guard`**)**.
+  `flui-view/src/reactive/mod.rs::writes_and_creations_during_build_are_refused`**)**.
 - A test that `AnimatedSize` no longer calls `on_end` from `build` **(exists**:
   `crates/flui-widgets/tests/animated_size.rs::animated_size_completion_writes_a_signal_after_build`**)**.
 - §5 as amended: `owner_local_write_paths` in `crates/flui-testing/tests/` writes through a

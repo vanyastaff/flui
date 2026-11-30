@@ -1,6 +1,6 @@
 # testing-platform: задачи
 
-- **Статус:** утверждено владельцем 2026-11-24. Сделано: ADR-0400, эта спека, TP1, TP2; TP3 — ядро (на `main`, #3189), шаблоны `flui-cli` и часть перехода (`facade_smoke`, `dialogs`, `self_rescheduling_local_post_frame`, книга, `agent_workflow` без чтений дерева рендера, раунды плато `perf.rs` у `flui-widgets` и `flui-material`); TP4 — первый срез (`Frame` и типизированные чтения, `Gesture` и `perform`, `Headless<Unobserved>` и `measure`, понижение плана в строки `HostInput` и `perform` у `Unobserved`, `WindowSpec` и `fixture::Constrain`, `scenarios!` с `each`, `Tester::replace_root`, `Tester::platform`, уровень заголовка, `selected` у узла любой роли и действие `show_context_menu` у `Node` (протокол 0.37), пометка устаревшими четырёх методов `LaidOut`, у которых замена построена; на них перешли модуль `render_tree` в `agent_workflow` и фикстура `facade_extensions`, кроме одного теста, число элементов и объектов рендера окна у `Frame`, на котором `control_cost` считает их вместо `lay_out`) и пилот на `flui-cupertino` (60 из 60 тестов и цель `perf`; E1 — 1,02×; E2, E3 и E7 сняты). Следующая: остаток TP4 (пометка остальных старых форм по мере постройки их замены; кучу `control_cost` мерит на голом `HeadlessHost`, а перенос на тестер поднимает `text_bytes` у `raw_button_over_text` и ждёт решения владельца), затем остаток перехода TP3 (`acceptance_app/testing.rs`, `tests/tester.rs`).
+- **Статус:** утверждено владельцем 2026-11-24. Сделано: ADR-0400, эта спека, TP1, TP2, TP5 (поверх #3252, PR ещё не открыт); TP3 — ядро (на `main`, #3189), шаблоны `flui-cli` и часть перехода (`facade_smoke`, `dialogs`, `self_rescheduling_local_post_frame`, книга, `agent_workflow` без чтений дерева рендера, раунды плато `perf.rs` у `flui-widgets` и `flui-material`); TP4 — первый срез (`Frame` и типизированные чтения, `Gesture` и `perform`, `Headless<Unobserved>` и `measure`, понижение плана в строки `HostInput` и `perform` у `Unobserved`, `WindowSpec` и `fixture::Constrain`, `scenarios!` с `each`, `Tester::replace_root`, `Tester::platform`, уровень заголовка, `selected` у узла любой роли и действие `show_context_menu` у `Node` (протокол 0.37), пометка устаревшими четырёх методов `LaidOut`, у которых замена построена; на них перешли модуль `render_tree` в `agent_workflow` и фикстура `facade_extensions`, кроме одного теста, число элементов и объектов рендера окна у `Frame`, на котором `control_cost` считает их вместо `lay_out`) и пилот на `flui-cupertino` (60 из 60 тестов и цель `perf`; E1 — 1,02×; E2, E3 и E7 сняты). Следующая: остаток TP4 (пометка остальных старых форм по мере постройки их замены; кучу `control_cost` мерит на голом `HeadlessHost`, а перенос на тестер поднимает `text_bytes` у `raw_button_over_text` и ждёт решения владельца), затем остаток перехода TP3 (`acceptance_app/testing.rs`, `tests/tester.rs`).
 - **Дизайн:** [design.md](design.md); требования: [requirements.md](requirements.md); решение:
   [ADR-0400](../../../adr/ADR-0400-a-test-is-one-tester-over-a-connection-and-every-claim-has-one-instrument.md)
 - **База:** `main` @ `aa45aa8`. Числа сняты поиском по именам; перед правкой сверить.
@@ -24,7 +24,7 @@
 - Старые формы, которые уходят: `lay_out` и все `lay_out_*`, `LaidOut`, `Harness`,
   `harness::mount*`, `dispatch_pointer_*`, `PointerScript` и его четыре построителя,
   `find_by_render_type` и его `try_`/`find_all_` формы, `A11yQuery`, `ProbeRoot`,
-  `StateCreations`, `ScriptedSink`, `HeadlessSink`, `pump_report`; `HeadlessHost` как публичный
+  `ScriptedSink`, `HeadlessSink`, `pump_report`; `HeadlessHost` как публичный
   тип с TP17; `Window`, `ElementLocator`, `Element`, `Expect`, `SoftExpect` драйвера с TP18.
   Форма получает `#[deprecated(note = "use …")]` в том PR, где на `main` есть её замена; до
   этого её строка в `docs/gaps.md` называет, чего замене не хватает. Ещё не перенесённый модуль
@@ -355,7 +355,8 @@
   `harness::mount*` (нет
   чтения дерева виджетов), `dispatch_pointer_*` и `PointerScript` (их пользователи ведут
   `LaidOut`, `Harness` или сам хост), `A11yQuery` (нет чтения опубликованного дерева AccessKit),
-  `ProbeRoot` и `StateCreations` (нет `Recorder<V>`), `ScriptedSink` и `HeadlessSink` (нет
+  `SignalProbe` и `ProbeRoot` (у `Recorder<V>` нет формы отпущенного сигнала
+  `ProbeSignals::released`), `ScriptedSink` и `HeadlessSink` (нет
   `TestSink`), публичный `HeadlessHost` (TP17), типы драйвера (TP18); список с причинами — в
   `docs/gaps.md`.
   Перешли: модуль `render_tree` в `tests/agent_workflow.rs`, `tests/fixtures/facade_extensions.rs`
@@ -668,6 +669,53 @@
   `docs/gaps.md`; `FrameRun::paint()` вместо `opacity_alpha` и `has_picture_layer`.
 - **Проверка:** `rg 'struct Probe(State)?\b' --glob '*.rs'` падает на число `flui-view`; удалённых
   имён 0.
+- **Состояние:** сделано. `flui_view::testing::Recorder<V>` — вид с состоянием, который строит `V`
+  единственным ребёнком (тем же выделением, так что сборка рекордера не пересобирает ребёнка),
+  пишет вызовы жизненного цикла своего элемента (`Record`: `StateCreated`,
+  `DependenciesChanged`, `ViewUpdated`, `Built`, `Deactivated`, `Activated`, `Disposed`) в
+  `Recording` теста и запускает его хуки `on_create_state`, `on_dependencies_changed` и
+  `on_build` с контекстом вызова. На него перешли `Probe` в `writer_source.rs` и
+  `inherited_dependency.rs`; чтения через `ElementBuildContext` в `ancestor_finders.rs`,
+  `notifications.rs` и `inherited_dependency.rs` (пять мест) идут внутри сборки рекордера, тип
+  удалён вместе с пунктом «ADR-0243 D2» и с `BuildOwner::window_handle`, которым пользовался
+  только он; проверка «контекст сборки не отдаёт замков» нацелена на `&dyn BuildContext`.
+  Проба компиляционного теста `apply_view_has_no_presentation_capabilities.rs` переименована в
+  `RebuildInApplyView`: это не наблюдатель, а вид, на котором проверяется отказ. `StateCreations`
+  удалён: его два пользователя (`modal_route.rs`, `overlay.rs` в `flui-widgets`) считают
+  `Record::StateCreated`. `SignalProbe` и `ProbeRoot` не помечены: у `Recorder` с
+  `SharedSignal` нет формы отпущенного сигнала `ProbeSignals::released`, в который пишут тесты
+  обратных вызовов `flui-widgets` и `flui-cupertino` (запись в `docs/gaps.md`).
+  `FrameRun::paint()` отдаёт `FramePaint` последнего кадра: `opacities()` (альфа каждого слоя
+  прозрачности в прямом порядке) и `pictures()` (число слоёв картинок), через обходчики кита
+  слоёв `opacity_alphas` и `picture_count`, которые заменили `first_opacity_alpha` и
+  `has_picture_layer`; `opacity_alpha` и `has_picture_layer` у `FrameRun` удалены, их 11 мест в
+  `render_object_harness` сверяют весь список альф, а не первую, четыре места
+  `first_opacity_alpha` (`retained_boundary_layers`, `effect_descriptor_poison`,
+  `composited_layer_update_readback`) и рукописные обходчики `animation_pipeline` перешли на
+  новые. Изменения `flui-layer` и `flui-rendering` — только фича `testing` и тесты.
+  Доказательства: `rg 'struct Probe(State)?\b' --glob '*.rs'` — 26 → 20 (шесть строк
+  `flui-view`); удалённых имён в коде 0. Из ADR `ElementBuildContext` называют только
+  датированные записи «What a prototype showed (2026-09-26)» в ADR-0084 и ADR-0085: они
+  записывают, что прототип показал тогда, и не переписываются. ADR-0074 §5.2, ADR-0085 §2 и его
+  Verification не предписывали эту форму, а описывали код, поэтому переписаны на
+  `LiveBuildContext` со строкой `Revised:` (правило пары `Supersedes`/`Superseded-by` выше — для
+  ADR, который предписывает убираемую форму). ADR-0400 называет `StateCreations` и `ProbeRoot`
+  как формы, которые заменяет `Recorder`. `cargo test --locked --tests` зелёный: `flui-view`
+  (`--features testing`: 39 + 1 + 107, с trybuild), `flui-layer` (44 + 26),
+  `flui-rendering` (41, `rendering_it` 105 + 1 пропуск, `compile_fail`, `trace_allocation`,
+  `transform_allocations`), `flui-objects` (10 + 37), в `flui-widgets` таблицы
+  `navigator_and_overlay` и `navigation_teardown`; `cargo check -p flui --test facade_it`;
+  clippy `-D warnings` по каждому крейту, `cargo doc -D warnings` для `flui-view`,
+  `flui-layer`, `flui-rendering`, `flui-testing`. Намеренная поломка: без записи `Disposed`
+  или при обновлении с новым ребёнком (проверка тождества ребёнка) падает
+  `recorder::a_recorder_records_each_lifecycle_call_and_runs_its_hooks`; `opacities()`,
+  отдающий пустой список, роняет три семейства `render_object_harness`, `pictures()`, равный
+  нулю, — два; без `self.hooks = …` в `did_update_view` падает
+  `recorder::an_updated_recorder_records_into_the_new_recording_with_the_new_hooks`; обходчики
+  `opacity_alphas` (только первая альфа, обратный порядок) и `picture_count` (есть ли картинка)
+  роняют `inspect::the_walkers_read_every_opacity_in_pre_order_and_count_every_picture`;
+  `try_pump`, оставляющий дерево прошлого кадра, роняет
+  `effect_descriptor_poison::a_failed_frame_reads_as_a_frame_that_painted_nothing`.
 
 ### TP6–TP8. `flui-material`
 

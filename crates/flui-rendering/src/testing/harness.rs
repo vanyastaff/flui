@@ -416,8 +416,13 @@ impl FrameRun {
 
     /// [`pump`](FrameRun::pump) that returns the frame's [`RenderError`]
     /// instead of panicking. The owner stays in this run either way, so the
-    /// next frame starts from the failed one.
+    /// next frame starts from the failed one. A failed frame painted nothing:
+    /// afterwards every reader of this run ([`paint`](FrameRun::paint),
+    /// [`painted`](FrameRun::painted), [`layer_tree`](FrameRun::layer_tree),
+    /// [`report`](FrameRun::report)) reads an empty frame, never the one
+    /// before it.
     pub fn try_pump(&mut self) -> Result<FrameReport, RenderError> {
+        self.layer_tree = None;
         self.layer_tree = self
             .scene
             .run_frame(&mut self.owner)
@@ -520,20 +525,10 @@ impl FrameRun {
         reports
     }
 
-    /// Alpha of the first opacity layer in the most recent frame, if any.
+    /// What the most recent frame painted; empty when it painted nothing.
     #[must_use]
-    pub fn opacity_alpha(&self) -> Option<f64> {
-        self.layer_tree
-            .as_ref()
-            .and_then(inspect::first_opacity_alpha)
-    }
-
-    /// Whether the most recent frame's layer tree contains a picture layer.
-    #[must_use]
-    pub fn has_picture_layer(&self) -> bool {
-        self.layer_tree
-            .as_ref()
-            .is_some_and(inspect::has_picture_layer)
+    pub fn paint(&self) -> super::FramePaint<'_> {
+        super::FramePaint::of(self.layer_tree.as_ref())
     }
 
     /// The underlying pipeline owner (escape hatch for advanced inspection).
