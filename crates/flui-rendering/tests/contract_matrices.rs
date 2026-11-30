@@ -135,6 +135,7 @@ fn layout_protocol_matrix() {
         ("layout_dirty_root::a_relayout_acquires_only_the_nodes_it_reaches", crate::layout_dirty_root::a_relayout_acquires_only_the_nodes_it_reaches),
         ("intrinsics_cache::intrinsic_walk_memoizes_every_level", crate::intrinsics_cache::intrinsic_walk_memoizes_every_level),
         ("intrinsics_cache::a_reassemble_forgets_a_memoized_intrinsic", crate::intrinsics_cache::a_reassemble_forgets_a_memoized_intrinsic),
+        ("intrinsics_cache::a_panicking_reassemble_hook_leaves_every_node_reassembled", crate::intrinsics_cache::a_panicking_reassemble_hook_leaves_every_node_reassembled),
         ("render_viewport::viewport_lays_out_forward_slivers_and_applies_content_dimensions", crate::render_viewport::viewport_lays_out_forward_slivers_and_applies_content_dimensions),
         ("render_viewport::viewport_positions_first_sliver_for_axis_and_growth_matrix", crate::render_viewport::viewport_positions_first_sliver_for_axis_and_growth_matrix),
         ("render_viewport::a_sliver_reports_its_painted_area_as_an_input_region", crate::render_viewport::a_sliver_reports_its_painted_area_as_an_input_region),

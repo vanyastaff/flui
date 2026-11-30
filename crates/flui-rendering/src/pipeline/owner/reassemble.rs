@@ -1,6 +1,7 @@
 //! Hot-reload hooks on the render pipeline owner.
 
 use flui_foundation::RenderId;
+use flui_foundation::panic::FirstPanic;
 
 use crate::parent_data::ParentData;
 
@@ -21,6 +22,11 @@ impl PipelineOwner {
     /// same key. Its layout poison is lifted: the reload is the usual cure of a layout that
     /// failed until it was poisoned, and the pass this asks for skips a poisoned node.
     ///
+    /// Each render object's own [`reassemble`](crate::traits::RenderObject::reassemble) hook
+    /// runs after every node is marked: a hook is code this owner does not own, and one that
+    /// panics leaves no node without its marks, its cleared cache or its lifted poison. The
+    /// hooks after it still run, and the first panic is raised when the last has returned.
+    ///
     /// All four marks are made: layout, compositing bits, paint and
     /// semantics, plus a child walk. A hot reload can change code that affects
     /// compositing or semantics without touching layout or paint, so omitting
@@ -39,13 +45,12 @@ impl PipelineOwner {
         let ids: Vec<RenderId> = self.render_tree.collect_subtree_ids(root_id);
         let node_count = ids.len();
 
-        for id in ids {
+        for &id in &ids {
             let depth = self
                 .render_tree
                 .get(id)
                 .map_or(0, |node| node.depth() as usize);
             if let Some(node) = self.render_tree.get_mut(id) {
-                node.reassemble();
                 node.clear_layout_cache();
             }
             self.layout_poison.unpoison(id);
@@ -64,6 +69,14 @@ impl PipelineOwner {
             nodes = node_count,
             "PipelineOwner::reassemble — render objects marked for hot reload"
         );
+
+        let mut first = FirstPanic::new();
+        for id in ids {
+            if let Some(node) = self.render_tree.get_mut(id) {
+                first.contain(|| node.reassemble());
+            }
+        }
+        first.resume();
     }
 
     /// Whether [`rebox_render_object`](Self::rebox_render_object) would move the render object at

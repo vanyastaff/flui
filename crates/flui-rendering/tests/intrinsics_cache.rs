@@ -12,7 +12,7 @@
 //! 4. dry layout flows child-aware through real objects and memoizes.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use flui_foundation::geometry::Size;
 use flui_foundation::{Leaf, Variable};
@@ -37,13 +37,19 @@ use crate::common::BoxedRenderObject;
 struct CountingLeaf {
     intrinsic_runs: Arc<AtomicUsize>,
     dry_runs: Arc<AtomicUsize>,
+    reassembles: Arc<AtomicUsize>,
 }
 
 impl CountingLeaf {
-    fn new(intrinsic_runs: Arc<AtomicUsize>, dry_runs: Arc<AtomicUsize>) -> Self {
+    fn new(
+        intrinsic_runs: Arc<AtomicUsize>,
+        dry_runs: Arc<AtomicUsize>,
+        reassembles: Arc<AtomicUsize>,
+    ) -> Self {
         Self {
             intrinsic_runs,
             dry_runs,
+            reassembles,
         }
     }
 }
@@ -92,6 +98,10 @@ impl RenderBox for CountingLeaf {
             constraints.constrain(Size::new(40.0, 40.0))
         })
     }
+
+    fn reassemble(&mut self) {
+        self.reassembles.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 /// Variable-arity container that folds children's min intrinsic widths
@@ -100,11 +110,15 @@ impl RenderBox for CountingLeaf {
 #[derive(Debug)]
 struct CountingRoot {
     layout_runs: Arc<AtomicUsize>,
+    reassemble_panics: Arc<AtomicBool>,
 }
 
 impl CountingRoot {
-    fn new(layout_runs: Arc<AtomicUsize>) -> Self {
-        Self { layout_runs }
+    fn new(layout_runs: Arc<AtomicUsize>, reassemble_panics: Arc<AtomicBool>) -> Self {
+        Self {
+            layout_runs,
+            reassemble_panics,
+        }
     }
 }
 
@@ -151,6 +165,13 @@ impl RenderBox for CountingRoot {
             max
         })
     }
+
+    fn reassemble(&mut self) {
+        assert!(
+            !self.reassemble_panics.load(Ordering::Relaxed),
+            "CountingRoot: the reassemble hook failed"
+        );
+    }
 }
 
 // ============================================================================
@@ -162,6 +183,8 @@ struct Fixture {
     root: flui_foundation::RenderId,
     leaf: flui_foundation::RenderId,
     intrinsic_runs: Arc<AtomicUsize>,
+    leaf_reassembles: Arc<AtomicUsize>,
+    root_reassemble_panics: Arc<AtomicBool>,
 }
 
 /// root (CountingRoot) → mid (RenderConstrainedBox, loose) → leaf
@@ -171,10 +194,14 @@ fn fixture() -> Fixture {
     let intrinsic_runs = Arc::new(AtomicUsize::new(0));
     let dry_runs = Arc::new(AtomicUsize::new(0));
     let layout_runs = Arc::new(AtomicUsize::new(0));
+    let leaf_reassembles = Arc::new(AtomicUsize::new(0));
+    let root_reassemble_panics = Arc::new(AtomicBool::new(false));
 
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
-    let root =
-        owner.insert(Box::new(CountingRoot::new(Arc::clone(&layout_runs))) as BoxedRenderObject);
+    let root = owner.insert(Box::new(CountingRoot::new(
+        Arc::clone(&layout_runs),
+        Arc::clone(&root_reassemble_panics),
+    )) as BoxedRenderObject);
     let mid = owner
         .insert_child_render_object(
             root,
@@ -189,6 +216,7 @@ fn fixture() -> Fixture {
             Box::new(CountingLeaf::new(
                 Arc::clone(&intrinsic_runs),
                 Arc::clone(&dry_runs),
+                Arc::clone(&leaf_reassembles),
             )),
         )
         .expect("leaf insert");
@@ -200,6 +228,8 @@ fn fixture() -> Fixture {
         root,
         leaf,
         intrinsic_runs,
+        leaf_reassembles,
+        root_reassemble_panics,
     }
 }
 
@@ -282,6 +312,39 @@ pub(crate) fn a_reassemble_forgets_a_memoized_intrinsic() {
         f.intrinsic_runs.load(Ordering::Relaxed),
         2,
         "no level answered from the cache it held before the reassemble"
+    );
+}
+
+/// A render object's reassemble hook is user code, and the root's runs first. One that panics
+/// leaves no node behind it with the cache the reload outdated, keeps no later hook from
+/// running, and is the panic the reassemble raises.
+pub(crate) fn a_panicking_reassemble_hook_leaves_every_node_reassembled() {
+    let mut f = fixture();
+    f.owner
+        .box_intrinsic_dimension(f.root, IntrinsicDimension::MinWidth, 100.0)
+        .expect("intrinsic query");
+    assert_eq!(f.intrinsic_runs.load(Ordering::Relaxed), 1);
+
+    f.root_reassemble_panics.store(true, Ordering::Relaxed);
+    let raised = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f.owner.reassemble()))
+        .expect_err("the hook's panic is raised once every hook has run");
+    assert_eq!(
+        flui_foundation::panic::payload_text(&*raised),
+        Some("CountingRoot: the reassemble hook failed"),
+    );
+    assert_eq!(
+        f.leaf_reassembles.load(Ordering::Relaxed),
+        1,
+        "the leaf's hook ran after the root's panicked"
+    );
+
+    f.owner
+        .box_intrinsic_dimension(f.root, IntrinsicDimension::MinWidth, 100.0)
+        .expect("intrinsic query after the reassemble");
+    assert_eq!(
+        f.intrinsic_runs.load(Ordering::Relaxed),
+        2,
+        "every level's cache was discarded before the first hook ran"
     );
 }
 
