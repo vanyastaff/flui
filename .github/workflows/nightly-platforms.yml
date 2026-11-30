@@ -23,6 +23,10 @@ name: Nightly platforms
 # `flui mcp` presses Increment and reads the count change. Where FLUI cannot
 # drive the device yet it fails as that device's docs/gaps.md entry.
 #
+# The reload scenario, `an_edited_counter_keeps_its_count_across_two_images` in the same file,
+# runs on the Linux leg (the others skip it): it presses Increment, saves two edits of the
+# counter's label and reads the new label with the count kept after each reload.
+#
 # The acceptance scenario, `an_agent_drives_the_acceptance_app_on_the_desktop` in the same
 # file, runs on the desktop legs: it builds tests/fixtures/acceptance_app/ as a project of
 # its own and, through `flui mcp` alone, goes from its home page to Settings and back, waiting
@@ -72,7 +76,7 @@ env:
   RUSTUP_HOME: ${{ github.workspace }}/../flui-nightly-rustup
   SCENARIO: cli_live_agent::an_agent_presses_the_counter_on_a_live_device
   # The desktop legs also drive the acceptance application through `flui mcp`.
-  DESKTOP_SCENARIOS: "test(=cli_live_agent::an_agent_presses_the_counter_on_a_live_device) | test(=cli_live_agent::the_acceptance_app_builds_and_answers_on_the_desktop) | test(=cli_live_agent::an_agent_drives_the_acceptance_app_on_the_desktop)"
+  DESKTOP_SCENARIOS: "test(=cli_live_agent::an_agent_presses_the_counter_on_a_live_device) | test(=cli_live_agent::an_edited_counter_keeps_its_count_across_two_images) | test(=cli_live_agent::the_acceptance_app_builds_and_answers_on_the_desktop) | test(=cli_live_agent::an_agent_drives_the_acceptance_app_on_the_desktop)"
 
 jobs:
   desktop:

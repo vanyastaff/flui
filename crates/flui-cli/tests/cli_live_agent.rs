@@ -10,7 +10,10 @@
 //! drive the device, the scenario fails as that device's entry of
 //! `docs/gaps.md` ([`KNOWN_GAPS`]), and fails outright once the entry closes.
 //!
-//! On the desktop a second scenario drives the acceptance application
+//! On Linux a second scenario saves two edits of the counter while it runs and reads the count
+//! kept across both reloads.
+//!
+//! On the desktop another scenario drives the acceptance application
 //! (`tests/fixtures/acceptance_app/`) the same way: from its home page to
 //! Settings and back, through `flui mcp` alone.
 use std::io::{BufRead as _, BufReader, Write as _};
@@ -289,6 +292,15 @@ fn count(tree: &Value) -> Option<u64> {
     })
 }
 
+/// How `flui run` treats the project's edits.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Edits {
+    /// `--no-hot-reload`: an edit does nothing to the running app.
+    Ignored,
+    /// The default: each saved edit reloads the app.
+    Reloaded,
+}
+
 /// `flui run --agent --device <device>` in `project`, its JSON events on the
 /// returned channel, and whether the app started: an `Err` carries the
 /// message `flui run` reported instead. `env` is added to the run's
@@ -298,13 +310,19 @@ fn count(tree: &Value) -> Option<u64> {
 fn launch(
     project: &Path,
     device: &str,
+    edits: Edits,
     env: &[(&str, &Path)],
 ) -> (mpsc::Receiver<Value>, Session, Result<(), String>) {
     let mut command = flui();
     command
         .current_dir(project)
         .env("CARGO_NET_OFFLINE", "true")
-        .args(["--json", "run", "--agent", "--no-hot-reload", "--device"])
+        .args(["--json", "run", "--agent"]);
+    if edits == Edits::Ignored {
+        command.arg("--no-hot-reload");
+    }
+    command
+        .arg("--device")
         .arg(device)
         .stdin(Stdio::null())
         .stdout(Stdio::piped());
@@ -386,7 +404,7 @@ fn an_agent_presses_the_counter_on_a_live_device() {
     let project = counter_project(workdir.path(), "flui_live_agent");
 
     // Dropped last, after `mcp`: on every exit, a failed assertion included.
-    let (received, _run, started) = launch(&project, &device, &[]);
+    let (received, _run, started) = launch(&project, &device, Edits::Ignored, &[]);
 
     if let Some(gap) = known_gap {
         match started {
@@ -415,6 +433,89 @@ fn an_agent_presses_the_counter_on_a_live_device() {
     mcp.read_until(&received, "count of 1", |tree| {
         (count(tree) == Some(1)).then_some(())
     });
+}
+
+/// How long a saved edit may take to reach the running app: an image of the library is built
+/// against the development dylib the run built at its start.
+const RELOAD: Duration = Duration::from_mins(10);
+
+/// The next `run.reload` report on `run`, failing when the app ends first or none comes within
+/// [`RELOAD`].
+fn next_reload(run: &mpsc::Receiver<Value>, what: &str) -> Value {
+    let deadline = Instant::now() + RELOAD;
+    loop {
+        let event = run
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap_or_else(|_| panic!("no reload of {what} within {RELOAD:?}"));
+        match event["event"].as_str() {
+            Some("run.reload") => return event,
+            Some("run.app.exit" | "error") => panic!("the app ended before {what}: {event}"),
+            _ => {}
+        }
+    }
+}
+
+/// Whether some node of `tree` is named `label`.
+fn shows(tree: &Value, label: &str) -> bool {
+    nodes(tree)
+        .into_iter()
+        .any(|node| node["name"] == label || node["value"] == label)
+}
+
+/// A `flui create` counter keeps its count across two edits on Linux: each saved edit of its
+/// library is built as an image the running app loads, and the element tree adopts it with its
+/// `State`, so the label changes and the count the button raised stays (ADR-0394). Run where
+/// `FLUI_CLI_LIVE_DEVICE` is `desktop`; macOS and Windows load no image yet and go on by process
+/// restart, which keeps no state.
+#[test]
+fn an_edited_counter_keeps_its_count_across_two_images() {
+    if std::env::var("FLUI_CLI_LIVE_DEVICE").as_deref() != Ok("desktop")
+        || !cfg!(target_os = "linux")
+    {
+        eprintln!(
+            "skipping an_edited_counter_keeps_its_count_across_two_images: set \
+             FLUI_CLI_LIVE_DEVICE=desktop on Linux to run it"
+        );
+        return;
+    }
+    let workdir = TempDir::new().expect("scaffold workdir");
+    let project = counter_project(workdir.path(), "flui_two_images");
+    let lib = project.join("src/lib.rs");
+    let (received, _run, started) = launch(&project, "desktop", Edits::Reloaded, &[]);
+    started.unwrap_or_else(|message| panic!("{message}"));
+
+    let mut mcp = connect(&project, None, &received);
+    let increment = mcp.read_until(&received, "Increment button with a count of 0", |tree| {
+        (count(tree) == Some(0)).then(|| button(tree, "Increment"))?
+    });
+    mcp.call(
+        "flui_act",
+        json!({ "element": increment, "action": "invoke" }),
+    )
+    .unwrap_or_else(|error| panic!("pressing Increment failed: {error}"));
+    mcp.read_until(&received, "count of 1", |tree| {
+        (count(tree) == Some(1)).then_some(())
+    });
+
+    let mut label = "You have pushed the button this many times:".to_owned();
+    for edited in ["Pushed so far:", "Pressed so far:"] {
+        let source = std::fs::read_to_string(&lib).expect("read the counter's library");
+        assert!(source.contains(&label), "the library shows {label:?}");
+        std::fs::write(&lib, source.replacen(&label, edited, 1)).expect("save the edit");
+        let reload = next_reload(&received, edited);
+        assert_eq!(
+            reload["outcome"],
+            json!({ "applied": { "tier": "reassemble" } }),
+            "an edit of `build` is reassembled into the running app, which leaves no view on \
+             the earlier image and no changed body to kept state: {reload}"
+        );
+        mcp.read_until(
+            &received,
+            &format!("{edited:?} with the count of 1"),
+            |tree| (shows(tree, edited) && count(tree) == Some(1)).then_some(()),
+        );
+        label = edited.to_owned();
+    }
 }
 
 /// The acceptance application (`tests/fixtures/acceptance_app/`) as a
@@ -558,6 +659,7 @@ impl AcceptanceRun {
         let (received, run, started) = launch(
             &project,
             "desktop",
+            Edits::Ignored,
             &[("XDG_DATA_HOME", &data), ("CARGO_TARGET_DIR", &target_dir)],
         );
         started.unwrap_or_else(|message| panic!("{message}"));
