@@ -367,9 +367,11 @@ impl ViewState<FloatingActionButton> for FloatingActionButtonState {
             // The switch this button seeds `Disabled` from, given to the
             // well whose node writes it.
             .enabled(view.is_interactive())
-            // Flutter's `RawMaterialButton` is `Semantics(button: true)`; the
+            // Flutter's `RawMaterialButton` is `Semantics(container: true,
+            // button: true)` (flutter/flutter@3.50.1
+            // `packages/flutter/lib/src/material/button.dart:433`); the
             // well's switch says whether it is enabled.
-            .description(Description::new(SemanticsRole::Button));
+            .description(Description::container(SemanticsRole::Button));
         if let Some(on_pressed) = view.on_pressed.clone() {
             ink_well = ink_well.on_tap(move |ctx| on_pressed(ctx));
         }

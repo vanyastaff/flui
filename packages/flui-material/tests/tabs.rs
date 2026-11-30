@@ -833,7 +833,7 @@ pub(crate) fn tab_controller_listener_writes_from_an_event_callback() {
 /// into it, nothing beneath it keeps a node of its own, and assistive
 /// technology's click and focus on that node reach the tab's well.
 ///
-/// Red-check: drop `merges_descendants` from the tab's description (the
+/// Red-check: make the tab's description `Description::new` in place of `Description::merging` (the
 /// label and the inner node stay nodes of their own, and the tab node
 /// carries no label).
 pub fn a_tab_is_one_node_that_takes_its_contents_and_their_actions() {

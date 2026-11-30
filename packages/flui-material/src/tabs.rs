@@ -881,10 +881,9 @@ fn build_tab_cell(
     // `MergeSemantics` and `Semantics(selected:)` around the tab's `InkWell`
     // are the well's own node here (ADR-0322 §1).
     let ink_well = ink_well.description(
-        Description::new(SemanticsRole::Tab)
+        Description::merging(SemanticsRole::Tab)
             .selected(selected)
-            .anchor(anchor.clone())
-            .merges_descendants(),
+            .anchor(anchor.clone()),
     );
     Expanded::new(ink_well).boxed()
 }

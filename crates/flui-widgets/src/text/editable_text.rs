@@ -379,8 +379,9 @@ impl EditableText {
     /// Names the field's node for tests and automation (ADR-0240): exported
     /// as UI Automation's `AutomationId`, never announced. A `Semantics` that
     /// annotates the field from above, a label naming it for instance, takes
-    /// the field into its own node and keeps only its own identifier: name the
-    /// field on that `Semantics` then.
+    /// the field into its own node, which this identifier then names unless
+    /// the `Semantics` has one of its own; one named otherwise leaves the
+    /// field a node of its own, apart from the label (ADR-0407).
     #[must_use]
     pub fn identifier(mut self, identifier: impl Into<std::sync::Arc<str>>) -> Self {
         self.field_semantics.identifier = Some(identifier.into());
