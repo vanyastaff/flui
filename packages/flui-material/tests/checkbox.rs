@@ -1,14 +1,6 @@
-//! `Checkbox` widget-level mount/interaction coverage.
-//!
-//! Complements `checkbox.rs`'s own unit tests (M3 default token-table
-//! probes, tristate `next_value` cycle, painter `should_repaint`) with
-//! end-to-end mount/dispatch proof: a real down+up through the render tree
-//! reaches [`Checkbox::on_changed`], the tristate cycle survives a real
-//! `pump_widget` rebuild between taps, and a handler-removal/-addition
-//! across the lifecycle resyncs interactivity (the same "disabled through
-//! the lifecycle" class `tests/ink_well.rs` proves for `InkWell` itself,
-//! since `Checkbox` shares its `WidgetStatesController` with the `InkWell`
-//! it builds).
+//! `Checkbox` mounted in a window: a tap reaches [`Checkbox::on_changed`], the tristate cycle
+//! survives a root replacement between taps, an indeterminate box announces mixed, and each
+//! toggle and pressable chip is one node with its state.
 //!
 //! **Not covered here** (see `checkbox.rs`'s own unit test instead, since
 //! it needs no render tree): `active_color`'s `!Disabled && Selected` gate,
@@ -18,24 +10,20 @@
 //! `widget_override_is_ignored_when_disabled_even_if_selected`). The illegal
 //! `(None, tristate: false)` pair is unrepresentable at the type level
 //! (`CheckboxMode`); the a11y case below proves indeterminate still exports
-//! `Toggled::Mixed`.
+//! a mixed checked state.
 
-use crate::common;
-
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use common::{lay_out, tight};
 use flui_material::{Checkbox, Theme, ThemeData};
-use flui_testing::a11y::Toggled;
+use flui_protocol::wire::{ActionName, Checked, Role};
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
-/// The checkbox's full tap target — the minimum interactive dimension
-/// (`48.0`), the branch `Checkbox` always takes in this crate (no
-/// `materialTapTargetSize` override yet).
-const TAP_TARGET: f64 = 48.0;
-
-fn constraints() -> flui_sdk::rendering::BoxConstraints {
-    tight(TAP_TARGET, TAP_TARGET)
+/// The window a checkbox fills: its full tap target, the minimum interactive dimension
+/// (`48.0`), the branch `Checkbox` always takes in this crate (no `materialTapTargetSize`
+/// override yet).
+fn checkbox_window() -> TestWindow {
+    TestWindow::new(WindowSpec::new(48, 48))
 }
 
 /// Every `Checkbox` needs a [`Theme`] ancestor (`Theme::of` panics without
@@ -46,103 +34,136 @@ fn themed(checkbox: Checkbox) -> Theme {
     Theme::new(ThemeData::light(), checkbox)
 }
 
+/// The tristate cycle is false -> true -> null -> false. Each tap replaces the root with the
+/// previously observed value (as a caller's rebuild renders `Checkbox` with the new `value` from
+/// `on_changed`), proving the cycle end to end through a tap, not just `Checkbox::next_value`'s
+/// unit-level pure function.
 pub fn tristate_cycle_survives_a_rebuild_between_each_tap() {
-    // The tristate cycle is false -> true -> null -> false. Each tap here rebuilds
-    // the tree with the previously-observed value (mirroring how a real
-    // caller's `setState` re-renders `Checkbox` with the new `value` from
-    // `onChanged`), proving the cycle end to end through real dispatch, not
-    // just `Checkbox::next_value`'s unit-level pure function.
     let observed: Rc<RefCell<Option<bool>>> = Rc::new(RefCell::new(None));
 
-    let build = |value: Option<bool>, sink: Rc<RefCell<Option<bool>>>| {
-        themed(Checkbox::tristate(value).on_changed(move |_ctx, next| {
-            *sink.borrow_mut() = next;
-        }))
+    let build = |value: Option<bool>| {
+        let sink = Rc::clone(&observed);
+        themed(
+            Checkbox::tristate(value)
+                .semantic_label("Agree")
+                .on_changed(move |_ctx, next| {
+                    *sink.borrow_mut() = next;
+                }),
+        )
     };
+    let checkbox = find::role(Role::CheckBox);
 
-    let mut laid = lay_out(build(Some(false), Rc::clone(&observed)), constraints());
-
-    laid.dispatch_pointer_down(TAP_TARGET / 2.0, TAP_TARGET / 2.0);
-    laid.dispatch_pointer_up(TAP_TARGET / 2.0, TAP_TARGET / 2.0);
+    let mut t = Tester::mount_in(build(Some(false)), checkbox_window());
+    t.tap(&checkbox);
     let after_first_tap = *observed.borrow();
     assert_eq!(after_first_tap, Some(true), "false -> true");
 
-    laid.pump_widget(build(after_first_tap, Rc::clone(&observed)));
-    laid.dispatch_pointer_down(TAP_TARGET / 2.0, TAP_TARGET / 2.0);
-    laid.dispatch_pointer_up(TAP_TARGET / 2.0, TAP_TARGET / 2.0);
+    t.replace_root(build(after_first_tap));
+    t.tap(&checkbox);
     let after_second_tap = *observed.borrow();
     assert_eq!(after_second_tap, None, "true -> null (indeterminate)");
 
-    laid.pump_widget(build(after_second_tap, Rc::clone(&observed)));
-    laid.dispatch_pointer_down(TAP_TARGET / 2.0, TAP_TARGET / 2.0);
-    laid.dispatch_pointer_up(TAP_TARGET / 2.0, TAP_TARGET / 2.0);
+    t.replace_root(build(after_second_tap));
+    t.tap(&checkbox);
     assert_eq!(*observed.borrow(), Some(false), "null -> false");
+    t.finish();
 }
 
-/// Mounts `checkbox` with a unique label, enables semantics, and returns the
-/// AccessKit toggle state announced for that label.
-fn announced_toggled(checkbox: Checkbox, label: &str) -> Option<Toggled> {
-    let mut laid = lay_out(
-        themed(checkbox.semantic_label(label).on_changed(|_ctx, _| {})),
-        constraints(),
-    );
-    laid.enable_semantics();
-    laid.pump();
-    laid.a11y_tree()
-        .expect("semantics enabled before the frame")
-        .find_by_label(label)
-        .unwrap_or_else(|error| panic!("expected one node labeled {label:?}: {error}"))
-        .toggled()
-}
-
+/// Issue #1102 AC: valid tristate `None` paints the dash AND exports mixed — never the old
+/// release hole of dash + unchecked.
 pub fn indeterminate_tristate_exports_mixed_semantics() {
-    // Issue #1102 AC: valid tristate `None` paints the dash
-    // AND exports mixed — never the old release hole of dash + unchecked.
-    assert_eq!(
-        announced_toggled(Checkbox::tristate(None), "indeterminate"),
-        Some(Toggled::Mixed),
+    let mut t = Tester::mount_in(
+        themed(
+            Checkbox::tristate(None)
+                .semantic_label("indeterminate")
+                .on_changed(|_ctx, _| {}),
+        ),
+        checkbox_window(),
     );
+    let node = t.read(&find::role(Role::CheckBox));
+    assert_eq!(node.name.as_deref(), Some("indeterminate"), "{node:?}");
+    assert_eq!(node.checked, Some(Checked::Mixed), "{node:?}");
+    t.finish();
 }
 
-/// Each toggle and each pressable chip is one node, whatever its state: its
-/// role, its checked state,
-/// its label when it has one, disabled without a handler, and with one the
-/// click and the focus a screen reader acts on. `Switch`, `Radio` and the
-/// chips describe themselves on their well as `Checkbox` does, so they are
-/// rows here too.
+/// Each toggle and each pressable chip is one node, whatever its state: its role, its checked
+/// state, its label, disabled without a handler, and with one the focus a screen reader moves
+/// and the click it acts on, which reaches the handler. `Switch`, `Radio` and the chips
+/// describe themselves on their well as `Checkbox` does, so they are rows here too.
+///
+/// Every row names its control, since the end's audit refuses a control without a name: a
+/// switch, a radio and an unlabelled checkbox carry no label of their own, so their rows name
+/// them as an application does, with a `Semantics` label merged into the control's node, and
+/// read that label as the node's name. That a bare control invents no label of its own is not
+/// read here. A disabled toggle's lack of a click is not on the wire either: a toggle lists its
+/// `toggle` action from its checked state whatever its click, as UI Automation's Toggle
+/// pattern does, so a disabled toggle's row reads `disabled` and no focus, and a disabled
+/// chip's row also reads that it offers no `invoke`. A radio reports its state as
+/// `selected`, the selection item UI Automation reads it through.
 pub fn toggles_and_chips_are_one_node_with_their_state() {
     use flui_material::{Chip, FilterChip, Radio, Switch};
+    use flui_protocol::act::ActParams;
+    use flui_protocol::client::Connection as _;
+    use flui_protocol::method::SemanticsAct;
+    use flui_protocol::tree::{Node, outline};
     use flui_sdk::view::prelude::*;
-    use flui_sdk::widgets::Text;
-    use flui_testing::a11y::{Action, Role};
+    use flui_sdk::widgets::{MergeSemantics, Semantics, Text};
 
-    /// What the row is, the node it must form, and the control.
+    /// Counts the calls of a row's handler.
+    type Calls = Rc<Cell<u32>>;
+
+    /// What the row is, the node it must form, the action that clicks it, and the control.
     struct Row {
         name: &'static str,
         role: Role,
-        toggled: Option<Toggled>,
+        checked: Option<Checked>,
+        selected: Option<bool>,
         enabled: bool,
-        label: Option<&'static str>,
-        view: fn() -> BoxedView,
+        label: &'static str,
+        click: ActionName,
+        /// The calls one click makes of the handler, when the control is enabled.
+        clicks: u32,
+        view: fn(Calls) -> BoxedView,
+    }
+    /// `control` named `label` the way an application names a control without a label of its
+    /// own: a `Semantics` label merged into the control's node.
+    fn labelled(label: &'static str, control: impl IntoView) -> BoxedView {
+        MergeSemantics::new()
+            .child(Semantics::new().label(label).child(control))
+            .boxed()
+    }
+    fn count(calls: &Calls) {
+        calls.set(calls.get() + 1);
     }
     let rows = [
         Row {
             name: "checkbox off",
             role: Role::CheckBox,
-            toggled: Some(Toggled::False),
+            checked: Some(Checked::False),
+            selected: None,
             enabled: true,
-            label: None,
-            view: || Checkbox::new(false).on_changed(|_ctx, _value| {}).boxed(),
+            label: "Remember",
+            click: ActionName::Toggle,
+            clicks: 1,
+            view: |calls| {
+                labelled(
+                    "Remember",
+                    Checkbox::new(false).on_changed(move |_ctx, _value| count(&calls)),
+                )
+            },
         },
         Row {
             name: "checkbox labelled",
             role: Role::CheckBox,
-            toggled: Some(Toggled::True),
+            checked: Some(Checked::True),
+            selected: None,
             enabled: true,
-            label: Some("Agree"),
-            view: || {
+            label: "Agree",
+            click: ActionName::Toggle,
+            clicks: 1,
+            view: |calls| {
                 Checkbox::new(true)
-                    .on_changed(|_ctx, _value| {})
+                    .on_changed(move |_ctx, _value| count(&calls))
                     .semantic_label("Agree")
                     .boxed()
             },
@@ -150,64 +171,97 @@ pub fn toggles_and_chips_are_one_node_with_their_state() {
         Row {
             name: "checkbox disabled",
             role: Role::CheckBox,
-            toggled: Some(Toggled::True),
+            checked: Some(Checked::True),
+            selected: None,
             enabled: false,
-            label: None,
-            view: || Checkbox::new(true).boxed(),
+            label: "Agree",
+            click: ActionName::Toggle,
+            clicks: 1,
+            view: |_calls| Checkbox::new(true).semantic_label("Agree").boxed(),
         },
         Row {
             name: "switch on",
             role: Role::Switch,
-            toggled: Some(Toggled::True),
+            checked: Some(Checked::True),
+            selected: None,
             enabled: true,
-            label: None,
-            view: || Switch::new(true).on_changed(|_ctx, _value| {}).boxed(),
+            label: "Wi-Fi",
+            click: ActionName::Toggle,
+            clicks: 1,
+            view: |calls| {
+                labelled(
+                    "Wi-Fi",
+                    Switch::new(true).on_changed(move |_ctx, _value| count(&calls)),
+                )
+            },
         },
         Row {
             name: "switch disabled",
             role: Role::Switch,
-            toggled: Some(Toggled::False),
+            checked: Some(Checked::False),
+            selected: None,
             enabled: false,
-            label: None,
-            view: || Switch::new(false).boxed(),
+            label: "Wi-Fi",
+            click: ActionName::Toggle,
+            clicks: 1,
+            view: |_calls| labelled("Wi-Fi", Switch::new(false)),
         },
         Row {
             name: "radio selected",
             role: Role::RadioButton,
-            toggled: Some(Toggled::True),
+            checked: None,
+            selected: Some(true),
             enabled: true,
-            label: None,
-            view: || {
-                Radio::new("a", Some("a"))
-                    .on_changed(|_ctx, _value| {})
-                    .boxed()
+            label: "Option A",
+            click: ActionName::Select,
+            // A selected radio is not deselected by a click: as Flutter 3.50.1's `Radio`
+            // (`onChanged`, not invoked when already selected and not `toggleable`).
+            clicks: 0,
+            view: |calls| {
+                labelled(
+                    "Option A",
+                    Radio::new("a", Some("a")).on_changed(move |_ctx, _value| count(&calls)),
+                )
             },
         },
         Row {
             name: "radio disabled",
             role: Role::RadioButton,
-            toggled: Some(Toggled::False),
+            checked: None,
+            selected: Some(false),
             enabled: false,
-            label: None,
-            view: || Radio::new("a", Some("b")).boxed(),
+            label: "Option A",
+            click: ActionName::Select,
+            clicks: 1,
+            view: |_calls| labelled("Option A", Radio::new("a", Some("b"))),
         },
         Row {
             name: "chip",
             role: Role::Button,
-            toggled: None,
+            checked: None,
+            selected: None,
             enabled: true,
-            label: Some("Tag"),
-            view: || Chip::new(Text::new("Tag")).on_pressed(|_ctx| {}).boxed(),
+            label: "Tag",
+            click: ActionName::Invoke,
+            clicks: 1,
+            view: |calls| {
+                Chip::new(Text::new("Tag"))
+                    .on_pressed(move |_ctx| count(&calls))
+                    .boxed()
+            },
         },
         Row {
             name: "chip disabled",
             role: Role::Button,
-            toggled: None,
+            checked: None,
+            selected: None,
             enabled: false,
-            label: Some("Tag"),
-            view: || {
+            label: "Tag",
+            click: ActionName::Invoke,
+            clicks: 1,
+            view: |calls| {
                 Chip::new(Text::new("Tag"))
-                    .on_pressed(|_ctx| {})
+                    .on_pressed(move |_ctx| count(&calls))
                     .enabled(false)
                     .boxed()
             },
@@ -215,71 +269,102 @@ pub fn toggles_and_chips_are_one_node_with_their_state() {
         Row {
             name: "filter chip selected",
             role: Role::Button,
-            toggled: Some(Toggled::True),
+            checked: Some(Checked::True),
+            selected: None,
             enabled: true,
-            label: Some("Tag"),
-            view: || {
+            label: "Tag",
+            click: ActionName::Toggle,
+            clicks: 1,
+            view: |calls| {
                 FilterChip::new(Text::new("Tag"))
                     .selected(true)
-                    .on_selected(|_ctx, _selected| {})
+                    .on_selected(move |_ctx, _selected| count(&calls))
                     .boxed()
             },
         },
         Row {
             name: "filter chip disabled",
             role: Role::Button,
-            toggled: Some(Toggled::False),
+            checked: Some(Checked::False),
+            selected: None,
             enabled: false,
-            label: Some("Tag"),
-            view: || FilterChip::new(Text::new("Tag")).boxed(),
+            label: "Tag",
+            click: ActionName::Toggle,
+            clicks: 1,
+            view: |_calls| FilterChip::new(Text::new("Tag")).boxed(),
         },
     ];
 
+    /// Every node below the window's root, in tree order.
+    fn below_window(nodes: &[Node], out: &mut Vec<Node>) {
+        for node in nodes {
+            if node.role != Role::Window {
+                out.push(node.clone());
+            }
+            below_window(&node.children, out);
+        }
+    }
+
     let mut failed = Vec::new();
     for row in rows {
-        let mut laid = lay_out(
-            Theme::new(ThemeData::light(), (row.view)()),
-            tight(200.0, 56.0),
+        let calls: Calls = Rc::new(Cell::new(0));
+        let mut t = Tester::mount_in(
+            Theme::new(ThemeData::light(), (row.view)(Rc::clone(&calls))),
+            TestWindow::new(WindowSpec::new(200, 56)),
         );
-        laid.enable_semantics();
-        laid.pump();
-        let tree = laid
-            .a11y_tree()
-            .expect("semantics enabled before the frame");
-        let nodes: Vec<_> = tree
-            .nodes()
-            .filter(|node| node.role() != Role::Window)
-            .collect();
+        let tree = t.snapshot();
+        let mut nodes = Vec::new();
+        below_window(&tree.roots, &mut nodes);
         let [node] = nodes.as_slice() else {
             failed.push(format!(
                 "{}: {} nodes\n{}",
                 row.name,
                 nodes.len(),
-                tree.describe()
+                outline(&tree.roots)
             ));
+            t.finish();
             continue;
         };
         let formed = (
-            node.role(),
-            node.toggled(),
-            node.label(),
-            node.is_disabled(),
-            node.supports_action(Action::Click),
-            node.supports_action(Action::Focus),
-            node.child_ids().len(),
+            node.role,
+            node.checked,
+            node.selected,
+            node.name.as_deref(),
+            node.disabled,
+            node.actions.contains(&ActionName::Focus),
+            node.children.len(),
         );
         let wanted = (
             row.role,
-            row.toggled,
-            row.label,
+            row.checked,
+            row.selected,
+            Some(row.label),
             !row.enabled,
-            row.enabled,
             row.enabled,
             0,
         );
         if formed != wanted {
             failed.push(format!("{}: {formed:?}, not {wanted:?}", row.name));
         }
+        if row.enabled {
+            let clicked = t.connection_mut().call::<SemanticsAct>(ActParams::new(
+                find::role(row.role).locator().clone(),
+                row.click,
+            ));
+            if let Err(error) = clicked {
+                failed.push(format!("{}: the click is refused: {error:?}", row.name));
+            } else if calls.get() != row.clicks {
+                failed.push(format!(
+                    "{}: the click called the handler {} times, not {}",
+                    row.name,
+                    calls.get(),
+                    row.clicks
+                ));
+            }
+        } else if node.actions.contains(&ActionName::Invoke) {
+            failed.push(format!("{}: a disabled control offers invoke", row.name));
+        }
+        t.finish();
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }

@@ -36,10 +36,16 @@ tracing = { workspace = true }
 # SDK surface does not re-export that runtime seam.
 flui-animation = { workspace = true }
 flui-painting = { workspace = true }
-# The headless harness `tests/common/mod.rs` re-exports
-# (`flui_testing::widgets`), a dev edge only, so the normal build never links
-# the test driver.
+# The scenario tester (`flui_testing::scenario`) and the headless harness
+# `tests/common/mod.rs` re-exports (`flui_testing::widgets`), a dev edge only, so
+# the normal build never links the test driver.
 flui-testing = { workspace = true }
+# The render object types a test reads a frame through (`Tester::frame`,
+# `Frame::only::<R>`, `Frame::read::<R, T>`), and the agent protocol's vocabulary
+# its finders, gestures and calls name (`Role`, `Checked`, `ActionSequence`,
+# `SemanticsAct`), which `flui_testing::scenario` takes without re-exporting.
+flui-objects = { workspace = true }
+flui-protocol = { workspace = true }
 # Committed scene inspection includes ancestor transform and opacity layers.
 flui-layer = { workspace = true }
 # The scaffold messenger's fault tests mount a probe on a bare build owner and
