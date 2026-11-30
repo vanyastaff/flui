@@ -13,7 +13,7 @@ categories = ["gui"]
 
 # Dev-only files a `cargo package --list` sweep found leaking into the
 # published archive (internal architecture docs, criterion benches, etc.):
-exclude = ["/ARCHITECTURE.md", "/benches/"]
+exclude = ["/ARCHITECTURE.md", "/benches/", "/perf/"]
 # Single-binary integration-test consolidation: every root test file is a
 # module of `tests/main.rs` (one link of the full dep stack instead of 24
 # separate binaries). See the `[[test]] name = "view_it"` target below.
@@ -76,8 +76,8 @@ serde = { workspace = true, optional = true }
 tracing-subscriber = { workspace = true, optional = true }
 
 [dev-dependencies]
-# Self-reference so integration tests reach the `testing` module (the owned,
-# detached `ElementBuildContext`). Checkout-only.
+# Self-reference so integration tests reach the `testing` module (its
+# `Recorder`). Checkout-only.
 flui-view = { path = ".", features = ["testing"] }
 # `log_capture::disarm_interest_cache`, which this crate's tracing-capturing
 # tests call so a sibling test cannot poison their callsites' cached interest.
@@ -133,6 +133,13 @@ required-features = ["testing"]
 [[test]]
 name = "error_view_recovery"
 path = "tests/error_view_recovery.rs"
+
+# The counted perf scenarios, which hold `perf/baseline/` when
+# `FLUI_PERF_BASELINE` asks (CI's `perf-gates` job). A target of its own, not
+# a module of `view_it`: it installs the kit's counting global allocator.
+[[test]]
+name = "perf"
+path = "tests/perf.rs"
 
 [features]
 default = []

@@ -96,8 +96,7 @@ Implements [`Probe`](../src/testing/inspect.rs) and [`BoxQueryRun`](../src/testi
 | `advance_layout::<T>(id, edit)` | `update` + `pump` |
 | `advance_paint::<T>(id, edit)` | `update_paint` + `pump` |
 | `simulate(ticks, \|t, run\| …)` | Per-tick callback then auto-`pump` |
-| `opacity_alpha()` | First opacity layer alpha, if any |
-| `has_picture_layer()` | Whether a picture layer exists |
+| `paint()` | `FramePaint` of the last frame: `opacities()` (every opacity layer's alpha, pre-order), `pictures()` (picture layer count) |
 
 Implements [`Probe`](../src/testing/inspect.rs) and [`BoxQueryRun`](../src/testing/queries.rs).
 
@@ -248,7 +247,7 @@ assert_eq!(
 // Opacity — assert via layer tree
 run.advance_paint::<RenderOpacity>(fade, |o| o.set_opacity(0.5));
 assert!(run.structure().contains(&"Opacity"));
-assert!((run.opacity_alpha().unwrap() - 0.5).abs() < 0.01);
+assert_eq!(run.paint().opacities(), [0.5]);
 ```
 
 ### `AnimationController` integration
@@ -268,7 +267,7 @@ fails CI if a new render object lacks harness coverage.
 
 | Crate | Re-use |
 |-------|--------|
-| [`flui_layer::testing`](../../flui-layer/README.md) | Layer-tree walkers (`structure`, `first_picture_bounds`, `first_opacity_alpha`) |
+| [`flui_layer::testing`](../../flui-layer/README.md) | Layer-tree walkers (`structure`, `first_picture_bounds`, `opacity_alphas`, `picture_count`) |
 | [`flui_foundation`](../../flui-foundation/docs/TESTING.md) | `inspect` snapshot query API for structured assertions |
 | [`flui_painting::testing`](../../flui-painting/src/testing/mod.rs) | Display-list recording when testing paint in isolation |
 

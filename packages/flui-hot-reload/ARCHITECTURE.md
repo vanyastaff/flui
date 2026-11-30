@@ -100,8 +100,7 @@ one were passed.
 
 The cost: a face the host app registers does not reach the plugin's text.
 Carrying the font bytes across the FFI into the plugin's collection is a
-follow-up, unless a code patcher's replacement of the `dlopen` path (ADR-0311 §7) removes the
-boundary first.
+follow-up: ADR-0394 §7 keeps the scene plugin when images replace the worker path.
 
 Pinned by `a_plugin_pipeline_measures_through_the_context_it_is_given`
 (`tests/plugin_pipeline_text.rs`, under `app-plugin`).
@@ -207,8 +206,9 @@ than inspecting an address or reproducing a retention predicate.
 `BuildManifest` the tool writes at the hook's manifest path maps one image (`image::MappedImage`):
 the hook resolves the two symbols `#[flui::main]` exports in it (`image::ENTRY_SYMBOL`, run at
 each restart, and `image::ADOPTERS_SYMBOL`, the image's adopter table), reads the executable
-ranges the platform loader mapped for it (`image/code_range.rs`; Linux reads them through
-`dl_iterate_phdr`, and another host maps no image yet, `LoadError::Unmapped`, so the tool
+ranges the platform loader mapped for it (`image/code_range.rs`: an ELF object's through
+`dl_iterate_phdr`, a Mach-O image's and a PE module's from the headers mapped with it, read while
+the hook still holds the image open; another host maps no image, `LoadError::Unmapped`, so the tool
 restarts the process instead) and then forgets the library, since an element, a closure or a
 vtable an image made may run its code until the process exits (ADR-0111). The adopter table is
 read only once the library can no longer close, so a panic in it unwinds through mapped code.

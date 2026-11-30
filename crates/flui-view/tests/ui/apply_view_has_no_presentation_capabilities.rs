@@ -6,26 +6,26 @@ use flui_view::BoxedView;
 use flui_view::prelude::*;
 
 #[derive(Clone)]
-struct Probe {
+struct RebuildInApplyView {
     child: BoxedView,
 }
 
-struct ProbeState;
+struct RebuildInApplyViewState;
 
-impl StatefulView for Probe {
-    type State = ProbeState;
+impl StatefulView for RebuildInApplyView {
+    type State = RebuildInApplyViewState;
 
     fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
-        ProbeState
+        RebuildInApplyViewState
     }
 }
 
-impl ViewState<Probe> for ProbeState {
-    fn apply_view(&mut self, _view: &Probe, ctx: &dyn BuildContext) {
+impl ViewState<RebuildInApplyView> for RebuildInApplyViewState {
+    fn apply_view(&mut self, _view: &RebuildInApplyView, ctx: &dyn BuildContext) {
         let _ = ctx.rebuild_handle();
     }
 
-    fn build(&self, view: &Probe, _ctx: &dyn BuildContext) -> impl IntoView {
+    fn build(&self, view: &RebuildInApplyView, _ctx: &dyn BuildContext) -> impl IntoView {
         view.child.clone()
     }
 }

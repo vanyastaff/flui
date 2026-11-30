@@ -515,9 +515,9 @@ with `LifecycleHook::Update` (ADR-0287); the element is not requeued.
 `flui_foundation::read_scope::ReadGraph` — pure reads, enough for `Signal::peek` — and never
 `ReaderSink`. `BuildContext` has `ReadScope` as a supertrait, so `sig.get(ctx)` resolves through
 the context's scope. The scope pairs the graph with `ElementReads`, a crate-private sink bound
-to one element: `make_build_ctx` mints it for the element about to build (`LiveBuildContext` always
-subscribes), and `ElementBuildContext` captures one for its own element and subscribes only while
-marked as building. `begin_element_build`/`end_element_build` bracket every build in
+to one element: `make_build_ctx` mints it for the element about to build, and `LiveBuildContext`
+subscribes on every read.
+`begin_element_build`/`end_element_build` bracket every build in
 `build_or_recover` and `release_element` runs on every unmount, in every build: there is no
 `signals` feature. Writes are the sealed `SignalWriteExt` trait over a sealed `WriteTarget`
 (next section). The routing test is
@@ -570,9 +570,9 @@ the target widget is mounted: the target clears its stored source when detached.
 This preflight is not rollback of effects a user callback has already performed.
 
 Pinned by the `reactive/writer.rs` unit tests and `static_assertions`,
-`tests/writer_source.rs` (the production context's source rebuilds the reader, the test
-context's writes the owner's graph, a write opened in `build` is refused), the
-`compile_fail` doctests on `WriterSource` and `LifecycleContext::writer_source`, and the
+`tests/writer_source.rs` (the production context's source rebuilds the reader), the `reactive`
+unit test `writes_and_creations_during_build_are_refused` (a write opened in `build` is
+refused), the `compile_fail` doctests on `WriterSource` and `LifecycleContext::writer_source`, and the
 `tests/ui/signal_write_*`, `unit_closure_*`, `let_bound_*` and `writer_escapes_*` snapshots.
 
 ### Signal mutation is commit-on-unwind, not transactional

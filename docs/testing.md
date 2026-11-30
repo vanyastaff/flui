@@ -807,7 +807,8 @@ difference across it; see `crates/flui-rendering/ARCHITECTURE.md`, "Phase
 counters"). After `Tester::pump(dt)` drives a frame of the UI runtime,
 `Frame::report` pairs that difference with `BuildOwner::last_frame_build_report()`
 (distinct elements rebuilt and builds run) and the cost of the frame's scene
-patch; the perf scenarios below still count with the deprecated
+patch. `crates/flui-view/tests/perf.rs` reads its frames that way; the scenarios
+of `crates/flui-widgets/tests/perf.rs` still count with the deprecated
 `LaidOut::pump_report`, which counts a frame alike
 (`measure_unobserved_matches_pump_report`).
 
@@ -827,17 +828,26 @@ thread, counted by the target's `#[global_allocator]`: `allocations` (a
 
 `crates/flui-rendering/tests/perf.rs` holds the pipeline alone, with no views,
 text or window: a bare `PipelineOwner` whose frames apply to a `SceneHost`,
-over a root of rows that are repaint boundaries, each over one
-leaf. It changes one leaf's size or color on 500 and on 5 000 rows
+over a root of rows that are repaint boundaries, each over one leaf, and
+semantics boundaries in the scenario that turns semantics on. It changes one
+leaf's size, color or label on 500 and on 5 000 rows
 (`perf_scaling_` scenarios, which also assert that the pipeline's counters are
 equal on both trees), and holds what inserting 1 000 rows and their first frame
 cost.
+
+`crates/flui-view/tests/perf.rs` holds the element tree through a `Tester` with
+no agent, over a column of stateful rows whose leaves a rebuild leaves alone,
+so layout and paint stay out of a change's cost. It rebuilds one row, and
+changes an inherited value that 10 rows depend on, on 500 and on 5 000 rows
+(`perf_scaling_` scenarios, which also assert that the last frame's counters
+are equal on both trees), and holds what replacing a leaf with 1 000 rows
+costs.
 
 With `FLUI_PERF_BASELINE` set, each scenario holds every count to its file
 under its target's `perf/baseline/` before it asserts its budget, through the
 one holder every perf target uses, `flui_testing::perf::Baselines`
 ([ADR-0396](adr/ADR-0396-a-perf-scenario-is-one-workload-every-instrument-measures-and-its-costs-are-a-file-beside-it.md) §2).
-The `perf` targets of flui-rendering, flui-widgets, flui-material and flui-cupertino hold
+The `perf` targets of flui-rendering, flui-view, flui-widgets, flui-material and flui-cupertino hold
 their files this way:
 
 ```bash
@@ -1156,8 +1166,8 @@ supports deterministic multi-frame scenarios (no wall clock):
 
 Pair with `AnimationController::tick_at(t)` inside `simulate` for
 production-faithful animation tests. Assert per frame via `Probe` (`offset`,
-`box_geometry`, `picture_bounds`, `property`) and layer helpers
-(`opacity_alpha`, `has_picture_layer`). See
+`box_geometry`, `picture_bounds`, `property`) and what the frame painted
+(`FrameRun::paint`: `opacities`, `pictures`). See
 `crates/flui-rendering/tests/animation_pipeline.rs`.
 
 ## Headless frames and widget trees
@@ -1556,13 +1566,14 @@ plan does not read PR labels. The other
 environments run every night on main, on GitHub's hosted runners, in
 `nightly-platforms.yml`: on `windows-latest` and `macos-latest`,
 `cargo nextest run -p flui-native` (Win32, AppKit; default features, then all) and the GPU readbacks on
-Direct3D 12 (WARP, the runner has no GPU) and on Metal; on those two, on a
+Direct3D 12 (WARP, the runner has no GPU) and on Metal, and the test of the reader of an
+image's code ranges (`cargo nextest run -p flui-hot-reload --lib -E 'test(/code_range/)'`); on those two, on a
 booted iOS Simulator and on an x86_64 Android emulator under KVM, the counter
 scenario `an_agent_presses_the_counter_on_a_live_device` (`flui-cli`'s
 `tests/cli_live_agent.rs`), which `FLUI_CLI_LIVE_DEVICE` points at a device
 and which fails as the device's `docs/gaps.md` entry where FLUI cannot drive
-it yet. A pull request runs it only when it edits the workflow or the
-scenario. It saves no cache, so ci.yml's entries keep the repository's 10 GB,
+it yet. A pull request runs it only when it edits the workflow, the
+scenario or the reader of code ranges. It saves no cache, so ci.yml's entries keep the repository's 10 GB,
 and a red run on main keeps the "Nightly platforms are red on main" issue
 open. A parity row these runs pass names its run in its `nightly` table
 (`crates/flui-native/platform-parity.toml`), rendered as ✅ᴺ.

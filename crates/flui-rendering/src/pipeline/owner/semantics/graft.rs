@@ -10,7 +10,7 @@ use rustc_hash::FxHashSet;
 use crate::storage::{RenderNode, RenderTree};
 
 #[cfg(any(test, feature = "testing"))]
-use flui_foundation::arena::FrameArena;
+use flui_foundation::{SlotSet, arena::FrameArena};
 
 use super::{
     BuiltSemanticsNode, SemanticsAssemblyContext, SemanticsFragment, assembly_decisions,
@@ -269,9 +269,7 @@ fn preorder_path(tree: &RenderTree, id: RenderId) -> Vec<usize> {
     let mut cursor = id;
     while let Some(parent) = tree.parent(cursor) {
         let index = tree
-            .children(parent)
-            .iter()
-            .position(|&child| child == cursor)
+            .child_index(parent, cursor)
             .expect("BUG: a node is among its parent's children");
         path.push(index);
         cursor = parent;
@@ -387,10 +385,7 @@ fn assembly_inputs_into(
         // The clip this node imposes on the chain's next link. The child's
         // slot is its position in this node's children — the same index the
         // full walk enumerates, so the two folds agree by construction.
-        let child_slot = node
-            .children()
-            .iter()
-            .position(|&child| child == chain[index + 1])?;
+        let child_slot = tree.child_index(id, chain[index + 1])?;
         let (local_paint, local_semantics) = child_clips_of(node, transform, child_slot);
         clips = clips.descend(local_paint, local_semantics);
         transform = child_transform(node, tree.get(chain[index + 1])?, child_slot, transform)?;
@@ -558,7 +553,7 @@ pub(super) fn check_placement_against_rebuild(
 ) -> AssemblyCallbacks {
     let arena = FrameArena::new();
     let built_arena = FrameArena::new();
-    let mut regions = AssemblyRegions::reusing(&arena, &built_arena, FxHashSet::default());
+    let mut regions = AssemblyRegions::reusing(&arena, &built_arena, SlotSet::new());
     let announcers: Vec<accesskit::NodeId> =
         identities
             .existing_announcements()

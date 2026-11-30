@@ -4051,7 +4051,7 @@ fn harness_opacity_paints_with_alpha_layer() {
 
         assert!(run.painted());
         assert!(run.structure().contains(&"Opacity"));
-        assert_eq!(run.opacity_alpha(), Some(alpha));
+        assert_eq!(run.paint().opacities(), [alpha]);
     }
     exercise_static_opacity_updates(false);
 }
@@ -4098,8 +4098,10 @@ fn exercise_static_opacity_updates(sliver: bool) {
             }
             run.pump();
             assert_eq!(
-                run.opacity_alpha(),
-                (always_layered || (value > 0.0 && value < 1.0)).then_some(value),
+                run.paint().opacities(),
+                (always_layered || (value > 0.0 && value < 1.0))
+                    .then_some(value)
+                    .as_slice(),
                 "accepted opacity update: sliver={sliver}, stable_layer={always_layered}, value={value}"
             );
         }
@@ -4165,7 +4167,10 @@ fn harness_animated_opacity_paint_alpha_tracks_controller_value_at_0_partial_255
         .with_constraints(loose(200.0))
         .run_frame();
 
-        assert_eq!(run.opacity_alpha(), expect_layer.then_some(value));
+        assert_eq!(
+            run.paint().opacities(),
+            expect_layer.then_some(value).as_slice()
+        );
         assert_eq!(
             run.structure().contains(&"Opacity"),
             expect_layer,
@@ -4178,8 +4183,8 @@ fn harness_animated_opacity_paint_alpha_tracks_controller_value_at_0_partial_255
             controller.set_value(next).expect("no build is running");
             run.pump();
             assert_eq!(
-                run.opacity_alpha(),
-                (next > 0.0 && next < 1.0).then_some(next)
+                run.paint().opacities(),
+                (next > 0.0 && next < 1.0).then_some(next).as_slice()
             );
         }
     }
@@ -4469,7 +4474,7 @@ fn exercise_opacity_completion(wake_failure: bool, sliver: bool) {
         .with_constraints(loose(200.0))
         .with_semantics_enabled()
         .run_frame();
-        assert!(run.opacity_alpha().is_some());
+        assert_ne!(run.paint().opacities(), Vec::<f64>::new());
         assert!(
             run.owner()
                 .semantics_owner()
@@ -4517,11 +4522,11 @@ fn exercise_opacity_completion(wake_failure: bool, sliver: bool) {
         assert!(!controller.is_animating(), "no subsequent sample can retry");
         run.pump();
         assert!(
-            run.has_picture_layer(),
+            run.paint().pictures() > 0,
             "the completed fade produces its final visible frame"
         );
         assert!(
-            run.opacity_alpha().is_none(),
+            run.paint().opacities().is_empty(),
             "the completed fade must remove its partial-opacity layer after backpressure"
         );
         let included = run
@@ -10557,8 +10562,8 @@ fn harness_sliver_opacity_alpha_zero_emits_no_opacity_layer() {
         .run_frame();
 
         assert_eq!(
-            run.opacity_alpha(),
-            (alpha > 0.0 && alpha < 1.0).then_some(alpha)
+            run.paint().opacities(),
+            (alpha > 0.0 && alpha < 1.0).then_some(alpha).as_slice()
         );
     }
     exercise_static_opacity_updates(true);
@@ -10598,7 +10603,10 @@ fn harness_sliver_animated_opacity_paint_alpha_tracks_controller_value_at_0_part
         .with_size(Size::new(300.0, 100.0))
         .run_frame();
 
-        assert_eq!(run.opacity_alpha(), expect_layer.then_some(value));
+        assert_eq!(
+            run.paint().opacities(),
+            expect_layer.then_some(value).as_slice()
+        );
         assert_eq!(
             run.structure().contains(&"Opacity"),
             expect_layer,
@@ -10610,8 +10618,8 @@ fn harness_sliver_animated_opacity_paint_alpha_tracks_controller_value_at_0_part
             controller.set_value(next).expect("no build is running");
             run.pump();
             assert_eq!(
-                run.opacity_alpha(),
-                (next > 0.0 && next < 1.0).then_some(next)
+                run.paint().opacities(),
+                (next > 0.0 && next < 1.0).then_some(next).as_slice()
             );
         }
     }
@@ -12306,8 +12314,8 @@ fn harness_flow_child_opacity_reaches_compositing_and_input() {
             .with_size(Size::new(100.0, 50.0))
             .run_frame();
             assert_eq!(
-                run.opacity_alpha(),
-                (alpha > 0.0 && alpha < 1.0).then_some(alpha)
+                run.paint().opacities(),
+                (alpha > 0.0 && alpha < 1.0).then_some(alpha).as_slice()
             );
             assert_eq!(
                 run.hit_first(5.0, 5.0),

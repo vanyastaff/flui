@@ -556,8 +556,8 @@ fn refused(error: DevDylibError) -> Diagnostics {
 }
 
 /// The project and plan of an image session for `selected`, the binary the run builds for
-/// `host`: `None` when its package has no library, or when the development dylib cannot hold
-/// its dependencies, which is said with why.
+/// `host`: `None` when its package has no library another crate can link, or when the
+/// development dylib cannot hold its dependencies, each said with why.
 pub(super) fn image_project(
     selected: &crate::build::util::cargo::CargoTarget,
     host: &str,
@@ -567,15 +567,24 @@ pub(super) fn image_project(
         .map_err(|error| CliError::RunFailed {
             details: format!("cargo metadata failed: {error}"),
         })?;
-    let package = &metadata[selected.package_id()];
-    let Some(library) = package
-        .targets
-        .iter()
-        .find(|target| target.kind.contains(&cargo_metadata::TargetKind::Lib))
-    else {
+    image_project_of(&metadata, selected.package_id(), host)
+}
+
+/// [`image_project`] for the package `id` of `metadata`.
+fn image_project_of(
+    metadata: &cargo_metadata::Metadata,
+    id: &cargo_metadata::PackageId,
+    host: &str,
+) -> CliResult<Option<(Project, Plan)>> {
+    let package = &metadata[id];
+    let Some(library) = super::dev_dylib::linkable_library(package) else {
+        ui::warning(
+            "The application has no library to reload as an image (its code is in a binary, or \
+             its library builds only as a `cdylib` or `staticlib`): reloading by process restart",
+        )?;
         return Ok(None);
     };
-    let plan = match Plan::of(&metadata, &package.id) {
+    let plan = match Plan::of(metadata, &package.id) {
         Ok(plan) => plan,
         Err(error) => {
             ui::warning(format!(

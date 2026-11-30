@@ -1,0 +1,421 @@
+//! Perf scenarios of the element tree: what a build costs, counted rather than
+//! timed (ADR-0396 §5).
+//!
+//! The tree is the view layer's own shape with nothing of a catalog in it: a
+//! column of rows, each row a stateful element over one leaf whose render
+//! object a rebuild leaves alone, so a frame's layout and paint stay out of
+//! what a scenario's change costs. A frame is one a [`Tester`] presents for a
+//! window with no agent ([`Tester::mount_unobserved`]), after a pump or a
+//! replacement of its root: what an application runs, without text or a
+//! catalog widget.
+//!
+//! Each `perf_scaling_` scenario makes the same change, frame after frame, on
+//! a tree of 500 rows and on one of 5 000, and holds both windows with
+//! `Baselines::hold_scaling`: equal heap counts, and instructions within 5%
+//! when CI's `perf-gates` job counts them (ADR-0396 §3). A build whose cost
+//! grows with elements it does not touch fails there, though its counts of
+//! elements rebuilt stay put; each scenario asserts those counts equal on both
+//! trees too. The mount scenario holds the cost of replacing a leaf with a
+//! tree of 1 000 rows.
+//!
+//! The counts are held to one file per scenario in
+//! `crates/flui-view/perf/baseline/` as `FLUI_PERF_BASELINE` says; the header
+//! of `flui-widgets`' `perf` target says how CI checks and blesses them.
+//!
+//! A target of its own, not a module of `tests/main.rs`: it installs the
+//! kit's counting global allocator and reads the environment.
+
+// A scenario's `perf::Held` writes a bless when it drops; `let _ =` would
+// drop it before the scenario's assertions run.
+#![deny(let_underscore_drop)]
+
+use std::rc::Rc;
+
+use flui_objects::{RenderFlex, RenderSizedBox};
+use flui_rendering::RenderUpdateImpact;
+use flui_rendering::protocol::BoxProtocol;
+use flui_testing::FrameReport;
+use flui_testing::heap::CountingAllocator;
+use flui_testing::perf::{Baselines, Cost, Held};
+use flui_testing::scenario::{Headless, TestWindow, Tester, Unobserved};
+use flui_testing::widgets::SharedSignal;
+use flui_view::element::ElementKind;
+use flui_view::{
+    BoxedView, BuildContext, BuildContextExt as _, InheritedView, IntoView, LifecycleContext,
+    RenderObjectContext, RenderView, StatefulView, StatelessView, View, ViewExt as _, ViewState,
+};
+
+#[global_allocator]
+static ALLOCATOR: CountingAllocator = CountingAllocator;
+
+/// Every scenario that may hold a file, kept sorted.
+const SCENARIOS: &[&str] = &[
+    "inherited_change_large",
+    "inherited_change_small",
+    "mount_1000_rows",
+    "rebuild_one_large",
+    "rebuild_one_small",
+];
+
+/// This target's baseline files.
+fn baselines() -> Baselines {
+    Baselines::new(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("perf/baseline"),
+        SCENARIOS,
+    )
+}
+
+/// The directory holds a file for each scenario of [`SCENARIOS`] and no other,
+/// and each one parses.
+#[test]
+fn every_baseline_file_is_a_scenario() {
+    baselines().assert_files_are_scenarios();
+}
+
+/// The rows of the small and the large tree of a `perf_scaling_` scenario.
+const SCALING_ROWS: [usize; 2] = [500, 5_000];
+
+/// The changed frames a `perf_scaling_` window holds.
+const SCALING_FRAMES: u32 = 8;
+
+/// The rows of the inherited scenario that depend on the provider above them.
+const DEPENDENTS: usize = 10;
+
+type UnobservedTester = Tester<Headless<Unobserved>>;
+
+/// Stacks its children top to bottom.
+#[derive(Clone)]
+struct Column {
+    children: Vec<BoxedView>,
+}
+
+impl RenderView for Column {
+    type Protocol = BoxProtocol;
+    type RenderObject = RenderFlex;
+
+    fn create_render_object(&self, _ctx: &RenderObjectContext<'_>) -> Self::RenderObject {
+        RenderFlex::column()
+    }
+
+    fn update_render_object(
+        &self,
+        _ctx: &RenderObjectContext<'_>,
+        _render_object: &mut Self::RenderObject,
+    ) -> RenderUpdateImpact {
+        RenderUpdateImpact::NONE
+    }
+
+    fn has_children(&self) -> bool {
+        !self.children.is_empty()
+    }
+
+    fn visit_child_views(&self, visitor: &mut dyn FnMut(&BoxedView)) {
+        self.children.iter().for_each(visitor);
+    }
+}
+
+impl View for Column {
+    fn create_element(self: Rc<Self>) -> ElementKind {
+        ElementKind::render_variable(self)
+    }
+}
+
+/// A box of fixed size and no height, the same whatever built it: a rebuild
+/// of its parent updates it and asks nothing of layout or paint.
+#[derive(Clone)]
+struct Leaf;
+
+impl RenderView for Leaf {
+    type Protocol = BoxProtocol;
+    type RenderObject = RenderSizedBox;
+
+    fn create_render_object(&self, _ctx: &RenderObjectContext<'_>) -> Self::RenderObject {
+        RenderSizedBox::fixed(10.0, 0.0)
+    }
+
+    fn update_render_object(
+        &self,
+        _ctx: &RenderObjectContext<'_>,
+        _render_object: &mut Self::RenderObject,
+    ) -> RenderUpdateImpact {
+        RenderUpdateImpact::NONE
+    }
+}
+
+impl View for Leaf {
+    fn create_element(self: Rc<Self>) -> ElementKind {
+        ElementKind::render_variable(self)
+    }
+}
+
+/// One row: a stateful element over a [`Leaf`]. A row given a signal reads it
+/// in its build, so a write to it rebuilds this row alone.
+#[derive(Clone, StatefulView)]
+struct Row {
+    value: Option<SharedSignal<u32>>,
+}
+
+struct RowState {
+    value: Option<SharedSignal<u32>>,
+}
+
+impl StatefulView for Row {
+    type State = RowState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        RowState {
+            value: self.value.clone(),
+        }
+    }
+}
+
+impl ViewState<Row> for RowState {
+    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+        if let Some(value) = &self.value {
+            value.bind(ctx);
+        }
+    }
+
+    fn build(&self, _view: &Row, ctx: &dyn BuildContext) -> impl IntoView {
+        // The read subscribes this element; the leaf is the same whatever the
+        // value, so a write costs this row's build and the leaf's update.
+        if let Some(value) = &self.value {
+            value.with(ctx, |_| ());
+        }
+        Leaf
+    }
+}
+
+/// A row that depends on the [`Shade`] above it, so a change of the shade
+/// rebuilds it.
+#[derive(Clone, StatelessView)]
+struct Dependent;
+
+impl StatelessView for Dependent {
+    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+        assert!(
+            ctx.depend_on::<Shade, _>(|_| ()).is_some(),
+            "a Shade is above every dependent row"
+        );
+        Leaf
+    }
+}
+
+/// The value a [`Dependent`] row depends on.
+#[derive(Clone)]
+struct Shade {
+    value: u32,
+    child: BoxedView,
+}
+
+impl InheritedView for Shade {
+    type Data = u32;
+
+    fn data(&self) -> &Self::Data {
+        &self.value
+    }
+
+    fn child(&self) -> &BoxedView {
+        &self.child
+    }
+
+    fn update_should_notify(&self, old: &Self) -> bool {
+        self.value != old.value
+    }
+}
+
+impl View for Shade {
+    fn create_element(self: Rc<Self>) -> ElementKind {
+        ElementKind::inherited(self)
+    }
+}
+
+/// Provides a [`Shade`] read from a signal over a child built once: each
+/// rebuild hands the provider the same child view, so the subtree below it
+/// is kept as it is and only the rows that depend on the shade rebuild.
+#[derive(Clone, StatefulView)]
+struct ShadeHost {
+    value: SharedSignal<u32>,
+    child: BoxedView,
+}
+
+struct ShadeHostState {
+    value: SharedSignal<u32>,
+}
+
+impl StatefulView for ShadeHost {
+    type State = ShadeHostState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        ShadeHostState {
+            value: self.value.clone(),
+        }
+    }
+}
+
+impl ViewState<ShadeHost> for ShadeHostState {
+    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+        self.value.bind(ctx);
+    }
+
+    fn build(&self, view: &ShadeHost, ctx: &dyn BuildContext) -> impl IntoView {
+        Shade {
+            value: self.value.get(ctx),
+            child: view.child.clone(),
+        }
+    }
+}
+
+/// A column of `rows` rows; the middle one reads `changed`.
+fn rows(rows: usize, changed: Option<&SharedSignal<u32>>) -> Column {
+    Column {
+        children: (0..rows)
+            .map(|index| {
+                Row {
+                    value: changed.filter(|_| index == rows / 2).cloned(),
+                }
+                .boxed()
+            })
+            .collect::<Vec<BoxedView>>(),
+    }
+}
+
+/// A [`ShadeHost`] column of `rows` rows, [`DEPENDENTS`] of them spread through
+/// it depending on the shade. `rows` is a multiple of [`DEPENDENTS`], as both
+/// of [`SCALING_ROWS`] are, so exactly that many depend.
+fn shaded_rows(rows: usize, shade: &SharedSignal<u32>) -> ShadeHost {
+    assert!(
+        rows.is_multiple_of(DEPENDENTS) && rows > 0,
+        "BUG: {rows} rows hold no whole spacing of {DEPENDENTS} dependents"
+    );
+    let spacing = rows / DEPENDENTS;
+    ShadeHost {
+        value: shade.clone(),
+        child: Column {
+            children: (0..rows)
+                .map(|index| {
+                    if index % spacing == 0 {
+                        Dependent.boxed()
+                    } else {
+                        Row { value: None }.boxed()
+                    }
+                })
+                .collect::<Vec<BoxedView>>(),
+        }
+        .boxed(),
+    }
+}
+
+/// Writes [`SCALING_FRAMES`] values to `signal`, one per frame, after two warm
+/// frames, and returns what the measured frames cost and what the last one
+/// did.
+fn change_cost(t: &mut UnobservedTester, signal: &SharedSignal<u32>) -> (FrameReport, Cost) {
+    for value in 1..=2 {
+        signal.set(value);
+        t.pump();
+    }
+    let cost = t.measure(|t| {
+        for value in 3..3 + SCALING_FRAMES {
+            signal.set(value);
+            t.pump();
+        }
+    });
+    (t.frame().report().clone(), cost)
+}
+
+/// Runs `cost` on the small and the large tree, holds both windows, and
+/// asserts that the last frame did the same work on both.
+fn hold_on_both_sizes(
+    small_name: &str,
+    large_name: &str,
+    cost: impl Fn(usize) -> (FrameReport, Cost),
+) -> ([Held; 2], FrameReport) {
+    let [small_rows, large_rows] = SCALING_ROWS;
+    let (small_work, small) = cost(small_rows);
+    let (large_work, large) = cost(large_rows);
+    let held = baselines().hold_scaling((small_name, &small), (large_name, &large));
+    assert_eq!(
+        small_work, large_work,
+        "the change does the same work over {small_rows} rows as over {large_rows}"
+    );
+    (held, small_work)
+}
+
+/// One row's signal changes: that row rebuilds and updates its leaf, and
+/// nothing else builds, lays out or paints. The same over 500 rows as over
+/// 5 000.
+#[test]
+fn perf_scaling_a_rebuild_of_one_element_costs_the_same_on_any_tree_size() {
+    let (_held, work) = hold_on_both_sizes("rebuild_one_small", "rebuild_one_large", |count| {
+        let changed = SharedSignal::new(0);
+        let mut t = Tester::mount_unobserved(rows(count, Some(&changed)), TestWindow::default());
+        let measured = change_cost(&mut t, &changed);
+        t.finish();
+        measured
+    });
+    assert_eq!(
+        work.build.elements_built, 2,
+        "the changed row and the leaf it updates"
+    );
+    assert_eq!(work.build.builds_run, 2, "each of the two, once");
+    assert_eq!(
+        work.pipeline.nodes_laid_out, 0,
+        "a leaf left alone lays nothing out"
+    );
+    assert_eq!(
+        work.pipeline.nodes_painted, 0,
+        "a leaf left alone paints nothing"
+    );
+}
+
+/// The shade above the rows changes: its host rebuilds, the provider tells the
+/// rows that depend on it, and those rebuild; the rows that do not, and the
+/// column between them, are kept. The same over 500 rows as over 5 000.
+#[test]
+fn perf_scaling_an_inherited_change_rebuilds_only_its_dependents() {
+    let (_held, work) = hold_on_both_sizes(
+        "inherited_change_small",
+        "inherited_change_large",
+        |count| {
+            let shade = SharedSignal::new(0);
+            let mut t = Tester::mount_unobserved(shaded_rows(count, &shade), TestWindow::default());
+            let measured = change_cost(&mut t, &shade);
+            t.finish();
+            measured
+        },
+    );
+    assert_eq!(
+        work.build.elements_built,
+        2 + 2 * DEPENDENTS,
+        "the shade's host, the provider, and each dependent row and its leaf"
+    );
+    assert_eq!(
+        work.build.builds_run,
+        2 + 2 * DEPENDENTS,
+        "each of them, once"
+    );
+    assert_eq!(
+        work.pipeline.nodes_laid_out, 0,
+        "leaves left alone lay nothing out"
+    );
+    assert_eq!(
+        work.pipeline.nodes_painted, 0,
+        "leaves left alone paint nothing"
+    );
+}
+
+/// A leaf replaced by a column of 1 000 rows: every row's element mounts and
+/// builds, and the frame lays out and paints the new tree.
+#[test]
+fn perf_mounting_1000_rows() {
+    let mut t = Tester::mount_unobserved(Leaf, TestWindow::default());
+    let tree = rows(1_000, None);
+    let cost = t.measure(|t| t.replace_root(tree));
+    let work = t.frame().report().clone();
+    let _held = baselines().hold_measured("mount_1000_rows", &work.counters(), &cost);
+    assert_eq!(
+        work.build.elements_built, 2_002,
+        "the root that takes the new view, the column, and each row and its leaf"
+    );
+    t.finish();
+}

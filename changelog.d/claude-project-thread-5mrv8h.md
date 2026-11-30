@@ -124,6 +124,16 @@
   the action `ActionName::ShowContextMenu` (`show_context_menu`), which the app's agent lists on
   a node that offers a context menu, a long press among them, and performs through
   `semantics.act`.
+- `flui_view::testing::Recorder<V>` (`flui-view`, behind `testing`): a stateful view that builds
+  `V` as its only child and records its element's lifecycle calls (`Record`: state created,
+  dependencies changed, view updated, built, deactivated, activated, disposed) into a
+  `Recording` the test keeps, and runs the test's `on_create_state`, `on_dependencies_changed`
+  and `on_build` hooks with each call's context. A test reads a `BuildContext` inside a build
+  through it instead of a hand-written probe view.
+- `FrameRun::paint` and `flui_rendering::testing::FramePaint` (`flui-rendering`, behind
+  `testing`): what a render-object frame painted, `opacities()` (every opacity layer's alpha in
+  pre-order) and `pictures()` (how many picture layers); `flui_layer::testing::inspect::opacity_alphas`
+  and `picture_count`, the walkers it reads through.
 
 ### Changed
 
@@ -198,6 +208,16 @@
   `Driver::run_scenario`).
 - `TestWindow::platform`: name the platform in the window's spec (`WindowSpec::platform`).
 - `LaidOut::element_node_count`: count a window's elements with `Frame::element_count`.
+- `ElementBuildContext` with its builder `ElementBuildContextBuilder` (`flui-view`), the context
+  a test built for a mounted element outside `BuildOwner::build_scope`: it recorded dependencies
+  the production context never records, and through its `tree` and `build_owner` build code held
+  the element tree's and the build owner's shared handles, so it could keep one's guard across a
+  call that takes the other. Read the context inside a build, with
+  `flui_view::testing::Recorder` and its `on_build` hook.
+- `FrameRun::opacity_alpha` and `FrameRun::has_picture_layer`: use `FrameRun::paint` and its
+  `opacities` and `pictures`; `flui_layer::testing::inspect::first_opacity_alpha` and
+  `has_picture_layer` (and their `flui_rendering::testing::inspect` re-exports): use
+  `opacity_alphas` and `picture_count`.
 
 ### Fixed
 

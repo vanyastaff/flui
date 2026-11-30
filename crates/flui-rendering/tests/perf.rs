@@ -2,8 +2,8 @@
 //! [`PipelineOwner`] costs, counted rather than timed (ADR-0396 §5).
 //!
 //! The tree is the pipeline's own shape with nothing of a catalog in it: a
-//! root that stacks rows in tight strips, each row a repaint boundary over
-//! one leaf bar. A frame here is [`PipelineOwner::run_frame`]
+//! root that stacks rows in tight strips, each row a repaint and semantics
+//! boundary over one leaf bar. A frame here is [`PipelineOwner::run_frame`]
 //! applied to a [`SceneHost`], which is what a UI runtime does with a
 //! presentation's frame, without views, text or a window.
 //!
@@ -39,6 +39,7 @@ use flui_rendering::pipeline::{PipelineCounters, PipelineOwner, TextContextHandl
 use flui_rendering::testing::SceneHost;
 use flui_rendering::traits::RenderBox;
 use flui_rendering::{RenderResult, RenderUpdateImpact};
+use flui_semantics::SemanticsConfiguration;
 use flui_testing::heap::CountingAllocator;
 use flui_testing::perf::{Baselines, Cost, Held, measure};
 
@@ -52,6 +53,8 @@ const SCENARIOS: &[&str] = &[
     "layout_change_small",
     "paint_change_large",
     "paint_change_small",
+    "semantics_change_large",
+    "semantics_change_small",
 ];
 
 /// This target's baseline files.
@@ -78,9 +81,10 @@ const SCALING_FRAMES: usize = 8;
 /// The height of one row's strip, in logical pixels.
 const ROW_HEIGHT: f64 = 20.0;
 
-/// The two widths and colors a changed bar alternates between.
+/// The two widths, colors and labels a changed bar alternates between.
 const WIDTHS: [f64; 2] = [100.0, 200.0];
 const COLORS: [Color; 2] = [Color::RED, Color::BLUE];
+const LABELS: [&str; 2] = ["first", "second"];
 
 /// Stacks its children top to bottom, each in a strip as wide as itself and
 /// [`ROW_HEIGHT`] tall: tight constraints, so each child is a relayout
@@ -115,9 +119,9 @@ impl RenderBox for Strips {
     }
 }
 
-/// A row: a repaint boundary that fills its strip and lays its bar out
-/// loosely. Its strip is tight, so the row is the relayout boundary a bar's
-/// change stops at, and the repaint boundary that keeps it from the other rows.
+/// A row: a repaint and semantics boundary that fills its strip and lays its
+/// bar out loosely. Its strip is tight, so the row is the relayout boundary a
+/// bar's change stops at, and its boundaries keep it from the other rows.
 #[derive(Debug)]
 struct Row;
 
@@ -145,13 +149,18 @@ impl RenderBox for Row {
     fn is_repaint_boundary(&self) -> bool {
         true
     }
+
+    fn describe_semantics_configuration(&self, config: &mut SemanticsConfiguration) {
+        config.set_semantics_boundary(true);
+    }
 }
 
-/// A leaf bar: a filled rectangle of its width.
+/// A leaf bar: a filled rectangle of its width, labeled for semantics.
 #[derive(Debug)]
 struct Bar {
     width: f64,
     color: Color,
+    label: &'static str,
 }
 
 impl Default for Bar {
@@ -159,6 +168,7 @@ impl Default for Bar {
         Self {
             width: WIDTHS[0],
             color: COLORS[0],
+            label: LABELS[0],
         }
     }
 }
@@ -187,6 +197,10 @@ impl RenderBox for Bar {
     fn paint(&self, ctx: &mut PaintContext<'_, Leaf>) {
         let bounds = Rect::from_origin_size(Point::ZERO, ctx.size());
         ctx.canvas().draw_rect(bounds, &Paint::fill(self.color));
+    }
+
+    fn describe_semantics_configuration(&self, config: &mut SemanticsConfiguration) {
+        config.set_label(self.label);
     }
 }
 
@@ -234,9 +248,11 @@ impl Rows {
         }
     }
 
-    /// A root of `rows` rows after its first frame.
-    fn settled(rows: usize) -> Self {
+    /// A root of `rows` rows after its first frame, with semantics on when
+    /// `semantics` says.
+    fn settled(rows: usize, semantics: bool) -> Self {
         let mut tree = Self::empty();
+        tree.owner.set_semantics_enabled(semantics);
         tree.insert(rows);
         tree.frame();
         tree
@@ -249,9 +265,9 @@ impl Rows {
         self.scene.shown();
     }
 
-    /// Sets the changed bar's width or color, as `change` says, to the first
-    /// of its two values on an even `frame` and the second on an odd one,
-    /// then runs a frame.
+    /// Sets the changed bar's width, color or label, as `change` says, to the
+    /// first of its two values on an even `frame` and the second on an odd
+    /// one, then runs a frame.
     fn change(&mut self, change: Change, frame: usize) {
         let pick = frame % 2;
         let changed = self
@@ -268,6 +284,10 @@ impl Rows {
                     bar.color = COLORS[pick];
                     RenderUpdateImpact::PAINT
                 }
+                Change::Semantics => {
+                    bar.label = LABELS[pick];
+                    RenderUpdateImpact::SEMANTICS
+                }
             });
         assert!(applied.is_some(), "BUG: the changed bar is live");
         self.frame();
@@ -279,6 +299,7 @@ impl Rows {
 enum Change {
     Layout,
     Paint,
+    Semantics,
 }
 
 /// Every pipeline counter, by its baseline name, which a scenario holds as
@@ -303,7 +324,7 @@ fn work(counters: PipelineCounters) -> [(&'static str, u64); 11] {
 /// `rows` rows, after one warm frame for each alternative, and the
 /// pipeline's work across them.
 fn change_cost(rows: usize, change: Change) -> (PipelineCounters, Cost) {
-    let mut tree = Rows::settled(rows);
+    let mut tree = Rows::settled(rows, matches!(change, Change::Semantics));
     for frame in 0..2 {
         tree.change(change, frame);
     }
@@ -381,6 +402,26 @@ fn perf_scaling_a_repaint_inside_a_boundary_costs_the_same_on_any_tree_size() {
     assert_eq!(
         work.layers_produced, frames,
         "the row's layer alone, per frame"
+    );
+}
+
+/// A bar's label changes: semantics assembles its row's boundary again and
+/// updates the bar's node, nothing is laid out or painted. The same over 500
+/// rows as over 5 000 (the question of the `semantics_assembly` bench's
+/// `one_mark`).
+#[test]
+fn perf_scaling_a_semantics_change_inside_a_boundary_costs_the_same_on_any_tree_size() {
+    let (_held, work) = hold_on_both_sizes(
+        Change::Semantics,
+        "semantics_change_small",
+        "semantics_change_large",
+    );
+    let frames = SCALING_FRAMES as u64;
+    assert_eq!(work.nodes_laid_out, 0, "a label change lays nothing out");
+    assert_eq!(work.nodes_painted, 0, "a label change paints nothing");
+    assert!(
+        work.semantics_nodes_updated >= frames,
+        "each frame updates the changed bar's node: {work:?}"
     );
 }
 

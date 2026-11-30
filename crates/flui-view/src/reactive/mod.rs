@@ -1251,7 +1251,7 @@ impl<T: 'static> SignalWriteExt<T> for Signal<T> {
 }
 
 /// The sink that subscribes one element: minted by `make_build_ctx` for the
-/// element about to build, and by `ElementBuildContext` for its own element.
+/// element about to build.
 /// Private to this crate, so no scope built elsewhere can subscribe an
 /// element.
 #[derive(Clone)]

@@ -20,13 +20,6 @@ impl BuildOwner {
         self.window_handle = Some(handle);
     }
 
-    /// Weak window capability, absent for a bare owner or one without a window.
-    /// Test-support only: the borrowed `LiveBuildContext` reads it off its capabilities.
-    #[cfg(any(test, feature = "testing"))]
-    pub(crate) fn window_handle(&self) -> Option<crate::WindowHandle> {
-        self.window_handle.clone()
-    }
-
     /// Weak presentation lifecycle capability, absent for a bare owner.
     pub fn lifecycle_handle(&self) -> Option<crate::LifecycleHandle> {
         self.lifecycle_handle.clone()

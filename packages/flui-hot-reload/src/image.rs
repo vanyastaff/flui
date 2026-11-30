@@ -71,8 +71,13 @@ impl MappedImage {
                 std::mem::transmute::<*mut std::ffi::c_void, AdoptersFn>(adopters),
             )
         };
-        let code = code_range::code_ranges(entry as usize).ok_or_else(|| LoadError::Unmapped {
-            path: path.to_path_buf(),
+        #[expect(unsafe_code, reason = "reads the ranges of the image `lib` holds open")]
+        // SAFETY: `entry` is in the image `lib` holds open, which stays mapped until `lib` is
+        // forgotten below or dropped on the error path, both after this returns.
+        let code = unsafe { code_range::code_ranges(entry as usize) }.ok_or_else(|| {
+            LoadError::Unmapped {
+                path: path.to_path_buf(),
+            }
         })?;
         #[expect(
             clippy::mem_forget,

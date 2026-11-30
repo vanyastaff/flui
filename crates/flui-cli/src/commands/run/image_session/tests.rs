@@ -295,3 +295,37 @@ fn an_image_against_a_dylib_the_process_did_not_start_with_replaces_it() {
     assert_eq!(tier(&rebuilt), ReloadTier::ProcessRestart);
     assert_ne!(app.pid(), pid);
 }
+
+/// An application whose library names its crate types (`rlib`, `dylib`, or `lib` beside a
+/// `cdylib` for a mobile build) reloads as an image like one that names none; one that builds
+/// only a `cdylib` has no library the images can stand for, and is restarted.
+#[test]
+fn a_library_that_names_its_crate_types_reloads_as_an_image() {
+    let fixture = Fixture::new(None);
+    let manifest = fixture.app().join("Cargo.toml");
+    let original = std::fs::read_to_string(&manifest).expect("the app's manifest");
+    for (crate_types, images) in [
+        (None, true),
+        (Some(r#"["rlib"]"#), true),
+        (Some(r#"["dylib"]"#), true),
+        (Some(r#"["lib", "cdylib"]"#), true),
+        (Some(r#"["cdylib"]"#), false),
+    ] {
+        let declared = crate_types.map_or_else(
+            || original.clone(),
+            |types| {
+                original.replacen(
+                    "[dependencies]",
+                    &format!("[lib]\ncrate-type = {types}\n\n[dependencies]"),
+                    1,
+                )
+            },
+        );
+        std::fs::write(&manifest, declared).expect("declare the crate types");
+        let metadata = fixture.metadata();
+        let host = rust_host_triple(&fixture.app()).expect("the host");
+        let project = super::image_project_of(&metadata, &id(&metadata, "app"), &host)
+            .expect("the project is read");
+        assert_eq!(project.is_some(), images, "crate-type = {crate_types:?}");
+    }
+}
