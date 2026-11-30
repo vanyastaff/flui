@@ -101,7 +101,11 @@ fn implicit_opacity_settles_under_reduce() {
         frame(&mut runtime, &clock, &mut sink, 16);
         assert_eq!(sink.alpha, Some(0.2));
         target.set(0.8);
-        runtime.enter(|runtime| runtime.widgets().perform_reassemble());
+        runtime.enter(|runtime| {
+            runtime
+                .widgets()
+                .perform_reassemble(flui_view::dev_reload::ReassembleImage::Kept);
+        });
         frame(&mut runtime, &clock, &mut sink, 16);
         frame(&mut runtime, &clock, &mut sink, 16);
         frame(&mut runtime, &clock, &mut sink, 400);
@@ -4427,4 +4431,77 @@ fn pointer_stream_and_keyboard_survive_interleaved_resize() {
             owner.shutdown(&effects);
         }
     }
+}
+
+/// A loader's answer that calls no code current and holds no adopter: every element a tree
+/// mounts while its owner keeps this image is behind.
+#[cfg(feature = "hot-reload")]
+struct NothingCurrent;
+
+#[cfg(feature = "hot-reload")]
+impl flui_view::dev_reload::ImageCode for NothingCurrent {
+    fn is_current(&self, _code: flui_view::dev_reload::CodeAddress) -> bool {
+        false
+    }
+
+    fn adopter(&self, _view: &'static str) -> Option<flui_view::dev_reload::Adopter> {
+        None
+    }
+}
+
+#[cfg(feature = "hot-reload")]
+#[derive(Clone, StatelessView)]
+struct LateRoot;
+
+#[cfg(feature = "hot-reload")]
+impl StatelessView for LateRoot {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        flui_widgets::SizedBox::square(20.0)
+    }
+}
+
+/// A presentation installed after a reassemble keeps the image the others keep, so an element
+/// it mounts behind is found as theirs are (ADR-0394 §2).
+#[cfg(feature = "hot-reload")]
+#[test]
+fn a_presentation_installed_after_a_reassemble_keeps_its_image() {
+    use flui_runtime::ui_runtime::RuntimeHostServices;
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    let mut runtime = UiRuntime::try_new(
+        crate::owner_publication::window(),
+        1.0,
+        RuntimeHostServices::new(
+            Arc::new(|| {}),
+            Arc::new(AtomicBool::new(false)),
+            &flui_painting::FontCollection::new(),
+            flui_scheduler::ClockSource::Platform,
+        ),
+    )
+    .expect("runtime");
+    runtime
+        .attach_root_widget(&flui_widgets::SizedBox::square(10.0))
+        .expect("first root");
+    pump_once(&mut runtime);
+    let _ = runtime.enter(|runtime| {
+        runtime.perform_reassemble_entered(flui_view::dev_reload::ReassembleImage::Lent(Rc::new(
+            NothingCurrent,
+        )))
+    });
+    pump_once(&mut runtime);
+    let _ = runtime.enter(UiRuntime::take_adoptions_entered);
+
+    let second = runtime
+        .install_presentation(runtime.assemble_presentation(crate::owner_publication::window()));
+    runtime
+        .attach_root_widget_to(second, &LateRoot)
+        .expect("later presentation root");
+    pump_once(&mut runtime);
+
+    let found = runtime.enter(UiRuntime::take_adoptions_entered);
+    assert!(
+        found.behind().contains(&std::any::type_name::<LateRoot>()),
+        "the later presentation's root is found behind: {:?}",
+        found.behind()
+    );
 }

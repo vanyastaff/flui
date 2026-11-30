@@ -1103,43 +1103,38 @@ impl PresentationState {
         drop(released);
     }
 
-    /// Apply a hot-reload tier to this presentation's own element tree.
-    /// Returns whether a redraw is required.
+    /// Reassemble this presentation's own element and render trees with the code now loaded,
+    /// keeping every `State` (ADR-0393 §1), after adopting into `image` the elements an earlier
+    /// image built (ADR-0394 §2).
     #[cfg(feature = "hot-reload")]
-    pub(crate) fn apply_hot_reload(&self, tier: crate::reload::ReloadTier) -> bool {
-        use crate::reload::ReloadTier;
+    pub(crate) fn reassemble(
+        &self,
+        image: flui_view::dev_reload::ReassembleImage,
+    ) -> flui_view::dev_reload::Adoptions {
+        self.renew_scene();
+        let adoptions = self.widgets.perform_reassemble(image);
+        self.pipeline
+            .with_mut(flui_rendering::pipeline::PipelineOwner::reassemble);
+        tracing::info!(
+            { flui_foundation::diagnostics::PRESENTATION_ID } = self.id.as_u64(),
+            behind = adoptions.behind().len(),
+            "hot reload reassembled element and render trees"
+        );
+        adoptions
+    }
 
-        match tier {
-            ReloadTier::Reassemble => {
-                self.renew_scene();
-                self.widgets.perform_reassemble();
-                self.pipeline
-                    .with_mut(flui_rendering::pipeline::PipelineOwner::reassemble);
-                tracing::info!(
-                    { flui_foundation::diagnostics::PRESENTATION_ID } = self.id.as_u64(),
-                    "hot reload reassembled element and render trees"
-                );
-                true
-            }
-            ReloadTier::Restart => {
-                self.renew_scene();
-                tracing::warn!(
-                    { flui_foundation::diagnostics::PRESENTATION_ID } = self.id.as_u64(),
-                    "HotRestart root remount is not implemented; applying reassemble"
-                );
-                self.widgets.perform_reassemble();
-                self.pipeline
-                    .with_mut(flui_rendering::pipeline::PipelineOwner::reassemble);
-                true
-            }
-            ReloadTier::ProcessRestart => {
-                tracing::debug!(
-                    { flui_foundation::diagnostics::PRESENTATION_ID } = self.id.as_u64(),
-                    "FullRestart is owned by the CLI process supervisor"
-                );
-                false
-            }
-        }
+    /// What this presentation's tree did since its last reassemble with the elements an update or
+    /// a mount found behind (ADR-0394 §2), taken.
+    #[cfg(feature = "hot-reload")]
+    pub(crate) fn take_adoptions(&self) -> flui_view::dev_reload::Adoptions {
+        self.widgets.take_adoptions()
+    }
+
+    /// The view types of this presentation's elements still behind the image its tree keeps
+    /// (ADR-0394 §2).
+    #[cfg(feature = "hot-reload")]
+    pub(crate) fn behind(&self) -> flui_view::dev_reload::Adoptions {
+        self.widgets.behind()
     }
 
     pub(crate) fn interaction_dispatch(&self) -> Option<&InteractionDispatchHandle> {

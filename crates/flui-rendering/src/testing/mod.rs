@@ -19,7 +19,8 @@
 //!    - [`RenderTester::run_layout`] -> [`LayoutRun`] (geometry/offsets,
 //!      no frame);
 //!    - [`RenderTester::run_frame`] -> [`FrameRun`] (full frame: layer
-//!      structure, picture bounds, [`FrameReport`], repeated `pump`).
+//!      structure, picture bounds, what it painted through
+//!      [`FrameRun::paint`], [`FrameReport`], repeated `pump`).
 //! 3. Inspect via the shared [`Probe`] trait (`offset`, `box_geometry`,
 //!    `sliver_geometry`, `hit`, `id`) and, for proxy/leaf query contracts,
 //!    [`BoxQueryRun`] (`min_intrinsic_width`, `dry_layout`, `dry_baseline`, …).
@@ -66,6 +67,7 @@
 //! ```
 
 pub mod assertions;
+mod frame_paint;
 mod harness;
 pub mod inspect;
 pub mod parent_data;
@@ -81,6 +83,7 @@ pub use assertions::{
     assert_descendant_properties, assert_has_committed_geometry, assert_has_committed_size,
     assert_properties,
 };
+pub use frame_paint::FramePaint;
 pub use harness::{
     CompositingRun, FrameRun, LayoutRun, PaintRun, RenderTester, SemanticsRun, edit_render_object,
     update_render_object,

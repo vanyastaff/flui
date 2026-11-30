@@ -1,4 +1,4 @@
-use crate::app::hot_reload::{ScenePlugin, WorkerReload};
+use crate::app::hot_reload::{RuntimeReload, ScenePlugin, WorkerReload};
 use flui_foundation::panic::FirstPanic;
 use flui_native::HostWindow;
 use flui_platform::PlatformWindow;
@@ -24,7 +24,7 @@ use super::window_routes::WindowRoutes;
 use crate::app::AppConfig;
 
 pub(super) struct RenderedMain {
-    pub(super) window: Rc<dyn PlatformWindow>,
+    pub(super) window: Rc<dyn HostWindow>,
     pub(super) address: flui_foundation::PresentationAddress,
     pub(super) installation: super::installed_host::Installation,
 }
@@ -67,6 +67,18 @@ impl OpeningWindow {
     pub(super) fn new(config: &AppConfig) -> Self {
         Self {
             routes: WindowRoutes::new(),
+            remembered: RememberedPlacement::recall(config),
+        }
+    }
+
+    /// What a window that is already open carries into the installation of
+    /// a new application (ADR-0393 §4): the routes it was opened with, which
+    /// the native window keeps calling, and its placement, recorded from now
+    /// on under `config`'s name. The window does not move: what its read
+    /// finds is not restored.
+    pub(super) fn kept(routes: Rc<WindowRoutes>, config: &AppConfig) -> Self {
+        Self {
+            routes,
             remembered: RememberedPlacement::recall(config),
         }
     }
@@ -116,7 +128,7 @@ impl OpeningWindow {
 
     /// The native window exists: the routes it was opened with are found by
     /// its id from now on.
-    pub(super) fn adopt(&self, window: flui_platform::WindowId) {
+    pub(super) fn adopt(&self, window: &Rc<dyn HostWindow>) {
         self.routes.adopt(window);
     }
 
@@ -130,14 +142,14 @@ impl OpeningWindow {
     }
 }
 
-/// Install `root` in `host`, the window `opening` opened, as the run's main
+/// Install `root` in `host_window`, the window `opening` opened, as the run's main
 /// window or another (`is_main_window`: whether its runtime takes the opened URL for the
 /// application).
 pub(super) fn install_desktop_window<V>(
     root: V,
     config: &AppConfig,
     worker_reload: WorkerReload,
-    host: Rc<dyn HostWindow>,
+    host_window: Rc<dyn HostWindow>,
     host_lifecycle: AppLifecycleState,
     opening: OpeningWindow,
     is_main_window: bool,
@@ -145,8 +157,8 @@ pub(super) fn install_desktop_window<V>(
 where
     V: View + Clone + 'static,
 {
-    let presentation_window =
-        super::presentation_window(host).with_pointer_resampling(config.pointer_resampling);
+    let presentation_window = super::presentation_window(Rc::clone(&host_window))
+        .with_pointer_resampling(config.pointer_resampling);
     let window = Rc::clone(presentation_window.window());
     let mut rollback = InstallRollback {
         window: Rc::clone(&window),
@@ -211,12 +223,13 @@ where
             source: Arc::new(e),
         });
     }
-    worker_reload.register_ui_runtime(&ui_runtime);
+    let worker_reload = worker_reload.register_ui_runtime(&ui_runtime);
     // The application's request to rebuild a given-up GPU device
     // (`AppHandle::retry_render_device`, ADR-0267) asks this window for a
     // frame, which acts on it.
     let device_retry = APP_RUNTIME.with(|slot| {
         slot.borrow()
+            .application
             .main_ingress
             .as_ref()
             .map(|ingress| ingress.device_retry().watch(&ui_runtime.wake_handle()))
@@ -433,7 +446,7 @@ where
     let installation = installation.submit();
     rollback.committed = true;
     Ok(RenderedMain {
-        window,
+        window: host_window,
         address: owner_dispatch.address,
         installation,
     })
@@ -442,7 +455,7 @@ where
 pub(super) struct DesktopFrameDriver {
     pub(super) deadlines: Rc<DesktopWakeDeadlines>,
     pub(super) raster: RasterSlot,
-    pub(super) worker_reload: WorkerReload,
+    pub(super) worker_reload: RuntimeReload,
     /// The same hook's scene plugin, which may draw this window's frame in
     /// place of the widget tree (ADR-0391).
     pub(super) scene_plugin: ScenePlugin,
@@ -559,7 +572,15 @@ impl DesktopFrameDriver {
         // there neither drops the settlements' first one nor skips the
         // wake's frame.
         let _paced = caught.contain(|| self.after_settled(settled, web_time::Instant::now()));
-        let _ran = caught.contain(|| self.turn(ui_runtime, presentation));
+        let deferred = caught.contain(|| self.turn(ui_runtime, presentation));
+        // The outcome of a reassemble this turn ran names what its frame left behind (ADR-0394
+        // §2): a turn whose gate deferred the frame leaves it for the turn that draws, and one
+        // that panicked reports it now.
+        if deferred != Some(true) {
+            let worker_reload = &self.worker_reload;
+            let _reported = caught
+                .contain(|| ui_runtime.enter(|ui_runtime| worker_reload.report_owed(ui_runtime)));
+        }
         caught.resume();
     }
 
@@ -578,12 +599,13 @@ impl DesktopFrameDriver {
     }
 
     /// The wake past its settlements: the gate, then the frame and its
-    /// pacing.
+    /// pacing. Answers whether the widget tree's frame is still to come: the gate deferred it
+    /// though the window draws.
     fn turn(
         &mut self,
         ui_runtime: &mut crate::app::ui_runtime::UiRuntime,
         presentation: flui_foundation::PresentationId,
-    ) {
+    ) -> bool {
         // The application's request to rebuild a given-up device: it takes
         // the device out of the runtime's abandoned state, which the frame's
         // slot reads as the request (`RasterSlot::pump`).
@@ -673,7 +695,7 @@ impl DesktopFrameDriver {
             let _paced = caught.contain(|| self.after_presented(web_time::Instant::now()));
             let _served = caught.contain(|| owned.finish(ui_runtime, &self.raster));
             caught.resume();
-            return;
+            return false;
         }
 
         // A window whose frames are off cannot be seen: its slot is not
@@ -686,7 +708,7 @@ impl DesktopFrameDriver {
                 // What the wake's settlements left of a GPU panic of a frame
                 // the raster thread finished is reported though no frame runs.
                 self.raster.report_frame_panic(ui_runtime);
-                return;
+                return true;
             }
             WakeAction::PumpBackground => {
                 // Frames disabled (Hidden/Paused/Detached): service owner
@@ -696,7 +718,7 @@ impl DesktopFrameDriver {
                 ui_runtime.pump_background();
                 // A hidden window reports what its earlier frames left.
                 self.raster.report_frame_panic(ui_runtime);
-                return;
+                return false;
             }
             WakeAction::Render => {}
         }
@@ -748,5 +770,6 @@ impl DesktopFrameDriver {
                 }
             }
         }
+        false
     }
 }

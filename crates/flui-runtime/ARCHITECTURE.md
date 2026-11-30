@@ -184,8 +184,8 @@ host.
   host type (the frame sink, the platform window) crosses as a trait this
   crate defines or one from `flui-platform`; a window's accessibility
   bridge is `flui_semantics::platform::PlatformAccessibility` (ADR-0082 §2,
-  amended), and the development reload tier is this crate's own
-  `reload::ReloadTier`, which the host translates from its hot-reload driver.
+  amended), and a development reload reaches a UI runtime as a reassemble
+  (`UiCommandSender::request_reassemble`), which the host applies per ADR-0393 §3.
 - **Every host runs one set of owner-turn steps.** The close, quit and
   session-end steps (`owner_turn`) and the built-in tier of an application's
   registry (`capability::BuiltIns`) live here, so `flui-app`'s runners and
@@ -1128,11 +1128,21 @@ Pinned by
 
 **Injected input.** `input.inject` and `input.release` reach the owner through an input lease
 (`AgentWindow::input_lease`; the call carries its `LeaseId`) and are refused `invalid_argument`
-without one (ADR-0288 §9). `agent_input.rs` plans the sequence once with
-`flui_protocol::input::plan`, the one planner the driver's OS lane plays too, whose bounds and
-refusals are the protocol's, and lowers the plan into the events this window takes (`lower`, which
-refuses the whole sequence, adding only what the window cannot deliver: a key that is no W3C name
-nor text, a composition caret outside its text, a trackpad gesture); it queues the lowered script
+without one (ADR-0288 §9). The sequence is planned once with `flui_protocol::input::plan`, the
+one planner the driver's OS lane plays too, whose bounds and refusals are the protocol's, and
+lowered by `input_lowering` into the events a window takes (`input_lowering::lower`, which refuses
+the whole sequence, adding only what the window cannot deliver: a key that is no W3C name nor
+text, a composition caret outside its text, a trackpad gesture). The same module holds the held
+input that steps each lowered input into the `PlatformInput` a platform would deliver
+(`Held::step`), and its one other player: `input_lowering::host_input` plays a sequence whole,
+from a fresh held state, into `HostInput` rows (each input at its tick's start plus its offset,
+a `Frame` at each tick's end, the agent's pointer ids and device), and refuses a sequence that
+ends holding a pointer or a key (`LoweringError::LeftHeld`), since only a lease keeps held input
+between sequences (for the same reason a pointer that goes down before a move of its own in the
+sequence is refused, where the lease would press it where an earlier sequence left it);
+`flui-testing`'s tester with no agent plays those rows. `agent_input.rs`
+keeps what only a lease does with held input (its release, the mark an act takes as it starts,
+the let-go of what the act pressed since) and the queue; it queues the lowered script
 on the presentation (`agent_input`, at most 64 jobs holding at most twice the plan's
 `MAX_INPUTS` planned inputs together, then `InputQueueFull`, `busy`). The frame that plays a
 job is asked for before the job is queued: the wake reaches the platform, user code, and one that
@@ -1154,7 +1164,8 @@ through the lease is answered `LeaseReleased` (`gone`). The last tick parks the 
 reading (`ReadingOwed`), so it is answered once a frame has passed since that input, with
 `observed`, the window's journal entries its ticks made. A failure part of the way answers
 `InputPartial`, the failure's code with a `partial` effect counting ticks. A window that closes
-answers its queued input `gone`. Pinned by `tests/contracts/agent_input.rs` and `agent_service.rs`.
+answers its queued input `gone`. Pinned by `tests/contracts/agent_input.rs`, `agent_service.rs` and
+`input_lowering.rs`.
 
 **Gestures.** The agent answers every `element.*` gesture on the synthetic and semantic paths
 (ADR-0400 §2; `agent_gesture.rs`, `agent_scroll.rs` for `scroll_until`), and refuses the `os`
@@ -1369,7 +1380,12 @@ presentation admits 64 live subscriptions and refuses the next with `TooManySubs
 (`busy`, retry `soon`); a subscription with no filter is `invalid_argument`. Only events after
 the registration are delivered, never a replay. `input` comes from the input journal (above);
 `announcement` is accepted as a filter and not emitted yet (it comes from the announcement fan-out);
-`frame.time_us` is not filled yet. Pinned by `src/ui_runtime/tests/agent_events.rs`.
+`frame.time_us` is not filled yet. Pinned by `src/ui_runtime/tests/agent_events.rs`. `reload` is
+no window's: a window's subscriber never selects it, and the agent service streams it from one
+bounded log of the application's events, which `Service::code_reloaded` feeds and each
+subscription that selects `reload` naming no window reads from where it subscribed, with a
+`gap { missed }` for what the log let go before it read it (`src/agent/process_events.rs`;
+`tests/contracts/agent_service.rs`).
 
 **Inspect.** `inspect.widgets` and `inspect.render` answer at the owner with the typed
 snapshot a tree describes itself with (`flui_foundation::inspect`): `inspect_elements` for
@@ -1475,7 +1491,8 @@ loop; the conversation over it is `agent::Service`'s (ADR-0288), which `flui-app
 an event loop owns it (ADR-0288 §7): `DevAgentHost::attach` attaches the hooks the loop took when
 it starts (a hook whose `attach` answers that it does not serve, or panics, is dropped and never
 detached), each window with content is handed to every hook in order, and dropping the host
-detaches each hook, then drops it. The host is `!Send + !Sync` and a plain value: every call that
+detaches each hook, then drops it; each outcome of the loop's reload hook is handed to every hook
+the same way (`code_reloaded`). The host is `!Send + !Sync` and a plain value: every call that
 runs a hook takes `&mut self`, so a hook cannot reach the host, nothing re-enters it, and no lock
 is held while a hook runs. A panic drops that hook alone (its `Drop` contained too, its payload
 discarded under containment) and the others keep being served; the host's own drop, unwinding or
@@ -1515,7 +1532,8 @@ that installed no side fails them.
 ### The agent's conversation is one service, and it does no I/O
 
 **Rule.** `agent::Service` serves the windows a development-agent hook is handed (the hook calls
-`Service::window_opened`) to every conversation it accepts: the token, `Limits`, the app's
+`Service::window_opened`), and the application's events it is told (`Service::code_reloaded`), to
+every conversation it accepts: the token, `Limits`, the app's
 introduction and the driver's seat are the service's, and a `Session` is one conversation. A
 session never reads, writes, sleeps, spawns or reads a clock. A transport hands it what it read
 (`receive`, `peer_closed`) with the current instant, writes what `transmit` gives, and calls

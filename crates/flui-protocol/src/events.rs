@@ -6,6 +6,7 @@
 
 use crate::input::JournalEntry;
 use crate::record::{RecordEvent, RecordNativeEvent};
+use crate::reload::{CodeVersion, ProcessOutcome};
 use crate::tree::{TreeRevision, WindowId};
 
 vocabulary! {
@@ -33,6 +34,10 @@ vocabulary! {
         /// One line of a recording, of its input or native layer. Sent unasked to the connection that started it
         /// (`record.start`): a subscription that selects it selects nothing.
         Record => "record",
+        /// The process applied a version of the code, or failed to (ADR-0393 §5). The
+        /// application's, not a window's: a filter that names a window selects none, and a
+        /// wait, which watches one window, never sees one.
+        Reload => "reload",
     }
 }
 
@@ -225,6 +230,8 @@ pub enum Event {
     Record(Box<RecordEvent>),
     /// A line of a recording's native stream, boxed as a row is.
     RecordNative(Box<RecordNativeEvent>),
+    /// The process applied a version of the code, or failed to.
+    Reload(ReloadEvent),
 }
 
 impl Event {
@@ -239,7 +246,31 @@ impl Event {
             Self::Announcement(_) => EventKind::Announcement,
             Self::Gap(_) => EventKind::Gap,
             Self::Record(_) | Self::RecordNative(_) => EventKind::Record,
+            Self::Reload(_) => EventKind::Reload,
         }
+    }
+}
+
+/// `reload`: what the process did with a version of the code (ADR-0393 §5). It names no
+/// window: the outcome is the application's.
+///
+/// `{"version": {"layout": 1, "revision": 2}, "outcome": {"kind": "reassembled"}}`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[non_exhaustive]
+pub struct ReloadEvent {
+    /// The version the outcome is for.
+    pub version: CodeVersion,
+    /// What the process did with it.
+    pub outcome: ProcessOutcome,
+}
+
+impl ReloadEvent {
+    /// The process came to `outcome` with `version`.
+    #[must_use]
+    pub const fn new(version: CodeVersion, outcome: ProcessOutcome) -> Self {
+        Self { version, outcome }
     }
 }
 

@@ -36,10 +36,10 @@ use flui_protocol::method::{
 };
 use flui_protocol::{
     act::Effect, act::EffectKind, envelope::RequestId, error::ErrorCode, error::ErrorObject,
-    error::HandleKind, error::Retry, events::Event, events::EventFilter, events::Subscription,
-    method::METHODS, method::MethodRow, method::ServedBy, record::RecordEvent,
-    record::RecordParams, record::RecordSummary, record::Recording, session::ClientRole,
-    session::WindowList, tree::WindowId,
+    error::HandleKind, error::Retry, events::Event, events::EventFilter, events::EventKind,
+    events::Subscription, method::METHODS, method::MethodRow, method::ServedBy,
+    record::RecordEvent, record::RecordParams, record::RecordSummary, record::Recording,
+    session::ClientRole, session::WindowList, tree::WindowId,
 };
 use flui_protocol::{native_recording, record::RecordNativeEvent, record::RecordRow};
 use flui_view::dev_agent::{AgentAnswer, AgentEvents, AgentRecording, AgentWindow, InputLease};
@@ -48,6 +48,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use web_time::Instant;
 
+use super::process_events::{Cursor, ProcessEvents};
 use super::registry::{Lookup, Registry};
 use super::service::Shared;
 
@@ -425,8 +426,17 @@ fn only_window(registry: &Registry) -> Result<AgentWindow, ErrorObject> {
     }
 }
 
-/// Start `events.subscribe`: ask a stream of every open window.
+/// Start `events.subscribe`: ask a stream of every open window, when a filter selects a window's
+/// events, and read the application's events from now on, when one selects them.
 fn subscribe(shared: &Shared, subscriptions: &Subscriptions, filters: Vec<EventFilter>) -> Work {
+    // Refused here, not by the windows: a subscription that asks no window would otherwise
+    // stand with nothing to stream.
+    if filters.is_empty() {
+        return Work::Done(Some(Err(ErrorObject::new(
+            ErrorCode::InvalidArgument,
+            "a subscription names at least one event",
+        ))));
+    }
     if subscriptions.live.len() >= shared.limits.subscriptions {
         return Work::Done(Some(Err(ErrorObject::new(
             ErrorCode::Busy,
@@ -436,9 +446,15 @@ fn subscribe(shared: &Shared, subscriptions: &Subscriptions, filters: Vec<EventF
             ),
         ))));
     }
+    let process = selects_process(&filters).then(|| shared.process_events.cursor());
     let mut asked = Vec::new();
     let mut reached = BTreeSet::new();
-    for id in shared.registry.list() {
+    let windows = if selects_windows(&filters) {
+        shared.registry.list()
+    } else {
+        Vec::new()
+    };
+    for id in windows {
         reached.insert(id);
         let Lookup::Open(window) = shared.registry.lookup(id) else {
             continue;
@@ -455,7 +471,23 @@ fn subscribe(shared: &Shared, subscriptions: &Subscriptions, filters: Vec<EventF
         asked,
         streams: Vec::new(),
         reached,
+        process,
     })
+}
+
+/// Whether `filters` select an event of the application, which no window streams: a `reload`
+/// filter that names no window.
+fn selects_process(filters: &[EventFilter]) -> bool {
+    filters
+        .iter()
+        .any(|filter| filter.kind == EventKind::Reload && filter.window.is_none())
+}
+
+/// Whether `filters` select an event a window streams: any filter but a `reload` one.
+fn selects_windows(filters: &[EventFilter]) -> bool {
+    filters
+        .iter()
+        .any(|filter| filter.kind != EventKind::Reload)
 }
 
 /// A subscription waiting for a stream of each window it asked.
@@ -464,6 +496,8 @@ struct Subscribing {
     asked: Vec<AgentAnswer<AgentEvents>>,
     streams: Vec<AgentEvents>,
     reached: BTreeSet<WindowId>,
+    /// Where it reads the application's events, taken when the request started.
+    process: Option<Cursor>,
 }
 
 impl Subscribing {
@@ -494,6 +528,7 @@ impl Subscribing {
             streams: std::mem::take(&mut self.streams),
             asked: Vec::new(),
             reached: std::mem::take(&mut self.reached),
+            process: self.process.take(),
         });
         Some(encode::<EventsSubscribe>(Subscription::new(number)))
     }
@@ -518,8 +553,8 @@ pub(super) struct Subscriptions {
     live: BTreeMap<u64, Subscribed>,
 }
 
-/// One subscription: its filters, and a stream per window it reaches, windows opened after it
-/// was made included.
+/// One subscription: its filters, a stream per window it reaches, windows opened after it was
+/// made included, and its place in the application's events when it selects them.
 struct Subscribed {
     filters: Vec<EventFilter>,
     streams: Vec<AgentEvents>,
@@ -527,6 +562,8 @@ struct Subscribed {
     asked: Vec<(WindowId, AgentAnswer<AgentEvents>)>,
     /// Every window a stream was asked of, or that has none to give.
     reached: BTreeSet<WindowId>,
+    /// Where it reads the application's events; `None` when it selects none.
+    process: Option<Cursor>,
 }
 
 impl Subscriptions {
@@ -548,12 +585,19 @@ impl Subscriptions {
         }
     }
 
-    /// Up to `room` events the streams hold now, taken in turn from each stream and oldest
-    /// first per stream; a stream whose window closed is let go once it is read out. Each
-    /// subscription first asks a stream of every window opened since it was made, and takes the
-    /// streams asked earlier that the owners answered. `waker` is registered with every stream
-    /// and answer still waited on.
-    pub(super) fn drain(&mut self, registry: &Registry, room: usize, waker: &Waker) -> Drained {
+    /// Up to `room` events the streams and the application's log hold now, taken in turn from
+    /// each stream and each subscription's place in the log, oldest first per stream and in the
+    /// log; a stream whose window closed is let go once it is read out. Each subscription first
+    /// asks a stream of every window opened since it was made, and takes the streams asked
+    /// earlier that the owners answered. `waker` is registered with every stream and answer
+    /// still waited on; the log wakes the conversation itself.
+    pub(super) fn drain(
+        &mut self,
+        registry: &Registry,
+        process_events: &ProcessEvents,
+        room: usize,
+        waker: &Waker,
+    ) -> Drained {
         let mut drained = Drained {
             events: Vec::new(),
             refused: Vec::new(),
@@ -572,24 +616,31 @@ impl Subscriptions {
             }
         }
         let mut taken = true;
-        while taken {
+        'drain: while taken {
             taken = false;
-            for stream in self
-                .live
-                .values_mut()
-                .flat_map(|subscribed| subscribed.streams.iter_mut())
-            {
-                if drained.events.len() >= room {
-                    drained.held = true;
-                    break;
+            for subscribed in self.live.values_mut() {
+                for stream in &mut subscribed.streams {
+                    if drained.events.len() >= room {
+                        drained.held = true;
+                        break 'drain;
+                    }
+                    if let Some(event) = stream.try_next() {
+                        drained.events.push(event);
+                        taken = true;
+                    }
                 }
-                if let Some(event) = stream.try_next() {
-                    drained.events.push(event);
-                    taken = true;
+                if let Some(cursor) = &mut subscribed.process {
+                    if drained.events.len() >= room {
+                        // Held only for an event that waits, so a full connection does not keep
+                        // polling for a log it has read out.
+                        drained.held |= process_events.pending(*cursor);
+                        break 'drain;
+                    }
+                    if let Some(event) = process_events.next(cursor) {
+                        drained.events.push(event);
+                        taken = true;
+                    }
                 }
-            }
-            if drained.held {
-                break;
             }
         }
         for subscribed in self.live.values_mut() {
@@ -610,6 +661,12 @@ impl Subscribed {
         drained: &mut Drained,
         waker: &Waker,
     ) {
+        // A subscription that selects only the application's events asks no window.
+        let windows = if selects_windows(&self.filters) {
+            windows
+        } else {
+            &[]
+        };
         for &id in windows {
             if self.reached.contains(&id) {
                 continue;

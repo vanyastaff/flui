@@ -224,7 +224,8 @@ fn host_plan(
     worker_lib: &str,
     source: &DependencySource,
 ) -> ProjectPlan {
-    let facade_dep = source.dependency(FrameworkPackage::Facade, &[]);
+    let facade_dep = source.dependency(FrameworkPackage::Facade, super::APPLICATION_FEATURES);
+    let features_comment = super::APPLICATION_FEATURES_COMMENT;
     let reload_dep = source.dependency(FrameworkPackage::HotReload, &["app-plugin"]);
     let types_dep = member_dep(types_package);
     let worker_dep = optional_member_dep(worker_package);
@@ -253,7 +254,7 @@ linked = ["dep:{worker_package}"]
 {RELOAD_FEATURE} = ["flui-hot-reload/host-hook"]
 
 [dependencies]
-flui = {facade_dep}
+{features_comment}flui = {facade_dep}
 flui-hot-reload = {reload_dep}
 {types_package} = {types_dep}
 {worker_package} = {worker_dep}
@@ -516,7 +517,7 @@ hot_reload_worker!(init_counter_worker, fingerprint: TYPE_FINGERPRINT);
 mod tests {
     use std::sync::{Arc, atomic::AtomicI32};
 
-    use flui::testing::{Tester, find};
+    use flui::testing::scenario::{Tester, find, matcher::exists};
     use __TYPES_CRATE__::{CounterApp, CounterBuild};
 
     use super::{INCREMENT_LABEL, build_counter_ui};
@@ -531,7 +532,7 @@ mod tests {
             build: CounterBuild::Linked(build_counter_ui),
         });
         t.tap(&find::text(INCREMENT_LABEL));
-        t.expect(find::text("Count: 1")).to_exist();
+        t.expect(&find::text("Count: 1"), exists());
     }
 }
 "#;
@@ -603,7 +604,8 @@ fn counter_build(config: AppConfig) -> (CounterBuild, AppConfig) {
 
 /// Default worker dylib path, used when `FLUI_WORKER_PLUGIN` is unset (a bare
 /// `cargo run -p __HOST_PACKAGE__ --no-default-features --features reload`
-/// without `flui run`).
+/// without `flui run`, which loads that worker at start and, with no manifest
+/// naming its version, reassembles none of its rebuilds).
 #[cfg(feature = "reload")]
 fn default_worker_path() -> std::path::PathBuf {
     let profile = std::env::var("PROFILE").unwrap_or_else(|_| "debug".into());

@@ -20,7 +20,7 @@
 //!
 //! iOS drives the application's development reload hook the way desktop
 //! does: the loop attaches it once, and `bootstrap_ios` polls it at every
-//! frame boundary and reassembles the UI runtime on a patch. A worker hook's
+//! frame boundary and reassembles the UI runtime to each version it reports. A worker hook's
 //! `dlopen` is usable in the Simulator (and for a dev-signed build), while a
 //! production App Store build installs no hook and the whole capability is
 //! inert. See [`super::hot_reload`] for the seam and `docs/hot-reload.md` for
@@ -43,7 +43,7 @@ use super::owner_dispatch::{
     teardown_platform_ui_runtime,
 };
 use super::raster_host::RasterSlot;
-use crate::app::hot_reload::{ScenePlugin, WorkerReload};
+use crate::app::hot_reload::{RuntimeReload, ScenePlugin, WorkerReload};
 use crate::app::{AppConfig, LaunchError};
 
 use super::session_controller::{SessionController, contain};
@@ -233,7 +233,7 @@ where
         } = &event
             && let Some(routes) = adopting.borrow_mut().remove(session)
         {
-            routes.adopt(window.id());
+            routes.adopt(window);
         }
         if let IOSSceneEvent::Discarded { session } = &event {
             adopting.borrow_mut().remove(session);
@@ -371,7 +371,7 @@ where
         tracing::error!("Root widget attach failed: {:?}", e);
         return Err(anyhow::anyhow!(e).context("Root widget attach failed"));
     }
-    worker_reload.register_ui_runtime(&ui_runtime);
+    let worker_reload = worker_reload.register_ui_runtime(&ui_runtime);
     // Vended while the ui_runtime is still ours, handed over once the install
     // commits: a failed install drops it with the ui_runtime.
     let agent_window = super::dev_agents::vend(&ui_runtime, ui_runtime.presentation_id());
@@ -475,7 +475,7 @@ where
 
 pub(super) struct IosFrameDriver {
     raster: RasterSlot,
-    worker_reload: WorkerReload,
+    worker_reload: RuntimeReload,
     /// The same hook's scene plugin, which may draw this scene's frame in
     /// place of the widget tree (ADR-0391).
     scene_plugin: ScenePlugin,
@@ -501,6 +501,27 @@ impl IosFrameDriver {
         ui_runtime: &mut crate::app::ui_runtime::UiRuntime,
         presentation: flui_foundation::PresentationId,
     ) {
+        // A panic of the turn is contained, so the outcome it owes is reported before it resumes.
+        let mut caught = flui_foundation::panic::FirstPanic::new();
+        let deferred = caught.contain(|| self.turn(ui_runtime, presentation));
+        // The outcome of a reassemble the turn ran names what its frame left behind (ADR-0394
+        // §2): a turn whose gate deferred the frame leaves it for the turn that draws, and one
+        // that panicked reports it now.
+        if deferred != Some(true) {
+            let worker_reload = &self.worker_reload;
+            let _reported = caught
+                .contain(|| ui_runtime.enter(|ui_runtime| worker_reload.report_owed(ui_runtime)));
+        }
+        caught.resume();
+    }
+
+    /// The wake: the gate, then the frame. Answers whether the widget tree's frame is still to
+    /// come: the gate deferred it.
+    fn turn(
+        &mut self,
+        ui_runtime: &mut crate::app::ui_runtime::UiRuntime,
+        presentation: flui_foundation::PresentationId,
+    ) -> bool {
         let worker_reload_frame = &self.worker_reload;
         let scene_plugin = &self.scene_plugin;
         let raster = &self.raster;
@@ -555,7 +576,7 @@ impl IosFrameDriver {
         // place of the widget frame.
         if let Some(owned) = plugin_frame {
             owned.finish(ui_runtime, &self.raster);
-            return;
+            return false;
         }
 
         // A presentation whose frames are off cannot be seen: its slot is not
@@ -564,7 +585,7 @@ impl IosFrameDriver {
             self.raster.show(action == WakeAction::Render);
         }
         match action {
-            WakeAction::Skip => return,
+            WakeAction::Skip => return true,
             WakeAction::PumpBackground => {
                 // Frames disabled: service owner commands, async tasks, and
                 // input deadlines. A task that asks for another wake is paced
@@ -573,12 +594,13 @@ impl IosFrameDriver {
                 ui_runtime.pump_background();
                 // A backgrounded scene reports what its earlier frames left.
                 self.raster.report_frame_panic(ui_runtime);
-                return;
+                return false;
             }
             WakeAction::Render => {}
         }
 
         // The frame, through the scene's slot (`RasterSlot::pump`).
         let _presented = self.raster.pump(ui_runtime, now, display_color);
+        false
     }
 }

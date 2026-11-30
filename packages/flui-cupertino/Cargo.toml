@@ -26,15 +26,18 @@ tracing = { workspace = true }
 # framework through `flui_sdk::` like any package, and these crates only for
 # what the SDK does not carry.
 [dev-dependencies]
-# `flui_animation::__runtime::VsyncDriver` ticks a registry the test owns; the
-# SDK surface does not re-export that runtime seam.
-flui-animation = { workspace = true }
 flui-painting = { workspace = true }
-# The headless harness `tests/common/mod.rs` re-exports
-# (`flui_testing::widgets`), and `a11y::Role`, which the button semantics tests
-# assert against; a dev edge only, so the normal build never links the test
-# driver.
+# The scenario tester (`flui_testing::scenario`), the kits the tests and the `perf` target
+# read beside it (fixtures, frame costs, heap counts, baselines), and the signal probe
+# `tests/common/mod.rs` re-exports (`flui_testing::widgets::SignalProbe`); a dev edge only, so
+# the normal build never links the test driver.
 flui-testing = { workspace = true }
+# The render object types a test reads a frame through (`Tester::frame`, `Frame::only::<R>`,
+# `Frame::read::<R, T>`), and the agent protocol's vocabulary its finders, gestures and calls
+# name (`Role`, `ActionSequence`, `LogicalPoint`, `SemanticsAct`), which
+# `flui_testing::scenario` takes without re-exporting.
+flui-objects = { workspace = true }
+flui-protocol = { workspace = true }
 
 [lints]
 workspace = true

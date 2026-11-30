@@ -5,7 +5,7 @@
 use std::collections::VecDeque;
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::{Duration, Instant};
 
 use flui_protocol::endpoint::PolledStream;
@@ -210,6 +210,9 @@ struct Page {
     /// Set: a broken connection reports a line past what the relay keeps for a client as a line
     /// sent on it throws.
     flood_on_refusal: bool,
+    /// Set: a line sent on a broken connection throws only once the test sends on this channel
+    /// (or drops its end), holding the relay inside the turn of the refusal.
+    refusal_held: Option<mpsc::Receiver<()>>,
     /// How many lines sent on a broken connection threw.
     refusals: usize,
     /// Connections a line sent on goes unanswered in time.
@@ -297,6 +300,11 @@ impl BrowserLink for Tab {
             if page.reload_on_refusal {
                 page.events.push_back(LinkEvent::Navigated);
             }
+            if let Some(held) = page.refusal_held.take() {
+                drop(page);
+                // An error is the test's end dropped: the test is over or failed.
+                let _ = held.recv();
+            }
             return Err(LinkError::Threw("the connection is closed".into()));
         }
         if let Some(at) = page.end_on_send.iter().position(|id| *id == remote.0) {
@@ -381,14 +389,33 @@ impl Client {
     }
 
     fn send(&mut self, line: &str) {
+        self.write_line(line).expect("the relay reads");
+    }
+
+    /// [`send`](Self::send) for a client the relay may close before it reads the line, as it does
+    /// one whose page connection timed out: a line refused because the connection is already
+    /// closed is not written, and the caller reads the close.
+    fn send_unless_closed(&mut self, line: &str) {
+        match self.write_line(line) {
+            Ok(()) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
+                ) => {}
+            Err(error) => panic!("the relay reads: {error}"),
+        }
+    }
+
+    fn write_line(&mut self, line: &str) -> std::io::Result<()> {
         let line = format!("{line}\n");
         let mut written = 0;
         while written < line.len() {
             written += until_ready(WAIT, "room for the line", || {
                 (&self.stream).write(&line.as_bytes()[written..])
-            })
-            .expect("the relay reads");
+            })?;
         }
+        Ok(())
     }
 
     /// The next line; `None` once the relay closed the connection.
@@ -611,7 +638,7 @@ fn a_connect_the_page_does_not_answer_is_abandoned_by_its_id() {
     }));
     let (_project, session, _relay) = relayed(Box::new(Tab(Arc::clone(&state))));
     let mut client = Client::connect(&session);
-    client.send("hello");
+    client.send_unless_closed("hello");
     assert_eq!(client.next(), None, "the client is closed at once");
     eventually(&state, |page| page.abandoned == ["0"]);
     let seen = page(&state);
@@ -657,7 +684,7 @@ fn an_abandon_the_page_never_answers_blocks_no_client_past_its_deadline() {
     let (_project, session, relay) =
         relayed_with_backoff(Box::new(Tab(Arc::clone(&state))), BACKOFF);
     let mut unanswered = Client::connect(&session);
-    unanswered.send("hello");
+    unanswered.send_unless_closed("hello");
     assert_eq!(unanswered.next(), None, "the client is closed at once");
     let (mut served, _) = carried(&state, &session);
     let asked = Instant::now();
@@ -842,19 +869,27 @@ fn a_client_that_stops_sending_is_written_what_the_page_sent_before_it_broke() {
     let state = Arc::new(Mutex::new(Page::default()));
     let (_project, session, _relay) = relayed(Box::new(Tab(Arc::clone(&state))));
     let (mut client, id) = carried(&state, &session);
+    let (release_refusal, held) = mpsc::channel::<()>();
     {
         let mut page = page(&state);
         page.broken.push(id.clone());
         page.report_before_refusal = true;
+        page.refusal_held = Some(held);
     }
     client.send("again");
-    // The refusal is made and its delivery of the tab's events is over: then the client stops
-    // sending, with a line that is no text, while it still reads.
-    eventually(&state, |page| page.refusals == 1 && page.events.is_empty());
+    // The relay is held inside the turn of the refusal, past that turn's read: the client stops
+    // sending, with a line that is no text, while it still reads. The turn after the drain of
+    // the refusal reads that line and resolves the refusal in one, whatever the threads'
+    // timing: released before the line is written, the relay can resolve the refusal, write the
+    // client and close it first, and the line meets a closed connection.
+    eventually(&state, |page| page.refusals == 1);
     until_ready(WAIT, "room for the line", || {
         (&client.stream).write(b"\xff\n")
     })
-    .expect("the relay reads");
+    .expect("the relay holds the client open");
+    release_refusal
+        .send(())
+        .expect("the relay waits in the refusal");
     assert_eq!(client.next().as_deref(), Some("before the refusal"));
     assert_eq!(client.next(), None);
     eventually(&state, |page| page.released == [id.clone()]);

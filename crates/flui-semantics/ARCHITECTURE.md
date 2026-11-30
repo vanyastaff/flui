@@ -375,7 +375,8 @@ accesskit_windows 0.35.0 as: `invoke`, `toggle` and `select` → `Click`; `set_v
 `SetValue` with its text, or `SetNumericValue` with its number when the request carries
 `ActionData::NumericValue` (a slider through UI Automation's `RangeValue`) or, on the wire,
 when the node publishes a numeric value; `focus` → `Focus`; `scroll_into_view` →
-`ScrollIntoView`; `expand` and `collapse` → `Expand`/`Collapse` (ADR-0124).
+`ScrollIntoView`; `expand` and `collapse` → `Expand`/`Collapse` (ADR-0124). `show_context_menu`,
+which no UI Automation pattern offers, reaches `ShowContextMenu` on the wire alone.
 
 A node that declares an expanded state (`States::expanded` is `Some`, as `Semantics::expanded`
 sets it) advertises `Expand` while collapsed and `Collapse` while
@@ -675,9 +676,14 @@ appear (a hidden node drops its subtree, a `GenericContainer` is lifted into its
 focused node is kept), so an agent reads every built node, a row a scrollable keeps past its
 viewport included, while a screen reader stops at the first row past each edge. A static text is named by its value, and the actions follow UI Automation's pattern predicates
 (`is_invocable`; `Toggle` for a toggled node that is not a selection item; `SelectionItem` as
-`accesskit_windows` 0.35 offers it). `set_value`, `expand`, `collapse`, `scroll_into_view` and
-`focus` are listed only when the node carries the AccessKit action that performs them, and a
-password field's value is never read. `wire_role` folds each AccessKit role to the wire role
+`accesskit_windows` 0.35 offers it). `set_value`, `expand`, `collapse`, `scroll_into_view`,
+`focus` and `show_context_menu` are listed only when the node carries the AccessKit action that
+performs them; `show_context_menu`, which no UI Automation pattern offers, is listed last. A
+password field's value is never read. A selection item reads `selected` as `SelectionItem` does
+(a radio button's is its toggled state), and any other node with a selected state reports it
+too, as Flutter 3.50.1's `SemanticsFlag.isSelected` belongs to no role; the normalized outline
+keeps only the first kind, which UI Automation can read. A heading reads its `level`, one-based
+where AccessKit's is zero-based. `wire_role` folds each AccessKit role to the wire role
 the desktop server reads for it on Windows: the control type `accesskit_windows` 0.35 gives it,
 through the desktop server's control-type table, with its ARIA restorations (cells, rows,
 headers, a switch, a heading) and its `IsPassword`/`IsDialog` refinements. `native_role` keeps the AccessKit
@@ -716,9 +722,11 @@ adapter and desktop sources, and checked to cover every role FLUI publishes),
 `generic_containers_are_lifted_and_hidden_subtrees_dropped`,
 `advertised_actions_follow_the_uia_patterns`, `disclosure_requests_follow_the_expanded_state`,
 `set_value_reaches_the_handler_with_its_payload`, `a_disabled_node_refuses_with_disabled`,
-`read_honours_max_depth_and_max_nodes_and_says_truncated` and
-`a_read_tree_round_trips_through_json`. `every_wire_action_routes_to_a_semantics_action` pins
-`semantics_action_for_wire` to the Windows adapter's route row by row.
+`read_honours_max_depth_and_max_nodes_and_says_truncated`,
+`a_read_tree_round_trips_through_json`, `a_read_carries_the_heading_level_the_selection_and_the_context_menu`
+and `a_changed_level_or_selection_is_a_change_of_state`. `every_wire_action_routes_to_a_semantics_action` pins
+`semantics_action_for_wire` to the Windows adapter's route row by row, and `show_context_menu`, which
+that adapter does not route, to AccessKit's `ShowContextMenu`.
 
 
 ### The coverage matrix reads every attribute back through `accesskit_consumer`
@@ -856,7 +864,8 @@ role, label or text, or the `Generic` or `Presentation` role) takes its identifi
 agent or OS automation locator selects it (the web mirror still writes `data-flui-id`).
 `read_wire` lists a `TreeDiagnostic::UnpublishedIdentifier` for each identifier and node it is
 lifted into, at most 4 nodes per identifier (a row template names its first rows) and 256 in all,
-and the testing kit's `TestError::UnpublishedIdentifier` gives the form that is found (a role on
+and the deprecated `flui_testing::tester::TestError::UnpublishedIdentifier` (the scenario
+tester does not raise it yet) gives the form that is found (a role on
 the node, or the identifier on the control). The kit raises it when a locator matches nothing and
 names a lifted identifier: its own, or a scope's that no published node carries. It only explains
 a failure, so `to_be_gone` still passes on a lifted identifier. Past the cap a
@@ -922,7 +931,8 @@ a second place to be wrong.
 **Rule.** `SemanticsOwner::audit_unnamed` and `audit_target_size` walk the nodes an agent reads
 (the agent filter, past a scroll view's edge included) and answer the protocol's `AuditFinding`s
 with each element's `ElementRef`. An element is interactive when it advertises `invoke`,
-`toggle`, `set_value`, `select`, `expand` or `collapse`; `unnamed` reports one whose wire name is
+`toggle`, `set_value`, `select`, `expand` or `collapse`, not `show_context_menu`, which a
+`SelectionArea` offers on its text (`a_context_menu_region_is_no_target`); `unnamed` reports one whose wire name is
 empty. `target_size` judges an element's bounds inside the window and every clip that does not
 scroll, against a `MinimumTarget` the caller passes. A scrollable is a node that clips its
 children (`clips_children`) and publishes a scroll position or extent along an axis (`scroll_x`,

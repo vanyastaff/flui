@@ -7,11 +7,8 @@
     reason = "a panic from `unwrap` is the test failure report (docs/PANIC-POLICY.md)"
 )]
 
-use crate::common;
-
 use std::sync::{Arc, Mutex};
 
-use common::{lay_out, loose};
 use flui_cupertino::{
     CupertinoColor, CupertinoColors, CupertinoDynamicColor, CupertinoTheme, CupertinoThemeData,
     CupertinoUserInterfaceLevel, CupertinoUserInterfaceLevelData, ResolvedCupertinoTheme,
@@ -22,6 +19,7 @@ use flui_sdk::view::environment::{MediaQuery, MediaQueryData};
 use flui_sdk::view::prelude::*;
 use flui_sdk::view::{BoxedView, ProxyView};
 use flui_sdk::widgets::SizedBox;
+use flui_testing::scenario::{TestWindow, Tester};
 
 /// Captures `CupertinoColor::Static(sentinel).resolve(ctx)` during `build()`
 /// — proving `resolve` actually runs against a real mounted `BuildContext`
@@ -53,7 +51,7 @@ pub fn static_color_resolves_to_itself_through_a_real_context() {
 
     let mut theme = CupertinoThemeData::default();
     theme.brightness = Some(Brightness::Dark);
-    let _laid = lay_out(
+    let t = Tester::mount_unobserved(
         CupertinoTheme::new(
             theme,
             StaticResolveCapture {
@@ -61,13 +59,14 @@ pub fn static_color_resolves_to_itself_through_a_real_context() {
                 captured: Arc::clone(&captured),
             },
         ),
-        loose(100.0),
+        TestWindow::default(),
     );
 
     let resolved = captured
         .lock()
         .unwrap()
         .expect("build should have run and captured a resolved color");
+    t.finish();
     assert_eq!(resolved, sentinel);
 }
 
@@ -105,6 +104,9 @@ impl StatelessView for ColorReader {
     }
 }
 
+/// A retained reader below a `MediaQuery` the test replaces follows its contrast and its
+/// brightness unless the theme's own brightness is set, and does not rebuild for a change of
+/// the window size, which no colour reads.
 pub fn retained_colors_follow_contrast_and_explicit_brightness() {
     use std::{cell::RefCell, rc::Rc};
 
@@ -133,7 +135,10 @@ pub fn retained_colors_follow_contrast_and_explicit_brightness() {
             .boxed(),
         );
         let mut data = MediaQueryData::default();
-        let mut tree = lay_out(MediaQuery::new(data.clone(), child.clone()), loose(400.0));
+        let mut t = Tester::mount_unobserved(
+            MediaQuery::new(data.clone(), child.clone()),
+            TestWindow::default(),
+        );
         let expected = if explicit == Some(Brightness::Dark) {
             dark
         } else {
@@ -142,7 +147,7 @@ pub fn retained_colors_follow_contrast_and_explicit_brightness() {
         assert_eq!(*seen.borrow(), [expected]);
 
         data.high_contrast = true;
-        tree.pump_widget(MediaQuery::new(data.clone(), child.clone()));
+        t.replace_root(MediaQuery::new(data.clone(), child.clone()));
         let expected_contrast = if explicit == Some(Brightness::Dark) {
             dark_contrast
         } else {
@@ -156,7 +161,7 @@ pub fn retained_colors_follow_contrast_and_explicit_brightness() {
 
         let count = seen.borrow().len();
         data.size.width += 1.0;
-        tree.pump_widget(MediaQuery::new(data.clone(), child.clone()));
+        t.replace_root(MediaQuery::new(data.clone(), child.clone()));
         assert_eq!(
             seen.borrow().len(),
             count,
@@ -164,7 +169,7 @@ pub fn retained_colors_follow_contrast_and_explicit_brightness() {
         );
 
         data.platform_brightness = Brightness::Dark;
-        tree.pump_widget(MediaQuery::new(data.clone(), child.clone()));
+        t.replace_root(MediaQuery::new(data.clone(), child.clone()));
         let effective_dark = explicit != Some(Brightness::Light);
         assert_eq!(
             seen.borrow().last(),
@@ -182,14 +187,17 @@ pub fn retained_colors_follow_contrast_and_explicit_brightness() {
             );
         }
         data.high_contrast = false;
-        tree.pump_widget(MediaQuery::new(data, child));
+        t.replace_root(MediaQuery::new(data, child));
         assert_eq!(
             seen.borrow().last(),
             Some(&if effective_dark { dark } else { light })
         );
+        t.finish();
     }
 }
 
+/// A colour with no contrast variant, and one below a `MediaQuery` of its own, neither rebuilds
+/// nor recolours when the outer `MediaQuery` the test replaces turns contrast on.
 pub fn authored_and_nested_colors_ignore_outer_contrast() {
     use std::{cell::RefCell, rc::Rc};
 
@@ -221,11 +229,11 @@ pub fn authored_and_nested_colors_ignore_outer_contrast() {
         } else {
             reader.boxed()
         });
-        let mut tree = lay_out(
+        let mut t = Tester::mount_unobserved(
             MediaQuery::new(MediaQueryData::default(), child.clone()),
-            loose(400.0),
+            TestWindow::default(),
         );
-        tree.pump_widget(MediaQuery::new(
+        t.replace_root(MediaQuery::new(
             MediaQueryData {
                 high_contrast: true,
                 ..MediaQueryData::default()
@@ -237,6 +245,7 @@ pub fn authored_and_nested_colors_ignore_outer_contrast() {
             [base],
             "irrelevant outer contrast does not rebuild or recolor"
         );
+        t.finish();
     }
 }
 
@@ -251,7 +260,7 @@ fn resolved_under(color: CupertinoColor, brightness: Brightness, high_contrast: 
         high_contrast,
         ..MediaQueryData::default()
     };
-    let _laid = lay_out(
+    let t = Tester::mount_unobserved(
         MediaQuery::new(
             data,
             ColorReader {
@@ -259,10 +268,11 @@ fn resolved_under(color: CupertinoColor, brightness: Brightness, high_contrast: 
                 seen: Rc::clone(&seen),
             },
         ),
-        loose(100.0),
+        TestWindow::default(),
     );
-    let seen = seen.borrow();
-    *seen.last().expect("the reader built")
+    let resolved = *seen.borrow().last().expect("the reader built");
+    t.finish();
+    resolved
 }
 
 /// A sample of the palette, the constants Flutter added since the first
@@ -502,12 +512,16 @@ pub fn an_elevated_level_picks_the_elevated_variants() {
                 color,
                 seen: Rc::clone(&seen),
             };
-            let _laid = lay_out(MediaQuery::new(data, at_level(level, reader)), loose(100.0));
+            let t = Tester::mount_unobserved(
+                MediaQuery::new(data, at_level(level, reader)),
+                TestWindow::default(),
+            );
             assert_eq!(
                 seen.borrow().last(),
                 Some(&expected),
                 "{color:?} at {level:?} under {brightness:?}, high contrast {high_contrast}"
             );
+            t.finish();
         }
     }
 
@@ -521,12 +535,12 @@ pub fn an_elevated_level_picks_the_elevated_variants() {
         }
         .boxed(),
     );
-    let mut tree = lay_out(
+    let mut t = Tester::mount_unobserved(
         CupertinoUserInterfaceLevel::new(Base, child.clone()),
-        loose(100.0),
+        TestWindow::default(),
     );
-    tree.pump_widget(CupertinoUserInterfaceLevel::new(Elevated, child.clone()));
-    tree.pump_widget(CupertinoUserInterfaceLevel::new(Base, child));
+    t.replace_root(CupertinoUserInterfaceLevel::new(Elevated, child.clone()));
+    t.replace_root(CupertinoUserInterfaceLevel::new(Base, child));
     assert_eq!(
         *seen.borrow(),
         [
@@ -536,6 +550,7 @@ pub fn an_elevated_level_picks_the_elevated_variants() {
         ],
         "the level change rebuilds the retained reader"
     );
+    t.finish();
 
     // A colour whose elevated variants equal its base ones reads no level.
     let seen = Rc::new(RefCell::new(Vec::new()));
@@ -546,16 +561,17 @@ pub fn an_elevated_level_picks_the_elevated_variants() {
         }
         .boxed(),
     );
-    let mut tree = lay_out(
+    let mut t = Tester::mount_unobserved(
         CupertinoUserInterfaceLevel::new(Base, child.clone()),
-        loose(100.0),
+        TestWindow::default(),
     );
-    tree.pump_widget(CupertinoUserInterfaceLevel::new(Elevated, child));
+    t.replace_root(CupertinoUserInterfaceLevel::new(Elevated, child));
     assert_eq!(
         *seen.borrow(),
         [Color::rgb(52, 199, 89)],
         "a colour without elevated variants does not rebuild on a level change"
     );
+    t.finish();
 
     assert_eq!(
         CupertinoUserInterfaceLevelData::default(),
@@ -609,7 +625,7 @@ pub fn a_theme_below_an_elevated_level_resolves_apart() {
         if brightness == Brightness::Light {
             data.scaffold_background_color = Some(EIGHT_VARIANTS.into());
         }
-        let _laid = lay_out(
+        let t = Tester::mount_unobserved(
             CupertinoTheme::new(
                 data,
                 Column::new(vec![
@@ -629,7 +645,7 @@ pub fn a_theme_below_an_elevated_level_resolves_apart() {
                     .boxed(),
                 ]),
             ),
-            loose(400.0),
+            TestWindow::default(),
         );
         let (at_base, at_elevated) = (
             Rc::clone(at_base.borrow().last().expect("the base reader built")),
@@ -652,5 +668,6 @@ pub fn a_theme_below_an_elevated_level_resolves_apart() {
             !Rc::ptr_eq(&at_base, &at_elevated),
             "{brightness:?}: the two levels are resolved apart"
         );
+        t.finish();
     }
 }

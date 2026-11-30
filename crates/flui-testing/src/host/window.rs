@@ -30,7 +30,8 @@ use flui_runtime::window_system::WindowSystem;
 use super::os_drag::HeadlessOsDrags;
 use super::text_input::RecordingTextInput;
 
-/// The window a [`HeadlessHost`] presents into: window 1 at scale factor 1 (a
+/// The window a [`HeadlessHost`] presents into: window 1 at scale factor 1 unless built
+/// [`with_scale_factor`](HeadlessWindow::with_scale_factor) (a
 /// window [opened](HeadlessHost::open_window) beside it takes the next
 /// identity, and [`HeadlessHost::set_scale_factor`] moves it), focused and
 /// visible, with the logical size the UI runtime was built at.
@@ -271,7 +272,8 @@ impl HeadlessWindow {
     }
 }
 impl HeadlessWindow {
-    /// A window of `width` × `height` logical (and physical) pixels.
+    /// A window of `width` × `height` logical pixels, at scale factor 1 unless built
+    /// [`with_scale_factor`](Self::with_scale_factor).
     #[must_use]
     pub fn new(width: u32, height: u32) -> Self {
         Self {
@@ -431,6 +433,16 @@ impl HeadlessWindow {
     #[must_use]
     pub fn with_insets(self, insets: flui_platform::WindowInsets) -> Self {
         self.insets.set(insets);
+        self
+    }
+
+    /// Open the window at `scale_factor` device pixels per logical pixel, as a native host
+    /// opens one on a monitor of that scale: its presentation is built at it and its surface
+    /// has the logical size at it, with no report of a change.
+    /// [`HeadlessHost::set_scale_factor`] reports a later one.
+    #[must_use]
+    pub fn with_scale_factor(self, scale_factor: DevicePixelRatio) -> Self {
+        self.scale_factor.set(scale_factor);
         self
     }
 

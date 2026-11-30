@@ -296,6 +296,35 @@ feature that carries it (`toml_edit`, the file's formatting kept) or, without th
 whose crate states no plugin is undone with its lockfile
 (`add_links_a_capability_and_shows_its_registration`).
 
+### A release binary names no directory of the build machine
+
+rustc writes the path of each source file a panic can name into the binary, absolute for a
+registry crate, a path dependency outside the workspace and a generated file in the target or
+build directory. A release build of `flui build`, on every platform it builds
+(`build/source_paths.rs`), rewrites those prefixes with `--remap-path-prefix`: a registry crate's
+file reads `<name>-<version>/src/…`, a path dependency's or a vendored source's outside the
+workspace the same (one inside it reads its path from the workspace root,
+`vendor/<name>-<version>/…`), a git checkout's `git/…`, a generated file's `target/…` or
+`build/…`. A directory's rewrite comes after
+that of every directory holding it, since rustc applies the last that matches. A debug build
+keeps the full paths, which debuggers and editors open, and so does the scene plugin `flui run`
+builds for an Android device, which ships in no package. Cargo's `trim-paths` does this but is
+unstable in the pinned toolchain.
+
+The flags join the author's rustflags in the one source cargo reads them from
+(`CARGO_ENCODED_RUSTFLAGS`, then `RUSTFLAGS`, then the target's tables in the cargo
+configuration, `cfg(…)` keys matched against `rustc --print cfg`, then `build.rustflags`), so a
+project's linker and CPU flags stay. The configuration is read as cargo layers it, each file's
+`include`s too (`build/util/cargo_config.rs`, which the registry lookup of linked declarations
+reads as well); a value given as a string, which cargo will not merge with a `--config` array, is
+read and passed whole in `CARGO_ENCODED_RUSTFLAGS` (`the_rustflags_source_is_the_one_cargo_reads`,
+`the_rewrites_join_the_authors_flags`). They depend only on the directories, so two release
+builds of one project pass the same flags and cargo's cache holds. A release binary of a
+fixture with a path dependency elsewhere on the machine, a file it generates in a separate build
+directory and a rustflags string in an included file holds no directory of the fixture, names
+the two locations by package and by `build/`, and was compiled with the included flag
+(`a_release_binary_names_no_directory_of_the_build_machine`).
+
 ### Local source dependencies are explicit Cargo paths
 
 `flui create NAME --local` selects the current working directory as the source
@@ -364,11 +393,16 @@ born bound to its element. The Increment button's `on_pressed` callback updates
 the signal, which rebuilds the element that read it in `build`; `build` only
 describes the current count, and there is no message type.
 
-The generated tests (`GENERATED_COUNTER_TESTS` in `tests/cli_create.rs`) mount
-the view with `flui::testing::Tester` and locate widgets with `find`:
-`counter_increments` taps `find::button("Increment")` and checks the text from
-0 to 1 to 2, `each_app_owns_its_state` checks that a second mount starts at 0,
-and `counter_content_is_centred` measures the content on a 480 by 320 surface.
+The generated tests (`GENERATED_COUNTER_TESTS` in `tests/cli_create.rs`) drive
+the view with `flui::testing::scenario::Tester`, locate widgets with its `find` and
+check them with its matchers (`t.expect(&find::text("1"), exists())`). Two are
+scenarios over any connection, listed by `flui::testing::scenarios!` with the
+root they mount and a 480 by 320 window, so each runs as the headless test
+`tests::headless::<scenario>` and the list's `each` visits them over another
+connection: `counter_increments` taps `find::button("Increment")` and checks the
+text from 0 to 1 to 2, and `counter_content_is_centred` measures the content.
+`each_app_owns_its_state` mounts two testers and checks that the second starts
+at 0, so it stays a plain `#[test]`.
 The external CLI regression runs `cargo test --lib` in the generated project and
 requires each named test to pass and the passed count to equal that list. The
 sole framework dependency remains `flui`; its `testing` feature is enabled only
@@ -409,8 +443,8 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   neither is refused. It creates a `Session`: a `0700` temp directory holding
   the socket (a pipe name on Windows), `MIN_TOKEN_LEN` random bytes as hex for
   the token, and the session file written `0600` and removed with the session
-  unless a newer run replaced it. The same feature goes to `cargo build` and
-  `cargo run`, or cargo would build twice. The token is in the app's
+  unless a newer run replaced it. Every cargo command of the run gets the same
+  feature, or cargo would build twice. The token is in the app's
   environment and the file, never in the `--json` stream.
 - **Android.** The app binds the abstract socket `@flui-agent-<hex>` (ADR-0288
   §6), which only the device reaches, so the session holds an

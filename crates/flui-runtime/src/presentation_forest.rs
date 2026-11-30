@@ -56,6 +56,12 @@ impl PresentationForest {
     /// `WindowRegistry` mapping — the two steps a hosted presentation needs
     /// to be genuinely dispatchable, not just forest-resident.
     pub(crate) fn install(&mut self, presentation: PresentationState) {
+        // A presentation installed after a reassemble adopts into the image the others keep
+        // (ADR-0394 §2): a view an earlier image's retained closure builds there is behind too.
+        #[cfg(feature = "hot-reload")]
+        if let Some(first) = self.presentations.first() {
+            presentation.widgets().keep_image_of(first.widgets());
+        }
         self.presentations.push(presentation);
     }
 

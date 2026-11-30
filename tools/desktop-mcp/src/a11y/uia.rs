@@ -2659,15 +2659,28 @@ mod tests {
         }
     }
 
-    /// `action_unsupported` on an element that offers it. `pattern_of` ends in
-    /// a wildcard (the vocabulary is `#[non_exhaustive]`), so this is the pin.
+    /// An action with no pattern would be refused `action_unsupported` on an element that
+    /// offers it. `pattern_of` ends in a wildcard (the vocabulary is `#[non_exhaustive]`), so
+    /// this is the pin. `show_context_menu` alone has none: no UI Automation pattern or property
+    /// says an element offers a context menu, so this backend never lists it, and a call of it is
+    /// refused as one the element does not offer.
     #[test]
     fn every_action_name_has_a_uia_pattern() {
         for &action in ActionName::ALL {
-            assert!(
-                pattern_of(action).is_some(),
-                "`{action}` has no UIA pattern"
-            );
+            let listed = PATTERNS
+                .iter()
+                .any(|(_, actions)| actions.contains(&action));
+            if action == ActionName::ShowContextMenu {
+                assert!(
+                    pattern_of(action).is_none() && !listed,
+                    "`{action}` has no UIA pattern and is never listed"
+                );
+            } else {
+                assert!(
+                    pattern_of(action).is_some(),
+                    "`{action}` has no UIA pattern"
+                );
+            }
         }
     }
 

@@ -606,36 +606,63 @@ impl UiRuntime {
         self.presentations.primary().text_input_handle()
     }
 
-    /// Reassemble EVERY presentation this UI runtime hosts, in mount order —
-    /// under the whole-frame composite `enter()` already activates, so a
-    /// key resolved mid-fan-out still finds any presentation's tree, not
-    /// just the one currently reassembling.
-    ///
-    /// Deliberately does not short-circuit on the first presentation that
-    /// reports a change: every presentation must reassemble regardless of
-    /// what its predecessors reported, or a hot reload would silently skip
-    /// later-mounted presentations whenever an earlier one happened to
-    /// report no change. Returns whether ANY presentation requires a
-    /// redraw.
+    /// Reassemble every mounted presentation with the code now loaded, keeping every `State`
+    /// (ADR-0393 §1) and adopting into `image` the elements an earlier image built (ADR-0394 §2).
+    /// Runs under the whole-frame composite `enter()` already activates, so a key resolved
+    /// mid-fan-out still finds any presentation's tree; every presentation reassembles whatever
+    /// the others did. `None` when no presentation is mounted.
     #[cfg(feature = "hot-reload")]
-    #[must_use]
-    pub(crate) fn apply_hot_reload(&self, tier: crate::reload::ReloadTier) -> bool {
-        let mut needs_redraw = false;
+    pub(crate) fn reassemble_presentations(
+        &self,
+        image: flui_view::dev_reload::ReassembleImage,
+    ) -> Option<flui_view::dev_reload::Adoptions> {
+        let mut all: Option<flui_view::dev_reload::Adoptions> = None;
         for presentation in self.presentations.iter() {
-            if presentation.apply_hot_reload(tier) {
-                needs_redraw = true;
+            let adoptions = presentation.reassemble(image.clone());
+            match &mut all {
+                Some(all) => all.merge(adoptions),
+                None => all = Some(adoptions),
             }
         }
-        needs_redraw
+        all
     }
 
-    /// Apply a hot reload at the given tier,
-    /// requesting a redraw if it actually changed anything.
+    /// Reassemble every mounted presentation with the code now loaded, adopting into `image` the
+    /// elements an earlier image built, and redraw when there was one (ADR-0393 §1, ADR-0394 §2).
+    /// Says which elements stay behind; `None` when no presentation is mounted.
     #[cfg(feature = "hot-reload")]
-    pub fn perform_hot_reload_entered(&self, tier: crate::reload::ReloadTier) {
-        if self.apply_hot_reload(tier) {
+    pub fn perform_reassemble_entered(
+        &self,
+        image: flui_view::dev_reload::ReassembleImage,
+    ) -> Option<flui_view::dev_reload::Adoptions> {
+        let adoptions = self.reassemble_presentations(image);
+        if adoptions.is_some() {
             self.request_redraw();
         }
+        adoptions
+    }
+
+    /// What every mounted presentation's tree did since its last reassemble with the elements an
+    /// update or a mount found behind (ADR-0394 §2), taken: a refused one raises to a restart.
+    #[cfg(feature = "hot-reload")]
+    pub fn take_adoptions_entered(&self) -> flui_view::dev_reload::Adoptions {
+        let mut all = flui_view::dev_reload::Adoptions::default();
+        for presentation in self.presentations.iter() {
+            all.merge(presentation.take_adoptions());
+        }
+        all
+    }
+
+    /// The view types of every mounted presentation's elements still behind the image its tree
+    /// keeps (ADR-0394 §2), each named once: what the outcome of a reassemble names once the
+    /// frame after it ends.
+    #[cfg(feature = "hot-reload")]
+    pub fn behind_entered(&self) -> flui_view::dev_reload::Adoptions {
+        let mut all = flui_view::dev_reload::Adoptions::default();
+        for presentation in self.presentations.iter() {
+            all.merge(presentation.behind());
+        }
+        all
     }
 
     /// Gate `presentation_id`'s own

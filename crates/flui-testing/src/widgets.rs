@@ -22,11 +22,9 @@ pub mod harness;
 mod host;
 mod shared_signal;
 mod signal_probe;
-mod state_creations;
 
 pub use shared_signal::SharedSignal;
 pub use signal_probe::{ProbeRoot, ProbeRootState, ProbeSignals, SignalProbe};
-pub use state_creations::{StateCreations, StateCreationsState};
 
 use rustc_hash::FxHashSet;
 use std::any::TypeId;
@@ -797,15 +795,6 @@ impl LaidOut {
         })
     }
 
-    /// Number of elements currently in the element tree (mounted + soft-removed
-    /// pending `finalize_tree`). Grows with each `ensure` call, shrinks after
-    /// each `finalize_tree` or eager `remove`. Useful for asserting that
-    /// `SparseChildren::evict` + `finalize_tree` fully drains lazy children from
-    /// both trees, not just the render tree.
-    pub fn element_node_count(&mut self) -> usize {
-        self.host.with_tree(|tree| tree.len())
-    }
-
     /// Count live elements whose concrete view type is `V` in the tree under
     /// test (the UI runtime's root scopes above it are not counted).
     ///
@@ -1093,11 +1082,13 @@ impl LaidOut {
     ///
     /// Call [`pump`](Self::pump) afterward to run the rebuild. Paired with
     /// [`reassemble_render_tree`](Self::reassemble_render_tree) this is the
-    /// headless twin of production `PresentationState::apply_hot_reload`.
+    /// headless twin of production `Presentation::reassemble`.
     pub fn perform_reassemble(&mut self) {
-        self.host
-            .ui_runtime()
-            .enter(|ui_runtime| ui_runtime.widgets().perform_reassemble());
+        self.host.ui_runtime().enter(|ui_runtime| {
+            ui_runtime
+                .widgets()
+                .perform_reassemble(flui_view::dev_reload::ReassembleImage::Kept);
+        });
     }
 
     /// Hot-reload render half: mark the render tree's layout + paint dirty.
@@ -1136,37 +1127,12 @@ impl LaidOut {
     /// counters across it and what its scene patch cost (see
     /// [`crate::FrameReport`]). Counts, not timings, so a perf scenario
     /// compares them exactly against a checked-in baseline.
+    #[deprecated(
+        note = "use `Tester::pump` and `Frame::report`, or `Tester::measure` for the steps it \
+                runs (flui_testing::scenario), which count each frame as this does"
+    )]
     pub fn pump_report(&mut self, dt: Duration) -> crate::FrameReport {
-        let pipeline_before = self
-            .pipeline_owner
-            .with(flui_rendering::pipeline::PipelineOwner::counters);
-        let scene_before = self.scene_totals();
-        // Cleared before the frame, the build owner's report holds nothing an
-        // earlier frame built: empty when no build pass ran. When a focus move
-        // rebuilds within the frame, a second pass that builds replaces the
-        // first pass's report (`WidgetsBinding::rebuild_within_frame`).
-        self.with_build_owner_mut(
-            flui_view::__runtime::BuildOwner::clear_frame_build_report_for_test,
-        );
-        self.pump_for(dt);
-        let pipeline_after = self
-            .pipeline_owner
-            .with(flui_rendering::pipeline::PipelineOwner::counters);
-        let scene_after = self.scene_totals();
-        let build = self.with_build_owner_mut(|owner| owner.last_frame_build_report());
-        crate::FrameReport {
-            build,
-            pipeline: pipeline_after.since(pipeline_before),
-            scene: crate::SceneReport::between(&scene_before, &scene_after),
-        }
-    }
-
-    /// The window's retained-scene totals between frames.
-    fn scene_totals(&self) -> flui_runtime::testing::SceneTotals {
-        let host = self.host.ui_runtime();
-        host.ui_runtime()
-            .presentation_scene_totals_for_test(host.ui_runtime().presentation_id())
-            .expect("BUG: between frames the window's scene is in its slot")
+        self.host.pump_reported(dt)
     }
 
     /// Every node the last frame drew, with the geometry and opacity the window shows it at
@@ -1602,7 +1568,7 @@ impl LaidOut {
     /// widget test asserting "my Semantics wrapper is there and sized so"
     /// wants these.
     pub fn find_semantics_wrappers(&self) -> Vec<RenderId> {
-        self.find_all_by_render_type("RenderSemanticsAnnotations")
+        self.render_ids_named("RenderSemanticsAnnotations")
             .into_iter()
             .filter(|&id| {
                 let node = self.render_node(id);
@@ -1624,7 +1590,18 @@ impl LaidOut {
     /// A kind never carries its type arguments (they are `kind_args`), so a
     /// `RenderViewport<ScrollPosition>` node matches `"RenderViewport"`; a generic suffix in
     /// the query is ignored.
+    #[deprecated(
+        note = "use `Tester::frame` and `Frame::render_all::<R>` (flui_testing::frame), which \
+                selects render objects by type rather than by name"
+    )]
     pub fn find_all_by_render_type(&self, render_type_name: &str) -> Vec<RenderId> {
+        self.render_ids_named(render_type_name)
+    }
+
+    /// Every render node of the caller's logical subtree whose short type name is
+    /// `render_type_name`: what the `*_by_render_type` reads and
+    /// [`find_semantics_wrappers`](Self::find_semantics_wrappers) select from.
+    fn render_ids_named(&self, render_type_name: &str) -> Vec<RenderId> {
         let logical_root = self.current_root();
         self.pipeline_owner.with(|owner| {
             let render_tree = owner.render_tree();
@@ -1799,10 +1776,14 @@ impl LaidOut {
     ///
     /// Panics when no node matches (likely a wrong type name or the widget is
     /// not yet mounted) or when more than one node matches (use
-    /// [`find_all_by_render_type`](Self::find_all_by_render_type) when
+    /// `Frame::render_all::<R>` (`flui_testing::frame`) when
     /// duplicates are expected).
+    #[deprecated(
+        note = "use `Tester::frame` and `Frame::only::<R>` or `Frame::geometry::<R>` \
+                (flui_testing::frame), which select render objects by type rather than by name"
+    )]
     pub fn find_by_render_type(&self, render_type_name: &str) -> RenderId {
-        let matches = self.find_all_by_render_type(render_type_name);
+        let matches = self.render_ids_named(render_type_name);
         match matches.as_slice() {
             [id] => *id,
             [] => {
@@ -1810,7 +1791,7 @@ impl LaidOut {
             }
             _ => panic!(
                 "find_by_render_type: {} render nodes named {render_type_name:?}; \
-                 use find_all_by_render_type when duplicates are expected",
+                 read `Frame::render_all::<R>` when duplicates are expected",
                 matches.len()
             ),
         }
@@ -1827,16 +1808,20 @@ impl LaidOut {
     /// # Panics
     ///
     /// Panics when more than one node matches (use
-    /// [`find_all_by_render_type`](Self::find_all_by_render_type) when
+    /// `Frame::render_all::<R>` (`flui_testing::frame`) when
     /// duplicates are expected).
+    #[deprecated(
+        note = "use `Tester::frame` and `Frame::only::<R>` (flui_testing::frame), which selects \
+                by type rather than by name and names how many it found"
+    )]
     pub fn try_find_by_render_type(&self, render_type_name: &str) -> Option<RenderId> {
-        let matches = self.find_all_by_render_type(render_type_name);
+        let matches = self.render_ids_named(render_type_name);
         match matches.as_slice() {
             [id] => Some(*id),
             [] => None,
             _ => panic!(
                 "try_find_by_render_type: {} render nodes named {render_type_name:?}; \
-                 use find_all_by_render_type when duplicates are expected",
+                 read `Frame::render_all::<R>` when duplicates are expected",
                 matches.len()
             ),
         }

@@ -418,6 +418,19 @@ impl ElementTree {
             // handle to the node that would otherwise be stranded.
             inserted = Some(InsertedChild::Minted(id));
 
+            // An element a view of an earlier image created, as a closure that image's code
+            // retains builds one, is adopted by its type before it mounts.
+            #[cfg(any(flui_dev_reload, feature = "testing"))]
+            if let Some(image) = &owner.kept_image.image {
+                // A refused one mounts with the code that matches its memory.
+                let _adopted = super::adoption::adopt_node(
+                    &mut self.nodes[slab_index],
+                    &**image,
+                    None,
+                    &mut owner.kept_image.adoptions,
+                );
+            }
+
             // Resolve this child's inherited scope from the parent's now that the
             // element knows whether it is itself a provider (`as_inherited`) and
             // its `view_type_id`. Computed before `mount` so an

@@ -1,0 +1,1435 @@
+//! The scenario `Tester` over its headless connection (ADR-0400): a read runs no frame, a chord
+//! leaves a key a gesture holds as it was, and the end of a test runs or skips its checks as
+//! §7 says, losing no failure.
+
+use std::cell::RefCell;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::rc::Rc;
+use std::time::Duration;
+
+use flui_animation::{AnimationController, DrivenController, RepeatMode};
+use flui_foundation::geometry::Size;
+use flui_foundation::panic::payload_text;
+use flui_interaction::focus::KeyEventResult;
+use flui_platform::input::keyboard::{Key, KeyEvent, KeyPress, KeyState, Modifiers};
+use flui_protocol::client::Connection as _;
+use flui_protocol::input::ActionSequence;
+use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
+use flui_testing::drop_ledger::DropSentinel;
+use flui_testing::log_capture::{CapturedLog, capture};
+use flui_testing::scenario::gesture::{Gesture, Keys};
+use flui_testing::scenario::{
+    Headless, Target, TestError, TestReport, TestWindow, Tester, find, matcher,
+};
+use flui_testing::widgets::SharedSignal;
+use flui_view::environment::VsyncScope;
+use flui_view::prelude::*;
+use flui_widgets::{CustomPaint, SizedBox, Text};
+
+/// Shows the number a test sets, as text.
+#[derive(Clone, StatefulView)]
+struct Shown {
+    number: SharedSignal<u32>,
+}
+
+struct ShownState {
+    number: SharedSignal<u32>,
+}
+
+impl StatefulView for Shown {
+    type State = ShownState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        ShownState {
+            number: self.number.clone(),
+        }
+    }
+}
+
+impl ViewState<Shown> for ShownState {
+    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+        self.number.bind(ctx);
+    }
+
+    fn build(&self, _view: &Shown, ctx: &dyn BuildContext) -> impl IntoView {
+        Text::new(self.number.get(ctx).to_string())
+    }
+}
+
+/// A widget whose disposal hands its running controller to the test instead of disposing it:
+/// the ticker it leaves keeps the application busy once the root is unmounted.
+#[derive(Clone, StatefulView)]
+struct LeftTicking {
+    kept: Rc<RefCell<Vec<DrivenController>>>,
+}
+
+struct LeftTickingState {
+    controller: Option<DrivenController>,
+    kept: Rc<RefCell<Vec<DrivenController>>>,
+}
+
+impl StatefulView for LeftTicking {
+    type State = LeftTickingState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        LeftTickingState {
+            controller: Some(AnimationController::builder(Duration::from_secs(1)).build_on(None)),
+            kept: Rc::clone(&self.kept),
+        }
+    }
+}
+
+impl ViewState<LeftTicking> for LeftTickingState {
+    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+        let controller = self
+            .controller
+            .as_mut()
+            .expect("the controller is held until disposal");
+        controller
+            .rebind(VsyncScope::maybe_of(ctx).as_ref())
+            .expect("the window's frame registry takes the controller");
+        let _ = controller.controller().repeat(RepeatMode::Restart);
+    }
+
+    fn build(&self, _view: &LeftTicking, _ctx: &dyn BuildContext) -> impl IntoView {
+        Text::new("Ticking")
+    }
+
+    fn dispose(&mut self) {
+        if let Some(controller) = self.controller.take() {
+            self.kept.borrow_mut().push(controller);
+        }
+    }
+}
+
+/// A key event as `down`/`up`/`repeat`, its key, and `^` for each of Control and Shift held.
+fn described(event: &KeyEvent) -> String {
+    let state = match event.state {
+        KeyState::Down(KeyPress::AutoRepeat) => "repeat",
+        KeyState::Down(_) => "down",
+        KeyState::Up => "up",
+    };
+    let key = match &event.key {
+        Key::Named(named) => named.as_str().to_owned(),
+        Key::Character(text) => text.as_str().to_owned(),
+        other => format!("{other:?}"),
+    };
+    let held = [Modifiers::CONTROL, Modifiers::SHIFT]
+        .into_iter()
+        .filter(|modifier| event.modifiers.contains(*modifier))
+        .count();
+    format!("{state} {key}{}", "^".repeat(held))
+}
+
+/// What a focused element heard, each key event [`described`].
+fn key_log() -> (Tester, Rc<RefCell<Vec<String>>>) {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let heard = Rc::clone(&log);
+    let t = Tester::mount(
+        flui_widgets::Focus::new(SizedBox::new(40.0, 40.0))
+            .autofocus(true)
+            .on_key_event(move |_ctx, event| {
+                heard.borrow_mut().push(described(event));
+                KeyEventResult::Handled
+            }),
+    );
+    (t, log)
+}
+
+/// Records every key event its window's focus manager dispatches, [`described`], through a
+/// global key handler that lives as long as the window: unlike a focused element, it still
+/// hears the keys released after the root is unmounted.
+#[derive(Clone, StatefulView)]
+struct WindowKeys {
+    heard: Rc<RefCell<Vec<String>>>,
+}
+
+struct WindowKeysState {
+    heard: Rc<RefCell<Vec<String>>>,
+}
+
+impl StatefulView for WindowKeys {
+    type State = WindowKeysState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        WindowKeysState {
+            heard: Rc::clone(&self.heard),
+        }
+    }
+}
+
+impl ViewState<WindowKeys> for WindowKeysState {
+    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+        let heard = Rc::clone(&self.heard);
+        ctx.focus_manager()
+            .add_global_key_handler(Rc::new(move |event: &KeyEvent| {
+                heard.borrow_mut().push(described(event));
+                KeyEventResult::Ignored
+            }));
+    }
+
+    fn build(&self, _view: &WindowKeys, _ctx: &dyn BuildContext) -> impl IntoView {
+        SizedBox::new(40.0, 40.0)
+    }
+}
+
+/// Shift pressed by a gesture of the test's own, and left down when it ends.
+fn shift_down() -> ActionSequence {
+    Gesture::new().keys(Keys::new().down("Shift")).build()
+}
+
+/// The checks the end of a test reported as not passed, by name.
+fn unpassed_checks(log: &CapturedLog) -> Vec<String> {
+    log.records()
+        .iter()
+        .filter(|record| record.message == "an end check did not pass")
+        .filter_map(|record| record.field("check").map(str::to_owned))
+        .collect()
+}
+
+/// Why the end checks did not run, when the end said so.
+fn skipped_because(log: &CapturedLog) -> Option<String> {
+    log.records()
+        .iter()
+        .find(|record| record.message == "the end checks did not run")
+        .and_then(|record| record.field("reason").map(str::to_owned))
+}
+
+/// A read is an owner turn with no frame (ADR-0400 §4): with a frame due, the read leaves the
+/// frame number where it was and reads the tree that frame has not replaced yet.
+///
+/// Fails against a read that runs the frame loop to get its answer.
+#[test]
+fn a_read_leaves_the_frame_number_unchanged() {
+    let number = SharedSignal::new(10);
+    let mut t = Tester::mount(Shown {
+        number: number.clone(),
+    });
+    number.set(12);
+    let before = t.connection().now().frame;
+    let node = t.read(&find::text("10"));
+    assert_eq!(node.name.as_deref(), Some("10"));
+    assert_eq!(
+        t.connection().now().frame,
+        before,
+        "a read presents no frame, though one is due"
+    );
+    t.pump();
+    t.expect(&find::text("12"), matcher::exists());
+    assert!(t.connection().now().frame > before, "the frame was due");
+}
+
+/// A verb that raised and whose panic the test caught poisons the tester: `Drop` checks
+/// nothing, says why, and the failure is the panic's.
+///
+/// Fails against a tester whose raise does not poison it: its `Drop` would run the checks and
+/// report the ticker the test left.
+#[test]
+fn a_caught_panic_then_drop_skips_the_end_checks() {
+    let kept = Rc::new(RefCell::new(Vec::new()));
+    let ((), log) = capture(|| {
+        let mut t = Tester::mount(LeftTicking {
+            kept: Rc::clone(&kept),
+        });
+        let caught = catch_unwind(AssertUnwindSafe(|| t.read(&find::text("Missing"))));
+        let payload = caught.expect_err("a read of a missing text raises");
+        let message = payload_text(&*payload).expect("a raised error panics with its text");
+        assert!(
+            message.contains("Missing"),
+            "the panic is the failure: {message}"
+        );
+        drop(t);
+    });
+    let skipped = skipped_because(&log).expect("the end says its checks did not run");
+    assert!(
+        skipped.contains("poisoned") && skipped.contains("Missing"),
+        "the reason names the poison and the first failure: {skipped}"
+    );
+    assert_eq!(unpassed_checks(&log), Vec::<String>::new());
+}
+
+/// An error a `try_` verb returned, travelling through `?`, is alive when the tester drops:
+/// `Drop` checks nothing, and the error reaches the caller.
+///
+/// Fails against a report that does not count a returned error as alive.
+#[test]
+fn an_error_through_the_question_mark_then_drop_skips_the_end_checks() {
+    fn body(kept: &Rc<RefCell<Vec<DrivenController>>>) -> Result<(), TestError> {
+        let mut t = Tester::mount(LeftTicking {
+            kept: Rc::clone(kept),
+        });
+        t.try_read(&find::text("Missing"))?;
+        Ok(())
+    }
+
+    let kept = Rc::new(RefCell::new(Vec::new()));
+    let (result, log) = capture(|| body(&kept));
+    assert!(
+        matches!(result, Err(TestError::NotFound { .. })),
+        "the error reaches the caller: {result:?}"
+    );
+    let skipped = skipped_because(&log).expect("the end says its checks did not run");
+    assert!(skipped.contains("still alive"), "{skipped}");
+    assert_eq!(unpassed_checks(&log), Vec::<String>::new());
+}
+
+/// An error the test expected and dropped leaves the tester whole: `Drop` runs the end checks,
+/// which find the ticker the root left running while the runtime is still alive.
+///
+/// Fails against an end that skips its checks for an error no longer alive, and against an end
+/// check that reads the list after the runtime retired.
+#[test]
+fn an_expected_error_dropped_before_a_leaked_ticker_reports_the_ticker() {
+    let kept = Rc::new(RefCell::new(Vec::new()));
+    let ((), log) = capture(|| {
+        let mut t = Tester::mount(LeftTicking {
+            kept: Rc::clone(&kept),
+        });
+        assert!(t.try_read(&find::text("Missing")).is_err());
+        drop(t);
+    });
+    assert_eq!(skipped_because(&log), None);
+    assert!(
+        unpassed_checks(&log)
+            .iter()
+            .any(|check| check == "left_behind"),
+        "the leaked ticker fails the end: {:?}",
+        unpassed_checks(&log)
+    );
+    assert_eq!(
+        kept.borrow().len(),
+        1,
+        "the widget left its controller running"
+    );
+}
+
+/// A gesture that leaves a key down holds it in the agent's lease: the end of the test releases
+/// it, the window hears the key come up before it closes, and the end checks pass.
+///
+/// Fails against an end that keeps the lease, or that drops it but runs no turn to play the
+/// release it queued.
+#[test]
+fn a_test_that_ends_holding_a_key_passes_its_end_checks() {
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let mut t = Tester::mount(WindowKeys {
+        heard: Rc::clone(&heard),
+    });
+    t.perform(&shift_down());
+    assert_eq!(*heard.borrow(), ["down Shift^"]);
+    if let Err(report) = t.try_finish() {
+        panic!("{report}");
+    }
+    assert_eq!(
+        *heard.borrow(),
+        ["down Shift^", "up Shift"],
+        "the end releases the key the test left down"
+    );
+}
+
+/// A chord naming a key a gesture holds leaves that key as it was: no second down, no repeat,
+/// and no release (ADR-0400 §2); the other keys of the chord are pressed and released.
+///
+/// Fails against a chord that presses each of its keys whatever the lease holds.
+#[test]
+fn a_chord_after_a_gesture_that_left_a_key_down_sends_no_second_press() {
+    let (mut t, log) = key_log();
+    t.perform(&shift_down());
+    t.press_keys(&["Shift+Tab"]);
+    assert_eq!(*log.borrow(), ["down Shift^", "down Tab^", "up Tab^"]);
+}
+
+/// The end-check names a [`TestReport`] lists.
+fn report_checks(report: &TestReport) -> Vec<String> {
+    report
+        .unpassed
+        .iter()
+        .map(|unpassed| unpassed.check().name.clone())
+        .collect()
+}
+
+/// An error a `try_` verb returned skips the end checks only while the tester drops, where it
+/// may be on its way out through `?`. An explicit finish is the test saying it is done: it runs
+/// the checks beside a kept error, and they find the ticker the root left.
+///
+/// Fails against an end that skips its checks for a kept error on every exit.
+#[test]
+fn a_kept_error_skips_the_end_checks_only_when_the_tester_drops() {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum End {
+        Finish,
+        Drop,
+    }
+    let rows = [
+        ("kept, finish", true, End::Finish, true),
+        ("kept, drop", true, End::Drop, false),
+        ("dropped, finish", false, End::Finish, true),
+        ("dropped, drop", false, End::Drop, true),
+    ];
+    for (row, keep, end, checked) in rows {
+        let kept = Rc::new(RefCell::new(Vec::new()));
+        let (checks, log) = capture(|| {
+            let mut t = Tester::mount(LeftTicking {
+                kept: Rc::clone(&kept),
+            });
+            let error = t
+                .try_read(&find::text("Missing"))
+                .expect_err("nothing is named so");
+            let held = keep.then_some(error);
+            let checks = match end {
+                End::Finish => {
+                    let report = t.try_finish().expect_err("the ticker fails the end");
+                    report_checks(&report)
+                }
+                End::Drop => {
+                    drop(t);
+                    Vec::new()
+                }
+            };
+            drop(held);
+            checks
+        });
+        let ran = match end {
+            End::Finish => checks.iter().any(|check| check == "left_behind"),
+            End::Drop => unpassed_checks(&log)
+                .iter()
+                .any(|check| check == "left_behind"),
+        };
+        assert_eq!(ran, checked, "{row}: whether the end checks ran");
+        assert_eq!(
+            skipped_because(&log).is_some(),
+            end == End::Drop && !checked,
+            "{row}: whether the end says it skipped"
+        );
+    }
+}
+
+/// Holds the [`DropSentinel`] the test hands it, and lets it go as it is disposed.
+#[derive(Clone, StatefulView)]
+struct Holding {
+    slot: Rc<RefCell<Option<DropSentinel>>>,
+}
+
+struct HoldingState {
+    slot: Rc<RefCell<Option<DropSentinel>>>,
+}
+
+impl StatefulView for Holding {
+    type State = HoldingState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        HoldingState {
+            slot: Rc::clone(&self.slot),
+        }
+    }
+}
+
+impl ViewState<Holding> for HoldingState {
+    fn build(&self, _view: &Holding, _ctx: &dyn BuildContext) -> impl IntoView {
+        Text::new("Holding")
+    }
+
+    fn dispose(&mut self) {
+        drop(self.slot.borrow_mut().take());
+    }
+}
+
+/// The end unmounts the root before it reads the ledger: a sentinel the tree holds until it is
+/// disposed is dropped by then, and one the test keeps is reported as not dropped.
+///
+/// Fails against an end that reads the ledger before it unmounts the root, or never unmounts it.
+#[test]
+fn the_end_reads_the_ledger_after_the_root_is_unmounted() {
+    for (row, test_keeps, clean) in [
+        ("the tree holds it", false, true),
+        ("the test keeps it", true, false),
+    ] {
+        let slot = Rc::new(RefCell::new(None));
+        let t = Tester::mount(Holding {
+            slot: Rc::clone(&slot),
+        });
+        let sentinel = t.ledger().plant();
+        let kept = if test_keeps {
+            Some(sentinel)
+        } else {
+            *slot.borrow_mut() = Some(sentinel);
+            None
+        };
+        let result = t.try_finish();
+        match result {
+            Ok(()) => assert!(clean, "{row}: the end passed"),
+            Err(report) => {
+                assert!(!clean, "{row}: {report}");
+                assert_eq!(report_checks(&report), ["drop_ledger"], "{row}: {report}");
+            }
+        }
+        drop(kept);
+    }
+}
+
+/// A test body that panics with a live tester unwinds through its `Drop`: the end checks do not
+/// run, the process does not abort, and the panic that reaches the test is the body's own. The
+/// body runs on a thread of its own, so the panic is a real unwind out of the body.
+///
+/// Fails against an end that runs its checks while the thread unwinds: it reports the ticker the
+/// body's root left.
+#[test]
+fn a_test_that_panics_with_a_live_tester_keeps_its_own_failure() {
+    let (message, skipped, unpassed) = std::thread::spawn(|| {
+        let (caught, log) = capture(|| {
+            catch_unwind(AssertUnwindSafe(|| {
+                let kept = Rc::new(RefCell::new(Vec::new()));
+                let _t = Tester::mount(LeftTicking {
+                    kept: Rc::clone(&kept),
+                });
+                panic!("the body's own failure");
+            }))
+        });
+        let payload = caught.expect_err("the body panics");
+        let message = payload_text(&*payload).unwrap_or_default().to_owned();
+        (message, skipped_because(&log), unpassed_checks(&log))
+    })
+    .join()
+    .expect("the thread ends without an abort or a second panic");
+    assert_eq!(message, "the body's own failure");
+    assert!(
+        skipped
+            .as_deref()
+            .is_some_and(|reason| reason.contains("unwinding")),
+        "{skipped:?}"
+    );
+    assert_eq!(unpassed, Vec::<String>::new());
+}
+
+/// `finish_unchecked` ends the test without its checks, saying why: the ticker its root left
+/// fails nothing.
+///
+/// Fails against a `finish_unchecked` that runs the checks.
+#[test]
+fn finish_unchecked_ends_without_the_checks_and_says_why() {
+    let kept = Rc::new(RefCell::new(Vec::new()));
+    let ((), log) = capture(|| {
+        let t = Tester::mount(LeftTicking {
+            kept: Rc::clone(&kept),
+        });
+        t.finish_unchecked("the widget keeps its ticker on purpose");
+    });
+    assert!(
+        log.records().iter().any(|record| {
+            record.message == "a test ended without its end checks"
+                && record.field("reason") == Some("the widget keeps its ticker on purpose")
+        }),
+        "{log}"
+    );
+    assert_eq!(unpassed_checks(&log), Vec::<String>::new());
+}
+
+/// A find nothing matches lists the elements whose name holds the text sought, or is one of its
+/// words: "Save draft" for "draft" and "Save" for "Save changes", never "e", whose letter merely
+/// occurs in the find's description, and nothing for an empty text, which every name holds.
+///
+/// Fails against candidates chosen by comparing names with the debug form of the find, against
+/// one that drops the word branch, and against one that keeps an empty text.
+#[test]
+fn a_missing_text_lists_the_elements_that_share_its_text() {
+    let rows: [(&str, &[&str], &[&str]); 3] = [
+        ("draft", &["\"Save draft\""], &["\"e\"", "\"Save\""]),
+        ("Save changes", &["\"Save\""], &["\"e\"", "\"Save draft\""]),
+        ("", &[], &["\"Save\"", "\"Save draft\"", "\"e\""]),
+    ];
+    let mut t = Tester::mount(flui_widgets::Column::new((
+        Text::new("Save draft"),
+        Text::new("Save"),
+        Text::new("e"),
+    )));
+    for (sought, listed, unlisted) in rows {
+        let Err(TestError::NotFound { diagnosis, .. }) = t.try_read(&find::text(sought)) else {
+            panic!("nothing is named {sought:?}");
+        };
+        let candidates = diagnosis.candidates.clone();
+        drop(diagnosis);
+        for name in listed {
+            assert!(
+                candidates.iter().any(|line| line.contains(name)),
+                "{sought:?} lists {name}: {candidates:?}"
+            );
+        }
+        for name in unlisted {
+            assert!(
+                !candidates.iter().any(|line| line.contains(name)),
+                "{sought:?} does not list {name}: {candidates:?}"
+            );
+        }
+    }
+    t.finish();
+}
+
+/// A strict read over more matches than it names reports how many match, though it asks the
+/// window for no more than it names. (The bound on what the window sends is not observable
+/// through the tester: a read without it names the same candidates.)
+///
+/// Fails against a strict read that counts only the matches reported.
+#[test]
+fn an_ambiguous_read_counts_every_match_and_names_ten() {
+    let rows: Vec<BoxedView> = (0..12)
+        .map(|_| Text::new("Row").into_view().boxed())
+        .collect();
+    let mut t = Tester::mount(flui_widgets::Column::new(rows));
+    let Err(TestError::Ambiguous {
+        matched, diagnosis, ..
+    }) = t.try_read(&find::text("Row"))
+    else {
+        panic!("twelve elements are named \"Row\"");
+    };
+    assert_eq!(matched, 12);
+    assert_eq!(diagnosis.candidates.len(), 10);
+    drop(diagnosis);
+    t.finish();
+}
+
+/// A soft failure a panic in the `checks` body left unraised is written to the test's output when
+/// the test ends with `finish_unchecked`, which runs no end checks but loses no failure.
+///
+/// Fails against a `finish_unchecked` that drops the report's soft failures.
+#[test]
+fn finish_unchecked_writes_a_soft_failure_left_unraised() {
+    let ((), log) = capture(|| {
+        let mut t = Tester::mount(Text::new("Shown"));
+        let caught = catch_unwind(AssertUnwindSafe(|| {
+            t.checks(|c| {
+                c.expect(&find::text("Missing"), matcher::exists());
+                panic!("the body fails after a soft failure");
+            });
+        }));
+        assert!(caught.is_err());
+        t.finish_unchecked("the body's panic is the failure under test");
+    });
+    let unraised: Vec<&str> = log
+        .records()
+        .iter()
+        .filter(|record| record.message == "a soft failure was never raised")
+        .filter_map(|record| record.field("failure"))
+        .collect();
+    assert!(
+        unraised.len() == 1 && unraised[0].contains("Missing"),
+        "{log}"
+    );
+}
+
+/// A value whose destructor panics: what an application's state may hold.
+struct PanicsOnDrop;
+
+impl Drop for PanicsOnDrop {
+    fn drop(&mut self) {
+        panic!("a drop failed");
+    }
+}
+
+/// Holds a [`PanicsOnDrop`] in its state, so the state's drop panics as the end unmounts it.
+#[derive(Clone, StatefulView)]
+struct PanicsOnDispose;
+
+struct PanicsOnDisposeState {
+    _held: PanicsOnDrop,
+}
+
+impl StatefulView for PanicsOnDispose {
+    type State = PanicsOnDisposeState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        PanicsOnDisposeState {
+            _held: PanicsOnDrop,
+        }
+    }
+}
+
+impl ViewState<PanicsOnDispose> for PanicsOnDisposeState {
+    fn build(&self, _view: &PanicsOnDispose, _ctx: &dyn BuildContext) -> impl IntoView {
+        Text::new("Disposing")
+    }
+}
+
+/// A panic in the application's code as the end unmounts the root is the test's failure, raised
+/// after the end still releases the key the test left down, and what the checks before it found
+/// (an unnamed field failing the audit) is written to the test's output.
+///
+/// Fails against an end whose unmount unwinds past the release and the report of the audit.
+#[test]
+fn a_panic_as_the_root_unmounts_still_releases_and_keeps_the_audit() {
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let (caught, log) = capture(|| {
+        let mut t = Tester::mount(flui_widgets::Column::new((
+            WindowKeys {
+                heard: Rc::clone(&heard),
+            },
+            PanicsOnDispose,
+            SizedBox::new(200.0, 40.0).child(flui_widgets::EditableText::new(
+                flui_widgets::TextEditingController::new(),
+                flui_interaction::focus::FocusNode::with_debug_label("unnamed"),
+            )),
+        )));
+        t.perform(&shift_down());
+        catch_unwind(AssertUnwindSafe(move || t.try_finish()))
+    });
+    let payload = caught.expect_err("the drop's panic fails the end");
+    let message = payload_text(&*payload).unwrap_or_default().to_owned();
+    assert!(message.contains("a drop failed"), "{message}");
+    assert_eq!(
+        *heard.borrow(),
+        ["down Shift^", "up Shift"],
+        "the end released the key after the panic"
+    );
+    assert_eq!(unpassed_checks(&log), ["audit"], "{log}");
+}
+
+/// The end of a tester with no agent runs the checks a host with no agent can (ADR-0400 §7): the
+/// settle on the host's own loop, the ledger and what the unmount leaves behind; it audits
+/// nothing, since only an agent reads the window's semantics.
+///
+/// Fails if that end skips a check, or audits a window whose semantics nothing collects.
+#[test]
+fn an_unobserved_end_settles_reads_the_ledger_and_names_what_is_left_behind() {
+    let kept = Rc::new(RefCell::new(Vec::new()));
+    let t = Tester::mount_unobserved(
+        LeftTicking {
+            kept: Rc::clone(&kept),
+        },
+        TestWindow::default(),
+    );
+    let sentinel = t.ledger().plant();
+    let report = t
+        .try_finish()
+        .expect_err("a running ticker and a kept sentinel fail the end");
+    assert_eq!(
+        report_checks(&report),
+        ["settle", "drop_ledger", "left_behind"],
+        "{report}"
+    );
+    drop(sentinel);
+    assert_eq!(
+        kept.borrow().len(),
+        1,
+        "the widget left its controller running"
+    );
+}
+
+/// Paints nothing, and panics in paint when it holds `true`.
+#[derive(Debug)]
+struct FailingPaint(bool);
+
+impl CustomPainter for FailingPaint {
+    fn paint(&self, _ctx: &mut CustomPaintContext<'_>) {
+        assert!(!self.0, "the frame the end's settle runs fails");
+    }
+
+    fn should_repaint(&self, old: &dyn CustomPainter) -> bool {
+        (old as &dyn std::any::Any)
+            .downcast_ref::<Self>()
+            .is_none_or(|old| old.0 != self.0)
+    }
+
+    fn repaint(&self) -> Option<Rc<dyn flui_foundation::Listenable>> {
+        None
+    }
+}
+
+/// A widget whose paint panics once `fail` is set, and whose disposal sets `disposed`.
+#[derive(Clone, StatefulView)]
+struct FailsLater {
+    fail: SharedSignal<bool>,
+    disposed: Rc<std::cell::Cell<bool>>,
+}
+
+struct FailsLaterState {
+    fail: SharedSignal<bool>,
+    disposed: Rc<std::cell::Cell<bool>>,
+}
+
+impl StatefulView for FailsLater {
+    type State = FailsLaterState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        FailsLaterState {
+            fail: self.fail.clone(),
+            disposed: Rc::clone(&self.disposed),
+        }
+    }
+}
+
+impl ViewState<FailsLater> for FailsLaterState {
+    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+        self.fail.bind(ctx);
+    }
+
+    fn build(&self, _view: &FailsLater, ctx: &dyn BuildContext) -> impl IntoView {
+        CustomPaint::new()
+            .painter(FailingPaint(self.fail.get(ctx)))
+            .size(Size::new(20.0, 20.0))
+    }
+
+    fn dispose(&mut self) {
+        self.disposed.set(true);
+    }
+}
+
+/// A panic in the application's code while the end settles is held: the root is still unmounted,
+/// so the state is disposed, and the panic is the one `finish` raises. On either depth of the
+/// in-process connection.
+///
+/// Fails if the settle runs outside the end's containment, so its panic skips the unmount.
+#[test]
+fn a_panic_while_the_end_settles_still_unmounts_and_is_the_failure_raised() {
+    for observed in [true, false] {
+        let fail = SharedSignal::new(false);
+        let disposed = Rc::new(std::cell::Cell::new(false));
+        let view = FailsLater {
+            fail: fail.clone(),
+            disposed: Rc::clone(&disposed),
+        };
+        let caught = catch_unwind(AssertUnwindSafe(|| {
+            if observed {
+                let t = Tester::mount(view);
+                fail.set(true);
+                t.finish();
+            } else {
+                let t = Tester::mount_unobserved(view, TestWindow::default());
+                fail.set(true);
+                t.finish();
+            }
+        }));
+        let payload = caught.expect_err("the settle's frame panics");
+        let message = payload_text(&*payload).unwrap_or_default().to_owned();
+        let disposed = disposed.get();
+        assert!(
+            message.contains("panicked during paint"),
+            "the application's panic is the failure (observed: {observed}): {message}"
+        );
+        assert!(disposed, "the root was unmounted (observed: {observed})");
+    }
+}
+
+/// What the [`Counted`] roots of one test did: the states they created and disposed, and the
+/// label each build showed.
+#[derive(Default)]
+struct Lifecycle {
+    created: std::cell::Cell<u32>,
+    disposed: std::cell::Cell<u32>,
+    built: RefCell<Vec<&'static str>>,
+}
+
+/// Shows its label, counting in its [`Lifecycle`] each state it creates and disposes.
+#[derive(Clone, StatefulView)]
+struct Counted {
+    label: &'static str,
+    lifecycle: Rc<Lifecycle>,
+}
+
+struct CountedState {
+    lifecycle: Rc<Lifecycle>,
+}
+
+impl StatefulView for Counted {
+    type State = CountedState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        self.lifecycle.created.set(self.lifecycle.created.get() + 1);
+        CountedState {
+            lifecycle: Rc::clone(&self.lifecycle),
+        }
+    }
+}
+
+impl ViewState<Counted> for CountedState {
+    fn build(&self, view: &Counted, _ctx: &dyn BuildContext) -> impl IntoView {
+        self.lifecycle.built.borrow_mut().push(view.label);
+        Text::new(view.label)
+    }
+
+    fn dispose(&mut self) {
+        self.lifecycle
+            .disposed
+            .set(self.lifecycle.disposed.get() + 1);
+    }
+}
+
+/// A root of the type the test mounted updates the mounted element in place, as Flutter's
+/// `pumpWidget` does: the state is the one created at the mount, and the frame `replace_root`
+/// presented, read with no frame of its own, shows the new view's text.
+///
+/// Fails against a replacement that writes the slot without scheduling the slot root's rebuild
+/// or without presenting a frame, and against one that remounts the tree.
+#[test]
+fn a_root_of_the_mounted_type_updates_in_place_and_keeps_its_state() {
+    let lifecycle = Rc::new(Lifecycle::default());
+    let mut t = Tester::mount(Counted {
+        label: "First",
+        lifecycle: Rc::clone(&lifecycle),
+    });
+    t.replace_root(Counted {
+        label: "Second",
+        lifecycle: Rc::clone(&lifecycle),
+    });
+    let shown = t.read(&find::text("Second"));
+    assert_eq!(shown.name.as_deref(), Some("Second"));
+    t.expect(&find::text("First"), matcher::gone());
+    assert_eq!(
+        (lifecycle.created.get(), lifecycle.disposed.get()),
+        (1, 0),
+        "the state created at the mount is the one kept"
+    );
+    t.finish();
+    assert_eq!(
+        lifecycle.disposed.get(),
+        1,
+        "the end disposes the kept state"
+    );
+}
+
+/// A root of another type replaces the tree: the state of the one it replaces is disposed in
+/// that frame, letting go of what it held, and the new tree is what a find reads.
+///
+/// Fails against a replacement that keeps the old tree, or that leaves its disposal to the end.
+#[test]
+fn a_root_of_another_type_replaces_the_tree_and_disposes_its_state() {
+    let slot = Rc::new(RefCell::new(None));
+    let mut t = Tester::mount(Holding {
+        slot: Rc::clone(&slot),
+    });
+    *slot.borrow_mut() = Some(t.ledger().plant());
+    t.replace_root(Text::new("Replaced"));
+    assert_eq!(
+        t.ledger().live(),
+        0,
+        "the replaced state let go of its sentinel as it was disposed"
+    );
+    let shown = t.read(&find::text("Replaced"));
+    assert_eq!(shown.name.as_deref(), Some("Replaced"));
+    t.expect(&find::text("Holding"), matcher::gone());
+    t.finish();
+}
+
+/// A tester with no agent replaces its root as one with an agent does, and the frame it presents
+/// is the frame's report: one rebuild of the same type keeps the state and builds the new label,
+/// and one of another type disposes it.
+///
+/// Fails against a replacement that only an observed connection serves, or whose frame the
+/// report does not keep.
+#[test]
+fn an_unobserved_tester_replaces_its_root() {
+    let lifecycle = Rc::new(Lifecycle::default());
+    let mut t = Tester::mount_unobserved(
+        Counted {
+            label: "First",
+            lifecycle: Rc::clone(&lifecycle),
+        },
+        TestWindow::default(),
+    );
+    t.replace_root(Counted {
+        label: "Second",
+        lifecycle: Rc::clone(&lifecycle),
+    });
+    assert_eq!(*lifecycle.built.borrow(), ["First", "Second"]);
+    assert_eq!(lifecycle.created.get(), 1, "the mounted state is kept");
+    let first = t.frame().report().build.elements_built;
+    assert!(first > 0, "the report is the replacement's frame");
+    t.replace_root(Counted {
+        label: "Third",
+        lifecycle: Rc::clone(&lifecycle),
+    });
+    assert_eq!(
+        t.frame().report().build.elements_built,
+        first,
+        "each replacement reports its own frame alone"
+    );
+    t.replace_root(SizedBox::new(10.0, 10.0));
+    assert_eq!(
+        lifecycle.disposed.get(),
+        1,
+        "another type disposes the state"
+    );
+    assert_eq!(
+        lifecycle.built.borrow().len(),
+        3,
+        "and builds no more of it"
+    );
+    t.finish();
+}
+
+/// Holds the sentinel it was made with as a field of the view itself, not of a state.
+#[derive(Clone, StatelessView)]
+struct HoldsInView {
+    _held: Rc<DropSentinel>,
+}
+
+impl StatelessView for HoldsInView {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        Text::new("Held")
+    }
+}
+
+/// The end lets go of the view under test before it reads the ledger, though the tester keeps
+/// that view where it could replace it: a sentinel the view itself holds, not its state, is
+/// dropped by then, on either depth.
+///
+/// Fails against an end that keeps the view under test until the tester drops.
+#[test]
+fn the_end_lets_go_of_the_view_it_could_replace() {
+    for observed in [true, false] {
+        let result = if observed {
+            let mut t = Tester::mount(SizedBox::shrink());
+            let held = Rc::new(t.ledger().plant());
+            t.replace_root(HoldsInView { _held: held });
+            t.try_finish()
+        } else {
+            let mut t = Tester::mount_unobserved(SizedBox::shrink(), TestWindow::default());
+            let held = Rc::new(t.ledger().plant());
+            t.replace_root(HoldsInView { _held: held });
+            t.try_finish()
+        };
+        assert!(result.is_ok(), "observed: {observed}: {result:?}");
+    }
+}
+
+/// A panic in the frame that replaces the root (the replacement's paint, the drop of the state it
+/// replaces) unwinds out of `replace_root` as a pump's does, and poisons the tester: its `Drop`
+/// checks nothing and names the step.
+///
+/// Fails against a replacement that contains the frame's panic, or that runs outside the step's
+/// guard.
+#[test]
+fn a_panic_in_the_replacing_frame_is_the_failure_and_poisons_the_tester() {
+    type Root = fn() -> BoxedView;
+    let rows: [(&str, Root, Root, &str); 2] = [
+        (
+            "the replacement's paint",
+            || Text::new("Shown").into_view().boxed(),
+            || {
+                CustomPaint::new()
+                    .painter(FailingPaint(true))
+                    .size(Size::new(20.0, 20.0))
+                    .into_view()
+                    .boxed()
+            },
+            "panicked during paint",
+        ),
+        (
+            "the drop of the replaced state",
+            || PanicsOnDispose.into_view().boxed(),
+            || Text::new("Shown").into_view().boxed(),
+            "a drop failed",
+        ),
+    ];
+    for (row, mounted, replacement, failure) in rows {
+        let ((), log) = capture(|| {
+            let mut t = Tester::mount(mounted());
+            let caught = catch_unwind(AssertUnwindSafe(|| t.replace_root(replacement())));
+            let payload = caught.expect_err("the replacing frame panics");
+            let message = payload_text(&*payload).unwrap_or_default().to_owned();
+            assert!(
+                message.contains(failure),
+                "{row}: the application's panic is the failure: {message}"
+            );
+            drop(t);
+        });
+        let skipped = skipped_because(&log).expect("the end says its checks did not run");
+        assert!(
+            skipped.contains("poisoned") && skipped.contains("replace_root"),
+            "{row}: the reason names the poison and the step: {skipped}"
+        );
+    }
+}
+
+/// The high-contrast preference and the motion policy a build read from `MediaQuery`.
+type MediaQueryRead = (Option<bool>, Option<flui_animation::MotionPolicy>);
+
+/// Records the high-contrast preference and the motion policy `MediaQuery` hands it, one pair per
+/// build.
+#[derive(Clone, StatelessView)]
+struct ReadsMediaQuery {
+    reads: MediaQueryReads,
+}
+
+impl StatelessView for ReadsMediaQuery {
+    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+        let read = (
+            flui_view::environment::MediaQuery::high_contrast_of(ctx),
+            flui_view::environment::MediaQuery::motion_of(ctx),
+        );
+        self.reads.borrow_mut().push(read);
+        SizedBox::new(10.0, 10.0)
+    }
+}
+
+/// What the `MediaQuery` reader of the platform tests has built, newest last.
+type MediaQueryReads = Rc<RefCell<Vec<MediaQueryRead>>>;
+
+/// Reports high contrast, pumps, and reports a revision without it, checking that the reader
+/// builds each at the next pump and not at the write.
+fn report_high_contrast<S>(t: &mut Tester<Headless<S>>, reads: &MediaQueryReads)
+where
+    Headless<S>: Target,
+{
+    use flui_platform::SystemPreferences;
+
+    let high_contrast = || reads.borrow().last().expect("the reader built").0;
+    assert_eq!(high_contrast(), Some(false), "the platform reports none");
+    let built = reads.borrow().len();
+    t.platform()
+        .set_system_preferences(SystemPreferences::default().with_high_contrast(true));
+    assert_eq!(reads.borrow().len(), built, "the write runs no frame");
+    t.pump();
+    assert_eq!(high_contrast(), Some(true), "the next pump builds it");
+    t.platform()
+        .set_system_preferences(SystemPreferences::default());
+    t.pump();
+    assert_eq!(
+        high_contrast(),
+        Some(false),
+        "a later revision withdraws it"
+    );
+}
+
+/// A system preference the test reports through the platform reaches a `MediaQuery` reader at
+/// the next pump and not before, with and without an agent; a revision without it withdraws it.
+///
+/// Fails against a write that drops the revision, and against one that pumps.
+#[test]
+fn a_reported_system_preference_reaches_a_reader_at_the_next_pump() {
+    let reads = MediaQueryReads::default();
+    let view = ReadsMediaQuery {
+        reads: Rc::clone(&reads),
+    };
+    let mut t = Tester::mount(view.clone());
+    report_high_contrast(&mut t, &reads);
+    t.finish();
+
+    reads.borrow_mut().clear();
+    let mut t = Tester::mount_unobserved(view, TestWindow::default());
+    report_high_contrast(&mut t, &reads);
+    t.finish();
+}
+
+/// Applies `Reduce` under full platform motion, `Full` under reduced platform motion, then
+/// follows the platform again, checking that the reader builds each at the next pump.
+fn apply_motion_policies<S>(t: &mut Tester<Headless<S>>, reads: &MediaQueryReads)
+where
+    Headless<S>: Target,
+{
+    use flui_animation::{MotionOverride, MotionPolicy};
+    use flui_platform::{MotionPreference, SystemPreferences};
+
+    let motion = || reads.borrow().last().expect("the reader built").1;
+    assert_eq!(motion(), Some(MotionPolicy::Full));
+    let built = reads.borrow().len();
+    t.platform().set_motion(MotionOverride::Reduce);
+    assert_eq!(reads.borrow().len(), built, "the write runs no frame");
+    t.pump();
+    assert_eq!(
+        motion(),
+        Some(MotionPolicy::Reduce),
+        "Reduce over full motion"
+    );
+    t.platform()
+        .set_system_preferences(SystemPreferences::default().with_motion(MotionPreference::Reduce))
+        .set_motion(MotionOverride::Full);
+    t.pump();
+    assert_eq!(
+        motion(),
+        Some(MotionPolicy::Full),
+        "Full over reduced motion"
+    );
+    t.platform().set_motion(MotionOverride::FollowSystem);
+    t.pump();
+    assert_eq!(
+        motion(),
+        Some(MotionPolicy::Reduce),
+        "following the platform again reduces"
+    );
+}
+
+/// The motion policy the test applies reaches a `MediaQuery` reader at the next pump, over the
+/// motion preference the platform reports, with and without an agent: `Reduce` reduces under a
+/// platform that asks for full motion, and `Full` restores it under one that asks for less.
+///
+/// Fails against a write that leaves the policy as it was, and against one that pumps.
+#[test]
+fn an_applied_motion_policy_reaches_a_reader_at_the_next_pump() {
+    let reads = MediaQueryReads::default();
+    let view = ReadsMediaQuery {
+        reads: Rc::clone(&reads),
+    };
+    let mut t = Tester::mount(view.clone());
+    apply_motion_policies(&mut t, &reads);
+    t.finish();
+
+    reads.borrow_mut().clear();
+    let mut t = Tester::mount_unobserved(view, TestWindow::default());
+    apply_motion_policies(&mut t, &reads);
+    t.finish();
+}
+
+/// Records every lifecycle state its window's lifecycle reports after the mount.
+#[derive(Clone, StatefulView)]
+struct HearsLifecycle {
+    heard: Rc<RefCell<Vec<flui_view::AppLifecycleState>>>,
+}
+
+/// Born subscribed: the subscription lives as long as the state.
+struct HearsLifecycleState {
+    _subscription: flui_view::LifecycleSubscription,
+}
+
+impl StatefulView for HearsLifecycle {
+    type State = HearsLifecycleState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        let heard = Rc::clone(&self.heard);
+        let (_initial, subscription) = ctx
+            .lifecycle_handle()
+            .expect("a mounted window has a lifecycle")
+            .subscribe(move |state| heard.borrow_mut().push(state))
+            .expect("the window is open");
+        HearsLifecycleState {
+            _subscription: subscription,
+        }
+    }
+}
+
+impl ViewState<HearsLifecycle> for HearsLifecycleState {
+    fn build(&self, _view: &HearsLifecycle, _ctx: &dyn BuildContext) -> impl IntoView {
+        SizedBox::new(10.0, 10.0)
+    }
+}
+
+/// One report of the window a lifecycle test makes through the platform.
+#[derive(Clone, Copy)]
+enum WindowReport {
+    Focused(bool),
+    Visible(bool),
+}
+
+/// Reports the window unfocused, hidden, shown and focused again, in that order, checking after
+/// each write what `heard` holds, and after a pump that the frame adds nothing to it.
+fn report_focus_and_visibility<S>(
+    t: &mut Tester<Headless<S>>,
+    heard: &RefCell<Vec<flui_view::AppLifecycleState>>,
+) where
+    Headless<S>: Target,
+{
+    use flui_view::AppLifecycleState::{Hidden, Inactive, Resumed};
+
+    let rows = [
+        ("unfocused", WindowReport::Focused(false), Inactive),
+        ("hidden", WindowReport::Visible(false), Hidden),
+        ("shown", WindowReport::Visible(true), Inactive),
+        ("focused", WindowReport::Focused(true), Resumed),
+    ];
+    for (count, (case, report, state)) in rows.into_iter().enumerate() {
+        match report {
+            WindowReport::Focused(focused) => {
+                t.platform().set_window_focused(focused);
+            }
+            WindowReport::Visible(visible) => {
+                t.platform().set_window_visible(visible);
+            }
+        }
+        assert_eq!(
+            heard.borrow().len(),
+            count + 1,
+            "{case}: heard at the write"
+        );
+        assert_eq!(heard.borrow().last(), Some(&state), "{case}");
+        t.pump();
+        assert_eq!(
+            heard.borrow().len(),
+            count + 1,
+            "{case}: the frame reports no more"
+        );
+    }
+}
+
+/// The window's focus and visibility the test reports through the platform reach a lifecycle
+/// listener as the write runs, as a backend's callbacks do, on either depth: losing the focus
+/// makes the window inactive, hiding it hidden, showing it inactive again and focusing it
+/// resumes it.
+///
+/// Fails against a write of either that the host does not deliver, or that reports the other.
+#[test]
+fn reported_focus_and_visibility_reach_a_lifecycle_listener() {
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let view = HearsLifecycle {
+        heard: Rc::clone(&heard),
+    };
+    let mut t = Tester::mount(view.clone());
+    report_focus_and_visibility(&mut t, &heard);
+    t.finish();
+
+    heard.borrow_mut().clear();
+    let mut t = Tester::mount_unobserved(view, TestWindow::default());
+    report_focus_and_visibility(&mut t, &heard);
+    t.finish();
+}
+
+/// Panics in the lifecycle listener it subscribes, at the first state reported after the mount.
+#[derive(Clone, StatefulView)]
+struct PanicsOnLifecycle;
+
+/// Born subscribed: the subscription lives as long as the state.
+struct PanicsOnLifecycleState {
+    _subscription: flui_view::LifecycleSubscription,
+}
+
+impl StatefulView for PanicsOnLifecycle {
+    type State = PanicsOnLifecycleState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        let (_initial, subscription) = ctx
+            .lifecycle_handle()
+            .expect("a mounted window has a lifecycle")
+            .subscribe(|state| panic!("a lifecycle listener failed at {state:?}"))
+            .expect("the window is open");
+        PanicsOnLifecycleState {
+            _subscription: subscription,
+        }
+    }
+}
+
+impl ViewState<PanicsOnLifecycle> for PanicsOnLifecycleState {
+    fn build(&self, _view: &PanicsOnLifecycle, _ctx: &dyn BuildContext) -> impl IntoView {
+        SizedBox::new(10.0, 10.0)
+    }
+}
+
+/// A lifecycle listener that panics inside a focus write unwinds out of the write, and poisons
+/// the tester: its `Drop` checks nothing and names the step.
+///
+/// Fails against a write that contains the listener's panic, or that runs outside the step's
+/// guard.
+#[test]
+fn a_panic_in_a_platform_write_is_the_failure_and_poisons_the_tester() {
+    let ((), log) = capture(|| {
+        let mut t = Tester::mount(PanicsOnLifecycle);
+        let caught = catch_unwind(AssertUnwindSafe(|| {
+            t.platform().set_window_focused(false);
+        }));
+        let payload = caught.expect_err("the listener panics inside the write");
+        let message = payload_text(&*payload).unwrap_or_default().to_owned();
+        assert!(
+            message.contains("a lifecycle listener failed"),
+            "the listener's panic is the failure: {message}"
+        );
+        drop(t);
+    });
+    let skipped = skipped_because(&log).expect("the end says its checks did not run");
+    assert!(
+        skipped.contains("poisoned") && skipped.contains("platform.set_window_focused"),
+        "the reason names the poison and the step: {skipped}"
+    );
+}
+
+/// A write to the platform after the test's connection ended fails as every step then does,
+/// naming the end and the step, and poisons the tester: its `Drop` checks nothing and says why.
+///
+/// Fails against a write that reaches a retired host, or that fails without naming its step.
+#[test]
+fn a_platform_write_after_the_end_fails_and_names_the_step() {
+    type Write = fn(&mut Tester);
+    let rows: [(&str, Write); 4] = [
+        ("platform.set_system_preferences", |t| {
+            t.platform()
+                .set_system_preferences(flui_platform::SystemPreferences::default());
+        }),
+        ("platform.set_motion", |t| {
+            t.platform()
+                .set_motion(flui_animation::MotionOverride::Reduce);
+        }),
+        ("platform.set_window_focused", |t| {
+            t.platform().set_window_focused(false);
+        }),
+        ("platform.set_window_visible", |t| {
+            t.platform().set_window_visible(false);
+        }),
+    ];
+    for (verb, write) in rows {
+        let ((), log) = capture(|| {
+            let mut t = Tester::mount(SizedBox::shrink());
+            let unpassed = t
+                .connection_mut()
+                .finish(&flui_protocol::client::EndChecks::default());
+            assert!(unpassed.is_empty(), "{verb}: {unpassed:?}");
+            let caught = catch_unwind(AssertUnwindSafe(|| write(&mut t)));
+            let payload = caught.expect_err("a write after the end fails");
+            let message = payload_text(&*payload).unwrap_or_default().to_owned();
+            assert!(
+                message.contains("the test has ended") && message.contains(verb),
+                "{verb}: the failure names the end and the step: {message}"
+            );
+            drop(t);
+        });
+        let skipped = skipped_because(&log).expect("the end says its checks did not run");
+        assert!(
+            skipped.contains("poisoned") && skipped.contains("the test has ended"),
+            "{verb}: the reason names the poison and the end: {skipped}"
+        );
+    }
+}
+
+/// A read reports a heading's level, the selection of a node of no selection role, and the
+/// context menu a node offers, which `semantics.act` opens through the window's agent.
+///
+/// Fails against a read that drops the level, one that reports `selected` only on a selection
+/// item, one that lists no `show_context_menu`, and an agent that does not route it.
+#[test]
+fn a_read_reports_a_heading_level_a_selection_of_any_role_and_the_context_menu() {
+    use flui_protocol::act::ActParams;
+    use flui_protocol::method::SemanticsAct;
+    use flui_protocol::wire::{ActionName, Role};
+    use flui_widgets::Semantics;
+    use flui_widgets::prelude::{HeadingLevel, SemanticsRole};
+    use std::cell::Cell;
+
+    let opened = Rc::new(Cell::new(0_u32));
+    let menu = Rc::clone(&opened);
+    let mut t = Tester::mount(flui_widgets::Column::new((
+        Semantics::new()
+            .heading_level(HeadingLevel::H2)
+            .label("Settings")
+            .child(SizedBox::new(80.0, 20.0)),
+        Semantics::new()
+            .label("Home")
+            .selected(true)
+            .child(SizedBox::new(80.0, 20.0)),
+        Semantics::new()
+            .role(SemanticsRole::Button)
+            .label("Menu")
+            .on_show_context_menu(move |_ctx| menu.set(menu.get() + 1))
+            .child(SizedBox::new(80.0, 20.0)),
+    )));
+
+    let heading = t.read(&find::role(Role::Heading));
+    assert_eq!(
+        (heading.name.as_deref(), heading.level),
+        (Some("Settings"), Some(2)),
+        "{heading:?}"
+    );
+    let home = t.read(&find::text("Home"));
+    assert_eq!(
+        (home.role, home.selected),
+        (Role::Label, Some(true)),
+        "{home:?}"
+    );
+    let button = t.read(&find::button("Menu"));
+    assert_eq!(button.level, None, "{button:?}");
+    assert!(
+        button.actions.contains(&ActionName::ShowContextMenu),
+        "{button:?}"
+    );
+
+    t.connection_mut()
+        .call::<SemanticsAct>(ActParams::new(
+            find::button("Menu").locator().clone(),
+            ActionName::ShowContextMenu,
+        ))
+        .expect("the agent opens the context menu the node offers");
+    assert_eq!(opened.get(), 1, "the context-menu handler ran once");
+    t.finish();
+}

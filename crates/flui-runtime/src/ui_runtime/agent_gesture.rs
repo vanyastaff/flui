@@ -12,7 +12,7 @@
 //!   `element.actionability` answers with), or only attached under `force`. An element handle
 //!   that is no longer attached answers `gone`. A point the call names is ready at once.
 //! - **Path.** The call's `via`, synthetic when it names none. Synthetic input is composed by
-//!   [`gestures`](flui_protocol::input::gestures) from where the act lands and injected through
+//!   [`gestures`] from where the act lands and injected through
 //!   the call's input lease, as `input.inject` is. The semantic path performs the semantics action
 //!   that does the same where the gesture has one (a primary tap invokes, a focus before typing
 //!   focuses), and otherwise falls back to synthetic input unless the call requires the semantic
@@ -45,8 +45,9 @@ use super::agent::{
     self, AgentError, IssuedHandles, ReplySender, Served, record_issued_outcome, send_reply,
 };
 use super::agent_held::{Attempt, AttemptContext, HeldAct, Holding};
-use super::agent_input::{self, Injecting, Script};
+use super::agent_input::{self, Injecting};
 use super::agent_serve::{Answer, Serve, ServeContext};
+use crate::input_lowering::Script;
 use crate::presentation::PresentationState;
 
 /// What a gesture aims at, as the call named it.

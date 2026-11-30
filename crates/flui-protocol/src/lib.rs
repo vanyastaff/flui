@@ -53,7 +53,9 @@
 //! - [`record`]: `record.start` and `record.stop`, a driver's recording of a window's UI runtime
 //!   in the input recording's format, sent to it row by row as `record` events;
 //! - [`reload`]: `run.reload`, which the tool that started the app serves at its own endpoint:
-//!   a rebuild applied at a [`ReloadTier`](reload::ReloadTier) and its [`ReloadReport`](reload::ReloadReport);
+//!   a rebuild applied at a [`ReloadTier`](reload::ReloadTier) and its [`ReloadReport`](reload::ReloadReport),
+//!   and the [`ProcessOutcome`](reload::ProcessOutcome) of each build the app loaded, which its
+//!   agent streams as the `reload` event;
 //! - [`report`]: a run's one [`Report`](report::Report), its checks and their one verdict;
 //! - [`version`]: the [`PROTOCOL_VERSION`](version::PROTOCOL_VERSION) the schema is published under,
 //!   versioned apart from this crate, and the rule for changing it.
@@ -71,6 +73,8 @@
 
 #[macro_use]
 mod vocabulary;
+#[cfg(feature = "serde")]
+mod bounded;
 #[cfg(feature = "serde")]
 mod skip;
 

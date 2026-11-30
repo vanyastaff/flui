@@ -69,8 +69,10 @@ without the feature:
 - `WorkerReloadHook` owns the `WorkerReloadDriver`. `attach` starts the
   artifact watcher thread and, with `app-plugin`, registers the
   `request_rebuild` hook, which sets a flag and wakes the host; `poll` runs the
-  driver on the owner thread and reports `Patched` for a reload or a pending
-  rebuild request; `detach` (and `Drop`) joins the watcher and drops the
+  driver on the owner thread and reports `Loaded` with the version the
+  `BuildManifest` (`src/manifest.rs`) named for the image it loaded, and
+  `reassemble_requested` answers a pending rebuild request; a reload without a
+  manifest has no version and reports `Unchanged`; `detach` (and `Drop`) joins the watcher and drops the
   registration. A degraded or failed reload is logged and keeps the last good
   tree, as before.
 - `ScenePluginHook` owns the `HotReloadDriver`. `scene_frame` builds the frame's
@@ -79,7 +81,7 @@ without the feature:
   additionally guarantee the renderer retains no cloned image-dependent
   payload; a borrowed scene alone cannot ensure this.
 
-The host applies a `Patched` poll once to every UI runtime, not to whichever UI runtime
+The host applies each version once to every UI runtime, not to whichever UI runtime
 polled first; before the hook, a worker's rebuild request reached only the most
 recently opened window. Pinned by `hook/tests.rs` here and by
 `app/hot_reload/tests.rs` in `flui-app`.
@@ -98,8 +100,7 @@ one were passed.
 
 The cost: a face the host app registers does not reach the plugin's text.
 Carrying the font bytes across the FFI into the plugin's collection is a
-follow-up, unless a code patcher's replacement of the `dlopen` path (ADR-0311 §7) removes the
-boundary first.
+follow-up: ADR-0394 §7 keeps the scene plugin when images replace the worker path.
 
 Pinned by `a_plugin_pipeline_measures_through_the_context_it_is_given`
 (`tests/plugin_pipeline_text.rs`, under `app-plugin`).
@@ -198,6 +199,34 @@ a bounded child process. It calls and drops an old image-defined callback after
 registration retirement and replacement, then verifies subsequent dispatch and
 callback retirement. This test executes the actual loader and plugin code, rather
 than inspecting an address or reproducing a retention predicate.
+
+### An image of the application stays mapped, and knows its code's addresses
+
+`ImageReloadHook` loads the images ADR-0394 §1 builds the application's library as. Each
+`BuildManifest` the tool writes at the hook's manifest path maps one image (`image::MappedImage`):
+the hook resolves the two symbols `#[flui::main]` exports in it (`image::ENTRY_SYMBOL`, run at
+each restart, and `image::ADOPTERS_SYMBOL`, the image's adopter table), reads the executable
+ranges the platform loader mapped for it (`image/code_range.rs`: an ELF object's through
+`dl_iterate_phdr`, a Mach-O image's and a PE module's from the headers mapped with it, read while
+the hook still holds the image open; another host maps no image, `LoadError::Unmapped`, so the tool
+restarts the process instead) and then forgets the library, since an element, a closure or a
+vtable an image made may run its code until the process exits (ADR-0111). The adopter table is
+read only once the library can no longer close, so a panic in it unwinds through mapped code.
+
+The hook is `Send` (`DevReloadHook` requires it), so a mapped image is plain data behind an
+`Arc`, and the `ImageCode` it lends a build owner (`image::LentImage`) holds that image and the
+images mapped up to it: an address in that image is current, one in an earlier image is behind,
+and one in no image it knows is current, both the development dylib's, which no reload replaces,
+and an image mapped after it, whose code is newer. The watcher compares the image the manifest
+names, which `flui run` names by its content, with the manifest's revision, so two builds staged
+within one tick of the file system's clock still wake the host. Each poll reads the manifest
+again when the watcher flagged it, when its revision changed since the last read, which finds a
+manifest replaced while no watcher runs, or when the image it names is not mapped yet: a refused
+image is tried again after a second (`LoadRefusal`). A launcher runs the first image's entry before
+the loop attaches the hook (`flui_app::__entry::launch`), so `run_entry` with no image mapped maps
+the one the manifest names first. Pinned by
+`each_manifest_maps_an_image_whose_code_its_build_owner_tells_apart` and
+`a_launchers_entry_maps_the_first_image_before_the_attach`.
 
 ### Worker builds belong to the thread that loads the worker
 

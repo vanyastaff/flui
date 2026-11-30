@@ -816,6 +816,8 @@ impl<T> fmt::Debug for OpenContainerState<T> {
 }
 
 impl<T: 'static> View for OpenContainer<T> {
+    flui_sdk::view::__adopt_element!(flui_sdk::view::element::StatefulElement<Self>);
+
     fn create_element(self: std::rc::Rc<Self>) -> ElementKind {
         ElementKind::stateful(self)
     }

@@ -34,6 +34,11 @@ default = []
 # is refused as not registered, and the application links no TLS stack.
 http = ["flui-native/http"]
 
+# The WebGL2 fallback on the web (ADR-0404): a browser that gives no WebGPU
+# adapter draws through WebGL2. The facade's `webgl2` forwards here, and
+# `flui-engine` owns it; no other target builds anything for it.
+webgl2 = ["flui-engine/webgl2"]
+
 # The image cache each UI runtime keeps for `Image::asset` and `Image::network`
 # (`flui_assets::ImageCacheCapability`, ADR-0387), which the runtime's built-ins
 # register and the runtime trims under memory pressure. The facade's `images`
@@ -66,10 +71,12 @@ unstable-windows = []
 
 # The `testing` module (ADR-0243): an application run on the headless platform,
 # driven from the test thread, through the headless host's doubles and
-# controls (`flui-native`'s `scripted`, at `flui_native::testing`). Off by
-# default and not part of the release API; this crate's tests turn it on
-# through the dev-dependency on itself.
-testing = ["flui-engine/testing", "flui-native/scripted"]
+# controls (`flui-native`'s `scripted`, at `flui_native::testing`), and an
+# image's entry and adopter table, which `flui-view`'s `testing` builds without
+# `cfg(flui_dev_reload)` (ADR-0394 §1). Off by default and not part of the
+# release API; this crate's tests turn it on through the dev-dependency on
+# itself.
+testing = ["flui-engine/testing", "flui-native/scripted", "flui-view/testing"]
 
 # The driver agent (ADR-0239) in an optimized build: a debug build always
 # carries it. It serves the app's windows only when the launch names an
@@ -113,9 +120,9 @@ flui-native = { workspace = true, features = ["native-capture"] }
 # widgets (`docs/architecture.md`).
 flui-widgets = { workspace = true }
 # The frame runtime (ADR-0083): the UI runtime core the runners drive, and the
-# per-presentation lanes it owns. `hot-reload` is its `reload::ReloadTier`, the
-# reload an installed development reload hook (ADR-0311 §1) applies to a
-# UI runtime; it names no reload tool.
+# per-presentation lanes it owns. `hot-reload` is its reassemble command, which
+# the loop's reload record (ADR-0393 §3) runs on a UI runtime for an installed
+# development reload hook (ADR-0311 §1); it names no reload tool.
 flui-runtime = { workspace = true, features = ["hot-reload"] }
 # `MotionOverride`, the motion setting `AppConfig` carries and this crate re-exports
 # (ADR-0218).

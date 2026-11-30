@@ -8,6 +8,8 @@ fn layout_failure_matrix() {
     let cases: &[(&str, fn())] = &[
         ("layout_poison::permanent_structural_failure_is_poisoned_after_bounded_retries", crate::layout_poison::permanent_structural_failure_is_poisoned_after_bounded_retries),
         ("layout_poison::fresh_invalidation_lifts_poison_and_layout_recovers", crate::layout_poison::fresh_invalidation_lifts_poison_and_layout_recovers),
+        ("layout_poison::a_reassemble_lifts_poison_and_layout_recovers", crate::layout_poison::a_reassemble_lifts_poison_and_layout_recovers),
+        ("layout_poison::a_reassemble_reaches_every_node_when_a_wake_or_a_hook_panics", crate::layout_poison::a_reassemble_reaches_every_node_when_a_wake_or_a_hook_panics),
         ("layout_poison::single_transient_failure_does_not_poison", crate::layout_poison::single_transient_failure_does_not_poison),
         ("layout_poison::a_poisoned_leaf_stands_in_with_its_last_committed_size_not_zero", crate::layout_poison::a_poisoned_leaf_stands_in_with_its_last_committed_size_not_zero),
         ("layout_poison::a_failed_dirty_root_keeps_the_rest_of_its_batch", crate::layout_poison::a_failed_dirty_root_keeps_the_rest_of_its_batch),
@@ -25,13 +27,15 @@ fn layout_failure_matrix() {
     }
 }
 
-// Frame failure matrix: paint refuses to start with layout pending, a panicking
-/// effect descriptor poisons the paint phase, a failed pass keeps a real repaint.
+/// Frame failure matrix: paint refuses to start with layout pending, a panicking
+/// effect descriptor poisons the paint phase and the run then reads an empty frame, a failed
+/// pass keeps a real repaint.
 #[test]
 fn frame_failure_matrix() {
     let cases: &[(&str, fn())] = &[
         ("paint_before_layout::run_paint_refuses_to_start_with_layout_work_pending", crate::paint_before_layout::run_paint_refuses_to_start_with_layout_work_pending),
         ("effect_descriptor_poison::a_panicking_descriptor_under_a_repaint_poisons_the_frame_in_the_paint_phase", crate::effect_descriptor_poison::a_panicking_descriptor_under_a_repaint_poisons_the_frame_in_the_paint_phase),
+        ("effect_descriptor_poison::a_failed_frame_reads_as_a_frame_that_painted_nothing", crate::effect_descriptor_poison::a_failed_frame_reads_as_a_frame_that_painted_nothing),
         ("retained_boundary_layers::a_failed_pass_does_not_downgrade_a_real_repaint_to_an_update", crate::retained_boundary_layers::a_failed_pass_does_not_downgrade_a_real_repaint_to_an_update),
     ];
     for &(name, case) in cases {
@@ -131,6 +135,9 @@ fn layout_protocol_matrix() {
         ("layout_dirty_root::a_moved_node_marks_its_new_ancestors", crate::layout_dirty_root::a_moved_node_marks_its_new_ancestors),
         ("layout_dirty_root::a_relayout_acquires_only_the_nodes_it_reaches", crate::layout_dirty_root::a_relayout_acquires_only_the_nodes_it_reaches),
         ("intrinsics_cache::intrinsic_walk_memoizes_every_level", crate::intrinsics_cache::intrinsic_walk_memoizes_every_level),
+        ("intrinsics_cache::a_reassemble_forgets_a_memoized_intrinsic", crate::intrinsics_cache::a_reassemble_forgets_a_memoized_intrinsic),
+        ("intrinsics_cache::a_panicking_reassemble_hook_leaves_every_node_reassembled", crate::intrinsics_cache::a_panicking_reassemble_hook_leaves_every_node_reassembled),
+        ("intrinsics_cache::a_reassemble_with_semantics_on_reaches_every_node_when_its_wake_panics", crate::intrinsics_cache::a_reassemble_with_semantics_on_reaches_every_node_when_its_wake_panics),
         ("render_viewport::viewport_lays_out_forward_slivers_and_applies_content_dimensions", crate::render_viewport::viewport_lays_out_forward_slivers_and_applies_content_dimensions),
         ("render_viewport::viewport_positions_first_sliver_for_axis_and_growth_matrix", crate::render_viewport::viewport_positions_first_sliver_for_axis_and_growth_matrix),
         ("render_viewport::a_sliver_reports_its_painted_area_as_an_input_region", crate::render_viewport::a_sliver_reports_its_painted_area_as_an_input_region),

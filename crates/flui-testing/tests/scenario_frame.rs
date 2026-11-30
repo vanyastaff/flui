@@ -1,0 +1,1087 @@
+//! What only the in-process connection has (ADR-0400 §4): a frame read through types, a
+//! `Gesture` sent as it was built, a host with no agent, and a measured window over the tester's
+//! own steps.
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::Duration;
+
+use flui_animation::{Animatable as _, Animation, AnimationController, Tween};
+use flui_foundation::geometry::{Offset, Point, Rect, Size};
+use flui_interaction::pointer::HitTestBehavior;
+use flui_objects::{RenderConstrainedBox, RenderPadding, RenderParagraph, TranslationFraction};
+use flui_painting::{Alignment, DrawOp, paint::Paint, styling::Color};
+use flui_protocol::error::{ErrorCode, ErrorObject};
+use flui_protocol::geometry::{LogicalPoint, LogicalRect};
+use flui_protocol::input::ActionSequence;
+use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
+use flui_semantics::SemanticsRole;
+use flui_testing::FrameReport;
+use flui_testing::heap::{CountingAllocator, HeapCounts};
+use flui_testing::host::{HeadlessHost, HeadlessWindow};
+use flui_testing::perf::measure;
+use flui_testing::scenario::gesture::{Gesture, GestureError, Keys, Pointer};
+use flui_testing::scenario::{FRAME, TestError, TestWindow, Tester, find};
+use flui_testing::widgets::{SharedSignal, lay_out, tight};
+use flui_view::BoxedView;
+use flui_view::prelude::*;
+use flui_widgets::{
+    Align, Center, ColoredBox, Column, CustomPaint, GestureDetector, Opacity, Padding,
+    RepaintBoundary, Row, Semantics, SizedBox, SlideTransition, Text, Transform,
+};
+
+/// A group the test finds by `id`, around `child`.
+fn group(id: &str, child: impl IntoView) -> BoxedView {
+    Semantics::new()
+        .container(true)
+        .role(SemanticsRole::Group)
+        .identifier(id)
+        .child(child)
+        .into_view()
+        .boxed()
+}
+
+/// `rect` in the window's logical pixels, as the protocol reports one.
+fn logical(rect: Rect) -> LogicalRect {
+    LogicalRect::new(rect.min.x, rect.min.y, rect.width(), rect.height())
+}
+
+/// A typed read at an element selects the render object of its type at or under it, and copies
+/// its geometry out: its size, and its bounds in the window, which are the bounds the agent
+/// reports for the element.
+///
+/// Fails if the selection starts above the element or below it, if the offset in the parent is
+/// lost, if the bounds are not mapped into the window, or if the size is read off another node.
+#[test]
+fn a_typed_read_copies_the_geometry_of_the_render_object_under_the_element() {
+    let mut t = Tester::mount(Center::new().child(group(
+        "pad",
+        Padding::all(10.0).child(SizedBox::new(40.0, 30.0)),
+    )));
+    let shown = t.rect(&find::id("pad"));
+    let mut frame = t.frame();
+    let padding = frame
+        .geometry::<RenderPadding>(&find::id("pad"))
+        .expect("one padding under the group");
+    assert_eq!(padding.size, Some(Size::new(60.0, 50.0)));
+    let bounds = padding.rect().expect("a laid-out box has bounds");
+    assert_eq!(logical(bounds), shown);
+    let child = frame
+        .geometry::<RenderConstrainedBox>(&find::id("pad"))
+        .expect("one sized box under the group");
+    assert_eq!(child.size, Some(Size::new(40.0, 30.0)));
+    assert_eq!(
+        child.offset,
+        Offset::new(10.0, 10.0),
+        "the child sits past the padding in its parent"
+    );
+    assert_eq!(
+        child.rect().map(logical),
+        Some(LogicalRect::new(shown.x + 10.0, shown.y + 10.0, 40.0, 30.0)),
+        "the child's bounds are placed in the window, past the padding"
+    );
+    t.finish();
+}
+
+/// A read of one render object names how many it found where it found another number: none at
+/// the element, several in the frame; a read of all of them lists each in tree order.
+///
+/// Fails if a read of one takes the first of several, or passes on none, or if a read at an
+/// element reads past it: the frame holds a padding, and none is at the element.
+#[test]
+fn a_typed_read_of_one_names_how_many_it_found() {
+    let mut t = Tester::mount(Center::new().child(Column::new((
+        Text::new("one"),
+        group("two", Text::new("two")),
+        Padding::all(4.0).child(Text::new("three")),
+    ))));
+    let mut frame = t.frame();
+    assert_eq!(frame.render_all::<RenderParagraph>().len(), 3);
+    let several = frame.only::<RenderParagraph>();
+    assert!(
+        matches!(
+            several,
+            Err(TestError::RenderObjectCount {
+                found: 3,
+                find: None,
+                ..
+            })
+        ),
+        "{several:?}"
+    );
+    drop(several);
+    let none = frame.geometry::<RenderPadding>(&find::id("two"));
+    assert!(
+        matches!(
+            none,
+            Err(TestError::RenderObjectCount {
+                found: 0,
+                find: Some(_),
+                ..
+            })
+        ),
+        "{none:?}"
+    );
+    drop(none);
+    t.finish();
+}
+
+/// `Frame::read` hands the one render object of its type to a function and returns the value it
+/// copies out, here the text a paragraph lays out.
+///
+/// Fails if the read is handed another paragraph than the one under the element.
+#[test]
+fn a_read_copies_a_field_of_the_render_object_under_the_element() {
+    let mut t = Tester::mount(Center::new().child(Row::new((
+        group("first", Text::new("left")),
+        group("second", Text::new("right")),
+    ))));
+    let shown = t
+        .frame()
+        .read::<RenderParagraph, String>(&find::id("second"), |paragraph| {
+            paragraph
+                .painter()
+                .text()
+                .map_or_default(flui_painting::typography::InlineSpan::to_plain_text)
+        })
+        .expect("one paragraph under the group");
+    assert_eq!(shown, "right");
+    t.finish();
+}
+
+/// Paints a rectangle of its colour over its whole size.
+#[derive(Debug)]
+struct Swatch(Color);
+
+impl CustomPainter for Swatch {
+    fn paint(&self, ctx: &mut CustomPaintContext<'_>) {
+        let size = ctx.size();
+        ctx.canvas().draw_rect(
+            Rect::from_origin_size(Point::ZERO, size),
+            &Paint::fill(self.0),
+        );
+    }
+
+    fn should_repaint(&self, _old: &dyn CustomPainter) -> bool {
+        false
+    }
+
+    fn repaint(&self) -> Option<Rc<dyn flui_foundation::Listenable>> {
+        None
+    }
+}
+
+/// The colours of the rectangles in `commands`, in paint order.
+fn colors<'a>(commands: impl IntoIterator<Item = &'a flui_painting::DrawCommandBuf>) -> Vec<Color> {
+    commands
+        .into_iter()
+        .filter_map(|command| match &command.op {
+            DrawOp::Rect { paint, .. } => Some(paint.color),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The draw commands at an element are what it and the render objects under it painted, a
+/// sibling's left out; the frame's draw list holds both, and the layers outline the scene.
+///
+/// Fails if the selection reads the whole scene, or misses the painter under the element.
+#[test]
+fn draw_commands_read_the_elements_painting_and_leave_a_siblings_out() {
+    let red = Color::rgb(200, 0, 0);
+    let blue = Color::rgb(0, 0, 200);
+    let mut t = Tester::mount(
+        Center::new().child(Row::new((
+            group(
+                "red",
+                CustomPaint::new()
+                    .painter(Swatch(red))
+                    .size(Size::new(20.0, 20.0)),
+            ),
+            group(
+                "blue",
+                CustomPaint::new()
+                    .painter(Swatch(blue))
+                    .size(Size::new(20.0, 20.0)),
+            ),
+        ))),
+    );
+    let mut frame = t.frame();
+    let at_blue = frame
+        .draw_commands(&find::id("blue"))
+        .expect("the group is a render object's");
+    assert_eq!(colors(&at_blue), [blue]);
+    let whole = frame.draw_list();
+    assert_eq!(colors(&whole), [red, blue]);
+    let layers = frame.layers();
+    assert!(
+        layers.kinds().any(|kind| kind == "Picture"),
+        "the scene's outline:\n{layers}"
+    );
+    t.finish();
+}
+
+/// A long press held for a stated time: the long-press deadline runs on the test's clock, so a
+/// press released before it is no long press and one held past it is.
+///
+/// Fails if a gesture's hold is not played as a pause between the press and the release.
+#[test]
+fn a_gesture_held_past_the_long_press_delay_is_a_long_press_and_one_held_short_is_not() {
+    let fired = Rc::new(Cell::new(0_u32));
+    let counted = Rc::clone(&fired);
+    let mut t = Tester::mount(
+        Center::new().child(group(
+            "press",
+            GestureDetector::new()
+                .on_long_press(move |_ctx| counted.set(counted.get() + 1))
+                .behavior(HitTestBehavior::Opaque)
+                .child(SizedBox::new(40.0, 30.0)),
+        )),
+    );
+    let at = t.rect(&find::id("press")).center();
+    let press = |hold| {
+        Gesture::new()
+            .pointer(Pointer::touch(at).down().hold(hold).up())
+            .build()
+    };
+    t.perform(&press(Duration::from_millis(300)));
+    assert_eq!(
+        fired.get(),
+        0,
+        "a press released at 300 ms is no long press"
+    );
+    t.perform(&press(Duration::from_millis(550)));
+    assert_eq!(fired.get(), 1, "a press held for 550 ms is a long press");
+    t.finish();
+}
+
+/// A gesture refuses a press it leaves down and a release of a press it did not make, so no
+/// contact stays with the window's input lease past the step. A key may stay down: the lease
+/// keeps it on a tester with an agent, and a tester without one refuses the gesture when it is
+/// performed. A sequence the protocol's plan refuses is refused by the builder, before any path
+/// plays it.
+#[test]
+fn a_gesture_refuses_an_unpaired_press_or_release() {
+    let at = LogicalPoint::new(10.0, 10.0);
+    assert!(matches!(
+        Gesture::new()
+            .pointer(
+                Pointer::touch(at)
+                    .down()
+                    .move_by(5.0, 0.0, Duration::from_millis(32))
+            )
+            .try_build(),
+        Err(GestureError::LeftDown { pointer: 0, .. })
+    ));
+    assert!(matches!(
+        Gesture::new()
+            .pointer(Pointer::mouse(at).down().up())
+            .pointer(Pointer::mouse(at).up())
+            .try_build(),
+        Err(GestureError::NotPressed { pointer: 1, .. })
+    ));
+    assert!(
+        Gesture::new()
+            .pointer(Pointer::touch(at).down().cancel())
+            .try_build()
+            .is_ok(),
+        "a cancel ends the contact"
+    );
+    let too_many = (0..=flui_protocol::input::MAX_SOURCES)
+        .fold(Gesture::new(), |gesture, _| {
+            gesture.pointer(Pointer::touch(at).down().up())
+        })
+        .try_build();
+    assert!(
+        matches!(too_many, Err(GestureError::Plan(_))),
+        "a sequence the protocol's plan refuses is refused when it is built: {too_many:?}"
+    );
+}
+
+/// Shows the number a test sets, as text.
+#[derive(Clone, StatefulView)]
+struct Shown {
+    number: SharedSignal<u32>,
+}
+
+struct ShownState {
+    number: SharedSignal<u32>,
+}
+
+impl StatefulView for Shown {
+    type State = ShownState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        ShownState {
+            number: self.number.clone(),
+        }
+    }
+}
+
+impl ViewState<Shown> for ShownState {
+    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+        self.number.bind(ctx);
+    }
+
+    fn build(&self, _view: &Shown, ctx: &dyn BuildContext) -> impl IntoView {
+        Text::new(self.number.get(ctx).to_string())
+    }
+}
+
+/// What one changed frame of `Shown` costs on the widget harness: the frame's report, counted
+/// inside a perf window as the perf scenarios count it. It is built on `lay_out`, the form
+/// "Current forms" retires, on purpose: the perf scenarios that hold baselines still run there,
+/// and this is the count their move to `Tester::measure` must keep.
+#[expect(
+    deprecated,
+    reason = "ADR-0400: the count Tester::measure is held to, until the perf scenarios leave lay_out"
+)]
+fn harness_report() -> FrameReport {
+    let number = SharedSignal::new(0);
+    let mut laid = lay_out(
+        Shown {
+            number: number.clone(),
+        },
+        tight(800.0, 600.0),
+    );
+    let _idle = laid.pump_report(flui_testing::scenario::FRAME);
+    number.set(1);
+    let (report, _cost) = measure(|| laid.pump_report(flui_testing::scenario::FRAME));
+    report
+}
+
+/// A tester with no agent counts what the widget harness's `pump_report` counts of a frame: the same
+/// change of the same tree costs the same frame counters in each, the perf files' keys (ADR-0396),
+/// so a scenario with no agent keeps its baseline's frame counters when it moves to
+/// `Tester::measure`.
+///
+/// Fails if the frame's report is not kept for the pump the window measured, or if the tester's
+/// pump does other work than the harness's frame.
+#[test]
+fn measure_unobserved_matches_pump_report() {
+    let expected = harness_report();
+    assert!(
+        expected.build.builds_run > 0 && expected.pipeline.nodes_laid_out > 0,
+        "the change rebuilds and lays out: {expected:?}"
+    );
+
+    let number = SharedSignal::new(0);
+    let mut t = Tester::mount_unobserved(
+        Shown {
+            number: number.clone(),
+        },
+        TestWindow::default(),
+    );
+    t.pump();
+    number.set(1);
+    let _cost = t.measure(|t| t.pump());
+    let measured = t.frame().report().clone();
+    assert_eq!(measured.counters(), expected.counters());
+    t.finish();
+}
+
+/// A panel of painted rows that a `SlideTransition` moves, over its own layer, and the
+/// controller the test sets: a tick moves the layer and rebuilds nothing.
+fn sliding_panel() -> (BoxedView, AnimationController) {
+    let controller = AnimationController::builder(Duration::from_millis(300)).build();
+    let position: Rc<dyn Animation<TranslationFraction>> = Rc::new(
+        Tween::new(
+            TranslationFraction::new(-1.0, 0.0),
+            TranslationFraction::ZERO,
+        )
+        .animate(Rc::new(controller.clone()) as Rc<dyn Animation<f64>>),
+    );
+    let panel = Column::new(
+        (0..30)
+            .map(|_| {
+                SizedBox::new(400.0, 20.0)
+                    .child(ColoredBox::new(Color::rgb(40, 80, 120)))
+                    .boxed()
+            })
+            .collect::<Vec<BoxedView>>(),
+    );
+    let app = Align::new(Alignment::TOP_LEFT)
+        .child(RepaintBoundary::new().child(SlideTransition::new(position).child(panel)));
+    (app.into_view().boxed(), controller)
+}
+
+/// `Tester::measure` counts what the application asks of the heap and none of what the tester
+/// asks (ADR-0396 §1, ADR-0400 §4): a retained scene pumped with nothing due, for more steps than
+/// the journal keeps, and an animation tick that moves a layer and rebuilds nothing each ask
+/// nothing of it, as `slide_transition_tick` asks nothing on the widget harness.
+///
+/// Fails if a step's journal line is written when the step begins, if the journal's storage
+/// grows or is replaced inside the window, or if the report of a frame that built nothing is
+/// made in fresh storage.
+#[test]
+fn measure_counts_no_allocation_of_the_testers_own_steps() {
+    assert!(
+        CountingAllocator::is_installed(),
+        "the target counts what it asks of the heap"
+    );
+    let (app, controller) = sliding_panel();
+    let mut t = Tester::mount_unobserved(app, TestWindow::default());
+    // The first tick after the mount grows the buffers a moved subtree's pass keeps; the
+    // measured one is the steady tick every later frame of the slide repeats.
+    for value in [0.25, 0.375] {
+        controller.set_value(value).expect("no build is running");
+        t.pump();
+    }
+
+    let idle = t.measure(|t| {
+        for _ in 0..100 {
+            t.pump();
+        }
+    });
+    assert_eq!(
+        idle.heap(),
+        HeapCounts::default(),
+        "100 pumps of a retained scene with nothing due"
+    );
+
+    let tick = t.measure(|t| {
+        controller.set_value(0.5).expect("no build is running");
+        t.pump();
+    });
+    let report = t.frame().report().clone();
+    assert!(
+        report.pipeline.frames_produced == 1 && report.build.builds_run == 0,
+        "the tick presents a frame and rebuilds nothing: {report:?}"
+    );
+    assert_eq!(tick.heap(), HeapCounts::default(), "a steady slide tick");
+    t.finish();
+}
+
+/// Frames that rebuild cost the same inside `Tester::measure` as the same frames of a bare host,
+/// which keeps no report and no journal: the report the tester reads of each frame, and sums over
+/// the two frames of each `pump_for`, takes nothing from the window (ADR-0396 §1).
+///
+/// Fails if a frame's report, or the sum of an advance's frames, is built in fresh storage, or
+/// if a step's journal allocates.
+#[test]
+fn a_measured_rebuild_costs_the_tester_what_it_costs_a_bare_host() {
+    assert!(
+        CountingAllocator::is_installed(),
+        "the target counts what it asks of the heap"
+    );
+    let frames = |number: &SharedSignal<u32>, pump: &mut dyn FnMut()| {
+        for value in 1..=4 {
+            number.set(value);
+            pump();
+        }
+    };
+
+    let number = SharedSignal::new(0);
+    let mut host = HeadlessHost::new(HeadlessWindow::new(800, 600));
+    host.attach(&Shown {
+        number: number.clone(),
+    })
+    .expect("a fresh host takes a root");
+    for _ in 0..2 {
+        let _ = host.pump(FRAME);
+    }
+    let ((), bare) = measure(|| {
+        frames(&number, &mut || {
+            for _ in 0..2 {
+                let _ = host.pump(FRAME);
+            }
+        });
+    });
+    assert!(bare.heap().allocations > 0, "a rebuild asks something");
+
+    let number = SharedSignal::new(0);
+    let mut t = Tester::mount_unobserved(
+        Shown {
+            number: number.clone(),
+        },
+        TestWindow::default(),
+    );
+    t.pump();
+    let pumped = t.measure(|t| frames(&number, &mut || t.pump_for(FRAME * 2)));
+    assert!(
+        t.frame().report().build.builds_run > 0,
+        "the last frame rebuilt: {:?}",
+        t.frame().report()
+    );
+    assert_eq!(pumped.heap(), bare.heap(), "four rebuilding frames");
+    t.finish();
+}
+
+/// Keeps the handle of the window it is mounted in, so the test closes the window as the
+/// application would.
+#[derive(Clone, StatefulView)]
+struct WindowKeeper(Rc<std::cell::RefCell<Option<flui_view::WindowHandle>>>);
+
+struct WindowKept;
+
+impl StatefulView for WindowKeeper {
+    type State = WindowKept;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        *self.0.borrow_mut() = ctx.window();
+        WindowKept
+    }
+}
+
+impl ViewState<WindowKeeper> for WindowKept {
+    fn build(&self, _view: &WindowKeeper, _ctx: &dyn BuildContext) -> impl IntoView {
+        Text::new("open")
+    }
+}
+
+/// A pump after the application closed its last window runs no frame and reports none: the
+/// frame in which the window closes and every pump after it return, they do not panic.
+///
+/// Fails if a pump reads the retired runtime, or if the report of a frame with no window keeps
+/// an earlier frame's counts.
+#[test]
+fn a_pump_after_the_last_window_closed_runs_no_frame_and_reports_none() {
+    let kept = Rc::new(std::cell::RefCell::new(None));
+    let mut t = Tester::mount(WindowKeeper(Rc::clone(&kept)));
+    t.pump();
+    let window = kept
+        .borrow()
+        .clone()
+        .expect("the view was built in a window");
+    window.request_close().expect("the window is open");
+    t.pump();
+    assert_eq!(
+        t.frame().report(),
+        &FrameReport::default(),
+        "the frame in which the window closes presents nothing"
+    );
+    t.pump_for(Duration::from_millis(50));
+    assert_eq!(t.frame().report(), &FrameReport::default());
+    t.finish_unchecked("the application closed its window");
+}
+
+/// Each draw command is placed in the window through every layer above it: an opacity layer and
+/// the padding inside it offset one swatch, a transform layer scales the other, and each
+/// command's rectangle, carried by its transform, covers the bounds the agent reports for its
+/// element. The scene's outline names those layers, each under the one that holds it.
+///
+/// Fails if a command keeps the space of its layer, if an offset or a transform above it is
+/// dropped or applied twice, or if the outline loses a layer or its depth.
+#[test]
+fn draw_commands_are_placed_in_the_window_through_the_layers_above_them() {
+    let red = Color::rgb(200, 0, 0);
+    let blue = Color::rgb(0, 0, 200);
+    let swatch = |color| {
+        CustomPaint::new()
+            .painter(Swatch(color))
+            .size(Size::new(20.0, 20.0))
+    };
+    let mut t = Tester::mount(
+        Center::new().child(Column::new((
+            Opacity::new(0.5)
+                .child(Padding::only(30.0, 0.0, 0.0, 0.0).child(group("faded", swatch(red)))),
+            Transform::scale(2.0, 2.0).child(group("scaled", swatch(blue))),
+        ))),
+    );
+    let faded = t.rect(&find::id("faded"));
+    let scaled = t.rect(&find::id("scaled"));
+    assert_eq!(
+        (scaled.width, scaled.height),
+        (40.0, 40.0),
+        "the agent reports the scaled bounds"
+    );
+    let mut frame = t.frame();
+    for (id, shown) in [("faded", faded), ("scaled", scaled)] {
+        let drawn = frame
+            .draw_commands(&find::id(id))
+            .expect("the group is a render object's");
+        let rects: Vec<_> = drawn
+            .iter()
+            .filter_map(|command| match &command.op {
+                DrawOp::Rect { rect, .. } => Some((command, rect)),
+                _ => None,
+            })
+            .collect();
+        let [(command, rect)] = rects[..] else {
+            panic!("one rectangle under {id}: {drawn:?}");
+        };
+        assert_eq!(
+            logical(command.transform.transform_rect(rect)),
+            shown,
+            "{id}'s rectangle is placed where the window shows its element"
+        );
+    }
+    let layers = frame.layers();
+    assert_eq!(
+        layers.to_string(),
+        "Offset\n  Opacity\n    Picture\n  Transform\n    Picture",
+        "each swatch paints into a picture under its own opacity or transform layer"
+    );
+    t.finish();
+}
+
+/// Two contacts at once: the gesture plays both pointers' presses in the same tick, and each
+/// lands on the detector under its own point.
+///
+/// Fails if the second pointer of a gesture is dropped, or if both play at the first one's point.
+#[test]
+fn a_gesture_with_two_contacts_taps_under_each_of_them() {
+    let taps = Rc::new([Cell::new(0_u32), Cell::new(0_u32)]);
+    let detector = |index: usize, id: &str| {
+        let taps = Rc::clone(&taps);
+        group(
+            id,
+            GestureDetector::new()
+                .on_tap(move |_ctx| taps[index].set(taps[index].get() + 1))
+                .behavior(HitTestBehavior::Opaque)
+                .child(Text::new(id.to_owned())),
+        )
+    };
+    let mut t = Tester::mount(Center::new().child(Row::new((
+        detector(0, "left"),
+        SizedBox::new(40.0, 30.0),
+        detector(1, "right"),
+    ))));
+    let left = t.rect(&find::id("left")).center();
+    let right = t.rect(&find::id("right")).center();
+    t.perform(
+        &Gesture::new()
+            .pointer(Pointer::touch(left).down().up())
+            .pointer(Pointer::touch(right).down().up())
+            .build(),
+    );
+    assert_eq!([taps[0].get(), taps[1].get()], [1, 1]);
+    t.finish();
+}
+
+/// Runs one animation of 300 ms from its mount: once, or repeating while it is mounted.
+#[derive(Clone, StatefulView)]
+struct Animating {
+    repeat: bool,
+    /// The controller, kept for the test to read.
+    kept: Rc<std::cell::RefCell<Option<flui_animation::AnimationController>>>,
+}
+
+struct AnimatingState {
+    controller: flui_animation::DrivenController,
+    repeat: bool,
+    kept: Rc<std::cell::RefCell<Option<flui_animation::AnimationController>>>,
+}
+
+impl StatefulView for Animating {
+    type State = AnimatingState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        AnimatingState {
+            controller: flui_animation::AnimationController::builder(Duration::from_millis(300))
+                .build_on(None),
+            repeat: self.repeat,
+            kept: Rc::clone(&self.kept),
+        }
+    }
+}
+
+impl ViewState<Animating> for AnimatingState {
+    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+        self.controller
+            .rebind(flui_view::environment::VsyncScope::maybe_of(ctx).as_ref())
+            .expect("the window's frame registry takes the controller");
+        let controller = self.controller.controller();
+        *self.kept.borrow_mut() = Some(controller.clone());
+        if self.repeat {
+            let _ = controller.repeat(flui_animation::RepeatMode::Restart);
+        } else {
+            let _ = controller.forward();
+        }
+    }
+
+    fn build(&self, _view: &Animating, _ctx: &dyn BuildContext) -> impl IntoView {
+        Text::new("moving")
+    }
+}
+
+/// A tester with no agent settles on its host's own list of causes: an animation of 300 ms
+/// runs to its end on the virtual clock, and `freeze_at` at zero names it running.
+///
+/// Fails if the settle answers before the animation ends, or a zero freeze runs it.
+#[test]
+fn an_unobserved_settle_runs_an_animation_to_its_end() {
+    use flui_animation::Animation as _;
+
+    let kept = Rc::new(std::cell::RefCell::new(None));
+    let mut t = Tester::mount_unobserved(
+        Animating {
+            repeat: false,
+            kept: Rc::clone(&kept),
+        },
+        TestWindow::default(),
+    );
+    let value = || {
+        kept.borrow()
+            .as_ref()
+            .map(flui_animation::AnimationController::value)
+            .expect("the state kept its controller")
+    };
+    // The first frame starts the ticker; the value moves from the second on.
+    t.pump();
+    t.pump();
+    let running = value();
+    {
+        let now = t.freeze_at(Duration::ZERO);
+        assert!(
+            !now.running().is_empty(),
+            "the animation runs from the mount"
+        );
+    }
+    assert_eq!(
+        value().to_bits(),
+        running.to_bits(),
+        "a freeze at no time runs no frame"
+    );
+    assert!(value() < 1.0, "the animation has not ended at its start");
+    drop(t.settle());
+    assert!(
+        (value() - 1.0).abs() < f64::EPSILON,
+        "the settle ran the animation to its end: {}",
+        value()
+    );
+    t.finish();
+}
+
+/// A repeating animation never settles: the settle of a tester with no agent fails naming it,
+/// and `freeze_at` holds the frame at a stated instant with the animation named as running.
+///
+/// Fails if a settle passes while a cause runs, a freeze drops the causes it held through, or a
+/// freeze at a later instant runs no frame.
+#[test]
+fn an_unobserved_repeating_animation_fails_a_settle_and_freezes_at_an_instant() {
+    use flui_animation::Animation as _;
+
+    let kept = Rc::new(std::cell::RefCell::new(None));
+    let value = || {
+        kept.borrow()
+            .as_ref()
+            .map(flui_animation::AnimationController::value)
+            .expect("the state kept its controller")
+    };
+    let mut t = Tester::mount_unobserved(
+        Animating {
+            repeat: true,
+            kept: Rc::clone(&kept),
+        },
+        TestWindow::default(),
+    );
+    let error = t
+        .try_settle()
+        .expect_err("a repeating animation keeps the window busy");
+    let TestError::NotSettled { diagnosis, .. } = &error else {
+        panic!("{error}");
+    };
+    assert!(
+        !diagnosis.unsettled.is_empty(),
+        "the failure names what keeps it busy: {error}"
+    );
+    drop(error);
+    let before = value();
+    let frozen = t.freeze_at(Duration::from_millis(150));
+    assert!(
+        !frozen.running().is_empty(),
+        "the frame held names the animation"
+    );
+    drop(frozen);
+    // Half a 300 ms cycle moves a repeating value whatever phase it was in.
+    assert_ne!(
+        value().to_bits(),
+        before.to_bits(),
+        "the freeze ran the clock to its instant"
+    );
+    t.finish_unchecked("the repeating animation is the subject of the test");
+}
+
+/// The middle of a default test window, where [`tap_counter`] lies.
+const MIDDLE: LogicalPoint = LogicalPoint::new(400.0, 300.0);
+
+/// A detector in the middle of the window that counts its taps in `taps`.
+fn tap_counter(taps: &Rc<Cell<u32>>) -> impl IntoView + use<> {
+    let taps = Rc::clone(taps);
+    Center::new().child(
+        GestureDetector::new()
+            .on_tap(move |_ctx| taps.set(taps.get() + 1))
+            .behavior(HitTestBehavior::Opaque)
+            .child(SizedBox::new(40.0, 30.0)),
+    )
+}
+
+/// A tester with no agent performs a gesture as host input on its clock: a tap on the detector
+/// taps it once, and the test ends with its checks passing.
+///
+/// Fails if `perform` on a tester with no agent drops the input, or plays it with no frame
+/// between the press and the release.
+#[test]
+fn an_unobserved_tester_performs_a_tap() {
+    let taps = Rc::new(Cell::new(0_u32));
+    let mut t = Tester::mount_unobserved(tap_counter(&taps), TestWindow::default());
+    t.perform(
+        &Gesture::new()
+            .pointer(Pointer::touch(MIDDLE).down().up())
+            .build(),
+    );
+    assert_eq!(taps.get(), 1, "the tap reached the detector once");
+    t.finish();
+}
+
+/// One gesture performed with the window's agent and without it gives the same taps: two taps
+/// a pause apart, and a stroke past the tap slop that taps nothing, played through the agent's
+/// injection and through the host's rows, which one lowering makes.
+///
+/// Fails if either depth drops a tick, plays a pause as nothing, or counts the stroke as a tap.
+#[test]
+fn a_gesture_taps_alike_with_and_without_an_agent() {
+    let gesture = || {
+        Gesture::new()
+            .pointer(
+                Pointer::touch(MIDDLE)
+                    .down()
+                    .up()
+                    .hold(Duration::from_millis(400))
+                    .down()
+                    .up()
+                    .hold(Duration::from_millis(400))
+                    .down()
+                    .move_by(0.0, 60.0, Duration::from_millis(64))
+                    .up(),
+            )
+            .build()
+    };
+    let observed = Rc::new(Cell::new(0_u32));
+    let mut t = Tester::mount(tap_counter(&observed));
+    t.perform(&gesture());
+    t.finish();
+    let unobserved = Rc::new(Cell::new(0_u32));
+    let mut t = Tester::mount_unobserved(tap_counter(&unobserved), TestWindow::default());
+    t.perform(&gesture());
+    t.finish();
+    assert_eq!(
+        [observed.get(), unobserved.get()],
+        [2, 2],
+        "the agent's injection and the host's rows tap alike"
+    );
+}
+
+/// The window's answer a refusal carries: the error object of a [`TestError::Agent`].
+fn answer_of(error: &TestError) -> ErrorObject {
+    let TestError::Agent { error: answer, .. } = error else {
+        panic!("a refusal is the window's answer: {error}");
+    };
+    (**answer).clone()
+}
+
+/// The error a tester with no agent answers a sequence it refuses with, and how many taps the
+/// window heard.
+fn refused_unobserved(sequence: &ActionSequence) -> (ErrorObject, u32) {
+    let taps = Rc::new(Cell::new(0_u32));
+    let mut t = Tester::mount_unobserved(tap_counter(&taps), TestWindow::default());
+    let error = t
+        .try_perform(sequence)
+        .expect_err("the sequence is refused");
+    let answer = answer_of(&error);
+    drop(error);
+    t.finish();
+    (answer, taps.get())
+}
+
+/// A tester with no agent has no input lease, so a gesture that ends holding a key is refused
+/// with nothing of it played; a key the window cannot deliver and a trackpad gesture are refused
+/// as the agent refuses them. Each refusal is the window's answer, with its code, its message,
+/// its retry advice and, for what the window does not take, the capability that does not.
+///
+/// Fails if a held key is played with nothing left to release it, if a refused gesture plays
+/// its tap, or if a refusal maps to another code, message, retry or capability.
+#[test]
+fn an_unobserved_gesture_left_holding_a_key_is_refused() {
+    use flui_protocol::error::Retry;
+    use flui_protocol::input::{InputSource, TrackpadAction};
+
+    let held = Gesture::new()
+        .pointer(Pointer::touch(MIDDLE).down().up())
+        .keys(Keys::new().down("a"))
+        .build();
+    let unknown_key = Gesture::new()
+        .keys(Keys::new().down("NoSuchKey").up("NoSuchKey"))
+        .build();
+    let pinch = ActionSequence::new(vec![InputSource::Trackpad {
+        id: "pad".to_owned(),
+        actions: vec![
+            TrackpadAction::Begin { at: MIDDLE },
+            TrackpadAction::Pinch { scale: 1.5 },
+            TrackpadAction::End,
+        ],
+    }]);
+    let cases = [
+        (
+            "a key left down",
+            held,
+            ErrorCode::InvalidArgument,
+            "the sequence ends holding 0 pointer(s) and 1 key(s), and a host with no input lease \
+             keeps nothing that lets them go",
+            None,
+        ),
+        (
+            "a key the window does not know",
+            unknown_key,
+            ErrorCode::InvalidArgument,
+            "a key is a W3C key name (`Enter`) or the text it types (`a`)",
+            None,
+        ),
+        (
+            "a trackpad gesture",
+            pinch,
+            ErrorCode::NotSupported,
+            "this build does not lower a trackpad gesture into a window's input yet",
+            Some("input.inject"),
+        ),
+    ];
+    for (case, sequence, code, message, capability) in cases {
+        let (refused, taps) = refused_unobserved(&sequence);
+        assert_eq!(
+            (
+                refused.code,
+                refused.message.as_str(),
+                refused.retry,
+                refused.capability.as_deref()
+            ),
+            (code, message, Retry::Never, capability),
+            "{case}"
+        );
+        assert_eq!(taps, 0, "{case}: nothing of a refused gesture is played");
+    }
+}
+
+/// A tester with no agent plays a gesture's hold as time on its clock: a press held past the
+/// long-press delay is a long press, and one released before it is not.
+///
+/// Fails if the host plays the rows of a sequence at one instant, so that a hold takes no time.
+#[test]
+fn an_unobserved_gesture_held_past_the_long_press_delay_is_a_long_press() {
+    let fired = Rc::new(Cell::new(0_u32));
+    let counted = Rc::clone(&fired);
+    let mut t = Tester::mount_unobserved(
+        Center::new().child(
+            GestureDetector::new()
+                .on_long_press(move |_ctx| counted.set(counted.get() + 1))
+                .behavior(HitTestBehavior::Opaque)
+                .child(SizedBox::new(40.0, 30.0)),
+        ),
+        TestWindow::default(),
+    );
+    let press = |hold| {
+        Gesture::new()
+            .pointer(Pointer::touch(MIDDLE).down().hold(hold).up())
+            .build()
+    };
+    t.perform(&press(Duration::from_millis(300)));
+    assert_eq!(
+        fired.get(),
+        0,
+        "a press released at 300 ms is no long press"
+    );
+    t.perform(&press(Duration::from_millis(550)));
+    assert_eq!(fired.get(), 1, "a press held for 550 ms is a long press");
+    t.finish();
+}
+
+/// An empty box under a view of its own: two elements and one render object.
+#[derive(Clone, StatelessView)]
+struct WrappedBox;
+
+impl StatelessView for WrappedBox {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        SizedBox::shrink()
+    }
+}
+
+/// The elements and render objects of a column of `boxes` wrapped boxes, mounted with no agent:
+/// what the frame counts of the whole window.
+fn counts_of_wrapped_boxes(boxes: usize) -> (usize, usize) {
+    let column = Column::new((0..boxes).map(|_| WrappedBox.boxed()).collect::<Vec<_>>());
+    let mut t = Tester::mount_unobserved(column, TestWindow::default());
+    let frame = t.frame();
+    let counts = (frame.element_count(), frame.render_object_count());
+    t.finish();
+    counts
+}
+
+/// The frame counts every element and every render object of the window, the ones above the
+/// mounted view included: two more wrapped boxes in one window spec add their four elements and
+/// two render objects, and the count of three boxes holds more than the three boxes' own.
+///
+/// Fails if a count reads one tree for the other, or reads only the view's part of a tree.
+#[test]
+fn the_frame_counts_the_elements_and_render_objects_of_the_whole_window() {
+    let (three, five) = (counts_of_wrapped_boxes(3), counts_of_wrapped_boxes(5));
+    assert_eq!(
+        (five.0 - three.0, five.1 - three.1),
+        (4, 2),
+        "two wrapped boxes add four elements and two render objects"
+    );
+    assert!(
+        three.0 > 2 * 3 + 1 && three.1 > 3 + 1,
+        "the root scopes and the presentation are counted: {three:?}"
+    );
+}
+
+/// A tester with no agent picks one of several render objects of a type by a value read off
+/// each, and aims a gesture at it: of three labels that each count their taps, a tap at the
+/// centre of the one that reads "two" taps that one alone.
+///
+/// Fails if the read hands the function another object than the geometry beside it, if the
+/// list leaves tree order, or if the geometry is not placed in the window.
+#[test]
+fn an_unobserved_tester_aims_at_the_render_object_a_read_picks() {
+    let taps: [Rc<Cell<u32>>; 3] = std::array::from_fn(|_| Rc::new(Cell::new(0_u32)));
+    let label = |text: &'static str, count: &Rc<Cell<u32>>| {
+        let count = Rc::clone(count);
+        GestureDetector::new()
+            .on_tap(move |_ctx| count.set(count.get() + 1))
+            .behavior(HitTestBehavior::Opaque)
+            .child(SizedBox::new(120.0, 40.0).child(Text::new(text)))
+    };
+    let mut t = Tester::mount_unobserved(
+        Center::new().child(Column::new((
+            label("one", &taps[0]),
+            label("two", &taps[1]),
+            label("three", &taps[2]),
+        ))),
+        TestWindow::default(),
+    );
+    let read = t.frame().read_all::<RenderParagraph, String>(|paragraph| {
+        paragraph
+            .painter()
+            .text()
+            .map_or_default(flui_painting::typography::InlineSpan::to_plain_text)
+    });
+    let texts: Vec<&str> = read.iter().map(|(_, text)| text.as_str()).collect();
+    assert_eq!(
+        texts,
+        ["one", "two", "three"],
+        "the paragraphs in tree order"
+    );
+    let (two, _) = read
+        .iter()
+        .find(|(_, text)| text == "two")
+        .expect("a paragraph reads \"two\"");
+    let centre = two
+        .rect()
+        .expect("a laid-out paragraph has bounds")
+        .center();
+    t.perform(
+        &Gesture::new()
+            .pointer(
+                Pointer::touch(LogicalPoint::new(centre.x, centre.y))
+                    .down()
+                    .up(),
+            )
+            .build(),
+    );
+    assert_eq!(
+        taps.each_ref().map(|count| count.get()),
+        [0, 1, 0],
+        "the tap reached the label the read picked"
+    );
+    t.finish();
+}

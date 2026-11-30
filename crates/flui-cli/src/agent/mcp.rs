@@ -193,7 +193,7 @@ fn tools() -> Value {
         },
         {
             "name": "flui_act",
-            "description": "Perform one action a node advertised in its `actions` (invoke, toggle, set_value, select, focus, expand, collapse, scroll_into_view). The reply says how the app delivered it; read the tree to see its effect. A `timeout` error with effect `may_have_run` means the action is still queued: read before repeating it.",
+            "description": "Perform one action a node advertised in its `actions` (invoke, toggle, set_value, select, focus, expand, collapse, scroll_into_view, show_context_menu). The reply says how the app delivered it; read the tree to see its effect. A `timeout` error with effect `may_have_run` means the action is still queued: read before repeating it.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -241,7 +241,7 @@ fn tools() -> Value {
         },
         {
             "name": "flui_reload",
-            "description": "Rebuild the app from its sources and apply the build, through the `flui run --agent` that started it. Absent `at_least`, the run places the reload; `restart` and `process_restart` start the app again, losing its state. The reply is the outcome, `applied` with the tier or `failed` with the compiler's errors, and `elapsed_ms`. A failed build leaves the running app as it was, unless the reload stopped it first: a restart does. Read the app again after it: handles from before a restart are gone.",
+            "description": "Rebuild the app from its sources and apply the build, through the `flui run --agent` that started it. Absent `at_least`, the run places the reload; `restart` and `process_restart` start the app again, losing its state. The reply is the outcome, `applied` with the tier, `unchanged` when the build is the one the app already runs (the app keeps running and its handles stay valid), or `failed` with the compiler's errors, `elapsed_ms`, and `reason`: what the reload built, `edited` with the first `file` saved (relative to the run) or `requested`. A failed build leaves the running app as it was, unless the reload stopped it first: a restart does. Read the app again after it: handles from before a restart are gone.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

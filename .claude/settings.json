@@ -17,5 +17,6 @@
     "RUST_STUDIO_LIFECYCLE_NOTES": "off",
     "RUST_STUDIO_AUTO_CAPTURE": "off",
     "RUST_STUDIO_PROCESS_BRIEFING": "off"
-  }
+  },
+  "workflowSizeGuideline": "small"
 }

@@ -204,7 +204,11 @@ at run time is `TestError::Ambiguous` with every candidate, never the first
 (`flutter_test` warns and acts, `controller.dart:1070`, flutter/flutter#100758). A finder is a
 description resolved again at each use, never a node handle (Compose's `SemanticsNodeInteraction`).
 There is no finder by widget type, by render type or by a kind string: a scenario that names a
-type does not survive the move to a device or a refactor of the widget. A node that semantics
+type does not survive the move to a device or a refactor of the widget. Nor does the protocol's
+`Locator` have a form for a view's `Key`: of the 154 name-based render reads the code held when
+this was measured, none needed a key to anchor its node (108 read the one node of its type, 36
+all of them, 3 the one under a locator and 7 one by its position), and an element a test needs
+by name carries an author-given identifier (`find::id`, ADR-0240). A node that semantics
 merged into an ancestor or never published is reached through §4's typed reads, which select by
 `TypeId` at or under the element a `Find` names.
 
@@ -356,44 +360,88 @@ impl<C: VirtualClock> Tester<C> {
 impl<S> Tester<Headless<S>> {
     pub fn frame(&mut self) -> Frame<'_, S>;   // exclusive: nothing acts or pumps while it lives
     pub fn measure(&mut self, steps: impl FnOnce(&mut Self)) -> Cost;   // ADR-0396 §1's perf::measure
-    pub fn perform(&mut self, actions: &ActionSequence) -> Result<(), TestError>;
+    pub fn perform(&mut self, actions: &ActionSequence);             // panics; §2's rule for verbs
+    pub fn try_perform(&mut self, actions: &ActionSequence) -> Result<(), TestError>;
+    pub fn replace_root(&mut self, view: impl IntoView);             // presents the next frame
+    pub fn platform(&mut self) -> TestPlatform<'_, S>;              // what the platform reports
     pub fn clock(&self) -> &HostClock;
     pub fn work(&mut self) -> Work<'_>;        // hold and run background work
     pub fn double<D: TestDouble>(&self) -> &D::Double;
 }
 impl<S> Frame<'_, S> {
-    pub fn only<R: RenderObject>(&mut self) -> Result<RenderGeometry, TestError>;
-    pub fn render_all<R: RenderObject>(&mut self) -> Vec<RenderGeometry>;
+    pub fn only<R: Any>(&mut self) -> Result<RenderGeometry, TestError>;
+    pub fn render_all<R: Any>(&mut self) -> Vec<RenderGeometry>;
+    pub fn read_all<R: Any, T>(&mut self, read: fn(&R) -> T) -> Vec<(RenderGeometry, T)>;
     pub fn layers(&self) -> LayerOutline;
     pub fn draw_list(&self) -> DrawList;
     pub fn report(&self) -> &FrameReport;
 }
 impl Frame<'_, Observed> {
-    pub fn geometry<R: RenderObject>(&mut self, at: &Find) -> Result<RenderGeometry, TestError>;
-    pub fn read<R: RenderObject, T>(&mut self, at: &Find, read: fn(&R) -> T) -> Result<T, TestError>;
+    pub fn geometry<R: Any>(&mut self, at: &Find) -> Result<RenderGeometry, TestError>;
+    pub fn read<R: Any, T>(&mut self, at: &Find, read: fn(&R) -> T) -> Result<T, TestError>;
     pub fn draw_commands(&mut self, at: &Find) -> Result<DrawList, TestError>;
+}
+impl<S> TestPlatform<'_, S> {                  // each a step; none runs a frame
+    pub fn set_system_preferences(&mut self, values: SystemPreferences) -> &mut Self;
+    pub fn set_motion(&mut self, motion: MotionOverride) -> &mut Self;
+    pub fn set_window_focused(&mut self, focused: bool) -> &mut Self;
+    pub fn set_window_visible(&mut self, visible: bool) -> &mut Self;
 }
 ```
 
-A typed read selects render objects by `TypeId` (`downcast_ref::<R>`) at or under the element a
-`Find` names, requires exactly one, and copies an owned value out inside the pipeline's
-closure-scoped access; no borrow of a render object leaves the frame. `Frame::read` replaces
-`LaidOut`'s one-off probes (`opacity_paint_alpha`, `clip_rrect_border_radius`,
-`fitted_box_transform`, `image_paint_rect`, …) and the name-based `find_by_render_type`; its
-counterpart is `tester.renderObject<T>` (`controller.dart:987`). No `Tester` exists before its
-first presented frame, so a read before a frame cannot be written. A test that needs a loose or
-tight constraint mounts a visible `fixture::Constrain` view; the harness wraps nothing around the
-root that the test did not write.
+A typed read selects render objects by `TypeId` (`downcast_ref::<R>`; the bound is `Any`, since
+`RenderObject` is generic over its protocol and a box and a sliver are read alike) and copies an
+owned value out inside the pipeline's closure-scoped access; no borrow of a render object leaves
+the frame. A read at an element (`geometry`, `read`, `draw_commands`) selects at or under the
+element a `Find` names and requires exactly one; `only` reads the whole frame and requires
+exactly one; `render_all` and `read_all` read the whole frame and list every match in tree order,
+`read_all` with a value copied out of each. `Frame::read` replaces `LaidOut`'s one-off probes
+(`opacity_paint_alpha`, `clip_rrect_border_radius`, `fitted_box_transform`, `image_paint_rect`,
+…) and the name-based `find_by_render_type`; its counterpart is `tester.renderObject<T>`
+(`controller.dart:987`). No `Tester` exists before its first presented frame, so a read before a
+frame cannot be written. A test that needs a loose or tight constraint mounts a visible
+`fixture::Constrain` view; the harness wraps nothing around the root that the test did not write
+but the slot `replace_root` writes, which lays out, paints and publishes nothing.
 
 A read is one owner turn with no frame (`UiRuntime::drain_owner_inbox`): it applies commands
 queued since the last turn and presents nothing. Geometry read through one `Frame` is that of one
-presented frame.
+presented frame. `Frame::report` is what the frames of the tester's last move of its clock
+(`pump`, `pump_for`, `freeze_at`) or of its last `replace_root` did; a step that runs frames
+otherwise is measured with `measure`.
 
-`Tester<Headless<S>>::perform` plans a sequence with `input::plan` and hands it to the host's input
-path. On `Unobserved` nothing resolves a locator, so a sequence there aims at points taken from a
-typed read, and a target that names a locator is `TestError::NoAgent`; on `Observed` the sequence
-goes to the agent through the connection. A cost scenario therefore drives input, pumps and
-settles with the one vocabulary and no agent in the measured state.
+`replace_root` replaces the view the test mounted and presents the next frame, at once or when a
+dropped frame's retry is due, as Flutter's `WidgetTester.pumpWidget` does: a view of the type and
+key of the one it replaces updates the mounted element in place and keeps its state, any other
+replaces the tree. `Headless` mounts the test's view under a root of its own that forms no render
+object and publishes no semantics node, so no read finds it, and a replacement is that root's
+rebuild; the end lets the view go before it reads the `DropLedger`. A panic in the frame unwinds
+as a `pump`'s does. A device has no such step, since nothing replaces a running application's
+root, so it is not a verb of `Tester<C>`.
+
+`platform` lends what the window's platform reports, for the test to write, as Flutter's
+`tester.platformDispatcher` test values and `tester.view` do: the system preferences, the
+application's motion policy over the platform's motion preference, and whether the window is
+focused and shown. Each write is a step, delivered through the host's own entry for that report
+(`HeadlessHost::set_system_preferences`, `set_motion_override`, `set_window_focused`,
+`set_window_visible`), so no preference is resolved twice; it runs no frame. The runtime hears it at
+once, as from a backend's callback, so a lifecycle listener runs inside the write, and the next
+`pump`, `pump_for` or `settle` builds what it changed. A device's operating system owns these
+values, so they are no verb of `Tester<C>`. Closing the window is not among them: the last
+window's close retires the runtime the tester runs, which the end of the test does.
+
+`Tester<Headless<S>>::perform` plans a sequence with `input::plan` and plays it on the window's own
+input path, lowered by the one function the agent's injection uses
+(`flui_runtime::input_lowering`). On `Observed` the sequence goes to the agent through the
+connection, and the window's input lease keeps what it leaves held (a key, a contact, a pointer's
+position) for the next step. On `Unobserved` nothing resolves a locator, so a sequence there aims
+at points taken from a typed read (`Frame::read_all` tells the render objects of one type apart by
+a value read off each, as a label picks one paragraph of many), and the host delivers the
+`HostInput` rows it is lowered into on its virtual clock, then runs an owner turn. No lease holds
+input there, so each sequence starts with nothing held: one that ends holding a key, a button or a
+contact is refused before any of it plays, as is one whose pointer goes down before a move of its
+own, each with the error object the agent answers a refusal with (`invalid_argument`). A cost
+scenario therefore drives input, pumps and settles with the one vocabulary and no agent in the
+measured state.
 
 ### §5. Every claim has one instrument
 
@@ -434,10 +482,13 @@ connection `Tester::wait_settled()` is the `wait.settled` of §3 and returns the
 was answered on and its `SettleScope`, not a `Settled`.
 
 `golden` exists on `Settled<'_, Headless<S>>`, which renders the frame's layer tree with the
-engine's own `HeadlessRenderer`. `flui-testing` is in tier K, below `flui-engine`, so the kit
-defines the seam (`golden::Rasterize`, a layer tree in, pixels out) and `flui-engine`'s `testing`
-feature implements it; the facade's `golden` feature joins the two, and a crate below the facade
-names `flui-engine` as a dev-dependency (ADR-0081's tiers stand). `AppRun` runs on a stand-in
+engine's own `HeadlessRenderer`. `flui-testing` is in tier K, above `flui-engine`'s tier R, and
+tier K may not reach the engine, nor the engine name a crate above it. So the seam (`Rasterize`,
+a layer tree in, pixels out) is declared in `flui_layer::testing`, which both name; the kit
+re-exports it as `golden::Rasterize`, and `flui-engine`'s `testing` feature implements it
+(ADR-0406 §5 adds one method to it and a second trait beside it). The facade's `golden` feature
+joins the two, and a crate below the facade names `flui-engine` as a dev-dependency (ADR-0081's
+tiers stand). `AppRun` runs on a stand-in
 renderer and a `Device` presents on a real one, so neither has `golden`: a device's pixels are
 the driver's pixel predicates with the tolerance each call states (ADR-0238 §10), reached through
 `Tester::connection_mut`.
@@ -482,14 +533,18 @@ the `TestError`s still alive. Every exit reads it:
   travelling to the caller through `?` is still alive when the `Tester` drops.
 - `Tester::checks(|c| ..)` adds its soft failures to the report's list and raises the list once
   when the closure returns, then clears it.
-- `Tester::finish` and `Drop` on a report that is not poisoned, with no `TestError` alive and a
-  thread that is not panicking, run the end checks. On a `VirtualClock` connection, in this order:
+- `Tester::finish` on a report that is not poisoned, and `Drop` on one that is not poisoned with
+  no `TestError` alive and a thread that is not panicking, run the end checks: an explicit
+  `finish` is the test saying it is done, so an error it kept does not skip them. On a `VirtualClock` connection, in this order:
   settle (bounded as §3; a repeating cause freezes the frame at the limit and names it); audit
   that frame (`AuditRule::Unnamed` by default); unmount the root view, keeping the window and the
   runtime; run drops; release the agent's lease, which queues the release of what it holds, and
   the doubles; run turns until §3's list holds nothing the release or the unmount queued; check
   the `DropLedger`; check that §3's list is empty (a timer, a ticker or background work left
-  behind); close the window and retire the runtime; raise one `TestReport`. `Connection::finish`
+  behind); close the window and retire the runtime; raise one `TestReport`. A panic in a step
+  from the unmount on is held (`FirstPanic`) while the release steps still run; the checks after
+  it are skipped, what the earlier ones found is written to the test's output, and the held panic
+  is resumed as the test's failure. `Connection::finish`
   carries the part a connection can perform: a `Device` releases both owners of held input (§2)
   and checks nothing it cannot read (no ledger, no exact frame), so its report names those checks
   `cannot_verify` and a device scenario audits with `Tester::audit`.
@@ -520,9 +575,10 @@ evaluates them (§2, §3). D6 is replaced: an exception is stated at its site, a
 `#[expect(lint, reason = "…")]` where a lint holds the rule and a comment naming the reason where a
 reader does, and no allowlist is kept.
 
-During the migration each old form is `#[deprecated(note = "use Tester …")]`, `docs/gaps.md` has
-the bullet for this record's unbuilt sections, and an item still on an old form carries
-`#[expect(deprecated, reason = "ADR-0400: moves to Tester")]` on its `mod` line, or on the item
+During the migration each old form is `#[deprecated(note = "use …")]` once its replacement is on
+`main`, `docs/gaps.md` has the bullet for this record's unbuilt sections and what each unmarked
+form lacks, and an item still on an old form carries
+`#[expect(deprecated, reason = "ADR-0400: moves to Tester …")]` on its `mod` line, or on the item
 itself where there is no module (a bench, a unit test in `src/`). A new module on an old form
 fails `clippy`, and a migrated one whose attribute stays fails as an unfulfilled expectation; a new
 use inside a module that already carries the attribute is not seen by the lint, so the migration's
@@ -561,8 +617,10 @@ link-time test registry; a testing crate beside `flui-testing`.
 - Bad, because a device's runner owes its half of §3 before its waits can answer `Idle`; until
   then they hold out to their limit, which is slower but never a false failure.
 - Neutral, because cost scenarios run `Unobserved`, where input aims at points from typed reads:
-  the agent's journal and its work after each frame are not in the measured state, and a perf file
-  whose scenario moves from the agent-backed `Tester` loses that work from its counts.
+  with no agent attached, neither the semantics collection an agent turns on nor its input path is
+  in the measured state, and a perf file whose scenario moves from the agent-backed `Tester` loses
+  that work from its counts. The tester's own bookkeeping is outside `measure`'s window on both
+  depths (§4).
 
 ### Confirmation
 
@@ -589,9 +647,10 @@ link-time test registry; a testing crate beside `flui-testing`.
   chord after a `Gesture` that left a key down sends no second down; a golden off the canonical
   adapter is `CannotVerify`; a mismatch writes a diff and a failed run blesses nothing.
 - A conformance test: one `ActionSequence` per gesture kind, planned once, gives the same routed
-  events through the agent's injection, a platform lowering and a conformance row. `flui-driver`'s
-  `gesture_conformance` compares the first two; the conformance row waits for a plan lowered into
-  `HostInput` rows (`docs/gaps.md`).
+  events through the agent's injection, a platform lowering and a conformance row. The rows are
+  those `flui_runtime::input_lowering::host_input` lowers a plan into, with the lowering the
+  injection plays, played on a headless host with no agent; `flui-driver`'s
+  `gesture_conformance` compares the three for nine gesture kinds.
 - One scenario of an example package runs headless in its `#[test]` and on a device in the
   nightly platform lanes through `each::<Device>`.
 - `flui-driver` has no `headless` feature and no edge to `flui-testing`.
@@ -632,7 +691,8 @@ link-time test registry; a testing crate beside `flui-testing`.
 - Bad, because every locate goes through the agent, which costs wall time a direct pipeline read
   did not; the pilot measures it before the migration fans out.
 - Bad, because the cost depth needs a second state of the headless connection (`Unobserved`) so
-  that no agent sits in the measured frames.
+  that no agent, and with it no semantics collection, sits in the measured frames; a cost
+  scenario that needs semantics without an agent has no form yet.
 
 ### 5. One harness type per depth behind a shared trait of verbs with default bodies
 
@@ -654,7 +714,15 @@ link-time test registry; a testing crate beside `flui-testing`.
 - An idle signal that a device cannot see: Espresso's idling resources and Detox's
   synchronization, which is why a host whose half is `Absent` holds out to the limit (§3).
 - A measurement that decides a point of this record is written into this record when it is taken:
-  the golden bound of §6, whether `Unobserved` stays (revisit if an attached, idle agent measures
-  no difference in any counter), and whether a key locator joins the protocol.
+  the golden bound of §6 is still to be taken. `Unobserved` stays: an idle frame costs the same
+  with an agent attached, but a frame that builds costs more allocations, nearly all from the
+  semantics collection an agent turns on, and a performed gesture costs the agent's input path
+  (measured on the headless host). The cost is the semantics collection, not the agent's own
+  frame work, so revisit if the host gains a semantics switch of its own: a cost scenario then
+  states whether semantics is on, and `Unobserved` is kept only if an agent over a host with
+  semantics on still adds to a frame's counters or allocations.
+- Revisit the absence of a key locator (§2) if a device scenario needs to anchor a node that
+  publishes no semantics and carries no identifier: the census behind it read in-process render
+  reads, which could select only by type.
 - Revisit §6 when the engine has a CPU backend of its own: the canonical adapter becomes that
   backend and a golden checks on every host.

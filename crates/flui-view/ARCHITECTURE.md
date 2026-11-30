@@ -29,6 +29,14 @@ The behavior families, each at one arity:
 | `RenderBehavior<V>` | `Variable` | owns the render object |
 | `StatefulRenderBehavior<V>` | `Variable` | owns `V::State` and the render object the view creates; the state configures the object, publishes and builds the one child (ADR-0322 §4) |
 
+An element's code is compiled once per view type, so only what names `V` stays generic
+(ADR-0405). `CoreState`, the core's view-independent state, is what the build, update, hook and
+render-custody helpers take, with the view's `TypeId` as a value. The half that runs after a hook
+panicked (panic records, `ErrorView` substitution) is an `#[inline(never)]` `#[cold]` function
+the generic caller reaches only when `FirstPanic::is_held` says so, and the render object's
+insertion, adoption and removal are `#[inline(never)]`, since a function the optimizer inlines is
+copied into every view type again.
+
 `Leaf` and `Optional` are render-object arity (`flui_foundation::Arity`), not
 element arity: no element instantiates them. The type aliases in `element/mod.rs`
 name the concrete tuples:
@@ -507,9 +515,9 @@ with `LifecycleHook::Update` (ADR-0287); the element is not requeued.
 `flui_foundation::read_scope::ReadGraph` — pure reads, enough for `Signal::peek` — and never
 `ReaderSink`. `BuildContext` has `ReadScope` as a supertrait, so `sig.get(ctx)` resolves through
 the context's scope. The scope pairs the graph with `ElementReads`, a crate-private sink bound
-to one element: `make_build_ctx` mints it for the element about to build (`LiveBuildContext` always
-subscribes), and `ElementBuildContext` captures one for its own element and subscribes only while
-marked as building. `begin_element_build`/`end_element_build` bracket every build in
+to one element: `make_build_ctx` mints it for the element about to build, and `LiveBuildContext`
+subscribes on every read.
+`begin_element_build`/`end_element_build` bracket every build in
 `build_or_recover` and `release_element` runs on every unmount, in every build: there is no
 `signals` feature. Writes are the sealed `SignalWriteExt` trait over a sealed `WriteTarget`
 (next section). The routing test is
@@ -562,9 +570,9 @@ the target widget is mounted: the target clears its stored source when detached.
 This preflight is not rollback of effects a user callback has already performed.
 
 Pinned by the `reactive/writer.rs` unit tests and `static_assertions`,
-`tests/writer_source.rs` (the production context's source rebuilds the reader, the test
-context's writes the owner's graph, a write opened in `build` is refused), the
-`compile_fail` doctests on `WriterSource` and `LifecycleContext::writer_source`, and the
+`tests/writer_source.rs` (the production context's source rebuilds the reader), the `reactive`
+unit test `writes_and_creations_during_build_are_refused` (a write opened in `build` is
+refused), the `compile_fail` doctests on `WriterSource` and `LifecycleContext::writer_source`, and the
 `tests/ui/signal_write_*`, `unit_closure_*`, `let_bound_*` and `writer_escapes_*` snapshots.
 
 ### Signal mutation is commit-on-unwind, not transactional
@@ -715,6 +723,92 @@ and through the UI runtime by `state_read_across_presentations_during_a_segment_
 by another presentation while the reader's own frame lock is held. For a read from `dispose`
 during detach: **Unasserted:** no test pins this.
 
+### An element moves to the image now loaded by `reload::adopt`
+
+`reload` exists only under `cfg(flui_dev_reload)`, which `flui run` passes to a development
+build, and with the `testing` feature ([ADR-0394](../../docs/adr/ADR-0394-application-code-reloads-as-an-image-the-element-tree-adopts.md) §2).
+`adopt::<E>` is monomorphized in the image that calls it: it compares the element's `TypeId`, and
+its size and alignment through the vtable it arrives with, against `E`'s, then moves the same
+allocation behind this image's vtable, in the `ElementKind` variant `E`'s sealed `Adoptable` impl
+names. The derives and the `impl_*_view!` macros write `View::adopt_element` as `adopt` of the
+element they mount, through `__adopt_element!`, a macro of this crate that expands to nothing
+without the cfg, so only this crate evaluates it. Pinned by
+`each_way_to_implement_view_adopts_its_own_element`,
+`an_adopted_element_keeps_its_state_and_its_allocation` and
+`an_element_of_another_type_is_handed_back` (`tests/reload.rs`).
+
+A view written by hand keeps the default. A framework crate's generic view that mounts a
+family's element (`Memo`, `FutureBuilder`, `FormField`, `Router`) writes `__adopt_element!`
+itself, since its element is compiled in the image of its type arguments, and `BoxedView`
+adopts as the view it boxes. An element type of this crate's own (`LayoutBuilderElement`, the
+root, an error view's) is in the development dylib, never in an image, so it is never behind;
+`SliverAdaptorElement<R>` and `PersistentHeaderElement<R>` over an application's `R` have no
+`Adoptable` impl and stay behind until a restart.
+
+A render view's element owns its render object outside its allocation, in its node of the render
+tree, so `Adoptable::adopt_parts` of the two render families moves that object too. `adopt` asks
+first, before it moves the element, whether the render object is the view's `RenderObject` with
+its size and alignment here (`PipelineOwner::can_rebox_render_object`); one that is not leaves
+both as they were and the adopt is `Refused`, so an element and its render object always run one
+image's code. Then `PipelineOwner::rebox_render_object::<P, R>`, monomorphized in the adopting
+image, takes the box out of its `RenderEntry`, puts the same allocation back behind this image's
+vtable and marks the node for layout (which repaints it), compositing bits and semantics. No code
+of the render object runs, and the pipeline's cell is borrowed only for the check and the move.
+Pinned by `an_adopted_render_views_element_moves_its_render_object`.
+
+A parent data box sits in the render child's node but was created by the parent-data view's
+element above it (`parent_data_config`), so it carries that element's image. Once a parent-data
+view's element is adopted, at the pass, an update or a key's retake, the tree moves the
+box on each render child that element provides for (the nearest render descendants with no
+nearer parent-data view between) through `ElementBase::rebox_child_parent_data`, which calls
+`PipelineOwner::rebox_parent_data::<V::ParentData>` in the adopting image: the same allocation
+behind this image's vtable, and the render parent that reads it marked for layout. Its layout
+is checked before the element moves, as the render object's is: `adopt` compares
+`ElementBase::parent_data_layout` answered through the vtable the element arrives with (the
+layout its own image wrote) with the adopting image's, and refuses the adopt when they differ, so
+the element and the boxes it wrote move together or not at all (ADR-0393's layout epoch rules
+the difference out before it). A box that still does not fit is refused after the move: the update
+does not run, and the reassemble is raised to a restart. Pinned, by type in the
+pass and by the parent's view at an update, by
+`an_adopted_parent_data_views_element_moves_the_parent_data_it_wrote`.
+
+An image names its adopters in a table of its own (`dev_reload::adopter_table`): each derive
+and `impl_*_view!` macro writes, beside the `impl View`, a `#[used]` `AdopterEntry` of the view
+type's `type_name` and `adopt` of its element into one link section (`__adopter_entry!`), and
+the image's entry reads that section's bounds (`__adopter_table!`), which the linker gives each
+image for its own section. `AdopterTable` maps the names to adopters once per image; a name two
+entries state gets an adopter that refuses, since `type_name` is not promised to be unique. A
+derive on a generic type writes no entry, so its element is adopted by its parent's view or
+stays behind. The macros, the section and the table exist only under the cfg, and on the hosts
+that load images (Linux, macOS, iOS, Windows); elsewhere `__adopter_entry!` writes nothing and
+`__adopter_table!` is empty. An entry's `unsafe(link_section)` carries `#[allow(unsafe_code)]`, which a
+crate that forbids `unsafe_code` refuses under the cfg. Pinned by
+`the_images_adopter_table_names_each_concrete_view_type`
+and `a_name_two_adopter_entries_state_refuses_its_elements`.
+
+`BuildOwner::reassemble` takes the image to adopt into as a `ReassembleImage` (`dev_reload`,
+outside the cfg): `Lent` with the `ImageCode` the reload hook lent for the UI runtime's version,
+which the owner keeps until the next reassemble to a version; `Without` for a version the hook
+lent none for, after which the owner keeps none, since the one it kept is an earlier version's;
+`Kept` for a rebuild without a version. Before it marks the tree, each element whose
+`ElementBase::code_address` the image does not call current is offered to the adopter the image
+holds for its view type and put back in its node whatever the adopter answered. Between
+reassembles the tree adopts into the kept image at its seams: `ElementTree::try_update` and both
+`GlobalKey` retakes adopt an element that is behind by the new view when that view's
+`View::code_address` is the image's, else by its type, before the update runs its code, and the
+insert adopts a fresh element by its type once its node is recorded, so a panic of the loader's
+`ImageCode` leaves no node stranded. An element whose adopt is refused is not updated: until the
+restart it runs the code its memory matches. What the pass left and what the seams found since is
+`Adoptions` (the view types behind, the first refused), which `reassemble` returns and also
+stores as the owner's copy, which `take_adoptions` drains. A replaced image is retired and
+`WidgetsBinding` drops it after its lock, since its `Drop` is the loader's code;
+`WidgetsBinding::keep_image_of` gives a presentation installed after a reassemble the image the
+others keep. An element or a view answers the address of a function monomorphized for its own
+type, so the address is in the image that compiled its code, or in the development dylib for this
+crate's own types. Pinned by `a_reassemble_adopts_each_element_behind_by_its_type`,
+`an_element_found_behind_after_the_pass_is_adopted_by_its_parents_view` and
+`an_element_refused_at_an_update_is_not_updated`.
+
 ### The development-reload hook lives here, not in the runtime
 
 `dev_reload::DevReloadHook` ([ADR-0311](../../docs/adr/ADR-0311-development-reload-is-a-hook-the-application-installs.md))
@@ -722,7 +816,8 @@ is the only seam between a host and a reload tool.
 It sits in this crate, below the runtime, so the host (`flui-app`) and the tool
 (`flui-hot-reload`) each name it without naming each other, and a package reaches it through
 `flui-sdk`'s `view` glob re-export with no new SDK item. The trait is the driver half — `attach`, `detach`,
-`poll` and `scene_frame`; the per-call seam a code patcher needs arrives with its first
+`poll` (a `ReloadEvent::Loaded(CodeVersion)` per new build), `reassemble_requested`, `run_entry`, `image_code`,
+`applied` (a `ReloadOutcome`, ADR-0393 §3) and `scene_frame`; the per-call seam a code patcher needs arrives with its first
 producer (ADR-0311 §7). Its bound is still `Send + 'static` because the instance travels in the
 application's configuration; it is only ever called on the owner thread. ADR-0311 makes it
 `'static` alone, built on the owner thread from a factory, with `scene_frame` in a scene hook of
@@ -736,7 +831,9 @@ callback so a scene built by a plugin image cannot outlive it. Pinned by
 `dev_agent::DevAgentHook` (ADR-0095 §3) is the seam between a host and a tool that serves the
 application's semantics tree to an agent (`flui-app`'s driver agent, ADR-0239). It sits here for the
 reason `DevReloadHook` does: the host and the tool each name it without naming each other, and a
-package reaches it through `flui-sdk`'s `view` glob. Its calls speak `flui-protocol`'s schema,
+package reaches it through `flui-sdk`'s `view` glob. A host hands it each window with content
+(`window_opened`) and each outcome its reload loop reports (`code_reloaded`). Its calls speak
+`flui-protocol`'s schema,
 which is why this crate depends on that contract crate. An `AgentWindow` is built only through
 the hidden `__runtime::agent_window`, over a `Weak<dyn __runtime::AgentPort>` the runtime
 implements, so a package can hold and use one but cannot forge one, and a handle never keeps a
@@ -785,7 +882,7 @@ An item of a closed module is named at the crate root; an item of an open module
 through its module. The closed modules (`binding`, `child`, `context`, `key`, `owner`,
 `reactive`, `seq`, `tree`, `view`) are private, and the root re-exports what a widget, package
 or render-view author writes with. The open modules (`background`, `dev_agent`, `dev_reload`,
-`element`, `environment`, `navigation`, `persist`, `testing`) are namespaces whose items are not
+`element`, `environment`, `navigation`, `persist`, `reload`, `testing`) are namespaces whose items are not
 also at the root: `element` holds what an element author names (`ElementKind`, the element and
 behaviour types, `Lifecycle`, the slots, the builder elements). The root re-exports no other
 crate's items beyond the derives of `flui-macros`, beside the traits they implement, and the

@@ -3,24 +3,73 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use flui_foundation::geometry::Size;
 use flui_rendering::constraints::BoxConstraints;
+use flui_view::dev_reload::{CodeVersion, LayoutEpoch, ReloadEvent, Revision};
 
 use super::*;
+
+/// What the host reported to a scripted hook's `applied`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Applied {
+    Reassembled(CodeVersion, UiRuntimeId),
+    Restarted(CodeVersion),
+    RestartFailed(CodeVersion),
+}
 
 /// What a scripted hook recorded, shared with the test that installed it.
 #[derive(Default)]
 struct Script {
     events: VecDeque<ReloadEvent>,
+    /// Answered by the next `reassemble_requested`.
+    rebuild: bool,
     attaches: usize,
     detaches: usize,
     polls: usize,
+    applied: Vec<Applied>,
     wake: Option<ReloadWake>,
     /// Run inside the next `poll`, standing in for a hook that re-enters the
     /// host while it is lent.
     during_poll: Option<Box<dyn FnOnce() + Send>>,
+    /// The versions `image_code` was asked for.
+    images_asked: Vec<CodeVersion>,
+    /// How many elements the lent images were asked about.
+    consulted: Arc<AtomicUsize>,
+    /// The lent images refuse every element, as ones whose layout changed would.
+    refuse: Arc<std::sync::atomic::AtomicBool>,
+    /// The lent images find every element behind and adopt none, as an image no adopter of
+    /// which names the tree's view types would.
+    stale: Arc<std::sync::atomic::AtomicBool>,
+    /// Each restart's raise, in the order reported.
+    raised: Vec<Option<flui_view::dev_reload::RaiseReason>>,
+    /// Each reassemble's view types behind, in the order reported.
+    behind: Vec<Vec<&'static str>>,
 }
 
 #[derive(Clone, Default)]
 struct Scripted(Arc<Mutex<Script>>);
+
+/// An image whose code every element runs already, counting the elements it is asked about; or,
+/// when it refuses, one that every element is behind and whose adopters refuse each; when stale,
+/// one that every element is behind and that adopts none.
+struct ConsultedImage {
+    consulted: Arc<AtomicUsize>,
+    refuse: Arc<std::sync::atomic::AtomicBool>,
+    stale: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl flui_view::dev_reload::ImageCode for ConsultedImage {
+    fn is_current(&self, _code: flui_view::dev_reload::CodeAddress) -> bool {
+        self.consulted.fetch_add(1, Ordering::Relaxed);
+        !self.refuse.load(Ordering::Relaxed) && !self.stale.load(Ordering::Relaxed)
+    }
+
+    fn adopter(&self, _view: &'static str) -> Option<flui_view::dev_reload::Adopter> {
+        self.refuse
+            .load(Ordering::Relaxed)
+            .then_some(flui_view::dev_reload::Adopter::new(
+                flui_view::reload::Adoption::Refused,
+            ))
+    }
+}
 
 impl Scripted {
     fn then(&self, event: ReloadEvent) {
@@ -29,6 +78,10 @@ impl Scripted {
 
     fn polls(&self) -> usize {
         self.0.lock().polls
+    }
+
+    fn applied(&self) -> Vec<Applied> {
+        std::mem::take(&mut self.0.lock().applied)
     }
 }
 
@@ -59,12 +112,64 @@ impl DevReloadHook for Scripted {
         }
         event
     }
+
+    fn image_code(
+        &self,
+        version: CodeVersion,
+    ) -> Option<std::rc::Rc<dyn flui_view::dev_reload::ImageCode>> {
+        let mut script = self.0.lock();
+        script.images_asked.push(version);
+        Some(std::rc::Rc::new(ConsultedImage {
+            consulted: Arc::clone(&script.consulted),
+            refuse: Arc::clone(&script.refuse),
+            stale: Arc::clone(&script.stale),
+        }))
+    }
+
+    fn reassemble_requested(&mut self) -> bool {
+        std::mem::take(&mut self.0.lock().rebuild)
+    }
+
+    fn applied(&mut self, outcome: &ReloadOutcome<'_>) {
+        let applied = match *outcome {
+            ReloadOutcome::Reassembled {
+                version,
+                runtime,
+                behind,
+                ..
+            } => {
+                self.0.lock().behind.push(behind.to_vec());
+                Applied::Reassembled(version, runtime)
+            }
+            ReloadOutcome::Restarted {
+                version, raised, ..
+            } => {
+                self.0.lock().raised.push(raised);
+                Applied::Restarted(version)
+            }
+            ReloadOutcome::RestartFailed {
+                version,
+                ref reason,
+                ..
+            } => {
+                assert!(
+                    matches!(reason, RestartFailure::NoApplication),
+                    "a host that cannot restart composes no application: {reason:?}"
+                );
+                Applied::RestartFailed(version)
+            }
+            _ => unreachable!("a test host reports no other outcome"),
+        };
+        self.0.lock().applied.push(applied);
+    }
 }
 
 /// A hook that panics in the named call, and optionally in its `Drop` too.
+#[derive(Default)]
 struct Panics {
     in_attach: bool,
     in_poll: bool,
+    in_applied: bool,
     in_drop: bool,
     calls: Arc<AtomicUsize>,
     drops: Arc<AtomicUsize>,
@@ -79,7 +184,12 @@ impl DevReloadHook for Panics {
     fn poll(&mut self) -> ReloadEvent {
         self.calls.fetch_add(1, Ordering::SeqCst);
         assert!(!self.in_poll, "poll panics");
-        ReloadEvent::Patched
+        ReloadEvent::Loaded(version(1, 1))
+    }
+
+    fn applied(&mut self, _outcome: &ReloadOutcome<'_>) {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        assert!(!self.in_applied, "applied panics");
     }
 }
 
@@ -88,6 +198,13 @@ impl Drop for Panics {
         self.drops.fetch_add(1, Ordering::SeqCst);
         assert!(!self.in_drop, "the hook's own Drop panics");
     }
+}
+
+fn version(layout: u64, revision: u64) -> CodeVersion {
+    CodeVersion::new(
+        LayoutEpoch::try_new(layout).expect("a test layout is not zero"),
+        Revision::try_new(revision).expect("a test revision is not zero"),
+    )
 }
 
 /// A UI runtime with a mounted root whose initial build is drained, so a pending
@@ -105,8 +222,20 @@ fn settled_ui_runtime() -> UiRuntime {
     ui_runtime
 }
 
-fn frame_boundary(reload: &WorkerReload, ui_runtime: &UiRuntime) {
-    ui_runtime.enter(|ui_runtime| reload.poll_and_apply(ui_runtime));
+/// A settled UI runtime the runner registered with `reload`, as each runner
+/// does right after the root attaches.
+fn registered(reload: &WorkerReload) -> (UiRuntime, RuntimeReload) {
+    let ui_runtime = settled_ui_runtime();
+    let handle = reload.register_ui_runtime(&ui_runtime);
+    (ui_runtime, handle)
+}
+
+/// A turn of the runner that draws no frame: the boundary's poll, then the outcome it owes.
+fn frame_boundary(handle: &RuntimeReload, ui_runtime: &UiRuntime) {
+    ui_runtime.enter(|ui_runtime| {
+        handle.poll_and_apply(ui_runtime);
+        handle.report_owed(ui_runtime);
+    });
 }
 
 fn drain(ui_runtime: &UiRuntime) {
@@ -121,13 +250,17 @@ fn no_wake() -> Arc<dyn Fn() + Send + Sync> {
     Arc::new(|| {})
 }
 
-fn a_patch_polled_through_the_hook_reassembles_the_ui_runtime() {
-    let hook = Scripted::default();
-    hook.then(ReloadEvent::Patched);
-    let reload = WorkerReload::from_config(&AppConfig::new().dev_reload(hook.clone()));
-    let ui_runtime = settled_ui_runtime();
+fn installed(hook: &Scripted) -> WorkerReload {
+    WorkerReload::from_config(&AppConfig::new().dev_reload(hook.clone()))
+}
 
-    frame_boundary(&reload, &ui_runtime);
+fn a_version_polled_through_the_hook_reassembles_the_ui_runtime() {
+    let hook = Scripted::default();
+    let reload = installed(&hook);
+    let (ui_runtime, handle) = registered(&reload);
+
+    hook.then(ReloadEvent::Loaded(version(1, 1)));
+    frame_boundary(&handle, &ui_runtime);
 
     assert_eq!(
         hook.polls(),
@@ -136,27 +269,231 @@ fn a_patch_polled_through_the_hook_reassembles_the_ui_runtime() {
     );
     assert!(
         ui_runtime.widgets().has_pending_builds(),
-        "a Patched poll must reassemble the ui_runtime: every element dirty"
+        "the first version is the one the application was composed from, and the ui_runtime \
+         reassembles to it: every element dirty"
     );
 }
 
+/// A reassemble to a version asks the hook for the code of that version's image, which the
+/// reassemble adopts elements into (ADR-0394 §2); a rebuild the loaded code asks for delivers no
+/// version and asks for none.
+fn a_reassemble_asks_the_hook_for_the_code_of_its_version() {
+    let hook = Scripted::default();
+    let reload = installed(&hook);
+    let (ui_runtime, handle) = registered(&reload);
+
+    hook.then(ReloadEvent::Loaded(version(1, 1)));
+    frame_boundary(&handle, &ui_runtime);
+    hook.then(ReloadEvent::Loaded(version(1, 2)));
+    drain(&ui_runtime);
+    frame_boundary(&handle, &ui_runtime);
+    hook.0.lock().rebuild = true;
+    drain(&ui_runtime);
+    frame_boundary(&handle, &ui_runtime);
+
+    assert_eq!(
+        std::mem::take(&mut hook.0.lock().images_asked),
+        [version(1, 1), version(1, 2)]
+    );
+    assert!(
+        hook.0.lock().consulted.load(Ordering::Relaxed) > 0,
+        "the reassemble asked the lent image about the tree's elements"
+    );
+}
+
+/// A reassemble whose adopt is refused raises to a restart (ADR-0394 §2): the UI runtime keeps
+/// the revision it reassembled to and reports the view types behind, the restart is due to the
+/// newest version loaded when it runs, and it carries its own reason, which a raise after it does
+/// not take.
+#[cfg(not(target_os = "ios"))]
+fn a_refused_adopt_raises_the_reassemble_to_a_restart() {
+    let hook = Scripted::default();
+    let reload = installed(&hook);
+    let (ui_runtime, handle) = registered(&reload);
+    hook.then(ReloadEvent::Loaded(version(1, 1)));
+    frame_boundary(&handle, &ui_runtime);
+    drain(&ui_runtime);
+    assert_eq!(
+        reload.take_restart_due().map(|due| due.version),
+        None,
+        "an adopting image raises nothing"
+    );
+
+    hook.0.lock().refuse.store(true, Ordering::Relaxed);
+    hook.then(ReloadEvent::Loaded(version(1, 2)));
+    frame_boundary(&handle, &ui_runtime);
+    drain(&ui_runtime);
+    assert_eq!(
+        hook.applied(),
+        [
+            Applied::Reassembled(version(1, 1), ui_runtime.id()),
+            Applied::Reassembled(version(1, 2), ui_runtime.id()),
+        ]
+    );
+    let behind = std::mem::take(&mut hook.0.lock().behind);
+    assert!(
+        behind[0].is_empty() && !behind[1].is_empty(),
+        "the refused elements are behind: {behind:?}"
+    );
+    assert!(reload.restart_owed());
+    frame_boundary(&handle, &ui_runtime);
+    assert!(
+        !ui_runtime.widgets().has_pending_builds(),
+        "the UI runtime keeps the revision it reassembled to"
+    );
+
+    hook.then(ReloadEvent::Loaded(version(1, 3)));
+    frame_boundary(&handle, &ui_runtime);
+    drain(&ui_runtime);
+    let due = reload.take_restart_due().expect("the raise is due");
+    assert_eq!(
+        due.version,
+        version(1, 3),
+        "a version loaded before the restart runs is its target"
+    );
+    assert!(matches!(
+        due.raised,
+        Some(flui_view::dev_reload::RaiseReason::ElementRefused { .. })
+    ));
+
+    // A raise while that restart has not reported yet is the next restart's, with its own
+    // reason; a version of another layout loaded before it runs is its target.
+    hook.then(ReloadEvent::Loaded(version(1, 4)));
+    frame_boundary(&handle, &ui_runtime);
+    hook.then(ReloadEvent::Loaded(version(2, 5)));
+    frame_boundary(&handle, &ui_runtime);
+    reload.restarted(due, Unapplied::default());
+    let next = reload.take_restart_due().expect("the second raise is due");
+    assert_eq!(next.version, version(2, 5));
+    assert!(
+        next.raised.is_some(),
+        "the layout's version keeps the raise"
+    );
+    reload.restart_failed(next.version, RestartFailure::NoApplication);
+    assert_eq!(reload.take_restart_due(), None, "each raise is taken once");
+    assert_eq!(
+        hook.applied()[2..],
+        [
+            Applied::Restarted(version(1, 3)),
+            Applied::RestartFailed(version(2, 5)),
+        ]
+    );
+    let raised = std::mem::take(&mut hook.0.lock().raised);
+    assert!(
+        matches!(
+            raised.as_slice(),
+            [Some(
+                flui_view::dev_reload::RaiseReason::ElementRefused { .. }
+            )]
+        ),
+        "the restart names why it was raised: {raised:?}"
+    );
+}
+
+/// An element the tree finds behind after the reassemble, in a reassemble the UI runtime ran on
+/// its own command, raises at the next frame boundary when its adopt is refused (ADR-0394 §2).
+#[cfg(not(target_os = "ios"))]
+fn a_refusal_after_a_reassemble_raises_at_the_next_boundary() {
+    let hook = Scripted::default();
+    let reload = installed(&hook);
+    let (ui_runtime, handle) = registered(&reload);
+    hook.then(ReloadEvent::Loaded(version(1, 1)));
+    frame_boundary(&handle, &ui_runtime);
+    drain(&ui_runtime);
+    frame_boundary(&handle, &ui_runtime);
+    assert!(
+        !reload.restart_owed(),
+        "the kept image adopts every element"
+    );
+
+    hook.0.lock().refuse.store(true, Ordering::Relaxed);
+    ui_runtime
+        .command_sender()
+        .request_reassemble()
+        .expect("the inbox takes the reassemble");
+    let _ = ui_runtime.drain_commands();
+    drain(&ui_runtime);
+    assert!(
+        !reload.restart_owed(),
+        "the refusal waits for the loop's next boundary"
+    );
+    frame_boundary(&handle, &ui_runtime);
+    let due = reload.take_restart_due().expect("the refusal raised");
+    assert_eq!(due.version, version(1, 1), "to the newest version loaded");
+    assert!(due.raised.is_some());
+}
+
+/// The outcome of a reassemble names what is still behind when the turn's frame ends, not what
+/// the pass left (ADR-0394 §2): that frame adopts by the parent's view each element the pass
+/// could not adopt by its type, a generic view's among them.
+#[cfg(not(target_os = "ios"))]
+fn a_reassemble_names_what_is_behind_when_its_frame_ends() {
+    let hook = Scripted::default();
+    let reload = installed(&hook);
+    let (ui_runtime, handle) = registered(&reload);
+    hook.0.lock().stale.store(true, Ordering::Relaxed);
+    hook.then(ReloadEvent::Loaded(version(1, 1)));
+    ui_runtime.enter(|ui_runtime| handle.poll_and_apply(ui_runtime));
+    assert_eq!(hook.applied(), [], "the outcome waits for the turn's end");
+    // The frame adopts every element: the image now answers each as its own.
+    hook.0.lock().stale.store(false, Ordering::Relaxed);
+    drain(&ui_runtime);
+    ui_runtime.enter(|ui_runtime| handle.report_owed(ui_runtime));
+    assert_eq!(
+        hook.applied(),
+        [Applied::Reassembled(version(1, 1), ui_runtime.id())]
+    );
+    assert_eq!(
+        std::mem::take(&mut hook.0.lock().behind),
+        [Vec::<&'static str>::new()],
+        "nothing is behind once the frame ended"
+    );
+
+    // A turn whose gate deferred the frame keeps the outcome owed, past the next boundary that
+    // reassembles nothing; a later reassemble reports it first, with what is behind then.
+    hook.0.lock().stale.store(true, Ordering::Relaxed);
+    hook.then(ReloadEvent::Loaded(version(1, 2)));
+    ui_runtime.enter(|ui_runtime| handle.poll_and_apply(ui_runtime));
+    ui_runtime.enter(|ui_runtime| handle.poll_and_apply(ui_runtime));
+    assert_eq!(hook.applied(), [], "the deferred frame keeps it owed");
+    hook.then(ReloadEvent::Loaded(version(1, 3)));
+    ui_runtime.enter(|ui_runtime| handle.poll_and_apply(ui_runtime));
+    assert_eq!(
+        hook.applied(),
+        [Applied::Reassembled(version(1, 2), ui_runtime.id())]
+    );
+    let behind = std::mem::take(&mut hook.0.lock().behind);
+    assert!(
+        !behind[0].is_empty(),
+        "the stale tree is behind: {behind:?}"
+    );
+    ui_runtime.enter(|ui_runtime| handle.report_owed(ui_runtime));
+    assert_eq!(
+        hook.applied(),
+        [Applied::Reassembled(version(1, 3), ui_runtime.id())],
+        "each outcome is reported once"
+    );
+    ui_runtime.enter(|ui_runtime| handle.report_owed(ui_runtime));
+    assert_eq!(hook.applied(), []);
+}
+
 fn without_a_hook_the_frame_is_unchanged() {
-    let ui_runtime = settled_ui_runtime();
-    frame_boundary(&WorkerReload::from_config(&AppConfig::new()), &ui_runtime);
+    let reload = WorkerReload::from_config(&AppConfig::new());
+    let (ui_runtime, handle) = registered(&reload);
+    frame_boundary(&handle, &ui_runtime);
     assert!(
         !ui_runtime.widgets().has_pending_builds(),
         "no hook, no reassemble"
     );
     assert!(
-        WorkerReload::from_config(&AppConfig::new())
-            .spawn_watcher(no_wake())
-            .is_none(),
+        reload.spawn_watcher(no_wake()).is_none(),
         "no hook, nothing to attach"
     );
 
     let hook = Scripted::default();
-    let reload = WorkerReload::from_config(&AppConfig::new().dev_reload(hook.clone()));
-    frame_boundary(&reload, &ui_runtime);
+    let reload = installed(&hook);
+    let (ui_runtime, handle) = registered(&reload);
+    frame_boundary(&handle, &ui_runtime);
     assert_eq!(hook.polls(), 1);
     assert!(
         !ui_runtime.widgets().has_pending_builds(),
@@ -164,7 +501,7 @@ fn without_a_hook_the_frame_is_unchanged() {
     );
 }
 
-fn one_patch_reaches_every_ui_runtime_exactly_once() {
+fn one_version_reaches_every_ui_runtime_exactly_once() {
     let hook = Scripted::default();
     let config = AppConfig::new().dev_reload(hook.clone());
     // Two windows opened from clones of one configuration, as the runners do.
@@ -172,13 +509,11 @@ fn one_patch_reaches_every_ui_runtime_exactly_once() {
         WorkerReload::from_config(&config.clone()),
         WorkerReload::from_config(&config),
     );
-    let (a, b) = (settled_ui_runtime(), settled_ui_runtime());
+    let ((a, handle_a), (b, handle_b)) = (registered(&reload_a), registered(&reload_b));
     assert_ne!(a.id(), b.id());
-    frame_boundary(&reload_a, &a);
-    frame_boundary(&reload_b, &b);
 
-    hook.then(ReloadEvent::Patched);
-    frame_boundary(&reload_a, &a);
+    hook.then(ReloadEvent::Loaded(version(1, 1)));
+    frame_boundary(&handle_a, &a);
     assert!(
         a.widgets().has_pending_builds(),
         "the polling ui_runtime applies it"
@@ -187,78 +522,343 @@ fn one_patch_reaches_every_ui_runtime_exactly_once() {
         !b.widgets().has_pending_builds(),
         "the other ui_runtime applies it at its own boundary, not before"
     );
-    frame_boundary(&reload_b, &b);
+    frame_boundary(&handle_b, &b);
     assert!(
         b.widgets().has_pending_builds(),
-        "the patch the first ui_runtime's poll consumed must still reach the second"
+        "the version the first ui_runtime's poll consumed must still reach the second"
     );
 
     drain(&a);
     drain(&b);
-    frame_boundary(&reload_a, &a);
-    frame_boundary(&reload_b, &b);
+    frame_boundary(&handle_a, &a);
+    frame_boundary(&handle_b, &b);
     assert!(
         !a.widgets().has_pending_builds() && !b.widgets().has_pending_builds(),
-        "a patch is applied once per ui_runtime, not again at the next boundary"
+        "a version is applied once per ui_runtime, not again at the next boundary"
     );
-    assert_eq!(hook.polls(), 6, "every boundary polls");
+    assert_eq!(hook.polls(), 4, "every boundary polls");
 }
 
-fn a_ui_runtime_first_polled_after_a_patch_does_not_replay_it() {
+fn a_ui_runtime_mounted_after_a_version_does_not_replay_it() {
     let hook = Scripted::default();
-    let reload = WorkerReload::from_config(&AppConfig::new().dev_reload(hook.clone()));
-    let older = settled_ui_runtime();
-    hook.then(ReloadEvent::Patched);
-    frame_boundary(&reload, &older);
+    let reload = installed(&hook);
+    let (older, older_handle) = registered(&reload);
+    hook.then(ReloadEvent::Loaded(version(1, 1)));
+    frame_boundary(&older_handle, &older);
     assert!(older.widgets().has_pending_builds());
 
-    let newer = settled_ui_runtime();
-    frame_boundary(&reload, &newer);
+    let (newer, newer_handle) = registered(&reload);
+    frame_boundary(&newer_handle, &newer);
     assert!(
         !newer.widgets().has_pending_builds(),
-        "a ui_runtime created after the patch was built from the patched code already"
+        "a ui_runtime mounted after the version was built from it already"
     );
 }
 
-fn a_ui_runtime_mounted_before_a_patch_applies_it_at_its_first_boundary() {
+fn a_ui_runtime_mounted_before_a_version_applies_it_at_its_first_boundary() {
     let hook = Scripted::default();
     let config = AppConfig::new().dev_reload(hook.clone());
     let (reload_main, reload_second) = (
         WorkerReload::from_config(&config.clone()),
         WorkerReload::from_config(&config),
     );
-    let main = settled_ui_runtime();
-    reload_main.register_ui_runtime(&main);
-    frame_boundary(&reload_main, &main);
+    let (main, main_handle) = registered(&reload_main);
+    hook.then(ReloadEvent::Loaded(version(1, 1)));
+    frame_boundary(&main_handle, &main);
+    drain(&main);
 
     // A secondary window mounts its tree from the code loaded now...
-    let second = settled_ui_runtime();
-    reload_second.register_ui_runtime(&second);
-    // ...and the main window's next boundary takes a patch before the
+    let (second, second_handle) = registered(&reload_second);
+    // ...and the main window's next boundary takes a version before the
     // secondary window has produced a frame.
-    hook.then(ReloadEvent::Patched);
-    frame_boundary(&reload_main, &main);
+    hook.then(ReloadEvent::Loaded(version(1, 2)));
+    frame_boundary(&main_handle, &main);
     assert!(main.widgets().has_pending_builds());
 
-    frame_boundary(&reload_second, &second);
+    frame_boundary(&second_handle, &second);
     assert!(
         second.widgets().has_pending_builds(),
-        "a ui_runtime built before the patch must reassemble at its first boundary"
+        "a ui_runtime built before the version must reassemble at its first boundary"
     );
+}
+
+/// Two windows that ran version 1, and the hook's record of it cleared.
+fn two_windows_on_the_first_version(
+    hook: &Scripted,
+) -> ((UiRuntime, RuntimeReload), (UiRuntime, RuntimeReload)) {
+    let reload = installed(hook);
+    let ((a, handle_a), (b, handle_b)) = (registered(&reload), registered(&reload));
+    hook.then(ReloadEvent::Loaded(version(1, 1)));
+    for (ui_runtime, handle) in [(&a, &handle_a), (&b, &handle_b)] {
+        frame_boundary(handle, ui_runtime);
+        drain(ui_runtime);
+    }
+    hook.applied();
+    ((a, handle_a), (b, handle_b))
+}
+
+fn a_window_that_draws_late_reassembles_to_the_latest_revision() {
+    let hook = Scripted::default();
+    let ((a, handle_a), (b, handle_b)) = two_windows_on_the_first_version(&hook);
+
+    hook.then(ReloadEvent::Loaded(version(1, 2)));
+    frame_boundary(&handle_a, &a);
+    drain(&a);
+    hook.then(ReloadEvent::Loaded(version(1, 3)));
+    frame_boundary(&handle_a, &a);
+    drain(&a);
+
+    frame_boundary(&handle_b, &b);
+    assert!(
+        b.widgets().has_pending_builds(),
+        "the idle window reassembles when it draws"
+    );
+    assert_eq!(
+        hook.applied(),
+        [
+            Applied::Reassembled(version(1, 2), a.id()),
+            Applied::Reassembled(version(1, 3), a.id()),
+            Applied::Reassembled(version(1, 3), b.id()),
+        ],
+        "to the latest revision, not to the one it missed"
+    );
+}
+
+fn two_versions_before_a_boundary_apply_once() {
+    let hook = Scripted::default();
+    let ((a, handle_a), (b, handle_b)) = two_windows_on_the_first_version(&hook);
+
+    hook.then(ReloadEvent::Loaded(version(1, 2)));
+    frame_boundary(&handle_a, &a);
+    hook.then(ReloadEvent::Loaded(version(1, 3)));
+    frame_boundary(&handle_a, &a);
+
+    frame_boundary(&handle_b, &b);
+    drain(&b);
+    frame_boundary(&handle_b, &b);
+    assert!(
+        !b.widgets().has_pending_builds(),
+        "the second version the window missed is no second reassemble"
+    );
+    let at_b = hook
+        .applied()
+        .into_iter()
+        .filter(|applied| matches!(applied, Applied::Reassembled(_, runtime) if *runtime == b.id()))
+        .count();
+    assert_eq!(at_b, 1, "one reassemble for both versions");
+}
+
+fn a_version_reported_twice_changes_nothing() {
+    let hook = Scripted::default();
+    let ((a, handle_a), _b) = two_windows_on_the_first_version(&hook);
+
+    hook.then(ReloadEvent::Loaded(version(1, 1)));
+    frame_boundary(&handle_a, &a);
+    assert!(
+        !a.widgets().has_pending_builds(),
+        "the version the window runs is reported again"
+    );
+    assert_eq!(hook.applied(), [], "and nothing is reported back");
+}
+
+#[cfg(not(target_os = "ios"))]
+fn a_changed_layout_is_a_due_restart_and_nothing_reassembles() {
+    let hook = Scripted::default();
+    let reload = installed(&hook);
+    let ((a, handle_a), (b, handle_b)) = (registered(&reload), registered(&reload));
+    hook.then(ReloadEvent::Loaded(version(1, 1)));
+    frame_boundary(&handle_a, &a);
+    drain(&a);
+    hook.applied();
+
+    hook.then(ReloadEvent::Loaded(version(2, 2)));
+    frame_boundary(&handle_a, &a);
+    frame_boundary(&handle_b, &b);
+    assert!(
+        !a.widgets().has_pending_builds() && !b.widgets().has_pending_builds(),
+        "a version of another layout never reassembles"
+    );
+    assert_eq!(
+        hook.applied(),
+        [],
+        "the loop reports the restart, not a frame"
+    );
+    assert_eq!(
+        reload.take_restart_due().map(|due| due.version),
+        Some(version(2, 2)),
+        "it is due once"
+    );
+    assert_eq!(reload.take_restart_due().map(|due| due.version), None);
+
+    reload.restart_failed(version(2, 2), RestartFailure::NoApplication);
+    assert_eq!(hook.applied(), [Applied::RestartFailed(version(2, 2))]);
+    hook.then(ReloadEvent::Loaded(version(2, 2)));
+    frame_boundary(&handle_a, &a);
+    assert_eq!(
+        reload.take_restart_due().map(|due| due.version),
+        None,
+        "a failed restart is not tried again for the same version"
+    );
+
+    hook.then(ReloadEvent::Loaded(version(1, 3)));
+    frame_boundary(&handle_a, &a);
+    assert!(
+        !a.widgets().has_pending_builds(),
+        "after a failed restart no application runs the composed layout"
+    );
+    assert_eq!(
+        reload.take_restart_due().map(|due| due.version),
+        Some(version(1, 3))
+    );
+
+    reload.restarted(
+        DueRestart {
+            version: version(1, 3),
+            raised: None,
+        },
+        Unapplied::default(),
+    );
+    assert_eq!(hook.applied(), [Applied::Restarted(version(1, 3))]);
+    hook.then(ReloadEvent::Loaded(version(1, 4)));
+    frame_boundary(&handle_b, &b);
+    assert!(
+        b.widgets().has_pending_builds(),
+        "the restart's layout reassembles again"
+    );
+    assert_eq!(reload.take_restart_due().map(|due| due.version), None);
+}
+
+#[cfg(not(target_os = "ios"))]
+fn each_reassembled_runtime_and_each_restart_is_reported_once() {
+    let hook = Scripted::default();
+    let reload = installed(&hook);
+    let ((a, handle_a), (b, handle_b)) = (registered(&reload), registered(&reload));
+    hook.then(ReloadEvent::Loaded(version(1, 1)));
+    for _ in 0..2 {
+        frame_boundary(&handle_a, &a);
+        frame_boundary(&handle_b, &b);
+    }
+    hook.then(ReloadEvent::Loaded(version(2, 2)));
+    for _ in 0..2 {
+        frame_boundary(&handle_a, &a);
+        frame_boundary(&handle_b, &b);
+    }
+    assert_eq!(
+        hook.applied(),
+        [
+            Applied::Reassembled(version(1, 1), a.id()),
+            Applied::Reassembled(version(1, 1), b.id()),
+        ],
+        "a restart the loop has not run yet is not reported"
+    );
+    assert_eq!(
+        reload.take_restart_due().map(|due| due.version),
+        Some(version(2, 2))
+    );
+    reload.restarted(
+        DueRestart {
+            version: version(2, 2),
+            raised: None,
+        },
+        Unapplied::default(),
+    );
+    assert_eq!(hook.applied(), [Applied::Restarted(version(2, 2))]);
+}
+
+fn a_rebuild_the_loaded_code_asks_for_reassembles_without_a_report() {
+    let hook = Scripted::default();
+    let ((a, handle_a), (b, handle_b)) = two_windows_on_the_first_version(&hook);
+
+    hook.0.lock().rebuild = true;
+    frame_boundary(&handle_a, &a);
+    assert!(
+        a.widgets().has_pending_builds(),
+        "the polling window rebuilds"
+    );
+    frame_boundary(&handle_b, &b);
+    assert!(
+        b.widgets().has_pending_builds(),
+        "and the other one at its boundary"
+    );
+    drain(&a);
+    frame_boundary(&handle_a, &a);
+    assert!(!a.widgets().has_pending_builds(), "once");
+    assert_eq!(hook.applied(), [], "no version was delivered");
+}
+
+fn a_retired_ui_runtime_leaves_the_record() {
+    let hook = Scripted::default();
+    let reload = installed(&hook);
+    let (ui_runtime, handle) = registered(&reload);
+    let record_holds = |id| {
+        reload
+            .0
+            .as_ref()
+            .expect("the hook is installed")
+            .0
+            .lock()
+            .record
+            .holds(id)
+    };
+    assert!(record_holds(ui_runtime.id()));
+    drop(handle);
+    assert!(!record_holds(ui_runtime.id()), "the window closed");
+}
+
+fn a_window_kept_across_loops_reassembles_to_the_next_loops_first_version() {
+    let hook = Scripted::default();
+    let reload = installed(&hook);
+    let (ui_runtime, handle) = registered(&reload);
+    let first_loop = reload.spawn_watcher(no_wake()).expect("attaches");
+    hook.then(ReloadEvent::Loaded(version(1, 1)));
+    frame_boundary(&handle, &ui_runtime);
+    drain(&ui_runtime);
+    drop(first_loop);
+
+    let _second_loop = reload.spawn_watcher(no_wake()).expect("attaches again");
+    hook.then(ReloadEvent::Loaded(version(1, 2)));
+    frame_boundary(&handle, &ui_runtime);
+    assert!(
+        ui_runtime.widgets().has_pending_builds(),
+        "the window was built from code older than the new loop's first version"
+    );
+}
+
+fn a_panicking_applied_retires_the_hook() {
+    let (calls, drops) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let reload = WorkerReload::from_config(&AppConfig::new().dev_reload(Panics {
+        in_applied: true,
+        calls: Arc::clone(&calls),
+        drops: Arc::clone(&drops),
+        ..Panics::default()
+    }));
+    let (ui_runtime, handle) = registered(&reload);
+
+    frame_boundary(&handle, &ui_runtime);
+    assert_eq!(calls.load(Ordering::SeqCst), 2, "polled, then told");
+    assert_eq!(drops.load(Ordering::SeqCst), 1, "the hook is retired");
+    assert!(
+        ui_runtime.widgets().has_pending_builds(),
+        "the reassemble the report was about stands"
+    );
+    drain(&ui_runtime);
+
+    frame_boundary(&handle, &ui_runtime);
+    assert_eq!(calls.load(Ordering::SeqCst), 2, "never called again");
 }
 
 fn a_panicking_poll_disables_the_hook_and_the_frame_continues() {
     let (calls, drops) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
     let reload = WorkerReload::from_config(&AppConfig::new().dev_reload(Panics {
-        in_attach: false,
         in_poll: true,
         in_drop: true,
         calls: Arc::clone(&calls),
         drops: Arc::clone(&drops),
+        ..Panics::default()
     }));
-    let ui_runtime = settled_ui_runtime();
+    let (ui_runtime, handle) = registered(&reload);
 
-    frame_boundary(&reload, &ui_runtime);
+    frame_boundary(&handle, &ui_runtime);
     assert_eq!(calls.load(Ordering::SeqCst), 1, "polled once");
     assert_eq!(
         drops.load(Ordering::SeqCst),
@@ -270,7 +870,7 @@ fn a_panicking_poll_disables_the_hook_and_the_frame_continues() {
         "the ui_runtime is untouched"
     );
 
-    frame_boundary(&reload, &ui_runtime);
+    frame_boundary(&handle, &ui_runtime);
     assert_eq!(calls.load(Ordering::SeqCst), 1, "never polled again");
     assert_eq!(drops.load(Ordering::SeqCst), 1, "never dropped twice");
     assert!(
@@ -325,9 +925,9 @@ fn a_detach_that_arrives_during_a_hook_call_runs_when_the_call_returns() {
         let guard = dropped_inside.lock().take();
         drop(guard);
     }));
-    let ui_runtime = settled_ui_runtime();
+    let (ui_runtime, handle) = registered(&reload);
 
-    frame_boundary(&reload, &ui_runtime);
+    frame_boundary(&handle, &ui_runtime);
     assert_eq!(
         hook.0.lock().detaches,
         1,
@@ -335,7 +935,7 @@ fn a_detach_that_arrives_during_a_hook_call_runs_when_the_call_returns() {
     );
     assert!(guard.lock().is_none());
 
-    frame_boundary(&reload, &ui_runtime);
+    frame_boundary(&handle, &ui_runtime);
     assert_eq!(hook.polls(), 2, "the hook went back into its slot");
     assert!(
         reload.spawn_watcher(no_wake()).is_some(),
@@ -347,10 +947,9 @@ fn a_panicking_attach_leaves_the_loop_without_reload() {
     let (calls, drops) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
     let reload = WorkerReload::from_config(&AppConfig::new().dev_reload(Panics {
         in_attach: true,
-        in_poll: false,
-        in_drop: false,
         calls: Arc::clone(&calls),
         drops: Arc::clone(&drops),
+        ..Panics::default()
     }));
 
     assert!(
@@ -360,19 +959,92 @@ fn a_panicking_attach_leaves_the_loop_without_reload() {
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(drops.load(Ordering::SeqCst), 1, "the hook is gone");
 
-    let ui_runtime = settled_ui_runtime();
-    frame_boundary(&reload, &ui_runtime);
+    let (ui_runtime, handle) = registered(&reload);
+    frame_boundary(&handle, &ui_runtime);
     assert_eq!(calls.load(Ordering::SeqCst), 1, "never polled");
     assert!(!ui_runtime.widgets().has_pending_builds());
     assert!(reload.spawn_watcher(no_wake()).is_none());
 }
 
-fn each_reload_event_maps_to_the_ui_runtime_tier() {
-    assert_eq!(reload_tier(ReloadEvent::Unchanged), None);
-    assert_eq!(
-        reload_tier(ReloadEvent::Patched),
-        Some(ReloadTier::Reassemble)
+/// A development agent that records what the loop told it of each reload.
+#[cfg(not(target_os = "ios"))]
+#[derive(Clone, Default)]
+struct Agent(Arc<Mutex<Vec<Applied>>>);
+
+#[cfg(not(target_os = "ios"))]
+impl flui_view::dev_agent::DevAgentHook for Agent {
+    fn attach(&mut self) -> bool {
+        true
+    }
+
+    fn window_opened(&mut self, _window: flui_view::dev_agent::AgentWindow) {}
+
+    fn code_reloaded(&mut self, outcome: &ReloadOutcome<'_>) {
+        let applied = match *outcome {
+            ReloadOutcome::Reassembled {
+                version, runtime, ..
+            } => Applied::Reassembled(version, runtime),
+            ReloadOutcome::Restarted { version, .. } => Applied::Restarted(version),
+            ReloadOutcome::RestartFailed { version, .. } => Applied::RestartFailed(version),
+            _ => unreachable!("a test host reports no other outcome"),
+        };
+        self.0.lock().push(applied);
+    }
+}
+
+/// Every outcome the loop gives its reload hook reaches the loop's development agents too, in
+/// the same order, each once: a reassemble per UI runtime, a restart and a failed one. A hook
+/// that panics in `applied` leaves the agents told.
+#[cfg(not(target_os = "ios"))]
+fn each_outcome_reaches_the_loops_dev_agents_as_the_hook_has_it() {
+    let agent = Agent::default();
+    crate::app::runner::start_dev_agents(&AppConfig::new().dev_agent(agent.clone()));
+    let hook = Scripted::default();
+    let reload = installed(&hook);
+    let ((a, handle_a), (b, handle_b)) = (registered(&reload), registered(&reload));
+    hook.then(ReloadEvent::Loaded(version(1, 1)));
+    for _ in 0..2 {
+        frame_boundary(&handle_a, &a);
+        frame_boundary(&handle_b, &b);
+    }
+    reload.restarted(
+        DueRestart {
+            version: version(2, 2),
+            raised: None,
+        },
+        Unapplied::default(),
     );
+    reload.restart_failed(version(3, 3), RestartFailure::NoApplication);
+    let applied = hook.applied();
+    assert_eq!(
+        applied,
+        [
+            Applied::Reassembled(version(1, 1), a.id()),
+            Applied::Reassembled(version(1, 1), b.id()),
+            Applied::Restarted(version(2, 2)),
+            Applied::RestartFailed(version(3, 3)),
+        ]
+    );
+    assert_eq!(
+        std::mem::take(&mut *agent.0.lock()),
+        applied,
+        "the agents are told what the hook is"
+    );
+
+    let panics = WorkerReload::from_config(&AppConfig::new().dev_reload(Panics {
+        in_applied: true,
+        calls: Arc::default(),
+        drops: Arc::default(),
+        ..Panics::default()
+    }));
+    let (c, handle_c) = registered(&panics);
+    frame_boundary(&handle_c, &c);
+    assert_eq!(
+        std::mem::take(&mut *agent.0.lock()),
+        [Applied::Reassembled(version(1, 1), c.id())],
+        "a hook that panics in `applied` leaves the agents told"
+    );
+    crate::app::runner::end_dev_agents();
 }
 
 #[test]
@@ -381,24 +1053,56 @@ fn dev_reload_hook_matrix() {
         "dev_reload_hook_matrix",
         &[
             (
-                "a_patch_polled_through_the_hook_reassembles_the_ui_runtime",
-                a_patch_polled_through_the_hook_reassembles_the_ui_runtime as fn(),
+                "a_version_polled_through_the_hook_reassembles_the_ui_runtime",
+                a_version_polled_through_the_hook_reassembles_the_ui_runtime as fn(),
+            ),
+            (
+                "a_reassemble_asks_the_hook_for_the_code_of_its_version",
+                a_reassemble_asks_the_hook_for_the_code_of_its_version as fn(),
             ),
             (
                 "without_a_hook_the_frame_is_unchanged",
                 without_a_hook_the_frame_is_unchanged as fn(),
             ),
             (
-                "one_patch_reaches_every_ui_runtime_exactly_once",
-                one_patch_reaches_every_ui_runtime_exactly_once as fn(),
+                "one_version_reaches_every_ui_runtime_exactly_once",
+                one_version_reaches_every_ui_runtime_exactly_once as fn(),
             ),
             (
-                "a_ui_runtime_first_polled_after_a_patch_does_not_replay_it",
-                a_ui_runtime_first_polled_after_a_patch_does_not_replay_it as fn(),
+                "a_ui_runtime_mounted_after_a_version_does_not_replay_it",
+                a_ui_runtime_mounted_after_a_version_does_not_replay_it as fn(),
             ),
             (
-                "a_ui_runtime_mounted_before_a_patch_applies_it_at_its_first_boundary",
-                a_ui_runtime_mounted_before_a_patch_applies_it_at_its_first_boundary as fn(),
+                "a_ui_runtime_mounted_before_a_version_applies_it_at_its_first_boundary",
+                a_ui_runtime_mounted_before_a_version_applies_it_at_its_first_boundary as fn(),
+            ),
+            (
+                "a_window_that_draws_late_reassembles_to_the_latest_revision",
+                a_window_that_draws_late_reassembles_to_the_latest_revision as fn(),
+            ),
+            (
+                "two_versions_before_a_boundary_apply_once",
+                two_versions_before_a_boundary_apply_once as fn(),
+            ),
+            (
+                "a_version_reported_twice_changes_nothing",
+                a_version_reported_twice_changes_nothing as fn(),
+            ),
+            (
+                "a_rebuild_the_loaded_code_asks_for_reassembles_without_a_report",
+                a_rebuild_the_loaded_code_asks_for_reassembles_without_a_report as fn(),
+            ),
+            (
+                "a_retired_ui_runtime_leaves_the_record",
+                a_retired_ui_runtime_leaves_the_record as fn(),
+            ),
+            (
+                "a_window_kept_across_loops_reassembles_to_the_next_loops_first_version",
+                a_window_kept_across_loops_reassembles_to_the_next_loops_first_version as fn(),
+            ),
+            (
+                "a_panicking_applied_retires_the_hook",
+                a_panicking_applied_retires_the_hook as fn(),
             ),
             (
                 "a_panicking_poll_disables_the_hook_and_the_frame_continues",
@@ -416,9 +1120,40 @@ fn dev_reload_hook_matrix() {
                 "a_panicking_attach_leaves_the_loop_without_reload",
                 a_panicking_attach_leaves_the_loop_without_reload as fn(),
             ),
+        ],
+    );
+}
+
+/// The rows that restart in the process, which the iOS host does not run yet (ADR-0393 §4).
+#[cfg(not(target_os = "ios"))]
+#[test]
+fn dev_reload_restart_matrix() {
+    crate::table_test::run_table(
+        "dev_reload_restart_matrix",
+        &[
             (
-                "each_reload_event_maps_to_the_ui_runtime_tier",
-                each_reload_event_maps_to_the_ui_runtime_tier as fn(),
+                "a_refused_adopt_raises_the_reassemble_to_a_restart",
+                a_refused_adopt_raises_the_reassemble_to_a_restart as fn(),
+            ),
+            (
+                "a_refusal_after_a_reassemble_raises_at_the_next_boundary",
+                a_refusal_after_a_reassemble_raises_at_the_next_boundary as fn(),
+            ),
+            (
+                "a_reassemble_names_what_is_behind_when_its_frame_ends",
+                a_reassemble_names_what_is_behind_when_its_frame_ends as fn(),
+            ),
+            (
+                "a_changed_layout_is_a_due_restart_and_nothing_reassembles",
+                a_changed_layout_is_a_due_restart_and_nothing_reassembles as fn(),
+            ),
+            (
+                "each_reassembled_runtime_and_each_restart_is_reported_once",
+                each_reassembled_runtime_and_each_restart_is_reported_once as fn(),
+            ),
+            (
+                "each_outcome_reaches_the_loops_dev_agents_as_the_hook_has_it",
+                each_outcome_reaches_the_loops_dev_agents_as_the_hook_has_it as fn(),
             ),
         ],
     );

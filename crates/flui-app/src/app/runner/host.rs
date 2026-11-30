@@ -44,7 +44,7 @@ pub(super) fn runtime_capabilities() -> flui_runtime::capability::CapabilityRegi
 /// `fonts` parameter (ADR-0092 §2). Same borrow rule as
 /// [`runtime_wake_callback`]. The first call on a thread resolves the shared
 /// engine services.
-pub(super) fn runtime_font_collection() -> flui_painting::FontCollection {
+pub(crate) fn runtime_font_collection() -> flui_painting::FontCollection {
     APP_RUNTIME.with(|slot| slot.borrow().font_collection())
 }
 
@@ -95,7 +95,7 @@ pub(super) fn install_host_storage(config: &crate::app::AppConfig) {
 /// `APP_RUNTIME` must not be mutably borrowed when this is called.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn host_storage() -> Option<Arc<dyn flui_platform::Storage>> {
-    APP_RUNTIME.with(|slot| slot.borrow().host_storage.current())
+    APP_RUNTIME.with(|slot| slot.borrow().application.host_storage.current())
 }
 
 /// The directory the run's storage lives in under the data roots: the one
@@ -776,7 +776,7 @@ fn flush_for_session_end(
     let flush = APP_RUNTIME.with(|slot| {
         slot.try_borrow()
             .ok()
-            .and_then(|state| state.flush_host.clone())
+            .and_then(|state| state.application.flush_host.clone())
     })?;
     let report = flush.flush_within(deadline);
     if report.is_complete() {
@@ -943,6 +943,11 @@ pub(crate) fn install_owner_platform(
                         if !first.is_held() && current() {
                             first.contain(super::main_window::drive_main_window);
                             first.contain(super::main_window::drive_program_quit);
+                            // A restart a frame of this turn found due runs
+                            // once the frames returned (ADR-0393 §4).
+                            if !first.is_held() && current() {
+                                first.contain(super::restart::restart_if_due);
+                            }
                         }
                     }
                     // What an opened URL's loan returned is routed here,
@@ -1322,7 +1327,7 @@ pub(super) fn main_window() -> MainWindow {
         let ingress = APP_RUNTIME.try_with(|slot| {
             slot.try_borrow()
                 .ok()
-                .map(|state| state.main_ingress.clone())
+                .map(|state| state.application.main_ingress.clone())
         });
         match ingress {
             Ok(Some(Some(ingress))) => {
@@ -1368,6 +1373,7 @@ pub(super) fn main_window_failures() -> u64 {
             .try_with(|slot| {
                 slot.try_borrow()
                     .ok()?
+                    .application
                     .main_ingress
                     .as_ref()
                     .map(|ingress| ingress.failed_openings())
@@ -1580,7 +1586,7 @@ pub(super) fn install_exit_policy_hook(policy: ExitPolicy) {
             not(target_arch = "wasm32")
         ))]
         if should_exit {
-            let ingress = APP_RUNTIME.with(|slot| slot.borrow().main_ingress.clone());
+            let ingress = APP_RUNTIME.with(|slot| slot.borrow().application.main_ingress.clone());
             if let Some(ingress) = ingress {
                 return ingress.try_auto_quit();
             }
@@ -1946,18 +1952,22 @@ impl OwnerHostClearGuard {
 
 impl Drop for OwnerHostClearGuard {
     fn drop(&mut self) {
-        let (removed, owner_turn_wake, storage) = APP_RUNTIME.with(|slot| {
+        let (removed, owner_turn_wake, storage, windows) = APP_RUNTIME.with(|slot| {
             let mut runtime = slot.borrow_mut();
             if runtime.owner_install_generation == self.expected_generation {
                 (
                     runtime.owner_platform.take(),
                     runtime.owner_turn_wake.take(),
-                    runtime.host_storage.take(),
+                    runtime.application.host_storage.take(),
+                    std::mem::take(&mut runtime.window_routes),
                 )
             } else {
-                (None, None, None)
+                (None, None, None, super::window_routes::RouteBook::default())
             }
         });
+        // The loop's handles of its windows go before the platform that
+        // made them.
+        super::discard_contained(|| drop(windows));
         // The loop's GPU context retires with the loop, before the platform
         // whose display it was created on, and never in the thread's
         // teardown, where the GPU driver's own thread-locals are gone.

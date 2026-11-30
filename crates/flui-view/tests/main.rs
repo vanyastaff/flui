@@ -79,10 +79,14 @@ mod persist;
 mod production_reconcile_emits;
 #[path = "reconcile_capture.rs"]
 mod reconcile_capture;
+#[path = "recorder.rs"]
+mod recorder;
 #[path = "recovered_panic_context.rs"]
 mod recovered_panic_context;
 #[path = "recovered_panics.rs"]
 mod recovered_panics;
+#[path = "reload.rs"]
+mod reload;
 #[path = "runtime_seam.rs"]
 mod runtime_seam;
 #[path = "signal_reads.rs"]
@@ -328,6 +332,8 @@ fn element_lifecycle_and_dependency_matrix() {
             ("build_owner_tests::test_build_scope_processes_in_depth_order", build_owner_tests::test_build_scope_processes_in_depth_order as fn()),
             ("build_owner_tests::clean_binding_frames_report_no_builds", build_owner_tests::clean_binding_frames_report_no_builds as fn()),
             ("build_owner_tests::dropping_an_owner_with_an_observer_detaches_it_once", build_owner_tests::dropping_an_owner_with_an_observer_detaches_it_once as fn()),
+            ("recorder::a_recorder_records_each_lifecycle_call_and_runs_its_hooks", recorder::a_recorder_records_each_lifecycle_call_and_runs_its_hooks as fn()),
+            ("recorder::an_updated_recorder_records_into_the_new_recording_with_the_new_hooks", recorder::an_updated_recorder_records_into_the_new_recording_with_the_new_hooks),
         ],
     );
 }

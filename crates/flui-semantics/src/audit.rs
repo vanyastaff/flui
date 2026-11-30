@@ -14,7 +14,15 @@
 //!
 //! An element is interactive when it advertises an action that operates it
 //! (`invoke`, `toggle`, `set_value`, `select`, `expand`, `collapse`); focus and
-//! reveal alone move the cursor or the viewport, not the control.
+//! reveal alone move the cursor or the viewport, not the control. A context
+//! menu (`show_context_menu`) does not make an element interactive either: a
+//! `SelectionArea` offers one on the text region it covers, which is no
+//! control, and the action reads the same as a long press a `GestureDetector`
+//! offers. Counting it would judge a short line of selectable text as a target,
+//! and let a window-sized selection region admit every small control inside it
+//! as a target inside a larger one. Flutter 3.50.1's tap-target guidelines
+//! count an authored long press; an element operated by a long press alone is
+//! not judged here.
 //!
 //! The hit region is read from the published tree, never from pixels: the
 //! element's bounds inside the window and every clip that does not scroll

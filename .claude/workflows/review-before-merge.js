@@ -20,6 +20,9 @@ export const meta = {
 //   unread    lenses the earlier read could not run; they read the whole change, not the fix
 //   mode      "design" reads an ADR or a spec's design with the design lenses, before its code;
 //             anything else (the default) reads a change
+//   tier      the strongest model a reader or the judge may run on: "sonnet" (tests, documents,
+//             mechanical changes), "opus" (ordinary code; the default for a change) or "fable"
+//             (public API, ADR, unsafe, concurrency, architecture; the default for a design)
 //   mutants   a worktree checked out detached at the reviewed head for a cargo-gamma run over this
 //             change (AGENTS.md "Before each push" item 10, docs/testing.md "A change's own
 //             lines"): its `change.diff` is the diff the run took with `--in-diff`, and its
@@ -393,6 +396,18 @@ if (mode !== 'change' && mode !== 'design') {
 }
 const lenses = mode === 'design' ? DESIGN_LENSES : LENSES
 
+// `tier` is the strongest model the read may start, chosen by what the change touches: `sonnet`
+// for tests, documents and mechanical changes, `opus` for ordinary feature and runtime code,
+// `fable` for public API, an ADR, unsafe code, concurrency or architecture. No reader and no judge
+// runs above it; a lens written for a stronger model reads on the tier's. Left out, a change reads
+// at `opus` and a design, which decides an ADR or a spec, at `fable`.
+const TIERS = ['haiku', 'sonnet', 'opus', 'fable']
+const tier = opts.tier === undefined || opts.tier === null || opts.tier === '' ? (mode === 'design' ? 'fable' : 'opus') : opts.tier
+if (tier !== 'sonnet' && tier !== 'opus' && tier !== 'fable') {
+  return unavailable(`tier ${JSON.stringify(opts.tier)} is none of "sonnet", "opus" and "fable"`)
+}
+const capped = (model) => (TIERS.indexOf(model) > TIERS.indexOf(tier) ? tier : model)
+
 // An agent that runs commands and reports their output (the scope step, the diff check, the
 // mutation read) sometimes fills a field it was asked to leave empty with quotes (`""`, `' '`) or
 // whitespace. Those three answers are read through `blankQuotes`: a string that is whitespace, inside
@@ -593,15 +608,17 @@ When a file cannot be read or a command fails, put the command and its error in 
   : null
 const reads = await parallel(
   lenses.map((lens) => async () => {
-    const options = { phase: 'Read', label: `read:${lens.key}`, schema: FINDINGS_SCHEMA, model: lens.model, effort: 'high' }
+    let model = capped(lens.model)
+    // A fallback the tier already brought the lens down to is no second attempt.
+    const fallback = lens.fallback && capped(lens.fallback) !== model ? capped(lens.fallback) : ''
+    const options = { phase: 'Read', label: `read:${lens.key}`, schema: FINDINGS_SCHEMA, model, effort: 'high' }
     let read = await attempt(readerPrompt(lens), options)
-    let model = lens.model
     // The first failure is kept beside the second: a lens that fails twice reports both.
     let first = ''
-    if (read.error && lens.fallback) {
-      first = `${lens.model}: ${read.error}`
-      log(`read:${lens.key} on ${first}; ${lens.fallback} reads instead`)
-      model = lens.fallback
+    if (read.error && fallback) {
+      first = `${model}: ${read.error}`
+      log(`read:${lens.key} on ${first}; ${fallback} reads instead`)
+      model = fallback
       read = await attempt(readerPrompt(lens), { ...options, label: `read:${lens.key}:${model}`, model })
     }
     return read.error
@@ -719,22 +736,28 @@ ${JSON.stringify(reported, null, 1)}
 What each reader tried and ruled out (JSON):
 ${JSON.stringify(done.map((r) => ({ lens: r.lens, tried: r.tried })), null, 1)}`
 
-// The judge decides what the author must answer, so it runs on the strongest model the account
-// can start; when that one fails, the next one judges. A note is written once the outcome it
+// The judge decides what the author must answer, so it runs on the tier's model; when that one
+// fails, the model below it judges (none below sonnet). A note is written once the outcome it
 // reports is known.
 const judgeOptions = { phase: 'Judge', label: 'judge', schema: VERDICT_SCHEMA, effort: 'high' }
-let judge = 'fable'
-let judged = await attempt(judgePrompt, { ...judgeOptions, model: 'fable' })
+const lowerJudge = tier === 'sonnet' ? '' : TIERS[TIERS.indexOf(tier) - 1]
+let judge = tier
+let judged = await attempt(judgePrompt, { ...judgeOptions, model: tier })
 if (judged.error) {
-  const fableError = judged.error
-  log(`The fable judge: ${fableError}; opus judges.`)
-  judged = await attempt(judgePrompt, { ...judgeOptions, label: 'judge:opus', model: 'opus' })
-  if (judged.error) {
+  const firstError = judged.error
+  if (!lowerJudge) {
     judge = null
-    notes.push(`No judge: fable returned ${fableError}; opus returned ${judged.error}.`)
+    notes.push(`No judge: ${tier} returned ${firstError}.`)
   } else {
-    judge = 'opus'
-    notes.push(`Judged on opus after the fable judge returned ${fableError}.`)
+    log(`The ${tier} judge: ${firstError}; ${lowerJudge} judges.`)
+    judged = await attempt(judgePrompt, { ...judgeOptions, label: `judge:${lowerJudge}`, model: lowerJudge })
+    if (judged.error) {
+      judge = null
+      notes.push(`No judge: ${tier} returned ${firstError}; ${lowerJudge} returned ${judged.error}.`)
+    } else {
+      judge = lowerJudge
+      notes.push(`Judged on ${lowerJudge} after the ${tier} judge returned ${firstError}.`)
+    }
   }
 }
 

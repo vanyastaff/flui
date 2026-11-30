@@ -663,6 +663,24 @@ impl RenderTree {
         self.get(id).map_or(&[], super::node::RenderNode::children)
     }
 
+    /// Where `child` sits in `parent`'s child list, `None` when it is not there or either id is
+    /// stale. Constant time while the child stays where it was last found: the child's header
+    /// keeps that position as a hint, checked against the list on every call, and a scan of the
+    /// list refreshes it after an edit moved the child. A position past `u16::MAX` is not kept,
+    /// so a list that long is scanned.
+    pub(crate) fn child_index(&self, parent: RenderId, child: RenderId) -> Option<usize> {
+        let children = self.children(parent);
+        let hint = usize::from(self.nodes.index_in_parent(child)?);
+        if children.get(hint) == Some(&child) {
+            return Some(hint);
+        }
+        let index = children.iter().position(|&listed| listed == child)?;
+        if let Ok(slot) = u16::try_from(index) {
+            self.nodes.set_index_in_parent(child, slot);
+        }
+        Some(index)
+    }
+
     /// Returns the depth of a node in the tree.
     #[inline]
     pub fn depth(&self, id: RenderId) -> Option<u16> {
@@ -965,6 +983,42 @@ mod tests {
             lease.enter(child).is_ok(),
             "dropping the entry clears the bit"
         );
+    }
+
+    #[test]
+    fn child_index_follows_an_edit_that_moves_the_child() {
+        let mut tree = RenderTree::new();
+        let root = tree.insert_box(make_leaf());
+        let first = tree.insert_box_child(root, make_leaf()).expect("first");
+        let second = tree.insert_box_child(root, make_leaf()).expect("second");
+        let third = tree.insert_box_child(root, make_leaf()).expect("third");
+        let stranger = tree.insert_box(make_leaf());
+
+        assert_eq!(tree.child_index(root, third), Some(2));
+        assert_eq!(tree.child_index(root, first), Some(0));
+        assert_eq!(tree.child_index(root, stranger), None, "not a child");
+        assert_eq!(tree.child_index(first, third), None, "not its child");
+
+        drop(tree.remove_shallow(first).expect("first removed"));
+        assert_eq!(
+            tree.child_index(root, third),
+            Some(1),
+            "a stale hint rescans"
+        );
+        assert_eq!(
+            tree.nodes.index_in_parent(third),
+            Some(1),
+            "and writes the place it found back as the hint"
+        );
+        assert_eq!(
+            tree.child_index(root, first),
+            None,
+            "a removed id is nowhere"
+        );
+
+        let _ = tree.set_children(root, &[third, second]);
+        assert_eq!(tree.child_index(root, third), Some(0));
+        assert_eq!(tree.child_index(root, second), Some(1));
     }
 
     #[test]

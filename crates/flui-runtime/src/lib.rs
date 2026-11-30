@@ -19,6 +19,9 @@
 //! - [`dev_agent`]: the host half of the development-agent seam — the hooks
 //!   an event loop owns, attached when it starts, handed each window with
 //!   content, detached when it ends, each contained (ADR-0095 §3, ADR-0288 §7);
+//! - [`input_lowering`]: an action sequence lowered into the input a window takes, once for the
+//!   agent's injection and for the [`HostInput`] rows a host with no agent delivers
+//!   (ADR-0400 §2);
 //! - [`ui_runtime`]: `UiRuntime`, the owner-affine UI runtime — the presentations it
 //!   hosts, their frame transaction, input routing, lifecycle and command
 //!   inbox;
@@ -41,8 +44,6 @@
 //! - [`pump`]: what a UI runtime's frame transaction reads and reports — the
 //!   [`FrameClockSource`](pump::FrameClockSource) it samples once per frame
 //!   and the [`FrameOutcome`](pump::FrameOutcome) the host paces from;
-//! - `reload` (with the `hot-reload` feature): the development reload tier a
-//!   UI runtime applies, translated from the host's hot-reload driver;
 //! - [`settledness`]: what keeps an application from being idle at one instant, the one list a
 //!   host's loop wakes for, a settle reads and the agent's settled waits are answered from
 //!   (ADR-0400 §3);
@@ -73,6 +74,7 @@ pub mod frame_failure;
 pub mod frame_rate_demand;
 mod held_input;
 mod host_input;
+pub mod input_lowering;
 mod input_record;
 mod input_tap;
 mod lifecycle_state;
@@ -87,8 +89,6 @@ mod presentation_forest;
 mod presentation_scene;
 pub mod pump;
 mod recording_wire;
-#[cfg(feature = "hot-reload")]
-pub mod reload;
 pub mod renderer_binding;
 mod runtime_services;
 mod semantics_host;

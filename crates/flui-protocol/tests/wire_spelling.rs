@@ -597,3 +597,264 @@ fn a_hello_names_its_role_only_when_it_observes() {
         "a role the app does not know is refused, never read as another"
     );
 }
+
+/// A reload's report spells its reason by `kind`, leaves out a reason it has none of and reads a
+/// report without one, and reads a reason a newer schema added as `Unknown`, keeping the rest of
+/// the report.
+#[test]
+fn a_reload_report_spells_its_reason_and_reads_a_newer_one() {
+    use flui_protocol::reload::{ReloadReason, ReloadReport, ReloadTier, Reloaded};
+
+    let report = round_trips::<ReloadReport>(json!({
+        "outcome": { "applied": { "tier": "restart" } },
+        "elapsed_ms": 900,
+        "reason": { "kind": "shape", "file": "logic/src/lib.rs", "item": "struct Counter" }
+    }));
+    assert_eq!(
+        report,
+        ReloadReport::new(Reloaded::applied(ReloadTier::Restart), 900).reason(
+            ReloadReason::Shape {
+                file: "logic/src/lib.rs".to_owned(),
+                item: "struct Counter".to_owned(),
+            }
+        )
+    );
+    let older = round_trips::<ReloadReport>(json!({ "outcome": "unchanged", "elapsed_ms": 3 }));
+    assert_eq!(older.reason, None, "a tool older than 0.35 gives none");
+    let newer: ReloadReport = serde_json::from_value(json!({
+        "outcome": "unchanged",
+        "elapsed_ms": 3,
+        "reason": { "kind": "a_later_reason", "file": "x" }
+    }))
+    .expect("a newer reason reads");
+    assert_eq!(newer.reason, Some(ReloadReason::Unknown));
+    assert_eq!(newer.outcome, Reloaded::Unchanged);
+    for (reason, kind) in [
+        (ReloadReason::NotRunning, "not_running"),
+        (ReloadReason::Requested, "requested"),
+    ] {
+        assert_eq!(
+            serde_json::to_value(&reason).expect("a reason serializes"),
+            json!({ "kind": kind })
+        );
+    }
+}
+
+/// What the process did with a build is the `reload` event: it names the version and the outcome
+/// by `kind`, no window, leaves out an empty list of settings a restart left unapplied, and reads
+/// an outcome a newer schema added as `Unknown`, keeping the version.
+#[test]
+fn a_reload_event_names_its_version_and_outcome_and_reads_a_newer_outcome() {
+    use flui_protocol::events::ReloadEvent;
+    use flui_protocol::reload::{
+        CodeVersion, ProcessOutcome, RestartFailureKind, UnappliedSetting, ViewsBehind,
+    };
+
+    let reassembled = round_trips::<Event>(json!({
+        "event": "reload",
+        "params": {
+            "version": { "layout": 1, "revision": 2 },
+            "outcome": { "kind": "reassembled" }
+        }
+    }));
+    assert_eq!(
+        reassembled,
+        Event::Reload(ReloadEvent::new(
+            CodeVersion::try_new(1, 2).expect("1 and 2 are not zero"),
+            ProcessOutcome::reassembled(ViewsBehind::new())
+        ))
+    );
+    assert_eq!(reassembled.kind(), EventKind::Reload);
+    assert_eq!(
+        serde_json::to_value(EventKind::Reload).expect("a kind serializes"),
+        json!("reload")
+    );
+    for outcome in [
+        json!({ "kind": "restarted" }),
+        json!({ "kind": "restarted", "unapplied": ["executors"] }),
+        json!({ "kind": "restart_failed", "reason": { "kind": "entry_panicked" } }),
+        json!({ "kind": "restart_failed", "reason": { "kind": "no_application" } }),
+        json!({ "kind": "restart_failed", "reason": { "kind": "compose_panicked" } }),
+        json!({
+            "kind": "restart_failed",
+            "reason": { "kind": "launch", "message": "the window could not open" }
+        }),
+    ] {
+        let _: ProcessOutcome = round_trips(outcome);
+    }
+    assert_eq!(
+        round_trips::<ProcessOutcome>(json!({
+            "kind": "restart_failed",
+            "reason": { "kind": "launch", "message": "the window could not open" }
+        })),
+        ProcessOutcome::RestartFailed {
+            reason: RestartFailureKind::Launch {
+                message: "the window could not open".to_owned(),
+            },
+        }
+    );
+    let newer: Event = serde_json::from_value(json!({
+        "event": "reload",
+        "params": {
+            "version": { "layout": 3, "revision": 9 },
+            "outcome": { "kind": "a_later_outcome", "detail": 1 }
+        }
+    }))
+    .expect("a newer outcome reads");
+    assert_eq!(
+        newer,
+        Event::Reload(ReloadEvent::new(
+            CodeVersion::try_new(3, 9).expect("3 and 9 are not zero"),
+            ProcessOutcome::Unknown
+        ))
+    );
+    let newer: ProcessOutcome =
+        serde_json::from_value(json!({ "kind": "restarted", "unapplied": ["a_later_setting"] }))
+            .expect("a newer setting reads");
+    assert_eq!(
+        newer,
+        ProcessOutcome::Restarted {
+            unapplied: vec![UnappliedSetting::Unknown]
+        }
+    );
+    let newer: ProcessOutcome = serde_json::from_value(
+        json!({ "kind": "restart_failed", "reason": { "kind": "a_later_reason", "detail": 1 } }),
+    )
+    .expect("a newer reason reads");
+    assert_eq!(
+        newer,
+        ProcessOutcome::RestartFailed {
+            reason: RestartFailureKind::Unknown
+        }
+    );
+    assert!(
+        serde_json::from_value::<CodeVersion>(json!({ "layout": 0, "revision": 1 })).is_err(),
+        "a version counts from 1"
+    );
+}
+
+/// The view types a reassemble left behind ride on the app's outcome and on the run's report:
+/// named in the order the app gave them, left out when there are none, counted past the bound,
+/// and refused at decode past it before the name past it is read.
+#[test]
+fn the_views_a_reassemble_left_behind_are_named_up_to_their_bound() {
+    use flui_protocol::reload::{
+        MAX_VIEWS_BEHIND, ProcessOutcome, ReloadReport, Reloaded, ViewsBehind,
+    };
+
+    let behind = ["Column<(Text,)>", "Row<(Text,)>"]
+        .map(str::to_owned)
+        .into_iter()
+        .collect::<ViewsBehind>();
+    assert_eq!(
+        round_trips::<ProcessOutcome>(json!({
+            "kind": "reassembled",
+            "behind": { "named": ["Column<(Text,)>", "Row<(Text,)>"], "omitted": 0 }
+        })),
+        ProcessOutcome::reassembled(behind.clone())
+    );
+    assert_eq!(
+        round_trips::<ReloadReport>(json!({
+            "outcome": {
+                "applied": {
+                    "tier": "reassemble",
+                    "behind": { "named": ["Column<(Text,)>", "Row<(Text,)>"], "omitted": 0 }
+                }
+            },
+            "elapsed_ms": 2560
+        })),
+        ReloadReport::new(Reloaded::reassembled(behind), 2560)
+    );
+    assert_eq!(
+        serde_json::to_value(Reloaded::reassembled(ViewsBehind::new())).expect("serializes"),
+        json!({ "applied": { "tier": "reassemble" } }),
+        "none behind is left out"
+    );
+
+    let past = (0..=MAX_VIEWS_BEHIND + 2)
+        .map(|n| format!("View{n}"))
+        .collect::<ViewsBehind>();
+    assert_eq!(past.named().len(), MAX_VIEWS_BEHIND);
+    assert_eq!(past.named()[0], "View0");
+    assert_eq!(past.omitted(), 3);
+    let at_bound = (0..MAX_VIEWS_BEHIND)
+        .map(|n| format!("View{n}"))
+        .collect::<Vec<String>>();
+    let _: ProcessOutcome = round_trips(json!({
+        "kind": "reassembled",
+        "behind": { "named": at_bound, "omitted": 4 }
+    }));
+    // The value past the bound is not a name: it is refused for the count before it is decoded.
+    let mut over = serde_json::to_value(at_bound).expect("names serialize");
+    over.as_array_mut()
+        .expect("an array")
+        .push(json!({ "not": "a name" }));
+    let refused = serde_json::from_value::<ProcessOutcome>(json!({
+        "kind": "reassembled",
+        "behind": { "named": over, "omitted": 0 }
+    }))
+    .expect_err("more than the bound is refused");
+    assert!(
+        refused.to_string().contains("more than 16 view types"),
+        "{refused}"
+    );
+}
+
+/// A reassemble's report names the bodies state the app keeps runs as they were, up to their
+/// bound, leaves them out when there are none, and a reload at a higher tier names none.
+#[test]
+fn a_reassembles_kept_bodies_are_named_up_to_their_bound() {
+    use flui_protocol::reload::{KeptBody, MAX_KEPT_BODIES, ReloadReport, ReloadTier, Reloaded};
+
+    let body = |n: usize| KeptBody::new("src/lib.rs".to_owned(), format!("helper{n}"));
+    assert_eq!(
+        round_trips::<ReloadReport>(json!({
+            "outcome": {
+                "applied": {
+                    "tier": "reassemble",
+                    "kept": [{ "file": "src/lib.rs", "body": "helper0" }]
+                }
+            },
+            "elapsed_ms": 900
+        })),
+        ReloadReport::new(
+            Reloaded::applied(ReloadTier::Reassemble).kept([body(0)]),
+            900
+        )
+    );
+    let named = Reloaded::applied(ReloadTier::Reassemble).kept((0..MAX_KEPT_BODIES + 3).map(body));
+    let Reloaded::Applied { kept, .. } = &named else {
+        panic!("a reassemble stays applied: {named:?}");
+    };
+    assert_eq!(kept.len(), MAX_KEPT_BODIES);
+    assert_eq!(
+        Reloaded::applied(ReloadTier::Reassemble)
+            .kept([body(0)])
+            .kept([body(1)]),
+        Reloaded::applied(ReloadTier::Reassemble).kept([body(1)]),
+        "the bodies named last replace the earlier ones"
+    );
+    assert_eq!(
+        Reloaded::applied(ReloadTier::Restart).kept([body(0)]),
+        Reloaded::applied(ReloadTier::Restart),
+        "a restart applies every body"
+    );
+    assert_eq!(
+        serde_json::to_value(Reloaded::applied(ReloadTier::Reassemble).kept([]))
+            .expect("serializes"),
+        json!({ "applied": { "tier": "reassemble" } })
+    );
+    let mut over = serde_json::to_value((0..MAX_KEPT_BODIES).map(body).collect::<Vec<KeptBody>>())
+        .expect("bodies serialize");
+    over.as_array_mut()
+        .expect("an array")
+        .push(json!("not a body"));
+    let refused = serde_json::from_value::<Reloaded>(json!({
+        "applied": { "tier": "reassemble", "kept": over }
+    }))
+    .expect_err("more than the bound is refused");
+    assert!(
+        refused.to_string().contains("more than 16 kept bodies"),
+        "{refused}"
+    );
+}

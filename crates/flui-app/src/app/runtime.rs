@@ -10,6 +10,7 @@
 //! feed. System preferences belong to the installed host's observation source
 //! (ADR-0172); semantics collection belongs to each presentation.
 
+mod application_scope;
 mod fallback_rescan;
 
 use std::sync::atomic::Ordering;
@@ -23,7 +24,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::Receiver;
 
 use flui_native::OwnerPlatform;
-use flui_painting::{FallbackOrder, FontCollection, HostFontFeed};
+use flui_painting::{FallbackOrder, FontCollection, HostFaceCache, HostFontFeed};
 #[cfg(target_os = "android")]
 use flui_platform::WindowExecutionState;
 use flui_platform::{PlatformWindow, RedrawRequester};
@@ -31,11 +32,15 @@ use parking_lot::Mutex;
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::lifecycle::{
-    PreparedService, ServiceAdmission, ServiceDefinition, ServiceLaunch, ServiceRegistry,
-    ServiceShutdownReport, ServiceStartError,
+    PreparedService, ServiceAdmission, ServiceDefinition, ServiceLaunch, ServiceShutdownReport,
+    ServiceStartError,
 };
 use super::runner::{FontRegistrationError, InstalledHost};
-use fallback_rescan::{AskHost, FallbackRescan};
+pub(crate) use application_scope::ApplicationScope;
+// Read by the owner-dispatch tests, which are not built for Android or the web.
+#[cfg(all(test, not(target_os = "android"), not(target_arch = "wasm32")))]
+pub(super) use fallback_rescan::Request as FallbackRequest;
+use fallback_rescan::{AskHost, FallbackRescan, Request};
 #[cfg(not(target_arch = "wasm32"))]
 use flui_runtime::execution::SpawnError;
 use flui_runtime::execution::{ExecutionServices, HostExecutors};
@@ -60,7 +65,24 @@ pub(crate) struct SharedEngineServices {
     /// built on this thread gets a clone (`UiRuntime::try_new`'s `fonts`) and owns
     /// a `TextContext` over it, so a face registered here reaches every
     /// UI runtime, and the host's faces are read once per app, not per UI runtime.
-    pub(super) fonts: FontCollection,
+    /// A development restart replaces it with a fresh one
+    /// ([`AppRuntime::renew_font_collection`]), whose registrations are the
+    /// later application's alone.
+    pub(super) fonts: RefCell<FontCollection>,
+    /// The host's faces as the feed delivered them, which a fresh collection
+    /// is built from without scanning the host again.
+    #[cfg_attr(
+        // The tests that use it are not built for iOS either.
+        any(
+            target_os = "ios",
+            all(any(target_os = "android", target_arch = "wasm32"), not(test))
+        ),
+        expect(
+            dead_code,
+            reason = "a development restart runs on the desktop loop alone"
+        )
+    )]
+    host_faces: HostFaceCache,
     /// The feed that adds the host's faces to `fonts`, until
     /// [`AppRuntime::resolved_services`] launches it.
     host_feed: Cell<Option<HostFontFeed>>,
@@ -69,7 +91,7 @@ pub(crate) struct SharedEngineServices {
     fallback: FallbackRescan,
     /// The requests the feed's thread serves once it has run, launched with
     /// the feed.
-    fallback_requests: Cell<Option<Receiver<String>>>,
+    fallback_requests: Cell<Option<Receiver<Request>>>,
     /// The host's fallback query, asked by the feed and by every rescan.
     ask_host: AskHost,
 }
@@ -88,8 +110,9 @@ impl SharedEngineServices {
         // (`AppRuntime::resolved_services` launches them), and the faces they
         // add are announced like a registration's: the collection's
         // generation rises once, and every ui_runtime lays out again the text it
-        // measured before. The scan is a value the feed drops once it has
-        // fed the collection; nothing process-global keeps it. The feed asks
+        // measured before. The feed drops the scan once it has fed the
+        // collection; the faces it found stay in `host_faces`, which these
+        // services own, for a restart's fresh collection. The feed asks
         // the host which faces it falls back on, on its own thread, and puts
         // that answer ahead of FLUI's tables (ADR-0271).
         // The thread the feed runs on keeps the fallback order it hands
@@ -101,9 +124,11 @@ impl SharedEngineServices {
             move |locale: &str| ask(locale)
         });
         let (fallback, requests) = FallbackRescan::new();
+        let host_faces = feed.cache();
 
         Self {
-            fonts,
+            fonts: RefCell::new(fonts),
+            host_faces,
             host_feed: Cell::new(Some(feed)),
             fallback,
             fallback_requests: Cell::new(Some(requests)),
@@ -328,6 +353,14 @@ pub(crate) struct AppRuntime {
     /// that function runs, for an application that set no
     /// `Application::declares`.
     pub(super) entry_declarations: Option<flui_view::navigation::OpenDeclarations>,
+    /// The development hand-over a restart runs the application's entry with
+    /// (ADR-0393 §4 step 2): open only while that entry runs.
+    #[cfg(all(
+        not(target_os = "android"),
+        not(target_os = "ios"),
+        not(target_arch = "wasm32")
+    ))]
+    pub(super) hand_over: crate::app::hot_reload::EntrySlot,
     /// The URL scheme registration an unpackaged Windows run makes once its
     /// main window shows its first frame, taken by that frame.
     #[cfg(windows)]
@@ -366,24 +399,26 @@ pub(crate) struct AppRuntime {
     pub(super) quit_notification: QuitNotification,
     #[cfg(all(not(target_os = "android"), not(target_os = "ios")))]
     pub(super) loop_identity: Arc<()>,
+    /// What the loop built from the running application (ADR-0393 §4), which
+    /// a development restart drops and builds again. Declared before the
+    /// raster host, the engine services and the execution pools, so a
+    /// teardown that leaves it installed drops it while they still live.
+    pub(super) application: ApplicationScope,
+    /// What this desktop loop keeps for every application it composes, its
+    /// development reload among it, across a restart; `None` until the loop
+    /// starts and after its exit.
     #[cfg(all(
         not(target_os = "android"),
         not(target_os = "ios"),
         not(target_arch = "wasm32")
     ))]
-    pub(super) main_controller: Option<super::runner::main_window::MainController>,
+    pub(super) desktop_loop: Option<crate::app::runner::main_window::DesktopLoop>,
     /// Where this loop's windows get their renderers.
     pub(super) raster_host: super::runner::raster_host::SharedRasterHost,
     #[cfg(target_os = "ios")]
     pub(super) ios_controller: Option<super::runner::ios::IOSController>,
     #[cfg(target_os = "ios")]
     pub(super) ios_running: bool,
-    #[cfg(all(
-        not(target_os = "android"),
-        not(target_os = "ios"),
-        not(target_arch = "wasm32")
-    ))]
-    pub(super) main_ingress: Option<Arc<super::application_control::Ingress>>,
     /// The development agents this loop attached, the application's and the
     /// driver agent (ADR-0288 §7): every window the loop installs is handed to
     /// them, whatever configuration the application opened it with. Ended with
@@ -405,9 +440,6 @@ pub(crate) struct AppRuntime {
     /// Process-level engine services. Deliberately **not** resolved in
     /// [`AppRuntime::new`] -- see [`AppRuntime::ensure_services`] for why.
     services: OnceCell<SharedEngineServices>,
-    /// The fonts registered through [`Self::register_font`], and those still
-    /// waiting for `services`.
-    fonts: RefCell<FontRegistrations>,
     /// The collection's generation the UI runtimes were last told of
     /// ([`Self::take_font_change`]).
     fonts_announced: Cell<u64>,
@@ -434,15 +466,6 @@ pub(crate) struct AppRuntime {
     /// `SpawnError::ShuttingDown` when its upgrade fails, instead of
     /// keeping dead pools alive or reaching ambient state.
     execution: OnceCell<Arc<ExecutionServices>>,
-    /// The running application services: the named owner of
-    /// every application-lifetime unit of background work. Loop-scoped for
-    /// the same hot-restart reason as `execution` above; consulted by
-    /// [`Self::should_exit`] (a running keep-alive service vetoes exit)
-    /// and shut down — cancel, then deadline-bounded join — by
-    /// [`Self::shutdown_lifecycles`] at full loop-exit teardown, BEFORE
-    /// the pools close.
-    #[cfg(not(target_arch = "wasm32"))]
-    service_registry: ServiceRegistry,
     /// Host executors received from `AppConfig` before the first UI runtime
     /// install resolves `execution`. Taken by [`Self::ensure_execution`];
     /// ignored (with a warning) if execution services already exist.
@@ -481,31 +504,17 @@ pub(crate) struct AppRuntime {
     /// window (its Android Activity), installed and cleared with the
     /// clipboard; every registry this host builds reads it.
     host_bridge: flui_platform::capability::HostBridge,
-    /// The providers every UI runtime this host builds acquires platform
-    /// capabilities from (ADR-0152): the application's, checked for conflicts
-    /// before the loop starts, or the built-ins alone when a runner starts
-    /// without an [`Application`](crate::app::Application).
-    pub(super) capabilities: Option<flui_runtime::capability::CapabilityRegistry>,
     /// The platform instance's data-transfer source and the nonce that names
     /// this platform instance's drags (ADR-0211 §3), installed and cleared
     /// with the clipboard. Every UI runtime this host builds takes both.
     platform_data_transfer: RefCell<Option<PlatformDataTransfer>>,
-    /// The byte storage every UI runtime this host builds hands its widgets,
-    /// resolved once from the run's configuration when the host starts
-    /// ([`Self::install_host_storage`]) and released with the owner platform
-    /// at loop exit.
     /// The run's execution services as the background capability reaches
     /// them, filled by [`Self::ensure_execution`].
     execution_slot: crate::app::capability::ExecutionSlot,
-    pub(super) host_storage: crate::app::capability::StorageSlot,
     /// The application's assets every UI runtime this host builds hands its
     /// widgets (ADR-0384): the process's package, or the APK's assets the
     /// Android run installs.
     pub(super) assets: crate::app::asset_host::AssetSlot,
-    /// The flush registry over [`Self::host_storage`], kept outside every UI
-    /// runtime: what their documents publish, written on the loop's IO pool
-    /// and flushed when the application or the session ends.
-    pub(super) flush_host: Option<flui_view::__runtime::FlushHost>,
     /// The loop's terminal failure (ADR-0258 §2): the first panic nothing is
     /// left to continue after, as text, held until the exit order has
     /// written what the application persisted and then resumed.
@@ -513,18 +522,9 @@ pub(crate) struct AppRuntime {
     /// What this host gives back on a memory-pressure notice: the receivers the
     /// run start installs, reclaimed by the owner's turn for the notice.
     pub(super) host_memory: Rc<super::host_memory::HostMemory>,
-    /// The run's window placements: where the host acquires the storage they
-    /// are kept in, the windows that remember one and the writes still out
-    /// (`runner::placement`).
-    #[cfg(all(
-        not(target_os = "android"),
-        not(target_os = "ios"),
-        not(target_arch = "wasm32")
-    ))]
-    pub(super) placement: super::runner::placement::PlacementHost,
-    /// The handler each window this runner opened was opened with, by window
+    /// Every window this runner opened, with the handler it was opened with
     /// (`runner::window_routes`).
-    window_routes: super::runner::window_routes::RouteBook,
+    pub(super) window_routes: super::runner::window_routes::RouteBook,
 }
 
 impl AppRuntime {
@@ -572,23 +572,11 @@ impl AppRuntime {
             quit_notification: QuitNotification::Active,
             #[cfg(all(not(target_os = "android"), not(target_os = "ios")))]
             loop_identity: Arc::new(()),
-            #[cfg(all(
-                not(target_os = "android"),
-                not(target_os = "ios"),
-                not(target_arch = "wasm32")
-            ))]
-            main_controller: None,
             raster_host: super::runner::raster_host::SharedRasterHost::default(),
             #[cfg(target_os = "ios")]
             ios_controller: None,
             #[cfg(target_os = "ios")]
             ios_running: false,
-            #[cfg(all(
-                not(target_os = "android"),
-                not(target_os = "ios"),
-                not(target_arch = "wasm32")
-            ))]
-            main_ingress: None,
             loop_dev_agent: super::dev_agent::LoopAgents::None,
             #[cfg(native_journal)]
             native_journal: None,
@@ -599,13 +587,10 @@ impl AppRuntime {
             ))]
             main_host_lifecycle: flui_scheduler::AppLifecycleState::Detached,
             services: OnceCell::new(),
-            fonts: RefCell::new(FontRegistrations::default()),
             fonts_announced: Cell::new(0),
             fallback_locale: RefCell::new(None),
             preference_reads: Cell::new(0),
             execution: OnceCell::new(),
-            #[cfg(not(target_arch = "wasm32"))]
-            service_registry: ServiceRegistry::new(),
             pending_host_executors: None,
             needs_redraw: Arc::new(AtomicBool::new(false)),
             redraw_window: Rc::default(),
@@ -613,11 +598,8 @@ impl AppRuntime {
             platform_clipboard: Rc::default(),
             platform_primary_selection: Rc::default(),
             host_bridge: flui_platform::capability::HostBridge::new(),
-            capabilities: None,
             platform_data_transfer: RefCell::new(None),
             execution_slot: Rc::default(),
-            host_storage: crate::app::capability::StorageSlot::default(),
-            flush_host: None,
             terminal: None,
             window_commands: Rc::default(),
             #[cfg(feature = "native")]
@@ -625,19 +607,26 @@ impl AppRuntime {
             #[cfg(target_os = "android")]
             android_entry: None,
             entry_declarations: None,
+            #[cfg(all(
+                not(target_os = "android"),
+                not(target_os = "ios"),
+                not(target_arch = "wasm32")
+            ))]
+            hand_over: crate::app::hot_reload::EntrySlot::Closed,
             #[cfg(windows)]
             pending_registration: None,
             session_end: Rc::default(),
             #[cfg(not(target_arch = "wasm32"))]
             background_writes: None,
             host_memory: Rc::default(),
+            window_routes: super::runner::window_routes::RouteBook::default(),
+            application: ApplicationScope::default(),
             #[cfg(all(
                 not(target_os = "android"),
                 not(target_os = "ios"),
                 not(target_arch = "wasm32")
             ))]
-            placement: super::runner::placement::PlacementHost::default(),
-            window_routes: super::runner::window_routes::RouteBook::default(),
+            desktop_loop: None,
             assets: crate::app::asset_host::AssetSlot::default(),
         }
     }
@@ -650,13 +639,24 @@ impl AppRuntime {
         self.window_routes.find(window)
     }
 
-    /// Record the routes the window `window` was opened with.
+    /// Record `window`, opened with `routes`; returns the closed windows the
+    /// book let go, for the caller to drop outside the borrow.
     pub(super) fn adopt_window_routes(
         &mut self,
-        window: flui_platform::WindowId,
+        window: Rc<dyn flui_native::HostWindow>,
         routes: std::rc::Weak<super::runner::window_routes::WindowRoutes>,
-    ) {
-        self.window_routes.adopt(window, routes);
+    ) -> Vec<Rc<dyn flui_native::HostWindow>> {
+        self.window_routes.adopt(window, routes)
+    }
+
+    /// Every window the runner opened that has not closed, in the order it
+    /// opened.
+    #[cfg_attr(
+        any(target_os = "android", target_os = "ios", target_arch = "wasm32"),
+        expect(dead_code, reason = "only the desktop loop restarts its application")
+    )]
+    pub(super) fn open_windows(&self) -> Vec<Rc<dyn flui_native::HostWindow>> {
+        self.window_routes.open_windows()
     }
 
     /// Resolves and caches [`SharedEngineServices`] on first call; returns
@@ -698,11 +698,11 @@ impl AppRuntime {
     /// ([`Self::take_font_change`]) even if it lands at once.
     fn resolved_services(&self) -> &SharedEngineServices {
         let services = self.services.get_or_init(SharedEngineServices::resolve);
-        let pending = std::mem::take(&mut self.fonts.borrow_mut().pending);
+        let pending = std::mem::take(&mut self.application.fonts.borrow_mut().pending);
         for font_bytes in pending {
             // Checked when it was accepted; a refusal now would be the two
             // sides disagreeing with the check, and refuses on both.
-            if let Err(error) = services.fonts.register_font(font_bytes) {
+            if let Err(error) = services.fonts.borrow().register_font(font_bytes) {
                 tracing::warn!(%error, "a font registered before the first ui_runtime was refused");
             }
         }
@@ -710,7 +710,8 @@ impl AppRuntime {
             services.fallback.follow(tag);
         }
         if let Some(feed) = services.host_feed.take() {
-            self.fonts_announced.set(services.fonts.generation());
+            self.fonts_announced
+                .set(services.fonts.borrow().generation());
             let requests = services
                 .fallback_requests
                 .take()
@@ -778,20 +779,63 @@ impl AppRuntime {
         let Some(services) = self.services.get() else {
             return false;
         };
-        let now = services.fonts.generation();
+        let now = services.fonts.borrow().generation();
         self.fonts_announced.replace(now) != now
     }
 
     /// The app's font collection, for `UiRuntime::try_new`'s `fonts`: a clone of
     /// the one [`SharedEngineServices`] owns, resolving the services first if
-    /// no UI runtime has been built yet. Every call returns the same collection.
+    /// no UI runtime has been built yet. Every call returns the same collection
+    /// until a development restart renews it ([`Self::renew_font_collection`]).
     ///
     /// Takes `&self` (`OnceCell::get_or_init` needs no more), so a runner
     /// reaches it through the same shared `APP_RUNTIME` borrow as the
     /// clipboard. A panic inside the resolution leaves the cell empty and
     /// the next call retries, as [`Self::ensure_services`] does.
     pub(super) fn font_collection(&self) -> FontCollection {
-        self.resolved_services().fonts.clone()
+        self.resolved_services().fonts.borrow().clone()
+    }
+
+    /// Replaces the app's font collection with a fresh one for a
+    /// development restart's later application (ADR-0393 §4): the bundled
+    /// faces and the host's faces as the feed delivered them, or, before the
+    /// feed has landed, the bundled faces alone, which the feed then feeds.
+    /// None of the earlier application's registrations carry over: they were
+    /// made on the collection it leaves, and the later application makes its
+    /// own. Called once the earlier application's UI runtimes are gone, so
+    /// no text context still shapes over the earlier collection. Nothing
+    /// before the services resolve, since the first UI runtime builds the
+    /// collection then.
+    ///
+    /// Returns how long the rebuild took: it parses every font file the feed
+    /// found again.
+    #[cfg_attr(
+        // The tests that use it are not built for iOS either.
+        any(
+            target_os = "ios",
+            all(any(target_os = "android", target_arch = "wasm32"), not(test))
+        ),
+        expect(
+            dead_code,
+            reason = "a development restart runs on the desktop loop alone"
+        )
+    )]
+    pub(super) fn renew_font_collection(&self) -> Option<std::time::Duration> {
+        let services = self.services.get()?;
+        let started = web_time::Instant::now();
+        let (fonts, order) = services.host_faces.collection();
+        let took = started.elapsed();
+        let earlier = services.fonts.replace(fonts);
+        if let Some(order) = order {
+            // Whoever served the earlier order serves this one from now on;
+            // one served here installs at once, before any UI runtime reads
+            // the collection, so there is nothing to wake.
+            let _changed = services.fallback.replace_order(order);
+        }
+        self.fonts_announced
+            .set(services.fonts.borrow().generation());
+        drop(earlier);
+        Some(took)
     }
 
     /// Registers `font_bytes` on the app's font collection, which measures,
@@ -814,16 +858,16 @@ impl AppRuntime {
         font_bytes: Cow<'static, [u8]>,
     ) -> Result<(), FontRegistrationError> {
         let digest = font_digest(&font_bytes);
-        if self.fonts.borrow().digests.contains(&digest) {
+        if self.application.fonts.borrow().digests.contains(&digest) {
             return Err(FontRegistrationError::AlreadyRegistered);
         }
         if let Some(services) = self.services.get() {
-            services.fonts.register_font(font_bytes)?;
+            services.fonts.borrow().register_font(font_bytes)?;
         } else {
             FontCollection::check_font(&font_bytes)?;
-            self.fonts.borrow_mut().pending.push(font_bytes);
+            self.application.fonts.borrow_mut().pending.push(font_bytes);
         }
-        self.fonts.borrow_mut().digests.insert(digest);
+        self.application.fonts.borrow_mut().digests.insert(digest);
         Ok(())
     }
 
@@ -869,7 +913,8 @@ impl AppRuntime {
 
     /// Start an application service: resolve the loop's
     /// execution services if needed, hand the service its context, and
-    /// register it with this runtime's [`ServiceRegistry`] — the named
+    /// register it with this runtime's
+    /// [`ServiceRegistry`](crate::app::lifecycle::ServiceRegistry) — the named
     /// owner that will cancel and join it at loop-exit teardown, and whose
     /// running keep-alive services [`Self::should_exit`] consults.
     ///
@@ -886,13 +931,15 @@ impl AppRuntime {
         // Admission first: a refused late start (after loop-exit teardown,
         // before any next install) must not resurrect execution services
         // as a side effect of the check.
-        if !self.service_registry.is_accepting() {
+        if !self.application.service_registry.is_accepting() {
             return Err(ServiceStartError::Spawn(SpawnError::ShuttingDown));
         }
         let services = Arc::clone(self.ensure_execution());
         Ok((
             self.owner_install_generation,
-            self.service_registry.prepare(definition, &services)?,
+            self.application
+                .service_registry
+                .prepare(definition, &services)?,
         ))
     }
 
@@ -905,7 +952,7 @@ impl AppRuntime {
         if generation != self.owner_install_generation {
             return Err(prepared);
         }
-        self.service_registry.commit(prepared)
+        self.application.service_registry.commit(prepared)
     }
 
     #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -939,7 +986,9 @@ impl AppRuntime {
         )
     )]
     pub(super) fn set_lifecycle_exit_notifier(&mut self, notifier: Arc<dyn Fn() + Send + Sync>) {
-        self.service_registry.set_exit_notifier(notifier);
+        self.application
+            .service_registry
+            .set_exit_notifier(notifier);
     }
 
     /// The installed exit-policy re-evaluation notifier, if any.
@@ -952,7 +1001,7 @@ impl AppRuntime {
     /// `dispatch_platform_ui_runtime`'s tail.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn exit_policy_reevaluation_notifier(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
-        self.service_registry.exit_notifier()
+        self.application.service_registry.exit_notifier()
     }
 
     /// Reopen service admission for a loop that is (re)installing a UI runtime
@@ -963,14 +1012,14 @@ impl AppRuntime {
     /// teardown observably changes state here.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn reopen_lifecycles(&mut self) {
-        self.service_registry.reopen();
+        self.application.service_registry.reopen();
     }
 
     /// The application's lifecycle the services watch
     /// ([`ServiceContext::lifecycle`](super::lifecycle::ServiceContext::lifecycle)).
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn service_lifecycle(&self) -> Rc<super::lifecycle::ServiceLifecycle> {
-        self.service_registry.lifecycle()
+        self.application.service_registry.lifecycle()
     }
 
     /// The staged service shutdown: stop admission, cancel
@@ -983,7 +1032,7 @@ impl AppRuntime {
         &mut self,
         join_by: std::time::Instant,
     ) -> ServiceShutdownReport {
-        self.service_registry.shutdown(join_by)
+        self.application.service_registry.shutdown(join_by)
     }
 
     /// The resolved execution services, if any. `None` before the first
@@ -1142,8 +1191,9 @@ impl AppRuntime {
             not(target_arch = "wasm32")
         ))]
         let desktop = [
-            self.placement.next_due(),
-            self.main_controller
+            self.application.placement.next_due(),
+            self.application
+                .main_controller
                 .as_ref()
                 .and_then(super::runner::main_window::MainController::recall_deadline),
         ];
@@ -1205,7 +1255,7 @@ impl AppRuntime {
                         .pending_window_reservations
                         .load(std::sync::atomic::Ordering::Acquire)
                         == 0
-                    && !self.service_registry.keeps_app_alive()
+                    && !self.application.service_registry.keeps_app_alive()
             }
             #[cfg(target_arch = "wasm32")]
             ExitPolicy::OnLastWindowClosed => self.installed_host.logical().runtime_count() == 0,
@@ -1477,15 +1527,15 @@ impl AppRuntime {
         let store = match store {
             Ok(store) => store,
             Err(refusal) => {
-                self.host_storage.install(Err(refusal));
-                self.flush_host = None;
+                self.application.host_storage.install(Err(refusal));
+                self.application.flush_host = None;
                 return;
             }
         };
         let io = Arc::downgrade(self.ensure_execution());
         let storage = super::storage_host::host_storage(store, std::sync::Weak::clone(&io));
         let wake = self.frame_wake_callback();
-        self.flush_host = Some(flui_view::__runtime::FlushHost::new(
+        self.application.flush_host = Some(flui_view::__runtime::FlushHost::new(
             Box::new(move |write| {
                 // A write the pool refuses is dropped, which keeps its bytes
                 // owed for the flush at the end.
@@ -1502,13 +1552,14 @@ impl AppRuntime {
                 Ok(())
             }),
         ));
-        self.host_storage.install(Ok(storage));
+        self.application.host_storage.install(Ok(storage));
     }
 
     /// The publishing side of the host's flush registry, for the UI runtimes
     /// the runners build; `None` without storage.
     pub(super) fn flush_registry(&self) -> Option<flui_view::__runtime::FlushRegistry> {
-        self.flush_host
+        self.application
+            .flush_host
             .as_ref()
             .map(flui_view::__runtime::FlushHost::registry)
     }
@@ -1516,7 +1567,8 @@ impl AppRuntime {
     /// The providers the next UI runtime this host builds acquires platform
     /// capabilities from: the run's registry, or the built-ins alone.
     pub(super) fn capability_registry(&self) -> flui_runtime::capability::CapabilityRegistry {
-        self.capabilities
+        self.application
+            .capabilities
             .clone()
             .unwrap_or_else(|| crate::app::capability::built_in_registry(&self.capability_slots()))
     }
@@ -1524,7 +1576,7 @@ impl AppRuntime {
     /// The slots the built-in providers read the owner platform from.
     pub(super) fn capability_slots(&self) -> crate::app::capability::CapabilitySlots {
         crate::app::capability::CapabilitySlots {
-            storage: self.host_storage.clone(),
+            storage: self.application.host_storage.clone(),
             assets: self.assets.clone(),
             execution: Rc::clone(&self.execution_slot),
             clipboard: Rc::clone(&self.platform_clipboard),
@@ -1544,10 +1596,10 @@ impl AppRuntime {
 /// `spawn_host_feed` has its own test.
 type LaunchHostFeed = fn(
     HostFontFeed,
-    Receiver<String>,
+    Receiver<Request>,
     AskHost,
     Arc<dyn Fn() + Send + Sync>,
-) -> Option<(FallbackOrder, Receiver<String>)>;
+) -> Option<(FallbackOrder, Receiver<Request>)>;
 
 #[cfg(not(test))]
 const LAUNCH_HOST_FEED: LaunchHostFeed = spawn_host_feed;
@@ -1560,7 +1612,7 @@ const LAUNCH_HOST_FEED: LaunchHostFeed = park_host_feed;
 #[cfg(test)]
 pub(super) struct ParkedHostFeed {
     pub(super) feed: HostFontFeed,
-    pub(super) requests: Receiver<String>,
+    pub(super) requests: Receiver<Request>,
     pub(super) ask: AskHost,
     pub(super) wake: Arc<dyn Fn() + Send + Sync>,
 }
@@ -1578,10 +1630,10 @@ thread_local! {
 #[cfg(test)]
 pub(super) fn park_host_feed(
     feed: HostFontFeed,
-    requests: Receiver<String>,
+    requests: Receiver<Request>,
     ask: AskHost,
     wake: Arc<dyn Fn() + Send + Sync>,
-) -> Option<(FallbackOrder, Receiver<String>)> {
+) -> Option<(FallbackOrder, Receiver<Request>)> {
     PARKED_HOST_FEEDS.with(|parked| {
         parked.borrow_mut().push(ParkedHostFeed {
             feed,
@@ -1619,10 +1671,10 @@ pub(super) fn take_parked_host_feeds() -> Vec<ParkedHostFeed> {
 )]
 fn spawn_host_feed(
     feed: HostFontFeed,
-    requests: Receiver<String>,
+    requests: Receiver<Request>,
     ask: AskHost,
     wake: Arc<dyn Fn() + Send + Sync>,
-) -> Option<(FallbackOrder, Receiver<String>)> {
+) -> Option<(FallbackOrder, Receiver<Request>)> {
     fn feed_then_wake(
         feed: HostFontFeed,
         wake: &(dyn Fn() + Send + Sync),
@@ -1644,7 +1696,7 @@ fn spawn_host_feed(
     {
         // The feed goes to the thread only once it has started, so a failed
         // start leaves it here to run inline.
-        let (send, receive) = std::sync::mpsc::channel::<(HostFontFeed, Receiver<String>)>();
+        let (send, receive) = std::sync::mpsc::channel::<(HostFontFeed, Receiver<Request>)>();
         let thread_wake = Arc::clone(&wake);
         let spawned = std::thread::Builder::new()
             .name("flui-host-fonts".to_owned())
@@ -1694,7 +1746,8 @@ impl Drop for AppRuntime {
 #[cfg(all(test, not(target_os = "ios")))]
 mod font_collection_tests {
     use flui_painting::testing::{
-        PROBE_MONO_100, feed_with_host, host_family_names, host_fed, host_fonts_from,
+        PROBE_MONO_100, collection_holds, feed_with_host, host_family_names, host_fed,
+        host_fonts_from,
     };
     use flui_painting::{FaceRef, SystemFallback};
 
@@ -1722,7 +1775,7 @@ mod font_collection_tests {
             "every ui_runtime must get the app's one font collection, not a fresh one per call"
         );
         assert!(
-            FontCollection::ptr_eq(&first, &runtime.ensure_services().fonts),
+            FontCollection::ptr_eq(&first, &runtime.ensure_services().fonts.borrow()),
             "the collection handed to ui_runtimes is the one the services own"
         );
         assert!(
@@ -1764,7 +1817,7 @@ mod font_collection_tests {
         });
 
         // No requests: the thread ends once the feed has landed.
-        let (_, requests) = std::sync::mpsc::channel::<String>();
+        let (_, requests) = std::sync::mpsc::channel::<Request>();
         let ask: AskHost = Arc::new(|locale: &str| SystemFallback::none(locale));
 
         assert!(
@@ -1987,7 +2040,180 @@ mod font_collection_tests {
         assert!(runtime.follow_locale(nested, "fr-FR".to_owned()).is_none());
         assert!(runtime.follow_locale(outer, "ja-JP".to_owned()).is_none());
 
-        assert_eq!(requests.try_iter().collect::<Vec<String>>(), ["fr-FR"]);
+        assert_eq!(
+            requests
+                .try_iter()
+                .filter_map(Request::into_followed)
+                .collect::<Vec<String>>(),
+            ["fr-FR"]
+        );
+    }
+
+    const PROBE_SANS: &[u8] =
+        include_bytes!("../../../flui-painting/assets/fonts/probe-sans-400.ttf");
+
+    /// A restart's fresh collection (ADR-0393 §4) holds the host's faces
+    /// as the feed delivered them and none the earlier application
+    /// registered, and the thread that served the earlier order serves its
+    /// order at the locale the earlier one followed. Nothing is announced:
+    /// no UI runtime measured over it yet. Fails if the collection is kept,
+    /// keeps a registered face, loses the host's, or its order stays at the
+    /// feed's locale.
+    fn a_renewed_collection_keeps_the_hosts_faces_and_drops_the_registered() {
+        let _ = take_parked_host_feeds();
+        let mut runtime = AppRuntime::new();
+        runtime
+            .register_font(Cow::Borrowed(PROBE_SANS))
+            .expect("the probe face is accepted");
+        let earlier = runtime.font_collection();
+        let ParkedHostFeed { feed, requests, .. } = take_parked_host_feeds()
+            .pop()
+            .expect("the services launched their feed");
+        let order = feed_with_host(feed, host_fonts_from(&[PROBE_MONO_100])).run();
+        let (ask, asked) = host_answering_ja();
+        let _ = runtime
+            .ensure_services()
+            .fallback
+            .keep_inline(order, requests, ask);
+        follow(&runtime, "ja-JP");
+        assert_eq!(*asked.lock(), ["ja-JP"]);
+        let _ = runtime.take_font_change();
+
+        let took = runtime.renew_font_collection();
+
+        assert!(took.is_some(), "resolved services renew their collection");
+        let fresh = runtime.font_collection();
+        assert!(!FontCollection::ptr_eq(&fresh, &earlier));
+        assert!(
+            collection_holds(&fresh, "FLUI Probe Mono"),
+            "the host's face"
+        );
+        assert!(
+            !collection_holds(&fresh, "FLUI Probe Sans"),
+            "the earlier application's registration stays behind"
+        );
+        assert_eq!(
+            *asked.lock(),
+            ["ja-JP", "ja-JP"],
+            "the fresh order is asked for the locale followed"
+        );
+        assert!(!runtime.take_font_change(), "nothing measured over it yet");
+    }
+
+    /// Renewed before the feed lands, the fresh collection is the one the
+    /// feed feeds, and the landing is announced as at a start. Fails if the
+    /// feed feeds the earlier collection, or the landing goes unannounced.
+    fn a_collection_renewed_before_the_feed_lands_is_fed() {
+        let _ = take_parked_host_feeds();
+        let runtime = AppRuntime::new();
+        let earlier = runtime.font_collection();
+        let ParkedHostFeed { feed, .. } = take_parked_host_feeds()
+            .pop()
+            .expect("the services launched their feed");
+        assert!(runtime.renew_font_collection().is_some());
+        let fresh = runtime.font_collection();
+        assert!(!host_fed(&fresh));
+
+        let order = feed_with_host(feed, host_fonts_from(&[PROBE_MONO_100])).run();
+
+        assert!(FontCollection::ptr_eq(order.fonts(), &fresh));
+        assert!(host_fed(&fresh));
+        assert!(!host_fed(&earlier));
+        assert!(runtime.take_font_change(), "the landing is announced");
+    }
+
+    /// The owner's last locale reaches a restart's order even when its
+    /// install on the earlier order panicked and left that order at the
+    /// feed's locale: the fresh order is asked for it again. Fails if the
+    /// fresh order follows the earlier order's locale instead.
+    fn a_renewed_order_follows_a_locale_whose_install_panicked() {
+        let _ = take_parked_host_feeds();
+        let mut runtime = AppRuntime::new();
+        let _ = runtime.font_collection();
+        let ParkedHostFeed { feed, requests, .. } = take_parked_host_feeds()
+            .pop()
+            .expect("the services launched their feed");
+        let order = feed_with_host(feed, host_fonts_from(&[PROBE_MONO_100])).run();
+        let (ask, asked) = host_answering_ja();
+        let _ = runtime
+            .ensure_services()
+            .fallback
+            .keep_inline(order, requests, ask);
+        follow(&runtime, "de-DE");
+        assert_eq!(*asked.lock(), ["de-DE"]);
+
+        let _ = runtime.renew_font_collection();
+
+        assert_eq!(
+            *asked.lock(),
+            ["de-DE", "de-DE"],
+            "the fresh order is asked for the owner's last locale"
+        );
+    }
+
+    /// Before the services resolve there is no collection to renew: the
+    /// first UI runtime builds it.
+    fn nothing_is_renewed_before_the_services_resolve() {
+        let runtime = AppRuntime::new();
+        assert!(runtime.renew_font_collection().is_none());
+    }
+
+    /// A batch that carries a restart's order serves it at the owner's last
+    /// tag: one the `Serve` carries, else one sent before it in the batch,
+    /// else the locale the replaced order followed. Fails if the fresh order
+    /// stays at the feed's locale, or a tag sent before it is dropped.
+    fn a_served_order_follows_the_owners_last_tag() {
+        let fresh_order = || {
+            let (_fonts, feed) = FontCollection::with_host_feed();
+            feed_with_host(feed, host_fonts_from(&[PROBE_MONO_100])).run()
+        };
+        let (ask, asked) = host_answering_ja();
+        let cases: [(&str, Vec<Request>); 2] = [
+            (
+                "a tag before the order",
+                vec![
+                    Request::Follow("ja-JP".to_owned()),
+                    Request::Serve {
+                        order: fresh_order(),
+                        follows: None,
+                    },
+                ],
+            ),
+            (
+                "a tag the order carries",
+                vec![Request::Serve {
+                    order: fresh_order(),
+                    follows: Some("ja-JP".to_owned()),
+                }],
+            ),
+        ];
+        for (case, batch) in cases {
+            let mut order = fresh_order();
+            assert!(
+                fallback_rescan::apply(&mut order, batch.into_iter(), &ask),
+                "{case}: the owner is told"
+            );
+            assert_eq!(order.locale(), "ja-JP", "{case}");
+        }
+        let mut order = fresh_order();
+        assert!(fallback_rescan::apply(
+            &mut order,
+            std::iter::once(Request::Follow("ja-JP".to_owned())),
+            &ask
+        ));
+        assert!(
+            fallback_rescan::apply(
+                &mut order,
+                std::iter::once(Request::Serve {
+                    order: fresh_order(),
+                    follows: None
+                }),
+                &ask
+            ),
+            "the fresh order is installed at the replaced one's locale"
+        );
+        assert_eq!(order.locale(), "ja-JP", "with no tag sent");
+        assert_eq!(*asked.lock(), ["ja-JP", "ja-JP", "ja-JP", "ja-JP"]);
     }
 
     /// Two runtimes, as on two owner threads, each hold a collection of
@@ -2040,6 +2266,26 @@ mod font_collection_tests {
                 (
                     "two_runtimes_hold_different_collections",
                     two_runtimes_hold_different_collections as fn(),
+                ),
+                (
+                    "a_renewed_collection_keeps_the_hosts_faces_and_drops_the_registered",
+                    a_renewed_collection_keeps_the_hosts_faces_and_drops_the_registered as fn(),
+                ),
+                (
+                    "a_collection_renewed_before_the_feed_lands_is_fed",
+                    a_collection_renewed_before_the_feed_lands_is_fed as fn(),
+                ),
+                (
+                    "nothing_is_renewed_before_the_services_resolve",
+                    nothing_is_renewed_before_the_services_resolve as fn(),
+                ),
+                (
+                    "a_served_order_follows_the_owners_last_tag",
+                    a_served_order_follows_the_owners_last_tag as fn(),
+                ),
+                (
+                    "a_renewed_order_follows_a_locale_whose_install_panicked",
+                    a_renewed_order_follows_a_locale_whose_install_panicked as fn(),
                 ),
             ],
         );

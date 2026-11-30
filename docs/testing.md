@@ -9,10 +9,31 @@ This page documents the test, lint, format, and benchmark commands enforced for 
 An application can use the framework's test support without depending on its
 implementation crates. Add `features = ["testing"]` to the `flui` entry in
 `[dev-dependencies]`, using the same source/version as the normal dependency.
-Write the test with `flui::testing::{Tester, find}`: `Tester::mount` mounts the view as
-`run_app` does, `find` builds the `Locator`s the driver and an agent use, actions go through the
-window's own input path, and `Tester::expect` waits while the application has a frame or work
-due ([cookbook](../book/src/cookbook/testing.md)). `flui::testing::rendering::{RenderTester,
+Write the test with `flui::testing::scenario::{Tester, find, matcher}` (ADR-0400):
+`Tester::mount` mounts the view as `run_app` does, `find` builds the `Find`s over the `Locator`s
+the driver and an agent use (`Find<One>` for a verb aimed at one element, `Find<Many>` for a
+count), a read is a turn that runs no frame, an act goes through the window's own input path and
+ends with an owner turn, and `Tester::expect(&find, matcher)` waits on the virtual clock until the
+matcher holds. The end of the test (`finish`, or `Drop`) settles, audits, unmounts and checks that
+nothing was left behind, unless a failure is already on its way to the caller. In process,
+`Tester::frame` reads the frame through types (`flui::testing::frame`: a render object's geometry
+or a field it copies out at an element, the element's draw commands, the layer outline), which a
+scenario over another connection does not compile with; `Tester::perform` plays a
+`scenario::gesture::Gesture` (several pointers, keys, a press held for a stated time) on the
+window's own input path, through the agent, whose input lease keeps what the gesture leaves held
+for the next step; and `Tester::mount_unobserved` mounts with no agent, for a perf scenario that
+`Tester::measure`s its frames, where `perform` plays the gesture as host input and refuses one
+that ends holding a key or a pointer, since no lease keeps it. `Tester::mount_in` takes a
+`TestWindow` built to a `scenario::WindowSpec` (size, scale, platform convention, safe area;
+`WindowSpec::phone()` and `desktop()` are documented screens), and a view laid out under other
+constraints than the window's is written inside a `flui::testing::fixture::Constrain`. A
+scenario meant for every target is a function generic over `scenario::Connection`, and
+`flui::testing::scenarios! { root: counter, window: WindowSpec::phone(), [increments] }` lists
+such scenarios once: a headless `#[test]` of each, named after it, and an `each` that visits them
+over another connection. The
+`flui::testing::{Tester, find}` at the module's root are the tester this replaces, deprecated
+until their users move ([gaps](gaps.md#accepted-adr-sections-not-built-yet)).
+`flui::testing::rendering::{RenderTester,
 BoxQueryRun}` tests a render object of one's own. The framework's own harnesses
 (`flui_testing::widgets::lay_out`, `HeadlessHost`, gesture replay and the
 accessibility reader) stay in `flui-testing` and out of the facade.
@@ -49,10 +70,11 @@ Two structural rules hold across the stack:
 - **Test-only APIs live in the kit of their layer** (ADR-0243, ADR-0400 §8). From the frame layer
   up that kit is `flui-testing`: it sits above the frame runtime and the widget catalog, so
   the widget harness lives there too and drives the product frame
-  transaction: `Tester::mount` mounts its tree in the headless host, whose frames are
+  transaction: `scenario::Tester::mount` mounts its tree in the headless host, whose frames are
   `UiRuntime::pump` (ADR-0083 §4). ADR-0400 §1 replaces `lay_out`, `LaidOut`, `Harness` and a
   public `HeadlessHost`, which the rest of this page describes as the code has them today, with
-  `Tester`; they are not deprecated yet ([gaps](gaps.md#accepted-adr-sections-not-built-yet)).
+  `scenario::Tester`; they are not deprecated yet, and the older `tester::Tester` is
+  ([gaps](gaps.md#accepted-adr-sections-not-built-yet)).
   A crate below it exposes its own kit behind a
   feature named `testing`, never `test-support` or `test-utils`.
 - **A test's frames are the UI runtime's.** A tree mounts through `Tester::mount` (today
@@ -341,15 +363,17 @@ What a form of them that runs unattended would be is in
 
 One scope for the whole suite:
 `--workspace --exclude flui-native --lib --bins --tests
---features flui/material,flui/cupertino,flui/native`, run as the stages
+--features flui/material,flui/cupertino,flui/native,flui/serde`, run as the stages
 below. Text-size tests measure on Parley because the default build does
 (ADR-0092 §10 step 4a); no feature selects another measurement.
 Two choices in it:
 
 - **One feature slice.** The facade turns no catalog on by default, so both
   (`material`, `cupertino`) are named and join the workspace run through
-  feature unification. The
-  alternative, a second `cargo nextest run -p flui --features ...`, resolves
+  feature unification, with `serde`, which the acceptance application's perf
+  scenarios (`tests/perf.rs`) need for its session document; through the
+  same unification it turns on the `serde` feature of every crate the facade
+  forwards it to, so their serde tests run here too. The alternative, a second `cargo nextest run -p flui --features ...`, resolves
   features for `flui`'s own graph, without the dev-dependency features other
   members switch on (`testing` and friends), so every crate the two runs share
   was built twice under different hashes. No test is lost: the root crate has
@@ -782,9 +806,13 @@ pipeline did per phase — layout passes and roots, nodes laid out and painted,
 layers produced and grafted from retained boundaries, semantics nodes
 published, frames produced — as monotonic totals (a frame's work is the
 difference across it; see `crates/flui-rendering/ARCHITECTURE.md`, "Phase
-counters"). `LaidOut::pump_report(dt)` drives one frame of the UI runtime and
-pairs that difference with `BuildOwner::last_frame_build_report()` (distinct
-elements rebuilt and builds run) and the cost of the frame's scene patch.
+counters"). After `Tester::pump(dt)` drives a frame of the UI runtime,
+`Frame::report` pairs that difference with `BuildOwner::last_frame_build_report()`
+(distinct elements rebuilt and builds run) and the cost of the frame's scene
+patch. `crates/flui-view/tests/perf.rs` reads its frames that way; the scenarios
+of `crates/flui-widgets/tests/perf.rs` still count with the deprecated
+`LaidOut::pump_report`, which counts a frame alike
+(`measure_unobserved_matches_pump_report`).
 
 `crates/flui-widgets/tests/perf.rs` drives a fixed app — a label over a lazy
 10 000-row list — through a one-screen scroll (measured once as the first after
@@ -799,17 +827,47 @@ record also carries what the measured frames asked of the heap on the test
 thread, counted by the target's `#[global_allocator]`: `allocations` (a
 `realloc` included), `reallocations` (buffers that outgrew their capacity) and
 `allocated_bytes`.
+
+`crates/flui-rendering/tests/perf.rs` holds the pipeline alone, with no views,
+text or window: a bare `PipelineOwner` whose frames apply to a `SceneHost`,
+over a root of rows that are repaint boundaries, each over one leaf, and
+semantics boundaries in the scenario that turns semantics on. It changes one
+leaf's size, color or label on 500 and on 5 000 rows
+(`perf_scaling_` scenarios, which also assert that the pipeline's counters are
+equal on both trees), and holds what inserting 1 000 rows and their first frame
+cost.
+
+`crates/flui-view/tests/perf.rs` holds the element tree through a `Tester` with
+no agent, over a column of stateful rows whose leaves a rebuild leaves alone,
+so layout and paint stay out of a change's cost. It rebuilds one row, and
+changes an inherited value that 10 rows depend on, on 500 and on 5 000 rows
+(`perf_scaling_` scenarios, which also assert that the last frame's counters
+are equal on both trees), and holds what replacing a leaf with 1 000 rows
+costs.
+
+`tests/perf.rs`, the facade's own target, holds a whole application: the
+acceptance application of `tests/fixtures/acceptance_app/`, mounted through a
+`Tester` with no agent in the window its own rows use, over fresh storage. It
+holds its start, from replacing an empty root to the settled Home screen with
+its list, by the elements and render objects it settles in, and a frame of the
+settled application, which builds, lays out and paints nothing. Then it holds
+the steps a user takes from Home, each run until the application settles:
+open a note, type into its title, push and pop Settings, toggle compact rows,
+and drag the notes list by most of a screen with no fling. A tester with no
+agent resolves no locator, so a step aims at the render object it picks with
+`Frame::read_all`: the paragraph that shows a label, the one text field.
+
 With `FLUI_PERF_BASELINE` set, each scenario holds every count to its file
 under its target's `perf/baseline/` before it asserts its budget, through the
 one holder every perf target uses, `flui_testing::perf::Baselines`
 ([ADR-0396](adr/ADR-0396-a-perf-scenario-is-one-workload-every-instrument-measures-and-its-costs-are-a-file-beside-it.md) §2).
-The `perf` targets of flui-widgets, flui-material and flui-cupertino hold
+The `perf` targets of flui-rendering, flui-view, flui-widgets, flui-material, flui-cupertino and the facade hold
 their files this way:
 
 ```bash
 cargo nextest run -p flui-widgets --test perf                          # the budget assertions alone
-FLUI_PERF_BASELINE=check CARGO_PROFILE_DEV_OPT_LEVEL=0 cargo nextest run --locked --workspace --exclude flui-native --features flui/material,flui/cupertino,flui/native --test perf   # and every count against its file
-FLUI_PERF_BASELINE=bless CARGO_PROFILE_DEV_OPT_LEVEL=0 cargo nextest run --locked --no-fail-fast --workspace --exclude flui-native --features flui/material,flui/cupertino,flui/native --test perf   # rewrite the file of each scenario that passed
+FLUI_PERF_BASELINE=check CARGO_PROFILE_DEV_OPT_LEVEL=0 cargo nextest run --locked --workspace --exclude flui-native --features flui/material,flui/cupertino,flui/native,flui/serde --test perf   # and every count against its file
+FLUI_PERF_BASELINE=bless CARGO_PROFILE_DEV_OPT_LEVEL=0 cargo nextest run --locked --no-fail-fast --workspace --exclude flui-native --features flui/material,flui/cupertino,flui/native,flui/serde --test perf   # rewrite the file of each scenario that passed
 ```
 
 The comparison is exact, and how a difference counts depends on the counter.
@@ -944,9 +1002,14 @@ it. The
 `size` job, on `main` (ADR-0375), builds projects `flui create --local`
 generates in release, as `flui build --release` builds them: the release
 profile the templates write and the facade's `release-max-level-info`
-(ADR-0398). A counter
+(ADR-0398), without the rewrites of the build machine's source paths that
+`flui build --release` adds (about 70 KB on the counter). A counter
 for the host and for wasm32, and the host of a `--hot-reload` project, which
-links the logic crate and installs no reload hook. A binary grows with every
+links the logic crate and installs no reload hook. Beside them it sums the counter's
+element code (`counter_element_bytes`: every symbol under `flui_view::element::`, the methods
+`Element<V, A, B>` compiles once per view type and the helpers compiled once, read with `nm`
+from the same build linked again unstripped), so a change that moves
+view-independent element code back into every view type fails there (ADR-0405). A binary grows with every
 change to the code it links, so a size fails only past 2% over its line, and
 warns past 2% under it so the line follows a fall; the job's summary lists
 each size beside its line, and a line is moved by hand from it, with the
@@ -1117,8 +1180,8 @@ supports deterministic multi-frame scenarios (no wall clock):
 
 Pair with `AnimationController::tick_at(t)` inside `simulate` for
 production-faithful animation tests. Assert per frame via `Probe` (`offset`,
-`box_geometry`, `picture_bounds`, `property`) and layer helpers
-(`opacity_alpha`, `has_picture_layer`). See
+`box_geometry`, `picture_bounds`, `property`) and what the frame painted
+(`FrameRun::paint`: `opacities`, `pictures`). See
 `crates/flui-rendering/tests/animation_pipeline.rs`.
 
 ## Headless frames and widget trees
@@ -1291,7 +1354,9 @@ whose composition decision a subscriber is, not at the DAG's bottom.
 (or a human, working the same way) can discover the public API, build a UI, inspect it two ways,
 drive an interaction through it, and assert the result, using only `flui::…`, the surface a
 consumer of the published crate has. It is `flui`'s own `tests/`, not `flui-testing`'s, for that
-reason.
+reason. Every step runs on `flui::testing::scenario::Tester`; the render-tree reads of steps 2
+and 5, in its `render_tree` module, are `Tester::frame`'s typed reads, which exist in process
+only; over a connection the agent's `inspect.render` lists the same tree.
 
 The tree is a Material counter (`Center` → `Column` → prompt `Text` / count `Text` /
 `ElevatedButton`, a `Signal` created in `create_state`), the CLI `counter` template's shape with
@@ -1299,13 +1364,13 @@ Material in place of its `RawButton`.
 
 | Step | What it does | API |
 |------|--------------|-----|
-| 1. Mount | Mount the tree as `run_app` does | `flui::testing::Tester::mount` |
-| 2. Inspect structure | Read the render tree, check a known node is there | `Tester::inspect_render`, the agent's `inspect.render` |
+| 1. Mount | Mount the tree as `run_app` does | `scenario::Tester::mount` |
+| 2. Inspect structure | Read the render tree, check a known node is there | `Tester::frame` and `Frame::render_all::<RenderPhysicalShape>`, the agent's `inspect.render` |
 | 3. Inspect semantics | Find the button by role and label | `Tester::read(&find::button("Increment"))` |
 | 4. Drive | Tap it through the window's input path, after the actionability checks | `Tester::tap` |
-| 5. Assert | The rendered count advanced | `Tester::expect(find::text("1")).to_exist()` and each `RenderParagraph`'s `text` field |
+| 5. Assert | The shown count advanced | `Tester::expect(&find::text("1"), exists())`, and the text each `RenderParagraph` lays out through `Frame::read` |
 
-Steps 1 to 4 are the driver's own path: `Tester` asks the window's development agent
+Steps 1, 3 and 4 are the driver's own path: `Tester` asks the window's development agent
 (`semantics.locate`, `element.actionability`, `input.inject` through the input lease), so a
 scenario written against it runs unchanged where the driver supplies the target. The tree carries
 no explicit `Semantics` node: `RenderParagraph` publishes its text as a label, and every button
@@ -1388,8 +1453,8 @@ cargo clippy --workspace --all-targets --locked --target aarch64-linux-android -
 cargo clippy --workspace --all-targets --all-features --locked --target aarch64-linux-android -- -D warnings  # same job: every feature; off Windows the Windows leg is `cargo xwin clippy`
 cargo deny --workspace --locked check bans licenses sources   # deps job: cargo-deny bans / licenses / sources
 cargo deny --workspace --locked check advisories              # same job: RustSec advisories, blocking on main, reported on a pull request; advisories.yml runs it daily on main
-FLUI_PERF_BASELINE=check cargo nextest run --workspace --exclude flui-native --locked --no-fail-fast --lib --bins --tests --features flui/material,flui/cupertino,flui/native -E 'not (group(nested-cargo) | group(trybuild))'   # test job, which also fails on a perf baseline file no scenario held; ci.yml has its flui-native, Wayland, GPU and link steps
-cargo nextest run -p flui -p flui-cli --locked --no-fail-fast --lib --bins --tests --features flui/material,flui/cupertino,flui/native -E 'group(nested-cargo)'   # test-nested: generated projects and facade consumers
+FLUI_PERF_BASELINE=check cargo nextest run --workspace --exclude flui-native --locked --no-fail-fast --lib --bins --tests --features flui/material,flui/cupertino,flui/native,flui/serde -E 'not (group(nested-cargo) | group(trybuild))'   # test job, which also fails on a perf baseline file no scenario held; ci.yml has its flui-native, Wayland, GPU and link steps
+cargo nextest run -p flui -p flui-cli --locked --no-fail-fast --lib --bins --tests --features flui/material,flui/cupertino,flui/native,flui/serde -E 'group(nested-cargo)'   # test-nested: generated projects and facade consumers
 cargo test --workspace --locked --doc --features flui/testing,flui/material,flui/cupertino
 cargo +nightly miri test -p flui-foundation --lib             # miri job: every unit test of the
 cargo +nightly miri test -p flui-log --lib                    # two base crates, and the render-node
@@ -1472,13 +1537,13 @@ needs. One row per job:
 | `checks` | `cargo fmt --all --check`, `typos`, `taplo fmt --check`, the lychee line, the steps "Changelog fragments", "The MSRV everywhere is the toolchain's", "Every tests/*.rs of an autotests = false crate compiles" and "No two ADRs share a number", `actionlint`, `zizmor .` | each step runs even when one before it failed; CI installs every tool, so none is skipped |
 | `plan` | — | CI only: a shell step over the pull request's changed files decides the lane |
 | `clippy` | `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo clippy -p flui-engine --all-targets --locked --features testing -- -D warnings`, then, on main only, `cargo clippy -p flui-native --locked --no-default-features [--features x11\|wayland\|testing] [--all-targets] -- -D warnings` | the last lints flui-native with default features off, once each for none, `x11`, `wayland` and `testing`, with and without `--all-targets`; from a Windows or macOS checkout add `--target x86_64-unknown-linux-gnu` |
-| `test` | the workspace nextest run above; `WAYLAND_DISPLAY='' FLUI_HEADLESS=1 xvfb-run -a -s '-screen 0 1280x1024x24 -noreset' cargo nextest run -p flui-native --locked --all-features --no-fail-fast -E 'not (group(trybuild) \| test(/^wayland_window::/))'`; the same without `xvfb-run` and with `-E 'test(/^wayland_window::/)'` against a Weston; `-E 'test(/^wayland_window::optional::/)'` with `--test-threads 1` under a headless sway (`FLUI_REQUIRE_COMPOSITOR`); with `FLUI_REQUIRE_GPU=1` and `WGPU_BACKEND=vulkan`, then `gl` (main only), `cargo nextest run -p flui-engine --features testing --lib --test painter_warm_path_allocation --locked --no-fail-fast --test-threads 1` and `cargo nextest run -p flui --no-default-features --run-ignored all --test facade_it -E 'test(/^composited_layer_update_readback::/)' --locked --no-fail-fast --test-threads 1`; then `cargo build --workspace --exclude flui-native --all-targets --locked --features flui/material,flui/cupertino,flui/native` (main only) | the GPU steps render on Mesa's lavapipe and llvmpipe, which the job installs; the all-targets build uses the test scope's packages and features, so it links the examples and benches without rebuilding the rest (a target whose `required-features` it leaves off is compiled by `feature-matrix`, not linked) (the facade's default feature set is linted by `feature-matrix`, not built here); the flui-native legs need `xvfb-run`, Weston and sway (Linux) |
+| `test` | the workspace nextest run above; `WAYLAND_DISPLAY='' FLUI_HEADLESS=1 xvfb-run -a -s '-screen 0 1280x1024x24 -noreset' cargo nextest run -p flui-native --locked --all-features --no-fail-fast -E 'not (group(trybuild) \| test(/^wayland_window::/))'`; the same without `xvfb-run` and with `-E 'test(/^wayland_window::/)'` against a Weston; `-E 'test(/^wayland_window::optional::/)'` with `--test-threads 1` under a headless sway (`FLUI_REQUIRE_COMPOSITOR`); with `FLUI_REQUIRE_GPU=1` and `WGPU_BACKEND=vulkan`, then `gl` (main only), `cargo nextest run -p flui-engine --features testing --lib --test painter_warm_path_allocation --locked --no-fail-fast --test-threads 1` and `cargo nextest run -p flui --no-default-features --run-ignored all --test facade_it -E 'test(/^composited_layer_update_readback::/)' --locked --no-fail-fast --test-threads 1`; then `cargo build --workspace --exclude flui-native --all-targets --locked --features flui/material,flui/cupertino,flui/native,flui/serde` (main only) | the GPU steps render on Mesa's lavapipe and llvmpipe, which the job installs; the all-targets build uses the test scope's packages and features, so it links the examples and benches without rebuilding the rest (a target whose `required-features` it leaves off is compiled by `feature-matrix`, not linked) (the facade's default feature set is linted by `feature-matrix`, not built here); the flui-native legs need `xvfb-run`, Weston and sway (Linux) |
 | `test-nested` | the nested-cargo nextest line above | generated projects and facade consumers, beside `test` and `test-trybuild`; main only |
 | `test-trybuild` | `cargo nextest run --workspace --exclude flui-native --locked --no-fail-fast --features flui/material,flui/cupertino,flui/native -E 'group(trybuild)'`, then `cargo nextest run -p flui-native --test compiler_guards --locked --no-fail-fast` | compile-fail suites in three shards (`facade`, `core`, `view`) on three runners, because every trybuild project builds under Cargo's lock on `target/tests/trybuild` and suites on one runner wait for each other; a shard adds its `--test` list and its binaries' `binary_id` filter from the job's matrix, so it builds only its own test targets with the whole run's features; locally the command above runs every suite |
 | `test-features` | the job's `cargo nextest run` lines | — |
 | `doc` | `RUSTDOCFLAGS=-D warnings cargo doc --workspace --no-deps --locked --document-private-items --features <every package's testing feature>` | the job reads the feature list from `cargo metadata`; its step shows how |
-| `perf-gates` | the job's callgrind loop over the `perf_scaling_` scenarios of flui-widgets' `perf` target | main only; needs valgrind (Linux); the baseline files are checked by `test` |
-| `size` | the job's step: `flui create --local` twice, three `cargo build --release` runs with the facade's release ceiling (the build `flui build --release` makes) and their binaries' bytes against `perf/size.toml` | main only, CI only: three cold release builds on Linux x86_64, the baseline's host |
+| `perf-gates` | the job's `cargo nextest run --release --test perf` under `FLUI_PERF_INSTRUCTIONS=callgrind`, over every `perf` target, which holds the `instructions` lines | main only; needs valgrind (Linux); the baseline files are checked by `test` |
+| `size` | the job's step: `flui create --local` twice, three `cargo build --release` runs with the facade's release ceiling (the build `flui build --release` makes, less its rewrites of the build machine's source paths) and their binaries' bytes, and the counter's element code bytes from `nm` of the same build linked again unstripped, against `perf/size.toml` | main only, CI only: three cold release builds and one more fat-LTO link on Linux x86_64, the baseline's host |
 | `deps` | `cargo deny --workspace --locked check bans licenses sources`, `cargo deny --workspace --locked check advisories`, then for each triple `cargo tree --locked --quiet --edges normal --prefix none --package flui --target <triple> \| awk 'NF >= 2 { print $1, $2 }' \| LC_ALL=C sort -u \| wc -l` against `perf/size.toml` | an unused or misplaced dependency is not this job's: cargo's `unused_dependencies` lint fails every build under `CARGO_BUILD_WARNINGS=deny`; every lane but `docs` runs it; the advisories step blocks on main and only reports on a pull request, because a new RustSec entry can fail a commit that passed the day before; `advisories.yml` runs the same step against main every day |
 | `doc-test` | `cargo test --workspace --locked --doc --features flui/testing,flui/material,flui/cupertino` | — |
 | `miri` | the `cargo +nightly miri test -p …` lines above | nightly + miri; ci.yml lists every one |
@@ -1515,13 +1580,14 @@ plan does not read PR labels. The other
 environments run every night on main, on GitHub's hosted runners, in
 `nightly-platforms.yml`: on `windows-latest` and `macos-latest`,
 `cargo nextest run -p flui-native` (Win32, AppKit; default features, then all) and the GPU readbacks on
-Direct3D 12 (WARP, the runner has no GPU) and on Metal; on those two, on a
+Direct3D 12 (WARP, the runner has no GPU) and on Metal, and the test of the reader of an
+image's code ranges (`cargo nextest run -p flui-hot-reload --lib -E 'test(/code_range/)'`); on those two, on a
 booted iOS Simulator and on an x86_64 Android emulator under KVM, the counter
 scenario `an_agent_presses_the_counter_on_a_live_device` (`flui-cli`'s
 `tests/cli_live_agent.rs`), which `FLUI_CLI_LIVE_DEVICE` points at a device
 and which fails as the device's `docs/gaps.md` entry where FLUI cannot drive
-it yet. A pull request runs it only when it edits the workflow or the
-scenario. It saves no cache, so ci.yml's entries keep the repository's 10 GB,
+it yet. A pull request runs it only when it edits the workflow, the
+scenario or the reader of code ranges. It saves no cache, so ci.yml's entries keep the repository's 10 GB,
 and a red run on main keeps the "Nightly platforms are red on main" issue
 open. A parity row these runs pass names its run in its `nightly` table
 (`crates/flui-native/platform-parity.toml`), rendered as ✅ᴺ.

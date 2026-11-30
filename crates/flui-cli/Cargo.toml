@@ -64,8 +64,12 @@ pkg-fmt = "zip"
 # Build pipeline: cargo metadata for artifact selection, staging
 # directories, and `process`/`io-util` for the async builders.
 cargo_metadata = { workspace = true }
+cargo-platform = { workspace = true }
 tempfile = { workspace = true }
 sha2 = { workspace = true }
+# Reads the exports of an image `flui run` builds (`commands/run/image_session.rs`): an image
+# without the entry `#[flui::main]` writes is run by process restart.
+object = { version = "0.40", default-features = false, features = ["read", "std"] }
 
 # Source watcher for the dev loop (debounced in `watch.rs`, which drops the
 # open and close events a build reading the sources raises).
@@ -79,6 +83,12 @@ tokio = { workspace = true, features = ["rt-multi-thread", "time", "signal", "pr
 # CLI framework
 clap = { workspace = true }
 clap_complete = "4.5"
+
+# The shape of an edit (ADR-0393 §2): `flui run` parses each edited source of a
+# reloadable crate and digests its items without their bodies.
+proc-macro2 = { workspace = true }
+quote = "1"
+syn = { workspace = true, features = ["full", "visit", "visit-mut"] }
 
 # Error handling
 thiserror = { workspace = true }

@@ -1,11 +1,11 @@
 //! Slot storage for the render tree, with a lease for the layout walk.
 //!
 //! A [`NodeSlab`] is a `Vec` of slots with a free list, and the only place that mints a
-//! [`RenderId`] or empties a slot. Each slot has a header (its generation, an in-flight bit and
-//! the parent link, all outside the `UnsafeCell`) and a state: vacant, occupied by a
-//! [`RenderNode`], or retired. The layout walk takes one [`TreeLease`] and enters slots one at a
-//! time as it reaches them, instead of borrowing every node of the dirty subtree up front; an
-//! [`EnteredNode`] is the walk's only way to a node.
+//! [`RenderId`] or empties a slot. Each slot has a header (its generation, an in-flight bit, the
+//! parent link and where it last sat among its siblings, all outside the `UnsafeCell`) and a
+//! state: vacant, occupied by a [`RenderNode`], or retired. The layout walk takes one
+//! [`TreeLease`] and enters slots one at a time as it reaches them, instead of borrowing every node
+//! of the dirty subtree up front; an [`EnteredNode`] is the walk's only way to a node.
 //!
 //! # Generations
 //!
@@ -79,6 +79,12 @@ struct Slot {
     /// the node, so the walk can check a parent-to-child edge without reading a node that is
     /// borrowed.
     parent: Cell<Option<RenderId>>,
+    /// Where the occupant last sat in its parent's child list, written by
+    /// [`NodeSlab::set_index_in_parent`] when a lookup finds it there. A hint, not a link: every
+    /// read checks it against the list, so an edit of the list that moves the child leaves it
+    /// stale and nothing else, as does a new occupant that finds its predecessor's place here. A
+    /// `u16`, so the header stays in the padding before `state`.
+    index_in_parent: Cell<u16>,
     state: UnsafeCell<SlotState>,
 }
 
@@ -181,6 +187,7 @@ impl NodeSlab {
                 generation: NonZeroU32::MIN,
                 in_flight: Cell::new(false),
                 parent: Cell::new(None),
+                index_in_parent: Cell::new(0),
                 state: UnsafeCell::new(SlotState::Occupied(node)),
             });
             index
@@ -260,6 +267,20 @@ impl NodeSlab {
     pub(super) fn set_parent(&mut self, id: RenderId, parent: Option<RenderId>) {
         if let Some(slot) = self.resolve(id) {
             slot.parent.set(parent);
+        }
+    }
+
+    /// Where the occupant last sat in its parent's child list, or `None` for a stale id: a hint
+    /// the caller checks against the list ([`Self::set_index_in_parent`]).
+    pub(super) fn index_in_parent(&self, id: RenderId) -> Option<u16> {
+        Some(self.resolve(id)?.index_in_parent.get())
+    }
+
+    /// Records where the occupant was found in its parent's child list. A stale id writes
+    /// nothing. Through `&self`, since a reader finds the position.
+    pub(super) fn set_index_in_parent(&self, id: RenderId, index: u16) {
+        if let Some(header) = self.resolve(id) {
+            header.index_in_parent.set(index);
         }
     }
 

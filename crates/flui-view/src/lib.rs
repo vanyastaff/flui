@@ -109,6 +109,8 @@ pub mod navigation;
 mod owner;
 pub mod persist;
 mod reactive;
+#[cfg(any(flui_dev_reload, feature = "testing"))]
+pub mod reload;
 mod seq;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
@@ -224,3 +226,19 @@ pub mod prelude {
 }
 
 pub(crate) use flui_foundation::panic::drop_contained;
+
+/// Without `reload` the derives' and macros' `adopt_element` writes nothing.
+#[cfg(not(any(flui_dev_reload, feature = "testing")))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __adopt_element {
+    ($element:ty) => {};
+}
+
+/// Without `reload` the derives and macros write no adopter entry.
+#[cfg(not(any(flui_dev_reload, feature = "testing")))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __adopter_entry {
+    ($view:ty, $element:ty) => {};
+}

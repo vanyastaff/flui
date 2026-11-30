@@ -9,17 +9,20 @@
 //!
 //! ## The five steps, and which public API answers each one
 //!
-//! 1. **Mount**: [`flui::testing::Tester::mount`], which mounts the tree as
-//!    `run_app` does.
-//! 2. **Inspect structure**: [`flui::testing::Tester::inspect_render`], the
-//!    render tree as the agent's `inspect.render` reads it.
-//! 3. **Inspect semantics**: [`flui::testing::find::button`], a locator over
-//!    the semantics tree, read with [`flui::testing::Tester::read`].
-//! 4. **Drive**: [`flui::testing::Tester::tap`], which checks the button is
-//!    visible, enabled and not covered, then delivers a press and release
-//!    through the window's own input path, as the driver does.
-//! 5. **Assert**: the render tree again, checked for the `RenderParagraph`
-//!    whose `text` field advanced from `0` to `1`: the rendered output, not
+//! 1. **Mount**: [`flui::testing::scenario::Tester::mount`], which mounts the
+//!    tree as `run_app` does.
+//! 2. **Inspect structure**: [`flui::testing::scenario::Tester::frame`], the
+//!    render tree of the presented frame read in process through types (the
+//!    `render_tree` module).
+//! 3. **Inspect semantics**: [`flui::testing::scenario::find::button`], a
+//!    `Find` over the semantics tree, read with
+//!    [`flui::testing::scenario::Tester::read`].
+//! 4. **Drive**: [`flui::testing::scenario::Tester::tap`], which checks the
+//!    button is visible, enabled and not covered, then delivers a press and
+//!    release through the window's own input path, as the driver does.
+//! 5. **Assert**: [`flui::testing::scenario::Tester::expect`] on the shown
+//!    count, and the render tree again, read for the `RenderParagraph` under
+//!    the count, whose text advanced from `0` to `1`: the rendered output, not
 //!    an internal counter field.
 //!
 //! The tree carries no explicit `Semantics` node: `ElevatedButton` publishes a
@@ -27,7 +30,9 @@
 //! "Semantics mapping").
 
 use flui::prelude::*;
-use flui::testing::{InspectNode, InspectValue, Role, Tester, find};
+use flui::testing::Role;
+use flui::testing::scenario::matcher::{enabled, exists, gone};
+use flui::testing::scenario::{Tester, find};
 
 #[derive(Clone, StatefulView)]
 struct AgentCounter;
@@ -64,72 +69,67 @@ impl ViewState<AgentCounter> for AgentCounterState {
     }
 }
 
-/// Every node of `roots`, depth first.
-fn nodes(roots: &[InspectNode]) -> Vec<&InspectNode> {
-    let mut out = Vec::new();
-    let mut stack: Vec<&InspectNode> = roots.iter().rev().collect();
-    while let Some(node) = stack.pop() {
-        out.push(node);
-        stack.extend(node.children.iter().rev());
-    }
-    out
-}
-
-/// The `text` field of every `RenderParagraph` in the render tree, in tree order.
-fn paragraph_texts(t: &mut Tester) -> Vec<String> {
-    let reading = t.inspect_render();
-    nodes(&reading.roots)
-        .into_iter()
-        .filter(|node| node.kind == "RenderParagraph")
-        .filter_map(|node| {
-            node.fields.iter().find_map(|field| match &field.value {
-                InspectValue::Str(text) if field.name == "text" => Some(text.clone()),
-                _ => None,
-            })
-        })
-        .collect()
-}
-
 #[test]
-fn agent_can_mount_inspect_drive_and_assert_the_counter() {
+fn agent_can_mount_read_drive_and_assert_the_counter() {
     // 1. Mount: `ElevatedButton` reads its colours from a `Theme`.
     let mut t = Tester::mount(Theme::new(ThemeData::light(), AgentCounter));
-
-    // 2. Inspect structure: `ElevatedButton` composes a Material surface as a
-    // `RenderPhysicalShape`.
-    let reading = t.inspect_render();
-    assert!(
-        nodes(&reading.roots)
-            .iter()
-            .any(|node| node.kind == "RenderPhysicalShape"),
-        "expected ElevatedButton's RenderPhysicalShape in the render tree"
-    );
-    let texts = paragraph_texts(&mut t);
-    assert!(
-        texts.iter().any(|text| text == "0"),
-        "paragraphs were {texts:?}"
-    );
+    t.expect(&find::text("0"), exists());
 
     // 3. Inspect semantics: the button, by its role and the label its text gives it.
-    let button = t.read(&find::button("Increment"));
-    assert_eq!(button.role, Role::Button);
-    assert!(
-        !button.disabled,
-        "an ElevatedButton with on_pressed is enabled"
-    );
+    let button = find::button("Increment");
+    assert_eq!(t.read(&button).role, Role::Button);
+    t.expect(&button, enabled());
 
     // 4. Drive: a tap through the window's input path.
-    t.tap(&find::button("Increment"));
+    t.tap(&button);
 
-    // 5. Assert: the rendered count advanced.
-    t.expect(find::text("1")).to_exist();
-    let texts = paragraph_texts(&mut t);
-    assert!(
-        texts.iter().any(|text| text == "1"),
-        "paragraphs were {texts:?}"
-    );
-    assert!(
-        !texts.iter().any(|text| text == "0"),
-        "the old count must not remain; paragraphs were {texts:?}"
-    );
+    // 5. Assert: the shown count advanced and the old one is gone.
+    t.expect(&find::text("1"), exists());
+    t.expect(&find::text("0"), gone());
+    t.finish();
+}
+
+/// The render tree, read in process through the frame the window presented: the structure the
+/// button composes, and the painted text, read off the paragraph under the shown count.
+mod render_tree {
+    use flui::prelude::*;
+    use flui::rendering::objects::{RenderParagraph, RenderPhysicalShape};
+    use flui::testing::scenario::{Find, Tester, find};
+
+    use super::AgentCounter;
+
+    /// The text the one paragraph under `at` lays out.
+    fn painted_text(t: &mut Tester, at: &Find) -> String {
+        t.frame()
+            .read::<RenderParagraph, String>(at, |paragraph| {
+                paragraph
+                    .painter()
+                    .text()
+                    .map_or_default(flui::painting::typography::InlineSpan::to_plain_text)
+            })
+            .expect("one paragraph shows the count")
+    }
+
+    #[test]
+    fn agent_can_inspect_the_render_tree_before_and_after_a_tap() {
+        let mut t = Tester::mount(Theme::new(ThemeData::light(), AgentCounter));
+
+        // `ElevatedButton` composes a Material surface as a `RenderPhysicalShape`.
+        assert!(
+            !t.frame().render_all::<RenderPhysicalShape>().is_empty(),
+            "expected ElevatedButton's RenderPhysicalShape in the render tree"
+        );
+        let paragraphs = t.frame().render_all::<RenderParagraph>().len();
+        assert_eq!(painted_text(&mut t, &find::text("0")), "0");
+
+        t.tap(&find::button("Increment"));
+
+        assert_eq!(painted_text(&mut t, &find::text("1")), "1");
+        assert_eq!(
+            t.frame().render_all::<RenderParagraph>().len(),
+            paragraphs,
+            "the count's paragraph is updated in place, the old count not left beside it"
+        );
+        t.finish();
+    }
 }

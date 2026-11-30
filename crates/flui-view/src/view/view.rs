@@ -106,6 +106,23 @@ pub trait View: Any + 'static {
     /// A boxed Element that will manage this View's lifecycle.
     fn create_element(self: std::rc::Rc<Self>) -> crate::element::ElementKind;
 
+    /// Adopt the element an earlier image of the application built for this view type
+    /// (ADR-0394 §2). The derives and the `impl_*_view!` macros write it beside
+    /// [`Self::create_element`] as [`crate::reload::adopt`] of the element they mount; the
+    /// default hands the element back as [`Adoption::NotThis`](crate::reload::Adoption::NotThis).
+    #[cfg(any(flui_dev_reload, feature = "testing"))]
+    fn adopt_element(&self, element: crate::element::ElementKind) -> crate::reload::Adoption {
+        crate::reload::Adoption::NotThis(element)
+    }
+
+    /// An address inside the code monomorphized for this view type, in the image that compiled
+    /// it (ADR-0394 §2): whether the view adopts into the current image is whether that image's
+    /// code this is.
+    #[cfg(any(flui_dev_reload, feature = "testing"))]
+    fn code_address(&self) -> crate::dev_reload::CodeAddress {
+        crate::dev_reload::CodeAddress::of::<Self>()
+    }
+
     /// Get the type ID of this View for runtime type checking.
     ///
     /// Used by the framework to determine if two Views are of the same type.
@@ -339,6 +356,14 @@ pub trait ElementBase: Any + 'static {
 
     /// Get the TypeId of the View that created this Element.
     fn view_type_id(&self) -> TypeId;
+
+    /// An address inside the code that implements this element (ADR-0394 §2): the image that
+    /// monomorphized it, which a loader tells from the development dylib and from the other
+    /// images it mapped.
+    #[cfg(any(flui_dev_reload, feature = "testing"))]
+    fn code_address(&self) -> crate::dev_reload::CodeAddress {
+        crate::dev_reload::CodeAddress::of::<Self>()
+    }
 
     /// The [`core::any::type_name`] of the View that created this Element, which names the
     /// element in inspection. The default names the element's own type.
@@ -868,6 +893,29 @@ pub trait ElementBase: Any + 'static {
         _parent_data: &mut dyn flui_rendering::parent_data::ParentData,
     ) -> flui_rendering::RenderUpdateImpact {
         flui_rendering::RenderUpdateImpact::NONE
+    }
+
+    /// Move the parent data this element wrote on its render child `child` behind the vtable of
+    /// this element's image (ADR-0394 §2), once the element itself was adopted into it. `true`
+    /// for an element that writes none; `false` when the child's parent data is not this
+    /// element's type with its size and alignment here, which leaves it as it was.
+    #[cfg(any(flui_dev_reload, feature = "testing"))]
+    #[doc(hidden)]
+    fn rebox_child_parent_data(
+        &self,
+        _pipeline: &mut flui_rendering::pipeline::PipelineOwner,
+        _child: flui_foundation::RenderId,
+    ) -> bool {
+        true
+    }
+
+    /// The layout of the parent data this element writes on its render children, as this
+    /// element's image lays it out: `None` for an element that writes none. `adopt` compares
+    /// the answer of the element's own image with the adopting image's (ADR-0394 §2, §3 guard 3).
+    #[cfg(any(flui_dev_reload, feature = "testing"))]
+    #[doc(hidden)]
+    fn parent_data_layout(&self) -> Option<std::alloc::Layout> {
+        None
     }
 
     /// [`TypeId`] of the parent-data storage this element contributes, if any.

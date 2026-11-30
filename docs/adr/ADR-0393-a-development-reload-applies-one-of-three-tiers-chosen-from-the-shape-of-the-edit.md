@@ -7,7 +7,7 @@
   always a reassemble, and the sentence that a restart event arrives with a code patcher's record
 - **Related:** [ADR-0311](ADR-0311-development-reload-is-a-hook-the-application-installs.md) (the
   hook that reports a reload);
-  [ADR-0394](ADR-0394-application-code-reloads-as-an-image-the-element-tree-adopts.md) (a proposed
+  [ADR-0394](ADR-0394-application-code-reloads-as-an-image-the-element-tree-adopts.md) (the
   mechanism that loads new code); [ADR-0094](ADR-0094-hot-reload-through-subsecond.md) (the
   rejected patcher, whose structural hash is option 4 here);
   [ADR-0083](ADR-0083-one-frame-transaction-in-flui-runtime.md) (the runtime names no tool);
@@ -39,7 +39,7 @@ holds:
 | What an application's entry hands the loop is more than a root: capability providers keyed by `TypeId`, plugins, handlers, services, an exit policy and a main-window factory, from which the loop builds state of its own once per run | `Application` in `crates/flui-app/src/app/launch.rs`; `crates/flui-app/src/app/runtime.rs`; `crates/flui-app/src/app/runner/main_window.rs` |
 | `Application::run` starts and drives the platform loop and returns when the run ends; only Android hands something into a run already going | ADR-0326; `hand_android_entry` in `crates/flui-app/src/app/runner/mod.rs` |
 | A UI runtime owns its text context and font collection, and its id is a generational key | `crates/flui-runtime/src/ui_runtime/construct.rs`; `UiRuntimeId` in `crates/flui-foundation/src/id.rs` |
-| An edit that cannot keep `State` replaces the process: every edit in a project from `flui create`, and an edit to the types crate of one from `flui create --hot-reload`. The tool builds beside the running process and replaces it once the build succeeds; on Windows, which refuses to overwrite a running executable, it stops the process first | [`docs/hot-reload.md`](../hot-reload.md); `on_change` of the process strategy in `crates/flui-cli/src/commands/run/process_restart.rs` |
+| An edit that cannot keep `State` replaces the process: every edit in a project from `flui create`, and an edit to the types crate of one from `flui create --hot-reload`. The tool builds beside the running process and replaces it once the build succeeds; the process runs from a staged copy of its executable, so it keeps running through the build on Windows too, which refuses to overwrite a running executable | [`docs/hot-reload.md`](../hot-reload.md); `on_change` of the process strategy in `crates/flui-cli/src/commands/run/process_restart.rs` |
 | A process restart after a one-line edit takes about 2.9 s, of which about 0.25 s is the start to the first frame and the rest is the build; a worker reload takes 1.5–2.0 s | run of 2026-11-23, generated counter, Linux x86_64, 4 cores |
 | Between two builds of one crate with the same `-C metadata`, a type's `TypeId` is unchanged when a field's type changes and when an `async` block keeps more across an `.await`, while its size changes | run of 2026-11-23, rustc 1.100.0 |
 | Flutter keeps `State` across a hot reload and rebuilds every element without running `main`; a hot restart ends the isolates of the running program and runs `main` again in a new isolate, in the same engine and window | Sources |
@@ -183,20 +183,37 @@ pub trait DevReloadHook: 'static {
 
     /// What the loop did with a version, after the turn that applied it.
     fn applied(&mut self, outcome: &ReloadOutcome<'_>) {}
+
+    /// At the same boundary, after `poll`: whether the code already loaded asked every UI
+    /// runtime to rebuild (a worker's own request). The loop reassembles each UI runtime once,
+    /// outside the record, and reports no outcome; as Flutter's `ext.flutter.reassemble`, it
+    /// delivers no code.
+    fn reassemble_requested(&mut self) -> bool { false }
 }
 
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum ReloadOutcome<'a> {
-    /// One UI runtime reassembled to `version`.
+    /// One UI runtime reassembled to `version`; `behind` names the view types whose elements
+    /// still run an earlier image's code (ADR-0394 §2).
     #[non_exhaustive]
-    Reassembled { version: CodeVersion, runtime: UiRuntimeId },
-    /// The application was composed again from `version`.
+    Reassembled { version: CodeVersion, runtime: UiRuntimeId, behind: &'a [&'static str] },
+    /// The application was composed again from `version`; `unapplied` is what the later
+    /// application configured that the restart left as the process started it (§4), and
+    /// `raised` why a reassemble raised to it (ADR-0394 §2).
     #[non_exhaustive]
-    Restarted { version: CodeVersion },
+    Restarted { version: CodeVersion, unapplied: Unapplied, raised: Option<RaiseReason> },
     /// The restart did not compose an application; the loop has none until the next one does.
     #[non_exhaustive]
     RestartFailed { version: CodeVersion, reason: RestartFailure<'a> },
+}
+
+/// What a restart did not apply; a process restart applies each.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Unapplied {
+    /// The later application configures its executors; the loop keeps its pools.
+    pub executors: bool,
 }
 
 #[derive(Debug)]
@@ -217,7 +234,10 @@ pub enum RestartFailure<'a> {
   its application was composed from (`composed`, empty after a restart that failed), the last
   version the hook reported (`loaded`) and, per UI runtime, the revision it was composed from or
   last reassembled to, removed when that UI runtime retires. `composed` is written when an
-  application is composed and emptied when a restart fails, and nowhere else. No tier is stored.
+  application is composed, emptied when a restart fails, and written once more in a loop whose
+  application was composed before the hook reported any version: the first version reported is
+  taken as `composed`, and each UI runtime, whose revision is still unknown, reassembles to it
+  once. Nothing else writes it. No tier is stored.
 - **The tier is derived, at the poll that reports a version.** A version equal to `loaded`
   changes nothing. Otherwise the loop records it as `loaded`, and:
   - when `composed` is empty or its layout differs, the loop restarts to it (§4) when the frame in
@@ -234,34 +254,45 @@ pub enum RestartFailure<'a> {
   that needs one (an image it cannot load) says so to its tool on its own channel and reports
   `Unchanged`. A hook mints no version.
 - **The outcome is the report's source.** The host calls `applied` once per UI runtime that
-  reassembled and once per restart, succeeded or failed. A panic in `poll` or `applied` retires the
-  hook as ADR-0311 §5 says. A panic in `run_entry` is the application's entry panicking: it fails
+  reassembled and once per restart, succeeded or failed. A panic in `poll`, `reassemble_requested`
+  or `applied` retires the hook as ADR-0311 §5 says. A panic in `run_entry` is the application's entry panicking: it fails
   that restart and the hook stays.
 - **A mechanism may add ways for a reassemble to stop.** A mechanism whose record lets an element
   refuse new code, or leave code of an earlier build running, extends `Reassembled` and this
-  record with them (ADR-0394 proposes both). Without one a reassemble always completes.
+  record with them (ADR-0394 adds both). Without one a reassemble always completes.
 
 §4. **A restart retires the application and composes it again.** The loop holds what it builds
 from an `Application` (the capability registry, plugins, handlers, services, the exit policy, the
-main-window factory and its installer, the placement registry, the opening handler, the executors
-and their tasks, the application-control ingress, the application's font registrations, every UI
-runtime) in one value, the *application scope*, which a restart drops and builds again. What the
-loop holds outside it is what the host made before any application code ran, and only that is
-kept. The host, at the end of the turn:
+main-window factory and its installer, the placement registry, the callback for opened files, the
+tasks on the executors, the application-control ingress, the application's font registrations,
+every UI runtime) in one value, the *application scope*, which a restart drops and builds again.
+What the loop holds outside it is what the host made before any application code ran, and only
+that is kept. The host, at the end of the turn:
 
 1. **retires the application.** Each UI runtime unmounts its root, so every `State` is disposed in
    tree order by the code that created it, and its presentation detaches from its surface. A
    dispose that panics does not stop the unmount; the first payload is kept (`FirstPanic`) and
    logged. Each window the application opened is closed as the end of a run closes it: no close
    request is asked and no handler of the earlier application runs. Then the scope is dropped in
-   the reverse of the order it was built in, services stopped as at the end of a run, the first
-   panic kept.
+   the reverse of the order it was built in, its services cancelled and joined by the exit's
+   deadline as at the end of a run, then the tasks and workers its services spawned, the first
+   panic kept. The font collection the application registered on gives way to a fresh one: the
+   collection is add-only, so a face the earlier application registered would stay resolvable.
+   The fresh one holds the bundled faces and the host's faces as the first host feed delivered
+   them, without a new scan (the host's fonts are kept, table above); before that feed lands it
+   holds the bundled faces and the feed feeds it instead. The host's faces are then held before
+   the later application registers its own, so a family it registers that the host also has
+   joins the host's family, where at a start the host's copy is skipped. A rebuild that panics
+   is contained and the earlier collection stays. The thread that serves the fallback order
+   serves the fresh one at the locale the owner asked for last.
 2. **runs the entry with the hand-over open.** The loop opens its hand-over, which belongs to this
    call: empty before it and drained after it on every exit. While it is open, `Application::run`
    on the owner thread hands its application and root to it and returns without starting a loop,
    and the entry's declarations (`#[flui::main]`'s `declare`) are recorded for the new scope. The
    loop holds no borrow of its own state across the call. An entry that panics, returns without
-   handing an application over, or hands one `run` refuses (`LaunchError`) fails the restart.
+   handing an application over, or hands one `run` refuses (`LaunchError`) fails the restart. A
+   second `run` in that entry is refused with `LaunchError::AlreadyHandedOver`, and the first
+   application is the one composed.
 3. **composes the handed application** as `run` composes it at the start: a new scope, and for
    each window the runner opened a new UI runtime, with a text context built from the kept system
    fonts and the application's registrations, that mounts the root and attaches to the window's
@@ -271,7 +302,11 @@ kept. The host, at the end of the turn:
    restart, and what step 3 composed is retired as in step 1. A panic in the new root's mount
    shows what a build's panic shows (ADR-0287) and does not fail it.
 4. **writes `composed`**, answers the exit-policy question with the new application's policy, and
-   reports `Restarted`.
+   reports `Restarted` once the install into the kept window has committed (or, with no window kept,
+   once the main window it opens anew has). An install that commits
+   in a later owner turn (one queued behind an owner callback) holds the outcome until it settles,
+   and the next restart waits for it; one that fails as it commits fails the restart, and what step
+   3 composed is retired as in step 1, with no window kept.
 
 - A failed restart leaves the loop with the kept windows, their last frames and no application.
   `composed` is emptied and the outcome is `RestartFailed`. The tool, which receives the outcome,
@@ -279,23 +314,49 @@ kept. The host, at the end of the turn:
   reports before that is tried.
 - Work the earlier application addressed through the framework is refused after it is retired: a
   retired `UiRuntimeId` is never issued again, the earlier ingress refuses every request an
-  `AppHandle` of it sends, and an accessibility action names a node of a tree that is gone. Tasks
-  on the scope's executors are dropped with it. A thread the application spawned itself is its
-  own: the framework cannot end it, and it keeps running code of the earlier build.
+  `AppHandle` of it sends, and an accessibility action names a node of a tree that is gone. Every
+  task and worker the application's services spawned is cancelled, whoever holds its handle, the
+  running ones are waited for by the same deadline, one a pool still holds queued never starts,
+  and a `TaskSpawner` of the earlier application refuses from then on. A thread the application
+  spawned itself is its own: the framework cannot end it, and it keeps running code of the earlier
+  build.
 - The later application's window description is not applied to a kept window. An author who
   changed it asks for a process restart.
+- The executor pools are the loop's, not the scope's: a host runs its own IO on them (ADR-0327
+  §3), started before any application code. A later application's `AppConfig::executors` is not
+  applied, and `ReloadOutcome::Restarted` names them in its `unapplied` (`Unapplied::executors`),
+  which a process restart applies. Since the pools stay, a service that ignores its cancellation
+  past the deadline is abandoned and its future keeps running, as does a compute job that never
+  checks its cancellation, where the end of a run closes the pools under them.
+- What the operating system opens is declared to it as the run starts (ADR-0307): the
+  declarations, the single-instance choice and the registered associations stay the loop's until
+  a process restart. The later application's `on_open_files` replaces the earlier one's, which
+  drops with the scope.
+- The development reload hook and the driver agent are the loop's, installed as it starts: a later
+  application's `AppConfig::dev_reload` and agent settings are not installed.
 
 `flui_runtime::reload::ReloadTier` is deleted, and the runtime's reload command loses its
 argument: a UI runtime reassembles, and the two higher tiers are not operations on a UI runtime.
 `HotReloadTier` of `packages/flui-hot-reload`, its second statement, is deleted in the same change.
 
-§5. **The tool reports what the process did.** For every outcome `flui run` prints the tier the
-outcome names, the tool's reason (the first changed file and, for a restart, the item whose shape
-changed), the time from the save to the outcome, and the outcome's details: a failure with its
-reason and the process restart that follows it. A build the next one replaced before the process
-loaded it is reported as applied with the next. A build with no outcome within the tool's deadline
-is handled as a failed restart: the tool applies a process restart and says so. When a mechanism
-knows of code an edit replaced that keeps running, its record says how the report names it.
+§5. **The tool reports what the process did.** The process tells the tool what it did with each
+version as the development agent's `reload` event (protocol 0.36): the version and its outcome,
+`reassembled` once for each UI runtime that reassembled, with the view types its frame left on an
+earlier build's code (`behind`, protocol 0.38, ADR-0394 §4), `restarted` with the settings
+the restart left unapplied, or `restart_failed` with its reason. The event names no window, since
+the outcome is the application's: the tool receives it through an observer's subscription to
+`reload`, which leaves the driver's seat to the driver, and a filter that names a window selects
+none. An outcome, a setting or a reason a later schema adds reads as `unknown`, a failure to the tool. The
+event and its kind are values `Event` and `EventKind` had no fallback for, so 0.36 is a break
+(`BREAKING`): an app speaking it refuses an older client. A subscription receives the outcomes
+reported after it was made, so the tool subscribes before it publishes a build. For every
+outcome `flui run` prints the tier the outcome names, the tool's reason (the first changed file
+and, for a restart, the item whose shape changed), the time from the save to the outcome, and the
+outcome's details: a failure with its reason and the process restart that follows it. A build the
+next one replaced before the process loaded it is reported as applied with the next. A build with
+no outcome within the tool's deadline is handled as a failed restart: the tool applies a process
+restart and says so. When a mechanism knows of code an edit replaced that keeps running, its record
+says how the report names it.
 
 §6. **The tiers hold on every host that drives `DevReloadHook`.** Where no mechanism loads new
 code, the tool applies a process restart, or the page reload that stands for it on the web, and
@@ -327,7 +388,7 @@ says so. Which hosts have a mechanism is the mechanism's record and
   restart, and each of its Restart-tier edits costs a process restart.
 - Bad, because a thread the earlier application spawned outlives a restart, where Flutter's
   restart ends the isolates the program spawned.
-- Bad, because nothing restarts in the process until a mechanism implements `run_entry`.
+- Bad, because a restart in the process needs a mechanism that implements `run_entry`.
 
 ### Confirmation
 
@@ -341,17 +402,19 @@ scripted hook from the testing kit. They replace ADR-0311's
 | §2 placement by shape | `flui-cli` table test `an_edit_is_placed_by_its_shape`: a body edit, a field added, a field's type changed, a doc comment, a `const fn` body, an `async fn` body, an `async` block in a body, an item declared inside a body, an item macro, a body macro with and without an item keyword, a file the build read and the tool does not parse, a manifest, the lock file, a build script, a crate that is not reloadable, the author's two requests, and sources that do not build |
 | §2 versions | `flui-cli`: `a_restart_tier_build_gets_a_new_layout_and_a_reassemble_keeps_it`, `a_process_restart_build_is_staged_only_for_the_next_process` |
 | §2 the worker path restarts the process on a changed worker shape | `flui-cli`: `a_changed_worker_shape_restarts_the_process` |
-| §2 the old process runs until the build succeeds, from staged copies | `flui-cli`: `a_failed_build_leaves_the_running_process`, `a_process_runs_from_staged_copies`; the nightly Windows `flui-cli` scenarios run a process restart |
+| §2 the old process runs until the build succeeds, from staged copies | `flui-cli`: `a_restart_replaces_the_running_build_only_with_one_that_succeeded`, `an_agent_reloads_the_app_through_the_run_that_started_it` (a restart whose build failed leaves the app running), `a_process_runs_from_staged_copies` and `a_run_never_removes_the_copies_of_another_run` |
 | §3 the tier is derived per UI runtime | `flui-app`: `a_window_that_draws_late_reassembles_to_the_latest_revision`, `a_changed_layout_restarts_and_a_later_body_edit_reassembles`, `two_versions_before_a_boundary_apply_once`, `a_version_reported_twice_changes_nothing`, `a_restart_tier_save_then_a_body_save_restart_once` |
 | §3 where the loop polls | `flui-app`: `an_idle_loop_restarts_on_the_wake_that_reported_the_version`, `a_loop_without_a_ui_runtime_polls_on_the_wake` |
 | §3 the outcome | `flui-app`: `each_reassembled_runtime_and_each_restart_is_reported_once`, `a_panicking_applied_retires_the_hook` |
 | §3 `ReloadEvent` is exhaustive | the compiler: a host that does not map `Loaded` does not compile |
-| §4 step 1 | `flui-app`: `a_restart_disposes_every_state_before_the_entry_runs`, `a_panicking_dispose_does_not_stop_a_restart`, `a_restart_closes_the_windows_the_application_opened_without_asking`, `a_restart_drops_the_earlier_scope`, `an_app_handle_of_the_earlier_application_is_refused` |
-| §4 step 2 | `flui-app`: `a_panicking_entry_fails_the_restart_and_is_not_tried_again`, `an_entry_without_an_application_fails_the_restart`, `a_failed_restart_leaves_nothing_in_the_hand_over` |
-| §4 step 3 | `flui-app`: `a_restart_composes_the_later_applications_capabilities`, `a_restart_keeps_the_window_and_registers_the_fonts_again`, `a_failed_composition_retires_what_it_built`, `a_panic_in_the_new_roots_mount_is_still_a_restart`, `an_answer_to_a_retired_runtime_is_refused` |
-| §4 step 4 | `flui-app`: `a_resident_application_is_asked_to_exit_by_its_new_policy` |
+| §4 step 1 | `flui-app`: `a_restart_disposes_every_state_before_the_entry_runs`, `a_panicking_dispose_does_not_stop_a_restart`, `a_restart_closes_the_windows_the_application_opened_without_asking`, `a_restart_drops_the_earlier_scope`, `a_restart_cancels_and_joins_the_earlier_applications_tasks`, `an_app_handle_of_the_earlier_application_is_refused`, `a_face_only_the_earlier_application_registered_is_gone`; in `crates/flui-app/src/app/lifecycle.rs`, `shutdown_ends_the_applications_tasks_and_workers`, `a_queued_job_is_not_waited_for_and_never_starts`, `a_job_that_ignores_cancellation_is_reported_at_the_deadline` and `a_dropped_workers_state_goes_before_its_hold`; in `crates/flui-app/src/app/runtime.rs`, `a_renewed_collection_keeps_the_hosts_faces_and_drops_the_registered`, `a_collection_renewed_before_the_feed_lands_is_fed`, `nothing_is_renewed_before_the_services_resolve`, `a_served_order_follows_the_owners_last_tag` and `a_renewed_order_follows_a_locale_whose_install_panicked`; in `crates/flui-painting/tests/font_registration.rs`, `a_collection_from_the_cache_holds_the_hosts_faces_alone` and `a_collection_from_a_waiting_cache_is_the_one_fed`, and `a_collection_from_the_cache_holds_the_hosts_answer` and `a_source_that_panics_is_skipped_and_the_collection_stays_usable` in `crates/flui-painting/src/text_layout/context.rs` |
+| §4 step 2 | `flui-app`: `a_panicking_entry_fails_the_restart_and_is_not_tried_again`, `an_entry_without_an_application_fails_the_restart`, `a_failed_restart_leaves_nothing_in_the_hand_over`, `a_second_run_in_one_entry_is_refused_and_the_first_is_composed` |
+| §4 step 3 | `flui-app`: `a_restart_composes_the_later_applications_capabilities`, `a_restart_keeps_the_window_and_registers_the_fonts_again`, `a_failed_composition_retires_what_it_built`, `a_panic_in_the_new_roots_mount_is_still_a_restart` |
+| §4 step 4 | `flui-app`: `a_resident_application_is_asked_to_exit_by_its_new_policy`, `a_failed_install_into_the_kept_window_fails_the_restart`; `a_kept_install_that_commits_later_settles_when_it_does` in `crates/flui-app/src/app/runner/main_window.rs` |
+| §4 what stays the loop's | `flui-app`: `opened_files_after_a_restart_reach_the_later_application`, `a_restart_reports_the_executors_it_did_not_apply`; a retired `UiRuntimeId` is not issued again because it is a generational key (ADR-0313) |
 | §4 `ReloadTier` and `HotReloadTier` are gone | the compiler |
-| §5 the report | `flui-cli`: `the_report_names_the_tier_the_reason_and_the_outcome`, `a_failed_restart_restarts_the_process`, `a_build_without_an_outcome_restarts_the_process`, `a_replaced_build_is_reported_with_the_next` |
+| §5 the report | `flui-cli`: `a_reload_is_reported_by_its_placement_or_its_cause`, `a_failed_restart_restarts_the_process`, `a_build_without_an_outcome_restarts_the_process`, `a_replaced_build_is_reported_with_the_next` |
+| §5 the `reload` event | `flui-protocol`: the schema golden `protocol-0.36.json` and `a_reload_event_names_its_version_and_outcome_and_reads_a_newer_outcome`; `flui-runtime`: `a_reload_reaches_each_subscription_that_selects_it_after_it_subscribed`, `a_reload_subscriber_that_falls_behind_reads_a_gap_then_the_latest`, `a_hook_panicking_in_code_reloaded_is_dropped_alone`; `flui-app`: `each_outcome_reaches_the_loops_dev_agents_as_the_hook_has_it`, `a_reload_reaches_its_subscriber_and_no_other` |
 | §6 no mechanism | `flui-cli`: `a_target_without_a_mechanism_restarts_the_process` |
 
 What a restart keeps on a real surface (the window does not close, the pipelines are not built

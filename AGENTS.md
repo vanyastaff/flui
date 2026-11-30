@@ -94,12 +94,12 @@ and edits its row.
 | A new identity | `IdMint<I>` and `IdExhausted` (`flui_foundation::sequence`), its `AtomicIdMint` where two threads mint one id domain, or a generational key whose slot generations `GenSlots` carries (ADR-0313) | `wrapping_add`, a `pub` integer field, an ID derived from an OS handle or pointer |
 | A state's signals and capability handles | created in `StatefulView::create_state(&self, ctx)`, so the state is born bound | an `Option` field that `init_state` fills with `Some(ctx.…)` |
 | An element holds the view it was built from | the shared `Rc<V>` that `View::create_element(self: Rc<Self>)` receives; a `BoxedView` hands its `Rc` on, so an element never copies its view (ADR-0245) | a clone of the view kept beside the parent's `BoxedView`, a `Weak` back to the source to compare identity |
-| An application's test or a scenario that runs on every target | `flui_testing::tester::Tester` (`flui::testing`) with `find` locators, acting through the window's agent | coordinates computed by hand, a `PointerScript` aimed at a node's bounds, root scopes (`MediaQuery`, `GestureArenaScope`, `FocusTreeRoot`) wrapped by the test |
+| An application's test or a scenario that runs on every target | `flui_testing::scenario::Tester` (`flui::testing::scenario`) with its `find` and `matcher`s, acting through the window's agent (ADR-0400) | `flui_testing::tester::Tester` and its `Locator`-returning `find` (deprecated); coordinates computed by hand, a `PointerScript` aimed at a node's bounds, root scopes (`MediaQuery`, `GestureArenaScope`, `FocusTreeRoot`) wrapped by the test |
 | A widget navigates, opens a dialog or pops its page | `Router::<R>::of(ctx)` and `PageHandle::of(ctx)` resolved in `build`, the handle moved into the callback; a dialog or menu is a `PopupRoute` pushed with `PageHandle::push_popup` (ADR-0330) | a navigator handle: `Navigator`, `NavigatorHandle` and `WidgetsApp::navigator` left the public API (ADR-0330 §4), and inside `flui-widgets` only the navigator, the Router and the menus' popup placement reach `NavigatorHandle` |
 | Read or write a local endpoint's pipe or socket without blocking | `flui_protocol::endpoint::PolledStream` | a hand-written empty-write probe, write chunk or `Ok(0)` mapping for a Windows named pipe; `set_recv_timeout` on a pipe, which has none |
-| A test that drives an application's frames | `flui_testing::tester::Tester`, whose frames are `UiRuntime::pump` on a manual clock; a host case `Tester` cannot reach yet uses `flui_testing::host::HeadlessHost`, which ADR-0400 makes private ([gaps](docs/gaps.md#accepted-adr-sections-not-built-yet)); presentations at independent cadences are separate hosts | a frame loop over raw owners (ADR-0083 §4 deleted `HeadlessBinding` and its `pump_frame`); `lay_out` and `LaidOut` for a new test (ADR-0400) |
-| A test or bench counts what it asks of the heap, or a perf scenario holds its costs | `flui_foundation::testing::heap::CountingAllocator` as the target's `#[global_allocator]` and `HeapCounts` (`flui_testing::heap` re-exports both); a scenario's counts are held in its file by `flui_testing::perf::Baselines` (ADR-0396) | a `GlobalAlloc` of the test's own, a thread-local counter beside it, a hand-written comparison of a scenario's counts |
-| The platform whose conventions a widget follows (chords, handles, menus, transitions) | `flui_view::environment::PlatformConvention::of`, installed by the runtime above every root; a test names its platform with `HeadlessWindow::with_platform` or a `PlatformConvention` wrapper (ADR-0028) | `TargetPlatform::current()` outside the app runner, a theme's platform field, a `Default` that reads the build host |
+| A test that drives an application's frames | `flui_testing::scenario::Tester` over `Headless`, whose frames are `UiRuntime::pump` on a manual clock; a host case `Tester` cannot reach yet uses `flui_testing::host::HeadlessHost`, which ADR-0400 makes private ([gaps](docs/gaps.md#accepted-adr-sections-not-built-yet)); presentations at independent cadences are separate hosts; a render object is read by its type through `Tester::frame` (`Frame::only`, `render_all`, `geometry`, `read`), and a view laid out under other constraints than the window's is written inside `flui_testing::fixture::Constrain` | a frame loop over raw owners (ADR-0083 §4 deleted `HeadlessBinding` and its `pump_frame`); `lay_out` and `LaidOut` for a new test, and `LaidOut::find_by_render_type` with its `try_` and `find_all_` forms, deprecated (ADR-0400) |
+| A test or bench counts what it asks of the heap, or a perf scenario holds its costs | `flui_foundation::testing::heap::CountingAllocator` as the target's `#[global_allocator]` and `HeapCounts` (`flui_testing::heap` re-exports both); a scenario's counts are held in its file by `flui_testing::perf::Baselines` (ADR-0396); a frame's work is `Frame::report` after `Tester::pump`, and `Tester::measure` measures the steps it runs | a `GlobalAlloc` of the test's own, a thread-local counter beside it, a hand-written comparison of a scenario's counts; `LaidOut::pump_report`, deprecated |
+| The platform whose conventions a widget follows (chords, handles, menus, transitions) | `flui_view::environment::PlatformConvention::of`, installed by the runtime above every root; a test names its platform with `WindowSpec::platform` (`HeadlessWindow::with_platform` for a host case) or a `PlatformConvention` wrapper (ADR-0028) | `TargetPlatform::current()` outside the app runner, a theme's platform field, a `Default` that reads the build host |
 | A platform's status, a version floor, an open gap | `crates/flui-native/platform-parity.toml` (rendered into `docs/platform-parity.md`), `platform-support.toml`, `docs/gaps.md` | a status line in an ADR, a spec or an `ARCHITECTURE.md`; a hand edit of `docs/platform-parity.md` |
 | A custom painter draws text | `CustomPainter::paint(&self, ctx: &mut CustomPaintContext)` with `ctx.text()` and a `TextPainter` (the Flutter counterpart is `paint(Canvas, Size)` with a `TextPainter`; FLUI lends the text context per phase) | a `TextContextHandle` or font collection held by the painter; shaping outside the loan |
 | An application shows text, a span tree included | `Text::new` or `Text::rich`, which read the ambient `DefaultTextStyle`, the `MediaQuery` sizing and bold text, a `SelectionArea` and `on_link`, and build a `RichText` (Flutter 3.50.1's `Text`/`RichText` split) | a `RichText` built by an application: it reads only `Directionality`, lays out at the authored sizes and neither selects nor opens links; `RichText::on_link`, removed |
@@ -263,6 +263,11 @@ and the readers of "Before a merge" look for a change that breaks one:
   description type's builder method has the bare name, never `with_` (ADR-0325).
 - A production `expect` or `panic!` names its invariant (`BUG: `) or its `try_` twin
   ([`docs/PANIC-POLICY.md`](docs/PANIC-POLICY.md)).
+- In `flui-view`'s `element/`, a helper whose body names nothing of the view but its `TypeId`
+  takes `CoreState` and the `TypeId`, not `&ElementCore<V, A>`, and a body that runs only after a
+  hook panicked is `#[inline(never)]` and `#[cold]` behind `FirstPanic::is_held`: a generic one
+  is compiled again for every view type, and the `size` job's `counter_element_bytes` sees it
+  only past 2% (ADR-0405).
 
 ## ADR Policy
 
@@ -291,7 +296,9 @@ recordings of native traces. Every concrete `RenderBox`/`RenderSliver` has a
 crate's integration tests are modules of one `tests/main.rs`. Tests are cited by name in docs
 and ADRs: `rg` before renaming one. A test reaches its assertion on every path
 (`let … else { return }` passes when the thing under test is missing), and a body stubbed so
-that it compiles leaves the task open.
+that it compiles leaves the task open. The regression test of a fix is a test of the crate that
+owns the fixed line and reaches it with no layer above it mounted; where no test pinned what the
+application saw, a scenario of the widget is added beside it, not instead (ADR-0406 §6).
 
 ## Before each push
 
@@ -374,8 +381,10 @@ change read it to break it, all at once, and a judge decides what the author mus
 - **A finding is a failure scenario**, in the form [`REVIEW.md`](REVIEW.md) asks for: the state,
   the operation, the wrong result, the `file:line`. A reader that finds none names the scenarios
   it tried.
-- **A judge merges and verifies.** One more fresh context, on the strongest model the account
-  can start, merges the findings that share a cause, opens each cited line and follows its
+- **A judge merges and verifies.** One more fresh context, on the model of the change's tier (the
+  workflow's `tier`: `sonnet` for tests, documents and mechanical changes, `opus` for ordinary
+  code, `fable` for public API, an ADR, unsafe code, concurrency or architecture; no reader runs
+  above it either), merges the findings that share a cause, opens each cited line and follows its
   scenario, rejects only what a line or a test rules out, and ranks the rest by
   [`REVIEW.md`](REVIEW.md). In Claude Code the workflow `review-before-merge`
   ([`.claude/workflows/`](.claude/workflows/review-before-merge.js)) runs the readers and the

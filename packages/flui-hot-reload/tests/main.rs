@@ -26,3 +26,7 @@ mod worker_init;
 #[cfg(feature = "host-hook")]
 #[path = "worker_hook.rs"]
 mod worker_hook;
+
+#[cfg(feature = "host-hook")]
+#[path = "image_hook.rs"]
+mod image_hook;

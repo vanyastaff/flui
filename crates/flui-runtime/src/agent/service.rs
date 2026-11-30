@@ -5,11 +5,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
+use flui_protocol::events::{Event, ReloadEvent};
 use flui_protocol::session::AppDescription;
 use flui_view::dev_agent::AgentWindow;
 use parking_lot::Mutex;
 use web_time::Instant;
 
+use super::process_events::ProcessEvents;
 use super::registry::{self, Registry};
 use super::session::Session;
 
@@ -130,6 +132,8 @@ pub(super) enum Taken {
 /// What the conversations of one service share.
 pub(super) struct Shared {
     pub(super) registry: Registry,
+    /// The application's events, which no window streams.
+    pub(super) process_events: ProcessEvents,
     pub(super) token: String,
     pub(super) limits: Limits,
     pub(super) app: AppDescription,
@@ -213,6 +217,7 @@ impl Service {
         Self {
             shared: Arc::new(Shared {
                 registry: Registry::default(),
+                process_events: ProcessEvents::default(),
                 token,
                 limits,
                 app,
@@ -233,6 +238,17 @@ impl Service {
             return;
         }
         registry::wake_all(self.shared.registry.insert(window));
+    }
+
+    /// Stream `event`, what the application's process did with a version of the code
+    /// (ADR-0393 §5), to every subscription that selects `reload` and was made before now, and
+    /// wake the conversations. It names no window. A stopped service lets it go.
+    pub fn code_reloaded(&self, event: ReloadEvent) {
+        if self.shared.is_stopped() {
+            return;
+        }
+        self.shared.process_events.push(Event::Reload(event));
+        registry::wake_all(self.shared.registry.watchers());
     }
 
     /// A conversation for a connection the transport accepted at `now`: its hello is due

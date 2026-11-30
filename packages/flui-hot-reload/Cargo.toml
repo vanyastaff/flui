@@ -37,6 +37,13 @@ parking_lot = { workspace = true, optional = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 
+# `BuildManifest`, the sidecar `flui run` writes beside a worker (ADR-0393 §2), and its
+# JSON form. The `manifest` module is not built on wasm32, where no worker library is
+# loaded from a file.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+
 [target.'cfg(target_os = "android")'.dependencies]
 android_log-sys = "0.3"
 
@@ -47,6 +54,9 @@ libc = "0.2"
 windows = { workspace = true, features = ["Win32_Foundation", "Win32_System_LibraryLoader"] }
 
 [dev-dependencies]
+# `tests/image_hook.rs` states addresses inside the images it maps (`CodeAddress::new`).
+flui-view = { workspace = true, features = ["testing"] }
+tempfile = { workspace = true }
 # `tests/plugin_pipeline_text.rs` reads which text context a plugin's layout
 # was lent (`flui_painting::testing::text_context_lends`, through
 # `TextContextHandle::with`).

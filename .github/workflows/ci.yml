@@ -575,11 +575,15 @@ jobs:
     # named rather than left to whichever member enables one through feature
     # unification, and `flui/native` (off by default, Evolving) runs the
     # facade's `surface` module and the `native` fixtures of its compile-fail
-    # suite (ADR-0254 §8). The facade with no feature is linted by
+    # suite (ADR-0254 §8), and `flui/serde` the acceptance application's perf
+    # scenarios (`tests/perf.rs`), whose session document encodes a `Revision`,
+    # and with it the serde feature, and serde tests, of every crate the facade
+    # forwards it to.
+    # The facade with no feature is linted by
     # `feature-matrix`, and the doctests run it without `native`.
     env:
       CARGO_PROFILE_DEV_OPT_LEVEL: 0
-      TEST_FEATURES: flui/material,flui/cupertino,flui/native
+      TEST_FEATURES: flui/material,flui/cupertino,flui/native,flui/serde
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -731,7 +735,7 @@ jobs:
           set -euo pipefail
           counts() { grep -v '^#' "$1" | sed '/^$/d'; }
           failed=0
-          for file in crates/*/perf/baseline/*.toml packages/*/perf/baseline/*.toml; do
+          for file in perf/baseline/*.toml crates/*/perf/baseline/*.toml packages/*/perf/baseline/*.toml; do
             record="$RECORDS/$(basename "$file")"
             if [ ! -f "$record" ]; then
               echo "::error::no scenario reached its baseline hold for $file in this run: it stopped running, failed before holding, or the mode variable is unset"
@@ -946,7 +950,7 @@ jobs:
       - name: cargo nextest run (group nested-cargo)
         run: >-
           cargo nextest run -p flui -p flui-cli --locked --no-fail-fast
-          --lib --bins --tests --features flui/material,flui/cupertino,flui/native
+          --lib --bins --tests --features flui/material,flui/cupertino,flui/native,flui/serde
           -E 'group(nested-cargo)'
 
   # The compile-fail suites, on main. Locally a changed crate's
@@ -980,8 +984,8 @@ jobs:
             targets: --test compile_fail --test painting_it
             binaries: binary_id(flui-interaction::compile_fail) | binary_id(flui-platform::compile_fail) | binary_id(flui-engine::compile_fail) | binary_id(flui-painting::painting_it)
           - shard: view
-            targets: --test compile_fail --test compiler_guards --test view_it
-            binaries: binary_id(flui-rendering::compile_fail) | binary_id(flui-runtime::compiler_guards) | binary_id(flui-view::view_it)
+            targets: --test compile_fail --test compiler_guards --test view_it --test scenario_ui
+            binaries: binary_id(flui-rendering::compile_fail) | binary_id(flui-runtime::compiler_guards) | binary_id(flui-view::view_it) | binary_id(flui-testing::scenario_ui)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1091,18 +1095,15 @@ jobs:
       - name: cargo nextest run (flui-widgets images only, Image tests)
         run: cargo nextest run -p flui-widgets --locked --no-fail-fast --features images --test image
 
-      # Painting's optional serde admission rules need execution: neither the
-      # default test scope nor the image feature runs enable this feature.
-      - name: cargo nextest run (flui-painting serde value contract)
-        run: cargo nextest run -p flui-painting --locked --no-fail-fast --features serde --test painting_it -E 'test(=value_contract)'
-
       # flui-testing's `dhat` feature forwards its counting allocator to DHAT's and resolves a
       # profile's stacks; `heap_sites` is the target that installs both, built only with it.
       - name: cargo nextest run (flui-testing dhat heap sites)
         run: cargo nextest run -p flui-testing --locked --no-fail-fast --features dhat --test heap_sites
 
       # The facade's non-default catalogs need no run here:
-      # the `test` job's TEST_FEATURES turns `flui/material,flui/cupertino` on.
+      # the `test` job's TEST_FEATURES turns `flui/material,flui/cupertino` on, and
+      # `flui/serde` the serde features of the crates it reaches (painting's value
+      # contract among them).
 
       # A snapshot assertion in these suites fails with a `.snap.new` beside
       # it; upload them as `test` does, or the diff is only a log tail.
@@ -1224,7 +1225,7 @@ jobs:
         id: instructions
         run: >-
           cargo nextest run --locked --release --no-fail-fast --workspace --exclude flui-native
-          --features flui/material,flui/cupertino,flui/native --test perf
+          --features flui/material,flui/cupertino,flui/native,flui/serde --test perf
         env:
           FLUI_PERF_BASELINE: check
 
@@ -1234,8 +1235,8 @@ jobs:
           set -euo pipefail
           FLUI_PERF_BASELINE=bless cargo nextest run --locked --release --no-fail-fast \
             --workspace --exclude flui-native \
-            --features flui/material,flui/cupertino,flui/native --test perf
-          git diff -- 'crates/*/perf/baseline/*.toml' 'packages/*/perf/baseline/*.toml'
+            --features flui/material,flui/cupertino,flui/native,flui/serde --test perf
+          git diff -- 'perf/baseline/*.toml' 'crates/*/perf/baseline/*.toml' 'packages/*/perf/baseline/*.toml'
           echo "::error::the instructions above moved; a change that was meant takes the files of the perf-instructions artifact"
 
       - name: Upload the blessed baseline files
@@ -1244,6 +1245,7 @@ jobs:
         with:
           name: perf-instructions
           path: |
+            perf/baseline/*.toml
             crates/*/perf/baseline/*.toml
             packages/*/perf/baseline/*.toml
           if-no-files-found: error
@@ -1305,12 +1307,14 @@ jobs:
             # no registry version, so the builds below can be --locked.
             (cd "$projects/$1" && cargo update --workspace --offline --quiet)
           }
-          # size_of <project> <binary> [<target>]: the bytes of the binary
-          # Cargo reports for this build (a wasm32 module is the `.wasm` among
-          # its files), never a path guessed under the target directory. The
-          # build is the one `flui build --release` makes: with the facade's
-          # release ceiling (ADR-0398 §2).
-          size_of() {
+          # artifact_of <project> <binary> [<target>]: the binary Cargo
+          # reports for this build (a wasm32 module is the `.wasm` among its
+          # files), never a path guessed under the target directory. The
+          # build is the one `flui build --release` makes, with the facade's
+          # release ceiling (ADR-0398 §2), except the rewrites of the build
+          # machine's source paths it adds (flui-cli's `build::source_paths`),
+          # which make its binary about 70 KB (0.35%) smaller than the one measured.
+          artifact_of() {
             local artifact
             artifact=$(cd "$projects/$1" \
               && cargo build --locked --release --package "$2" --bin "$2" \
@@ -1325,7 +1329,25 @@ jobs:
               echo "::error::the build reported no executable for $2" >&2
               return 1
             fi
+            echo "$artifact"
+          }
+          size_of() {  # size_of <project> <binary> [<target>]: its bytes
+            local artifact
+            artifact=$(artifact_of "$@")
             stat -c %s "$artifact"
+          }
+          # element_bytes <project> <binary>: the machine code whose symbol
+          # names `flui_view::element::`: the element's methods, compiled once
+          # per view type, and the helpers compiled once (ADR-0405), so a helper
+          # that names `V` again counts once per view type whether or not it is
+          # inlined. The same build linked again unstripped: the strip setting
+          # changes the link alone, so only the final fat-LTO link runs again.
+          element_bytes() {
+            local artifact
+            artifact=$(CARGO_PROFILE_RELEASE_STRIP=none artifact_of "$@")
+            nm --defined-only --demangle --print-size --radix=d "$artifact" \
+              | awk '$3 ~ /^[tT]$/ && index($0, "flui_view::element::") \
+                  { sum += $2 } END { print sum + 0 }'
           }
           create perf-counter
           create perf-reload --hot-reload
@@ -1334,6 +1356,7 @@ jobs:
           bytes[counter_release_bytes]=$(size_of perf-counter perf-counter)
           bytes[counter_wasm_bytes]=$(size_of perf-counter perf-counter wasm32-unknown-unknown)
           bytes[hot_reload_host_release_bytes]=$(size_of perf-reload perf-reload-host)
+          bytes[counter_element_bytes]=$(element_bytes perf-counter perf-counter)
           failed=0
           {
             echo "### Release sizes"
@@ -1341,7 +1364,8 @@ jobs:
             echo "| counter | perf/size.toml | this commit |"
             echo "|---|---:|---:|"
           } >> "$GITHUB_STEP_SUMMARY"
-          for counter in counter_release_bytes counter_wasm_bytes hot_reload_host_release_bytes; do
+          for counter in counter_release_bytes counter_wasm_bytes hot_reload_host_release_bytes \
+            counter_element_bytes; do
             current=${bytes[$counter]}
             base=$(sed -n "s/^$counter = \([0-9][0-9]*\)$/\1/p" perf/size.toml)
             echo "$counter = $current  (perf/size.toml: ${base:-none})"

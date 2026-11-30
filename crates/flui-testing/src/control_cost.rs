@@ -2,12 +2,20 @@
 //!
 //! A scenario mounts [`MOUNT_ROWS`] controls, each over a `Text` (or, for a
 //! control that holds no child, alone in place of an empty box), in one
-//! eager column on a headless host with semantics off, pumps the first
-//! frame, and records what each control adds to the row it stands for: its
-//! elements and render nodes, and what its mount asked of the heap and left
-//! live. The heap figures need the target to install
+//! eager column, and records what each control adds to the row it stands
+//! for: its elements and render objects, and what its mount asked of the heap
+//! and left live. The heap figures need the target to install
 //! [`CountingAllocator`](crate::heap::CountingAllocator) (see
 //! [`crate::heap`]); without it they read zero.
+//!
+//! The elements and render objects are read from the first frame of a
+//! [`Tester`] with no agent attached ([`Tester::mount_unobserved`]), through
+//! [`Frame::element_count`](crate::frame::Frame::element_count) and
+//! [`Frame::render_object_count`](crate::frame::Frame::render_object_count).
+//! The heap is counted on a second mount of the same column, on a
+//! [`HeadlessHost`] with semantics off and nothing of the tester's: the bare
+//! row's own figures ([`ControlCost::bare`]) are the whole mount's divided by
+//! the rows, so the tester's journal and frame reports would add to them.
 //!
 //! The scenarios of `flui-widgets`' `perf` target (`raw_button_over_text`)
 //! and of the catalogs' `perf` targets measure through
@@ -16,13 +24,12 @@
 
 use std::time::Duration;
 
-use flui_foundation::geometry::Size;
-use flui_rendering::constraints::BoxConstraints;
 use flui_view::prelude::*;
 use flui_widgets::{Column, SingleChildScrollView, SizedBox, Text};
 
 use crate::heap::HeapCounts;
 use crate::host::{HeadlessHost, HeadlessWindow};
+use crate::scenario::{TestWindow, Tester, WindowSpec};
 
 /// The rows a scenario mounts: enough that the app around them is noise in
 /// a per-row figure.
@@ -30,15 +37,16 @@ pub const MOUNT_ROWS: usize = 1_000;
 
 /// One 60 Hz frame of virtual time.
 const FRAME: Duration = Duration::from_nanos(16_666_667);
-const WIDTH: f64 = 800.0;
-const HEIGHT: f64 = 600.0;
+/// The window both mounts open, in logical pixels.
+const WIDTH: u32 = 800;
+const HEIGHT: u32 = 600;
 
 /// What [`MOUNT_ROWS`] rows of one kind cost to mount.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct MountCost {
     /// Elements of the mounted tree.
     elements: usize,
-    /// Render nodes of the mounted tree.
+    /// Render objects of the mounted tree.
     render_nodes: usize,
     /// What the mount and its first frame asked of the heap, and what of it
     /// stays live after the frame.
@@ -64,19 +72,25 @@ impl StatelessView for Rows {
     }
 }
 
-/// Counts what a column of [`MOUNT_ROWS`] rows made by `row` holds under
-/// `scope`, then mounts it on a headless host with semantics off, pumps its
-/// first frame, and measures what that allocated and what stays live.
+/// Mounts a column of [`MOUNT_ROWS`] rows made by `row` under `scope` twice,
+/// in a window of `WIDTH` by `HEIGHT`: on a tester with no agent attached,
+/// whose first frame's elements and render objects it counts, and which then
+/// ends with its checks, so a row that leaves work running fails the
+/// scenario; then on a bare host with semantics off, whose mount and first
+/// frame it measures: what they allocated and what of it stays live.
 fn mount_cost(row: fn(usize) -> BoxedView, scope: fn(BoxedView) -> BoxedView) -> MountCost {
     let (elements, render_nodes) = {
-        let mut laid = crate::widgets::lay_out(
+        let mut tester = Tester::mount_unobserved(
             Rows { row, scope },
-            BoxConstraints::tight(Size::new(WIDTH, HEIGHT)),
+            TestWindow::new(WindowSpec::new(WIDTH, HEIGHT)),
         );
-        (laid.element_node_count(), laid.render_node_count())
+        let frame = tester.frame();
+        let counts = (frame.element_count(), frame.render_object_count());
+        tester.finish();
+        counts
     };
     let before = HeapCounts::now();
-    let mut host = HeadlessHost::new(HeadlessWindow::new(WIDTH as u32, HEIGHT as u32));
+    let mut host = HeadlessHost::new(HeadlessWindow::new(WIDTH, HEIGHT));
     host.attach(&Rows { row, scope })
         .expect("BUG: a fresh host takes a root");
     let _ = host.pump(FRAME);

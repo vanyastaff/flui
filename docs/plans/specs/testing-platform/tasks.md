@@ -1,6 +1,6 @@
 # testing-platform: задачи
 
-- **Статус:** утверждено владельцем 2026-11-24. Сделано: ADR-0400, эта спека, TP1, TP2. Следующая: TP3.
+- **Статус:** утверждено владельцем 2026-11-24. Сделано: ADR-0400, эта спека, TP1, TP2, TP5 (поверх #3252, PR ещё не открыт); TP3 — ядро (на `main`, #3189), шаблоны `flui-cli` и часть перехода (`facade_smoke`, `dialogs`, `self_rescheduling_local_post_frame`, книга, `agent_workflow` без чтений дерева рендера, раунды плато `perf.rs` у `flui-widgets` и `flui-material`); TP4 — первый срез (`Frame` и типизированные чтения, `Gesture` и `perform`, `Headless<Unobserved>` и `measure`, понижение плана в строки `HostInput` и `perform` у `Unobserved`, `WindowSpec` и `fixture::Constrain`, `scenarios!` с `each`, `Tester::replace_root`, `Tester::platform`, уровень заголовка, `selected` у узла любой роли и действие `show_context_menu` у `Node` (протокол 0.37), пометка устаревшими четырёх методов `LaidOut`, у которых замена построена; на них перешли модуль `render_tree` в `agent_workflow` и фикстура `facade_extensions`, кроме одного теста, число элементов и объектов рендера окна у `Frame`, на котором `control_cost` считает их вместо `lay_out`) и пилот на `flui-cupertino` (60 из 60 тестов и цель `perf`; E1 — 1,02×; E2, E3 и E7 сняты). Следующая: остаток TP4 (пометка остальных старых форм по мере постройки их замены; кучу `control_cost` мерит на голом `HeadlessHost`, а перенос на тестер поднимает `text_bytes` у `raw_button_over_text` и ждёт решения владельца), затем остаток перехода TP3 (`acceptance_app/testing.rs`, `tests/tester.rs`).
 - **Дизайн:** [design.md](design.md); требования: [requirements.md](requirements.md); решение:
   [ADR-0400](../../../adr/ADR-0400-a-test-is-one-tester-over-a-connection-and-every-claim-has-one-instrument.md)
 - **База:** `main` @ `aa45aa8`. Числа сняты поиском по именам; перед правкой сверить.
@@ -21,14 +21,16 @@
   фрагмент `changelog.d/`. Принятый ADR, который предписывает убираемую форму (например,
   ADR-0083, ADR-0264, ADR-0272 про `HeadlessHost`), получает в том же PR пару `Supersedes` /
   `Superseded-by` на ту часть, которую PR меняет; его тело не переписывается.
-- Старые формы, которые TP4 помечает `#[deprecated(note = "use Tester …")]`: `lay_out` и все
-  `lay_out_*`, `LaidOut`, `Harness`, `harness::mount*`, `dispatch_pointer_*`, `PointerScript` и
-  его четыре построителя, `find_by_render_type` и его `try_`/`find_all_` формы, `A11yQuery`,
-  `ProbeRoot`, `StateCreations`, `ScriptedSink`, `HeadlessSink`, `pump_report`; `HeadlessHost`
-  как публичный тип с TP17; `Window`, `ElementLocator`, `Element`, `Expect`, `SoftExpect` драйвера
-  с TP18. Ещё не перенесённый модуль тестов несёт на строке `mod`, а где модуля нет (бенч,
-  модульный тест в `src/`) на самом элементе,
-  `#[expect(deprecated, reason = "ADR-0400: moves to Tester")]`.
+- Старые формы, которые уходят: `lay_out` и все `lay_out_*`, `LaidOut`, `Harness`,
+  `harness::mount*`, `dispatch_pointer_*`, `PointerScript` и его четыре построителя,
+  `find_by_render_type` и его `try_`/`find_all_` формы, `A11yQuery`, `ProbeRoot`,
+  `ScriptedSink`, `HeadlessSink`, `pump_report`; `HeadlessHost` как публичный
+  тип с TP17; `Window`, `ElementLocator`, `Element`, `Expect`, `SoftExpect` драйвера с TP18.
+  Форма получает `#[deprecated(note = "use …")]` в том PR, где на `main` есть её замена; до
+  этого её строка в `docs/gaps.md` называет, чего замене не хватает. Ещё не перенесённый модуль
+  тестов несёт на строке `mod`, а где модуля нет (бенч, модульный тест в `src/`) на самом
+  элементе, `#[expect(deprecated, reason = "ADR-0400: moves to Tester with its lay_out
+  harness")]` или причину, которая называет свою форму.
 - Прогресс считает использования, а не маркеры (маркер на модуле не видит новый вызов внутри):
   `rg -c '\b(lay_out\w*|LaidOut|harness::mount\w*|dispatch_pointer_\w+|PointerScript|(try_)?find(_all)?_by_render_type|A11yQuery|pump_report)\b' --glob '*.rs' crates packages src tests`,
   число только падает.
@@ -147,7 +149,7 @@
     `AgentSide`, когда кончается внешний ход (`runtime_only`, никогда `idle`). Ожидание, читающее
     устойчивость, таймаут любого ожидания и конец `Idle` отвечаются только из `answer_settled`.
     Предел 10 000 ходов считает каждое ожидание в рантайме; цикл хоста
-    `HeadlessHost::run_until_answered` останавливается на нём же и до TP3 не имеет вызывающего.
+    `HeadlessHost::run_until_answered` останавливается на нём же; его вызывает `Headless` (TP3).
   - Чья причина. Перерисовка, запланированный кадр, работа дерева и движение указателя названы
     окном, работу которого обслужит следующий кадр; скрытое окно, окно с полной очередью кадров и
     окно с потерянным устройством не названы ни в одной причине. Повтор упавшего кадра держит
@@ -231,24 +233,433 @@
   ADR-0400 про `Drop` (паника, ошибка через `?`, ожидаемая ошибка до утёкшего тикера, клавиша,
   нажатая в конце теста); аккорд после `Gesture`, оставившего клавишу нажатой, не шлёт второго
   нажатия; compile-fail на `tap(&Find<Many>)`.
+- **Состояние:** ядро на `main` (#3189), шаблоны `flui-cli` перешли там же. Построено:
+  `flui_testing::scenario` (`Tester<C: Connection>`, `Headless<Observed>` с `VirtualClock`,
+  `Find<One>`/`Find<Many>`, `matcher`, `TestError` и `Diagnosis`, отчёт и `TestReport`),
+  `flui::testing::scenario` в фасаде; `held_keys` удалён из старого `Tester`, его `press_keys`
+  идёт актом `element.press_keys`, а агент не нажимает и не отпускает клавишу, которую аренда
+  держала к началу акта. Старые `tester::{Tester, Expectation, TestError}` и функции `find`,
+  возвращающие `Locator`, помечены `#[deprecated]` (их пользователи перечислены в пункте
+  ADR-0400 в `docs/gaps.md`). Этим изменением перешли: `tests/facade_smoke.rs`,
+  `crates/flui-system/tests/dialogs.rs`,
+  `crates/flui-testing/tests/self_rescheduling_local_post_frame.rs` (простой кадров проверяется
+  через `connection_mut().advance(FRAME)`), все файлы `book/src/tutorial`,
+  `book/src/cookbook/testing.md` и `book/src/mapping.md`, а `tests/agent_workflow.rs` — всё,
+  кроме чтений дерева рендера (их перенёс первый срез TP4). Раунды плато `perf.rs` у
+  `flui-widgets` (`round_of_presses`) и `flui-material` (четыре раунда почтового приложения)
+  перешли на `scenario::Tester`: раунд, который кончается устоявшимся, кончается `finish` с
+  проверками конца (у флажка и переключателя почтового приложения появились подписи: аудит конца
+  отказывает элементу без имени), а три раунда с работой в полёте кончаются `finish_unchecked`
+  с причиной, так что тестер снимает корень с этой работой и затем закрывает окно; прежний
+  `Tester` ронял хост, не снимая корня. Остаётся на старом `Tester`: тест
+  `presentation_lifecycle_subscription_runs_through_the_facade` фикстуры
+  `tests/fixtures/facade_extensions.rs` и фикстура `tests/fixtures/acceptance_app/testing.rs` (им
+  нужны закрытие окна, перезапуск приложения, чтение дерева виджетов и ввод через метод ввода,
+  которых у `scenario` нет) и собственный набор старого `Tester`
+  `crates/flui-testing/tests/tester.rs` (уходит вместе с ним).
+  `rg '\.to_(exist|be_|have_)' --glob '!crates/flui-driver/**' crates packages src tests book`
+  даёт 41 строку вместо 95: из них 26 — старый `Tester` (`src/tester.rs`,
+  `tests/tester.rs`), остальное — другие методы с тем же префиксом (`to_be_bytes` и
+  подобные), которые поиск не отделяет; ноль наступит, когда уйдёт старый `Tester`.
+- **Доказательства:** модуль `tester_scenario` в `tests/main.rs` `flui-testing`:
+  `a_read_leaves_the_frame_number_unchanged`, `a_caught_panic_then_drop_skips_the_end_checks`,
+  `an_error_through_the_question_mark_then_drop_skips_the_end_checks`,
+  `an_expected_error_dropped_before_a_leaked_ticker_reports_the_ticker`,
+  `a_test_that_ends_holding_a_key_passes_its_end_checks`,
+  `a_chord_after_a_gesture_that_left_a_key_down_sends_no_second_press` (жест здесь — `Gesture`,
+  посланный `Tester::perform`); trybuild `scenario_ui` (`tap_on_many`). Каждый
+  падает с откатом своей строки; тест про клавишу в конце слушает окно глобальным обработчиком
+  клавиш, который переживает снятие корня, и падает, если конец не отпускает аренду или не
+  проигрывает поставленное ею отпускание.
 
 ### TP4. `Frame`, жесты, `Unobserved`, `measure`; пилот на `flui-cupertino`
 
 - **Что:** `Frame` и типизированные чтения, `Gesture`, `fixture::Constrain`, `WindowSpec`,
   `VirtualClock` с `pump`, `pump_for`, `settle` и `freeze_at`, `Headless<Unobserved>` с
-  `perform`; `flui_testing::perf::measure` по ADR-0396 §1 с окном `perf_measured` под прежним
-  именем, и `Tester::measure` над ней (пункт ADR-0396 в `docs/gaps.md` теряет эту часть);
+  `perform`; `Tester::measure` над `flui_testing::perf::measure` (ADR-0396 §1, уже на `main`, с
+  окном сбора `flui_perf_collected_window`);
   `input::plan` понижается в строки `HostInput`, которые воспроизводит таблица соответствия
   (ADR-0400 §2), одной функцией для них, инъекции и пути ОС;
-  `scenarios!` с `each`; старые формы из списка правил помечены устаревшими, пункт ADR-0400 в
-  `docs/gaps.md` называет их; весь `flui-cupertino` (11 файлов, 55 мест и его цель `perf`)
-  переходит.
+  `scenarios!` с `each`; `Tester::replace_root` и `Tester::platform` у `Headless`; старые формы с построенной заменой
+  помечены устаревшими, пункт ADR-0400 в `docs/gaps.md` называет их; тесты `flui-cupertino`
+  (11 файлов и его цель `perf`) переходят там, где у тестера есть нужное чтение, остальные
+  называют чтение, которого ждут.
 - **Опыт:** E1, E2, E3, E7.
 - **Проверка:** nextest `flui-cupertino`; счётчик использований из правил по
-  `packages/flui-cupertino` = 0, и `rg -w HeadlessHost --glob '*.rs' packages/flui-cupertino` = 0;
+  `packages/flui-cupertino` только убывает и равен числу мест, ждущих названного чтения (0, когда
+  все чтения построены), и `rg -w HeadlessHost --glob '*.rs' packages/flui-cupertino` = 0;
   `FLUI_PERF_BASELINE=check` по правилу E2; `measure_unobserved_matches_pump_report`;
   `freeze_at` на `ActivityIndicator` даёт снимок, повторяющийся байт в байт; compile-fail на
   `Frame` при обобщённом `C: Connection` и на `settle` у не-`VirtualClock`.
+- **Состояние:** сделаны первый срез и пилот на `flui-cupertino`; счётчик по крейту из
+  проверки — 0, его цель `perf` тоже: `control_cost`, через который она мерит, считает элементы
+  и объекты рендера на тестере. Построено: модуль
+  `flui_testing::frame` (`Tester::frame` у
+  `Tester<Headless<_>>`, `Frame` с чтениями всего кадра `only`, `render_all`, `layers`,
+  `element_count`, `render_object_count`,
+  `draw_list`, `report` и чтениями у элемента `geometry`, `read`, `draw_commands` у `Observed`;
+  `RenderGeometry`, `DrawList`, `LayerOutline`), `flui::testing::frame` в фасаде;
+  `scenario::gesture` (`Gesture`, `Pointer`, `Keys`, `GestureError`) и
+  `Tester::perform`/`try_perform` у обеих глубин `Headless`: у `Observed` через аренду агента, у
+  `Unobserved` строками `HostInput`, в которые план понижает
+  `flui_runtime::input_lowering::host_input`, той же функцией понижения, что у инъекции агента
+  (последовательность, которая кончается с
+  нажатым, отказана: аренды нет); `Headless<Unobserved>` (`Tester::mount_unobserved`) с `pump`,
+  `pump_for`, `frame`, `settle`, `freeze_at` и концом без аудита;
+  `Tester::measure`; запечатанная граница `scenario::Target`; `TestError::NoRenderObject` и
+  `RenderObjectCount`; один счёт кадра `HeadlessHost::pump_reported` у `pump_report` и тестера;
+  `scenario::WindowSpec` (размер, масштаб, платформа, безопасная зона; `default`, `phone` по
+  iPhone 15, `desktop` по MacBook Air M1; `try_safe_area`), который держит `TestWindow`
+  (`TestWindow::new(spec)`, `TestWindow::platform` удалён), одна сборка окна хоста из
+  `TestWindow` у обоих тестеров и `HeadlessWindow::with_scale_factor`, открывающий окно в его
+  масштабе; `fixture::Constrain` (`tight`, `loose`, `new`) и `flui::testing::fixture` в фасаде;
+  `scenarios!` (`flui::testing::scenarios!`, `macro_rules!` с путями `$crate`): `root:` — путь к
+  функции, которая строит корень, `window:` — выражение `WindowSpec`, список сценариев с
+  атрибутами; на каждый — `#[test]` `headless::<сценарий>` над `Tester::mount_in` и
+  `pub fn each<C: Connection>`; `scenario::Connection` переэкспортирует соединение протокола.
+  `Tester::replace_root` у `Tester<Headless<_>>` (как `WidgetTester.pumpWidget` Flutter
+  3.50.1): `Headless` монтирует вид теста под закрытым корнем-слотом без объекта рендера и узла
+  семантики, замена пишет слот, ставит перестройку этого корня и показывает следующий кадр (сразу
+  или когда наступит повтор пропущенного), который сохраняет `Frame::report`; вид того же типа и
+  ключа обновляется на месте с состоянием, другой заменяет дерево; конец отпускает вид слота до
+  чтения `DropLedger`.
+  `Tester::platform` у `Tester<Headless<_>>` (модуль `scenario::platform`; как
+  `tester.platformDispatcher` с его `*TestValue` и `tester.view` Flutter 3.50.1) даёт
+  `TestPlatform` с `set_system_preferences`, `set_motion` (`MotionOverride` приложения),
+  `set_window_focused` и `set_window_visible`: каждая запись — шаг журнала, идёт через собственный
+  вход `HeadlessHost` для этого сообщения и не запускает кадр; среда выполнения слышит её сразу
+  (слушатель жизненного цикла срабатывает внутри записи), а то, что она меняет в дереве, строит
+  следующий `pump`. Запись после конца падает, как любой шаг. Закрытия окна среди них нет: оно
+  выводит из работы среду выполнения тестера.
+  `Node` протокола 0.37 (`Tester::read`, `Tester::snapshot`) несёт `level`, уровень заголовка
+  с единицы, у узла роли `heading`, и `selected` у любого узла, семантика которого несёт
+  состояние выбора, какой бы ни была его роль (как `SemanticsFlag.isSelected` Flutter 3.50.1);
+  `ActionName::ShowContextMenu` (`show_context_menu`) агент в процессе перечисляет у узла с
+  действием AccessKit `ShowContextMenu` (его даёт долгое нажатие) и выполняет через
+  `semantics.act`. Нормализованная проекция оставляет выбор только у ролей, которые UI
+  Automation даёт как `SelectionItem`, и не пишет уровень, так что проекции процесса и ОС одного
+  состояния совпадают. Линия UI Automation читает `HeadingLevel` или `Level` заголовка, линия
+  AT-SPI — его атрибут `level`; линии macOS, симулятора iOS и Android уровня не читают, и
+  модуль каждой говорит почему.
+  Помечены `#[deprecated]` формы, у которых замена на `main`: `LaidOut::find_by_render_type`,
+  `try_find_by_render_type` и `find_all_by_render_type` (`Tester::frame` с `Frame::only`,
+  `render_all`, `geometry`) и `LaidOut::pump_report` (`Frame::report` после `Tester::pump`,
+  `Tester::measure`); внутри крейта их тела идут через закрытый `render_ids_named`. Их
+  пользователи несут `#[expect(deprecated, reason = "ADR-0400: …")]` на строке `mod` или на
+  элементе: 28 модулей `widgets_it` и цель `perf` `flui-widgets`, 22 модуля `material_it` и
+  модульный тест `ink_well` `flui-material`, `lifecycle_panic_containment`,
+  `runtime_driver` и `harness_report` в `scenario_frame` `flui-testing`, `not_shown_retry`
+  `flui-runtime`. Остальные формы списка не помечены, потому что их замены нет: `lay_out` и
+  `LaidOut` (у тестера нет чтений числа элементов, зависимых от унаследованного,
+  reassemble, масштаба, менеджера фокуса), `Harness` и
+  `harness::mount*` (нет
+  чтения дерева виджетов), `dispatch_pointer_*` и `PointerScript` (их пользователи ведут
+  `LaidOut`, `Harness` или сам хост), `A11yQuery` (нет чтения опубликованного дерева AccessKit),
+  `SignalProbe` и `ProbeRoot` (у `Recorder<V>` нет формы отпущенного сигнала
+  `ProbeSignals::released`), `ScriptedSink` и `HeadlessSink` (нет
+  `TestSink`), публичный `HeadlessHost` (TP17), типы драйвера (TP18); список с причинами — в
+  `docs/gaps.md`.
+  Перешли: модуль `render_tree` в `tests/agent_workflow.rs`, `tests/fixtures/facade_extensions.rs`
+  (рисование, долгое нажатие с удержанием, перетаскивание), кроме теста
+  `presentation_lifecycle_subscription_runs_through_the_facade` (закрытие окна).
+  `tests/fixtures/acceptance_app/testing.rs` не перешёл: ему нужны перезапуск, управление окном,
+  `inspect_widgets` и ввод через метод ввода. `settle` и `freeze_at` у `Unobserved` ждут по
+  собственному списку причин хоста, как и его конец.
+  Пилот на `flui-cupertino`: все 60 тестов крейта, которые монтировали харнесс виджетов,
+  перешли. Последний, `each_item_is_one_node_its_click_reaches_on_tap`, ждал не чтения, а
+  исправления: элемент `CupertinoTabBar` не нёс роли, а AccessKit не даёт действия узлу с
+  состоянием выбора вне роли элемента выбора, так что щёлкнуть элемент не могли ни программа
+  чтения с экрана, ни `semantics.act`. Теперь ряд элементов — список вкладок, элемент — вкладка
+  (как назначение `NavigationBar` material во Flutter 3.50.1), и `select` (щелчок AccessKit)
+  доходит до `on_tap`. Восемь тестов, которые держали собственный реестр кадров (`Vsync` в
+  `VsyncScope`), читают то же через окно: бегущий контроллер — причина `Ticker` в
+  `freeze_at(Duration::ZERO)`, «реестр пуст после размонтирования» — ни одной такой причины после
+  него (в `unmount_releases_the_controller` и переносе затухания кнопки — при двух смонтированных
+  и включённых `TickerMode`, чьи реестры держали бы окно оставленным контроллером); перенос в
+  другой реестр — перенос под
+  `GlobalKey` (`KeyedSubtree` в `tests/common`) из одного `TickerMode` в другой, где покинутый
+  выключен, так что контроллер, оставшийся в нём, встал бы; ручной тик реестра теста отпал, а
+  фаза после переноса сверяется с формулой Flutter, где ноль цикла сдвинут на время между
+  последней выборкой и первым тиком нового реестра (`DrivenController::rebind` сохраняет
+  последнее выбранное время). Безрегистровое место индикатора — поддерево под
+  `VsyncScope::detached`, которое даёт приложение, а не корень. Эффект краски узла — значение
+  `RenderAnimatedOpacity::opacity` через `Frame::read` и число слоёв `Opacity` в
+  `Frame::layers`; удержанный контакт — последовательность, собранная руками и отданная
+  `perform`: аренда ввода агента держит касание между шагами, и следующая последовательность
+  того же указателя его поднимает, уводит или отменяет; бесконтактная активация — `invoke`
+  через `semantics.act`. Чтения, держит ли реестр незапущенный контроллер, у тестера нет:
+  приложение его не видит, и тест активации проверяет, что ни одна причина `Ticker` не
+  появилась.
+  Два теста акцента `theme.rs` (`an_unset_primary_follows_the_system_accent` и
+  `a_forced_brightness_or_a_light_accent_keeps_the_theme_legible`) пишут предпочтения через
+  `Tester::platform` на `Unobserved`. Четыре из перешедших читают у `Node` то, что дал протокол 0.37:
+  `the_middle_announces_as_a_level_one_heading` — уровень заголовка, три теста
+  `assert_button_announcement` `CupertinoButton` — действие `show_context_menu`, а то, что метка
+  слита в один узел, — в `Tester::snapshot`. Ещё восемь —
+  тесты замены корня (`pump_widget`): шесть без своего реестра кадров, живая смена уровня в
+  `an_elevated_level_picks_the_elevated_variants` и
+  `animating_starts_and_stops_a_mounted_indicator`, у которого бегущий контроллер реестра читает
+  причина `Ticker` в `freeze_at(Duration::ZERO)`; они заменяют корень через
+  `Tester::replace_root`, а `MediaQuery` или `CupertinoUserInterfaceLevel`, которые тест пишет
+  сам, стоят внутри заменяемого корня. Перешедшие тесты читают кадр через `Frame::only`,
+  `render_all`, `draw_list`, `layers` и `Frame::read` у
+  `find::root()`, вводят через `tap`, `press_keys` и `Gesture` с `perform` (в точке окна там,
+  где тест закрепляет само место: край окна у свайпа назад, точка страницы под сокращённым
+  движением, конец точек `CupertinoPageControl`), окно задают `WindowSpec`, нестрогие
+  ограничения — `fixture::Constrain`; `settle` заменил счёт кадров до конца перехода,
+  `freeze_at(Duration::ZERO)` без причин — проверку «кадров не просит». Кнопки этих тестов
+  получили подпись: аудит конца отказывает кнопке без имени. Индикатор, который крутится, пока
+  смонтирован, кончается `finish_unchecked` с причиной. Цель `perf` мерит через
+  `flui_testing::control_cost`, который монтирует колонку строк дважды: на
+  `Tester::mount_unobserved`, где ключи `elements` и `render_nodes` — разность
+  `Frame::element_count` и `Frame::render_object_count` двух колонок на строку (тестер затем
+  кончается `finish` с проверками), и на голом `HeadlessHost`, где он мерит кучу монтирования и
+  первого кадра. `Tester::measure` для монтирования не подходит: тестер появляется, когда
+  монтирование кончилось, а `Cost` не несёт живых байт. Кучу на тестере не мерит: собственное
+  состояние тестера (журнал шагов, два отчёта кадра, книга дропов, хранилище окна, корень-
+  слот) — 14 аллокаций и 2 560 живых байт на монтирование; разности контролов от этого не
+  меняются, а `text_bytes` у `raw_button_over_text` (живые байты всей колонки голых `Text`,
+  делённые на строки) растёт с 8 588 до 8 591, и такой сдвиг базового файла решает владелец.
+  Ни один ключ не сдвинулся, базовые файлы не тронуты. Крейт получил dev-зависимости `flui-objects`
+  (типы объектов рендера для чтений кадра) и `flui-protocol` (`Role`, `LogicalPoint`,
+  `ActionSequence`, которые `scenario` не переэкспортирует).
+  Строки `HostInput`, проигранные на headless-хосте без агента, сравниваются в
+  `gesture_conformance` с инъекцией агента и путём ОС: девять видов жеста, расхождений 0 (E8).
+  `settle`, `try_settle` и `freeze_at` у `Tester<C>` с обобщённым `C: Connection` не компилируются
+  (нужен `VirtualClock`). Пример шаблона `counter` перечисляет свои сценарии `scenarios!`:
+  `counter_increments` и `counter_content_is_centred` — функции над любым соединением в окне 480
+  на 320, их тесты `tests::headless::<сценарий>`, и `cli_create` проверяет эти имена;
+  `each_app_owns_its_state` монтирует два тестера и остался `#[test]`.
+  Вне среза: проверка окна устройства
+  (`Tester::attach` читает `Placement` и отказывает `TestError::WindowMismatch`; ждёт `Device`),
+  цель `device`, которая гоняет `each` над `Device`, пометка остальных старых форм из списка
+  правил. Опыты E2, E3 и E7 сняты (числа и решения — в строках таблицы опытов
+  [design.md](design.md)). E2: ни одна perf-цель не перешла на `measure`. Окно `measure` не
+  держит аллокаций тестера (журнал и отчёт кадра без кучи): у сценариев `flui-widgets` ни один
+  ключ не растёт, у восьми равны все, у пяти на `pump_report` с кадрами со сборкой ключи кучи
+  убывают на отчёт самого харнеса, а шести сценариям нужно то, чего у тестера нет. Цели `flui-material` и
+  `flui-cupertino` несравнимы (`control_cost`). E3: ключи не нулевые, `Unobserved` остаётся.
+  E7: нужен ключ 0 из 154 вызовов, локатор по ключу в протокол не входит (ADR-0400 §2).
+  Не закреплено тестом: ход владельца в конце `perform` у `Unobserved` (последняя строка —
+  кадр, который сам сливает очередь команд, а виджет не может поставить команду в неё через
+  публичный API).
+- **Доказательства среза:** модуль `scenario_frame` в `tests/main.rs` `flui-testing`:
+  `a_typed_read_copies_the_geometry_of_the_render_object_under_the_element`,
+  `a_typed_read_of_one_names_how_many_it_found`,
+  `a_read_copies_a_field_of_the_render_object_under_the_element`,
+  `draw_commands_read_the_elements_painting_and_leave_a_siblings_out`,
+  `a_gesture_held_past_the_long_press_delay_is_a_long_press_and_one_held_short_is_not`,
+  `a_gesture_refuses_an_unpaired_press_or_release`, `measure_unobserved_matches_pump_report`,
+  `an_unobserved_settle_runs_an_animation_to_its_end`,
+  `an_unobserved_repeating_animation_fails_a_settle_and_freezes_at_an_instant`,
+  `an_unobserved_tester_performs_a_tap`, `a_gesture_taps_alike_with_and_without_an_agent`,
+  `an_unobserved_gesture_left_holding_a_key_is_refused`,
+  `an_unobserved_gesture_held_past_the_long_press_delay_is_a_long_press`;
+  в `tester_scenario` —
+  `an_unobserved_end_settles_reads_the_ledger_and_names_what_is_left_behind`; trybuild
+  `scenario_ui` (`frame_on_a_connection`: `frame()` у `Tester<C>` с `C: Connection` не
+  компилируется). Каждый тест падает с ручной поломкой своей строки (матрица в `to_window`,
+  фильтр по типу, начало обхода с корня, выбор всех рисунков, `hold` без паузы, снятая проверка
+  пар, отчёт кадра не сохранён, конец `Unobserved` без устаивания, `perform` у `Unobserved` без
+  проигрыша, понижение без движений с нажатой кнопкой, без отказа в нажатом, отказ не тем
+  объектом ошибки, что у агента, другой совет повтора, проигрыш строк без хода часов). Модуль
+  `input_lowering` в `tests/main.rs` `flui-runtime`:
+  `a_mouse_tap_lowers_into_its_inputs_with_a_frame_at_each_tick_end`,
+  `a_two_frame_drag_moves_a_step_a_frame_between_its_press_and_release`,
+  `a_sequence_that_ends_holding_input_is_refused`,
+  `a_trackpad_source_is_refused_as_not_supported`,
+  `each_kind_of_input_lowers_into_the_rows_a_platform_delivers` (таблица); каждый падает с
+  ручной поломкой (время от
+  нуля, а не от начала; смещение в такте отброшено; проверка нажатого снята; `not_supported`
+  отображён в `invalid_argument`; в таблице — видимое движение поднятого касания, повтор как
+  первое нажатие, второй контакт как основной, насыщение вместо отказа за концом шкалы времени).
+  Модуль `scenario_window` в `tests/main.rs` `flui-testing`:
+  `a_view_reads_the_window_its_spec_names`, `the_agent_places_the_window_its_spec_names`,
+  `a_spec_preset_opens_the_screen_it_names`,
+  `a_child_under_constrain_is_laid_out_under_the_constraints_it_names`,
+  `a_safe_area_that_no_platform_reports_is_refused`; в `window_scale_factor` —
+  `a_window_opened_at_a_scale_presents_at_it_from_its_first_frame`. Каждый падает с ручной
+  поломкой (окно без `with_scale_factor`, среда выполнения построена в масштабе 1, поверхность в
+  логическом размере, окно без вставок, платформа не передана, `Align` вместо
+  `UnconstrainedBox`, `loose` как `tight`, другой масштаб пресета, безопасная зона не
+  записана). Модуль `scenario_macro` в `tests/main.rs` `flui-testing`: `headless::increments`,
+  `headless::is_centred_in_the_window_it_names`, `headless::fails_under_its_own_name`
+  (`should_panic`), `ending::headless::leaves_an_animation_running` (падает только в `finish`), `each_visits_the_scenarios_in_the_order_listed`,
+  `a_scenarios_test_is_named_after_it`; в фасаде — модуль `facade_scenarios`
+  (`each_lists_the_scenarios_in_order` и два теста `headless::…`), только через `flui::testing`.
+  Падают с ручной поломкой (окно по умолчанию вместо `window:`, сценарий не вызван, одно имя у
+  всех в `each`).
+  Прогоны:
+  `cargo test -p flui-testing --all-features --test flui_testing_it` (286 прошли),
+  `cargo test -p flui-runtime --all-features` (178 модульных, 186 в `tests/main.rs`, 7 doc-тестов),
+  `--test scenario_ui`, `-p flui --test facade_it -- agent_workflow` и
+  `facade_consumer::external_consumers_extend_and_test_through_the_facade`,
+  `-p flui-cupertino --test cupertino_it` (6 прошли), `-p flui --test facade_it -- acceptance`,
+  `-p flui --features testing --test facade_it -- facade_scenarios` (3 прошли), doc-тест
+  `scenarios!`,
+  doc-тесты книги (`-p flui --doc book::`, 20 прошли), `-p flui-cli --test cli_it --
+  generated_counter_project_compiles` (собирает и прогоняет тесты шаблона `counter`), clippy
+  `flui-testing`, `flui-runtime`, `flui-cupertino`, `flui-cli` и `flui`
+  с `-D warnings`.
+- **Доказательства пилота:** `cargo test --locked -p flui-cupertino --all-features --tests`:
+  `cupertino_it` 6 прошли (четыре таблицы по 8, 24, 16 и 12 случаев и два теста
+  `page_control`), `perf` 3 прошли, в том числе с `FLUI_PERF_BASELINE=check`; clippy
+  `--all-targets --all-features -D warnings` чист. Счётчик использований из правил по
+  `packages/flui-cupertino`: 135 → 39; `rg -w HeadlessHost` = 0 и до, и после. Перешедшие тесты
+  падают с ручной поломкой виджета: отрицание ответа о загораживании в `page_scaffold`
+  (`content_runs_under_a_translucent_bar_and_below_an_opaque_one`), сигма размытия 9 вместо 10
+  (`a_translucent_bar_blurs_its_backdrop_and_an_opaque_one_does_not`), `curves::LINEAR` вместо
+  основной кривой въезда (`cupertino_app_slides_a_page_in_from_off_the_right_edge_over_500ms`),
+  `back_gesture` ложь (оба теста свайпа назад), `on_tap` вкладок без `set_index`
+  (`tapping_a_tab_item_switches_the_active_tab`,
+  `out_of_range_controller_selection_reports_error_and_recovers`), снятое долгое нажатие кнопки
+  (`a_held_press_long_presses_and_a_quick_one_taps`,
+  `a_rebuild_that_adds_or_removes_the_long_press_reshapes_the_press`), значение без `%` и `floor`
+  вместо `ceil` у `partially_revealed`. E1: медиана трёх прогонов `cargo test` до 1,50 с, после
+  1,53 с (1,02×); сам бинарник `cupertino_it`, 11 прогонов, 219 → 227 мс (1,04×). Порог 1,25× не
+  достигнут.
+- **Доказательства замены корня:** модуль `tester_scenario` в `tests/main.rs` `flui-testing`:
+  `a_root_of_the_mounted_type_updates_in_place_and_keeps_its_state`,
+  `a_root_of_another_type_replaces_the_tree_and_disposes_its_state`,
+  `an_unobserved_tester_replaces_its_root`, `the_end_lets_go_of_the_view_it_could_replace`,
+  `a_panic_in_the_replacing_frame_is_the_failure_and_poisons_the_tester` (таблица: рисование
+  замены, сброс заменённого состояния). Ручные поломки: замена без перестройки корня-слота —
+  падают оба теста `a_root_of_…`, `an_unobserved_tester_replaces_its_root`, тест паники и шесть
+  перешедших тестов `flui-cupertino` (два теста, которые проверяют, что ничего не пересоздаётся
+  и не перекрашивается, по построению проходят и с ней, как прошли бы и на старом харнесе с
+  такой же поломкой `pump_widget`); конец без отпуска вида слота — падает
+  `the_end_lets_go_of_the_view_it_could_replace`; кадр замены не в `Frame::report` — падает
+  `an_unobserved_tester_replaces_its_root`.
+- **Доказательства записи платформы:** модуль `tester_scenario` в `tests/main.rs` `flui-testing`:
+  `a_reported_system_preference_reaches_a_reader_at_the_next_pump` (на `Unobserved`),
+  `an_applied_motion_policy_reaches_a_reader_at_the_next_pump`,
+  `reported_focus_and_visibility_reach_a_lifecycle_listener` (обе глубины),
+  `a_platform_write_after_the_end_fails_and_names_the_step` (таблица на четыре записи); doc-тест
+  `TestPlatform`. Ручные поломки (запись не доходит до хоста): `set_system_preferences` —
+  падают тесты предпочтения и движения и оба перешедших теста акцента `flui-cupertino`;
+  `set_motion` — тест движения; `set_window_focused` и `set_window_visible` — тест жизненного
+  цикла. Счётчик использований из правил по `packages/flui-cupertino`: 39 → 36 (`theme.rs`
+  больше не зовёт `lay_out`). Прогоны (`cargo test --locked`): `-p flui-testing --lib --tests`
+  23, 297 и 1 (`scenario_ui`); `-p flui-cupertino --tests` — `cupertino_it` 6, `perf` 3; clippy
+  `--all-targets -D warnings` чист у `flui-testing` и `flui-cupertino`; `cargo doc --no-deps -p
+  flui-testing` с `-D warnings` чист; `cargo check -p flui --all-targets --features
+  testing,material` чист.
+- **Доказательства `Node` протокола 0.37:** `flui-protocol`:
+  `a_reported_level_selection_or_context_menu_is_written_and_read_back`,
+  `a_level_is_outlined_and_a_selection_off_a_selection_role_is_not_normalized`,
+  `the_advertised_action_names_are_adr_0080s`, схема `protocol-0.37.json`; `flui-semantics`:
+  `a_read_carries_the_heading_level_the_selection_and_the_context_menu`,
+  `a_changed_level_or_selection_is_a_change_of_state`, строка `show_context_menu` в
+  `every_wire_action_routes_to_a_semantics_action`; `flui-testing`:
+  `a_read_reports_a_heading_level_a_selection_of_any_role_and_the_context_menu`; `flui-driver`:
+  `a_heading_reads_its_level_from_heading_level_else_level`,
+  `an_atspi_heading_reads_its_level_attribute`, новая строка
+  `a_selection_roles_toggled_state_the_read_does_not_report_is_no_mismatch`. Ручные поломки в
+  `flui-semantics/src/agent.rs`: уровень без `+ 1` — падают тест чтения `flui-semantics`, тест
+  `flui-testing` и `the_middle_announces_as_a_level_one_heading`; `show_context_menu` не
+  перечислен — тест `flui-semantics`, тест `flui-testing` и
+  `long_press_only_button_announces_enabled`; `selected` только у элемента выбора — тест
+  `flui-semantics` и тест `flui-testing`; без маршрута `ShowContextMenu` — тест `flui-semantics`;
+  без `level` в сравнении `delta.rs` — `a_changed_level_or_selection_is_a_change_of_state`; у
+  линий: уровень `HeadingLevel` без `+ 1`, уровень AT-SPI 0 допущен и прежнее правило Android
+  (`selected` без `select` — элемент выбора) — каждый свой тест. Счётчик использований из правил
+  по `packages/flui-cupertino`: 36 → 32. Прогоны (`cargo test --locked`): `-p flui-protocol
+  --all-features --lib --tests` 22 и 72; `-p flui-semantics --lib --tests` 70 и 88; `-p
+  flui-driver --lib --tests` 4 и 513; `-p flui-testing --lib --tests` 23, 299 и 1; `-p
+  flui-runtime --lib --tests` 177, 1 и 189; `-p flui-app --lib` 153; `-p flui-cupertino
+  --all-features --tests` — `cupertino_it` 6, `perf` 3; clippy `--all-targets -D warnings` чист
+  у `flui-protocol`, `flui-semantics`, `flui-driver`, `flui-testing` и `flui-cupertino`; под
+  `x86_64-pc-windows-msvc` — у `flui-driver` (lib) и `flui-desktop-mcp` (bin и тесты);
+  `cargo check -p flui --all-targets --features testing,material` чист.
+- **Доказательства переноса тестов реестра кадров:** восемь тестов `flui-cupertino`
+  (`activity_indicator.rs`: `ticks_step_once_per_eighth_of_a_second`,
+  `unmount_releases_the_controller`, `reduced_motion_keeps_visible_loading_without_continuation`,
+  `inactive_loading_stays_visible_and_resumes`; `button.rs`: оба переноса затухания,
+  `the_press_fade_follows_the_held_contact_and_a_cancelled_press_restores_it`,
+  `a_contactless_activation_runs_the_handler_without_a_fade`) на `Tester`, без нового в
+  `flui-testing`; dev-зависимость `flui-animation` у `flui-cupertino` снята (её единственный
+  пользователь, `VsyncDriver`, ушёл). Ручные поломки виджета: без `rebind` в
+  `did_change_dependencies` индикатора — падают `ticks_step_…` (на 999 мс),
+  `unmount_releases_the_controller` (перенесённый индикатор не бежит) и случай `detached`; без
+  `rebind` у кнопки — оба переноса затухания (затухание не движется в новом реестре);
+  `activate`, который ставит нажатие, — тест бесконтактной активации (причина `Ticker`), оба
+  переноса и тест удержанного контакта; `on_tap_cancel` без `hold(false)` — тест удержанного
+  контакта (увод за порог). `dispose` индикатора без `controller.dispose()` не роняет ничего:
+  `Drop` у `DrivenController` освобождает место сам, поломка эквивалентна. Счётчик использований
+  из правил по `packages/flui-cupertino`: 32 → 2 (`lay_out` теста `bottom_tab_bar`; ещё два
+  ушли с переписанной документацией `tests/common`). Прогоны (`cargo test --locked`): `-p
+  flui-cupertino --tests` — `cupertino_it` 6, `perf` 3; clippy `-p flui-cupertino --all-targets
+  -D warnings` чист.
+- **Доказательства перехода теста элемента `CupertinoTabBar`:**
+  `each_item_is_one_node_its_click_reaches_on_tap` на `Tester`: у каждого элемента — узел роли
+  `tab` в узле `tab_list` без детей, `selected` у текущего, `select` через `semantics.act` с
+  `on_tap` доходит до `on_tap(0)`, без него отказан `action_unsupported`, а узел не отключён.
+  Ручные поломки: описание элемента с `SemanticsRole::None` вместо `Tab` — тест падает на роли
+  (`with on_tap: Home`); ряд с `SemanticsRole::None` вместо `TabList` — тест падает: ничто не
+  находится внутри списка вкладок. Счётчик использований из правил по
+  `packages/flui-cupertino`: 2 → 0 (`rg -n 'lay_out|LaidOut' packages/flui-cupertino` пуст);
+  переэкспорт `flui_testing::widgets::*` в `tests/common` сужен до `SignalProbe`. Прогоны
+  (`CARGO_INCREMENTAL=0 cargo test --locked`): `-p flui-cupertino --tests` — `cupertino_it` 6,
+  `perf` 3; clippy `-p flui-cupertino --all-targets -D warnings` чист; `cargo fmt -p
+  flui-cupertino --check` чист.
+- **Доказательства чисел кадра и перехода perf-целей:** модуль `scenario_frame` в
+  `tests/main.rs` `flui-testing`:
+  `the_frame_counts_the_elements_and_render_objects_of_the_whole_window` (две обёрнутые коробки
+  добавляют четыре элемента и два объекта рендера; три коробки дают больше своих: корневые
+  области и представление считаются). Ручная поломка: `element_count` читает число объектов
+  рендера — тест падает, `(2, 2)` вместо `(4, 2)`. Перенос `control_cost` на тестер не двигает
+  ни одного ключа: прогон `FLUI_PERF_BASELINE=check CARGO_PROFILE_DEV_OPT_LEVEL=0
+  CARGO_INCREMENTAL=0 cargo test --locked --no-fail-fast --workspace --exclude flui-native
+  --features flui/material,flui/cupertino,flui/native --test perf` с `FLUI_PERF_OUT` до
+  изменения и после даёт одинаковые записи всех 27 сценариев (`perf` `flui-cupertino` 3,
+  `flui-material` 12, `flui-widgets` 22 прошли), базовые файлы не тронуты. Одноразовый зонд в
+  `control_cost` (не закоммичен) мерил ту же колонку голых `Text` на тестере и на голом хосте:
+  44 100 и 44 086 аллокаций, 156 перераспределений у обоих, 8 591 210 и 8 588 650 живых байт;
+  та же куча на тестере подняла `text_bytes` у `raw_button_over_text` с 8 588 до 8 591, и
+  проверка упала, поэтому куча осталась на хосте. `rg '\.to_(exist|be_|have_)'` по трём
+  `perf.rs` пуст. Прогоны (`CARGO_INCREMENTAL=0`): `cargo test --locked -p flui-testing --tests`
+  — 23, 300 и 1; clippy `--all-targets -D warnings` у `flui-testing`, `flui-widgets`,
+  `flui-material` и `flui-cupertino` чист; `RUSTDOCFLAGS='-D warnings' cargo doc --no-deps -p
+  flui-testing` чист; `cargo fmt --check` этих крейтов чист.
+- **Доказательства E2 и E3:** одноразовые модули `e2_probe` и `e3_probe` в
+  `crates/flui-widgets/tests/perf.rs`, коммит `5a3adc421` ветки
+  `claude/project-thread-5mrv8h-experiments-wip`; следующий коммит их удалил. Прогон:
+  `CARGO_INCREMENTAL=0 cargo test --locked -p flui-widgets --test perf -- --nocapture
+  --test-threads=1 e2_ e3_`, 19 прошли. Каждый тест печатает таблицу всех ключей по колонкам. В
+  E2 это сценарий на `pump_report` или `host.pump`, он же на `Tester<Headless<Unobserved>>`
+  (через публичный API и с семантикой, включённой у хоста), на `Observed`, и снова исходный
+  сценарий. Первая и последняя колонки равны между собой и числам базовых файлов
+  `crates/flui-widgets/perf/baseline/`. Два прогона дали одинаковый вывод. С
+  `E2_NO_JOURNAL=1` строка журнала тестера пуста: так рост кучи разложен по причинам. E7:
+  `git grep -ow -E '(try_find_by_render_type|find_all_by_render_type|find_by_render_type)' --
+  crates packages` даёт 165, `git grep -c` — 164 строки в 54 файлах; классы — по чтению каждого
+  места.
+- **Доказательства окна `measure` без аллокаций тестера:** модуль `scenario_frame` в
+  `tests/main.rs` `flui-testing` (цель ставит `CountingAllocator` глобальным распределителем) —
+  `measure_counts_no_allocation_of_the_testers_own_steps` (100 пустых `pump` сохранённой сцены и
+  тик `SlideTransition` без сборки: 0 аллокаций, 0 перераспределений, 0 байт) и
+  `a_measured_rebuild_costs_the_tester_what_it_costs_a_bare_host` (четыре смены сигнала, каждая
+  `pump_for` на два кадра, стоят тестеру столько же, сколько те же кадры `HeadlessHost::pump`).
+  С откатом всего исправления падают оба: 403 аллокации, 303 перераспределения, 20 980 байт
+  против 0; 150, 13 и 16 272 против 125, 0 и 14 700. С откатом только отчёта кадра
+  (`pump_reported_into`, складывание на месте, `last_frame_build_report_into`) падает второй: 133
+  аллокации и 15 212 байт против 125 и 14 700. Зонд E2 (`e2_probe` коммита `5a3adc421`,
+  наложенный без коммита на ветку исправления, тот же прогон) дал числа строки E2 в
+  [design.md](design.md); колонки харнеса равны прогону до исправления и базовым файлам.
+  Прогоны (`cargo test --locked`, `CARGO_INCREMENTAL=0`): `-p flui-testing --test
+  flui_testing_it` 288 прошли; `-p flui-widgets --test perf` 22, `--test widgets_it` 183;
+  `-p flui-view --lib` 39. clippy `--all-targets -D warnings` чист у `flui-view`, `flui-testing`
+  и `flui-widgets`, `cargo fmt --all --check` чист.
+- **Доказательства строк `HostInput`, `settle` и шаблона:** в `driver_it` `flui-driver` —
+  `gesture_conformance::each_gesture_kind_routes_the_same_events_through_the_agent_the_os_lowering_and_the_host_rows`
+  (таблица на девять видов жеста; падает, когда `host_input` теряет движения указателя); trybuild
+  `scenario_ui` `flui-testing` — `settle_on_a_connection` (падает, когда `settle` и `try_settle`
+  требуют только `Target`); `cli_create::generated_counter_project_compiles` `flui-cli` (падает,
+  когда `window:` шаблона — окно по умолчанию). Прогоны (`cargo test --locked`, `CARGO_INCREMENTAL=0`):
+  `-p flui-driver --test driver_it` 511 прошли; `-p flui-testing --all-features --test
+  flui_testing_it --test scenario_ui` 286 и 1; `-p flui-cli -- --skip generated_` 263 и 59,
+  `generated_counter_project_compiles` отдельно (581 с). clippy `--all-targets --all-features -D
+  warnings` чист у `flui-driver`, `flui-testing` и `flui-cli`.
 
 ## Перенос
 
@@ -258,6 +669,53 @@
   `docs/gaps.md`; `FrameRun::paint()` вместо `opacity_alpha` и `has_picture_layer`.
 - **Проверка:** `rg 'struct Probe(State)?\b' --glob '*.rs'` падает на число `flui-view`; удалённых
   имён 0.
+- **Состояние:** сделано. `flui_view::testing::Recorder<V>` — вид с состоянием, который строит `V`
+  единственным ребёнком (тем же выделением, так что сборка рекордера не пересобирает ребёнка),
+  пишет вызовы жизненного цикла своего элемента (`Record`: `StateCreated`,
+  `DependenciesChanged`, `ViewUpdated`, `Built`, `Deactivated`, `Activated`, `Disposed`) в
+  `Recording` теста и запускает его хуки `on_create_state`, `on_dependencies_changed` и
+  `on_build` с контекстом вызова. На него перешли `Probe` в `writer_source.rs` и
+  `inherited_dependency.rs`; чтения через `ElementBuildContext` в `ancestor_finders.rs`,
+  `notifications.rs` и `inherited_dependency.rs` (пять мест) идут внутри сборки рекордера, тип
+  удалён вместе с пунктом «ADR-0243 D2» и с `BuildOwner::window_handle`, которым пользовался
+  только он; проверка «контекст сборки не отдаёт замков» нацелена на `&dyn BuildContext`.
+  Проба компиляционного теста `apply_view_has_no_presentation_capabilities.rs` переименована в
+  `RebuildInApplyView`: это не наблюдатель, а вид, на котором проверяется отказ. `StateCreations`
+  удалён: его два пользователя (`modal_route.rs`, `overlay.rs` в `flui-widgets`) считают
+  `Record::StateCreated`. `SignalProbe` и `ProbeRoot` не помечены: у `Recorder` с
+  `SharedSignal` нет формы отпущенного сигнала `ProbeSignals::released`, в который пишут тесты
+  обратных вызовов `flui-widgets` и `flui-cupertino` (запись в `docs/gaps.md`).
+  `FrameRun::paint()` отдаёт `FramePaint` последнего кадра: `opacities()` (альфа каждого слоя
+  прозрачности в прямом порядке) и `pictures()` (число слоёв картинок), через обходчики кита
+  слоёв `opacity_alphas` и `picture_count`, которые заменили `first_opacity_alpha` и
+  `has_picture_layer`; `opacity_alpha` и `has_picture_layer` у `FrameRun` удалены, их 11 мест в
+  `render_object_harness` сверяют весь список альф, а не первую, четыре места
+  `first_opacity_alpha` (`retained_boundary_layers`, `effect_descriptor_poison`,
+  `composited_layer_update_readback`) и рукописные обходчики `animation_pipeline` перешли на
+  новые. Изменения `flui-layer` и `flui-rendering` — только фича `testing` и тесты.
+  Доказательства: `rg 'struct Probe(State)?\b' --glob '*.rs'` — 26 → 20 (шесть строк
+  `flui-view`); удалённых имён в коде 0. Из ADR `ElementBuildContext` называют только
+  датированные записи «What a prototype showed (2026-09-26)» в ADR-0084 и ADR-0085: они
+  записывают, что прототип показал тогда, и не переписываются. ADR-0074 §5.2, ADR-0085 §2 и его
+  Verification не предписывали эту форму, а описывали код, поэтому переписаны на
+  `LiveBuildContext` со строкой `Revised:` (правило пары `Supersedes`/`Superseded-by` выше — для
+  ADR, который предписывает убираемую форму). ADR-0400 называет `StateCreations` и `ProbeRoot`
+  как формы, которые заменяет `Recorder`. `cargo test --locked --tests` зелёный: `flui-view`
+  (`--features testing`: 39 + 1 + 107, с trybuild), `flui-layer` (44 + 26),
+  `flui-rendering` (41, `rendering_it` 105 + 1 пропуск, `compile_fail`, `trace_allocation`,
+  `transform_allocations`), `flui-objects` (10 + 37), в `flui-widgets` таблицы
+  `navigator_and_overlay` и `navigation_teardown`; `cargo check -p flui --test facade_it`;
+  clippy `-D warnings` по каждому крейту, `cargo doc -D warnings` для `flui-view`,
+  `flui-layer`, `flui-rendering`, `flui-testing`. Намеренная поломка: без записи `Disposed`
+  или при обновлении с новым ребёнком (проверка тождества ребёнка) падает
+  `recorder::a_recorder_records_each_lifecycle_call_and_runs_its_hooks`; `opacities()`,
+  отдающий пустой список, роняет три семейства `render_object_harness`, `pictures()`, равный
+  нулю, — два; без `self.hooks = …` в `did_update_view` падает
+  `recorder::an_updated_recorder_records_into_the_new_recording_with_the_new_hooks`; обходчики
+  `opacity_alphas` (только первая альфа, обратный порядок) и `picture_count` (есть ли картинка)
+  роняют `inspect::the_walkers_read_every_opacity_in_pre_order_and_count_every_picture`;
+  `try_pump`, оставляющий дерево прошлого кадра, роняет
+  `effect_descriptor_poison::a_failed_frame_reads_as_a_frame_that_painted_nothing`.
 
 ### TP6–TP8. `flui-material`
 
@@ -274,8 +732,8 @@
 
 ### TP15. Цель `perf` в `flui-widgets`
 
-- **Что:** сценарии на `measure` с вводом через `perform`; `perf_measured` остаётся окном сбора,
-  `FRAME` удалён.
+- **Что:** сценарии на `measure` с вводом через `perform`; окно сбора — `flui_perf_collected_window`
+  из `flui_testing::perf::measure`, `FRAME` удалён.
 - **Проверка:** все 13 файлов под `check` по правилу E2; полный прогон `gh workflow run CI --ref`
   с заданием `perf-gates`, ссылка в теле PR.
 
@@ -331,9 +789,13 @@
 
 ## Новые инструменты
 
+Слепок кадра по швам и сверка дерева с пересчётом (`Tester::recompute`) строятся спекой
+[layer-verification](../layer-verification/tasks.md) (ADR-0406) поверх `Frame` из TP4 и
+держателя снимков из TP20; здесь у них задач нет.
+
 ### TP20. Золотые снимки
 
-- **Что:** фича `golden` с швом `golden::Rasterize`, который реализует фича `testing`
+- **Что:** фича `golden` с швом `golden::Rasterize` (объявлен в `flui_layer::testing`, кит его реэкспортирует: ADR-0400 §6), который реализует фича `testing`
   `flui-engine`, а фича `golden` фасада соединяет их; `goldens.toml` с названным адаптером (имя,
   версия драйвера, версия его компилятора, ширина вектора) и одним потоком растеризатора; цель
   `golden` в `flui-material`, около 30 снимков, шаг в задании `test` рядом с readback на Vulkan,

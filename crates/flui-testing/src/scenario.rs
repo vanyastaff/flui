@@ -1,0 +1,64 @@
+//! A test is one [`Tester`] over a [`Connection`] (ADR-0400): the connection sets the depth, and
+//! the tester's verbs, finders and matchers are the agent protocol's vocabulary, evaluated in the
+//! application's runtime on every target.
+//!
+//! - [`Tester`]: the verbs, each with its `try_` twin; reads are turns with no frame, an act ends
+//!   with an owner turn that drains what its frames queued, and a wait is the connection's.
+//! - [`find`]: [`Find<One>`](Find) and `Find<Many>` over the protocol's
+//!   [`Locator`](flui_protocol::locator::Locator).
+//! - [`matcher`]: [`Matcher`]s, data that lowers to one protocol
+//!   [`Condition`](flui_protocol::wait::Condition).
+//! - [`gesture`]: [`Gesture`], multi-pointer, keyed and timed input as the protocol's
+//!   [`ActionSequence`](flui_protocol::input::ActionSequence), which
+//!   [`Tester::perform`] sends.
+//! - [`Headless`]: a view mounted in process on a [`VirtualClock`], with its agent
+//!   ([`Observed`]) or without ([`Unobserved`], for cost scenarios); its frame is read in process
+//!   through [`Tester::frame`] ([`crate::frame`]), its root view replaced with
+//!   [`Tester::replace_root`], and what its platform reports written through
+//!   [`Tester::platform`] ([`TestPlatform`]).
+//! - [`WindowSpec`]: the window a scenario fixes (size, scale, platform, safe area), which a
+//!   [`TestWindow`] is built to.
+//! - [`TestError`] and its [`Diagnosis`]; [`TestReport`], what a test's end found.
+//! - [`scenarios!`](crate::scenarios): a crate's scenarios for every target, listed once with
+//!   their root and window, as a headless `#[test]` of each and an `each` over any connection.
+//!
+//! ```
+//! use flui_testing::scenario::{Tester, find, matcher::exists};
+//! use flui_widgets::{Center, Text};
+//!
+//! let mut t = Tester::mount(Center::new().child(Text::new("Hello")));
+//! t.expect(&find::text("Hello"), exists());
+//! ```
+
+mod clock;
+mod error;
+pub mod find;
+pub mod gesture;
+mod headless;
+mod in_process;
+pub mod matcher;
+mod platform;
+mod report;
+mod root;
+mod scenarios;
+mod target;
+mod tester;
+#[cfg(test)]
+mod testing;
+pub(crate) mod window;
+pub(crate) use headless::Windows;
+pub(crate) use tester::Step;
+
+pub use clock::{Advanced, VirtualClock};
+pub use error::{Diagnosis, TestError};
+pub use find::Find;
+/// The connection a scenario for every target is written over (`fn name<C: Connection>`).
+pub use flui_protocol::client::Connection;
+pub use gesture::Gesture;
+pub use headless::{FRAME, Headless, Observed, Unobserved};
+pub use matcher::Matcher;
+pub use platform::TestPlatform;
+pub use report::TestReport;
+pub use target::Target;
+pub use tester::{Checks, EXPECT_LIMIT, Settled, SettledAt, Tester};
+pub use window::{TestWindow, WindowSpec};

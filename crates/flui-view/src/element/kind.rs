@@ -438,6 +438,11 @@ impl ElementBase for ElementKind {
         self.element().view_type_id()
     }
 
+    #[cfg(any(flui_dev_reload, feature = "testing"))]
+    fn code_address(&self) -> crate::dev_reload::CodeAddress {
+        self.element().code_address()
+    }
+
     fn view_type_name(&self) -> &'static str {
         self.element().view_type_name()
     }
@@ -595,6 +600,20 @@ impl ElementBase for ElementKind {
         parent_data: &mut dyn flui_rendering::parent_data::ParentData,
     ) -> flui_rendering::RenderUpdateImpact {
         self.element().apply_parent_data_config(parent_data)
+    }
+
+    #[cfg(any(flui_dev_reload, feature = "testing"))]
+    fn rebox_child_parent_data(
+        &self,
+        pipeline: &mut flui_rendering::pipeline::PipelineOwner,
+        child: flui_foundation::RenderId,
+    ) -> bool {
+        self.element().rebox_child_parent_data(pipeline, child)
+    }
+
+    #[cfg(any(flui_dev_reload, feature = "testing"))]
+    fn parent_data_layout(&self) -> Option<std::alloc::Layout> {
+        self.element().parent_data_layout()
     }
 
     fn parent_data_type_id(&self) -> Option<std::any::TypeId> {

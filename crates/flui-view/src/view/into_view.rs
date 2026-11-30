@@ -237,6 +237,18 @@ impl View for BoxedView {
         Rc::clone(&self.0).create_element()
     }
 
+    /// Adopts as the view inside does, so the element of the view it boxes is adopted by it.
+    #[cfg(any(flui_dev_reload, feature = "testing"))]
+    fn adopt_element(&self, element: crate::element::ElementKind) -> crate::reload::Adoption {
+        self.0.adopt_element(element)
+    }
+
+    /// The address of the code of the view inside.
+    #[cfg(any(flui_dev_reload, feature = "testing"))]
+    fn code_address(&self) -> crate::dev_reload::CodeAddress {
+        self.0.code_address()
+    }
+
     fn view_type_id(&self) -> std::any::TypeId {
         self.0.view_type_id()
     }

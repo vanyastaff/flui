@@ -2,15 +2,15 @@
 
 # Hot Reload
 
-FLUI targets **hot reload** (state preserved, `build()` re-run). The operational two-layer model below is the dev-time/build side; the runtime hook is [ADR-0311](adr/ADR-0311-development-reload-is-a-hook-the-application-installs.md), which also says when a code patcher such as Subsecond (rejected for now, [ADR-0094](adr/ADR-0094-hot-reload-through-subsecond.md)) replaces the dlopen path, and the plugin boundary's invariants in [`packages/flui-hot-reload/ARCHITECTURE.md`](../packages/flui-hot-reload/ARCHITECTURE.md).
+FLUI targets **hot reload** (state preserved, `build()` re-run). The operational two-layer model below is the dev-time/build side; the runtime hook is [ADR-0311](adr/ADR-0311-development-reload-is-a-hook-the-application-installs.md). New code reaches a one-crate application as an image the element tree adopts ([ADR-0394](adr/ADR-0394-application-code-reloads-as-an-image-the-element-tree-adopts.md)), which retires the dlopen worker path below once the desktops and the iOS Simulator load images (§7); the code patcher Subsecond was rejected ([ADR-0094](adr/ADR-0094-hot-reload-through-subsecond.md)). The plugin boundary's invariants are in [`packages/flui-hot-reload/ARCHITECTURE.md`](../packages/flui-hot-reload/ARCHITECTURE.md).
 
 ## Target vs today
 
 | Capability | FLUI today | FLUI target |
 |------------|------------|-------------|
-| Hot reload (state kept) | Yes — `flui run` worker dylib swap (`perform_reassemble`) | Keep |
-| Restart (state lost, window kept) | No: an edit to the types crate replaces the host process | The loop retires the application and runs the entry again in the same window, and `flui run` chooses that tier from the shape of the edit ([ADR-0393](adr/ADR-0393-a-development-reload-applies-one-of-three-tiers-chosen-from-the-shape-of-the-edit.md)) |
-| Reload of a one-crate project | No: `State` survives only in the three-crate project below | An application image the element tree adopts (proposed, [ADR-0394](adr/ADR-0394-application-code-reloads-as-an-image-the-element-tree-adopts.md)) |
+| Hot reload (state kept) | Yes — `flui run` worker dylib swap (`perform_reassemble`) | Images of a one-crate application (row below); the worker path is deleted once the desktops and the iOS Simulator load them ([ADR-0394](adr/ADR-0394-application-code-reloads-as-an-image-the-element-tree-adopts.md) §7) |
+| Restart (state lost, window kept) | On Linux and macOS, for a one-crate application: a shape edit of its library restarts it in the process. A worker project's types-crate edit replaces the host process | The loop retires the application and runs the entry again in the same window, and `flui run` chooses that tier from the shape of the edit ([ADR-0393](adr/ADR-0393-a-development-reload-applies-one-of-three-tiers-chosen-from-the-shape-of-the-edit.md)) |
+| Reload of a one-crate project | On Linux and macOS: `flui run` reloads the library of an application whose `#[flui::main]` sits in it as images. Elsewhere `State` survives only in the three-crate project below | An application image the element tree adopts ([ADR-0394](adr/ADR-0394-application-code-reloads-as-an-image-the-element-tree-adopts.md)) |
 | Scene plugin reload | Yes | Keep for GPU demos |
 
 **Critical insight:** state must live in the **host binary** (Element tree), not in the reloadable `.so`.
@@ -26,7 +26,9 @@ flui run
 `--hot-reload` emits the three-crate workspace the protocol requires
 (`my-app-types` + `my-app-logic` + `my-app-host`) and a `[hot_reload]` section
 in `flui.toml`. Edit `my-app-logic/src/lib.rs` and save: `flui run` rebuilds the
-worker, the host reloads it in-process, and `State` is preserved. Edit
+worker, the host reloads it in-process, and `State` is preserved; a worker the
+host has not reloaded within 10 s, by its agent's `reload` event, restarts the
+host (ADR-0393 §5). Edit
 `my-app-types/src/` and the CLI restarts the host instead (the shared type
 layout changed — bump `TYPE_FINGERPRINT`). Each of the three crates depends on
 `flui` and, beside it, on the official package `flui-hot-reload`: the facade
@@ -37,7 +39,8 @@ has no reload feature (ADR-0311 §6).
 `flui run` does not hand the host the raw `target/<profile>/lib<worker>.dylib`.
 It stages each build at a **content-addressed** path,
 `{stem}-hot-{fnv1a-hash}{ext}` (e.g. `libcounter_logic-hot-3f9a1c04.dylib`), and
-writes that path into a `.flui_worker_plugin` sidecar manifest next to the
+writes that path and the build's version into a `.flui_worker_plugin` sidecar
+manifest (JSON, `flui_hot_reload::BuildManifest`) next to the
 canonical output. The host's `WorkerReloadDriver` resolves the sidecar first
 (`resolve_worker_path`), so it loads the staged copy.
 
@@ -84,9 +87,10 @@ beside the binary; `reload` turns on `flui-hot-reload/host-hook` and installs
 `WorkerReloadHook`. `flui run` builds and runs the host with
 `--no-default-features --features <host>/reload`, the feature that `flui.toml`
 names in `[hot_reload] reload_feature`, so the running host links no copy of the
-logic crate and is not relinked when it changes (on Windows the running
-executable is locked). CI's `size` job holds the release size of the
-generated host (`hot_reload_host_release_bytes`).
+logic crate and is not relinked when it changes. It runs from a copy of its
+executable staged under `flui-run/` beside it, so a build that relinks
+it, on an edit to the types crate, runs beside it. CI's `size` job holds the
+release size of the generated host (`hot_reload_host_release_bytes`).
 
 ### How the host drives the reload
 
@@ -102,10 +106,15 @@ Application::new().config(config).run(root)?;
 ```
 
 The loop attaches the hook once, before the first window, and detaches it when
-it ends. Every UI runtime polls it at its frame boundary, on the owner thread; a
-reload (or a worker's `request_rebuild`) is applied once to every UI runtime, as a
-reassemble that keeps `State`. A hook that panics is dropped and the app keeps
-running without reload. An idle window applies a reload when it next draws.
+it ends. Every UI runtime polls it at its frame boundary, on the owner thread.
+Each staged worker build carries the version `flui run` minted for it, in the
+`.flui_worker_plugin` manifest (`flui_hot_reload::BuildManifest`), and the loop
+keeps one record of versions per loop (ADR-0393 §3): a new version reassembles
+every UI runtime once, keeping `State`, and an idle window reassembles to the
+latest version when it next draws. A worker's `request_rebuild` reassembles
+each UI runtime once too, without a version. A worker loaded without a manifest
+(not started through `flui run`) has no version and is not reassembled. A hook
+that panics is dropped and the app keeps running without reload.
 A scene plugin's host installs `flui_hot_reload::ScenePluginHook` the same
 way. Every native runner (Windows, macOS, Linux, iOS and Android) asks the hook
 for each window's frame before the widget pipeline, at the window's physical
@@ -293,6 +302,7 @@ A `flui-app` application writes no such loop: it installs `ScenePluginHook` with
 - **Sanctioned `dyn` boundary:** `flui_hot_reload::DynLib` is the only approved dynamic loading surface.
 - **No WASM layer 2:** `HotReloadDriver` is `#[cfg(not(target_arch = "wasm32"))]`.
 - **Dev-only:** hot-reload is not shipped in release builds: the generated host links the logic crate unless it is built with its `reload` feature (see "A release build links the logic crate").
+- **Statics start over:** each worker build links its own copy of every `static` and `thread_local!` the worker crate declares, so each reload starts them over. `flui run` warns once for each `static` item and each one a `thread_local!` or `lazy_static!` declares. The warning reads the sources, not the build: a static another macro expands to is not seen, and one under `#[cfg(test)]` or in a file no `mod` reaches is named too (ADR-0394 §5).
 
 ## See Also
 

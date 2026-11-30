@@ -313,8 +313,8 @@ fn json_mode_streams_the_app_lifecycle_as_ndjson() {
 /// with a build that succeeded: after a compile error the previous build is
 /// still running, its window still up while the author fixes the error; the
 /// fix replaces it; and an app that exits while a rebuild runs is reported as
-/// that exit before its successor starts. Windows cannot overwrite a running
-/// executable and stops the app first.
+/// that exit before its successor starts. The test drives the run with `kill -INT`, which
+/// Windows has no counterpart for.
 #[cfg(not(windows))]
 #[test]
 fn a_restart_replaces_the_running_build_only_with_one_that_succeeded() {
@@ -513,6 +513,11 @@ fn serve_agent() {
         "the broken build failed with its error: {seen:?}"
     );
     assert_eq!(
+        reload["reason"],
+        serde_json::json!({ "kind": "edited", "file": "src/main.rs" }),
+        "a failed build is reported with the edit it built: {reload}"
+    );
+    assert_eq!(
         names(&seen[mark..]),
         Vec::<String>::new(),
         "the previous build was stopped for a build that failed: {seen:?}"
@@ -544,12 +549,16 @@ fn serve_agent() {
         serde_json::json!({ "applied": { "tier": "process_restart" } }),
         "the fixed build succeeded: {seen:?}"
     );
-    wait_for(
-        &events,
-        &mut seen,
-        says("FLUI_APP_SECOND"),
-        Duration::from_secs(60),
-    );
+    // The new build's first line and the reload's report come from two
+    // pipes, so the line may already be among the events.
+    if !seen[mark..].iter().any(says("FLUI_APP_SECOND")) {
+        wait_for(
+            &events,
+            &mut seen,
+            says("FLUI_APP_SECOND"),
+            Duration::from_secs(60),
+        );
+    }
     assert_eq!(
         names(&seen[mark..]),
         ["run.app.stop", "run.app.start"],

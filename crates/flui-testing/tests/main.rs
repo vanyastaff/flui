@@ -21,6 +21,12 @@
     clippy::disallowed_methods,
     reason = "test code catches a panic to assert on it (ADR-0303 §5)"
 )]
+
+/// Counts what each test thread asks of the heap, so `scenario_frame` holds `Tester::measure`
+/// to the counts it reports (ADR-0396 §1); the counters are per thread, so no module sees
+/// another's.
+#[global_allocator]
+static ALLOCATOR: flui_testing::heap::CountingAllocator = flui_testing::heap::CountingAllocator;
 #[path = "a11y_query.rs"]
 mod a11y_query;
 #[path = "async_driver.rs"]
@@ -260,6 +266,10 @@ mod gesture_alternatives;
 mod headless_host;
 #[path = "inspect.rs"]
 mod inspect;
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "lifecycle_panic_containment.rs"]
 mod lifecycle_panic_containment;
 #[path = "log_capture.rs"]
@@ -314,12 +324,22 @@ mod recording;
 mod recording_vocabulary;
 #[path = "recording_vocabulary_table.rs"]
 mod recording_vocabulary_table;
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "runtime_driver.rs"]
 mod runtime_driver;
 #[path = "runtime_input_lifecycle.rs"]
 mod runtime_input_lifecycle;
 #[path = "scenario.rs"]
 mod scenario;
+#[path = "scenario_frame.rs"]
+mod scenario_frame;
+#[path = "scenario_macro.rs"]
+mod scenario_macro;
+#[path = "scenario_window.rs"]
+mod scenario_window;
 #[path = "scripts.rs"]
 mod scripts;
 #[path = "self_rescheduling_local_post_frame.rs"]
@@ -327,7 +347,15 @@ mod self_rescheduling_local_post_frame;
 #[path = "settledness.rs"]
 mod settledness;
 #[path = "tester.rs"]
+#[expect(
+    deprecated,
+    reason = "the deprecated tester's own suite, until ADR-0400 moves its cases to `scenario::Tester`"
+)]
 mod tester;
+#[path = "tester_scenario.rs"]
+mod tester_scenario;
+#[path = "tester_verbs.rs"]
+mod tester_verbs;
 #[path = "text_store_kit.rs"]
 mod text_store_kit;
 #[path = "timer.rs"]
@@ -420,6 +448,7 @@ fn containment_and_isolation_matrix() {
             ("window_scale_factor::rescaling_a_secondary_window_updates_only_its_semantics_bounds",window_scale_factor::rescaling_a_secondary_window_updates_only_its_semantics_bounds as fn()),
             ("window_scale_factor::rescaling_the_primary_window_updates_only_its_semantics_bounds", window_scale_factor::rescaling_the_primary_window_updates_only_its_semantics_bounds as fn()),
             ("window_scale_factor::a_secondary_window_publishes_its_own_media_query", window_scale_factor::a_secondary_window_publishes_its_own_media_query as fn()),
+            ("window_scale_factor::a_window_opened_at_a_scale_presents_at_it_from_its_first_frame", window_scale_factor::a_window_opened_at_a_scale_presents_at_it_from_its_first_frame as fn()),
             ("window_insets::a_keyboard_motion_lays_out_each_frame_at_its_time", window_insets::a_keyboard_motion_lays_out_each_frame_at_its_time as fn()),
             ("window_insets::reported_insets_reach_their_media_query_fields", window_insets::reported_insets_reach_their_media_query_fields as fn()),
             ("window_insets::a_floating_keyboard_reaches_the_media_query_as_a_frame", window_insets::a_floating_keyboard_reaches_the_media_query_as_a_frame as fn()),

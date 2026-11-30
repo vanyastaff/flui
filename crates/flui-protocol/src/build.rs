@@ -103,40 +103,10 @@ impl Diagnostics {
     }
 }
 
-/// The kept diagnostics, read up to [`MAX_DIAGNOSTICS`]: an element past them is refused before
-/// it is decoded.
+/// The kept diagnostics, read up to [`MAX_DIAGNOSTICS`].
 #[cfg(feature = "serde")]
 fn bounded<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<Diagnostic>, D::Error> {
-    struct Bounded;
-
-    impl<'de> serde::de::Visitor<'de> for Bounded {
-        type Value = Vec<Diagnostic>;
-
-        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            write!(formatter, "at most {MAX_DIAGNOSTICS} diagnostics")
-        }
-
-        fn visit_seq<A: serde::de::SeqAccess<'de>>(
-            self,
-            mut seq: A,
-        ) -> Result<Self::Value, A::Error> {
-            let mut kept = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(MAX_DIAGNOSTICS));
-            while kept.len() < MAX_DIAGNOSTICS {
-                match seq.next_element::<Diagnostic>()? {
-                    Some(diagnostic) => kept.push(diagnostic),
-                    None => return Ok(kept),
-                }
-            }
-            match seq.next_element::<serde::de::IgnoredAny>()? {
-                None => Ok(kept),
-                Some(_) => Err(serde::de::Error::custom(format_args!(
-                    "more than {MAX_DIAGNOSTICS} diagnostics"
-                ))),
-            }
-        }
-    }
-
-    deserializer.deserialize_seq(Bounded)
+    crate::bounded::at_most::<D, Diagnostic, MAX_DIAGNOSTICS>(deserializer, "diagnostics")
 }
 
 /// One message the compiler reported.

@@ -349,12 +349,16 @@ impl<R: Routable> InheritedView for RouterScope<R> {
 }
 
 impl<R: Routable> View for RouterScope<R> {
+    flui_view::__adopt_element!(flui_view::element::InheritedElement<Self>);
+
     fn create_element(self: Rc<Self>) -> ElementKind {
         ElementKind::inherited(self)
     }
 }
 
 impl<R: Routable> View for Router<R> {
+    flui_view::__adopt_element!(flui_view::element::StatefulElement<Self>);
+
     fn create_element(self: std::rc::Rc<Self>) -> ElementKind {
         ElementKind::stateful(self)
     }

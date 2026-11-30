@@ -431,8 +431,8 @@ fn a_link_that_is_the_whole_tree_is_judged() {
 
 /// An element is interactive by any action that operates it, not only
 /// `invoke`: an unnamed control that advertises only `toggle`, `set_value`,
-/// `select`, `expand` or `collapse` is reported, and one that only takes focus
-/// is not.
+/// `select`, `expand` or `collapse` is reported, and one that only takes focus or
+/// only offers a context menu (as a `SelectionArea` does on its text) is not.
 #[test]
 fn each_action_that_operates_a_control_makes_it_interactive() {
     let noop = || Rc::new(|_| {});
@@ -467,6 +467,9 @@ fn each_action_that_operates_a_control_makes_it_interactive() {
         c.set_read_only(true);
         c.add_action(SemanticsAction::Focus, noop());
     });
+    f.add(Some(1), 8, (10.0, 200.0, 60.0, 60.0), |c| {
+        c.add_action(SemanticsAction::ShowContextMenu, noop());
+    });
     f.flush();
     let findings = f
         .owner
@@ -483,6 +486,33 @@ fn each_action_that_operates_a_control_makes_it_interactive() {
         "{}",
         findings[0].detail
     );
+}
+
+/// A context menu makes no target: a selection region the size of the window
+/// admits no small control inside it as a target inside a larger one, and a
+/// selection region under the minimum is not judged.
+#[test]
+fn a_context_menu_region_is_no_target() {
+    let menu = || Rc::new(|_| {});
+    let mut f = Fixture::new();
+    f.add(None, 1, (0.0, 0.0, 400.0, 300.0), |c| {
+        c.add_action(SemanticsAction::ShowContextMenu, menu());
+    });
+    f.add(Some(1), 2, (10.0, 10.0, 20.0, 20.0), |c| {
+        button(c, Some("Star"));
+    });
+    f.add(Some(1), 3, (10.0, 100.0, 120.0, 16.0), |c| {
+        c.set_label("A short line");
+        c.add_action(SemanticsAction::ShowContextMenu, menu());
+    });
+    f.flush();
+    let minimum = MinimumTarget::try_new(44.0).expect("44 px is a minimum");
+    let findings = f
+        .owner
+        .audit_target_size(minimum, placement())
+        .expect("the published tree reads");
+    let nodes: Vec<_> = findings.iter().map(|finding| finding.node).collect();
+    assert_eq!(nodes, [element(2)], "{findings:#?}");
 }
 
 /// The nodes of a 3000 × 3000 window at `ratio` holding one named button per

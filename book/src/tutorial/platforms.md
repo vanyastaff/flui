@@ -45,17 +45,17 @@ impl StatelessView for SaveHint {
         Text::new(format!("{chord} saves"))
     }
 }
-# use flui::testing::{TestWindow, Tester, find};
-# let on = |platform| TestWindow::new(800, 600).platform(platform);
-# Tester::mount_in(SaveHint, on(TargetPlatform::MacOS)).expect(find::text("⌘S saves")).to_exist();
-# Tester::mount_in(SaveHint, on(TargetPlatform::Windows)).expect(find::text("Ctrl+S saves")).to_exist();
+# use flui::testing::scenario::{TestWindow, Tester, WindowSpec, find, matcher::exists};
+# let on = |platform| TestWindow::new(WindowSpec::new(800, 600).platform(platform));
+# Tester::mount_in(SaveHint, on(TargetPlatform::MacOS)).expect(&find::text("⌘S saves"), exists());
+# Tester::mount_in(SaveHint, on(TargetPlatform::Windows)).expect(&find::text("Ctrl+S saves"), exists());
 # // A subtree that names a platform follows it, whatever the window's.
 # let mac = PlatformConvention::new(TargetPlatform::MacOS, SaveHint);
-# Tester::mount_in(mac, on(TargetPlatform::Windows)).expect(find::text("⌘S saves")).to_exist();
+# Tester::mount_in(mac, on(TargetPlatform::Windows)).expect(&find::text("⌘S saves"), exists());
 ```
 
 The convention is the platform the application runs on, unless a test or a subtree names
-another: a test passes `TestWindow::platform`, and a `PlatformConvention::new(platform, child)`
+another: a test names it in its `WindowSpec` (`WindowSpec::platform`), and a `PlatformConvention::new(platform, child)`
 above a subtree changes it for that subtree. `TargetPlatform::current()` is not a substitute: it is
 the target the code was compiled for, so it is `Unknown` in a browser whatever the visitor's
 system, and in a test it is the target the test was compiled for rather than the platform the

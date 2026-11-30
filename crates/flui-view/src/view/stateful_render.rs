@@ -140,13 +140,18 @@ pub trait RenderViewState<V: StatefulRenderView>: 'static {
 macro_rules! impl_stateful_render_view {
     ($ty:ty) => {
         impl $crate::View for $ty {
+            $crate::__adopt_element!($crate::element::StatefulRenderElement<Self>);
+
             fn create_element(self: std::rc::Rc<Self>) -> $crate::element::ElementKind {
                 $crate::element::ElementKind::stateful_render(self)
             }
         }
+        $crate::__adopter_entry!($ty, $crate::element::StatefulRenderElement<$ty>);
     };
     ($ty:ty, site = $field:ident) => {
         impl $crate::View for $ty {
+            $crate::__adopt_element!($crate::element::StatefulRenderElement<Self>);
+
             fn create_element(self: std::rc::Rc<Self>) -> $crate::element::ElementKind {
                 $crate::element::ElementKind::stateful_render(self)
             }
@@ -155,5 +160,6 @@ macro_rules! impl_stateful_render_view {
                 self.$field
             }
         }
+        $crate::__adopter_entry!($ty, $crate::element::StatefulRenderElement<$ty>);
     };
 }

@@ -6,8 +6,10 @@
 //! it, and every runner goes through the crate-private wrappers below:
 //!
 //! - `WorkerReload` (desktop and iOS): attaches the hook once per loop,
-//!   polls it at each UI runtime's frame boundary and applies a patch once to
-//!   every UI runtime;
+//!   polls it at each UI runtime's frame boundary and keeps the loop's record of
+//!   versions (`record`, ADR-0393 §3), which reassembles each UI runtime once
+//!   per version, and reports each outcome to the hook's `applied` and to the
+//!   loop's development agents (ADR-0393 §5);
 //! - `ScenePlugin` (every native runner: desktop, iOS and Android): lets the
 //!   hook's scene plugin own a presentation's frame (ADR-0391). Every native
 //!   runner asks it the same way, at the start of each presentation's frame,
@@ -28,16 +30,23 @@
 //! panic too — and never called again; the frame that caught the panic
 //! continues, and the UI runtime is untouched.
 
-use rustc_hash::FxHashMap;
 #[cfg(not(target_arch = "wasm32"))]
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::{fmt, sync::Arc};
 
+#[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
+use flui_foundation::UiRuntimeId;
 use flui_view::dev_reload::DevReloadHook;
 #[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
-use flui_view::dev_reload::ReloadEvent;
-#[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
 use flui_view::dev_reload::ReloadWake;
+#[cfg(all(
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+use flui_view::dev_reload::Unapplied;
+#[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
+use flui_view::dev_reload::{CodeVersion, ReloadOutcome, RestartFailure};
 use parking_lot::Mutex;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -46,18 +55,48 @@ use crate::app::AppConfig;
 use crate::app::runner::raster_host::RasterSlot;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::app::ui_runtime::UiRuntime;
-use flui_foundation::UiRuntimeId;
 #[cfg(not(target_arch = "wasm32"))]
 use flui_foundation::panic::FirstPanic;
-use flui_runtime::reload::ReloadTier;
+
+#[cfg(all(
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+pub(crate) mod hand_over;
+#[cfg(all(
+    any(flui_dev_reload, feature = "testing"),
+    any(target_os = "linux", target_os = "macos", windows)
+))]
+pub(crate) mod launcher;
+// Only the desktop and iOS runners poll the hook, so the record is read
+// nowhere else.
+#[cfg_attr(
+    any(target_arch = "wasm32", target_os = "android"),
+    expect(
+        dead_code,
+        reason = "only the desktop and iOS runners poll the hook for ui_runtimes"
+    )
+)]
+mod record;
+#[cfg(all(
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+pub(crate) use hand_over::EntrySlot;
+
+#[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
+use record::Due;
+use record::Record;
 
 /// A development reload driver installed on an [`AppConfig`].
 ///
 /// Built by [`AppConfig::dev_reload`]. `Clone` shares the one hook and
 /// its bookkeeping, so every window opened with clones of the same
 /// configuration is driven by the same hook: attached once per loop, polled
-/// at each UI runtime's frame boundary, and each patch applied once to every
-/// ui_runtime.
+/// at each UI runtime's frame boundary, and each version applied once to every
+/// UI runtime through the one record of versions they share.
 #[derive(Clone)]
 pub struct DevReload(Arc<Mutex<Slot>>);
 
@@ -79,16 +118,19 @@ struct Slot {
     /// A `detach` arrived while the hook was lent; the lender runs it when
     /// the call returns.
     detach_owed: bool,
-    /// Advances once per `Patched` poll.
-    epoch: u64,
-    /// The epoch of the latest patch, and the tier it asks for.
-    patched_at: u64,
-    patched_tier: Option<ReloadTier>,
-    /// The epoch each UI runtime last caught up to. Cleared when the loop ends.
-    seen: FxHashMap<UiRuntimeId, u64>,
+    /// The loop's versions and what each UI runtime runs. Cleared when the
+    /// loop ends.
+    record: Record,
     /// Whether the log said once that a host whose executor turns on a raster
     /// thread asks the hook for no scene frame.
     unlent_noted: bool,
+    /// The restart the loop owes, from the poll that found a version of another layout, or the
+    /// reassemble that raised (ADR-0394 §2), until the owner turn after its frame takes it
+    /// (ADR-0393 §4).
+    restart_due: Option<DueRestart>,
+    /// Asks the loop for an owner turn, in which a due restart runs: set by
+    /// the loop that attached the hook (`LoopReload::attach`).
+    turn: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl DevReload {
@@ -97,12 +139,37 @@ impl DevReload {
             hook: Some(Box::new(hook)),
             attached: false,
             detach_owed: false,
-            epoch: 0,
-            patched_at: 0,
-            patched_tier: None,
-            seen: FxHashMap::default(),
+            record: Record::default(),
             unlent_noted: false,
+            restart_due: None,
+            turn: None,
         })))
+    }
+}
+
+/// A restart the loop owes (ADR-0393 §4): its target, and why a reassemble raised to it
+/// (ADR-0394 §2). One value, taken whole, so a reason never outlives the restart it belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DueRestart {
+    /// The version the restart composes the application from.
+    pub(crate) version: flui_view::dev_reload::CodeVersion,
+    /// Why a reassemble raised to it; `None` when only a version of another layout made it due.
+    pub(crate) raised: Option<flui_view::dev_reload::RaiseReason>,
+}
+
+#[cfg_attr(
+    any(target_arch = "wasm32", target_os = "android"),
+    expect(
+        dead_code,
+        reason = "only the desktop and iOS runners poll the hook for ui_runtimes"
+    )
+)]
+impl Slot {
+    /// A version of another layout is due: it is the restart's target, and a raise already owed
+    /// stays its reason.
+    fn restart_to(&mut self, version: flui_view::dev_reload::CodeVersion) {
+        let raised = self.restart_due.and_then(|due| due.raised);
+        self.restart_due = Some(DueRestart { version, raised });
     }
 }
 
@@ -178,17 +245,30 @@ impl DevReload {
         }
     }
 
+    /// Tell the hook what the host did with a version, then the loop's development agents
+    /// (ADR-0393 §5), each with no lock held. A hook lent to another call (it re-entered the
+    /// host) misses the report; one that panics in `applied` is disabled like in any call, and
+    /// the agents are still told.
+    #[cfg(not(target_os = "android"))]
+    fn report(&self, outcome: &ReloadOutcome<'_>) {
+        let _reported = self.lend("applied", |hook| hook.applied(outcome));
+        crate::app::runner::code_reloaded(outcome);
+    }
+
     /// The loop ended: detach the hook and forget every UI runtime.
     #[cfg(not(target_os = "android"))]
     fn detach(&self) {
-        {
+        let wake = {
             let mut slot = self.0.lock();
             if !slot.attached {
                 return;
             }
             slot.attached = false;
-            slot.seen.clear();
-        }
+            slot.record.clear();
+            slot.restart_due = None;
+            slot.turn.take()
+        };
+        drop(wake);
         if let Lent::Absent = self.lend("detach", DevReloadHook::detach) {
             // A call has the hook lent (or it is gone for good, where this
             // flag is never read): that call's lender runs the detach.
@@ -224,19 +304,10 @@ fn contain(body: impl FnOnce()) {
     }
 }
 
-/// The UI runtime reload an event asks for. Exhaustive, so a new event does not
-/// compile until it is given a meaning here.
+/// The desktop and iOS driver: the configuration's hook, if any; `Default`
+/// drives no hook.
 #[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
-const fn reload_tier(event: ReloadEvent) -> Option<ReloadTier> {
-    match event {
-        ReloadEvent::Unchanged => None,
-        ReloadEvent::Patched => Some(ReloadTier::Reassemble),
-    }
-}
-
-/// The desktop and iOS driver: the configuration's hook, if any.
-#[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(crate) struct WorkerReload(Option<DevReload>);
 
 #[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
@@ -294,59 +365,339 @@ impl WorkerReload {
         }
     }
 
-    /// Record a UI runtime the runner has just mounted as current with the latest
-    /// patch: its tree was built from the code loaded now, so it must apply
-    /// every later patch, including one another UI runtime's boundary polls
-    /// before this UI runtime's first frame. The runner calls this right after
-    /// the root attaches.
-    pub(crate) fn register_ui_runtime(&self, ui_runtime: &UiRuntime) {
+    /// Record a UI runtime the runner has just mounted as running the code
+    /// loaded now, so it reassembles to every later version, including one
+    /// another UI runtime's boundary polls before this UI runtime's first
+    /// frame. The runner calls this right after the root attaches and keeps
+    /// the handle as long as the UI runtime: dropping it removes the UI
+    /// runtime from the record.
+    pub(crate) fn register_ui_runtime(&self, ui_runtime: &UiRuntime) -> RuntimeReload {
+        let runtime = ui_runtime.id();
+        if let Some(reload) = &self.0 {
+            reload.0.lock().record.mounted(runtime);
+        }
+        RuntimeReload {
+            reload: self.clone(),
+            runtime,
+            owed: std::cell::Cell::new(None),
+        }
+    }
+}
+
+/// Whether this target's runner restarts the application in the process
+/// (ADR-0393 §4): the desktop runner does; the iOS runner does not yet, and
+/// reports each restart as failed.
+#[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
+const RESTARTS_IN_PROCESS: bool = cfg!(not(target_os = "ios"));
+
+/// The desktop loop's side of a restart (ADR-0393 §4): it takes the restart a
+/// poll found due, runs the entry through the hand-over and reports the
+/// outcome here, which writes the record.
+#[cfg(all(
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+impl WorkerReload {
+    /// Poll the hook in an owner turn of a loop where no UI runtime polls it
+    /// at a frame boundary (ADR-0393 §3): no window draws, or the restart
+    /// that retired them composed nothing. A version of another layout is a
+    /// restart due now; one of the composed layout is recorded for the UI
+    /// runtimes built later.
+    pub(crate) fn poll_without_ui_runtime(&self) {
         let Some(reload) = &self.0 else {
             return;
         };
-        let mut slot = reload.0.lock();
-        let epoch = slot.epoch;
-        slot.seen.insert(ui_runtime.id(), epoch);
+        {
+            let slot = reload.0.lock();
+            if !slot.attached || slot.record.holds_any() {
+                return;
+            }
+        }
+        let polled = reload.lend("poll", |hook| (hook.poll(), hook.reassemble_requested()));
+        if let Lent::Returned((event, rebuild)) = polled {
+            let mut slot = reload.0.lock();
+            if let Some(version) = slot.record.report(event, rebuild) {
+                slot.restart_to(version);
+            }
+        }
     }
 
-    /// Poll the hook at `ui_runtime`'s frame boundary and reassemble the UI runtime
-    /// if a patch has arrived that it has not applied yet.
+    /// The restart a poll or a raise found due, taken; `None` when none is. A raised restart
+    /// runs to the newest version loaded, so a version reported after the raise replaces its
+    /// target and keeps its reason.
+    pub(crate) fn take_restart_due(&self) -> Option<DueRestart> {
+        let mut slot = self.0.as_ref()?.0.lock();
+        let mut due = slot.restart_due.take()?;
+        if due.raised.is_some() {
+            due.version = slot.record.loaded().unwrap_or(due.version);
+        }
+        Some(due)
+    }
+
+    /// Whether a poll or a raise found a restart due that has not run yet.
+    pub(crate) fn restart_owed(&self) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|reload| reload.0.lock().restart_due.is_some())
+    }
+
+    /// Run the entry of the code now loaded, with the hand-over open (§4
+    /// step 2). The entry's panic is the application's: it fails this restart
+    /// and the hook stays attached.
     ///
-    /// A patch reaches every UI runtime exactly once: the poll that sees it
-    /// advances an epoch, and each UI runtime applies the latest patch when its
-    /// own boundary finds it behind. A UI runtime the runner did not
-    /// [register](Self::register_ui_runtime) starts at the epoch of its first
-    /// poll, so it never replays a patch older than itself.
-    pub(crate) fn poll_and_apply(&self, ui_runtime: &UiRuntime) {
+    /// # Errors
+    ///
+    /// What [`hand_over::run_entry`] refuses; a hook that is gone, or lent to
+    /// a call this one runs inside, hands nothing over.
+    pub(crate) fn run_entry(&self) -> Result<hand_over::HandedRun, hand_over::EntryFailure> {
+        let Some(reload) = &self.0 else {
+            return Err(hand_over::EntryFailure::NoApplication);
+        };
+        match reload.lend("run_entry", |hook| {
+            hand_over::run_entry(|| hook.run_entry())
+        }) {
+            Lent::Returned(handed) => handed,
+            Lent::Absent | Lent::Panicked => Err(hand_over::EntryFailure::NoApplication),
+        }
+    }
+
+    /// The restart `due` composed the application (§4 step 4): later versions
+    /// of its layout reassemble, and `unapplied` and its raise are reported.
+    pub(crate) fn restarted(&self, due: DueRestart, unapplied: Unapplied) {
         let Some(reload) = &self.0 else {
             return;
         };
-        let id = ui_runtime.id();
-        {
-            let mut slot = reload.0.lock();
-            let epoch = slot.epoch;
-            slot.seen.entry(id).or_insert(epoch);
-        }
-        let event = reload.lend("poll", DevReloadHook::poll);
-        let apply = {
-            let mut slot = reload.0.lock();
-            if let Lent::Returned(event) = event
-                && let Some(tier) = reload_tier(event)
-            {
-                slot.epoch += 1;
-                slot.patched_at = slot.epoch;
-                slot.patched_tier = Some(tier);
-            }
-            let epoch = slot.epoch;
-            let patched_at = slot.patched_at;
-            let behind = slot
-                .seen
-                .insert(id, epoch)
-                .is_some_and(|seen| seen < patched_at);
-            behind.then_some(slot.patched_tier).flatten()
+        reload.0.lock().record.composed_from(due.version.layout);
+        reload.report(&ReloadOutcome::restarted(
+            due.version,
+            unapplied,
+            due.raised,
+        ));
+    }
+
+    /// The restart to `version` composed nothing, for `reason`: no version
+    /// reassembles until a later restart composes an application.
+    pub(crate) fn restart_failed(&self, version: CodeVersion, reason: RestartFailure<'_>) {
+        let Some(reload) = &self.0 else {
+            return;
         };
-        if let Some(tier) = apply {
-            tracing::info!(?tier, "hot reload: reassembling");
-            ui_runtime.perform_hot_reload_entered(tier);
+        reload.0.lock().record.restart_failed();
+        reload.report(&ReloadOutcome::restart_failed(version, reason));
+    }
+}
+
+/// One UI runtime's place in the loop's record (ADR-0393 §3), which its frame
+/// driver holds as long as the UI runtime. Dropping it removes the UI runtime
+/// from the record.
+#[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
+#[must_use = "dropping the handle removes the UI runtime from the record"]
+pub(crate) struct RuntimeReload {
+    reload: WorkerReload,
+    runtime: UiRuntimeId,
+    /// The version this UI runtime reassembled to whose outcome is owed: reported once the turn
+    /// that reassembled ends, naming what is still behind after its frame (ADR-0394 §2).
+    owed: std::cell::Cell<Option<CodeVersion>>,
+}
+
+#[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
+impl RuntimeReload {
+    /// The scene-plugin driver of the same hook.
+    pub(crate) fn scene_plugin(&self) -> ScenePlugin {
+        self.reload.scene_plugin()
+    }
+
+    /// Poll the hook at the UI runtime's frame boundary, then do what the
+    /// record says the UI runtime owes and report it to the hook.
+    ///
+    /// A version of the layout the application was composed from reaches
+    /// every UI runtime once: each reassembles to the latest such version when
+    /// its own boundary finds it on an older one. A version of another layout
+    /// needs a restart (ADR-0393 §4): on the desktop the loop runs it in the
+    /// owner turn after this frame (`WorkerReload::take_restart_due`), which
+    /// the hook's wake asks for; no UI runtime reassembles to it. A host that
+    /// cannot restart reports [`RestartFailure::NoApplication`], and no later
+    /// version reassembles. A reassemble whose adopt is refused raises to a
+    /// restart the same way (ADR-0394 §2, [`Self::raise`]).
+    pub(crate) fn poll_and_apply(&self, ui_runtime: &UiRuntime) {
+        let Some(reload) = &self.reload.0 else {
+            return;
+        };
+        let id = self.runtime;
+        debug_assert_eq!(
+            ui_runtime.id(),
+            id,
+            "BUG: a handle polled for another UI runtime"
+        );
+        // After a detach cleared the record, a later loop's poll records the
+        // UI runtime again, at the code loaded then.
+        reload.0.lock().record.mounted(id);
+        let polled = reload.lend("poll", |hook| (hook.poll(), hook.reassemble_requested()));
+        let (restart, due, wake) = {
+            let mut slot = reload.0.lock();
+            let restart = match polled {
+                Lent::Returned((event, rebuild)) => slot.record.report(event, rebuild),
+                Lent::Absent | Lent::Panicked => None,
+            };
+            let restart_owed = RESTARTS_IN_PROCESS && restart.is_some();
+            let restart = restart.and_then(|version| {
+                if RESTARTS_IN_PROCESS {
+                    slot.restart_to(version);
+                    None
+                } else {
+                    slot.record.restart_failed();
+                    Some(version)
+                }
+            });
+            let wake = restart_owed.then(|| slot.turn.clone()).flatten();
+            (restart, slot.record.due(id), wake)
+        };
+        // The turn after this frame runs the restart; asked with no lock held.
+        if let Some(wake) = wake {
+            wake();
+        }
+        if let Some(version) = restart {
+            tracing::warn!(
+                layout = version.layout.get(),
+                "hot reload: the new build changed the layout of kept values, and this host \
+                 cannot restart the application; restart it to run the new code"
+            );
+            reload.report(&ReloadOutcome::restart_failed(
+                version,
+                RestartFailure::NoApplication,
+            ));
+        }
+        if let Due::Reassemble(version) = due {
+            // An outcome a deferred frame still owes is the earlier version's: reported first.
+            self.report_owed(ui_runtime);
+            tracing::info!(
+                revision = version.map(|version| version.revision.get()),
+                "hot reload: reassembling"
+            );
+            // The code of the image of this version, which the hook lends as a handle of its
+            // own, so no user code runs while the hook is lent (ADR-0394 §2). A reassemble the
+            // loop runs without a version (a rebuild the loaded code asked for) keeps the image
+            // the owners kept; one to a version the hook lends no image for keeps none.
+            let image = match version {
+                None => flui_view::dev_reload::ReassembleImage::Kept,
+                Some(version) => match reload.lend("image_code", |hook| hook.image_code(version)) {
+                    Lent::Returned(Some(image)) => {
+                        flui_view::dev_reload::ReassembleImage::Lent(image)
+                    }
+                    Lent::Returned(None) | Lent::Absent | Lent::Panicked => {
+                        flui_view::dev_reload::ReassembleImage::Without
+                    }
+                },
+            };
+            let reassembled = ui_runtime.perform_reassemble_entered(image);
+            // With no presentation mounted no frame comes: its outcome is reported at once.
+            let framed = reassembled.is_some();
+            let adoptions = reassembled.unwrap_or_default();
+            // The loop answers this reassemble's adoptions here, so the owners' copy of them is
+            // not answered again at the next boundary.
+            let _ = ui_runtime.take_adoptions_entered();
+            // Its frame adopts by the parent's view what the pass left behind: the outcome names
+            // what is still behind when that frame ends (`report_owed`). Owed before the raise,
+            // whose wake is user code.
+            if let Some(version) = version {
+                self.owed.set(Some(version));
+            }
+            if let Some(view) = adoptions.refused() {
+                Self::raise(reload, version, view);
+            }
+            if !framed {
+                self.report_owed(ui_runtime);
+            }
+        } else {
+            // An element an update or a mount found behind since and could not adopt raises as
+            // one the reassemble refused does; the view types still behind are the next
+            // reassemble's to name, which adopts the whole tree again (ADR-0394 §2).
+            if let Some(view) = ui_runtime.take_adoptions_entered().refused() {
+                Self::raise(reload, None, view);
+            }
+        }
+    }
+
+    /// Report the outcome of the reassemble this UI runtime ran: it names the view types whose
+    /// elements are still behind (ADR-0394 §2). The runner calls it after each turn whose gate did
+    /// not defer the widget frame, a turn that panicked included: after a drawn frame that is what
+    /// the frame left; where no widget frame comes (frames off, a scene plugin's frame) it is what
+    /// the pass left. A later reassemble reports one still owed before its own pass, with what is
+    /// behind then. It is taken before the walk, which asks the loader's image: one that panics
+    /// there would panic on every turn after, and an outcome the app never reports is one
+    /// `flui run` answers by replacing the process.
+    pub(crate) fn report_owed(&self, ui_runtime: &UiRuntime) {
+        let Some(version) = self.owed.take() else {
+            return;
+        };
+        let Some(reload) = &self.reload.0 else {
+            return;
+        };
+        let behind = ui_runtime.behind_entered();
+        if !behind.behind().is_empty() {
+            tracing::info!(
+                behind = ?behind.behind(),
+                "hot reload: these view types keep running the code of an earlier build"
+            );
+        }
+        reload.report(&ReloadOutcome::reassembled(
+            version,
+            self.runtime,
+            behind.behind(),
+        ));
+    }
+
+    /// A reassemble refused the adopt of an element of `view` (ADR-0394 §2): the UI runtime
+    /// keeps the revision it reassembled to, and the loop owes a raise to a restart, which runs
+    /// in the owner turn after this frame as one for a changed layout does. A host that cannot
+    /// restart says so; the refused element runs the code that matches its memory until the
+    /// application is restarted.
+    fn raise(reload: &DevReload, version: Option<CodeVersion>, view: &'static str) {
+        if !RESTARTS_IN_PROCESS {
+            tracing::warn!(
+                view,
+                "hot reload: an element's layout changed under its type, and this host cannot \
+                 restart the application; restart it to run the new code there"
+            );
+            return;
+        }
+        let wake = {
+            let mut slot = reload.0.lock();
+            // A restart already due keeps its target, and its reason when it has one.
+            let Some(target) = slot
+                .restart_due
+                .map(|due| due.version)
+                .or(version)
+                .or(slot.record.loaded())
+            else {
+                return;
+            };
+            let raised = slot
+                .restart_due
+                .and_then(|due| due.raised)
+                .unwrap_or(flui_view::dev_reload::RaiseReason::element_refused(view));
+            slot.restart_due = Some(DueRestart {
+                version: target,
+                raised: Some(raised),
+            });
+            slot.turn.clone()
+        };
+        tracing::info!(
+            view,
+            "hot reload: an element's layout changed under its type; the application restarts"
+        );
+        // The turn after this frame runs the restart; asked with no lock held.
+        if let Some(wake) = wake {
+            wake();
+        }
+    }
+}
+
+#[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
+impl Drop for RuntimeReload {
+    fn drop(&mut self) {
+        if let Some(reload) = &self.reload.0 {
+            reload.0.lock().record.retired(self.runtime);
         }
     }
 }
@@ -361,6 +712,65 @@ pub(crate) struct WorkerWatcherGuard {
 impl Drop for WorkerWatcherGuard {
     fn drop(&mut self) {
         self.reload.detach();
+    }
+}
+
+/// The development reload a desktop loop attached when it started.
+///
+/// The loop holds it, not the application scope: the hook is the tool's that
+/// loads new code, so a restart (ADR-0393 §4) keeps it attached, and the
+/// later application's own `AppConfig::dev_reload` is not installed. Dropped
+/// at the loop's exit, which detaches the hook.
+#[cfg(all(
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+pub(crate) struct LoopReload {
+    reload: WorkerReload,
+    /// Detaches the hook when dropped; `None` when none attached.
+    _attached: Option<WorkerWatcherGuard>,
+}
+
+#[cfg(all(
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+impl LoopReload {
+    /// Attach the hook `config` installs, if any, handing it `wake`, which
+    /// asks for a frame; `turn` asks for an owner turn, in which a restart a
+    /// frame found due runs.
+    pub(crate) fn attach(
+        config: &AppConfig,
+        wake: Arc<dyn Fn() + Send + Sync>,
+        turn: Arc<dyn Fn() + Send + Sync>,
+    ) -> Self {
+        let reload = WorkerReload::from_config(config);
+        let attached = reload.spawn_watcher(wake);
+        if attached.is_some()
+            && let Some(hook) = &reload.0
+        {
+            hook.0.lock().turn = Some(turn);
+        }
+        Self {
+            reload,
+            _attached: attached,
+        }
+    }
+
+    /// The driver each UI runtime this loop installs registers with.
+    pub(crate) fn reload(&self) -> WorkerReload {
+        self.reload.clone()
+    }
+
+    /// Whether a hook is attached to this loop.
+    #[cfg(test)]
+    pub(crate) fn is_attached(&self) -> bool {
+        self.reload
+            .0
+            .as_ref()
+            .is_some_and(|reload| reload.0.lock().attached)
     }
 }
 

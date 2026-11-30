@@ -11,6 +11,10 @@
     reason = "scenario functions are rows of the contract tables, so clippy no longer sees them as test functions"
 )]
 
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 mod catalog_disclosure;
 mod catalog_slider;
 mod collapsing_header;
@@ -26,7 +30,15 @@ mod keyboard_focus;
 mod keyboard_modifiers;
 mod nested_scroll;
 mod pointer_vocabulary;
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 mod refresh_indicator;
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 mod reorderable;
 mod reorderable_grid;
 mod touchpad_pan;
@@ -38,14 +50,26 @@ mod actions;
 #[path = "activity_indicator.rs"]
 mod activity_indicator;
 mod anchored_drag;
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "animated_icon.rs"]
 mod animated_icon;
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "animated_list.rs"]
 mod animated_list;
 #[path = "animated_size.rs"]
 mod animated_size;
 #[path = "back_gesture.rs"]
 mod back_gesture;
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "binding_animation.rs"]
 mod binding_animation;
 #[path = "carousel.rs"]
@@ -62,10 +86,22 @@ mod component_child_ordering;
 mod composition;
 #[path = "controller_labels.rs"]
 mod controller_labels;
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "custom_multi_child_layout.rs"]
 mod custom_multi_child_layout;
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "directionality_dependency.rs"]
 mod directionality_dependency;
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "dismissible.rs"]
 mod dismissible;
 #[path = "drag_and_drop.rs"]
@@ -74,8 +110,16 @@ mod drag_and_drop;
 mod editable_text;
 #[path = "editable_text_clipboard.rs"]
 mod editable_text_clipboard;
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "editable_text_handles.rs"]
 mod editable_text_handles;
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "editable_text_platform_selection.rs"]
 mod editable_text_platform_selection;
 #[path = "first_click.rs"]
@@ -110,14 +154,26 @@ mod hero_waypoint_tracks;
 mod hit_slop;
 #[path = "hot_reload_state.rs"]
 mod hot_reload_state;
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "implicit_animations.rs"]
 mod implicit_animations;
 #[path = "layer_inspection.rs"]
 mod layer_inspection;
 #[path = "layout_builder.rs"]
 mod layout_builder;
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "lazy_grid.rs"]
 mod lazy_grid;
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "lazy_list.rs"]
 mod lazy_list;
 #[path = "listenable_relays.rs"]
@@ -130,10 +186,18 @@ mod localizations;
 mod media_query_fields;
 #[path = "modal_route.rs"]
 mod modal_route;
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "motion.rs"]
 mod motion;
 #[path = "navigator.rs"]
 mod navigator;
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "navigator_public.rs"]
 mod navigator_public;
 #[path = "overflow_probe.rs"]
@@ -167,22 +231,54 @@ mod routable_derive;
 mod router;
 #[path = "screen_reader_reach.rs"]
 mod screen_reader_reach;
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "scroll.rs"]
 mod scroll;
 #[path = "scrollbar.rs"]
 mod scrollbar;
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "selection_area.rs"]
 mod selection_area;
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "selection_area_controller.rs"]
 mod selection_area_controller;
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "selection_area_handles.rs"]
 mod selection_area_handles;
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "selection_area_input.rs"]
 mod selection_area_input;
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "selection_area_menu.rs"]
 mod selection_area_menu;
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "selection_menu.rs"]
 mod selection_menu;
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "semantics.rs"]
 mod semantics;
 #[path = "shortcuts.rs"]
@@ -198,12 +294,24 @@ mod stack_positioned;
 #[path = "stream_builder.rs"]
 mod stream_builder;
 mod swipe_actions;
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "symbol_effect.rs"]
 mod symbol_effect;
 #[path = "system_gesture_exclusion.rs"]
 mod system_gesture_exclusion;
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "table.rs"]
 mod table;
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "text.rs"]
 mod text;
 #[path = "text_field.rs"]
@@ -216,6 +324,10 @@ mod text_store_kit;
 mod toolbar_items;
 #[path = "transition_route.rs"]
 mod transition_route;
+#[expect(
+    deprecated,
+    reason = "ADR-0400: moves to Tester with its lay_out harness"
+)]
 #[path = "transitions.rs"]
 mod transitions;
 #[path = "unchanged_child.rs"]

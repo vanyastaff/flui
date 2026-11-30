@@ -17,11 +17,12 @@ use crate::app::{
     application::WindowErrorObserver,
     application::{DesktopRun, StartupWindow},
     application_control::{AppHandle, AppWindowError, Ingress, contain},
-    hot_reload::{WorkerReload, WorkerWatcherGuard},
+    hot_reload::LoopReload,
 };
 use flui_engine::RasterPlacement;
 use flui_native::{HostWindow, PendingWindow, PlatformProxy, WindowOpen};
 use flui_view::View;
+use flui_view::dev_reload::Unapplied;
 use std::{
     cell::RefCell,
     future::Future,
@@ -45,6 +46,15 @@ type Installer = Box<
     ) -> Result<RenderedMain, AppWindowError>,
 >;
 
+/// Where the install into the window the loop kept stands: the restart's
+/// outcome waits for it, since an install commits in a later owner turn.
+enum Adopting {
+    No,
+    Installing,
+    Installed,
+    Failed(AppWindowError),
+}
+
 pub(in crate::app) struct MainController {
     ingress: Arc<Ingress>,
     identity: Arc<()>,
@@ -60,9 +70,12 @@ pub(in crate::app) struct MainController {
     pending_wake: Option<Arc<OpenWake>>,
     closing: bool,
     initial: bool,
+    /// While the composition installs into the window the loop kept
+    /// (`adopt_kept_main`), the failure of that install, which fails the
+    /// restart instead of reaching the observer or ending the loop.
+    adopting: Adopting,
     error: Option<WindowErrorObserver>,
     fatal: Rc<RefCell<Option<LaunchError>>>,
-    watcher: Option<WorkerWatcherGuard>,
 }
 // Each field is dropped on its own, so one that panics does not keep the
 // rest; the first panic resumes once all are gone (ADR-0258 §5), and the
@@ -71,8 +84,6 @@ impl Drop for MainController {
     fn drop(&mut self) {
         self.cancel_pending();
         let mut first = flui_foundation::panic::FirstPanic::new();
-        let watcher = self.watcher.take();
-        first.contain(|| drop(watcher));
         let installer = self.installer.take();
         first.contain(|| drop(installer));
         let observer = self.error.take();
@@ -355,7 +366,7 @@ impl MainController {
             .opening
             .take()
             .expect("BUG: a main window is installed once, by the open that carries its routes");
-        opening.adopt(window.id());
+        opening.adopt(&window);
         if !self.is_current() {
             contain(|| {
                 super::discard_window(window.as_ref(), "a main window nobody waits for");
@@ -442,6 +453,9 @@ impl MainController {
                 let address = open.address;
                 self.open = Some(open);
                 self.initial = false;
+                if matches!(self.adopting, Adopting::Installing) {
+                    self.adopting = Adopting::Installed;
+                }
                 self.ingress.settle(Ok(address));
             }
             outcome => {
@@ -513,7 +527,9 @@ impl MainController {
     }
     fn report_failure(&mut self, error: AppWindowError) {
         contain(|| tracing::error!(%error, "main window request failed"));
-        if self.initial {
+        if matches!(self.adopting, Adopting::Installing) {
+            self.adopting = Adopting::Failed(error);
+        } else if self.initial {
             self.initial = false;
             let old = self
                 .fatal
@@ -551,12 +567,13 @@ impl Drop for ControllerLease {
             let mut runtime = slot.borrow_mut();
             if Arc::ptr_eq(&runtime.loop_identity, &self.identity)
                 && runtime
+                    .application
                     .main_ingress
                     .as_ref()
                     .is_some_and(|ingress| ingress.accepting())
-                && runtime.main_controller.is_none()
+                && runtime.application.main_controller.is_none()
             {
-                runtime.main_controller = controller.take();
+                runtime.application.main_controller = controller.take();
             }
         });
         if let Some(mut controller) = controller {
@@ -565,6 +582,26 @@ impl Drop for ControllerLease {
         }
     }
 }
+
+/// Open the main window a restart composed with no window kept (an earlier
+/// restart failed installing into it), as a start opens it, except that its
+/// failure fails the restart and never ends the loop: the restart's outcome
+/// waits for the open as for an install into a kept window
+/// ([`take_kept_install_outcome`]), and the session waits for the next
+/// version.
+pub(super) fn open_main_window_after_restart() {
+    APP_RUNTIME.with(|slot| {
+        if let Some(controller) = slot.borrow_mut().application.main_controller.as_mut() {
+            controller.initial = false;
+            // An application that opens no window at start settles at once.
+            if controller.ingress.is_opening() {
+                controller.adopting = Adopting::Installing;
+            }
+        }
+    });
+    drive_main_window();
+}
+
 pub(super) fn drive_main_window() {
     let leased = APP_RUNTIME.with(|slot| {
         let mut runtime = slot.borrow_mut();
@@ -577,6 +614,7 @@ pub(super) fn drive_main_window() {
             return None;
         }
         runtime
+            .application
             .main_controller
             .take()
             .map(|controller| ControllerLease {
@@ -614,6 +652,7 @@ pub(super) fn drive_program_quit() {
     let Some((ingress, router)) = APP_RUNTIME.with(|slot| {
         let runtime = slot.borrow();
         runtime
+            .application
             .main_ingress
             .clone()
             .map(|ingress| (ingress, runtime.close_requests()))
@@ -644,7 +683,7 @@ pub(super) fn main_window_closing(address: flui_foundation::PresentationAddress)
         if !runtime.installed_host.native().contains_address(address) {
             return None;
         }
-        if let Some(controller) = runtime.main_controller.as_mut()
+        if let Some(controller) = runtime.application.main_controller.as_mut()
             && controller
                 .open
                 .as_ref()
@@ -652,7 +691,7 @@ pub(super) fn main_window_closing(address: flui_foundation::PresentationAddress)
         {
             controller.closing = true;
         }
-        runtime.main_ingress.clone()
+        runtime.application.main_ingress.clone()
     });
     if let Some(ingress) = ingress {
         ingress.begin_close(address);
@@ -666,18 +705,22 @@ pub(super) fn main_window_closed(address: flui_foundation::PresentationAddress) 
         if runtime.installed_host.native().contains_address(address) {
             return (None, None);
         }
-        let removed = runtime.main_controller.as_mut().and_then(|controller| {
-            if !controller
-                .open
-                .as_ref()
-                .is_some_and(|open| open.address == address)
-            {
-                return None;
-            }
-            controller.closing = false;
-            controller.open.take()
-        });
-        (removed, runtime.main_ingress.clone())
+        let removed = runtime
+            .application
+            .main_controller
+            .as_mut()
+            .and_then(|controller| {
+                if !controller
+                    .open
+                    .as_ref()
+                    .is_some_and(|open| open.address == address)
+                {
+                    return None;
+                }
+                controller.closing = false;
+                controller.open.take()
+            });
+        (removed, runtime.application.main_ingress.clone())
     });
     contain(|| drop(removed));
     if let Some(ingress) = ingress {
@@ -691,12 +734,13 @@ pub(super) fn main_window_closed(address: flui_foundation::PresentationAddress) 
 /// there is the loop's terminal failure (ADR-0258 §2), which the exit
 /// resumes once it has written what the application persisted.
 pub(super) fn shutdown_main_window() {
-    let (controller, ingress, dev_agent) = APP_RUNTIME.with(|slot| {
+    let (controller, ingress, dev_agent, reload) = APP_RUNTIME.with(|slot| {
         let mut runtime = slot.borrow_mut();
         (
-            runtime.main_controller.take(),
-            runtime.main_ingress.take(),
+            runtime.application.main_controller.take(),
+            runtime.application.main_ingress.take(),
             runtime.loop_dev_agent.end(),
+            runtime.desktop_loop.take(),
         )
     });
     // The loop's hooks detach and drop first, outside the borrow and
@@ -709,8 +753,14 @@ pub(super) fn shutdown_main_window() {
     if let Some(ingress) = ingress {
         ingress.close();
     }
-    if let Some(mut controller) = controller {
+    let mut controller = controller;
+    if let Some(controller) = controller.as_mut() {
         super::terminal::contain_terminal("main window cancellation", || controller.cancel());
+    }
+    // The development reload detaches after the window's pending open is
+    // cancelled and before its factory goes.
+    super::terminal::contain_terminal("development reload detach", || drop(reload));
+    if let Some(controller) = controller {
         super::terminal::contain_terminal("main window retirement", || drop(controller));
     }
 }
@@ -939,7 +989,8 @@ where
 /// A loop whose [`Platform::run`](flui_native::Platform::run) returned, with
 /// its teardown still owed: a desktop loop's `run` returns when the loop
 /// ends, the headless platform's once it has bootstrapped, so a test drives
-/// the application between [`start_loop`] and [`StartedLoop::finish`].
+/// the application between `start_loop` (with the `testing` feature) and
+/// [`StartedLoop::finish`].
 /// Dropped unfinished, it tears the loop down all the same.
 pub(crate) struct StartedLoop {
     // Fields drop in this order: the main window and the ui_runtimes (and the
@@ -1022,7 +1073,7 @@ where
     Ok(started.expect("BUG: a platform the factory made starts a loop"))
 }
 
-/// [`start_loop`] on the host `platform` starts, its executor placed as the
+/// `start_loop` on the host `platform` starts, its executor placed as the
 /// closure says with the platform, or `None` when the
 /// application runs as one instance and another process of it took this
 /// launch: nothing started, and the services the start installed are down.
@@ -1093,161 +1144,74 @@ where
         platform.run(crate::app::runner::opening_app_handler(
             opening,
             move |owner| {
-                let DesktopRun {
-                    mut factory,
-                    config,
-                    startup,
-                    ready,
-                    window_error,
-                    ..
-                } = application;
+                let mut application = application;
                 let proxy = owner.proxy();
-                let ingress = Ingress::new(proxy, startup == StartupWindow::Open);
-                let handle = ingress.handle();
                 install_owner_platform(owner)?;
                 APP_RUNTIME.with(|slot| {
                     let mut runtime = slot.borrow_mut();
-                    runtime.main_ingress = Some(Arc::clone(&ingress));
-                    runtime.capabilities = Some(registry);
                     runtime.main_host_lifecycle = flui_scheduler::AppLifecycleState::Resumed;
                     runtime.raster_host =
                         super::raster_host::SharedRasterHost::new(renderers, placement);
-                    runtime.reopen_lifecycles();
                     runtime.ensure_execution();
                 });
-                super::host::install_host_storage(&config);
-                // Window placements are kept in the storage the run's registry
-                // provides, the application's override included.
-                super::placement::install(
-                    APP_RUNTIME.with(|slot| slot.borrow().capability_registry()),
-                );
-                install_exit_policy_hook(config.exit_policy);
                 install_platform_quit_hook();
-                let reopen = Arc::downgrade(&ingress);
-                super::host::route_reopen(move || {
-                    reopen
-                        .upgrade()
-                        .is_some_and(|ingress| ingress.request_native_show())
-                });
-                let asked = Arc::downgrade(&ingress);
-                super::host::route_quit_asked(move || {
-                    asked
-                        .upgrade()
-                        .map_or(flui_native::QuitAnswer::Quit, |ingress| {
-                            ingress.platform_quit_asked()
-                        })
-                });
                 // The driver agent (ADR-0239), beside the application's own hooks,
                 // when launched with an endpoint; a driver that goes under
                 // `EXIT_ON_DISCONNECT` quits past every close guard.
-                let mut config = config;
-                let quit = Arc::downgrade(&ingress);
-                ended.arm(move || {
-                    if let Some(ingress) = quit.upgrade() {
-                        let _ = ingress.quit_now();
-                    }
-                });
                 let served = crate::app::agent::install_from_launch(
-                    &mut config,
+                    &mut application.config,
                     |key| with_owner_platform(|owner| owner.launch_value(key)).flatten(),
                     &ended,
                     super::journals_native(),
                 );
                 super::keep_native_journal(served);
                 // The loop takes the hooks and owns them until it ends
-                // (`shutdown_main_window`).
-                super::dev_agents::start(&config);
-                let reload = WorkerReload::from_config(&config);
-                let watcher = reload.spawn_watcher(runtime_wake_callback());
-                let installer_config = config.clone();
-                let identity = APP_RUNTIME.with(|slot| Arc::clone(&slot.borrow().loop_identity));
-                let factory_identity = Arc::clone(&identity);
-                let installer = Box::new(move |handle: &AppHandle, window, host, carried| {
-                    #[expect(
-                        clippy::disallowed_methods,
-                        reason = "ADR-0287: a root factory's panic becomes a window install error"
-                    )]
-                    let root =
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| factory(handle)))
-                            .map_err(|payload| {
-                                let message = flui_runtime::frame_failure::panic_text(
-                                    installer_config.frame_failure_detail,
-                                    payload.as_ref(),
-                                );
-                                flui_foundation::panic::discard_payload(payload);
-                                AppWindowError::FactoryPanicked { message }
-                            })?;
-                    if !handle.ingress.accepting()
-                        || !APP_RUNTIME.with(|slot| {
-                            Arc::ptr_eq(&slot.borrow().loop_identity, &factory_identity)
-                        })
-                    {
-                        return Err(AppWindowError::Cancelled);
-                    }
-                    install_desktop_window(
-                        root,
-                        &installer_config,
-                        reload.clone(),
-                        window,
-                        host,
-                        carried,
-                        true, // the run's main window
-                    )
+                // (`shutdown_main_window`), across a development restart too.
+                super::dev_agents::start(&application.config);
+                // A restart a frame finds due runs in the owner turn this asks
+                // for. The hook's wake asks for one too, in which a loop with
+                // no UI runtime polls it.
+                let turn: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                    let _ = proxy.wake();
                 });
+                let frame = runtime_wake_callback();
+                let woken = Arc::clone(&turn);
+                let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                    frame();
+                    woken();
+                });
+                let reload = LoopReload::attach(&application.config, wake, turn);
                 APP_RUNTIME.with(|slot| {
-                    slot.borrow_mut().main_controller = Some(MainController {
-                        ingress: Arc::clone(&ingress),
-                        identity,
-                        installer: Some(installer),
-                        config: config.clone(),
-                        open: None,
-                        installing: None,
-                        pending: None,
-                        opening: None,
-                        recalling: None,
-                        pending_wake: None,
-                        closing: false,
-                        initial: startup == StartupWindow::Open,
-                        error: window_error,
+                    slot.borrow_mut().desktop_loop = Some(DesktopLoop {
+                        reload,
+                        disconnect: ended,
                         fatal: recorded,
-                        watcher,
+                        kept: None,
+                        restart_turn_asked: false,
+                        restarting: None,
                     });
                 });
-                for service in &config.services {
-                    if let Err(error) = super::host::start_service(service) {
-                        let fatal = APP_RUNTIME.with(|slot| {
-                            slot.borrow()
-                                .main_controller
-                                .as_ref()
-                                .map(|controller| Rc::clone(&controller.fatal))
+                match compose(application, registry) {
+                    Ok(()) => {}
+                    Err(failure) => {
+                        let ready_panicked = matches!(failure, LaunchError::OnReadyPanicked);
+                        let ingress = APP_RUNTIME.with(|slot| {
+                            let runtime = slot.borrow();
+                            if let Some(desktop) = runtime.desktop_loop.as_ref() {
+                                desktop.fatal.replace(Some(failure));
+                            }
+                            runtime.application.main_ingress.clone()
                         });
-                        if let Some(fatal) = fatal {
-                            fatal.replace(Some(LaunchError::Service {
-                                source: Arc::new(error),
-                            }));
+                        if let Some(ingress) = ingress {
+                            let _ = ingress.quit_now();
                         }
-                        let _ = handle.ingress.quit_now();
-                        return Ok(());
+                        // A refused service leaves the window unopened; a
+                        // `ready` that panicked still lets the controller
+                        // see the quit it asked for.
+                        if !ready_panicked {
+                            return Ok(());
+                        }
                     }
-                }
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "ADR-0287: a ready callback's panic is discarded so startup carries on"
-                )]
-                if let Some(ready) = ready
-                    && let Err(payload) =
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ready(&handle)))
-                {
-                    flui_foundation::panic::discard_payload(payload);
-                    APP_RUNTIME.with(|slot| {
-                        if let Some(controller) = slot.borrow().main_controller.as_ref() {
-                            controller
-                                .fatal
-                                .borrow_mut()
-                                .replace(LaunchError::OnReadyPanicked);
-                        }
-                    });
-                    let _ = handle.ingress.quit_now();
                 }
                 drive_main_window();
                 with_owner_platform(flui_native::OwnerPlatform::request_exit_policy_reevaluation);
@@ -1267,6 +1231,297 @@ where
         result,
         disconnect,
     }))
+}
+
+/// What a desktop loop keeps for every application it composes (ADR-0393
+/// §4): made when the loop starts, before any application code runs, and
+/// kept across a development restart. Dropped at the loop's exit
+/// (`shutdown_main_window`).
+pub(in crate::app) struct DesktopLoop {
+    /// The development reload the loop attached: the tool's, not the
+    /// application's, so a restart does not install the later application's
+    /// `AppConfig::dev_reload`.
+    pub(super) reload: LoopReload,
+    /// What the driver agent's disconnect quits; each composed application
+    /// arms it with its own ingress.
+    disconnect: Arc<Disconnect>,
+    /// The loop's terminal launch failure, which the exit returns.
+    fatal: Rc<RefCell<Option<LaunchError>>>,
+    /// The main window a restart kept open, from the retirement of the
+    /// earlier application until the next one is installed into it; it
+    /// stays here when no application is composed.
+    pub(super) kept: Option<KeptMain>,
+    /// A restart was due while a UI runtime was checked out, and the owner's
+    /// next turn was asked for once; cleared when a restart runs.
+    pub(super) restart_turn_asked: bool,
+    /// The restart that composed and what it left unapplied, while its
+    /// install into the kept window still commits: the restart is reported
+    /// once that install settles, and the next one waits for it.
+    pub(super) restarting: Option<(crate::app::hot_reload::DueRestart, Unapplied)>,
+}
+
+/// The main window a development restart keeps open (ADR-0393 §4): the
+/// native window and the routes it was opened with.
+pub(super) struct KeptMain {
+    pub(super) window: Rc<dyn HostWindow>,
+    pub(super) routes: Rc<super::window_routes::WindowRoutes>,
+}
+
+/// Compose `application` on the started loop, as its start and a
+/// development restart do (ADR-0393 §4 step 3): the application scope's
+/// ingress, storage, placements, exit policy and routes, the main window's
+/// controller, the services and `ready`. When the loop kept a main window
+/// ([`DesktopLoop::kept`]), the new application's first UI runtime is
+/// installed into it at once; otherwise the controller opens the window
+/// when the application asks for it.
+///
+/// The loop's own parts ([`DesktopLoop`], the owner platform, the raster
+/// host, the pools) are made before and kept. `registry` is the
+/// application's capabilities, checked for conflicts against this scope's
+/// slots.
+///
+/// # Errors
+///
+/// A service that refuses to start ([`LaunchError::Service`]) and a `ready`
+/// that panicked ([`LaunchError::OnReadyPanicked`]); the controller is in the
+/// scope either way, for the caller to quit or retire.
+pub(super) fn compose<V, F>(
+    application: DesktopRun<V, F>,
+    registry: flui_runtime::capability::CapabilityRegistry,
+) -> Result<(), LaunchError>
+where
+    V: View + Clone + 'static,
+    F: FnMut(&AppHandle) -> V + 'static,
+{
+    let DesktopRun {
+        mut factory,
+        config,
+        startup,
+        ready,
+        window_error,
+        ..
+    } = application;
+    let proxy = with_owner_platform(flui_native::OwnerPlatform::proxy)
+        .expect("BUG: an application is composed on a started loop");
+    let (reload, disconnect, fatal, keeps_window) = APP_RUNTIME.with(|slot| {
+        let runtime = slot.borrow();
+        let desktop = runtime
+            .desktop_loop
+            .as_ref()
+            .expect("BUG: an application is composed on a started loop");
+        (
+            desktop.reload.reload(),
+            Arc::clone(&desktop.disconnect),
+            Rc::clone(&desktop.fatal),
+            desktop.kept.is_some(),
+        )
+    });
+    // A kept window is the main window already: nothing is opened at start.
+    let opens_at_start = !keeps_window && startup == StartupWindow::Open;
+    let ingress = Ingress::new(proxy, opens_at_start);
+    let handle = ingress.handle();
+    APP_RUNTIME.with(|slot| {
+        let mut runtime = slot.borrow_mut();
+        runtime.application.main_ingress = Some(Arc::clone(&ingress));
+        runtime.application.capabilities = Some(registry);
+        runtime.reopen_lifecycles();
+    });
+    super::host::install_host_storage(&config);
+    // Window placements are kept in the storage the run's registry
+    // provides, the application's override included.
+    super::placement::install(APP_RUNTIME.with(|slot| slot.borrow().capability_registry()));
+    install_exit_policy_hook(config.exit_policy);
+    let reopen = Arc::downgrade(&ingress);
+    super::host::route_reopen(move || {
+        reopen
+            .upgrade()
+            .is_some_and(|ingress| ingress.request_native_show())
+    });
+    let asked = Arc::downgrade(&ingress);
+    super::host::route_quit_asked(move || {
+        asked
+            .upgrade()
+            .map_or(flui_native::QuitAnswer::Quit, |ingress| {
+                ingress.platform_quit_asked()
+            })
+    });
+    let quit = Arc::downgrade(&ingress);
+    disconnect.arm(move || {
+        if let Some(ingress) = quit.upgrade() {
+            let _ = ingress.quit_now();
+        }
+    });
+    let installer_config = config.clone();
+    let identity = APP_RUNTIME.with(|slot| Arc::clone(&slot.borrow().loop_identity));
+    let factory_identity = Arc::clone(&identity);
+    let installer = Box::new(move |handle: &AppHandle, window, host, carried| {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0287: a root factory's panic becomes a window install error"
+        )]
+        let root = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| factory(handle)))
+            .map_err(|payload| {
+                let message = flui_runtime::frame_failure::panic_text(
+                    installer_config.frame_failure_detail,
+                    payload.as_ref(),
+                );
+                flui_foundation::panic::discard_payload(payload);
+                AppWindowError::FactoryPanicked { message }
+            })?;
+        if !handle.ingress.accepting()
+            || !APP_RUNTIME
+                .with(|slot| Arc::ptr_eq(&slot.borrow().loop_identity, &factory_identity))
+        {
+            return Err(AppWindowError::Cancelled);
+        }
+        install_desktop_window(
+            root,
+            &installer_config,
+            reload.clone(),
+            window,
+            host,
+            carried,
+            true, // the run's main window
+        )
+    });
+    APP_RUNTIME.with(|slot| {
+        slot.borrow_mut().application.main_controller = Some(MainController {
+            ingress: Arc::clone(&ingress),
+            identity,
+            installer: Some(installer),
+            config: config.clone(),
+            open: None,
+            installing: None,
+            pending: None,
+            opening: None,
+            recalling: None,
+            pending_wake: None,
+            closing: false,
+            initial: opens_at_start,
+            adopting: Adopting::No,
+            error: window_error,
+            fatal,
+        });
+    });
+    if keeps_window {
+        adopt_kept_main()?;
+    }
+    for service in &config.services {
+        super::host::start_service(service).map_err(|error| LaunchError::Service {
+            source: Arc::new(error),
+        })?;
+    }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "ADR-0287: a ready callback's panic is discarded; the caller decides what it costs"
+    )]
+    if let Some(ready) = ready
+        && let Err(payload) =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ready(&handle)))
+    {
+        flui_foundation::panic::discard_payload(payload);
+        return Err(LaunchError::OnReadyPanicked);
+    }
+    Ok(())
+}
+
+/// Install the composed application's main window into the window the loop
+/// kept ([`DesktopLoop::kept`]), through the controller as an opened window
+/// is. The loop holds the window until the controller has it.
+///
+/// # Errors
+///
+/// [`LaunchError::InitialWindow`] when the install failed: the install
+/// closed the window, so the restart fails, and the next one opens a main
+/// window anew.
+fn adopt_kept_main() -> Result<(), LaunchError> {
+    let kept = APP_RUNTIME.with(|slot| {
+        slot.borrow_mut()
+            .desktop_loop
+            .as_mut()
+            .and_then(|desktop| desktop.kept.take())
+    });
+    kept.map_or(Ok(()), adopt_main_into)
+}
+
+/// [`adopt_kept_main`] into `kept`. With no controller composed, `kept`
+/// goes back to the loop.
+fn adopt_main_into(kept: KeptMain) -> Result<(), LaunchError> {
+    let leased = APP_RUNTIME.with(|slot| {
+        let mut runtime = slot.borrow_mut();
+        let controller = runtime.application.main_controller.take()?;
+        Some(ControllerLease {
+            controller: Some(controller),
+            identity: Arc::clone(&runtime.loop_identity),
+        })
+    });
+    let Some(mut lease) = leased else {
+        // Dropped outside the borrow: a window's drop is platform code.
+        let displaced = APP_RUNTIME.with(|slot| match slot.borrow_mut().desktop_loop.as_mut() {
+            Some(desktop) => desktop.kept.replace(kept),
+            None => Some(kept),
+        });
+        contain(|| drop(displaced));
+        return Ok(());
+    };
+    let controller = lease
+        .controller
+        .as_mut()
+        .expect("BUG: controller lease is populated until Drop");
+    controller.opening = Some(OpeningWindow::kept(kept.routes, &controller.config));
+    controller.adopting = Adopting::Installing;
+    controller.install(kept.window);
+    match std::mem::replace(&mut controller.adopting, Adopting::No) {
+        Adopting::Failed(error) => Err(LaunchError::initial_window(error)),
+        Adopting::Installed => Ok(()),
+        // Submitted, and committing in a later owner turn: the restart's
+        // outcome waits for it (`take_kept_install_outcome`).
+        Adopting::Installing if controller.installing.is_some() => {
+            controller.adopting = Adopting::Installing;
+            Ok(())
+        }
+        // The install closed the window with no failure reported.
+        Adopting::Installing | Adopting::No => {
+            Err(LaunchError::initial_window(AppWindowError::Cancelled))
+        }
+    }
+}
+
+/// How the main window a restart composed settled, once it has: `None`
+/// while its install still commits or its open is pending. A controller
+/// that is gone (the application retired) settled as cancelled; one leased
+/// out to the code driving it (its ingress still accepting) has not settled.
+pub(super) fn take_kept_install_outcome() -> Option<Result<(), AppWindowError>> {
+    APP_RUNTIME.with(|slot| {
+        let mut runtime = slot.borrow_mut();
+        let accepting = runtime
+            .application
+            .main_ingress
+            .as_ref()
+            .is_some_and(|ingress| ingress.accepting());
+        let Some(controller) = runtime.application.main_controller.as_mut() else {
+            return (!accepting).then_some(Err(AppWindowError::Cancelled));
+        };
+        match std::mem::replace(&mut controller.adopting, Adopting::No) {
+            Adopting::Installing => {
+                controller.adopting = Adopting::Installing;
+                None
+            }
+            Adopting::Installed | Adopting::No => Some(Ok(())),
+            Adopting::Failed(error) => Some(Err(error)),
+        }
+    })
+}
+
+impl MainController {
+    /// Retire for a development restart: the application's window requests
+    /// are refused, and the main window it has open, or is installing, is
+    /// handed back for the loop to keep instead of discarded.
+    pub(super) fn retire_keeping_window(&mut self) -> Option<RenderedMain> {
+        let open = self.open.take().or_else(|| self.installing.take());
+        self.cancel();
+        open
+    }
 }
 
 #[cfg(test)]
@@ -1292,8 +1547,8 @@ mod tests {
         let handle = ingress.handle();
         APP_RUNTIME.with(|slot| {
             let mut runtime = slot.borrow_mut();
-            runtime.main_ingress = Some(Arc::clone(&ingress));
-            runtime.main_controller = Some(MainController {
+            runtime.application.main_ingress = Some(Arc::clone(&ingress));
+            runtime.application.main_controller = Some(MainController {
                 identity: Arc::clone(&runtime.loop_identity),
                 ingress,
                 installer: Some(installer),
@@ -1306,9 +1561,9 @@ mod tests {
                 pending_wake: None,
                 closing: false,
                 initial: false,
+                adopting: Adopting::No,
                 error: observer,
                 fatal: Rc::new(RefCell::new(None)),
-                watcher: None,
             });
         });
         install_platform_quit_hook();
@@ -1388,6 +1643,7 @@ mod tests {
                             runtime
                                 .attach_root_widget(&flui_widgets::SizedBox::new(20.0, 30.0))
                                 .expect("mount root");
+                            let host_window = Rc::clone(&window);
                             let window: Rc<dyn flui_platform::PlatformWindow> = window;
                             let mut prepared =
                                 prepare_ui_runtime_alongside(runtime, Rc::clone(&window));
@@ -1412,7 +1668,7 @@ mod tests {
                                 window.close_now();
                             }
                             Ok(RenderedMain {
-                                window,
+                                window: host_window,
                                 address,
                                 installation,
                             })
@@ -1455,6 +1711,130 @@ mod tests {
                     Ok(())
                 }))
                 .expect("headless bootstrap");
+        }
+    }
+
+    /// An install into the window a restart kept that commits after the
+    /// restart's call (here the call runs inside an owner callback, so the
+    /// install publishes once it ends) settles there: until then the
+    /// restart's outcome waits, and a window closed before the install
+    /// commits, or an ingress closed by a quit before it does, fails it
+    /// instead of reporting it installed or leaving it waiting.
+    fn a_kept_install_that_commits_later_settles_when_it_does() {
+        use super::super::frame_driver::{FrameDriver, TestFrameDriver};
+        use super::super::owner_dispatch::{
+            RuntimeTask, dispatch_platform_ui_runtime, install_platform_ui_runtime,
+            prepare_ui_runtime_alongside,
+        };
+        use flui_runtime::ui_runtime::UiRuntime;
+
+        for (close_before_publication, quit) in [(false, false), (true, false), (false, true)] {
+            let _owner = OwnerHostClearGuard::arm();
+            let _cleanup = LoopTeardown::default();
+            // Asserted after the run: a panic inside it is contained there.
+            let seen = Rc::new(Cell::new(None));
+            let settled = Rc::new(RefCell::new(None));
+            let (seen_in_run, settled_in_run) = (Rc::clone(&seen), Rc::clone(&settled));
+            let leased = Rc::new(Cell::new(None));
+            let leased_in_run = Rc::clone(&leased);
+            Box::new(HeadlessPlatform::new())
+                .run(crate::app::runner::app_handler(move |owner| {
+                    let _handle = install_test_controller(
+                        owner,
+                        Box::new(move |_, window, host, _| {
+                            let runtime = UiRuntime::for_test();
+                            runtime
+                                .attach_root_widget(&flui_widgets::SizedBox::new(20.0, 30.0))
+                                .expect("mount root");
+                            let host_window = Rc::clone(&window);
+                            let window: Rc<dyn flui_platform::PlatformWindow> = window;
+                            let mut prepared =
+                                prepare_ui_runtime_alongside(runtime, Rc::clone(&window));
+                            let address = prepared.dispatcher().address;
+                            prepared
+                                .frame_driver(FrameDriver::Test(TestFrameDriver {
+                                    installed: None,
+                                    sink: flui_runtime::testing::ScriptedSink::new(|_, _| {
+                                        flui_runtime::sink::SubmitVerdict::Presented
+                                    }),
+                                    prelude: None,
+                                    resize: None,
+                                }))
+                                .expect("prepare frame driver");
+                            prepared.lifecycle(host);
+                            let installation = prepared.submit();
+                            if close_before_publication {
+                                window.close_now();
+                            }
+                            Ok(RenderedMain {
+                                window: host_window,
+                                address,
+                                installation,
+                            })
+                        }),
+                        None,
+                    );
+                    let outer = install_platform_ui_runtime(
+                        UiRuntime::for_test(),
+                        &crate::app::window_test_support::headless_test_window(),
+                    );
+                    // The callback's own panic would be contained by the
+                    // dispatch: what it saw is asserted after it.
+                    let seen = seen_in_run;
+                    let inside = Rc::clone(&seen);
+                    dispatch_platform_ui_runtime(
+                        outer,
+                        RuntimeTask::TestCallback(Box::new(move |_| {
+                            let window =
+                                crate::app::window_test_support::headless_test_host_window();
+                            let routes =
+                                super::super::window_routes::WindowRoutes::of(window.as_ref());
+                            let adopted = adopt_main_into(KeptMain { window, routes }).is_ok();
+                            inside.set(Some((adopted, take_kept_install_outcome().is_none())));
+                            // A controller leased out to the code driving it
+                            // has not settled either.
+                            let leased = APP_RUNTIME
+                                .with(|slot| slot.borrow_mut().application.main_controller.take());
+                            leased_in_run.set(Some(take_kept_install_outcome().is_none()));
+                            APP_RUNTIME.with(|slot| {
+                                slot.borrow_mut().application.main_controller = leased;
+                            });
+                            if quit {
+                                // The ingress closes, as at a quit, before
+                                // the install commits.
+                                let ingress = APP_RUNTIME
+                                    .with(|slot| slot.borrow().application.main_ingress.clone());
+                                if let Some(ingress) = ingress {
+                                    ingress.close();
+                                }
+                            }
+                        })),
+                    )
+                    .expect("complete caller and installation");
+                    *settled_in_run.borrow_mut() = Some(take_kept_install_outcome());
+                    Ok(())
+                }))
+                .expect("headless bootstrap");
+            assert_eq!(
+                seen.get(),
+                Some((true, true)),
+                "an install that has not settled fails nothing yet, and commits after the owner \
+                 callback"
+            );
+            assert_eq!(
+                leased.get(),
+                Some(true),
+                "a leased controller has not settled its install"
+            );
+            let outcome = settled.borrow_mut().take().flatten();
+            assert!(
+                if close_before_publication || quit {
+                    matches!(outcome, Some(Err(AppWindowError::Cancelled)))
+                } else {
+                    matches!(outcome, Some(Ok(())))
+                },
+                "the install settled with its window: {outcome:?}"
+            );
         }
     }
 
@@ -1513,6 +1893,7 @@ mod tests {
                             runtime
                                 .attach_root_widget(&flui_widgets::SizedBox::new(20.0, 30.0))
                                 .expect("mount root");
+                            let host_window = Rc::clone(&window);
                             let window: Rc<dyn flui_platform::PlatformWindow> = window;
                             let mut prepared =
                                 prepare_ui_runtime_alongside(runtime, Rc::clone(&window));
@@ -1536,7 +1917,7 @@ mod tests {
                             );
                             window.close_now();
                             Ok(RenderedMain {
-                                window,
+                                window: host_window,
                                 address,
                                 installation,
                             })
@@ -1759,7 +2140,7 @@ mod tests {
             error,
             LaunchError::InitialWindow(AppWindowError::FactoryPanicked { .. })
         ));
-        assert!(APP_RUNTIME.with(|slot| slot.borrow().main_ingress.is_none()));
+        assert!(APP_RUNTIME.with(|slot| slot.borrow().application.main_ingress.is_none()));
     }
 
     /// A panic that unwinds out of `Platform::run` after the loop was set up
@@ -1809,7 +2190,8 @@ mod tests {
         APP_RUNTIME.with(|slot| {
             let runtime = slot.borrow();
             assert!(
-                runtime.main_controller.is_none() && runtime.main_ingress.is_none(),
+                runtime.application.main_controller.is_none()
+                    && runtime.application.main_ingress.is_none(),
                 "the unwind retired the main window"
             );
         });
@@ -1824,6 +2206,10 @@ mod tests {
                 (
                     "main_window_waits_for_deferred_runtime_publication",
                     main_window_waits_for_deferred_runtime_publication as fn(),
+                ),
+                (
+                    "a_kept_install_that_commits_later_settles_when_it_does",
+                    a_kept_install_that_commits_later_settles_when_it_does as fn(),
                 ),
                 (
                     "a_link_into_a_window_closed_before_it_commits_is_refused",
@@ -1907,11 +2293,9 @@ mod tests {
             assert!(
                 APP_RUNTIME.with(|slot| slot
                     .borrow()
-                    .main_controller
+                    .desktop_loop
                     .as_ref()
-                    .expect("controller installed")
-                    .watcher
-                    .is_some()),
+                    .is_some_and(|desktop| desktop.reload.is_attached())),
                 "the loop holds the attachment"
             );
             for _ in 0..2 {

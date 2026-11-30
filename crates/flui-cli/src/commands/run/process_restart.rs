@@ -1,25 +1,35 @@
 //! The process restart: `flui run` of a desktop application rebuilds it beside the running
-//! build on each change and replaces that build only with one that succeeded, showing each
-//! rebuild over the app's windows (`build.report`, ADR-0395).
+//! build on each change and replaces that build only with one that succeeded and changed,
+//! showing each rebuild over the app's windows (`build.report`, ADR-0395).
+//!
+//! The run starts the executable its build wrote, as `cargo run` would after the same build,
+//! from a copy staged under its content in a directory of the run's own
+//! ([`staged`](super::staged)): `cargo run` checks the sources once more as it starts, so an
+//! edit saved while the app starts would run a build nobody reported, and the next build never
+//! writes the file the app runs, which Windows refuses. A build of the content the app runs
+//! leaves the app running.
 
-use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::cell::OnceCell;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use flui_protocol::build::{BuildState, Diagnostics};
 use flui_protocol::reload::{ReloadTier, Reloaded};
 
+use super::launch::{self, BuiltExecutable};
+use super::staged::{StagedExecutable, Staging};
 use super::{
-    AppChild, DesktopBuild, ReloadStrategy, announce_started, reap_exited, spawn_app,
-    stop_and_report, timed_build, with_build,
+    AppChild, DesktopBuild, Reload, ReloadStrategy, announce_started, env, reap_exited,
+    spawn_child, stop_and_report, timed_build, with_asset_root, with_build, with_registration,
 };
 use crate::agent::Session;
-use crate::agent::build_report::BuildReporter;
-use crate::build::util::compile_errors;
-use crate::error::{CliError, CliResult};
+use crate::agent::build_report::{self, BuildReporter};
+use crate::error::{CliError, CliResult, ResultExt as _};
 use crate::ui;
-/// Rebuild the binary and restart the process on every change.
+
+/// Rebuild the binary and restart the process on every change that rebuilt it.
 pub(super) struct ProcessRestart {
-    /// The binary and features each build and run names.
+    /// The binary and features each build names.
     pub(super) build: DesktopBuild,
     pub(super) profile: Option<String>,
     pub(super) verbose: bool,
@@ -33,6 +43,18 @@ pub(super) struct ProcessRestart {
     /// `--register-associations`: the app registers its URL schemes and file
     /// types with Windows.
     pub(super) register_associations: bool,
+    /// This run's staging directory, opened at its first build.
+    pub(super) staging: Option<Staging>,
+    /// The staged copy the running child was started from.
+    pub(super) started: Option<StagedExecutable>,
+    /// Where the toolchain keeps the target's own dynamic libraries, read once.
+    pub(super) toolchain_libraries: OnceCell<Option<PathBuf>>,
+}
+
+/// A build that succeeded, with its executable staged.
+struct Built {
+    built: BuiltExecutable,
+    staged: StagedExecutable,
 }
 
 impl ReloadStrategy for ProcessRestart {
@@ -43,51 +65,64 @@ impl ReloadStrategy for ProcessRestart {
         ]
     }
 
-    fn build_and_spawn(&mut self, child: &mut Option<AppChild>) -> CliResult<Reloaded> {
+    fn build_and_spawn(&mut self, child: &mut Option<AppChild>) -> CliResult<Reload> {
         match self.build() {
-            Ok(()) => {
-                self.spawn(child)?;
-                Ok(Reloaded::applied(ReloadTier::ProcessRestart))
+            Ok(built) => {
+                self.spawn(&built, child)?;
+                Ok(Reload::from(Reloaded::applied(ReloadTier::ProcessRestart)))
             }
-            Err(errors) => Ok(Reloaded::Failed(errors)),
+            Err(errors) => Ok(Reload::from(Reloaded::Failed(errors))),
         }
     }
 
     /// Rebuild while the app keeps running, and replace it only with a build
     /// that succeeded: a compile error leaves the window up with the
     /// previous build while the author fixes it, and a good build replaces
-    /// it without the app being gone for the length of the build. Windows
-    /// refuses to overwrite a running executable, so there the app stops
-    /// before the build, and a failed build leaves no app running.
+    /// it without the app being gone for the length of the build. A build of
+    /// the content the app was started from leaves the app as it runs: a save
+    /// and a reload of one edit restart it once.
     ///
     /// The app that keeps running shows the build over its windows: that it
     /// runs, then where it failed. A build that succeeded is reported too
     /// before the app is replaced, so a report still on its way lands on a
     /// state that shows nothing, whichever app it reaches.
-    fn on_change(
-        &mut self,
-        _paths: &[PathBuf],
-        child: &mut Option<AppChild>,
-    ) -> CliResult<Reloaded> {
-        if cfg!(windows) {
-            stop_and_report(child);
-        }
+    fn on_change(&mut self, _paths: &[PathBuf], child: &mut Option<AppChild>) -> CliResult<Reload> {
         ui::step("Rebuilding...")?;
+        self.replace(child, false)
+    }
+
+    /// `R`: build beside the running app, and replace it with the build, changed or not, once it
+    /// succeeded; a build error leaves the app running.
+    fn restart(&mut self, child: &mut Option<AppChild>) -> CliResult<Reload> {
+        self.replace(child, true)
+    }
+
+    fn reload_label(&self) -> &'static str {
+        "Rebuild, and restart if it changed"
+    }
+}
+
+impl ProcessRestart {
+    /// Builds beside the running app and replaces it with a build that succeeded: with any
+    /// such build when `always`, otherwise only with one of other content than the app runs.
+    fn replace(&mut self, child: &mut Option<AppChild>, always: bool) -> CliResult<Reload> {
         self.show(BuildState::Building);
-        let reloaded = match self.build() {
-            Ok(()) => {
-                self.show(BuildState::Succeeded);
-                stop_and_report(child);
-                self.spawn(child)?;
-                return Ok(Reloaded::applied(ReloadTier::ProcessRestart));
-            }
-            Err(errors) => {
-                self.show(BuildState::Failed(errors.clone()));
-                Reloaded::Failed(errors)
-            }
-        };
+        let built = self.build();
+        self.show(build_report::finished(&built));
         // The app was not polled while the build ran.
         reap_exited(child);
+        let errors = match built {
+            Ok(built) => {
+                if !always && self.runs(&built, child.as_ref()) {
+                    ui::info("The application already runs this build")?;
+                    return Ok(Reload::from(Reloaded::Unchanged));
+                }
+                stop_and_report(child);
+                self.spawn(&built, child)?;
+                return Ok(Reload::from(Reloaded::applied(ReloadTier::ProcessRestart)));
+            }
+            Err(errors) => errors,
+        };
         if self.is_running(child.as_ref()) {
             ui::warning(
                 "Build failed. The application keeps running its previous build... \
@@ -96,34 +131,31 @@ impl ReloadStrategy for ProcessRestart {
         } else {
             ui::warning("Build failed. Watching for changes... (fix errors and save to retry)")?;
         }
-        Ok(reloaded)
+        Ok(Reload::from(Reloaded::Failed(errors)))
     }
 
-    fn reload_label(&self) -> &'static str {
-        "Rebuild and restart"
+    /// Whether `child` runs the content `built` staged: the same bytes, whichever build wrote them.
+    fn runs(&self, built: &Built, child: Option<&AppChild>) -> bool {
+        child.is_some() && self.started.as_ref() == Some(&built.staged)
     }
-}
 
-impl ProcessRestart {
-    /// `cargo build` of the application, reported as `run.build.*`; a build
-    /// that failed answers its compiler errors.
-    fn build(&self) -> Result<(), Diagnostics> {
-        let mut failed = None;
-        let built = timed_build(|| {
-            run_cargo_build(
+    /// `cargo build` of the application, reported as `run.build.*` once its executable is staged;
+    /// a build that failed answers its compiler errors, and one whose executable could not be
+    /// staged answers none, having said why.
+    fn build(&mut self) -> Result<Built, Diagnostics> {
+        let staging = &mut self.staging;
+        let mut outcome = Err(Diagnostics::new());
+        timed_build(|| {
+            outcome = run_cargo_build(
                 &self.build,
                 self.profile.as_deref(),
                 self.verbose,
                 self.agent.as_ref(),
             )
-            .map_err(|errors| failed = Some(errors))
-            .is_ok()
+            .and_then(|built| stage(staging, built));
+            outcome.is_ok()
         });
-        if built {
-            Ok(())
-        } else {
-            Err(failed.unwrap_or_default())
-        }
+        outcome
     }
 
     /// Show `state` over the running app's windows, unless `--no-build-overlay`.
@@ -133,35 +165,43 @@ impl ProcessRestart {
         }
     }
 
-    /// Start the built application into `child`.
-    fn spawn(&self, child: &mut Option<AppChild>) -> CliResult<()> {
+    /// Start the copy `built` staged into `child`.
+    fn spawn(&mut self, built: &Built, child: &mut Option<AppChild>) -> CliResult<()> {
         if let Some(session) = &self.agent {
             session.clear_endpoint();
         }
-        let spawned = spawn_app(
-            &self.build,
-            self.profile.as_deref(),
-            self.verbose,
-            self.agent.as_ref(),
-            self.register_associations,
-        )?;
+        let root = std::env::current_dir().context("failed to resolve application directory")?;
+        let toolchain = self
+            .toolchain_libraries
+            .get_or_init(launch::toolchain_libraries)
+            .as_deref();
+        let mut cmd = launch::command(&built.staged.path, &built.built, toolchain);
+        cmd.envs(crate::config::project_floors(&root)?.host_cargo_env());
+        if let Some(session) = &self.agent {
+            session.apply(&mut cmd);
+        }
+        with_registration(&mut cmd, self.register_associations);
+        with_asset_root(&mut cmd, &root);
+        cmd.env(env::HOT_RELOAD, "1");
+        let spawned = spawn_child(cmd, "Failed to start the application")?;
         announce_started(&spawned, "Application started");
         *child = Some(spawned);
+        // The app the copies before this one ran has stopped.
+        if let Some(staging) = &self.staging {
+            staging.remove_others(&[&built.staged]);
+        }
+        self.started = Some(built.staged.clone());
         Ok(())
     }
 }
 
-/// Run `cargo build`; a build that failed answers its compiler errors.
-///
-/// Cargo writes its messages as JSON, which the run reads for the errors it
-/// shows in the app, and each message's text is written to stderr as cargo
-/// would have written it: in colour on a terminal that takes it.
+/// Runs `cargo build` of the application.
 fn run_cargo_build(
     build: &DesktopBuild,
     profile: Option<&str>,
     verbose: bool,
     agent: Option<&Session>,
-) -> Result<(), Diagnostics> {
+) -> Result<BuiltExecutable, Diagnostics> {
     let mut cmd = Command::new("cargo");
     cmd.arg("build");
 
@@ -173,59 +213,39 @@ fn run_cargo_build(
         cmd.arg("--verbose");
     }
 
-    // The same floors as the run that follows, or the build script reruns:
-    // a refused `flui.toml` is reported by that run.
+    // The project's platform floors, which the build compiles against: a
+    // refused `flui.toml` is reported as the app starts.
     if let Ok(floors) = std::env::current_dir()
         .map_err(CliError::from)
         .and_then(|root| crate::config::project_floors(&root))
     {
         cmd.envs(floors.host_cargo_env());
     }
-    // The same features as the run that follows, or cargo builds twice.
     with_build(&mut cmd, build, agent);
-    // Cargo's own colour switch decides, then the terminal and `NO_COLOR`.
-    let colour = match std::env::var("CARGO_TERM_COLOR").as_deref() {
-        Ok("always") => true,
-        Ok("never") => false,
-        _ => {
-            std::io::IsTerminal::is_terminal(&std::io::stderr())
-                && std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty())
-        }
-    };
-    cmd.arg(if colour {
-        "--message-format=json-diagnostic-rendered-ansi"
-    } else {
-        "--message-format=json"
-    });
-    cmd.stdout(Stdio::piped());
+    launch::build(cmd, launch::Executable::Selected)?.ok_or_else(|| {
+        let _ = ui::error("cargo build reported no executable to start");
+        Diagnostics::new()
+    })
+}
 
-    let failed = |why: String| {
-        let _ = crate::ui::error(why);
-        Err(Diagnostics::new())
+/// Stages `built` in `staging`, which the first build opens under the profile's output; the run
+/// keeps it, so the copy the app runs is never removed while the run lives.
+fn stage(staging: &mut Option<Staging>, built: BuiltExecutable) -> Result<Built, Diagnostics> {
+    let refused = |what: &str, error: std::io::Error| {
+        let _ = ui::error(format!(
+            "failed to stage {what} for the app to run: {error}"
+        ));
+        Diagnostics::new()
     };
-    let mut cargo = match cmd.spawn() {
-        Ok(cargo) => cargo,
-        Err(e) => return failed(format!("failed to run cargo build: {e}")),
-    };
-    let stdout = cargo
-        .stdout
-        .take()
-        .expect("BUG: cargo's stdout is piped above");
-    let errors = compile_errors::read(
-        std::io::BufReader::new(stdout),
-        // Locked per message, not for the whole build: the reporter and the watcher log too.
-        &mut std::io::stderr(),
-    );
-    // A read that stopped early leaves cargo blocked on a full pipe: it is
-    // stopped, and reaped whatever the read came to.
-    if errors.is_err() {
-        let _ = cargo.kill();
+    if staging.is_none() {
+        let output = launch::profile_output(&built.path).unwrap_or_else(|| Path::new("."));
+        *staging = Some(Staging::open(output).map_err(|error| refused("the build", error))?);
     }
-    let status = cargo.wait();
-    match (errors, status) {
-        (Ok(_), Ok(status)) if status.success() => Ok(()),
-        (Ok(errors), Ok(_)) => Err(errors),
-        (Err(e), _) => failed(format!("failed to read cargo build's messages: {e}")),
-        (_, Err(e)) => failed(format!("failed to wait for cargo build: {e}")),
+    let staging = staging
+        .as_ref()
+        .expect("BUG: the staging directory is opened above");
+    match staging.stage(&built.path) {
+        Ok(staged) => Ok(Built { built, staged }),
+        Err(error) => Err(refused(&built.path.display().to_string(), error)),
     }
 }

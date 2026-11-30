@@ -11,6 +11,14 @@
 //! application with. `android` hands that `AndroidApp` to the run on this
 //! thread and calls the application's entry function, whose
 //! [`Application::run`](crate::Application::run) takes it.
+//!
+//! Under `cfg(flui_dev_reload)`, which `flui run` passes to a development
+//! build, or with this crate's `testing` feature, on Linux, macOS and Windows,
+//! the attribute also writes the two symbols a development loader resolves in
+//! the application's image ([`image_exports!`](crate::__image_exports)): its
+//! entry, which `image` runs inside a restart's hand-over, and its adopter
+//! table (ADR-0394 §1). Their `#[allow(unsafe_code)]` is refused by a crate
+//! that forbids `unsafe_code`.
 
 /// The value the system starts an Android application with.
 #[cfg(target_os = "android")]
@@ -116,36 +124,28 @@ impl Drop for Declared {
 }
 
 /// What an entry function may return: nothing, or a `Result` whose error is
-/// logged, since `android_main` has no caller to return it to.
+/// logged, since `android_main` and a development image's entry have no
+/// caller to return it to.
 #[diagnostic::on_unimplemented(
     message = "a `#[flui::main]` function returns `()` or `Result<(), E>` with a displayable `E`, not `{Self}`",
     label = "returns `{Self}`"
 )]
 pub trait EntryOutcome {
-    /// Whether this outcome carries a failure to report.
-    fn failed(&self) -> bool;
-
-    /// Log the failure this outcome carries, if any.
-    fn report(self);
+    /// The failure this outcome carries, if any.
+    fn failure(&self) -> Option<&dyn std::fmt::Display>;
 }
 
 impl EntryOutcome for () {
-    fn failed(&self) -> bool {
-        false
+    fn failure(&self) -> Option<&dyn std::fmt::Display> {
+        None
     }
-
-    fn report(self) {}
 }
 
 impl<E: std::fmt::Display> EntryOutcome for Result<(), E> {
-    fn failed(&self) -> bool {
-        self.is_err()
-    }
-
-    fn report(self) {
-        if let Err(error) = self {
-            tracing::error!(%error, "FLUI could not start");
-        }
+    fn failure(&self) -> Option<&dyn std::fmt::Display> {
+        self.as_ref()
+            .err()
+            .map(|error| error as &dyn std::fmt::Display)
     }
 }
 
@@ -173,17 +173,176 @@ pub fn android<R: EntryOutcome>(app: AndroidApp, entry: fn() -> R) {
     // Whatever the run left: an entry that never ran one does not leak the
     // `AndroidApp` into the next start.
     drop(crate::app::runner::take_android_entry());
-    if outcome.failed() {
+    if let Some(error) = outcome.failure() {
         // An entry that failed before its run started (a `?` on loading its
         // configuration) left no subscriber: install FLUI's default, which
         // keeps one the application installed itself, so the failure reaches
         // logcat instead of a subscriber-less `tracing` event.
         let _installation =
             crate::app::logging::init_managed_logging(&crate::app::AppConfig::default());
-        outcome.report();
+        tracing::error!(%error, "FLUI could not start");
     }
 }
 
 /// Compiles only for an entry function whose outcome is an [`EntryOutcome`];
 /// `#[flui::main]` names it on every target.
 pub fn check<R: EntryOutcome>(_entry: fn() -> R) {}
+
+/// The body of the `flui_image_entry` a development image exports
+/// ([`image_exports!`](crate::__image_exports)): a restart, or the launcher for
+/// the first image, runs it with its hand-over open (ADR-0393 §4), so the
+/// application's [`Application::run`](crate::Application::run) hands its
+/// application over and returns. Called with no hand-over open, it runs
+/// nothing, since `run` would start a second loop inside the loader.
+///
+/// A failure the entry returns is logged, unless it is the refusal of the
+/// application it handed over, which the restart reports as its own failure.
+#[cfg(all(
+    any(flui_dev_reload, feature = "testing"),
+    any(target_os = "linux", target_os = "macos", windows)
+))]
+pub fn image<R: EntryOutcome>(entry: fn() -> R) {
+    use crate::app::hot_reload::hand_over;
+    if !hand_over::is_open() {
+        tracing::error!(
+            "an image's entry was called with no restart's hand-over open; it runs nothing"
+        );
+        return;
+    }
+    let outcome = entry();
+    if let Some(error) = outcome.failure()
+        && !hand_over::is_refused()
+    {
+        tracing::error!(%error, "the application's entry failed during a restart");
+    }
+}
+
+/// The adopter table of the image a macro expands in (ADR-0394 §2).
+#[cfg(all(
+    any(flui_dev_reload, feature = "testing"),
+    any(target_os = "linux", target_os = "macos", windows)
+))]
+pub use flui_view::{__adopter_table as adopter_table, dev_reload::AdopterEntry};
+
+/// The two symbols a development loader resolves in an application's image
+/// (ADR-0394 §1): `flui_image_entry`, which runs the `#[flui::main]` function
+/// `$entry` for a restart, and `flui_image_adopters`, the image's adopter
+/// table. Written only by a build with `cfg(flui_dev_reload)` (or this
+/// crate's `testing`), on the hosts that load images: a release image exports
+/// neither.
+#[cfg(all(
+    any(flui_dev_reload, feature = "testing"),
+    any(target_os = "linux", target_os = "macos", windows)
+))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __image_exports {
+    ($entry:path) => {
+        /// Run the application's entry for a development restart.
+        #[allow(
+            unsafe_code,
+            reason = "ADR-0394 §1: a symbol the development loader resolves by name"
+        )]
+        #[unsafe(no_mangle)]
+        pub extern "Rust" fn flui_image_entry() {
+            $crate::__entry::image($entry);
+        }
+
+        /// The adopter table of this image.
+        #[allow(
+            unsafe_code,
+            reason = "ADR-0394 §1: a symbol the development loader resolves by name"
+        )]
+        #[unsafe(no_mangle)]
+        pub extern "Rust" fn flui_image_adopters() -> &'static [$crate::__entry::AdopterEntry] {
+            $crate::__entry::adopter_table!()
+        }
+
+        $crate::__entry::__image_links!();
+    };
+}
+
+/// In the build of an image (`cfg(flui_dev_image)`, which `flui run` gives
+/// only the application's library when it links it as an image), link the
+/// development dylib, so every dependency comes from the one copy the
+/// launcher and every image share (ADR-0096 §3): rustc links no `--extern`
+/// crate the source does not name. Written only by a build of `flui run`'s,
+/// which declares the `cfg` for every crate it compiles.
+#[cfg(all(
+    flui_dev_reload,
+    any(target_os = "linux", target_os = "macos", windows)
+))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __image_links {
+    () => {
+        #[cfg(flui_dev_image)]
+        extern crate flui_dev_dylib as _;
+    };
+}
+
+/// A build `flui run` did not make links no dylib.
+#[cfg(all(
+    not(flui_dev_reload),
+    feature = "testing",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __image_links {
+    () => {};
+}
+
+#[cfg(all(
+    any(flui_dev_reload, feature = "testing"),
+    any(target_os = "linux", target_os = "macos", windows)
+))]
+#[doc(hidden)]
+pub use crate::__image_links;
+
+/// A build that loads no image exports nothing.
+#[cfg(not(all(
+    any(flui_dev_reload, feature = "testing"),
+    any(target_os = "linux", target_os = "macos", windows)
+)))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __image_exports {
+    ($entry:path) => {};
+}
+
+pub use crate::__image_exports as image_exports;
+
+/// The `main` of a development launcher (ADR-0394 §1): run the entry of the
+/// first image `hook` loaded through a restart's hand-over, and run the
+/// application it hands over with `hook` as its reload hook, which loads each
+/// later image.
+///
+/// # Errors
+///
+/// As [`Application::run`](crate::Application::run), and
+/// [`LaunchError::NoApplication`](crate::LaunchError::NoApplication) when the
+/// entry hands no application over. Each is logged.
+#[cfg(all(
+    any(flui_dev_reload, feature = "testing"),
+    any(target_os = "linux", target_os = "macos", windows)
+))]
+pub fn launch(hook: impl flui_view::dev_reload::DevReloadHook) -> Result<(), crate::LaunchError> {
+    use crate::app::{AppConfig, DiagnosticsProfile, LaunchError};
+    // The launcher has no `AppConfig` before the first image's entry hands
+    // one over, and that run logs (an image not mapped, an entry that panics
+    // or is refused): the development subscriber goes into the empty slot
+    // first, so the application's own installation finds it taken and keeps
+    // it, without the application's identity.
+    let _logging = crate::app::logging::init_managed_logging(
+        &AppConfig::new().diagnostics_profile(DiagnosticsProfile::Development),
+    );
+    let run = crate::app::hot_reload::launcher::first_run(hook).inspect_err(|error| {
+        tracing::error!(%error, "the development launcher has no application to run");
+    })?;
+    crate::app::runner::run_application(run).inspect_err(|error| {
+        if let LaunchError::UnsupportedSystem(unsupported) = error {
+            tracing::error!(%unsupported, "FLUI cannot run on this system");
+        }
+    })
+}

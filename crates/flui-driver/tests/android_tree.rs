@@ -30,7 +30,7 @@ use flui_driver::protocol::geometry::LogicalSize;
 use flui_driver::protocol::semantics::SemanticsRole;
 use flui_driver::protocol::session::Placement;
 use flui_driver::protocol::tree::{ElementId, Node, Rect, Tree, WindowId};
-use flui_driver::protocol::wire::{Checked, Role};
+use flui_driver::protocol::wire::{ActionName, Checked, Role};
 
 use flui_driver::testing::ScriptedAdb;
 
@@ -133,8 +133,9 @@ fn controls() -> Tree {
 
 /// The app's tree of the window [`EDGE_CASES`] shows, as its read publishes it: two radio buttons
 /// it reads as selected and not (the read follows UI Automation, which offers a radio button's
-/// toggled state as a selection), a slider whose value is a number, and a list of four unnamed
-/// rows, two on the display and two it keeps past the list's viewport, below the display.
+/// toggled state as a selection it lists `select` for), a slider whose value is a number, and a
+/// list of four unnamed rows, two on the display and two it keeps past the list's viewport,
+/// below the display.
 fn edge_cases() -> Tree {
     let mut root = window_root();
     let mut small = identified(
@@ -148,6 +149,7 @@ fn edge_cases() -> Tree {
         "small",
     );
     small.selected = Some(true);
+    small.actions = vec![ActionName::Select];
     let mut large = identified(
         app_node(
             3,
@@ -159,6 +161,7 @@ fn edge_cases() -> Tree {
         "large",
     );
     large.selected = Some(false);
+    large.actions = vec![ActionName::Select];
     let mut volume = identified(
         app_node(
             4,
@@ -207,6 +210,7 @@ fn edge_cases() -> Tree {
         "cell",
     );
     cell.selected = Some(false);
+    cell.actions = vec![ActionName::Select];
     let mut apples = identified(
         app_node(
             11,
@@ -218,6 +222,7 @@ fn edge_cases() -> Tree {
         "apples",
     );
     apples.selected = Some(true);
+    apples.actions = vec![ActionName::Select];
     // The other selection roles the read reports a selection of: a tab, a tree item whose node
     // the adapter publishes with no toggled state (not checkable), a list box option and a menu
     // list option.
@@ -227,6 +232,7 @@ fn edge_cases() -> Tree {
             &name.to_lowercase(),
         );
         node.selected = Some(selected);
+        node.actions = vec![ActionName::Select];
         node
     };
     let home = selection(12, Role::Tab, "Tab", "Home", 0, true);
@@ -999,12 +1005,22 @@ fn a_selection_roles_toggled_state_the_read_does_not_report_is_no_mismatch() {
     let os =
         tree::read(&dump(&checkable), PACKAGE, &edge_cases(), MAPPING).expect("the dump matches");
     assert!(find(&os.roots, "folder").is_some(), "{os:?}");
-    // A node of a selection role that publishes no selection reads no `selected`, and its toggled
-    // state is read as `checked`: none, so the checkable node of the dump is not it.
+    // A node of a selection role that publishes no selection lists no `select` and reads no
+    // `selected`, and its toggled state is read as `checked`: none, so the checkable node of the
+    // dump is not it.
     let mut app = edge_cases();
     let red = &mut app.roots[0].children[8];
     assert_eq!(red.identifier.as_deref(), Some("red"));
     red.selected = None;
+    red.actions.clear();
+    let os = tree::read(&dump(EDGE_CASES), PACKAGE, &app, MAPPING).expect("the rest matches");
+    assert_eq!(find(&os.roots, "red"), None);
+    // A node that reads `selected` but lists no `select`, as a node of no selection role with a
+    // selected state does, is matched by its toggled state too: none, so not the checkable node.
+    let mut app = edge_cases();
+    let red = &mut app.roots[0].children[8];
+    red.selected = Some(true);
+    red.actions.clear();
     let os = tree::read(&dump(EDGE_CASES), PACKAGE, &app, MAPPING).expect("the rest matches");
     assert_eq!(find(&os.roots, "red"), None);
 }

@@ -1,0 +1,125 @@
+//! What only a [`Tester`] of the in-process [`Headless`] connection has (ADR-0400 §4): a mount
+//! with no agent, a measured window over the tester's own steps, a replacement of the root view,
+//! and a [`Gesture`] played as it was built, on either depth. The reads of its frame are
+//! [`crate::frame`]'s.
+//!
+//! [`Gesture`]: super::gesture::Gesture
+
+use std::panic::Location;
+
+use flui_protocol::input::ActionSequence;
+use flui_view::{IntoView, ViewExt as _};
+
+use super::error::{OrRaise as _, TestError};
+use super::headless::{Headless, Unobserved};
+use super::target::Target;
+use super::target::sealed::Ends;
+use super::tester::Tester;
+use super::window::TestWindow;
+use crate::perf::{Cost, measure};
+
+impl Tester<Headless<Unobserved>> {
+    /// Mount `view` in `window` with no agent attached (ADR-0400 §1): the state a cost scenario
+    /// measures, where the agent's journal and its work after each frame are not part of the
+    /// counts. Its first frame is presented.
+    ///
+    /// The tester pumps, reads its frame through [`Tester::frame`], measures through
+    /// [`Tester::measure`] and plays a gesture as it was built through [`Tester::perform`], as
+    /// host input on its clock; it finds, aims and expects nothing, since nothing resolves a
+    /// locator. Its end settles, unmounts, releases and reads the [ledger](Self::ledger) and what
+    /// is left behind; it audits nothing, as no agent reads the window's semantics.
+    ///
+    /// # Panics
+    ///
+    /// When a registration of `window` conflicts with another, or the first frame fails.
+    #[track_caller]
+    #[must_use]
+    pub fn mount_unobserved(view: impl IntoView, window: TestWindow) -> Self {
+        let connection = Headless::mount_unobserved(view, &window);
+        let id = connection.window_id();
+        Self::over(connection, id)
+    }
+}
+
+impl<S> Tester<Headless<S>>
+where
+    Headless<S>: Target,
+{
+    /// Run `steps` in a perf window and return what they cost ([`crate::perf::measure`],
+    /// ADR-0396 §1): what they asked of the heap on this thread, and the window a hold that
+    /// counts instructions runs again under callgrind. What their frames did, phase by phase, is
+    /// the [frame's report](crate::frame::Frame::report) after the last pump in them.
+    ///
+    /// None of the tester's own bookkeeping is counted: its journal of the steps and its reports
+    /// of their frames are kept in storage made with the tester, so they ask nothing inside the
+    /// window. An attached agent's work is counted, which is why a cost scenario mounts with
+    /// [`Tester::mount_unobserved`].
+    ///
+    /// The counterpart in Flutter 3.50.1 is `traceAction`, whose timeline a benchmark reads in
+    /// time; FLUI counts, so a baseline is held exactly.
+    pub fn measure(&mut self, steps: impl FnOnce(&mut Self)) -> Cost {
+        let ((), cost) = measure(|| steps(self));
+        cost
+    }
+
+    /// Replace the view the test mounted with `view` and present the next frame: at once, or
+    /// when a dropped frame's retry is due. A view of the type and key of the one it replaces
+    /// updates the mounted element in place and keeps its state, as a parent's rebuild does; any
+    /// other view replaces the tree, disposing the state of the one it replaces. The frame's work
+    /// is [`Frame::report`](crate::frame::Frame::report)'s, as after a pump.
+    ///
+    /// The counterpart in Flutter 3.50.1 is `WidgetTester.pumpWidget`. A device has no such step,
+    /// since nothing replaces a running application's root, so a scenario over a [`Connection`]
+    /// cannot call it.
+    ///
+    /// [`Connection`]: super::Connection
+    ///
+    /// # Panics
+    ///
+    /// With the first failure the frame raised, a `dispose` or `Drop` of the replaced tree
+    /// among them, or when the test has ended.
+    #[track_caller]
+    pub fn replace_root(&mut self, view: impl IntoView) {
+        let (step, _running) = self.begin("replace_root", Location::caller());
+        let view = view.into_view().boxed();
+        if let Err(error) = self.connection_mut().replace_root(view) {
+            self.failed(&step, error).raise();
+        }
+    }
+
+    /// Play `actions`, a [`Gesture`](super::gesture::Gesture) as it was built, on the window's
+    /// own input path. Nothing is aimed or checked: the points are the gesture's.
+    ///
+    /// Both depths play the plan of [`flui_protocol::input::plan`], lowered by one function
+    /// ([`flui_runtime::input_lowering`]). On [`Observed`](super::Observed) the window's agent
+    /// plays it at its frame boundaries through the window's input lease, as `input.inject` does,
+    /// and the lease keeps what it leaves held for the next step. On [`Unobserved`] the host
+    /// delivers it as host input on its virtual clock, a frame at the end of each tick, and then
+    /// drains what those frames queued. Nothing keeps held input there between steps: each
+    /// sequence starts with nothing held and must let go of what it presses.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::try_perform`] fails.
+    #[track_caller]
+    pub fn perform(&mut self, actions: &ActionSequence) {
+        self.try_perform(actions).or_raise();
+    }
+
+    /// Play `actions` on the window's own input path.
+    ///
+    /// # Errors
+    ///
+    /// [`TestError::Agent`] when the window refuses the sequence: a plan it cannot play, input
+    /// held by another lease, and on [`Unobserved`], which has no lease to keep it, a sequence
+    /// that ends holding a key or a pointer, or whose pointer goes down before a move of its own.
+    /// [`TestError::Unanswered`] when the agent never answered.
+    #[track_caller]
+    pub fn try_perform(&mut self, actions: &ActionSequence) -> Result<(), TestError> {
+        let (step, _running) = self.begin("perform", Location::caller());
+        match Ends::perform(self.connection_mut(), actions) {
+            Ok(()) => Ok(()),
+            Err(error) => Err(self.failed(&step, error)),
+        }
+    }
+}

@@ -14,13 +14,10 @@
     reason = "a panic from `unwrap` is the test failure report (docs/PANIC-POLICY.md)"
 )]
 
-use crate::common;
-
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
-use common::{lay_out, loose};
 use flui_cupertino::{
     CupertinoApp, CupertinoColor, CupertinoColors, CupertinoTheme, CupertinoThemeData,
 };
@@ -30,6 +27,7 @@ use flui_sdk::view::environment::{MediaQuery, MediaQueryData};
 use flui_sdk::view::prelude::*;
 use flui_sdk::view::{BoxedView, RebuildHandle};
 use flui_sdk::widgets::SizedBox;
+use flui_testing::scenario::{TestWindow, Tester};
 
 /// What a descendant of the shell observes: the effective brightness, the
 /// resolved theme's primary color and text roles, and a dynamic color
@@ -91,12 +89,13 @@ pub fn publishes_the_resolved_theme_to_descendants() {
     let (probe, captured) = probe();
     let mut theme = CupertinoThemeData::default();
     theme.primary_color = Some(CupertinoColors::SYSTEM_RED.into());
-    let _tree = lay_out(CupertinoApp::new(probe).theme(theme), loose(800.0));
+    let t = Tester::mount_unobserved(CupertinoApp::new(probe).theme(theme), TestWindow::default());
     let seen = observed(&captured);
     assert_eq!(
         seen.published_primary, SYSTEM_RED_LIGHT,
         "the caller's theme — not a default — must reach descendants, already resolved"
     );
+    t.finish();
 }
 
 // ============================================================================
@@ -168,25 +167,26 @@ pub fn a_live_brightness_republish_re_resolves_the_theme() {
     let source = Rc::new(BrightnessSource::default());
     source.data.borrow_mut().platform_brightness = Brightness::Light;
     let (probe, captured) = probe();
-    let mut tree = lay_out(
+    let mut t = Tester::mount_unobserved(
         BrightnessRoot {
             source: Rc::clone(&source),
             child: CupertinoApp::new(probe).into_view().boxed(),
         },
-        loose(800.0),
+        TestWindow::default(),
     );
     assert_eq!(observed(&captured).published_primary, SYSTEM_BLUE_LIGHT);
 
     // The appearance flip: mutate the source, let the scheduled republish
     // rebuild — no root-dirtying pump.
     source.set_brightness(Brightness::Dark);
-    tree.tick();
+    t.pump();
     let seen = observed(&captured);
     assert_eq!(seen.brightness, Brightness::Dark);
     assert_eq!(
         seen.published_primary, SYSTEM_BLUE_DARK,
         "a live platform-brightness change must re-materialize the published theme"
     );
+    t.finish();
 }
 
 pub fn explicit_app_brightness_applies_to_live_contrast_colors() {
@@ -194,18 +194,18 @@ pub fn explicit_app_brightness_applies_to_live_contrast_colors() {
     let (probe, captured) = probe();
     let mut theme = CupertinoThemeData::default();
     theme.brightness = Some(Brightness::Dark);
-    let mut tree = lay_out(
+    let mut t = Tester::mount_unobserved(
         BrightnessRoot {
             source: Rc::clone(&source),
             child: CupertinoApp::new(probe).theme(theme).boxed(),
         },
-        loose(800.0),
+        TestWindow::default(),
     );
     assert_eq!(observed(&captured).published_primary, SYSTEM_BLUE_DARK);
     for contrast in [true, false] {
         source.data.borrow_mut().high_contrast = contrast;
         source.set_brightness(Brightness::Light);
-        tree.tick();
+        t.pump();
         let seen = observed(&captured);
         assert_eq!(seen.brightness, Brightness::Dark);
         assert_eq!(
@@ -230,6 +230,7 @@ pub fn explicit_app_brightness_applies_to_live_contrast_colors() {
             }
         );
     }
+    t.finish();
 }
 
 /// The app publishes its authored theme, so a nested `MediaQuery` that turns
@@ -252,10 +253,7 @@ pub fn a_nested_media_query_resolves_the_app_theme_below_it() {
         )
         .boxed(),
     ]);
-    let _tree = lay_out(
-        MediaQuery::new(MediaQueryData::default(), CupertinoApp::new(home)),
-        loose(800.0),
-    );
+    let t = Tester::mount_unobserved(CupertinoApp::new(home), TestWindow::default());
     let outer = observed(&outer_seen);
     assert_eq!(
         (outer.brightness, outer.published_primary, outer.text_color),
@@ -268,4 +266,5 @@ pub fn a_nested_media_query_resolves_the_app_theme_below_it() {
         (Brightness::Dark, SYSTEM_BLUE_DARK, Some(Color::WHITE)),
         "the theme resolves for the nested dark media below it"
     );
+    t.finish();
 }

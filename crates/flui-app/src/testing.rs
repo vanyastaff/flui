@@ -37,6 +37,9 @@ use crate::app::{AppHandle, Application, LaunchError};
 
 pub use crate::app::runner::{StandInRenderer, TeardownStep};
 
+mod reload;
+pub use reload::{RestartReason, ScriptedOutcome, ScriptedReload};
+
 /// The process exit code of a run that ended with a panic: the code Rust's
 /// runtime gives a process whose main thread panicked.
 pub const EXIT_CODE_PANIC: i32 = 101;
@@ -98,6 +101,24 @@ impl HeadlessRun {
         F: FnMut(&AppHandle) -> V + 'static,
     {
         Self::start_run(application.into_run(factory, StartupWindow::None), platform)
+    }
+
+    /// Run the application `hook`'s entry hands over, as a development
+    /// launcher's `main` does (ADR-0394 §1), on a fresh [`HeadlessPlatform`],
+    /// until it is up, with `hook` installed as its reload hook.
+    ///
+    /// # Errors
+    ///
+    /// [`LaunchError::NoApplication`] when the entry hands no application
+    /// over, or the error its `run` refused its application with.
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    pub fn launch(
+        hook: impl flui_view::dev_reload::DevReloadHook,
+    ) -> Result<HeadlessRunHandle, crate::LaunchError> {
+        Ok(Self::start_run(
+            crate::app::hot_reload::launcher::first_run(hook)?,
+            HeadlessPlatform::new(),
+        ))
     }
 
     fn start_run<V, F>(
@@ -224,6 +245,14 @@ impl HeadlessRunHandle {
     #[must_use]
     pub fn open_windows(&self) -> Vec<HeadlessHostWindow> {
         self.windows.all()
+    }
+
+    /// The font collection the loop's UI runtimes shape over now: a test
+    /// reads which families it holds (`flui_painting::testing`). Called on
+    /// the thread the run was started on, which holds the loop.
+    #[must_use]
+    pub fn font_collection(&self) -> flui_painting::FontCollection {
+        crate::app::runner::runtime_font_collection()
     }
 
     /// The renderer `window` presents with, while the run lasts and after:

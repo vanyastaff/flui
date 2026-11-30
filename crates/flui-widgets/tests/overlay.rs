@@ -26,8 +26,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use flui_foundation::ElementId;
-use flui_testing::widgets::StateCreations;
 use flui_view::prelude::*;
+use flui_view::testing::{Record, Recorder, Recording};
 use flui_widgets::__test_access::{OverlayEntryProbe as _, OverlayProbe as _};
 use flui_widgets::{InsertPosition, Overlay, OverlayEntry, OverlayHandle, SizedBox};
 
@@ -59,11 +59,15 @@ fn counting_entry(calls: &Calls) -> OverlayEntry {
     })
 }
 
-/// An entry whose subtree is a state-creation-counting [`StateCreations`]: if
+/// An entry whose subtree is a [`Recorder`] of a leaf: if
 /// the element is reused across a reorder, its state is **not** recreated.
-fn probe_entry(creations: &Arc<AtomicUsize>) -> OverlayEntry {
-    let creations = Arc::clone(creations);
-    OverlayEntry::new(move |_ctx| StateCreations::counting(&creations).into_view().boxed())
+fn recorded_entry(recording: &Recording) -> OverlayEntry {
+    let recording = recording.clone();
+    OverlayEntry::new(move |_ctx| {
+        Recorder::new(SizedBox::new(10.0, 10.0), &recording)
+            .into_view()
+            .boxed()
+    })
 }
 
 /// The `Theater` element the overlay builds, inside the anchor that names
@@ -106,8 +110,8 @@ fn overlay_with(entries: &[OverlayEntry]) -> (OverlayHandle, Overlay) {
 /// index and type, so element ids stay put while the *views* swap — A's element
 /// would silently host B's entry, and `did_update_view`'s `debug_assert` fires.
 pub(crate) fn overlay_rearrange_reorders_and_preserves_entry_state() {
-    let (creations_a, creations_b) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
-    let (entry_a, entry_b) = (probe_entry(&creations_a), probe_entry(&creations_b));
+    let (recording_a, recording_b) = (Recording::new(), Recording::new());
+    let (entry_a, entry_b) = (recorded_entry(&recording_a), recorded_entry(&recording_b));
     let (handle, overlay) = overlay_with(&[entry_a.clone(), entry_b.clone()]);
     let mut harness = mount(overlay);
 
@@ -116,8 +120,8 @@ pub(crate) fn overlay_rearrange_reorders_and_preserves_entry_state() {
         entry_b.element_id().expect("B mounted"),
     );
     assert_eq!(layer_elements(&mut harness), vec![element_a, element_b]);
-    assert_eq!(creations_a.load(Ordering::Relaxed), 1);
-    assert_eq!(creations_b.load(Ordering::Relaxed), 1);
+    assert_eq!(recording_a.count(Record::StateCreated), 1);
+    assert_eq!(recording_b.count(Record::StateCreated), 1);
 
     handle.rearrange(&[entry_b.clone(), entry_a.clone()]);
     harness.tick();
@@ -138,11 +142,11 @@ pub(crate) fn overlay_rearrange_reorders_and_preserves_entry_state() {
         "A's layer element survived the reorder"
     );
     assert_eq!(
-        creations_a.load(Ordering::Relaxed),
+        recording_a.count(Record::StateCreated),
         1,
         "A's subtree state was preserved across the reorder"
     );
-    assert_eq!(creations_b.load(Ordering::Relaxed), 1);
+    assert_eq!(recording_b.count(Record::StateCreated), 1);
 }
 
 // ============================================================================

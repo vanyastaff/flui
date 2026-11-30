@@ -132,6 +132,7 @@ fn changed_fields(before: &Node, after: &Node, bounds: bool) -> Vec<ChangedField
         before.checked,
         before.expanded,
         before.selected,
+        before.level,
     ) != (
         after.disabled,
         after.focused,
@@ -139,6 +140,7 @@ fn changed_fields(before: &Node, after: &Node, bounds: bool) -> Vec<ChangedField
         after.checked,
         after.expanded,
         after.selected,
+        after.level,
     ) {
         changed.push(ChangedField::State);
     }

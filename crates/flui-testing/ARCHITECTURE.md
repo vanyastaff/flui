@@ -16,7 +16,8 @@ Its frame driver is `HeadlessHost`, which pumps a
   run completion across refusal and corrected adoption (ADR-0191).
 
 - **Application motion preference uses the runtime's publication path.**
-  `HeadlessHost::set_motion_override` and the widget harness's matching method
+  `HeadlessHost::set_motion_override`, the widget harness's matching method and
+  the scenario tester's `TestPlatform::set_motion`
   call `UiRuntime::set_motion_override` inside the owner entry. The runtime
   updates presentation clocks and inherited data; the harness owns no second
   policy resolver. Material's `press_highlight_lasts_its_delay_under_reduced_motion`
@@ -97,7 +98,9 @@ Its frame driver is `HeadlessHost`, which pumps a
   bridge carries no activity results: a test of a widget that reaches
   `flui::native` or an activity result runs on `flui_app::testing`
   ([gap](../../docs/gaps.md#the-headless-host-lacks-the-runners-host-bridge-and-its-owner-turn-rows-run-only-headless)).
-- **A phone's trip is delivered in a phone's order.** `Tester::background`
+- **A phone's trip is delivered in a phone's order.** The deprecated
+  `tester::Tester::background` (the scenario tester has no phone trip yet;
+  [gaps](../../docs/gaps.md#accepted-adr-sections-not-built-yet))
   reports focus lost, execution suspended, hidden, then the session's
   `Ending` (the session-ended notice, then the documents' write) with the
   window kept open, as Android's `onPause`/`onStop` and a UIKit scene entering
@@ -110,7 +113,8 @@ Its frame driver is `HeadlessHost`, which pumps a
   notices and a surface that shows nothing. A runner contains and logs a
   panicking session-end subscriber; the host contains it the same way, so
   every step still runs, and then raises it, as it raises a dropped frame.
-- **A scale change has one runtime entry.** `HeadlessHost::set_scale_factor`
+- **A scale change has one runtime entry.** A window's opening scale is no change: the
+  runtime and the surface are built at it. `HeadlessHost::set_scale_factor`
   updates its native-window stand-in and surface dimensions through
   `UiRuntime::apply_window_observation` with a `Metrics` observation, the
   runner's path, so a recording holds the change as a row
@@ -178,7 +182,8 @@ Its frame driver is `HeadlessHost`, which pumps a
   `flui-runtime` is not an embedder API, and a public path to `UiRuntime` here
   would open the UI runtime's frame entry points (ADR-0083 §2) to every crate
   that tests with this one.
-- **An application's test goes through the agent.** `Tester` (`src/tester.rs`)
+- **An application's test goes through the agent.** `tester::Tester` (`src/tester.rs`,
+  deprecated for `scenario::Tester` below)
   holds a `HeadlessHost`, its window's `AgentWindow` and one `InputLease`, and
   nothing else: it finds with `semantics.locate`, checks with
   `element.actionability` and delivers input with `input.inject`, so it
@@ -202,9 +207,188 @@ Its frame driver is `HeadlessHost`, which pumps a
   so a timer of the application, however close, never elapses inside an
   expectation. Tests: `an_expectation_does_not_fire_a_timer_due_within_a_frame`,
   `an_expectation_does_not_pass_on_the_tree_a_ready_completion_replaced`.
-  `flui::testing` re-exports `Tester`,
+  `flui::testing` re-exports `scenario`, the deprecated `Tester` and
   `find`, the protocol's locator and node types and `rendering`, and none of
   this crate's other harnesses.
+- **A test is one `Tester` over a connection.** `scenario::Tester<C>`
+  (`src/scenario/`, ADR-0400) holds no host: each verb aimed through the agent is a protocol
+  method sent through `Connection::call`, and the connection sets the depth.
+  `Headless` (`Headless<Observed>`) is the in-process connection: a `HeadlessHost` with its agent,
+  the window's `AgentWindow` and one `InputLease`. A call is answered by an
+  owner turn (`HeadlessHost::owner_turn`, `UiRuntime::drain_owner_inbox` and
+  no frame) or, when that turn did not answer it, by
+  `HeadlessHost::run_until_answered` on the virtual clock and one more owner
+  turn, which drains what those frames queued, so a read runs no frame and a
+  failure an act causes is the act's
+  (`a_read_leaves_the_frame_number_unchanged`). `Find<One>` and `Find<Many>`
+  are the protocol's `Locator` with its quantity in the type: a gesture takes
+  a `Find<One>` (`scenario_ui`'s `tap_on_many`), and a matcher on a strict
+  `Find<One>` lowers to `All([Matches { Count(1) }, Matches { .. }])`, because
+  the agent's `Matches` holds when at least one match meets it. Held input is
+  the lease's: an act naming a key the lease held as it started neither
+  presses nor releases it
+  (`a_chord_after_a_gesture_that_left_a_key_down_sends_no_second_press`).
+- **A test's end has one owner.** The tester's report, an `Rc` the tester,
+  its live `TestError`s and the guards of its running verbs share, holds the
+  first failure, the soft failures, whether a call with no answer may have
+  run and how many returned errors are alive. `finish` and `Drop` run
+  `Connection::finish` with `EndChecks::default()` (settle, audit `Unnamed`,
+  unmount the root, release the lease, run turns, the `DropLedger`, the list
+  of causes left behind) only when the report is not poisoned and the thread
+  is not unwinding, and `Drop` only when no returned error is alive: an error
+  alive as the tester drops may be travelling to the caller through `?`, and
+  a test that calls `finish` says it is done. Otherwise the end checks nothing,
+  says why, and releases: through `Connection::finish` with
+  `EndChecks::none()`, or on an unwinding thread through the host's own drop.
+  `Drop` writes what it found as `tracing` events and to stderr and raises
+  nothing; `finish_unchecked` writes the soft failures left unraised the same
+  way. A panic of the application's code as the root unmounts (a `Drop` of
+  its state) is held while the lease is still released and its turns run;
+  the checks after it are not made, what the checks before it found is
+  written, and the panic is resumed as the test's failure. Tests:
+  `a_caught_panic_then_drop_skips_the_end_checks`,
+  `an_error_through_the_question_mark_then_drop_skips_the_end_checks`,
+  `an_expected_error_dropped_before_a_leaked_ticker_reports_the_ticker`,
+  `a_test_that_ends_holding_a_key_passes_its_end_checks`,
+  `a_kept_error_skips_the_end_checks_only_when_the_tester_drops`,
+  `finish_unchecked_writes_a_soft_failure_left_unraised`,
+  `a_panic_as_the_root_unmounts_still_releases_and_keeps_the_audit`.
+- **A clock the test moves is a bound.** `pump`, `pump_for`, `settle`,
+  `try_settle` and `freeze_at` exist on a `Tester<C>` whose target is a
+  `VirtualClock` (`src/scenario/clock.rs`), as `Headless` is, so a
+  scenario over a generic `Connection`, which a device on the wall's clock
+  runs too, that settles or freezes a frame does not compile
+  (`scenario_ui`'s `settle_on_a_connection`).
+- **A frame is read in process, through types.** `Tester::frame` exists on
+  `Tester<Headless<_>>` alone (`src/frame.rs`, ADR-0400 §4), so a scenario
+  over a generic `Connection` that reads one does not compile
+  (`scenario_ui`'s `frame_on_a_connection`). Lending it is one owner turn
+  with no frame. Its reads select render objects by `TypeId` inside
+  `PipelineCell::with` and copy an owned value out (`RenderGeometry`, the
+  value a `fn(&R) -> T` returns, a `DrawList`, a `LayerOutline`): no borrow
+  of a render object leaves the read. A read at an element resolves its
+  `Find` through the agent and starts at the render object whose packed id
+  is the semantics node's id, so it exists on `Headless<Observed>` alone; a
+  read of one names how many it found otherwise
+  (`a_typed_read_of_one_names_how_many_it_found`). `Frame::draw_commands`
+  selects the scene's pictures by the painter ids of that render object's
+  subtree in the pipeline, not through `inspect.render`, so no inspection
+  cut bounds it
+  (`draw_commands_read_the_elements_painting_and_leave_a_siblings_out`).
+- **A scenario's window is its `WindowSpec`, and the harness wraps nothing that lays out.**
+  `scenario::WindowSpec` is the window's logical size, scale, platform convention and safe area;
+  a `TestWindow` holds one and nothing else names them. `TestWindow::headless` is the one place
+  a host window is built from a `TestWindow`, for both testers: it opens at the spec's scale
+  (`HeadlessWindow::with_scale_factor`, the runtime and the surface built at it, no change
+  reported) with the safe area as its insets
+  (`a_view_reads_the_window_its_spec_names`, `the_agent_places_the_window_its_spec_names`,
+  `a_window_opened_at_a_scale_presents_at_it_from_its_first_frame`). The root gets the
+  window's tight constraints (the slot root around it, below, lays out nothing); a test that needs others writes `fixture::Constrain` around its
+  view, which gives the child exactly the constraints it names, past the window's included
+  (`a_child_under_constrain_is_laid_out_under_the_constraints_it_names`). A device's window is
+  not compared with a spec yet ([gaps](../../docs/gaps.md#accepted-adr-sections-not-built-yet)).
+- **A scenario for every target is listed once.** `scenarios!` (`src/scenario/scenarios.rs`,
+  a `macro_rules!` that names the testing kit only through `$crate`, so the facade's re-export
+  expands alone; the root and the scenarios are named in the invoking module)
+  takes the root's constructor, the `WindowSpec` and the scenarios, each a function generic over
+  one `C: Connection`. It writes `headless::<scenario>`, a `#[test]` over
+  `Tester::mount_in(root(), TestWindow::new(window))` carrying the attributes written before the
+  name, and `each`, which visits the list in order for any `C`
+  (`each_visits_the_scenarios_in_the_order_listed`, `a_scenarios_test_is_named_after_it`, the
+  facade's `each_lists_the_scenarios_in_order`). No target runs `each` over a device yet
+  ([gaps](../../docs/gaps.md#accepted-adr-sections-not-built-yet)).
+- **One count of a frame's work.** `HeadlessHost::pump_reported_into`
+  (`src/host/frame_report.rs`) is the frame the widget harness's deprecated
+  `pump_report` (through `pump_reported`, into a fresh report) and the
+  scenario tester's `pump` both run, so a scenario that moves from `lay_out`
+  to `Tester::measure` keeps its baseline's frame counters
+  (`measure_unobserved_matches_pump_report`); `Frame::report` reads the
+  frames of the tester's last move of its clock (`pump`, `pump_for`,
+  `freeze_at`) or the frame of its last `replace_root`.
+- **A root replacement is a rebuild of a root no read sees.** `Headless`
+  attaches a slot root (`src/scenario/root.rs`) around the test's view: a stateful
+  view that builds the view its slot holds and forms no render object and no
+  semantics node, so every read finds the tree the test mounted. Its state is
+  born with the element's rebuild handle, which it gives the slot.
+  `Tester::replace_root` (on both depths, as Flutter's `pumpWidget`; a
+  device has none) writes the slot and schedules that rebuild, then drops the
+  slot's copy of the old view with no borrow of it held and presents the next
+  frame, so the runtime's reconciliation keeps an element of the same type
+  and key with its state and replaces any other
+  (`a_root_of_the_mounted_type_updates_in_place_and_keeps_its_state`,
+  `a_root_of_another_type_replaces_the_tree_and_disposes_its_state`,
+  `an_unobserved_tester_replaces_its_root`); a panic in that frame unwinds
+  under the step's guard, as a pump's does
+  (`a_panic_in_the_replacing_frame_is_the_failure_and_poisons_the_tester`).
+  The end takes the view out of the slot after the unmount and before it
+  reads the ledger (`the_end_lets_go_of_the_view_it_could_replace`).
+- **What the platform reports is written through the host's entries.**
+  `Tester::platform` (`src/scenario/platform.rs`, on both depths; a device's
+  operating system owns these values) lends a `TestPlatform` whose writes,
+  each a step of the journal, call `HeadlessHost::set_system_preferences`,
+  `set_motion_override`, `set_window_focused` and `set_window_visible`, the
+  host's own entries for those reports: the tester resolves no preference
+  and keeps no copy of the window's state. A write runs no frame; the
+  runtime hears it at once, so a lifecycle listener runs inside the write,
+  and the next pump builds what it changed
+  (`a_reported_system_preference_reaches_a_reader_at_the_next_pump`,
+  `an_applied_motion_policy_reaches_a_reader_at_the_next_pump`,
+  `reported_focus_and_visibility_reach_a_lifecycle_listener`). After the end
+  a write fails as every step does
+  (`a_platform_write_after_the_end_fails_and_names_the_step`). Closing the
+  window is not one of them: it retires the runtime the tester runs
+  ([gaps](../../docs/gaps.md#accepted-adr-sections-not-built-yet)).
+- **`measure`'s window holds no allocation of the tester's.** What it counts
+  of the heap is the application's (ADR-0396 §1): a journal step is kept as
+  its number, verb and caller in storage sized for the steps the journal
+  keeps, and written as a line only when a failure reads it; `Headless`
+  reads each frame into a report it keeps and sums an advance's frames in
+  place, both made with room for every `RebuildReason`
+  (`measure_counts_no_allocation_of_the_testers_own_steps`,
+  `a_measured_rebuild_costs_the_tester_what_it_costs_a_bare_host`; the
+  target installs the counting allocator). `pump_report` returns a new
+  report, whose per-reason list it allocates inside the scenario's window
+  when the frame built: a scenario held on it counts that list for each
+  such frame, and the same steps under `measure` do not.
+- **A gesture is a plan each depth plays.** `scenario::gesture::Gesture`
+  builds the protocol's `ActionSequence` and checks it with
+  `flui_protocol::input::plan`, the check every player makes; it refuses a
+  pointer press it does not release and a release it did not press, and lets
+  keys stay down (`a_gesture_refuses_an_unpaired_press_or_release`). On
+  `Observed`, `Tester::perform` sends it through the window's input lease as
+  one `input.inject`, and the lease keeps what it leaves held, a key or a
+  pointer's position, for the next step. On `Unobserved` the host plays it as
+  host input (below), and a sequence that ends holding input is refused. On
+  both a `hold` is a pause on the test's clock
+  (`a_gesture_held_past_the_long_press_delay_is_a_long_press_and_one_held_short_is_not`,
+  `an_unobserved_gesture_held_past_the_long_press_delay_is_a_long_press`).
+- **A tester with no agent is not a connection.** `Headless<Unobserved>`
+  (`Tester::mount_unobserved`) attaches no agent and takes no lease, so it
+  implements the sealed `scenario::Target`, which the tester's end and
+  diagnosis need, and not `Connection`: a verb aimed through the agent does
+  not compile on it. It pumps, measures and reads its frame, and `settle` and
+  `freeze_at` wait on the host's own list of causes (`HeadlessHost::unsettled`,
+  both halves) through the sealed trait's `settle`, which its end settles
+  through too (`an_unobserved_settle_runs_an_animation_to_its_end`); the end
+  runs no audit (nothing reads its semantics), unmounts and checks the ledger
+  and what was left behind
+  (`an_unobserved_end_settles_reads_the_ledger_and_names_what_is_left_behind`).
+  Its `perform` goes through the sealed trait's `perform` too: the host plays
+  the `HostInput` rows `flui_runtime::input_lowering::host_input` lowers the
+  sequence into from its clock now (`HeadlessHost::play`: the clock advanced
+  to each row, a platform row dispatched, a frame row pumped), then runs an
+  owner turn, as an act on the agent's path ends. The lowering is the one the
+  agent's injection plays, so a gesture taps alike on both depths
+  (`a_gesture_taps_alike_with_and_without_an_agent`), and the rows, played by the test's own loop on a
+  host route the events the agent's injection and the driver's OS lowering
+  route for each gesture kind (`flui-driver`'s `gesture_conformance`). The host has no lease and
+  the tester keeps no record of held input, so a sequence that ends holding a
+  key or a pointer is refused, with the error object the agent answers a
+  refusal with (`an_unobserved_gesture_left_holding_a_key_is_refused`). Each
+  sequence also starts with nothing held, a pointer's position included: a
+  pointer that goes down before a move of its own is refused, where the lease
+  plays it at the position an earlier step left it. A `Gesture` always moves a
+  pointer to its point first, so only a sequence built by hand meets this.
 - **A headless root is the root a runner attaches.** `HeadlessHost::attach`
   and `attach_to` pass the view through `flui_widgets::app_root`, the one
   function `flui-app`'s runners call, before the UI runtime adds its scopes,

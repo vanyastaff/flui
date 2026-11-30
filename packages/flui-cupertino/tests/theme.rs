@@ -12,13 +12,10 @@
     reason = "a panic from `unwrap` is the test failure report (docs/PANIC-POLICY.md)"
 )]
 
-use crate::common;
-
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
-use common::{lay_out, loose};
 use flui_cupertino::{
     CupertinoColors, CupertinoTextThemeData, CupertinoTheme, CupertinoThemeData,
     ResolvedCupertinoTextTheme, ResolvedCupertinoTheme,
@@ -29,6 +26,7 @@ use flui_sdk::platform::Brightness;
 use flui_sdk::view::environment::{MediaQuery, MediaQueryData};
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::SizedBox;
+use flui_testing::scenario::{TestWindow, Tester};
 
 #[derive(Clone, Debug, StatelessView)]
 struct PaintedCupertinoRoles;
@@ -56,23 +54,37 @@ impl StatelessView for PaintedCupertinoRoles {
 /// Default Cupertino roles pass through a mounted theme and reach actual glyphs.
 /// This uses supplied numeric answers; it does not evaluate UIKit or claim SF parity.
 pub fn mounted_text_roles_paint_distinct_numeric_sizing_answers() {
+    use flui_objects::RenderParagraph;
     use flui_painting::glyphs::FontRegistry;
     use flui_painting::{DrawOp, TextSizing};
     use flui_sdk::foundation::{TextScaleProfile, TextSize, TextSizeRequest};
+    use flui_sdk::geometry::Size;
+    use flui_testing::fixture::Constrain;
+    use flui_testing::scenario::find;
 
     let view = |text_sizing| {
-        MediaQuery::new(
+        Constrain::loose(Size::new(1000.0, 1000.0)).child(MediaQuery::new(
             MediaQueryData {
                 text_sizing,
                 ..MediaQueryData::default()
             },
             CupertinoTheme::new(CupertinoThemeData::default(), PaintedCupertinoRoles),
-        )
+        ))
     };
-    let mut laid = lay_out(view(TextSizing::fixed()), loose(1000.0));
+    // Each role's paragraph: the render object that shows it, and its laid-out height.
+    let shown = |t: &mut Tester, name: &str| {
+        let geometry = t
+            .frame()
+            .geometry::<RenderParagraph>(&find::text(name))
+            .expect("mounted Cupertino text");
+        let height = geometry.size.expect("the paragraph is laid out").height;
+        (geometry.render, height)
+    };
+    let mut t = Tester::mount(view(TextSizing::fixed()));
     let names = ["content role", "navigation role", "small action role"];
-    let ids = names.map(|name| laid.find_text(name).expect("mounted Cupertino text"));
-    let heights = ids.map(|id| laid.size(id).height);
+    let mounted = names.map(|name| shown(&mut t, name));
+    let ids = mounted.map(|(id, _)| id);
+    let heights = mounted.map(|(_, height)| height);
     let exact = TextSizing::exact(
         [
             (17.0, TextScaleProfile::Body, 34.0),
@@ -95,14 +107,14 @@ pub fn mounted_text_roles_paint_distinct_numeric_sizing_answers() {
         (exact, [34.0, 51.0, 30.0]),
         (TextSizing::fixed(), [17.0, 17.0, 15.0]),
     ] {
-        laid.pump_widget(view(policy));
+        t.replace_root(view(policy));
         assert!(
-            laid.did_paint_last_frame(),
+            t.frame().report().pipeline.nodes_painted > 0,
             "sizing publication must repaint"
         );
         let mut registry = FontRegistry::new();
         let mut observed = [false; 3];
-        for command in laid.draw_ops() {
+        for command in t.frame().draw_list() {
             let DrawOp::Paragraph { paragraph, .. } = command.op else {
                 continue;
             };
@@ -130,20 +142,19 @@ pub fn mounted_text_roles_paint_distinct_numeric_sizing_answers() {
             "each role must produce actual painted glyphs"
         );
         for (index, id) in ids.into_iter().enumerate() {
-            assert_eq!(laid.find_text(names[index]), Some(id));
+            let (now, height) = shown(&mut t, names[index]);
+            assert_eq!(now, id, "{} keeps its paragraph", names[index]);
             if expected == [17.0, 17.0, 15.0] {
                 assert!(
-                    (laid.size(id).height - heights[index]).abs() < 0.01,
+                    (height - heights[index]).abs() < 0.01,
                     "removing answers restores authored layout"
                 );
             } else {
-                assert!(
-                    laid.size(id).height > heights[index],
-                    "numeric sizing affects layout"
-                );
+                assert!(height > heights[index], "numeric sizing affects layout");
             }
         }
     }
+    t.finish();
 }
 
 /// Captures `CupertinoTheme::of(ctx).primary_color` during `build()`.
@@ -166,11 +177,13 @@ fn mount_and_capture(root_builder: impl FnOnce(PrimaryColorCapture) -> BoxedView
         captured: Arc::clone(&captured),
     };
     let root = root_builder(capture);
-    let _laid = lay_out(root, loose(100.0));
-    captured
+    let t = Tester::mount_unobserved(root, TestWindow::default());
+    let primary = captured
         .lock()
         .unwrap()
-        .expect("build should have run and captured a primary color")
+        .expect("build should have run and captured a primary color");
+    t.finish();
+    primary
 }
 
 /// An unset primary colour follows the accent the host reports, live, and
@@ -190,24 +203,26 @@ pub fn an_unset_primary_follows_the_system_accent() {
         let captured: Arc<Mutex<Option<Color>>> = Arc::new(Mutex::new(None));
         let mut theme = CupertinoThemeData::default();
         theme.primary_color = authored.map(Into::into);
-        let mut laid = lay_out(
+        let mut t = Tester::mount_unobserved(
             CupertinoTheme::new(
                 theme,
                 PrimaryColorCapture {
                     captured: Arc::clone(&captured),
                 },
             ),
-            loose(100.0),
+            TestWindow::default(),
         );
         let primary = || captured.lock().unwrap().expect("the capture built");
         let without_accent = authored.unwrap_or(SYSTEM_BLUE);
         assert_eq!(primary(), without_accent, "no accent");
-        laid.set_system_preferences(accented.clone());
-        laid.pump();
+        t.platform().set_system_preferences(accented.clone());
+        t.pump();
         assert_eq!(primary(), with_accent, "{authored:?}");
-        laid.set_system_preferences(SystemPreferences::default());
-        laid.pump();
+        t.platform()
+            .set_system_preferences(SystemPreferences::default());
+        t.pump();
         assert_eq!(primary(), without_accent, "the accent withdrawn");
+        t.finish();
     }
 }
 
@@ -245,8 +260,13 @@ impl StatelessView for ThemeCapture {
 /// platform.
 fn resolved(theme: CupertinoThemeData) -> ResolvedCupertinoTheme {
     let capture = ThemeCapture::new();
-    let _laid = lay_out(CupertinoTheme::new(theme, capture.clone()), loose(100.0));
-    (*capture.last()).clone()
+    let t = Tester::mount_unobserved(
+        CupertinoTheme::new(theme, capture.clone()),
+        TestWindow::default(),
+    );
+    let resolved = (*capture.last()).clone();
+    t.finish();
+    resolved
 }
 
 /// The resolved theme of `theme` on the headless (light) platform, once the
@@ -255,14 +275,19 @@ fn resolved_under_accent(theme: CupertinoThemeData, accent: Color) -> ResolvedCu
     use flui_sdk::platform::{SrgbColor, SystemPreferences};
 
     let capture = ThemeCapture::new();
-    let mut laid = lay_out(CupertinoTheme::new(theme, capture.clone()), loose(100.0));
+    let mut t = Tester::mount_unobserved(
+        CupertinoTheme::new(theme, capture.clone()),
+        TestWindow::default(),
+    );
     let [red, green, blue, alpha] = accent.to_rgba8();
-    laid.set_system_preferences(
+    t.platform().set_system_preferences(
         SystemPreferences::default()
             .with_accent_color(Some(SrgbColor::from_rgba8(red, green, blue, alpha))),
     );
-    laid.pump();
-    (*capture.last()).clone()
+    t.pump();
+    let resolved = (*capture.last()).clone();
+    t.finish();
+    resolved
 }
 
 fn brightness_forced(brightness: Brightness) -> CupertinoThemeData {
@@ -440,7 +465,10 @@ pub fn readers_under_one_context_share_one_resolution() {
         .boxed(),
     );
     let mut data = MediaQueryData::default();
-    let mut tree = lay_out(MediaQuery::new(data.clone(), child.clone()), loose(400.0));
+    let mut t = Tester::mount_unobserved(
+        MediaQuery::new(data.clone(), child.clone()),
+        TestWindow::default(),
+    );
     let light = first.last();
     assert!(
         Rc::ptr_eq(&light, &second.last()),
@@ -449,7 +477,7 @@ pub fn readers_under_one_context_share_one_resolution() {
 
     data.high_contrast = true;
     let builds = first.builds();
-    tree.pump_widget(MediaQuery::new(data.clone(), child.clone()));
+    t.replace_root(MediaQuery::new(data.clone(), child.clone()));
     assert_eq!(first.builds(), builds + 1, "a contrast change rebuilds");
     let contrast = first.last();
     assert!(!Rc::ptr_eq(&light, &contrast), "contrast resolves anew");
@@ -457,7 +485,7 @@ pub fn readers_under_one_context_share_one_resolution() {
     assert!(Rc::ptr_eq(&contrast, &second.last()));
 
     data.high_contrast = false;
-    tree.pump_widget(MediaQuery::new(data.clone(), child.clone()));
+    t.replace_root(MediaQuery::new(data.clone(), child.clone()));
     assert!(
         Rc::ptr_eq(&light, &first.last()),
         "the light resolution is reused when contrast flips back"
@@ -465,7 +493,7 @@ pub fn readers_under_one_context_share_one_resolution() {
 
     data.platform_brightness = Brightness::Dark;
     let builds = first.builds();
-    tree.pump_widget(MediaQuery::new(data, child));
+    t.replace_root(MediaQuery::new(data, child));
     assert_eq!(first.builds(), builds + 1, "a brightness change rebuilds");
     let dark = first.last();
     assert_eq!(
@@ -473,4 +501,5 @@ pub fn readers_under_one_context_share_one_resolution() {
         (Brightness::Dark, Color::rgb(10, 132, 255))
     );
     assert!(Rc::ptr_eq(&dark, &second.last()));
+    t.finish();
 }

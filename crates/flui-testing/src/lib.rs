@@ -13,21 +13,26 @@
 //! state. Two presentations that need independent clocks are two hosts.
 //!
 //! - [`widgets::lay_out`] mounts a widget tree in a host and adds geometry,
-//!   layer and semantics probes; [`Tester`](tester::Tester) is the application test API.
+//!   layer and semantics probes; [`scenario::Tester`] is the application test API
+//!   (ADR-0400), and [`tester::Tester`], which it replaces, is deprecated;
+//!   [`fixture`] holds the views a scenario writes around what it lays out.
 //! - [`replay`] scripts pointer input as data on virtual time;
 //!   [`HeadlessHost::run_script`](host::HeadlessHost::run_script) and [`LaidOut::replay`](widgets::LaidOut::replay)
 //!   deliver it to the UI runtime's input path.
 //!
 //! ### What a frame cost
 //!
-//! [`LaidOut::pump_report`](crate::widgets::LaidOut::pump_report) drives one
-//! frame of the UI runtime and returns its [`FrameReport`]: the build owner's
-//! report (distinct elements rebuilt, builds run, the per-reason split), the
-//! pipeline's phase counters differenced across the frame and what its scene
-//! patch cost. `flui-widgets`' `perf` test target drives a fixed app through idle,
+//! [`Frame::report`](crate::frame::Frame::report) is the [`FrameReport`] of the
+//! frames of a scenario tester's last [`pump`](scenario::Tester::pump), and
+//! [`scenario::Tester::measure`] what the steps it runs cost on the heap and in
+//! instructions. A report holds the build owner's report (distinct
+//! elements rebuilt, builds run, the per-reason split), the pipeline's phase
+//! counters differenced across the frame and what its scene patch cost.
+//! `flui-widgets`' `perf` test target drives a fixed app through idle,
 //! scroll, text-change and full-reassemble frames, asserts budgets on those
 //! reports, and — when `FLUI_PERF_BASELINE` is `check` — holds each
-//! scenario's counts to the checked-in baseline.
+//! scenario's counts to the checked-in baseline; it still counts them with
+//! the deprecated `LaidOut::pump_report`, which counts a frame alike.
 //!
 //! ## Example
 //!
@@ -90,6 +95,8 @@ pub mod backend_conformance;
 pub mod control_cost;
 pub mod drop_ledger;
 pub mod find;
+pub mod fixture;
+pub mod frame;
 pub mod gesture_alternatives;
 pub mod heap;
 pub mod host;
@@ -102,6 +109,7 @@ pub mod perf;
 pub mod portal_exports;
 pub mod recording;
 pub mod replay;
+pub mod scenario;
 pub mod storage;
 pub mod tester;
 pub mod text_store_host;
@@ -111,8 +119,8 @@ pub mod window_commands;
 pub mod window_conformance;
 pub mod window_handler;
 
-/// What one frame did, phase by phase: what [`LaidOut::pump_report`](crate::widgets::LaidOut::pump_report)
-/// returns for a frame of the UI runtime.
+/// What one frame did, phase by phase: what [`Frame::report`](crate::frame::Frame::report)
+/// reads for a scenario tester's frames of the UI runtime.
 ///
 /// Counts, not timings: every figure is a deterministic function of the tree
 /// and the change applied, which is what lets a perf scenario compare them
@@ -154,6 +162,26 @@ impl FrameReport {
             ("scene_nodes_visited", self.scene.scene_nodes_visited),
             ("scene_depth_updates", self.scene.scene_depth_updates),
         ]
+    }
+
+    /// An empty report with room for every [`RebuildReason`](flui_view::RebuildReason) in its
+    /// per-reason split: writing a frame over it or summing frames into it asks nothing of the
+    /// heap, which a measured window's own bookkeeping must not (ADR-0396 §1).
+    pub(crate) fn reserved() -> Self {
+        let mut report = Self::default();
+        report
+            .build
+            .by_reason
+            .reserve_exact(flui_view::RebuildReason::COUNT);
+        report
+    }
+
+    /// Empty the report in place, keeping the storage of its per-reason split.
+    pub(crate) fn clear(&mut self) {
+        let mut by_reason = std::mem::take(&mut self.build.by_reason);
+        by_reason.clear();
+        *self = Self::default();
+        self.build.by_reason = by_reason;
     }
 }
 

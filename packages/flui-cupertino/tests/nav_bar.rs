@@ -3,75 +3,63 @@
 //! resolution against the theme, the top safe-area inset, and that
 //! leading/middle/trailing all actually reach the mounted render tree.
 //!
-//! Every mount wraps the bar in a [`MediaQuery`] ancestor: `SafeArea`
-//! (`nav_bar.rs`'s own self-padding, matching `flui-material`'s `AppBar`
-//! and its identical contract) reads `MediaQuery::of` unconditionally and panics
-//! with no ancestor — see `flui-material/tests/app_bar.rs` for the same
-//! precedent.
+//! `SafeArea` (`nav_bar.rs`'s own self-padding, as `flui-material`'s `AppBar`)
+//! reads `MediaQuery::of` unconditionally. A test reads the `MediaQuery` the
+//! runtime publishes for its window, and one that needs another device pixel
+//! ratio wraps the bar in its own.
 
-use crate::common;
-
-use crate::page_scaffold::find_by_size;
-use common::{lay_out, tight};
+use crate::page_scaffold::sized;
 use flui_cupertino::CupertinoNavigationBar;
+use flui_objects::{RenderBackdropFilter, RenderClipRect, RenderConstrainedBox, RenderParagraph};
+use flui_protocol::wire::Role;
 use flui_sdk::view::environment::{MediaQuery, MediaQueryData};
 use flui_sdk::widgets::{SizedBox, Text};
-use flui_testing::a11y::Role;
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
+
+/// A window the size of a bar `height` points tall across 400 points.
+fn bar_window(height: u32) -> TestWindow {
+    TestWindow::new(WindowSpec::new(400, height))
+}
 
 /// `leading`/`middle`/`trailing` all reach the mounted render tree, not just
 /// the constructor's stored fields — proven by a delta against a bar with
 /// none of the three set (whose own outer `SizedBox` already contributes one
 /// `RenderConstrainedBox`, so an absolute count would be misleading).
 pub fn leading_middle_and_trailing_all_mount() {
-    let empty = lay_out(
-        MediaQuery::new(MediaQueryData::default(), CupertinoNavigationBar::new()),
-        tight(400.0, 44.0),
-    );
-    let empty_constrained_box_count = empty.find_all_by_render_type("RenderConstrainedBox").len();
+    let mut empty = Tester::mount_unobserved(CupertinoNavigationBar::new(), bar_window(44));
+    let empty_constrained_box_count = empty.frame().render_all::<RenderConstrainedBox>().len();
+    empty.finish();
 
-    let laid = lay_out(
-        MediaQuery::new(
-            MediaQueryData::default(),
-            CupertinoNavigationBar::new()
-                .leading(SizedBox::new(20.0, 20.0))
-                .middle(Text::new("Settings"))
-                .trailing(SizedBox::new(20.0, 20.0)),
-        ),
-        tight(400.0, 44.0),
+    let mut t = Tester::mount_unobserved(
+        CupertinoNavigationBar::new()
+            .leading(SizedBox::new(20.0, 20.0))
+            .middle(Text::new("Settings"))
+            .trailing(SizedBox::new(20.0, 20.0)),
+        bar_window(44),
     );
-
-    assert!(
-        laid.try_find_by_render_type("RenderParagraph").is_some(),
-        "the middle Text must mount as a RenderParagraph"
-    );
+    let mut frame = t.frame();
+    frame
+        .only::<RenderParagraph>()
+        .expect("the middle Text must mount as a RenderParagraph");
     assert_eq!(
-        laid.find_all_by_render_type("RenderConstrainedBox").len(),
+        frame.render_all::<RenderConstrainedBox>().len(),
         empty_constrained_box_count + 2,
         "both the leading and trailing SizedBox must mount, on top of the bar's own"
     );
+    t.finish();
 }
 
 /// The middle is the page title, so a screen reader's heading navigation
 /// reaches it as a level-one heading named by its text.
 pub fn the_middle_announces_as_a_level_one_heading() {
-    let mut laid = lay_out(
-        MediaQuery::new(
-            MediaQueryData::default(),
-            CupertinoNavigationBar::new().middle(Text::new("Settings")),
-        ),
-        tight(400.0, 44.0),
+    let mut t = Tester::mount_in(
+        CupertinoNavigationBar::new().middle(Text::new("Settings")),
+        bar_window(44),
     );
-    laid.enable_semantics();
-    laid.pump();
-    let tree = laid
-        .a11y_tree()
-        .expect("semantics enabled before the frame");
-
-    let heading = tree
-        .find(Role::Heading)
-        .unwrap_or_else(|error| panic!("{error}\n{}", tree.describe()));
-    assert_eq!(heading.label(), Some("Settings"), "{}", tree.describe());
-    assert_eq!(heading.heading_level(), Some(1), "{}", tree.describe());
+    let heading = t.read(&find::role(Role::Heading));
+    assert_eq!(heading.name.as_deref(), Some("Settings"), "{heading:?}");
+    assert_eq!(heading.level, Some(1), "{heading:?}");
+    t.finish();
 }
 
 /// The default bottom border is one device pixel: `1 / device_pixel_ratio`
@@ -87,16 +75,17 @@ pub fn the_default_border_is_one_device_pixel() {
             device_pixel_ratio: ratio,
             ..MediaQueryData::default()
         };
-        let laid = lay_out(
+        let mut t = Tester::mount_unobserved(
             MediaQuery::new(media, CupertinoNavigationBar::new()),
-            tight(400.0, 44.0),
+            bar_window(44),
         );
-        let borders: Vec<_> = laid
-            .draw_ops()
+        let borders: Vec<_> = t
+            .frame()
+            .draw_list()
             .into_iter()
             .filter_map(|command| match command.op {
                 DrawOp::Rect { rect, paint } if paint.color == Color::from_argb(0x4D00_0000) => {
-                    Some(rect)
+                    Some(command.transform.transform_rect(&rect))
                 }
                 _ => None,
             })
@@ -112,6 +101,7 @@ pub fn the_default_border_is_one_device_pixel() {
             (border.max.y - 44.0).abs() < 1e-9 && (border.width() - 400.0).abs() < 1e-9,
             "at ratio {ratio} the border runs along the bar's bottom edge: {border:?}"
         );
+        t.finish();
     }
 }
 
@@ -197,30 +187,26 @@ pub fn the_middle_is_centred_until_it_would_reach_a_side() {
 
     for case in cases {
         let name = case.name;
-        let laid = lay_out(
+        let mut t = Tester::mount_unobserved(
             Directionality::new(
                 case.direction,
-                MediaQuery::new(
-                    MediaQueryData::default(),
-                    CupertinoNavigationBar::new()
-                        .leading(SizedBox::new(case.leading_width, 10.0))
-                        .middle(SizedBox::new(case.middle_width, 14.0))
-                        .trailing(SizedBox::new(case.trailing_width, 12.0)),
-                ),
+                CupertinoNavigationBar::new()
+                    .leading(SizedBox::new(case.leading_width, 10.0))
+                    .middle(SizedBox::new(case.middle_width, 14.0))
+                    .trailing(SizedBox::new(case.trailing_width, 12.0)),
             ),
-            tight(400.0, 44.0),
+            bar_window(44),
         );
-        let leading = find_by_size(&laid, case.leading_width, 10.0);
-        let middle = find_by_size(&laid, case.expected_middle_width, 14.0);
-        let trailing = find_by_size(&laid, case.trailing_width, 12.0);
-        let rect = |id| {
-            let offset = laid.absolute_offset(id);
-            let size = laid.size(id);
-            (offset.dx, offset.dy, offset.dx + size.width)
+        let boxes = t.frame().render_all::<RenderConstrainedBox>();
+        let rect = |width, height| {
+            let placed = sized(&boxes, width, height)
+                .rect()
+                .unwrap_or_else(|| panic!("{name}: a {width}x{height} box is laid out"));
+            (placed.min.x, placed.min.y, placed.max.x)
         };
-        let (leading_left, leading_top, leading_right) = rect(leading);
-        let (middle_left, middle_top, middle_right) = rect(middle);
-        let (trailing_left, trailing_top, trailing_right) = rect(trailing);
+        let (leading_left, leading_top, leading_right) = rect(case.leading_width, 10.0);
+        let (middle_left, middle_top, middle_right) = rect(case.expected_middle_width, 14.0);
+        let (trailing_left, trailing_top, trailing_right) = rect(case.trailing_width, 12.0);
 
         let (expected_leading, expected_middle, expected_trailing) = case.expected_left;
         for (slot, left, expected) in [
@@ -252,6 +238,7 @@ pub fn the_middle_is_centred_until_it_would_reach_a_side() {
             "{name}: middle [{middle_left}, {middle_right}] overlaps a side \
              (sides end at {left_side} and start at {right_side})"
         );
+        t.finish();
     }
 }
 
@@ -262,6 +249,7 @@ pub fn the_middle_is_centred_until_it_would_reach_a_side() {
 /// `flutter/flutter@3.50.1 packages/flutter/lib/src/cupertino/nav_bar.dart:252`.
 pub fn a_translucent_bar_blurs_its_backdrop_and_an_opaque_one_does_not() {
     use flui_cupertino::{CupertinoTabBar, CupertinoTabBarItem};
+    use flui_painting::paint::ImageFilter;
     use flui_sdk::painting::styling::Color;
     use flui_sdk::view::BoxedView;
     use flui_sdk::view::prelude::*;
@@ -274,12 +262,12 @@ pub fn a_translucent_bar_blurs_its_backdrop_and_an_opaque_one_does_not() {
             CupertinoTabBarItem::new(Icon::new(IconData::new(0xF3A2))).label("Settings"),
         ])
     };
-    let cases: [(&str, BoxedView, bool, f64); 4] = [
+    let cases: [(&str, BoxedView, bool, u32); 4] = [
         (
             "translucent navigation bar",
             CupertinoNavigationBar::new().boxed(),
             true,
-            44.0,
+            44,
         ),
         (
             "opaque navigation bar",
@@ -287,52 +275,57 @@ pub fn a_translucent_bar_blurs_its_backdrop_and_an_opaque_one_does_not() {
                 .background_color(opaque)
                 .boxed(),
             false,
-            44.0,
+            44,
         ),
-        ("translucent tab bar", tab_bar().boxed(), true, 50.0),
+        ("translucent tab bar", tab_bar().boxed(), true, 50),
         (
             "opaque tab bar",
             tab_bar().background_color(opaque).boxed(),
             false,
-            50.0,
+            50,
         ),
     ];
     for (name, bar, blurs, height) in cases {
-        let laid = lay_out(
-            MediaQuery::new(MediaQueryData::default(), bar),
-            tight(400.0, height),
-        );
-        let filters = laid.find_all_by_render_type("RenderBackdropFilter");
-        let [filter] = filters.as_slice() else {
-            panic!("{name}: one backdrop filter, found {}", filters.len());
-        };
-        let size = laid.size(*filter);
+        let mut t = Tester::mount_in(bar, bar_window(height));
+        let mut frame = t.frame();
+        let filter = frame
+            .only::<RenderBackdropFilter>()
+            .unwrap_or_else(|error| panic!("{name}: one backdrop filter: {error}"));
+        let size = filter
+            .size
+            .unwrap_or_else(|| panic!("{name}: the filter is laid out"));
         assert!(
-            (size.width - 400.0).abs() < 0.01 && (size.height - height).abs() < 0.01,
+            (size.width - 400.0).abs() < 0.01 && (size.height - f64::from(height)).abs() < 0.01,
             "{name}: the filter covers the bar: {size:?}"
         );
-        let described = laid
-            .render_debug_field(*filter, "filter")
-            .unwrap_or_else(|| panic!("{name}: the filter describes its image filter"));
+        let blur = frame
+            .read::<RenderBackdropFilter, ImageFilter>(&find::root(), |filter| {
+                filter.filter().clone()
+            })
+            .unwrap_or_else(|error| panic!("{name}: the filter's image filter: {error}"));
         assert!(
-            described.contains("sigma_x: 10.0") && described.contains("sigma_y: 10.0"),
-            "{name}: a sigma-10 blur: {described}"
+            matches!(
+                blur,
+                ImageFilter::Blur { sigma_x, sigma_y } if sigma_x == 10.0 && sigma_y == 10.0
+            ),
+            "{name}: a sigma-10 blur: {blur:?}"
         );
-        let kinds = laid.layer_kinds();
-        let filter_layers = kinds
-            .iter()
-            .filter(|&&kind| kind == "BackdropFilter")
+        let layers = frame.layers();
+        let filter_layers = layers
+            .kinds()
+            .filter(|&kind| kind == "BackdropFilter")
             .count();
         assert_eq!(
             filter_layers,
             usize::from(blurs),
-            "{name}: the filter is switched {}: {kinds:?}",
+            "{name}: the filter is switched {}:\n{layers}",
             if blurs { "on" } else { "off" }
         );
         assert!(
-            laid.find_all_by_render_type("RenderClipRect").is_empty(),
+            frame.render_all::<RenderClipRect>().is_empty(),
             "{name}: the filter already covers only the bar; no clip"
         );
+        t.finish();
     }
 }
 
@@ -375,22 +368,20 @@ pub fn a_bar_whose_background_crosses_full_opacity_keeps_its_slots_state() {
 
     let created = std::rc::Rc::new(std::cell::Cell::new(0));
     let bar = |background: Color| {
-        MediaQuery::new(
-            MediaQueryData::default(),
-            CupertinoNavigationBar::new()
-                .leading(CountedLeading(std::rc::Rc::clone(&created)))
-                .background_color(background),
-        )
+        CupertinoNavigationBar::new()
+            .leading(CountedLeading(std::rc::Rc::clone(&created)))
+            .background_color(background)
     };
     let translucent = Color::from_argb(0xF0F9_F9F9);
     let opaque = Color::from_argb(0xFFF9_F9F9);
-    let mut laid = lay_out(bar(translucent), tight(400.0, 44.0));
+    let mut t = Tester::mount_unobserved(bar(translucent), bar_window(44));
     for (step, background) in [("opaque", opaque), ("translucent again", translucent)] {
-        laid.pump_widget(bar(background));
+        t.replace_root(bar(background));
         assert_eq!(
             created.get(),
             1,
             "{step}: the leading slot keeps the state it was created with"
         );
     }
+    t.finish();
 }

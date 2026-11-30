@@ -24,6 +24,8 @@ pub(crate) use inherited_scope::InheritedScope;
 use inherited_scope::compute_inherited_scope;
 
 mod activation;
+#[cfg(any(flui_dev_reload, feature = "testing"))]
+mod adoption;
 mod element_node;
 mod global_key_retake;
 mod mounting;
@@ -328,6 +330,9 @@ impl ElementTree {
         view: &dyn View,
         owner: &mut crate::ElementOwner<'_>,
     ) -> Result<(), ChildHookPanic> {
+        if self.adopt_before_update(id, view, owner) {
+            return Ok(());
+        }
         let Some(node) = self.get_mut(id) else {
             return Ok(());
         };
@@ -1073,4 +1078,36 @@ fn reconcile_guard_rejects_nesting_and_recovers_after_unwind() {
     assert!(tree.is_reconciling_parent(parent));
     drop(recovered);
     assert!(!tree.is_reconciling_parent(parent));
+}
+
+impl ElementTree {
+    /// Adopt the element at `id` into the image the build owner keeps when an earlier image
+    /// built it, before `view` updates it (ADR-0394 §2): by `view` when it is the image's, else
+    /// by its type. Returns whether its adopt was refused, in which case the caller does not
+    /// update it: the element keeps running the code that matches its memory, or, when a parent
+    /// data box it wrote did not fit after it moved, is not updated with that box behind, until
+    /// the restart the refusal raises. Every update of an element runs through here, a `GlobalKey`
+    /// retake's included.
+    #[inline]
+    pub(super) fn adopt_before_update(
+        &mut self,
+        id: ElementId,
+        view: &dyn View,
+        owner: &mut crate::ElementOwner<'_>,
+    ) -> bool {
+        #[cfg(any(flui_dev_reload, feature = "testing"))]
+        if let Some(image) = &owner.kept_image.image {
+            let adoptions = &mut owner.kept_image.adoptions;
+            let Some(node) = self.get_mut(id) else {
+                return false;
+            };
+            return match adoption::adopt_node(node, &**image, Some(view), adoptions) {
+                adoption::NodeAdoption::Unchanged => false,
+                adoption::NodeAdoption::Adopted => !self.rebox_parent_data_below(id, adoptions),
+                adoption::NodeAdoption::Refused => true,
+            };
+        }
+        let _ = (self, id, view, owner);
+        false
+    }
 }
