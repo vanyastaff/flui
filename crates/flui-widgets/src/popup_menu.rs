@@ -135,12 +135,13 @@ impl Presenter {
             session: Rc::clone(&self.session),
             menu: Rc::clone(&menu),
         };
-        let route = PopupRoute::<()>::new(move |_ctx, _animation, _secondary| panel.clone().boxed())
+        // Flutter 3.50.1's `showMenu` names its barrier
+        // `MaterialLocalizations.menuDismissLabel`. The route reads the string
+        // where it builds the barrier, so a menu that is never opened reads no
+        // localizations.
+        let route =
+            PopupRoute::<()>::new(move |_ctx, _animation, _secondary| panel.clone().boxed())
                 .barrier_dismissible(true)
-                // Flutter 3.50.1's `showMenu` names its barrier
-                // `MaterialLocalizations.menuDismissLabel`. The route reads the
-                // string where it builds the barrier, so a menu that is never
-                // opened reads no localizations.
                 .localized_barrier_label(<dyn WidgetsLocalizations>::menu_dismiss_label)
                 .transition_duration(Duration::ZERO)
                 .reverse_transition_duration(Duration::ZERO)

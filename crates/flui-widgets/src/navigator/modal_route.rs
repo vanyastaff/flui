@@ -64,12 +64,16 @@
 //!   (`DismissIntent`), and the barrier publishes nothing; nor does one that
 //!   is not dismissible, or one an opaque page covers. Such a barrier absorbs
 //!   pointers only.
-//! * **A dismissible barrier stops answering once its route pops.** From the
-//!   pop on, while the route leaves, it publishes no node and its tap pops
-//!   nothing: one predicate, the edge Flutter 3.50.1's barrier reads as
-//!   `animation.isForwardOrCompleted`. It still absorbs pointers until the
-//!   route is removed, as every barrier does here, where Flutter's
-//!   `IgnorePointer` lets them through to the route below.
+//! * **A dismissible barrier pops only its own route.** Its tap, and so its
+//!   node's click, pops through the route's `PageHandle`, which refuses while
+//!   another route is on top (a page pushed over a popup, still entering) and
+//!   once the route has popped. From the pop on, while the route leaves, the
+//!   barrier publishes no node (`TransitionHandle::is_active`, the edge
+//!   Flutter 3.50.1's barrier reads as `animation.isForwardOrCompleted`),
+//!   where Flutter's `IgnorePointer` keeps the node with its label and drops
+//!   only its pointer actions. It still absorbs pointers until the route is
+//!   removed, as every barrier does here, where Flutter's `IgnorePointer`
+//!   lets them through to the route below.
 //! * **No `filter` / `BackdropFilter`, and no cached modal scope.**
 
 // `ModalRoute` is private; `PageRoute` / `PopupRoute` are its production
@@ -103,7 +107,7 @@ use super::navigator::NavigatorHandle;
 use super::overlay_route::{
     NavigatorRoute, RouteAnimation, RouteContentBuilder, RoutePageBuilder, RouteTransitionsBuilder,
 };
-use super::page_handle::PageScope;
+use super::page_handle::{PageHandle, PageScope};
 use super::page_transitions::{AdoptedTransition, transitions_of};
 use super::pop_scope::{PopEntryRegistry, PopEntryScope};
 use super::route::{PushCompletion, Route, RouteId, RouteSettings};
@@ -150,9 +154,10 @@ fn platform_dismisses_through_barrier(platform: TargetPlatform) -> bool {
     )
 }
 
-/// Whether a dismissible barrier answers: its route has not popped
-/// ([`TransitionHandle::is_active`]). One predicate for the barrier's
-/// semantics node and its tap.
+/// Whether a dismissible barrier publishes its semantics node: its route has
+/// not popped ([`TransitionHandle::is_active`]). Its tap needs no such check:
+/// it pops through the route's own [`PageHandle`], which refuses a route that
+/// has popped.
 fn barrier_is_live(transition: Option<&TransitionHandle>) -> bool {
     transition.is_some_and(TransitionHandle::is_active)
 }
@@ -336,7 +341,7 @@ impl ModalInner {
     /// itself hit-testable — but only when `barrier_color` is set, which is not the
     /// contract. (Found by red-check: with `absorbing(false)` and a colour, every
     /// test stayed green.)
-    fn build_barrier(&self, ctx: &dyn BuildContext) -> BoxedView {
+    fn build_barrier(&self, ctx: &dyn BuildContext, page: Option<PageHandle>) -> BoxedView {
         if self.offstage.get() {
             return AbsorbPointer::new().absorbing(false).boxed();
         }
@@ -352,23 +357,20 @@ impl ModalInner {
             return barrier.boxed();
         }
 
-        // A dismissible barrier answers only until its route pops, the edge Flutter 3.50.1's
-        // barrier reads as `animation.isForwardOrCompleted`: a popped route's barrier publishes
-        // no node and its tap pops nothing, since the route below is the current one by then.
-        // `ModalRoute::did_pop` rebuilds the entry, so this build sees the pop, and the tap
-        // reads the same predicate when it lands. The handle is cloned out from under the tree
-        // borrow here and popped later, from the gesture callback. The detector publishes its
-        // tap as a click, which the barrier's node takes as its own action, so assistive
-        // technology dismisses through this same callback.
+        // The tap pops this route through its own `PageHandle`, which refuses while another
+        // route is on top (a page pushed over the popup, still entering) and once this route
+        // has popped (it is no longer present, and the route below is current), so a tap or a
+        // click on a leaving or covered barrier pops nothing. The node publishes only until
+        // the route pops, the edge Flutter 3.50.1's barrier reads as
+        // `animation.isForwardOrCompleted`: `ModalRoute::did_pop` rebuilds the entry, so this
+        // build sees the pop. The detector publishes its tap as a click, which the barrier's
+        // node takes as its own action, so assistive technology dismisses through this same
+        // callback.
         let live = barrier_is_live(self.transition.get());
-        let navigator = NavigatorHandle::maybe_of(ctx);
-        let transition = self.transition.get().cloned();
         let detector = GestureDetector::new()
             .on_tap(move |_ctx| {
-                if let Some(navigator) = &navigator
-                    && barrier_is_live(transition.as_ref())
-                {
-                    navigator.maybe_pop();
+                if let Some(page) = &page {
+                    page.maybe_pop();
                 }
             })
             .child(barrier);
@@ -911,24 +913,29 @@ impl<T: 'static> ModalRoute<T> {
         let content = {
             let inner = Rc::clone(&inner);
             move |ctx: &dyn BuildContext| -> BoxedView {
-                // Barrier first: it paints below the page and is hit-tested after
-                // it.
-                let children = vec![inner.build_barrier(ctx), inner.ordered_scope()];
-                let modal = Stack::new(children).fit(StackFit::Expand).boxed();
                 // The page and every builder of the route resolve
-                // `PageHandle::of` to this route (ADR-0330 §3). `None` only in
-                // the window before `install()` binds the route, the same
-                // window `build_scope` guards.
+                // `PageHandle::of` to this route (ADR-0330 §3), and the barrier
+                // pops through the same handle. `None` only in the window
+                // before `install()` binds the route, the same window
+                // `build_scope` guards.
                 let route = inner
                     .transition
                     .get()
                     .and_then(TransitionHandle::binding)
                     .map(|binding| binding.route_id());
-                match (NavigatorHandle::maybe_of(ctx), route) {
-                    (Some(navigator), Some(route)) => {
-                        PageScope::new(navigator, route, modal).boxed()
-                    }
-                    _ => modal,
+                let page = NavigatorHandle::maybe_of(ctx)
+                    .zip(route)
+                    .map(|(navigator, route)| PageHandle::new(&navigator, route));
+                // Barrier first: it paints below the page and is hit-tested after
+                // it.
+                let children = vec![
+                    inner.build_barrier(ctx, page.clone()),
+                    inner.ordered_scope(),
+                ];
+                let modal = Stack::new(children).fit(StackFit::Expand).boxed();
+                match page {
+                    Some(page) => PageScope::new(page, modal).boxed(),
+                    None => modal,
                 }
             }
         };
@@ -1405,7 +1412,7 @@ impl<T: 'static> Route for ModalRoute<T> {
     /// (ADR-0025).
     ///
     /// A route that pops marks its entry for a rebuild when its barrier is
-    /// dismissible, so the barrier stops answering (`build_barrier`). Marking
+    /// dismissible, so the barrier's node goes (`build_barrier`). Marking
     /// only queues the entry's id, so it runs no code of the application's
     /// under the borrow.
     fn did_pop(&mut self) -> bool {

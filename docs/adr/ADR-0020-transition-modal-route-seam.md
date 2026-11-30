@@ -102,10 +102,11 @@ the page too, and a covered `maintain_state` route keeps its stateless barrier m
 
 The barrier is an `AbsorbPointer` that absorbs within its bounds whether or not it has a
 colour, until its route is removed. A dismissible one adds a `GestureDetector` whose tap calls
-`maybe_pop`, and answers only until its route pops (`TransitionHandle::is_active`, the edge
-Flutter's barrier reads as `animation.isForwardOrCompleted`): from the pop on it publishes no node
-and its tap pops nothing, one predicate for both, and `ModalRoute::did_pop` rebuilds the entry so
-the build sees it.
+`maybe_pop` on the route's own `PageHandle` (ADR-0330 §3), which refuses while another route is on
+top and once the route has popped, so the barrier never pops a route above or below its own. Its
+node publishes only until the route pops (`TransitionHandle::is_active`, the edge Flutter's
+barrier reads as `animation.isForwardOrCompleted`), and `ModalRoute::did_pop` rebuilds the entry
+so the build sees the pop.
 
 Under the Android, iOS and macOS conventions (`PlatformConvention`), as Flutter 3.50.1's
 `ModalBarrier` gates it, a dismissible barrier of a route that is not opaque is one semantics
@@ -147,11 +148,13 @@ route, so a popup over a page drives no secondary animation on it.
 - `TransitionRoute.opaque` defaults to `false`.
 - The barrier: a dismissible one is named by the localized "Dismiss" and a route takes no label of
   its own, where Flutter's `showGeneralDialog` takes a `barrierLabel` and asserts that it has one;
-  its node offers a click and no dismiss action; and an opaque route's barrier publishes nothing, where Flutter's overlay skips
-  its entry once the page has entered.
+  its node offers a click and no dismiss action; an opaque route's barrier publishes nothing,
+  where Flutter's overlay skips its entry once the page has entered; and a leaving barrier's node
+  is removed, where Flutter 3.50.1's `IgnorePointer(ignoring: !isForwardOrCompleted)`
+  (`routes.dart:2278-2282`) keeps it labelled and drops only its pointer actions.
 - **Not carried:** `didReplace` controller-value inheritance, `BlockSemantics`,
-  `AnimatedModalBarrier`/`barrierCurve`, `IgnorePointer(ignoring: !isForwardOrCompleted)` (a
-  leaving barrier still absorbs pointers, though it no longer answers them),
+  `AnimatedModalBarrier`/`barrierCurve`, `IgnorePointer(ignoring: !isForwardOrCompleted)` for
+  pointers (a leaving barrier still absorbs them, though its tap pops nothing),
   `ModalRoute.semanticsDismissible` (always true here), `filter`/`BackdropFilter`,
   `fullscreenDialog`, `allowSnapshotting`, delegated transitions, `_ModalScopeStatus` aspects.
 

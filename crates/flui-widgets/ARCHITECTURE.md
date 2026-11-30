@@ -3061,10 +3061,12 @@ pops a page. Under the Android, iOS and macOS conventions a popup's dismissible 
 semantics node, a button named by the localized "Dismiss" ("Dismiss menu" for a menu), read after
 the page (the page carries a sort key, the barrier none), whose click is the barrier's tap. The
 name is resolved where the barrier is built, from the localizations above the navigator, so a route
-holds which string to read and no string. From its pop on, a dismissible barrier publishes no node
-and its tap pops nothing, one predicate for both (the edge Flutter's barrier reads as
-`isForwardOrCompleted`), so a barrier still leaving cannot pop the route under it; unlike Flutter's,
-it keeps absorbing pointers until the route is removed. Elsewhere Escape is the screen reader's way
+holds which string to read and no string. The barrier's tap pops its own route through the route's
+`PageHandle`, which refuses while another route is on top and once the route has popped, so neither
+a covered barrier nor a leaving one pops another route. From its pop on, a dismissible barrier
+publishes no node (`TransitionHandle::is_active`, the edge Flutter's barrier reads as
+`isForwardOrCompleted`), where Flutter 3.50.1 keeps the node with its label and drops only its
+pointer actions; unlike Flutter's, it keeps absorbing pointers until the route is removed. Elsewhere Escape is the screen reader's way
 out and the barrier publishes nothing. The route keys sit around the route's scope, not inside it, so they answer with the focus on
 the scope itself, as it is on a page with nothing focusable (an `ErrorView` in place of a page
 whose build failed). `SimpleRoute` is the instant, scope-less bootstrap route: it has no scope to

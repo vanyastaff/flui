@@ -5,14 +5,15 @@
 //! # Scenarios
 //!
 //! A dismissible popup's barrier is one button, named by the localized
-//! "Dismiss" ("Dismiss menu" behind a menu), read after the
-//! popup, whose action pops the route with no value. It is published under the
-//! Android, iOS and macOS conventions only, as Flutter 3.50.1's `ModalBarrier`
-//! publishes it; a barrier that is not dismissible, or one an opaque page
-//! covers, offers nothing anywhere. A barrier whose route has popped and is
-//! still leaving offers nothing. A text selection's popup takes the menu's
-//! route builder; its barrier is pinned in `selection_area_menu`, whose
-//! harness opens that popup.
+//! "Dismiss" ("Dismiss menu" behind a menu), read after the popup, whose
+//! action pops the route with no value, as a tap on the barrier does. It is
+//! published under the Android, iOS and macOS conventions only, as Flutter
+//! 3.50.1's `ModalBarrier` publishes it; a barrier that is not dismissible, or
+//! one an opaque page covers, offers nothing anywhere. A barrier pops only its
+//! own route: once that route has popped and is leaving, or while a page
+//! pushed over it enters, neither its tap nor its click pops another route.
+//! A text selection's popup is presented by the same menu route as a context
+//! menu, which names its barrier; the scenario tester cannot open that popup.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -255,8 +256,8 @@ fn open_context_menu(t: &mut Tester) {
 }
 
 /// A menu's barrier is named "Dismiss menu", as Flutter 3.50.1's `showMenu`
-/// names it, and its action closes the menu. A text selection's popup takes
-/// the same route builder (`selection_area_menu`).
+/// names it, and its action closes the menu. A text selection's popup is
+/// presented by the same menu route.
 #[test]
 fn a_menu_barrier_is_named_dismiss_menu() {
     let (mut t, _page) = mounted_with(TargetPlatform::Android, |child| child);
@@ -437,7 +438,7 @@ impl WidgetsLocalizations for German {
 }
 
 #[derive(Debug)]
-pub(crate) struct GermanDelegate;
+struct GermanDelegate;
 
 impl LocalizationsDelegate for GermanDelegate {
     type Resources = BoxedWidgetsLocalizations;
@@ -457,25 +458,62 @@ fn forced() -> GestureOptions {
     options
 }
 
-/// A barrier whose route has popped stops answering while the route leaves:
-/// it offers no action, so a screen reader cannot pop the popup under it
-/// through the leaving one.
+/// A touch tap at the window's corner: barrier on every popup here, the
+/// popup's content sitting in the middle.
+fn tap_the_corner(t: &mut Tester) {
+    use flui_protocol::geometry::LogicalPoint;
+    use flui_testing::scenario::gesture::{Gesture, Pointer};
+
+    let tap = Gesture::new()
+        .pointer(Pointer::touch(LogicalPoint::new(10.0, 10.0)).down().up())
+        .build();
+    t.perform(&tap);
+}
+
+/// A pointer reaches a settled barrier: a touch tap at the window's corner
+/// pops the popup, as the click of its node does.
+#[test]
+fn a_tap_on_a_settled_barrier_pops_its_popup() {
+    let (mut t, page) = mounted(TargetPlatform::Android);
+    let result = show(&mut t, &page, popup().barrier_dismissible(true));
+    tap_the_corner(&mut t);
+    t.wait_settled();
+    t.expect(&find::text("Popup body"), matcher::gone());
+    assert!(
+        matches!(result.try_take(), Some(Ok(None))),
+        "the tap popped the popup with no value"
+    );
+    t.finish();
+}
+
+/// A barrier whose route has popped answers nothing while the route leaves:
+/// it offers no action, and a tap on it does not pop the popup under it.
 #[test]
 fn a_leaving_barrier_pops_nothing_more() {
     let (mut t, page) = mounted(TargetPlatform::Android);
-    let under = page.push_popup(popup()).expect("the home page is mounted");
+    let under = page
+        .push_popup(popup().barrier_dismissible(true))
+        .expect("the home page is mounted");
     t.wait_settled();
     let top = page
         .push_popup(
+            // Centred, so the barrier around it takes the corner's tap: a page
+            // the stack expands over the window would take it instead.
             PopupRoute::<u32>::new(|_ctx, _animation, _secondary| {
-                Text::new("Top popup").into_view().boxed()
+                Center::new()
+                    .child(Text::new("Top popup"))
+                    .into_view()
+                    .boxed()
             })
             .barrier_dismissible(true),
         )
         .expect("the home page is mounted");
     t.wait_settled();
-    t.with(semantic_only()).tap(&find::button("Dismiss"));
-    assert!(top.is_completed(), "the click popped the top popup");
+    // The top popup hides the one under it from assistive technology, so its
+    // barrier is the one node that offers an action.
+    assert_eq!(invocable(&mut t), [Some("Dismiss".to_owned())]);
+    tap_the_corner(&mut t);
+    assert!(top.is_completed(), "the tap popped the top popup");
     // One frame into the exit, which a popup takes 300 ms over.
     t.pump();
     t.expect(&find::text("Top popup"), matcher::exists());
@@ -484,9 +522,44 @@ fn a_leaving_barrier_pops_nothing_more() {
         Vec::<Option<String>>::new(),
         "the leaving barrier offers no action"
     );
+    // The leaving barrier still covers the window and takes the tap.
+    tap_the_corner(&mut t);
+    t.expect(&find::text("Top popup"), matcher::exists());
     t.wait_settled();
     t.expect(&find::text("Top popup"), matcher::gone());
     t.expect(&find::text("Popup body"), matcher::exists());
     assert!(!under.is_completed(), "the popup under it stays");
+    t.finish();
+}
+
+/// A barrier pops only its own route: while a page pushed over a popup
+/// enters, the popup's barrier still publishes its node, and its click pops
+/// neither the page nor the popup.
+#[test]
+fn a_covered_barrier_pops_nothing() {
+    use flui_widgets::__test_access::{Navigator, NavigatorHandle, SimpleRoute};
+
+    let navigator = NavigatorHandle::new(flui_foundation::BuildPhase::default());
+    navigator.seed_initial(SimpleRoute::<()>::new(|_ctx| {
+        Text::new("Home page").into_view().boxed()
+    }));
+    let mut t = Tester::mount_in(
+        Navigator::new(navigator.clone()),
+        TestWindow::new(WindowSpec::new(800, 600).platform(TargetPlatform::Android)),
+    );
+    let popup_result = navigator.push(popup().barrier_dismissible(true));
+    t.wait_settled();
+    let page_result = navigator.push(PageRoute::<u32>::new(|_ctx, _animation, _secondary| {
+        Text::new("Next page").into_view().boxed()
+    }));
+    // One frame into the page's entrance.
+    t.pump();
+    let barrier = find::button("Dismiss");
+    t.expect(&barrier, matcher::count(1));
+    t.with(semantic_only()).tap(&barrier);
+    t.wait_settled();
+    t.expect(&find::text("Next page"), matcher::exists());
+    assert!(!page_result.is_completed(), "the page stays");
+    assert!(!popup_result.is_completed(), "the covered popup stays");
     t.finish();
 }

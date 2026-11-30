@@ -13,3 +13,5 @@
   menu.
 - A dismissible barrier whose route has popped and is still leaving offers no action, and a tap
   or a click on it no longer pops the route under it.
+- A dismissible barrier pops only its own route: a tap or a click on a popup's barrier while a
+  page pushed over the popup is still entering no longer pops that page.
