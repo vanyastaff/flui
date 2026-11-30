@@ -150,7 +150,7 @@ ADR for a frozen pipeline, written when that code task may start ("Execution rul
 7. **RC29 waits for the owner.**
 
 Files edited by tasks that do not depend on each other are rebased, not owned twice:
-`crates/flui-widgets/src/navigator/page_route.rs` (a doc sentence in RC5, the popup's group in
+`crates/flui-widgets/src/navigator/page_route.rs` (the popup's group in
 RC15), `crates/flui-widgets/src/popup_menu.rs` (the placement in RC33, passing the opener's
 group in RC15) and `crates/flui-widgets/src/text/selection_menu/toolbar.rs` (the placement in RC33,
 joining the field's group in RC15). Whoever lands second rebases.
@@ -332,16 +332,16 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
 
 ### RC5. `BlockSemantics` and `SliverVisibility`
 
-- **What:** W6, the two compositions. `rg BlockSemantics` has four hits outside this spec.
-  The three that say FLUI has no `BlockSemantics` are corrected. The fourth,
+- **What:** W6, the two compositions. `rg BlockSemantics` has two hits outside this spec.
+  `packages/flui-material/src/drawer.rs` ("Deferred, and named") says FLUI has no
+  `BlockSemantics` and is corrected. The other,
   `docs/adr/ADR-0020-transition-modal-route-seam.md` ("Not carried: … `BlockSemantics`"),
   lists what the modal route carries, which this task does not change, and stays.
 - **Owns:** `crates/flui-widgets/src/semantics/block_semantics.rs` (new),
   `crates/flui-widgets/src/scroll/sliver_visibility.rs` (new), their test modules; the doc
-  comments in `crates/flui-widgets/src/navigator/page_route.rs`,
-  `crates/flui-widgets/tests/modal_route.rs`, `packages/flui-material/src/drawer.rs`; the
-  sliver form of `ExcludeFocus` in `crates/flui-widgets/src/interaction/focus.rs` and the
-  replacement docs of `crates/flui-widgets/src/interaction/visibility.rs`.
+  comment in `packages/flui-material/src/drawer.rs`; the sliver form of `ExcludeFocus` in
+  `crates/flui-widgets/src/interaction/focus.rs` and the replacement docs of
+  `crates/flui-widgets/src/interaction/visibility.rs`.
 - **Tests:** `block_semantics_hides_what_was_painted_before_it`,
   `removing_block_semantics_restores_earlier_siblings_with_their_ids_and_text`,
   `a_hidden_sliver_takes_no_extent_and_no_hits`,

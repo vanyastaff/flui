@@ -40,7 +40,8 @@ flui-painting = { workspace = true }
 # (`flui_testing::widgets`), a dev edge only, so the normal build never links
 # the test driver.
 flui-testing = { workspace = true }
-# The agent protocol's vocabulary the scenario tester's finders name (`Role`),
+# The agent protocol's vocabulary a scenario test names: the roles the
+# finders match (`Role`) and the input path a gesture takes (`GestureOptions`),
 # which `flui_testing::scenario` takes without re-exporting.
 flui-protocol = { workspace = true }
 # Committed scene inspection includes ancestor transform and opacity layers.
