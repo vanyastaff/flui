@@ -26,12 +26,14 @@ fn layout_failure_matrix() {
 }
 
 // Frame failure matrix: paint refuses to start with layout pending, a panicking
-/// effect descriptor poisons the paint phase, a failed pass keeps a real repaint.
+/// effect descriptor poisons the paint phase and the run then reads an empty frame, a failed
+/// pass keeps a real repaint.
 #[test]
 fn frame_failure_matrix() {
     let cases: &[(&str, fn())] = &[
         ("paint_before_layout::run_paint_refuses_to_start_with_layout_work_pending", crate::paint_before_layout::run_paint_refuses_to_start_with_layout_work_pending),
         ("effect_descriptor_poison::a_panicking_descriptor_under_a_repaint_poisons_the_frame_in_the_paint_phase", crate::effect_descriptor_poison::a_panicking_descriptor_under_a_repaint_poisons_the_frame_in_the_paint_phase),
+        ("effect_descriptor_poison::a_failed_frame_reads_as_a_frame_that_painted_nothing", crate::effect_descriptor_poison::a_failed_frame_reads_as_a_frame_that_painted_nothing),
         ("retained_boundary_layers::a_failed_pass_does_not_downgrade_a_real_repaint_to_an_update", crate::retained_boundary_layers::a_failed_pass_does_not_downgrade_a_real_repaint_to_an_update),
     ];
     for &(name, case) in cases {

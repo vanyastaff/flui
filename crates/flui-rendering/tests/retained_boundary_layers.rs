@@ -372,8 +372,11 @@ pub(crate) fn an_alpha_change_updates_the_layer_without_repainting_the_subtree()
         "the subtree under the opacity must NOT repaint for an alpha-only change",
     );
     assert_eq!(
-        opacity_alphas(&tree).first().map(|a| (a * 100.0).round()),
-        Some(25.0),
+        opacity_alphas(&tree)
+            .iter()
+            .map(|a| (a * 100.0).round())
+            .collect::<Vec<f64>>(),
+        [25.0],
         "and the emitted OpacityLayer must carry the new alpha",
     );
 }
@@ -726,8 +729,11 @@ pub(crate) fn a_frame_without_a_root_forgets_the_scene_it_cannot_paint() {
             .expect("the root returns")
             .unwrap_or_else(|| panic!("{owed:?}: the returned root's first frame paints"));
         assert_eq!(
-            opacity_alphas(&tree).first().map(|a| (a * 100.0).round()),
-            Some(25.0),
+            opacity_alphas(&tree)
+                .iter()
+                .map(|a| (a * 100.0).round())
+                .collect::<Vec<f64>>(),
+            [25.0],
             "{owed:?}: the change made while the root was gone is painted"
         );
         for _ in 0..3 {

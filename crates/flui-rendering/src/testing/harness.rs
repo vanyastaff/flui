@@ -416,8 +416,13 @@ impl FrameRun {
 
     /// [`pump`](FrameRun::pump) that returns the frame's [`RenderError`]
     /// instead of panicking. The owner stays in this run either way, so the
-    /// next frame starts from the failed one.
+    /// next frame starts from the failed one. A failed frame painted nothing:
+    /// afterwards every reader of this run ([`paint`](FrameRun::paint),
+    /// [`painted`](FrameRun::painted), [`layer_tree`](FrameRun::layer_tree),
+    /// [`report`](FrameRun::report)) reads an empty frame, never the one
+    /// before it.
     pub fn try_pump(&mut self) -> Result<FrameReport, RenderError> {
+        self.layer_tree = None;
         self.layer_tree = self
             .scene
             .run_frame(&mut self.owner)

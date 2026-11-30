@@ -18,7 +18,9 @@ use flui_rendering::{
     constraints::BoxConstraints,
     error::PoisonPhase,
     pipeline::PipelineOwner,
-    testing::{SceneHost, box_node, edit_render_object, inspect::opacity_alphas, tree},
+    testing::{
+        Probe, RenderTester, SceneHost, box_node, edit_render_object, inspect::opacity_alphas, tree,
+    },
 };
 
 /// A `Single`-arity proxy whose `paint_effects` panics while `armed`, for
@@ -176,8 +178,54 @@ pub(crate) fn a_panicking_descriptor_under_a_repaint_poisons_the_frame_in_the_pa
     drop(owner);
 
     assert_eq!(
-        opacity_alphas(&tree).first().map(|a| (a * 100.0).round()),
-        Some(50.0),
+        opacity_alphas(&tree)
+            .iter()
+            .map(|a| (a * 100.0).round())
+            .collect::<Vec<f64>>(),
+        [50.0],
         "the disarmed retry must produce a correct, ordinary repaint",
     );
+}
+
+/// A frame the descriptor poisons painted nothing, so the run reads it empty: no opacity, no
+/// picture, not painted, instead of the layers of the frame before it.
+pub(crate) fn a_failed_frame_reads_as_a_frame_that_painted_nothing() {
+    let armed = Arc::new(AtomicBool::new(false));
+    let mut run = RenderTester::mount(
+        box_node(RenderFlex::row()).child(
+            box_node(RenderRepaintBoundary::new()).child(
+                box_node(PoisonedDescriptor {
+                    armed: Arc::clone(&armed),
+                    calls: Arc::new(AtomicUsize::new(0)),
+                    alpha: 128,
+                    skip_paint: false,
+                })
+                .label("fx")
+                .child(box_node(RenderColoredBox::red(20.0, 20.0))),
+            ),
+        ),
+    )
+    .with_constraints(BoxConstraints::tight(Size::new(200.0, 200.0)))
+    .run_frame();
+    let fx = run.id("fx");
+    assert_eq!(
+        run.paint()
+            .opacities()
+            .iter()
+            .map(|a| (a * 100.0).round())
+            .collect::<Vec<f64>>(),
+        [50.0],
+        "precondition: the first frame composites the descriptor's opacity",
+    );
+    assert_eq!(run.paint().pictures(), 1, "precondition: the box paints");
+
+    run.update_paint::<PoisonedDescriptor>(fx, |object| {
+        object.armed.store(true, Ordering::Relaxed);
+    });
+    run.try_pump()
+        .expect_err("precondition: the armed descriptor poisons the frame");
+
+    assert_eq!(run.paint().opacities(), Vec::<f64>::new());
+    assert_eq!(run.paint().pictures(), 0);
+    assert!(!run.painted(), "the failed frame produced no layer tree");
 }

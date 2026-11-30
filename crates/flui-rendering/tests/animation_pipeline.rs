@@ -91,9 +91,10 @@ pub(crate) fn animated_opacity_layer_follows_and_zero_alpha_skips() {
         let tree = frame(&mut scene, &mut owner);
         let tree = tree.unwrap_or_else(|| panic!("fade frame {i} must paint"));
 
-        let alpha = *opacity_alphas(&tree)
-            .first()
-            .expect("opacity layer present while 0 < alpha < 1");
+        let alphas = opacity_alphas(&tree);
+        let [alpha] = alphas[..] else {
+            panic!("frame {i}: one opacity layer while 0 < alpha < 1, got {alphas:?}");
+        };
         assert!(
             (alpha - opacity).abs() < 0.01,
             "frame {i}: layer alpha {alpha} must track the animated opacity {opacity}",
