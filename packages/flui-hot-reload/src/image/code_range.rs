@@ -2,9 +2,11 @@
 //! (ADR-0394 §2: "the loader knows each image's address range").
 //!
 //! An image is found by an address inside it, the address of a symbol the loader resolved, and
-//! its ranges are the executable segments the platform's loader mapped for it. Only Linux reads
-//! them yet; on another host [`code_ranges`] answers `None`, and the hook refuses the image with
-//! `LoadError::Unmapped`, so its version is never loaded and `flui run` restarts the process.
+//! its ranges are the executable segments the platform's loader mapped for it: an ELF object's
+//! executable `PT_LOAD` segments, a Mach-O image's executable `LC_SEGMENT_64` segments, a PE
+//! module's executable sections. Another host reads none: there [`code_ranges`] answers `None`,
+//! and the hook refuses the image with `LoadError::Unmapped`, so its version is never loaded and
+//! `flui run` restarts the process.
 
 use std::ops::Range;
 
@@ -79,7 +81,222 @@ mod platform {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+mod platform {
+    use std::ffi::c_void;
+    use std::ops::Range;
+
+    /// `MH_MAGIC_64`: the header of a 64-bit Mach-O image.
+    const MAGIC_64: u32 = 0xfeed_facf;
+    /// `LC_SEGMENT_64`: a load command that maps a segment.
+    const SEGMENT_64: u32 = 0x19;
+    /// `VM_PROT_EXECUTE`.
+    const EXECUTES: u32 = 0x4;
+    /// The segment whose address the image's header is mapped at, as dyld computes an image's
+    /// slide from it; in the dyld shared cache its file offset is the cache's, not 0.
+    const TEXT: &[u8; 16] = b"__TEXT\0\0\0\0\0\0\0\0\0\0";
+
+    /// One `LC_SEGMENT_64`, as far as the ranges need it.
+    struct Segment {
+        name: [u8; 16],
+        vmaddr: u64,
+        vmsize: u64,
+        initprot: u32,
+    }
+
+    /// A reference to a loaded image, taken with `RTLD_NOLOAD`, so that the image stays mapped
+    /// while its headers are read; dropping it gives the reference back.
+    struct Held(*mut c_void);
+
+    impl Drop for Held {
+        fn drop(&mut self) {
+            #[expect(unsafe_code, reason = "gives back the reference `dlopen` took")]
+            // SAFETY: `self.0` is a handle `dlopen` answered and nothing else closes.
+            unsafe {
+                libc::dlclose(self.0);
+            }
+        }
+    }
+
+    /// The image that holds `address`: the base of its mapped header and its path.
+    fn image_of(address: usize) -> Option<libc::Dl_info> {
+        let mut info = std::mem::MaybeUninit::<libc::Dl_info>::zeroed();
+        #[expect(
+            unsafe_code,
+            reason = "the loader's C API names the image of an address"
+        )]
+        // SAFETY: `dladdr` reads only `address` as a number and fills `info`, which outlives the
+        // call; a zero answer means no image holds the address and leaves `info` zeroed.
+        let found = unsafe { libc::dladdr(address as *const c_void, info.as_mut_ptr()) };
+        #[expect(unsafe_code, reason = "the record is zeroed or filled by dladdr")]
+        // SAFETY: `info` was zeroed, a valid `Dl_info`, and `dladdr` only fills it.
+        let info = unsafe { info.assume_init() };
+        (found != 0 && !info.dli_fbase.is_null() && !info.dli_fname.is_null()).then_some(info)
+    }
+
+    /// The executable segments of the Mach-O image that holds `address`. `dladdr` names the
+    /// image's header and path; a `RTLD_NOLOAD` reference to that path holds the image while
+    /// its load commands are read, once `dladdr` names the same header again. Each
+    /// `LC_SEGMENT_64` whose initial protection allows execution is mapped at its address in the
+    /// file moved by the image's slide, the distance from `__TEXT`'s address to the header.
+    pub(super) fn code_ranges(address: usize) -> Option<Vec<Range<usize>>> {
+        let named = image_of(address)?;
+        #[expect(unsafe_code, reason = "takes a reference to an image already loaded")]
+        // SAFETY: `dli_fname` is the loader's NUL-terminated path of a loaded image; with
+        // `RTLD_NOLOAD` `dlopen` loads nothing and answers null when no image has that path.
+        let handle = unsafe { libc::dlopen(named.dli_fname, libc::RTLD_NOLOAD | libc::RTLD_LAZY) };
+        if handle.is_null() {
+            return None;
+        }
+        let _held = Held(handle);
+        // The image named first may have been closed, and another mapped, before the reference.
+        let held = image_of(address)?;
+        if held.dli_fbase != named.dli_fbase {
+            return None;
+        }
+        let base = held.dli_fbase as usize;
+        #[expect(
+            unsafe_code,
+            reason = "reading the header the loader mapped for the image"
+        )]
+        // SAFETY: `base` is the mapped header of an image `_held` keeps loaded until this
+        // returns, and dyld checked its header and load commands when it mapped the image: the
+        // `ncmds` commands, each `cmdsize` long, lie inside the mapped header. A 64-bit header
+        // is 32 bytes (`magic` at 0, `ncmds` at 16), each command has `cmd` at 0 and `cmdsize` at
+        // 4, and a segment command holds `segname` at 8, `vmaddr` at 24, `vmsize` at 32 and
+        // `initprot` at 60.
+        let segments = unsafe {
+            let u32_at = |at: usize| (at as *const u32).read_unaligned();
+            let u64_at = |at: usize| (at as *const u64).read_unaligned();
+            if u32_at(base) != MAGIC_64 {
+                return None;
+            }
+            let mut command = base + 32;
+            let mut segments = Vec::new();
+            for _ in 0..u32_at(base + 16) {
+                if u32_at(command) == SEGMENT_64 {
+                    segments.push(Segment {
+                        name: ((command + 8) as *const [u8; 16]).read_unaligned(),
+                        vmaddr: u64_at(command + 24),
+                        vmsize: u64_at(command + 32),
+                        initprot: u32_at(command + 60),
+                    });
+                }
+                command = command.checked_add(usize::try_from(u32_at(command + 4)).ok()?)?;
+            }
+            segments
+        };
+        let text = segments.iter().find(|segment| &segment.name == TEXT)?;
+        let slide = base.checked_sub(usize::try_from(text.vmaddr).ok()?)?;
+        let ranges: Vec<Range<usize>> = segments
+            .iter()
+            .filter(|segment| segment.initprot & EXECUTES != 0)
+            .filter_map(|segment| {
+                let start = slide.checked_add(usize::try_from(segment.vmaddr).ok()?)?;
+                let end = start.checked_add(usize::try_from(segment.vmsize).ok()?)?;
+                Some(start..end)
+            })
+            .collect();
+        ranges
+            .iter()
+            .any(|range| range.contains(&address))
+            .then_some(ranges)
+    }
+}
+
+#[cfg(windows)]
+mod platform {
+    use std::ops::Range;
+
+    use windows::Win32::Foundation::{FreeLibrary, HMODULE};
+    use windows::Win32::System::LibraryLoader::{
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GetModuleHandleExW,
+    };
+
+    /// `IMAGE_SCN_MEM_EXECUTE`: a section the loader maps executable.
+    const SECTION_EXECUTES: u32 = 0x2000_0000;
+
+    /// A counted reference to a loaded module, so that it stays mapped while its headers are
+    /// read; dropping it gives the reference back.
+    struct Held(HMODULE);
+
+    impl Drop for Held {
+        fn drop(&mut self) {
+            #[expect(unsafe_code, reason = "gives back the reference the loader counted")]
+            // SAFETY: `self.0` is a module `GetModuleHandleExW` counted a reference to for this
+            // value, and nothing else frees it.
+            let _ = unsafe { FreeLibrary(self.0) };
+        }
+    }
+
+    /// The executable sections of the PE module that holds `address`: the loader names the
+    /// module by an address in it and counts a reference that holds it while its headers are
+    /// read, the module's base is its mapped DOS header, and each section header gives the
+    /// section's address relative to that base.
+    pub(super) fn code_ranges(address: usize) -> Option<Vec<Range<usize>>> {
+        let mut module = HMODULE::default();
+        #[expect(
+            unsafe_code,
+            reason = "the loader's API names the module of an address"
+        )]
+        // SAFETY: with `FROM_ADDRESS` the name is read as an address, not a string; without
+        // `UNCHANGED_REFCOUNT` the loader counts a reference, which `Held` gives back.
+        unsafe {
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                windows::core::PCWSTR(address as *const u16),
+                &raw mut module,
+            )
+            .ok()?;
+        }
+        let _held = Held(module);
+        let base = module.0 as usize;
+        if base == 0 {
+            return None;
+        }
+        #[expect(
+            unsafe_code,
+            reason = "reading the headers the loader mapped for the module"
+        )]
+        // SAFETY: `base` is the mapped DOS header of a module `_held` keeps loaded until this
+        // returns, and the loader checked its headers when it mapped it: `e_lfanew` (offset
+        // 0x3c) names the NT headers inside the mapped headers, and the `NumberOfSections`
+        // section headers follow the optional header there. The NT headers are a 4-byte
+        // signature, the 20-byte file header (`NumberOfSections` at 2, `SizeOfOptionalHeader` at
+        // 16) and the optional header; a section header is 40 bytes (`VirtualSize` at 8,
+        // `VirtualAddress` at 12, `Characteristics` at 36).
+        unsafe {
+            let at = |offset: usize| (base as *const u8).add(offset);
+            let u16_at = |offset: usize| at(offset).cast::<u16>().read_unaligned();
+            let u32_at = |offset: usize| at(offset).cast::<u32>().read_unaligned();
+            if u16_at(0) != 0x5A4D {
+                return None;
+            }
+            let nt = usize::try_from(u32_at(0x3c)).ok()?;
+            if u32_at(nt) != 0x0000_4550 {
+                return None;
+            }
+            let file_header = nt + 4;
+            let sections = usize::from(u16_at(file_header + 2));
+            let first = file_header + 20 + usize::from(u16_at(file_header + 16));
+            let ranges: Vec<Range<usize>> = (0..sections)
+                .map(|index| first + index * 40)
+                .filter(|&section| u32_at(section + 36) & SECTION_EXECUTES != 0)
+                .filter_map(|section| {
+                    let start = base.checked_add(usize::try_from(u32_at(section + 12)).ok()?)?;
+                    let end = start.checked_add(usize::try_from(u32_at(section + 8)).ok()?)?;
+                    Some(start..end)
+                })
+                .collect();
+            ranges
+                .iter()
+                .any(|range| range.contains(&address))
+                .then_some(ranges)
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 mod platform {
     use std::ops::Range;
 
@@ -88,15 +305,27 @@ mod platform {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos", windows)))]
 mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
     use super::code_ranges;
+
+    /// Writable data of this test's binary, which its loader maps without execute permission.
+    static DATA: AtomicU64 = AtomicU64::new(1);
 
     #[test]
     fn the_ranges_of_this_binary_hold_its_own_code_and_no_data() {
         let here = the_ranges_of_this_binary_hold_its_own_code_and_no_data as fn() as usize;
         let ranges = code_ranges(here).expect("this test's binary is mapped");
         assert!(ranges.iter().any(|range| range.contains(&here)));
+        DATA.fetch_add(1, Ordering::Relaxed);
+        let data = std::ptr::from_ref(&DATA) as usize;
+        assert!(
+            !ranges.iter().any(|range| range.contains(&data)),
+            "the binary's writable data is not its code"
+        );
+        assert_eq!(code_ranges(data), None, "no object's code holds the data");
         let heap = Box::new(0_u64);
         let heap = std::ptr::from_ref(heap.as_ref()) as usize;
         assert!(

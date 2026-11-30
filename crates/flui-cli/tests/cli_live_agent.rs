@@ -10,7 +10,7 @@
 //! drive the device, the scenario fails as that device's entry of
 //! `docs/gaps.md` ([`KNOWN_GAPS`]), and fails outright once the entry closes.
 //!
-//! On Linux a second scenario saves two edits of the counter while it runs and reads the count
+//! On Linux and macOS a second scenario saves two edits of the counter while it runs and reads the count
 //! kept across both reloads.
 //!
 //! On the desktop another scenario drives the acceptance application
@@ -463,10 +463,10 @@ fn shows(tree: &Value, label: &str) -> bool {
         .any(|node| node["name"] == label || node["value"] == label)
 }
 
-/// A `flui create` counter keeps its count across two edits on Linux: each saved edit of its
-/// library is built as an image the running app loads, and the element tree adopts it with its
-/// `State`, so the label changes and the count the button raised stays (ADR-0394). Run where
-/// `FLUI_CLI_LIVE_DEVICE` is `desktop`; macOS and Windows load no image yet and go on by process
+/// A `flui create` counter keeps its count across two edits on Linux and macOS: each saved edit
+/// of its library is built as an image the running app loads, and the element tree adopts it
+/// with its `State`, so the label changes and the count the button raised stays (ADR-0394). Run
+/// where `FLUI_CLI_LIVE_DEVICE` is `desktop`; Windows loads no image yet and goes on by process
 /// restart, which keeps no state.
 #[test]
 fn an_edited_counter_keeps_its_count_across_two_images() {
@@ -474,8 +474,8 @@ fn an_edited_counter_keeps_its_count_across_two_images() {
     if !on_the_desktop(TEST) {
         return;
     }
-    if !cfg!(target_os = "linux") {
-        eprintln!("skipping {TEST}: only Linux loads an edit as an image yet");
+    if cfg!(windows) {
+        eprintln!("skipping {TEST}: Windows loads no edit as an image yet");
         return;
     }
     let workdir = TempDir::new().expect("scaffold workdir");

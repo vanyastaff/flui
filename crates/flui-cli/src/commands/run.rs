@@ -279,9 +279,9 @@ fn run_session(
                 dev_loop(&mut strategy, None)?;
             }
             Project::Application { selected } => {
-                // Linux maps images (ADR-0394 §6); the other desktops restart the process
-                // until their loader reads the code an image maps.
-                let images = if cfg!(target_os = "linux") {
+                // Linux and macOS map images (ADR-0394 §6). Windows restarts the process: its
+                // development dylib has not been built against a DLL's export limit yet.
+                let images = if cfg!(any(target_os = "linux", target_os = "macos")) {
                     let root = std::env::current_dir()
                         .context("failed to resolve application directory")?;
                     let host = crate::build::DesktopBuilder::detect_host_target(&root)?;
