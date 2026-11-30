@@ -261,7 +261,7 @@ user code:
   globals` and `cargo xtask reach` report any that is left as stale. The patcher's record says
   whether the Android scene plugin, and the entries it needs, stay.
 - A code patcher arrives as its own `Proposed` record, with the per-call seam it needs. Subsecond
-  is the candidate, under the condition in "More information". ADR-0394 is the exit, and it
+  is the candidate, under the condition in "More information". ADR-0394 states an exit that
   needs no patcher.
 
 ### Consequences
