@@ -73,7 +73,7 @@
 | Task | Content | Req. | Crates | Depends on | Gated | Status |
 |------|---------|------|--------|------------|:-----:|--------|
 | RC0 | Harness reads family modules; the guard counts `pub` rows, whole names and mounted files; `docs/testing.md` drops the copied count | R1 | `flui-objects` (tests), docs | — | | done |
-| RC1 | The `shown` module with `OverflowClip`, the shared row and its guard; six overflow objects move onto it; the gap entry leaves | R2 | `flui-objects`, docs | RC0 | | in review |
+| RC1 | The `shown` module with `OverflowClip`, the shared row and its guard; seven overflow objects move onto it; a recovered relayout root relays out its degraded parent; the gap entry narrows to the toolbar | R2 | `flui-objects`, `flui-rendering`, docs | RC0 | | in review |
 | RC43 | `ShownChildren` and the sliver frame; the carousel, the list, the fixed-extent list and the grid move onto it; `PinnedChildren` returns its slots and keeps none | R2 | `flui-objects`, docs | RC1 | | not started |
 | RC2 | Sliver pass-through base; six proxies move to it | R3, R4 | `flui-objects` | RC0 | | not started |
 | RC3 | `MaxPaintRect`, `RenderSliverClip<S>`, `SliverClipRect`, `SliverClipRRect` | R3 | `flui-objects`, `flui-widgets` | RC43, RC2 | | not started |
@@ -197,26 +197,37 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
 ### RC1. The shown answer: the overflow record
 
 - **What:** W2's first task and the seam of [design.md](design.md), "The shown answer".
-  `crates/flui-objects/src/shown.rs` with `OverflowClip` (`begin`, `commit`, `clip`). It
-  replaces the `has_visual_overflow` field in `RenderStack`, `RenderIndexedStack`,
-  `RenderWrap`, `RenderFittedBox`, `RenderAnimatedSize` and `RenderConstraintsTransformBox`:
-  each one's `perform_layout` is `begin`, its own `lay_out`, `commit`; each reports the clip
-  from `describe_approximate_paint_clip` and keeps its public `has_visual_overflow()` as a
-  read of the record. The generic shared row with its two builders and the guard that every
-  keeper of a record runs it are added to the harness. The gap entry "An overflow clip cuts
-  off paint but not semantics or input regions" leaves `docs/gaps.md`. "Mapping decisions"
-  records the contract and the hit rule of an unclipped overflow.
+  `crates/flui-objects/src/shown.rs` with `OverflowClip` (`begin`, `commit(ctx, ..)`,
+  `leaves`, `clip`). It replaces the `has_visual_overflow` field of `RenderStack`,
+  `RenderIndexedStack`, `RenderWrap`, `RenderFittedBox`, `RenderAnimatedSize` and
+  `RenderConstraintsTransformBox`, and the private flag of `RenderAnimatedInset`: each one's
+  `perform_layout` is `begin`, its own `lay_out`, `commit`; each reports the clip from
+  `describe_approximate_paint_clip` and answers `has_visual_overflow()` from the record.
+  `commit` stores an answer only for a pass the walk accepts: a pass in which a descendant
+  was degraded to a stand-in, or whose size `validate_layout_output` refuses, keeps the clip
+  `begin` wrote. In `flui-rendering`, a relayout root that recovers from a degraded layout
+  marks its parent for layout while the parent's degraded mark is set, so the box above
+  answers again in the same flush. The generic shared row and the guard that every keeper of
+  a record runs it are added to the harness. The gap entry narrows to the toolbar ("A
+  toolbar's overflow clip cuts off paint but not semantics or input regions"), which still
+  clips from a flag of its own. "Mapping decisions" records the contract and the hit rule of
+  an unclipped overflow.
 - **Owns:** `crates/flui-objects/src/shown.rs` (new), `layout/stack.rs`, `wrap.rs`,
-  `fitted_box.rs`, `animated_size.rs`, `constraints_transform_box.rs`;
-  `crates/flui-objects/tests/harness/shown.rs` (new); that entry of `docs/gaps.md`. Not
-  owned, because the accessors keep their meaning: `crates/flui-testing/src/widgets.rs` and
-  the two documents of `flui-rendering` that name `has_visual_overflow`; the task's last step
-  is `rg has_visual_overflow` and a reading of each hit against the code.
-- **Tests:** R2's rows for the six overflow objects, as named there, the shared row for each,
+  `fitted_box.rs`, `animated_size.rs`, `constraints_transform_box.rs`, `animated_inset.rs`;
+  `crates/flui-objects/tests/harness/shown.rs` (new); `layout_relayout_root` in
+  `crates/flui-rendering/src/pipeline/owner/layout.rs`; that entry of `docs/gaps.md`; the
+  clip docs of the `Wrap`, `FittedBox`, `AnimatedSize` and `UnconstrainedBox` widgets;
+  `flui-rendering`'s `docs/TESTING.md` section on reading an overflow answer.
+- **Tests:** R2's rows for the seven overflow objects, as named there, among them
+  `harness_overflow_clip_publishes_what_a_clip_rect_publishes`; the shared row and the
+  semantics row for each; `harness_an_overflow_box_answers_again_once_a_failed_descendant_recovers`,
+  `harness_an_overflow_box_clips_after_a_size_the_walk_refuses`,
+  `harness_an_animated_size_serves_the_baseline_of_the_child_it_laid_out`,
   `every_keeper_of_a_shown_record_runs_the_shared_row` and
   `the_keeper_guard_finds_a_record_field_in_literal_source`.
-- **Checks:** clippy and nextest for `flui-objects`; nextest for `flui-widgets` and
-  `flui-testing` (the objects' widgets and the overflow probe have tests there).
+- **Checks:** clippy and nextest for `flui-objects` and `flui-rendering`; nextest for
+  `flui-widgets` and `flui-testing` (the objects' widgets and the overflow probe have tests
+  there).
 - **Depends:** RC0 **Size:** M
 
 ### RC43. The shown answer: the per-child record and the lazy slivers `main` has
