@@ -1,14 +1,13 @@
-//! Integration tests for [`CupertinoTabBar`] — the 50pt default height, the
-//! hairline top border's alpha, and that every item mounts.
+//! Integration tests for [`CupertinoTabBar`]: that every item mounts, its items' semantics
+//! as tabs in a tab list and their activation, and the hairline top border.
 
 use crate::common;
 
-use common::{lay_out, tight};
 use flui_cupertino::{CupertinoTabBar, CupertinoTabBarItem};
 use flui_sdk::painting::DrawOp;
 use flui_sdk::view::environment::{MediaQuery, MediaQueryData};
 use flui_sdk::widgets::{Icon, IconData};
-use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
 fn two_items() -> Vec<CupertinoTabBarItem> {
     vec![
@@ -44,24 +43,25 @@ pub fn every_item_mounts_its_icon_and_label() {
     t.finish();
 }
 
-/// Each item is one node that holds its label and says whether it is the
-/// current tab; with `on_tap` a click on the node taps its item, and
-/// without one the item offers no click yet is not disabled, as a
-/// `GestureDetector` without a handler is not.
+/// The item row is a tab list and each item one tab that holds its label and says whether it is
+/// the current tab; with `on_tap` a screen reader's activation of a tab (`select`, AccessKit's
+/// click) taps its item, and without one the activation is refused as an action the item does not
+/// take, though its tab lists `select` as UI Automation offers it by role; the item is not
+/// disabled, as a `GestureDetector` without a handler is not.
 ///
-/// Stays on the widget harness: the tester names no click on an item. `Node` lists `invoke`
-/// where UI Automation offers the `Invoke` pattern, which AccessKit withholds from a node with a
-/// selected state, and `select` on a selection-item role alone, so neither whether an item
-/// takes a click nor a click of it (`semantics.act`) reaches an item, which is a labelled node of
-/// no role. The rest the tester reads: `Node::selected` on any role, and `Tester::tap`, which
-/// reaches `on_tap` through the pointer, not through the click assistive technology sends.
-///
-/// Red-check: drop the item description's `selected` (no item reports its
+/// Red-check: give the item description another role than `Tab` (no node of role tab, and no
+/// action on a node with a selected state), or drop its `selected` (no item reports its
 /// selection).
 pub fn each_item_is_one_node_its_click_reaches_on_tap() {
-    use flui_testing::a11y::{Action, ActionRequest, TreeId};
     use std::cell::Cell;
     use std::rc::Rc;
+
+    use flui_protocol::act::ActParams;
+    use flui_protocol::client::{CallError, Connection as _};
+    use flui_protocol::error::ErrorCode;
+    use flui_protocol::method::SemanticsAct;
+    use flui_protocol::tree::outline;
+    use flui_protocol::wire::{ActionName, Role};
 
     for tappable in [true, false] {
         let name = if tappable {
@@ -75,48 +75,50 @@ pub fn each_item_is_one_node_its_click_reaches_on_tap() {
             let tapped = Rc::clone(&tapped);
             bar = bar.on_tap(move |_ctx, index| tapped.set(Some(index)));
         }
-        let mut laid = lay_out(
-            MediaQuery::new(MediaQueryData::default(), bar),
-            tight(400.0, 50.0),
-        );
-        laid.enable_semantics();
-        laid.pump();
-        let tree = laid
-            .a11y_tree()
-            .expect("semantics enabled before the frame");
-        let shown = tree.describe();
-        let mut home = None;
+        let mut t = Tester::mount_in(bar, bar_window());
+        let tree = t.snapshot();
+        let shown = outline(&tree.roots);
         for (label, selected) in [("Home", false), ("Settings", true)] {
-            let node = tree
-                .find_by_label(label)
-                .unwrap_or_else(|error| panic!("{name}: no node labelled {label}: {error}"));
-            assert!(node.child_ids().is_empty(), "{name}: {label}\n{shown}");
-            assert_eq!(
-                node.raw().is_selected(),
-                Some(selected),
-                "{name}: {label}\n{shown}"
+            let node = t.read(&find::text(label).within(find::role(Role::TabList)));
+            assert_eq!(node.role, Role::Tab, "{name}: {label}\n{shown}");
+            assert!(
+                common::children_of(&tree, node.id).is_some_and(<[_]>::is_empty),
+                "{name}: {label} holds its label alone\n{shown}"
             );
-            assert!(!node.is_disabled(), "{name}: {label}\n{shown}");
-            assert_eq!(
-                node.supports_action(Action::Click),
-                tappable,
-                "{name}: {label}\n{shown}"
+            assert_eq!(node.selected, Some(selected), "{name}: {label}\n{shown}");
+            assert!(!node.disabled, "{name}: {label}\n{shown}");
+            assert!(
+                node.actions.contains(&ActionName::Select),
+                "{name}: {label} offers a screen reader's activation\n{shown}"
             );
-            if label == "Home" {
-                home = Some(node.id());
+        }
+        for (index, label) in ["Home", "Settings"].into_iter().enumerate() {
+            tapped.set(None);
+            let activated = t.connection_mut().call::<SemanticsAct>(ActParams::new(
+                find::text(label).locator().clone(),
+                ActionName::Select,
+            ));
+            if tappable {
+                activated
+                    .unwrap_or_else(|error| panic!("{name}: {label} takes a click: {error:?}"));
+                t.pump();
+                assert_eq!(
+                    tapped.get(),
+                    Some(index),
+                    "a click on {label} taps its item"
+                );
+            } else {
+                assert!(
+                    matches!(
+                        &activated,
+                        Err(CallError::Failed(error)) if error.code == ErrorCode::ActionUnsupported
+                    ),
+                    "{name}: {label} without a tap refuses the click: {activated:?}"
+                );
+                assert_eq!(tapped.get(), None, "{name}: {label}");
             }
         }
-        if tappable {
-            laid.invoke_semantics_action(ActionRequest {
-                action: Action::Click,
-                target_tree: TreeId::ROOT,
-                target_node: home.expect("Home was found"),
-                data: None,
-            })
-            .unwrap_or_else(|error| panic!("the item takes a click: {error}"));
-            laid.pump();
-            assert_eq!(tapped.get(), Some(0), "a click on Home taps item 0");
-        }
+        t.finish();
     }
 }
 
