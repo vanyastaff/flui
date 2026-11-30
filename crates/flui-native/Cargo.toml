@@ -811,7 +811,7 @@ x11rb = { workspace = true, features = ["xtest", "sync"] }
 zbus = { workspace = true, features = ["service"] }
 # The AT-SPI client `linux_atspi` reads a window's tree with: the proxies
 # `accesskit_unix` serves, on the zbus 5 it serves them with.
-atspi = { version = "0.29", default-features = false, features = ["proxies", "zbus"] }
+atspi = { version = "0.30", default-features = false, features = ["proxies", "zbus"] }
 async-io = "2.6"
 futures-lite = "2.6"
 # The input method `wayland_text_input` plays on sway: `zwp_input_method_v2`,
