@@ -21,10 +21,18 @@ last read of a diff before it is pushed. A subagent gets the cheapest model and 
 its job, both named on the spawn. Without them a definition's `inherit` runs it on the session
 model, and the session's effort does not carry over to another model.
 
+The agents the table names by type are defined in [`.claude/agents/`](.claude/agents/), and
+their frontmatter is the source of their model and effort. `Explore` replaces the built-in one,
+which otherwise runs on the session's model. `flutter-reference` and `check-runner` start
+without this file and AGENTS.md (`omitClaudeMd`), so their brief carries every rule they need;
+`check-runner` keeps its prompt cache for an hour, since a build outlasts the default five
+minutes. A workflow a session writes for one task aims for fewer than five agents
+(`workflowSizeGuideline` in `.claude/settings.json`); a saved workflow sets its own size.
+
 | Work | `model` | `effort` |
 |------|---------|----------|
-| Locate code, list callers, pull one fact from a file or a page | `haiku` | `low` |
-| Run a named check and report it; an edit whose shape is settled (a rename, a move, a changelog fragment, a PR body) | `sonnet` | `low` |
+| Locate code, list callers, pull one fact from a file or a page: `Explore`; a Flutter behaviour with its citation: `flutter-reference` | `haiku` | `low` |
+| Run a named check and report it: `check-runner`; an edit whose shape is settled (a rename, a move, a changelog fragment, a PR body) | `sonnet` | `low` |
 | Research across sources, tests for a settled contract, a contained change with a clear end state | `sonnet` | `medium` |
 | A reader of the review before a merge (AGENTS.md, "Before a merge"), whose workflow names the lenses that read on `opus`, none above the change's `tier`; the judge of tests, documents and mechanical changes (`tier: "sonnet"`); the architecture tournament's research | `sonnet` | `high` |
 | Implementation that changes behaviour inside an accepted design; the judge of the review before a merge of ordinary code (`tier: "opus"`, the default for a change); a design, attack or revision in the architecture tournament ([`.claude/workflows/architecture-tournament.js`](.claude/workflows/architecture-tournament.js), rival designs for a spec's `design.md`), its red team's two rounds included, which its judge verifies | `opus` | `high` |
