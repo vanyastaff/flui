@@ -2,16 +2,17 @@
 # counts, not timings.
 
 [first_frame_1000_rows]
-allocated_bytes = 7343996
-allocations = 10521
+allocated_bytes = 7240164
+allocations = 10460
 frames_produced = 1
 layers_produced = 1001
 layers_reused = 0
+layout_mark_steps = 1001
 layout_passes = 1
 layout_roots = 2001
 nodes_acquired = 2001
 nodes_laid_out = 2001
 nodes_painted = 2001
-reallocations = 225
+reallocations = 224
 scene_ops = 2001
 semantics_nodes_updated = 0

@@ -14,7 +14,7 @@
 //! grows with rows it does not touch fails there, though the counters of its
 //! work stay put; each scenario asserts those counters equal on both trees
 //! too. The first-frame scenario holds the cost of inserting, laying out,
-//! painting and composing a tree of 1 000 rows, per node.
+//! painting and composing a tree of 1 000 rows.
 //!
 //! The counts are held to one file per scenario in
 //! `crates/flui-rendering/perf/baseline/` as `FLUI_PERF_BASELINE` says; the
@@ -115,8 +115,9 @@ impl RenderBox for Strips {
     }
 }
 
-/// A row: a repaint boundary that fills its strip and lays its
-/// bar out loosely, so a bar's change stops at its row in layout and paint.
+/// A row: a repaint boundary that fills its strip and lays its bar out
+/// loosely. Its strip is tight, so the row is the relayout boundary a bar's
+/// change stops at, and the repaint boundary that keeps it from the other rows.
 #[derive(Debug)]
 struct Row;
 
@@ -189,45 +190,56 @@ impl RenderBox for Bar {
     }
 }
 
-/// A pipeline over a tree of `rows` rows and the scene its frames apply to.
+/// A pipeline over a root of rows and the scene its frames apply to.
 struct Rows {
     owner: PipelineOwner,
     scene: SceneHost,
-    /// The bar of the middle row, the one a scenario changes.
-    changed: RenderId,
+    root: RenderId,
+    /// The bar of the middle row, the one a scenario changes; `None` until
+    /// [`Self::insert`] adds rows.
+    changed: Option<RenderId>,
 }
 
 impl Rows {
-    /// Inserts a tree of `rows` rows under an 800×600 root and runs no
-    /// frame.
-    fn insert(rows: usize) -> Self {
+    /// A pipeline whose 800×600 root holds no rows yet, and an empty scene:
+    /// what a first-frame window starts from, built outside it, since the
+    /// owner's text context registers the bundled fonts.
+    fn empty() -> Self {
         let mut owner = PipelineOwner::new(TextContextHandle::standalone());
         let root = owner.set_root_render_object(Box::new(Strips));
         owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(800.0, 600.0))));
-        let mut changed = None;
-        for index in 0..rows {
-            let row = owner
-                .insert_child_render_object(root, Box::new(Row))
-                .expect("BUG: the root is live");
-            let bar = owner
-                .insert_child_render_object(row, Box::new(Bar::default()))
-                .expect("BUG: the row was just inserted");
-            if index == rows / 2 {
-                changed = Some(bar);
-            }
-        }
         Self {
             owner,
             scene: SceneHost::new(),
-            changed: changed.expect("BUG: a tree has at least one row"),
+            root,
+            changed: None,
         }
     }
 
-    /// Inserts the tree and runs its first frame.
+    /// Inserts `rows` rows under the root, each a row over a bar, and runs no
+    /// frame.
+    fn insert(&mut self, rows: usize) {
+        for index in 0..rows {
+            let row = self
+                .owner
+                .insert_child_render_object(self.root, Box::new(Row))
+                .expect("BUG: the root is live");
+            let bar = self
+                .owner
+                .insert_child_render_object(row, Box::new(Bar::default()))
+                .expect("BUG: the row was just inserted");
+            if index == rows / 2 {
+                self.changed = Some(bar);
+            }
+        }
+    }
+
+    /// A root of `rows` rows after its first frame.
     fn settled(rows: usize) -> Self {
-        let mut rows = Self::insert(rows);
-        rows.frame();
-        rows
+        let mut tree = Self::empty();
+        tree.insert(rows);
+        tree.frame();
+        tree
     }
 
     /// One frame, applied to the scene and shown, as a window presents it.
@@ -237,13 +249,17 @@ impl Rows {
         self.scene.shown();
     }
 
-    /// Changes the bar to its `frame`'s alternative of what `change` sets and
-    /// runs a frame.
+    /// Sets the changed bar's width or color, as `change` says, to the first
+    /// of its two values on an even `frame` and the second on an odd one,
+    /// then runs a frame.
     fn change(&mut self, change: Change, frame: usize) {
         let pick = frame % 2;
+        let changed = self
+            .changed
+            .expect("BUG: a scenario changes a tree with rows");
         let applied = self
             .owner
-            .update_render_object::<Bar>(self.changed, |bar| match change {
+            .update_render_object::<Bar>(changed, |bar| match change {
                 Change::Layout => {
                     bar.width = WIDTHS[pick];
                     RenderUpdateImpact::LAYOUT
@@ -265,12 +281,13 @@ enum Change {
     Paint,
 }
 
-/// The pipeline counters a scenario holds as its work, by their baseline
-/// names. `frames_produced` counts the frames that committed a layer tree.
-fn work(counters: PipelineCounters) -> [(&'static str, u64); 10] {
+/// Every pipeline counter, by its baseline name, which a scenario holds as
+/// its work. `frames_produced` counts the frames that committed a layer tree.
+fn work(counters: PipelineCounters) -> [(&'static str, u64); 11] {
     [
         ("layout_passes", counters.layout_passes),
         ("layout_roots", counters.layout_roots),
+        ("layout_mark_steps", counters.layout_mark_steps),
         ("nodes_laid_out", counters.nodes_laid_out),
         ("nodes_acquired", counters.nodes_acquired),
         ("nodes_painted", counters.nodes_painted),
@@ -301,7 +318,7 @@ fn change_cost(rows: usize, change: Change) -> (PipelineCounters, Cost) {
 
 /// Runs `change` on the small and the large tree, holds both windows, and
 /// asserts that the pipeline did the same work on both.
-fn hold_scaling(
+fn hold_on_both_sizes(
     change: Change,
     small_name: &str,
     large_name: &str,
@@ -322,7 +339,8 @@ fn hold_scaling(
 /// painted. The same over 500 rows as over 5 000.
 #[test]
 fn perf_scaling_a_relayout_inside_a_boundary_costs_the_same_on_any_tree_size() {
-    let (_held, work) = hold_scaling(Change::Layout, "layout_change_small", "layout_change_large");
+    let (_held, work) =
+        hold_on_both_sizes(Change::Layout, "layout_change_small", "layout_change_large");
     let frames = SCALING_FRAMES as u64;
     assert_eq!(work.frames_produced, frames);
     assert_eq!(
@@ -331,6 +349,11 @@ fn perf_scaling_a_relayout_inside_a_boundary_costs_the_same_on_any_tree_size() {
     );
     assert_eq!(
         work.nodes_laid_out,
+        2 * frames,
+        "the row and its bar, per frame"
+    );
+    assert_eq!(
+        work.nodes_painted,
         2 * frames,
         "the row and its bar, per frame"
     );
@@ -344,10 +367,17 @@ fn perf_scaling_a_relayout_inside_a_boundary_costs_the_same_on_any_tree_size() {
 /// out. The same over 500 rows as over 5 000.
 #[test]
 fn perf_scaling_a_repaint_inside_a_boundary_costs_the_same_on_any_tree_size() {
-    let (_held, work) = hold_scaling(Change::Paint, "paint_change_small", "paint_change_large");
+    let (_held, work) =
+        hold_on_both_sizes(Change::Paint, "paint_change_small", "paint_change_large");
     let frames = SCALING_FRAMES as u64;
     assert_eq!(work.frames_produced, frames);
     assert_eq!(work.nodes_laid_out, 0, "a paint change lays nothing out");
+    assert_eq!(work.layout_roots, 0, "a paint change schedules no layout");
+    assert_eq!(
+        work.nodes_painted,
+        2 * frames,
+        "the row and its bar, per frame"
+    );
     assert_eq!(
         work.layers_produced, frames,
         "the row's layer alone, per frame"
@@ -359,19 +389,23 @@ fn perf_scaling_a_repaint_inside_a_boundary_costs_the_same_on_any_tree_size() {
 #[test]
 fn perf_the_first_frame_of_1000_rows() {
     const ROWS: usize = 1_000;
-    let mut tree = None;
+    let mut tree = Rows::empty();
     let ((), cost) = measure(|| {
-        let mut rows = Rows::insert(ROWS);
-        rows.frame();
-        tree = Some(rows);
+        tree.insert(ROWS);
+        tree.frame();
     });
-    let tree = tree.expect("BUG: the window ran");
     let counters = tree.owner.counters();
     let _held = baselines().hold_measured("first_frame_1000_rows", &work(counters), &cost);
     let nodes = 2 * ROWS as u64 + 1;
+    assert_eq!(counters.frames_produced, 1);
     assert_eq!(
         counters.nodes_laid_out, nodes,
         "every node is laid out once"
     );
-    assert_eq!(counters.frames_produced, 1);
+    assert_eq!(counters.nodes_painted, nodes, "every node is painted once");
+    assert_eq!(
+        counters.layers_produced,
+        ROWS as u64 + 1,
+        "a layer for each row and one for the root"
+    );
 }
