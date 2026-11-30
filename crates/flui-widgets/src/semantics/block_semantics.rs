@@ -9,7 +9,7 @@ use super::Semantics;
 /// nearest semantics boundary above it, while its child and the siblings after
 /// it stay published.
 ///
-/// This is the widget a dialog, a drawer or a sheet puts around its panel, so
+/// A panel drawn over a page (a drawer, a sheet) can put it around itself so
 /// that a screen reader does not reach the page under it: the earlier
 /// siblings lose their nodes and their actions (ADR-0226). Layout, paint and
 /// hit testing are unchanged; [`AbsorbPointer`](crate::AbsorbPointer) or a
