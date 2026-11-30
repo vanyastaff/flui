@@ -35,7 +35,7 @@ use flui_sdk::semantics::{SemanticsRole, Toggled};
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::__private::node::Description;
 use flui_sdk::widgets::{
-    CustomPaint, Semantics, WidgetState, WidgetStateProperty, WidgetStates, WidgetStatesController,
+    CustomPaint, WidgetState, WidgetStateProperty, WidgetStates, WidgetStatesController,
 };
 use flui_sdk::{
     geometry::{Point, RRect, Rect, Size},
@@ -147,7 +147,6 @@ pub struct Checkbox {
     active_color: Option<Color>,
     check_color: Option<Color>,
     is_error: bool,
-    semantic_label: Option<String>,
     identifier: Option<std::sync::Arc<str>>,
 }
 
@@ -209,7 +208,6 @@ impl Checkbox {
             active_color: None,
             check_color: None,
             is_error: false,
-            semantic_label: None,
             identifier: None,
         }
     }
@@ -225,7 +223,6 @@ impl Checkbox {
             active_color: None,
             check_color: None,
             is_error: false,
-            semantic_label: None,
             identifier: None,
         }
     }
@@ -264,13 +261,6 @@ impl Checkbox {
     #[must_use]
     pub fn is_error(mut self, is_error: bool) -> Self {
         self.is_error = is_error;
-        self
-    }
-
-    /// Sets the accessible label announced by assistive technology.
-    #[must_use]
-    pub fn semantic_label(mut self, label: impl Into<String>) -> Self {
-        self.semantic_label = Some(label.into());
         self
     }
 
@@ -436,14 +426,8 @@ impl ViewState<Checkbox> for CheckboxState {
                 CHECKBOX_TAP_TARGET_SIZE,
             ))
             .painter(painter);
-        // The label merges into the well's node as a child `Text`'s would,
-        // so only a labelled checkbox pays for the element that carries it.
-        let child = match &view.semantic_label {
-            Some(label) => Semantics::new().label(label.as_str()).child(square).boxed(),
-            None => square.boxed(),
-        };
         let mut ink_well = InkWell::new()
-            .child(child)
+            .child(square)
             .shape(MaterialShape::Stadium)
             .overlay_color(overlay_color)
             .states_controller(self.states.clone())
