@@ -9,25 +9,27 @@
 ## Правила исполнения
 
 - Задача это один PR или два; `main` после каждого собирается и проходит CI.
-- Изменение в `flui-rendering` и `flui-engine` это фича `testing` или тесты крейта; задача,
-  которая их трогает, ждёт решения координатора о том, что это не изменение конвейера, и тело её
-  PR называет это решение. Задача, которой этого мало, останавливается.
+- Изменение в крейтах конвейера это фича `testing` или тесты крейта. Решение координатора
+  (2026-11-30): это не изменение конвейера, пока release-сборка и сборка без `testing` не
+  меняются ни на байт и perf-гейты зелёные; тело PR называет это решение. Два изменения вне
+  этой рамки названы в своих задачах: исправление `PipelineOwner::reassemble` (LV2, дефект) и
+  перенос damage текстур в `RasterBase` (LV5, ждёт своего решения координатора).
 - Опыт снимается в задаче, которая его ставит; его число записывается в
   [design.md](design.md), а число, меняющее решение, в ADR-0406.
-- `crates/flui-testing/src/frame.rs` и `scenario/tester.rs` правит и тред платформы
-  тестирования; перед задачей сверить с ним, кто сейчас пишет эти файлы.
+- `crates/flui-testing/src/frame.rs`, `scenario/tester.rs` и модуль `golden` правит и тред
+  платформы тестирования; перед задачей сверить с ним, кто сейчас пишет эти файлы.
 
 ## Задачи
 
 | Задача | Состояние | Зависит от |
 |---|---|---|
 | LV1. Слепок кадра | не начата | `Frame` из TP4 (на `main`) |
-| LV2. `recompute` | не начата | LV1 |
+| LV2. `recompute` | не начата | LV1; исправление `reassemble` идёт первым и ничего не ждёт |
 | LV3. Пересчёт в конце теста | не начата | LV2; опыты X2, X3 |
 | LV4. Перекрёстные проверки | не начата | LV1; опыт X4 |
-| LV5. Движок под тестом: `Raster` и `Pixels` | не начата | TP20; LV2 |
+| LV5. Движок под тестом: `Raster` и `Pixels` | не начата | TP20; LV2; решение координатора о переносе в `RasterBase` |
 | LV6. Золотой набор примитивов движка | не начата | TP20 |
-| LV7. Контракт intrinsic в ките | не начата | нет |
+| LV7. Контракт предсказаний бокса в ките | не начата | нет |
 | LV8. Корпус чисел Flutter | не начата | нет |
 | LV9. Счётчики растра в отчёте и группировка сдвинувшихся ключей | не начата | LV5 для раздела `raster` |
 | LV10. `flui test --capture` и документы | не начата | LV1, LV2 |
@@ -35,36 +37,49 @@
 
 ### LV1. Слепок кадра
 
-- **Что:** `Seam` с `reads`, `FrameCapture`, `CaptureHeader`, `Divergences` в
-  `flui_testing::frame`; `Frame::capture` без хода владельца; записи `Build`
+- **Что:** `Seam` с `reads`, `FrameCapture`, `CaptureHeader` (с шагом, номером кадра и списком
+  швов), `Divergences` в `flui_testing::frame`; `Frame::capture`; записи `Build`
   (`flui_view::testing`), `Configuration` и `Layout` (печать `render_snapshot`, ограничения
   рядом с размером), `Paint` (чтение содержимого границ в `flui_rendering::testing`),
-  `Semantics`, `Scene`; `write` и `try_read` вне `wasm32`; каталог по тесту и тестеру; слепок
-  `failed` в паникующей форме глагола, `end` в `finish` по `FLUI_TEST_CAPTURE_EVERY`.
+  `Semantics`, `Scene`; `write`, который очищает каталог, и `try_read`, который читает по
+  списку заголовка, вне `wasm32`; путь `<корень>/<бинарник>/<тест>/<тестер>/<шаг>/`; одна
+  функция тестера на закрытии шага пишет слепок через хук соединения с типизированным ответом,
+  который печатает диагноз; слепок каждого вернувшегося шага по `FLUI_TEST_CAPTURE_EVERY`.
+  Конец тестера не пишет ничего.
 - **Опыт:** X1.
 - **Проверка:** `captures_of_two_mounts_of_one_view_are_equal`,
   `a_frame_reached_by_patches_and_the_frame_painted_whole_capture_alike`,
-  `a_capture_survives_its_text`, `a_planted_change_moves_its_own_seam_first` (строка на шов),
-  `two_tests_and_two_testers_write_apart`, `measure_counts_no_capture`; compile-fail `capture` на
-  `Tester` над обобщённым `Connection`; ожидаемая ошибка `try_`-формы файлов не оставляет.
+  `a_capture_survives_its_text`, `a_planted_change_moves_its_seam_and_its_readers` (строка на
+  шов: сдвинулись шов и только его читатели, и каждое ребро `reads` показано строкой),
+  `two_tests_and_two_testers_write_apart`, `a_second_run_leaves_nothing_of_the_first`,
+  `a_directory_with_an_unlisted_seam_is_refused`, `every_raising_verb_leaves_a_capture`
+  (строка на паникующий глагол, `checks` среди них), `a_connection_without_a_frame_says_so`,
+  `measure_counts_no_capture`; compile-fail `capture` на `Tester` над обобщённым `Connection`;
+  ожидаемая ошибка `try_`-формы файлов не оставляет.
 
 ### LV2. `recompute`
 
-- **Что:** `Tester::recompute` и `try_recompute` над `request_reassemble`; `Recomputation`;
-  `TestError::Stale` с диагнозом и `TestError::NotRecomputed`.
-- **Проверка:** `a_planted_stale_result_is_named_at_its_seam`, строка на строку таблицы
+- **Что:** первым PR исправление дефекта: `PipelineOwner::reassemble` чистит кэш layout каждого
+  узла, как `markNeedsLayout` во Flutter (`a_reassemble_forgets_a_memoized_intrinsic` в
+  `flui-rendering`). Затем `Tester::recompute` и `try_recompute` над `request_reassemble`;
+  `Recomputation`; `TestError::Stale` с диагнозом и `TestError::NotRecomputed`; оба слепка
+  разошедшегося `recompute` (`<шаг>/` и `<шаг>.recomputed/`).
+- **Проверка:** `a_planted_stale_result_is_named_at_its_seam`, строка на дефект таблицы
   ADR-0406 §3 без `Pixels`: вид с нечистым `build`; элемент с пропущенной зависимостью;
-  render-объект, сменивший размер без метки layout; сменивший цвет без метки paint; сменивший
-  подпись без метки семантики; узел сцены, оставленный патчем. Подложенные объекты живут в китах
-  своих слоёв. `recompute_of_a_hidden_window_is_refused`; compile-fail `recompute` на обобщённом
-  `Connection`; тест, что удержанная тестом фоновая работа остаётся удержанной.
+  render-объект, сменивший размер без метки layout; render-объект, чей запомненный intrinsic
+  пережил свой вход; сменивший цвет без метки paint; сменивший подпись без метки семантики;
+  узел сцены, оставленный патчем. Подложенные объекты живут в китах своих слоёв.
+  `recompute_of_a_hidden_window_is_refused`; compile-fail `recompute` на обобщённом
+  `Connection`; тест, что удержанная тестом фоновая работа остаётся удержанной; строка
+  `recompute` в `every_raising_verb_leaves_a_capture`.
 
 ### LV3. Пересчёт в конце теста
 
 - **Что:** зонд X2 и X3 по трём наборам. Если W4 и W5 выполнены: новая запись, которая меняет
   порядок проверок конца ADR-0400 §7 (место `recompute` до его `settle`, форма отказа от него с
   причиной, ответ `cannot_verify` у `Device` и `AppRun`), и её реализация. Если нет: числа в
-  design.md и ADR-0406, `recompute` остаётся глаголом, задача закрыта.
+  design.md и ADR-0406, `recompute` остаётся глаголом, и задача предлагает координатору прогон
+  наборов в режиме пересчёта по расписанию на `main`, чтобы глагол не остался без вызовов.
 - **Проверка:** числа X2 и X3 в design.md; дефекты, найденные зондом, починены своими PR.
 
 ### LV4. Перекрёстные проверки
@@ -76,18 +91,25 @@
 
 ### LV5. Движок под тестом: `Raster` и `Pixels`
 
-- **Что:** шов `Rasterize` из ADR-0406 §5 (`present`, `kept`, `rasterize_cold`, `take_counts`)
-  в `flui_testing::golden` и его реализация в фиче `testing` движка поверх `RetainedCapture`,
-  которая сейчас закрыта `cfg(test)`; печать Command IR холодной записи текстом без смещений
-  буферов, позиций атласа и идентификаторов текстур; окно с рендерером отдаёт ему каждую
-  принятую публикацию; швы `Raster` и `Pixels` в слепке; `recompute` сравнивает сохранённую
-  картинку с холодным кадром.
-- **Проверка:** седьмая строка таблицы LV2 на рендерере кита, который хранит первую картинку,
-  без адаптера; в `flui-engine`: `the_seam_draws_what_a_cold_capture_draws`,
-  `a_stale_kept_image_parts_from_the_cold_frame`, `the_seam_counts_what_the_capture_counted`,
+- **Что:** по шагам, каждый своим PR. (1) Damage пользователей обновлённых текстур кадра
+  переезжает из `RasterHost` (`flui-app`) в `RasterBase` (`flui-layer`) без изменения
+  поведения; ждёт решения координатора. (2) В `flui_layer::testing`: метод `Rasterize::record`,
+  трейт `Present`, `RasterImage`, `RasterCounts`; кит их реэкспортирует. (3) Фича `testing`
+  движка реализует оба трейта поверх `RetainedCapture`, которая сейчас закрыта `cfg(test)`:
+  холодный рендерер и рендерер окна делят только устройство; печать Command IR холодной записи
+  текстом без смещений буферов, позиций атласа и идентификаторов текстур. (4) Приёмник окна с
+  рендерером в ките хранит картинку: каждый принятый кадр отдаёт `Present::present` с damage
+  от `RasterBase`, счётчики кадра суммирует там же, где остальные разделы отчёта; швы `Raster`
+  и `Pixels` в слепке; `recompute` сравнивает сохранённую картинку с холодным кадром. (5) Новые
+  цели добавлены в оба шага readback в `ci.yml`, к PR приложен прогон полной полосы.
+- **Проверка:** строка `Pixels` таблицы LV2 на рендерере кита, который хранит первую картинку,
+  без адаптера; `a_frame_s_damage_is_composed_in_one_place` (`flui-layer`); в `flui-engine`:
+  `a_window_s_renderer_draws_what_a_cold_one_draws`,
+  `a_stale_kept_image_parts_from_the_cold_frame`, `present_counts_what_the_capture_counted`,
+  `a_cold_draw_leaves_the_window_s_renderer_alone`,
   `a_raster_record_survives_what_was_drawn_before` (W9); строки `Raster` и `Pixels` в
-  `a_planted_change_moves_its_own_seam_first`; четыре строки таблицы движка с подложенным
-  дефектом (W8); W1 закрыт на 8 из 8.
+  `a_planted_change_moves_its_seam_and_its_readers`; три строки вины таблицы движка с
+  подложенным дефектом (W8); W1 закрыт на 8 из 8.
 - **Опыт:** X7.
 
 ### LV6. Золотой набор примитивов движка
@@ -99,13 +121,16 @@
   идёт в один поток рядом с шагом снимков TP20; на адаптере, отличном от названного, набор
   отвечает `CannotVerify`.
 
-### LV7. Контракт intrinsic в ките
+### LV7. Контракт предсказаний бокса в ките
 
-- **Что:** функция `flui_rendering::testing`, которая сверяет intrinsic узла с размером, который
-  даёт layout, запросами мимо кэша; вызов в каталоге `render_object_harness`.
-- **Проверка:** подложенный render-объект с несогласованным intrinsic отказан; счётчики layout и
-  метки дерева до и после проверки равны (`an_intrinsic_check_leaves_the_layout_caches_alone`);
-  дефекты, найденные в каталоге, чинятся своими PR.
+- **Что:** функция `flui_rendering::testing`, которая сверяет то, что бокс предсказывает о себе
+  (intrinsic, сухой layout, сухой baseline), с тем, что даёт layout при тех же ограничениях,
+  запросами мимо кэша; вызов в каталоге `render_object_harness`. Образец:
+  `debugCheckIntrinsicSizes` (`flutter/flutter@3.50.1 rendering/box.dart:2657`, `:2755`, `:2780`).
+- **Проверка:** три подложенных render-объекта, по одному на несогласованное предсказание,
+  отказаны; счётчики layout и метки дерева до и после проверки равны
+  (`a_prediction_check_leaves_the_layout_caches_alone`); дефекты, найденные в каталоге, чинятся
+  своими PR.
 
 ### LV8. Корпус чисел Flutter
 
@@ -119,10 +144,12 @@
 
 - **Что:** отказ `Baselines::hold` печатает сдвинувшиеся ключи группами по разделу отчёта,
   который объявляет счётчик (build, pipeline, scene, raster); `Frame::report` у окна с
-  рендерером получает раздел `raster` из `Rasterize::take_counts`, и сценарий с рендерером
+  рендерером получает раздел `raster` (счётчики, которые вернул `Present::present`, по кадрам
+  того же хода часов, что и остальные разделы), и сценарий с рендерером
   отдаёт его ключи в `Baselines::hold`. Существующие файлы и ключи не меняются.
 - **Проверка:** `a_hold_names_the_section_of_each_moved_key`; ни один существующий файл базы
-  не тронут; сценарий с рендерером, в котором подложенная лишняя запись куска сдвигает только
+  не тронут; `a_report_s_raster_section_covers_the_frames_of_its_move`; сценарий с рендерером,
+  в котором подложенная лишняя запись куска сдвигает только
   ключи `raster`.
 
 ### LV10. `flui test --capture` и документы

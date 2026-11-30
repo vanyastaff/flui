@@ -477,10 +477,13 @@ connection `Tester::wait_settled()` is the `wait.settled` of §3 and returns the
 was answered on and its `SettleScope`, not a `Settled`.
 
 `golden` exists on `Settled<'_, Headless<S>>`, which renders the frame's layer tree with the
-engine's own `HeadlessRenderer`. `flui-testing` is in tier K, below `flui-engine`, so the kit
-defines the seam (`golden::Rasterize`, a layer tree in, pixels out) and `flui-engine`'s `testing`
-feature implements it; the facade's `golden` feature joins the two, and a crate below the facade
-names `flui-engine` as a dev-dependency (ADR-0081's tiers stand). `AppRun` runs on a stand-in
+engine's own `HeadlessRenderer`. `flui-testing` is in tier K, above `flui-engine`'s tier R, and
+tier K may not reach the engine, nor the engine name a crate above it. So the seam (`Rasterize`,
+a layer tree in, pixels out) is declared in `flui_layer::testing`, which both name; the kit
+re-exports it as `golden::Rasterize`, and `flui-engine`'s `testing` feature implements it
+(ADR-0406 §5 adds one method to it and a second trait beside it). The facade's `golden` feature
+joins the two, and a crate below the facade names `flui-engine` as a dev-dependency (ADR-0081's
+tiers stand). `AppRun` runs on a stand-in
 renderer and a `Device` presents on a real one, so neither has `golden`: a device's pixels are
 the driver's pixel predicates with the tolerance each call states (ADR-0238 §10), reached through
 `Tester::connection_mut`.
