@@ -147,6 +147,8 @@ mod harness_snapshot;
 // Family files of rows, listed in `FAMILY_FILES`.
 #[path = "harness/shown.rs"]
 mod shown;
+#[path = "harness/sliver_pass_through.rs"]
+mod sliver_pass_through;
 
 use std::{any::Any, cell::Cell, collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 
@@ -13710,7 +13712,7 @@ macro_rules! family_files {
 /// `#[path = "harness/<name>.rs"]` and `mod <name>;` (`is_mounted` says where
 /// the two lines may stand). A file counts toward the catalog only when it is
 /// listed here and mounted (`family_files_are_mounted_and_listed`).
-const FAMILY_FILES: &[(&str, &str)] = family_files![shown];
+const FAMILY_FILES: &[(&str, &str)] = family_files![shown, sliver_pass_through];
 
 /// The directory of the family files. The run's `CARGO_MANIFEST_DIR` comes
 /// first: cargo and nextest set it for the test process, and a nextest archive
@@ -16310,6 +16312,17 @@ fn family_shown() {
                 shown::harness_an_unclipped_overflow_is_painted_and_published_but_hit_only_inside_the_box,
             ),
         ],
+    );
+}
+
+#[test]
+fn family_sliver_pass_through() {
+    run_family(
+        "sliver_pass_through",
+        &[(
+            "a_childless_sliver_proxy_has_zero_geometry",
+            sliver_pass_through::harness_a_childless_sliver_proxy_has_zero_geometry,
+        )],
     );
 }
 
