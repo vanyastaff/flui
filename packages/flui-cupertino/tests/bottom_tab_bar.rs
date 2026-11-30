@@ -53,7 +53,8 @@ pub fn every_item_mounts_its_icon_and_label() {
 /// where UI Automation offers the `Invoke` pattern, which AccessKit withholds from a node with a
 /// selected state, and `select` on a selection-item role alone, so neither whether an item
 /// takes a click nor a click of it (`semantics.act`) reaches an item, which is a labelled node of
-/// no role.
+/// no role. The rest the tester reads: `Node::selected` on any role, and `Tester::tap`, which
+/// reaches `on_tap` through the pointer, not through the click assistive technology sends.
 ///
 /// Red-check: drop the item description's `selected` (no item reports its
 /// selection).
