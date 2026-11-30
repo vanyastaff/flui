@@ -11,7 +11,7 @@
 //!
 //! - **One writer, on every exit.** `perform_layout` is three statements: [`OverflowClip::begin`],
 //!   the object's own `lay_out`, which returns its size together with whether a child lies
-//!   outside it, and [`OverflowClip::commit`] of that result. An early `return Ok(..)` inside
+//!   outside it, and [`OverflowClip::commit`] (or [`OverflowClip::commit_shown`]) of that result. An early `return Ok(..)` inside
 //!   `lay_out` (no children, a hidden index) gives an answer as the last line does. A layout that
 //!   returns `Err`, or panics and is caught by the pipeline, leaves what `begin` wrote: the box
 //!   clips to the size it keeps, because the failed pass may already have moved children and no
@@ -24,10 +24,17 @@
 //!   boundary does not lay the box out again, so the clip can outlast the failure
 //!   (`docs/gaps.md`, "A layout that recovers below a relayout boundary leaves the nodes above it
 //!   degraded"). A pass whose size the walk refuses once `perform_layout` returns commits no
-//!   answer either, since the box keeps its old geometry.
+//!   answer either, since the box keeps its old geometry. A box that lays out children it does
+//!   not show (an indexed stack) refuses only a stand-in its shown child read
+//!   ([`OverflowClip::commit_shown`]), so a hidden child that stays poisoned does not keep the
+//!   shown one clipped.
 //! - **The answer is the geometry.** A box that places children by offset answers whether a
-//!   child's rectangle leaves its own ([`OverflowClip::leaves`]), not a proxy such as a target
-//!   size, which disagrees with where the child lies on the exits that do not reach it.
+//!   child's rectangle leaves its own ([`OverflowClip::leaves`]), every child it shows, not a
+//!   proxy such as a target size or whether the child is positioned, which disagree with where
+//!   the child lies on the exits that do not reach them. The fitted box is the one box that does
+//!   not place its child by offset: it answers whether its fit crops the child, and its
+//!   alignment, a paint property, can still carry the fitted child outside the box unclipped
+//!   when it lies beyond -1..=1.
 //! - **Readers delegate.** `paint` pushes a clip only when [`OverflowClip::clip`] is `Some`, and
 //!   `describe_approximate_paint_clip` returns that same value for every child, so the semantics
 //!   walk and the input-region walk cut a child where paint cuts it. Hit testing needs no read:
@@ -82,17 +89,56 @@ impl OverflowClip {
             LayoutContextApi<'ctx, BoxProtocol, A, PD>,
     {
         let (size, overflows) = laid_out?;
-        let accepted = !ctx.descendant_layout_degraded()
-            && <BoxProtocol as Protocol>::validate_layout_output(
-                "OverflowClip",
-                ctx.constraints(),
-                &size,
-            )
-            .is_ok();
+        let answer = (!ctx.descendant_layout_degraded()).then_some(overflows);
+        self.store(ctx, size, answer);
+        Ok(size)
+    }
+
+    /// Ends a layout like [`Self::commit`], for a box that lays out children it does not show
+    /// (an indexed stack). `Ok((size, Some(overflows)))` is an answer read from the shown child;
+    /// `Ok((size, None))` is a pass whose shown child read a stand-in, which stores nothing. A
+    /// stand-in among the children the box does not show holds the answer back no more than
+    /// where they lie does: they are neither painted, hit nor published.
+    pub(crate) fn commit_shown<'ctx, A, PD>(
+        &mut self,
+        ctx: &BoxLayoutContext<'ctx, A, PD>,
+        laid_out: RenderResult<(Size, Option<bool>)>,
+    ) -> RenderResult<Size>
+    where
+        A: Arity,
+        PD: ParentData + Default,
+        <BoxProtocol as Protocol>::LayoutContext<'ctx, A, PD>:
+            LayoutContextApi<'ctx, BoxProtocol, A, PD>,
+    {
+        let (size, answer) = laid_out?;
+        self.store(ctx, size, answer);
+        Ok(size)
+    }
+
+    /// Stores `answer` when there is one and the walk accepts `size`.
+    fn store<'ctx, A, PD>(
+        &mut self,
+        ctx: &BoxLayoutContext<'ctx, A, PD>,
+        size: Size,
+        answer: Option<bool>,
+    ) where
+        A: Arity,
+        PD: ParentData + Default,
+        <BoxProtocol as Protocol>::LayoutContext<'ctx, A, PD>:
+            LayoutContextApi<'ctx, BoxProtocol, A, PD>,
+    {
+        let Some(overflows) = answer else {
+            return;
+        };
+        let accepted = <BoxProtocol as Protocol>::validate_layout_output(
+            "OverflowClip",
+            ctx.constraints(),
+            &size,
+        )
+        .is_ok();
         if accepted {
             self.clips = overflows;
         }
-        Ok(size)
     }
 
     /// Whether a child of `child_size` at `offset` leaves a box of `size` on any side by more

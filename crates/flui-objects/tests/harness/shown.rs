@@ -854,6 +854,78 @@ pub(super) fn harness_an_overflow_box_clips_after_a_layout_that_fails() {
     }
 }
 
+/// A hidden child whose layout fails does not make an indexed stack clip the
+/// child it shows: the stack reads the walk's report of a stand-in right after
+/// it lays out the displayed child, before the hidden ones it does not wait
+/// on. The failing child comes first, so laid out in index order it would be
+/// reported before the displayed one. It panics in the first pass and stays
+/// poisoned in the next, which serves its stand-in again. With the failing
+/// child displayed instead, the same passes keep the box clipping, which
+/// shows that the walk did report them.
+pub(super) fn harness_an_indexed_stack_answers_through_a_hidden_child_that_fails() {
+    let inside = || StackParentData::new().with_left(20.0).with_top(20.0);
+    for positioned in [false, true] {
+        for shown in [1, 0] {
+            let case = format!("positioned {positioned}, showing child {shown}");
+            let armed = Rc::new(Cell::new(None));
+            let failing = box_node(FailsWhenArmed {
+                failure: Rc::clone(&armed),
+            })
+            .label("failing");
+            let fitting = leaf_of(Rect::from_ltrb(0.0, 0.0, 50.0, 50.0));
+            let (failing, fitting) = if positioned {
+                (
+                    failing.with_stack_parent_data(inside()),
+                    fitting.with_stack_parent_data(inside()),
+                )
+            } else {
+                (failing, fitting)
+            };
+            let mut run = mount(
+                Host::Alone,
+                tight_box(
+                    box_node(
+                        RenderIndexedStack::new()
+                            .with_index(Some(shown))
+                            .with_clip_behavior(Clip::HardEdge),
+                    )
+                    .child(failing)
+                    .child(fitting),
+                ),
+            );
+            let id = run.id("box");
+            let failing = run.id("failing");
+            assert!(
+                !(INDEXED_STACK.overflows)(run.owner(), id),
+                "{case}: precondition: the healthy layout has nothing outside the box"
+            );
+
+            armed.set(Some(Failure::PanicsInLayout));
+            run.owner_mut().mark_needs_layout(failing);
+            run.owner_mut().mark_needs_layout(id);
+            let _contained =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.try_pump()));
+            assert_eq!(armed.get(), None, "{case}: the failing child's layout ran");
+            let failed_pass = (INDEXED_STACK.overflows)(run.owner(), id);
+
+            run.owner_mut().mark_needs_layout(id);
+            let _contained =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.try_pump()));
+            let poisoned_pass = (INDEXED_STACK.overflows)(run.owner(), id);
+
+            let displayed_fails = shown == 0;
+            assert_eq!(
+                (failed_pass, poisoned_pass),
+                (displayed_fails, displayed_fails),
+                "{case}: only the displayed child's stand-in keeps the box clipping"
+            );
+            if !displayed_fails {
+                assert!(!records_a_clip(&run), "{case}: and no clip is pushed");
+            }
+        }
+    }
+}
+
 /// A layout that returns early answers like one that runs to the end: an
 /// overflowing box that loses its child, and an indexed stack whose index
 /// becomes none, no longer clip.
@@ -1186,7 +1258,8 @@ fn assert_clips(run: &FrameRun, object: OverflowBox, case: &str) {
     assert!(records_a_clip(run), "{case}: pushes the clip");
 }
 
-/// One side or one axis alone is enough to clip: a child leaving a stack, a
+/// One side or one axis alone is enough to clip: a child leaving a stack
+/// (positioned, or not positioned under an alignment beyond -1..=1), a
 /// constraints transform box, an animated size or an animated inset by one
 /// side only, a fit that crops one axis only, and an indexed stack whose
 /// displayed child overflows while the hidden one does not. A hidden child
@@ -1205,6 +1278,38 @@ pub(super) fn harness_an_overflow_by_one_operand_alone_clips() {
             ),
         );
         assert_clips(&run, STACK, &format!("stack {side:?}"));
+
+        // A child that is not positioned leaves a stack under an alignment
+        // beyond -1..=1, and the stacks test it as they test a positioned one.
+        let run = mount(
+            Host::Alone,
+            tight_box(
+                box_node(
+                    RenderStack::new()
+                        .with_alignment(side.pushing_alignment())
+                        .with_clip_behavior(Clip::HardEdge),
+                )
+                .child(leaf()),
+            ),
+        );
+        assert_clips(&run, STACK, &format!("stack aligned {side:?}"));
+        let run = mount(
+            Host::Alone,
+            tight_box(
+                box_node(
+                    RenderIndexedStack::new()
+                        .with_index(Some(0))
+                        .with_alignment(side.pushing_alignment())
+                        .with_clip_behavior(Clip::HardEdge),
+                )
+                .child(leaf()),
+            ),
+        );
+        assert_clips(
+            &run,
+            INDEXED_STACK,
+            &format!("indexed_stack aligned {side:?}"),
+        );
 
         let run = mount(
             Host::Alone,

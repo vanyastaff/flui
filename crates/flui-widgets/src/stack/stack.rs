@@ -42,7 +42,8 @@ impl<C> Stack<C> {
         }
     }
 
-    /// How a positioned child that reaches outside the stack is painted.
+    /// How a child that reaches outside the stack is painted: a positioned
+    /// one placed past an edge, or one aligned beyond -1..=1.
     /// `Clip::HardEdge` (the default) clips its paint to the stack's box;
     /// `Clip::None` lets it paint outside. Semantics and the input regions are
     /// cut where paint is. A pointer outside the stack never reaches a child
@@ -158,9 +159,9 @@ impl<C> IndexedStack<C> {
 
     /// How the shown child is clipped, as [`Stack::clip_behavior`]:
     /// `Clip::HardEdge` by default, `Clip::None` to let it paint outside. The
-    /// clip applies when the shown child, positioned, lay outside the stack at
-    /// the last layout; a hidden child is neither painted nor published, so
-    /// where it lies does not matter.
+    /// clip applies while the shown child lies outside the stack after the
+    /// last layout; a hidden child is neither painted nor published, so where
+    /// it lies does not matter.
     #[must_use]
     pub fn clip_behavior(mut self, clip_behavior: Clip) -> Self {
         self.clip_behavior = clip_behavior;

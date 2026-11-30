@@ -16262,6 +16262,10 @@ fn family_shown() {
                 shown::harness_an_overflow_box_clips_after_a_layout_that_fails,
             ),
             (
+                "an_indexed_stack_answers_through_a_hidden_child_that_fails",
+                shown::harness_an_indexed_stack_answers_through_a_hidden_child_that_fails,
+            ),
+            (
                 "an_overflow_answer_is_cleared_by_a_layout_that_returns_early",
                 shown::harness_an_overflow_answer_is_cleared_by_a_layout_that_returns_early,
             ),

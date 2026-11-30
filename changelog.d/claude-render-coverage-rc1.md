@@ -10,8 +10,11 @@
   `RenderAnimatedInset` is `true` before the first layout, after a layout that returned an error or
   panicked, after a layout in which a descendant failed and handed the box a stand-in size, and
   after a layout whose size the pipeline refused: the box clips to its size until it lays out again
-  in a pass that succeeds. `RenderIndexedStack` answers for its displayed child only, so a hidden
-  child that overflows no longer makes it clip.
+  in a pass that succeeds. `RenderIndexedStack` answers for its displayed child only, so neither a
+  hidden child that overflows nor one whose layout fails makes it clip.
+- **`flui-objects`**: `RenderStack` and `RenderIndexedStack` clip a non-positioned child that an
+  alignment beyond -1..=1 carries outside them, as they clip a positioned child placed past an
+  edge.
 - **`flui-objects`**: `RenderFittedBox::set_fit` reports a relayout, because whether the box
   crops is decided in layout; `RenderWrap::set_clip_behavior` and
   `RenderAnimatedSize::set_clip_behavior` also report a semantics update.

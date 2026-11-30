@@ -213,8 +213,9 @@ struct StackSizes {
 /// contribute to the stack's size.
 ///
 /// After layout, [`has_visual_overflow`](Self::has_visual_overflow)
-/// reports whether any positioned child fell outside the stack
-/// box. While it does and [`clip_behavior`](Self::clip_behavior) is not
+/// reports whether a child fell outside the stack box: a positioned child
+/// placed past an edge, or an aligned one under an alignment beyond -1..=1.
+/// While it does and [`clip_behavior`](Self::clip_behavior) is not
 /// `Clip::None`, paint clips the children to the box and the box reports the
 /// same clip to the semantics and input-region walks.
 #[derive(Debug, Clone)]
@@ -225,7 +226,7 @@ pub struct RenderStack {
     /// into physical `left`/`right`.
     text_direction: TextDirection,
     clip_behavior: Clip,
-    /// Whether a positioned child lies outside the box, written by
+    /// Whether a child lies outside the box, written by
     /// `perform_layout` alone (`crate::shown`).
     overflow: OverflowClip,
     /// Child count snapshot for hit-testing.
@@ -297,8 +298,8 @@ impl RenderStack {
         self.clip_behavior
     }
 
-    /// Returns whether the last layout produced positioned children
-    /// that fell outside the stack box. `true` before the first layout and
+    /// Returns whether a child of the last layout fell outside the stack
+    /// box. `true` before the first layout and
     /// after a layout that failed, that a descendant degraded or whose size
     /// the walk refused: the box then clips to the size it keeps.
     #[inline]
@@ -457,7 +458,7 @@ impl RenderStack {
     }
 
     /// Lays the children out and returns the stack's size with whether a
-    /// positioned child lies outside it.
+    /// child lies outside it.
     fn lay_out(
         &mut self,
         ctx: &mut BoxLayoutContext<'_, Variable, StackParentData>,
@@ -498,7 +499,7 @@ impl RenderStack {
                 child_sizes[i] = ctx.layout_child(i, spec.child_constraints(size))?;
             }
             let offset = self.child_offset(specs[i], size, child_sizes[i]);
-            if specs[i].is_some() && OverflowClip::leaves(size, offset, child_sizes[i]) {
+            if OverflowClip::leaves(size, offset, child_sizes[i]) {
                 overflows = true;
             }
             ctx.position_child(i, offset);
@@ -781,10 +782,11 @@ impl RenderIndexedStack {
         self.stack.clip_behavior()
     }
 
-    /// Whether the displayed child lay outside the box at the last layout.
-    /// `true` before the first layout and after a layout that failed, that a
-    /// descendant degraded or whose size the walk refused: the box then clips
-    /// to the size it keeps.
+    /// Whether the displayed child lies outside the box after the last
+    /// layout. `true` before the first layout and after a layout that failed,
+    /// in which the displayed child read a stand-in or whose size the walk
+    /// refused: the box then clips to the size it keeps. A hidden child's
+    /// failure does not count.
     #[inline]
     pub fn has_visual_overflow(&self) -> bool {
         self.stack.has_visual_overflow()
@@ -868,13 +870,22 @@ impl RenderIndexedStack {
     }
 
     /// Lays every child out, as a stack does, and returns the size with
-    /// whether the displayed child lies outside it. A hidden child is neither
-    /// painted, hit nor published, so where it lies does not make the box
-    /// clip; with no child displayed nothing does.
+    /// whether the displayed child lies outside it, or `None` when the
+    /// displayed child read a stand-in. A hidden child is neither painted,
+    /// hit nor published, so neither where it lies nor a failure of its own
+    /// layout decides the clip; with no child displayed nothing does.
+    ///
+    /// The walk reports a stand-in for the pass so far, so the displayed
+    /// child is laid out before the others it does not wait on and the report
+    /// is read right after it: a non-positioned child first of all, a
+    /// positioned one once the non-positioned children have sized the stack.
+    /// A stand-in among those moves a positioned child's offset, so it counts
+    /// for that child too. Laying the child out again under the same
+    /// constraints in the sizing pass is served from its cache.
     fn lay_out(
         &mut self,
         ctx: &mut BoxLayoutContext<'_, Variable, StackParentData>,
-    ) -> flui_rendering::RenderResult<(Size, bool)> {
+    ) -> flui_rendering::RenderResult<(Size, Option<bool>)> {
         let incoming = *ctx.constraints();
         let child_count = ctx.child_count();
         self.stack.child_count = child_count;
@@ -882,23 +893,35 @@ impl RenderIndexedStack {
         let displayed_index = self.displayed_index(child_count);
 
         let specs = self.build_specs_from_layout_ctx(ctx);
+        let mut read_stand_in = false;
+        if let Some(index) = displayed_index.filter(|&index| specs[index].is_none()) {
+            ctx.layout_child(index, self.stack.non_positioned_constraints(incoming))?;
+            read_stand_in = ctx.descendant_layout_degraded();
+        }
         let sized = self
             .stack
             .compute_size(incoming, &specs, |i, c| ctx.layout_child(i, c))?;
         let size = sized.size;
         let mut child_sizes = sized.child_sizes;
+        if let Some((index, spec)) =
+            displayed_index.and_then(|index| specs[index].map(|spec| (index, spec)))
+        {
+            child_sizes[index] = ctx.layout_child(index, spec.child_constraints(size))?;
+            read_stand_in = ctx.descendant_layout_degraded();
+        }
 
         let mut overflows = false;
         for i in 0..child_count {
-            if let Some(spec) = specs[i] {
+            if let Some(spec) = specs[i]
+                && displayed_index != Some(i)
+            {
                 child_sizes[i] = ctx.layout_child(i, spec.child_constraints(size))?;
             }
             let offset = self.stack.child_offset(specs[i], size, child_sizes[i]);
             ctx.position_child(i, offset);
 
             if displayed_index == Some(i) {
-                overflows =
-                    specs[i].is_some() && OverflowClip::leaves(size, offset, child_sizes[i]);
+                overflows = OverflowClip::leaves(size, offset, child_sizes[i]);
                 for kind in [TextBaseline::Alphabetic, TextBaseline::Ideographic] {
                     let slot = baseline_kind_index(kind);
                     self.reported_baselines[slot] = ctx
@@ -909,7 +932,7 @@ impl RenderIndexedStack {
             }
         }
 
-        Ok((size, overflows))
+        Ok((size, (!read_stand_in).then_some(overflows)))
     }
 }
 
@@ -940,7 +963,7 @@ impl RenderBox for RenderIndexedStack {
     ) -> flui_rendering::RenderResult<Size> {
         self.stack.overflow.begin();
         let laid_out = self.lay_out(ctx);
-        self.stack.overflow.commit(ctx, laid_out)
+        self.stack.overflow.commit_shown(ctx, laid_out)
     }
 
     fn compute_dry_layout(

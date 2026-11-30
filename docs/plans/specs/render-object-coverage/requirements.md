@@ -239,6 +239,8 @@ Acceptance: one row per object for the semantics and region cut-off
 objects, alone and under a scrollable, with a child partly outside and one wholly outside),
 `harness_an_overflow_box_clips_after_a_layout_that_fails` (a returned error, a panic, and a
 child's panic that leaves a stand-in),
+`harness_an_indexed_stack_answers_through_a_hidden_child_that_fails` (a hidden child that
+panics, then stays poisoned, leaves the shown child unclipped),
 `harness_an_overflow_box_clips_after_a_size_the_walk_refuses`,
 `harness_an_overflow_answer_is_cleared_by_a_layout_that_returns_early` (an overflowing stack
 loses its children; an indexed stack's index becomes none),

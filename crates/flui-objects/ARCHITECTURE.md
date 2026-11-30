@@ -338,8 +338,13 @@ did not compute: zero in the pass where its layout fails, its last committed siz
 in a later pass that skips it as poisoned. The box therefore takes no answer from
 a degraded pass: `commit` reads `descendant_layout_degraded()` and keeps
 `begin`'s answer, so a degraded pass keeps the clip until the box lays out again
-in a pass without a stand-in, as after a layout of its own that failed. A
-descendant that recovers below a relayout boundary does not lay the box out
+in a pass without a stand-in, as after a layout of its own that failed. An
+indexed stack refuses only a stand-in its displayed child read
+(`OverflowClip::commit_shown`): it lays that child out before the children it
+does not wait on and reads the report right after it, so a hidden child that
+stays poisoned does not keep the shown one clipped. A positioned displayed
+child waits on the non-positioned children that size the stack, so a stand-in
+among them counts for it. A descendant that recovers below a relayout boundary does not lay the box out
 again, so the clip can outlast the failure
 ([gaps](../../docs/gaps.md#a-layout-that-recovers-below-a-relayout-boundary-leaves-the-nodes-above-it-degraded)).
 A size the walk refuses once `perform_layout` returns fails the pass as well, and
@@ -353,7 +358,11 @@ so it never passes them; the other half is the walk's rule, kept so that
 `PRECISION_ERROR_TOLERANCE`, since placing a child at the far edge as
 `size - child` and adding the child back can round one ulp past the box. The answer of a box that
 places its child by offset is the child's rectangle against the box
-(`OverflowClip::leaves`): `RenderAnimatedSize` answers from where its aligned
+(`OverflowClip::leaves`), for every child it shows: the stacks test an aligned
+child as they test a positioned one, since an alignment beyond -1..=1 carries it
+outside. The fitted box does not place its child by offset: it answers whether
+its fit crops the child, and its alignment, a paint property, can still carry
+the fitted child outside the box unclipped. `RenderAnimatedSize` answers from where its aligned
 child lies, not from the size it animates toward, which a refused resize leaves
 behind the child, and its tight fast path aligns the child too, so no offset
 kept from an earlier, larger child draws it outside the box.
@@ -373,6 +382,7 @@ and `harness_<object>_cuts_semantics_and_regions_at_its_overflow_clip` rows,
 `harness_overflow_clip_publishes_what_a_clip_rect_publishes`,
 `harness_an_overflow_box_clips_after_a_layout_that_fails` (a returned error, a
 panic in the box's layout, and a child's panic that leaves a stand-in),
+`harness_an_indexed_stack_answers_through_a_hidden_child_that_fails`,
 `harness_an_overflow_box_clips_after_a_size_the_walk_refuses`,
 `harness_an_overflow_box_clips_before_its_first_layout`,
 `harness_an_overflow_answer_is_cleared_by_a_layout_that_returns_early`,
