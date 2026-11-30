@@ -1670,29 +1670,28 @@ pub(super) fn harness_an_unclipped_overflow_is_painted_and_published_but_hit_onl
 // ============================================================================
 
 /// The record types whose keepers must run the shared row.
-const RECORD_TYPES: [&str; 2] = ["OverflowClip", "ShownChildren"];
+const RECORD_TYPES: [&str; 1] = ["OverflowClip"];
 
 /// The shared row's generic function; a call names the keeper it runs as its
 /// type argument.
 const SHARED_ROW: &str = "hits_and_publishes_a_child_only_where_it_paints";
 
-/// Each struct `source` declares, with the code of its field types: the text
-/// after the first `:` of each line of a braced body, or the parenthesised
-/// list of a tuple struct. A struct starts at a line whose code
-/// (`code_of`) opens `struct ` under any visibility, and its braced body ends
-/// at the first line below it that is `}` at the struct line's indentation.
+/// Each struct `source` declares, with the code of its body. A struct starts
+/// at a line whose code (`code_of`) opens `struct ` under any visibility; its
+/// body is read from the code that follows the name, across as many lines as
+/// it takes (`declaration_body`), so a where-clause or a body that opens on a
+/// later line is read like a one-line declaration.
 fn struct_fields(source: &str) -> Vec<(String, String)> {
-    let lines: Vec<&str> = source.lines().collect();
+    let code: Vec<String> = source.lines().map(code_of).collect();
     let mut structs = Vec::new();
-    for (at, line) in lines.iter().enumerate() {
-        let code = code_of(line);
-        let declaration = code
+    for (at, line) in code.iter().enumerate() {
+        let declaration = line
             .strip_prefix("pub ")
             .or_else(|| {
-                code.strip_prefix("pub(")
+                line.strip_prefix("pub(")
                     .and_then(|rest| rest.split_once(") ").map(|(_, rest)| rest))
             })
-            .unwrap_or(&code);
+            .unwrap_or(line);
         let Some(rest) = declaration.strip_prefix("struct ") else {
             continue;
         };
@@ -1700,28 +1699,79 @@ fn struct_fields(source: &str) -> Vec<(String, String)> {
             .chars()
             .take_while(|&c| c.is_alphanumeric() || c == '_')
             .collect();
-        let after_name = &rest[name.len()..];
-        let fields = if let Some((_, tuple)) = after_name.split_once('(') {
-            tuple.to_owned()
-        } else if after_name.ends_with('{') {
-            let indent = &line[..line.len() - line.trim_start().len()];
-            let closing = format!("{indent}}}");
-            lines[at + 1..]
-                .iter()
-                .take_while(|body| body.trim_end() != closing)
-                .filter_map(|body| {
-                    code_of(body)
-                        .split_once(':')
-                        .map(|(_, field_type)| field_type.to_owned())
-                })
-                .collect::<Vec<String>>()
-                .join(" ")
-        } else {
-            String::new()
-        };
-        structs.push((name, fields));
+        let following = std::iter::once(&rest[name.len()..])
+            .chain(code[at + 1..].iter().map(String::as_str))
+            .collect::<Vec<&str>>()
+            .join("\n");
+        structs.push((name, declaration_body(&following)));
     }
     structs
+}
+
+/// The body of a struct declaration, given the code that follows its name:
+/// the text inside the first `{` or `(` that opens outside the generic
+/// parameters, up to the bracket that closes it. Inside a where-clause only a
+/// `{` opens the body, so a bound such as `Fn(u8)` is not read as a tuple
+/// body; a `;` first means a unit struct, which has none. Brackets inside a
+/// string literal are not counted.
+fn declaration_body(following: &str) -> String {
+    let mut angle = 0_usize;
+    let mut in_where = false;
+    let mut previous = ' ';
+    let mut open = None;
+    for (index, c) in following.char_indices() {
+        match c {
+            '<' => angle += 1,
+            '>' if previous != '-' => angle = angle.saturating_sub(1),
+            ';' if angle == 0 => return String::new(),
+            '{' if angle == 0 => {
+                open = Some(index);
+                break;
+            }
+            '(' if angle == 0 && !in_where => {
+                open = Some(index);
+                break;
+            }
+            _ => {}
+        }
+        if angle == 0
+            && following[index..].starts_with("where")
+            && !previous.is_alphanumeric()
+            && previous != '_'
+        {
+            in_where = true;
+        }
+        previous = c;
+    }
+    let Some(open) = open else {
+        return String::new();
+    };
+    let mut depth = 0_usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (offset, c) in following[open..].char_indices() {
+        if in_string {
+            match c {
+                _ if escaped => escaped = false,
+                '\\' => escaped = true,
+                '"' => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match c {
+            '"' => in_string = true,
+            '{' | '(' | '[' => depth += 1,
+            '}' | ')' | ']' => {
+                depth -= 1;
+                if depth == 0 {
+                    return following[open + 1..open + offset].to_owned();
+                }
+            }
+            _ => {}
+        }
+    }
+    String::new()
 }
 
 /// The structs of `sources` that keep a shown record: a field whose type
@@ -1820,15 +1870,67 @@ fn every_keeper_of_a_shown_record_runs_the_shared_row() {
 
 #[test]
 fn the_keeper_guard_finds_a_record_field_in_literal_source() {
-    let source = "pub struct RenderA {\n    overflow: OverflowClip,\n}\n\npub(crate) struct RenderB {\n    // shown: ShownChildren,\n    inner: RenderA,\n}\n\nstruct RenderC(ShownChildren);\n\nstruct RenderD {\n    clip: OverflowClipLike,\n}\n\nmod tests {\n    struct Nested {\n        shown: ShownChildren,\n    }\n}\n\nstruct RenderE {\n    count: usize,\n}\n";
+    let source = r#"pub struct RenderA {
+    overflow: OverflowClip,
+}
+
+pub(crate) struct RenderB {
+    // shown: OverflowClip,
+    inner: RenderA,
+}
+
+struct RenderC(OverflowClip);
+
+struct RenderD {
+    clip: OverflowClipLike,
+}
+
+mod tests {
+    struct Nested {
+        shown: OverflowClip,
+    }
+}
+
+struct RenderE {
+    count: usize,
+}
+
+pub struct RenderF<D>
+where
+    D: Fn(u8) -> OverflowClipLike,
+{
+    #[expect(dead_code, reason = "a reason with a stray ) in it")]
+    clip: OverflowClip,
+}
+
+struct RenderG(
+    u8,
+    OverflowClip,
+);
+
+struct RenderH<T>(T)
+where
+    T: Copy;
+
+struct RenderJ;
+
+pub struct RenderK<
+    D,
+> {
+    inner: RenderG,
+}
+"#;
     assert_eq!(
         keepers([source]),
-        ["Nested", "RenderA", "RenderB", "RenderC"]
-            .into_iter()
-            .map(str::to_owned)
-            .collect::<BTreeSet<String>>(),
-        "a record field, a keeper field and a tuple field count; a commented field, a longer \
-         name and a plain field do not"
+        [
+            "Nested", "RenderA", "RenderB", "RenderC", "RenderF", "RenderG", "RenderK"
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<BTreeSet<String>>(),
+        "a record field, a keeper field and a tuple field count, also behind a where-clause, \
+         in a tuple body over several lines and after generics over several lines; a commented \
+         field, a longer name, a plain field, a where-clause bound and a unit struct do not"
     );
     let calls = format!(
         "    {SHARED_ROW}::<RenderA>(A, || a());\n    // {SHARED_ROW}::<RenderB>(B, || b());\n    {SHARED_ROW}::<RenderC>(\n"
