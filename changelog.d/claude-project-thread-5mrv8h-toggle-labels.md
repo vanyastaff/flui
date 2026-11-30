@@ -6,3 +6,9 @@
   (a `Semantics` that is no container) take the label of a `Semantics` around them; and a
   `MergeSemantics` that names one drops its `identifier`, which names only the node the control
   forms (ADR-0240).
+- A chip's delete button can be named: `Chip::delete_button_label` and
+  `FilterChip::delete_button_label` name its node, as Flutter 3.50.1's
+  `deleteButtonTooltipMessage` names the delete button's `Semantics(button: true, label: …)`.
+  Without it every chip with `on_deleted` had an unnamed button no reader could announce;
+  without the label it still has, since no localization supplies Flutter's fallback
+  (`MaterialLocalizations.deleteButtonTooltip`).
