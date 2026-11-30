@@ -26,10 +26,6 @@ mod app_bar;
 
 #[path = "card.rs"]
 mod card;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "carousel_view.rs"]
 mod carousel_view;
 
