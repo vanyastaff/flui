@@ -907,13 +907,13 @@ impl SemanticsConfiguration {
     ///
     /// It is never announced, and it is not semantic payload: setting it
     /// marks nothing annotated and makes no boundary, so adding one never
-    /// changes the tree's shape or what a screen reader says. It names only
-    /// the node this configuration forms itself, as a boundary or as an
-    /// explicit child. A configuration that forms none (absorbed into an
-    /// ancestor, merged by `MergeSemantics`, or contributing nothing) publishes
-    /// no identifier: [`absorb`](Self::absorb) never carries one upward, so a
-    /// merged parent keeps its own. Name a node by setting the identifier where
-    /// its boundary is declared. A node with no role, label or text, or with
+    /// changes the tree's shape or what a screen reader says. It names the
+    /// node this configuration forms or joins: [`absorb`](Self::absorb)
+    /// carries it into the node that takes this configuration, first wins, so
+    /// a control absorbed into the `Semantics` above it, or merged by
+    /// `MergeSemantics`, names that node unless the node names itself
+    /// (ADR-0407). A configuration that contributes nothing else is absorbed
+    /// by nobody, and its identifier names no node. A node with no role, label or text, or with
     /// the `Generic` or `Presentation` role, is lifted into its parent by the
     /// agent and the AccessKit adapters, its identifier with it, and a wire
     /// read reports that identifier as unpublished.
@@ -1667,7 +1667,7 @@ impl SemanticsConfiguration {
             label: _,
             value,
             hint: _,
-            // Never crosses into another node, so two never compete.
+            // First wins on absorb, so two never compete.
             identifier: _,
             text_direction: _,
             text,
@@ -1857,9 +1857,9 @@ impl SemanticsConfiguration {
             label,
             value,
             hint,
-            // Never carried upward (ADR-0240): the identifier names only the
-            // node its own configuration forms, and a merged parent keeps its own.
-            identifier: _,
+            // First wins below (ADR-0407): the node a control joins carries
+            // the control's identifier unless it names itself.
+            identifier,
             text_direction,
             text,
             heading_level,
@@ -1896,6 +1896,7 @@ impl SemanticsConfiguration {
             mine.live = *live;
             mine.live_atomic = *live_atomic;
         }
+        keep(&mut mine.identifier, identifier.as_ref());
         keep(&mut mine.value, value.as_ref());
         keep(&mut mine.text_direction, text_direction.as_ref());
         keep(&mut mine.text, text.as_ref());

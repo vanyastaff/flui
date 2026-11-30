@@ -79,7 +79,7 @@ fn lifecycle_matrix() {
 fn semantics_assembly_matrix() {
     let cases: &[(&str, fn())] = &[
         ("semantics_assembly::a_semantics_clip_drops_a_child_that_falls_entirely_outside_it", crate::semantics_assembly::a_semantics_clip_drops_a_child_that_falls_entirely_outside_it),
-        ("semantics_assembly::an_identifier_names_only_the_node_its_configuration_forms", crate::semantics_assembly::an_identifier_names_only_the_node_its_configuration_forms),
+        ("semantics_assembly::an_identifier_names_the_node_its_configuration_forms_or_joins", crate::semantics_assembly::an_identifier_names_the_node_its_configuration_forms_or_joins),
         ("semantics_assembly::a_table_shape_the_role_drops_bounds_no_cell", crate::semantics_assembly::a_table_shape_the_role_drops_bounds_no_cell),
         ("semantics_assembly::nonfinite_reading_order_is_refused_before_publication", crate::semantics_assembly::nonfinite_reading_order_is_refused_before_publication),
         ("semantics_assembly::re_assembling_marked_subtrees_refuses_like_the_whole_tree", crate::semantics_assembly::re_assembling_marked_subtrees_refuses_like_the_whole_tree),

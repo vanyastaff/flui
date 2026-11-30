@@ -758,11 +758,12 @@ fn identified(identifier: &str, label: Option<&str>) -> SemanticsConfiguration {
     }
     config
 }
-/// An identifier names only the node its own configuration forms
-/// (ADR-0240): a boundary keeps it, a contributor absorbed into its
-/// ancestor and a boundary under a merge lose it, and an identifier alone
-/// forms no node.
-pub(crate) fn an_identifier_names_only_the_node_its_configuration_forms() {
+/// An identifier names the node its configuration forms or joins
+/// (ADR-0407): a boundary keeps its own, a contributor absorbed into its
+/// ancestor names that ancestor when it has none, a merged parent keeps its
+/// own over its merged child's, and an identifier alone forms and joins no
+/// node.
+pub(crate) fn an_identifier_names_the_node_its_configuration_forms_or_joins() {
     // The walk root's own children always form nodes, so the cases sit under
     // a plain boundary, where contributors are absorbed.
     let run = RenderTester::mount(
@@ -776,12 +777,13 @@ pub(crate) fn an_identifier_names_only_the_node_its_configuration_forms() {
                     })
                     .label("save"),
                 )
+                // Before the note, so a bare identifier that joined would win.
                 .child(box_node(SemanticsLeaf {
-                    configuration: Some(identified("note-id", Some("Note"))),
+                    configuration: Some(identified("bare-id", None)),
                     ..SemanticsLeaf::new(20.0)
                 }))
                 .child(box_node(SemanticsLeaf {
-                    configuration: Some(identified("bare-id", None)),
+                    configuration: Some(identified("note-id", Some("Note"))),
                     ..SemanticsLeaf::new(20.0)
                 }))
                 .child(
@@ -822,13 +824,14 @@ pub(crate) fn an_identifier_names_only_the_node_its_configuration_forms() {
     assert_eq!(node_of(save).config().identifier(), Some("save-id"));
     assert_eq!(
         node_of(group).config().identifier(),
-        None,
-        "an absorbed contributor's identifier does not cross into its ancestor"
+        Some("note-id"),
+        "an absorbed contributor names the ancestor that has no identifier; \
+         the bare identifier beside it is absorbed by nobody"
     );
     assert_eq!(
         node_of(group).label(),
         Some("Note"),
-        "the absorbed label arrives without its identifier"
+        "the absorbed label arrives without its identifier as text"
     );
     assert_eq!(
         node_of(card).config().identifier(),

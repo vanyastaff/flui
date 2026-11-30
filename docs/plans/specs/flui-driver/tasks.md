@@ -201,16 +201,16 @@ graph LR
     with the locator work (FD3) or the OS lanes.
   - Tests:
     - `flui-semantics`'s `semantics_it`:
-      `identifier::the_identifier_is_exported_unannounced_unmerged_and_no_boundary`, a table of
-      export (`author_id`, wire `identifier`), not announced (adapter and wire), not merged
-      (label without identifier, merged parent keeps its own) and no boundary; the `identifier`
+      `identifier::the_identifier_is_exported_unannounced_no_boundary_and_joins_first_wins`, a table of
+      export (`author_id`, wire `identifier`), not announced (adapter and wire), absorbed first
+      wins (a parent with none takes it, a parent keeps its own) and no boundary; the `identifier`
       row of `every_published_attribute_reads_through_the_consumer`;
       `identifier::siblings_sharing_an_identifier_are_reported_and_published_as_written` and
       `identifier::debug_builds_queue_a_published_clash_once_per_shape`;
     - `flui-protocol`: `diagnostics_are_tagged_and_an_unknown_kind_still_reads`, and the `0.6`
       schema golden;
     - `flui-rendering`'s `semantics_assembly_matrix`:
-      `an_identifier_names_only_the_node_its_configuration_forms`, through assembly;
+      `an_identifier_names_the_node_its_configuration_forms_or_joins`, through assembly;
     - `flui-widgets`' `semantics_translation_and_routing`:
       `controls_publish_their_identifier_on_the_node_they_form`, whose `Slider` row also requires
       the identified node to be the focusable one with the numeric actions;

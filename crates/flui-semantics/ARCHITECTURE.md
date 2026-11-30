@@ -851,17 +851,20 @@ cross-thread handoff is the AccessKit `TreeUpdate`. `SemanticsAttributes` is the
 consumers read and write a node through `SemanticsConfiguration`'s accessors. A selection-only annotation still reaches the
 platform (`a_selection_only_annotation_reaches_the_platform`).
 
-### The identifier names only the node its own configuration forms
+### The identifier names the node its configuration forms or joins
 
 **Rule.** [ADR-0240](../../docs/adr/ADR-0240-semantics-identifier.md)'s identifier is published as
 AccessKit `author_id` and as the wire `Node.identifier`, and never as text. Setting it neither marks
-the configuration annotated nor makes it a boundary, and `absorb` never takes it: a configuration
-with only an identifier contributes nothing, and one absorbed into an ancestor or a
-`MergeSemantics` loses it while the receiver keeps its own. A widget names its node where the node
-is formed: a container `Semantics`, `MergeSemantics::identifier`, or a control whose own
-configuration is the outermost of its parts. A node AccessKit's filter lifts into its parent (no
-role, label or text, or the `Generic` or `Presentation` role) takes its identifier with it, so no
-agent or OS automation locator selects it (the web mirror still writes `data-flui-id`).
+the configuration annotated nor makes it a boundary, so a configuration with only an identifier
+contributes nothing and names no node. `absorb` carries it, first wins
+([ADR-0407](../../docs/adr/ADR-0407-a-control-joins-the-semantics-annotation-above-it.md)): a
+configuration absorbed into an ancestor or a `MergeSemantics` names that node when the node has no
+identifier of its own, and the receiver keeps its own when it has one. So a control that joins the
+`Semantics` above it keeps its identifier on the node it joined, as Flutter's
+`SemanticsConfiguration.absorb` does (flutter/flutter@3.50.1
+`packages/flutter/lib/src/semantics/semantics.dart:6954`). A node AccessKit's filter lifts into its
+parent (no role, label or text, or the `Generic` or `Presentation` role) takes its identifier with
+it, so no agent or OS automation locator selects it (the web mirror still writes `data-flui-id`).
 `read_wire` lists a `TreeDiagnostic::UnpublishedIdentifier` for each identifier and node it is
 lifted into, at most 4 nodes per identifier (a row template names its first rows) and 256 in all,
 and the deprecated `flui_testing::tester::TestError::UnpublishedIdentifier` (the scenario
@@ -872,10 +875,11 @@ a failure, so `to_be_gone` still passes on a lifted identifier. Past the cap a
 lookup falls back to `NotFound`.
 
 **Why.** An identifier that annotated or split nodes would change the tree, and so what a screen
-reader says, by adding a test id; one carried upward would name a node with another node's id, and
-a merged parent would collect its children's.
+reader says, by adding a test id. One dropped on absorb would lose a control's id whenever the
+control joins the annotation that names it; first wins keeps a node that names itself from taking
+a descendant's id, and keeps a merged parent to one id.
 
-**Test.** `the_identifier_is_exported_unannounced_unmerged_and_no_boundary` in
+**Test.** `the_identifier_is_exported_unannounced_no_boundary_and_joins_first_wins` in
 `tests/identifier.rs`, `an_identifier_on_a_node_that_publishes_nothing_else_is_reported` and
 `unpublished_identifiers_are_reported_once_per_parent_and_bounded`,
 `an_identifier_lifted_under_many_parents_leaves_room_for_the_rest` there; the `identifier` row of
