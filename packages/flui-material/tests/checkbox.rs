@@ -93,11 +93,9 @@ pub fn indeterminate_tristate_exports_mixed_semantics() {
 /// and the click it acts on, which reaches the handler. `Switch`, `Radio` and the chips
 /// describe themselves on their well as `Checkbox` does, so they are rows here too.
 ///
-/// Every row names its control, since the end's audit refuses a control without a name: a
-/// switch, a radio and an unlabelled checkbox carry no label of their own, so their rows name
-/// them as an application does, with a `Semantics` label merged into the control's node, and
-/// read that label as the node's name. That a bare control invents no label of its own is not
-/// read here. A disabled toggle's lack of a click is not on the wire either: a toggle lists its
+/// Every row names its control by its own label (a chip by its text), since the end's audit
+/// refuses a control without a name, so whether a bare control invents a label of its own is
+/// not read here. A disabled toggle's lack of a click is not on the wire: a toggle lists its
 /// `toggle` action from its checked state whatever its click, as UI Automation's Toggle
 /// pattern does, so a disabled toggle's row reads `disabled` and no focus, and a disabled
 /// chip's row also reads that it offers no `invoke`. A radio reports its state as
@@ -107,7 +105,7 @@ pub fn toggles_and_chips_are_one_node_with_their_state() {
     use flui_protocol::act::ActParams;
     use flui_protocol::client::Connection as _;
     use flui_protocol::method::SemanticsAct;
-    use flui_protocol::tree::{Node, outline};
+    use flui_protocol::tree::outline;
     use flui_sdk::view::prelude::*;
     use flui_sdk::widgets::Text;
 
@@ -141,10 +139,10 @@ pub fn toggles_and_chips_are_one_node_with_their_state() {
             click: ActionName::Toggle,
             clicks: 1,
             view: |calls| {
-                common::named(
-                    "Remember",
-                    Checkbox::new(false).on_changed(move |_ctx, _value| count(&calls)),
-                )
+                Checkbox::new(false)
+                    .semantic_label("Remember")
+                    .on_changed(move |_ctx, _value| count(&calls))
+                    .boxed()
             },
         },
         Row {
@@ -184,10 +182,10 @@ pub fn toggles_and_chips_are_one_node_with_their_state() {
             click: ActionName::Toggle,
             clicks: 1,
             view: |calls| {
-                common::named(
-                    "Wi-Fi",
-                    Switch::new(true).on_changed(move |_ctx, _value| count(&calls)),
-                )
+                Switch::new(true)
+                    .semantic_label("Wi-Fi")
+                    .on_changed(move |_ctx, _value| count(&calls))
+                    .boxed()
             },
         },
         Row {
@@ -199,7 +197,7 @@ pub fn toggles_and_chips_are_one_node_with_their_state() {
             label: "Wi-Fi",
             click: ActionName::Toggle,
             clicks: 1,
-            view: |_calls| common::named("Wi-Fi", Switch::new(false)),
+            view: |_calls| Switch::new(false).semantic_label("Wi-Fi").boxed(),
         },
         Row {
             name: "radio selected",
@@ -213,10 +211,10 @@ pub fn toggles_and_chips_are_one_node_with_their_state() {
             // (`onChanged`, not invoked when already selected and not `toggleable`).
             clicks: 0,
             view: |calls| {
-                common::named(
-                    "Option A",
-                    Radio::new("a", Some("a")).on_changed(move |_ctx, _value| count(&calls)),
-                )
+                Radio::new("a", Some("a"))
+                    .semantic_label("Option A")
+                    .on_changed(move |_ctx, _value| count(&calls))
+                    .boxed()
             },
         },
         Row {
@@ -228,7 +226,11 @@ pub fn toggles_and_chips_are_one_node_with_their_state() {
             label: "Option A",
             click: ActionName::Select,
             clicks: 1,
-            view: |_calls| common::named("Option A", Radio::new("a", Some("b"))),
+            view: |_calls| {
+                Radio::new("a", Some("b"))
+                    .semantic_label("Option A")
+                    .boxed()
+            },
         },
         Row {
             name: "chip",
@@ -290,16 +292,6 @@ pub fn toggles_and_chips_are_one_node_with_their_state() {
         },
     ];
 
-    /// Every node below the window's root, in tree order.
-    fn below_window(nodes: &[Node], out: &mut Vec<Node>) {
-        for node in nodes {
-            if node.role != Role::Window {
-                out.push(node.clone());
-            }
-            below_window(&node.children, out);
-        }
-    }
-
     let mut failed = Vec::new();
     for row in rows {
         let calls: Calls = Rc::new(Cell::new(0));
@@ -308,8 +300,8 @@ pub fn toggles_and_chips_are_one_node_with_their_state() {
             TestWindow::new(WindowSpec::new(200, 56)),
         );
         let tree = t.snapshot();
-        let mut nodes = Vec::new();
-        below_window(&tree.roots, &mut nodes);
+
+        let nodes = common::nodes_below_window(&tree);
         let [node] = nodes.as_slice() else {
             failed.push(format!(
                 "{}: {} nodes\n{}",

@@ -3,8 +3,8 @@
 //! role and toggle state, and the toggle motion.
 //!
 //! Complements `switch.rs`'s own unit tests (M3 default token-table probes,
-//! thumb-radius selection, painter `should_repaint`). `Switch` carries no label of its own, so
-//! each switch here is named as an application names one ([`common::named`]).
+//! thumb-radius selection, painter `should_repaint`). Each switch here is named by its
+//! `semantic_label`, since the end of a test audits the window and refuses an unnamed control.
 //!
 //! The toggle motion is read from the frame's draw list at virtual times, on the window's own
 //! frame clock: the thumb circle's centre and radius and the track fill.
@@ -14,8 +14,6 @@
 //! precedence, `active_thumb_color`'s `!Disabled && Selected` gate and the
 //! `colorScheme.surface` alpha blend (computed by
 //! `resolve_switch_thumb_color`, outside `build`). No test asserts them.
-
-use crate::common;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -40,7 +38,7 @@ fn switch_window() -> TestWindow {
 /// Every `Switch` needs a [`Theme`] ancestor (`Theme::of` panics without
 /// one) — mirrors `tests/checkbox.rs`'s own `themed` helper — and a name.
 fn themed(switch: Switch) -> Theme {
-    Theme::new(ThemeData::light(), common::named("Wi-Fi", switch))
+    Theme::new(ThemeData::light(), switch.semantic_label("Wi-Fi"))
 }
 
 pub fn tap_fires_on_changed_with_the_flipped_value() {

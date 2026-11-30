@@ -1,12 +1,5 @@
-//! `ElevatedButton` widget-level integration coverage — mounts a real button
-//! through the full render pipeline (`tests/common/mod.rs`, matching
-//! `tests/ink_well.rs`/`tests/material.rs`'s established pattern) and drives
-//! real pointer dispatch. Hit-testing runs inside `enter_owner_scope` (see
-//! `common::LaidOut::route_event`'s doc comment) since `Material`'s clip
-//! resolves through the owner-lane path-clipper registry — mounting without
-//! it would silently degrade to the whole-box fallback clip instead of
-//! erroring, which is exactly the trap that module's doc comment warns
-//! about.
+//! `ElevatedButton` mounted in a window: the widget-level style over the theme's, the button
+//! node a screen reader reads, and the identifier every Material control publishes.
 //!
 //! `ElevatedButton` stands in for the whole `ButtonStyleButtonCore`
 //! composition here; `FilledButton`/`OutlinedButton`/`TextButton` share the
@@ -16,17 +9,26 @@
 
 use crate::common;
 
-use common::{lay_out, rgba, tight};
 use flui_material::{ButtonStyle, ElevatedButton, ElevatedButtonThemeData, Theme, ThemeData};
+use flui_objects::RenderPhysicalShape;
+use flui_protocol::tree::outline;
+use flui_protocol::wire::{ActionName, Role};
+use flui_sdk::painting::styling::Color;
 use flui_sdk::widgets::{Text, WidgetStateProperty};
-use flui_testing::a11y::{Action, Role};
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
+
+/// The window a button fills: 120 by 48.
+fn button_window() -> TestWindow {
+    TestWindow::new(WindowSpec::new(120, 48))
+}
 
 /// The highest tier still wins over a configured theme: an explicit
 /// `.style(..)` override on the widget itself must resolve over the theme's
-/// `elevated_button_theme` (`widget_style ?? theme_style ?? default`).
+/// `elevated_button_theme` (`widget_style ?? theme_style ?? default`), read as the colour of the
+/// Material surface the button composes.
 pub fn widget_level_style_wins_over_the_elevated_button_theme() {
-    let themed_background = flui_sdk::painting::styling::Color::rgb(1, 1, 1);
-    let widget_background = flui_sdk::painting::styling::Color::rgb(9, 9, 9);
+    let themed_background = Color::rgb(1, 1, 1);
+    let widget_background = Color::rgb(9, 9, 9);
     let mut theme = ThemeData::light();
     theme.elevated_button_theme = Some(ElevatedButtonThemeData {
         style: Some(ButtonStyle {
@@ -35,7 +37,7 @@ pub fn widget_level_style_wins_over_the_elevated_button_theme() {
         }),
     });
 
-    let laid = lay_out(
+    let mut t = Tester::mount_in(
         Theme::new(
             theme,
             ElevatedButton::new(Text::new("Save"))
@@ -45,18 +47,18 @@ pub fn widget_level_style_wins_over_the_elevated_button_theme() {
                     ..Default::default()
                 }),
         ),
-        tight(120.0, 48.0),
+        button_window(),
     );
 
-    let material = laid
-        .try_find_by_render_type("RenderPhysicalShape")
-        .expect("ElevatedButton must compose a Material surface");
+    let color = t
+        .frame()
+        .read::<RenderPhysicalShape, Color>(&find::root(), RenderPhysicalShape::color)
+        .expect("ElevatedButton must compose one Material surface");
     assert_eq!(
-        laid.render_node(material)
-            .get::<flui_sdk::foundation::inspect::Rgba>("color"),
-        Ok(rgba(widget_background)),
+        color, widget_background,
         "an explicit widget-level style must win over a configured elevated_button_theme",
     );
+    t.finish();
 }
 
 // ===========================================================================
@@ -76,35 +78,28 @@ pub fn widget_level_style_wins_over_the_elevated_button_theme() {
 /// into the button node `ButtonStyleButtonCore` describes on its well,
 /// rather than forming a second, separate node.
 pub fn elevated_button_with_text_child_announces_one_labelled_button_node() {
-    let mut laid = lay_out(
+    let mut t = Tester::mount_in(
         Theme::new(
             ThemeData::light(),
             ElevatedButton::new(Text::new("Increment")).on_pressed(|_ctx| {}),
         ),
-        tight(120.0, 48.0),
+        button_window(),
     );
-    laid.enable_semantics();
-    laid.pump();
+    let node = t.read(&find::text("Increment"));
+    let tree = t.snapshot();
+    let shown = outline(&tree.roots);
 
-    let tree = laid
-        .a11y_tree()
-        .expect("semantics enabled before the frame");
-    let node = tree
-        .find_by_label("Increment")
-        .unwrap_or_else(|error| panic!("expected one node labelled \"Increment\": {error}"));
-
-    assert_eq!(node.role(), Role::Button, "Tree was:\n{}", tree.describe());
+    assert_eq!(node.role, Role::Button, "Tree was:\n{shown}");
     assert!(
-        !node.is_disabled(),
-        "an ElevatedButton with on_pressed set must announce enabled. Tree was:\n{}",
-        tree.describe()
+        !node.disabled,
+        "an ElevatedButton with on_pressed set must announce enabled. Tree was:\n{shown}",
     );
     assert!(
-        node.child_ids().is_empty(),
+        common::children_of(&tree, node.id).is_some_and(<[_]>::is_empty),
         "the child paragraph's label must merge into the button's own node, not form a \
-         separate child node. Tree was:\n{}",
-        tree.describe()
+         separate child node. Tree was:\n{shown}",
     );
+    t.finish();
 }
 
 /// The button is one node whatever its state: enabled, it offers the click
@@ -117,48 +112,51 @@ pub fn style_button_is_one_button_node_enabled_or_disabled() {
         if enabled {
             button = button.on_pressed(|_ctx| {});
         }
-        let mut laid = lay_out(Theme::new(ThemeData::light(), button), tight(120.0, 48.0));
-        laid.enable_semantics();
-        laid.pump();
-        let tree = laid
-            .a11y_tree()
-            .expect("semantics enabled before the frame");
-        let node = tree
-            .find_by_label("Save")
-            .unwrap_or_else(|error| panic!("{name}: no node labelled \"Save\": {error}"));
-        let shown = tree.describe();
-        assert_eq!(node.role(), Role::Button, "{name}:\n{shown}");
-        assert_eq!(node.is_disabled(), !enabled, "{name}:\n{shown}");
+        let mut t = Tester::mount_in(Theme::new(ThemeData::light(), button), button_window());
+        let save = find::text("Save");
+        let node = t.read(&save);
+        let tree = t.snapshot();
+        let shown = outline(&tree.roots);
+        assert_eq!(node.role, Role::Button, "{name}:\n{shown}");
+        assert_eq!(node.disabled, !enabled, "{name}:\n{shown}");
         assert_eq!(
-            node.supports_action(Action::Click),
+            node.actions.contains(&ActionName::Invoke),
             enabled,
             "{name}:\n{shown}"
         );
         if enabled {
-            assert!(node.supports_action(Action::Focus), "{name}:\n{shown}");
+            assert!(
+                node.actions.contains(&ActionName::Focus),
+                "{name}:\n{shown}"
+            );
         }
-        assert!(node.child_ids().is_empty(), "{name}:\n{shown}");
-        let bounds = node
-            .bounds()
-            .unwrap_or_else(|| panic!("{name}: no bounds:\n{shown}"));
+        assert!(
+            common::children_of(&tree, node.id).is_some_and(<[_]>::is_empty),
+            "{name}:\n{shown}"
+        );
+        let bounds = t.rect(&save);
         assert_eq!(
-            (bounds.width(), bounds.height()),
+            (bounds.width, bounds.height),
             (120.0, 48.0),
             "{name}:\n{shown}"
         );
+        t.finish();
     }
 }
 
 /// Every Material control that builds its own semantics publishes the
-/// identifier its author gave it (ADR-0240) as the `author_id` of the node it
-/// forms, under the role it announces, and never in what it announces.
+/// identifier its author gave it (ADR-0240) as the identifier of the node it
+/// forms, under the role it announces, and never in what it announces. A control without a
+/// label of its own is named as an application names it (the icon button by its icon's label),
+/// since the end's audit refuses an
+/// unnamed control.
 pub fn material_controls_publish_their_identifier() {
     use flui_material::{
-        Checkbox, Chip, FilledButton, FilterChip, IconButton, OutlinedButton, Radio, Switch,
-        TextButton, TextField,
+        Checkbox, Chip, FilledButton, FilterChip, IconButton, InputDecoration, OutlinedButton,
+        Radio, Switch, TextButton, TextField,
     };
     use flui_sdk::view::prelude::*;
-    use flui_sdk::widgets::{SizedBox, TextEditingController};
+    use flui_sdk::widgets::{Icon, TextEditingController};
 
     /// An identifier, the role its node announces, and the control.
     type Row = (&'static str, Role, fn() -> BoxedView);
@@ -188,7 +186,7 @@ pub fn material_controls_publish_their_identifier() {
                 .boxed()
         }),
         ("icon", Role::Button, || {
-            IconButton::new(SizedBox::new(24.0, 24.0))
+            IconButton::new(Icon::none().size(24.0).semantic_label("Open"))
                 .on_pressed(|_ctx| {})
                 .identifier("icon")
                 .boxed()
@@ -196,17 +194,20 @@ pub fn material_controls_publish_their_identifier() {
         ("checkbox", Role::CheckBox, || {
             Checkbox::new(false)
                 .on_changed(|_ctx, _value| {})
+                .semantic_label("Accept")
                 .identifier("checkbox")
                 .boxed()
         }),
         ("switch", Role::Switch, || {
             Switch::new(false)
+                .semantic_label("Wi-Fi")
                 .on_changed(|_ctx, _value| {})
                 .identifier("switch")
                 .boxed()
         }),
         ("radio", Role::RadioButton, || {
             Radio::new("spring", Some("spring"))
+                .semantic_label("Season")
                 .on_changed(|_ctx, _value| {})
                 .identifier("radio")
                 .boxed()
@@ -225,6 +226,10 @@ pub fn material_controls_publish_their_identifier() {
         }),
         ("field", Role::TextInput, || {
             TextField::new(TextEditingController::new())
+                .decoration(InputDecoration {
+                    label_text: Some("Name".to_owned()),
+                    ..InputDecoration::default()
+                })
                 .identifier("field")
                 .boxed()
         }),
@@ -232,35 +237,37 @@ pub fn material_controls_publish_their_identifier() {
 
     let mut failed = Vec::new();
     for (identifier, role, view) in rows {
-        let mut laid = lay_out(Theme::new(ThemeData::light(), view()), tight(200.0, 56.0));
-        laid.enable_semantics();
-        laid.pump();
-        let tree = laid
-            .a11y_tree()
-            .expect("semantics enabled before the frame");
-        let carriers: Vec<_> = tree
-            .nodes()
-            .filter(|node| node.raw().author_id() == Some(identifier))
+        let mut t = Tester::mount_in(
+            Theme::new(ThemeData::light(), view()),
+            TestWindow::new(WindowSpec::new(200, 56)),
+        );
+        let tree = t.snapshot();
+        let carriers: Vec<_> = common::nodes_below_window(&tree)
+            .into_iter()
+            .filter(|node| node.identifier.as_deref() == Some(identifier))
             .collect();
         let [node] = carriers.as_slice() else {
             failed.push(format!(
                 "{identifier}: {} nodes carry it\n{}",
                 carriers.len(),
-                tree.describe()
+                outline(&tree.roots)
             ));
+            t.finish();
             continue;
         };
-        if node.role() != role {
-            failed.push(format!("{identifier}: on a {:?} node", node.role()));
+        if node.role != role {
+            failed.push(format!("{identifier}: on a {:?} node", node.role));
         }
-        let announced = [node.label(), node.value(), node.raw().description()];
+        let announced = [&node.name, &node.value, &node.description];
         if announced
             .iter()
+            .copied()
             .flatten()
             .any(|text| text.contains(identifier))
         {
             failed.push(format!("{identifier}: announced in {announced:?}"));
         }
+        t.finish();
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }

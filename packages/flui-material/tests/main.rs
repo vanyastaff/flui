@@ -78,10 +78,6 @@ mod divider;
 #[path = "drawer.rs"]
 mod drawer;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "elevated_button.rs"]
 mod elevated_button;
 

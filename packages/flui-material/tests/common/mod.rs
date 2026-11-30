@@ -34,17 +34,43 @@ pub fn run_cases(cases: &[(&str, fn())]) {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// `control` named `label` the way an application names a control that has no label of its own
-/// (a `Switch`, a `Radio`, a `Checkbox` without its `semantic_label`): a `Semantics` label merged
-/// into the control's node. The end of a scenario test audits the window, and its audit refuses
-/// a control without a name.
-pub fn named(
-    label: &'static str,
-    control: impl flui_sdk::view::IntoView,
-) -> flui_sdk::view::BoxedView {
-    use flui_sdk::view::ViewExt as _;
-    use flui_sdk::widgets::{MergeSemantics, Semantics};
-    MergeSemantics::new()
-        .child(Semantics::new().label(label).child(control))
-        .boxed()
+/// The children of the node `id` in `tree`, as a read of the whole tree reports them; `None`
+/// when no node of the tree is `id`. A located node carries no children, so a test that says a
+/// node holds its label alone reads them here.
+pub fn children_of(
+    tree: &flui_protocol::tree::Tree,
+    id: flui_protocol::tree::ElementId,
+) -> Option<&[flui_protocol::tree::Node]> {
+    fn search(
+        nodes: &[flui_protocol::tree::Node],
+        id: flui_protocol::tree::ElementId,
+    ) -> Option<&[flui_protocol::tree::Node]> {
+        nodes.iter().find_map(|node| {
+            if node.id == id {
+                Some(node.children.as_slice())
+            } else {
+                search(&node.children, id)
+            }
+        })
+    }
+    search(&tree.roots, id)
+}
+
+/// Every node of `tree` other than a window's root, in tree order (each node before its
+/// children).
+pub fn nodes_below_window(tree: &flui_protocol::tree::Tree) -> Vec<&flui_protocol::tree::Node> {
+    fn walk<'a>(
+        nodes: &'a [flui_protocol::tree::Node],
+        out: &mut Vec<&'a flui_protocol::tree::Node>,
+    ) {
+        for node in nodes {
+            if node.role != flui_protocol::wire::Role::Window {
+                out.push(node);
+            }
+            walk(&node.children, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(&tree.roots, &mut out);
+    out
 }

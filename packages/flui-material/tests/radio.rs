@@ -5,16 +5,14 @@
 //! `is_selected` equality, painter `should_repaint`). Exercised with a concrete
 //! `T = &'static str`, proving the generic `Radio<T>` mounts and takes a tap for a
 //! non-trivial `T` (not just the primitive `u32` the unit tests use) — see the `Radio` docs for
-//! why no monomorphic fallback was needed. `Radio` carries no label of its own, so each radio
-//! here is named as an application names one ([`common::named`]).
+//! why no monomorphic fallback was needed. Each radio here is named by its `semantic_label`,
+//! since the end of a test audits the window and refuses an unnamed control.
 //!
 //! **Not covered here:** the M3 default token-table branch
 //! order/combined-state values, the widget -> theme -> default tier
 //! precedence and `active_color`'s `!Disabled && Selected` gate (computed by
 //! `resolve_radio_ring_color`, outside `build`), and `RadioPainter`'s paint
 //! output. No test asserts them.
-
-use crate::common;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -31,7 +29,7 @@ fn radio_window() -> TestWindow {
 /// Every `Radio` needs a [`Theme`] ancestor (`Theme::of` panics without
 /// one) — mirrors `tests/checkbox.rs`'s own `themed` helper — and a name.
 fn themed(radio: Radio<&'static str>) -> Theme {
-    Theme::new(ThemeData::light(), common::named("Season", radio))
+    Theme::new(ThemeData::light(), radio.semantic_label("Season"))
 }
 
 /// Issue #1117: `Radio::new(value, group_value)` makes a radio a mutually-exclusive group
