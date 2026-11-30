@@ -79,6 +79,11 @@ struct Slot {
     /// the node, so the walk can check a parent-to-child edge without reading a node that is
     /// borrowed.
     parent: Cell<Option<RenderId>>,
+    /// Where the occupant last sat in its parent's child list, written by
+    /// [`NodeSlab::set_index_in_parent`] when a lookup finds it there. A hint, not a link: every
+    /// read checks it against the list, so an edit of the list that moves the child leaves it
+    /// stale and nothing else. A `u16`, so the header stays in the padding before `state`.
+    index_in_parent: Cell<u16>,
     state: UnsafeCell<SlotState>,
 }
 
@@ -181,6 +186,7 @@ impl NodeSlab {
                 generation: NonZeroU32::MIN,
                 in_flight: Cell::new(false),
                 parent: Cell::new(None),
+                index_in_parent: Cell::new(0),
                 state: UnsafeCell::new(SlotState::Occupied(node)),
             });
             index
@@ -231,6 +237,7 @@ impl NodeSlab {
             unreachable!("BUG: checked occupied just above");
         };
         slot.parent.set(None);
+        slot.index_in_parent.set(0);
         slot.in_flight.set(false);
         slot.generation = next.unwrap_or(RETIRED);
         if next.is_some() {
@@ -260,6 +267,20 @@ impl NodeSlab {
     pub(super) fn set_parent(&mut self, id: RenderId, parent: Option<RenderId>) {
         if let Some(slot) = self.resolve(id) {
             slot.parent.set(parent);
+        }
+    }
+
+    /// Where the occupant last sat in its parent's child list, or `None` for a stale id: a hint
+    /// the caller checks against the list ([`Self::set_index_in_parent`]).
+    pub(super) fn index_in_parent(&self, id: RenderId) -> Option<u16> {
+        Some(self.resolve(id)?.index_in_parent.get())
+    }
+
+    /// Records where the occupant was found in its parent's child list. A stale id writes
+    /// nothing. Through `&self`, since a reader finds the position.
+    pub(super) fn set_index_in_parent(&self, id: RenderId, index: u16) {
+        if let Some(header) = self.resolve(id) {
+            header.index_in_parent.set(index);
         }
     }
 
