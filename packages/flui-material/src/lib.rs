@@ -44,6 +44,7 @@ mod carousel_view;
 mod checkbox;
 mod chip;
 mod color_scheme;
+mod control_names;
 mod data_table;
 mod dialog;
 mod divider;

@@ -46,6 +46,7 @@ use flui_sdk::widgets::{
 };
 
 use crate::color_scheme::ColorScheme;
+use crate::control_names::ControlNames;
 use crate::ink_well::{FocusIndicator, InkWell};
 use crate::ripple::StateLayerAlpha;
 use crate::shape::MaterialShape;
@@ -163,8 +164,7 @@ where
     group_value: Option<T>,
     on_changed: Option<RadioChangeCallback<T>>,
     active_color: Option<Color>,
-    semantic_label: Option<String>,
-    identifier: Option<std::sync::Arc<str>>,
+    names: Option<Box<ControlNames>>,
 }
 
 impl<T: PartialEq + Clone + std::fmt::Debug + 'static> std::fmt::Debug for Radio<T> {
@@ -188,8 +188,7 @@ impl<T: PartialEq + Clone + 'static> Radio<T> {
             group_value,
             on_changed: None,
             active_color: None,
-            semantic_label: None,
-            identifier: None,
+            names: None,
         }
     }
 
@@ -225,7 +224,7 @@ impl<T: PartialEq + Clone + 'static> Radio<T> {
     /// `Checkbox::semantic_label` does.
     #[must_use]
     pub fn semantic_label(mut self, label: impl Into<String>) -> Self {
-        self.semantic_label = Some(label.into());
+        ControlNames::of(&mut self.names).label = Some(label.into());
         self
     }
 
@@ -234,7 +233,7 @@ impl<T: PartialEq + Clone + 'static> Radio<T> {
     /// the radio's semantics form; see `Semantics::identifier`.
     #[must_use]
     pub fn identifier(mut self, identifier: impl Into<std::sync::Arc<str>>) -> Self {
-        self.identifier = Some(identifier.into());
+        ControlNames::of(&mut self.names).identifier = Some(identifier.into());
         self
     }
 
@@ -351,8 +350,8 @@ impl<T: PartialEq + Clone + 'static> ViewState<Radio<T>> for RadioState {
             .painter(painter);
         // The label merges into the well's node as a child `Text`'s would,
         // so only a labelled radio pays for the element that carries it.
-        let child = match &view.semantic_label {
-            Some(label) => Semantics::new().label(label.as_str()).child(dot).boxed(),
+        let child = match ControlNames::label(view.names.as_deref()) {
+            Some(label) => Semantics::new().label(label).child(dot).boxed(),
             None => dot.boxed(),
         };
         let mut ink_well = InkWell::new()
@@ -367,7 +366,7 @@ impl<T: PartialEq + Clone + 'static> ViewState<Radio<T>> for RadioState {
             // enabled while the well has its tap.
             .description(
                 Description::new(SemanticsRole::RadioButton)
-                    .identifier(view.identifier.clone())
+                    .identifier(ControlNames::identifier(view.names.as_deref()))
                     .toggled(Toggled::from_bool(selected)),
             );
         if interactive {

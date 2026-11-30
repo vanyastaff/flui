@@ -43,6 +43,7 @@ use flui_sdk::widgets::{
 };
 
 use crate::color_scheme::ColorScheme;
+use crate::control_names::ControlNames;
 use crate::ink_well::{FocusIndicator, InkWell};
 use crate::ripple::StateLayerAlpha;
 use crate::shape::MaterialShape;
@@ -175,8 +176,7 @@ pub struct Switch {
     on_changed: Option<SwitchChangeCallback>,
     active_thumb_color: Option<Color>,
     motion: MotionSpec,
-    semantic_label: Option<String>,
-    identifier: Option<std::sync::Arc<str>>,
+    names: Option<Box<ControlNames>>,
 }
 
 impl std::fmt::Debug for Switch {
@@ -205,8 +205,7 @@ impl Switch {
             on_changed: None,
             active_thumb_color: None,
             motion: MotionSpec::default(),
-            semantic_label: None,
-            identifier: None,
+            names: None,
         }
     }
 
@@ -239,7 +238,7 @@ impl Switch {
     /// switch's node as `Checkbox::semantic_label` does.
     #[must_use]
     pub fn semantic_label(mut self, label: impl Into<String>) -> Self {
-        self.semantic_label = Some(label.into());
+        ControlNames::of(&mut self.names).label = Some(label.into());
         self
     }
 
@@ -248,7 +247,7 @@ impl Switch {
     /// the switch's semantics form; see `Semantics::identifier`.
     #[must_use]
     pub fn identifier(mut self, identifier: impl Into<std::sync::Arc<str>>) -> Self {
-        self.identifier = Some(identifier.into());
+        ControlNames::of(&mut self.names).identifier = Some(identifier.into());
         self
     }
 
@@ -413,8 +412,8 @@ impl ViewState<Switch> for SwitchState {
             .painter(painter);
         // The label merges into the well's node as a child `Text`'s would,
         // so only a labelled switch pays for the element that carries it.
-        let child = match &view.semantic_label {
-            Some(label) => Semantics::new().label(label.as_str()).child(track).boxed(),
+        let child = match ControlNames::label(view.names.as_deref()) {
+            Some(label) => Semantics::new().label(label).child(track).boxed(),
             None => track.boxed(),
         };
         let mut ink_well = InkWell::new()
@@ -429,7 +428,7 @@ impl ViewState<Switch> for SwitchState {
             // tap.
             .description(
                 Description::new(SemanticsRole::Switch)
-                    .identifier(view.identifier.clone())
+                    .identifier(ControlNames::identifier(view.names.as_deref()))
                     .toggled(Toggled::from_bool(view.value)),
             );
         if interactive {

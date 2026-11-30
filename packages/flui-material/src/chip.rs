@@ -43,6 +43,7 @@ use flui_sdk::{
 };
 
 use crate::color_scheme::ColorScheme;
+use crate::control_names::ControlNames;
 use crate::ink_well::InkWell;
 use crate::material::Material;
 use crate::shape::MaterialShape;
@@ -392,9 +393,8 @@ pub struct Chip {
     avatar: Option<BoxedView>,
     on_pressed: Option<ChipTapCallback>,
     on_deleted: Option<ChipTapCallback>,
-    delete_button_label: Option<String>,
     enabled: bool,
-    identifier: Option<std::sync::Arc<str>>,
+    names: Option<Box<ControlNames>>,
 }
 
 impl std::fmt::Debug for Chip {
@@ -417,9 +417,8 @@ impl Chip {
             avatar: None,
             on_pressed: None,
             on_deleted: None,
-            delete_button_label: None,
             enabled: true,
-            identifier: None,
+            names: None,
         }
     }
 
@@ -447,7 +446,7 @@ impl Chip {
     /// chip with [`on_deleted`](Self::on_deleted) and no label has an unnamed delete button.
     #[must_use]
     pub fn delete_button_label(mut self, label: impl Into<String>) -> Self {
-        self.delete_button_label = Some(label.into());
+        ControlNames::of(&mut self.names).label = Some(label.into());
         self
     }
 
@@ -475,7 +474,7 @@ impl Chip {
     /// the chip's semantics form; see `Semantics::identifier`.
     #[must_use]
     pub fn identifier(mut self, identifier: impl Into<std::sync::Arc<str>>) -> Self {
-        self.identifier = Some(identifier.into());
+        ControlNames::of(&mut self.names).identifier = Some(identifier.into());
         self
     }
 
@@ -557,7 +556,7 @@ impl StatelessView for Chip {
                 delete_icon_color,
                 self.enabled,
                 on_deleted,
-                self.delete_button_label.as_deref(),
+                ControlNames::label(self.names.as_deref()),
             )
         });
 
@@ -590,7 +589,9 @@ impl StatelessView for Chip {
             .child(padded_content)
             .shape(shape)
             .enabled(self.enabled)
-            .description(Description::new(role).identifier(self.identifier.clone()));
+            .description(
+                Description::new(role).identifier(ControlNames::identifier(self.names.as_deref())),
+            );
         if let Some(on_pressed) = self.on_pressed.clone() {
             ink_well = ink_well.on_tap(move |ctx| on_pressed(ctx));
         }
@@ -629,8 +630,7 @@ pub struct FilterChip {
     selected: bool,
     on_selected: Option<FilterChipSelectCallback>,
     on_deleted: Option<ChipTapCallback>,
-    delete_button_label: Option<String>,
-    identifier: Option<std::sync::Arc<str>>,
+    names: Option<Box<ControlNames>>,
 }
 
 impl std::fmt::Debug for FilterChip {
@@ -654,8 +654,7 @@ impl FilterChip {
             selected: false,
             on_selected: None,
             on_deleted: None,
-            delete_button_label: None,
-            identifier: None,
+            names: None,
         }
     }
 
@@ -679,7 +678,7 @@ impl FilterChip {
     /// the filter chip's semantics form; see `Semantics::identifier`.
     #[must_use]
     pub fn identifier(mut self, identifier: impl Into<std::sync::Arc<str>>) -> Self {
-        self.identifier = Some(identifier.into());
+        ControlNames::of(&mut self.names).identifier = Some(identifier.into());
         self
     }
 
@@ -701,7 +700,7 @@ impl FilterChip {
     /// chip with [`on_deleted`](Self::on_deleted) and no label has an unnamed delete button.
     #[must_use]
     pub fn delete_button_label(mut self, label: impl Into<String>) -> Self {
-        self.delete_button_label = Some(label.into());
+        ControlNames::of(&mut self.names).label = Some(label.into());
         self
     }
 
@@ -860,7 +859,7 @@ impl StatelessView for FilterChip {
                 delete_icon_color,
                 enabled,
                 on_deleted,
-                self.delete_button_label.as_deref(),
+                ControlNames::label(self.names.as_deref()),
             )
         });
 
@@ -886,7 +885,7 @@ impl StatelessView for FilterChip {
             .shape(shape)
             .description(
                 Description::new(SemanticsRole::Button)
-                    .identifier(self.identifier.clone())
+                    .identifier(ControlNames::identifier(self.names.as_deref()))
                     .toggled(Toggled::from_bool(selected)),
             );
         if enabled {
