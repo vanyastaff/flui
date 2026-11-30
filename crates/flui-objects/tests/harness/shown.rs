@@ -1,6 +1,8 @@
 //! Rows of the shown answer (`crates/flui-objects/src/shown.rs`): what a layout
-//! decided to show of its children is one record, and paint, hit testing,
-//! semantics and the input regions read it.
+//! decided to show of its children is one record, which paint and the
+//! reported clip read and through it semantics and the input regions. Hit
+//! testing reads none of it: a box hit test is bounded by the box's size,
+//! clipped or not.
 //!
 //! The overflow boxes (`RenderStack`, `RenderIndexedStack`, `RenderWrap`,
 //! `RenderFittedBox`, `RenderAnimatedSize`, `RenderConstraintsTransformBox`,
