@@ -148,6 +148,25 @@ fn platform_dismisses_through_barrier(platform: TargetPlatform) -> bool {
     )
 }
 
+/// What a dismissible barrier's semantics node is called.
+///
+/// Sixteen bytes: the [`Given`](Self::Given) pointer's niche carries the
+/// variant. Every route holds one, opaque pages included, so it holds no
+/// resolved string until the barrier is built.
+enum BarrierLabel {
+    /// A string of the [`WidgetsLocalizations`] in scope where the barrier is
+    /// built, so a route needs no localizations until its barrier is built.
+    Localized(fn(&dyn WidgetsLocalizations) -> &'static str),
+    /// The route author's own label.
+    Given(Rc<str>),
+}
+
+impl BarrierLabel {
+    /// Flutter 3.50.1's `DialogRoute` default,
+    /// `MaterialLocalizations.modalBarrierDismissLabel`.
+    const DISMISS: Self = Self::Localized(<dyn WidgetsLocalizations>::modal_barrier_dismiss_label);
+}
+
 /// The default transitions builder: a jump cut.
 pub(crate) fn default_transitions_builder() -> RouteTransitionsBuilder {
     Rc::new(|_ctx, _animation, _secondary, child| child)
@@ -178,10 +197,10 @@ struct ModalInner {
     /// The barrier colour. `None` means an invisible barrier that still absorbs
     /// pointers.
     barrier_color: Cell<Option<Color>>,
-    /// What a dismissible barrier's semantics node is called. `None` takes
-    /// [`WidgetsLocalizations::modal_barrier_dismiss_label`] where the barrier
-    /// is built. Set only before the route is pushed, as `barrier_dismissible`.
-    barrier_label: RefCell<Option<Rc<str>>>,
+    /// What a dismissible barrier's semantics node is called, resolved where
+    /// the barrier is built. Set only before the route is pushed, as
+    /// `barrier_dismissible`.
+    barrier_label: Cell<BarrierLabel>,
 
     /// Builds the page.
     page: super::lifecycle::Terminal<RoutePageBuilder>,
@@ -419,17 +438,21 @@ impl ModalInner {
             .label(self.barrier_label_at(ctx))
     }
 
-    /// The route's own barrier label, or the localized "Dismiss" of the
-    /// [`WidgetsLocalizations`] at `ctx`.
+    /// The route's own barrier label, or its string of the
+    /// [`WidgetsLocalizations`] at `ctx` ("Dismiss" unless a menu set another).
     fn barrier_label_at(&self, ctx: &dyn BuildContext) -> Rc<str> {
-        if let Some(label) = self.barrier_label.borrow().as_ref() {
-            return Rc::clone(label);
-        }
-        let label = BoxedWidgetsLocalizations::maybe_of(ctx).map_or_else(
-            || DefaultWidgetsLocalizations.modal_barrier_dismiss_label(),
-            |localizations| localizations.modal_barrier_dismiss_label(),
-        );
-        Rc::from(label)
+        let label = self.barrier_label.replace(BarrierLabel::DISMISS);
+        let resolved = match &label {
+            BarrierLabel::Given(given) => Rc::clone(given),
+            BarrierLabel::Localized(pick) => {
+                Rc::from(BoxedWidgetsLocalizations::maybe_of(ctx).map_or_else(
+                    || pick(&DefaultWidgetsLocalizations),
+                    |boxed| pick(&**boxed),
+                ))
+            }
+        };
+        self.barrier_label.set(label);
+        resolved
     }
 
     /// Build the modal scope, without `Semantics` or a primary scroll controller.
@@ -870,7 +893,7 @@ impl<T: 'static> ModalRoute<T> {
             barrier_dismissible: Cell::new(false),
             back_gesture_enabled: Cell::new(false),
             barrier_color: Cell::new(None),
-            barrier_label: RefCell::new(None),
+            barrier_label: Cell::new(BarrierLabel::DISMISS),
             page: super::lifecycle::Terminal::new(page),
             transitions: super::lifecycle::Terminal::new(RefCell::new(
                 default_transitions_builder(),
@@ -1113,7 +1136,26 @@ impl<T: 'static> ModalRoute<T> {
     /// localized "Dismiss".
     #[must_use]
     pub fn barrier_label(self, label: impl AsRef<str>) -> Self {
-        *self.inner.barrier_label.borrow_mut() = Some(Rc::from(label.as_ref()));
+        let outgoing = self
+            .inner
+            .barrier_label
+            .replace(BarrierLabel::Given(Rc::from(label.as_ref())));
+        drop(outgoing);
+        self
+    }
+
+    /// Name a dismissible barrier by a string of the [`WidgetsLocalizations`]
+    /// in scope where the barrier is built, in place of "Dismiss".
+    #[must_use]
+    pub(crate) fn localized_barrier_label(
+        self,
+        label: fn(&dyn WidgetsLocalizations) -> &'static str,
+    ) -> Self {
+        let outgoing = self
+            .inner
+            .barrier_label
+            .replace(BarrierLabel::Localized(label));
+        drop(outgoing);
         self
     }
 

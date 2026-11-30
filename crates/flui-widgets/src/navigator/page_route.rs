@@ -483,6 +483,19 @@ impl<T: 'static> PopupRoute<T> {
         self
     }
 
+    /// Name a dismissible barrier by a string of the [`WidgetsLocalizations`]
+    /// in scope where it is built, as a menu's "Dismiss menu".
+    ///
+    /// [`WidgetsLocalizations`]: crate::WidgetsLocalizations
+    #[must_use]
+    pub(crate) fn localized_barrier_label(
+        mut self,
+        label: fn(&dyn crate::WidgetsLocalizations) -> &'static str,
+    ) -> Self {
+        self.modal = self.modal.localized_barrier_label(label);
+        self
+    }
+
     /// The barrier colour. Absent, the barrier is invisible —
     /// but it still absorbs pointers.
     ///
