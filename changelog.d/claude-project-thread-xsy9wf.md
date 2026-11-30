@@ -1,5 +1,13 @@
 ### Added
 
+- **`flui-cli`**, **`flui-protocol`**: a reassemble of `flui run` names the bodies the edit
+  changed that state the app keeps runs as they were until a restart (ADR-0394 §4): a
+  `create_state`, an `init_state` or the `#[flui::main]` entry, which a reassemble does not run
+  again, and each function the closures they write, or a closure a method stores in a field of
+  `self`, reach by name through the library. It warns with the restart that applies them, and
+  protocol 0.39 answers them as `kept` in `Reloaded::Applied` (`KeptBody`, at most
+  `MAX_KEPT_BODIES`).
+
 - **`flui-view`**: `flui_view::reload` (under `cfg(flui_dev_reload)`, which `flui run` passes to a
   development build, or with the `testing` feature) moves an element an earlier image of the
   application built behind the vtable of the image now loaded: `adopt::<E>` hands back

@@ -17,6 +17,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use flui_protocol::reload::KeptBody;
 use proc_macro2::TokenStream;
 use quote::ToTokens as _;
 use sha2::{Digest as _, Sha256};
@@ -140,6 +141,13 @@ pub(crate) fn kept_edits(
     kept.sort();
     kept.dedup();
     kept
+}
+
+/// The edits `kept` as the run's report names them, each file named by `path`.
+pub(crate) fn reported(kept: &[KeptEdit], path: impl Fn(&Path) -> String) -> Vec<KeptBody> {
+    kept.iter()
+        .map(|kept| KeptBody::new(path(&kept.file), kept.label.clone()))
+        .collect()
 }
 
 /// The run's warning of the edits `kept`, or `None` when there are none.
@@ -548,7 +556,7 @@ fn label(n: usize) -> String { n.to_string() }
     }
 
     #[test]
-    fn the_warning_names_each_body_with_its_file() {
+    fn the_warning_and_the_report_name_each_body_with_its_file() {
         let kept = [KeptEdit {
             file: PathBuf::from("src/lib.rs"),
             label: "refresh".to_owned(),
@@ -561,5 +569,13 @@ fn label(n: usize) -> String { n.to_string() }
             )
         );
         assert_eq!(warning(&[], |_| String::new()), None);
+        assert_eq!(
+            super::reported(&kept, |path| format!("./{}", path.display())),
+            [flui_protocol::reload::KeptBody::new(
+                "./src/lib.rs".to_owned(),
+                "refresh".to_owned()
+            )],
+            "the report names each file as the run names it"
+        );
     }
 }

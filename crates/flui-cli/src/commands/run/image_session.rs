@@ -450,13 +450,14 @@ impl ImageSession {
         } else {
             ReloadTier::Reassemble
         };
+        let kept = kept_code::reported(&placed.kept, reported_path);
         if let Some(warning) = kept_code::warning(&placed.kept, reported_path) {
             ui::warning(warning)?;
         }
         let version = self.publish(placed, &staged)?;
         if !watched {
             ui::success("Image rebuilt — the running application is loading it")?;
-            return Ok(Reload::placed(Reloaded::applied(tier), reason));
+            return Ok(Reload::placed(Reloaded::applied(tier).kept(kept), reason));
         }
         ui::step("Image rebuilt — waiting for the running application to load it")?;
         let reloaded = match self.outcomes.settle(version) {
@@ -473,7 +474,7 @@ impl ImageSession {
                 Reloaded::applied(ReloadTier::ProcessRestart)
             }
         };
-        Ok(Reload::placed(reloaded, reason))
+        Ok(Reload::placed(reloaded.kept(kept), reason))
     }
 }
 

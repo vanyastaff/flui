@@ -2770,6 +2770,7 @@ impl ReloadStrategy for WorkerHost {
             // Subscribed before the build is published: a subscription hears only later
             // outcomes.
             let watched = self.outcomes.watched();
+            let kept = kept_code::reported(&placed.kept, reported_path);
             if let Some(warning) = kept_code::warning(&placed.kept, reported_path) {
                 ui::warning(warning)?;
             }
@@ -2779,7 +2780,7 @@ impl ReloadStrategy for WorkerHost {
             if !watched {
                 ui::success("Worker rebuilt — the running host is reloading it")?;
                 return Ok(Reload::placed(
-                    Reloaded::applied(ReloadTier::Reassemble),
+                    Reloaded::applied(ReloadTier::Reassemble).kept(kept),
                     reason,
                 ));
             }
@@ -2800,7 +2801,7 @@ impl ReloadStrategy for WorkerHost {
                     Reloaded::applied(ReloadTier::ProcessRestart)
                 }
             };
-            return Ok(Reload::placed(reloaded, reason));
+            return Ok(Reload::placed(reloaded.kept(kept), reason));
         }
         stop_and_report(child);
         let (staged, _) = self.publish(placed)?;

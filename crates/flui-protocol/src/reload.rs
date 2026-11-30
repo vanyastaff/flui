@@ -176,6 +176,19 @@ pub enum Reloaded {
             serde(default, skip_serializing_if = "ViewsBehind::is_empty")
         )]
         behind: ViewsBehind,
+        /// The bodies the edit changed that state the application keeps runs as they were,
+        /// named by the tool from the edit (ADR-0394 §4): a restart applies them. At most
+        /// [`MAX_KEPT_BODIES`]; absent when there are none, or the reload was not a reassemble.
+        #[cfg_attr(
+            feature = "serde",
+            serde(
+                default,
+                skip_serializing_if = "Vec::is_empty",
+                deserialize_with = "kept_bodies"
+            )
+        )]
+        #[cfg_attr(feature = "schemars", schemars(length(max = MAX_KEPT_BODIES)))]
+        kept: Vec<KeptBody>,
     },
     /// The build succeeded with nothing new to apply: it is the build the running application
     /// was started from, so the application runs on as it was.
@@ -194,6 +207,7 @@ impl Reloaded {
         Self::Applied {
             tier,
             behind: ViewsBehind::new(),
+            kept: Vec::new(),
         }
     }
 
@@ -204,8 +218,60 @@ impl Reloaded {
         Self::Applied {
             tier: ReloadTier::Reassemble,
             behind,
+            kept: Vec::new(),
         }
     }
+
+    /// A reassemble that names `kept`, the bodies state the application keeps runs as they
+    /// were, its first [`MAX_KEPT_BODIES`]; any other outcome, a higher tier included, as it is.
+    #[must_use]
+    pub fn kept(mut self, kept: impl IntoIterator<Item = KeptBody>) -> Self {
+        if let Self::Applied {
+            tier: ReloadTier::Reassemble,
+            kept: named,
+            ..
+        } = &mut self
+        {
+            named.clear();
+            named.extend(kept.into_iter().take(MAX_KEPT_BODIES));
+        }
+        self
+    }
+}
+
+/// The most bodies one report names as kept. The terminal names them all.
+pub const MAX_KEPT_BODIES: usize = 16;
+
+/// A body an edit changed that a kept value runs as it was (ADR-0394 §4): a closure written in a
+/// `create_state`, an `init_state` or the entry, or stored in a field of `self`, a function such
+/// a closure calls, or one of those three itself, which a reassemble does not run again.
+///
+/// `{"file": "src/lib.rs", "body": "CounterView::create_state"}`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[non_exhaustive]
+pub struct KeptBody {
+    /// The source that declares it, named as a [`ReloadReason`]'s file is.
+    pub file: String,
+    /// The body: `Type::method` or `function`.
+    pub body: String,
+}
+
+impl KeptBody {
+    /// The body `body` in `file`.
+    #[must_use]
+    pub const fn new(file: String, body: String) -> Self {
+        Self { file, body }
+    }
+}
+
+/// The kept bodies, read up to [`MAX_KEPT_BODIES`].
+#[cfg(feature = "serde")]
+fn kept_bodies<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<KeptBody>, D::Error> {
+    crate::bounded::at_most::<D, KeptBody, MAX_KEPT_BODIES>(deserializer, "kept bodies")
 }
 
 /// The build a process runs, as the development agent reports it: the wire form of the
