@@ -1154,3 +1154,51 @@ pub fn a_well_with_its_painter_attached_follows_its_states_without_rebuilding() 
         "a well at rest attaches its painter again: {again:?}"
     );
 }
+
+/// A well is hit over its whole box, on its content or beside it: a tap on a part of the well
+/// its label does not cover taps the well once and reaches nothing behind it, as Flutter's
+/// `InkWell` does over the opaque region it hit-tests. Behind the well, an opaque `Listener`
+/// counts the contacts that reach it and an opaque `GestureDetector` the taps.
+///
+/// Red-check: let the well's node defer to its content (`HitTestBehavior::Translucent`), and
+/// the contact beside the label also reaches the listener behind. The detector behind still
+/// loses the tap to the well in the gesture arena, so its count alone cannot see the break.
+pub fn a_well_is_hit_over_its_whole_box_and_hides_what_is_behind() {
+    use flui_sdk::painting::Alignment;
+    use flui_sdk::rendering::HitTestBehavior;
+    use flui_sdk::widgets::{Align, GestureDetector, Listener, Stack};
+
+    let log = TapLog::default();
+    let (behind, on_well) = (logging(&log, "tap behind"), logging(&log, "tap well"));
+    let contact = Rc::clone(&log);
+    let mut t = Tester::mount_in(
+        Stack::new((
+            Listener::new()
+                .behavior(HitTestBehavior::Opaque)
+                .on_pointer_down(move |_ctx, _dispatch| contact.borrow_mut().push("down behind"))
+                .child(
+                    GestureDetector::new()
+                        .behavior(HitTestBehavior::Opaque)
+                        .on_tap(move |ctx| behind(ctx))
+                        .child(
+                            SizedBox::new(200.0, 100.0).child(
+                                Align::new(Alignment::BOTTOM_LEFT).child(Text::new("Behind")),
+                            ),
+                        ),
+                ),
+            InkWell::new().on_tap(move |ctx| on_well(ctx)).child(
+                SizedBox::new(200.0, 100.0)
+                    .child(Align::new(Alignment::TOP_LEFT).child(Text::new("Well"))),
+            ),
+        )),
+        window(200, 100),
+    );
+    tap(&mut t, 150.0, 70.0);
+    t.pump();
+    assert_eq!(
+        *log.borrow(),
+        ["tap well"],
+        "the tap beside the label taps the well once and reaches nothing behind it"
+    );
+    t.finish();
+}

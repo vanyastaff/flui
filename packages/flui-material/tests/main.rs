@@ -300,6 +300,10 @@ fn action_component_contracts() {
             ink_well::a_rebuilt_well_calls_its_new_handler_and_releases_it_when_unmounted,
         ),
         (
+            "ink_well::a well is hit over its whole box and hides what is behind",
+            ink_well::a_well_is_hit_over_its_whole_box_and_hides_what_is_behind,
+        ),
+        (
             "floating_action_button::fab theme slot reaches the mounted materials color and elevation",
             floating_action_button::fab_theme_slot_reaches_the_mounted_materials_color_and_elevation,
         ),
