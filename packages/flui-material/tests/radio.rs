@@ -1,19 +1,12 @@
-//! `Radio` widget-level mount/interaction coverage.
+//! `Radio` mounted in a window: it announces as a radio button, and a tap reaches
+//! [`Radio::on_changed`] with the tapped radio's own value.
 //!
 //! Complements `radio.rs`'s own unit tests (M3 default token-table probes,
-//! `is_selected` equality, painter `should_repaint`) with end-to-end
-//! mount/dispatch proof: a real down+up through the render tree reaches
-//! [`Radio::on_changed`] with the tapped radio's own value, a tap on an
-//! already-selected radio is a no-op, and a handler-removal/-addition
-//! across the lifecycle resyncs interactivity — the same classes
-//! `tests/checkbox.rs`/`tests/switch.rs` prove for their own controls,
-//! since `Radio<T>` shares the same `InkWell`-composition shape.
-//!
-//! Exercised with a concrete `T = &'static str` group of two radios,
-//! proving the generic `Radio<T>` mounts and dispatches through the render
-//! tree for a non-trivial `T` (not just the primitive `u32` the unit tests
-//! use) — see the `Radio` docs for why no monomorphic fallback was
-//! needed.
+//! `is_selected` equality, painter `should_repaint`). Exercised with a concrete
+//! `T = &'static str`, proving the generic `Radio<T>` mounts and takes a tap for a
+//! non-trivial `T` (not just the primitive `u32` the unit tests use) — see the `Radio` docs for
+//! why no monomorphic fallback was needed. `Radio` carries no label of its own, so each radio
+//! here is named as an application names one ([`common::named`]).
 //!
 //! **Not covered here:** the M3 default token-table branch
 //! order/combined-state values, the widget -> theme -> default tier
@@ -26,71 +19,57 @@ use crate::common;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use common::{lay_out, tight};
 use flui_material::{Radio, Theme, ThemeData};
-use flui_testing::a11y::Role;
+use flui_protocol::wire::Role;
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
-/// The radio's full tap target: the minimum interactive dimension.
-const TAP_TARGET: f64 = 48.0;
-
-fn constraints() -> flui_sdk::rendering::BoxConstraints {
-    tight(TAP_TARGET, TAP_TARGET)
+/// The window a radio fills: its full tap target, the minimum interactive dimension.
+fn radio_window() -> TestWindow {
+    TestWindow::new(WindowSpec::new(48, 48))
 }
 
 /// Every `Radio` needs a [`Theme`] ancestor (`Theme::of` panics without
-/// one) — mirrors `tests/checkbox.rs`'s/`tests/switch.rs`'s own `themed`
-/// helper.
-fn themed<T: PartialEq + Clone + 'static>(radio: Radio<T>) -> Theme {
-    Theme::new(ThemeData::light(), radio)
+/// one) — mirrors `tests/checkbox.rs`'s own `themed` helper — and a name.
+fn themed(radio: Radio<&'static str>) -> Theme {
+    Theme::new(ThemeData::light(), common::named("Season", radio))
 }
 
-/// Every AccessKit role the tree exports for a mounted `Radio`.
-///
-/// Reads the same tree a platform adapter consumes, so the assertions below
-/// cover the whole widget -> configuration -> translation path rather than
-/// any one layer of it. `Radio` carries no `semantic_label` builder, so the
-/// query is by role rather than by label.
-fn announced_roles(radio: Radio<&'static str>) -> Vec<Role> {
-    let mut laid = lay_out(themed(radio), constraints());
-    laid.enable_semantics();
-    laid.pump();
-    laid.a11y_tree()
-        .expect("semantics enabled before the frame")
-        .nodes()
-        .map(|node| node.role())
-        .collect()
-}
-
+/// Issue #1117: `Radio::new(value, group_value)` makes a radio a mutually-exclusive group
+/// member by construction (`is_selected` derives from `group_value`), so a node announcing as a
+/// checkbox is announcing the wrong control to assistive technology. The node is read through
+/// the window's agent, from the tree a platform adapter consumes.
 pub fn a_mounted_radio_announces_as_a_radio_button() {
-    // Issue #1117: `Radio::new(value, group_value)` makes a radio a
-    // mutually-exclusive group member by construction (`is_selected` derives
-    // from `group_value`), so a node announcing as a checkbox is announcing
-    // the wrong control to assistive technology.
-    let roles = announced_roles(Radio::new("spring", Some("spring")).on_changed(|_ctx, _| {}));
-    assert!(
-        roles.contains(&Role::RadioButton),
-        "a mounted Radio must announce as a radio button, got {roles:?}",
+    let mut t = Tester::mount_in(
+        themed(Radio::new("spring", Some("spring")).on_changed(|_ctx, _| {})),
+        radio_window(),
     );
+    let node = t.read(&find::text("Season"));
+    assert_eq!(
+        node.role,
+        Role::RadioButton,
+        "a mounted Radio must announce as a radio button, got {node:?}",
+    );
+    t.finish();
 }
 
 pub fn tap_on_an_unselected_radio_fires_on_changed_with_its_own_value() {
     let observed = Rc::new(RefCell::new(None));
     let recorder = Rc::clone(&observed);
-    let laid = lay_out(
+    let mut t = Tester::mount_in(
         themed(
             Radio::new("summer", Some("spring")).on_changed(move |_ctx, next| {
                 *recorder.borrow_mut() = Some(next);
             }),
         ),
-        constraints(),
+        radio_window(),
     );
 
-    laid.dispatch_pointer_down(TAP_TARGET / 2.0, TAP_TARGET / 2.0);
-    laid.dispatch_pointer_up(TAP_TARGET / 2.0, TAP_TARGET / 2.0);
+    t.tap(&find::role(Role::RadioButton));
 
     assert_eq!(
         *observed.borrow(),
         Some("summer"),
         "tapping an unselected radio must fire on_changed with its own value",
     );
+    t.finish();
 }

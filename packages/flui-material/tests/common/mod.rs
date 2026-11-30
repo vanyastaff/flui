@@ -33,3 +33,18 @@ pub fn run_cases(cases: &[(&str, fn())]) {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// `control` named `label` the way an application names a control that has no label of its own
+/// (a `Switch`, a `Radio`, a `Checkbox` without its `semantic_label`): a `Semantics` label merged
+/// into the control's node. The end of a scenario test audits the window, and its audit refuses
+/// a control without a name.
+pub fn named(
+    label: &'static str,
+    control: impl flui_sdk::view::IntoView,
+) -> flui_sdk::view::BoxedView {
+    use flui_sdk::view::ViewExt as _;
+    use flui_sdk::widgets::{MergeSemantics, Semantics};
+    MergeSemantics::new()
+        .child(Semantics::new().label(label).child(control))
+        .boxed()
+}

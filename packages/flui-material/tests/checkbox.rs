@@ -12,6 +12,8 @@
 //! (`CheckboxMode`); the a11y case below proves indeterminate still exports
 //! a mixed checked state.
 
+use crate::common;
+
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -107,7 +109,7 @@ pub fn toggles_and_chips_are_one_node_with_their_state() {
     use flui_protocol::method::SemanticsAct;
     use flui_protocol::tree::{Node, outline};
     use flui_sdk::view::prelude::*;
-    use flui_sdk::widgets::{MergeSemantics, Semantics, Text};
+    use flui_sdk::widgets::Text;
 
     /// Counts the calls of a row's handler.
     type Calls = Rc<Cell<u32>>;
@@ -125,13 +127,6 @@ pub fn toggles_and_chips_are_one_node_with_their_state() {
         clicks: u32,
         view: fn(Calls) -> BoxedView,
     }
-    /// `control` named `label` the way an application names a control without a label of its
-    /// own: a `Semantics` label merged into the control's node.
-    fn labelled(label: &'static str, control: impl IntoView) -> BoxedView {
-        MergeSemantics::new()
-            .child(Semantics::new().label(label).child(control))
-            .boxed()
-    }
     fn count(calls: &Calls) {
         calls.set(calls.get() + 1);
     }
@@ -146,7 +141,7 @@ pub fn toggles_and_chips_are_one_node_with_their_state() {
             click: ActionName::Toggle,
             clicks: 1,
             view: |calls| {
-                labelled(
+                common::named(
                     "Remember",
                     Checkbox::new(false).on_changed(move |_ctx, _value| count(&calls)),
                 )
@@ -189,7 +184,7 @@ pub fn toggles_and_chips_are_one_node_with_their_state() {
             click: ActionName::Toggle,
             clicks: 1,
             view: |calls| {
-                labelled(
+                common::named(
                     "Wi-Fi",
                     Switch::new(true).on_changed(move |_ctx, _value| count(&calls)),
                 )
@@ -204,7 +199,7 @@ pub fn toggles_and_chips_are_one_node_with_their_state() {
             label: "Wi-Fi",
             click: ActionName::Toggle,
             clicks: 1,
-            view: |_calls| labelled("Wi-Fi", Switch::new(false)),
+            view: |_calls| common::named("Wi-Fi", Switch::new(false)),
         },
         Row {
             name: "radio selected",
@@ -218,7 +213,7 @@ pub fn toggles_and_chips_are_one_node_with_their_state() {
             // (`onChanged`, not invoked when already selected and not `toggleable`).
             clicks: 0,
             view: |calls| {
-                labelled(
+                common::named(
                     "Option A",
                     Radio::new("a", Some("a")).on_changed(move |_ctx, _value| count(&calls)),
                 )
@@ -233,7 +228,7 @@ pub fn toggles_and_chips_are_one_node_with_their_state() {
             label: "Option A",
             click: ActionName::Select,
             clicks: 1,
-            view: |_calls| labelled("Option A", Radio::new("a", Some("b"))),
+            view: |_calls| common::named("Option A", Radio::new("a", Some("b"))),
         },
         Row {
             name: "chip",
