@@ -4527,26 +4527,62 @@ impl flui_view::dev_reload::ImageCode for PanicsOnce {
     }
 }
 
+/// A runtime whose host wake panics while `wakes_panic` is set, counting the wakes that did.
+#[cfg(feature = "hot-reload")]
+fn runtime_whose_wake_panics(
+    wakes_panic: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    panicked_wakes: &std::sync::Arc<std::sync::atomic::AtomicUsize>,
+) -> UiRuntime {
+    use flui_runtime::ui_runtime::RuntimeHostServices;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let wakes_panic = Arc::clone(wakes_panic);
+    let panicked_wakes = Arc::clone(panicked_wakes);
+    UiRuntime::try_new(
+        crate::owner_publication::window(),
+        1.0,
+        RuntimeHostServices::new(
+            Arc::new(move || {
+                if wakes_panic.load(Ordering::Relaxed) {
+                    panicked_wakes.fetch_add(1, Ordering::Relaxed);
+                    panic!("the host's wake panicked");
+                }
+            }),
+            Arc::new(AtomicBool::new(false)),
+            &flui_painting::FontCollection::new(),
+            flui_scheduler::ClockSource::Platform,
+        ),
+    )
+    .expect("runtime")
+}
+
+/// The panic `first` holds, as the message it was raised with.
+#[cfg(feature = "hot-reload")]
+fn held_message(first: &flui_foundation::panic::FirstPanic) -> Option<&'static str> {
+    first
+        .held()
+        .and_then(|payload| payload.downcast_ref::<&'static str>())
+        .copied()
+}
+
 /// A presentation whose reassemble panics does not stop the others: each later one still adopts
 /// and reports what is behind, and the first panic is held for the caller to raise once it has
 /// recorded the reassemble (ADR-0394 §2, ADR-0281).
 #[cfg(feature = "hot-reload")]
 #[test]
 fn a_panicking_presentation_leaves_the_others_reassembled() {
-    use flui_runtime::ui_runtime::RuntimeHostServices;
-    use std::sync::{Arc, atomic::AtomicBool};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize},
+    };
 
-    let mut runtime = UiRuntime::try_new(
-        crate::owner_publication::window(),
-        1.0,
-        RuntimeHostServices::new(
-            Arc::new(|| {}),
-            Arc::new(AtomicBool::new(false)),
-            &flui_painting::FontCollection::new(),
-            flui_scheduler::ClockSource::Platform,
-        ),
-    )
-    .expect("runtime");
+    let mut runtime = runtime_whose_wake_panics(
+        &Arc::new(AtomicBool::new(false)),
+        &Arc::new(AtomicUsize::new(0)),
+    );
     runtime
         .attach_root_widget(&flui_widgets::SizedBox::square(10.0))
         .expect("first root");
@@ -4565,10 +4601,7 @@ fn a_panicking_presentation_leaves_the_others_reassembled() {
         )
     });
     assert_eq!(
-        first
-            .held()
-            .and_then(|payload| payload.downcast_ref::<&str>())
-            .copied(),
+        held_message(&first),
         Some("the image's code panicked"),
         "the first presentation's panic is held for the caller"
     );
@@ -4577,5 +4610,45 @@ fn a_panicking_presentation_leaves_the_others_reassembled() {
         behind.behind().contains(&std::any::type_name::<LateRoot>()),
         "the second presentation reassembled after the first panicked: {:?}",
         behind.behind()
+    );
+}
+
+/// The redraw a reassemble requests wakes the host after a presentation's reassemble panicked: a
+/// panic of that wake is held behind the first, and neither leaves before the caller has
+/// recorded the reassemble (ADR-0281).
+#[cfg(feature = "hot-reload")]
+#[test]
+fn a_panicking_redraw_wake_keeps_the_reassemble_panic_first() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
+
+    let wakes_panic = Arc::new(AtomicBool::new(false));
+    let panicked_wakes = Arc::new(AtomicUsize::new(0));
+    let mut runtime = runtime_whose_wake_panics(&wakes_panic, &panicked_wakes);
+    runtime
+        .attach_root_widget(&flui_widgets::SizedBox::square(10.0))
+        .expect("root");
+    pump_once(&mut runtime);
+
+    wakes_panic.store(true, Ordering::Relaxed);
+    let mut first = flui_foundation::panic::FirstPanic::new();
+    let reassembled = runtime.enter(|runtime| {
+        runtime.perform_reassemble_entered(
+            flui_view::dev_reload::ReassembleImage::Lent(Rc::new(PanicsOnce::default())),
+            &mut first,
+        )
+    });
+    wakes_panic.store(false, Ordering::Relaxed);
+    assert!(reassembled.is_some(), "a presentation is mounted");
+    assert_eq!(
+        held_message(&first),
+        Some("the image's code panicked"),
+        "the image's panic stays first"
+    );
+    assert!(
+        panicked_wakes.load(Ordering::Relaxed) > 0,
+        "the redraw woke the host, which panicked"
     );
 }

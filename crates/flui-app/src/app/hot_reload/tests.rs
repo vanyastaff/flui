@@ -433,7 +433,7 @@ fn a_refusal_after_a_reassemble_raises_at_the_next_boundary() {
 }
 
 /// A reassemble whose image panics is recorded before its panic is raised: the panic reaches the
-/// loop's caller, and the outcome is still owed to the frame after it (ADR-0394 §2, ADR-0281).
+/// loop's caller, and the wake that caught it still reports the outcome (ADR-0394 §2, ADR-0281).
 #[cfg(not(target_os = "ios"))]
 fn a_panicking_reassemble_is_recorded_before_it_is_raised() {
     let hook = Scripted::default();
@@ -451,7 +451,6 @@ fn a_panicking_reassemble_is_recorded_before_it_is_raised() {
         Some("the lent image panicked"),
         "the image's panic reaches the loop's caller"
     );
-    drain(&ui_runtime);
     ui_runtime.enter(|ui_runtime| handle.report_owed(ui_runtime));
     assert_eq!(
         hook.applied(),

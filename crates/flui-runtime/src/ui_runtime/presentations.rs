@@ -613,7 +613,8 @@ impl UiRuntime {
     /// the others did. A presentation whose reassemble panics (an image's code, a retained
     /// annotation's `Drop`) does not stop the others: `first` holds its panic, for the caller to
     /// raise once its own bookkeeping is done, and the adoptions are those of the presentations
-    /// that finished. `None` when no presentation is mounted.
+    /// that finished. The last handle on the image, and the loader's `Drop` with it, may be this
+    /// call's, so it is dropped under `first` too. `None` when no presentation is mounted.
     #[cfg(feature = "hot-reload")]
     pub(crate) fn reassemble_presentations(
         &self,
@@ -628,15 +629,17 @@ impl UiRuntime {
                 all.merge(adoptions);
             }
         }
+        first.contain(move || drop(image));
         all
     }
 
     /// Reassemble every mounted presentation with the code now loaded, adopting into `image` the
     /// elements an earlier image built, and redraw when there was one (ADR-0393 §1, ADR-0394 §2).
     /// Says which elements stay behind; `None` when no presentation is mounted. A panic of one
-    /// presentation's reassemble is held in `first` after the others ran, and the redraw is
-    /// requested all the same, since that presentation's tree may have changed: the caller
-    /// raises it with [`FirstPanic::resume`] once it has recorded the reassemble.
+    /// presentation's reassemble is held in `first` after the others ran and the redraw is
+    /// requested as after any reassemble, its wake (the host's code) under `first` as well: the
+    /// caller raises the first panic with [`FirstPanic::resume`] once it has recorded the
+    /// reassemble.
     #[cfg(feature = "hot-reload")]
     pub fn perform_reassemble_entered(
         &self,
@@ -645,7 +648,7 @@ impl UiRuntime {
     ) -> Option<flui_view::dev_reload::Adoptions> {
         let adoptions = self.reassemble_presentations(image, first);
         if adoptions.is_some() {
-            self.request_redraw();
+            first.contain(|| self.request_redraw());
         }
         adoptions
     }
