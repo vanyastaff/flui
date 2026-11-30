@@ -108,8 +108,10 @@ struct Hooks {
 /// Its element is created, moved, deactivated and disposed with the child, so
 /// its [`Record::StateCreated`] count says whether the child's subtree was
 /// made again. It builds when its parent hands it a new `Recorder` and when a
-/// signal or an inherited value its build hook read changes; the child keeps
-/// its identity across those builds, so the child is not built again by them.
+/// signal or an inherited value its build hook read changes. The child is the
+/// allocation the recorder was made with: a build of the same recorder, or of
+/// a clone of it, hands that allocation on, so the child is not built again; a
+/// `Recorder::new` around a new child value updates the child.
 ///
 /// ```rust,ignore
 /// let recording = Recording::new();

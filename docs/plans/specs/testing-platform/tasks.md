@@ -24,7 +24,7 @@
 - Старые формы, которые уходят: `lay_out` и все `lay_out_*`, `LaidOut`, `Harness`,
   `harness::mount*`, `dispatch_pointer_*`, `PointerScript` и его четыре построителя,
   `find_by_render_type` и его `try_`/`find_all_` формы, `A11yQuery`, `ProbeRoot`,
-  `StateCreations`, `ScriptedSink`, `HeadlessSink`, `pump_report`; `HeadlessHost` как публичный
+  `ScriptedSink`, `HeadlessSink`, `pump_report`; `HeadlessHost` как публичный
   тип с TP17; `Window`, `ElementLocator`, `Element`, `Expect`, `SoftExpect` драйвера с TP18.
   Форма получает `#[deprecated(note = "use …")]` в том PR, где на `main` есть её замена; до
   этого её строка в `docs/gaps.md` называет, чего замене не хватает. Ещё не перенесённый модуль

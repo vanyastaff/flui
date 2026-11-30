@@ -570,9 +570,9 @@ the target widget is mounted: the target clears its stored source when detached.
 This preflight is not rollback of effects a user callback has already performed.
 
 Pinned by the `reactive/writer.rs` unit tests and `static_assertions`,
-`tests/writer_source.rs` (the production context's source rebuilds the reader, the test
-context's writes the owner's graph, a write opened in `build` is refused), the
-`compile_fail` doctests on `WriterSource` and `LifecycleContext::writer_source`, and the
+`tests/writer_source.rs` (the production context's source rebuilds the reader), the `reactive`
+unit test `writes_and_creations_during_build_are_refused` (a write opened in `build` is
+refused), the `compile_fail` doctests on `WriterSource` and `LifecycleContext::writer_source`, and the
 `tests/ui/signal_write_*`, `unit_closure_*`, `let_bound_*` and `writer_escapes_*` snapshots.
 
 ### Signal mutation is commit-on-unwind, not transactional

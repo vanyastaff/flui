@@ -25,7 +25,7 @@ fn layout_failure_matrix() {
     }
 }
 
-// Frame failure matrix: paint refuses to start with layout pending, a panicking
+/// Frame failure matrix: paint refuses to start with layout pending, a panicking
 /// effect descriptor poisons the paint phase and the run then reads an empty frame, a failed
 /// pass keeps a real repaint.
 #[test]
