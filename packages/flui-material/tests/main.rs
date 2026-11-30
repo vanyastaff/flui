@@ -43,10 +43,6 @@ mod checkbox;
 #[path = "child_form.rs"]
 mod child_form;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "chip.rs"]
 mod chip;
 
