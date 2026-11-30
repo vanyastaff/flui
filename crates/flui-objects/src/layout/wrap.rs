@@ -739,10 +739,15 @@ impl RenderWrap {
         let container_cross = self.cross_extent(container);
         let runs = &sized.runs;
 
-        // Overflow on EITHER axis, where
-        // the free extent is what the container has left after the children.
-        // `compute_runs` already constrained `container`, so a negative free
-        // extent is exactly the case where the constraint clamped the content.
+        // Overflow on either axis, where the free extent is what the container
+        // has left after the children. `compute_runs` already constrained
+        // `container`, so a negative free extent is exactly the case where the
+        // constraint clamped the content. Only the cross axis reaches that
+        // today: each child is laid out within the main-axis maximum
+        // (`child_constraints`, and the walk refuses a size past its
+        // constraints), and a run breaks before it passes that maximum by more
+        // than the tolerance (`compute_runs`), so the main operand stands for
+        // the rule, not for a layout a test can build.
         let content_main: f64 = runs
             .iter()
             .map(|run| run.main_axis_extent)

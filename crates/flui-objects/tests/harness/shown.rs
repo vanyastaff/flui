@@ -3,8 +3,9 @@
 //! semantics and the input regions read it.
 //!
 //! The overflow boxes (`RenderStack`, `RenderIndexedStack`, `RenderWrap`,
-//! `RenderFittedBox`, `RenderAnimatedSize`, `RenderConstraintsTransformBox`)
-//! are each built by an [`OverflowBox`] over the same content: a 200×200
+//! `RenderFittedBox`, `RenderAnimatedSize`, `RenderConstraintsTransformBox`,
+//! `RenderAnimatedInset`) are each built by an [`OverflowBox`] over the same
+//! content: a 200×200
 //! unclipped stack holding `target`, which lies partly outside the 100×100
 //! box, and `wholly`, which lies wholly outside it. Each child is a labelled
 //! semantics container over a system-gesture-exclusion input region over a
@@ -17,15 +18,17 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_animation::{MotionSpec, SharedCurve, SpringDescription, curves};
-use flui_foundation::geometry::{Matrix4, Point, Rect, Size};
+use flui_animation::{
+    ConstantAnimation, MotionSpec, ProxyAnimation, SharedCurve, SpringDescription, curves,
+};
+use flui_foundation::geometry::{Matrix4, Point, Rect, RelativeRect, Size};
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_foundation::{Leaf, RenderId};
 use flui_objects::{
-    AnimatedSizeState, RenderAlign, RenderAnimatedSize, RenderClipRect, RenderColoredBox,
-    RenderConstrainedBox, RenderConstraintsTransformBox, RenderFittedBox, RenderIndexedStack,
-    RenderInputRegion, RenderSemanticsAnnotations, RenderSliverToBoxAdapter, RenderStack,
-    RenderViewport, RenderWrap, SizeMotion, SizeMotionHandle,
+    AnimatedSizeState, RenderAlign, RenderAnimatedInset, RenderAnimatedSize, RenderClipRect,
+    RenderColoredBox, RenderConstrainedBox, RenderConstraintsTransformBox, RenderFittedBox,
+    RenderIndexedStack, RenderInputRegion, RenderSemanticsAnnotations, RenderSliverToBoxAdapter,
+    RenderStack, RenderViewport, RenderWrap, SizeMotion, SizeMotionHandle,
 };
 use flui_painting::paint::Clip;
 use flui_painting::{Alignment, BoxFit};
@@ -108,6 +111,11 @@ struct OverflowBox {
     /// in the constraints that size it to [`BOX`]: `child` at the box's top
     /// left, laid out at its own size where the box lets it.
     over: fn(Clip, TreeNode) -> TreeNode,
+    /// The box over a `child` that lies inside it, sized as `over` sizes it.
+    /// It is `over` for each box but the animated inset, whose child's
+    /// rectangle the insets set alone: `over` sets insets that put any child
+    /// partly outside, this one sets none.
+    inside: fn(Clip, TreeNode) -> TreeNode,
     /// The box's `has_visual_overflow()`.
     overflows: fn(&PipelineOwner, RenderId) -> bool,
     /// The box's `describe_approximate_paint_clip` for its first child.
@@ -123,9 +131,13 @@ struct OverflowBox {
 /// The [`OverflowBox`] of the render type `$ty`, which `$over` builds.
 macro_rules! overflow_box {
     ($name:literal, $ty:ty, $over:expr, $empty:expr) => {
+        overflow_box!($name, $ty, $over, $over, $empty)
+    };
+    ($name:literal, $ty:ty, $over:expr, $inside:expr, $empty:expr) => {
         OverflowBox {
             name: $name,
             over: $over,
+            inside: $inside,
             overflows: |owner: &PipelineOwner, id: RenderId| {
                 owner
                     .render_object::<$ty>(id)
@@ -259,6 +271,31 @@ fn constraints_transform_box(clip: Clip, child: TreeNode) -> TreeNode {
     )
 }
 
+/// An animated inset at the constant `rect` over `child`, clipping by
+/// `clip`, sized to [`BOX`].
+fn animated_inset_at(rect: RelativeRect, clip: Clip, child: TreeNode) -> TreeNode {
+    let mut inset =
+        RenderAnimatedInset::new(ProxyAnimation::new(Rc::new(ConstantAnimation::new(rect))));
+    let _impact = inset.set_clip_behavior(clip);
+    tight_box(box_node(inset).child(child))
+}
+
+/// An animated inset whose right and bottom insets are -100: its child is
+/// laid out at 200×200 at the box's top left, partly outside the box
+/// whatever it holds.
+fn animated_inset(clip: Clip, child: TreeNode) -> TreeNode {
+    animated_inset_at(
+        RelativeRect::from_ltrb(0.0, 0.0, -100.0, -100.0),
+        clip,
+        child,
+    )
+}
+
+/// An animated inset with no insets: its child fills the box.
+fn animated_inset_filled(clip: Clip, child: TreeNode) -> TreeNode {
+    animated_inset_at(RelativeRect::from_ltrb(0.0, 0.0, 0.0, 0.0), clip, child)
+}
+
 const STACK: OverflowBox = overflow_box!("stack", RenderStack, stack, remove_the_child);
 const INDEXED_STACK: OverflowBox = overflow_box!(
     "indexed_stack",
@@ -282,14 +319,23 @@ const CONSTRAINTS_TRANSFORM_BOX: OverflowBox = overflow_box!(
     remove_the_child
 );
 
-/// The six overflow boxes.
-const OVERFLOW_BOXES: [OverflowBox; 6] = [
+const ANIMATED_INSET: OverflowBox = overflow_box!(
+    "animated_inset",
+    RenderAnimatedInset,
+    animated_inset,
+    animated_inset_filled,
+    remove_the_child
+);
+
+/// The overflow boxes.
+const OVERFLOW_BOXES: [OverflowBox; 7] = [
     STACK,
     INDEXED_STACK,
     WRAP,
     FITTED_BOX,
     ANIMATED_SIZE,
     CONSTRAINTS_TRANSFORM_BOX,
+    ANIMATED_INSET,
 ];
 
 // ============================================================================
@@ -537,6 +583,12 @@ pub(super) fn harness_constraints_transform_box_hits_and_publishes_a_child_only_
     );
 }
 
+pub(super) fn harness_animated_inset_hits_and_publishes_a_child_only_where_it_paints() {
+    hits_and_publishes_a_child_only_where_it_paints::<RenderAnimatedInset>(ANIMATED_INSET, || {
+        animated_inset(Clip::HardEdge, content(leaf_of(TARGET)))
+    });
+}
+
 // ============================================================================
 // The overflow record
 // ============================================================================
@@ -624,6 +676,10 @@ pub(super) fn harness_animated_size_cuts_semantics_and_regions_at_its_overflow_c
 
 pub(super) fn harness_constraints_transform_box_cuts_semantics_and_regions_at_its_overflow_clip() {
     cuts_semantics_and_regions_at_the_overflow_clip(CONSTRAINTS_TRANSFORM_BOX);
+}
+
+pub(super) fn harness_animated_inset_cuts_semantics_and_regions_at_its_overflow_clip() {
+    cuts_semantics_and_regions_at_the_overflow_clip(ANIMATED_INSET);
 }
 
 /// An overflow clip is an authored clip like any other: each box clipping by
@@ -747,7 +803,7 @@ pub(super) fn harness_an_overflow_box_clips_after_a_layout_that_fails() {
             });
             let mut run = mount(
                 Host::Alone,
-                (object.over)(Clip::HardEdge, inside_child(leaf)),
+                (object.inside)(Clip::HardEdge, inside_child(leaf)),
             );
             let id = run.id("box");
             let kept = run.box_geometry(id);
@@ -836,7 +892,7 @@ pub(super) fn harness_an_overflow_box_answers_again_once_a_failed_descendant_rec
             .label("boundary")
             .child(leaf),
         );
-        let mut run = mount(Host::Alone, (object.over)(Clip::HardEdge, chain));
+        let mut run = mount(Host::Alone, (object.inside)(Clip::HardEdge, chain));
         let id = run.id("box");
         assert_eq!(armed.get(), None, "{name}: precondition: the leaf failed");
         assert!(
@@ -892,7 +948,7 @@ pub(super) fn harness_no_overflow_reports_no_clip() {
         let name = object.name;
         let run = mount(
             Host::Alone,
-            (object.over)(
+            (object.inside)(
                 Clip::HardEdge,
                 inside_child(leaf_of(Rect::from_ltrb(0.0, 0.0, 50.0, 50.0))),
             ),
@@ -1004,6 +1060,16 @@ pub(super) fn harness_an_overflow_box_clips_before_its_first_layout() {
         clip,
         "constraints_transform_box"
     );
+
+    let inset = RenderAnimatedInset::new(ProxyAnimation::new(Rc::new(ConstantAnimation::new(
+        RelativeRect::from_ltrb(0.0, 0.0, 0.0, 0.0),
+    ))));
+    assert!(inset.has_visual_overflow(), "animated_inset");
+    assert_eq!(
+        inset.describe_approximate_paint_clip(0, size),
+        clip,
+        "animated_inset"
+    );
 }
 
 /// The four sides a child can leave a box by, each alone.
@@ -1041,6 +1107,18 @@ impl Side {
         StackParentData::new().with_left(left).with_top(top)
     }
 
+    /// Insets that put the child of a 100×100 animated inset 20 past this
+    /// side alone: the child grows by 20 on this side's axis and starts at
+    /// the box's top left unless this side is the left or the top.
+    fn negative_inset(self) -> RelativeRect {
+        match self {
+            Self::Left => RelativeRect::from_ltrb(-20.0, 0.0, 0.0, 0.0),
+            Self::Top => RelativeRect::from_ltrb(0.0, -20.0, 0.0, 0.0),
+            Self::Right => RelativeRect::from_ltrb(0.0, 0.0, -20.0, 0.0),
+            Self::Bottom => RelativeRect::from_ltrb(0.0, 0.0, 0.0, -20.0),
+        }
+    }
+
     /// A child larger than a 100×100 box on this side's axis, and the
     /// alignment that puts its excess on this side alone.
     fn larger_child(self) -> (Size, Alignment) {
@@ -1065,10 +1143,14 @@ fn assert_clips(run: &FrameRun, object: OverflowBox, case: &str) {
     assert!(records_a_clip(run), "{case}: pushes the clip");
 }
 
-/// Each operand of each box's overflow answer is enough on its own: a child
-/// leaving the box by one side only, a fit that crops one axis only, and an
-/// indexed stack whose displayed child overflows while the hidden one does
-/// not. A hidden child that overflows does not make the box clip.
+/// One side or one axis alone is enough to clip: a child leaving a stack, a
+/// constraints transform box, an animated size or an animated inset by one
+/// side only, a fit that crops one axis only, and an indexed stack whose
+/// displayed child overflows while the hidden one does not. A hidden child
+/// that overflows does not make the box clip. A wrap's cross-axis operand is
+/// reached by the table rows, whose content is taller than the box; its
+/// main-axis operand is reached by no layout (`RenderWrap::lay_out` says
+/// why), so no row holds it.
 pub(super) fn harness_an_overflow_by_one_operand_alone_clips() {
     let leaf = || leaf_of(Rect::from_ltrb(0.0, 0.0, 50.0, 50.0));
     for side in SIDES {
@@ -1107,6 +1189,12 @@ pub(super) fn harness_an_overflow_by_one_operand_alone_clips() {
             ),
         );
         assert_clips(&run, ANIMATED_SIZE, &format!("animated_size {side:?}"));
+
+        let run = mount(
+            Host::Alone,
+            animated_inset_at(side.negative_inset(), Clip::HardEdge, leaf()),
+        );
+        assert_clips(&run, ANIMATED_INSET, &format!("animated_inset {side:?}"));
     }
 
     // A covering fit crops the axis the child is longer on, and only it; the

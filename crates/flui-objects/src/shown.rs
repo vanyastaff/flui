@@ -3,7 +3,8 @@
 //!
 //! [`OverflowClip`] is the answer of a box that clips its children to its own size only while
 //! one of them lies outside it (`RenderStack`, `RenderIndexedStack`, `RenderWrap`,
-//! `RenderFittedBox`, `RenderAnimatedSize`, `RenderConstraintsTransformBox`).
+//! `RenderFittedBox`, `RenderAnimatedSize`, `RenderConstraintsTransformBox`,
+//! `RenderAnimatedInset`).
 //!
 //! # Contract
 //!
@@ -17,7 +18,8 @@
 //! - **No answer from a stand-in.** A descendant whose layout failed hands the box a stand-in
 //!   size, but it is drawn, hit and published at the geometry it last committed, which the
 //!   stand-in does not describe. A pass that the walk reports as degraded therefore commits no
-//!   answer either: the box keeps clipping as `begin` left it.
+//!   answer either: the box keeps clipping as `begin` left it. So does a pass whose size the walk
+//!   refuses once `perform_layout` returns, since the box keeps its old geometry.
 //! - **The answer is the geometry.** A box that places children by offset answers whether a
 //!   child's rectangle leaves its own ([`OverflowClip::leaves`]), not a proxy such as a target
 //!   size, which disagrees with where the child lies on the exits that do not reach it.
@@ -39,8 +41,8 @@ use flui_rendering::{
     BoxLayoutContext, BoxProtocol, LayoutContextApi, ParentData, Protocol, RenderResult,
 };
 
-/// Whether a box must clip its children to its size: `true` until a layout that returned `Ok`
-/// from a pass with no stand-in says no child lies outside it.
+/// Whether a box must clip its children to its size: `true` until a layout that returned `Ok`,
+/// from a pass with no stand-in and with a size the walk accepts, says no child lies outside it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct OverflowClip {
     clips: bool,

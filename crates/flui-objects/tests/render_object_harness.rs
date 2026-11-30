@@ -16222,6 +16222,10 @@ fn family_shown() {
                 shown::harness_constraints_transform_box_hits_and_publishes_a_child_only_where_it_paints,
             ),
             (
+                "animated_inset_hits_and_publishes_a_child_only_where_it_paints",
+                shown::harness_animated_inset_hits_and_publishes_a_child_only_where_it_paints,
+            ),
+            (
                 "stack_cuts_semantics_and_regions_at_its_overflow_clip",
                 shown::harness_stack_cuts_semantics_and_regions_at_its_overflow_clip,
             ),
@@ -16244,6 +16248,10 @@ fn family_shown() {
             (
                 "constraints_transform_box_cuts_semantics_and_regions_at_its_overflow_clip",
                 shown::harness_constraints_transform_box_cuts_semantics_and_regions_at_its_overflow_clip,
+            ),
+            (
+                "animated_inset_cuts_semantics_and_regions_at_its_overflow_clip",
+                shown::harness_animated_inset_cuts_semantics_and_regions_at_its_overflow_clip,
             ),
             (
                 "overflow_clip_publishes_what_a_clip_rect_publishes",
