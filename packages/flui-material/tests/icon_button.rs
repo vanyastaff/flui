@@ -23,6 +23,7 @@ use flui_protocol::wire::{ActionName, Checked, Role};
 use flui_sdk::painting::styling::Color;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{Icon, IconTheme, IconThemeData, WidgetStateProperty};
+use flui_testing::scenario::tree::children_of;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
 /// The window an icon button fills: its 40 by 40 minimum size.
@@ -318,7 +319,7 @@ pub fn a_labelled_icon_names_the_button_it_sits_in() {
         let shown = outline(&tree.roots);
         assert_eq!(node.role, Role::Button, "{name}:\n{shown}");
         assert!(
-            common::children_of(&tree, node.id).is_some_and(<[_]>::is_empty),
+            children_of(&tree, node.id).is_some_and(<[_]>::is_empty),
             "{name}:\n{shown}"
         );
         t.connection_mut()

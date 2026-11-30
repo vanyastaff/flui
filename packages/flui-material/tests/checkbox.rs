@@ -12,13 +12,12 @@
 //! (`CheckboxMode`); the a11y case below proves indeterminate still exports
 //! a mixed checked state.
 
-use crate::common;
-
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use flui_material::{Checkbox, Theme, ThemeData};
 use flui_protocol::wire::{ActionName, Checked, Role};
+use flui_testing::scenario::tree::nodes_below_window;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
 /// The window a checkbox fills: its full tap target, the minimum interactive dimension
@@ -301,7 +300,7 @@ pub fn toggles_and_chips_are_one_node_with_their_state() {
         );
         let tree = t.snapshot();
 
-        let nodes = common::nodes_below_window(&tree);
+        let nodes = nodes_below_window(&tree);
         let [node] = nodes.as_slice() else {
             failed.push(format!(
                 "{}: {} nodes\n{}",
@@ -392,7 +391,7 @@ pub fn a_bare_toggle_invents_no_label_and_the_audit_names_it() {
             TestWindow::new(WindowSpec::new(200, 56)),
         );
         let tree = t.snapshot();
-        let nodes = common::nodes_below_window(&tree);
+        let nodes = nodes_below_window(&tree);
         let [node] = nodes.as_slice() else {
             failed.push(format!(
                 "{name}: {} nodes\n{}",

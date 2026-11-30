@@ -16,6 +16,7 @@ use flui_sdk::widgets::SizedBox;
 use flui_sdk::widgets::Text;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::gesture::{Gesture, Pointer};
+use flui_testing::scenario::tree::children_of;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find, matcher};
 
 /// The window a button fills: 100 points across, the 44-point minimum tall.
@@ -234,7 +235,7 @@ fn assert_button_announcement(button: CupertinoButton, expected: Announced) {
         "the node offers the click and the context menu its callbacks give. Tree was:\n{shown}"
     );
     assert!(
-        common::children_of(&tree, node.id).is_some_and(<[_]>::is_empty),
+        children_of(&tree, node.id).is_some_and(<[_]>::is_empty),
         "the child paragraph's label must merge into the button's own node, not form a \
          separate child node. Tree was:\n{shown}"
     );

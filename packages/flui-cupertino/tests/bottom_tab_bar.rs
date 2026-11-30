@@ -1,12 +1,11 @@
 //! Integration tests for [`CupertinoTabBar`]: that every item mounts, its items' semantics
 //! as tabs in a tab list and their activation, and the hairline top border.
 
-use crate::common;
-
 use flui_cupertino::{CupertinoTabBar, CupertinoTabBarItem};
 use flui_sdk::painting::DrawOp;
 use flui_sdk::view::environment::{MediaQuery, MediaQueryData};
 use flui_sdk::widgets::{Icon, IconData};
+use flui_testing::scenario::tree::children_of;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
 fn two_items() -> Vec<CupertinoTabBarItem> {
@@ -82,7 +81,7 @@ pub fn each_item_is_one_node_its_click_reaches_on_tap() {
             let node = t.read(&find::text(label).within(find::role(Role::TabList)));
             assert_eq!(node.role, Role::Tab, "{name}: {label}\n{shown}");
             assert!(
-                common::children_of(&tree, node.id).is_some_and(<[_]>::is_empty),
+                children_of(&tree, node.id).is_some_and(<[_]>::is_empty),
                 "{name}: {label} holds its label alone\n{shown}"
             );
             assert_eq!(node.selected, Some(selected), "{name}: {label}\n{shown}");

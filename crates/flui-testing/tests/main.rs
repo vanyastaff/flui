@@ -338,6 +338,8 @@ mod scenario;
 mod scenario_frame;
 #[path = "scenario_macro.rs"]
 mod scenario_macro;
+#[path = "scenario_tree.rs"]
+mod scenario_tree;
 #[path = "scenario_window.rs"]
 mod scenario_window;
 #[path = "scripts.rs"]

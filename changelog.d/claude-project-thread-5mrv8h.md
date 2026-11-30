@@ -134,6 +134,11 @@
   `testing`): what a render-object frame painted, `opacities()` (every opacity layer's alpha in
   pre-order) and `pictures()` (how many picture layers); `flui_layer::testing::inspect::opacity_alphas`
   and `picture_count`, the walkers it reads through.
+- `flui_testing::scenario::tree` (`flui::testing::scenario::tree`): `children_of(tree, id)`, the
+  children of one node of a semantics tree `Tester::snapshot` returned (`None` when no node is
+  `id`), and `nodes_below_window(tree)`, every node below the window's root in tree order, each
+  before its children. A located `Node` carries no children, so a test that says what a node
+  holds, or that a view forms exactly the nodes it names, reads the snapshot through these.
 
 ### Changed
 
