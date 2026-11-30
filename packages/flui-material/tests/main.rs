@@ -144,10 +144,6 @@ mod show_dialog;
 #[path = "sliver_app_bar.rs"]
 mod sliver_app_bar;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "snack_bar.rs"]
 mod snack_bar;
 
