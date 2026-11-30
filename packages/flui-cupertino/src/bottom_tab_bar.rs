@@ -347,7 +347,8 @@ impl StatelessView for CupertinoTabBar {
                 // text joins the item's node as it joined that `Semantics`.
                 // Its tap, while the bar has `on_tap`, offers the click. An
                 // item without a tap is not disabled, only inert, so the node
-                // stays enabled.
+                // stays enabled; its tab still lists `select`, which UI Automation
+                // offers by role and state, and the activation is refused.
                 //
                 // The item is a tab, as material's `NavigationBar` destination
                 // is in Flutter 3.50.1, where the cupertino item has no role:

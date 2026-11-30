@@ -46,7 +46,8 @@ pub fn every_item_mounts_its_icon_and_label() {
 /// The item row is a tab list and each item one tab that holds its label and says whether it is
 /// the current tab; with `on_tap` a screen reader's activation of a tab (`select`, AccessKit's
 /// click) taps its item, and without one the activation is refused as an action the item does not
-/// take, yet the item is not disabled, as a `GestureDetector` without a handler is not.
+/// take, though its tab lists `select` as UI Automation offers it by role; the item is not
+/// disabled, as a `GestureDetector` without a handler is not.
 ///
 /// Red-check: give the item description another role than `Tab` (no node of role tab, and no
 /// action on a node with a selected state), or drop its `selected` (no item reports its
@@ -91,23 +92,31 @@ pub fn each_item_is_one_node_its_click_reaches_on_tap() {
                 "{name}: {label} offers a screen reader's activation\n{shown}"
             );
         }
-        let activated = t.connection_mut().call::<SemanticsAct>(ActParams::new(
-            find::text("Home").locator().clone(),
-            ActionName::Select,
-        ));
-        if tappable {
-            activated.unwrap_or_else(|error| panic!("{name}: the tab takes a click: {error:?}"));
-            t.pump();
-            assert_eq!(tapped.get(), Some(0), "a click on Home taps item 0");
-        } else {
-            assert!(
-                matches!(
-                    &activated,
-                    Err(CallError::Failed(error)) if error.code == ErrorCode::ActionUnsupported
-                ),
-                "{name}: an item without a tap refuses the click: {activated:?}"
-            );
-            assert_eq!(tapped.get(), None, "{name}");
+        for (index, label) in ["Home", "Settings"].into_iter().enumerate() {
+            tapped.set(None);
+            let activated = t.connection_mut().call::<SemanticsAct>(ActParams::new(
+                find::text(label).locator().clone(),
+                ActionName::Select,
+            ));
+            if tappable {
+                activated
+                    .unwrap_or_else(|error| panic!("{name}: {label} takes a click: {error:?}"));
+                t.pump();
+                assert_eq!(
+                    tapped.get(),
+                    Some(index),
+                    "a click on {label} taps its item"
+                );
+            } else {
+                assert!(
+                    matches!(
+                        &activated,
+                        Err(CallError::Failed(error)) if error.code == ErrorCode::ActionUnsupported
+                    ),
+                    "{name}: {label} without a tap refuses the click: {activated:?}"
+                );
+                assert_eq!(tapped.get(), None, "{name}: {label}");
+            }
         }
         t.finish();
     }
