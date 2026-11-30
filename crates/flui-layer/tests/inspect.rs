@@ -1,4 +1,5 @@
-//! A layer snapshot reads each layer's own fields, from the retained version that holds it.
+//! A layer snapshot reads each layer's own fields, from the retained version that holds it, and
+//! the `testing::inspect` walkers read a layer tree in pre-order.
 
 use std::sync::Arc;
 
@@ -332,3 +333,26 @@ const SURFACE: SurfaceKey = SurfaceKey {
     size: (800, 600),
     generation: flui_foundation::SurfaceGeneration::ZERO,
 };
+
+/// The test walkers read every layer of their kind in pre-order: each opacity's alpha, nested
+/// and sibling, and how many pictures the tree holds.
+///
+/// Fails when `opacity_alphas` stops at the first layer or reads out of pre-order, or when
+/// `picture_count` answers whether a picture exists.
+#[test]
+fn the_walkers_read_every_opacity_in_pre_order_and_count_every_picture() {
+    use flui_layer::LayerTree;
+    use flui_layer::testing::inspect::{opacity_alphas, picture_count};
+
+    let mut tree = LayerTree::new(Layer::from(OffsetLayer::new(Offset::ZERO)));
+    let root = tree.root();
+    let outer = tree.push_child(root, Layer::from(OpacityLayer::new(0.5)));
+    let inner = tree.push_child(outer, Layer::from(OpacityLayer::new(0.25)));
+    tree.push_child(inner, filled(Color::RED));
+    tree.push_child(outer, filled(Color::GREEN));
+    let sibling = tree.push_child(root, Layer::from(OpacityLayer::new(0.75)));
+    tree.push_child(sibling, filled(Color::BLUE));
+
+    assert_eq!(opacity_alphas(&tree), vec![0.5, 0.25, 0.75]);
+    assert_eq!(picture_count(&tree), 3);
+}
