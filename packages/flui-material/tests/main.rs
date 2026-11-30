@@ -111,10 +111,6 @@ mod icon_face;
 #[path = "ink_ripple.rs"]
 mod ink_ripple;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "ink_well.rs"]
 mod ink_well;
 
