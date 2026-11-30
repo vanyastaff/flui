@@ -16,6 +16,7 @@
 //! ```
 
 pub mod heap;
+pub mod record;
 
 use std::any::Any;
 use std::fmt;

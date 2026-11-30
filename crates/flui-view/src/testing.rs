@@ -14,6 +14,7 @@ use crate::{
     tree::ElementTree,
 };
 
+pub mod record;
 mod recorder;
 
 pub use recorder::{Record, Recorder, RecorderState, Recording};

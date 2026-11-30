@@ -353,4 +353,15 @@ impl PipelineOwner {
     pub fn boundary_scene_node(&self, id: RenderId) -> Option<flui_layer::SceneNodeId> {
         self.boundary_records.get(&id).map(BoundaryRecord::node)
     }
+
+    /// The content this owner keeps for the repaint boundary `id`, as its paint last published
+    /// it; `None` without a record. The owner's own copy, which the `Paint` record of a frame
+    /// prints (ADR-0406 §1): the scene holds the one it was handed.
+    #[cfg(any(test, feature = "testing"))]
+    #[must_use]
+    pub fn boundary_content(&self, id: RenderId) -> Option<&flui_layer::BoundaryContent> {
+        self.boundary_records
+            .get(&id)
+            .map(|record| &*record.content)
+    }
 }
