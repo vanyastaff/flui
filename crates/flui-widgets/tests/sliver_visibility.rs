@@ -5,6 +5,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use flui_testing::scenario::{TestError, Tester, find, matcher};
+use flui_testing::widgets::SharedSignal;
+use flui_view::BoxedView;
 use flui_view::prelude::*;
 use flui_widgets::{
     CustomScrollView, RawButton, SizedBox, SliverToBoxAdapter, SliverVisibility, Text, TickerMode,
@@ -127,15 +129,86 @@ fn a_hidden_sliver_that_maintains_semantics_is_still_published() {
     }
 }
 
-/// Records whether the ticker modes above it let animations run.
+/// Records whether the ticker modes above it let animations run, each time
+/// they change, around a [`Counter`].
 #[derive(Clone, StatelessView)]
 struct TickerProbe(Rc<Cell<Option<bool>>>);
 
 impl StatelessView for TickerProbe {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
         self.0.set(Some(TickerMode::is_enabled(ctx)));
-        SizedBox::new(800.0, HIDDEN_EXTENT)
+        Counter
     }
+}
+
+/// A 100-pixel button named `Count n`, `n` its presses, held in its state.
+#[derive(Clone, StatefulView)]
+struct Counter;
+
+struct CounterState {
+    count: Signal<u32>,
+}
+
+impl StatefulView for Counter {
+    type State = CounterState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        CounterState {
+            count: ctx.signal(0),
+        }
+    }
+}
+
+impl ViewState<Counter> for CounterState {
+    fn build(&self, _view: &Counter, ctx: &dyn BuildContext) -> impl IntoView {
+        let count = self.count;
+        SizedBox::new(800.0, HIDDEN_EXTENT).child(
+            RawButton::new(Text::new(format!("Count {}", count.get(ctx))))
+                .on_pressed(move |ctx| count.update(ctx, |n| *n += 1)),
+        )
+    }
+}
+
+/// A root that builds `content` from `visible`, which the test sets between
+/// frames.
+#[derive(Clone, StatefulView)]
+struct Toggle {
+    visible: SharedSignal<bool>,
+    content: Rc<dyn Fn(bool) -> BoxedView>,
+}
+
+struct ToggleState {
+    visible: SharedSignal<bool>,
+}
+
+impl StatefulView for Toggle {
+    type State = ToggleState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        ToggleState {
+            visible: self.visible.clone(),
+        }
+    }
+}
+
+impl ViewState<Toggle> for ToggleState {
+    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+        self.visible.bind(ctx);
+    }
+
+    fn build(&self, view: &Toggle, ctx: &dyn BuildContext) -> impl IntoView {
+        (view.content)(self.visible.get(ctx))
+    }
+}
+
+/// Mounts `content`, shown, and returns the switch that hides it.
+fn mount_toggle(content: impl Fn(bool) -> BoxedView + 'static) -> (Tester, SharedSignal<bool>) {
+    let visible = SharedSignal::new(true);
+    let t = Tester::mount(Toggle {
+        visible: visible.clone(),
+        content: Rc::new(content),
+    });
+    (t, visible)
 }
 
 /// An offstage sliver mutes the animations of the subtree it keeps while it
@@ -159,6 +232,129 @@ fn a_hidden_offstage_sliver_mutes_its_animations_unless_it_maintains_them() {
             Some(runs),
             "visible {visible}, maintain_animation {maintain_animation}"
         );
+        t.finish();
+    }
+}
+
+/// Hidden and shown again on a mounted tree, a retained sliver keeps its
+/// state, and its ticker mode follows `visible`; a replaced sliver comes back
+/// with fresh state, since the default replacement holds no child where the
+/// sliver's state lived.
+#[test]
+fn toggling_visible_keeps_state_only_in_a_retained_sliver() {
+    let rows: [(&str, Mode, bool, bool); 3] = [
+        ("replaced", |s| s, false, true),
+        ("offstage", |s| s.maintain_state(true), true, false),
+        (
+            "size kept",
+            |s| {
+                s.maintain_state(true)
+                    .maintain_animation(true)
+                    .maintain_size(true)
+            },
+            true,
+            true,
+        ),
+    ];
+    for (mode, configure, kept, runs_hidden) in rows {
+        let enabled = Rc::new(Cell::new(None));
+        let probe = Rc::clone(&enabled);
+        let (mut t, visible) = mount_toggle(move |shown| {
+            let sliver = SliverToBoxAdapter::new().child(TickerProbe(Rc::clone(&probe)));
+            CustomScrollView::new((configure(SliverVisibility::new(sliver)).visible(shown),))
+                .boxed()
+        });
+        t.tap(&find::button("Count 0"));
+        t.expect(&find::button("Count 1"), matcher::exists());
+
+        visible.set(false);
+        t.pump();
+        t.expect(&find::button("Count 1"), matcher::gone());
+        assert_eq!(enabled.get(), Some(runs_hidden), "{mode}: hidden");
+
+        visible.set(true);
+        t.pump();
+        let back = if kept { "Count 1" } else { "Count 0" };
+        t.expect(&find::button(back), matcher::exists());
+        assert_eq!(enabled.get(), Some(true), "{mode}: shown again");
+        t.finish();
+    }
+}
+
+/// Hidden in the default mode, a sliver shows its replacement, which takes
+/// the extent it has.
+#[test]
+fn a_hidden_sliver_shows_its_replacement() {
+    let presses = Rc::new(Cell::new(0));
+    let mut t = Tester::mount(scroll_view(&presses, |s| {
+        s.visible(false).replacement(
+            SliverToBoxAdapter::new().child(SizedBox::new(800.0, 30.0).child(Text::new("Draft"))),
+        )
+    }));
+    t.expect(&find::text("Draft"), matcher::exists());
+    t.expect(&find::button("Hidden"), matcher::gone());
+    assert_eq!(t.rect(&find::text("After")).y, 30.0);
+    t.finish();
+}
+
+/// Hidden, a retained sliver gives up the primary focus a descendant held,
+/// and traversal skips it; `maintain_focusability` keeps both.
+#[test]
+fn a_hidden_retained_sliver_gives_up_focus() {
+    let rows: [(&str, Mode, bool); 3] = [
+        ("offstage", |s| s.maintain_state(true), false),
+        (
+            "size kept",
+            |s| {
+                s.maintain_state(true)
+                    .maintain_animation(true)
+                    .maintain_size(true)
+            },
+            false,
+        ),
+        (
+            "focusable",
+            |s| {
+                s.maintain_state(true)
+                    .maintain_animation(true)
+                    .maintain_size(true)
+                    .maintain_semantics(true)
+                    .maintain_focusability(true)
+            },
+            true,
+        ),
+    ];
+    let button = |name: &'static str| {
+        SliverToBoxAdapter::new().child(
+            SizedBox::new(800.0, 50.0).child(RawButton::new(Text::new(name)).on_pressed(|_ctx| {})),
+        )
+    };
+    for (_mode, configure, focusable) in rows {
+        let (mut t, visible) = mount_toggle(move |shown| {
+            CustomScrollView::new((
+                button("Before"),
+                configure(SliverVisibility::new(button("Hidden"))).visible(shown),
+                button("After"),
+            ))
+            .boxed()
+        });
+        t.press_keys(&["Tab", "Tab"]);
+        t.expect(&find::button("Hidden"), matcher::focused());
+
+        visible.set(false);
+        t.pump();
+        if focusable {
+            t.expect(&find::button("Hidden"), matcher::focused());
+            t.press_keys(&["Tab"]);
+            t.expect(&find::button("After"), matcher::focused());
+        } else {
+            // From no focus, Tab takes the first node; from `Hidden` it
+            // would take `After`.
+            t.press_keys(&["Tab"]);
+            t.expect(&find::button("Before"), matcher::focused());
+            t.press_keys(&["Tab"]);
+            t.expect(&find::button("After"), matcher::focused());
+        }
         t.finish();
     }
 }
