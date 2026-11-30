@@ -612,7 +612,8 @@ impl RenderMergeSemantics {
     /// Names the merged node for tests and automation (ADR-0240). The merge is
     /// the boundary that forms the node, so the identifier of a control
     /// assembled from merged parts belongs here: a descendant's own identifier
-    /// is not carried into the merged node.
+    /// names the merged node only when this is unset, the first one merged
+    /// winning (ADR-0407).
     pub fn set_identifier(
         &mut self,
         identifier: Option<std::sync::Arc<str>>,

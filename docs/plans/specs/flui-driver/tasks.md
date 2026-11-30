@@ -172,15 +172,15 @@ graph LR
   builder on the interactive widgets that build semantics; `flui-material` and `flui-cupertino`
   widgets forward it.
 - **Done when:**
-  - a table test covers export, not-announced, not-merged and no-boundary;
+  - a table test covers export, not-announced, absorbed first wins and no-boundary;
   - on W, UIA reads the value as `AutomationId` (a row added to the existing `windows-a11y` check
     until FD11 replaces it).
 - **Evidence (2026-10-20):**
   - The identifier is an `Option<Arc<str>>` attribute. Setting it marks nothing annotated and makes
-    no boundary, and `absorb` never takes it, so it names only the node its own configuration
-    forms; an identifier alone contributes nothing, and a merged parent keeps its own
-    (`flui-semantics` ARCHITECTURE.md, "The identifier names only the node its own configuration
-    forms"). Translation sets AccessKit `author_id`; the agent read fills `Node.identifier` from it
+    no boundary, and `absorb` takes it first wins, so it names the node its configuration forms
+    or joins; an identifier alone contributes nothing, a merged parent keeps its own, and a node
+    named otherwise refuses it (`flui-semantics` ARCHITECTURE.md, "The identifier names the node
+    its configuration forms or joins", ADR-0407). Translation sets AccessKit `author_id`; the agent read fills `Node.identifier` from it
     and leaves `automation_id` to OS backends.
   - Widgets name the node where it forms: `Semantics::identifier` (on a container),
     `MergeSemantics::identifier` (new `RenderMergeSemantics::set_identifier`), `RawButton`,

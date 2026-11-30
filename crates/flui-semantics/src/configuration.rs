@@ -1606,7 +1606,8 @@ impl SemanticsConfiguration {
     /// one named button, not a nameless button with an image beneath it.
     #[must_use]
     pub fn can_absorb(&self, descendant: &SemanticsConfiguration, names_a_control: bool) -> bool {
-        self.shares_a_node_with(descendant, names_a_control && descendant.has_naming_role())
+        !self.names_another_node(descendant)
+            && self.shares_a_node_with(descendant, names_a_control && descendant.has_naming_role())
     }
 
     /// Returns whether this configuration and `sibling`, both absorbed by
@@ -1620,7 +1621,21 @@ impl SemanticsConfiguration {
     #[must_use]
     pub fn can_join(&self, sibling: &SemanticsConfiguration, names_a_control: bool) -> bool {
         let folds = names_a_control && self.has_naming_role() && sibling.has_naming_role();
-        self.shares_a_node_with(sibling, folds)
+        !self.names_another_node(sibling) && self.shares_a_node_with(sibling, folds)
+    }
+
+    /// Whether this configuration and `other` name different nodes: both carry
+    /// an identifier and the two differ. A node publishes one identifier, so a
+    /// control that would join a node named otherwise forms its own and keeps
+    /// the id its author gave it (ADR-0407 §2). It is read whether or not
+    /// either is annotated, since an identifier annotates nothing and a
+    /// container that only names itself still refuses a control named
+    /// otherwise.
+    fn names_another_node(&self, other: &SemanticsConfiguration) -> bool {
+        matches!(
+            (self.identifier(), other.identifier()),
+            (Some(mine), Some(theirs)) if mine != theirs
+        )
     }
 
     /// Returns whether this configuration, absorbed by the configuration
@@ -1633,6 +1648,7 @@ impl SemanticsConfiguration {
     /// not share, so a check box beside an icon does not keep the icon from
     /// naming the button around both. Every other row is compared: a sibling
     /// that repeats the node's action or state still forms its own node.
+    /// Identifiers are not compared: the two are in different nodes already.
     #[must_use]
     pub fn can_stay_beside(&self, node: &SemanticsConfiguration, names_a_control: bool) -> bool {
         self.shares_a_node_with(node, names_a_control && self.has_naming_role())
@@ -1667,7 +1683,8 @@ impl SemanticsConfiguration {
             label: _,
             value,
             hint: _,
-            // First wins on absorb, so two never compete.
+            // Compared by `names_another_node`, which `can_absorb` and
+            // `can_join` read and `can_stay_beside` does not.
             identifier: _,
             text_direction: _,
             text,
@@ -1757,7 +1774,10 @@ impl SemanticsConfiguration {
     /// - **Assistive-focus handlers** — the contributor's follow the receiver's.
     /// - **Anchors, relations** — union.
     /// - **Label / hint** — joined with a space.
-    /// - **Identifier** — never absorbed: the receiver keeps its own (ADR-0240).
+    /// - **Identifier** — first wins: the receiver keeps its own and takes the
+    ///   contributor's when it has none (ADR-0407 §2). Two different ones never
+    ///   reach one fold of an ordinary merge, since `can_absorb` and `can_join`
+    ///   refuse them; a forced merge keeps the first.
     /// - **Everything else** — first wins: the receiver keeps what it has.
     ///
     /// `blocks_user_actions` on the *parent* is unchanged by absorb —

@@ -361,9 +361,8 @@ impl ViewState<ButtonStyleButtonCore> for ButtonStyleButtonCoreState {
         // semantics node, with the role, the identifier and the toggle state
         // of this description, `enabled` from the node's switch, and the tap
         // and focus the node adds (ADR-0322 §1).
-        let mut description = Description::new(SemanticsRole::Button)
-            .container()
-            .identifier(view.identifier.clone());
+        let mut description =
+            Description::container(SemanticsRole::Button).identifier(view.identifier.clone());
         if let Some(selected) = view.selected {
             description = description.toggled(Toggled::from_bool(selected));
         }

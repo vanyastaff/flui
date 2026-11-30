@@ -574,11 +574,7 @@ impl StatelessView for Chip {
             .child(padded_content)
             .shape(shape)
             .enabled(self.enabled)
-            .description(
-                Description::new(role)
-                    .container()
-                    .identifier(self.identifier.clone()),
-            );
+            .description(Description::container(role).identifier(self.identifier.clone()));
         if let Some(on_pressed) = self.on_pressed.clone() {
             ink_well = ink_well.on_tap(move |ctx| on_pressed(ctx));
         }
@@ -857,8 +853,7 @@ impl StatelessView for FilterChip {
             .child(padded_content)
             .shape(shape)
             .description(
-                Description::new(SemanticsRole::Button)
-                    .container()
+                Description::container(SemanticsRole::Button)
                     .identifier(self.identifier.clone())
                     .toggled(Toggled::from_bool(selected)),
             );
@@ -904,7 +899,7 @@ fn delete_button(
         ))
         .shape(MaterialShape::Stadium)
         .enabled(enabled)
-        .description(Description::new(SemanticsRole::Button).container());
+        .description(Description::container(SemanticsRole::Button));
     if enabled {
         button = button.on_tap(move |ctx| on_deleted(ctx));
     }

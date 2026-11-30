@@ -511,8 +511,12 @@ fn selection_control_contracts() {
             checkbox::toggles_and_chips_are_one_node_with_their_state,
         ),
         (
-            "named_by_semantics::a label around a toggle names the toggles own node",
-            named_by_semantics::a_label_around_a_toggle_names_the_toggles_own_node,
+            "named_by_semantics::a label around a toggle or a tile names the controls own node",
+            named_by_semantics::a_label_around_a_toggle_or_a_tile_names_the_controls_own_node,
+        ),
+        (
+            "named_by_semantics::a toggle keeps its identifier whatever names the node above it",
+            named_by_semantics::a_toggle_keeps_its_identifier_whatever_names_the_node_above_it,
         ),
         (
             "named_by_semantics::a label around a container control is a node above it",

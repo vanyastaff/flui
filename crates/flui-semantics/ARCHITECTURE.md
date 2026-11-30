@@ -862,7 +862,11 @@ configuration absorbed into an ancestor or a `MergeSemantics` names that node wh
 identifier of its own, and the receiver keeps its own when it has one. So a control that joins the
 `Semantics` above it keeps its identifier on the node it joined, as Flutter's
 `SemanticsConfiguration.absorb` does (flutter/flutter@3.50.1
-`packages/flutter/lib/src/semantics/semantics.dart:6954`). A node AccessKit's filter lifts into its
+`packages/flutter/lib/src/semantics/semantics.dart:6954`). A node publishes one identifier, so
+outside a merge two different ones are two nodes: `can_absorb` and `can_join` refuse a
+configuration whose identifier differs from the node's or a sibling's, and it forms a node of its
+own that keeps its id (Flutter keeps the first and drops the other). A `MergeSemantics` takes
+everything, its own identifier or the first merged one. A node AccessKit's filter lifts into its
 parent (no role, label or text, or the `Generic` or `Presentation` role) takes its identifier with
 it, so no agent or OS automation locator selects it (the web mirror still writes `data-flui-id`).
 `read_wire` lists a `TreeDiagnostic::UnpublishedIdentifier` for each identifier and node it is

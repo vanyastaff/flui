@@ -812,12 +812,13 @@ impl StatelessView for ListTile {
             .shape(resolved.shape)
             .enabled(self.enabled);
         if let Some(role) = role {
-            let mut description = Description::new(role);
+            let mut description = if self.enabled {
+                Description::new(role)
+            } else {
+                Description::container(role)
+            };
             if self.selectable {
                 description = description.selected(self.selected);
-            }
-            if !self.enabled {
-                description = description.container();
             }
             ink_well = ink_well.description(description);
         }

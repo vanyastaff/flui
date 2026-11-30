@@ -130,28 +130,40 @@ struct Names {
 }
 
 impl Description {
-    /// An annotation of `role`, which says nothing more.
+    /// An annotation of `role`, which says nothing more: it forms a node where
+    /// its parent asks for explicit children and otherwise joins the
+    /// annotation above it, as `Semantics` with `container` off does.
     #[must_use]
     pub fn new(role: SemanticsRole) -> Self {
+        Self::of(role, NodeForm::Annotation)
+    }
+
+    /// A node of `role` of its own wherever the control is, as
+    /// `Semantics::container(true)` is: a control whose Flutter counterpart
+    /// is a container (`ButtonStyleButton`, `RawMaterialButton`, `RawChip`).
+    /// A label around such a control is a node of its own above it.
+    #[must_use]
+    pub fn container(role: SemanticsRole) -> Self {
+        Self::of(role, NodeForm::Container)
+    }
+
+    /// A node of `role` of its own that folds every node beneath it into
+    /// itself, as a [`MergeSemantics`](crate::MergeSemantics) around the
+    /// control does: a tab or a destination is one node with its icon's and
+    /// label's text.
+    #[must_use]
+    pub fn merging(role: SemanticsRole) -> Self {
+        Self::of(role, NodeForm::Merge)
+    }
+
+    fn of(role: SemanticsRole, form: NodeForm) -> Self {
         Self {
             role,
             toggled: None,
             selected: None,
-            form: NodeForm::Annotation,
+            form,
             names: None,
         }
-    }
-
-    /// Form a node of its own wherever the control is, as
-    /// `Semantics::container(true)` does: a control whose Flutter counterpart
-    /// is a container (`ButtonStyleButton`, `RawMaterialButton`, `RawChip`).
-    /// A label around such a control is a node of its own above it.
-    #[must_use]
-    pub fn container(mut self) -> Self {
-        if self.form == NodeForm::Annotation {
-            self.form = NodeForm::Container;
-        }
-        self
     }
 
     /// The names to write, allocated on the first one a control sets.
@@ -188,16 +200,6 @@ impl Description {
     #[must_use]
     pub fn anchor(mut self, anchor: SemanticsAnchor) -> Self {
         self.names_mut().anchor = Some(anchor);
-        self
-    }
-
-    /// Fold every node beneath the control into its own, as a
-    /// [`MergeSemantics`](crate::MergeSemantics) around it does: a tab or a
-    /// destination is one node with its icon's and label's text. A merge is
-    /// a node of its own, as `MergeSemantics` is.
-    #[must_use]
-    pub fn merges_descendants(mut self) -> Self {
-        self.form = NodeForm::Merge;
         self
     }
 

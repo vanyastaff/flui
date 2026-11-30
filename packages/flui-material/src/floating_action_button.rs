@@ -371,7 +371,7 @@ impl ViewState<FloatingActionButton> for FloatingActionButtonState {
             // button: true)` (flutter/flutter@3.50.1
             // `packages/flutter/lib/src/material/button.dart:433`); the
             // well's switch says whether it is enabled.
-            .description(Description::new(SemanticsRole::Button).container());
+            .description(Description::container(SemanticsRole::Button));
         if let Some(on_pressed) = view.on_pressed.clone() {
             ink_well = ink_well.on_tap(move |ctx| on_pressed(ctx));
         }

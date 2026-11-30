@@ -159,6 +159,18 @@ fn the_identifier_is_exported_unannounced_no_boundary_and_joins_first_wins() {
             },
         },
         Claim {
+            claim: "two identifiers are two nodes: a parent named otherwise refuses the node, \
+                    even a parent that names itself and says nothing else",
+            holds: || {
+                let mut bare_parent = SemanticsConfiguration::new();
+                bare_parent.set_identifier("row-7");
+                named("Row 7", "row-7").can_absorb(&named("Delete", "row-7"), false)
+                    && !named("Row 7", "row-7").can_absorb(&named("Delete", IDENTIFIER), false)
+                    && !bare_parent.can_absorb(&named("Delete", IDENTIFIER), false)
+                    && !named("Edit", "edit").can_join(&named("Delete", IDENTIFIER), false)
+            },
+        },
+        Claim {
             claim: "joins first wins: a parent keeps its own identifier",
             holds: || {
                 let mut parent = named("Row 7", "row-7");

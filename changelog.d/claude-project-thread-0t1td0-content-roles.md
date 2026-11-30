@@ -5,9 +5,10 @@
   that carries only a name (image, heading, text-level roles), keeps its own role and gains
   their names (ADR-0332). A button over a labelled image is announced "Add, button" and found
   by that name, where it was a nameless button with an image beneath it. A meter or a progress
-  bar inside a control stays a node. Content that must stay a stop of its own, or be found by
-  its `identifier`, is wrapped in `Semantics::container(true)`: an identifier on absorbed
-  content is not published.
+  bar inside a control stays a node. Content that must stay a stop of its own is wrapped in
+  `Semantics::container(true)`; an identifier on absorbed content names the control's node when
+  the control has none, and content named otherwise than its control stays a node of its own
+  (ADR-0407).
 
 ### Removed
 
