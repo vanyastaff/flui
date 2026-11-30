@@ -827,8 +827,9 @@ thread, counted by the target's `#[global_allocator]`: `allocations` (a
 
 `crates/flui-rendering/tests/perf.rs` holds the pipeline alone, with no views,
 text or window: a bare `PipelineOwner` whose frames apply to a `SceneHost`,
-over a root of rows that are repaint boundaries, each over one
-leaf. It changes one leaf's size or color on 500 and on 5 000 rows
+over a root of rows that are repaint boundaries, each over one leaf, and
+semantics boundaries in the scenario that turns semantics on. It changes one
+leaf's size, color or label on 500 and on 5 000 rows
 (`perf_scaling_` scenarios, which also assert that the pipeline's counters are
 equal on both trees), and holds what inserting 1 000 rows and their first frame
 cost.

@@ -1,8 +1,8 @@
 //! The identities of the semantics nodes that regions of a render node host, and the callbacks a
 //! pass retains while it assembles them.
 
-use flui_foundation::RenderId;
 use flui_foundation::arena::FrameArena;
+use flui_foundation::{RenderId, SlotSet};
 use flui_semantics::SemanticsConfiguration;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -56,7 +56,7 @@ pub(in crate::pipeline::owner) struct RegionIdentities {
     text_runs_exhausted: bool,
     /// The render nodes the last assembly walk visited, kept between passes
     /// so a pass reuses the table instead of growing a new one.
-    pub(super) visited: FxHashSet<RenderId>,
+    pub(super) visited: SlotSet<RenderId>,
     /// A pass's marked nodes, its placement anchors and the placement walk's
     /// stack, kept between passes for the same reason.
     pub(super) marked: Vec<RenderId>,
@@ -83,8 +83,9 @@ pub(super) struct AssemblyRegions<'f> {
     /// that built them, and in [`Self::arena`] would sit above every list freed after them.
     pub(super) built: &'f FrameArena,
     /// The render nodes this pass walked, in the table the previous pass grew:
-    /// emptying it writes its control bytes, which costs less than regrowing.
-    pub(super) visited: FxHashSet<RenderId>,
+    /// a [`SlotSet`], since emptying it costs what it holds, where a hash
+    /// table's clear walks every bucket the largest pass grew.
+    pub(super) visited: SlotSet<RenderId>,
     pub(super) authored: FxHashSet<RegionSource>,
     pub(super) duplicate: Option<RegionSource>,
     pub(super) invalid_sort_key: Option<RenderId>,
@@ -97,7 +98,7 @@ impl<'f> AssemblyRegions<'f> {
     pub(super) fn reusing(
         arena: &'f FrameArena,
         built: &'f FrameArena,
-        mut visited: FxHashSet<RenderId>,
+        mut visited: SlotSet<RenderId>,
     ) -> Self {
         visited.clear();
         Self {
@@ -292,7 +293,7 @@ impl RegionIdentities {
         let identities = &mut self.source;
         self.retained.retain(|source, id| {
             let keep = tree.contains(source.host)
-                && (!regions.visited.contains(&source.host) || regions.authored.contains(source));
+                && (!regions.visited.contains(source.host) || regions.authored.contains(source));
             if !keep {
                 let released = identities.release(*id);
                 debug_assert!(released, "BUG: a retained region holds its identity");
