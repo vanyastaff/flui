@@ -363,14 +363,15 @@ What a form of them that runs unattended would be is in
 
 One scope for the whole suite:
 `--workspace --exclude flui-native --lib --bins --tests
---features flui/material,flui/cupertino,flui/native`, run as the stages
+--features flui/material,flui/cupertino,flui/native,flui/serde`, run as the stages
 below. Text-size tests measure on Parley because the default build does
 (ADR-0092 §10 step 4a); no feature selects another measurement.
 Two choices in it:
 
 - **One feature slice.** The facade turns no catalog on by default, so both
   (`material`, `cupertino`) are named and join the workspace run through
-  feature unification. The
+  feature unification, with `serde`, which the acceptance application's perf
+  scenarios (`tests/perf.rs`) need for its session document. The
   alternative, a second `cargo nextest run -p flui --features ...`, resolves
   features for `flui`'s own graph, without the dev-dependency features other
   members switch on (`testing` and friends), so every crate the two runs share
@@ -843,17 +844,27 @@ changes an inherited value that 10 rows depend on, on 500 and on 5 000 rows
 are equal on both trees), and holds what replacing a leaf with 1 000 rows
 costs.
 
+`tests/perf.rs`, the facade's own target, holds a whole application: the
+acceptance application of `tests/fixtures/acceptance_app/`, mounted through a
+`Tester` with no agent in the window its own rows use, over fresh storage. It
+holds its start, from replacing an empty root to the settled Home screen with
+its list, by the elements and render objects it settles in, and a frame of the
+settled application, which builds, lays out and paints nothing. Its scenarios
+that act on a screen (open a note, edit its title, push and pop Settings,
+scroll the list) wait for a tester with no agent that can aim
+([gaps](gaps.md)).
+
 With `FLUI_PERF_BASELINE` set, each scenario holds every count to its file
 under its target's `perf/baseline/` before it asserts its budget, through the
 one holder every perf target uses, `flui_testing::perf::Baselines`
 ([ADR-0396](adr/ADR-0396-a-perf-scenario-is-one-workload-every-instrument-measures-and-its-costs-are-a-file-beside-it.md) §2).
-The `perf` targets of flui-rendering, flui-view, flui-widgets, flui-material and flui-cupertino hold
+The `perf` targets of flui-rendering, flui-view, flui-widgets, flui-material, flui-cupertino and the facade hold
 their files this way:
 
 ```bash
 cargo nextest run -p flui-widgets --test perf                          # the budget assertions alone
-FLUI_PERF_BASELINE=check CARGO_PROFILE_DEV_OPT_LEVEL=0 cargo nextest run --locked --workspace --exclude flui-native --features flui/material,flui/cupertino,flui/native --test perf   # and every count against its file
-FLUI_PERF_BASELINE=bless CARGO_PROFILE_DEV_OPT_LEVEL=0 cargo nextest run --locked --no-fail-fast --workspace --exclude flui-native --features flui/material,flui/cupertino,flui/native --test perf   # rewrite the file of each scenario that passed
+FLUI_PERF_BASELINE=check CARGO_PROFILE_DEV_OPT_LEVEL=0 cargo nextest run --locked --workspace --exclude flui-native --features flui/material,flui/cupertino,flui/native,flui/serde --test perf   # and every count against its file
+FLUI_PERF_BASELINE=bless CARGO_PROFILE_DEV_OPT_LEVEL=0 cargo nextest run --locked --no-fail-fast --workspace --exclude flui-native --features flui/material,flui/cupertino,flui/native,flui/serde --test perf   # rewrite the file of each scenario that passed
 ```
 
 The comparison is exact, and how a difference counts depends on the counter.
@@ -1439,8 +1450,8 @@ cargo clippy --workspace --all-targets --locked --target aarch64-linux-android -
 cargo clippy --workspace --all-targets --all-features --locked --target aarch64-linux-android -- -D warnings  # same job: every feature; off Windows the Windows leg is `cargo xwin clippy`
 cargo deny --workspace --locked check bans licenses sources   # deps job: cargo-deny bans / licenses / sources
 cargo deny --workspace --locked check advisories              # same job: RustSec advisories, blocking on main, reported on a pull request; advisories.yml runs it daily on main
-FLUI_PERF_BASELINE=check cargo nextest run --workspace --exclude flui-native --locked --no-fail-fast --lib --bins --tests --features flui/material,flui/cupertino,flui/native -E 'not (group(nested-cargo) | group(trybuild))'   # test job, which also fails on a perf baseline file no scenario held; ci.yml has its flui-native, Wayland, GPU and link steps
-cargo nextest run -p flui -p flui-cli --locked --no-fail-fast --lib --bins --tests --features flui/material,flui/cupertino,flui/native -E 'group(nested-cargo)'   # test-nested: generated projects and facade consumers
+FLUI_PERF_BASELINE=check cargo nextest run --workspace --exclude flui-native --locked --no-fail-fast --lib --bins --tests --features flui/material,flui/cupertino,flui/native,flui/serde -E 'not (group(nested-cargo) | group(trybuild))'   # test job, which also fails on a perf baseline file no scenario held; ci.yml has its flui-native, Wayland, GPU and link steps
+cargo nextest run -p flui -p flui-cli --locked --no-fail-fast --lib --bins --tests --features flui/material,flui/cupertino,flui/native,flui/serde -E 'group(nested-cargo)'   # test-nested: generated projects and facade consumers
 cargo test --workspace --locked --doc --features flui/testing,flui/material,flui/cupertino
 cargo +nightly miri test -p flui-foundation --lib             # miri job: every unit test of the
 cargo +nightly miri test -p flui-log --lib                    # two base crates, and the render-node
@@ -1523,7 +1534,7 @@ needs. One row per job:
 | `checks` | `cargo fmt --all --check`, `typos`, `taplo fmt --check`, the lychee line, the steps "Changelog fragments", "The MSRV everywhere is the toolchain's", "Every tests/*.rs of an autotests = false crate compiles" and "No two ADRs share a number", `actionlint`, `zizmor .` | each step runs even when one before it failed; CI installs every tool, so none is skipped |
 | `plan` | — | CI only: a shell step over the pull request's changed files decides the lane |
 | `clippy` | `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo clippy -p flui-engine --all-targets --locked --features testing -- -D warnings`, then, on main only, `cargo clippy -p flui-native --locked --no-default-features [--features x11\|wayland\|testing] [--all-targets] -- -D warnings` | the last lints flui-native with default features off, once each for none, `x11`, `wayland` and `testing`, with and without `--all-targets`; from a Windows or macOS checkout add `--target x86_64-unknown-linux-gnu` |
-| `test` | the workspace nextest run above; `WAYLAND_DISPLAY='' FLUI_HEADLESS=1 xvfb-run -a -s '-screen 0 1280x1024x24 -noreset' cargo nextest run -p flui-native --locked --all-features --no-fail-fast -E 'not (group(trybuild) \| test(/^wayland_window::/))'`; the same without `xvfb-run` and with `-E 'test(/^wayland_window::/)'` against a Weston; `-E 'test(/^wayland_window::optional::/)'` with `--test-threads 1` under a headless sway (`FLUI_REQUIRE_COMPOSITOR`); with `FLUI_REQUIRE_GPU=1` and `WGPU_BACKEND=vulkan`, then `gl` (main only), `cargo nextest run -p flui-engine --features testing --lib --test painter_warm_path_allocation --locked --no-fail-fast --test-threads 1` and `cargo nextest run -p flui --no-default-features --run-ignored all --test facade_it -E 'test(/^composited_layer_update_readback::/)' --locked --no-fail-fast --test-threads 1`; then `cargo build --workspace --exclude flui-native --all-targets --locked --features flui/material,flui/cupertino,flui/native` (main only) | the GPU steps render on Mesa's lavapipe and llvmpipe, which the job installs; the all-targets build uses the test scope's packages and features, so it links the examples and benches without rebuilding the rest (a target whose `required-features` it leaves off is compiled by `feature-matrix`, not linked) (the facade's default feature set is linted by `feature-matrix`, not built here); the flui-native legs need `xvfb-run`, Weston and sway (Linux) |
+| `test` | the workspace nextest run above; `WAYLAND_DISPLAY='' FLUI_HEADLESS=1 xvfb-run -a -s '-screen 0 1280x1024x24 -noreset' cargo nextest run -p flui-native --locked --all-features --no-fail-fast -E 'not (group(trybuild) \| test(/^wayland_window::/))'`; the same without `xvfb-run` and with `-E 'test(/^wayland_window::/)'` against a Weston; `-E 'test(/^wayland_window::optional::/)'` with `--test-threads 1` under a headless sway (`FLUI_REQUIRE_COMPOSITOR`); with `FLUI_REQUIRE_GPU=1` and `WGPU_BACKEND=vulkan`, then `gl` (main only), `cargo nextest run -p flui-engine --features testing --lib --test painter_warm_path_allocation --locked --no-fail-fast --test-threads 1` and `cargo nextest run -p flui --no-default-features --run-ignored all --test facade_it -E 'test(/^composited_layer_update_readback::/)' --locked --no-fail-fast --test-threads 1`; then `cargo build --workspace --exclude flui-native --all-targets --locked --features flui/material,flui/cupertino,flui/native,flui/serde` (main only) | the GPU steps render on Mesa's lavapipe and llvmpipe, which the job installs; the all-targets build uses the test scope's packages and features, so it links the examples and benches without rebuilding the rest (a target whose `required-features` it leaves off is compiled by `feature-matrix`, not linked) (the facade's default feature set is linted by `feature-matrix`, not built here); the flui-native legs need `xvfb-run`, Weston and sway (Linux) |
 | `test-nested` | the nested-cargo nextest line above | generated projects and facade consumers, beside `test` and `test-trybuild`; main only |
 | `test-trybuild` | `cargo nextest run --workspace --exclude flui-native --locked --no-fail-fast --features flui/material,flui/cupertino,flui/native -E 'group(trybuild)'`, then `cargo nextest run -p flui-native --test compiler_guards --locked --no-fail-fast` | compile-fail suites in three shards (`facade`, `core`, `view`) on three runners, because every trybuild project builds under Cargo's lock on `target/tests/trybuild` and suites on one runner wait for each other; a shard adds its `--test` list and its binaries' `binary_id` filter from the job's matrix, so it builds only its own test targets with the whole run's features; locally the command above runs every suite |
 | `test-features` | the job's `cargo nextest run` lines | — |

@@ -1,0 +1,9 @@
+# Written by `FLUI_PERF_BASELINE=bless CARGO_PROFILE_DEV_OPT_LEVEL=0 cargo nextest run --locked --no-fail-fast --workspace --exclude flui-native --features flui/material,flui/cupertino,flui/native,flui/serde --test perf`;
+# counts, not timings.
+
+[app_start]
+allocated_bytes = 1541653
+allocations = 6228
+elements = 518
+reallocations = 255
+render_objects = 243

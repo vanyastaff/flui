@@ -575,11 +575,13 @@ jobs:
     # named rather than left to whichever member enables one through feature
     # unification, and `flui/native` (off by default, Evolving) runs the
     # facade's `surface` module and the `native` fixtures of its compile-fail
-    # suite (ADR-0254 §8). The facade with no feature is linted by
+    # suite (ADR-0254 §8), and `flui/serde` the acceptance application's perf
+    # scenarios (`tests/perf.rs`), whose session document encodes a `Revision`.
+    # The facade with no feature is linted by
     # `feature-matrix`, and the doctests run it without `native`.
     env:
       CARGO_PROFILE_DEV_OPT_LEVEL: 0
-      TEST_FEATURES: flui/material,flui/cupertino,flui/native
+      TEST_FEATURES: flui/material,flui/cupertino,flui/native,flui/serde
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -731,7 +733,7 @@ jobs:
           set -euo pipefail
           counts() { grep -v '^#' "$1" | sed '/^$/d'; }
           failed=0
-          for file in crates/*/perf/baseline/*.toml packages/*/perf/baseline/*.toml; do
+          for file in perf/baseline/*.toml crates/*/perf/baseline/*.toml packages/*/perf/baseline/*.toml; do
             record="$RECORDS/$(basename "$file")"
             if [ ! -f "$record" ]; then
               echo "::error::no scenario reached its baseline hold for $file in this run: it stopped running, failed before holding, or the mode variable is unset"
@@ -946,7 +948,7 @@ jobs:
       - name: cargo nextest run (group nested-cargo)
         run: >-
           cargo nextest run -p flui -p flui-cli --locked --no-fail-fast
-          --lib --bins --tests --features flui/material,flui/cupertino,flui/native
+          --lib --bins --tests --features flui/material,flui/cupertino,flui/native,flui/serde
           -E 'group(nested-cargo)'
 
   # The compile-fail suites, on main. Locally a changed crate's
@@ -1224,7 +1226,7 @@ jobs:
         id: instructions
         run: >-
           cargo nextest run --locked --release --no-fail-fast --workspace --exclude flui-native
-          --features flui/material,flui/cupertino,flui/native --test perf
+          --features flui/material,flui/cupertino,flui/native,flui/serde --test perf
         env:
           FLUI_PERF_BASELINE: check
 
@@ -1234,8 +1236,8 @@ jobs:
           set -euo pipefail
           FLUI_PERF_BASELINE=bless cargo nextest run --locked --release --no-fail-fast \
             --workspace --exclude flui-native \
-            --features flui/material,flui/cupertino,flui/native --test perf
-          git diff -- 'crates/*/perf/baseline/*.toml' 'packages/*/perf/baseline/*.toml'
+            --features flui/material,flui/cupertino,flui/native,flui/serde --test perf
+          git diff -- 'perf/baseline/*.toml' 'crates/*/perf/baseline/*.toml' 'packages/*/perf/baseline/*.toml'
           echo "::error::the instructions above moved; a change that was meant takes the files of the perf-instructions artifact"
 
       - name: Upload the blessed baseline files
@@ -1244,6 +1246,7 @@ jobs:
         with:
           name: perf-instructions
           path: |
+            perf/baseline/*.toml
             crates/*/perf/baseline/*.toml
             packages/*/perf/baseline/*.toml
           if-no-files-found: error

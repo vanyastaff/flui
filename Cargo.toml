@@ -1004,6 +1004,14 @@ path = "tests/thread_boundary_ui.rs"
 name = "wasm_consumer"
 path = "tests/wasm_consumer.rs"
 
+# The acceptance application's counted perf scenarios (ADR-0396 §5), which hold
+# `perf/baseline/` when `FLUI_PERF_BASELINE` asks (CI's `perf-gates` job). A
+# target of its own: it installs the kit's counting global allocator.
+[[test]]
+name = "perf"
+path = "tests/perf.rs"
+required-features = ["material", "serde"]
+
 # The acceptance application in a window, for native runs through flui-driver.
 # Its tree is `tests/fixtures/acceptance_app/app.rs`, which uses the Material
 # catalog; `tests/facade_consumer.rs` runs its headless rows.
