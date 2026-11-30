@@ -1,7 +1,8 @@
 //! The iOS-style bottom tab bar and its items.
 //!
-//! Implementation notes: each item is one interactive node carrying the
-//! selection, the label's text and, while the bar has `on_tap`, the click.
+//! Implementation notes: the item row is a tab list, and each item one tab
+//! node carrying the selection, the label's text and, while the bar has
+//! `on_tap`, the click.
 
 use std::rc::Rc;
 
@@ -124,12 +125,19 @@ type TabTapCallback = Rc<dyn Fn(&mut flui_sdk::view::EventContext<'_>, usize)>;
 /// - There is no `copy_with`; the bar is `Clone` and its builder methods
 ///   serve the same purpose.
 ///
+/// # Semantics
+///
+/// The item row is a `SemanticsRole::TabList` and each item a
+/// `SemanticsRole::Tab` carrying its selected state and its label's text,
+/// whose screen-reader activation runs [`on_tap`](Self::on_tap). Flutter's
+/// cupertino item has no role; the tab role is the one material's
+/// `NavigationBar` gives its destinations.
+///
 /// # Not implemented
 ///
-/// Each item's `Semantics` sets `selected` but carries no
-/// localized hint of tab index and count, since the package has no
-/// localizations. The bar has no mouse-region or text-field tap-region
-/// wrappers.
+/// No item carries a localized hint of tab index and count, since the
+/// package has no localizations. The bar has no mouse-region or text-field
+/// tap-region wrappers.
 ///
 /// Flutter reference: `flutter/flutter@3.50.1 packages/flutter/lib/src/cupertino/bottom_tab_bar.dart`.
 ///
@@ -340,9 +348,16 @@ impl StatelessView for CupertinoTabBar {
                 // Its tap, while the bar has `on_tap`, offers the click. An
                 // item without a tap is not disabled, only inert, so the node
                 // stays enabled.
+                //
+                // The item is a tab, as material's `NavigationBar` destination
+                // is in Flutter 3.50.1, where the cupertino item has no role:
+                // AccessKit offers no action on a node with a selected state
+                // outside a selection-item role, so an item of no role could
+                // not be activated by a screen reader. A tab's `select` is
+                // AccessKit's click, which reaches the item's tap.
                 let mut node = InteractiveNode::new(content)
                     .behavior(HitTestBehavior::Opaque)
-                    .semantics(Description::new(SemanticsRole::None).selected(is_active));
+                    .semantics(Description::new(SemanticsRole::Tab).selected(is_active));
                 if let Some(on_tap) = self.on_tap.clone() {
                     node = node.tap(ControlTap::new().on_tap(move |ctx| on_tap(ctx, index)));
                 }
@@ -353,11 +368,14 @@ impl StatelessView for CupertinoTabBar {
             })
             .collect();
 
-        // Bottom padding around the item row; each item owns its own semantics
-        // node rather than merging into one.
+        // Bottom padding around the item row. The row is the tab list its
+        // items' tabs belong to, and each item owns its own semantics node
+        // rather than merging into one.
         let toolbar = Padding::new(flui_sdk::geometry::EdgeInsets::only_bottom(bottom_inset))
             .child(
                 Semantics::new()
+                    .role(SemanticsRole::TabList)
+                    .container(true)
                     .explicit_child_nodes(true)
                     .child(Row::new(item_views).cross_axis_alignment(CrossAxisAlignment::End)),
             );
