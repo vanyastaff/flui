@@ -137,10 +137,12 @@ identifier in every row therefore repeats it among the rows, which are siblings,
 reports the clash. The template names each row (the control, named otherwise, then keeps a node
 of its own), or puts the control under a container of its own.
 
-A disabled control and a node that offers a user action of its own stay apart the same way
-(`keeps_apart`, read by `can_absorb` and `can_join`): folded, the node would read as disabled and
-`SemanticsOwner` would refuse every action on it but focus, blur and reveal, the row's tap
-included. Flutter merges the two; its merged node is disabled with the row's tap on it.
+A disabled control does not join a node that offers a user action of its own, as a descendant or
+a sibling (`keeps_apart`, read by `can_absorb` and `can_join`): folded, the node would read as
+disabled and `SemanticsOwner` would refuse every action on it but focus, blur and reveal, the
+row's tap included. Flutter merges the two; its merged node is disabled with the row's tap on it.
+A node that is itself disabled still absorbs the actions below it: that is its author declaring
+the subtree disabled.
 
 ### Flutter counterparts
 
@@ -150,7 +152,7 @@ included. Flutter merges the two; its merged node is disabled with the row's tap
 | A disabled `ListTile` is a container | `Semantics(enabled: false)` joins the node above | an enclosing list or row would read as disabled |
 | Two identifiers are two nodes | `absorb` keeps the first, the other is dropped | a control's id is a test's handle on it, and dropping it silently loses the control |
 | An identifier alone annotates nothing | setting `identifier` sets `hasBeenAnnotated` | ADR-0240 §1: an id added for a test does not change the tree a screen reader reads |
-| A disabled control and a node with a user action are two nodes | they merge, and the node reads as disabled | the merged node would refuse the action it offers |
+| A disabled control does not join a node with a user action | they merge, and the node reads as disabled | the merged node would refuse the action it offers |
 
 ### Consequences
 
@@ -176,6 +178,8 @@ included. Flutter merges the two; its merged node is disabled with the row's tap
   with any of them a container. `a_toggle_keeps_its_identifier_whatever_names_the_node_above_it`:
   the switch's identifier on the label's node, and its own node under a node named otherwise; it
   fails with `absorb` dropping the identifier and with the refusal removed.
+  `a_disabled_toggle_does_not_join_a_row_that_taps`: a disabled `Switch` in an `InkWell` row
+  keeps its own disabled node and the row its tap; it fails with the refusal removed.
   `a_label_around_a_container_control_is_a_node_above_it`: `ElevatedButton`, the FAB and a
   `FilterChip` keep their own node and name beneath the label; it fails with the FAB an
   annotation.
@@ -183,7 +187,8 @@ included. Flutter merges the two; its merged node is disabled with the row's tap
   `flui-widgets`' `raw_button::a_label_around_a_raw_button_is_a_node_above_it`, each failing with
   the other form.
 - `flui-semantics`'s `the_identifier_is_exported_unannounced_no_boundary_and_joins_first_wins`
-  (first wins, and two identifiers refused by `can_absorb` and `can_join`) and `flui-rendering`'s
+  (first wins, two identifiers refused by `can_absorb` and `can_join`, and a disabled control
+  refused by a node with an action while a disabled node still absorbs one) and `flui-rendering`'s
   `an_identifier_names_the_node_its_configuration_forms_or_joins` (through assembly, a bare
   identifier absorbed by nobody).
 - `raw_button_a11y_tree_matches_wrappers` and `ink_well_a11y_tree_matches_wrappers` (ADR-0322)

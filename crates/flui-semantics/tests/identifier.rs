@@ -204,7 +204,7 @@ fn the_identifier_is_exported_unannounced_no_boundary_and_joins_first_wins() {
             },
         },
         Claim {
-            claim: "a disabled control and a node with a user action are two nodes, either way",
+            claim: "a disabled control joins no node with a user action; a disabled node above still absorbs one",
             holds: || {
                 let mut row = SemanticsConfiguration::new();
                 row.set_label("Row 7");
@@ -218,7 +218,8 @@ fn the_identifier_is_exported_unannounced_no_boundary_and_joins_first_wins() {
                 let mut label = SemanticsConfiguration::new();
                 label.set_label("Network");
                 !row.can_absorb(&toggle, false)
-                    && !toggle.can_absorb(&row, false)
+                    && toggle.can_absorb(&row, false)
+                    && !toggle.can_join(&row, false)
                     && !row.can_join(&toggle, false)
                     && label.can_absorb(&toggle, false)
             },

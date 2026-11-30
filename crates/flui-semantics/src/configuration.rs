@@ -1637,10 +1637,13 @@ impl SemanticsConfiguration {
     /// - **Two identifiers.** A node publishes one, so a control named
     ///   otherwise than the node keeps its own node and the id its author
     ///   gave it.
-    /// - **A disabled control beside actions.** One side says it is disabled
-    ///   and the other offers a user action: folded, the node would read as
-    ///   disabled and refuse the other's action (`SemanticsOwner` refuses
+    /// - **A disabled control joining actions.** `joining` says it is disabled
+    ///   and this configuration offers a user action: folded, the node would
+    ///   read as disabled and refuse that action (`SemanticsOwner` refuses
     ///   every action but focus, blur and reveal on a disabled node).
+    ///   A disabled configuration that absorbs one with actions is the
+    ///   author declaring the subtree disabled, and still absorbs it;
+    ///   [`can_join`](Self::can_join) reads both directions, as siblings.
     fn keeps_apart(&self, joining: &SemanticsConfiguration) -> bool {
         if !joining.has_been_annotated {
             return false;
@@ -1649,7 +1652,7 @@ impl SemanticsConfiguration {
             (self.identifier(), joining.identifier()),
             (Some(mine), Some(theirs)) if mine != theirs
         );
-        names_another || self.disables_actions_of(joining) || joining.disables_actions_of(self)
+        names_another || joining.disables_actions_of(self)
     }
 
     /// Whether this configuration says it is disabled while `other` offers a
