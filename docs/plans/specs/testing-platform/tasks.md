@@ -756,8 +756,11 @@
   `Radio`, `Chip` и `FilterChip` лежат в одном `Option<Box<ControlNames>>`
   (`src/control_names.rs`), так что вид не вырос и базовые линии perf не тронуты.
   Ослабленные утверждения, каждое записано в документе теста: строки таблицы
-  `toggles_and_chips_are_one_node_with_their_state` названы своими метками, поэтому то, что
-  голый элемент управления не выдумывает метку, больше не читается; отсутствие клика у
+  `toggles_and_chips_are_one_node_with_their_state` названы своими метками, а то, что голый
+  переключатель не выдумывает метку, читает отдельный
+  `a_bare_toggle_invents_no_label_and_the_audit_names_it`: у его узла нет имени, и
+  `Tester::try_finish` отдаёт ровно одну находку аудита `Unnamed` на этот узел (`ElementRef`
+  окна и узла) и ничего больше; отсутствие клика у
   выключенного переключателя не видно в проводе (переключатель перечисляет `Toggle` при любом
   клике), и строка читает `disabled` и отсутствие `Focus`; состояние радио читается как
   `selected`, а клик выбранного радио не зовёт обработчик (как `onChanged` у Flutter);
@@ -770,16 +773,23 @@
   warnings` и `cargo fmt --check` чистые. E2: `FLUI_PERF_BASELINE=check cargo test -p
   flui-material --test perf` зелёный на профиле dev (opt-level 1 из-за места на диске), файлы
   базовых линий не менялись; пробный `bless` (откачен) показал −8 байт у `chip`,
-  `filter_chip` и `radio`. E1: одноразовый `run_cases` по 30 функциям области,
-  `--test-threads=1`, медиана до ≈ 0,064 с, после ≈ 0,106 с — ≈ 1,65×. Намеренные поломки,
-  каждая откачена: `next_value` чекбокса true→false роняет
+  `filter_chip` и `radio`. E1: сам бинарник `material_it`, собранный на базе `25d85ca7a` и
+  на голове ветки, запущен напрямую по 7 раз попеременно, медиана: при потоках по умолчанию
+  379 → 359 мс (0,95×), при `--test-threads=1` 1 017 → 1 121 мс (1,10×); голова несёт и
+  новый случай голых переключателей (шесть монтирований). Только функции области (30,
+  одноразовый `run_cases`, `--test-threads=1`): ≈ 64 → 106 мс, ≈ 2,1 → 3,5 мс на функцию
+  (1,65×). Порог 1,25× по бинарнику не достигнут. Намеренные поломки, каждая откачена:
+  `next_value` чекбокса true→false роняет
   `tristate_cycle_survives_a_rebuild_between_each_tap`; Mixed→false —
   `indeterminate_tristate_exports_mixed_semantics`; `rtl`, всегда ложный у `Switch`, —
   `a_toggle_is_strictly_between_its_ends_at_half_time_and_mirrored_in_rtl`; FAB без
-  темовой высоты — `fab_theme_slot_reaches_the_mounted_materials_color_and_elevation`; база наложения выбранной
-  `IconButton` из `on_surface_variant` — `a_selected_icon_button_hovers_in_primary`; метка
-  удаления чипа, не переданная иконке, — четыре теста `chip`; `semantic_label` `Switch`, не
-  применённый, — тесты `switch` и таблица `checkbox` через находку аудита `Unnamed`.
+  темовой высоты — `fab_theme_slot_reaches_the_mounted_materials_color_and_elevation`; база
+  наложения выбранной `IconButton` из `on_surface_variant` —
+  `a_selected_icon_button_hovers_in_primary`; метка удаления чипа, не переданная иконке, —
+  четыре теста `chip`; `semantic_label` `Switch`, не применённый, — тесты `switch` и таблица
+  `checkbox` через находку аудита `Unnamed`; `Switch`, выдумывающий метку «Switch» без
+  `semantic_label`, — `a_bare_toggle_invents_no_label_and_the_audit_names_it` (строки
+  `switch` и `switch disabled`: выдуманная метка и конец без находки аудита).
 
 ### TP9–TP14. `flui-widgets`
 
