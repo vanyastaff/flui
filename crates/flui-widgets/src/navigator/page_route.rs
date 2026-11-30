@@ -29,11 +29,14 @@
 //!
 //! # Not implemented, inherited from the private layers
 //!
-//! Everything `modal_route.rs` records: a route does not wrap its content in a
-//! [`BlockSemantics`](crate::BlockSemantics), its barrier has no semantics,
-//! no animated barrier colour tween, no `PopScope`, no
+//! Everything `modal_route.rs` records: the barrier has no semantics of its
+//! own, no animated barrier colour tween, no `PopScope`, no
 //! local-history routes, no predictive back. Plus, here: no fullscreen-dialog flag,
 //! no snapshotting, no barrier label, no backdrop filter. None of these is claimed.
+//!
+//! The routes beneath a [`PopupRoute`] are hidden from assistive technology,
+//! by the overlay entry that marks them blocked (`modal_route.rs`), not by a
+//! [`BlockSemantics`](crate::BlockSemantics) around the popup.
 //!
 //! [`RouteTransitionsBuilder`]: super::overlay_route::RouteTransitionsBuilder
 
