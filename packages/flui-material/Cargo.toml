@@ -40,8 +40,9 @@ flui-painting = { workspace = true }
 # (`flui_testing::widgets`), a dev edge only, so the normal build never links
 # the test driver.
 flui-testing = { workspace = true }
-# The agent protocol's vocabulary a scenario test names: the input path a
-# gesture takes (`GestureOptions`) and the roles a finder matches.
+# The agent protocol's vocabulary a scenario test names: the roles the
+# finders match (`Role`) and the input path a gesture takes (`GestureOptions`),
+# which `flui_testing::scenario` takes without re-exporting.
 flui-protocol = { workspace = true }
 # Committed scene inspection includes ancestor transform and opacity layers.
 flui-layer = { workspace = true }
@@ -69,13 +70,6 @@ path = "tests/main.rs"
 [[test]]
 name = "perf"
 path = "tests/perf.rs"
-
-# Whole application scenarios timed on the UI thread; installs a counting
-# global allocator.
-[[bench]]
-name = "app_scenarios"
-path = "benches/app_scenarios.rs"
-harness = false
 
 [package.metadata.flui]
 tier = "pkg"

@@ -6,4 +6,4 @@
 ### Changed
 
 - A paragraph whose text changes no longer builds its old and new spoken text to compare them:
-  `text_edit` allocates about a fifth less per step.
+  an edit of a page of wrapped text allocates about a fifth less per step.

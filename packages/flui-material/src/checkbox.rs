@@ -276,7 +276,7 @@ impl Checkbox {
 
     /// Names the checkbox's node for tests and automation (ADR-0240): exported
     /// as UI Automation's `AutomationId`, never announced. It names the node
-    /// the checkbox's semantics form; see `Semantics::identifier`.
+    /// the checkbox's semantics form or join (ADR-0407); see `Semantics::identifier`.
     #[must_use]
     pub fn identifier(mut self, identifier: impl Into<std::sync::Arc<str>>) -> Self {
         self.identifier = Some(identifier.into());
@@ -451,7 +451,9 @@ impl ViewState<Checkbox> for CheckboxState {
             .focus_indicator(FocusIndicator::Halo)
             // Flutter's `Semantics(checked: …, mixed: …, enabled: …)` around
             // the checkbox: the well's node is that one node, enabled while
-            // the well has its tap.
+            // the well has its tap. No container, so a `Semantics` label
+            // around the checkbox names it (flutter/flutter@3.50.1
+            // `packages/flutter/lib/src/material/checkbox.dart:615`, ADR-0407).
             .description(
                 Description::new(SemanticsRole::CheckBox)
                     .identifier(view.identifier.clone())

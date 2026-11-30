@@ -155,16 +155,21 @@ left stale. `RenderToolbarItems` still clips its paint from such a flag (its gap
 
 ## W3. The sliver pass-through base and the maximum paint rectangle
 
-Six slivers pass layout through to one child by hand (`sliver_semantics.rs`,
+Seven slivers pass layout through to one child by hand (`sliver_semantics.rs`,
 `sliver_ignore_pointer.rs`, `sliver_opacity.rs`, `sliver_offstage.rs`,
-`sliver_animated_opacity.rs`, `sliver_constrained_cross_axis.rs`): `Arity = Single`,
-`ParentData = SliverPhysicalParentData`, `SliverGeometry::ZERO` without a child, otherwise the
-child's geometry, and a hit test at the child's layout offset. Five lay the child out under
-their own constraints; `sliver_constrained_cross_axis.rs` rewrites `cross_axis_extent` for the
-child and sets `geometry.cross_axis_extent`. W4, W5 and W11 add five more.
+`sliver_animated_opacity.rs`, `sliver_constrained_cross_axis.rs` and, in `proxy/`, the sliver
+half of `subtree_anchor.rs`): `Arity = Single`, `ParentData = SliverPhysicalParentData`,
+`SliverGeometry::ZERO` without a child, otherwise the child's geometry. Six lay the child out
+under their own constraints; `sliver_constrained_cross_axis.rs` rewrites `cross_axis_extent`
+for the child and sets `geometry.cross_axis_extent`. Six hit-test the child at its layout
+offset. `sliver_offstage.rs` forwards the position it was given instead (the walk's override
+path): the layout-offset walk derives the child's position from the child's paint offset and,
+in a reversed axis, from both paint extents, which can differ from the forwarded position by a
+rounding, so moving it would change where its child is hit. W4, W5 and W11 add five more.
 
-- **Shape.** A private module `sliver/pass_through.rs` *(proposed)* with the two rules as
-  functions the proxies call from their own `perform_layout` and `hit_test`. The layout
+- **Shape.** A module `sliver/pass_through.rs` *(proposed)*, crate-visible so the anchor in
+  `proxy/` reaches it, with the two rules as functions the proxies call from their own
+  `perform_layout` and `hit_test`; the offstage sliver calls the layout rule only. The layout
   function takes the constraints to give the child as a parameter, so the cross-axis proxy
   passes its narrowed ones and adjusts the returned geometry itself.
 - **`MaxPaintRect`** *(proposed, `pub(crate)`, `sliver/max_paint_rect.rs`)*: the rectangle W4
@@ -181,14 +186,14 @@ child and sets `geometry.cross_axis_extent`. W4, W5 and W11 add five more.
     the constraints' cross-axis extent otherwise;
   - for the axis directions left and up (after the growth direction is applied) the rectangle
     is flipped about the paint extent.
-- **Migration.** The six existing proxies move to the functions in the same change, with no
+- **Migration.** The seven existing proxies move to the functions in the same change, with no
   behaviour change (their harness rows are the check).
 - **Alternative: a generic `RenderSliverProxy<B>` with a behaviour trait,** as `RenderClip<S>`
-  is generic over its shape. The six objects differ in which hooks they override (paint
-  effects, semantics, hit testing, cross-axis constraints), so the behaviour trait would
+  is generic over its shape. The seven objects differ in which hooks they override (paint
+  effects, semantics, hit testing, cross-axis constraints, identity), so the behaviour trait would
   re-declare most of `RenderSliver` with defaults, and every public name would become an alias
   the export guard must special-case. Rejected: two shared rules do not pay for a second trait.
-- **Alternative: leave them hand-written.** Eleven copies of the childless rule. Rejected.
+- **Alternative: leave them hand-written.** Twelve copies of the childless rule. Rejected.
 
 ## W4. Sliver clips
 

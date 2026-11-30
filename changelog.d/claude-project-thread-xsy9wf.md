@@ -298,3 +298,9 @@
   longer stays resolvable after it, and the bytes the later application registers again are
   not held twice. A family it registers that the host also has now joins the host's family,
   where at a start the host's copy is skipped.
+- **`flui-runtime`**, **`flui-app`**: a reassemble whose pass panics in one presentation still
+  reassembles the others, merges what they adopted and requests the redraw. The loop then
+  records the reassemble and raises the first panic, and the wake that caught it reports the
+  outcome. It used to stop at the panicking presentation, so the ones after it kept the earlier
+  build's elements and the loop lost the outcome. `UiRuntime::perform_reassemble_entered` takes a
+  `&mut FirstPanic` that holds the panic for its caller to raise.

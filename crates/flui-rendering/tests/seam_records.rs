@@ -1,0 +1,530 @@
+//! The records of the seams the pipeline computes (ADR-0406 §1): `Configuration`, `Layout` and
+//! `Paint`, as `flui_rendering::testing::seam` prints them.
+
+use flui_foundation::geometry::{Matrix4, Point, Rect, Size};
+use flui_foundation::inspect::{Fields, Inspect, InspectId};
+use flui_foundation::testing::seam::Record;
+use flui_layer::LayerLink;
+use flui_objects::{
+    RenderColoredBox, RenderConstrainedBox, RenderFlex, RenderFollowerLayer, RenderLeaderLayer,
+    RenderOpacity, RenderRepaintBoundary, RenderSizedBox, RenderSliverToBoxAdapter, RenderTexture,
+    RenderViewport,
+};
+use flui_painting::paint::{BlendMode, ColorFilter, FilterQuality, Image, ImageRepeat, TextureId};
+use flui_painting::styling::Color;
+use flui_painting::{Canvas, DisplayList};
+use flui_rendering::constraints::{AxisDirection, BoxConstraints};
+use flui_rendering::testing::seam::{self, LAYOUT_FACTS};
+use flui_rendering::testing::{
+    FrameRun, Probe as _, RenderTester, TreeNode, box_node, sliver_node,
+};
+
+/// A column of a leader around a box, a follower of it, and a second pair on a link of its
+/// own: four effect layers whose links the process mints. With `decoy`, a box stands before
+/// them, for a test to remove.
+fn linked(decoy: bool) -> TreeNode {
+    let (first, second) = (LayerLink::new(), LayerLink::new());
+    let column = box_node(RenderFlex::column());
+    let column = if decoy {
+        column.child(box_node(RenderSizedBox::fixed(1.0, 1.0)).label("decoy"))
+    } else {
+        column
+    };
+    column
+        .child(
+            box_node(RenderLeaderLayer::new(first))
+                .child(box_node(RenderSizedBox::fixed(8.0, 8.0))),
+        )
+        .child(
+            box_node(RenderLeaderLayer::new(second))
+                .child(box_node(RenderSizedBox::fixed(8.0, 8.0))),
+        )
+        .child(
+            box_node(RenderFollowerLayer::new(second))
+                .child(box_node(RenderColoredBox::red(4.0, 4.0))),
+        )
+        .child(
+            box_node(RenderFollowerLayer::new(first))
+                .child(box_node(RenderColoredBox::red(4.0, 4.0))),
+        )
+}
+
+/// The three records of a frame of `tree`.
+fn records(run: &FrameRun) -> [String; 3] {
+    let owner = run.owner();
+    [
+        seam::configuration(owner),
+        seam::layout(owner),
+        seam::paint(owner),
+    ]
+}
+
+/// Two mounts of one tree print the same records, though the second minted other links and
+/// other render ids: its owner held a render object the tree does not show, which took a slot
+/// and left it, so every node after it has an id the first mount gave no node. A link reads
+/// as the order it was met in: the followers stand in the reverse order of their leaders, and
+/// the record says which follows which.
+///
+/// Fails if a record prints a link's raw identity or a render id, or if two links print alike.
+#[test]
+fn two_mounts_of_one_tree_print_the_same_records() {
+    let first = RenderTester::mount(linked(false)).run_frame();
+    // Links the second mount does not show, minted between the two.
+    let _between = (LayerLink::new(), LayerLink::new(), LayerLink::new());
+    let mut second = RenderTester::mount(linked(true)).run_frame();
+    let decoy = second.id("decoy");
+    assert_eq!(second.owner_mut().remove_render_object(decoy), 1);
+    second.pump();
+    let ids = |run: &FrameRun| {
+        run.render_snapshot()
+            .iter()
+            .map(|node| node.id)
+            .collect::<Vec<InspectId>>()
+    };
+    assert_eq!(ids(&first).len(), ids(&second).len());
+    assert_ne!(
+        ids(&first)[1..],
+        ids(&second)[1..],
+        "the second mount names its nodes by other ids"
+    );
+    assert_eq!(records(&first), records(&second));
+
+    // Each line that names a link, as its kind and the link.
+    let links = |record: &str| {
+        record
+            .lines()
+            .filter_map(|line| {
+                let kind = line.split_whitespace().next()?;
+                let link = line.split("link=").nth(1)?.split_whitespace().next()?;
+                Some((kind.to_owned(), link.to_owned()))
+            })
+            .collect::<Vec<(String, String)>>()
+    };
+    let named = |kinds: [&str; 2]| {
+        [
+            (kinds[0], "#1"),
+            (kinds[0], "#2"),
+            (kinds[1], "#2"),
+            (kinds[1], "#1"),
+        ]
+        .map(|(kind, link)| (kind.to_owned(), link.to_owned()))
+    };
+    let [configuration, _, paint] = records(&first);
+    assert_eq!(
+        links(&configuration),
+        named(["RenderLeaderLayer", "RenderFollowerLayer"]),
+        "each render object names its link by the order the record met it in:\n{configuration}"
+    );
+    assert_eq!(
+        links(&paint),
+        named(["Leader", "Follower"]),
+        "each effect names its link by the order the record met it in:\n{paint}"
+    );
+}
+
+/// The `Layout` record holds what a node was asked, what it answered and where it stands, for
+/// a box and for a sliver, and none of what the tree owes: a node marked for paint after the
+/// frame prints as it did.
+///
+/// Fails if the record keeps a dirty flag, drops a box's constraints or size or a sliver's
+/// constraints or geometry, or if the tree reports a fact the record's list has not placed.
+#[test]
+fn the_layout_record_holds_what_was_laid_out_and_nothing_owed() {
+    let mut run = RenderTester::mount(
+        box_node(RenderViewport::new(AxisDirection::TopToBottom)).child(
+            sliver_node(RenderSliverToBoxAdapter::new())
+                .child(box_node(RenderSizedBox::fixed(40.0, 30.0)).label("box")),
+        ),
+    )
+    .run_frame();
+    let settled = records(&run);
+    let lines = settled[1].lines().collect::<Vec<&str>>();
+    assert_eq!(lines.len(), 3, "a line a node:\n{}", settled[1]);
+    assert!(
+        lines[0].starts_with("RenderViewport<")
+            && lines[0].contains(">  protocol=\"Box\"  constraints_min_width=")
+            && lines[0].contains("  size=")
+            && lines[0].ends_with("  offset=@0,0"),
+        "a box prints its constraints, size and offset: {}",
+        lines[0]
+    );
+    assert!(
+        lines[1].starts_with(
+            "  RenderSliverToBoxAdapter  protocol=\"Sliver\"  constraints=SliverConstraints {"
+        ) && lines[1].contains("  geometry=SliverGeometry {"),
+        "a sliver prints its constraints and geometry: {}",
+        lines[1]
+    );
+    assert!(
+        lines[2].starts_with("    RenderSizedBox  protocol=\"Box\"")
+            && lines[2].contains("  size=800x30"),
+        "{}",
+        lines[2]
+    );
+
+    // Every fact the tree reports is one the record placed: laid out, or owed.
+    let owed = ["needs_layout", "needs_paint", "needs_semantics"];
+    let snapshot = flui_rendering::testing::inspect::render_snapshot(run.owner());
+    for node in snapshot.iter() {
+        for fact in &node.facts {
+            assert!(
+                LAYOUT_FACTS.contains(&fact.name) != owed.contains(&fact.name),
+                "the fact `{}` of {} is in neither list, or in both",
+                fact.name,
+                node.kind
+            );
+        }
+    }
+
+    let sized = run.id("box");
+    run.owner_mut().mark_needs_paint(sized);
+    assert_eq!(
+        records(&run),
+        settled,
+        "a node that owes a paint is the node it was"
+    );
+}
+
+/// `line` cut to what names it: a command to the operation it draws, an effect to its kind.
+fn named(line: &str) -> String {
+    let (indent, rest) = line.split_at(line.len() - line.trim_start().len());
+    let name = match rest.strip_prefix("DrawCommand {") {
+        Some(command) => command
+            .split("op: ")
+            .nth(1)
+            .and_then(|op| op.split_whitespace().next()),
+        // A field is parted from the kind by two spaces.
+        None => rest.split("  ").next(),
+    };
+    format!("{indent}{}", name.unwrap_or_default())
+}
+
+/// The `Paint` record lists the boundaries in tree order, each by the line its render object
+/// has in the other two records, and under each its content in paint order: an effect with
+/// what sits under it indented, a paint run by the line of its painter, a child boundary by
+/// its line.
+///
+/// Fails if a boundary or a run is named by anything but its line, if the entries leave paint
+/// order, or if what an effect covers is not indented under it.
+#[test]
+fn the_paint_record_names_boundaries_and_runs_by_their_lines() {
+    let run = RenderTester::mount(
+        box_node(RenderRepaintBoundary::new()).child(
+            box_node(RenderFlex::column())
+                .child(box_node(RenderColoredBox::red(10.0, 10.0)))
+                .child(
+                    box_node(RenderOpacity::new(0.5)).child(
+                        box_node(RenderRepaintBoundary::new())
+                            .child(box_node(RenderColoredBox::red(6.0, 6.0))),
+                    ),
+                ),
+        ),
+    )
+    .run_frame();
+    let [configuration, _, paint] = records(&run);
+    let kinds = configuration
+        .lines()
+        .map(|line| line.split_whitespace().next().unwrap_or_default())
+        .collect::<Vec<&str>>();
+    assert_eq!(
+        kinds,
+        [
+            "RenderRepaintBoundary",
+            "RenderFlex",
+            "RenderColoredBox",
+            "RenderOpacity",
+            "RenderRepaintBoundary",
+            "RenderColoredBox",
+        ]
+    );
+    let outline = paint.lines().map(named).collect::<Vec<String>>();
+    assert_eq!(
+        outline,
+        [
+            "frame",
+            "  Offset",
+            "    slot 1",
+            "boundary 1 RenderRepaintBoundary",
+            "  chunk 3",
+            "    Rect",
+            "  Opacity",
+            "    slot 5",
+            "boundary 5 RenderRepaintBoundary",
+            "  chunk 6",
+            "    Rect",
+        ],
+        "{paint}"
+    );
+}
+
+/// A list drawing one image with each operation that takes one.
+fn image_list(image: &Image) -> DisplayList {
+    let dst = Rect::from_origin_size(Point::ZERO, Size::new(32.0, 32.0));
+    let mut canvas = Canvas::new();
+    canvas.draw_image(image.clone(), dst, None);
+    canvas.draw_image_region(
+        image.clone(),
+        Rect::from_origin_size(Point::ZERO, Size::new(2.0, 2.0)),
+        dst,
+        None,
+    );
+    canvas.draw_image_repeat(image.clone(), dst, ImageRepeat::Repeat, None);
+    canvas.draw_image_nine_slice(
+        image.clone(),
+        Rect::from_origin_size(Point::new(1.0, 1.0), Size::new(2.0, 2.0)),
+        dst,
+        None,
+    );
+    canvas.draw_image_filtered(
+        image.clone(),
+        dst,
+        ColorFilter::Mode {
+            color: Color::rgb(0, 0, 255),
+            blend_mode: BlendMode::SrcIn,
+        },
+        None,
+    );
+    canvas.draw_atlas(
+        image.clone(),
+        vec![Rect::from_origin_size(Point::ZERO, Size::new(2.0, 2.0))],
+        vec![Matrix4::IDENTITY],
+        None,
+        BlendMode::SrcOver,
+        None,
+    );
+    canvas.finish()
+}
+
+/// The lines `write_command` prints for `list`.
+fn command_lines(list: &DisplayList) -> Vec<String> {
+    let mut record = Record::new();
+    for command in list {
+        seam::write_command(&mut record, 0, command);
+    }
+    record
+        .finish()
+        .lines()
+        .map(str::to_owned)
+        .collect::<Vec<String>>()
+}
+
+/// A command that draws an image names it by its size and a digest of its pixels, for each of
+/// the six operations that take one: the same pixels in another allocation print the same
+/// line, one changed pixel prints another, and no line carries the pixels themselves.
+///
+/// Fails if an operation prints its image by `Debug` (8 192 bytes a line here), by its
+/// address, or by its size alone.
+#[test]
+fn an_image_command_names_its_image_by_size_and_pixels() {
+    let pixels = |shade: u8| {
+        let mut data = vec![shade; 64 * 32 * 4];
+        data[0] = 7;
+        data
+    };
+    let lines = command_lines(&image_list(&Image::from_rgba8(64, 32, pixels(200))));
+    let again = command_lines(&image_list(&Image::from_rgba8(64, 32, pixels(200))));
+    let other = command_lines(&image_list(&Image::from_rgba8(64, 32, pixels(201))));
+    assert_eq!(lines.len(), 6, "a line a command");
+    assert_eq!(lines, again, "the same pixels are the same image");
+    for (index, line) in lines.iter().enumerate() {
+        let op = [
+            "Image",
+            "ImageRegion",
+            "ImageRepeat",
+            "ImageNineSlice",
+            "ImageFiltered",
+            "Atlas",
+        ][index];
+        assert!(
+            line.contains(&format!("op: {op} {{ image: 64x32 #")),
+            "{op} names its image by size and digest: {line}"
+        );
+        assert!(
+            line.len() < 1_000,
+            "{op} prints no pixel: {} bytes",
+            line.len()
+        );
+        assert_ne!(line, &other[index], "{op}: another pixel is another image");
+    }
+    // What stands beside the image is still printed: the region, the filter, the sprites.
+    assert!(
+        lines[1].contains("region: ImageRegionPlacement {"),
+        "{}",
+        lines[1]
+    );
+    assert!(lines[2].contains("repeat: Repeat"), "{}", lines[2]);
+    assert!(lines[3].contains("center_slice: "), "{}", lines[3]);
+    assert!(lines[4].contains("filter: Mode {"), "{}", lines[4]);
+    assert!(
+        lines[5].contains("sprites: [") && lines[5].contains("blend_mode: SrcOver"),
+        "{}",
+        lines[5]
+    );
+}
+
+/// A list drawing the textures of these ids, in order.
+fn texture_list(ids: [u64; 3]) -> DisplayList {
+    let dst = Rect::from_origin_size(Point::ZERO, Size::new(32.0, 32.0));
+    let mut canvas = Canvas::new();
+    for id in ids {
+        canvas.draw_texture(TextureId::new(id), dst, None, FilterQuality::None, 1.0);
+    }
+    canvas.finish()
+}
+
+/// A command that draws a texture names it by the order the record met it in: a registry
+/// mints a texture's id, so a window that registered a texture twice draws the same frame
+/// under another number. Two commands of one texture still read as one.
+///
+/// Fails if a texture's id reaches the text, or if two textures print alike.
+#[test]
+fn a_texture_command_names_its_texture_by_where_it_was_met() {
+    let lines = command_lines(&texture_list([41, 7, 41]));
+    assert_eq!(lines, command_lines(&texture_list([3, 900, 3])));
+    let named = lines
+        .iter()
+        .map(|line| {
+            let texture = line.split("op: Texture { texture: ").nth(1);
+            texture
+                .and_then(|rest| rest.split(',').next())
+                .unwrap_or(line)
+        })
+        .collect::<Vec<&str>>();
+    assert_eq!(named, ["#1", "#2", "#1"], "{lines:?}");
+    assert!(
+        lines[0].contains("filter_quality: None, opacity: 1.0 }"),
+        "what stands beside the texture is still printed: {}",
+        lines[0]
+    );
+}
+
+/// A column of a leader and of boxes that show the textures of these ids, in order.
+fn textured(ids: [u64; 3]) -> TreeNode {
+    let column = box_node(RenderFlex::column()).child(
+        box_node(RenderLeaderLayer::new(LayerLink::new()))
+            .child(box_node(RenderSizedBox::fixed(8.0, 8.0))),
+    );
+    ids.into_iter().fold(column, |column, id| {
+        column.child(
+            box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
+                8.0, 8.0,
+            ))))
+            .child(box_node(RenderTexture::new(
+                TextureId::new(id),
+                FilterQuality::None,
+            ))),
+        )
+    })
+}
+
+/// A box that shows a texture names it by the order the record met it in, in the
+/// `Configuration` record as in the commands it paints: two windows whose registries minted
+/// other ids print one frame, and the two records agree about which box shows which texture.
+/// A texture numbers apart from a link.
+///
+/// Fails if a texture's id reaches a record, if two textures print alike, or if a texture and
+/// a link share one numbering.
+#[test]
+fn a_texture_box_names_its_texture_by_where_it_was_met() {
+    let first = RenderTester::mount(textured([41, 7, 41])).run_frame();
+    let second = RenderTester::mount(textured([3, 900, 3])).run_frame();
+    assert_eq!(records(&first), records(&second));
+
+    // What follows `before` on each line that holds it, up to the next gap or comma.
+    let named = |record: &str, before: &str| {
+        record
+            .lines()
+            .filter_map(|line| line.split(before).nth(1))
+            .filter_map(|rest| rest.split([' ', ',']).next())
+            .map(str::to_owned)
+            .collect::<Vec<String>>()
+    };
+    let [configuration, _, paint] = records(&first);
+    assert_eq!(
+        named(&configuration, "  texture="),
+        ["#1", "#2", "#1"],
+        "{configuration}"
+    );
+    assert_eq!(named(&configuration, "  link="), ["#1"], "{configuration}");
+    assert_eq!(
+        named(&paint, "op: Texture { texture: "),
+        ["#1", "#2", "#1"],
+        "{paint}"
+    );
+}
+
+/// The `Paint` record prints the content the last frame committed. A render object removed
+/// since has no line, so the run it painted and the boundary it published are named as what
+/// the tree no longer holds, and not by a line another node has.
+///
+/// Fails if a removed painter's run or a removed boundary's slot prints a line number.
+#[test]
+fn the_paint_record_says_what_the_tree_no_longer_holds() {
+    let mut run = RenderTester::mount(
+        box_node(RenderRepaintBoundary::new()).child(
+            box_node(RenderFlex::column())
+                .child(box_node(RenderColoredBox::red(10.0, 10.0)).label("painter"))
+                .child(
+                    box_node(RenderRepaintBoundary::new())
+                        .label("boundary")
+                        .child(box_node(RenderColoredBox::red(6.0, 6.0))),
+                ),
+        ),
+    )
+    .run_frame();
+    let (painter, boundary) = (run.id("painter"), run.id("boundary"));
+    assert_eq!(run.owner_mut().remove_render_object(painter), 1);
+    assert_eq!(run.owner_mut().remove_render_object(boundary), 2);
+    let paint = seam::paint(run.owner());
+    let outline = paint.lines().map(named).collect::<Vec<String>>();
+    assert_eq!(
+        outline,
+        [
+            "frame",
+            "  Offset",
+            "    slot 1",
+            "boundary 1 RenderRepaintBoundary",
+            "  chunk of no render object",
+            "    Rect",
+            "  slot of no boundary",
+        ],
+        "{paint}"
+    );
+}
+
+/// Names a link by each field a render object or a layer names one by.
+struct Handles([LayerLink; 2]);
+
+impl Inspect for Handles {
+    fn kind(&self) -> &'static str {
+        "Handles"
+    }
+
+    fn inspect(&self, out: &mut Fields<'_>) {
+        out.field("start_handle", &Some(self.0[0].id()));
+        out.field("end_handle", &Some(self.0[1].id()));
+        out.field("link", &self.0[0].id());
+        out.field("absent", &None::<u64>);
+    }
+}
+
+/// A link prints as the order the record met it in under each name a description gives one:
+/// a leader's and a follower's `link`, and the selection handles of a paragraph and of an
+/// editable, whose links two mounts mint apart.
+///
+/// Fails if a field that holds a link prints the number the process minted.
+#[test]
+fn a_selection_handle_names_its_link_by_where_it_was_met() {
+    let line = |handles: &Handles| {
+        let mut record = Record::new();
+        record.node(0, handles, seam::LAYER);
+        record.finish()
+    };
+    let first = Handles([LayerLink::new(), LayerLink::new()]);
+    let second = Handles([LayerLink::new(), LayerLink::new()]);
+    assert_eq!(
+        line(&first),
+        "Handles  start_handle=#1  end_handle=#2  link=#1  absent=none\n"
+    );
+    assert_eq!(line(&first), line(&second));
+}

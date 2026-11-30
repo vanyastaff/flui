@@ -83,24 +83,43 @@ pub struct InteractiveNode {
     child: BoxedView,
 }
 
-/// What a control says of itself to assistive technology: one node of a
-/// role. A view holds this in place of the [`Semantics`] it stands for,
+/// What a control says of itself to assistive technology: a configuration of
+/// a role. A view holds this in place of the [`Semantics`] it stands for,
 /// which the node builds only while its window collects semantics
 /// (ADR-0322 §8), so the view stays small in every copy the tree keeps.
 ///
 /// It holds only what the control declares about itself: its role, name,
-/// toggle and selection state, anchor and whether it merges what is beneath
-/// it. Labels, hints and actions come from its children and from the node's
-/// own parts, never from here.
+/// toggle and selection state, anchor and the node it forms. Labels, hints
+/// and actions come from its children and from the node's own parts, never
+/// from here.
+///
+/// It is an annotation, as Flutter's `Semantics` is by default: it forms a
+/// node only where its parent asks for explicit children, and otherwise joins
+/// the annotation above it, so `Semantics::label` around the control names
+/// the control's own node (ADR-0407). A control whose Flutter counterpart is
+/// a container says [`container`](Self::container).
 #[derive(Clone, Debug)]
 pub struct Description {
     role: SemanticsRole,
     toggled: Option<Toggled>,
     selected: Option<bool>,
-    merges_descendants: bool,
+    form: NodeForm,
     /// What names the node, which few controls set: shared and absent
     /// otherwise, so the view of every other control stays small.
     names: Option<Rc<Names>>,
+}
+
+/// The node a [`Description`] forms, as `Semantics` spells it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NodeForm {
+    /// Joins the annotation above it unless its parent asks for explicit
+    /// children: `Semantics` with `container` off.
+    Annotation,
+    /// A node of its own beside other content: `Semantics::container(true)`.
+    Container,
+    /// A node of its own that folds every node beneath it into itself:
+    /// [`MergeSemantics`](crate::MergeSemantics).
+    Merge,
 }
 
 /// The names a [`Description`] gives its node.
@@ -111,14 +130,39 @@ struct Names {
 }
 
 impl Description {
-    /// One container node of `role`, which says nothing more.
+    /// An annotation of `role`, which says nothing more: it forms a node where
+    /// its parent asks for explicit children and otherwise joins the
+    /// annotation above it, as `Semantics` with `container` off does.
     #[must_use]
     pub fn new(role: SemanticsRole) -> Self {
+        Self::of(role, NodeForm::Annotation)
+    }
+
+    /// A node of `role` of its own beside the content around it, as
+    /// `Semantics::container(true)` is: a control whose Flutter counterpart
+    /// is a container (`ButtonStyleButton`, `RawMaterialButton`, `RawChip`).
+    /// It stays apart from the content beside it, and a `Semantics` that
+    /// holds only the control still names its node (ADR-0407 §2).
+    #[must_use]
+    pub fn container(role: SemanticsRole) -> Self {
+        Self::of(role, NodeForm::Container)
+    }
+
+    /// A node of `role` of its own that folds every node beneath it into
+    /// itself, as a [`MergeSemantics`](crate::MergeSemantics) around the
+    /// control does: a tab or a destination is one node with its icon's and
+    /// label's text.
+    #[must_use]
+    pub fn merging(role: SemanticsRole) -> Self {
+        Self::of(role, NodeForm::Merge)
+    }
+
+    fn of(role: SemanticsRole, form: NodeForm) -> Self {
         Self {
             role,
             toggled: None,
             selected: None,
-            merges_descendants: false,
+            form,
             names: None,
         }
     }
@@ -160,19 +204,10 @@ impl Description {
         self
     }
 
-    /// Fold every node beneath the control into its own, as a
-    /// [`MergeSemantics`](crate::MergeSemantics) around it does: a tab or a
-    /// destination is one node with its icon's and label's text.
-    #[must_use]
-    pub fn merges_descendants(mut self) -> Self {
-        self.merges_descendants = true;
-        self
-    }
-
     fn build(&self) -> Semantics {
         let names = self.names.as_deref();
         let mut semantics = Semantics::new()
-            .container(true)
+            .container(self.form != NodeForm::Annotation)
             .role(self.role)
             .identifier_if(names.and_then(|names| names.identifier.as_ref()));
         if let Some(state) = self.toggled {
@@ -184,7 +219,7 @@ impl Description {
         if let Some(anchor) = names.and_then(|names| names.anchor.as_ref()) {
             semantics = semantics.anchor(anchor.clone());
         }
-        if self.merges_descendants {
+        if self.form == NodeForm::Merge {
             semantics = semantics.merging_descendants();
         }
         semantics
