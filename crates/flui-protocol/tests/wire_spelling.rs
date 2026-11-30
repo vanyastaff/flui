@@ -828,6 +828,13 @@ fn a_reassembles_kept_bodies_are_named_up_to_their_bound() {
     };
     assert_eq!(kept.len(), MAX_KEPT_BODIES);
     assert_eq!(
+        Reloaded::applied(ReloadTier::Reassemble)
+            .kept([body(0)])
+            .kept([body(1)]),
+        Reloaded::applied(ReloadTier::Reassemble).kept([body(1)]),
+        "the bodies named last replace the earlier ones"
+    );
+    assert_eq!(
         Reloaded::applied(ReloadTier::Restart).kept([body(0)]),
         Reloaded::applied(ReloadTier::Restart),
         "a restart applies every body"

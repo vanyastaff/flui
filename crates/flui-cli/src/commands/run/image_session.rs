@@ -451,9 +451,6 @@ impl ImageSession {
             ReloadTier::Reassemble
         };
         let kept = kept_code::reported(&placed.kept, reported_path);
-        if let Some(warning) = kept_code::warning(&placed.kept, reported_path) {
-            ui::warning(warning)?;
-        }
         let version = self.publish(placed, &staged)?;
         if !watched {
             ui::success("Image rebuilt — the running application is loading it")?;

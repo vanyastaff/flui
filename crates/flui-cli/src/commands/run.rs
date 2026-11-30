@@ -37,7 +37,9 @@ use crate::ui;
 use crate::watch::SourceWatcher;
 use console::style;
 use flui_protocol::build::{BuildState, Diagnostics};
-use flui_protocol::reload::{ReloadReason, ReloadReport, ReloadTier, Reloaded, ViewsBehind};
+use flui_protocol::reload::{
+    KeptBody, ReloadReason, ReloadReport, ReloadTier, Reloaded, ViewsBehind,
+};
 use std::io::BufRead;
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
@@ -1264,6 +1266,11 @@ fn report_reload(reload: Reload, cause: &Cause<'_>, started: Instant) -> ReloadR
     ));
     if let Reloaded::Applied { behind, .. } = &reload.outcome
         && let Some(warning) = describe_behind(behind)
+    {
+        let _ = ui::warning(warning);
+    }
+    if let Reloaded::Applied { kept, .. } = &reload.outcome
+        && let Some(warning) = describe_kept(kept)
     {
         let _ = ui::warning(warning);
     }
@@ -2771,9 +2778,6 @@ impl ReloadStrategy for WorkerHost {
             // outcomes.
             let watched = self.outcomes.watched();
             let kept = kept_code::reported(&placed.kept, reported_path);
-            if let Some(warning) = kept_code::warning(&placed.kept, reported_path) {
-                ui::warning(warning)?;
-            }
             let (staged, version) = self.publish(placed)?;
             // The host's artifact watcher wakes it for the new worker, and its agent says what
             // the host did with it (ADR-0393 §5).
@@ -2932,6 +2936,22 @@ fn describe_behind(behind: &ViewsBehind) -> Option<String> {
     Some(format!(
         "These views keep running the code of an earlier build until a restart (R, or a \
          `flui_reload` at least at `restart`): {views}"
+    ))
+}
+
+/// The warning `flui run` prints for the changed bodies a reassemble left to the state that runs
+/// them as they were (ADR-0394 §4), offering the restart that runs the edit; `None` when none is.
+fn describe_kept(kept: &[KeptBody]) -> Option<String> {
+    if kept.is_empty() {
+        return None;
+    }
+    let bodies = kept
+        .iter()
+        .map(|kept| format!("`{}` ({})", kept.body, kept.file))
+        .collect::<Vec<String>>()
+        .join(", ");
+    Some(format!(
+        "State this app keeps runs these bodies as they were until a restart (R): {bodies}"
     ))
 }
 
@@ -3676,6 +3696,33 @@ mod tests {
             std::time::Instant::now(),
         );
         assert_eq!(report.outcome, super::Reloaded::reassembled(two));
+    }
+
+    /// The bodies a reassemble left to kept state are named with their files and the restart
+    /// offered; none is no warning, and the report carries them.
+    #[test]
+    fn the_kept_bodies_are_named_with_the_restart_offered() {
+        use flui_protocol::reload::KeptBody;
+
+        assert_eq!(super::describe_kept(&[]), None);
+        let kept = [
+            KeptBody::new("src/lib.rs".to_owned(), "refresh".to_owned()),
+            KeptBody::new("src/a.rs".to_owned(), "S::tick".to_owned()),
+        ];
+        assert_eq!(
+            super::describe_kept(&kept).as_deref(),
+            Some(
+                "State this app keeps runs these bodies as they were until a restart (R): \
+                 `refresh` (src/lib.rs), `S::tick` (src/a.rs)"
+            )
+        );
+        let outcome = super::Reloaded::applied(super::ReloadTier::Reassemble).kept(kept);
+        let report = super::report_reload(
+            super::Reload::from(outcome.clone()),
+            &super::Cause::Requested,
+            std::time::Instant::now(),
+        );
+        assert_eq!(report.outcome, outcome);
     }
 
     /// A stop of the app gives up at its bound when `adb` never answers, so a

@@ -1,18 +1,24 @@
 //! The code a kept value runs (ADR-0394 §4): what a reassemble cannot give an edit, named from
 //! the edit.
 //!
-//! A closure a `State` keeps runs the code of the image that made it until a restart: one written
-//! in a `create_state`, an `init_state` or the entry, and one a method stores in a field of
-//! `self`. So does the function a closure of those calls, and what that function calls, and the
-//! `create_state`, `init_state` and entry themselves, which a reassemble does not run again. The
-//! process cannot see which bodies those are, so the run names them from the sources.
+//! A closure or `async` block a `State` keeps runs the code of the image that made it until a
+//! restart: one written in a `create_state`, an `init_state` or the entry, and one a method hands
+//! to a field of `self` (assigned to it, or passed to a method called on it, as
+//! `self.listeners.push(..)`). So does a function such a body names (calls or passes as a value),
+//! and what that function names in turn, and the `create_state`, `init_state` and entry
+//! themselves, which a reassemble does not run again. The process cannot see which bodies those
+//! are, so the run names them from the sources.
 //!
-//! The calls are followed by name through the reloadable crate's own functions, from every such
-//! closure: a path call (`helper()`, `Counter::step()`) reaches every function of that last name,
-//! a method call every method of that name, and a call it cannot name (through a field, a local
-//! or a returned closure) every function. Macro arguments that parse as expressions are read as
-//! code, others are not. A body is told from its earlier self by its file and its label
-//! (`Type::method` or `function`), and by the digest of its tokens, so a comment changes nothing.
+//! The names are followed through the reloadable crate's own functions, without types: a path
+//! (`helper()`, `Counter::step`, `.map(helper)`) reaches every function of that last name, a
+//! method call every method of that name, and a call it cannot name (through a field, a local or
+//! a returned closure) every function. So a common name (`new`, `get`) over-names rather than
+//! misses. What it does not see: a call in macro tokens that do not parse as expressions, a call
+//! the compiler writes (an operator, `?`, `for`, `Drop`, a `Display` a `format!` runs), and a
+//! closure a function returns to a kept body. Test code (`#[cfg(test)]` modules, `#[test]`
+//! functions) is not read. A body is told from its earlier self by its file, its label
+//! (`Type::method` or `function`) and its place among the bodies of that label in the file, and
+//! by the digest of its tokens, so a comment changes nothing.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -24,10 +30,10 @@ use sha2::{Digest as _, Sha256};
 use syn::punctuated::Punctuated;
 use syn::visit::Visit;
 
-/// A call as the source spells it, which the reach follows by name.
+/// A name as the source spells it, which the reach follows.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Call {
-    /// `name(..)`, `Path::name(..)`.
+    /// `name(..)`, `Path::name(..)`, or the path `name` given as a value.
     Path(String),
     /// `receiver.name(..)`.
     Method(String),
@@ -47,10 +53,10 @@ struct Body {
     /// A `create_state`, an `init_state` or the entry: a reassemble does not run it again.
     kept: bool,
     digest: [u8; 32],
-    /// Every call its body makes.
+    /// Every name its body follows.
     calls: Vec<Call>,
-    /// The calls of the closures it gives a kept value: each closure of a kept body, and each one
-    /// it stores in a field of `self`.
+    /// The names the closures and `async` blocks it gives a kept value follow: each one of a
+    /// kept body, and each one it hands to a field of `self`.
     kept_calls: Vec<Call>,
 }
 
@@ -61,7 +67,7 @@ pub(crate) struct FileBodies {
 }
 
 impl FileBodies {
-    /// The bodies `source` declares; none when it does not parse.
+    /// The bodies `source` declares outside its test code; none when it does not parse.
     pub(crate) fn of(source: &str) -> Self {
         let Ok(file) = syn::parse_file(source) else {
             return Self::default();
@@ -75,6 +81,17 @@ impl FileBodies {
             bodies: collect.bodies,
         }
     }
+
+    /// Each body with its place among the bodies of its label in this file, from 0.
+    fn placed(&self) -> impl Iterator<Item = (usize, &Body)> {
+        let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
+        self.bodies.iter().map(move |body| {
+            let place = seen.entry(body.label.as_str()).or_default();
+            let this = *place;
+            *place += 1;
+            (this, body)
+        })
+    }
 }
 
 /// A body an edit changed that runs on in a kept value until a restart.
@@ -84,31 +101,49 @@ pub(crate) struct KeptEdit {
     pub(crate) label: String,
 }
 
+/// One body of the crate: its file, its label and its place among that label's bodies there.
+type BodyKey<'a> = (&'a Path, &'a str, usize);
+
 /// The bodies `before` and `after` both have whose code changed, that a kept value runs: a kept
-/// body itself, or one the calls of a kept closure reach. Sorted by file and label.
+/// body itself, or one the names of a kept closure reach. Sorted by file and label, each once.
 pub(crate) fn kept_edits(
     before: &BTreeMap<PathBuf, FileBodies>,
     after: &BTreeMap<PathBuf, FileBodies>,
 ) -> Vec<KeptEdit> {
-    let changed: Vec<(&Path, &Body)> = after
+    let earlier: BTreeMap<BodyKey<'_>, [u8; 32]> = before
         .iter()
-        .flat_map(|(file, bodies)| bodies.bodies.iter().map(move |body| (file.as_path(), body)))
-        .filter(|(file, body)| {
-            before.get(*file).is_some_and(|before| {
-                before
-                    .bodies
-                    .iter()
-                    .any(|earlier| earlier.label == body.label && earlier.digest != body.digest)
+        .flat_map(|(file, bodies)| {
+            bodies.placed().map(move |(place, body)| {
+                ((file.as_path(), body.label.as_str(), place), body.digest)
             })
         })
+        .collect();
+    let all: Vec<(BodyKey<'_>, &Body)> = after
+        .iter()
+        .flat_map(|(file, bodies)| {
+            bodies
+                .placed()
+                .map(move |(place, body)| ((file.as_path(), body.label.as_str(), place), body))
+        })
+        .collect();
+    let changed: Vec<(BodyKey<'_>, &Body)> = all
+        .iter()
+        .filter(|(key, body)| {
+            earlier
+                .get(key)
+                .is_some_and(|digest| *digest != body.digest)
+        })
+        .copied()
         .collect();
     if changed.is_empty() {
         return Vec::new();
     }
-    let all = || after.values().flat_map(|bodies| bodies.bodies.iter());
-    let mut pending: Vec<&Call> = all().flat_map(|body| body.kept_calls.iter()).collect();
+    let mut pending: Vec<&Call> = all
+        .iter()
+        .flat_map(|(_, body)| body.kept_calls.iter())
+        .collect();
     let mut followed: BTreeSet<&Call> = BTreeSet::new();
-    let mut reached: BTreeSet<(&str, bool)> = BTreeSet::new();
+    let mut reached: BTreeSet<BodyKey<'_>> = BTreeSet::new();
     let mut unnamed = false;
     while let Some(call) = pending.pop() {
         if !followed.insert(call) {
@@ -122,20 +157,18 @@ pub(crate) fn kept_edits(
                 continue;
             }
         };
-        for body in all().filter(|body| body.name == name && (body.method || !method)) {
-            if reached.insert((body.label.as_str(), body.method)) {
+        for (key, body) in &all {
+            if body.name == name && (body.method || !method) && reached.insert(*key) {
                 pending.extend(body.calls.iter());
             }
         }
     }
     let mut kept: Vec<KeptEdit> = changed
         .into_iter()
-        .filter(|(_, body)| {
-            unnamed || body.kept || reached.contains(&(body.label.as_str(), body.method))
-        })
-        .map(|(file, body)| KeptEdit {
+        .filter(|(key, body)| unnamed || body.kept || reached.contains(key))
+        .map(|((file, label, _), _)| KeptEdit {
             file: file.to_path_buf(),
-            label: body.label.clone(),
+            label: label.to_owned(),
         })
         .collect();
     kept.sort();
@@ -148,21 +181,6 @@ pub(crate) fn reported(kept: &[KeptEdit], path: impl Fn(&Path) -> String) -> Vec
     kept.iter()
         .map(|kept| KeptBody::new(path(&kept.file), kept.label.clone()))
         .collect()
-}
-
-/// The run's warning of the edits `kept`, or `None` when there are none.
-pub(crate) fn warning(kept: &[KeptEdit], path: impl Fn(&Path) -> String) -> Option<String> {
-    if kept.is_empty() {
-        return None;
-    }
-    let named = kept
-        .iter()
-        .map(|kept| format!("`{}` ({})", kept.label, path(&kept.file)))
-        .collect::<Vec<String>>()
-        .join(", ");
-    Some(format!(
-        "State this app keeps runs these bodies as they were until a restart (R): {named}"
-    ))
 }
 
 /// Collects the bodies of a file, each with the type of the `impl` it is in.
@@ -179,6 +197,9 @@ impl Collect {
         method: bool,
         block: &syn::Block,
     ) {
+        if is_test_code(attrs) {
+            return;
+        }
         let name = name.to_string();
         let label = match &self.owner {
             Some(owner) => format!("{owner}::{name}"),
@@ -194,11 +215,15 @@ impl Collect {
             entry || (self.owner.is_some() && (name == "create_state" || name == "init_state"));
         let mut calls = Calls::default();
         calls.visit_block(block);
-        let mut stored = Stored {
-            kept,
-            calls: Vec::new(),
+        let kept_calls = if kept {
+            let mut handed = Handed(Vec::new());
+            handed.visit_block(block);
+            handed.0
+        } else {
+            let mut stored = Stored { calls: Vec::new() };
+            stored.visit_block(block);
+            stored.calls
         };
-        stored.visit_block(block);
         let digest = Sha256::digest(block.to_token_stream().to_string().as_bytes()).into();
         self.bodies.push(Body {
             label,
@@ -207,7 +232,7 @@ impl Collect {
             kept,
             digest,
             calls: calls.0,
-            kept_calls: stored.calls,
+            kept_calls,
         });
     }
 }
@@ -217,11 +242,16 @@ impl<'ast> Visit<'ast> for Collect {
         let owner = self.owner.take();
         self.body(&item.sig.ident, &item.attrs, false, &item.block);
         // An item inside a body is the body's own: it is visited with no owner.
-        syn::visit::visit_block(self, &item.block);
+        if !is_test_code(&item.attrs) {
+            syn::visit::visit_block(self, &item.block);
+        }
         self.owner = owner;
     }
 
     fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
+        if is_test_code(&item.attrs) {
+            return;
+        }
         let owner = self.owner.replace(type_name(&item.self_ty));
         for impl_item in &item.items {
             if let syn::ImplItem::Fn(function) = impl_item {
@@ -241,6 +271,9 @@ impl<'ast> Visit<'ast> for Collect {
     }
 
     fn visit_item_trait(&mut self, item: &'ast syn::ItemTrait) {
+        if is_test_code(&item.attrs) {
+            return;
+        }
         let owner = self.owner.replace(item.ident.to_string());
         for trait_item in &item.items {
             if let syn::TraitItem::Fn(function) = trait_item
@@ -252,6 +285,25 @@ impl<'ast> Visit<'ast> for Collect {
         }
         self.owner = owner;
     }
+
+    fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
+        if !is_test_code(&item.attrs) {
+            syn::visit::visit_item_mod(self, item);
+        }
+    }
+}
+
+/// `#[test]` or `#[cfg(test)]`.
+fn is_test_code(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        attr.path().is_ident("test")
+            || (attr.path().is_ident("cfg")
+                && attr.meta.require_list().is_ok_and(|list| {
+                    list.tokens.clone().into_iter().any(|token| {
+                        matches!(token, proc_macro2::TokenTree::Ident(ident) if ident == "test")
+                    })
+                }))
+    })
 }
 
 /// The last segment of an `impl`'s type: `CounterState` for `crate::CounterState<T>`.
@@ -266,20 +318,24 @@ fn type_name(ty: &syn::Type) -> String {
     }
 }
 
-/// Every call a block makes, macro arguments that parse included. An item declared inside it is
-/// not its code.
+/// Every name a block follows: its calls, and each path it uses as a value, macro arguments
+/// that parse included. An item declared inside it is not its code.
 #[derive(Default)]
 struct Calls(Vec<Call>);
 
 impl<'ast> Visit<'ast> for Calls {
     fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
-        self.0.push(match &*call.func {
-            syn::Expr::Path(path) => path.path.segments.last().map_or(Call::Unnamed, |segment| {
-                Call::Path(segment.ident.to_string())
-            }),
-            _ => Call::Unnamed,
-        });
+        if !matches!(&*call.func, syn::Expr::Path(_)) {
+            self.0.push(Call::Unnamed);
+        }
         syn::visit::visit_expr_call(self, call);
+    }
+
+    fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
+        // A local's name is a path too: it reaches a function only when one shares it.
+        if let Some(segment) = path.path.segments.last() {
+            self.0.push(Call::Path(segment.ident.to_string()));
+        }
     }
 
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
@@ -298,37 +354,35 @@ impl<'ast> Visit<'ast> for Calls {
     fn visit_item(&mut self, _item: &'ast syn::Item) {}
 }
 
-/// The calls of the closures a body gives a kept value: each of a kept body, and each it stores
-/// in a field of `self`.
+/// The names a body hands a kept value: everything a kept body hands on, and what a method hands
+/// a field of `self`.
 struct Stored {
-    kept: bool,
     calls: Vec<Call>,
 }
 
 impl Stored {
-    fn closures_in(&mut self, expr: &syn::Expr) {
-        let mut closures = Closures(Vec::new());
-        closures.visit_expr(expr);
-        self.calls.extend(closures.0);
+    fn handed(&mut self, expr: &syn::Expr) {
+        let mut handed = Handed(Vec::new());
+        handed.visit_expr(expr);
+        self.calls.extend(handed.0);
     }
 }
 
 impl<'ast> Visit<'ast> for Stored {
-    fn visit_expr_closure(&mut self, closure: &'ast syn::ExprClosure) {
-        if self.kept {
-            let mut calls = Calls::default();
-            calls.visit_expr(&closure.body);
-            self.calls.extend(calls.0);
-        } else {
-            syn::visit::visit_expr_closure(self, closure);
-        }
-    }
-
     fn visit_expr_assign(&mut self, assign: &'ast syn::ExprAssign) {
-        if !self.kept && is_field_of_self(&assign.left) {
-            self.closures_in(&assign.right);
+        if is_rooted_at_self_field(&assign.left) {
+            self.handed(&assign.right);
         }
         syn::visit::visit_expr_assign(self, assign);
+    }
+
+    fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+        if is_rooted_at_self_field(&call.receiver) {
+            for argument in &call.args {
+                self.handed(argument);
+            }
+        }
+        syn::visit::visit_expr_method_call(self, call);
     }
 
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
@@ -342,16 +396,39 @@ impl<'ast> Visit<'ast> for Stored {
     fn visit_item(&mut self, _item: &'ast syn::Item) {}
 }
 
-/// The calls of every closure in an expression.
-struct Closures(Vec<Call>);
+/// The names what an expression hands on follows: the body of each closure and `async` block in
+/// it, and each path it gives as a value (`Self::tick`, `helper`). A path it calls runs now and
+/// is not handed on.
+struct Handed(Vec<Call>);
 
-impl<'ast> Visit<'ast> for Closures {
+impl<'ast> Visit<'ast> for Handed {
     fn visit_expr_closure(&mut self, closure: &'ast syn::ExprClosure) {
         let mut calls = Calls::default();
         calls.visit_expr(&closure.body);
         self.0.extend(calls.0);
     }
 
+    fn visit_expr_async(&mut self, block: &'ast syn::ExprAsync) {
+        let mut calls = Calls::default();
+        calls.visit_block(&block.block);
+        self.0.extend(calls.0);
+    }
+
+    fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+        if !matches!(&*call.func, syn::Expr::Path(_)) {
+            self.visit_expr(&call.func);
+        }
+        for argument in &call.args {
+            self.visit_expr(argument);
+        }
+    }
+
+    fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
+        if let Some(segment) = path.path.segments.last() {
+            self.0.push(Call::Path(segment.ident.to_string()));
+        }
+    }
+
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
         if let Some(arguments) = macro_arguments(&mac.tokens) {
             for argument in &arguments {
@@ -363,13 +440,18 @@ impl<'ast> Visit<'ast> for Closures {
     fn visit_item(&mut self, _item: &'ast syn::Item) {}
 }
 
-/// `self.field`, at any depth (`self.a.b`).
-fn is_field_of_self(expr: &syn::Expr) -> bool {
+/// A place reached from a field of `self`: `self.a`, `self.a.b`, `*self.a.borrow_mut()`,
+/// `self.a[0]`.
+fn is_rooted_at_self_field(expr: &syn::Expr) -> bool {
     match expr {
         syn::Expr::Field(field) => match &*field.base {
             syn::Expr::Path(path) => path.path.is_ident("self"),
-            base => is_field_of_self(base),
+            base => is_rooted_at_self_field(base),
         },
+        syn::Expr::MethodCall(call) => is_rooted_at_self_field(&call.receiver),
+        syn::Expr::Unary(unary) => is_rooted_at_self_field(&unary.expr),
+        syn::Expr::Index(index) => is_rooted_at_self_field(&index.expr),
+        syn::Expr::Paren(paren) => is_rooted_at_self_field(&paren.expr),
         _ => false,
     }
 }
@@ -388,7 +470,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
-    use super::{FileBodies, KeptEdit, kept_edits, warning};
+    use super::{FileBodies, KeptEdit, kept_edits};
 
     const APP: &str = r#"
 use flui::prelude::*;
@@ -555,20 +637,119 @@ fn label(n: usize) -> String { n.to_string() }
         assert!(restarted.kept.is_empty(), "{:?}", restarted.kept);
     }
 
+    fn labels(before: &str, after: &str) -> Vec<String> {
+        kept_edits(&crate_of(before), &crate_of(after))
+            .into_iter()
+            .map(|kept| kept.label)
+            .collect()
+    }
+
+    /// Two bodies of one label in a file are told apart by their place: an edit of the second
+    /// names it once, and the first, unchanged, is not named; a body of that label in another
+    /// file is not named by an edit of this one.
     #[test]
-    fn the_warning_and_the_report_name_each_body_with_its_file() {
+    fn bodies_of_one_label_are_told_apart_by_file_and_place() {
+        let before = r"
+impl ViewState<V> for S {
+    fn init_state(&mut self, _ctx: &dyn LifecycleContext) { self.f = Some(Box::new(|| go())); }
+}
+mod a { pub fn go() { let _ = 1; } }
+mod b { pub fn go() { let _ = 2; } }
+fn unreached() { let _ = 5; }
+";
+        let after = before.replacen("let _ = 2;", "let _ = 3;", 1);
+        assert_eq!(labels(before, &after), ["go"]);
+        assert_eq!(
+            labels(before, &before.replacen("let _ = 5;", "let _ = 6;", 1)),
+            Vec::<String>::new(),
+            "two unchanged bodies of one label are not each other's edit"
+        );
+        let other = "fn go() { let _ = 9; }";
+        let files = |second: &str| {
+            BTreeMap::from([
+                (PathBuf::from("src/lib.rs"), FileBodies::of(before)),
+                (PathBuf::from("src/other.rs"), FileBodies::of(second)),
+            ])
+        };
+        let edited = other.replacen('9', "8", 1);
+        assert_eq!(
+            kept_edits(&files(other), &files(&edited)),
+            [KeptEdit {
+                file: PathBuf::from("src/other.rs"),
+                label: "go".to_owned()
+            }],
+            "a name reaches its bodies in every file, each named with its own"
+        );
+        let first = before.replacen("let _ = 1;", "let _ = 4;", 1);
+        let both = first.replacen("let _ = 2;", "let _ = 3;", 1);
+        assert_eq!(labels(before, &both), ["go"], "each label once");
+    }
+
+    /// A function a kept value is handed as a value, a closure or an `async` block handed to a
+    /// method of a field of `self`, and one assigned through a field's field are followed; test
+    /// code is not read, and a method call does not reach a free function of its name.
+    #[test]
+    fn values_handed_to_kept_state_are_followed() {
+        let source = r"
+impl S {
+    fn arm(&mut self) {
+        self.listeners.push(Box::new(|| fired()));
+        self.inner.slot = Some(Box::new(|| nested()));
+        *self.cell.borrow_mut() = Some(Box::pin(async { awaited() }));
+        let local = || not_kept();
+        local();
+    }
+}
+impl ViewState<V> for S {
+    fn init_state(&mut self, ctx: &dyn LifecycleContext) { ctx.listen(Self::tick); }
+}
+impl S {
+    fn tick(&self) { let _ = 0; }
+}
+fn fired() { let _ = 1; }
+fn nested() { let _ = 2; }
+fn awaited() { let _ = 3; }
+fn not_kept() { let _ = 4; }
+fn rest() { let _ = 5; }
+#[cfg(test)]
+mod tests { fn fired() { let _ = 6; } }
+#[test]
+fn awaited_test() { let _ = 7; }
+";
+        for (from, to, named) in [
+            ("let _ = 0;", "let _ = 10;", &["S::tick"][..]),
+            ("let _ = 1;", "let _ = 11;", &["fired"]),
+            ("let _ = 2;", "let _ = 12;", &["nested"]),
+            ("let _ = 3;", "let _ = 13;", &["awaited"]),
+            ("let _ = 4;", "let _ = 14;", &[]),
+            ("let _ = 6;", "let _ = 16;", &[]),
+            ("let _ = 7;", "let _ = 17;", &[]),
+        ] {
+            assert_eq!(
+                labels(source, &source.replacen(from, to, 1)),
+                named,
+                "{from}"
+            );
+        }
+        let method = r"
+impl ViewState<V> for S {
+    fn init_state(&mut self, _ctx: &dyn LifecycleContext) { self.f = Some(Box::new(|| self.rest())); }
+}
+fn rest() { let _ = 5; }
+";
+        assert_eq!(
+            labels(method, &method.replacen("let _ = 5;", "let _ = 15;", 1)),
+            Vec::<String>::new(),
+            "a method call reaches methods only"
+        );
+    }
+
+    #[test]
+    fn the_report_names_each_body_with_its_file() {
         let kept = [KeptEdit {
             file: PathBuf::from("src/lib.rs"),
             label: "refresh".to_owned(),
         }];
-        assert_eq!(
-            warning(&kept, |path| path.display().to_string()).as_deref(),
-            Some(
-                "State this app keeps runs these bodies as they were until a restart (R): \
-                 `refresh` (src/lib.rs)"
-            )
-        );
-        assert_eq!(warning(&[], |_| String::new()), None);
         assert_eq!(
             super::reported(&kept, |path| format!("./{}", path.display())),
             [flui_protocol::reload::KeptBody::new(
