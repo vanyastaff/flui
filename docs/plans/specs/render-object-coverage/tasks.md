@@ -73,7 +73,7 @@
 | Task | Content | Req. | Crates | Depends on | Gated | Status |
 |------|---------|------|--------|------------|:-----:|--------|
 | RC0 | Harness reads family modules; the guard counts `pub` rows, whole names and mounted files; `docs/testing.md` drops the copied count | R1 | `flui-objects` (tests), docs | — | | done |
-| RC1 | The `shown` module with `OverflowClip`, the shared row and its guard; seven overflow objects move onto it; the gap entry narrows to the toolbar and the pipeline's recovery defect gets one | R2 | `flui-objects`, `flui-widgets`, `flui-testing`, docs | RC0 | | in review |
+| RC1 | The `shown` module with `OverflowClip`, the shared row and its guard; seven overflow objects move onto it; the gap entry narrows to the toolbar and the pipeline's recovery defect gets one | R2 | `flui-objects`, `flui-widgets`, `flui-testing`, docs | RC0 | | done |
 | RC43 | `ShownChildren` and the sliver frame; the carousel, the list, the fixed-extent list and the grid move onto it; `PinnedChildren` returns its slots and keeps none | R2 | `flui-objects`, docs | RC1 | | not started |
 | RC2 | Sliver pass-through base; six proxies move to it | R3, R4 | `flui-objects` | RC0 | | not started |
 | RC3 | `MaxPaintRect`, `RenderSliverClip<S>`, `SliverClipRect`, `SliverClipRRect` | R3 | `flui-objects`, `flui-widgets` | RC43, RC2 | | not started |
@@ -1106,3 +1106,13 @@ ran with their results, and the pull request.
 `cargo clippy --locked -p flui-objects --all-targets -- -D warnings` and `cargo fmt --all --check`:
 clean. The guard's tests are listed in design-parity.md W1; each was seen failing with its fix
 taken out by hand. The mutation run and typos were not run on the branch. Pull request: #3185.
+
+### RC1
+
+`cargo test --locked -p flui-objects`: 10 unit, 40 harness, 19 and 2 doc tests passed.
+`cargo test --locked --no-fail-fast -p flui-widgets -p flui-testing` and
+`cargo test --locked -p flui-rendering`: passed. `cargo clippy --locked -p flui-objects -p
+flui-widgets -p flui-testing -p flui-rendering --all-targets -- -D warnings` and
+`cargo fmt --all --check`: clean. The shown family's rows are listed under RC1's Tests; each fix
+was seen failing with it taken out by hand. The mutation run and typos were not run on the
+branch. Pull request: #3186.
