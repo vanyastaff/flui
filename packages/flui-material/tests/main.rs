@@ -138,10 +138,6 @@ mod rebuild_exactness;
 #[path = "scaffold.rs"]
 mod scaffold;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "show_dialog.rs"]
 mod show_dialog;
 
