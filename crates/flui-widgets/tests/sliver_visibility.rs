@@ -297,12 +297,18 @@ fn a_hidden_sliver_shows_its_replacement() {
     t.finish();
 }
 
-/// Hidden, a retained sliver gives up the primary focus a descendant held,
-/// and traversal skips it; `maintain_focusability` keeps both.
+/// Hidden, a retained sliver gives up the primary focus a descendant held, so
+/// a key no longer reaches it, and traversal skips it; `maintain_focusability`
+/// keeps both.
 #[test]
 fn a_hidden_retained_sliver_gives_up_focus() {
-    let rows: [(&str, Mode, bool); 3] = [
+    let rows: [(&str, Mode, bool); 4] = [
         ("offstage", |s| s.maintain_state(true), false),
+        (
+            "offstage, animating",
+            |s| s.maintain_state(true).maintain_animation(true),
+            false,
+        ),
         (
             "size kept",
             |s| {
@@ -324,25 +330,38 @@ fn a_hidden_retained_sliver_gives_up_focus() {
             true,
         ),
     ];
-    let button = |name: &'static str| {
-        SliverToBoxAdapter::new().child(
-            SizedBox::new(800.0, 50.0).child(RawButton::new(Text::new(name)).on_pressed(|_ctx| {})),
-        )
+    let button = |name: &'static str, presses: Rc<Cell<u32>>| {
+        SliverToBoxAdapter::new().child(SizedBox::new(800.0, 50.0).child(
+            RawButton::new(Text::new(name)).on_pressed(move |_ctx| presses.set(presses.get() + 1)),
+        ))
     };
-    for (_mode, configure, focusable) in rows {
+    for (mode, configure, focusable) in rows {
+        let presses = Rc::new(Cell::new(0));
+        let hidden_presses = Rc::clone(&presses);
         let (mut t, visible) = mount_toggle(move |shown| {
+            let hidden = button("Hidden", Rc::clone(&hidden_presses));
             CustomScrollView::new((
-                button("Before"),
-                configure(SliverVisibility::new(button("Hidden"))).visible(shown),
-                button("After"),
+                button("Before", Rc::new(Cell::new(0))),
+                configure(SliverVisibility::new(hidden)).visible(shown),
+                button("After", Rc::new(Cell::new(0))),
             ))
             .boxed()
         });
         t.press_keys(&["Tab", "Tab"]);
         t.expect(&find::button("Hidden"), matcher::focused());
+        t.press_keys(&["Enter"]);
+        assert_eq!(
+            presses.get(),
+            1,
+            "{mode}: premise: Enter presses the focused button"
+        );
 
         visible.set(false);
         t.pump();
+        // A key reaches the hidden button only while it holds the focus.
+        t.press_keys(&["Enter"]);
+        let reached = if focusable { 2 } else { 1 };
+        assert_eq!(presses.get(), reached, "{mode}: a key after hiding");
         if focusable {
             t.expect(&find::button("Hidden"), matcher::focused());
             t.press_keys(&["Tab"]);
