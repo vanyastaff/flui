@@ -741,7 +741,7 @@
     `snack_bar.rs`, `material_app.rs`, `scaffold.rs`, `app_bar.rs`, `sliver_app_bar.rs`,
     `flexible_space_bar.rs`, `page_transitions.rs`, `open_container.rs`.
 - **Проверка в каждом:** nextest; счётчик использований по области = 0; perf по правилу E2.
-- **Состояние TP6:** сделано на ветке, PR ещё не открыт. Шесть файлов перешли на
+- **Состояние TP6:** сделано. Шесть файлов перешли на
   `flui_testing::scenario::Tester` целиком, `icon_button.rs` — кроме
   `a_toggle_cross_fades_to_its_selected_icon`: тест читает `RenderAnimatedOpacity::opacity` у
   каждой из двух иконок посреди перехода, а у `Frame` нет чтения поля каждого из нескольких
