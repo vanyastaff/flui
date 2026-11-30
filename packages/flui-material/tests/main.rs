@@ -24,10 +24,6 @@ mod animated_icons;
 #[path = "app_bar.rs"]
 mod app_bar;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "card.rs"]
 mod card;
 #[expect(
