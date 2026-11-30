@@ -55,7 +55,7 @@ pub struct RenderOverflowBar {
     /// The gap between two children of the row, in logical pixels.
     spacing: f64,
     /// How the row places its children. `None` sizes the row to its children and places them
-    /// as `Start` does; `Some` makes the row as wide as the maximum width.
+    /// as `Start` does; `Some` makes the row as wide as the maximum width, where that is finite.
     alignment: Option<MainAxisAlignment>,
     /// The gap between two children of the column, in logical pixels.
     overflow_spacing: f64,
@@ -254,7 +254,8 @@ impl RenderOverflowBar {
             } => {
                 let (leading, between) = distribute(
                     self.alignment.unwrap_or(MainAxisAlignment::Start),
-                    (bar_width - width).max(0.0),
+                    // A row that fits is at most the tolerance wider than the bar.
+                    bar_width - width,
                     self.spacing,
                     child_count,
                 );

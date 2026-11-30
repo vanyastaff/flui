@@ -229,6 +229,24 @@ baseline use the same positioned-child calculation.
 axes and RTL, while `vertical_direction_updates_mounted_flex_children` covers
 the widget configuration path and updates without remounting.
 
+### An overflow bar decides its form once, and its intrinsics decide it alike
+
+`RenderOverflowBar` lays each child out once under its constraints loosened, so no child is
+wider than the bar may be, and takes a row when the children and their spacing fit the maximum
+width, else a column as wide as that maximum. Flutter 3.50.1 keeps its counterpart private;
+FLUI exports it because `flui-widgets` cannot reach a private type of another crate. The
+intrinsic heights take the form a layout at that width takes, measuring each child of the row
+by its maximum intrinsic width bounded by that width, as the loosened constraints bound it;
+Flutter decides by the minimum intrinsic widths, which answers a row's height for a bar that
+lays out as a column. The minimum intrinsic width is the widest child's, the column's, as
+`RenderWrap`'s is; the maximum is the row's. A row's spread alignments share out the width left
+after the spacing, so no gap is narrower than the spacing, and an aligned row under an unbounded
+width keeps its own width rather than an infinite one. The bar does not clip and reports no
+baseline. Its children carry `BoxParentData`, so a flex child under it meets the parent-data
+diagnostic of `flui-view` at mount. The four `harness_overflow_bar_*` rows of
+`family_overflow_bar` pin layout, intrinsics, the column's order and the mirror, and
+`an_expanded_child_of_an_overflow_bar_is_refused` the refusal.
+
 ### Custom-painted accessibility follows paint traversal order
 
 `RenderCustomPaint` supplies background regions, real child semantics, then

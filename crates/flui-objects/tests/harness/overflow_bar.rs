@@ -4,6 +4,7 @@
 //! from either end and places its children across the width by its alignment; and a
 //! right-to-left bar is the left-to-right one mirrored.
 
+use super::RenderTestBox;
 use flui_foundation::geometry::{Offset, Size};
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_foundation::{Leaf, TextDirection};
@@ -308,6 +309,19 @@ pub(super) fn harness_overflow_bar_intrinsics_match_its_layout() {
     assert_eq!(run.box_geometry(root), Size::new(50.0, 20.0));
     assert_eq!(run.min_intrinsic_height(root, 50.0), 20.0);
     assert_eq!(run.max_intrinsic_height(root, 50.0), 20.0);
+
+    // The minimum intrinsic height asks each child for its minimum, the maximum for its
+    // maximum.
+    let mut run = RenderTester::mount(
+        box_node(RenderOverflowBar::new())
+            .child(box_node(RenderTestBox::new(10.0, 10.0, 5.0, 50.0)))
+            .child(box_node(RenderTestBox::new(10.0, 10.0, 7.0, 70.0))),
+    )
+    .with_constraints(unbounded_height(100.0))
+    .run_frame();
+    let root = run.root();
+    assert_eq!(run.min_intrinsic_height(root, 100.0), 7.0);
+    assert_eq!(run.max_intrinsic_height(root, 100.0), 70.0);
 
     // The maximum intrinsic width is the row's, and an unbounded layout is that wide.
     let mut run = lay_out(tree(), unbounded_height(f64::INFINITY));
