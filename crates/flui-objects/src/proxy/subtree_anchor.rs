@@ -52,6 +52,8 @@ use flui_rendering::{
     traits::{RenderBox, RenderSliver},
 };
 
+use crate::sliver::pass_through;
+
 /// The cell a [`RenderSubtreeAnchor`] publishes its `RenderId` into.
 ///
 /// Cloneable and `'static`: the owner keeps a clone, the render object keeps a
@@ -294,18 +296,14 @@ impl RenderSliver for RenderSliverSubtreeAnchor {
         ctx: &mut SliverLayoutContext<'_, Single, SliverPhysicalParentData>,
     ) -> flui_rendering::RenderResult<SliverGeometry> {
         let constraints = *ctx.constraints();
-        if ctx.child_count() > 0 {
-            ctx.layout_child(0, constraints)
-        } else {
-            Ok(SliverGeometry::ZERO)
-        }
+        pass_through::lay_out_child(ctx, constraints)
     }
 
     fn hit_test(
         &self,
         ctx: &mut SliverHitTestContext<'_, Single, SliverPhysicalParentData>,
     ) -> bool {
-        ctx.child_count() > 0 && ctx.hit_test_child_at_layout_offset(0)
+        pass_through::hit_test_child(ctx)
     }
 
     fn attach(&mut self, handle: LocalRenderInvalidationHandle) {
