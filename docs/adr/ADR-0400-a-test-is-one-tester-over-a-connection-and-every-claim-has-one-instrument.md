@@ -440,8 +440,8 @@ a value read off each, as a label picks one paragraph of many), and the host del
 input there, so each sequence starts with nothing held: one that ends holding a key, a button or a
 contact is refused before any of it plays, as is one whose pointer goes down before a move of its
 own, each with the error object the agent answers a refusal with (`invalid_argument`). A cost
-scenario therefore drives input, pumps
-and settles with the one vocabulary and no agent in the measured state.
+scenario therefore drives input, pumps and settles with the one vocabulary and no agent in the
+measured state.
 
 ### §5. Every claim has one instrument
 
