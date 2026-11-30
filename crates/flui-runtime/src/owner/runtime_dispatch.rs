@@ -325,8 +325,12 @@ impl RuntimeWork {
             #[cfg(feature = "hot-reload")]
             Self::Runtime(_, RuntimeOperation::Reassemble) => {
                 runtime.enter(|runtime| {
-                    runtime
-                        .perform_reassemble_entered(flui_view::dev_reload::ReassembleImage::Kept);
+                    let mut first = flui_foundation::panic::FirstPanic::new();
+                    runtime.perform_reassemble_entered(
+                        flui_view::dev_reload::ReassembleImage::Kept,
+                        &mut first,
+                    );
+                    first.resume();
                 });
             }
         }

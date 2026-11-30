@@ -763,10 +763,6 @@ cargo bench -p flui-engine
 
 Benchmark results are written under `target/criterion/` as HTML reports.
 
-`cargo bench -p flui-material --bench app_scenarios` is not a criterion bench:
-it times whole application scenarios and prints its own table (see
-[Phase counters and the perf baseline](#phase-counters-and-the-perf-baseline)).
-
 `cargo bench -p flui-widgets --bench signals_rebuilds -- --noplot`
 (`crates/flui-widgets/benches/signals_rebuilds.rs`) runs ADR-0074's go/no-go: `setState` against UI runtime-scoped signals on
 the same widget tree, printing a table of elements rebuilt per `RebuildReason` and
@@ -951,36 +947,30 @@ adds its rounds there, one settled and one dropped in flight. A leak a round
 finds and its change does not fix is held by a `#[should_panic]` test of its
 own, named in [`gaps.md`](gaps.md).
 
-The counts above hold one frame of a fixed tree or one control. What a user
-meets is a whole screen, and `packages/flui-material/benches/app_scenarios.rs`
-times those on the UI thread of a `HeadlessHost`: the start and first frames of
-a list screen over 10 000 tiles, a steady scroll and a screen-a-frame scroll
-through it, a screen of wrapped paragraphs started, scrolled and edited, a page
-pushed and popped through the `Router`, a form started and toggled, and an
-idle frame. `cargo bench -p flui-material --bench app_scenarios` prints, per
-scenario, the median and 90th percentile of one step and what the step asked of
-the heap; `FLUI_SCENARIO=<name>` runs one scenario (a name it does not know
-fails) and
-`FLUI_SCENARIO_SAMPLES=1` prints every step. Under
-`valgrind --tool=callgrind --toggle-collect='*scenario_measured*'` only the
-measured steps are counted, which is how a phase's share of a step is read.
-With `--features flui-testing/dhat` the bench records the stack of every
-allocation of each scenario through `flui_testing::heap::sites::SiteProfiler`
-and prints, after the scenario's figures, the twenty lines of FLUI code whose
-measured steps allocated most (the first frame below the allocator, the
-standard library and dependencies). The whole profile lands in
-`target/dhat/app_scenarios-<name>.json`, which DHAT's viewer (`dh_view.html`,
-from Valgrind or online) opens for whole stacks and lifetimes. A profiled run is
-many times slower, so its timings mean nothing; its counts equal those of a run
-without the feature. A start scenario mounts twelve times in one process, so what only the first
-mount pays (loading fonts) is one sample of the twelve. The bench asserts
-nothing and no job runs it: it is where a cost is found and a fix is measured,
-and what a fix changes is held by a test of its own or by a count above.
+The counts above say how much a scenario asks of the heap; where it asks is
+read from a profiled run of the same scenarios. Built with flui-testing's
+`dhat` feature, each measured window of the facade's `perf` target records the
+stack of every allocation through `flui_testing::heap::sites::SiteProfiler`
+and prints, after the scenario's name, the twenty lines of FLUI code that
+allocated most in it (the first frame below the allocator, the standard
+library and dependencies):
+
+```bash
+cargo nextest run -p flui --features material,serde,flui-testing/dhat --test perf --no-capture -E 'test(perf_settings_closes_to_home)'
+```
+
+The whole profile lands in `target/dhat/<scenario>.json`, which DHAT's viewer
+(`dh_view.html`, from Valgrind or online) opens for whole stacks and lifetimes.
+A profiled run is many times slower; its counts equal those of a run without
+the feature. Which phase a cost belongs to is the frame report's
+(`Frame::report`) and, under callgrind, the measured window's
+(`--toggle-collect` on `flui_perf_collected_window`, as `perf-gates` runs it).
 
 FLUI installs no global allocator: an application keeps the system's unless it names
-another. Measured on `app_scenarios` (Linux x86_64, glibc 2.39, callgrind over the measured
+another. Measured on whole-application scenarios (Linux x86_64, glibc 2.39, callgrind over the measured
 steps, 2026-11), mimalloc 0.1.52 costs 2.6% fewer instructions than glibc's malloc in
-`text_edit`, 10.7% fewer in `list_scroll_page` and 1.2% fewer in `startup_text`: the gain
+an edit of a page of wrapped text, 10.7% fewer in a screen-a-frame scroll of a long list and 1.2% fewer
+in the start of the text page: the gain
 follows how much a step allocates, which the counts above keep pushing down. An application
 that wants it adds `mimalloc` to its own dependencies and two lines to its binary crate,
 
@@ -1587,7 +1577,7 @@ scenario `an_agent_presses_the_counter_on_a_live_device` (`flui-cli`'s
 `tests/cli_live_agent.rs`), which `FLUI_CLI_LIVE_DEVICE` points at a device
 and which fails as the device's `docs/gaps.md` entry where FLUI cannot drive
 it yet. A pull request runs it only when it edits the workflow, the
-scenario or the reader of code ranges. It saves no cache, so ci.yml's entries keep the repository's 10 GB,
+scenario, the image session `flui run` drives it with (`crates/flui-cli/src/commands/run/image_session.rs`) or the reader of code ranges. It saves no cache, so ci.yml's entries keep the repository's 10 GB,
 and a red run on main keeps the "Nightly platforms are red on main" issue
 open. A parity row these runs pass names its run in its `nightly` table
 (`crates/flui-native/platform-parity.toml`), rendered as ✅ᴺ.

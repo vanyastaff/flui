@@ -84,8 +84,9 @@ impl AnimatedSize {
         self
     }
 
-    /// Overrides the clip behavior applied while the animated size is
-    /// smaller than the child (`Clip::HardEdge` by default).
+    /// Overrides the clip behavior applied while the aligned child lies
+    /// outside the animated size (`Clip::HardEdge` by default). Semantics and
+    /// the input regions are cut where paint is.
     #[must_use]
     pub fn clip_behavior(mut self, clip_behavior: Clip) -> Self {
         self.clip_behavior = clip_behavior;
