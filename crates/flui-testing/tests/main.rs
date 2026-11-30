@@ -260,6 +260,8 @@ mod close_guard;
 mod controller_restart;
 #[path = "first_frame_deferral.rs"]
 mod first_frame_deferral;
+#[path = "frame_capture.rs"]
+mod frame_capture;
 #[path = "gesture_alternatives.rs"]
 mod gesture_alternatives;
 #[path = "headless_host.rs"]

@@ -275,6 +275,24 @@ Its frame driver is `HeadlessHost`, which pumps a
   subtree in the pipeline, not through `inspect.render`, so no inspection
   cut bounds it
   (`draw_commands_read_the_elements_painting_and_leave_a_siblings_out`).
+- **A capture is the text of each seam of a frame.** `Frame::capture` (`src/frame/capture.rs`,
+  ADR-0406 §1, §2) returns a `FrameCapture`: for each `Seam` it holds, the record the crate
+  that computes the seam writes (`flui_view::testing::seam::build`,
+  `flui_rendering::testing::seam::{configuration, layout, paint}`, and the scene from the
+  sink's `SceneVersion`), all through one writer, `flui_foundation::testing::seam::Record`. A
+  record says what the frame is, never how it was reached: no id, address or dirty flag,
+  a node named by its line, an identity the process minted by the order it
+  was met in (`captures_of_two_mounts_of_one_view_are_equal`,
+  `a_frame_reached_by_patches_and_the_frame_painted_whole_capture_alike`). `Seam::reads` is
+  the one table of which seam is computed from which, and `FrameCapture::divergence` blames
+  a seam whose record differs while every seam it reads is equal, looking through a seam
+  either capture lacks to what that seam reads; a planted change holds the table to the code
+  (`a_planted_change_moves_its_seam_and_its_readers`). Captures of windows of another size
+  or scale are refused, not compared (`captures_of_other_windows_are_not_compared`). A draw
+  command prints as its `Debug`, which one build fixes and a toolchain or a field added to
+  a command may move, so two captures are compared when one build took both. The
+  seams not held yet and what no record holds are in
+  [gaps](../../docs/gaps.md#accepted-adr-sections-not-built-yet).
 - **A scenario's window is its `WindowSpec`, and the harness wraps nothing that lays out.**
   `scenario::WindowSpec` is the window's logical size, scale, platform convention and safe area;
   a `TestWindow` holds one and nothing else names them. `TestWindow::headless` is the one place
