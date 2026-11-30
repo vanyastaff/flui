@@ -1,20 +1,543 @@
-//! A frame's capture (ADR-0406 §2).
+//! A frame's capture, and the seam two captures part at (ADR-0406 §1, §2).
 
-use flui_testing::frame::Seam;
-use flui_testing::scenario::Tester;
-use flui_widgets::{Center, Opacity, Padding, RepaintBoundary, SizedBox, Text};
+use std::fmt;
+use std::rc::Rc;
 
-#[test]
-fn show_a_capture() {
-    let mut t = Tester::mount(
-        Center::new().child(
-            Opacity::new(0.5)
-                .child(RepaintBoundary::new().child(Padding::all(10.0).child(Text::new("Hello")))),
-        ),
-    );
-    let capture = t.frame().capture();
-    for seam in capture.seams() {
-        println!("== {seam}\n{}", capture.record(*seam).unwrap());
+use flui_foundation::geometry::{DevicePixelRatio, Offset, Point, Rect, Size};
+use flui_painting::paint::{Image, Paint};
+use flui_painting::styling::Color;
+use flui_painting::typography::{FontWeight, TextStyle};
+use flui_rendering::constraints::BoxConstraints;
+use flui_rendering::delegates::{CustomPaintContext, CustomPainter, SingleChildLayoutDelegate};
+use flui_testing::frame::{FrameCapture, Seam};
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
+use flui_testing::widgets::SharedSignal;
+use flui_view::BoxedView;
+use flui_view::prelude::*;
+use flui_widgets::{
+    Center, ColoredBox, Column, CustomPaint, CustomSingleChildLayout, ListView, Opacity, Padding,
+    RepaintBoundary, SizedBox, Text,
+};
+
+/// The seams a capture of a mounted window holds until the semantics, the engine and the
+/// renderer have a record.
+const HELD: [Seam; 5] = [
+    Seam::Build,
+    Seam::Configuration,
+    Seam::Layout,
+    Seam::Paint,
+    Seam::Scene,
+];
+
+/// Draws an image of its shade, then a square of it. Its `Debug` leaves the shade out, as a
+/// painter's code is no field of its render object.
+struct Stamp(u8);
+
+impl fmt::Debug for Stamp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Stamp")
     }
-    let _ = (SizedBox::new(1.0, 1.0), Seam::Build);
+}
+
+impl CustomPainter for Stamp {
+    fn paint(&self, ctx: &mut CustomPaintContext<'_>) {
+        let shade = Color::rgb(self.0, 0, 0);
+        let whole = Rect::from_origin_size(Point::ZERO, ctx.size());
+        ctx.canvas()
+            .draw_image(Image::solid_color(8, 8, shade), whole, None);
+        ctx.canvas().draw_rect(
+            Rect::from_origin_size(Point::ZERO, Size::new(2.0, 2.0)),
+            &Paint::fill(shade),
+        );
+    }
+
+    fn should_repaint(&self, _old: &dyn CustomPainter) -> bool {
+        true
+    }
+
+    fn repaint(&self) -> Option<Rc<dyn flui_foundation::Listenable>> {
+        None
+    }
+}
+
+/// Puts its child `by` to the right. Its `Debug` leaves `by` out, as a delegate's code is no
+/// field of its render object.
+struct Shift(f64);
+
+impl fmt::Debug for Shift {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Shift")
+    }
+}
+
+impl SingleChildLayoutDelegate for Shift {
+    fn constraints_for_child(&self, constraints: BoxConstraints) -> BoxConstraints {
+        constraints.loosen()
+    }
+
+    fn position_for_child(&self, _size: Size, _child_size: Size) -> Offset {
+        Offset::new(self.0, 0.0)
+    }
+
+    fn should_relayout(&self, _old: &dyn SingleChildLayoutDelegate) -> bool {
+        true
+    }
+}
+
+/// What a row of the planted-change table changes of [`panel`].
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Planted {
+    /// A view that only builds its child stands around the text.
+    wrapped: bool,
+    /// The text sits in a `Center` in place of a `Padding`.
+    centered: bool,
+    /// The padding around the text.
+    padding: f64,
+    /// The colour of the box in the repaint boundary.
+    tint: u8,
+    /// The text is bold.
+    bold: bool,
+    /// How far a layout delegate shifts a box that paints into the window's own boundary.
+    nudge: f64,
+    /// How far the layout delegate shifts the repaint boundary.
+    shift: f64,
+    /// The shade the painter stamps.
+    shade: u8,
+}
+
+/// Builds its child and nothing else.
+#[derive(Clone, StatelessView)]
+struct Wrapper {
+    child: BoxedView,
+}
+
+impl StatelessView for Wrapper {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        self.child.clone()
+    }
+}
+
+/// A text, a boundary a delegate places with a tinted box in it under an opacity, a painter
+/// that stamps an image, and a list: every kind of line a record has, as `planted` changes it.
+fn panel(planted: Planted) -> BoxedView {
+    let mut style = TextStyle::new();
+    if planted.bold {
+        style = style.with_font_weight(FontWeight::W700);
+    }
+    let text = Text::new("Hello").style(style);
+    let text = if planted.centered {
+        Center::new().child(text).into_view().boxed()
+    } else {
+        Padding::all(planted.padding)
+            .child(text)
+            .into_view()
+            .boxed()
+    };
+    let text = if planted.wrapped {
+        Wrapper { child: text }.into_view().boxed()
+    } else {
+        text
+    };
+    Column::new((
+        SizedBox::new(200.0, 40.0).child(text),
+        SizedBox::new(200.0, 40.0).child(CustomSingleChildLayout::new(Shift(planted.shift)).child(
+            RepaintBoundary::new().child(Opacity::new(0.5).child(
+                SizedBox::new(30.0, 20.0).child(ColoredBox::new(Color::rgb(planted.tint, 20, 30))),
+            )),
+        )),
+        SizedBox::new(200.0, 20.0).child(
+            CustomSingleChildLayout::new(Shift(planted.nudge))
+                .child(SizedBox::new(10.0, 10.0).child(ColoredBox::new(Color::rgb(1, 2, 3)))),
+        ),
+        CustomPaint::new()
+            .painter(Stamp(planted.shade))
+            .size(Size::new(16.0, 16.0)),
+        SizedBox::new(200.0, 60.0).child(ListView::new(
+            20.0,
+            (Text::new("first"), Text::new("second")),
+        )),
+    ))
+    .into_view()
+    .boxed()
+}
+
+fn capture_of(planted: Planted) -> FrameCapture {
+    Tester::mount(panel(planted)).frame().capture()
+}
+
+/// The seams whose records differ between the two.
+fn moved(ours: &FrameCapture, theirs: &FrameCapture) -> Vec<Seam> {
+    HELD.into_iter()
+        .filter(|seam| ours.record(*seam) != theirs.record(*seam))
+        .collect::<Vec<Seam>>()
+}
+
+/// Two mounts of one view capture alike, seam for seam and header for header, though the
+/// second minted every id anew: a record names a node by its place.
+///
+/// Fails if a record carries an element, render, layer or scene id, an address, or a count of
+/// what the mount did.
+#[test]
+fn captures_of_two_mounts_of_one_view_are_equal() {
+    let first = capture_of(Planted::default());
+    // A window the second mount does not show, mounted between the two.
+    let _between = capture_of(Planted {
+        wrapped: true,
+        ..Planted::default()
+    });
+    let second = capture_of(Planted::default());
+    assert_eq!(first.seams(), HELD);
+    for seam in HELD {
+        assert_eq!(first.record(seam), second.record(seam), "{seam}");
+        assert!(
+            first
+                .record(seam)
+                .is_some_and(|record| record.lines().count() > 1),
+            "the {seam} record holds the frame"
+        );
+    }
+    assert_eq!(first, second);
+    assert_eq!(
+        first.taken_on().size,
+        Size::new(800.0, 600.0),
+        "the window's logical size"
+    );
+    assert_eq!(first.taken_on().scale, Some(DevicePixelRatio::ONE));
+    assert_eq!(
+        first
+            .divergence(&second)
+            .map(|parted| (parted.blamed, parted.absent)),
+        Ok((Vec::new(), Vec::new()))
+    );
+}
+
+/// Shows [`panel`] as a signal the test holds says to.
+#[derive(Clone, StatefulView)]
+struct Live {
+    planted: SharedSignal<Planted>,
+}
+
+struct LiveState {
+    planted: SharedSignal<Planted>,
+}
+
+impl StatefulView for Live {
+    type State = LiveState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        LiveState {
+            planted: self.planted.clone(),
+        }
+    }
+}
+
+impl ViewState<Live> for LiveState {
+    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+        self.planted.bind(ctx);
+    }
+
+    fn build(&self, _view: &Live, ctx: &dyn BuildContext) -> impl IntoView {
+        panel(self.planted.get(ctx))
+    }
+}
+
+/// A frame the window reached by rebuilding, laying out and repainting part of a mounted tree
+/// captures as the frame of a tree mounted that way from the start: a record says what a
+/// frame is, never how it was reached.
+///
+/// Fails if a record holds what was kept from the frame before (a dirty flag, a generation, a
+/// patch), or if a patched frame differs from the frame painted whole, which is a defect of
+/// the layer the divergence names.
+#[test]
+fn a_frame_reached_by_patches_and_the_frame_painted_whole_capture_alike() {
+    let end = Planted {
+        padding: 6.0,
+        tint: 90,
+        shift: 12.0,
+        shade: 40,
+        bold: true,
+        ..Planted::default()
+    };
+    let planted = SharedSignal::new(Planted::default());
+    let mut patched = Tester::mount(Live {
+        planted: planted.clone(),
+    });
+    let before = patched.frame().capture();
+    planted.set(end);
+    patched.pump();
+    let after = patched.frame().capture();
+    assert_eq!(
+        moved(&before, &after),
+        [Seam::Configuration, Seam::Layout, Seam::Paint, Seam::Scene],
+        "the change reached every seam under the build"
+    );
+
+    let whole = Tester::mount(Live {
+        planted: SharedSignal::new(end),
+    })
+    .frame()
+    .capture();
+    let parted = after
+        .divergence(&whole)
+        .expect("both windows are 800 by 600 at scale 1");
+    assert_eq!(
+        parted.blamed,
+        Vec::new(),
+        "the patched frame is the frame painted whole"
+    );
+    for seam in HELD {
+        assert_eq!(after.record(seam), whole.record(seam), "{seam}");
+    }
+    assert!(
+        after.taken_on().frame > whole.taken_on().frame,
+        "the header says how many frames each window had presented"
+    );
+}
+
+/// One row a planted change: what is changed, the seam the change is made at, and every seam
+/// it moves.
+struct Row {
+    name: &'static str,
+    planted: Planted,
+    blamed: Seam,
+    moves: &'static [Seam],
+}
+
+/// Whether `reader` reads `seam`, directly or through another seam.
+fn reads(reader: Seam, seam: Seam) -> bool {
+    reader
+        .reads()
+        .iter()
+        .any(|read| *read == seam || reads(*read, seam))
+}
+
+/// `Seam::reads` is held to the code in both directions. A change planted in the layer that
+/// computes a seam moves that seam's record and no record outside the seams that read it, and
+/// `divergence` blames that seam alone; and every edge of the table between two seams a
+/// capture holds is shown by a row whose change moves the reader while the seams between them
+/// stand still, or is carried by a change of the seam itself.
+///
+/// Fails if a record holds something of a seam it does not read (the table lacks an edge), if
+/// an edge of the table is shown by no row, or if `divergence` blames a seam whose change was
+/// computed from another's.
+#[test]
+fn a_planted_change_moves_its_seam_and_its_readers() {
+    let rows = [
+        Row {
+            name: "a view that only builds its child",
+            planted: Planted {
+                wrapped: true,
+                ..Planted::default()
+            },
+            blamed: Seam::Build,
+            moves: &[Seam::Build],
+        },
+        Row {
+            name: "another view in a view's place",
+            planted: Planted {
+                centered: true,
+                ..Planted::default()
+            },
+            blamed: Seam::Build,
+            moves: &[
+                Seam::Build,
+                Seam::Configuration,
+                Seam::Layout,
+                Seam::Paint,
+                Seam::Scene,
+            ],
+        },
+        Row {
+            name: "a padding configured wider",
+            planted: Planted {
+                padding: 7.0,
+                ..Planted::default()
+            },
+            blamed: Seam::Configuration,
+            moves: &[Seam::Configuration, Seam::Layout, Seam::Paint, Seam::Scene],
+        },
+        Row {
+            name: "a box configured with another colour",
+            planted: Planted {
+                tint: 200,
+                ..Planted::default()
+            },
+            blamed: Seam::Configuration,
+            moves: &[Seam::Configuration, Seam::Paint, Seam::Scene],
+        },
+        Row {
+            name: "a layout that places a painted box elsewhere",
+            planted: Planted {
+                nudge: 5.0,
+                ..Planted::default()
+            },
+            blamed: Seam::Layout,
+            moves: &[Seam::Layout, Seam::Paint, Seam::Scene],
+        },
+        Row {
+            name: "a layout that places a boundary elsewhere",
+            planted: Planted {
+                shift: 9.0,
+                ..Planted::default()
+            },
+            blamed: Seam::Layout,
+            moves: &[Seam::Layout, Seam::Scene],
+        },
+        Row {
+            name: "a paint that draws another shade",
+            planted: Planted {
+                shade: 77,
+                ..Planted::default()
+            },
+            blamed: Seam::Paint,
+            moves: &[Seam::Paint, Seam::Scene],
+        },
+    ];
+
+    let reference = capture_of(Planted::default());
+    for row in &rows {
+        let planted = capture_of(row.planted);
+        assert_eq!(
+            moved(&reference, &planted),
+            row.moves,
+            "{}: the records that moved",
+            row.name
+        );
+        for seam in row.moves {
+            assert!(
+                *seam == row.blamed || reads(*seam, row.blamed),
+                "{}: {seam} moved and does not read {}",
+                row.name,
+                row.blamed
+            );
+        }
+        let parted = reference
+            .divergence(&planted)
+            .expect("both windows are 800 by 600 at scale 1");
+        assert_eq!(
+            parted
+                .blamed
+                .iter()
+                .map(|parted| parted.seam)
+                .collect::<Vec<Seam>>(),
+            [row.blamed],
+            "{}: the seam blamed",
+            row.name
+        );
+        assert!(parted.absent.is_empty(), "{}", row.name);
+        let blamed = &parted.blamed[0];
+        assert!(
+            blamed.ours != blamed.theirs
+                && reference
+                    .record(row.blamed)
+                    .and_then(|record| record.lines().nth(blamed.line - 1))
+                    .unwrap_or_default()
+                    == blamed.ours,
+            "{}: the divergence quotes the first line that differs: {blamed}",
+            row.name
+        );
+    }
+
+    // Each edge between two held seams: a row moves the reader and not what stands between.
+    let shown = |read: Seam, reader: Seam| {
+        rows.iter().any(|row| {
+            row.moves.contains(&read)
+                && row.moves.contains(&reader)
+                && reader
+                    .reads()
+                    .iter()
+                    .filter(|other| **other != read && reads(**other, read))
+                    .all(|between| !row.moves.contains(between))
+        })
+    };
+    for reader in HELD {
+        for read in reader.reads() {
+            assert!(
+                shown(*read, reader),
+                "no row shows that {reader} reads {read}"
+            );
+        }
+    }
+}
+
+/// A bold text is the text it was in every field its paragraph prints but the weight that
+/// reached the shaper, which the `Paint` record names span by span.
+///
+/// Fails if a paragraph's command prints its text and size alone.
+#[test]
+fn a_restyled_span_moves_the_paint_record() {
+    let regular = capture_of(Planted::default());
+    let bold = capture_of(Planted {
+        bold: true,
+        ..Planted::default()
+    });
+    let spans = |capture: &FrameCapture| {
+        capture
+            .record(Seam::Paint)
+            .and_then(|record| {
+                record
+                    .lines()
+                    .find(|line| line.contains("text: \"Hello\""))
+                    .and_then(|line| line.split(" spans: ").nth(1))
+                    .map(str::to_owned)
+            })
+            .expect("the paragraph's command names its spans")
+    };
+    assert!(
+        spans(&regular).contains("weight=400"),
+        "{}",
+        spans(&regular)
+    );
+    assert!(spans(&bold).contains("weight=700"), "{}", spans(&bold));
+}
+
+/// Captures of windows of another size or scale are not compared: a record of one says nothing
+/// of the other.
+///
+/// Fails if `divergence` blames the layout of a window for being another window's.
+#[test]
+fn captures_of_other_windows_are_not_compared() {
+    let mount = |spec: WindowSpec| {
+        Tester::mount_in(panel(Planted::default()), TestWindow::new(spec))
+            .frame()
+            .capture()
+    };
+    let reference = mount(WindowSpec::new(800, 600));
+    let narrow = mount(WindowSpec::new(640, 600));
+    let dense = mount(
+        WindowSpec::new(800, 600)
+            .scale(DevicePixelRatio::try_new(2.0).expect("a scale of 2 is a scale")),
+    );
+    assert_eq!(
+        reference
+            .divergence(&mount(WindowSpec::new(800, 600)))
+            .map(|parted| parted.blamed),
+        Ok(Vec::new())
+    );
+    let refused = reference
+        .divergence(&narrow)
+        .expect_err("a window 640 wide is another window");
+    assert_eq!(refused.ours.0, Size::new(800.0, 600.0));
+    assert_eq!(refused.theirs.0, Size::new(640.0, 600.0));
+    assert_eq!(
+        refused.to_string(),
+        "a capture of a window of 800x600 at scale 1 is not compared with one of 640x600 at \
+         scale 1"
+    );
+    let refused = reference
+        .divergence(&dense)
+        .expect_err("a window at scale 2 is another window");
+    assert_eq!(refused.theirs.1, DevicePixelRatio::try_new(2.0));
+}
+
+/// Taking a capture reads the frame and changes nothing of it: the capture after another
+/// capture is the same capture, and the window presents no frame for either.
+///
+/// Fails if a capture marks a node, runs a build or presents a frame.
+#[test]
+fn a_capture_leaves_the_frame_as_it_was() {
+    let mut t = Tester::mount(panel(Planted::default()));
+    let first = t.frame().capture();
+    let second = t.frame().capture();
+    assert_eq!(first, second);
 }
