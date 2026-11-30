@@ -3,7 +3,8 @@
 - **Status:** Accepted (2026-11-30)
 - **Date:** 2026-11-30
 - **Related:** [ADR-0400](ADR-0400-a-test-is-one-tester-over-a-connection-and-every-claim-has-one-instrument.md)
-  (the tester and `Frame` this record adds reads and one verb to; its `Settled`, its end checks
+  (the tester and `Frame` this record adds reads and one verb to, and the renderer seam of its §6,
+  to which §5 adds; its `Settled`, its end checks
   and their order stand as they are);
   [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md) (the
   retained scene, whose content §3 compares; its §11 holds damage by containment and is a
@@ -11,17 +12,21 @@
   §1 (the reassemble §3 runs); [ADR-0243](ADR-0243-one-testing-kit-per-layer.md) (one kit per
   layer: each record is its layer's kit's);
   [ADR-0396](ADR-0396-a-perf-scenario-is-one-workload-every-instrument-measures-and-its-costs-are-a-file-beside-it.md)
-  (cost, which this record leaves alone);
+  (the files that hold a scenario's counts, where §5 puts the raster side's);
+  [ADR-0006](ADR-0006-c-ir-record-replay-seam.md) (the Command IR between the engine's two steps);
+  [ADR-0215](ADR-0215-input-recording-and-backend-conformance.md) (the recordings §5 finds a
+  host's fault with);
   [ADR-0371](ADR-0371-before-the-first-release-no-xtask-gate-holds-a-rule-about-the-sources.md)
-  (where §5's rule is held)
+  (where §6's rule is held)
 - **Sources:** `flutter/flutter@3.50.1` (commit `ae9b586f`) `packages/flutter`,
   `packages/flutter_test`; cited inline
 
 ## Context and problem statement
 
 A frame is computed in steps: the element tree, each render object's configuration, layout,
-paint, semantics, the retained scene, pixels. A test of a widget fails at the top of that chain,
-and its cause is as often below it. At `af8d59a`:
+paint, semantics, the retained scene, the engine's recording of that scene, pixels. A test of a
+widget fails at the top of that chain, and its cause is as often below it, in the engine or in the
+host that fed the frame its input. At `af8d59a`:
 
 | Fact | Evidence |
 |------|----------|
@@ -30,6 +35,9 @@ and its cause is as often below it. At `af8d59a`:
 | A failed step reports the window's outline and its journal, and nothing below the element tree | `Diagnosis` (`crates/flui-testing/src/scenario/error.rs:256`) |
 | No test of a tree holds a retained result to its recomputation | ADR-0304 §11 holds a scene patch's damage, by containment, in `flui-layer`'s own tests |
 | The recomputation exists: a reassemble renews the scene, rebuilds every element and makes all four pipeline marks | `PipelineOwner::reassemble` (`crates/flui-rendering/src/pipeline/owner/reassemble.rs:27`), `PresentationState::reassemble` (`crates/flui-runtime/src/presentation.rs:1110`) |
+| The engine computes a frame in two steps with a typed value between them, and no test above the engine reads it: the painter records a Command IR, and replay turns it into render passes | `record::command_ir::{DrawItem, DrawRun}`, `pub(crate)` (`crates/flui-engine/src/record/command_ir.rs:830`, `:1342`); `crates/flui-engine/ARCHITECTURE.md`, "Record/replay boundary" |
+| A headless window's frames are drawn by nothing: its sink keeps the scene. The capture that runs a window slot's frame protocol and reads it back is the engine's own, for its own tests | `HeadlessSink` (`crates/flui-testing/src/host/sink.rs:22`); `#[cfg(test)] pub(crate) struct RetainedCapture` (`crates/flui-engine/src/headless.rs:462`) |
+| What the raster side did for a frame is private to the engine's own tests | `pub(crate) struct RasterCounters` (`crates/flui-engine/src/frame/protocol.rs:27`), `RetainedCapture::counters` (`headless.rs:936`) |
 
 The defects reviews find most often here are a copy of state that misses its source and a mark
 that was not made ([`AGENTS.md`](../../AGENTS.md), "Recurring defects"). Both are invisible at the
@@ -69,7 +77,10 @@ failure, and none answers all of them:
 |-------------|----------------------|
 | A stale retained result or a mark not made | §3, in the failing run |
 | An output no input allows (a size outside its constraints) | §4, in the failing run |
-| A value that changed between two runs: two commits, two feature sets, two platforms | §2, which needs the second run |
+| A value that changed between two runs: two commits, two feature sets, two adapters | §2, which needs the second run |
+| A frame whose scene is right and whose pixels are not | §5: the engine, and which part of it |
+| A cost that moved below the scene | §5: the raster counts of the scenario, and the engine's own perf target |
+| A failure on a device that the headless host does not show | §5: the host's translation of the platform's input |
 | A value that was never right, in a new test | nothing computes it: the capture is read against the test's expectation, top down |
 
 ### §1. A seam has one record, produced by the kit of the layer that computes it
@@ -78,7 +89,7 @@ failure, and none answers all of them:
 // flui_testing::frame
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
-pub enum Seam { Build, Configuration, Layout, Paint, Semantics, Scene, Pixels }
+pub enum Seam { Build, Configuration, Layout, Paint, Semantics, Scene, Raster, Pixels }
 
 impl Seam {
     /// The seams this one is computed from.
@@ -94,7 +105,8 @@ impl Seam {
 | `Paint` | each repaint boundary's commands, in the boundary's own coordinates | the render objects' paint | the content the pipeline keeps for each boundary it published, `flui_rendering::testing` | `Configuration`, `Layout` |
 | `Semantics` | the semantics outline | the semantics phase | `flui_protocol::tree::outline` | `Configuration`, `Layout` |
 | `Scene` | the presented scene: its layers by depth and its commands placed in the window | `flui-layer`, driven by the presentation in `flui-runtime` | the window's sink: `LayerOutline`, `DrawList` | `Paint`, `Layout` |
-| `Pixels` | the frame ADR-0400 §6's seam rasterizes | `flui-engine` on the named adapter | `flui_testing::golden` | `Scene` |
+| `Raster` | the Command IR of the scene drawn whole: each draw item in painter order with its depth, a segment's runs by kind and number of instances, an offscreen group by its operator | `flui-engine`'s recording (`WgpuPainter`, `DrawBatcher`) | `Rasterize::rasterize_cold` (§5) | `Scene` |
+| `Pixels` | the image the window's renderer keeps: what a window would show | `flui-engine`'s frame protocol: what it kept, its replay, its shaders and the named adapter | `Rasterize::kept` (§5) | `Raster` |
 
 A record states what a frame is, never how it was reached: it holds no address, no id a process
 mints, no count of work, no damage and nothing of the frame before it. A node is named by its
@@ -103,12 +115,17 @@ frame reached by patches and the same frame painted whole. A fact about the path
 was laid out, patched, recorded or replayed) is a count of `Frame::report`, where ADR-0396 holds
 it.
 
+The `Raster` record is absolute by how it is taken: a renderer that kept nothing draws the
+presented scene whole, and the kit prints what it recorded. It holds no buffer offset, atlas
+position or texture id, which depend on what was drawn before. What the frames of the window's
+own renderer recorded and what they replayed are counts (§5).
+
 `Configuration` is a seam of its own because it is where a widget's mistake lands: a view that
 builds the wrong padding leaves `Build` equal and `Configuration` different, and is told apart
 from a layout that computes the wrong size from the right padding.
 
-The input a window applied is not a seam. It is a history, not a value of a frame, and ADR-0215's
-recording already holds it for replay.
+The input a window applied is not a seam of a frame. It is a history, not a value of one frame,
+and ADR-0215's recording holds it; §5 says how it finds a fault in the host.
 
 Counterparts in Flutter 3.50.1: `debugDumpApp` (`widgets/binding.dart:1986`), which prints each
 widget with its properties; `debugDumpRenderTree` and `debugDumpLayerTree`
@@ -152,8 +169,8 @@ pub struct Divergence { pub seam: Seam, pub line: usize, pub ours: String, pub t
 ```
 
 A capture exists where a `Frame` does, on `Tester<Headless<_>>`, and holds the seams that depth
-reads: `Semantics` only where the window is observed, `Pixels` only where the test has the
-renderer of ADR-0400 §6.
+reads: `Semantics` only where the window is observed, `Raster` and `Pixels` only at a window
+mounted with the renderer (§5).
 
 `divergence` blames a seam when its record differs and the records of the seams it reads do not.
 `Seam::reads` is the table above, and one test holds it to the code: for each seam, a change
@@ -213,6 +230,9 @@ and semantics on every render object. It is one existing path, so no layer gains
 discard what it kept, and a retained result the reassemble forgets to discard is a defect of hot
 reload as much as of this check.
 
+At a window mounted with the renderer the engine is recomputed with the tree: the second
+capture's `Pixels` are the scene drawn whole by a renderer that kept nothing (§5).
+
 A tree with no stale result presents, after it, a frame whose every record equals the settled
 frame's. Where one does not, §2's rule names the layer:
 
@@ -224,7 +244,7 @@ frame's. Where one does not, §2's rule names the layer:
 | `Paint` | a paint or compositing-bits mark not made |
 | `Semantics` | a semantics mark not made |
 | `Scene` | a scene node the patch left stale |
-| `Pixels` | a recording the painter replayed after its content changed |
+| `Pixels` | what the engine kept (§5): a recording replayed after its content changed, or a partial frame whose damage left a changed pixel as it was |
 
 `recompute` is a verb of the tester, not of `Settled`: it presents frames, so it ends any
 `Settled` the test held, and a test that goes on after a `Stale` it handled reads the recomputed
@@ -259,7 +279,97 @@ committed size against its constraints and for finiteness, in every build, as
 A kit function is not on for every mount: the catalog of render objects
 (`render_object_harness`) and the tables of a render object's own tests call it.
 
-### §5. A fix is pinned in the crate of the line it changed
+### §5. The engine and the host are named at the frame's two ends
+
+**The engine.** It computes a frame in two steps with the Command IR between them (ADR-0006), and
+it keeps two things from one frame to the next: the recordings of chunks that did not change, and
+the image a partial frame draws its damage over (ADR-0304 §9). A headless window presents to a
+sink that draws nothing, so today neither is reached by a test above the engine. The kit reaches
+the engine through the seam of ADR-0400 §6, which `flui-engine`'s `testing` feature implements
+over the capture its own readback tests drive (`RetainedCapture`). That seam is a layer tree in
+and pixels out, by a renderer that kept nothing; it gains what a window slot does and what the
+engine knows:
+
+```rust
+// flui_testing::golden; the pixel and error types are those of ADR-0400 §6's seam
+pub trait Rasterize {
+    /// Draws one publication, as `FrameSink::submit` receives it, over the image this renderer
+    /// keeps, through the frame protocol a window slot runs: its damage over the kept image
+    /// where `flui_layer::RasterBase` allows, a full frame otherwise.
+    fn present(&mut self, publication: &ScenePublication) -> Result<(), Self::Error>;
+    /// The image `present` keeps: the `Pixels` record.
+    fn kept(&mut self) -> Result<Pixels, Self::Error>;
+    /// `version` drawn whole by a renderer that kept nothing: the Command IR it recorded, printed
+    /// as the `Raster` record, and its pixels.
+    fn rasterize_cold(&mut self, version: &SceneVersion) -> Result<ColdFrame, Self::Error>;
+    /// What the raster side did for the publications `present` drew since the last call.
+    fn take_counts(&mut self) -> RasterCounts;
+}
+
+#[non_exhaustive]
+pub struct ColdFrame { pub record: String, pub pixels: Pixels }
+```
+
+A window mounted with the renderer hands it every publication its sink accepts, so the engine
+runs under a test as it runs under a window. A renderer that fails leaves the capture without
+`Raster` and `Pixels` and its header with the error; whether that fails the test is ADR-0400 §6's
+rule for an adapter that cannot verify.
+
+`recompute` at such a window recomputes the engine too: the second capture's `Pixels` are the cold
+frame's. The engine's part of a failure is then one of four rows:
+
+| What is seen | Where the defect is |
+|--------------|---------------------|
+| `recompute` parts at `Pixels` alone | what the engine kept: a recording replayed after its content changed, or a partial frame whose damage left a changed pixel as it was |
+| Two captures: `Scene` equal, `Raster` different | the recording: the dispatch of a layer or a command, batching, the lowering of a clip or an effect into draw items |
+| Two captures: `Raster` equal, `Pixels` different, and `recompute` holds in both | the replay or a shader; where the two were taken on two adapters, the adapter |
+| A scenario's raster counts moved and its other counts did not | the engine's work for a frame: what it entered, culled, recorded, replayed and evicted |
+
+The third row tells the adapter from the engine by the second backend the pull-request job already
+runs the readback suites on, Vulkan and GL
+([testing](../testing.md#runtime-and-native-compilation-coverage)): a frame both get wrong in the
+same pixels is the engine's.
+
+The fourth row is cost. `RasterCounts` is the engine's `RasterCounters` field by field: counts of
+the path to a frame, which `Frame::report` holds as its `raster` section at a window with the
+renderer. A perf scenario that renders hands them to `Baselines::hold` beside its other counts,
+under their own keys, so no file of a scenario without a renderer changes; a hold that fails
+prints the keys that moved under the report section that declares each: build, pipeline, scene,
+raster. The heap and the instructions of a window that renders include the driver's, so such a
+scenario holds counts only. The engine's cost in those two instruments is held in a `perf` target
+of `flui-engine`'s own (ADR-0396 §5), whose scenarios draw scenes with no render object above
+them: what moves there is the engine's by construction.
+
+A defect found by any row is pinned in `flui-engine` (§6). Three of its oracles stand: the CPU
+model of the blender (`blend_oracle.rs`), the analytic coverage reference (`aa_oracle_tests.rs`),
+and a caching capture against a cold one, by pixels and by the IR's bytes
+(`a_repainted_boundary_replays_the_chunks_that_did_not_change`,
+`a_cached_chunk_replays_the_command_stream_it_recorded`). A fourth is added: a golden corpus of
+the engine's own primitives over the holder of ADR-0400 §6.
+
+Counterparts in Flutter 3.50.1: `CanvasCompareTester`
+(`engine/src/flutter/display_list/testing/dl_rendering_unittests.cc:910`), which renders each
+operation directly and through a display list, under transforms, clips, save layers and paint
+attributes (`:940-945`), and `impeller/golden_tests`. Flutter's widget tests draw no pixels of the
+engine's between two goldens; the departure is what a renderer that keeps recordings and an image
+across frames needs.
+
+**The host.** Its input is a history, and two existing recordings split the path from a platform
+event to a frame (ADR-0215): the native recording holds what the platform sent and what the
+backend made of it, the input recording holds the `HostInput` the runtime applied. A failure seen
+on a device is replayed on the headless host from its input recording:
+
+| The replay | Where the defect is |
+|------------|---------------------|
+| fails the same way | above the host, and the seams name it; or in the rows themselves, where the native recording of the same session shows a row its platform events do not warrant: the backend's translation |
+| passes, and the outline the device's agent answers differs from the replay's `Semantics` record | host state the recording's header does not restore |
+| passes, and the outline is the replay's | below the scene on that device: its surface, its adapter or the engine's backend there, which the readback suites run on that platform hold |
+
+A translation defect is pinned in `flui-native` as a native recording golden or a row of the
+conformance table (`run_backend_conformance`), which every backend runs, the headless one
+included.
+
+### §6. A fix is pinned in the crate of the line it changed
 
 The regression test of a defect is a test of the crate that owns the fixed line, through that
 crate's public API or its kit, and reaches the line with no layer above it mounted. Its input is
@@ -276,6 +386,9 @@ without the fix, and a reader checks that the test is the fixed crate's own.
 - Good, because a stale result or a mark not made is named, with its node, in the run that
   failed.
 - Good, because two runs are compared by `diff`: two commits, two adapters, two feature sets.
+- Good, because a window mounted with the renderer runs the engine's frame protocol under the
+  test, what it keeps between frames included, so an engine defect shows in the test of the
+  widget and is named as the engine's.
 - Good, because a widget's wrong configuration and a render object's wrong layout land on
   different seams.
 - Bad, because a value that was never right is named by nothing: the capture shortens the read,
@@ -284,6 +397,10 @@ without the fix, and a reader checks that the test is the fixed crate's own.
   first seam where it shows, and one that shows in none is not found.
 - Bad, because the recomputation shares every formula with the incremental path: it finds what
   was not recomputed, never what is computed wrongly.
+- Bad, because `Raster` and `Pixels` exist only where an adapter does: a run without one holds
+  neither and names the engine by nothing.
+- Bad, because the cold frame shares the replay and the shaders with the kept one: a pixel both
+  get wrong is found by a golden or an oracle of the engine, not by `recompute`.
 - Bad, because a record's text is an interface every layer's kit keeps stable between two runs
   that are compared.
 - Neutral, because `recompute` costs a reassemble and two settles where it is called; whether
@@ -303,6 +420,16 @@ without the fix, and a reader checks that the test is the fixed crate's own.
 - `a_planted_stale_result_is_named_at_its_seam` (`flui-testing`), one row a line of §3's table:
   a kit's render object or view keeps a result past its input, and `try_recompute` returns
   `Stale` naming that seam and node. `recompute_of_a_hidden_window_is_refused`.
+- The `Pixels` row of `a_planted_stale_result_is_named_at_its_seam` runs with no adapter: a
+  renderer of the kit's that keeps its first image stands behind the seam.
+- `the_seam_draws_what_a_cold_capture_draws` and `a_stale_kept_image_parts_from_the_cold_frame`
+  (`flui-engine`): the seam's `kept` image over a run of publications against
+  `rasterize_cold`, the second after a region of the kept image was overwritten; and
+  `the_seam_counts_what_the_capture_counted`, its `take_counts` against the capture's counters.
+- `a_raster_record_survives_what_was_drawn_before` (`flui-engine`): one scene's `Raster` record
+  after an empty history and after frames that filled the atlases and the recording cache.
+- `a_hold_names_the_section_of_each_moved_key` (`flui-testing`), and the `perf_*` scenarios of
+  `flui-engine`'s `perf` target.
 - `two_tests_and_two_testers_write_apart` (`flui-testing`): captures written under one root by
   two tests, one of them with two testers, are read back whole.
 - `measure_counts_no_capture` (`flui-testing`): a window that `Tester::measure` counts, with
@@ -334,7 +461,7 @@ without the fix, and a reader checks that the test is the fixed crate's own.
 ### 4. A record at every seam, compared by a program
 
 - Good, because it serves every comparison of two runs, and the capture of one run is the input
-  of the test §5 asks for.
+  of the test §6 asks for.
 - Good, because the records of the scene, the semantics and the render snapshot exist.
 - Bad, because alone it names nothing in a single run.
 
@@ -365,6 +492,7 @@ without the fix, and a reader checks that the test is the fixed crate's own.
 ## More information
 
 The spec `docs/plans/specs/layer-verification/` orders the build and holds the experiments: the
-cost of a capture, the cost and the false refusals of `recompute` at a tester's end, the corpus of
-Flutter's layout numbers, and the golden corpus of the engine's own primitives over ADR-0400 §6's
-holder.
+cost of a capture, the cost and the false refusals of `recompute` at a tester's end, the cost of a
+window that draws every publication, which of the engine's costs repeat on the software adapter,
+the corpus of Flutter's layout numbers, and the golden corpus of the engine's own primitives over
+ADR-0400 §6's holder.
