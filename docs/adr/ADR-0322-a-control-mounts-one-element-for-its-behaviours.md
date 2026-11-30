@@ -5,6 +5,9 @@
 - **Superseded-by:** [ADR-0375](ADR-0375-before-the-first-release-a-pull-request-runs-a-fixed-gate-and-no-api-contract-gate.md)
   for the facade's public-API snapshot only (Confirmation): the module's absence from the facade
   is read in the code.
+- **Superseded-by:** [ADR-0407](ADR-0407-a-control-joins-the-semantics-annotation-above-it.md)
+  for the node a control's description forms (§6, Accessibility): an annotation unless the
+  control's Flutter counterpart is a container.
 - **Related:** [ADR-0023](ADR-0023-actions-shortcuts-seam.md) (the action chain a focused node
   records, which the node keeps writing);
   [ADR-0079](ADR-0079-keyboard-activation-and-focus-for-assistive-technology.md) (keyboard
@@ -319,7 +322,8 @@ their own elements, and their private inherited views, `FocusParentProvider` and
 - **Accessibility.** The node assembles one `SemanticsConfiguration` in a fixed order: the
   semantics properties; then the actions the enabled recognizers give (tap, long press, scroll) and
   the gesture alternatives; then `focusable`, `focused` and `on_focus` from the focus part. The
-  result is the node the container annotation produces today.
+  configuration forms the node the control's Flutter counterpart forms: an annotation that joins
+  the one above it, a container, or a merge (ADR-0407).
 - **Gestures.** The recognizers are the ones `GestureDetector` builds, mounted by the same
   factories against the same arena scope and settings, entered in the same order on a pointer
   down. A control inside a `Scrollable` and a control inside another control therefore contest as

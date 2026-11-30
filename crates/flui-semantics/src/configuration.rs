@@ -913,10 +913,10 @@ impl SemanticsConfiguration {
     /// a control absorbed into the `Semantics` above it, or merged by
     /// `MergeSemantics`, names that node unless the node names itself
     /// (ADR-0407). A configuration that contributes nothing else is absorbed
-    /// by nobody, and its identifier names no node. A node with no role, label or text, or with
-    /// the `Generic` or `Presentation` role, is lifted into its parent by the
-    /// agent and the AccessKit adapters, its identifier with it, and a wire
-    /// read reports that identifier as unpublished.
+    /// by nobody, and its identifier names no node. A node with no role,
+    /// label or text, or with the `Generic` or `Presentation` role, is lifted
+    /// into its parent by the agent and the AccessKit adapters, its identifier
+    /// with it, and a wire read reports that identifier as unpublished.
     pub fn set_identifier(&mut self, identifier: impl Into<Arc<str>>) {
         self.attributes.identifier = Some(identifier.into());
     }

@@ -77,7 +77,11 @@ pub fn a_label_around_a_toggle_names_the_toggles_own_node() {
         // Strict: a label that formed a node beside the control would match twice
         // or name a node of another role.
         let named = t.read(&find::text(LABEL));
-        assert_eq!(named.role, row.role, "{}: the label names the control", row.control);
+        assert_eq!(
+            named.role, row.role,
+            "{}: the label names the control",
+            row.control
+        );
         assert_eq!(
             named.identifier.as_deref(),
             Some(IDENTIFIER),
@@ -98,7 +102,12 @@ pub fn a_label_around_a_toggle_names_the_toggles_own_node() {
         );
 
         t.tap(&find::text(LABEL));
-        assert_eq!(taps.get(), 1, "{}: the named node's tap is the control's", row.control);
+        assert_eq!(
+            taps.get(),
+            1,
+            "{}: the named node's tap is the control's",
+            row.control
+        );
         t.finish();
     }
 }

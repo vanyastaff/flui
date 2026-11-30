@@ -4,6 +4,8 @@
 - **Date:** 2026-10-17
 - **Amended:** 2026-10-21 — §4: an identifier is unique among its siblings, as AccessKit's
   `author_id` requires; a clash is reported, not repaired.
+- **Superseded-by:** [ADR-0407](ADR-0407-a-control-joins-the-semantics-annotation-above-it.md)
+  for an absorbed identifier (§1): it names the node that absorbs it, first wins.
 - **Related:** [ADR-0238](ADR-0238-flui-driver-protocol.md),
   [ADR-0203](ADR-0203-semantics-vocabulary.md),
   [ADR-0080](ADR-0080-agent-protocol-desktop-contract.md) (`automation_id`)
@@ -23,7 +25,9 @@ its driver), Compose's `testTag`, Android `resource-id`, iOS `accessibilityIdent
 1. `SemanticsConfiguration` gains an optional `identifier: Option<Arc<str>>`. It is set by the
    widget author (`Semantics::identifier(..)` and an `identifier` builder on interactive widgets
    that already build semantics). It is never announced to assistive-technology users, never merged
-   into a parent's label, and does not by itself make a node a semantics boundary.
+   into a parent's label, and does not by itself make a node a semantics boundary. An identifier
+   absorbed with its configuration into another node names that node when the node has no
+   identifier of its own, first wins, as Flutter's `absorb` does (ADR-0407).
 2. Translation exports it as AccessKit `author_id`, which the AccessKit adapters map to UIA
    `AutomationId`, macOS `AXIdentifier` and AT-SPI's accessible id. When Android, iOS and web
    adapters exist they map it to `viewIdResourceName`, `accessibilityIdentifier` and a
@@ -63,7 +67,8 @@ its driver), Compose's `testTag`, Android `resource-id`, iOS `accessibilityIdent
 `cargo nextest run -p flui-semantics identifier`:
 
 - an identifier reaches the AccessKit node as `author_id`;
-- it is absent from the label and from a merged parent;
+- it is absent from the label, and a parent that absorbs it carries it unless the parent has its
+  own;
 - it does not create a boundary;
 - one on a node that publishes nothing else is reported beside a read
   (`an_identifier_on_a_node_that_publishes_nothing_else_is_reported`).
