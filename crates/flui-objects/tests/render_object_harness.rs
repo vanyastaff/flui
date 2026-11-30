@@ -16274,6 +16274,14 @@ fn family_shown() {
                 shown::harness_an_animated_size_answers_from_where_its_child_lies,
             ),
             (
+                "an_animated_size_serves_the_baseline_of_the_child_it_laid_out",
+                shown::harness_an_animated_size_serves_the_baseline_of_the_child_it_laid_out,
+            ),
+            (
+                "an_overflow_box_clips_after_a_size_the_walk_refuses",
+                shown::harness_an_overflow_box_clips_after_a_size_the_walk_refuses,
+            ),
+            (
                 "an_unclipped_overflow_is_painted_and_published_but_hit_only_inside_the_box",
                 shown::harness_an_unclipped_overflow_is_painted_and_published_but_hit_only_inside_the_box,
             ),

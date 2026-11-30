@@ -57,9 +57,12 @@ impl OverflowClip {
         self.clips = true;
     }
 
-    /// Ends a layout. `Ok((size, overflows))` stores `overflows` and hands `size` on, unless a
-    /// descendant's layout in this pass was degraded to a stand-in; `Err` stores nothing. In both
-    /// of those cases the box keeps clipping as [`Self::begin`] left it.
+    /// Ends a layout. `Ok((size, overflows))` stores `overflows` and hands `size` on when the
+    /// pass is one the walk accepts: no descendant's layout in it was degraded to a stand-in, and
+    /// `size` passes the walk's own check of a box's output
+    /// ([`Protocol::validate_layout_output`]), which runs after `perform_layout` returns and
+    /// fails the pass otherwise. `Err` stores nothing. In each of those cases the box keeps
+    /// clipping as [`Self::begin`] left it.
     pub(crate) fn commit<'ctx, A, PD>(
         &mut self,
         ctx: &BoxLayoutContext<'ctx, A, PD>,
@@ -72,7 +75,16 @@ impl OverflowClip {
             LayoutContextApi<'ctx, BoxProtocol, A, PD>,
     {
         let (size, overflows) = laid_out?;
-        self.clips = overflows || ctx.descendant_layout_degraded();
+        let accepted = !ctx.descendant_layout_degraded()
+            && <BoxProtocol as Protocol>::validate_layout_output(
+                "OverflowClip",
+                ctx.constraints(),
+                &size,
+            )
+            .is_ok();
+        if accepted {
+            self.clips = overflows;
+        }
         Ok(size)
     }
 

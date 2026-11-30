@@ -633,6 +633,8 @@ impl RenderAnimatedSize {
             self.state = AnimatedSizeState::Start;
             self.current_size = snapped;
             let Some(child_size) = child_size else {
+                // A removed child's baselines must not be served.
+                self.inner.clear_child_baselines();
                 return Ok((snapped, false));
             };
             self.inner.align_child(ctx, snapped, child_size);

@@ -1206,6 +1206,179 @@ pub(super) fn harness_an_animated_size_answers_from_where_its_child_lies() {
     );
 }
 
+/// A leaf whose alphabetic baseline lies 10 above its bottom, so the
+/// baseline moves with the size it is laid out at.
+#[derive(Debug, Default)]
+struct BaselineAboveBottom {
+    height: Cell<f64>,
+}
+
+impl Inspect for BaselineAboveBottom {
+    fn kind(&self) -> &'static str {
+        "BaselineAboveBottom"
+    }
+
+    fn inspect(&self, _out: &mut Fields<'_>) {}
+}
+
+impl RenderBox for BaselineAboveBottom {
+    type Arity = Leaf;
+    type ParentData = BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut BoxLayoutContext<'_, Leaf, BoxParentData>,
+    ) -> RenderResult<Size> {
+        let size = ctx.constraints().constrain(Size::new(50.0, 50.0));
+        self.height.set(size.height);
+        Ok(size)
+    }
+
+    fn compute_distance_to_actual_baseline(
+        &self,
+        _baseline: TextBaseline,
+    ) -> RenderResult<Option<f64>> {
+        Ok(Some(self.height.get() - 10.0))
+    }
+}
+
+/// The alphabetic baseline the box labelled `box` serves.
+fn served_baseline(run: &FrameRun) -> Option<f64> {
+    let animated = run
+        .owner()
+        .render_object::<RenderAnimatedSize>(run.id("box"))
+        .expect("the box is an animated size");
+    RenderBox::compute_distance_to_actual_baseline(animated, TextBaseline::Alphabetic)
+        .expect("the baseline query succeeds")
+}
+
+/// An animated size serves the baseline of the child its last layout laid
+/// out: the tight path records the child it lays out at the box's size, and
+/// a box whose child is gone serves none.
+pub(super) fn harness_an_animated_size_serves_the_baseline_of_the_child_it_laid_out() {
+    // A 200×200 child at the top left of the 100×100 shown size: its
+    // baseline is 190.
+    let mut run = mount(
+        Host::Alone,
+        box_node(RenderConstrainedBox::new(BoxConstraints::new(
+            100.0, 200.0, 100.0, 200.0,
+        )))
+        .label("parent")
+        .child(
+            box_node(RenderAnimatedSize::new(
+                released_motion(),
+                Alignment::TOP_LEFT,
+                Clip::HardEdge,
+            ))
+            .label("box")
+            .child(
+                box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
+                    200.0, 200.0,
+                ))))
+                .label("child")
+                .child(box_node(BaselineAboveBottom::default())),
+            ),
+        ),
+    );
+    assert_eq!(
+        served_baseline(&run),
+        Some(190.0),
+        "precondition: the full path"
+    );
+
+    // A tight 100×100 parent lays the child out at 100×100: baseline 90.
+    let parent = run.id("parent");
+    flui_rendering::testing::update_render_object::<RenderConstrainedBox>(
+        run.owner_mut(),
+        parent,
+        |parent| parent.set_additional_constraints(BoxConstraints::tight(BOX.size())),
+    );
+    run.pump();
+    assert_eq!(
+        served_baseline(&run),
+        Some(90.0),
+        "the tight path serves the baseline of the child it laid out"
+    );
+
+    let child = run.id("child");
+    assert!(run.owner_mut().remove_render_object(child) > 0);
+    run.pump();
+    assert_eq!(
+        served_baseline(&run),
+        None,
+        "a box whose child is gone serves no baseline"
+    );
+}
+
+/// A size the walk refuses after `perform_layout` returned fails the pass
+/// like an error does: a box that answered "no clip" from it keeps clipping.
+/// An expanding parent in a scrollable hands the box an infinite height, and
+/// the box returns a size that is not finite.
+pub(super) fn harness_an_overflow_box_clips_after_a_size_the_walk_refuses() {
+    let boxes: [(&str, fn(Clip, TreeNode) -> TreeNode, OverflowBox); 2] = [
+        (
+            "constraints_transform_box",
+            |clip, child| {
+                box_node(RenderConstraintsTransformBox::new(
+                    Alignment::TOP_LEFT,
+                    None,
+                    clip,
+                ))
+                .child(child)
+            },
+            CONSTRAINTS_TRANSFORM_BOX,
+        ),
+        (
+            "animated_size",
+            |clip, child| {
+                box_node(RenderAnimatedSize::new(
+                    released_motion(),
+                    Alignment::TOP_LEFT,
+                    clip,
+                ))
+                .child(child)
+            },
+            ANIMATED_SIZE,
+        ),
+    ];
+    for (name, build, object) in boxes {
+        let mut run = mount(
+            Host::Scrollable,
+            box_node(RenderConstrainedBox::new(BoxConstraints::tight(BOX.size())))
+                .label("parent")
+                .child(
+                    build(
+                        Clip::HardEdge,
+                        leaf_of(Rect::from_ltrb(0.0, 0.0, 50.0, 50.0)),
+                    )
+                    .label("box"),
+                ),
+        );
+        let id = run.id("box");
+        assert!(
+            !(object.overflows)(run.owner(), id),
+            "{name}: precondition: the child fits"
+        );
+        let parent = run.id("parent");
+        flui_rendering::testing::update_render_object::<RenderConstrainedBox>(
+            run.owner_mut(),
+            parent,
+            |parent| parent.set_additional_constraints(BoxConstraints::expand()),
+        );
+        // The walk contains the refusal, so the frame itself may finish.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.try_pump()));
+        assert_eq!(
+            run.box_geometry(id),
+            BOX.size(),
+            "{name}: precondition: the walk refused the new size and kept the old one"
+        );
+        assert!(
+            (object.overflows)(run.owner(), id),
+            "{name}: a refused size leaves the box clipping"
+        );
+    }
+}
+
 /// An unclipped overflow is painted, published and reports its region in
 /// full, but a pointer reaches it only inside the box: a hit test is bounded
 /// by each ancestor's box, clipped or not. A parent sized to hold what must
