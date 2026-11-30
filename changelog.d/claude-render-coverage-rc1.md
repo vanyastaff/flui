@@ -27,6 +27,3 @@
   after a resize its motion refused, and under tight constraints it aligns its child in the box
   instead of leaving it at an offset kept from an earlier, larger child. Under tight constraints it
   serves the baseline of the child it laid out, and none once the child is gone.
-- **`flui-rendering`**: a node whose layout failed and then recovers below a relayout boundary
-  relays out the parent that laid out against its stand-in, so a box above it that clipped because
-  of the failure answers again in the same frame.

@@ -16286,10 +16286,6 @@ fn family_shown() {
                 shown::harness_an_animated_size_serves_the_baseline_of_the_child_it_laid_out,
             ),
             (
-                "an_overflow_box_answers_again_once_a_failed_descendant_recovers",
-                shown::harness_an_overflow_box_answers_again_once_a_failed_descendant_recovers,
-            ),
-            (
                 "an_overflow_box_clips_after_a_size_the_walk_refuses",
                 shown::harness_an_overflow_box_clips_after_a_size_the_walk_refuses,
             ),

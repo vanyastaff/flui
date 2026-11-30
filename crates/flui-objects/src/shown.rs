@@ -1,5 +1,6 @@
-//! What a layout decided to show of its children, kept as one answer that paint, hit testing,
-//! the reported clip and the semantics visit read instead of computing their own.
+//! What a layout decided to show of its children, kept as one answer that paint and the
+//! reported clip read instead of computing their own; the semantics and input-region walks
+//! read the reported clip. Hit testing reads nothing of it (see the contract).
 //!
 //! [`OverflowClip`] is the answer of a box that clips its children to its own size only while
 //! one of them lies outside it (`RenderStack`, `RenderIndexedStack`, `RenderWrap`,
@@ -16,10 +17,14 @@
 //!   clips to the size it keeps, because the failed pass may already have moved children and no
 //!   earlier answer is true of them.
 //! - **No answer from a stand-in.** A descendant whose layout failed hands the box a stand-in
-//!   size, but it is drawn, hit and published at the geometry it last committed, which the
-//!   stand-in does not describe. A pass that the walk reports as degraded therefore commits no
-//!   answer either: the box keeps clipping as `begin` left it. So does a pass whose size the walk
-//!   refuses once `perform_layout` returns, since the box keeps its old geometry.
+//!   size, a size this pass did not compute: zero in the pass where its layout fails, its last
+//!   committed size in a later pass that skips it as poisoned. A pass that the walk reports as
+//!   degraded therefore commits no answer either: the box keeps clipping as `begin` left it until
+//!   it lays out again in a pass that is not degraded. A descendant that recovers below a relayout
+//!   boundary does not lay the box out again, so the clip can outlast the failure
+//!   (`docs/gaps.md`, "A layout that recovers below a relayout boundary leaves the nodes above it
+//!   degraded"). A pass whose size the walk refuses once `perform_layout` returns commits no
+//!   answer either, since the box keeps its old geometry.
 //! - **The answer is the geometry.** A box that places children by offset answers whether a
 //!   child's rectangle leaves its own ([`OverflowClip::leaves`]), not a proxy such as a target
 //!   size, which disagrees with where the child lies on the exits that do not reach it.

@@ -333,18 +333,17 @@ is `true` before the first layout and after a pass that commits no answer, and
 not a rectangle: the hook builds the rectangle from the size the walk hands it
 (ADR-0224).
 
-A descendant whose own layout fails hands the box a stand-in size (zero), while
-paint, hit testing and semantics keep drawing it at the geometry it last
-committed, which the stand-in does not describe. The box therefore takes no
-answer from a degraded pass: `commit` reads `descendant_layout_degraded()` and
-keeps `begin`'s answer, so the box clips to its size until a pass without a
-stand-in, as after a layout of its own that failed. The degraded mark is the
-pipeline's (`GEOMETRY_DEGRADED`), and the pipeline clears it: a relayout root
-below a boundary that recovers marks its parent for layout while the parent's
-mark is set, so the box above lays out again in the same flush and answers from
-the recovered child. A size the walk refuses once `perform_layout` returns (one
-past the constraints, or not finite) fails the pass as well, and the box keeps
-its old geometry: `commit` stores an answer only when
+A descendant whose own layout fails hands the box a stand-in size, one this pass
+did not compute: zero in the pass where its layout fails, its last committed size
+in a later pass that skips it as poisoned. The box therefore takes no answer from
+a degraded pass: `commit` reads `descendant_layout_degraded()` and keeps
+`begin`'s answer, so a degraded pass keeps the clip until the box lays out again
+in a pass without a stand-in, as after a layout of its own that failed. A
+descendant that recovers below a relayout boundary does not lay the box out
+again, so the clip can outlast the failure
+([gaps](../../docs/gaps.md#a-layout-that-recovers-below-a-relayout-boundary-leaves-the-nodes-above-it-degraded)).
+A size the walk refuses once `perform_layout` returns fails the pass as well, and
+the box keeps its old geometry: `commit` stores an answer only when
 `Protocol::validate_layout_output` accepts the size. The answer of a box that
 places its child by offset is the child's rectangle against the box
 (`OverflowClip::leaves`): `RenderAnimatedSize` answers from where its aligned
@@ -367,7 +366,6 @@ and `harness_<object>_cuts_semantics_and_regions_at_its_overflow_clip` rows,
 `harness_overflow_clip_publishes_what_a_clip_rect_publishes`,
 `harness_an_overflow_box_clips_after_a_layout_that_fails` (a returned error, a
 panic in the box's layout, and a child's panic that leaves a stand-in),
-`harness_an_overflow_box_answers_again_once_a_failed_descendant_recovers`,
 `harness_an_overflow_box_clips_after_a_size_the_walk_refuses`,
 `harness_an_overflow_box_clips_before_its_first_layout`,
 `harness_an_overflow_answer_is_cleared_by_a_layout_that_returns_early`,

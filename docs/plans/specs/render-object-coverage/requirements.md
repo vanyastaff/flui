@@ -204,8 +204,10 @@ For `RenderStack`, `RenderIndexedStack`, `RenderWrap`, `RenderFittedBox`, `Rende
   returns early included (no children, a hidden index). After a layout that fails or panics,
   one in which a descendant's layout was degraded to a stand-in, or one whose size the walk
   refuses, the box clips to the size it keeps: such a pass has moved children or measured a
-  stand-in, so no earlier answer is true of them. A descendant that recovers below a relayout
-  boundary relays the box out again, so the box answers from the recovered child;
+  stand-in, so no earlier answer is true of them. A degraded pass keeps the clip until the box
+  lays out again; a descendant that recovers below a relayout boundary does not lay it out
+  again, an open defect of the pipeline ([gaps.md](../../../gaps.md), "A layout that recovers
+  below a relayout boundary leaves the nodes above it degraded");
 - the objects' public `has_visual_overflow()` reads the same answer.
 
 For every object of this spec that clips, hides or transforms a child (R3, R5, R6, R7, R13, R15,
@@ -237,7 +239,6 @@ Acceptance: one row per object for the semantics and region cut-off
 objects, alone and under a scrollable, with a child partly outside and one wholly outside),
 `harness_an_overflow_box_clips_after_a_layout_that_fails` (a returned error, a panic, and a
 child's panic that leaves a stand-in),
-`harness_an_overflow_box_answers_again_once_a_failed_descendant_recovers`,
 `harness_an_overflow_box_clips_after_a_size_the_walk_refuses`,
 `harness_an_overflow_answer_is_cleared_by_a_layout_that_returns_early` (an overflowing stack
 loses its children; an indexed stack's index becomes none),

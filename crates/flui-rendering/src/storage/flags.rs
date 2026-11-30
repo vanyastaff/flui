@@ -170,10 +170,7 @@ bitflags! {
         /// serves this node's cached geometry (clean, same constraints) never
         /// walks the broken descendant and would otherwise look healthy. It is
         /// cleared the first time the node completes a pass in which nothing
-        /// below it degraded. A relayout root whose walk clears it marks its
-        /// parent for layout when the parent's flag is set too, since that
-        /// walk does not reach the parent: the recovery climbs as far as the
-        /// degraded geometry went.
+        /// below it degraded.
         const GEOMETRY_DEGRADED = 1 << 12;
 
         /// This node's own composited-layer properties changed, but nothing it

@@ -755,6 +755,16 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - The other boxes that clip at their overflow keep the answer in `OverflowClip` (`crates/flui-objects/src/shown.rs`) and report it to both walks ("Mapping decisions" in [crates/flui-objects/ARCHITECTURE.md](../crates/flui-objects/ARCHITECTURE.md)). `every_keeper_of_a_shown_record_runs_the_shared_row` cannot see the toolbar, because it keys on that record.
 - The entry closes when the toolbar keeps its clip in `OverflowClip`, runs the shared row, and has a row for the semantics and region cut-off.
 
+### A layout that recovers below a relayout boundary leaves the nodes above it degraded
+
+> **Environments:** all · **Who it hurts:** Apps where one widget's layout fails and is then fixed: an overflow box above it keeps clipping its children's paint, semantics and input regions with nothing outside it, until something unrelated lays the box out again · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+
+- A parent that lays out against a failed child's stand-in commits `GEOMETRY_DEGRADED` (`crates/flui-rendering/src/storage/flags.rs`), and a parent that serves a degraded child from its cache counts the degradation again. The flag clears only when the node itself completes a pass in which nothing below it degraded.
+- The order that leaves it set: the child fails inside its parent's pass, so the parent commits degraded; the child, or a node between them, is a relayout boundary; the cause is fixed and the child is marked. The mark stops at the boundary, whose walk lays the child out and does not reach the parent, so the parent keeps its flag and whatever it decided from the stand-in. A node whose own layout failed never carries the flag itself, so nothing at the boundary can tell that its parent waits on it.
+- The leaf layout path (`layout_leaf_only`, `crates/flui-rendering/src/storage/entry.rs`) never writes the flag: a degraded node that loses its children keeps it while childless, and every pass of a parent that serves it from its cache counts a degradation again.
+- An overflow box above either node takes no answer from a degraded pass and keeps clipping to its size ("An overflow clip is one answer, written when layout commits" in [crates/flui-objects/ARCHITECTURE.md](../crates/flui-objects/ARCHITECTURE.md#an-overflow-clip-is-one-answer-written-when-layout-commits)); a viewport that withheld its scroll dimensions for the degraded pass keeps them withheld.
+- The entry closes when the pipeline clears the flag on every node whose degraded geometry a recovery made healthy, the leaf path included, through its one queued wake for the pass, with rows in `flui-rendering` for a recovery below a boundary and for a degraded node that loses its children.
+
 ### Two rest distances for logical pixels
 
 > **Environments:** all · **Who it hurts:** Apps that mix a scroll fling with an animated offset, size or rect on a dense display, where the two settle at visibly different precision · **Parity:** none (animation has no row)

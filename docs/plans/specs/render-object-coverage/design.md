@@ -242,8 +242,9 @@ skip.
      empty. The failed pass has already moved children with `position_child`, so no earlier
      answer is true of them. A pass in which a descendant's layout was degraded to a stand-in,
      or whose size the walk refuses after `perform_layout` returns, commits no overflow answer
-     either; a descendant that recovers below a relayout boundary marks the parent that laid
-     out against its stand-in, so the box lays out again in the same flush. The picture stays
+     either: the clip stays until the box lays out again. A descendant that recovers below a
+     relayout boundary does not lay the box out again ([gaps.md](../../../gaps.md), "A layout
+     that recovers below a relayout boundary leaves the nodes above it degraded"). The picture stays
      the last one painted, since paint skips a node
      that still needs layout (`crates/flui-rendering/src/pipeline/owner/paint.rs`), and no
      part is hit or published until a layout succeeds.
