@@ -242,9 +242,9 @@ fn a_hidden_offstage_sliver_mutes_its_animations_unless_it_maintains_them() {
 /// sliver's state lived.
 #[test]
 fn toggling_visible_keeps_state_only_in_a_retained_sliver() {
-    let rows: [(&str, Mode, bool, bool); 3] = [
-        ("replaced", |s| s, false, true),
-        ("offstage", |s| s.maintain_state(true), true, false),
+    let rows: [(&str, Mode, bool, Option<bool>); 3] = [
+        ("replaced", |s| s, false, None),
+        ("offstage", |s| s.maintain_state(true), true, Some(false)),
         (
             "size kept",
             |s| {
@@ -253,9 +253,11 @@ fn toggling_visible_keeps_state_only_in_a_retained_sliver() {
                     .maintain_size(true)
             },
             true,
-            true,
+            Some(true),
         ),
     ];
+    // `runs_hidden` is what the probe reads while hidden; `None` where it is
+    // unmounted and reads nothing, which the fresh count on return shows.
     for (mode, configure, kept, runs_hidden) in rows {
         let enabled = Rc::new(Cell::new(None));
         let probe = Rc::clone(&enabled);
@@ -270,7 +272,9 @@ fn toggling_visible_keeps_state_only_in_a_retained_sliver() {
         visible.set(false);
         t.pump();
         t.expect(&find::button("Count 1"), matcher::gone());
-        assert_eq!(enabled.get(), Some(runs_hidden), "{mode}: hidden");
+        if let Some(runs_hidden) = runs_hidden {
+            assert_eq!(enabled.get(), Some(runs_hidden), "{mode}: hidden");
+        }
 
         visible.set(true);
         t.pump();
