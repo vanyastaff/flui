@@ -37,7 +37,7 @@ use flui_testing::a11y::Role;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
-use crate::common::{LaidOut, lay_out_animated, ticking, tight};
+use crate::common::{LaidOut, lay_out_animated, tight};
 
 const WIDTH: f64 = 240.0;
 
@@ -465,7 +465,10 @@ pub fn circular_indeterminate_is_the_activity_arc() {
     t.pump_for(ms(300));
     assert_ne!(arcs(&drawn(&mut t), primary), first, "the arc moves");
     assert_eq!(announced(&mut t), None);
-    assert!(ticking(&mut t), "the arc's controller runs");
+    assert!(
+        t.freeze_at(Duration::ZERO).ticking(),
+        "the arc's controller runs"
+    );
     t.finish_unchecked(RUNS);
 }
 
@@ -545,7 +548,10 @@ pub fn waves_rise_lie_flat_and_travel() {
         still,
         "a still frame under reduced motion"
     );
-    assert!(!ticking(&mut t), "a parked indicator needs no continuation");
+    assert!(
+        !t.freeze_at(Duration::ZERO).ticking(),
+        "a parked indicator needs no continuation"
+    );
     assert_eq!(announced(&mut t), None);
     t.finish();
 }
@@ -666,7 +672,10 @@ pub fn flat_waves_need_no_frames() {
         TextDirection::Ltr,
     );
     t.pump_for(ms(100));
-    assert!(!ticking(&mut t), "a flat wave at rest requests no frames");
+    assert!(
+        !t.freeze_at(Duration::ZERO).ticking(),
+        "a flat wave at rest requests no frames"
+    );
     let rebuild = |t: &mut Tester, value: f64| {
         t.replace_root(themed(
             LinearWavyProgressIndicator::new().value(Some(value)),
@@ -676,16 +685,22 @@ pub fn flat_waves_need_no_frames() {
     };
     rebuild(&mut t, 0.5);
     t.pump_for(ms(600));
-    assert!(ticking(&mut t), "a visible wave travels");
+    assert!(
+        t.freeze_at(Duration::ZERO).ticking(),
+        "a visible wave travels"
+    );
     rebuild(&mut t, 0.05);
     t.pump_for(ms(250));
     assert!(
-        ticking(&mut t),
+        t.freeze_at(Duration::ZERO).ticking(),
         "the wave keeps travelling while it eases out"
     );
     t.pump_for(ms(300));
     t.pump_for(ms(16));
-    assert!(!ticking(&mut t), "a settled flat wave stops");
+    assert!(
+        !t.freeze_at(Duration::ZERO).ticking(),
+        "a settled flat wave stops"
+    );
     assert_eq!(linear_swing(&drawn(&mut t), colors().0), 0.0);
     t.finish();
 }
@@ -827,7 +842,10 @@ pub fn loading_indicator_morphs_on_a_spring() {
         o > c,
         "the spring overshoots the cookie at 325 ms: {o}, {c}"
     );
-    assert!(ticking(&mut tester), "the motion runs");
+    assert!(
+        tester.freeze_at(Duration::ZERO).ticking(),
+        "the motion runs"
+    );
     assert_eq!(announced(&mut tester), None, "busy, without a value");
     tester.finish_unchecked(RUNS);
 }
@@ -859,7 +877,10 @@ pub fn loading_indicator_stands_still() {
         still,
         "it stays still"
     );
-    assert!(!ticking(&mut t), "a still indicator requests no frames");
+    assert!(
+        !t.freeze_at(Duration::ZERO).ticking(),
+        "a still indicator requests no frames"
+    );
     t.finish();
 
     let mut unticked = lay_out_animated(
@@ -911,7 +932,10 @@ pub fn loading_indicator_follows_its_value() {
         48.0,
         TextDirection::Ltr,
     );
-    assert!(!ticking(&mut t), "a determinate indicator needs no frames");
+    assert!(
+        !t.freeze_at(Duration::ZERO).ticking(),
+        "a determinate indicator needs no frames"
+    );
     for value in [f64::NAN, f64::INFINITY] {
         t.replace_root(themed(
             LoadingIndicator::new().value(Some(value)),

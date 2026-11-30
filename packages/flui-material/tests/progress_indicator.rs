@@ -23,7 +23,7 @@ use flui_sdk::widgets::{Directionality, SizedBox, TickerMode};
 use flui_testing::a11y::Role;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
-use crate::common::{LaidOut, lay_out_animated, ticking, tight};
+use crate::common::{LaidOut, lay_out_animated, tight};
 use flui_material::{LinearProgressIndicator, Theme, ThemeData};
 
 const WIDTH: f64 = 240.0;
@@ -232,12 +232,18 @@ const RUNS: &str = "an indeterminate indicator runs for as long as it is mounted
 pub fn switching_to_a_value_stops_the_bars() {
     let mut t = mount_bar(TextDirection::Ltr, LinearProgressIndicator::new());
     t.pump_for(ms(1749));
-    assert!(ticking(&mut t), "indeterminate: running");
+    assert!(
+        t.freeze_at(Duration::ZERO).ticking(),
+        "indeterminate: running"
+    );
     t.replace_root(view(
         TextDirection::Ltr,
         LinearProgressIndicator::new().value(Some(0.25)),
     ));
-    assert!(!ticking(&mut t), "determinate: the controller is released");
+    assert!(
+        !t.freeze_at(Duration::ZERO).ticking(),
+        "determinate: the controller is released"
+    );
     assert_eq!(bars(&mut t), [(0.0, 60.0)]);
     t.pump_for(ms(500));
     assert_eq!(bars(&mut t), [(0.0, 60.0)]);
@@ -258,7 +264,10 @@ pub fn values_outside_the_range_are_clamped() {
         let painted = bars(&mut t);
         let painted_right = painted.first().map_or(0.0, |bar| bar.1);
         assert_eq!(painted_right, right, "{value:?}");
-        assert!(!ticking(&mut t), "a value runs no controller");
+        assert!(
+            !t.freeze_at(Duration::ZERO).ticking(),
+            "a value runs no controller"
+        );
         t.finish();
     }
 }
@@ -355,7 +364,10 @@ pub fn reduced_motion_keeps_visible_loading_without_continuation() {
         );
         t.pump_for(ms(350));
         assert_eq!(bars(&mut t), stopped, "Reduce stops visible motion");
-        assert!(!ticking(&mut t), "a parked indicator needs no continuation");
+        assert!(
+            !t.freeze_at(Duration::ZERO).ticking(),
+            "a parked indicator needs no continuation"
+        );
         assert_eq!(
             announced(&mut t, "Loading"),
             None,
@@ -367,7 +379,10 @@ pub fn reduced_motion_keeps_visible_loading_without_continuation() {
         t.pump_for(ms(200));
         assert_ne!(bars(&mut t), resumed, "Full resumes visible motion");
         t.replace_root(SizedBox::shrink());
-        assert!(!ticking(&mut t), "an unmounted indicator runs nothing");
+        assert!(
+            !t.freeze_at(Duration::ZERO).ticking(),
+            "an unmounted indicator runs nothing"
+        );
         t.finish();
     }
     crate::common::run_cases(&[
@@ -412,7 +427,10 @@ pub fn initially_inactive_loading_stays_visible_without_a_percentage() {
             "binding or enabling the retained indicator restores motion"
         );
         t.replace_root(SizedBox::shrink());
-        assert!(!ticking(&mut t), "an unmounted indicator runs nothing");
+        assert!(
+            !t.freeze_at(Duration::ZERO).ticking(),
+            "an unmounted indicator runs nothing"
+        );
         t.finish();
     }
     fn detached_scope() {
@@ -500,7 +518,7 @@ pub fn nested_pause_and_policy_changes_retain_visible_loading() {
         stopped,
         "resuming the configured mode does not override Reduce"
     );
-    assert!(!ticking(&mut t));
+    assert!(!t.freeze_at(Duration::ZERO).ticking());
     t.platform().set_motion(MotionOverride::Full);
     t.pump();
     let resumed = bars(&mut t);
@@ -513,7 +531,7 @@ pub fn nested_pause_and_policy_changes_retain_visible_loading() {
         "live pause replaces the animated painter immediately"
     );
     t.replace_root(SizedBox::shrink());
-    assert!(!ticking(&mut t));
+    assert!(!t.freeze_at(Duration::ZERO).ticking());
     t.finish();
 }
 
@@ -540,12 +558,12 @@ pub fn reduced_motion_determinate_switches_keep_their_meaning() {
             (180.0, 240.0)
         };
         assert_eq!(bars(&mut t), [expected]);
-        assert!(!ticking(&mut t));
+        assert!(!t.freeze_at(Duration::ZERO).ticking());
         assert_eq!(announced(&mut t, "Loading").as_deref(), Some("25%"));
         t.replace_root(view(direction, LinearProgressIndicator::new()));
         t.pump_for(ms(500));
         assert_eq!(bars(&mut t), unknown);
-        assert!(!ticking(&mut t));
+        assert!(!t.freeze_at(Duration::ZERO).ticking());
         assert_eq!(announced(&mut t, "Loading"), None);
         t.finish();
     }

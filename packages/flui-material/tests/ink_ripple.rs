@@ -30,7 +30,7 @@ use flui_sdk::widgets::{
 use flui_testing::scenario::gesture::{Gesture, Pointer};
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
 
-use crate::common::{lay_out, ticking, tight};
+use crate::common::{lay_out, tight};
 
 const WIDTH: f64 = 100.0;
 const HEIGHT: f64 = 40.0;
@@ -679,7 +679,10 @@ pub fn a_settled_well_detaches_its_painter() {
 /// not what this test sees: the window's causes are what it reads of the frame registry.
 pub fn a_resting_well_holds_no_state_layer_animation() {
     let mut t = mount(tinted(well()));
-    assert!(!ticking(&mut t), "a mounted well runs no animation");
+    assert!(
+        !t.freeze_at(Duration::ZERO).ticking(),
+        "a mounted well runs no animation"
+    );
 
     hover(&mut t, 50.0, 20.0);
     t.pump_for(ms(16));
@@ -691,7 +694,7 @@ pub fn a_resting_well_holds_no_state_layer_animation() {
     }
     assert!(layers(&mut t).is_empty(), "the layer faded out");
     assert!(
-        !ticking(&mut t),
+        !t.freeze_at(Duration::ZERO).ticking(),
         "a well back at rest holds no running animation"
     );
 

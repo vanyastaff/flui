@@ -19,7 +19,7 @@ use flui_protocol::method::{
     SemanticsRead, WindowMethod,
 };
 use flui_protocol::tree::{Node, ReadParams, Tree, WindowId, outline};
-use flui_protocol::wait::{SettleScope, UnsettledCause, WaitEnd};
+use flui_protocol::wait::{SettleScope, UnsettledCause, UnsettledReason, WaitEnd};
 use flui_view::IntoView;
 
 use super::clock::VirtualClock;
@@ -1105,6 +1105,18 @@ impl<C: Target> Settled<'_, C> {
     #[must_use]
     pub fn running(&self) -> &[UnsettledCause] {
         &self.running
+    }
+
+    /// Whether a ticker runs at the frame held: a cause of [`UnsettledReason::Ticker`] among
+    /// [`Self::running`]. A running ticker, an animation controller's run among them, asks for
+    /// every frame and keeps the window busy; a controller registered with the window but
+    /// stopped names no cause. Read at the instant it holds, as `t.freeze_at(ZERO).ticking()`,
+    /// it runs no frame.
+    #[must_use]
+    pub fn ticking(&self) -> bool {
+        self.running
+            .iter()
+            .any(|cause| cause.reason == UnsettledReason::Ticker)
     }
 }
 

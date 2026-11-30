@@ -346,6 +346,8 @@ mod scenario_window;
 mod scripts;
 #[path = "self_rescheduling_local_post_frame.rs"]
 mod self_rescheduling_local_post_frame;
+#[path = "settled_ticking.rs"]
+mod settled_ticking;
 #[path = "settledness.rs"]
 mod settledness;
 #[path = "tester.rs"]

@@ -139,6 +139,11 @@
   `id`), and `nodes_below_window(tree)`, every node below the window's root in tree order, each
   before its children. A located `Node` carries no children, so a test that says what a node
   holds, or that a view forms exactly the nodes it names, reads the snapshot through these.
+- `Settled::ticking` (`flui-testing`, `flui::testing::scenario`): whether a ticker runs at the
+  frame held, a cause of `UnsettledReason::Ticker` among `running`. A running animation
+  controller reads true; one stopped while it stays registered with the window reads false,
+  as it names no cause. `t.freeze_at(Duration::ZERO).ticking()` reads it at the current
+  instant and runs no frame.
 
 ### Changed
 

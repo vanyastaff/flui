@@ -4,7 +4,6 @@
 //! the opacity layer it composites, and the fill's resolved alpha.
 
 use crate::common;
-use crate::common::ticking;
 
 use flui_cupertino::CupertinoButton;
 use flui_objects::RenderAnimatedOpacity;
@@ -102,7 +101,7 @@ fn exercise_button_fade_migration(releasing: bool) {
         "active {phase} fade: {before}"
     );
     assert_eq!(opacity_layers(&mut t), 1, "the active fade composites");
-    assert!(ticking(&mut t));
+    assert!(t.freeze_at(Duration::ZERO).ticking());
     assert_eq!(taps.get(), 1);
 
     t.replace_root(tree(false));
@@ -133,17 +132,26 @@ fn exercise_button_fade_migration(releasing: bool) {
         }),
         "the child remains painted after the release"
     );
-    assert!(!ticking(&mut t), "the release does not retrigger itself");
+    assert!(
+        !t.freeze_at(Duration::ZERO).ticking(),
+        "the release does not retrigger itself"
+    );
     assert_eq!(taps.get(), 1);
 
     t.tap(&button);
     t.pump_for(Duration::from_millis(20));
-    assert!(ticking(&mut t), "a second tap starts another fade");
+    assert!(
+        t.freeze_at(Duration::ZERO).ticking(),
+        "a second tap starts another fade"
+    );
     assert_eq!(taps.get(), 2);
     t.replace_root(two_empty_registries());
-    assert!(!ticking(&mut t), "unmount retires the active fade");
+    assert!(
+        !t.freeze_at(Duration::ZERO).ticking(),
+        "unmount retires the active fade"
+    );
     t.pump_for(Duration::from_secs(1));
-    assert!(!ticking(&mut t));
+    assert!(!t.freeze_at(Duration::ZERO).ticking());
     assert_eq!(taps.get(), 2);
     t.finish();
 }
@@ -507,7 +515,10 @@ pub fn a_contactless_activation_runs_the_handler_without_a_fade() {
         ))
         .unwrap_or_else(|error| panic!("the button takes a click: {error:?}"));
     assert_eq!(taps.get(), 1, "the click calls the handler once");
-    assert!(!ticking(&mut t), "no fade runs, so no frames are requested");
+    assert!(
+        !t.freeze_at(Duration::ZERO).ticking(),
+        "no fade runs, so no frames are requested"
+    );
     t.pump();
     t.pump_for(Duration::from_millis(60));
     let alpha = fade_opacity(&mut t);
@@ -516,7 +527,7 @@ pub fn a_contactless_activation_runs_the_handler_without_a_fade() {
         "a contactless activation leaves full opacity, at {alpha}"
     );
     assert_eq!(opacity_layers(&mut t), 0, "and composites no fade");
-    assert!(!ticking(&mut t));
+    assert!(!t.freeze_at(Duration::ZERO).ticking());
     assert_eq!(taps.get(), 1);
     t.finish();
 }
