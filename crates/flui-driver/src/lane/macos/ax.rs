@@ -1,7 +1,11 @@
 //! The app's window as the macOS accessibility API shows it, the tree VoiceOver reads, projected
 //! onto the wire's nodes: each element's role folded by [`roles::wire_role`], its name,
-//! identifier, value, checked, expanded and selected states, whether it is enabled and focusable,
-//! and its bounds in screen device pixels.
+//! identifier, value, checked and expanded states, a tab's selection from its `AXValue` and
+//! another's from `AXSelected`, whether it is enabled and focusable, and its bounds in screen
+//! device pixels. `accesskit_macos` 0.27 answers `AXSelected` only for an item-like element, so a
+//! node of another role whose semantics carry a selection reads none. A heading reads no level:
+//! the macOS accessibility API documents no attribute for one and the adapter publishes none. No
+//! node lists actions.
 //!
 //! The calls are the shared client's (`lane::ax`). The window's element is walked through the
 //! bounded walk the Windows lane's reads use (`lane::walk`, which is apart from any OS API): a

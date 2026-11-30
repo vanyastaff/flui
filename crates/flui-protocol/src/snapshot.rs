@@ -43,7 +43,7 @@ vocabulary! {
         Value => "value",
         /// The description.
         Description => "description",
-        /// Checked, disabled, focused, expanded or selected.
+        /// Checked, disabled, focused, focusable, expanded or selected, or a heading's level.
         State => "state",
         /// The actions it offers.
         Actions => "actions",

@@ -8,7 +8,10 @@
 //!   nodes through the bounded walk the Windows lane's UI Automation read uses
 //!   ([`walk`](crate::lane::walk)): each node's role folded by [`roles::wire_role`], its
 //!   name, description, `AccessibleId` (the ADR-0240 identifier the adapter publishes), text,
-//!   checked, expanded and selected states, and its extents on the screen.
+//!   checked and expanded states, a selection on any node AT-SPI marks selectable whatever its
+//!   role (the adapter marks one with a selected state that is not disabled), a heading's level
+//!   from its `level` attribute ([`roles::heading_level`]; the AccessKit adapter writes none, so
+//!   a FLUI app's headings read none), and its extents on the screen. No node lists actions.
 //!
 //! Every call waits at most [`CALL_TIMEOUT`]: a hung app fails the read with a typed timeout,
 //! never a tree of defaults. AT-SPI that is off in the session (`org.a11y.Status.IsEnabled`,

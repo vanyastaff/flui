@@ -35,3 +35,25 @@ pub fn run_cases(cases: &[(&str, fn())]) {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// The children of the node `id` in `tree`, as a read of the whole tree reports them; `None`
+/// when no node of the tree is `id`. A located node carries no children, so a test that says a
+/// node holds its label alone reads them here.
+pub fn children_of(
+    tree: &flui_protocol::tree::Tree,
+    id: flui_protocol::tree::ElementId,
+) -> Option<&[flui_protocol::tree::Node]> {
+    fn search(
+        nodes: &[flui_protocol::tree::Node],
+        id: flui_protocol::tree::ElementId,
+    ) -> Option<&[flui_protocol::tree::Node]> {
+        nodes.iter().find_map(|node| {
+            if node.id == id {
+                Some(node.children.as_slice())
+            } else {
+                search(&node.children, id)
+            }
+        })
+    }
+    search(&tree.roots, id)
+}

@@ -360,12 +360,22 @@ pub struct Node {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub expanded: Option<bool>,
-    /// Whether a selectable item is selected.
+    /// Whether the element is selected, on any element whose semantics carry a selected
+    /// state, whatever its role. A backend whose API reads a selection only through a
+    /// selection pattern (UI Automation's `SelectionItem`, the macOS accessibility API's
+    /// `AXSelected` on an item) leaves it out elsewhere.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub selected: Option<bool>,
+    /// A heading's outline level, 1 for the topmost: on an element whose role is
+    /// [`Role::Heading`] alone, from a backend whose API reports the level.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub level: Option<u8>,
     /// The tools that act on this element. A reader drops a name it does not
     /// know: a tool added after it was built is one it cannot call.
     #[cfg_attr(
@@ -434,6 +444,7 @@ impl Node {
             checked: None,
             expanded: None,
             selected: None,
+            level: None,
             actions: Vec::new(),
             window: None,
             children: Vec::new(),
@@ -694,6 +705,9 @@ pub fn outline(roots: &[Node]) -> String {
         if let Some(description) = &node.description {
             let _ = write!(out, " [description={description:?}]");
         }
+        if let Some(level) = node.level {
+            let _ = write!(out, " [level={level}]");
+        }
         if let Some(c) = node.checked {
             let _ = write!(out, " [{c}]");
         }
@@ -746,6 +760,20 @@ pub const FRAMEWORK_IDENTIFIER_PREFIX: &str = "flui:";
 /// and so the most a reader of an OS accessibility tree needs to read of one.
 pub const OUTLINE_TEXT_LIMIT: usize = 1024;
 
+/// The roles whose selection the normalized outline keeps: the wire roles of the nodes UI
+/// Automation offers as `SelectionItem` (`accesskit_windows` 0.35). A selection on another role
+/// is one UI Automation cannot read. A FLUI node of one of these roles carries a selection only
+/// where it is offered the pattern: publication drops `aria-selected` from a role ARIA 1.2 does
+/// not give it to (a list item, a term, a radio button), so what folds to these roles without
+/// the pattern reports none.
+const SELECTION_ROLES: [Role; 5] = [
+    Role::RadioButton,
+    Role::Tab,
+    Role::ListItem,
+    Role::TreeItem,
+    Role::GridCell,
+];
+
 /// The normalized outline of ADR-0095 §4: what is left of `roots` when what only one backend
 /// reports is taken out, so the in-process tree and an OS accessibility tree of the same app
 /// state project to the same text.
@@ -759,8 +787,11 @@ pub const OUTLINE_TEXT_LIMIT: usize = 1024;
 /// - Roles are the wire's, which is already the fold to what UI Automation can express.
 /// - A node's identifier is its identifier, or the OS's automation id where it has none: an
 ///   adapter publishes the identifier as the automation id (ADR-0240 §3).
-/// - Handles, native names (`native_role`, `class_name`), rectangles, focus and actions are left
-///   out: they differ by backend or by the moment of the read.
+/// - Handles, native names (`native_role`, `class_name`), rectangles, focus, actions and a
+///   heading's level are left out: they differ by backend or by the moment of the read.
+/// - A selection is kept on the roles whose selection UI Automation reads, those it
+///   offers as `SelectionItem` (radio button, tab, list item, tree item, grid cell): a selected
+///   node of another role, which the in-process backend reports, is written without it.
 /// - One node per line, indented by depth: `- role "name" [identifier="…"] [value="…"]
 ///   [description="…"] [true|false|mixed] [expanded|collapsed] [selected] [disabled]`, each text
 ///   cut to its first [`OUTLINE_TEXT_LIMIT`] characters, where a reader of an OS tree cuts it.
@@ -812,7 +843,7 @@ pub fn normalized_outline(roots: &[Node]) -> String {
                 " [collapsed]"
             });
         }
-        if node.selected == Some(true) {
+        if node.selected == Some(true) && SELECTION_ROLES.contains(&node.role) {
             out.push_str(" [selected]");
         }
         if node.disabled {
@@ -901,6 +932,48 @@ mod tests {
         ))
         .expect("the defaults are optional on the way in");
         assert_eq!(back, node);
+    }
+
+    /// A reported heading level, a selection on a node of any role and the context-menu action
+    /// are each written under their own name and read back; a node without one writes nothing of
+    /// it.
+    #[cfg(feature = "serde")]
+    #[test]
+    fn a_reported_level_selection_or_context_menu_is_written_and_read_back() {
+        type Row = (&'static str, fn(&mut Node), serde_json::Value);
+        let rows: [Row; 3] = [
+            (
+                "a heading's level",
+                |node| node.level = Some(2),
+                serde_json::json!({"level": 2}),
+            ),
+            (
+                "a selection on a node of no selection role",
+                |node| node.selected = Some(false),
+                serde_json::json!({"selected": false}),
+            ),
+            (
+                "the context-menu action",
+                |node| node.actions = vec![ActionName::ShowContextMenu],
+                serde_json::json!({"actions": ["show_context_menu"]}),
+            ),
+        ];
+        for (name, set, written) in rows {
+            let mut node = Node::new(e(1), Role::Label, "Label");
+            set(&mut node);
+            let mut expected =
+                serde_json::json!({"id": "e1", "role": "label", "native_role": "Label"});
+            for (key, value) in written.as_object().expect("a row writes an object") {
+                expected[key] = value.clone();
+            }
+            let json = serde_json::to_value(&node).expect("a node serializes");
+            assert_eq!(json, expected, "{name}");
+            assert_eq!(
+                serde_json::from_value::<Node>(json).ok(),
+                Some(node),
+                "{name} reads back"
+            );
+        }
     }
 
     #[cfg(feature = "serde")]
@@ -1010,6 +1083,38 @@ mod tests {
              \x20 - button \"Increment\" [ref=e3] [actions=invoke,focus]\n\
              \x20 - unknown [ref=e4] [native=Custom] [disabled]\n\
              \x20   - … 2 more children not read\n"
+        );
+    }
+
+    /// The agent's outline names a heading's level and the context-menu action; the normalized
+    /// outline drops the level and keeps a selection only on a role UI Automation reads one of.
+    #[test]
+    fn a_level_is_outlined_and_a_selection_off_a_selection_role_is_not_normalized() {
+        let mut heading = Node::new(e(2), Role::Heading, "Heading");
+        heading.name = Some("Settings".into());
+        heading.level = Some(1);
+        let mut item = Node::new(e(3), Role::Label, "Label");
+        item.name = Some("Home".into());
+        item.selected = Some(true);
+        item.actions = vec![ActionName::Invoke, ActionName::ShowContextMenu];
+        let mut tab = Node::new(e(4), Role::Tab, "Tab");
+        tab.name = Some("Away".into());
+        tab.selected = Some(true);
+        let mut root = Node::new(e(1), Role::Window, "Window");
+        root.children = vec![heading, item, tab];
+
+        assert_eq!(
+            outline(std::slice::from_ref(&root)),
+            "- window [ref=e1]\n\
+             \x20 - heading \"Settings\" [ref=e2] [level=1]\n\
+             \x20 - label \"Home\" [ref=e3] [selected] [actions=invoke,show_context_menu]\n\
+             \x20 - tab \"Away\" [ref=e4] [selected]\n"
+        );
+        assert_eq!(
+            normalized_outline(&[root]),
+            "- heading \"Settings\"\n\
+             - label \"Home\"\n\
+             - tab \"Away\" [selected]\n"
         );
     }
 

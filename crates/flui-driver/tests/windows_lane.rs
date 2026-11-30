@@ -186,6 +186,55 @@ fn a_control_type_folds_to_its_wire_role_with_its_aria_role_and_flags() {
     }
 }
 
+/// A heading's level is its `HeadingLevel`, else the one-based `Level` the adapter fills; an
+/// element of another role, or one that reports neither, has none.
+#[test]
+fn a_heading_reads_its_level_from_heading_level_else_level() {
+    /// A case: its name, the role, `HeadingLevel`, `Level` and the level read.
+    type Case = (&'static str, Role, Option<i32>, Option<i32>, Option<u8>);
+    let rows: &[Case] = &[
+        ("HeadingLevel1", Role::Heading, Some(80_051), None, Some(1)),
+        (
+            "HeadingLevel9",
+            Role::Heading,
+            Some(80_059),
+            Some(2),
+            Some(9),
+        ),
+        (
+            "HeadingLevel_None, Level 2",
+            Role::Heading,
+            Some(80_050),
+            Some(2),
+            Some(2),
+        ),
+        (
+            "no HeadingLevel, Level 1",
+            Role::Heading,
+            None,
+            Some(1),
+            Some(1),
+        ),
+        (
+            "a level outside HeadingLevel",
+            Role::Heading,
+            Some(80_060),
+            Some(3),
+            Some(3),
+        ),
+        ("Level 0", Role::Heading, None, Some(0), None),
+        ("a Level past a byte", Role::Heading, None, Some(256), None),
+        ("neither", Role::Heading, None, None, None),
+        ("a label", Role::Label, Some(80_051), Some(1), None),
+    ];
+    for (name, role, heading_level, level, expected) in rows {
+        assert_eq!(
+            roles::heading_level(*role, *heading_level, *level),
+            *expected,
+            "{name}"
+        );
+    }
+}
 fn desk() -> Desk {
     Desk::quiet()
 }

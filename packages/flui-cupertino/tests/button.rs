@@ -5,13 +5,15 @@
 
 use crate::common;
 
-use common::{lay_out, loose, tight};
+use common::tight;
 use flui_cupertino::CupertinoButton;
+use flui_protocol::tree::outline;
+use flui_protocol::wire::{ActionName, Role};
 use flui_sdk::geometry::Size;
 use flui_sdk::view::SignalWriteExt;
 use flui_sdk::widgets::SizedBox;
 use flui_sdk::widgets::Text;
-use flui_testing::a11y::{Action, Role};
+use flui_testing::a11y::Action;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::gesture::{Gesture, Pointer};
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find, matcher};
@@ -214,41 +216,34 @@ struct Announced {
     context_menu: bool,
 }
 
-/// Stays on the widget harness: the tester's `Node` lists no context-menu action.
 fn assert_button_announcement(button: CupertinoButton, expected: Announced) {
-    let mut laid = lay_out(button, loose(200.0));
-    laid.enable_semantics();
-    laid.pump();
+    let mut t = Tester::mount_in(
+        Constrain::loose(Size::new(200.0, 200.0)).child(button),
+        TestWindow::default(),
+    );
+    let node = t.read(&find::text("Tap"));
+    let tree = t.snapshot();
+    let shown = outline(&tree.roots);
 
-    let tree = laid
-        .a11y_tree()
-        .expect("semantics enabled before the frame");
-    let node = tree
-        .find_by_label("Tap")
-        .unwrap_or_else(|error| panic!("expected one node labelled \"Tap\": {error}"));
-
-    assert_eq!(node.role(), Role::Button);
+    assert_eq!(node.role, Role::Button, "{shown}");
     assert_eq!(
-        node.is_disabled(),
-        expected.disabled,
-        "the accessibility node must report interaction availability. Tree was:\n{}",
-        tree.describe()
+        node.disabled, expected.disabled,
+        "the accessibility node must report interaction availability. Tree was:\n{shown}"
     );
     assert_eq!(
         (
-            node.supports_action(Action::Click),
-            node.supports_action(Action::ShowContextMenu),
+            node.actions.contains(&ActionName::Invoke),
+            node.actions.contains(&ActionName::ShowContextMenu),
         ),
         (expected.click, expected.context_menu),
-        "the node offers the click and the context menu its callbacks give. Tree was:\n{}",
-        tree.describe()
+        "the node offers the click and the context menu its callbacks give. Tree was:\n{shown}"
     );
     assert!(
-        node.child_ids().is_empty(),
+        common::children_of(&tree, node.id).is_some_and(<[_]>::is_empty),
         "the child paragraph's label must merge into the button's own node, not form a \
-         separate child node. Tree was:\n{}",
-        tree.describe()
+         separate child node. Tree was:\n{shown}"
     );
+    t.finish();
 }
 
 /// The identifier a `CupertinoButton`'s author gives it (ADR-0240) is the
