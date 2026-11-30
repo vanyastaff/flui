@@ -7,6 +7,7 @@ use flui_view::prelude::StatelessView;
 use flui_view::{BoxedView, BuildContext, IntoView, ViewExt};
 
 use crate::animated::TickerMode;
+use crate::interaction::ExcludeFocus;
 use crate::scroll::{SliverIgnorePointer, SliverOffstage, SliverOpacity, SliverToBoxAdapter};
 
 /// Shows, hides or replaces a **sliver** inside a [`Viewport`](crate::Viewport).
@@ -16,7 +17,10 @@ use crate::scroll::{SliverIgnorePointer, SliverOffstage, SliverOpacity, SliverTo
 ///
 /// 1. **Default:** a hidden sliver is replaced by
 ///    [`replacement`](Self::replacement), an empty [`SliverToBoxAdapter`]
-///    unless set, and its state is discarded.
+///    unless set. The replacement takes the sliver's place in the element
+///    tree, so the sliver's state survives only where the two reconcile (a
+///    view of the same type at the same place, with no key or an equal one)
+///    and is discarded everywhere else.
 /// 2. **[`maintain_state`](Self::maintain_state):** the sliver stays in the
 ///    tree under a [`SliverOffstage`]: while hidden it is laid out but takes
 ///    no extent, paints nothing, takes no hits and publishes no semantics.
@@ -29,10 +33,17 @@ use crate::scroll::{SliverIgnorePointer, SliverOffstage, SliverOpacity, SliverTo
 ///    [`maintain_interactivity`](Self::maintain_interactivity) keep its
 ///    semantics and its hits.
 ///
-/// Each switch requires the one before it, as on `Visibility`; debug builds
-/// check the completed widget when it builds. A change of
-/// `maintain_state`, `maintain_animation` or `maintain_size` changes the
-/// wrapper's shape and remounts the sliver, losing its state.
+/// In both retained modes the hidden sliver gives up focus through an
+/// [`ExcludeFocus`]: a focused descendant loses the primary focus and
+/// traversal skips the subtree, unless
+/// [`maintain_focusability`](Self::maintain_focusability) keeps it focusable.
+///
+/// As on `Visibility`, `maintain_animation` and `maintain_focusability`
+/// require `maintain_state`, `maintain_size` requires `maintain_animation`,
+/// and `maintain_semantics` and `maintain_interactivity` each require
+/// `maintain_size`; debug builds check the completed widget when it builds.
+/// A change of `maintain_state`, `maintain_animation` or `maintain_size`
+/// changes the wrapper's shape and remounts the sliver, losing its state.
 #[derive(Clone, StatelessView)]
 pub struct SliverVisibility {
     visible: bool,
@@ -40,6 +51,7 @@ pub struct SliverVisibility {
     maintain_animation: bool,
     maintain_size: bool,
     maintain_semantics: bool,
+    maintain_focusability: bool,
     maintain_interactivity: bool,
     replacement: BoxedView,
     sliver: BoxedView,
@@ -55,6 +67,7 @@ impl SliverVisibility {
             maintain_animation: false,
             maintain_size: false,
             maintain_semantics: false,
+            maintain_focusability: false,
             maintain_interactivity: false,
             replacement: SliverToBoxAdapter::new().boxed(),
             sliver: sliver.into_view().boxed(),
@@ -104,6 +117,16 @@ impl SliverVisibility {
         self
     }
 
+    /// Keep the hidden sliver's descendants focusable (default `false`).
+    ///
+    /// Requires `maintain_state`. Without it, hiding a retained sliver
+    /// clears a primary focus inside it to `None`, as [`ExcludeFocus`] does.
+    #[must_use]
+    pub fn maintain_focusability(mut self, maintain_focusability: bool) -> Self {
+        self.maintain_focusability = maintain_focusability;
+        self
+    }
+
     /// Let pointers reach the hidden sliver (default `false`).
     ///
     /// Requires `maintain_size`: a sliver that takes no extent has nothing
@@ -131,6 +154,7 @@ impl fmt::Debug for SliverVisibility {
             .field("maintain_animation", &self.maintain_animation)
             .field("maintain_size", &self.maintain_size)
             .field("maintain_semantics", &self.maintain_semantics)
+            .field("maintain_focusability", &self.maintain_focusability)
             .field("maintain_interactivity", &self.maintain_interactivity)
             .finish_non_exhaustive()
     }
@@ -154,22 +178,34 @@ impl StatelessView for SliverVisibility {
             self.maintain_size || !self.maintain_semantics,
             "maintain_semantics requires maintain_size"
         );
+        debug_assert!(
+            self.maintain_state || !self.maintain_focusability,
+            "maintain_focusability requires maintain_state"
+        );
 
         let hidden = !self.visible;
+        // A retained sliver stays in the focus tree; the wrapper keeps its
+        // place across a change of `visible`, so a toggle keeps the state.
+        let focusable_sliver = || {
+            ExcludeFocus::new(self.sliver.clone())
+                .sliver()
+                .excluding(hidden && !self.maintain_focusability)
+                .boxed()
+        };
         let result: BoxedView = if self.maintain_size {
             let opacity = if hidden { 0.0 } else { 1.0 };
             SliverOpacity::new(opacity)
                 .always_include_semantics(self.maintain_semantics)
                 .child(
                     SliverIgnorePointer::new(hidden && !self.maintain_interactivity)
-                        .child(self.sliver.clone()),
+                        .child(focusable_sliver()),
                 )
                 .boxed()
         } else if self.maintain_state {
             let sliver = if self.maintain_animation {
-                self.sliver.clone()
+                focusable_sliver()
             } else {
-                TickerMode::new(self.sliver.clone())
+                TickerMode::new(focusable_sliver())
                     .enabled(self.visible)
                     .boxed()
             };
