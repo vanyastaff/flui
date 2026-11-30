@@ -27,6 +27,7 @@ use std::rc::Rc;
 
 use common::{lay_out, tight};
 use flui_material::{Checkbox, Theme, ThemeData};
+use flui_sdk::widgets::Semantics;
 use flui_testing::a11y::Toggled;
 
 /// The checkbox's full tap target — the minimum interactive dimension
@@ -42,7 +43,7 @@ fn constraints() -> flui_sdk::rendering::BoxConstraints {
 /// one) — this wraps the M3 light baseline around `checkbox`, matching how
 /// every other themed-widget integration test in this crate mounts its
 /// subject (see e.g. `tests/card.rs`).
-fn themed(checkbox: Checkbox) -> Theme {
+fn themed(checkbox: impl flui_sdk::view::IntoView) -> Theme {
     Theme::new(ThemeData::light(), checkbox)
 }
 
@@ -83,7 +84,11 @@ pub fn tristate_cycle_survives_a_rebuild_between_each_tap() {
 /// AccessKit toggle state announced for that label.
 fn announced_toggled(checkbox: Checkbox, label: &str) -> Option<Toggled> {
     let mut laid = lay_out(
-        themed(checkbox.semantic_label(label).on_changed(|_ctx, _| {})),
+        themed(
+            Semantics::new()
+                .label(label)
+                .child(checkbox.on_changed(|_ctx, _| {})),
+        ),
         constraints(),
     );
     laid.enable_semantics();
@@ -141,9 +146,9 @@ pub fn toggles_and_chips_are_one_node_with_their_state() {
             enabled: true,
             label: Some("Agree"),
             view: || {
-                Checkbox::new(true)
-                    .on_changed(|_ctx, _value| {})
-                    .semantic_label("Agree")
+                Semantics::new()
+                    .label("Agree")
+                    .child(Checkbox::new(true).on_changed(|_ctx, _value| {}))
                     .boxed()
             },
         },
