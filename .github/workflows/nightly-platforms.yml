@@ -4,8 +4,8 @@ name: Nightly platforms
 # night on GitHub's hosted runners against main (the repository is public, so
 # they are free). On a pull request ci.yml runs Linux alone, and stays that fast:
 # this workflow runs on a schedule, by hand, and on a pull request that edits
-# this file, the live scenario or the reader of an image's code ranges, never on
-# any other.
+# this file, the live scenario, the image session `flui run` drives it with, or the
+# reader of an image's code ranges, never on any other.
 #
 #   desktop — on windows-latest and macos-latest: flui-native's suite
 #             (Win32 on the run's own desktop, then the Win32 cases that
@@ -58,6 +58,7 @@ on:
       - ".github/workflows/nightly-platforms.yml"
       - "crates/flui-cli/tests/cli_live_agent.rs"
       - "packages/flui-hot-reload/src/image/code_range.rs"
+      - "crates/flui-cli/src/commands/run/image_session.rs"
 
 permissions:
   contents: read

@@ -534,14 +534,33 @@ impl ReloadStrategy for ImageSession {
 
 /// Whether the file at `path` exports the image entry; why it cannot be read, otherwise.
 fn exports_entry(path: &Path) -> Result<bool, String> {
-    use object::Object as _;
-
     let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
     let file = object::File::parse(&*bytes).map_err(|error| error.to_string())?;
-    let exports = file.exports().map_err(|error| error.to_string())?;
-    Ok(exports
-        .filter_map(Result::ok)
-        .any(|export| export.name() == object::NameOrOrdinal::Name(IMAGE_ENTRY)))
+    exports_symbol(&file, IMAGE_ENTRY)
+}
+
+/// Whether `file` exports the symbol a `#[unsafe(no_mangle)]` item named `name` writes. Mach-O
+/// prefixes a C symbol with `_`, so `_flui_image_entry` there is `flui_image_entry` in the source;
+/// ELF and PE write the name as it is.
+pub(super) fn exports_symbol(file: &object::File<'_>, name: &[u8]) -> Result<bool, String> {
+    use object::Object as _;
+
+    let prefix: &[u8] = if file.format() == object::BinaryFormat::MachO {
+        b"_"
+    } else {
+        b""
+    };
+    // An export that cannot be read ends the walk: a corrupt export trie can fail at one node
+    // without moving past it, and skipping the failure would read that node forever.
+    for export in file.exports().map_err(|error| error.to_string())? {
+        let export = export.map_err(|error| error.to_string())?;
+        if matches!(export.name(), object::NameOrOrdinal::Name(exported)
+            if exported.strip_prefix(prefix) == Some(name))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// A build that failed: its compiler errors, or none, having said why.

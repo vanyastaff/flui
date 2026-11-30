@@ -329,3 +329,48 @@ fn a_library_that_names_its_crate_types_reloads_as_an_image() {
         assert_eq!(project.is_some(), images, "crate-type = {crate_types:?}");
     }
 }
+
+/// Mach-O writes a C symbol behind a `_`: an image built for macOS exports `_flui_image_entry`,
+/// which is its entry, while a symbol written without the prefix, or one that only begins like
+/// the entry, is not.
+#[test]
+fn a_mach_o_image_exports_its_entry_behind_the_c_prefix() {
+    use object::write::{Mangling, Object, StandardSection, Symbol, SymbolSection};
+    use object::{Architecture, BinaryFormat, Endianness, SymbolFlags, SymbolKind, SymbolScope};
+
+    let exports_entry = |name: &[u8], mangling: Mangling| {
+        let mut image = Object::new(
+            BinaryFormat::MachO,
+            Architecture::Aarch64,
+            Endianness::Little,
+        );
+        image.set_mangling(mangling);
+        let text = image.section_id(StandardSection::Text);
+        image.append_section_data(text, &[0; 4], 4);
+        image.add_symbol(Symbol {
+            name: name.to_vec(),
+            value: 0,
+            size: 4,
+            kind: SymbolKind::Text,
+            scope: SymbolScope::Dynamic,
+            weak: false,
+            section: SymbolSection::Section(text),
+            flags: SymbolFlags::None,
+        });
+        let bytes = image.write().expect("the image writes");
+        let file = object::File::parse(&*bytes).expect("the image parses");
+        super::exports_symbol(&file, b"flui_image_entry").expect("the image's exports")
+    };
+    assert!(
+        exports_entry(b"flui_image_entry", Mangling::MachO),
+        "the entry, written as `_flui_image_entry`"
+    );
+    assert!(
+        !exports_entry(b"flui_image_entry", Mangling::None),
+        "a Mach-O symbol written without the C prefix"
+    );
+    assert!(
+        !exports_entry(b"flui_image_entry_of_another", Mangling::MachO),
+        "a name that only begins like the entry"
+    );
+}

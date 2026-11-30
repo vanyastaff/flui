@@ -63,7 +63,8 @@ impl FittedBox {
         self
     }
 
-    /// Set the clip behavior applied when the child overflows.
+    /// Set the clip behavior applied when the fit crops the child. Semantics
+    /// and the input regions are cut where paint is.
     #[must_use]
     pub fn clip(mut self, clip: Clip) -> Self {
         self.clip = clip;

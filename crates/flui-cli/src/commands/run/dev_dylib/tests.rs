@@ -250,10 +250,8 @@ fn the_image_exports_its_entry_and_imports_what_the_dylib_holds() {
     let bytes = std::fs::read(&image).expect("read the image");
     let file = object::File::parse(&*bytes).expect("the image is an object file");
     assert!(
-        file.exports()
-            .expect("the image's exports")
-            .filter_map(Result::ok)
-            .any(|export| export.name() == object::NameOrOrdinal::Name(b"flui_image_entry")),
+        crate::commands::run::image_session::exports_symbol(&file, b"flui_image_entry")
+            .expect("the image's exports"),
         "the image exports its entry"
     );
     let held_static = |name: &[u8]| {

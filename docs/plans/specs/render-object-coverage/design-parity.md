@@ -112,25 +112,24 @@ own it.
 
 ## W2. The shown answer, starting with the overflow clip
 
-`layout/stack.rs` (two objects), `wrap.rs`, `fitted_box.rs`, `animated_size.rs` and
-`constraints_transform_box.rs` each keep `has_visual_overflow: bool`, reset it at the start of
-`perform_layout`, and clip in `paint` when it is set and the clip behaviour is not `Clip::None`.
-None overrides `describe_approximate_paint_clip`, so semantics and input regions are not cut.
-Each also has a public `has_visual_overflow()` accessor, which `flui-testing` reads
-(`crates/flui-testing/src/widgets.rs`, `has_visual_overflow`) and two documents of
-`flui-rendering` name.
+Before the first task, `layout/stack.rs` (two objects), `wrap.rs`, `fitted_box.rs`,
+`animated_size.rs` and `constraints_transform_box.rs` each kept `has_visual_overflow: bool`,
+reset it at the start of `perform_layout`, and clipped in `paint` only, so semantics and input
+regions were not cut; `animated_inset.rs` kept a private flag of its own that a failed pass
+left stale. `RenderToolbarItems` still clips its paint from such a flag (its gap entry).
 
 - **Shape, first task.** The `shown` module of [design.md](design.md), "The shown answer", is
-  built here with `OverflowClip`. The six objects each hold one. Their `lay_out` returns the
-  size with "a child overflows" as a value, and `perform_layout` is `begin`, `lay_out`,
-  `commit`; `paint` clips only when `clip(behavior, size)` is `Some`, and
-  `describe_approximate_paint_clip` returns the same value for every child. The bool field
-  and its reset are deleted from the six in the same change.
+  built here with `OverflowClip`. The seven objects each hold one. Their `lay_out` returns the
+  size with "a child overflows" as a value (`OverflowClip::leaves` for a child placed by
+  offset), and `perform_layout` is `begin`, `lay_out`, `commit(ctx, ..)`; `paint` clips only
+  when `clip(behavior, size)` is `Some`, and `describe_approximate_paint_clip` returns the same
+  value for every child. The bool fields and their resets are gone.
 - **The public accessor stays.** `has_visual_overflow()` on each object returns the record's
-  bool. Its meaning is unchanged where a layout succeeds; after a layout that fails it
-  reports `true`, the state `begin` wrote, where today it reports whatever the failed pass
-  reached. `flui-testing` and the documents that name the accessor stay true and are not
-  edited.
+  bool, and `RenderAnimatedInset` gains one. Its meaning is unchanged where a layout succeeds;
+  after a layout that fails, that a descendant degraded or whose size the walk refused, it
+  reports `true`, the state `begin` wrote. `flui-testing` reads it
+  (`crates/flui-testing/src/widgets.rs`); `flui-rendering`'s `docs/TESTING.md` shows how a test
+  reads it.
 - **Shape, second task.** `ShownChildren` lands with every lazy sliver `main` has:
   `RenderSliverCarousel` moves from its private `Shown` table, and `RenderSliverList`,
   `RenderSliverFixedExtentList` and `RenderSliverGrid` stop asking
@@ -139,14 +138,14 @@ Each also has a public `has_visual_overflow()` accessor, which `flui-testing` re
   No behaviour changes (their rows and ADR-0265's tests are the check). The carousel's
   `describe_semantics_clip` keeps returning `SemanticsClip::Bounds` for an item's mask.
 - **What an overflow clip does to semantics** is what any authored clip does
-  ([design.md](design.md), "Which clip hook"): the six objects report through the paint-clip
+  ([design.md](design.md), "Which clip hook"): the overflow objects report through the paint-clip
   hook, as `RenderClip` does, and add no semantics-clip override. R2 holds that by comparison,
   not by a rule of its own: an object with an overflow clip publishes what the same children
   under a `RenderClipRect` of the box publish, alone and under a scrollable.
 - **Hit testing** is unchanged and now stated: an overflowing child is hit only inside its
   parent's box, clipped or not (R2, #19445).
 - **Breaks.** None in public API: the fields are private, the accessors stay and
-  `PinnedChildren` is private to the `sliver` module. One visible change of behaviour: after a failed layout
+  `PinnedChildren` is private to the `sliver` module. One visible change of behaviour: after a failed, degraded or refused layout
   `has_visual_overflow()` is `true` and a lazy sliver's children are neither hit nor
   published until a layout succeeds.
 - **Alternatives** are those of the seam ([design.md](design.md)).
