@@ -16319,10 +16319,16 @@ fn family_shown() {
 fn family_sliver_pass_through() {
     run_family(
         "sliver_pass_through",
-        &[(
-            "a_childless_sliver_proxy_has_zero_geometry",
-            sliver_pass_through::harness_a_childless_sliver_proxy_has_zero_geometry,
-        )],
+        &[
+            (
+                "a_sliver_proxy_reports_its_childs_geometry_and_passes_hits_to_it",
+                sliver_pass_through::harness_a_sliver_proxy_reports_its_childs_geometry_and_passes_hits_to_it,
+            ),
+            (
+                "a_childless_sliver_proxy_has_zero_geometry",
+                sliver_pass_through::harness_a_childless_sliver_proxy_has_zero_geometry,
+            ),
+        ],
     );
 }
 
