@@ -1357,3 +1357,21 @@ pub(crate) fn a_listener_panic_under_a_new_hold_leaves_no_hold_behind() {
     drop(hold);
     assert!(!pressed(&states), "and its drop releases");
 }
+
+/// `RawButton` is a container, as `RawMaterialButton` is in Flutter 3.50.1
+/// (`packages/flutter/lib/src/material/button.dart:433`): a `Semantics` label
+/// around it is a node of its own, and the button keeps the name its child
+/// gives it (ADR-0407).
+#[test]
+fn a_label_around_a_raw_button_is_a_node_above_it() {
+    use flui_testing::scenario::{Tester, find};
+    use flui_widgets::{Column, Semantics};
+
+    let mut t = Tester::mount(Column::new((Semantics::new()
+        .label("Send")
+        .child(RawButton::new(Text::new("Go")).on_pressed(|_ctx| {})),)));
+    let button = t.read(&find::button("Go"));
+    let label = t.read(&find::text("Send"));
+    assert_ne!(label.id, button.id, "the label is a node above the button");
+    t.finish();
+}

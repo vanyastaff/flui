@@ -43,7 +43,9 @@ its driver), Compose's `testTag`, Android `resource-id`, iOS `accessibilityIdent
    the form that is found, a role on the node (as `Group`) or the identifier on the control.
 4. An identifier is unique among its siblings by contract, as AccessKit requires of `author_id`:
    an OS automation client matching it on two siblings finds only one. It need not be unique
-   anywhere else, so a row template can name its "delete" button in every row. A clash is the
+   anywhere else, so a row template can name its "delete" button in every row while the button is
+   a node of its own. A control that joins its row's node names the row (ADR-0407 §2), so a
+   template whose control joins names each row instead, or keeps the control apart. A clash is the
    author's defect and is reported, never repaired: translation publishes the identifiers as
    written, debug builds report the clash to the log naming the parent, and a wire read lists a
    `duplicate_identifier` diagnostic naming the parent and the siblings (schema `0.6`), so a test

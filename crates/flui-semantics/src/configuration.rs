@@ -1606,7 +1606,7 @@ impl SemanticsConfiguration {
     /// one named button, not a nameless button with an image beneath it.
     #[must_use]
     pub fn can_absorb(&self, descendant: &SemanticsConfiguration, names_a_control: bool) -> bool {
-        !self.names_another_node(descendant)
+        !(descendant.has_been_annotated && self.names_another_node(descendant))
             && self.shares_a_node_with(descendant, names_a_control && descendant.has_naming_role())
     }
 
@@ -1627,10 +1627,11 @@ impl SemanticsConfiguration {
     /// Whether this configuration and `other` name different nodes: both carry
     /// an identifier and the two differ. A node publishes one identifier, so a
     /// control that would join a node named otherwise forms its own and keeps
-    /// the id its author gave it (ADR-0407 §2). It is read whether or not
-    /// either is annotated, since an identifier annotates nothing and a
+    /// the id its author gave it (ADR-0407 §2). The receiver is read whether
+    /// or not it is annotated, since an identifier annotates nothing and a
     /// container that only names itself still refuses a control named
-    /// otherwise.
+    /// otherwise; an absorbed configuration that says nothing but its
+    /// identifier contributes nothing, so `can_absorb` takes it as before.
     fn names_another_node(&self, other: &SemanticsConfiguration) -> bool {
         matches!(
             (self.identifier(), other.identifier()),

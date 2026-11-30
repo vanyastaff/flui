@@ -59,7 +59,7 @@ Which node does a control's description form, and what does a node keep of what 
 ## Considered options
 
 1. A description is an annotation unless its Flutter counterpart is a container, and `absorb`
-   carries an identifier, first wins.
+   carries an identifier, first wins, while two different identifiers are two nodes.
 2. Keep every description a container and give each control a label builder (`semantic_label`,
    or a `label` on `Description`).
 3. Make every description an annotation, buttons and chips included.
@@ -79,16 +79,16 @@ impl Description {
     /// An annotation of `role`: it forms a node where its parent asks for explicit
     /// children, and otherwise joins the annotation above it.
     pub fn new(role: SemanticsRole) -> Self;
-    /// A node of its own wherever it is, as `Semantics::container(true)`.
-    pub fn container(self) -> Self;
-    /// A node of its own that folds every node beneath it, as `MergeSemantics`.
-    pub fn merges_descendants(self) -> Self;
+    /// A node of `role` of its own wherever it is, as `Semantics::container(true)`.
+    pub fn container(role: SemanticsRole) -> Self;
+    /// A node of `role` of its own that folds every node beneath it, as `MergeSemantics`.
+    pub fn merging(role: SemanticsRole) -> Self;
 }
 ```
 
-The form is one private enum in the description (annotation, container, merge), so a merge is
-always a container and nothing else can disagree with it. The catalogs choose by their Flutter
-counterpart:
+The form is chosen once, by the constructor, and held in one private enum (annotation, container,
+merge), so no later call turns a merge into a plain container. The catalogs choose by their
+Flutter counterpart:
 
 | Control | Form | Flutter 3.50.1 |
 |---|---|---|
@@ -96,7 +96,7 @@ counterpart:
 | `CupertinoButton`, a cupertino tab item | annotation | `cupertino/button.dart:572`, `cupertino/bottom_tab_bar.dart:221` |
 | A tappable carousel item | annotation | `InkWell`'s `Semantics(onTap:)`, `material/ink_well.dart:1400` |
 | An enabled `ListTile` with a role | annotation | `material/list_tile.dart:995` |
-| A disabled `ListTile` with a role | container | departs: Flutter folds `enabled: false` into the node above, which would read the enclosing list as disabled |
+| A disabled `ListTile` with a role | container | departs: a tile carries content, and Flutter folds its `enabled: false` into the node above, which would read the enclosing list as disabled |
 | `RawButton`, the `ButtonStyleButton` family, `FloatingActionButton` | container | `material/button_style_button.dart:591`, `material/button.dart:433` |
 | `Chip`, `FilterChip`, a chip's delete button | container | `material/chip.dart:1503`, `material/chip.dart:2470` |
 | A `TabBar` tab, a `NavigationBar` destination | merge | `MergeSemantics`, `material/tabs.dart:2108`, `material/navigation_bar.dart:303` |
@@ -106,25 +106,43 @@ and `Semantics::new().label("Send").child(ElevatedButton::new(Text::new("Go")))`
 above a button "Go", as in Flutter. A control that names itself, as `Checkbox::semantic_label`
 does, writes the same label inside the control. `Switch` and `Radio` take no label builder.
 
-Where two annotations cannot share a node (two roles, two handlers for one action, ADR-0206
-decision 4), they split as before: a switch inside a tappable `ListTile` is a node of its own.
+A disabled toggle joins too: the label's node reads as that disabled switch, which is what the
+label names. The departure is the tile's alone, because a tile is a row of content whose
+`enabled: false` would otherwise be read as the state of the list holding it; a toggle's node is
+the toggle. The carousel item and the cupertino tab item sit where their parent asks for explicit
+children (another item's tap, the tab list's `explicit_child_nodes`), so their two forms publish
+the same tree; they follow Flutter for the next parent that does not.
 
-### §2 An absorbed identifier names the node that takes it, first wins
+Where two annotations cannot share a node (two roles, two handlers for one action, ADR-0206
+decision 4, or two identifiers, §2), they split as before: a switch inside a tappable `ListTile`
+is a node of its own.
+
+### §2 A node carries one identifier, and the one a control joins with is kept
 
 `SemanticsConfiguration::absorb` keeps the receiver's identifier and takes the absorbed
 configuration's when the receiver has none, as Flutter's `absorb` does
-(`semantics/semantics.dart:6954`). A switch that joins its label's node keeps
-`Switch::identifier` on that node, and a merged tab keeps its own over its children's. The rest
-of ADR-0240 stands: an identifier is never text, never annotates a configuration and never makes a
-boundary, so a configuration that carries only an identifier is absorbed by nobody and names no
-node.
+(`semantics/semantics.dart:6954`): a switch that joins its label's node keeps
+`Switch::identifier` on that node. A node publishes one identifier, so two different ones are two
+nodes: `can_absorb` and `can_join` refuse a configuration whose identifier differs from the node's
+or a sibling's, and it forms a node of its own that keeps its id. Flutter keeps the first and
+drops the other; here a locator that selected a control by its identifier still selects it. A
+`MergeSemantics` takes everything it merges, so a merge keeps its own identifier, or the first one
+merged. The rest of ADR-0240 stands: an identifier is never text, never annotates a configuration
+and never makes a boundary, so a configuration that carries only an identifier is absorbed by
+nobody and names no node.
+
+A control that joins its row's node names the row. A row template that repeats a control's
+identifier in every row therefore repeats it among the rows, which are siblings, and ADR-0240 §4
+reports the clash. The template names each row (the control, named otherwise, then keeps a node
+of its own), or puts the control under a container of its own.
 
 ### Flutter counterparts
 
 | Here | Flutter | Why it differs |
 |---|---|---|
-| `Description::new`, `container`, `merges_descendants` | `Semantics(container: false)`, `Semantics(container: true)`, `MergeSemantics` | the same three forms, chosen per control by its Flutter counterpart |
+| `Description::new`, `container`, `merging` | `Semantics(container: false)`, `Semantics(container: true)`, `MergeSemantics` | the same three forms, chosen per control by its Flutter counterpart |
 | A disabled `ListTile` is a container | `Semantics(enabled: false)` joins the node above | an enclosing list or row would read as disabled |
+| Two identifiers are two nodes | `absorb` keeps the first, the other is dropped | a control's id is a test's handle on it, and dropping it silently loses the control |
 | An identifier alone annotates nothing | setting `identifier` sets `hasBeenAnnotated` | ADR-0240 §1: an id added for a test does not change the tree a screen reader reads |
 
 ### Consequences
@@ -136,32 +154,39 @@ node.
 - Good, because nothing is added to a control's element, render node or view: the form replaces
   a `bool` in `Description`, and the perf baselines of `flui-widgets`, `flui-material` and
   `flui-cupertino` hold unchanged.
-- Bad, because an annotation joins whatever annotation is above it: a toggle inside a
-  `Semantics` that is no container and holds other content folds into that node, as it does in
-  Flutter. An author who wants the toggle apart writes a container around it.
-- Bad, because a node that absorbs two identified controls carries only the first identifier;
-  the second control's id selects nothing until it forms its own node.
+- Bad, because an annotation joins whatever annotation is above it: a toggle, disabled or not,
+  inside a `Semantics` that is no container and holds other content folds into that node, as it
+  does in Flutter. An author who wants the toggle apart writes a container around it.
+- Bad, because a row template whose control joins its row moves the control's identifier to the
+  row, where siblings share it (§2).
 
 ### Confirmation
 
-- `packages/flui-material/tests/named_by_semantics.rs`,
-  `a_label_around_a_toggle_names_the_toggles_own_node`: a `Semantics` label around a `Switch`, a
-  `Checkbox` and a `Radio` each carrying an identifier finds exactly one node by the label, of the
-  control's role, with the control's identifier, and its tap reaches the control; it fails with
-  the description a container and with `absorb` dropping the identifier.
-  `a_label_around_a_container_control_is_a_node_above_it`: an `ElevatedButton` keeps its own node
-  and name beneath the label.
+- `packages/flui-material/tests/named_by_semantics.rs`:
+  `a_label_around_a_toggle_or_a_tile_names_the_controls_own_node` finds one node by the label
+  around a `Switch` (enabled and disabled), a `Checkbox`, a `Radio` and an enabled `ListTile`, of
+  the control's role and enablement, with the identifier, and its tap reaches the control; it fails
+  with any of them a container. `a_toggle_keeps_its_identifier_whatever_names_the_node_above_it`:
+  the switch's identifier on the label's node, and its own node under a node named otherwise; it
+  fails with `absorb` dropping the identifier and with the refusal removed.
+  `a_label_around_a_container_control_is_a_node_above_it`: `ElevatedButton`, the FAB and a
+  `FilterChip` keep their own node and name beneath the label; it fails with the FAB an
+  annotation.
+- `flui-cupertino`'s `button::a_label_around_a_button_names_the_buttons_own_node` and
+  `flui-widgets`' `raw_button::a_label_around_a_raw_button_is_a_node_above_it`, each failing with
+  the other form.
 - `flui-semantics`'s `the_identifier_is_exported_unannounced_no_boundary_and_joins_first_wins`
-  and `flui-rendering`'s `an_identifier_names_the_node_its_configuration_forms_or_joins`: the
-  identifier through `absorb` and through assembly, a bare identifier absorbed by nobody.
+  (first wins, and two identifiers refused by `can_absorb` and `can_join`) and `flui-rendering`'s
+  `an_identifier_names_the_node_its_configuration_forms_or_joins` (through assembly, a bare
+  identifier absorbed by nobody).
 - `raw_button_a11y_tree_matches_wrappers` and `ink_well_a11y_tree_matches_wrappers` (ADR-0322)
-  still hold for the containers.
+  still hold.
 - `const _: () = assert!(size_of::<Description>() <= 16)` in `interaction/node.rs`, and the
   `perf` targets of the three crates under `FLUI_PERF_BASELINE=check`.
 
 ## Pros and cons of the options
 
-### 1. Annotation unless the counterpart is a container, identifier first wins
+### 1. Annotation unless the counterpart is a container, one identifier per node
 
 - Good, because an application's `Semantics` means what it means in Flutter.
 - Good, because the choice is one line per control, read against its Flutter counterpart.
