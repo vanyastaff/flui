@@ -23,7 +23,7 @@
   application's code that a `BuildManifest` names (ADR-0394 §1): it maps each one, keeps it mapped
   until the process exits, runs the entry of the last one at a restart and lends a UI runtime's
   build owner the image of its version, which tells its code from an earlier image's by the
-  address ranges the platform mapped. Linux reads those ranges; on another host an image is
+  address ranges the platform mapped, on Linux, macOS and Windows; on another host an image is
   refused with `LoadError::Unmapped`, which the hook logs.
 - **`flui-app`**, **`flui-macros`**: under `cfg(flui_dev_reload)` (or `flui-app`'s `testing`
   feature), on Linux, macOS and Windows, `#[flui::main]` writes the two symbols
