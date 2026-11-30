@@ -358,3 +358,62 @@ fn a_hidden_retained_sliver_gives_up_focus() {
         t.finish();
     }
 }
+
+/// In a debug build a switch set without the one it requires does not build:
+/// the sliver's content is not published. Each row would build and publish
+/// it in a mode of its own if its check were missing.
+#[cfg(debug_assertions)]
+#[test]
+fn a_switch_without_the_one_it_requires_does_not_build_in_a_debug_build() {
+    let rows: [(&str, Mode, bool); 6] = [
+        (
+            "every switch",
+            |s| {
+                s.maintain_state(true)
+                    .maintain_animation(true)
+                    .maintain_focusability(true)
+                    .maintain_size(true)
+                    .maintain_semantics(true)
+                    .maintain_interactivity(true)
+            },
+            true,
+        ),
+        (
+            "animation without state",
+            |s| s.maintain_animation(true),
+            false,
+        ),
+        (
+            "focusability without state",
+            |s| s.maintain_focusability(true),
+            false,
+        ),
+        (
+            "size without animation",
+            |s| s.maintain_state(true).maintain_size(true),
+            false,
+        ),
+        (
+            "semantics without size",
+            |s| s.maintain_state(true).maintain_semantics(true),
+            false,
+        ),
+        (
+            "interactivity without size",
+            |s| s.maintain_state(true).maintain_interactivity(true),
+            false,
+        ),
+    ];
+    for (case, configure, builds) in rows {
+        let mut t = Tester::mount(CustomScrollView::new((configure(SliverVisibility::new(
+            SliverToBoxAdapter::new().child(Text::new(case)),
+        )),)));
+        let published = if builds {
+            matcher::exists()
+        } else {
+            matcher::gone()
+        };
+        t.expect(&find::text(case), published);
+        t.finish();
+    }
+}
