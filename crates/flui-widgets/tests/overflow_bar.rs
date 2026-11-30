@@ -6,6 +6,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Size};
+use flui_foundation::panic::{discard_payload, payload_text};
 use flui_objects::{
     MainAxisAlignment, OverflowBarAlignment, RenderConstrainedBox, VerticalDirection,
 };
@@ -17,24 +18,17 @@ use flui_widgets::{
     Column, Directionality, Expanded, Flexible, OverflowBar, RawButton, SizedBox, Spacer, Text,
 };
 
-fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
-    payload
-        .downcast_ref::<String>()
-        .cloned()
-        .or_else(|| {
-            payload
-                .downcast_ref::<&str>()
-                .map(|text| (*text).to_owned())
-        })
-        .unwrap_or_else(|| "a panic payload that is not a string".to_owned())
-}
-
 /// The message a mount of `view` fails with.
 fn refusal(view: impl IntoView) -> String {
-    let outcome = catch_unwind(AssertUnwindSafe(|| {
+    let payload = catch_unwind(AssertUnwindSafe(|| {
         let _tester = Tester::mount(Constrain::loose(Size::new(200.0, 100.0)).child(view));
-    }));
-    panic_message(outcome.expect_err("a flex child under an overflow bar was mounted"))
+    }))
+    .expect_err("a flex child under an overflow bar was mounted");
+    let message = payload_text(payload.as_ref())
+        .expect("the refusal is a text panic")
+        .to_owned();
+    discard_payload(payload);
+    message
 }
 
 /// A child that brings flex parent data meets the composition diagnostic when it is mounted,
