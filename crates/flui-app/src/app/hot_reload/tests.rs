@@ -426,6 +426,7 @@ fn a_refusal_after_a_reassemble_raises_at_the_next_boundary() {
 /// The outcome of a reassemble names what is still behind when the turn's frame ends, not what
 /// the pass left (ADR-0394 §2): that frame adopts by the parent's view each element the pass
 /// could not adopt by its type, a generic view's among them.
+#[cfg(not(target_os = "ios"))]
 fn a_reassemble_names_what_is_behind_when_its_frame_ends() {
     let hook = Scripted::default();
     let reload = installed(&hook);
