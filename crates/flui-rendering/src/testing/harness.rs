@@ -984,8 +984,3 @@ impl Probe for SemanticsRun {
         &self.registry
     }
 }
-
-// `has_overflow` moved to `flui-objects/tests/helpers.rs` (part of the flui-objects
-// extraction plan): it downcasts to concrete objects (RenderFittedBox/Stack/Viewport)
-// which now live in flui-objects, not flui-rendering. Moved verbatim so
-// `tests/harness_snapshot.rs` (also moved) keeps using it from its new home.

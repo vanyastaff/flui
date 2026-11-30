@@ -542,17 +542,20 @@ never whether the frame is correct.
    than a list this entry would have to keep in sync by hand every time a
    producer moves, enumerate the producers directly: `rg -n
    "with_clip_rect\(|with_clip_rrect\(|with_clip_path\(|with_shader_mask\(|with_backdrop_filter\("
-   crates/flui-objects/src`. Today that returns the overflow-gated clip
-   family (`RenderStack`, `RenderIndexedStack`, `RenderWrap`,
-   `RenderViewport`, `RenderShrinkWrappingViewport`, `RenderFittedBox`,
-   `RenderConstraintsTransformBox`, `RenderAnimatedSize` — each gated on
-   `has_visual_overflow && clip_behavior != Clip::None`, clipping to the
-   node's own size), `RenderPhysicalModel`/`RenderPhysicalShape`'s own clip
-   around their shadow-and-fill draws, and the `RenderBackdropFilter`/
-   `RenderShaderMask` scopes — the two hits that are not clips at all —
-   pushed because `PaintEffects` has no field for either effect yet. Re-run
-   the command before trusting this sentence; "Deferred producers" below
-   records why each is out for now.
+   crates/flui-objects/src`. Today that returns the overflow-gated clips,
+   which clip to the node's own size while a child lies outside it: the
+   boxes whose layout writes an `OverflowClip` record and paint the clip
+   it answers (the list and the rule are in
+   [flui-objects' "An overflow clip is one answer, written when layout commits"](../flui-objects/ARCHITECTURE.md#an-overflow-clip-is-one-answer-written-when-layout-commits)),
+   and the box viewports, gated on their own `has_visual_overflow`; the
+   other own-size clips (the toolbar's overflow, the editable text's
+   bounds, each carousel item's mask); `RenderPhysicalModel`/
+   `RenderPhysicalShape`'s own clip around their shadow-and-fill draws; and
+   the backdrop-filter and shader-mask scopes (`RenderBackdropFilter`,
+   `RenderShaderMask`, the shimmer mask), the hits that are not clips at
+   all, pushed because `PaintEffects` has no field for either effect yet.
+   Re-run the command before trusting this sentence; "Deferred producers"
+   below records why each is out for now.
 2. **A nested boundary's update is served from its own record
    ([ADR-0253](../../docs/adr/ADR-0253-retained-paint-captures-hold-slots-for-nested-boundaries.md)).**
    An enclosing content holds a slot where the nested boundary sits, not a
@@ -836,7 +839,7 @@ this.
 | `RenderPhysicalModel`/`RenderPhysicalShape` | shadow + fill are display-list content, and a descriptor clip wraps own draws | `Material` implicit elevation/shape animation (`_MaterialInterior`) | seal a drawing scope-owner's own draw runs into a picture of their own and re-record only that picture on a property change; measure the layered shape first; needs an ADR |
 | `RenderFlow` per-child transforms | variable fragment | an animated `Flow` delegate in the catalog | re-record the flow's own fragment (a per-node picture re-record, not a layer patch); the `paint_effects` clip stays the prefix outside it |
 | `RenderFittedBox` | NOT nesting (the fixed order is exactly its clip-outside-transform) but its translation fast path (`paint_child_at`, a `Some ↔ None` transform transition) and its overflow-gated layout-derived clip | a per-frame fit animation in the catalog | a per-node fragment re-record for the child offset; the overflow clip stays structural |
-| Overflow-gated clips (`RenderStack`/`RenderIndexedStack`, `RenderWrap`, `RenderConstraintsTransformBox`, `RenderAnimatedSize`, box `RenderViewport`/`RenderShrinkWrappingViewport`; rule: `has_visual_overflow && clip_behavior != Clip::None`, rect = own size — enumerate with the `rg` command in trade-off 1 above) | no patchable property | none; re-check the enumeration when one gains a property | n/a |
+| Overflow-gated clips (the `OverflowClip` keepers [flui-objects lists](../flui-objects/ARCHITECTURE.md#an-overflow-clip-is-one-answer-written-when-layout-commits), whose clip is the record's answer and `clip_behavior`, and the box viewports, on `has_visual_overflow && clip_behavior != Clip::None`; rect = own size — enumerate with the `rg` command in trade-off 1 above) | no patchable property | none; re-check the enumeration when one gains a property | n/a |
 | `ClipSuperellipse` | no render object, widget, or variant (its layer debug-asserts against `Clip::None`, unlike rect/rrect/path, which only skip the push) | its port | a `PaintClip` variant; note the per-layer `Clip::None` difference |
 | `blend` on `PaintOpacity` | zero producers | the first advanced-blend producer | additive field on the `#[non_exhaustive]` struct |
 

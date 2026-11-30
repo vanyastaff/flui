@@ -73,8 +73,9 @@ impl UnconstrainedBox {
         self
     }
 
-    /// Sets how the child is clipped when it overflows this box. Defaults
-    /// to [`Clip::None`].
+    /// Sets how the child is clipped when it overflows this box. Semantics
+    /// and the input regions are cut where paint is. Defaults to
+    /// [`Clip::None`].
     #[must_use]
     pub fn clip_behavior(mut self, clip_behavior: Clip) -> Self {
         self.clip_behavior = clip_behavior;
