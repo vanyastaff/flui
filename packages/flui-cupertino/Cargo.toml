@@ -27,9 +27,10 @@ tracing = { workspace = true }
 # what the SDK does not carry.
 [dev-dependencies]
 flui-painting = { workspace = true }
-# The headless harness `tests/common/mod.rs` re-exports (`flui_testing::widgets`), the
-# scenario tester (`flui_testing::scenario`), and `a11y`, whose click the tab bar's item test
-# sends; a dev edge only, so the normal build never links the test driver.
+# The scenario tester (`flui_testing::scenario`), the kits the tests and the `perf` target
+# read beside it (fixtures, frame costs, heap counts, baselines), and the signal probe
+# `tests/common/mod.rs` re-exports (`flui_testing::widgets::SignalProbe`); a dev edge only, so
+# the normal build never links the test driver.
 flui-testing = { workspace = true }
 # The render object types a test reads a frame through (`Tester::frame`, `Frame::only::<R>`,
 # `Frame::read::<R, T>`), and the agent protocol's vocabulary its finders, gestures and calls
