@@ -7,11 +7,13 @@
 //! are the UI thread's: build, layout, paint recording, semantics and the
 //! scene's publication. Rasterization is the engine's.
 //!
-//! The scenarios here need no aim: the start, from the first frame to the
-//! loaded Home screen, and a frame of the settled application with nothing to
-//! do. The scenarios that act on a screen (open a note, edit its title, toggle
-//! compact rows, scroll the list, push and pop Settings) wait for a tester
-//! with no agent to aim its gestures (docs/gaps.md).
+//! The scenarios are the start, from the first frame to the loaded Home
+//! screen; a frame of the settled application with nothing to do; and the
+//! steps a user takes from Home: open a note, type into its title, push and
+//! pop Settings, toggle compact rows, and drag the notes list. A tester with no
+//! agent resolves no locator, so a step aims at a render object it picks by a
+//! value read off it ([`Frame::read_all`](flui_testing::frame::Frame::read_all),
+//! ADR-0400 §4): the paragraph that shows a label, the one text field.
 //!
 //! The counts are held to one file per scenario in `perf/baseline/` as
 //! `FLUI_PERF_BASELINE` says; `flui_testing::perf::BLESS_COMMAND` and
@@ -32,11 +34,18 @@
 )]
 mod app;
 
+use std::time::Duration;
+
+use flui::geometry::Rect;
+use flui::painting::typography::InlineSpan;
+use flui::rendering::objects::{RenderEditable, RenderParagraph};
 use flui::widgets::SizedBox;
 use flui_testing::heap::CountingAllocator;
 use flui_testing::perf::Baselines;
-use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
+use flui_testing::scenario::gesture::{Gesture, Pointer};
+use flui_testing::scenario::{Headless, TestWindow, Tester, Unobserved, WindowSpec};
 use flui_testing::storage::MemoryStorage;
+use flui_testing::tester::LogicalPoint;
 
 use crate::app::{AcceptanceApp, Faults};
 
@@ -44,12 +53,23 @@ use crate::app::{AcceptanceApp, Faults};
 static ALLOCATOR: CountingAllocator = CountingAllocator;
 
 /// Every scenario that may hold a file, kept sorted.
-const SCENARIOS: &[&str] = &["app_idle_frame", "app_start"];
+const SCENARIOS: &[&str] = &[
+    "app_idle_frame",
+    "app_open_note",
+    "app_scroll_notes",
+    "app_settings_and_back",
+    "app_start",
+    "app_toggle_compact",
+    "app_type_title",
+];
 
 /// The window the application's own rows run it in (the fixture's `testing.rs`,
 /// which drives it through the window's agent and so is not a module here).
 const WIDTH: u32 = 640;
 const HEIGHT: u32 = 720;
+
+/// How far the scroll scenario drags, in logical pixels: most of the list's height.
+const DRAG: f64 = 480.0;
 
 /// This target's baseline files.
 fn baselines() -> Baselines {
@@ -68,6 +88,9 @@ fn every_baseline_file_is_a_scenario() {
 
 /// A window of the application's size over fresh storage, as a first launch
 /// finds it.
+/// The tester every scenario drives: no agent, so its counts are the application's.
+type UnobservedTester = Tester<Headless<Unobserved>>;
+
 fn window() -> TestWindow {
     TestWindow::new(WindowSpec::new(WIDTH, HEIGHT)).storage(MemoryStorage::new())
 }
@@ -109,5 +132,196 @@ fn perf_a_settled_application_frame_does_nothing() {
     assert_eq!(report.build.elements_built, 0, "nothing is built");
     assert_eq!(report.pipeline.nodes_laid_out, 0, "nothing is laid out");
     assert_eq!(report.pipeline.nodes_painted, 0, "nothing is painted");
+    t.finish();
+}
+
+/// The paragraphs the frame lays out, in tree order, each with its rect in the window and its
+/// text: how a tester with no agent finds what to aim at (ADR-0400 §4). A paragraph the frame
+/// holds but has not laid out, under a page another covers, has no rect and is left out.
+fn paragraphs(t: &mut UnobservedTester) -> Vec<(Rect, String)> {
+    t.frame()
+        .read_all::<RenderParagraph, String>(|paragraph| {
+            paragraph
+                .painter()
+                .text()
+                .map_or_default(InlineSpan::to_plain_text)
+        })
+        .into_iter()
+        .filter_map(|(geometry, text)| Some((geometry.rect()?, text)))
+        .collect::<Vec<(Rect, String)>>()
+}
+
+/// Whether a paragraph reading `text` is laid out inside the window. A row the list lays out
+/// in its cache, past its viewport but inside the window, counts.
+fn shows(t: &mut UnobservedTester, text: &str) -> bool {
+    let window = Rect::from_ltwh(0.0, 0.0, f64::from(WIDTH), f64::from(HEIGHT));
+    paragraphs(t)
+        .iter()
+        .any(|(rect, shown)| shown == text && window.contains_rect(rect))
+}
+
+/// Tap the centre of the paragraph that reads `text`, then run until the application settles.
+/// Of several, the last in tree order is taken: the page on top of the router's stack is built
+/// after the pages it covers.
+fn tap(t: &mut UnobservedTester, text: &str) {
+    let rect = paragraphs(t)
+        .into_iter()
+        .filter(|(_, shown)| shown == text)
+        .map(|(rect, _)| rect)
+        .next_back()
+        .unwrap_or_else(|| panic!("a paragraph reads {text:?}"));
+    let centre = rect.center();
+    t.perform(
+        &Gesture::new()
+            .pointer(
+                Pointer::touch(LogicalPoint::new(centre.x, centre.y))
+                    .down()
+                    .up(),
+            )
+            .build(),
+    );
+    t.settle();
+}
+
+/// The settled application on its Home screen.
+fn settled_home() -> UnobservedTester {
+    let mut t = Tester::mount_unobserved(AcceptanceApp::new(Faults::NONE), window());
+    t.settle();
+    assert!(shows(&mut t, "Compact rows: off"), "the start reaches Home");
+    t
+}
+
+/// The work a step left the application in: the elements and render objects of its tree.
+fn tree(t: &mut UnobservedTester) -> [(&'static str, u64); 2] {
+    let frame = t.frame();
+    [
+        ("elements", frame.element_count() as u64),
+        ("render_objects", frame.render_object_count() as u64),
+    ]
+}
+
+/// A tap on a note's row on Home: the Note page is pushed over Home, its editor built with the
+/// note's title as the draft, and the page's transition runs to its end.
+#[test]
+fn perf_a_note_opens_from_the_list() {
+    let mut t = settled_home();
+    let cost = t.measure(|t| tap(t, "Note 1"));
+    let work = tree(&mut t);
+    let _held = baselines().hold_measured("app_open_note", &work, &cost);
+    assert!(shows(&mut t, "Editing note 1"), "the Note page is on top");
+    t.finish();
+}
+
+/// Settings pushed over Home and popped again: two page transitions, and Home's tree as it
+/// was before.
+#[test]
+fn perf_settings_opens_and_closes() {
+    let mut t = settled_home();
+    let before = tree(&mut t);
+    let cost = t.measure(|t| {
+        tap(t, "Settings");
+        tap(t, "Back");
+    });
+    let work = tree(&mut t);
+    let _held = baselines().hold_measured("app_settings_and_back", &work, &cost);
+    assert!(shows(&mut t, "Compact rows: off"), "Back returns to Home");
+    assert_eq!(work, before, "the popped page leaves nothing in the tree");
+    t.finish();
+}
+
+/// The compact toggle on Home: the list's rows rebuild at the shorter extent, and the flag is
+/// written to storage.
+#[test]
+fn perf_compact_rows_toggle() {
+    let mut t = settled_home();
+    let cost = t.measure(|t| tap(t, "Compact rows: off"));
+    let work = tree(&mut t);
+    let _held = baselines().hold_measured("app_toggle_compact", &work, &cost);
+    assert!(shows(&mut t, "Compact rows: on"), "the toggle took");
+    t.finish();
+}
+
+/// Where the row of `title` lies in the window, along the list's axis.
+fn row_top(t: &mut UnobservedTester, title: &str) -> f64 {
+    paragraphs(t)
+        .into_iter()
+        .find(|(_, shown)| shown == title)
+        .map_or_else(
+            || panic!("the row of {title:?} is laid out"),
+            |(rect, _)| rect.top(),
+        )
+}
+
+/// A drag of the notes list up by most of a screen, held still before it lifts so that no
+/// fling follows: rows leave the top, rows below are built and laid out.
+#[test]
+fn perf_the_notes_list_scrolls() {
+    let mut t = settled_home();
+    let before = row_top(&mut t, "Note 12");
+    let start = LogicalPoint::new(f64::from(WIDTH) / 2.0, f64::from(HEIGHT) - 80.0);
+    let cost = t.measure(|t| {
+        t.perform(
+            &Gesture::new()
+                .pointer(
+                    Pointer::touch(start)
+                        .down()
+                        .move_by(0.0, -DRAG, Duration::from_millis(240))
+                        .hold(Duration::from_millis(200))
+                        .up(),
+                )
+                .build(),
+        );
+        t.settle();
+    });
+    let work = tree(&mut t);
+    let _held = baselines().hold_measured("app_scroll_notes", &work, &cost);
+    let moved = before - row_top(&mut t, "Note 12");
+    assert!(
+        moved > DRAG / 2.0 && moved <= DRAG,
+        "the list followed the drag and did not fling: it moved {moved}"
+    );
+    t.finish();
+}
+
+/// A title typed into the open note's field: the input method commits the text, the field
+/// lays out the new line, and the draft is written to the session.
+#[test]
+fn perf_a_title_is_typed() {
+    let mut t = settled_home();
+    tap(&mut t, "Note 1");
+    let field = t
+        .frame()
+        .only::<RenderEditable>()
+        .expect("the Note page has one text field")
+        .rect()
+        .expect("the field is laid out")
+        .center();
+    t.perform(
+        &Gesture::new()
+            .pointer(
+                Pointer::touch(LogicalPoint::new(field.x, field.y))
+                    .down()
+                    .up(),
+            )
+            .build(),
+    );
+    t.settle();
+    let cost = t.measure(|t| {
+        t.perform(&Gesture::new().text(" and groceries").build());
+        t.settle();
+    });
+    let work = tree(&mut t);
+    let _held = baselines().hold_measured("app_type_title", &work, &cost);
+    let title = t
+        .frame()
+        .read_all::<RenderEditable, String>(|field| field.plain_text().to_owned());
+    assert_eq!(
+        title
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect::<Vec<String>>(),
+        ["Note 1 and groceries"],
+        "the text went into the title"
+    );
     t.finish();
 }

@@ -7,8 +7,9 @@
 ### Changed
 
 - CI's `test` job checks the perf baseline files of flui-rendering, flui-view, flui-widgets,
-  flui-material, flui-cupertino and the facade (the acceptance application's start and idle
-  frame) on every pull request (`FLUI_PERF_BASELINE=check`); `perf-gates` on main keeps
+  flui-material, flui-cupertino and the facade (the acceptance application's start, idle
+  frame and the steps a user takes from Home) on every pull request
+  (`FLUI_PERF_BASELINE=check`); `perf-gates` on main keeps
   only the callgrind comparison of the `perf_scaling_` scenarios. The files are blessed with the
   `test` job's features: `FLUI_PERF_BASELINE=bless CARGO_PROFILE_DEV_OPT_LEVEL=0 cargo nextest
   run --locked --no-fail-fast --workspace --exclude flui-native --features

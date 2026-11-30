@@ -850,10 +850,12 @@ acceptance application of `tests/fixtures/acceptance_app/`, mounted through a
 `Tester` with no agent in the window its own rows use, over fresh storage. It
 holds its start, from replacing an empty root to the settled Home screen with
 its list, by the elements and render objects it settles in, and a frame of the
-settled application, which builds, lays out and paints nothing. Its scenarios
-that act on a screen (open a note, edit its title, push and pop Settings,
-scroll the list) wait for a tester with no agent that can aim
-([gaps](gaps.md)).
+settled application, which builds, lays out and paints nothing. Then it holds
+the steps a user takes from Home, each run until the application settles:
+open a note, type into its title, push and pop Settings, toggle compact rows,
+and drag the notes list by most of a screen with no fling. A tester with no
+agent resolves no locator, so a step aims at the render object it picks with
+`Frame::read_all`: the paragraph that shows a label, the one text field.
 
 With `FLUI_PERF_BASELINE` set, each scenario holds every count to its file
 under its target's `perf/baseline/` before it asserts its budget, through the
