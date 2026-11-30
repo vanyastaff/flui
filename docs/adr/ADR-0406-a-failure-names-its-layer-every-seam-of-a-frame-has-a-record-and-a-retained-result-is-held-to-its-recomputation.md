@@ -102,12 +102,12 @@ impl Seam {
 
 | Seam | Record: one line a node | Computed by | Read from | Reads |
 |------|-------------------------|-------------|-----------|-------|
-| `Build` | each element's view type and depth | `flui-view`, from the views an application wrote | the element tree, `flui_view::testing::record::build` | nothing |
-| `Configuration` | each render object's type, depth and own fields | the element that owns it | the tree the pipeline lends an inspector (`PipelineOwner::inspect`), `flui_rendering::testing::record::configuration` | `Build` |
-| `Layout` | each render object's constraints, size and offset | the render object's layout | the same tree, `record::layout` | `Configuration` |
-| `Paint` | each repaint boundary's commands, in the boundary's own coordinates | the render objects' paint | the content the pipeline keeps for its frame node and for each boundary it published, `flui_rendering::testing::record::paint` | `Configuration`, `Layout` |
+| `Build` | each element's view type and depth | `flui-view`, from the views an application wrote | the element tree, `flui_view::testing` | nothing |
+| `Configuration` | each render object's type, depth and own fields | the element that owns it | the pipeline's snapshot, `flui_rendering::testing::inspect::render_snapshot` | `Build` |
+| `Layout` | each render object's constraints, size and offset | the render object's layout | the same snapshot | `Configuration` |
+| `Paint` | each repaint boundary's commands, in the boundary's own coordinates | the render objects' paint | the content the pipeline keeps for its frame node and for each boundary it published, `flui_rendering::testing::seam::paint` | `Configuration`, `Layout` |
 | `Semantics` | the semantics outline | the semantics phase | `flui_protocol::tree::outline` | `Configuration`, `Layout` |
-| `Scene` | the presented scene: its layers by depth and its commands placed in the window | `flui-layer`, driven by the presentation in `flui-runtime` | the scene the window's sink was presented: its layers and its `DrawList` | `Paint`, `Layout` |
+| `Scene` | the presented scene: its layers by depth and its commands placed in the window | `flui-layer`, driven by the presentation in `flui-runtime` | the scene the window's sink was presented: the snapshot of its layers and its `DrawList` | `Paint`, `Layout` |
 | `Raster` | the Command IR of the scene drawn whole: each draw item in painter order with its depth, a segment's runs by kind and number of instances, an offscreen group by its operator | `flui-engine`'s recording (`WgpuPainter`, `DrawBatcher`) | `Rasterize::record` (§5) | `Scene` |
 | `Pixels` | the image the window's renderer keeps: what a window would show | `flui-engine`'s frame protocol: what it kept, its replay, its shaders and the named adapter | `Present::kept` (§5) | `Raster` |
 

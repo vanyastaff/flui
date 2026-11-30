@@ -1,16 +1,18 @@
 //! The records of the seams this crate computes (ADR-0406 §1): [`configuration`], [`layout`]
 //! and [`paint`], each the text of what a pipeline holds once a frame has run.
 //!
-//! Every record walks the render tree in tree order, so a render object is named by the line it
-//! has in the `Configuration` and `Layout` records, counted from 1: the `Paint` record calls a
-//! boundary `boundary 4` and a paint run `chunk 7` by those lines. No record holds a `RenderId`,
-//! a dirty flag or a count of work, so two mounts of one view print the same three texts.
+//! Every record follows the pipeline's snapshot ([`PipelineOwner::inspect`], the tree
+//! [`render_snapshot`](super::inspect::render_snapshot) takes), so a render object is named by
+//! the line it has in the `Configuration` and `Layout` records, counted from 1: the `Paint`
+//! record calls a boundary `boundary 4` and a paint run `chunk 7` by those lines. No record
+//! holds a `RenderId`, a dirty flag or a count of work, so two mounts of one view print the
+//! same three texts.
 
 use std::hash::Hasher as _;
 
 use flui_foundation::RenderId;
-use flui_foundation::inspect::{InspectId, InspectTree, Link};
-use flui_foundation::testing::record::{Kept, Names, Record};
+use flui_foundation::inspect::{Link, SnapshotNode, SnapshotQuery, snapshot};
+use flui_foundation::testing::seam::{Kept, Names, Record};
 use flui_layer::{BoundaryContent, Entry, SceneNodeId};
 use flui_painting::paint::Image;
 use flui_painting::{DrawCommand, DrawOp};
@@ -33,26 +35,31 @@ pub const LAYOUT_FACTS: &[&str] = &[
     "offset",
 ];
 
-/// The field a leader or a follower, the render object and its layer alike, names its link by:
-/// an identity the process minted, which a record prints as the order it met it in.
-const MINTED: &[&str] = &["link"];
+/// The fields a render object or a layer names a `LayerLink` by: a leader's and a follower's
+/// `link`, and the selection handles of a paragraph and of an editable. A link's identity is
+/// minted by the process, so a record prints the order it met it in.
+const LINKS: &[&str] = &["link", "start_handle", "end_handle"];
 
 /// The fields of a layer a record prints, in a boundary's content and in a presented scene: all
 /// but a picture's fingerprint, which holds across one build only and whose commands the
 /// record prints in full, and a link as the order it was met in.
 pub const LAYER: Kept<'static> = Kept::kind()
     .fields(Names::Except(&["content"]))
-    .minted(MINTED);
+    .minted("link", LINKS);
 
 /// The `Configuration` record: each render object's type and the fields it describes itself by,
 /// a line a node, indented by its depth. A field that links another tree prints its name alone.
+///
+/// A field is printed whoever wrote it: one a render object's layout writes (a sliver list's
+/// `attached_child_count`) is in this record and not in `Layout`.
 #[must_use]
 pub fn configuration(owner: &PipelineOwner) -> String {
+    let tree = owner.inspect();
     let mut record = Record::new();
     record.tree(
         0,
-        &owner.inspect(),
-        Kept::kind().fields(Names::All).minted(MINTED),
+        &tree,
+        Kept::kind().fields(Names::All).minted("link", LINKS),
     );
     record.finish()
 }
@@ -62,12 +69,9 @@ pub fn configuration(owner: &PipelineOwner) -> String {
 /// ([`LAYOUT_FACTS`]), a line a node, indented by its depth.
 #[must_use]
 pub fn layout(owner: &PipelineOwner) -> String {
+    let tree = owner.inspect();
     let mut record = Record::new();
-    record.tree(
-        0,
-        &owner.inspect(),
-        Kept::kind().facts(Names::Only(LAYOUT_FACTS)),
-    );
+    record.tree(0, &tree, Kept::kind().facts(Names::Only(LAYOUT_FACTS)));
     record.finish()
 }
 
@@ -92,18 +96,30 @@ pub fn layout(owner: &PipelineOwner) -> String {
 /// as `chunk` and the line of the render object that painted it, then its commands
 /// ([`write_command`]), and a child boundary as `slot` and its line. The frame's content comes
 /// first: the root's slot, or the root's own paint where it is no boundary.
+///
+/// The content is what the last frame committed. A render object removed since has no line,
+/// so a run it painted prints as `chunk of no render object` and a boundary it published as
+/// `slot of no boundary` until the next frame paints without them.
 #[must_use]
 pub fn paint(owner: &PipelineOwner) -> String {
-    let tree = owner.inspect();
-    let order = tree_order(&tree);
+    // The render objects in the order of their lines, each with its kind.
+    let nodes = snapshot(&owner.inspect(), SnapshotQuery::default()).ok();
+    let order = nodes
+        .iter()
+        .flat_map(SnapshotNode::iter)
+        .filter_map(|node| match node.id.link() {
+            Link::Render(id) => Some((id, node.kind)),
+            _ => None,
+        })
+        .collect::<Vec<(RenderId, &'static str)>>();
     let lines: FxHashMap<RenderId, usize> = order
         .iter()
         .enumerate()
-        .map(|(index, id)| (*id, index + 1))
+        .map(|(index, (id, _))| (*id, index + 1))
         .collect();
     let boundaries: FxHashMap<SceneNodeId, usize> = order
         .iter()
-        .filter_map(|id| Some((owner.boundary_scene_node(*id)?, lines[id])))
+        .filter_map(|(id, _)| Some((owner.boundary_scene_node(*id)?, lines[id])))
         .collect();
 
     let mut record = Record::new();
@@ -111,42 +127,20 @@ pub fn paint(owner: &PipelineOwner) -> String {
         record.line(0, format_args!("frame"));
         write_content(&mut record, frame, &lines, &boundaries);
     }
-    for id in &order {
+    for (id, kind) in &order {
         let Some(content) = owner.boundary_content(*id) else {
             continue;
         };
-        let kind = tree.node(InspectId::from(*id)).map_or("", |view| {
-            flui_foundation::inspect::Inspect::kind(view.object)
-        });
         record.line(0, format_args!("boundary {} {kind}", lines[id]));
         write_content(&mut record, content, &lines, &boundaries);
     }
     record.finish()
 }
 
-/// The render objects of `tree` in tree order, a parent before its children: the nodes
-/// [`Record::tree`] writes, in the order of their lines.
-fn tree_order<T: InspectTree + ?Sized>(tree: &T) -> Vec<RenderId> {
-    let mut order = Vec::new();
-    let mut pending: Vec<InspectId> = tree.root().into_iter().collect();
-    while let Some(next) = pending.pop() {
-        if tree.node(next).is_none() {
-            continue;
-        }
-        if let Link::Render(id) = next.link() {
-            order.push(id);
-        }
-        let from = pending.len();
-        pending.extend(tree.children(next));
-        pending[from..].reverse();
-    }
-    order
-}
-
 /// The entries of `content`, each under the effect it sits under.
-fn write_content(
-    record: &mut Record,
-    content: &BoundaryContent,
+fn write_content<'a>(
+    record: &mut Record<'a>,
+    content: &'a BoundaryContent,
     lines: &FxHashMap<RenderId, usize>,
     boundaries: &FxHashMap<SceneNodeId, usize>,
 ) {
@@ -183,11 +177,14 @@ fn write_content(
 /// Writes `command` as one line of `record` at `depth`: the transform it was recorded under,
 /// its operation and the payload the operation names, as the command's `Debug` prints them.
 ///
-/// Two kinds of operation print otherwise. One that draws an image names it by its size and a
-/// digest of its pixels, where `Debug` would print every byte. One that draws a paragraph adds
-/// what reached the shaper for each span, which the paragraph's `Debug` leaves out and a
-/// restyled span changes nothing else of.
-pub fn write_command(record: &mut Record, depth: usize, command: DrawCommand<'_>) {
+/// Three kinds of operation print otherwise. One that draws an image names it by its size and
+/// a digest of its pixels, where `Debug` would print every byte. One that draws a paragraph
+/// adds what reached the shaper for each span, which the paragraph's `Debug` leaves out and
+/// a restyled span changes nothing else of. One that draws a texture names it by the order
+/// the record met it in, since a registry minted its id.
+///
+/// An image a paint's shader holds is not one of these: it prints by `Debug`, every byte.
+pub fn write_command(record: &mut Record<'_>, depth: usize, command: DrawCommand<'_>) {
     let transform = command.transform;
     match command.op {
         DrawOp::Image { image, dst, paint } => record.line(
@@ -267,6 +264,23 @@ pub fn write_command(record: &mut Record, depth: usize, command: DrawCommand<'_>
                 Pixels(image),
             ),
         ),
+        DrawOp::Texture {
+            texture_id,
+            dst,
+            src,
+            filter_quality,
+            opacity,
+        } => {
+            let texture = record.place("texture", texture_id.get());
+            record.line(
+                depth,
+                format_args!(
+                    "DrawCommand {{ transform: {transform:?}, op: Texture {{ texture: #{texture}, \
+                     dst: {dst:?}, src: {src:?}, filter_quality: {filter_quality:?}, opacity: \
+                     {opacity:?} }} }}",
+                ),
+            );
+        }
         DrawOp::Paragraph { paragraph, .. } | DrawOp::ParagraphShadow { paragraph, .. } => record
             .line(
                 depth,

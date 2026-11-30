@@ -1,27 +1,35 @@
 //! The records of the seams the pipeline computes (ADR-0406 §1): `Configuration`, `Layout` and
-//! `Paint`, as `flui_rendering::testing::record` prints them.
+//! `Paint`, as `flui_rendering::testing::seam` prints them.
 
 use flui_foundation::geometry::{Matrix4, Point, Rect, Size};
-use flui_foundation::testing::record::Record;
+use flui_foundation::inspect::{Fields, Inspect, InspectId};
+use flui_foundation::testing::seam::Record;
 use flui_layer::LayerLink;
 use flui_objects::{
     RenderColoredBox, RenderFlex, RenderFollowerLayer, RenderLeaderLayer, RenderOpacity,
     RenderRepaintBoundary, RenderSizedBox, RenderSliverToBoxAdapter, RenderViewport,
 };
-use flui_painting::paint::{BlendMode, ColorFilter, Image, ImageRepeat};
+use flui_painting::paint::{BlendMode, ColorFilter, FilterQuality, Image, ImageRepeat, TextureId};
 use flui_painting::styling::Color;
 use flui_painting::{Canvas, DisplayList};
 use flui_rendering::constraints::AxisDirection;
-use flui_rendering::testing::record::{self, LAYOUT_FACTS};
+use flui_rendering::testing::seam::{self, LAYOUT_FACTS};
 use flui_rendering::testing::{
     FrameRun, Probe as _, RenderTester, TreeNode, box_node, sliver_node,
 };
 
 /// A column of a leader around a box, a follower of it, and a second pair on a link of its
-/// own: four effect layers whose links the process mints.
-fn linked() -> TreeNode {
+/// own: four effect layers whose links the process mints. With `decoy`, a box stands before
+/// them, for a test to remove.
+fn linked(decoy: bool) -> TreeNode {
     let (first, second) = (LayerLink::new(), LayerLink::new());
-    box_node(RenderFlex::column())
+    let column = box_node(RenderFlex::column());
+    let column = if decoy {
+        column.child(box_node(RenderSizedBox::fixed(1.0, 1.0)).label("decoy"))
+    } else {
+        column
+    };
+    column
         .child(
             box_node(RenderLeaderLayer::new(first))
                 .child(box_node(RenderSizedBox::fixed(8.0, 8.0))),
@@ -44,24 +52,40 @@ fn linked() -> TreeNode {
 fn records(run: &FrameRun) -> [String; 3] {
     let owner = run.owner();
     [
-        record::configuration(owner),
-        record::layout(owner),
-        record::paint(owner),
+        seam::configuration(owner),
+        seam::layout(owner),
+        seam::paint(owner),
     ]
 }
 
 /// Two mounts of one tree print the same records, though the second minted other links and
-/// other render ids, and a link reads as the order it was met in: the followers stand in the
-/// reverse order of their leaders, and the record says which follows which.
+/// other render ids: its owner held a render object the tree does not show, which took a slot
+/// and left it, so every node after it has an id the first mount gave no node. A link reads
+/// as the order it was met in: the followers stand in the reverse order of their leaders, and
+/// the record says which follows which.
 ///
 /// Fails if a record prints a link's raw identity or a render id, or if two links print alike.
 #[test]
 fn two_mounts_of_one_tree_print_the_same_records() {
-    let first = RenderTester::mount(linked()).run_frame();
-    // Links and a tree the second mount does not show, minted between the two.
+    let first = RenderTester::mount(linked(false)).run_frame();
+    // Links the second mount does not show, minted between the two.
     let _between = (LayerLink::new(), LayerLink::new(), LayerLink::new());
-    let _other = RenderTester::mount(box_node(RenderSizedBox::fixed(1.0, 1.0))).run_frame();
-    let second = RenderTester::mount(linked()).run_frame();
+    let mut second = RenderTester::mount(linked(true)).run_frame();
+    let decoy = second.id("decoy");
+    assert_eq!(second.owner_mut().remove_render_object(decoy), 1);
+    second.pump();
+    let ids = |run: &FrameRun| {
+        run.render_snapshot()
+            .iter()
+            .map(|node| node.id)
+            .collect::<Vec<InspectId>>()
+    };
+    assert_eq!(ids(&first).len(), ids(&second).len());
+    assert_ne!(
+        ids(&first)[1..],
+        ids(&second)[1..],
+        "the second mount names its nodes by other ids"
+    );
     assert_eq!(records(&first), records(&second));
 
     // Each line that names a link, as its kind and the link.
@@ -274,7 +298,7 @@ fn image_list(image: &Image) -> DisplayList {
 fn command_lines(list: &DisplayList) -> Vec<String> {
     let mut record = Record::new();
     for command in list {
-        record::write_command(&mut record, 0, command);
+        seam::write_command(&mut record, 0, command);
     }
     record
         .finish()
@@ -335,4 +359,116 @@ fn an_image_command_names_its_image_by_size_and_pixels() {
         "{}",
         lines[5]
     );
+}
+
+/// A list drawing the textures of these ids, in order.
+fn texture_list(ids: [u64; 3]) -> DisplayList {
+    let dst = Rect::from_origin_size(Point::ZERO, Size::new(32.0, 32.0));
+    let mut canvas = Canvas::new();
+    for id in ids {
+        canvas.draw_texture(TextureId::new(id), dst, None, FilterQuality::None, 1.0);
+    }
+    canvas.finish()
+}
+
+/// A command that draws a texture names it by the order the record met it in: a registry
+/// mints a texture's id, so a window that registered a texture twice draws the same frame
+/// under another number. Two commands of one texture still read as one.
+///
+/// Fails if a texture's id reaches the text, or if two textures print alike.
+#[test]
+fn a_texture_command_names_its_texture_by_where_it_was_met() {
+    let lines = command_lines(&texture_list([41, 7, 41]));
+    assert_eq!(lines, command_lines(&texture_list([3, 900, 3])));
+    let named = lines
+        .iter()
+        .map(|line| {
+            let texture = line.split("op: Texture { texture: ").nth(1);
+            texture
+                .and_then(|rest| rest.split(',').next())
+                .unwrap_or(line)
+        })
+        .collect::<Vec<&str>>();
+    assert_eq!(named, ["#1", "#2", "#1"], "{lines:?}");
+    assert!(
+        lines[0].contains("filter_quality: None, opacity: 1.0 }"),
+        "what stands beside the texture is still printed: {}",
+        lines[0]
+    );
+}
+
+/// The `Paint` record prints the content the last frame committed. A render object removed
+/// since has no line, so the run it painted and the boundary it published are named as what
+/// the tree no longer holds, and not by a line another node has.
+///
+/// Fails if a removed painter's run or a removed boundary's slot prints a line number.
+#[test]
+fn the_paint_record_says_what_the_tree_no_longer_holds() {
+    let mut run = RenderTester::mount(
+        box_node(RenderRepaintBoundary::new()).child(
+            box_node(RenderFlex::column())
+                .child(box_node(RenderColoredBox::red(10.0, 10.0)).label("painter"))
+                .child(
+                    box_node(RenderRepaintBoundary::new())
+                        .label("boundary")
+                        .child(box_node(RenderColoredBox::red(6.0, 6.0))),
+                ),
+        ),
+    )
+    .run_frame();
+    let (painter, boundary) = (run.id("painter"), run.id("boundary"));
+    assert_eq!(run.owner_mut().remove_render_object(painter), 1);
+    assert_eq!(run.owner_mut().remove_render_object(boundary), 2);
+    let paint = seam::paint(run.owner());
+    let outline = paint.lines().map(named).collect::<Vec<String>>();
+    assert_eq!(
+        outline,
+        [
+            "frame",
+            "  Offset",
+            "    slot 1",
+            "boundary 1 RenderRepaintBoundary",
+            "  chunk of no render object",
+            "    Rect",
+            "  slot of no boundary",
+        ],
+        "{paint}"
+    );
+}
+
+/// Names a link by each field a render object or a layer names one by.
+struct Handles([LayerLink; 2]);
+
+impl Inspect for Handles {
+    fn kind(&self) -> &'static str {
+        "Handles"
+    }
+
+    fn inspect(&self, out: &mut Fields<'_>) {
+        out.field("start_handle", &Some(self.0[0].id()));
+        out.field("end_handle", &Some(self.0[1].id()));
+        out.field("link", &self.0[0].id());
+        out.field("absent", &None::<u64>);
+    }
+}
+
+/// A link prints as the order the record met it in under each name a description gives one:
+/// a leader's and a follower's `link`, and the selection handles of a paragraph and of an
+/// editable, whose links two mounts mint apart.
+///
+/// Fails if a field that holds a link prints the number the process minted.
+#[test]
+fn a_selection_handle_names_its_link_by_where_it_was_met() {
+    let line = |handles: &Handles| {
+        let mut record = Record::new();
+        record.node(0, handles, seam::LAYER);
+        record.finish()
+    };
+    let first = Handles([LayerLink::new(), LayerLink::new()]);
+    let second = Handles([LayerLink::new(), LayerLink::new()]);
+    assert_eq!(
+        line(&first),
+        "Handles  start_handle=#1  end_handle=#2  link=#1  absent=none\n"
+    );
+    assert_eq!(line(&first), line(&second));
 }

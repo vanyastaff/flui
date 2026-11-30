@@ -3,12 +3,15 @@
 use std::fmt;
 use std::rc::Rc;
 
+use flui_foundation::RenderId;
 use flui_foundation::geometry::{DevicePixelRatio, Offset, Point, Rect, Size};
+use flui_objects::RenderPadding;
 use flui_painting::paint::{Image, Paint};
-use flui_painting::styling::Color;
+use flui_painting::styling::{Color, Shadow};
 use flui_painting::typography::{FontWeight, TextStyle};
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::delegates::{CustomPaintContext, CustomPainter, SingleChildLayoutDelegate};
+use flui_testing::FrameReport;
 use flui_testing::frame::{FrameCapture, Seam};
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
 use flui_testing::widgets::SharedSignal;
@@ -97,6 +100,8 @@ struct Planted {
     tint: u8,
     /// The text is bold.
     bold: bool,
+    /// The text casts a shadow.
+    shadowed: bool,
     /// How far a layout delegate shifts a box that paints into the window's own boundary.
     nudge: f64,
     /// How far the layout delegate shifts the repaint boundary.
@@ -123,6 +128,9 @@ fn panel(planted: Planted) -> BoxedView {
     let mut style = TextStyle::new();
     if planted.bold {
         style = style.with_font_weight(FontWeight::W700);
+    }
+    if planted.shadowed {
+        style = style.with_shadow(Shadow::new(Color::rgb(0, 0, 0), Offset::new(1.0, 1.0), 2.0));
     }
     let text = Text::new("Hello").style(style);
     let text = if planted.centered {
@@ -173,10 +181,12 @@ fn moved(ours: &FrameCapture, theirs: &FrameCapture) -> Vec<Seam> {
 }
 
 /// Two mounts of one view capture alike, seam for seam and header for header, though the
-/// second minted every id anew: a record names a node by its place.
+/// second minted every scene node and link anew: a record names a node by its place.
 ///
-/// Fails if a record carries an element, render, layer or scene id, an address, or a count of
-/// what the mount did.
+/// Fails if a record carries an identity the process mints for a scene, an address, or a count
+/// of what the mount did. Two windows mint the same element and render ids, so an id of
+/// those is held out of a record by
+/// `a_frame_reached_by_patches_and_the_frame_painted_whole_capture_alike`.
 #[test]
 fn captures_of_two_mounts_of_one_view_are_equal() {
     let first = capture_of(Planted::default());
@@ -250,11 +260,12 @@ impl ViewState<Live> for LiveState {
 
 /// A frame the window reached by rebuilding, laying out and repainting part of a mounted tree
 /// captures as the frame of a tree mounted that way from the start: a record says what a
-/// frame is, never how it was reached.
+/// frame is, never how it was reached. The patched window replaced the subtree around its
+/// text, so the render objects of that subtree have ids the other window gave no node.
 ///
 /// Fails if a record holds what was kept from the frame before (a dirty flag, a generation, a
-/// patch), or if a patched frame differs from the frame painted whole, which is a defect of
-/// the layer the divergence names.
+/// patch), if it names a node by its id, or if a patched frame differs from the frame painted
+/// whole, which is a defect of the layer the divergence names.
 #[test]
 fn a_frame_reached_by_patches_and_the_frame_painted_whole_capture_alike() {
     let end = Planted {
@@ -265,7 +276,10 @@ fn a_frame_reached_by_patches_and_the_frame_painted_whole_capture_alike() {
         bold: true,
         ..Planted::default()
     };
-    let planted = SharedSignal::new(Planted::default());
+    let planted = SharedSignal::new(Planted {
+        centered: true,
+        ..Planted::default()
+    });
     let mut patched = Tester::mount(Live {
         planted: planted.clone(),
     });
@@ -275,15 +289,27 @@ fn a_frame_reached_by_patches_and_the_frame_painted_whole_capture_alike() {
     let after = patched.frame().capture();
     assert_eq!(
         moved(&before, &after),
-        [Seam::Configuration, Seam::Layout, Seam::Paint, Seam::Scene],
-        "the change reached every seam under the build"
+        HELD,
+        "the change reached every seam"
     );
 
-    let whole = Tester::mount(Live {
+    let mut whole = Tester::mount(Live {
         planted: SharedSignal::new(end),
-    })
-    .frame()
-    .capture();
+    });
+    let paddings = |t: &mut Tester| {
+        t.frame()
+            .render_all::<RenderPadding>()
+            .iter()
+            .map(|found| found.render)
+            .collect::<Vec<RenderId>>()
+    };
+    assert_ne!(paddings(&mut whole), Vec::<RenderId>::new());
+    assert_ne!(
+        paddings(&mut patched),
+        paddings(&mut whole),
+        "the patched window names the padding by another id"
+    );
+    let whole = whole.frame().capture();
     let parted = after
         .divergence(&whole)
         .expect("both windows are 800 by 600 at scale 1");
@@ -468,34 +494,39 @@ fn a_planted_change_moves_its_seam_and_its_readers() {
 }
 
 /// A bold text is the text it was in every field its paragraph prints but the weight that
-/// reached the shaper, which the `Paint` record names span by span.
+/// reached the shaper, which the `Paint` record names span by span, on the command that draws
+/// the paragraph and on the one that draws its shadow.
 ///
-/// Fails if a paragraph's command prints its text and size alone.
+/// Fails if either command prints its text and size alone.
 #[test]
 fn a_restyled_span_moves_the_paint_record() {
-    let regular = capture_of(Planted::default());
+    let regular = capture_of(Planted {
+        shadowed: true,
+        ..Planted::default()
+    });
     let bold = capture_of(Planted {
+        shadowed: true,
         bold: true,
         ..Planted::default()
     });
-    let spans = |capture: &FrameCapture| {
+    // What follows ` spans: ` on the first command of `op` that draws the text.
+    let spans = |capture: &FrameCapture, op: &str| {
         capture
             .record(Seam::Paint)
             .and_then(|record| {
                 record
                     .lines()
-                    .find(|line| line.contains("text: \"Hello\""))
+                    .find(|line| line.contains(op) && line.contains("text: \"Hello\""))
                     .and_then(|line| line.split(" spans: ").nth(1))
                     .map(str::to_owned)
             })
-            .expect("the paragraph's command names its spans")
+            .unwrap_or_else(|| panic!("no {op} command names its spans"))
     };
-    assert!(
-        spans(&regular).contains("weight=400"),
-        "{}",
-        spans(&regular)
-    );
-    assert!(spans(&bold).contains("weight=700"), "{}", spans(&bold));
+    for op in ["op: Paragraph {", "op: ParagraphShadow {"] {
+        let (regular, bold) = (spans(&regular, op), spans(&bold, op));
+        assert!(regular.contains("weight=400"), "{op} {regular}");
+        assert!(bold.contains("weight=700"), "{op} {bold}");
+    }
 }
 
 /// Captures of windows of another size or scale are not compared: a record of one says nothing
@@ -544,7 +575,19 @@ fn captures_of_other_windows_are_not_compared() {
 #[test]
 fn a_capture_leaves_the_frame_as_it_was() {
     let mut t = Tester::mount(panel(Planted::default()));
+    t.pump();
+    assert_eq!(
+        t.frame().report(),
+        &FrameReport::default(),
+        "the mounted window owes nothing before the capture"
+    );
     let first = t.frame().capture();
     let second = t.frame().capture();
     assert_eq!(first, second);
+    t.pump();
+    assert_eq!(
+        t.frame().report(),
+        &FrameReport::default(),
+        "a capture marks no node and asks for no build"
+    );
 }

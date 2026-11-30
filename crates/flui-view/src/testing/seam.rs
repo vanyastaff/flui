@@ -1,6 +1,6 @@
 //! The record of the seam this crate computes (ADR-0406 §1): [`build`].
 
-use flui_foundation::testing::record::{Kept, Record};
+use flui_foundation::testing::seam::{Kept, Record};
 
 use crate::tree::ElementTree;
 

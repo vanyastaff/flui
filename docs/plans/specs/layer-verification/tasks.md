@@ -40,7 +40,7 @@
 
 - **Что:** `Seam` с `reads`, `FrameCapture`, `CaptureHeader` (с шагом, номером кадра и списком
   швов), `Divergences` в `flui_testing::frame`; `Frame::capture`; записи `Build`
-  (`flui_view::testing`), `Configuration` и `Layout` (печать дерева `PipelineOwner::inspect`, ограничения
+  (`flui_view::testing`), `Configuration` и `Layout` (печать `render_snapshot`, ограничения
   рядом с размером), `Paint` (чтение содержимого границ в `flui_rendering::testing`),
   `Semantics`, `Scene`; `write`, который очищает каталог, и `try_read`, который читает по
   списку заголовка, вне `wasm32`; путь `<корень>/<бинарник>/<тест>/<тестер>/<шаг>/`; одна
@@ -60,9 +60,11 @@
 
 **Сделано (часть 1).** `Seam` с `reads`, `FrameCapture`, `CaptureHeader` (размер, масштаб,
 номер кадра), `Divergences`, `NotComparable`, `Frame::capture` с записями `Build`
-(`flui_view::testing::record::build`), `Configuration`, `Layout`, `Paint`
-(`flui_rendering::testing::record`) и `Scene`; текст записи пишет один писатель,
-`flui_foundation::testing::record`. Держат: `captures_of_two_mounts_of_one_view_are_equal`,
+(`flui_view::testing::seam::build`), `Configuration`, `Layout`, `Paint`
+(`flui_rendering::testing::seam`) и `Scene`. Текст записи пишет один писатель,
+`flui_foundation::testing::seam::Record`, поверх общего снимка дерева
+(`flui_foundation::inspect::snapshot`): паника описания одного узла остаётся в его строке,
+общий объект печатается номером. Держат: `captures_of_two_mounts_of_one_view_are_equal`,
 `a_frame_reached_by_patches_and_the_frame_painted_whole_capture_alike`,
 `a_planted_change_moves_its_seam_and_its_readers` (строки `Build`, `Configuration`, `Layout`,
 `Paint` и каждое ребро `reads` между швами, которые слепок держит),
@@ -72,12 +74,28 @@
 обобщённом `Connection` держит существующий `frame_on_a_connection`: `capture` есть только у
 `Frame`.
 
+**X1, первая половина (2026-11-30).** Слепок окна с колонкой из 2 500 `SizedBox` с
+`ColoredBox` (5 004 render-объекта, пять швов, 4,6 МБ текста) занимает 65–80 мс в контейнере
+треда: временный тест в `frame_capture.rs`, `Instant` вокруг `t.frame().capture()`, три
+слепка подряд. Это выше порога 5 мс, значит по правилу строки X1 в `design.md` слепок
+каждого шага включается по фильтру тестов; ADR-0406 §2 переписывается под это в задаче,
+которая строит `flui test --capture` (LV10).
+
 **Осталось (часть 2).** Шов `Semantics` (нужен вызов агента через соединение); поля
 заголовка: платформенная конвенция, устоялся ли кадр, шаг журнала; `write` и `try_read`;
 путь; писатель тестера и хук соединения; `FLUI_TEST_CAPTURE` и `FLUI_TEST_CAPTURE_EVERY`;
 вторая половина X1 (набор `flui-cupertino` со слепком каждого шага); строка `Scene` таблицы
 подложенных изменений (нужен приёмник, который подкладывает сцену: приходит с LV5).
 Проверки части 2: `a_capture_survives_its_text` и все тесты записи на диск из списка выше.
+
+**Осталось в модели описания (до LV2, отдельный PR).** Запись `Configuration` печатает все
+собственные поля render-объекта, а часть из них пишет раскладка (`attached_child_count` и
+`pending_correction` у списка-сливера, `laid_out_children` у группы по главной оси): такое
+изменение раскладки читается как расхождение `Configuration`. Модель `Inspect` должна
+отличать поле, которое пишет раскладка, от поля, которое задаёт элемент, и проверка по
+`render_object_harness` должна держать это для каждого объекта. Там же `LayerLink`
+описывается как общий объект (`Value::Shared`), и список имён полей `LINKS` в
+`flui_rendering::testing::seam` уходит.
 
 ### LV2. `recompute`
 

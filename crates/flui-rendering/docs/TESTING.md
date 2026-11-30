@@ -160,7 +160,7 @@ assert_eq!(
 | `assert_has_committed_size(node)` | `size` fact present |
 | `assert_has_committed_geometry(node)` | Sliver `geometry` fact present |
 
-### Seam records ([`record`](../src/testing/record.rs))
+### Seam records ([`seam`](../src/testing/seam.rs))
 
 The text of what a pipeline holds once a frame has run, for comparing two frames (ADR-0406
 §1). A render object is a line, named by its place in the walk; no record holds a
@@ -171,7 +171,7 @@ The text of what a pipeline holds once a frame has run, for comparing two frames
 | `configuration(&owner)` | Each render object's kind and the fields it describes itself by |
 | `layout(&owner)` | Each render object's protocol, constraints, size or sliver geometry and offset (`LAYOUT_FACTS`) |
 | `paint(&owner)` | The frame's content and each published boundary's: effect layers, paint runs with their commands, child slots |
-| `write_command(&mut record, depth, command)` | One draw command as a line: an image by its size and a digest of its pixels, a paragraph with its spans |
+| `write_command(&mut record, depth, command)` | One draw command as a line: an image by its size and a digest of its pixels, a paragraph with its spans, a texture by the order the record met it in |
 
 ### `FrameReport`
 

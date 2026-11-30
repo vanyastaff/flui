@@ -5,8 +5,8 @@
 //! step hands its result to the next. A record is the text of that result, written by the kit
 //! of the layer that computes it, and it states what the frame is, never how it was reached:
 //! no id, no address, no dirty flag and no count of work. So two mounts of one view capture
-//! alike, and when two captures differ, [`FrameCapture::divergence`] names the first seam that
-//! does while everything it was computed from does not: the layer the difference was made in.
+//! alike, and when two captures differ, [`FrameCapture::divergence`] names each seam that does
+//! while everything it was computed from does not: a layer the difference was made in.
 //!
 //! A draw command prints as its `Debug`, which one build fixes, so two captures are compared
 //! when one build took both.
@@ -32,10 +32,10 @@
 use std::fmt;
 
 use flui_foundation::geometry::{DevicePixelRatio, Size, WindowMetrics};
-use flui_foundation::testing::record::Record;
+use flui_foundation::testing::seam::Record;
 use flui_layer::SceneVersion;
 use flui_platform::PlatformWindow as _;
-use flui_rendering::testing::record as render_record;
+use flui_rendering::testing::seam as render_seam;
 
 use super::{DrawList, Frame};
 use crate::scenario::{Headless, Target};
@@ -274,10 +274,10 @@ fn shown(scale: Option<DevicePixelRatio>) -> String {
 fn scene_record(version: &SceneVersion) -> String {
     let mut record = Record::new();
     record.line(0, format_args!("layers"));
-    record.tree(1, version, render_record::LAYER);
+    record.tree(1, version, render_seam::LAYER);
     record.line(0, format_args!("commands"));
     for command in &DrawList::of_scene(Some(version), |_| true) {
-        render_record::write_command(&mut record, 1, command.command());
+        render_seam::write_command(&mut record, 1, command.command());
     }
     record.finish()
 }
@@ -319,15 +319,15 @@ where
                 Seam::Build,
                 runtime
                     .widgets()
-                    .with_element_tree(flui_view::testing::record::build),
+                    .with_element_tree(flui_view::testing::seam::build),
             );
         }
         if let Some(pipeline) = self.pipeline() {
             let (configuration, layout, paint) = pipeline.with(|owner| {
                 (
-                    render_record::configuration(owner),
-                    render_record::layout(owner),
-                    render_record::paint(owner),
+                    render_seam::configuration(owner),
+                    render_seam::layout(owner),
+                    render_seam::paint(owner),
                 )
             });
             hold(Seam::Configuration, configuration);
