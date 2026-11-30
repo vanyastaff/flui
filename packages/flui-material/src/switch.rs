@@ -38,8 +38,8 @@ use flui_sdk::view::environment::VsyncScope;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::__private::node::Description;
 use flui_sdk::widgets::{
-    CustomPaint, Directionality, MotionBuilder, WidgetState, WidgetStateProperty, WidgetStates,
-    WidgetStatesController,
+    CustomPaint, Directionality, MotionBuilder, Semantics, WidgetState, WidgetStateProperty,
+    WidgetStates, WidgetStatesController,
 };
 
 use crate::color_scheme::ColorScheme;
@@ -175,6 +175,7 @@ pub struct Switch {
     on_changed: Option<SwitchChangeCallback>,
     active_thumb_color: Option<Color>,
     motion: MotionSpec,
+    semantic_label: Option<String>,
     identifier: Option<std::sync::Arc<str>>,
 }
 
@@ -204,6 +205,7 @@ impl Switch {
             on_changed: None,
             active_thumb_color: None,
             motion: MotionSpec::default(),
+            semantic_label: None,
             identifier: None,
         }
     }
@@ -224,6 +226,20 @@ impl Switch {
     #[must_use]
     pub fn active_thumb_color(mut self, color: Color) -> Self {
         self.active_thumb_color = Some(color);
+        self
+    }
+
+    /// Sets the accessible label announced by assistive technology, on the switch's own node.
+    ///
+    /// The switch forms its node on its well, so a `Semantics` label around it forms a node of
+    /// its own and leaves the switch unnamed, where Flutter 3.50.1's `Switch` (a
+    /// `Semantics(toggled: …)` that is no container) takes the label of a `Semantics` around
+    /// it; and a `MergeSemantics` that names it drops its [`identifier`](Self::identifier),
+    /// which names only the node the switch forms (ADR-0240). This label merges into the
+    /// switch's node as `Checkbox::semantic_label` does.
+    #[must_use]
+    pub fn semantic_label(mut self, label: impl Into<String>) -> Self {
+        self.semantic_label = Some(label.into());
         self
     }
 
@@ -392,12 +408,17 @@ impl ViewState<Switch> for SwitchState {
         let interactive = view.is_interactive();
         let next_value = !view.value;
         let on_changed = view.on_changed.clone();
+        let track = CustomPaint::new()
+            .size(Size::new(SWITCH_TAP_TARGET_WIDTH, SWITCH_TAP_TARGET_HEIGHT))
+            .painter(painter);
+        // The label merges into the well's node as a child `Text`'s would,
+        // so only a labelled switch pays for the element that carries it.
+        let child = match &view.semantic_label {
+            Some(label) => Semantics::new().label(label.as_str()).child(track).boxed(),
+            None => track.boxed(),
+        };
         let mut ink_well = InkWell::new()
-            .child(
-                CustomPaint::new()
-                    .size(Size::new(SWITCH_TAP_TARGET_WIDTH, SWITCH_TAP_TARGET_HEIGHT))
-                    .painter(painter),
-            )
+            .child(child)
             .shape(MaterialShape::Stadium)
             .overlay_color(overlay_color)
             .states_controller(self.states.clone())

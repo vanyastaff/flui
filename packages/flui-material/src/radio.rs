@@ -42,7 +42,7 @@ use flui_sdk::semantics::{SemanticsRole, Toggled};
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::__private::node::Description;
 use flui_sdk::widgets::{
-    CustomPaint, WidgetState, WidgetStateProperty, WidgetStates, WidgetStatesController,
+    CustomPaint, Semantics, WidgetState, WidgetStateProperty, WidgetStates, WidgetStatesController,
 };
 
 use crate::color_scheme::ColorScheme;
@@ -163,6 +163,7 @@ where
     group_value: Option<T>,
     on_changed: Option<RadioChangeCallback<T>>,
     active_color: Option<Color>,
+    semantic_label: Option<String>,
     identifier: Option<std::sync::Arc<str>>,
 }
 
@@ -187,6 +188,7 @@ impl<T: PartialEq + Clone + 'static> Radio<T> {
             group_value,
             on_changed: None,
             active_color: None,
+            semantic_label: None,
             identifier: None,
         }
     }
@@ -210,6 +212,20 @@ impl<T: PartialEq + Clone + 'static> Radio<T> {
     #[must_use]
     pub fn active_color(mut self, color: Color) -> Self {
         self.active_color = Some(color);
+        self
+    }
+
+    /// Sets the accessible label announced by assistive technology, on the radio's own node.
+    ///
+    /// The radio forms its node on its well, so a `Semantics` label around it forms a node of
+    /// its own and leaves the radio unnamed, where Flutter 3.50.1's `Radio` (a `Semantics`
+    /// that is no container) takes the label of a `Semantics` around it; and a
+    /// `MergeSemantics` that names it drops its [`identifier`](Self::identifier), which names
+    /// only the node the radio forms (ADR-0240). This label merges into the radio's node as
+    /// `Checkbox::semantic_label` does.
+    #[must_use]
+    pub fn semantic_label(mut self, label: impl Into<String>) -> Self {
+        self.semantic_label = Some(label.into());
         self
     }
 
@@ -330,12 +346,17 @@ impl<T: PartialEq + Clone + 'static> ViewState<Radio<T>> for RadioState {
         let interactive = view.is_interactive();
         let next_value = view.value.clone();
         let on_changed = view.on_changed.clone();
+        let dot = CustomPaint::new()
+            .size(Size::new(RADIO_TAP_TARGET_SIZE, RADIO_TAP_TARGET_SIZE))
+            .painter(painter);
+        // The label merges into the well's node as a child `Text`'s would,
+        // so only a labelled radio pays for the element that carries it.
+        let child = match &view.semantic_label {
+            Some(label) => Semantics::new().label(label.as_str()).child(dot).boxed(),
+            None => dot.boxed(),
+        };
         let mut ink_well = InkWell::new()
-            .child(
-                CustomPaint::new()
-                    .size(Size::new(RADIO_TAP_TARGET_SIZE, RADIO_TAP_TARGET_SIZE))
-                    .painter(painter),
-            )
+            .child(child)
             .shape(MaterialShape::Stadium)
             .overlay_color(overlay_color)
             .states_controller(self.states.clone())
