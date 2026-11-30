@@ -81,7 +81,8 @@ impl<C> Wrap<C> {
         }
     }
 
-    /// How content that overflows this wrap is clipped when it paints.
+    /// How content that overflows this wrap is clipped. Semantics and the
+    /// input regions are cut where paint is.
     ///
     /// `Clip::None` by default, matching the reference: a wrap is a layout
     /// rather than a viewport, and most never overflow, so it does not pay
