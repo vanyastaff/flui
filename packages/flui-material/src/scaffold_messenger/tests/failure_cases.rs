@@ -315,12 +315,64 @@ fn a_display_timer_counts_for_one_entry() {
     t.finish();
 }
 
+/// An exit that settles outside any queue operation, as a tick settles it,
+/// pops its entry with the display timer still installed: the pop cancels
+/// that timer's task and empties the slot, so no task outlives the entry it
+/// counted for.
+fn the_pop_of_an_entry_cancels_its_display_timer() {
+    let (mut t, handle) = mounted_handle();
+    let driver = handle
+        .shared
+        .clock
+        .as_ref()
+        .expect("a mounted messenger has its UI runtime's driver")
+        .driver
+        .clone();
+    let tasks_before = driver.pending_task_count();
+    handle.show_snack_bar(snack_bar("only").duration(Duration::from_millis(800)));
+    handle
+        .shared
+        .entry_controller
+        .set_value(1.0)
+        .expect("no build is running");
+    assert_eq!(
+        driver.pending_task_count(),
+        tasks_before + 1,
+        "the settled entrance starts the entry's timer"
+    );
+
+    handle
+        .shared
+        .entry_controller
+        .set_value(0.0)
+        .expect("no build is running");
+    assert!(
+        handle.shared.queue.borrow().is_empty(),
+        "the settled exit pops the entry"
+    );
+    assert!(
+        handle.shared.display.borrow().is_none(),
+        "the pop empties the display timer's slot"
+    );
+    assert_eq!(
+        driver.pending_task_count(),
+        tasks_before,
+        "the pop cancels the popped entry's timer task"
+    );
+    t.settle();
+    t.finish();
+}
+
 pub(super) fn run() {
     let mut failures = Vec::new();
     for (name, row) in [
         (
             "a display timer counts for one entry",
             a_display_timer_counts_for_one_entry as fn(),
+        ),
+        (
+            "the pop of an entry cancels its display timer",
+            the_pop_of_an_entry_cancels_its_display_timer,
         ),
         ("completion alone", completion_alone as fn()),
         ("forward wake alone", forward_alone),
