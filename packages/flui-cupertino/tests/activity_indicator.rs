@@ -9,7 +9,6 @@ use flui_cupertino::CupertinoActivityIndicator;
 use flui_objects::RenderCustomPaint;
 use flui_painting::DrawCommandBuf;
 use flui_protocol::client::Connection as _;
-use flui_protocol::wait::UnsettledReason;
 use flui_sdk::geometry::Size;
 use flui_sdk::painting::DrawOp;
 use flui_sdk::view::{GlobalKey, ViewExt as _};
@@ -17,7 +16,9 @@ use flui_sdk::widgets::{Row, SizedBox, TickerMode};
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::{TestWindow, Tester, find};
 
-use crate::common::{KeyedSubtree, KeyedSubtreeState, two_empty_registries, two_registries};
+use crate::common::{
+    KeyedSubtree, KeyedSubtreeState, ticking, two_empty_registries, two_registries,
+};
 
 const ALPHAS: [u8; 8] = [47, 47, 47, 47, 72, 97, 122, 147];
 
@@ -41,15 +42,6 @@ fn alphas<'a>(commands: impl IntoIterator<Item = &'a DrawCommandBuf>) -> Vec<u8>
 /// The alpha of every tick the window presented last, in paint order.
 fn tick_alphas(t: &mut Tester) -> Vec<u8> {
     alphas(&t.frame().draw_list())
-}
-
-/// Whether a running ticker keeps the window busy at this instant: the read of a frame
-/// registry that holds a running controller, through the causes the window names.
-fn ticking(t: &mut Tester) -> bool {
-    t.freeze_at(Duration::ZERO)
-        .running()
-        .iter()
-        .any(|cause| cause.reason == UnsettledReason::Ticker)
 }
 
 /// The tick alphas follow Flutter's formula from the cycle's first tick, one step every eighth
@@ -341,18 +333,9 @@ pub fn radius_and_color_size_and_tint_the_ticks() {
 /// rebuild that turns it on starts the cycle, and one that turns it off again
 /// stops it with no continuation frame.
 pub fn animating_starts_and_stops_a_mounted_indicator() {
-    use flui_protocol::wait::UnsettledReason;
-
     let indicator = |animating: bool| {
         Constrain::loose(Size::new(100.0, 100.0))
             .child(CupertinoActivityIndicator::new().animating(animating))
-    };
-    // Whether a running ticker keeps the window busy at this instant.
-    let ticking = |t: &mut Tester| {
-        t.freeze_at(Duration::ZERO)
-            .running()
-            .iter()
-            .any(|cause| cause.reason == UnsettledReason::Ticker)
     };
     let mut t = Tester::mount_in(indicator(false), TestWindow::default());
     assert_eq!(

@@ -4,6 +4,7 @@
 //! the opacity layer it composites, and the fill's resolved alpha.
 
 use crate::common;
+use crate::common::ticking;
 
 use flui_cupertino::CupertinoButton;
 use flui_objects::RenderAnimatedOpacity;
@@ -164,14 +165,6 @@ fn opacity_layers(t: &mut Tester) -> usize {
         .kinds()
         .filter(|kind| *kind == "Opacity")
         .count()
-}
-
-/// Whether a running ticker keeps the window busy at this instant: a fade under way.
-fn ticking(t: &mut Tester) -> bool {
-    t.freeze_at(std::time::Duration::ZERO)
-        .running()
-        .iter()
-        .any(|cause| cause.reason == flui_protocol::wait::UnsettledReason::Ticker)
 }
 
 /// The child label merges into one button node, with the same enabled state

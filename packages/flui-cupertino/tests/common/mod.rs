@@ -1,9 +1,19 @@
 //! The crate's test support: the headless widget harness of [`flui_testing::widgets`],
 //! re-exported for what the tests still take from it, a runner of table-driven cases, a read of
-//! a node's children in a semantics tree, and [`KeyedSubtree`] with the two ticker modes a test
-//! moves a subtree between, each with its own frame registry.
+//! a node's children in a semantics tree, whether a ticker runs, and [`KeyedSubtree`] with the
+//! two ticker modes a test moves a subtree between, each with its own frame registry.
 
 pub use flui_testing::widgets::*;
+
+/// Whether a running ticker keeps the window busy at this instant, through the causes the window
+/// names. A controller that is registered but stopped names no cause: what an application sees
+/// of a frame registry is the frames it asks for.
+pub fn ticking(t: &mut flui_testing::scenario::Tester) -> bool {
+    t.freeze_at(std::time::Duration::ZERO)
+        .running()
+        .iter()
+        .any(|cause| cause.reason == flui_protocol::wait::UnsettledReason::Ticker)
+}
 
 /// Runs every `(name, scenario)` row of a table-driven test. Every row runs,
 /// and the failure report names each row that failed.
