@@ -755,8 +755,11 @@
   идентификатор остаётся на общем с меткой узле (ADR-0407 §3). Аудит конца отказал безымянной
   кнопке удаления чипа — дефект виджета со своей строкой `### Fixed`: кнопка своя у чипа,
   `Semantics` приложения её не называет, а Flutter 3.50.1 называет её
-  `deleteButtonTooltipMessage` (запасное имя `MaterialLocalizations.deleteButtonTooltip` ждёт
-  локализации) — добавлен `delete_button_label` у `Chip` и `FilterChip`. Ослабленные
+  `MaterialLocalizations.deleteButtonTooltip`. Теперь её имя — локализованный текст
+  `WidgetsLocalizations::delete_button_tooltip` (новый обязательный метод, «Delete» у
+  `DefaultWidgetsLocalizations`), прочитанный там, где строится иконка удаления, так что вид
+  чипа ничего не хранит; `a_chip_names_its_delete_button_from_the_localizations` находит её
+  как «Delete» и под немецким делегатом как «Löschen». Ослабленные
   утверждения, каждое записано в документе теста: строки таблицы
   `toggles_and_chips_are_one_node_with_their_state` названы меткой `Semantics` вокруг
   переключателя (чип — своим текстом), клик находит узел по этой метке, а то, что голый
@@ -774,18 +777,21 @@
   ADR-0400 в `tests/main.rs` 22 → 18. `cargo test --locked -p flui-material --tests` (heli и
   nextest на машине нет): lib 8, `material_it` 23, `perf` 12 — все зелёные; clippy
   `--all-targets -D warnings` и `cargo fmt --all --check` чистые. E2:
-  `FLUI_PERF_BASELINE=check cargo test --locked -p flui-material --test perf` красный на двух
-  строках, файлы базовых линий не тронуты: `chip_over_text.bytes` 21 540 → 21 564 и
-  `filter_chip_over_text.bytes` 25 287 → 25 311 — поле `delete_button_label: Option<String>`
-  у `Chip` и `FilterChip` (24 байта на вид); решение за владельцем. Перф-сценарии фасада
-  (`--features flui/material,flui/cupertino,flui/native,flui/serde --test perf`) зелёные. E1
+  `FLUI_PERF_BASELINE=check cargo test --locked -p flui-material --test perf` зелёный, и
+  перф-сценарии фасада (`--features flui/material,flui/cupertino,flui/native,flui/serde --test
+  perf`) зелёные; файлы базовых линий не тронуты: имя кнопки удаления читается из локализаций
+  при сборке, и вид чипа не вырос. E1
   измерен на голове до перехода на ADR-0407 (`b22d063fe` против базы `25d85ca7a`), бинарник
   `material_it` по 7 раз попеременно, медиана: при потоках по умолчанию 379 → 359 мс (0,95×),
   при `--test-threads=1` 1 017 → 1 121 мс (1,10×); только функции области (30, одноразовый
   `run_cases`, `--test-threads=1`) ≈ 2,1 → 3,5 мс на функцию (1,65×). Порог 1,25× по бинарнику
   не достигнут. Намеренные поломки на текущей голове, каждая откачена: `next_value` чекбокса
   false→true заменён на false — `tristate_cycle_survives_a_rebuild_between_each_tap`; метка
-  удаления чипа, не переданная иконке, — четыре теста `chip`; `Switch` контейнером, так что
+  удаления чипа, не переданная иконке, — пять тестов `chip`, а чип, только смонтированный и
+  законченный, — находкой аудита `Unnamed` на кнопке удаления («this button has no accessible
+  name»); локализации, прочитанные мимо окружающего `Localizations` (всегда английское
+  «Delete»), — строка «German» теста
+  `a_chip_names_its_delete_button_from_the_localizations`; `Switch` контейнером, так что
   метка `Semantics` вокруг него — отдельный узел, — пять тестов `switch`, таблица `checkbox` и
   `named_by_semantics` через конец теста; `IconButton` без `SymbolEffect::replace` —
   `a_toggle_cross_fades_to_its_selected_icon` («one icon at rest»); замена, не рисующая
