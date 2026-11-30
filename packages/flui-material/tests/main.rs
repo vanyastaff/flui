@@ -126,17 +126,9 @@ mod ink_ripple;
 #[path = "ink_well.rs"]
 mod ink_well;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "input_decorator.rs"]
 mod input_decorator;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "list_tile.rs"]
 mod list_tile;
 
