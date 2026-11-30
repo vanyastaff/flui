@@ -333,6 +333,7 @@ fn element_lifecycle_and_dependency_matrix() {
             ("build_owner_tests::clean_binding_frames_report_no_builds", build_owner_tests::clean_binding_frames_report_no_builds as fn()),
             ("build_owner_tests::dropping_an_owner_with_an_observer_detaches_it_once", build_owner_tests::dropping_an_owner_with_an_observer_detaches_it_once as fn()),
             ("recorder::a_recorder_records_each_lifecycle_call_and_runs_its_hooks", recorder::a_recorder_records_each_lifecycle_call_and_runs_its_hooks as fn()),
+            ("recorder::an_updated_recorder_records_into_the_new_recording_with_the_new_hooks", recorder::an_updated_recorder_records_into_the_new_recording_with_the_new_hooks),
         ],
     );
 }

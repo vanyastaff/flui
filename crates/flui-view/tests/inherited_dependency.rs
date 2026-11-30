@@ -257,12 +257,21 @@ pub(crate) fn missing_inherited_reads_refresh_lifecycle_and_survive_build_recove
         let (tree, owner) = create_tree_and_owner();
         let recording = Recording::new();
         let fail_build = Rc::new(std::cell::Cell::new(false));
+        // Whether each read found a provider, kept for the test thread: a
+        // panic inside a hook is recovered by the build, not raised here.
+        let found_in_build: Rc<RefCell<Vec<bool>>> = Rc::default();
+        let found_in_refresh: Rc<RefCell<Vec<bool>>> = Rc::default();
         let reader = Recorder::new(LeafView, &recording)
-            .on_dependencies_changed(|ctx| {
-                assert!(ctx.depend_on::<ThemeProvider, _>(|_| ()).is_none());
+            .on_dependencies_changed({
+                let found_in_refresh = Rc::clone(&found_in_refresh);
+                move |ctx| {
+                    let found = ctx.depend_on::<ThemeProvider, _>(|_| ()).is_some();
+                    found_in_refresh.borrow_mut().push(found);
+                }
             })
             .on_build({
                 let fail_build = Rc::clone(&fail_build);
+                let found_in_build = Rc::clone(&found_in_build);
                 move |ctx| {
                     assert!(
                         !fail_build.replace(false),
@@ -273,7 +282,7 @@ pub(crate) fn missing_inherited_reads_refresh_lifecycle_and_survive_build_recove
                     } else {
                         ctx.get::<ThemeProvider, _>(|_| ())
                     };
-                    assert!(found.is_none());
+                    found_in_build.borrow_mut().push(found.is_some());
                 }
             });
         let root = tree.borrow_mut().mount_root(
@@ -308,6 +317,18 @@ pub(crate) fn missing_inherited_reads_refresh_lifecycle_and_survive_build_recove
         }
         tree.borrow_mut()
             .remove(root, &mut owner.borrow_mut().element_owner_mut());
+        // The authored failure is recorded as a build and fails before its read.
+        assert_eq!(
+            *found_in_build.borrow(),
+            vec![false; recording.count(Record::Built) - usize::from(failed_rebuild)],
+            "every build read reaches the read and finds no provider: {recording:?}"
+        );
+        assert_eq!(
+            *found_in_refresh.borrow(),
+            vec![false; recording.count(Record::DependenciesChanged)],
+            "every refresh read finds no provider"
+        );
+        assert!(owner.borrow_mut().take_recovered_panics().is_empty());
     }
 }
 

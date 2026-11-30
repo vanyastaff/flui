@@ -95,6 +95,7 @@ pub(crate) fn a_recorder_records_each_lifecycle_call_and_runs_its_hooks() {
     let inner = Recording::new();
     let created = Rc::new(Cell::new(0_usize));
     let built_at = Rc::new(Cell::new(None));
+    let found_absent = Rc::new(Cell::new(None));
     let refreshed = Rc::new(Cell::new(0_usize));
     let recorder = Recorder::new(Recorder::new(LeafView, &inner), &outer)
         .on_create_state({
@@ -106,9 +107,10 @@ pub(crate) fn a_recorder_records_each_lifecycle_call_and_runs_its_hooks() {
         })
         .on_build({
             let built_at = Rc::clone(&built_at);
+            let found_absent = Rc::clone(&found_absent);
             move |ctx| {
                 built_at.set(Some(ctx.element_id()));
-                assert!(ctx.depend_on::<Absent, _>(|_| ()).is_none());
+                found_absent.set(Some(ctx.depend_on::<Absent, _>(|_| ()).is_some()));
             }
         })
         .on_dependencies_changed({
@@ -127,6 +129,11 @@ pub(crate) fn a_recorder_records_each_lifecycle_call_and_runs_its_hooks() {
         built_at.get(),
         Some(root),
         "the build hook sees the recorder's element"
+    );
+    assert_eq!(
+        found_absent.get(),
+        Some(false),
+        "the build read finds no provider nobody mounted"
     );
 
     // The parent hands it a new configuration that shares the child.
@@ -162,4 +169,63 @@ pub(crate) fn a_recorder_records_each_lifecycle_call_and_runs_its_hooks() {
     assert_eq!(outer.count(Record::Disposed), 1);
     assert_eq!(outer.count(Record::StateCreated), 1);
     assert_eq!(created.get(), 1);
+    assert!(owner.borrow_mut().take_recovered_panics().is_empty());
+}
+
+/// A new recorder handed to the element replaces the old one's recording and
+/// hooks: the update and every later call land in the new recording, and the
+/// new `did_change_dependencies` hook runs in place of the old.
+pub(crate) fn an_updated_recorder_records_into_the_new_recording_with_the_new_hooks() {
+    let tree = Rc::new(RefCell::new(ElementTree::new()));
+    let owner = Rc::new(RefCell::new(BuildOwner::new()));
+    let first = Recording::new();
+    let other = Recording::new();
+    let first_refreshed = Rc::new(Cell::new(0_usize));
+    let other_refreshed = Rc::new(Cell::new(0_usize));
+    // Each recorder's build depends on an absent provider, so a reactivation
+    // refreshes its dependencies.
+    let reader = |recording: &Recording, refreshed: &Rc<Cell<usize>>| {
+        let refreshed = Rc::clone(refreshed);
+        Recorder::new(LeafView, recording)
+            .on_build(|ctx| {
+                let _ = ctx.depend_on::<Absent, _>(|_| ());
+            })
+            .on_dependencies_changed(move |_ctx| refreshed.set(refreshed.get() + 1))
+    };
+    let root = tree.borrow_mut().mount_root(
+        &reader(&first, &first_refreshed).boxed(),
+        &mut owner.borrow_mut().element_owner_mut(),
+    );
+    build(&tree, &owner, root, RebuildReason::InitialMount);
+
+    tree.borrow_mut().update(
+        root,
+        &reader(&other, &other_refreshed),
+        &mut owner.borrow_mut().element_owner_mut(),
+    );
+    build(&tree, &owner, root, RebuildReason::ParentUpdate);
+    tree.borrow_mut()
+        .deactivate(root, &mut owner.borrow_mut().element_owner_mut());
+    tree.borrow_mut()
+        .activate(root, &mut owner.borrow_mut().element_owner_mut());
+    owner.borrow_mut().build_scope(&mut tree.borrow_mut());
+    tree.borrow_mut()
+        .remove(root, &mut owner.borrow_mut().element_owner_mut());
+
+    assert_eq!(first.records(), [Record::StateCreated, Record::Built]);
+    assert_eq!(
+        other.records(),
+        [
+            Record::ViewUpdated,
+            Record::Built,
+            Record::Deactivated,
+            Record::Activated,
+            Record::DependenciesChanged,
+            Record::Built,
+            Record::Disposed,
+        ]
+    );
+    assert_eq!(first_refreshed.get(), 0, "the replaced hook never runs");
+    assert_eq!(other_refreshed.get(), 1, "the new hook runs");
+    assert!(owner.borrow_mut().take_recovered_panics().is_empty());
 }
