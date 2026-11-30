@@ -270,10 +270,12 @@ rounding, so moving it would change where its child is hit. W4, W5 and W11 add f
   macOS adapters raise a live-region event for a named live node that is added, and a barrier
   that removes nodes cannot prevent it (R9's record, #166258).
 - **`SliverVisibility`** *(proposed, `scroll/sliver_visibility.rs`)* composes `SliverOffstage`,
-  `SliverOpacity` (whose render object has `always_include_semantics`), `SliverIgnorePointer`
-  and a replacement sliver, with the builder methods `Visibility` has (`maintain_state`,
-  `maintain_animation`, `maintain_size`, `maintain_semantics`, `maintain_interactivity`).
-  Flutter has a private render object for it; FLUI has every part as a sliver proxy already.
+  `SliverOpacity` (whose render object has `always_include_semantics`), `SliverIgnorePointer`,
+  `TickerMode`, the sliver form of `ExcludeFocus` and a replacement sliver, with the builder
+  methods `Visibility` has (`maintain_state`, `maintain_animation`, `maintain_size`,
+  `maintain_semantics`, `maintain_focusability`, `maintain_interactivity`). A hidden retained
+  sliver gives up focus as a hidden `Visibility` child does. Flutter has a private render
+  object for it; FLUI has every part as a sliver proxy already.
 - **`RenderOverflowBar`** *(proposed, `layout/overflow_bar.rs`)*, `Arity = Variable`,
   `ParentData = BoxParentData` (what `RenderWrap` uses). Children are laid out unconstrained in
   width; if their widths plus spacing fit the maximum width they form a row aligned by the
