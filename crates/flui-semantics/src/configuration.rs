@@ -1813,6 +1813,33 @@ impl SemanticsConfiguration {
         self.absorb_with(other, None);
     }
 
+    /// Absorbs `enclosing`, an annotation whose only content is the control
+    /// this configuration forms, so that a `Semantics` around a button names
+    /// the button's node instead of forming one above it (ADR-0407 §1).
+    ///
+    /// The rules are [`absorb`](Self::absorb)'s with `enclosing` read first,
+    /// as it reads above the control: its label and hint come before this
+    /// node's own, and its identifier wins. The caller has asked
+    /// whether `enclosing` [`can_absorb`](Self::can_absorb) this one first.
+    pub fn absorb_enclosing(&mut self, enclosing: &SemanticsConfiguration) {
+        let label = self.attributes.label.take();
+        let hint = self.attributes.hint.take();
+        let identifier = self.attributes.identifier.take();
+        self.attributes.identifier.clone_from(&enclosing.attributes.identifier);
+        self.absorb(enclosing);
+        let append = |target: &mut Option<SmolStr>, own: Option<SmolStr>| {
+            *target = match (target.take(), own) {
+                (Some(outer), Some(own)) => Some(join_strings(&outer, &own)),
+                (outer, own) => outer.or(own),
+            };
+        };
+        append(&mut self.attributes.label, label);
+        append(&mut self.attributes.hint, hint);
+        if self.attributes.identifier.is_none() {
+            self.attributes.identifier = identifier;
+        }
+    }
+
     /// Starts a forced merge (`MergeSemantics`) of `parts` into this
     /// configuration, the receiver: `parts` are every configuration the
     /// merge will absorb, in fold order (ADR-0392 §2).

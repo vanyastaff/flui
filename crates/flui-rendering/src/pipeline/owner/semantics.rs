@@ -896,6 +896,28 @@ fn build_semantics_fragments_impl<'f>(
         });
     }
 
+    if let Some(mut control) = sole_control_it_names(
+        &config,
+        &decisions,
+        clipped.hidden,
+        &mut child_fragments,
+    ) {
+        // The annotation was the item's root: the position stamped on it is
+        // the control's now.
+        apply_lazy_child_semantic_index(
+            node,
+            tree.parent(id),
+            &mut control.config,
+            &control.children,
+        );
+        let mut nodes = Vec::with_capacity_in(1, arena);
+        nodes.push(SemanticsFragment::Formed(control));
+        return Some(SemanticsFragments {
+            nodes,
+            blocks_previous_siblings,
+        });
+    }
+
     let (children, absorbed_inside) = merge_child_fragments(
         &mut config,
         &rect,
@@ -932,6 +954,43 @@ fn build_semantics_fragments_impl<'f>(
         nodes,
         blocks_previous_siblings,
     })
+}
+
+/// The control node an annotation names when the control is all it holds: a
+/// `Semantics` around a button, a chip or a FAB names the control's own node
+/// instead of forming one above it, as one around a switch does by joining it
+/// (ADR-0407 §1). Flutter forms the node above, so a screen reader stops
+/// twice, once on a name with no action and once on the nameless button.
+///
+/// The annotation is none of a boundary, a merge or a part of one, its only
+/// child fragment is a formed node whose role its content names, and the two
+/// can share a node (`can_absorb`). Anything else is assembled as before.
+fn sole_control_it_names<'f>(
+    config: &SemanticsConfiguration,
+    decisions: &NodeAssemblyDecisions,
+    hidden_by_clip: bool,
+    fragments: &mut FrameVec<'f, SemanticsFragment<'f>>,
+) -> Option<BuiltSemanticsNode<'f>> {
+    let annotation = config.has_been_annotated()
+        && !config.is_semantics_boundary()
+        && !config.is_merge_boundary()
+        && !config.explicit_child_nodes()
+        && !decisions.children_merge_into_ancestor
+        && !hidden_by_clip;
+    if !annotation {
+        return None;
+    }
+    let [SemanticsFragment::Formed(control)] = fragments.as_mut_slice() else {
+        return None;
+    };
+    if !control.config.names_a_control(true, false) || !config.can_absorb(&control.config, true) {
+        return None;
+    }
+    control.config.absorb_enclosing(config);
+    match fragments.pop() {
+        Some(SemanticsFragment::Formed(control)) => Some(control),
+        _ => None,
+    }
 }
 
 /// Checks that the regions holding a text's runs (ADR-0214 §2 as amended)

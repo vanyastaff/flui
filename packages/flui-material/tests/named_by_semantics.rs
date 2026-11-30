@@ -1,7 +1,8 @@
-//! A `Semantics` label around a control names the control's own node, as in Flutter 3.50.1, where
-//! a toggle's or a list tile's `Semantics` is no container and joins the annotation above it
-//! (ADR-0407). A control whose Flutter counterpart is a container keeps a node of its own beneath
-//! the label. A control keeps the identifier its author gave it either way.
+//! A `Semantics` label around a control names the control's own node, whatever the control's
+//! form (ADR-0407). A toggle's or a list tile's semantics join the annotation above them, as in
+//! Flutter 3.50.1; a button's or a chip's node takes the annotation whose only content it is,
+//! where Flutter forms the label's node above the button's, with no action on it. A control
+//! keeps the identifier its author gave it either way.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -35,10 +36,10 @@ struct Joins {
     build: fn(Rc<Cell<u32>>) -> BoxedView,
 }
 
-/// Each row finds the node by the label alone: one node, of the control's role, with the
-/// identifier, whose tap reaches the control's handler. A disabled toggle joins too, as in
-/// Flutter, and the label's node reads as that disabled toggle.
-pub fn a_label_around_a_toggle_or_a_tile_names_the_controls_own_node() {
+/// Each row finds the node by the label alone: one node, of the control's role, its name read
+/// from the label first, with the identifier, whose tap reaches the control's handler. A disabled
+/// toggle joins too, as in Flutter, and the label's node reads as that disabled toggle.
+pub fn a_label_around_a_control_names_the_controls_own_node() {
     let rows = [
         Joins {
             control: "Switch",
@@ -92,6 +93,40 @@ pub fn a_label_around_a_toggle_or_a_tile_names_the_controls_own_node() {
                     .boxed()
             },
         },
+        // Containers in Flutter 3.50.1 (`material/button_style_button.dart:591`,
+        // `material/button.dart:433`, `material/chip.dart:1503`), where the label would be a node
+        // above the control. Here it names the control's node, before the name its child gives.
+        Joins {
+            control: "ElevatedButton",
+            role: Role::Button,
+            enabled: true,
+            build: |taps| {
+                ElevatedButton::new(Text::new("Send"))
+                    .on_pressed(move |_ctx| taps.set(taps.get() + 1))
+                    .boxed()
+            },
+        },
+        Joins {
+            control: "FloatingActionButton",
+            role: Role::Button,
+            enabled: true,
+            build: |taps| {
+                FloatingActionButton::new()
+                    .child(Text::new("Add"))
+                    .on_pressed(move |_ctx| taps.set(taps.get() + 1))
+                    .boxed()
+            },
+        },
+        Joins {
+            control: "FilterChip",
+            role: Role::Button,
+            enabled: true,
+            build: |taps| {
+                FilterChip::new(Text::new("Spicy"))
+                    .on_selected(move |_ctx, _| taps.set(taps.get() + 1))
+                    .boxed()
+            },
+        },
     ];
 
     for row in rows {
@@ -106,6 +141,12 @@ pub fn a_label_around_a_toggle_or_a_tile_names_the_controls_own_node() {
             named.role, row.role,
             "{}: the label names the control",
             row.control
+        );
+        assert!(
+            named.name.as_deref().is_some_and(|name| name.starts_with(LABEL)),
+            "{}: the label reads first, got {:?}",
+            row.control,
+            named.name
         );
         assert_eq!(
             named.disabled, !row.enabled,
@@ -174,66 +215,6 @@ pub fn a_toggle_keeps_its_identifier_whatever_names_the_node_above_it() {
             .contains("this switch has no accessible name"),
         "{report}"
     );
-}
-
-/// A control whose Flutter counterpart is a container, found by the name its child gives it.
-struct Stays {
-    control: &'static str,
-    name: &'static str,
-    build: fn() -> BoxedView,
-}
-
-/// `ButtonStyleButton` (`packages/flutter/lib/src/material/button_style_button.dart:591`),
-/// `RawMaterialButton` under the FAB (`material/button.dart:433`) and `RawChip`
-/// (`material/chip.dart:1503`) are containers in Flutter 3.50.1: a label around one is a node of
-/// its own, and the control keeps the name its child gives it.
-pub fn a_label_around_a_container_control_is_a_node_above_it() {
-    let rows = [
-        Stays {
-            control: "ElevatedButton",
-            name: "Send",
-            build: || {
-                ElevatedButton::new(Text::new("Send"))
-                    .on_pressed(|_ctx| {})
-                    .boxed()
-            },
-        },
-        Stays {
-            control: "FloatingActionButton",
-            name: "Add",
-            build: || {
-                FloatingActionButton::new()
-                    .child(Text::new("Add"))
-                    .on_pressed(|_ctx| {})
-                    .boxed()
-            },
-        },
-        Stays {
-            control: "FilterChip",
-            name: "Spicy",
-            build: || {
-                FilterChip::new(Text::new("Spicy"))
-                    .on_selected(|_ctx, _| {})
-                    .boxed()
-            },
-        },
-    ];
-
-    for row in rows {
-        let mut t = Tester::mount_in(
-            labelled(Semantics::new().label(LABEL), (row.build)()),
-            window(),
-        );
-        let control = t.read(&find::button(row.name));
-        let label = t.read(&find::text(LABEL));
-        assert_ne!(
-            label.id, control.id,
-            "{}: the label is a node above it",
-            row.control
-        );
-        assert_ne!(label.role, Role::Button, "{}", row.control);
-        t.finish();
-    }
 }
 
 /// A disabled toggle inside a tappable row does not join the row's node: folded, the node would

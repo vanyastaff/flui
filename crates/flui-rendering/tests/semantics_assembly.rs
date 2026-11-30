@@ -1325,3 +1325,82 @@ pub(crate) fn a_handler_that_panics_in_a_graft_leaves_containment_to_a_rebuild()
         "every child of the holder is contained now, so it clips them"
     );
 }
+
+/// A configuration with `label` and nothing else.
+fn labelled(label: &str) -> SemanticsConfiguration {
+    let mut config = SemanticsConfiguration::new();
+    config.set_label(label);
+    config
+}
+
+/// An annotation whose only content is a control's node names that node
+/// (ADR-0407 §1): the control's node takes the annotation's label before its
+/// own, and no node forms above it. An annotation over the control and other
+/// content still forms the node above both.
+pub(crate) fn an_annotation_around_a_control_alone_names_the_controls_node() {
+    let run = RenderTester::mount(
+        box_node(SemanticsContainer::default()).label("root").child(
+            box_node(SemanticsContainer::default().with_boundary())
+                .label("group")
+                .child(
+                    box_node(SemanticsContainer::default().with_configuration(labelled("Send")))
+                        .label("label")
+                        .child(
+                            box_node(SemanticsLeaf {
+                                configuration: Some(labelled("Go")),
+                                ..SemanticsLeaf::new(20.0).with_boundary().with_button()
+                            })
+                            .label("button"),
+                        ),
+                )
+                .child(
+                    box_node(SemanticsContainer::default().with_configuration(labelled("Row")))
+                        .label("row")
+                        .child(box_node(SemanticsLeaf {
+                            configuration: Some(labelled("Draft")),
+                            ..SemanticsLeaf::new(20.0)
+                        }))
+                        .child(
+                            box_node(SemanticsLeaf {
+                                configuration: Some(labelled("Open")),
+                                ..SemanticsLeaf::new(20.0).with_boundary().with_button()
+                            })
+                            .label("open"),
+                        ),
+                ),
+        ),
+    )
+    .with_constraints(constraints())
+    .with_semantics_enabled()
+    .run_frame();
+
+    let root = accessibility_id(run.id("root"));
+    let group = accessibility_id(run.id("group"));
+    let button = accessibility_id(run.id("button"));
+    let open = accessibility_id(run.id("open"));
+    assert_snapshot_preorder(&snapshot(&run), &[root, group, button, open]);
+
+    let owner = run
+        .owner()
+        .semantics_owner()
+        .expect("semantics must remain enabled");
+    let node_of = |id: AccessibilityNodeId| {
+        owner
+            .tree()
+            .iter()
+            .find(|(_, node)| node.accessibility_id() == Some(id))
+            .map(|(_, node)| node)
+            .expect("every expected accessibility identity resolves")
+    };
+    assert_eq!(
+        node_of(button).label(),
+        Some("Send Go"),
+        "the annotation's label reads first, on the control's node"
+    );
+    assert_eq!(
+        node_of(group).label(),
+        Some("Row Draft"),
+        "an annotation over more than the control is absorbed above it"
+    );
+    assert_eq!(node_of(open).label(), Some("Open"));
+}
