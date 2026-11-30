@@ -694,8 +694,13 @@
   `composited_layer_update_readback`) и рукописные обходчики `animation_pipeline` перешли на
   новые. Изменения `flui-layer` и `flui-rendering` — только фича `testing` и тесты.
   Доказательства: `rg 'struct Probe(State)?\b' --glob '*.rs'` — 26 → 20 (шесть строк
-  `flui-view`); удалённых имён в коде 0 (остались принятые ADR-0074, -0084, -0085 и -0400,
-  тела которых не переписываются). `cargo test --locked --tests` зелёный: `flui-view`
+  `flui-view`); удалённых имён в коде 0. Из ADR `ElementBuildContext` называют только
+  датированные записи «What a prototype showed (2026-09-26)» в ADR-0084 и ADR-0085: они
+  записывают, что прототип показал тогда, и не переписываются. ADR-0074 §5.2, ADR-0085 §2 и его
+  Verification не предписывали эту форму, а описывали код, поэтому переписаны на
+  `LiveBuildContext` со строкой `Revised:` (правило пары `Supersedes`/`Superseded-by` выше — для
+  ADR, который предписывает убираемую форму). ADR-0400 называет `StateCreations` и `ProbeRoot`
+  как формы, которые заменяет `Recorder`. `cargo test --locked --tests` зелёный: `flui-view`
   (`--features testing`: 39 + 1 + 107, с trybuild), `flui-layer` (44 + 25 + 41),
   `flui-rendering` (`rendering_it` 105 + 1 пропуск, `compile_fail`, `trace_allocation`,
   `transform_allocations`), `flui-objects` (10 + 37), в `flui-widgets` таблицы

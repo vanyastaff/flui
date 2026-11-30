@@ -10,6 +10,8 @@
 - **Revised:** 2026-11-03 — after a callback panic, and when another panic already has priority
   (§5.3), a capture bundle or retired value is destroyed under containment instead of leaked
   (ADR-0281 §2–§3).
+- **Revised:** 2026-11-30 — §5.2: the test-seam context `ElementBuildContext` is gone; a build
+  reads through `LiveBuildContext`, which knows the building `ElementId`.
 - **Related:** [ADR-0075](ADR-0075-derived-state-and-effects.md) (derived values and effects,
   `Computed<T>` and `Effect`, which this decision does not cover)
 - **Supersedes:** the signals clause of [FOUNDATIONS](https://github.com/vanyastaff/flui/blob/083b0f75da003030e908d107825e9f4db4e54437/docs/FOUNDATIONS.md) C1 (now §7's wording) and ADR-0008's

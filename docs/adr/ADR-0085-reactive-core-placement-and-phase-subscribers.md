@@ -9,6 +9,9 @@
   envelopes invoked at most once. Success destroys captures after framework finalization.
 - **Revised:** 2026-11-03 — after a callback panic the opaque bundle is destroyed under
   containment instead of retained (ADR-0281 §3).
+- **Revised:** 2026-11-30 — §2 and Verification: the test-seam context `ElementBuildContext`
+  is gone, so `make_build_ctx` mints the one sink and the §2 tests read through the
+  `LiveBuildContext` a mounted view builds with.
 - **Amends:** [ADR-0074](ADR-0074-realm-scoped-signals.md) — §5.1 ("`Reactive` … lives beside
   `BuildOwner`", "reachable as `ctx.reactive()`"), §5.2 (reads take `&dyn BuildContext`; now any
   `&S` where `S: ReadScope`), and the `signals` feature named in its Status line
@@ -141,8 +144,8 @@ Branch `spike/readscope`, commits `28ed25536` (variant A, reads take `&dyn ReadS
   - `PaintContext::with_read_scope` has no production caller.
   - The trybuild snapshot `tests/ui/build_context_is_sealed.stderr` lists every `ReadScope`
     implementor.
-  - The tests read inside the build of a mounted view, through the `LiveBuildContext`
-    production uses.
+  - The new tests go through `ElementBuildContext`, which production never constructs
+    (production uses `LiveBuildContext`).
 
 ## Decision
 
@@ -240,9 +243,8 @@ pub struct SignalSender<T: 'static>; // Send + Sync; attach() -> Signal<T>; slot
 - **Subscription is not a method of the graph.** `Reactive` implements `ReadGraph`, which is
   enough for `peek`, and never `ReaderSink`. Sinks are private types in `flui-view`. Today the
   one sink is `ElementReads` (a graph plus one `ElementId`), minted by `make_build_ctx` for the
-  element about to build; from §6 step 2 the
-  drivers of §3 mint them (`ElementDriver` for `LiveBuildContext` during `build`, `RenderDriver` for
-  layout and paint). A `ScopeRef` built outside `flui-view` can subscribe only through a sink
+  element about to build; from §6 step 2 the drivers of §3 mint them (`ElementDriver` for
+  `LiveBuildContext` during `build`, `RenderDriver` for layout and paint). A `ScopeRef` built outside `flui-view` can subscribe only through a sink
   its builder was given, so a forged scope reads and cannot subscribe anyone on a real graph.
 - **A handle of the wrong `T` is a typed error.** `try_with`/`try_get` return
   `SignalError::TypeMismatch`; `with`/`get` panic with a documented `# Panics` message, not a
