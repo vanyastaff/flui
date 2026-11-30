@@ -375,6 +375,10 @@ fn action_component_contracts() {
             chip::a_right_to_left_chip_puts_its_delete_icon_on_the_left,
         ),
         (
+            "chip::a chip names its delete button from the localizations",
+            chip::a_chip_names_its_delete_button_from_the_localizations,
+        ),
+        (
             "list_tile::a selectable tile is an option whether or not selected",
             list_tile::a_selectable_tile_is_an_option_whether_or_not_selected,
         ),
