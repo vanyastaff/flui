@@ -4,6 +4,8 @@
 - **Date:** 2026-10-17
 - **Amended:** 2026-10-21 — §4: an identifier is unique among its siblings, as AccessKit's
   `author_id` requires; a clash is reported, not repaired.
+- **Superseded-by:** [ADR-0407](ADR-0407-an-annotation-names-the-control-it-holds.md)
+  for an absorbed identifier (§1): it names the node that absorbs it, first wins.
 - **Related:** [ADR-0238](ADR-0238-flui-driver-protocol.md),
   [ADR-0203](ADR-0203-semantics-vocabulary.md),
   [ADR-0080](ADR-0080-agent-protocol-desktop-contract.md) (`automation_id`)
@@ -23,7 +25,9 @@ its driver), Compose's `testTag`, Android `resource-id`, iOS `accessibilityIdent
 1. `SemanticsConfiguration` gains an optional `identifier: Option<Arc<str>>`. It is set by the
    widget author (`Semantics::identifier(..)` and an `identifier` builder on interactive widgets
    that already build semantics). It is never announced to assistive-technology users, never merged
-   into a parent's label, and does not by itself make a node a semantics boundary.
+   into a parent's label, and does not by itself make a node a semantics boundary. An identifier
+   absorbed with its configuration into another node names that node when the node has no
+   identifier of its own, first wins, as Flutter's `absorb` does (ADR-0407).
 2. Translation exports it as AccessKit `author_id`, which the AccessKit adapters map to UIA
    `AutomationId`, macOS `AXIdentifier` and AT-SPI's accessible id. When Android, iOS and web
    adapters exist they map it to `viewIdResourceName`, `accessibilityIdentifier` and a
@@ -39,7 +43,9 @@ its driver), Compose's `testTag`, Android `resource-id`, iOS `accessibilityIdent
    the form that is found, a role on the node (as `Group`) or the identifier on the control.
 4. An identifier is unique among its siblings by contract, as AccessKit requires of `author_id`:
    an OS automation client matching it on two siblings finds only one. It need not be unique
-   anywhere else, so a row template can name its "delete" button in every row. A clash is the
+   anywhere else, so a row template can name its "delete" button in every row while the button is
+   a node of its own. A control that joins its row's node names the row (ADR-0407 §3), so a
+   template whose control joins names each row instead, or keeps the control apart. A clash is the
    author's defect and is reported, never repaired: translation publishes the identifiers as
    written, debug builds report the clash to the log naming the parent, and a wire read lists a
    `duplicate_identifier` diagnostic naming the parent and the siblings (schema `0.6`), so a test
@@ -63,7 +69,8 @@ its driver), Compose's `testTag`, Android `resource-id`, iOS `accessibilityIdent
 `cargo nextest run -p flui-semantics identifier`:
 
 - an identifier reaches the AccessKit node as `author_id`;
-- it is absent from the label and from a merged parent;
+- it is absent from the label, and a parent that absorbs it carries it unless the parent has its
+  own;
 - it does not create a boundary;
 - one on a node that publishes nothing else is reported beside a read
   (`an_identifier_on_a_node_that_publishes_nothing_else_is_reported`).

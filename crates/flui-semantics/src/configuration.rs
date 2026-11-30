@@ -907,16 +907,16 @@ impl SemanticsConfiguration {
     ///
     /// It is never announced, and it is not semantic payload: setting it
     /// marks nothing annotated and makes no boundary, so adding one never
-    /// changes the tree's shape or what a screen reader says. It names only
-    /// the node this configuration forms itself, as a boundary or as an
-    /// explicit child. A configuration that forms none (absorbed into an
-    /// ancestor, merged by `MergeSemantics`, or contributing nothing) publishes
-    /// no identifier: [`absorb`](Self::absorb) never carries one upward, so a
-    /// merged parent keeps its own. Name a node by setting the identifier where
-    /// its boundary is declared. A node with no role, label or text, or with
-    /// the `Generic` or `Presentation` role, is lifted into its parent by the
-    /// agent and the AccessKit adapters, its identifier with it, and a wire
-    /// read reports that identifier as unpublished.
+    /// changes the tree's shape or what a screen reader says. It names the
+    /// node this configuration forms or joins: [`absorb`](Self::absorb)
+    /// carries it into the node that takes this configuration, first wins, so
+    /// a control absorbed into the `Semantics` above it, or merged by
+    /// `MergeSemantics`, names that node unless the node names itself
+    /// (ADR-0407). A configuration that contributes nothing else is absorbed
+    /// by nobody, and its identifier names no node. A node with no role,
+    /// label or text, or with the `Generic` or `Presentation` role, is lifted
+    /// into its parent by the agent and the AccessKit adapters, its identifier
+    /// with it, and a wire read reports that identifier as unpublished.
     pub fn set_identifier(&mut self, identifier: impl Into<Arc<str>>) {
         self.attributes.identifier = Some(identifier.into());
     }
@@ -1606,7 +1606,8 @@ impl SemanticsConfiguration {
     /// one named button, not a nameless button with an image beneath it.
     #[must_use]
     pub fn can_absorb(&self, descendant: &SemanticsConfiguration, names_a_control: bool) -> bool {
-        self.shares_a_node_with(descendant, names_a_control && descendant.has_naming_role())
+        !self.keeps_apart(descendant)
+            && self.shares_a_node_with(descendant, names_a_control && descendant.has_naming_role())
     }
 
     /// Returns whether this configuration and `sibling`, both absorbed by
@@ -1620,7 +1621,47 @@ impl SemanticsConfiguration {
     #[must_use]
     pub fn can_join(&self, sibling: &SemanticsConfiguration, names_a_control: bool) -> bool {
         let folds = names_a_control && self.has_naming_role() && sibling.has_naming_role();
-        self.shares_a_node_with(sibling, folds)
+        !self.keeps_apart(sibling)
+            && !sibling.keeps_apart(self)
+            && self.shares_a_node_with(sibling, folds)
+    }
+
+    /// Whether `joining`, a configuration that would be folded into this one's
+    /// node (as a descendant or a sibling), must form a node of its own
+    /// instead (ADR-0407 §3). Read only for an annotated `joining`: one that
+    /// says nothing but its identifier contributes nothing and is never
+    /// folded. This configuration is read whether or not it is annotated,
+    /// since an identifier annotates nothing and a container that only names
+    /// itself still keeps a control named otherwise apart.
+    ///
+    /// - **Two identifiers.** A node publishes one, so a control named
+    ///   otherwise than the node keeps its own node and the id its author
+    ///   gave it.
+    /// - **A disabled control joining actions.** `joining` says it is disabled
+    ///   and this configuration offers a user action: folded, the node would
+    ///   read as disabled and refuse that action (`SemanticsOwner` refuses
+    ///   every action but focus, blur and reveal on a disabled node).
+    ///   A disabled configuration that absorbs one with actions is the
+    ///   author declaring the subtree disabled, and still absorbs it;
+    ///   [`can_join`](Self::can_join) reads both directions, as siblings.
+    fn keeps_apart(&self, joining: &SemanticsConfiguration) -> bool {
+        if !joining.has_been_annotated {
+            return false;
+        }
+        let names_another = matches!(
+            (self.identifier(), joining.identifier()),
+            (Some(mine), Some(theirs)) if mine != theirs
+        );
+        names_another || joining.disables_actions_of(self)
+    }
+
+    /// Whether this configuration says it is disabled while `other` offers a
+    /// user action, one that a disabled node refuses.
+    fn disables_actions_of(&self, other: &SemanticsConfiguration) -> bool {
+        const STAY_AVAILABLE: u64 = SemanticsAction::Focus.value()
+            | SemanticsAction::Blur.value()
+            | SemanticsAction::ScrollIntoView.value();
+        self.is_enabled() == Some(false) && other.actions_as_bits() & !STAY_AVAILABLE != 0
     }
 
     /// Returns whether this configuration, absorbed by the configuration
@@ -1633,6 +1674,7 @@ impl SemanticsConfiguration {
     /// not share, so a check box beside an icon does not keep the icon from
     /// naming the button around both. Every other row is compared: a sibling
     /// that repeats the node's action or state still forms its own node.
+    /// Identifiers are not compared: the two are in different nodes already.
     #[must_use]
     pub fn can_stay_beside(&self, node: &SemanticsConfiguration, names_a_control: bool) -> bool {
         self.shares_a_node_with(node, names_a_control && self.has_naming_role())
@@ -1667,7 +1709,8 @@ impl SemanticsConfiguration {
             label: _,
             value,
             hint: _,
-            // Never crosses into another node, so two never compete.
+            // Compared by `keeps_apart`, which `can_absorb` and
+            // `can_join` read and `can_stay_beside` does not.
             identifier: _,
             text_direction: _,
             text,
@@ -1757,7 +1800,10 @@ impl SemanticsConfiguration {
     /// - **Assistive-focus handlers** — the contributor's follow the receiver's.
     /// - **Anchors, relations** — union.
     /// - **Label / hint** — joined with a space.
-    /// - **Identifier** — never absorbed: the receiver keeps its own (ADR-0240).
+    /// - **Identifier** — first wins: the receiver keeps its own and takes the
+    ///   contributor's when it has none (ADR-0407 §3). Two different ones never
+    ///   reach one fold of an ordinary merge, since `can_absorb` and `can_join`
+    ///   refuse them; a forced merge keeps the first.
     /// - **Everything else** — first wins: the receiver keeps what it has.
     ///
     /// `blocks_user_actions` on the *parent* is unchanged by absorb —
@@ -1765,6 +1811,35 @@ impl SemanticsConfiguration {
     /// to the child's actions during the merge.
     pub fn absorb(&mut self, other: &SemanticsConfiguration) {
         self.absorb_with(other, None);
+    }
+
+    /// Absorbs `enclosing`, an annotation whose only content is the control
+    /// this configuration forms, so that a `Semantics` around a button names
+    /// the button's node instead of forming one above it (ADR-0407 §2).
+    ///
+    /// The rules are [`absorb`](Self::absorb)'s with `enclosing` read first,
+    /// as it reads above the control: its label and hint come before this
+    /// node's own, and its identifier wins. The caller has asked
+    /// whether `enclosing` [`can_absorb`](Self::can_absorb) this one first.
+    pub fn absorb_enclosing(&mut self, enclosing: &SemanticsConfiguration) {
+        let label = self.attributes.label.take();
+        let hint = self.attributes.hint.take();
+        let identifier = self.attributes.identifier.take();
+        self.attributes
+            .identifier
+            .clone_from(&enclosing.attributes.identifier);
+        self.absorb(enclosing);
+        let append = |target: &mut Option<SmolStr>, own: Option<SmolStr>| {
+            *target = match (target.take(), own) {
+                (Some(outer), Some(own)) => Some(join_strings(&outer, &own)),
+                (outer, own) => outer.or(own),
+            };
+        };
+        append(&mut self.attributes.label, label);
+        append(&mut self.attributes.hint, hint);
+        if self.attributes.identifier.is_none() {
+            self.attributes.identifier = identifier;
+        }
     }
 
     /// Starts a forced merge (`MergeSemantics`) of `parts` into this
@@ -1857,9 +1932,9 @@ impl SemanticsConfiguration {
             label,
             value,
             hint,
-            // Never carried upward (ADR-0240): the identifier names only the
-            // node its own configuration forms, and a merged parent keeps its own.
-            identifier: _,
+            // First wins below (ADR-0407): the node a control joins carries
+            // the control's identifier unless it names itself.
+            identifier,
             text_direction,
             text,
             heading_level,
@@ -1896,6 +1971,7 @@ impl SemanticsConfiguration {
             mine.live = *live;
             mine.live_atomic = *live_atomic;
         }
+        keep(&mut mine.identifier, identifier.as_ref());
         keep(&mut mine.value, value.as_ref());
         keep(&mut mine.text_direction, text_direction.as_ref());
         keep(&mut mine.text, text.as_ref());
