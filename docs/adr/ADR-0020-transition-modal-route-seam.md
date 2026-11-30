@@ -127,8 +127,8 @@ route, so a popup over a page drives no secondary animation on it.
 - `canSizeOverlay`/`alwaysSizeToContent` are not ported; under unbounded constraints
   `RenderTheater` falls back to `constraints.smallest()` instead of throwing.
 - `TransitionRoute.opaque` defaults to `false`.
-- **Not carried:** `didReplace` controller-value inheritance, `BlockSemantics` and barrier
-  semantics, `barrierLabel`, `AnimatedModalBarrier`/`barrierCurve`,
+- **Not carried:** `didReplace` controller-value inheritance, `BlockSemantics`,
+  `AnimatedModalBarrier`/`barrierCurve`,
   `IgnorePointer(ignoring: !isForwardOrCompleted)`, `filter`/`BackdropFilter`,
   `fullscreenDialog`, `allowSnapshotting`, delegated transitions, `_ModalScopeStatus` aspects.
 

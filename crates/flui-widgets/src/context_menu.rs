@@ -25,7 +25,7 @@ use crate::interaction::{
 };
 use crate::localization::Directionality;
 use crate::navigator::NavigatorHandle;
-use crate::popup_menu::{MenuSession, Presenter};
+use crate::popup_menu::{MenuSession, Presenter, menu_dismiss_label};
 
 /// A region whose commands are reached through a context menu.
 ///
@@ -168,6 +168,7 @@ impl ViewState<ContextMenuArea> for ContextMenuAreaState {
             anchor: self.anchor.clone(),
             owner: self.owner.clone(),
             direction: Directionality::maybe_of(ctx).unwrap_or(TextDirection::Ltr),
+            dismiss_label: menu_dismiss_label(ctx),
         };
         let content = view
             .child

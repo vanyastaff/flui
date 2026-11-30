@@ -138,8 +138,9 @@ pub(crate) fn modal_opaque_route_occludes_the_route_below_once_its_transition_co
 /// a dismissible one wraps it in a `GestureDetector` whose tap pops the route
 /// (`on_dismiss` or `maybe_pop`).
 ///
-/// FLUI has no `ModalBarrier`, no `BlockSemantics` and no `barrierLabel`; the
-/// barrier absorbs pointers only. See the module docs.
+/// FLUI has no `ModalBarrier` widget: the route builds its barrier from these
+/// primitives, and what a dismissible one publishes for assistive technology is
+/// pinned in `modal_barrier.rs`. See the module docs.
 pub(crate) fn modal_barrier_absorbs_pointers_and_a_dismissible_one_adds_a_gesture_detector() {
     let (navigator, mut harness, _bottom) = navigator_with_seed();
     let _result = navigator.push(modal(&Built::default(), &Recording::new()));

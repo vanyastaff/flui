@@ -1181,7 +1181,8 @@ does not paint still opens the menu. A request becomes a zero-duration,
 barrier-dismissible `PopupRoute` on the nearest navigator, which already owns
 what a menu needs: focus moves into it (the route's first focus lands on the
 first item), Tab cycles inside its scope, Escape is the scope's
-`DismissIntent`, a tap outside hits the barrier, closing restores the focus
+`DismissIntent`, a tap outside hits the barrier (a button named "Dismiss menu" where the
+screen reader dismisses through it), closing restores the focus
 the area's route remembered, and the page below is hidden from assistive
 technology while the menu is up. The area therefore needs a `Navigator`
 above it; without one a request is a `flui.a11y` warning. The panel is a
@@ -3056,7 +3057,12 @@ is a provisional focus, which an `autofocus` control in its page replaces until 
 moves the focus; returning to a route restores the focus it had and that is final, so a
 late `autofocus` does not take it back. The route's key actions answer `BackIntent` (pop, declined
 at the bottom of the stack) and, for a dismissible barrier, `DismissIntent`, so Escape never
-pops a page. They sit around the route's scope, not inside it, so they answer with the focus on
+pops a page. Under the Android, iOS and macOS conventions a popup's dismissible barrier is also one
+semantics node, a button named by the route's `barrier_label` or the localized "Dismiss", read after
+the page (the page carries a sort key, the barrier none), whose click is the barrier's tap; that tap
+pops the route only while it is the current one, so a barrier still leaving after its pop cannot pop
+the route under it. Elsewhere Escape is the screen reader's way out and the barrier publishes
+nothing. The route keys sit around the route's scope, not inside it, so they answer with the focus on
 the scope itself, as it is on a page with nothing focusable (an `ErrorView` in place of a page
 whose build failed). `SimpleRoute` is the instant, scope-less bootstrap route: it has no scope to
 disable or restore, so none of this applies to it, and an app that wants keyboard

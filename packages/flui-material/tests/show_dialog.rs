@@ -283,3 +283,52 @@ pub fn a_shown_dialog_hides_the_page_beneath_from_assistive_technology() {
         "the page is reachable again once the dialog is gone"
     );
 }
+
+/// Under Android's conventions a dialog's barrier is a button named by the
+/// localized "Dismiss", as Flutter 3.50.1's `DialogRoute` names it, and its
+/// action closes the dialog with no value, as a tap on the barrier does.
+pub fn a_dialog_barrier_is_a_dismiss_button_that_closes_it() {
+    use flui_protocol::input::{GestureOptions, InputPath, InputPolicy};
+    use flui_protocol::wire::Role;
+    use flui_sdk::platform::TargetPlatform;
+    use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find, matcher};
+
+    let slot = PageSlot::default();
+    let page_slot = Rc::clone(&slot);
+    let router = Router::new(Screen::Home, move |_route: &Screen, ctx| {
+        *page_slot.borrow_mut() = PageHandle::of(ctx);
+        Center::new()
+            .child(Text::new("Page body"))
+            .into_view()
+            .boxed()
+    });
+    let mut t = Tester::mount_in(
+        Theme::new(ThemeData::light(), router),
+        TestWindow::new(WindowSpec::new(800, 600).platform(TargetPlatform::Android)),
+    );
+    let home = page(&slot);
+    let result = show_dialog::<u32, _, _>(&home, |_ctx| {
+        AlertDialog::new().title(Text::new("Discard changes?"))
+    })
+    .expect("the home page is on its navigator");
+    t.wait_settled();
+    let dialog = find::role(Role::Dialog);
+    t.expect(&dialog, matcher::name("Discard changes?"));
+
+    let barrier = find::button("Dismiss");
+    t.expect(&barrier, matcher::count(1));
+    let mut semantic = GestureOptions::default();
+    semantic.via = Some(InputPolicy::require(InputPath::Semantic));
+    // The barrier's centre is under the dialog: a screen reader's click needs
+    // no hit test there, so the pointer checks are skipped.
+    semantic.force = true;
+    t.with(semantic).tap(&barrier);
+    t.wait_settled();
+    t.expect(&dialog, matcher::gone());
+    assert!(home.is_current(), "the dialog was dismissed");
+    assert!(
+        matches!(result.try_take(), Some(Ok(None))),
+        "a dismissal closes the dialog with no value"
+    );
+    t.finish();
+}

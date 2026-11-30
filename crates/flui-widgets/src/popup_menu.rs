@@ -1,9 +1,10 @@
 //! The plain popup menu: shows a [`MenuRequest`] as a popup route on the
 //! nearest navigator, placed at the pointer that opened
 //! it or below its anchor, with a focus trap, the focus restored on close,
-//! Escape and a tap outside as dismissal, and the page below hidden from
-//! assistive technology while it is open. [`ContextMenuArea`](crate::ContextMenuArea)
-//! presents its menu through it.
+//! Escape and a tap outside as dismissal (and, where the screen reader dismisses
+//! through the barrier, its button named by the localized "Dismiss menu"), and
+//! the page below hidden from assistive technology while it is open.
+//! [`ContextMenuArea`](crate::ContextMenuArea) presents its menu through it.
 //!
 //! The menu is plain: a white panel of rows, one per command, each labelled
 //! by its command. The design packages style it.
@@ -35,7 +36,9 @@ use crate::interaction::{
     Focus, FocusRing, GestureDetector, Intent, MenuItem, MenuPresenter, MenuRequest, Shortcuts,
     SingleActivator,
 };
-use crate::localization::{BoxedWidgetsLocalizations, Directionality};
+use crate::localization::{
+    BoxedWidgetsLocalizations, DefaultWidgetsLocalizations, Directionality, WidgetsLocalizations,
+};
 use crate::navigator::{NavigatorHandle, PopupRoute, RouteId};
 use crate::{
     Align, ColoredBox, Column, ConstrainedBox, CustomSingleChildLayout, ExcludeSemantics,
@@ -106,6 +109,18 @@ pub(crate) struct Presenter {
     pub(crate) anchor: SubtreeAnchor,
     pub(crate) owner: Option<PipelineCell>,
     pub(crate) direction: TextDirection,
+    /// What assistive technology calls the barrier behind the menu.
+    pub(crate) dismiss_label: &'static str,
+}
+
+/// The localized name of the barrier behind a menu shown from `ctx`: Flutter
+/// 3.50.1's `showMenu` labels its route's barrier
+/// `MaterialLocalizations.menuDismissLabel`.
+pub(crate) fn menu_dismiss_label(ctx: &dyn BuildContext) -> &'static str {
+    BoxedWidgetsLocalizations::maybe_of(ctx).map_or_else(
+        || DefaultWidgetsLocalizations.menu_dismiss_label(),
+        |localizations| localizations.menu_dismiss_label(),
+    )
 }
 
 impl Presenter {
@@ -137,6 +152,7 @@ impl Presenter {
         let route =
             PopupRoute::<()>::new(move |_ctx, _animation, _secondary| panel.clone().boxed())
                 .barrier_dismissible(true)
+                .barrier_label(self.dismiss_label)
                 .transition_duration(Duration::ZERO)
                 .reverse_transition_duration(Duration::ZERO)
                 .named("ContextMenuArea");
@@ -589,6 +605,7 @@ impl SelectionPopup for PlainPopup {
             anchor: origin.anchor().clone(),
             owner: origin.owner().cloned(),
             direction: Directionality::maybe_of(ctx).unwrap_or(TextDirection::Ltr),
+            dismiss_label: menu_dismiss_label(ctx),
         };
         Rc::new(move |_ctx, request| presenter.present(request))
     }
