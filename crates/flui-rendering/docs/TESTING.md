@@ -164,7 +164,7 @@ assert_eq!(
 
 The text of what a pipeline holds once a frame has run, for comparing two frames (ADR-0406
 §1). A render object is a line, named by its place in the walk; no record holds a
-`RenderId`, a dirty flag or a count of work.
+`RenderId` or a dirty flag.
 
 | Function | Record |
 |----------|--------|

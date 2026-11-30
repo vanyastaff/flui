@@ -1325,6 +1325,72 @@ fn a_panicking_description_is_recorded_on_its_node_and_the_walk_goes_on() {
     );
 }
 
+/// The sample as a tree that cannot say what it knows of one node.
+struct Reticent<'a>(&'a Tree, RenderId);
+
+impl InspectTree for Reticent<'_> {
+    type Node = Node;
+
+    fn root(&self) -> Option<InspectId> {
+        self.0.root()
+    }
+
+    fn node(&self, id: InspectId) -> Option<NodeView<'_, Node>> {
+        self.0.node(id)
+    }
+
+    fn children(&self, id: InspectId) -> impl Iterator<Item = InspectId> + '_ {
+        self.0.children(id)
+    }
+
+    fn facts(&self, id: InspectId, out: &mut Fields<'_>) {
+        self.0.facts(id, out);
+        assert!(
+            id != InspectId::from(self.1),
+            "the tree lost what it knew of the node"
+        );
+    }
+}
+
+/// A node whose facts the tree panics over keeps the facts written before the panic and
+/// records it, is not asked to describe itself, and the walk goes on to its children and
+/// siblings. A fact runs code the tree does not own: one that holds a `Debug` value formats it.
+///
+/// Fails without the containment: the panic escapes `snapshot` and no snapshot is taken.
+#[test]
+fn a_panic_over_a_node_s_facts_is_recorded_on_that_node_and_the_walk_goes_on() {
+    let tree = sample(8.0);
+    let root = snapshot(&Reticent(&tree, render_id(2)), SnapshotQuery::default())
+        .expect("the sample has a root");
+
+    let padding = root
+        .find_by_link(Link::Render(render_id(2)))
+        .expect("r2 is still taken");
+    assert_eq!(
+        padding.fact_as::<&str>(INSPECT_FAILED),
+        Ok("the tree lost what it knew of the node")
+    );
+    assert_eq!(
+        padding.fact_as::<bool>("attached"),
+        Ok(true),
+        "written before the panic"
+    );
+    assert_eq!(
+        padding.fields.len(),
+        0,
+        "nothing written before the panic is taken for the node's own field"
+    );
+    assert_eq!(padding.children.len(), 1, "its child is still taken");
+    assert_eq!(root.children.len(), 3, "its siblings are still taken");
+    assert_eq!(root.fact(INSPECT_FAILED), None);
+    assert_eq!(
+        root.get::<f64>("spacing"),
+        Ok(0.0),
+        "a node whose facts were written describes itself after them"
+    );
+    assert_eq!(root.fact_as::<bool>("attached"), Ok(true));
+}
+
 /// A link or a window-qualified reference reads back as the text that printed it, and text that
 /// is not one spelling of a node is refused.
 #[test]

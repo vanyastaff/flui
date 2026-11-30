@@ -10,7 +10,7 @@ use flui_foundation::inspect::{
     Fields, Inspect, InspectId, InspectTree, Level, Link, Links, NodeView, Rgba, Shared, Untyped,
     Value,
 };
-use flui_foundation::testing::seam::{Kept, Names, Record};
+use flui_foundation::testing::seam::{Kept, Minted, Names, Record};
 
 fn render(slot: u32) -> RenderId {
     RenderId::new_gen(slot, Generation::FIRST)
@@ -98,12 +98,11 @@ fn extent(out: &mut Fields<'_>) {
 }
 
 /// A tree prints a node a line in tree order, indented by depth from the depth it was given,
-/// with the facts and fields the caller keeps, and returns the nodes in the order of their
-/// lines. A node the tree names and does not hold, its root included, is left out with what is
-/// under it.
+/// with the facts and fields the caller keeps. A node the tree names and does not hold, its
+/// root included, is left out with what is under it.
 ///
 /// Fails if a line carries an id, if the walk leaves tree order or loses a depth, if a fact
-/// the caller did not keep is printed, or if the returned order is not the lines'.
+/// the caller did not keep is printed, or if a node the tree does not hold gets a line.
 #[test]
 fn a_tree_prints_a_node_a_line_in_tree_order() {
     // 0 Row<A, B>(1 Gap(3 Leaf), 9 nothing held, 2 Gap)
@@ -117,7 +116,7 @@ fn a_tree_prints_a_node_a_line_in_tree_order() {
     ]);
 
     let mut record = Record::new();
-    let order = record.tree(
+    record.tree(
         2,
         &tree,
         Kept::kind()
@@ -133,12 +132,6 @@ fn a_tree_prints_a_node_a_line_in_tree_order() {
             "      Gap  slot=2  extent=0.30000000000000004  label=\"two\\nlines\"\n",
         )
     );
-    assert_eq!(
-        order,
-        [0, 1, 3, 2].map(|slot| InspectId::from(render(slot))),
-        "the nodes in the order of their lines"
-    );
-
     // The kind alone.
     let mut kinds = Record::new();
     kinds.tree(0, &tree, Kept::kind());
@@ -146,19 +139,17 @@ fn a_tree_prints_a_node_a_line_in_tree_order() {
 
     let nothing_held = Tree::<Node>(Vec::new());
     let mut empty = Record::new();
-    assert_eq!(
-        empty.tree(0, &nothing_held, Kept::kind()),
-        Vec::<InspectId>::new()
-    );
+    empty.tree(0, &nothing_held, Kept::kind());
     assert_eq!(empty.finish(), "");
 
     let mut uprooted = Record::new();
+    uprooted.tree(0, &Uprooted, Kept::kind());
+    uprooted.line(0, format_args!("after"));
     assert_eq!(
-        uprooted.tree(0, &Uprooted, Kept::kind()),
-        Vec::<InspectId>::new(),
+        uprooted.finish(),
+        "after\n",
         "a root the tree names and does not hold has no line"
     );
-    assert_eq!(uprooted.finish(), "");
 }
 
 /// A tree that names a root it does not hold.
@@ -218,12 +209,14 @@ fn linked(out: &mut Fields<'_>) {
     out.field("painter", &render(41));
     out.field("children", &vec![render(42), render(43)]);
     out.field("link", &7_u64);
+    out.field("texture", &7_u64);
     out.field("extent", &2.5_f64).level(Level::Debug);
 }
 
 fn relinked(out: &mut Fields<'_>) {
     out.field("link", &900_u64);
     out.field("links", &vec![7_u64, 55, 900]);
+    out.field("texture", &55_u64);
     out.field("content", &12_u64);
 }
 
@@ -235,17 +228,21 @@ fn mistyped(out: &mut Fields<'_>) {
 /// Nothing a process minted is printed. A field that links another tree prints its name
 /// alone, and in a sequence a mark an item. A field the caller names as minted prints the
 /// order its value was first met in, across the whole record, so the same identity reads the
-/// same on two nodes and two identities read apart; a value of another type there prints its
-/// name alone.
+/// same on two nodes and two identities read apart, and each kind of identity numbers apart.
+/// A value of another type there prints its name alone, and in a sequence a mark an item.
 ///
 /// Fails if a link's id or a minted value reaches the text, if the numbering starts over on
 /// the next node, if two kinds of identity share one numbering, or if `Except` keeps a field it
 /// names.
 #[test]
 fn an_identity_prints_as_where_it_was_met() {
+    let minted = [
+        Minted::new("link", &["link", "links"]),
+        Minted::new("texture", &["texture"]),
+    ];
     let kept = Kept::kind()
         .fields(Names::Except(&["content"]))
-        .minted("link", &["link", "links"]);
+        .minted(&minted);
     let nodes = [
         Node::new("Leader", linked),
         Node::new("Follower", relinked),
@@ -257,10 +254,11 @@ fn an_identity_prints_as_where_it_was_met() {
     record.node(0, &nodes[1], kept);
     record.node(0, &nodes[2], kept);
     record.node(0, &nodes[3], kept);
-    // An identity of another kind numbers apart, though the process gave it a number a link
-    // has; one of a kind already met keeps its place.
-    assert_eq!(record.place("texture", 900), 1);
-    assert_eq!(record.place("texture", 7), 2);
+    // A kind numbers apart, though the process gave one of its identities a number a link has,
+    // and an identity already met keeps its place on a line the caller writes.
+    assert_eq!(record.place("texture", 55), 2);
+    assert_eq!(record.place("texture", 7), 1);
+    assert_eq!(record.place("texture", 5), 3);
     assert_eq!(
         record.place("link", 900),
         2,
@@ -269,9 +267,9 @@ fn an_identity_prints_as_where_it_was_met() {
     assert_eq!(
         record.finish(),
         concat!(
-            "Leader  painter  children=[_, _]  link=#1  extent=2.5\n",
-            "Follower  link=#2  links=[#1, #3, #2]\n",
-            "Leader  painter  children=[_, _]  link=#1  extent=2.5\n",
+            "Leader  painter  children=[_, _]  link=#1  texture=#1  extent=2.5\n",
+            "Follower  link=#2  links=[#1, #3, #2]  texture=#2\n",
+            "Leader  painter  children=[_, _]  link=#1  texture=#1  extent=2.5\n",
             "Other  link  links=[_, _]\n",
         )
     );

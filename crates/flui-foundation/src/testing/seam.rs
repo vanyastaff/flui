@@ -8,9 +8,9 @@
 //! prints the channels it holds (`rgba(1, 0.5, 0, 1)`).
 //!
 //! A record is the [`snapshot`](crate::inspect::snapshot()) of what it was given, printed, so
-//! what the snapshot decides holds here too. An object whose [`Inspect::inspect`] panics keeps
-//! its line, with the fields it wrote before and the fact
-//! [`INSPECT_FAILED`], and the walk goes on. An object nodes
+//! what the snapshot decides holds here too. An object whose description panics, in its
+//! [`Inspect::inspect`] or in what its tree says of it, keeps its line, with what was written
+//! before and the fact [`INSPECT_FAILED`], and the walk goes on. An object nodes
 //! share ([`Value::Shared`](crate::inspect::Value::Shared)) prints as its type and its number
 //! among the objects of that type the record met (`group=BackdropGroup#2`).
 //!
@@ -46,7 +46,7 @@ use core::marker::PhantomData;
 
 use crate::inspect::snapshot::{Numbering, describe, snapshot_numbered};
 use crate::inspect::{
-    INSPECT_FAILED, Inspect, InspectId, InspectTree, Level, OwnedField, OwnedValue, SnapshotQuery,
+    INSPECT_FAILED, Inspect, InspectTree, Level, OwnedField, OwnedValue, SnapshotQuery,
 };
 
 /// Which of a node's facts, or of its fields, a record keeps, by name.
@@ -74,13 +74,27 @@ impl Names<'_> {
     }
 }
 
+/// The fields of a node that hold identities of one kind the process minted.
+#[derive(Clone, Copy, Debug)]
+pub struct Minted<'a> {
+    identity: &'static str,
+    fields: &'a [&'static str],
+}
+
+impl<'a> Minted<'a> {
+    /// The fields named `fields`, as identities of the kind `identity` (`"link"`).
+    #[must_use]
+    pub const fn new(identity: &'static str, fields: &'a [&'static str]) -> Self {
+        Self { identity, fields }
+    }
+}
+
 /// What a record prints of a node after its kind.
 #[derive(Clone, Copy, Debug)]
 pub struct Kept<'a> {
     facts: Names<'a>,
     fields: Names<'a>,
-    /// The fields that hold a minted identity, after the kind of identity they hold.
-    minted: (&'static str, &'a [&'static str]),
+    minted: &'a [Minted<'a>],
 }
 
 impl<'a> Kept<'a> {
@@ -90,7 +104,7 @@ impl<'a> Kept<'a> {
         Self {
             facts: Names::None,
             fields: Names::None,
-            minted: ("", &[]),
+            minted: &[],
         }
     }
 
@@ -108,12 +122,16 @@ impl<'a> Kept<'a> {
         self
     }
 
-    /// With the fields named `fields` taken as identities the process minted, all of the kind
-    /// `identity` (`"link"`): an unsigned value prints as the order it first appeared in
-    /// among the identities of that kind in the record, and any other prints its name alone.
+    /// With the fields each of `minted` names taken as identities the process minted, of the
+    /// kind it names them by. An unsigned value prints as `#n`, the order it first appeared in
+    /// among the identities of that kind in the record. A sequence prints its items each so,
+    /// and an item that is not unsigned as `_`. Any other value prints its name alone.
+    ///
+    /// Two kinds number apart, so a link and a texture the process happened to give one number
+    /// do not read as one.
     #[must_use]
-    pub const fn minted(mut self, identity: &'static str, fields: &'a [&'static str]) -> Self {
-        self.minted = (identity, fields);
+    pub const fn minted(mut self, minted: &'a [Minted<'a>]) -> Self {
+        self.minted = minted;
         self
     }
 }
@@ -122,7 +140,27 @@ impl<'a> Kept<'a> {
 ///
 /// Everything written into one record is borrowed for `'a`: a shared object is numbered by its
 /// address, so two objects of one record must be alive at once for their numbers to tell them
-/// apart.
+/// apart. An object that does not outlive the record is refused:
+///
+/// ```compile_fail,E0597
+/// use flui_foundation::inspect::{Fields, Inspect};
+/// use flui_foundation::testing::seam::{Kept, Record};
+///
+/// struct Gap;
+/// impl Inspect for Gap {
+///     fn kind(&self) -> &'static str {
+///         "Gap"
+///     }
+///     fn inspect(&self, _: &mut Fields<'_>) {}
+/// }
+///
+/// let mut record = Record::new();
+/// {
+///     let gap = Gap;
+///     record.node(0, &gap, Kept::kind());
+/// }
+/// record.finish();
+/// ```
 pub struct Record<'a> {
     text: String,
     /// The minted identities met so far, each after its kind: one prints as its place among
@@ -160,22 +198,16 @@ impl<'a> Record<'a> {
     }
 
     /// Writes the [`snapshot`](crate::inspect::snapshot()) of `tree` from its root at `depth`,
-    /// a node a line in the snapshot's order ([`SnapshotNode::iter`](crate::inspect::SnapshotNode::iter)), and returns the nodes in
-    /// the order of their lines, so that another record names one by its place.
+    /// a node a line in the snapshot's order
+    /// ([`SnapshotNode::iter`](crate::inspect::SnapshotNode::iter)).
     ///
     /// A node the tree names and does not hold, its root included, is left out with what is
     /// under it, as the snapshot leaves it out.
-    pub fn tree<T: InspectTree + ?Sized>(
-        &mut self,
-        depth: usize,
-        tree: &'a T,
-        kept: Kept<'_>,
-    ) -> Vec<InspectId> {
+    pub fn tree<T: InspectTree + ?Sized>(&mut self, depth: usize, tree: &'a T, kept: Kept<'_>) {
         let Ok(snapshot) = snapshot_numbered(tree, SnapshotQuery::default(), &mut self.shared)
         else {
-            return Vec::new();
+            return;
         };
-        let mut written = Vec::new();
         // The children still to come of each node on the path to the one written last.
         let mut open: Vec<usize> = Vec::new();
         for node in snapshot.iter() {
@@ -186,7 +218,6 @@ impl<'a> Record<'a> {
                 [&node.facts, &node.fields],
                 kept,
             );
-            written.push(node.id);
             if let Some(left) = open.last_mut() {
                 *left -= 1;
             }
@@ -195,7 +226,6 @@ impl<'a> Record<'a> {
                 open.pop();
             }
         }
-        written
     }
 
     /// Writes `object` as one line at `depth`. An object outside a tree has no facts.
@@ -242,10 +272,13 @@ impl<'a> Record<'a> {
     }
 
     /// `field` after the gap that parts two fields.
-    fn field(&mut self, field: &OwnedField, (identity, minted): (&'static str, &[&'static str])) {
+    fn field(&mut self, field: &OwnedField, minted: &[Minted<'_>]) {
         self.text.push_str("  ");
         self.text.push_str(field.name);
-        let minted = minted.contains(&field.name).then_some(identity);
+        let minted = minted
+            .iter()
+            .find(|minted| minted.fields.contains(&field.name))
+            .map(|minted| minted.identity);
         let named_alone = match &field.value {
             OwnedValue::Link(_) => true,
             OwnedValue::Uint(_) | OwnedValue::Seq(_) => false,

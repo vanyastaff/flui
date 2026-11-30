@@ -315,8 +315,10 @@ which the workspace has left. Invariants:
   in the snapshot's order: the kind, then the kept facts and fields as `name=value` in the
   pinned text form, a colour by its channels since its `Display` rounds them to bytes. It
   walks nothing itself, so what the snapshot decides holds in a record: a node whose
-  `inspect` panics keeps its line with `inspect_failed`
-  (`a_description_that_panics_keeps_its_line`), and a shared object prints its number, one
+  description panics, in its `inspect` or in what its tree says of it, keeps its line with
+  `inspect_failed` (`a_description_that_panics_keeps_its_line`,
+  `a_panic_over_a_node_s_facts_is_recorded_on_that_node_and_the_walk_goes_on`), and a shared
+  object prints its number, one
   numbering for everything written into a record, which borrows it all for its lifetime so
   that no address is taken twice (`a_shared_object_prints_its_number_in_the_record`). A
   node has no id, a `Value::Link` field prints its name alone, and a field `Kept::minted`

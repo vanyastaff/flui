@@ -251,9 +251,10 @@ pub enum SnapshotError {
     Busy(&'static str),
 }
 
-/// The fact a snapshot records on a node whose [`Inspect::inspect`] panicked: the panic's
-/// message, or `"opaque panic"` for a payload without one. The fields written before the
-/// panic are kept, and the walk goes on to the next node.
+/// The fact a snapshot records on a node whose description panicked, in its
+/// [`Inspect::inspect`] or in what the tree says of it ([`InspectTree::facts`]): the panic's
+/// message, or `"opaque panic"` for a payload without one. What was written before the panic
+/// is kept, and the walk goes on to the next node.
 pub const INSPECT_FAILED: &str = "inspect_failed";
 
 /// Takes an owned snapshot of `tree` from the query's start node.
@@ -349,8 +350,8 @@ fn take<T: InspectTree + ?Sized>(
 pub(crate) struct Described {
     /// Its kind's type arguments.
     pub(crate) kind_args: Vec<&'static str>,
-    /// What `facts` wrote, and [`INSPECT_FAILED`] after them when the object's `inspect`
-    /// panicked.
+    /// What `facts` wrote, up to its panic when it raised one, and [`INSPECT_FAILED`] after
+    /// them when it or the object's `inspect` panicked.
     pub(crate) facts: Vec<OwnedField>,
     /// What the object's `inspect` wrote, up to its panic when it raised one.
     pub(crate) fields: Vec<OwnedField>,
@@ -359,8 +360,8 @@ pub(crate) struct Described {
 }
 
 /// Describes `object` with the fields at or under `level`, after the facts `facts` writes of
-/// it. A panic of its [`Inspect::inspect`] is recorded as the [`INSPECT_FAILED`] fact and
-/// goes no further.
+/// it. A panic of `facts` or of its [`Inspect::inspect`] is recorded as the [`INSPECT_FAILED`]
+/// fact and goes no further; after a panic of `facts` the object is not asked.
 pub(crate) fn describe<N: Inspect + ?Sized>(
     object: &N,
     level: Level,
@@ -375,17 +376,23 @@ pub(crate) fn describe<N: Inspect + ?Sized>(
         debug_fields: 0,
         numbering,
     };
-    facts(&mut Fields::new(&mut sink));
-    let mut facts = core::mem::take(&mut sink.fields);
-    // An object's `inspect` is user code; its panic is this node's, not the snapshot's.
+    // How many fields the sink held when `facts` returned.
+    let mut facts_written = None;
+    // Both run user code: a fact that holds a `Debug` value formats it (a view's key), and an
+    // object's `inspect` is its author's. A panic of either is this node's, not the snapshot's.
     #[expect(
         clippy::disallowed_methods,
-        reason = "ADR-0287: an object's inspect panic is recorded on its node, not the snapshot"
+        reason = "ADR-0287: a description's panic is recorded on its node, not the snapshot"
     )]
-    let inspected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let described = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        facts(&mut Fields::new(&mut sink));
+        facts_written = Some(sink.fields.len());
         object.inspect(&mut Fields::new(&mut sink));
     }));
-    if let Err(payload) = inspected {
+    let mut facts = sink.fields;
+    // What a panic of `facts` left is all facts, and the object wrote nothing.
+    let fields = facts_written.map_or_else(Vec::new, |written| facts.split_off(written));
+    if let Err(payload) = described {
         let message = crate::panic::payload_text(&*payload).unwrap_or("opaque panic");
         facts.push(OwnedField {
             name: INSPECT_FAILED,
@@ -399,7 +406,7 @@ pub(crate) fn describe<N: Inspect + ?Sized>(
     Described {
         kind_args,
         facts,
-        fields: sink.fields,
+        fields,
         debug_fields: sink.debug_fields,
     }
 }

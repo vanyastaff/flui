@@ -5,14 +5,13 @@
 //! [`render_snapshot`](super::inspect::render_snapshot) takes), so a render object is named by
 //! the line it has in the `Configuration` and `Layout` records, counted from 1: the `Paint`
 //! record calls a boundary `boundary 4` and a paint run `chunk 7` by those lines. No record
-//! holds a `RenderId`, a dirty flag or a count of work, so two mounts of one view print the
-//! same three texts.
+//! holds a `RenderId` or a dirty flag, so two mounts of one view print the same three texts.
 
 use std::hash::Hasher as _;
 
 use flui_foundation::RenderId;
 use flui_foundation::inspect::{Link, SnapshotNode, SnapshotQuery, snapshot};
-use flui_foundation::testing::seam::{Kept, Names, Record};
+use flui_foundation::testing::seam::{Kept, Minted, Names, Record};
 use flui_layer::{BoundaryContent, Entry, SceneNodeId};
 use flui_painting::paint::Image;
 use flui_painting::{DrawCommand, DrawOp};
@@ -35,17 +34,25 @@ pub const LAYOUT_FACTS: &[&str] = &[
     "offset",
 ];
 
-/// The fields a render object or a layer names a `LayerLink` by: a leader's and a follower's
-/// `link`, and the selection handles of a paragraph and of an editable. A link's identity is
-/// minted by the process, so a record prints the order it met it in.
-const LINKS: &[&str] = &["link", "start_handle", "end_handle"];
+/// The kind a record numbers textures under.
+const TEXTURE: &str = "texture";
+
+/// The fields a render object or a layer holds an identity the process minted in, by the kind
+/// of identity: a record prints one as the order it met it in among those of its kind. A
+/// `LayerLink` is a leader's and a follower's `link` and the selection handles of a paragraph and
+/// of an editable; a texture is the `texture` a texture box shows, which a draw command names
+/// under the same kind ([`write_command`]).
+const MINTED: &[Minted<'static>] = &[
+    Minted::new("link", &["link", "start_handle", "end_handle"]),
+    Minted::new(TEXTURE, &["texture"]),
+];
 
 /// The fields of a layer a record prints, in a boundary's content and in a presented scene: all
 /// but a picture's fingerprint, which holds across one build only and whose commands the
 /// record prints in full, and a link as the order it was met in.
 pub const LAYER: Kept<'static> = Kept::kind()
     .fields(Names::Except(&["content"]))
-    .minted("link", LINKS);
+    .minted(MINTED);
 
 /// The `Configuration` record: each render object's type and the fields it describes itself by,
 /// a line a node, indented by its depth. A field that links another tree prints its name alone.
@@ -56,11 +63,7 @@ pub const LAYER: Kept<'static> = Kept::kind()
 pub fn configuration(owner: &PipelineOwner) -> String {
     let tree = owner.inspect();
     let mut record = Record::new();
-    record.tree(
-        0,
-        &tree,
-        Kept::kind().fields(Names::All).minted("link", LINKS),
-    );
+    record.tree(0, &tree, Kept::kind().fields(Names::All).minted(MINTED));
     record.finish()
 }
 
@@ -271,7 +274,7 @@ pub fn write_command(record: &mut Record<'_>, depth: usize, command: DrawCommand
             filter_quality,
             opacity,
         } => {
-            let texture = record.place("texture", texture_id.get());
+            let texture = record.place(TEXTURE, texture_id.get());
             record.line(
                 depth,
                 format_args!(

@@ -6,13 +6,14 @@ use flui_foundation::inspect::{Fields, Inspect, InspectId};
 use flui_foundation::testing::seam::Record;
 use flui_layer::LayerLink;
 use flui_objects::{
-    RenderColoredBox, RenderFlex, RenderFollowerLayer, RenderLeaderLayer, RenderOpacity,
-    RenderRepaintBoundary, RenderSizedBox, RenderSliverToBoxAdapter, RenderViewport,
+    RenderColoredBox, RenderConstrainedBox, RenderFlex, RenderFollowerLayer, RenderLeaderLayer,
+    RenderOpacity, RenderRepaintBoundary, RenderSizedBox, RenderSliverToBoxAdapter, RenderTexture,
+    RenderViewport,
 };
 use flui_painting::paint::{BlendMode, ColorFilter, FilterQuality, Image, ImageRepeat, TextureId};
 use flui_painting::styling::Color;
 use flui_painting::{Canvas, DisplayList};
-use flui_rendering::constraints::AxisDirection;
+use flui_rendering::constraints::{AxisDirection, BoxConstraints};
 use flui_rendering::testing::seam::{self, LAYOUT_FACTS};
 use flui_rendering::testing::{
     FrameRun, Probe as _, RenderTester, TreeNode, box_node, sliver_node,
@@ -394,6 +395,61 @@ fn a_texture_command_names_its_texture_by_where_it_was_met() {
         lines[0].contains("filter_quality: None, opacity: 1.0 }"),
         "what stands beside the texture is still printed: {}",
         lines[0]
+    );
+}
+
+/// A column of a leader and of boxes that show the textures of these ids, in order.
+fn textured(ids: [u64; 3]) -> TreeNode {
+    let column = box_node(RenderFlex::column()).child(
+        box_node(RenderLeaderLayer::new(LayerLink::new()))
+            .child(box_node(RenderSizedBox::fixed(8.0, 8.0))),
+    );
+    ids.into_iter().fold(column, |column, id| {
+        column.child(
+            box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
+                8.0, 8.0,
+            ))))
+            .child(box_node(RenderTexture::new(
+                TextureId::new(id),
+                FilterQuality::None,
+            ))),
+        )
+    })
+}
+
+/// A box that shows a texture names it by the order the record met it in, in the
+/// `Configuration` record as in the commands it paints: two windows whose registries minted
+/// other ids print one frame, and the two records agree about which box shows which texture.
+/// A texture numbers apart from a link.
+///
+/// Fails if a texture's id reaches a record, if two textures print alike, or if a texture and
+/// a link share one numbering.
+#[test]
+fn a_texture_box_names_its_texture_by_where_it_was_met() {
+    let first = RenderTester::mount(textured([41, 7, 41])).run_frame();
+    let second = RenderTester::mount(textured([3, 900, 3])).run_frame();
+    assert_eq!(records(&first), records(&second));
+
+    // What follows `before` on each line that holds it, up to the next gap or comma.
+    let named = |record: &str, before: &str| {
+        record
+            .lines()
+            .filter_map(|line| line.split(before).nth(1))
+            .filter_map(|rest| rest.split([' ', ',']).next())
+            .map(str::to_owned)
+            .collect::<Vec<String>>()
+    };
+    let [configuration, _, paint] = records(&first);
+    assert_eq!(
+        named(&configuration, "  texture="),
+        ["#1", "#2", "#1"],
+        "{configuration}"
+    );
+    assert_eq!(named(&configuration, "  link="), ["#1"], "{configuration}");
+    assert_eq!(
+        named(&paint, "op: Texture { texture: "),
+        ["#1", "#2", "#1"],
+        "{paint}"
     );
 }
 

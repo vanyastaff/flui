@@ -4,7 +4,7 @@
 //! A frame is computed in steps, each from the ones before it, and a [`Seam`] is where one
 //! step hands its result to the next. A record is the text of that result, written by the kit
 //! of the layer that computes it, and it states what the frame is, never how it was reached:
-//! no id, no address, no dirty flag and no count of work. So two mounts of one view capture
+//! no id, no address and no dirty flag. So two mounts of one view capture
 //! alike, and when two captures differ, [`FrameCapture::divergence`] names each seam that does
 //! while everything it was computed from does not: a layer the difference was made in.
 //!
@@ -405,7 +405,8 @@ mod tests {
             "both hold the same seams; the raster seam neither holds is absent from neither"
         );
 
-        // Two seams that read nothing of each other part on their own.
+        // A seam that reads a difference is not blamed for its own: the scene differs and was
+        // computed from a paint record that does. A seam one capture alone holds is absent.
         let theirs = capture(&[
             (Seam::Build, "a\n"),
             (Seam::Configuration, "b\n"),

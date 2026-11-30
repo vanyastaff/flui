@@ -112,11 +112,11 @@ struct Planted {
 
 /// Builds its child and nothing else.
 #[derive(Clone, StatelessView)]
-struct Wrapper {
+struct Passthrough {
     child: BoxedView,
 }
 
-impl StatelessView for Wrapper {
+impl StatelessView for Passthrough {
     fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
         self.child.clone()
     }
@@ -142,7 +142,7 @@ fn panel(planted: Planted) -> BoxedView {
             .boxed()
     };
     let text = if planted.wrapped {
-        Wrapper { child: text }.into_view().boxed()
+        Passthrough { child: text }.into_view().boxed()
     } else {
         text
     };
