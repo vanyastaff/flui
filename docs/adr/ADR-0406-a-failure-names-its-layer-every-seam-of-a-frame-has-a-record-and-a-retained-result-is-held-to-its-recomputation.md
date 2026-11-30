@@ -35,8 +35,8 @@ host that fed the frame its input. At `af8d59a`:
 | Its draw list and its layers are both read from the presented scene, so nothing reads what paint produced apart from what the scene retained | `Frame::draw_list` and `Frame::layers` over `host.sink()` (`frame.rs:126-147`) |
 | A failed step reports the window's outline and its journal, and nothing below the element tree | `Diagnosis` (`crates/flui-testing/src/scenario/error.rs:256`) |
 | No test of a tree holds a retained result to its recomputation | ADR-0304 §11 holds a scene patch's damage, by containment, in `flui-layer`'s own tests |
-| The recomputation exists: a reassemble renews the scene, rebuilds every element and makes all four pipeline marks | `PipelineOwner::reassemble` (`crates/flui-rendering/src/pipeline/owner/reassemble.rs:27`), `PresentationState::reassemble` (`crates/flui-runtime/src/presentation.rs:1110`) |
-| That reassemble keeps one thing it should discard: it sets the layout flag on every node without the walk that clears a node's layout cache | `reassemble.rs:27-52`; the only call of `clear_layout_cache` is in `commit_needs_layout` (`crates/flui-rendering/src/pipeline/scheduler.rs:302`); `flutter/flutter@3.50.1 rendering/object.dart:2033`, `rendering/box.dart:2861` |
+| The recomputation exists: a reassemble renews the scene, rebuilds every element and makes all four pipeline marks | `PipelineOwner::reassemble` (`crates/flui-rendering/src/pipeline/owner/reassemble.rs`), `PresentationState::reassemble` (`crates/flui-runtime/src/presentation.rs:1110`) |
+| That reassemble sets the layout flag on every node itself, past the invalidation walk, so it does to each node what the walk does besides: it discards the node's layout cache and lifts its layout poison | `PipelineOwner::reassemble`; the walk is `commit_needs_layout` (`crates/flui-rendering/src/pipeline/scheduler.rs`); Flutter's `reassemble` goes through `markNeedsLayout`, which clears the box's cache (`flutter/flutter@3.50.1 rendering/object.dart:2033`, `rendering/box.dart:2861`) |
 | The engine computes a frame in two steps with a typed value between them, and no test above the engine reads it: the painter records a Command IR, and replay turns it into render passes | `record::command_ir::{DrawItem, DrawRun}`, `pub(crate)` (`crates/flui-engine/src/record/command_ir.rs:830`, `:1342`); `crates/flui-engine/ARCHITECTURE.md`, "Record/replay boundary" |
 | A headless window's frames are drawn by nothing: its sink keeps the scene. The capture that runs a window slot's frame protocol and reads it back is the engine's own, for its own tests | `HeadlessSink` (`crates/flui-testing/src/host/sink.rs:22`); `#[cfg(test)] pub(crate) struct RetainedCapture` (`crates/flui-engine/src/headless.rs:462`) |
 | What the raster side did for a frame is private to the engine's own tests | `pub(crate) struct RasterCounters` (`crates/flui-engine/src/frame/protocol.rs:27`), `RetainedCapture::counters` (`headless.rs:936`) |
@@ -254,13 +254,12 @@ discard what it kept.
 
 `recompute` sees a retained result only if the reassemble discards it: one the reassemble keeps
 is equal in both captures. So the rows below are a list of what the reassemble must discard, and
-each is held by a planted case. One of them does not hold at `af8d59a`:
-`PipelineOwner::reassemble` sets the layout flag on every node without the walk that clears a
-node's layout cache (`crates/flui-rendering/src/pipeline/scheduler.rs:302` is that walk's only
-call of `clear_layout_cache`), so a memoized intrinsic, dry layout or baseline outlives a hot
-reload. Flutter's `reassemble` goes through `markNeedsLayout`
-(`rendering/object.dart:2033`), which clears the box's cache (`rendering/box.dart:2861`). That is
-a defect of hot reload, and its fix comes before the verb.
+each is held by a planted case. The layout cache is among them: `PipelineOwner::reassemble` sets
+the layout flag on every node directly, not through the invalidation walk that clears a node's
+layout cache on its way up, so it clears each node's cache itself, and a memoized intrinsic, dry
+layout or baseline does not outlive a hot reload. Flutter's `reassemble` goes through
+`markNeedsLayout` (`rendering/object.dart:2033`), which clears the box's cache
+(`rendering/box.dart:2861`).
 
 At a window mounted with the renderer the engine is recomputed with the tree: the second
 capture's `Pixels` are the scene drawn whole by a renderer that kept nothing (§5).
@@ -515,8 +514,9 @@ without the fix, and a reader checks that the test is the fixed crate's own.
   more; and `a_directory_with_an_unlisted_seam_is_refused`.
 - `every_raising_verb_leaves_a_capture` (`flui-testing`), one row a panicking verb, `checks`
   and `recompute` among them, and `a_connection_without_a_frame_says_so`.
-- `PipelineOwner::reassemble` clears each node's layout cache:
-  `a_reassemble_forgets_a_memoized_intrinsic` (`flui-rendering`).
+- `PipelineOwner::reassemble` clears each node's layout cache and lifts its layout poison:
+  `a_reassemble_forgets_a_memoized_intrinsic` and
+  `a_reassemble_lifts_poison_and_layout_recovers` (`flui-rendering`).
 - §5's host table adds no code and no test: the instruments it orders are held by ADR-0215's
   own (`native_recording_contracts`, the replay rows of `flui-testing`'s `recording`).
 - `measure_counts_no_capture` (`flui-testing`): a window that `Tester::measure` counts, with

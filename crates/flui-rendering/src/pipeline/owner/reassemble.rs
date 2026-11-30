@@ -14,6 +14,13 @@ impl PipelineOwner {
     /// render object identity (same `RenderId`, same in-tree state) while
     /// forcing a full rebuild pass on the next frame.
     ///
+    /// The layout flag is set here directly, not by the invalidation walk, so what that walk
+    /// does to each node it visits besides is done here too. A node's layout cache is
+    /// discarded: the reload may have changed the code a memoized intrinsic, dry layout or
+    /// baseline came from, and a parent laid out again would read the old answer under the
+    /// same key. Its layout poison is lifted: the reload is the usual cure of a layout that
+    /// failed until it was poisoned, and the pass this asks for skips a poisoned node.
+    ///
     /// All four marks are made: layout, compositing bits, paint and
     /// semantics, plus a child walk. A hot reload can change code that affects
     /// compositing or semantics without touching layout or paint, so omitting
@@ -39,7 +46,9 @@ impl PipelineOwner {
                 .map_or(0, |node| node.depth() as usize);
             if let Some(node) = self.render_tree.get_mut(id) {
                 node.reassemble();
+                node.clear_layout_cache();
             }
+            self.layout_poison.unpoison(id);
             // Enqueue and set the layout flag — `run_layout` skips queue
             // entries whose `needs_layout()` is already false (layout.rs).
             if let Some(node) = self.render_tree.get(id) {

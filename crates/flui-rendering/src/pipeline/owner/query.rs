@@ -307,7 +307,8 @@ fn apply_query_poison_drain(
                 ?kind,
                 "layout poison engaged: intrinsic query failed with a structural \
                  error (or exhausted its retry budget); the node is skipped in \
-                 later queries until freshly invalidated (mark_needs_layout). \
+                 later queries until freshly invalidated (mark_needs_layout) or \
+                 reassembled. \
                  Its last-good cached value (or 0.0) stands in.",
             );
         } else {
