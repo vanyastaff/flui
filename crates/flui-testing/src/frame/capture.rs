@@ -178,19 +178,28 @@ where
     /// presented one. A connection whose test has ended holds no seam.
     #[must_use]
     pub fn capture(&self) -> FrameCapture {
+        self.tester.connection().capture(self.tester.journal_step())
+    }
+}
+
+impl<S> Headless<S> {
+    /// The records of every seam the window's frame holds, as [`Frame::capture`] reads them,
+    /// the header naming `step` of the tester's journal; the caller has run the owner turn that
+    /// lends the frame.
+    pub(crate) fn capture(&self, step: u64) -> FrameCapture {
         let mut capture = FrameCapture {
             header: CaptureHeader {
                 size: Size::ZERO,
                 scale: None,
                 platform: TargetPlatform::Unknown,
                 settled: false,
-                step: self.tester.journal_step(),
+                step,
                 frame: 0,
             },
             seams: Vec::new(),
             records: Vec::new(),
         };
-        let Some(host) = self.tester.connection().host() else {
+        let Some(host) = self.host() else {
             return capture;
         };
         let window = host.window().state();
@@ -216,7 +225,10 @@ where
                     .with_element_tree(flui_view::testing::seam::build),
             );
         }
-        if let Some(pipeline) = self.pipeline() {
+        let pipeline = host
+            .try_ui_runtime()
+            .and_then(|runtime| runtime.widgets().pipeline_owner());
+        if let Some(pipeline) = pipeline {
             let (configuration, layout, paint, semantics) = pipeline.with(|owner| {
                 (
                     render_seam::configuration(owner),

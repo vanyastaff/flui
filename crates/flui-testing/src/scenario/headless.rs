@@ -5,7 +5,9 @@ use std::time::Duration;
 
 use flui_foundation::panic::FirstPanic;
 use flui_protocol::audit::AuditRule;
-use flui_protocol::client::{CallError, ClockReading, Connection, EndChecks, Performed};
+use flui_protocol::client::{
+    CallError, ClockReading, Connection, EndChecks, FrameCaptureWrite, Performed,
+};
 use flui_protocol::error::{ErrorCode, ErrorObject};
 use flui_protocol::input::{ActionSequence, InputParams};
 use flui_protocol::method::{
@@ -551,6 +553,11 @@ impl Connection for Headless<Observed> {
         let agent = self.attached.agent.take();
         self.conclude(first, agent, unpassed)
     }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn write_frame_capture(&mut self, step: u64, directory: &std::path::Path) -> FrameCaptureWrite {
+        self.write_capture(step, directory)
+    }
 }
 
 impl Ends for Headless<Unobserved> {
@@ -632,6 +639,11 @@ impl Ends for Headless<Unobserved> {
         "(no agent is attached to the window, so its semantics are not read: read its frame with \
          `Tester::frame`)"
             .to_owned()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn write_capture(&mut self, step: u64, directory: &std::path::Path) -> FrameCaptureWrite {
+        Headless::write_capture(self, step, directory)
     }
 }
 
