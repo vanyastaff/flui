@@ -11,7 +11,7 @@ use super::actions::{
 };
 use super::focus_host::FocusConfig;
 use super::gesture_detector::{PressCallbacks, PressShape, PressSource};
-use super::node::{ActionBinding, Description, InteractiveNode, NodePress};
+use super::node::{ActionBinding, ActionBindings, Description, InteractiveNode, NodePress};
 use crate::support::event_callback;
 use crate::widget_state::WidgetStatesController;
 
@@ -182,11 +182,11 @@ impl StatelessView for RawButton {
             .enabled(enabled)
             .focus(FocusConfig::labelled("RawButton"))
             .focus_ring()
-            .bindings([
+            .bindings(&ActionBindings::new([
                 ActionBinding::shared::<ActivateIntent, Press>(&press),
                 ActionBinding::shared::<ButtonActivateIntent, Press>(&press),
                 ActionBinding::shared::<ActivationPressIntent, Press>(&press),
-            ]);
+            ]));
         // The node replaces its callbacks on every build, so a new closure
         // takes effect on the next press.
         if enabled {

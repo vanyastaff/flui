@@ -298,18 +298,6 @@ impl ActionBindings {
     }
 }
 
-impl<const N: usize> From<[ActionBinding; N]> for ActionBindings {
-    fn from(bindings: [ActionBinding; N]) -> Self {
-        Self::new(bindings)
-    }
-}
-
-impl From<&ActionBindings> for ActionBindings {
-    fn from(bindings: &ActionBindings) -> Self {
-        bindings.clone()
-    }
-}
-
 impl std::fmt::Debug for ActionBindings {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_list()
@@ -639,9 +627,8 @@ impl InteractiveNode {
     /// same ones to each: the node then keeps the chain it layered them in,
     /// and a rebuild allocates nothing for them.
     #[must_use]
-    pub fn bindings(mut self, bindings: impl Into<ActionBindings>) -> Self {
-        let bindings: ActionBindings = bindings.into();
-        self.actions = (!bindings.0.is_empty()).then_some(bindings.0);
+    pub fn bindings(mut self, bindings: &ActionBindings) -> Self {
+        self.actions = (!bindings.0.is_empty()).then(|| Rc::clone(&bindings.0));
         self
     }
 
@@ -681,7 +668,8 @@ pub struct InteractiveNodeState {
     recognizers: RecognizerHost,
     focus: Option<FocusHost>,
     /// The chain in force at the node. While `layered`, it is the node's
-    /// own bindings, as the latest view gave them, hung under the chain
+    /// own bindings (the list a view gave, kept while each later view gives
+    /// the same list), hung under the chain
     /// above the node, and the node publishes it; otherwise the node binds
     /// nothing, this is the chain above it, and the node publishes none.
     /// One field for the three, since a layered link holds the other two.
@@ -1165,9 +1153,9 @@ mod switch_tests {
     fn node(enabled: bool) -> InteractiveNode {
         InteractiveNode::new(SizedBox::new(10.0, 10.0))
             .tap(super::ControlTap::new().on_tap(|_ctx| {}))
-            .bindings([super::ActionBinding::shared::<ActivateIntent, Willing>(
-                &Rc::new(Willing),
-            )])
+            .bindings(&super::ActionBindings::new([
+                super::ActionBinding::shared::<ActivateIntent, Willing>(&Rc::new(Willing)),
+            ]))
             .enabled(enabled)
     }
 
@@ -1200,9 +1188,9 @@ mod switch_tests {
     #[test]
     fn an_enabled_node_without_a_press_binds_nothing_live() {
         let pressless = InteractiveNode::new(SizedBox::new(10.0, 10.0))
-            .bindings([super::ActionBinding::shared::<ActivateIntent, Willing>(
-                &Rc::new(Willing),
-            )])
+            .bindings(&super::ActionBindings::new([
+                super::ActionBinding::shared::<ActivateIntent, Willing>(&Rc::new(Willing)),
+            ]))
             .focusable("pressless")
             .enabled(true);
         let declared = pressless
