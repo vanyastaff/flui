@@ -1,27 +1,46 @@
-//! `ListTile` widget-level integration coverage — mounts a real `ListTile`
-//! through the full render pipeline (`tests/common/mod.rs`, the same harness
-//! `tests/card.rs`/`tests/ink_well.rs` use) and proves the whole-tile tap
-//! target, the `enabled`/theme cascades, and slot presence/absence actually
-//! reach a mounted tree, not just `resolve_style` computed in isolation.
-
-use crate::common;
+//! `ListTile` mounted in a window: the whole-tile tap target, its node under a
+//! `MergeSemantics` with a radio, its selection and disabled states, and the
+//! frame that turns it off or on.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use common::{lay_out, tight};
 use flui_material::{ListTile, Radio, Theme, ThemeData};
-use flui_sdk::view::environment::{MediaQuery, MediaQueryData};
+use flui_objects::RenderPhysicalShape;
+use flui_protocol::geometry::LogicalPoint;
+use flui_protocol::tree::{Node, outline};
+use flui_protocol::wire::{ActionName, Role};
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{MergeSemantics, Text};
-use flui_testing::a11y::Role;
+use flui_testing::scenario::gesture::{Gesture, Pointer};
+use flui_testing::scenario::tree::nodes_below_window;
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
-/// `ListTile::build` reads `SafeArea`, which panics without an ambient
-/// `MediaQuery` (`tests/app_bar.rs`'s own tests wrap the same way) — every
-/// test mounts under this default `MediaQueryData` (no system insets) so the
-/// `Theme`/`ListTile` under test is the only thing varying per case.
-fn themed(theme: ThemeData, child: impl IntoView) -> MediaQuery {
-    MediaQuery::new(MediaQueryData::default(), Theme::new(theme, child))
+/// The window a tile fills: 400 by 56.
+fn tile_window() -> TestWindow {
+    TestWindow::new(WindowSpec::new(400, 56))
+}
+
+/// `child` under the light theme.
+fn themed(child: impl IntoView) -> Theme {
+    Theme::new(ThemeData::light(), child)
+}
+
+/// A tap at `at`, in window coordinates.
+fn tap_at(t: &mut Tester, at: LogicalPoint) {
+    t.perform(
+        &Gesture::new()
+            .pointer(Pointer::touch(at).down().up())
+            .build(),
+    );
+}
+
+/// The click a node offers: the one of `Invoke`, `Toggle` and `Select` it lists, as the
+/// accessibility click is lowered for its role.
+fn click_of(node: &Node) -> Option<ActionName> {
+    [ActionName::Invoke, ActionName::Toggle, ActionName::Select]
+        .into_iter()
+        .find(|action| node.actions.contains(action))
 }
 
 /// A tap anywhere on the tile — including inside the content padding gutter,
@@ -32,28 +51,27 @@ fn themed(theme: ThemeData, child: impl IntoView) -> MediaQuery {
 pub fn whole_tile_tap_fires_from_a_point_inside_the_content_padding() {
     let taps = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&taps);
-    let laid = lay_out(
+    let mut t = Tester::mount_in(
         themed(
-            ThemeData::light(),
             ListTile::new()
                 .title(Text::new("Inbox"))
                 .on_tap(move |_ctx| {
                     counted.fetch_add(1, Ordering::SeqCst);
                 }),
         ),
-        tight(400.0, 56.0),
+        tile_window(),
     );
 
-    let material = laid
-        .try_find_by_render_type("RenderPhysicalShape")
-        .expect("ListTile must compose a Material surface");
-    let origin = laid.absolute_offset(material);
-
-    // `_LisTileDefaultsM3.contentPadding` starts at `left: 16.0` — a point
-    // 2px from the tile's left edge sits inside that padding gutter, well
-    // before any title glyph begins.
-    laid.dispatch_pointer_down(origin.dx + 2.0, origin.dy + 2.0);
-    laid.dispatch_pointer_up(origin.dx + 2.0, origin.dy + 2.0);
+    let surface = t
+        .frame()
+        .only::<RenderPhysicalShape>()
+        .expect("ListTile must compose a Material surface")
+        .rect()
+        .expect("the surface is laid out");
+    tap_at(
+        &mut t,
+        LogicalPoint::new(surface.left() + 2.0, surface.top() + 2.0),
+    );
 
     assert_eq!(
         taps.load(Ordering::SeqCst),
@@ -61,6 +79,7 @@ pub fn whole_tile_tap_fires_from_a_point_inside_the_content_padding() {
         "a tap inside the content padding (not on the title's own glyphs) must still fire \
          on_tap — the whole mounted tile, not just the title, is the tap target"
     );
+    t.finish();
 }
 
 /// `MergeSemantics` over the same tile is the reference's own composition —
@@ -80,9 +99,8 @@ pub fn whole_tile_tap_fires_from_a_point_inside_the_content_padding() {
 /// node still lacks against Flutter — its `'Title'` label, its `tap` action
 /// — is recorded in `crates/flui-semantics/ARCHITECTURE.md`, not asserted here.
 pub fn merge_semantics_over_a_tile_and_radio_announces_as_one_radio_button() {
-    let mut laid = lay_out(
+    let mut t = Tester::mount_in(
         themed(
-            ThemeData::light(),
             MergeSemantics::new().child(
                 ListTile::new()
                     .leading(Radio::new("spring", Some("spring")).on_changed(|_ctx, _| {}))
@@ -90,28 +108,23 @@ pub fn merge_semantics_over_a_tile_and_radio_announces_as_one_radio_button() {
                     .on_tap(|_ctx| {}),
             ),
         ),
-        tight(400.0, 56.0),
+        tile_window(),
     );
-    laid.enable_semantics();
-    laid.pump();
 
-    let roles: Vec<Role> = laid
-        .a11y_tree()
-        .expect("semantics enabled before the frame")
-        .nodes()
-        .map(|node| node.role())
+    let tree = t.snapshot();
+    let roles: Vec<Role> = nodes_below_window(&tree)
+        .into_iter()
+        .map(|node| node.role)
         .collect();
-
-    let (_root, rest) = roles
-        .split_first()
-        .expect("the a11y tree always carries its root");
     assert_eq!(
-        rest,
+        roles,
         [Role::RadioButton],
-        "beyond the root, exactly one merged node for the tile and its radio, resolving \
+        "below the window, exactly one merged node for the tile and its radio, resolving \
          RadioButton: a Button here means the checkable roles fell below Button again, \
-         and a second node means the tile and the radio stopped merging. Roles: {roles:?}"
+         and a second node means the tile and the radio stopped merging. Tree:\n{}",
+        outline(&tree.roots)
     );
+    t.finish();
 }
 
 /// Click on a merged tile announcing its radio selects the radio and does
@@ -119,15 +132,16 @@ pub fn merge_semantics_over_a_tile_and_radio_announces_as_one_radio_button() {
 /// the radio owns the click (ADR-0392). In `RadioListTile`'s form the tap and
 /// the radio share one callback, so the click runs it once.
 pub fn merge_semantics_over_a_tile_and_radio_clicks_the_radio() {
-    use flui_testing::a11y::{Action, ActionRequest, TreeId};
+    use flui_protocol::act::ActParams;
+    use flui_protocol::client::Connection as _;
+    use flui_protocol::method::SemanticsAct;
     use std::sync::Mutex;
 
     for shared in [false, true] {
         let ran = Arc::new(Mutex::new(Vec::<&'static str>::new()));
         let (radio_ran, tile_ran) = (Arc::clone(&ran), Arc::clone(&ran));
-        let mut laid = lay_out(
+        let mut t = Tester::mount_in(
             themed(
-                ThemeData::light(),
                 MergeSemantics::new().child(
                     ListTile::new()
                         .leading(
@@ -142,30 +156,26 @@ pub fn merge_semantics_over_a_tile_and_radio_clicks_the_radio() {
                         }),
                 ),
             ),
-            tight(400.0, 56.0),
+            tile_window(),
         );
-        laid.enable_semantics();
-        laid.pump();
-        let tree = laid
-            .a11y_tree()
-            .expect("semantics enabled before the frame");
-        let radio = tree
-            .nodes()
-            .find(|node| node.role() == Role::RadioButton)
-            .unwrap_or_else(|| panic!("one merged radio button. Tree was:\n{}", tree.describe()))
-            .id();
-        laid.invoke_semantics_action(ActionRequest {
-            action: Action::Click,
-            target_tree: TreeId::ROOT,
-            target_node: radio,
-            data: None,
-        })
-        .expect("the merged node takes a click");
+        let radio = find::role(Role::RadioButton);
+        let node = t.read(&radio);
+        let click = click_of(&node).unwrap_or_else(|| {
+            panic!(
+                "the merged radio button takes a click:\n{}",
+                outline(&t.snapshot().roots)
+            )
+        });
+        t.connection_mut()
+            .call::<SemanticsAct>(ActParams::new(radio.locator().clone(), click))
+            .unwrap_or_else(|error| panic!("the merged node takes a click: {error:?}"));
+        t.pump();
         assert_eq!(
             *ran.lock().expect("not poisoned"),
             ["radio"],
             "shared callback: {shared}"
         );
+        t.finish();
     }
 }
 
@@ -179,13 +189,12 @@ pub fn a_selectable_tile_is_an_option_whether_or_not_selected() {
     use flui_sdk::widgets::Semantics;
 
     for (selectable, selected, role, announced) in [
-        (true, true, Role::ListBoxOption, Some(true)),
-        (true, false, Role::ListBoxOption, Some(false)),
+        (true, true, Role::ListItem, Some(true)),
+        (true, false, Role::ListItem, Some(false)),
         (false, true, Role::Button, None),
     ] {
-        let mut laid = lay_out(
+        let mut t = Tester::mount_in(
             themed(
-                ThemeData::light(),
                 Semantics::new()
                     .container(true)
                     .role(SemanticsRole::ListBox)
@@ -197,22 +206,16 @@ pub fn a_selectable_tile_is_an_option_whether_or_not_selected() {
                             .on_tap(|_ctx| {}),
                     ),
             ),
-            tight(400.0, 56.0),
+            tile_window(),
         );
-        laid.enable_semantics();
-        laid.pump();
-        let tree = laid
-            .a11y_tree()
-            .expect("semantics enabled before the frame");
-        let tile = tree
-            .nodes()
-            .find(|node| node.role() == role)
-            .unwrap_or_else(|| panic!("a {role:?} for the tile. Tree:\n{}", tree.describe()));
+        let tile = t
+            .try_read(&find::role(role))
+            .unwrap_or_else(|error| panic!("a {role:?} for the tile: {error}"));
         assert_eq!(
-            tile.raw().is_selected(),
-            announced,
+            tile.selected, announced,
             "selectable: {selectable}, selected: {selected}"
         );
+        t.finish();
     }
 }
 
@@ -229,7 +232,6 @@ pub fn a_selectable_tile_is_an_option_whether_or_not_selected() {
 pub fn a_tile_is_disabled_only_when_it_says_so_and_operable_with_a_handler() {
     use flui_sdk::semantics::SemanticsRole;
     use flui_sdk::widgets::Semantics;
-    use flui_testing::a11y::Action;
 
     for (enabled, handler) in [(true, true), (true, false), (false, true), (false, false)] {
         let taps = Arc::new(AtomicUsize::new(0));
@@ -240,55 +242,41 @@ pub fn a_tile_is_disabled_only_when_it_says_so_and_operable_with_a_handler() {
                 counted.fetch_add(1, Ordering::SeqCst);
             });
         }
-        let mut laid = lay_out(
+        let mut t = Tester::mount_in(
             themed(
-                ThemeData::light(),
                 Semantics::new()
                     .container(true)
                     .role(SemanticsRole::ListBox)
                     .child(tile),
             ),
-            tight(400.0, 56.0),
+            tile_window(),
         );
-        laid.enable_semantics();
-        laid.pump();
         let case = format!("enabled: {enabled}, handler: {handler}");
-        {
-            let tree = laid
-                .a11y_tree()
-                .expect("semantics enabled before the frame");
-            let node = tree
-                .find_by_label("Inbox")
-                .unwrap_or_else(|error| panic!("{case}: {error}"));
-            // A plain enabled tile declares nothing and its text folds into
-            // the list, as before; every other tile is a node of its own.
-            assert_eq!(
-                node.role() == Role::ListBox,
-                enabled && !handler,
-                "{case}: the tile folds into the list only when it declares nothing"
-            );
-            assert_eq!(node.is_disabled(), !enabled, "{case}: disabled");
-            let operable = enabled && handler;
-            assert_eq!(
-                node.supports_action(Action::Click),
-                operable,
-                "{case}: click"
-            );
-            assert_eq!(
-                node.supports_action(Action::Focus),
-                operable,
-                "{case}: focus"
-            );
-            let list = tree.find(Role::ListBox).expect("the list box");
-            assert!(!list.is_disabled(), "{case}: the list is never disabled");
-        }
-        laid.dispatch_pointer_down(2.0, 2.0);
-        laid.dispatch_pointer_up(2.0, 2.0);
+        let node = t
+            .try_read(&find::text("Inbox"))
+            .unwrap_or_else(|error| panic!("{case}: {error}"));
+        assert_eq!(
+            node.role == Role::List,
+            enabled && !handler,
+            "{case}: the tile folds into the list only when it declares nothing"
+        );
+        assert_eq!(node.disabled, !enabled, "{case}: disabled");
+        let operable = enabled && handler;
+        assert_eq!(click_of(&node).is_some(), operable, "{case}: click");
+        assert_eq!(
+            node.actions.contains(&ActionName::Focus),
+            operable,
+            "{case}: focus"
+        );
+        let list = t.read(&find::role(Role::List));
+        assert!(!list.disabled, "{case}: the list is never disabled");
+        tap_at(&mut t, LogicalPoint::new(2.0, 2.0));
         assert_eq!(
             taps.load(Ordering::SeqCst),
             usize::from(enabled && handler),
             "{case}: taps"
         );
+        t.finish();
     }
 }
 
@@ -304,24 +292,18 @@ pub fn a_tile_is_disabled_only_when_it_says_so_and_operable_with_a_handler() {
 pub fn turning_a_tile_off_and_on_keeps_its_handler_and_builds_the_well_once() {
     let enabled = flui_testing::widgets::SharedSignal::new(true);
     let taps = Arc::new(AtomicUsize::new(0));
-    let mut laid = lay_out(
-        themed(
-            ThemeData::light(),
-            SwitchedTile {
-                enabled: enabled.clone(),
-                taps: Arc::clone(&taps),
-            },
-        ),
-        tight(400.0, 56.0),
+    let mut t = Tester::mount_in(
+        themed(SwitchedTile {
+            enabled: enabled.clone(),
+            taps: Arc::clone(&taps),
+        }),
+        tile_window(),
     );
-    laid.enable_semantics();
-    laid.pump();
-    let tap = |laid: &mut flui_testing::widgets::LaidOut| {
-        laid.dispatch_pointer_down(2.0, 2.0);
-        laid.dispatch_pointer_up(2.0, 2.0);
-        laid.pump();
+    let tap = |t: &mut Tester| {
+        tap_at(t, LogicalPoint::new(2.0, 2.0));
+        t.pump();
     };
-    tap(&mut laid);
+    tap(&mut t);
     assert_eq!(
         taps.load(Ordering::SeqCst),
         1,
@@ -330,21 +312,18 @@ pub fn turning_a_tile_off_and_on_keeps_its_handler_and_builds_the_well_once() {
 
     for (on, taps_after) in [(false, 1), (true, 2)] {
         enabled.set(on);
-        let report = laid.pump_report(std::time::Duration::from_millis(16)).build;
+        t.pump();
+        let report = t.frame().report().build.clone();
         assert_eq!(
             report.builds_run, report.elements_built,
             "on: {on}: no element builds twice in the frame that turns the tile: {report:?}"
         );
-        let disabled = laid
-            .a11y_tree()
-            .expect("semantics enabled before the frame")
-            .find_by_label("Inbox")
-            .expect("the tile")
-            .is_disabled();
+        let disabled = t.read(&find::text("Inbox")).disabled;
         assert_eq!(disabled, !on, "on: {on}: disabled");
-        tap(&mut laid);
+        tap(&mut t);
         assert_eq!(taps.load(Ordering::SeqCst), taps_after, "on: {on}: taps");
     }
+    t.finish();
 }
 
 /// A `ListTile` whose switch a test turns, its handler kept.

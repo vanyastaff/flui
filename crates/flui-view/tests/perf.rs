@@ -23,23 +23,33 @@
 //! of `flui-widgets`' `perf` target says how CI checks and blesses them.
 //!
 //! A target of its own, not a module of `tests/main.rs`: it installs the
-//! kit's counting global allocator and reads the environment.
+//! kit's counting global allocator and reads the environment. The flush
+//! registry's settle is held to zero allocations here too, since only this
+//! target counts the heap.
 
 // A scenario's `perf::Held` writes a bless when it drops; `let _ =` would
 // drop it before the scenario's assertions run.
 #![deny(let_underscore_drop)]
 
 use std::rc::Rc;
+use std::sync::Arc;
+use std::task::{Context, Waker};
+use std::time::{Duration, Instant};
 
+use flui_foundation::testing::CountingWaker;
 use flui_objects::{RenderFlex, RenderSizedBox};
+use flui_platform::{Storage, StorageName, WriteMode};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::protocol::BoxProtocol;
 use flui_testing::FrameReport;
-use flui_testing::heap::CountingAllocator;
+use flui_testing::heap::{CountingAllocator, HeapCounts};
 use flui_testing::perf::{Baselines, Cost, Held};
 use flui_testing::scenario::{Headless, TestWindow, Tester, Unobserved};
+use flui_testing::storage::MemoryStorage;
 use flui_testing::widgets::SharedSignal;
+use flui_view::__runtime::{FlushHost, OwnerNotify};
 use flui_view::element::ElementKind;
+use flui_view::persist::Revision;
 use flui_view::{
     BoxedView, BuildContext, BuildContextExt as _, InheritedView, IntoView, LifecycleContext,
     RenderObjectContext, RenderView, StatefulView, StatelessView, View, ViewExt as _, ViewState,
@@ -418,4 +428,47 @@ fn perf_mounting_1000_rows() {
         "the root that takes the new view, the column, and each row and its leaf"
     );
     t.finish();
+}
+
+/// An owner turn settles the flush registry while a document's
+/// `FlushChanged` is still pending: the settle asks the heap for nothing,
+/// and the waiter it keeps is the one the next finished write wakes.
+#[test]
+fn settling_the_flush_registry_with_a_pending_waiter_asks_the_heap_for_nothing() {
+    let host = FlushHost::new(Box::new(Err), OwnerNotify::new(|_| Ok(())));
+    let registry = host.registry();
+    let woken = CountingWaker::new().shared();
+    let waker = Waker::from(Arc::clone(&woken));
+    let mut ctx = Context::from_waker(&waker);
+    let mut changed = std::pin::pin!(registry.changed());
+    assert!(changed.as_mut().poll(&mut ctx).is_pending());
+
+    let (idle, idle_wakers) = HeapCounts::during(|| host.settle());
+
+    let storage: Arc<dyn Storage> = Arc::new(MemoryStorage::new());
+    registry
+        .publisher(StorageName::from_static("notes"), storage)
+        .publish(Arc::from(&b"one"[..]), WriteMode::Replace, Revision::NONE);
+    let report = host.flush_within(Instant::now() + Duration::from_secs(5));
+    let after_write = host.settle();
+
+    assert_eq!(idle.allocations, 0, "a settle that wakes nothing: {idle:?}");
+    assert!(
+        idle_wakers.is_empty(),
+        "nothing finished before the first settle"
+    );
+    assert!(
+        report.is_complete(),
+        "the flush wrote the value: {report:?}"
+    );
+    assert_eq!(
+        after_write.len(),
+        1,
+        "the waiter kept across the idle settle is returned once"
+    );
+    for waker in after_write {
+        waker.wake();
+    }
+    assert_eq!(woken.count(), 1);
+    assert!(changed.as_mut().poll(&mut ctx).is_ready());
 }

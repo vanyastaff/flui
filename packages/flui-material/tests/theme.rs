@@ -19,10 +19,18 @@ use crate::common;
 
 use common::{lay_out, loose};
 use flui_material::{Theme, ThemeData};
+use flui_sdk::geometry::Size;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::platform::Brightness;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::SizedBox;
+use flui_testing::fixture::Constrain;
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
+
+/// A 400 by 400 scenario window.
+fn window() -> TestWindow {
+    TestWindow::new(WindowSpec::new(400, 400))
+}
 
 /// Captures whatever [`Theme::of`] returns during `build()`.
 ///
@@ -52,14 +60,14 @@ pub fn theme_of_panicking_accessor_returns_ancestor_theme_data() {
     let mut provided = ThemeData::dark();
     provided.color_scheme.primary = sentinel;
 
-    let _laid = lay_out(
+    let t = Tester::mount_in(
         Theme::new(
             provided.clone(),
             ThemeOfCapture {
                 captured: Rc::clone(&captured),
             },
         ),
-        loose(100.0),
+        window(),
     );
 
     let got = captured.borrow().clone().expect(
@@ -74,6 +82,7 @@ pub fn theme_of_panicking_accessor_returns_ancestor_theme_data() {
     );
     assert_eq!(got.brightness(), Brightness::Dark);
     assert_eq!(got.color_scheme.primary, sentinel);
+    t.finish();
 }
 
 /// Every `Theme::of` below one `Theme` hands out the allocation the `Theme`
@@ -84,7 +93,7 @@ pub fn theme_of_shares_the_ancestor_data_instead_of_copying_it() {
     let provided = Rc::new(ThemeData::dark());
     let first: Rc<RefCell<Option<Rc<ThemeData>>>> = Rc::default();
     let second: Rc<RefCell<Option<Rc<ThemeData>>>> = Rc::default();
-    let _laid = lay_out(
+    let t = Tester::mount_in(
         Theme::new(
             Rc::clone(&provided),
             Column::new((
@@ -96,7 +105,7 @@ pub fn theme_of_shares_the_ancestor_data_instead_of_copying_it() {
                 },
             )),
         ),
-        loose(100.0),
+        window(),
     );
 
     for (name, captured) in [("first", &first), ("second", &second)] {
@@ -109,6 +118,7 @@ pub fn theme_of_shares_the_ancestor_data_instead_of_copying_it() {
             "the {name} reader got a copy of the theme, not the shared data"
         );
     }
+    t.finish();
 }
 
 #[derive(Clone, Debug, StatelessView)]
@@ -153,6 +163,10 @@ impl StatelessView for PaintedThemeRoles {
 
 /// Theme roles with equal authored sizes must retain different growth profiles
 /// through style merging, measurement and the submitted paragraph glyphs.
+///
+/// Stays on the widget harness: each policy is an exact `TextSizing` answer per text profile,
+/// authored on the nearest `MediaQuery`; the scenario tester's `SystemPreferences` set a linear
+/// text scale only, and the runtime installs the root `MediaQuery` that a test does not wrap.
 pub fn retained_theme_roles_paint_distinct_numeric_sizing_answers() {
     use flui_painting::glyphs::FontRegistry;
     use flui_painting::{DrawOp, TextSizing};
@@ -282,23 +296,18 @@ pub fn theme_installs_the_focus_ring_style() {
     use crate::ink_well::{ring_painted, themed};
     use flui_sdk::widgets::{RawButton, Text};
 
-    let mut laid = lay_out(
-        themed(RawButton::new(Text::new("Go")).on_pressed(|_ctx| {})),
-        loose(400.0),
+    let mut t = Tester::mount_in(
+        Constrain::loose(Size::new(400.0, 400.0)).child(themed(
+            RawButton::new(Text::new("Go")).on_pressed(|_ctx| {}),
+        )),
+        window(),
     );
-    let manager = laid.focus_manager();
-    let _ = laid.enter_owner_scope(|| {
-        manager.dispatch_key_event(
-            &flui_interaction::testing::input::KeyEventBuilder::new(
-                flui_interaction::events::Code::Tab,
-            )
-            .key(flui_interaction::events::Key::Named(
-                flui_interaction::events::NamedKey::Tab,
-            ))
-            .build(),
-        )
-    });
-    laid.pump();
-    assert!(manager.primary_focus().is_some(), "Tab focused the button");
-    assert!(ring_painted(&laid), "the ring takes the theme's style");
+    t.press_keys(&["Tab"]);
+    t.pump();
+    assert!(
+        t.read(&find::button("Go")).focused,
+        "Tab focused the button"
+    );
+    assert!(ring_painted(&mut t), "the ring takes the theme's style");
+    t.finish();
 }

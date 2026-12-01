@@ -1,12 +1,16 @@
-//! `Tab`/`TabBar`/`DefaultTabController` widget-level mount/interaction
-//! coverage, as end-to-end mount proof: a real pointer down+up reaches the
-//! controller through [`flui_material::InkWell`]'s dispatch, the indicator is
-//! painted where the controller's position says (animated, elastic, and
-//! mirrored under RTL), a zero-tab bar mounts the documented 48px empty box,
-//! and a `DefaultTabController` ancestor is reachable by a descendant
-//! `TabBar`.
+//! `Tab`/`TabBar`/`DefaultTabController` mounted in a window, as end-to-end
+//! mount proof: a real tap reaches the controller through
+//! [`flui_material::InkWell`]'s dispatch, the indicator is painted where the
+//! controller's position says (animated, elastic, and mirrored under RTL), a
+//! zero-tab bar mounts the documented 48px empty box, and a
+//! `DefaultTabController` ancestor is reachable by a descendant `TabBar`.
+//!
+//! A tab is found by its label. Input reaches the window at its frames, so a
+//! run a tap starts is anchored on the frame that delivers the release, and a
+//! run started from outside on the next frame (`Tester::pump`). The one test
+//! that moves accessibility focus stays on the widget harness, its doc naming
+//! the read the tester lacks.
 
-use crate::common;
 use flui_sdk::view::LifecycleContext;
 
 use std::cell::{Cell, RefCell};
@@ -14,19 +18,26 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::time::Duration;
 
-use common::{LaidOut, lay_out, lay_out_animated, tight};
 use flui_material::{
     DefaultTabController, Tab, TabBar, TabController, TabIndicatorAnimation, Theme, ThemeData,
 };
+use flui_objects::{RenderConstrainedBox, RenderInteractive, RenderParagraph};
+use flui_protocol::geometry::LogicalPoint;
+use flui_protocol::wire::Role;
 use flui_sdk::animation::{MotionOverride, MotionSpec, SharedCurve, Vsync, curves};
+use flui_sdk::foundation::RenderId;
 use flui_sdk::foundation::TextDirection;
 use flui_sdk::foundation::{Listenable as _, Subscription};
 use flui_sdk::painting::DrawOp;
 use flui_sdk::rendering::BoxConstraints;
 use flui_sdk::view::BoxedView;
 use flui_sdk::view::environment::VsyncScope;
-use flui_sdk::view::prelude::{IntoView as _, ViewExt as _};
+use flui_sdk::view::prelude::{IntoView, ViewExt as _};
 use flui_sdk::widgets::{Column, Directionality, SizedBox, Text};
+use flui_testing::fixture::Constrain;
+use flui_testing::frame::RenderGeometry;
+use flui_testing::scenario::gesture::{Gesture, Pointer};
+use flui_testing::scenario::{Headless, Target, TestWindow, Tester, WindowSpec, find};
 
 fn two_tabs() -> Vec<Tab> {
     vec![Tab::text("One"), Tab::text("Two")]
@@ -104,16 +115,59 @@ fn bar_constraints(width: f64, max_height: f64) -> BoxConstraints {
     BoxConstraints::new(width, width, 0.0, max_height)
 }
 
-fn themed(theme: ThemeData, child: impl flui_sdk::view::prelude::IntoView) -> Theme {
+fn themed(theme: ThemeData, child: impl IntoView) -> Theme {
     Theme::new(theme, child)
 }
 
+/// `view` in a `width` by `height` window.
+fn mount_in(view: impl IntoView, width: u32, height: u32) -> Tester {
+    Tester::mount_in(view, TestWindow::new(WindowSpec::new(width, height)))
+}
+
+/// The bar laid out under [`bar_constraints`] of `width` and `max_height`, in a window of
+/// that size.
+fn mount_loose(bar: impl IntoView, width: u32, max_height: u32) -> Tester {
+    mount_in(
+        Constrain::new(bar_constraints(f64::from(width), f64::from(max_height))).child(bar),
+        width,
+        max_height,
+    )
+}
+
+/// The height of the bar laid out under `constraints`: the size of the fixture's box that lays
+/// it out, the one render object holding exactly those constraints.
+fn mounted_height(t: &mut Tester, constraints: BoxConstraints) -> f64 {
+    let boxes: Vec<f64> = t
+        .frame()
+        .read_all::<RenderConstrainedBox, BoxConstraints>(
+            RenderConstrainedBox::additional_constraints,
+        )
+        .into_iter()
+        .filter(|(_, held)| *held == constraints)
+        .map(|(laid_out, _)| laid_out.size.expect("a laid-out box").height)
+        .collect();
+    let [height] = boxes.as_slice() else {
+        panic!("one box lays the bar out, found {boxes:?}");
+    };
+    *height
+}
+
+/// A tap at `at`, in window coordinates.
+fn tap_at(t: &mut Tester, at: LogicalPoint) {
+    t.perform(
+        &Gesture::new()
+            .pointer(Pointer::touch(at).down().up())
+            .build(),
+    );
+}
+
 /// Every painted indicator rect in the last frame, as `(left, top, right,
-/// bottom)` in bar coordinates: the 2 px rects in the theme's indicator
+/// bottom)` in window coordinates: the 2 px rects in the theme's indicator
 /// color.
-fn painted_indicators(laid: &LaidOut) -> Vec<(f64, f64, f64, f64)> {
+fn painted_indicators(t: &mut Tester) -> Vec<(f64, f64, f64, f64)> {
     let primary = ThemeData::light().color_scheme.primary;
-    laid.draw_ops()
+    t.frame()
+        .draw_list()
         .into_iter()
         .filter_map(|command| match command.op {
             DrawOp::Rect { rect, paint }
@@ -130,9 +184,9 @@ fn painted_indicators(laid: &LaidOut) -> Vec<(f64, f64, f64, f64)> {
         .collect()
 }
 
-/// The one painted indicator's `(left, right)` edges in bar coordinates.
-pub(crate) fn painted_indicator(laid: &LaidOut) -> (f64, f64) {
-    let rects = painted_indicators(laid);
+/// The one painted indicator's `(left, right)` edges in window coordinates.
+pub(crate) fn painted_indicator(t: &mut Tester) -> (f64, f64) {
+    let rects = painted_indicators(t);
     assert_eq!(
         rects.len(),
         1,
@@ -141,28 +195,27 @@ pub(crate) fn painted_indicator(laid: &LaidOut) -> (f64, f64) {
     (rects[0].0, rects[0].2)
 }
 
-/// A real pointer down+up over the second (of two, equal-width) tabs reaches
-/// the controller through [`flui_material::InkWell`]'s dispatch.
+/// A real tap on the second (of two, equal-width) tabs reaches the controller
+/// through [`flui_material::InkWell`]'s dispatch.
 pub fn tap_sets_the_controller_index_through_real_pointer_dispatch() {
     let controller = TabController::new(2, 0);
-    let laid = lay_out(
+    let mut t = mount_in(
         themed(
             ThemeData::light(),
             TabBar::secondary(two_tabs()).controller(controller.clone()),
         ),
-        tight(200.0, 48.0),
+        200,
+        48,
     );
 
-    // Two equal-width tabs over a 200px bar: the second tab spans x in
-    // [100, 200), 48px tall — (150, 24) is its midpoint.
-    laid.dispatch_pointer_down(150.0, 24.0);
-    laid.dispatch_pointer_up(150.0, 24.0);
+    t.tap(&find::text("Two"));
 
     assert_eq!(
         controller.index(),
         1,
         "a tap in the second tab's cell must select index 1"
     );
+    t.finish();
 }
 
 /// Panics when dropped outside an unwind, so a test can see whether its
@@ -225,55 +278,70 @@ impl flui_sdk::animation::Curve for VerticalStart {
 }
 
 pub fn a_refused_motion_still_lands_on_the_committed_index() {
-    let vsync = Vsync::new();
     let controller = TabController::new(4, 0).with_motion(MotionSpec::Curve {
         duration: Duration::from_millis(300),
         curve: SharedCurve::new(VerticalStart),
     });
-    let mut laid = mount_bar(
+    let mut t = mount_bar(
         &controller,
         TabIndicatorAnimation::Linear,
         TextDirection::Ltr,
-        &vsync,
     );
-    laid.pump_for(Duration::ZERO);
 
     controller.animate_to(2).expect("no build is running");
-    laid.pump_for(Duration::ZERO);
+    t.pump();
 
     assert_eq!(controller.index(), 2);
     assert_eq!(controller.position().value(), 2.0, "the position follows");
-    assert_eq!(painted_indicator(&laid), (2.0 * TAB_WIDTH, 3.0 * TAB_WIDTH));
+    assert_eq!(
+        painted_indicator(&mut t),
+        (2.0 * TAB_WIDTH, 3.0 * TAB_WIDTH)
+    );
+    t.finish();
 }
 
 /// `on_tap` still runs when the position observer that the tap's tab change
-/// notifies panics.
+/// notifies panics. The panic unwinds through the tap that delivered it, which
+/// poisons the tester: its end runs no checks, and says so.
 pub fn on_tap_runs_beside_a_panicking_position_observer() {
     let controller = TabController::new(2, 0);
     let _observer = controller.position().listen(Rc::new(panics_once()));
     let tapped = Rc::new(Cell::new(None));
     let record = Rc::clone(&tapped);
-    let laid = lay_out(
+    let mut t = mount_in(
         themed(
             ThemeData::light(),
             TabBar::secondary(two_tabs())
                 .controller(controller.clone())
                 .on_tap(move |_ctx, index| record.set(Some(index))),
         ),
-        tight(200.0, 48.0),
+        200,
+        48,
     );
 
-    laid.dispatch_pointer_down(150.0, 24.0);
-    let _ = catch_unwind(AssertUnwindSafe(|| laid.dispatch_pointer_up(150.0, 24.0)));
+    let unwound = catch_unwind(AssertUnwindSafe(|| t.tap(&find::text("Two"))));
 
+    assert!(unwound.is_err(), "the observer's panic reaches the tap");
     assert_eq!(controller.index(), 1);
     assert_eq!(tapped.get(), Some(1), "the callback ran after the failure");
+    let report = t
+        .try_finish()
+        .expect_err("a tap unwound, so the end runs no checks");
+    assert!(
+        report.unpassed.is_empty()
+            && report
+                .skipped
+                .as_deref()
+                .is_some_and(|why| why.contains("poisoned")),
+        "the end skips its checks for the unwound tap alone:\n{report}"
+    );
 }
 
 /// Two bars on one controller under different clocks: the position follows
 /// the newest, and when that bar unmounts it follows the one that is left.
+/// The first bar runs on the window's frame clock; the second under a clock
+/// of its own that nothing ticks.
 pub fn the_position_follows_the_surviving_bars_clock() {
-    let vsync = Vsync::new();
     let other_clock = Vsync::new();
     let controller = linear_controller();
     let bar = || {
@@ -287,29 +355,28 @@ pub fn the_position_follows_the_surviving_bars_clock() {
         if both {
             bars.push(VsyncScope::new(other_clock.clone(), bar()).boxed());
         }
-        VsyncScope::new(vsync.clone(), Column::new(bars))
+        Column::new(bars)
     };
-    let mut laid = lay_out_animated(tree(true), tight(BAR_WIDTH, 100.0), vsync.clone());
-    laid.pump_for(Duration::ZERO);
+    let mut t = mount_in(tree(true), 400, 100);
 
-    laid.pump_widget(tree(false));
-    laid.pump_for(Duration::ZERO);
+    t.replace_root(tree(false));
     controller.animate_to(1).expect("no build is running");
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(Duration::from_millis(150));
+    t.pump();
+    t.pump_for(Duration::from_millis(150));
 
     let position = controller.position().value();
     assert!(
         position > 0.25 && position < 0.75,
         "the remaining bar's clock drives the position, got {position}"
     );
+    t.finish();
 }
 
 /// When the only bar using a controller unmounts, the controller's position
 /// no longer belongs to that bar's clock: a later change settles at once
-/// instead of waiting on a clock nothing ticks.
+/// instead of waiting on a clock nothing ticks. The bar runs under a clock of
+/// its own, which nothing ticks.
 pub fn a_controller_left_by_its_last_bar_settles_without_a_clock() {
-    let vsync = Vsync::new();
     let other_clock = Vsync::new();
     let controller = linear_controller();
     let tree = |with_bar: bool| {
@@ -326,35 +393,40 @@ pub fn a_controller_left_by_its_last_bar_settles_without_a_clock() {
         } else {
             SizedBox::shrink().into_view().boxed()
         };
-        VsyncScope::new(vsync.clone(), Column::new(vec![child]))
+        Column::new(vec![child])
     };
-    let mut laid = lay_out_animated(tree(true), tight(BAR_WIDTH, 100.0), vsync.clone());
-    laid.pump_for(Duration::ZERO);
+    let mut t = mount_in(tree(true), 400, 100);
 
-    laid.pump_widget(tree(false));
-    laid.pump_for(Duration::ZERO);
+    t.replace_root(tree(false));
     controller.animate_to(2).expect("no build is running");
 
     assert_eq!(controller.position().value(), 2.0, "settles with no clock");
+    t.finish();
 }
 
 /// The indicator paints over the bottom band of every tab but takes no
-/// pointers: a tap on that band still reaches the tab under it.
+/// pointers: a tap on that band still reaches the tab under it. The band is
+/// the tab's bottom 2 px, so the tap is aimed 1 px above the tab's bottom edge.
 pub fn a_tap_on_the_indicator_band_reaches_the_tab() {
     let controller = TabController::new(2, 0);
-    let laid = lay_out(
+    let mut t = mount_in(
         themed(
             ThemeData::light(),
             TabBar::secondary(two_tabs()).controller(controller.clone()),
         ),
-        tight(200.0, 48.0),
+        200,
+        48,
     );
 
-    // The second tab's indicator band spans y in [46, 48).
-    laid.dispatch_pointer_down(150.0, 47.0);
-    laid.dispatch_pointer_up(150.0, 47.0);
+    let tab = t.rect(&find::text("Two"));
+    assert_eq!(tab.y + tab.height, 48.0, "the tab reaches the bar's bottom");
+    tap_at(
+        &mut t,
+        LogicalPoint::new(tab.center().x, tab.y + tab.height - 1.0),
+    );
 
     assert_eq!(controller.index(), 1, "the band tap selects the tab");
+    t.finish();
 }
 
 /// A `DefaultTabController` whose `length` shrinks while its last tab is
@@ -363,47 +435,42 @@ pub fn a_tap_on_the_indicator_band_reaches_the_tab() {
 /// still dispatches correctly through the re-created controller.
 pub fn default_tab_controller_survives_a_length_shrink_past_the_selected_index() {
     let three_tabs = vec![Tab::text("One"), Tab::text("Two"), Tab::text("Three")];
-    let mut laid = lay_out(
-        themed(
+    let bar = |count: usize, tabs: Vec<Tab>| {
+        Constrain::new(bar_constraints(300.0, 48.0)).child(themed(
             ThemeData::light(),
-            DefaultTabController::new(3, TabBar::secondary(three_tabs)),
-        ),
-        bar_constraints(300.0, 48.0),
-    );
+            DefaultTabController::new(count, TabBar::secondary(tabs)),
+        ))
+    };
+    let mut t = mount_in(bar(3, three_tabs), 300, 48);
 
-    // Select the last tab (index 2, x in [200, 300)) before the shrink.
-    laid.dispatch_pointer_down(250.0, 24.0);
-    laid.dispatch_pointer_up(250.0, 24.0);
-    laid.pump();
+    // Select the last tab (index 2) before the shrink.
+    t.tap(&find::text("Three"));
+    t.settle();
 
     // Shrink from 3 tabs to 2 — the old index (2) is now out of range and
     // must clamp to 1, not panic or leave the bar unselectable.
-    laid.pump_widget(themed(
-        ThemeData::light(),
-        DefaultTabController::new(2, TabBar::secondary(two_tabs())),
-    ));
+    t.replace_root(bar(2, two_tabs()));
 
     // The clamp itself must already be painted before any post-shrink tap:
     // a later tap on index 1 would paint index 1 whether or not the clamp
     // ran.
     assert_eq!(
-        painted_indicator(&laid),
+        painted_indicator(&mut t),
         (150.0, 300.0),
         "the re-created controller must already select index 1 right after the shrink"
     );
 
     // A tap on the (new) first tab must still dispatch through the
     // re-created controller; the indicator then animates there.
-    laid.dispatch_pointer_down(75.0, 24.0);
-    laid.dispatch_pointer_up(75.0, 24.0);
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(TabController::DEFAULT_DURATION);
+    t.tap(&find::text("One"));
+    t.settle();
 
     assert_eq!(
-        painted_indicator(&laid),
+        painted_indicator(&mut t),
         (0.0, 150.0),
         "the post-shrink tap must move the single indicator to index 0"
     );
+    t.finish();
 }
 
 /// Loose height permits the bar's own allocation to be observed, rather than
@@ -422,7 +489,10 @@ pub fn mixed_and_empty_tab_bars_keep_their_content_height_rules() {
         62.0,
     );
     assert_mounted_tab_height(
-        vec![Tab::icon_only(SizedBox::new(24.0, 24.0)), Tab::text("Two")],
+        vec![
+            Tab::icon_only(labelled_icon("Home", 24.0)),
+            Tab::text("Two"),
+        ],
         48.0,
     );
     assert_mounted_tab_height(
@@ -435,11 +505,19 @@ pub fn mixed_and_empty_tab_bars_keep_their_content_height_rules() {
     assert_mounted_tab_height(
         vec![
             Tab::child(Text::new("One")).icon(SizedBox::new(24.0, 24.0)),
-            Tab::icon_only(SizedBox::new(24.0, 24.0)).icon(SizedBox::new(16.0, 16.0)),
+            Tab::icon_only(SizedBox::new(24.0, 24.0)).icon(labelled_icon("Home", 16.0)),
         ],
         74.0,
     );
     assert_mounted_tab_height(Vec::new(), 48.0);
+}
+
+/// A `size` square standing in for an icon, named `label` as an application
+/// names an icon-only tab's icon.
+fn labelled_icon(label: &str, size: f64) -> impl IntoView {
+    flui_sdk::widgets::Semantics::new()
+        .label(label)
+        .child(SizedBox::new(size, size))
 }
 
 fn assert_mounted_tab_height(tabs: Vec<Tab>, expected: f64) {
@@ -448,12 +526,13 @@ fn assert_mounted_tab_height(tabs: Vec<Tab>, expected: f64) {
     let controller = TabController::new(tab_count, 0);
     let bar = TabBar::secondary(tabs).controller(controller);
     assert_eq!(bar.preferred_size().height, expected);
-    let laid = lay_out(
-        themed(ThemeData::light(), bar),
-        bar_constraints(200.0, 120.0),
+    let mut t = mount_loose(themed(ThemeData::light(), bar), 200, 120);
+    assert_eq!(
+        mounted_height(&mut t, bar_constraints(200.0, 120.0)),
+        expected
     );
-    assert_eq!(laid.size(laid.root()).height, expected);
-    let indicators = painted_indicators(&laid);
+    let indicators = painted_indicators(&mut t);
+    t.finish();
     if tab_count == 0 {
         assert!(indicators.is_empty(), "an empty bar paints no indicator");
         return;
@@ -490,28 +569,24 @@ fn linear_controller() -> TabController {
     })
 }
 
-/// A 400 px bar of four tabs on `vsync`'s clock.
+/// A 400 px bar of four tabs, filling its window.
 fn mount_bar(
     controller: &TabController,
     animation: TabIndicatorAnimation,
     direction: TextDirection,
-    vsync: &Vsync,
-) -> LaidOut {
-    lay_out_animated(
-        VsyncScope::new(
-            vsync.clone(),
-            Directionality::new(
-                direction,
-                themed(
-                    ThemeData::light(),
-                    TabBar::secondary(four_tabs())
-                        .controller(controller.clone())
-                        .indicator_animation(animation),
-                ),
+) -> Tester {
+    mount_in(
+        Directionality::new(
+            direction,
+            themed(
+                ThemeData::light(),
+                TabBar::secondary(four_tabs())
+                    .controller(controller.clone())
+                    .indicator_animation(animation),
             ),
         ),
-        tight(BAR_WIDTH, 48.0),
-        vsync.clone(),
+        400,
+        48,
     )
 }
 
@@ -523,72 +598,70 @@ fn close(actual: f64, expected: f64) -> bool {
 /// animates the position, and the linear indicator, through the tabs between,
 /// settling on the tapped tab.
 pub fn a_tap_without_a_view_animates_the_position_and_settles() {
-    let vsync = Vsync::new();
     let controller = linear_controller();
-    let mut laid = mount_bar(
+    let mut t = mount_bar(
         &controller,
         TabIndicatorAnimation::Linear,
         TextDirection::Ltr,
-        &vsync,
     );
-    laid.pump_for(Duration::ZERO);
-    assert_eq!(painted_indicator(&laid), (0.0, TAB_WIDTH));
+    t.pump();
+    assert_eq!(painted_indicator(&mut t), (0.0, TAB_WIDTH));
 
-    // The third tab's midpoint.
-    laid.dispatch_pointer_down(250.0, 24.0);
-    laid.dispatch_pointer_up(250.0, 24.0);
+    // The third tab.
+    t.tap(&find::text("Three"));
     assert_eq!(controller.index(), 2, "the tap commits the index at once");
 
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(Duration::from_millis(150));
+    t.pump_for(Duration::from_millis(150));
     let position = controller.position().value();
     assert!(
         position > 0.5 && position < 1.5,
         "half way through the run the position is between the tabs, got {position}"
     );
-    let (left, right) = painted_indicator(&laid);
+    let (left, right) = painted_indicator(&mut t);
     assert!(
         close(left, position * TAB_WIDTH) && close(right - left, TAB_WIDTH),
         "the linear indicator is the tab-wide rect at the position: {left}..{right} at {position}"
     );
 
-    laid.pump_for(Duration::from_millis(200));
+    t.pump_for(Duration::from_millis(200));
     assert_eq!(
         controller.position().value(),
         2.0,
         "the run settles on the tab"
     );
-    assert_eq!(painted_indicator(&laid), (2.0 * TAB_WIDTH, 3.0 * TAB_WIDTH));
+    assert_eq!(
+        painted_indicator(&mut t),
+        (2.0 * TAB_WIDTH, 3.0 * TAB_WIDTH)
+    );
+    t.finish();
 }
 
 /// Under `Elastic` the leading edge leads and the trailing edge follows: the
 /// indicator is wider mid-way than on either tab.
 pub fn the_elastic_indicator_stretches_mid_way_between_tabs() {
-    let vsync = Vsync::new();
     let controller = linear_controller();
-    let mut laid = mount_bar(
+    let mut t = mount_bar(
         &controller,
         TabIndicatorAnimation::Elastic,
         TextDirection::Ltr,
-        &vsync,
     );
-    laid.pump_for(Duration::ZERO);
-    let (left, right) = painted_indicator(&laid);
+    t.pump();
+    let (left, right) = painted_indicator(&mut t);
     let at_start = right - left;
 
     controller.animate_to(1).expect("no build is running");
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(Duration::from_millis(150));
+    t.pump();
+    t.pump_for(Duration::from_millis(150));
     let position = controller.position().value();
     assert!(
         position > 0.25 && position < 0.75,
         "mid-way, got {position}"
     );
-    let (left, right) = painted_indicator(&laid);
+    let (left, right) = painted_indicator(&mut t);
     let mid_way = right - left;
 
-    laid.pump_for(Duration::from_millis(200));
-    let (left, right) = painted_indicator(&laid);
+    t.pump_for(Duration::from_millis(200));
+    let (left, right) = painted_indicator(&mut t);
     let at_end = right - left;
 
     assert!(close(at_start, TAB_WIDTH) && close(at_end, TAB_WIDTH));
@@ -596,27 +669,29 @@ pub fn the_elastic_indicator_stretches_mid_way_between_tabs() {
         mid_way > at_start + 10.0 && mid_way > at_end + 10.0,
         "the elastic indicator stretches mid-way: {at_start} -> {mid_way} -> {at_end}"
     );
+    t.finish();
 }
 
 /// Under a right-to-left `Directionality` the first tab is rightmost and the
 /// indicator moves leftward with the position.
 pub fn the_indicator_mirrors_in_a_right_to_left_row() {
-    let vsync = Vsync::new();
     let controller = linear_controller();
-    let mut laid = mount_bar(
+    let mut t = mount_bar(
         &controller,
         TabIndicatorAnimation::Linear,
         TextDirection::Rtl,
-        &vsync,
     );
-    laid.pump_for(Duration::ZERO);
-    assert_eq!(painted_indicator(&laid), (BAR_WIDTH - TAB_WIDTH, BAR_WIDTH));
+    t.pump();
+    assert_eq!(
+        painted_indicator(&mut t),
+        (BAR_WIDTH - TAB_WIDTH, BAR_WIDTH)
+    );
 
     controller.animate_to(1).expect("no build is running");
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(Duration::from_millis(150));
+    t.pump();
+    t.pump_for(Duration::from_millis(150));
     let position = controller.position().value();
-    let (left, right) = painted_indicator(&laid);
+    let (left, right) = painted_indicator(&mut t);
     assert!(
         position > 0.25
             && position < 0.75
@@ -625,40 +700,40 @@ pub fn the_indicator_mirrors_in_a_right_to_left_row() {
         "mirrored mid-way: {left}..{right} at {position}"
     );
 
-    laid.pump_for(Duration::from_millis(200));
+    t.pump_for(Duration::from_millis(200));
     assert_eq!(
-        painted_indicator(&laid),
+        painted_indicator(&mut t),
         (BAR_WIDTH - 2.0 * TAB_WIDTH, BAR_WIDTH - TAB_WIDTH)
     );
+    t.finish();
 }
 
 /// Reduced motion settles the owned position on the first frame after a
 /// tab change; with full motion the same first frame still shows the old tab.
 pub fn reduced_motion_settles_the_owned_position_on_the_first_frame() {
     for (preference, expected) in [(MotionOverride::Full, 0.0), (MotionOverride::Reduce, 1.0)] {
-        let vsync = Vsync::new();
         let controller = linear_controller();
-        let mut laid = mount_bar(
+        let mut t = mount_bar(
             &controller,
             TabIndicatorAnimation::Linear,
             TextDirection::Ltr,
-            &vsync,
         );
-        laid.set_motion_override(preference);
-        laid.pump_for(Duration::ZERO);
+        t.platform().set_motion(preference);
+        t.pump();
 
         controller.animate_to(1).expect("no build is running");
-        laid.pump_for(Duration::ZERO);
+        t.pump();
         assert_eq!(
             controller.position().value(),
             expected,
             "first frame after the change under {preference:?}"
         );
         assert_eq!(
-            painted_indicator(&laid).0,
+            painted_indicator(&mut t).0,
             expected * TAB_WIDTH,
             "indicator under {preference:?}"
         );
+        t.finish();
     }
 }
 
@@ -699,37 +774,33 @@ impl flui_sdk::view::ViewState<TabsInBuild> for TabsInBuildState {
 /// error: the index stays and no listener hears of it (ADR-0074 §5.2).
 pub(crate) fn controller_mutation_during_build_is_refused() {
     let controller = linear_controller();
-    let vsync = Vsync::new();
     let outcome = Rc::new(std::cell::RefCell::new(Vec::new()));
     let notified = Rc::new(Cell::new(0));
     let heard = Rc::clone(&notified);
     let _listener = controller.listen(move || heard.set(heard.get() + 1));
     let tree = |drive: bool| {
-        VsyncScope::new(
-            vsync.clone(),
-            Directionality::new(
-                TextDirection::Ltr,
-                themed(
-                    ThemeData::light(),
-                    Column::new((
-                        TabBar::secondary(four_tabs()).controller(controller.clone()),
-                        TabsInBuild {
-                            controller: controller.clone(),
-                            drive,
-                            outcome: Rc::clone(&outcome),
-                        },
-                    )),
-                ),
+        Directionality::new(
+            TextDirection::Ltr,
+            themed(
+                ThemeData::light(),
+                Column::new((
+                    TabBar::secondary(four_tabs()).controller(controller.clone()),
+                    TabsInBuild {
+                        controller: controller.clone(),
+                        drive,
+                        outcome: Rc::clone(&outcome),
+                    },
+                )),
             ),
         )
     };
-    let mut laid = lay_out_animated(tree(false), tight(BAR_WIDTH, 100.0), vsync.clone());
+    let mut t = mount_in(tree(false), 400, 100);
     controller
         .set_index(1)
         .expect("a change outside build is accepted");
     assert_eq!((controller.index(), notified.get()), (1, 1));
 
-    laid.pump_widget(tree(true));
+    t.replace_root(tree(true));
 
     let refused = flui_sdk::foundation::MutatedDuringBuild {
         controller: "TabController",
@@ -740,6 +811,7 @@ pub(crate) fn controller_mutation_during_build_is_refused() {
         (1, 1),
         "a refused change neither moves the index nor notifies"
     );
+    t.finish();
 }
 
 /// Rebuilds the bar from a signal its controller listener writes, reading the
@@ -809,24 +881,25 @@ impl flui_sdk::view::ViewState<SelectionReader> for SelectionReaderState {
 /// through a captured writer source, and the reader rebuilds reading both.
 pub(crate) fn tab_controller_listener_writes_from_an_event_callback() {
     let seen = Rc::new(Cell::new(None));
-    let mut laid = lay_out(
+    let mut t = mount_in(
         SelectionReader {
             controller: TabController::new(2, 0),
             seen: Rc::clone(&seen),
         },
-        tight(200.0, 48.0),
+        200,
+        48,
     );
     assert_eq!(seen.get(), Some((0, 0)));
 
-    laid.dispatch_pointer_down(150.0, 24.0);
-    laid.dispatch_pointer_up(150.0, 24.0);
-    laid.tick();
+    t.tap(&find::text("Two"));
+    t.pump();
 
     assert_eq!(
         seen.get(),
         Some((1, 1)),
         "the reader rebuilt with the listener's write and the new index"
     );
+    t.finish();
 }
 
 /// A tab is one node: its label and the semantics of what it holds fold
@@ -836,7 +909,11 @@ pub(crate) fn tab_controller_listener_writes_from_an_event_callback() {
 /// Red-check: make the tab's description `Description::new` in place of `Description::merging` (the
 /// label and the inner node stay nodes of their own, and the tab node
 /// carries no label).
+///
+/// Stays on the widget harness: the tester sends no accessibility focus
+/// action and reads no focus manager.
 pub fn a_tab_is_one_node_that_takes_its_contents_and_their_actions() {
+    use crate::common::{lay_out, tight};
     use flui_sdk::widgets::Semantics;
     use flui_testing::a11y::{Action, ActionRequest, Role, TreeId};
 
@@ -907,68 +984,95 @@ pub fn a_tab_is_one_node_that_takes_its_contents_and_their_actions() {
     assert_eq!(controller.index(), 1);
 }
 
+/// The render objects of every tab's well and label, by id.
+fn tab_render_objects<S>(t: &mut Tester<Headless<S>>) -> (Vec<RenderId>, Vec<RenderId>)
+where
+    Headless<S>: Target,
+{
+    let mut frame = t.frame();
+    let ids = |found: Vec<RenderGeometry>| -> Vec<RenderId> {
+        found.into_iter().map(|geometry| geometry.render).collect()
+    };
+    (
+        ids(frame.render_all::<RenderInteractive>()),
+        ids(frame.render_all::<RenderParagraph>()),
+    )
+}
+
+/// Whether each tab's well carries a semantics part (`RenderInteractive::semantics`).
+fn semantics_parts<S>(t: &mut Tester<Headless<S>>) -> Vec<bool>
+where
+    Headless<S>: Target,
+{
+    t.frame()
+        .read_all::<RenderInteractive, bool>(|well| well.semantics().is_some())
+        .into_iter()
+        .map(|(_, part)| part)
+        .collect()
+}
+
+/// Selects `index` from outside, then runs half a second of frames.
+fn select<S>(t: &mut Tester<Headless<S>>, controller: &TabController, index: usize)
+where
+    Headless<S>: Target,
+{
+    controller.set_index(index).expect("not during a build");
+    t.pump_for(Duration::from_millis(480));
+}
+
 /// Selecting another tab updates the tabs' semantics in place: each tab
 /// keeps its node and its label's render object, and the tree reports the
 /// new selection. A selection is part of the description, whose update
 /// reports semantics work alone. While the window collects no semantics a
 /// selection change builds no description at all (ADR-0322 §8).
 ///
+/// A window collects semantics from its mount on when the tester observes it,
+/// and never when it does not (`Tester::mount_unobserved`), so the two halves
+/// run in two windows: the bar is not seen switching its semantics on.
+///
 /// Red-check: build the selected tab's description into a different view
 /// type than an unselected tab's (the tabs remount), or build the
 /// description while semantics are off (the tabs carry a semantics part).
 pub fn a_selection_change_keeps_every_tab_in_place() {
-    use flui_testing::a11y::Role;
-
-    let controller = TabController::new(2, 0);
-    let mut laid = lay_out(
+    let bar = |controller: &TabController| {
         Theme::new(
             ThemeData::light(),
             TabBar::secondary(two_tabs()).controller(controller.clone()),
-        ),
-        tight(400.0, 48.0),
-    );
-    let nodes = |laid: &LaidOut| {
-        (
-            laid.find_all_by_render_type("RenderInteractive"),
-            laid.find_all_by_render_type("RenderParagraph"),
         )
     };
-    let select = |laid: &mut LaidOut, index: usize| {
-        controller.set_index(index).expect("not during a build");
-        for _ in 0..30 {
-            laid.pump_for(Duration::from_millis(16));
-        }
-    };
-    let semantics_parts = |laid: &LaidOut| -> Vec<bool> {
-        laid.find_all_by_render_type("RenderInteractive")
-            .into_iter()
-            .map(|id| {
-                laid.render_node(id)
-                    .get::<bool>("has_semantics_part")
-                    .expect("a RenderInteractive reports its semantics part")
-            })
-            .collect()
-    };
+    let window = || TestWindow::new(WindowSpec::new(400, 48));
 
-    let mounted = nodes(&laid);
-    select(&mut laid, 1);
-    assert_eq!(nodes(&laid), mounted, "every tab keeps its render objects");
+    let controller = TabController::new(2, 0);
+    let mut t = Tester::mount_unobserved(bar(&controller), window());
+    let mounted = tab_render_objects(&mut t);
+    select(&mut t, &controller, 1);
     assert_eq!(
-        semantics_parts(&laid),
+        tab_render_objects(&mut t),
+        mounted,
+        "every tab keeps its render objects"
+    );
+    assert_eq!(
+        semantics_parts(&mut t),
         [false, false],
         "no window reads the tabs' semantics, so none are built"
     );
+    t.finish();
 
-    laid.enable_semantics();
-    laid.pump();
-    assert_eq!(semantics_parts(&laid), [true, true]);
-    select(&mut laid, 0);
-    assert_eq!(nodes(&laid), mounted, "every tab keeps its render objects");
-    let tree = laid.a11y_tree().expect("semantics enabled");
-    let selected: Vec<Option<bool>> = tree
-        .find_all(Role::Tab)
+    let controller = TabController::new(2, 1);
+    let mut t = Tester::mount_in(bar(&controller), window());
+    assert_eq!(semantics_parts(&mut t), [true, true]);
+    let mounted = tab_render_objects(&mut t);
+    select(&mut t, &controller, 0);
+    assert_eq!(
+        tab_render_objects(&mut t),
+        mounted,
+        "every tab keeps its render objects"
+    );
+    let selected: Vec<Option<bool>> = t
+        .find_all(&find::role(Role::Tab).all())
         .iter()
-        .map(|tab| tab.raw().is_selected())
+        .map(|tab| tab.node.selected)
         .collect();
-    assert_eq!(selected, [Some(true), Some(false)], "{}", tree.describe());
+    assert_eq!(selected, [Some(true), Some(false)]);
+    t.finish();
 }

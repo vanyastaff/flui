@@ -16,9 +16,7 @@ use flui_sdk::widgets::{Row, SizedBox, TickerMode};
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::{TestWindow, Tester, find};
 
-use crate::common::{
-    KeyedSubtree, KeyedSubtreeState, ticking, two_empty_registries, two_registries,
-};
+use crate::common::{KeyedSubtree, KeyedSubtreeState, two_empty_registries, two_registries};
 
 const ALPHAS: [u8; 8] = [47, 47, 47, 47, 72, 97, 122, 147];
 
@@ -60,7 +58,10 @@ pub fn ticks_step_once_per_eighth_of_a_second() {
         )
     };
     let mut t = Tester::mount_in(tree(true), TestWindow::default());
-    assert!(ticking(&mut t), "the mounted indicator runs");
+    assert!(
+        t.freeze_at(Duration::ZERO).ticking(),
+        "the mounted indicator runs"
+    );
     // The mount's last frame ticked the cycle first: its time is the cycle's zero.
     let mut zero = t.connection().now().time;
     let mut at_first = true;
@@ -130,11 +131,17 @@ pub fn unmount_releases_the_controller() {
     let indicator = || KeyedSubtree::new(key.clone(), CupertinoActivityIndicator::new());
     let mut t = Tester::mount_in(two_registries(true, indicator()), TestWindow::default());
     t.replace_root(two_registries(false, indicator()));
-    assert!(ticking(&mut t), "the moved indicator runs");
+    assert!(
+        t.freeze_at(Duration::ZERO).ticking(),
+        "the moved indicator runs"
+    );
     t.replace_root(two_empty_registries());
-    assert!(!ticking(&mut t), "no controller is left running");
+    assert!(
+        !t.freeze_at(Duration::ZERO).ticking(),
+        "no controller is left running"
+    );
     t.pump_for(Duration::from_millis(375));
-    assert!(!ticking(&mut t));
+    assert!(!t.freeze_at(Duration::ZERO).ticking());
     t.finish();
 }
 
@@ -188,7 +195,7 @@ pub fn reduced_motion_keeps_visible_loading_without_continuation() {
             "{case}: Reduce stops visible motion"
         );
         assert!(
-            !ticking(&mut t),
+            !t.freeze_at(Duration::ZERO).ticking(),
             "{case}: a parked indicator needs no continuation"
         );
         assert_announces_loading(&mut t, case);
@@ -202,7 +209,10 @@ pub fn reduced_motion_keeps_visible_loading_without_continuation() {
             "{case}: Full resumes visible motion"
         );
         t.replace_root(SizedBox::shrink());
-        assert!(!ticking(&mut t), "{case}: unmounted, nothing runs");
+        assert!(
+            !t.freeze_at(Duration::ZERO).ticking(),
+            "{case}: unmounted, nothing runs"
+        );
         t.finish();
     }
     crate::common::run_cases(&[("live preference", live), ("initial preference", initial)]);
@@ -244,7 +254,10 @@ pub fn inactive_loading_stays_visible_and_resumes() {
         );
         t.pump_for(Duration::from_millis(500));
         assert_eq!(tick_alphas(&mut t), ALPHAS, "detached: at rest");
-        assert!(!ticking(&mut t), "detached: no registry, no frames");
+        assert!(
+            !t.freeze_at(Duration::ZERO).ticking(),
+            "detached: no registry, no frames"
+        );
         assert_announces_loading(&mut t, "detached");
         t.replace_root(Row::new((
             VsyncScope::detached(SizedBox::shrink()).boxed(),
@@ -259,7 +272,10 @@ pub fn inactive_loading_stays_visible_and_resumes() {
         t.pump_for(Duration::from_millis(125));
         assert_ne!(tick_alphas(&mut t), resumed, "{case}: resumes");
         t.replace_root(SizedBox::shrink());
-        assert!(!ticking(&mut t), "{case}: unmounted, nothing runs");
+        assert!(
+            !t.freeze_at(Duration::ZERO).ticking(),
+            "{case}: unmounted, nothing runs"
+        );
         t.finish();
     }
     crate::common::run_cases(&[("disabled", disabled), ("detached", detached)]);
@@ -343,12 +359,18 @@ pub fn animating_starts_and_stops_a_mounted_indicator() {
         ALPHAS,
         "still ticks at rest"
     );
-    assert!(!ticking(&mut t), "a still indicator requests no frames");
+    assert!(
+        !t.freeze_at(Duration::ZERO).ticking(),
+        "a still indicator requests no frames"
+    );
     t.pump_for(Duration::from_millis(250));
     assert_eq!(alphas(&t.frame().draw_list()), ALPHAS);
 
     t.replace_root(indicator(true));
-    assert!(ticking(&mut t), "turning it on starts the cycle");
+    assert!(
+        t.freeze_at(Duration::ZERO).ticking(),
+        "turning it on starts the cycle"
+    );
     // The first tick after the start anchors the cycle.
     t.pump();
     let started = alphas(&t.frame().draw_list());
@@ -356,7 +378,10 @@ pub fn animating_starts_and_stops_a_mounted_indicator() {
     assert_ne!(alphas(&t.frame().draw_list()), started, "the ticks move");
 
     t.replace_root(indicator(false));
-    assert!(!ticking(&mut t), "turning it off leaves no continuation");
+    assert!(
+        !t.freeze_at(Duration::ZERO).ticking(),
+        "turning it off leaves no continuation"
+    );
     assert_eq!(alphas(&t.frame().draw_list()), ALPHAS, "back at rest");
     t.pump_for(Duration::from_millis(375));
     assert_eq!(alphas(&t.frame().draw_list()), ALPHAS);

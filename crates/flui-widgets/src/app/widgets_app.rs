@@ -75,7 +75,7 @@ use crate::localization::{
     BoxedLocalizationsDelegate, DefaultWidgetsLocalizationsDelegate, Localizations,
     basic_locale_list_resolution,
 };
-use crate::navigator::{Navigator, NavigatorHandle, PageRoute, RouteId};
+use crate::navigator::{Navigator, NavigatorHandle, PageRoute};
 use crate::router::{Routable, Router};
 use crate::text::DefaultTextStyle;
 use crate::{DefaultSelectionControls, FocusScope, PlainSelectionMenu};
@@ -304,10 +304,10 @@ pub struct WidgetsAppState {
     /// The navigator holding the home page and the popups opened on it;
     /// `None` in the router and builder-only forms.
     navigator: Option<NavigatorHandle>,
-    /// The seeded home route and the live cell its content builder reads —
+    /// The live cell the seeded home route's page builder reads —
     /// `did_update_view` writes the current view's `home` into the cell and
-    /// marks the route, so a rebuilt `WidgetsApp` shows the new home.
-    home_route: Option<(RouteId, Rc<RefCell<BoxedView>>)>,
+    /// rebuilds the navigator's pages, so a rebuilt `WidgetsApp` shows the new home.
+    home: Option<Rc<RefCell<BoxedView>>>,
     /// The build phase of the UI runtime the app mounts in, from
     /// `create_state`: the home navigator is bound to it.
     build_phase: BuildPhase,
@@ -317,7 +317,7 @@ impl fmt::Debug for WidgetsAppState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WidgetsAppState")
             .field("has_navigator", &self.navigator.is_some())
-            .field("has_home_route", &self.home_route.is_some())
+            .field("has_home", &self.home.is_some())
             .field("building", &self.build_phase.is_building())
             .finish()
     }
@@ -332,7 +332,7 @@ impl WidgetsAppState {
         let Some(home) = view.home.as_ref().filter(|_| view.router.is_none()) else {
             return WidgetsAppState {
                 navigator: None,
-                home_route: None,
+                home: None,
                 build_phase,
             };
         };
@@ -347,12 +347,9 @@ impl WidgetsAppState {
             PageRoute::<()>::new(move |_ctx, _animation, _secondary| reader.borrow().clone())
                 .named("/"),
         );
-        let id = handle
-            .current()
-            .expect("BUG: seed_initial must leave the home route current");
         WidgetsAppState {
             navigator: Some(handle),
-            home_route: Some((id, cell)),
+            home: Some(cell),
             build_phase,
         }
     }
@@ -369,15 +366,15 @@ impl StatefulView for WidgetsApp {
 impl ViewState<WidgetsApp> for WidgetsAppState {
     fn did_update_view(&mut self, _old_view: &WidgetsApp, new_view: &WidgetsApp) {
         let wants_home = new_view.home.is_some() && new_view.router.is_none();
-        match (&self.home_route, wants_home) {
+        match (&self.home, wants_home) {
             // The home page re-renders from the current view configuration
             // on every update.
-            (Some((route, cell)), true) => {
+            (Some(cell), true) => {
                 if let Some(home) = &new_view.home {
                     let _previous = std::mem::replace(&mut *cell.borrow_mut(), home.clone());
                 }
                 if let Some(handle) = &self.navigator {
-                    handle.mark_route_needs_build(*route);
+                    handle.rebuild_pages();
                 }
             }
             // An element updated into or out of the home form: the

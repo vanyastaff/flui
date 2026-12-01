@@ -596,10 +596,7 @@ impl<R: Routable> ViewState<Router<R>> for RouterState<R> {
             .set(new_view.transition_duration);
         let old_hook = self.shared.on_unknown.replace(new_view.on_unknown.clone());
         drop(old_hook);
-        let ids: Vec<RouteId> = self.shared.stack.borrow().iter().map(|e| e.id).collect();
-        for id in ids {
-            self.navigator.mark_route_needs_build(id);
-        }
+        self.navigator.rebuild_pages();
     }
 
     /// Leave the URL-owner slot with the tree, so a sibling router still

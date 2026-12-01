@@ -7,14 +7,13 @@
 //! covered by each file's own unit tests), so one button's worth of
 //! integration coverage is enough to prove the wiring, not four.
 
-use crate::common;
-
 use flui_material::{ButtonStyle, ElevatedButton, ElevatedButtonThemeData, Theme, ThemeData};
 use flui_objects::RenderPhysicalShape;
 use flui_protocol::tree::outline;
 use flui_protocol::wire::{ActionName, Role};
 use flui_sdk::painting::styling::Color;
 use flui_sdk::widgets::{Text, WidgetStateProperty};
+use flui_testing::scenario::tree::{children_of, nodes_below_window};
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
 /// The window a button fills: 120 by 48.
@@ -95,7 +94,7 @@ pub fn elevated_button_with_text_child_announces_one_labelled_button_node() {
         "an ElevatedButton with on_pressed set must announce enabled. Tree was:\n{shown}",
     );
     assert!(
-        common::children_of(&tree, node.id).is_some_and(<[_]>::is_empty),
+        children_of(&tree, node.id).is_some_and(<[_]>::is_empty),
         "the child paragraph's label must merge into the button's own node, not form a \
          separate child node. Tree was:\n{shown}",
     );
@@ -131,7 +130,7 @@ pub fn style_button_is_one_button_node_enabled_or_disabled() {
             );
         }
         assert!(
-            common::children_of(&tree, node.id).is_some_and(<[_]>::is_empty),
+            children_of(&tree, node.id).is_some_and(<[_]>::is_empty),
             "{name}:\n{shown}"
         );
         let bounds = t.rect(&save);
@@ -251,7 +250,7 @@ pub fn material_controls_publish_their_identifier() {
             TestWindow::new(WindowSpec::new(200, 56)),
         );
         let tree = t.snapshot();
-        let carriers: Vec<_> = common::nodes_below_window(&tree)
+        let carriers: Vec<_> = nodes_below_window(&tree)
             .into_iter()
             .filter(|node| node.identifier.as_deref() == Some(identifier))
             .collect();

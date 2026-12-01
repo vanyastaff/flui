@@ -2,18 +2,20 @@
 //! ambient platform brightness), publication through [`Theme`], and the
 //! shell's composition bands, all through mounted trees.
 //!
-//! The live-republish test drives brightness through the same mechanism the
-//! UI runtime's root `MediaQuery` uses in production (`flui-app`'s
-//! `media_query_root.rs`): an owner-local shared cell re-published by a
-//! stateful wrapper through the `RebuildHandle` it captured at mount
-//! (ADR-0018). The UI runtime half (platform appearance event → source update)
-//! is pinned in `flui-app`; these tests pin the widget half (ambient
-//! republish → `ThemeMode::System` re-resolution).
+//! The live-republish tests drive brightness and contrast through the
+//! window's `MediaQuery`, which the UI runtime publishes in production
+//! (`flui-app`'s `media_query_root.rs`); the UI runtime half (platform
+//! appearance event → source update) is pinned in `flui-app`, and these tests
+//! pin the widget half (ambient republish → `ThemeMode::System`
+//! re-resolution). The scenario tester's window reports no platform
+//! brightness and does not resize, so the two tests that vary them stay on the
+//! widget harness under a `MediaQuery` of their own, each doc naming it.
 
 use crate::common;
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use common::{LaidOut, lay_out, loose};
 use flui_material::{MaterialApp, Theme, ThemeData, ThemeMode};
@@ -22,6 +24,7 @@ use flui_sdk::platform::Brightness;
 use flui_sdk::view::environment::{MediaQuery, MediaQueryData};
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::SizedBox;
+use flui_testing::scenario::Tester;
 
 /// A light theme with a sentinel primary color no preset uses, so an
 /// assertion can tell "my theme arrived" from "some default arrived".
@@ -73,11 +76,11 @@ fn theme_capture() -> (ThemeCapture, Rc<RefCell<Option<ThemeData>>>) {
     )
 }
 
-/// Runs a theme change's animation to its end: `MaterialApp` animates
-/// themes over the default 200 ms.
+/// Runs a theme change's animation to its end on the widget harness:
+/// `MaterialApp` animates themes over the default 200 ms.
 fn settle_theme(tree: &mut LaidOut) {
-    tree.pump_for(std::time::Duration::ZERO);
-    tree.pump_for(std::time::Duration::from_millis(250));
+    tree.pump_for(Duration::ZERO);
+    tree.pump_for(Duration::from_millis(250));
 }
 
 fn captured_theme(cell: &Rc<RefCell<Option<ThemeData>>>) -> ThemeData {
@@ -90,6 +93,8 @@ fn captured_theme(cell: &Rc<RefCell<Option<ThemeData>>>) -> ThemeData {
 // Live brightness republish — the ui_runtime-source pattern
 // ============================================================================
 
+/// Stays on the widget harness: the scenario tester's window reports no
+/// platform brightness, so a test cannot open one of its two windows dark.
 pub fn two_presentations_resolve_different_themes_simultaneously() {
     // The issue's per-presentation criterion: appearance is scoped to one
     // window's tree (ADR-0027, ADR-0042 §1). Two presentations — two
@@ -136,26 +141,31 @@ impl StatelessView for SharedThemeCapture {
 }
 
 /// The selected theme reaches descendants as the `Rc` the app was given,
-/// for each slot the selection can pick, not as a copy made per build.
+/// for each slot the selection can pick, not as a copy made per build. The
+/// dark slot is picked by `ThemeMode::Dark`, since the scenario tester's
+/// window reports no platform brightness; which brightness picks it is
+/// `contrast_selects_authored_themes_in_a_retained_app`'s claim.
 pub fn the_selected_theme_reaches_descendants_without_a_copy() {
     let light = Rc::new(light_sentinel());
     let dark = Rc::new(dark_sentinel());
-    for (brightness, expected) in [(Brightness::Light, &light), (Brightness::Dark, &dark)] {
+    for (mode, expected) in [(ThemeMode::Light, &light), (ThemeMode::Dark, &dark)] {
         let captured = Rc::new(RefCell::new(None));
         let app = MaterialApp::new(SharedThemeCapture {
             captured: Rc::clone(&captured),
         })
         .theme(Rc::clone(&light))
-        .dark_theme(Rc::clone(&dark));
-        let _tree = lay_out(MediaQuery::new(media(brightness), app), loose(800.0));
+        .dark_theme(Rc::clone(&dark))
+        .theme_mode(mode);
+        let t = Tester::mount(app);
         let shown = captured
             .borrow()
             .clone()
             .expect("the probe below MaterialApp must have built");
         assert!(
             Rc::ptr_eq(&shown, expected),
-            "{brightness:?}: the theme below MaterialApp must be the one it was given"
+            "{mode:?}: the theme below MaterialApp must be the one it was given"
         );
+        t.finish();
     }
 }
 
@@ -169,18 +179,22 @@ pub fn theme_mode_switch_on_a_live_app_updates_descendants() {
             .dark_theme(dark_sentinel())
             .theme_mode(mode)
     };
-    let mut tree = lay_out(configured(ThemeMode::Light, probe.clone()), loose(800.0));
+    let mut t = Tester::mount(configured(ThemeMode::Light, probe.clone()));
     assert_eq!(captured_theme(&captured), light_sentinel());
 
-    tree.pump_widget(configured(ThemeMode::Dark, probe));
-    settle_theme(&mut tree);
+    t.replace_root(configured(ThemeMode::Dark, probe));
+    t.settle();
     assert_eq!(
         captured_theme(&captured),
         dark_sentinel(),
         "flipping theme_mode on a live app must re-resolve and reach descendants"
     );
+    t.finish();
 }
 
+/// Stays on the widget harness: the scenario tester's window reports no
+/// platform brightness and does not resize, and the size row reads that a
+/// width change rebuilds no theme selection.
 pub fn contrast_selects_authored_themes_in_a_retained_app() {
     use crate::rebuild_exactness::StaticChild;
 
@@ -263,10 +277,11 @@ pub fn contrast_selects_authored_themes_in_a_retained_app() {
     }
 }
 
+/// Half way through the default 200 ms, descendants see a theme between
+/// the two: the primary is neither the light nor the dark sentinel, and
+/// the brightness has switched at the midpoint. The run, started by the
+/// root's replacement, is anchored on the frame after it.
 pub fn theme_mode_switch_animates_through_a_blended_theme() {
-    // Half way through the default 200 ms, descendants see a theme between
-    // the two: the primary is neither the light nor the dark sentinel, and
-    // the brightness has switched at the midpoint.
     let (probe, captured) = theme_capture();
     let configured = |mode: ThemeMode, probe: ThemeCapture| {
         MaterialApp::new(probe)
@@ -274,10 +289,10 @@ pub fn theme_mode_switch_animates_through_a_blended_theme() {
             .dark_theme(dark_sentinel())
             .theme_mode(mode)
     };
-    let mut tree = lay_out(configured(ThemeMode::Light, probe.clone()), loose(800.0));
-    tree.pump_widget(configured(ThemeMode::Dark, probe));
-    tree.pump_for(std::time::Duration::ZERO);
-    tree.pump_for(std::time::Duration::from_millis(100));
+    let mut t = Tester::mount(configured(ThemeMode::Light, probe.clone()));
+    t.replace_root(configured(ThemeMode::Dark, probe));
+    t.pump();
+    t.pump_for(Duration::from_millis(100));
     let blended = captured_theme(&captured).color_scheme;
     let (light, dark) = (
         light_sentinel().color_scheme.primary,
@@ -293,8 +308,9 @@ pub fn theme_mode_switch_animates_through_a_blended_theme() {
         Brightness::Dark,
         "brightness switches at the midpoint"
     );
-    settle_theme(&mut tree);
+    t.settle();
     assert_eq!(captured_theme(&captured), dark_sentinel());
+    t.finish();
 }
 
 /// A `MaterialApp` is moved by value through each builder call and into its

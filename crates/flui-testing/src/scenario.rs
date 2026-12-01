@@ -19,6 +19,8 @@
 //! - [`WindowSpec`]: the window a scenario fixes (size, scale, platform, safe area), which a
 //!   [`TestWindow`] is built to.
 //! - [`TestError`] and its [`Diagnosis`]; [`TestReport`], what a test's end found.
+//! - [`tree`]: reads of a whole semantics tree a snapshot returned, the children of one node and
+//!   every node below the window.
 //! - [`scenarios!`](crate::scenarios): a crate's scenarios for every target, listed once with
 //!   their root and window, as a headless `#[test]` of each and an `each` over any connection.
 //!
@@ -45,6 +47,7 @@ mod target;
 mod tester;
 #[cfg(test)]
 mod testing;
+pub mod tree;
 pub(crate) mod window;
 pub(crate) use headless::Windows;
 pub(crate) use tester::Step;

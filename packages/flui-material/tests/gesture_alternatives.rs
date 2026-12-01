@@ -2,6 +2,12 @@
 //! commands step the selection, and the single-pointer path of them is the
 //! `TabBar` on the same controller, which registers on the controller's
 //! companion link while it is mounted.
+//!
+//! The kit's check ([`assert_gesture_alternatives`]) mounts its subject on the widget
+//! harness, which it drives with a `PointerScript` of its own; and the window's tree lists no
+//! custom actions, which the tester cannot invoke either, so the two tests that step through
+//! assistive technology's custom actions stay on the widget harness, each doc naming it. The
+//! rest reads the window's tree through the scenario tester.
 
 use crate::common::{LaidOut, lay_out, tight};
 
@@ -9,6 +15,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Duration;
 
 use flui_material::{Tab, TabBar, TabBarView, TabController, Theme, ThemeData};
+use flui_protocol::wire::Role;
 use flui_sdk::geometry::Offset;
 use flui_sdk::platform::TargetPlatform;
 use flui_sdk::view::BoxedView;
@@ -16,14 +23,20 @@ use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
     Alternative, Column, CompanionGap, CompanionSpec, Expanded, GestureCommand, SizedBox,
 };
-use flui_testing::a11y::{Action, ActionData, ActionRequest, Role, TreeId};
+use flui_testing::a11y::{Action, ActionData, ActionRequest, TreeId};
 use flui_testing::gesture_alternatives::{
     AlternativesSubject, GestureAlternativesCheck, assert_gesture_alternatives,
 };
 use flui_testing::log_capture::capture;
 use flui_testing::replay::TouchScript;
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
 const SIZE: f64 = 400.0;
+
+/// `view` in a `SIZE` square window.
+fn mount(view: impl View) -> Tester {
+    Tester::mount_in(view, TestWindow::new(WindowSpec::new(400, 400)))
+}
 
 fn three_tabs() -> Vec<Tab> {
     ["One", "Two", "Three"].into_iter().map(Tab::text).collect()
@@ -101,8 +114,9 @@ fn check(with_bar: bool) -> GestureAlternativesCheck<(usize, i64)> {
 fn companion_warnings(with_bar: bool) -> usize {
     let controller = TabController::new(3, 1);
     let ((), log) = capture(|| {
-        let mut laid = lay_out(tabs(&controller, with_bar), tight(SIZE, SIZE));
-        laid.pump();
+        let mut t = mount(tabs(&controller, with_bar));
+        t.pump();
+        t.finish();
     });
     log.records()
         .iter()
@@ -127,25 +141,23 @@ pub(crate) fn tab_bar_view_with_its_tab_bar() {
             command.label()
         );
     }
-    let mut laid = lay_out(tabs(&controller, true), tight(SIZE, SIZE));
-    laid.enable_semantics();
-    laid.pump();
-    let tree = laid.a11y_tree().expect("semantics enabled");
+    let mut t = mount(tabs(&controller, true));
     assert_eq!(
-        tree.find_all(Role::TabList).len(),
+        t.find_all(&find::role(Role::TabList).all()).len(),
         1,
         "the bar is a tab list"
     );
-    let selected: Vec<bool> = tree
-        .find_all(Role::Tab)
+    let selected: Vec<bool> = t
+        .find_all(&find::role(Role::Tab).all())
         .iter()
-        .map(|tab| tab.raw().is_selected() == Some(true))
+        .map(|tab| tab.node.selected == Some(true))
         .collect();
     assert_eq!(
         selected,
         [false, true, false],
         "each tab is a node, the second selected"
     );
+    t.finish();
     assert_eq!(
         companion_warnings(true),
         0,
@@ -240,6 +252,9 @@ fn invoke_custom_action(laid: &mut LaidOut, label: &str) {
 /// select: the bar publishes no node for them and the intent is disabled, so
 /// assistive technology is not offered them, while the command
 /// that does step still moves both.
+///
+/// Stays on the widget harness: the window's tree lists no custom actions,
+/// and the tester invokes none.
 pub(crate) fn the_end_tabs_have_no_step_beyond_them() {
     for (index, blocked, open) in [
         (0, "Previous tab", "Next tab"),
@@ -298,27 +313,29 @@ pub(crate) fn unmounting_the_tab_bar_unregisters_it() {
         }
         Theme::new(ThemeData::light(), Column::new(column))
     };
-    let mut laid = lay_out(root(true), tight(SIZE, SIZE));
-    laid.enable_semantics();
-    laid.pump();
+    let mut t = mount(root(true));
     assert!(spec.node_for(&command).is_ok(), "the mounted bar is found");
 
-    laid.pump_widget(root(false));
-    laid.pump();
+    t.replace_root(root(false));
+    t.pump();
     assert_eq!(
         spec.node_for(&command),
         Err(CompanionGap::Unregistered),
         "an unmounted bar is no companion"
     );
 
-    laid.pump_widget(root(true));
-    laid.pump();
+    t.replace_root(root(true));
+    t.pump();
     assert!(spec.node_for(&command).is_ok(), "a new bar registers");
+    t.finish();
 }
 
 /// Replacing the controller under a mounted pager and bar moves both to the
 /// new one: its steps work, the old one's are no longer fulfilled, and the old
 /// controller keeps the tab it had.
+///
+/// Stays on the widget harness: the window's tree lists no custom actions,
+/// and the tester invokes none.
 pub(crate) fn replacing_the_controller_moves_the_pager_and_bar_to_the_new_one() {
     let old = TabController::new(3, 0);
     let new = TabController::new(3, 2);
