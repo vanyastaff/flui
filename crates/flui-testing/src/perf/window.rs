@@ -67,9 +67,9 @@ pub fn measure<R>(steps: impl FnOnce() -> R) -> (R, Cost) {
     let collected = instructions::collected_window() == Some(window);
     let before = HeapCounts::now();
     let result = if collected {
-        flui_perf_collected_window(steps)
+        flui_perf_collected_window(|| flui_perf_measured_steps(steps))
     } else {
-        steps()
+        flui_perf_measured_steps(steps)
     };
     let heap = HeapCounts {
         live_bytes: 0,
@@ -85,5 +85,21 @@ pub fn measure<R>(steps: impl FnOnce() -> R) -> (R, Cost) {
 /// through this frame.
 #[inline(never)]
 fn flui_perf_collected_window<R>(steps: impl FnOnce() -> R) -> R {
+    std::hint::black_box(steps())
+}
+
+/// The name of the frame every [`measure`] window's steps run in, for
+/// `SiteProfiler::finish` (`flui_testing::heap::sites`) to keep only the
+/// allocations inside a window. In the workspace's dev build (opt-level 1,
+/// line tables only) `measure` is inlined and no frame of a profile's stack
+/// contains the path `perf::window::measure`; this frame stays out of line
+/// and keeps its own name.
+pub const MEASURED_STEPS: &str = "flui_perf_measured_steps";
+
+/// The frame [`MEASURED_STEPS`] names: out of line so that it is a frame of
+/// its own, and `black_box` keeps the call of `steps` from becoming a tail
+/// jump that leaves it.
+#[inline(never)]
+fn flui_perf_measured_steps<R>(steps: impl FnOnce() -> R) -> R {
     std::hint::black_box(steps())
 }

@@ -9,10 +9,9 @@ use flui_sdk::foundation::TextDirection;
 use flui_sdk::view::{BoxedView, ViewExt};
 use flui_sdk::widgets::Text;
 
-use flui_protocol::wire::Role;
 use flui_sdk::geometry::Size;
 use flui_testing::fixture::Constrain;
-use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
 
 /// The glyph indexes `text` shapes to in Material Icons on a new collection.
 fn glyphs_of(text: &str) -> Vec<u16> {
@@ -57,8 +56,7 @@ fn an_icon_of_the_family_shapes_to_a_glyph_of_the_embedded_face() {
 /// names so: the face's own ligature of the icon's name gives the expected
 /// glyph, so a codepoint taken from another numbering of the icon set (it
 /// then draws `.notdef` or another icon) fails its row. Each row ends with the
-/// end's checks; the `BackButton` row, whose button no application can name
-/// yet, ends with exactly the audit's finding on that button.
+/// end's checks, whose audit finds every button named.
 #[test]
 fn a_widget_draws_the_glyph_the_face_names_for_its_icon() {
     let back_button = || -> BoxedView { BackButton::new().on_pressed(|_ctx| {}).boxed() };
@@ -112,16 +110,6 @@ fn a_widget_draws_the_glyph_the_face_names_for_its_icon() {
             [named[0]],
             "{widget} draws the face's `{icon_name}`"
         );
-        if widget == "BackButton" {
-            // A `BackButton` takes no label, where Flutter 3.50.1 names it with
-            // `MaterialLocalizations.backButtonTooltip`: it stays the end's one finding until it
-            // can be named.
-            let button = t.read(&find::role(Role::Button));
-            if let Err(why) = crate::common::finish_with_unnamed(t, &[button.id]) {
-                panic!("{widget}: {why}");
-            }
-        } else {
-            t.finish();
-        }
+        t.finish();
     }
 }

@@ -483,6 +483,10 @@ fn selection_control_contracts() {
             data_table::heading_checkbox_tap_selects_all_from_the_indeterminate_state,
         ),
         (
+            "data_table::the checkboxes are named in the ambient language",
+            data_table::the_checkboxes_are_named_in_the_ambient_language,
+        ),
+        (
             "data_table::widget override beats theme beats default on a mounted tree",
             data_table::widget_override_beats_theme_beats_default_on_a_mounted_tree,
         ),
@@ -676,6 +680,10 @@ fn navigation_and_layout_contracts() {
         (
             "app_bar::tapping the implied back button pops the route",
             app_bar::tapping_the_implied_back_button_pops_the_route,
+        ),
+        (
+            "app_bar::a back button is named in the ambient language",
+            app_bar::a_back_button_is_named_in_the_ambient_language,
         ),
         (
             "app_bar::the title announces as a level one heading",

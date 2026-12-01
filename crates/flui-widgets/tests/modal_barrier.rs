@@ -435,6 +435,9 @@ impl WidgetsLocalizations for German {
     fn menu_dismiss_label(&self) -> &'static str {
         "Menü schließen"
     }
+    fn select_row_label(&self, row: usize) -> String {
+        DefaultWidgetsLocalizations.select_row_label(row)
+    }
     fn reorder_item_moved(&self, item: Option<&str>, position: usize, count: usize) -> String {
         DefaultWidgetsLocalizations.reorder_item_moved(item, position, count)
     }

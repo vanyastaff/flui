@@ -26,9 +26,10 @@ use flui_sdk::semantics::SemanticsRole;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
     Center, Container, DefaultTextStyle, Directionality, Padding, Semantics, SizedBox, Table,
-    TableCell, TableRow, WidgetState, WidgetStateProperty, WidgetStates,
+    TableCell, TableRow, WidgetState, WidgetStateProperty, WidgetStates, WidgetsLocalizations,
 };
 
+use crate::ambient_strings::localized;
 use crate::checkbox::{CHECKBOX_EDGE_SIZE, Checkbox};
 use crate::color_scheme::ColorScheme;
 use crate::ink_well::InkWell;
@@ -261,6 +262,13 @@ impl DataRow {
 /// indeterminate (`None`, tristate) when some but not all are.
 /// [`DataTable::on_select_all`] overrides the fan-out; otherwise every
 /// selectable row whose `selected` differs from the new value is toggled.
+///
+/// Assistive technology hears the heading checkbox as the ambient
+/// [`WidgetsLocalizations::select_all_button_label`](flui_sdk::widgets::WidgetsLocalizations::select_all_button_label)
+/// ("Select all") and each row's as
+/// [`WidgetsLocalizations::select_row_label`](flui_sdk::widgets::WidgetsLocalizations::select_row_label)
+/// with the row's 1-based place below the heading ("Select row 1"). Flutter 3.50.1's
+/// `DataTable` leaves both unnamed (`_buildCheckbox`), so a reader announced a bare checkbox.
 ///
 /// # Deferred (named, not silently dropped)
 ///
@@ -784,7 +792,7 @@ fn wrap_selectable(
     ink_well.boxed()
 }
 
-/// The heading checkbox cell: a tristate [`Checkbox`] centered in its
+/// The heading checkbox cell: a tristate [`Checkbox`] named `label`, centered in its
 /// margin, wrapped to fill the checkbox column's cell.
 fn header_checkbox_cell(
     checked: Option<bool>,
@@ -792,16 +800,17 @@ fn header_checkbox_cell(
     margin_start: f64,
     margin_end: f64,
     direction: TextDirection,
+    label: String,
 ) -> BoxedView {
     let checkbox = Checkbox::tristate(checked).on_changed(on_change);
     let content = Semantics::new().container(true).child(
         Padding::new(horizontal_insets(margin_start, margin_end, direction))
-            .child(Center::new().child(checkbox)),
+            .child(Center::new().child(Semantics::new().label(label).child(checkbox))),
     );
     TableCell::new(TableCellVerticalAlignment::Fill, content).boxed()
 }
 
-/// A data row's checkbox cell: a non-tristate [`Checkbox`], with the whole
+/// A data row's checkbox cell: a non-tristate [`Checkbox`] named `label`, with the whole
 /// cell also tap-toggling the row when selectable.
 fn row_checkbox_cell(
     selected: bool,
@@ -809,6 +818,7 @@ fn row_checkbox_cell(
     margin_start: f64,
     margin_end: f64,
     direction: TextDirection,
+    label: String,
     overlay: Option<RowColorProperty>,
 ) -> BoxedView {
     let mut checkbox = Checkbox::new(selected);
@@ -819,7 +829,7 @@ fn row_checkbox_cell(
         .container(true)
         .child(
             Padding::new(horizontal_insets(margin_start, margin_end, direction))
-                .child(Center::new().child(checkbox)),
+                .child(Center::new().child(Semantics::new().label(label).child(checkbox))),
         )
         .boxed();
 
@@ -981,6 +991,7 @@ impl StatelessView for DataTable {
                 style.checkbox_margin_start,
                 style.checkbox_margin_end,
                 direction,
+                localized(ctx, WidgetsLocalizations::select_all_button_label).to_owned(),
             ));
         }
         for (index, column) in self.columns.iter().enumerate() {
@@ -1029,6 +1040,7 @@ impl StatelessView for DataTable {
                     style.checkbox_margin_start,
                     style.checkbox_margin_end,
                     direction,
+                    localized(ctx, |strings| strings.select_row_label(row_index + 1)),
                     overlay.clone(),
                 ));
             }
