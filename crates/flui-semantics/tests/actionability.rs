@@ -264,20 +264,27 @@ fn the_hit_maps_to_the_nearest_node_the_tree_shows() {
 }
 
 /// A 400 × 300 window holding regions, which a render object authors with no
-/// node of its own (a link of a paragraph) or beside its own node:
+/// node of its own (the links and text of a paragraph) or beside its own node:
 ///
 /// ```text
 ///  1 window "Mail"
 ///    link "terms" (10,10 40×20) and link "privacy" (60,10 50×20), both
-///      authored by render object 20, which has no node
+///      authored by render object 20, which has no node, and a hidden
+///      region (150,120 20×10) it authors inside 21
 ///   21 group "Help" (10,100 200×40) → link "help" (20,110 40×20), authored
 ///      by 21 itself
+///    text "read the" (10,200 240×20), link "wrapped" on (250,200 140×20)
+///      and (10,220 50×20), and text "below" (60,220 240×20), all authored
+///      by render object 22, which has no node
 /// ```
 struct Regions {
     f: Fixture,
     terms: ElementRef,
     privacy: ElementRef,
     help: ElementRef,
+    above: ElementRef,
+    wrapped: ElementRef,
+    below: ElementRef,
 }
 
 fn regions() -> Regions {
@@ -289,24 +296,63 @@ fn regions() -> Regions {
             c.set_label(label);
         }
     };
+    let text = |label: &'static str| {
+        move |c: &mut flui_semantics::SemanticsConfiguration| c.set_label(label)
+    };
     let terms = f.add_region(1, 20, (10.0, 10.0, 40.0, 20.0), link("terms"));
     let privacy = f.add_region(1, 20, (60.0, 10.0, 50.0, 20.0), link("privacy"));
     f.add(Some(1), 21, (10.0, 100.0, 200.0, 40.0), |c| {
         c.set_label("Help");
     });
     let help = f.add_region(21, 21, (20.0, 110.0, 40.0, 20.0), link("help"));
+    f.add_region(1, 20, (150.0, 120.0, 20.0, 10.0), |c| {
+        c.set_label("silenced");
+        c.set_hidden(true);
+    });
+    let above = f.add_region(1, 22, (10.0, 200.0, 240.0, 20.0), text("read the"));
+    let wrapped = f.add_wrapped_region(
+        1,
+        22,
+        &[(250.0, 200.0, 140.0, 20.0), (10.0, 220.0, 50.0, 20.0)],
+        link("wrapped"),
+    );
+    let below = f.add_region(1, 22, (60.0, 220.0, 240.0, 20.0), text("below"));
     f.flush();
     Regions {
         f,
         terms,
         privacy,
         help,
+        above,
+        wrapped,
+        below,
+    }
+}
+
+/// The row, the element aimed at, where, the hit path there, and whether the
+/// pointer reaches the element.
+type Row = (&'static str, ElementRef, LogicalPoint, Vec<RenderId>, bool);
+
+fn at(x: f64, y: f64) -> LogicalPoint {
+    LogicalPoint::new(x, y)
+}
+
+fn assert_rows(f: &Fixture, table: Vec<Row>) {
+    for (row, target, point, hit, receives) in table {
+        let found = f
+            .owner
+            .actionability_wire(target, Some(point), None, &hit, placement())
+            .expect("the tree reads")
+            .facts;
+        assert!(found.visible, "{row}: the element is shown: {found:?}");
+        assert_eq!(found.receives, receives, "{row}: {found:?}");
     }
 }
 
 /// A pointer reaches the region its render object authored at the point, in
-/// front of the render object's own node, and passes up the path where no
-/// region of that render object holds the point.
+/// front of the render object's own node; it passes up the path where no
+/// shown region of that render object lies under the point, and a region
+/// that wraps is reached on its glyph boxes alone.
 #[test]
 fn the_hit_reaches_the_region_its_render_object_authored_at_the_point() {
     let Regions {
@@ -314,99 +360,185 @@ fn the_hit_reaches_the_region_its_render_object_authored_at_the_point() {
         terms,
         privacy,
         help,
+        above,
+        wrapped,
+        below,
     } = regions();
-    let at = |x, y| Some(LogicalPoint::new(x, y));
-    /// The row, the element aimed at, where, the hit path there, and whether
-    /// the pointer reaches the element.
-    type Row = (
-        &'static str,
-        ElementRef,
-        Option<LogicalPoint>,
-        Vec<RenderId>,
-        bool,
+    assert_rows(
+        &f,
+        vec![
+            (
+                "a region of the host",
+                terms,
+                at(30.0, 20.0),
+                ids(&[20, 1]),
+                true,
+            ),
+            (
+                "its sibling region",
+                privacy,
+                at(85.0, 20.0),
+                ids(&[20, 1]),
+                true,
+            ),
+            (
+                "a sibling at the point",
+                privacy,
+                at(30.0, 20.0),
+                ids(&[20, 1]),
+                false,
+            ),
+            (
+                "the host between its regions",
+                terms,
+                at(55.0, 20.0),
+                ids(&[20, 1]),
+                false,
+            ),
+            (
+                "a render object not on the path",
+                terms,
+                at(30.0, 20.0),
+                ids(&[30, 1]),
+                false,
+            ),
+            (
+                "an earlier render object's own node",
+                terms,
+                at(30.0, 20.0),
+                ids(&[21, 20, 1]),
+                false,
+            ),
+            (
+                "before the host's own node",
+                help,
+                at(40.0, 120.0),
+                ids(&[21, 1]),
+                true,
+            ),
+            (
+                "the host's own node",
+                element(21),
+                at(150.0, 105.0),
+                ids(&[21, 1]),
+                true,
+            ),
+            (
+                "the host under its region",
+                element(21),
+                at(40.0, 120.0),
+                ids(&[21, 1]),
+                true,
+            ),
+            (
+                "a region beside the point",
+                help,
+                at(150.0, 105.0),
+                ids(&[21, 1]),
+                false,
+            ),
+            (
+                "a hidden region passes the pointer up",
+                element(21),
+                at(155.0, 125.0),
+                ids(&[20, 21, 1]),
+                true,
+            ),
+            (
+                "a wrapped link's first line",
+                wrapped,
+                at(320.0, 210.0),
+                ids(&[22, 1]),
+                true,
+            ),
+            (
+                "a wrapped link's second line",
+                wrapped,
+                at(30.0, 230.0),
+                ids(&[22, 1]),
+                true,
+            ),
+            (
+                "text inside a wrapped link's box",
+                wrapped,
+                at(150.0, 210.0),
+                ids(&[22, 1]),
+                false,
+            ),
+            (
+                "the text there",
+                above,
+                at(150.0, 210.0),
+                ids(&[22, 1]),
+                true,
+            ),
+            (
+                "text after a wrapped link",
+                below,
+                at(100.0, 230.0),
+                ids(&[22, 1]),
+                true,
+            ),
+        ],
     );
-    let table: Vec<Row> = vec![
-        (
-            "a region of the host",
-            terms,
-            at(30.0, 20.0),
-            ids(&[20, 1]),
-            true,
-        ),
-        (
-            "its sibling region",
-            privacy,
-            at(85.0, 20.0),
-            ids(&[20, 1]),
-            true,
-        ),
-        (
-            "a sibling at the point",
-            privacy,
-            at(30.0, 20.0),
-            ids(&[20, 1]),
-            false,
-        ),
-        (
-            "the host between its regions",
-            terms,
-            at(55.0, 20.0),
-            ids(&[20, 1]),
-            false,
-        ),
-        (
-            "a render object not on the path",
-            terms,
-            at(30.0, 20.0),
-            ids(&[30, 1]),
-            false,
-        ),
-        (
-            "before the host's own node",
-            help,
-            at(40.0, 120.0),
-            ids(&[21, 1]),
-            true,
-        ),
-        (
-            "the host's own node",
-            element(21),
-            at(150.0, 120.0),
-            ids(&[21, 1]),
-            true,
-        ),
-        (
-            "the host under its region",
-            element(21),
-            at(40.0, 120.0),
-            ids(&[21, 1]),
-            true,
-        ),
-        (
-            "a region beside the point",
-            help,
-            at(150.0, 120.0),
-            ids(&[21, 1]),
-            false,
-        ),
-    ];
-    for (row, target, point, hit, receives) in table {
-        let found = f
-            .owner
-            .actionability_wire(target, point, None, &hit, placement())
-            .expect("the tree reads")
-            .facts;
-        assert!(found.visible, "{row}: the region is shown: {found:?}");
-        assert_eq!(found.receives, receives, "{row}: {found:?}");
-    }
 
     let covered = f
         .owner
-        .actionability_wire(privacy, at(30.0, 20.0), None, &ids(&[20, 1]), placement())
+        .actionability_wire(
+            privacy,
+            Some(at(30.0, 20.0)),
+            None,
+            &ids(&[20, 1]),
+            placement(),
+        )
         .expect("the tree reads")
         .facts;
     let line = covered.covered_by.expect("the other link covers it");
     assert!(line.contains("\"terms\""), "{line}");
+}
+
+/// A pointer aimed at a link that wraps lands on its first glyph box, which
+/// the link's bounds would miss: their centre lies on the text before it.
+#[test]
+fn a_pointer_aimed_at_a_wrapped_link_lands_on_its_glyphs() {
+    let Regions { f, wrapped, .. } = regions();
+    let point = f
+        .owner
+        .actionability_point(wrapped, None, placement())
+        .expect("the tree reads");
+    assert_eq!(point, Some(LogicalPoint::new(320.0, 210.0)));
+}
+
+/// Regions are compared in logical pixels at any device ratio.
+#[test]
+fn regions_are_reached_in_logical_pixels_at_any_device_ratio() {
+    let Regions {
+        mut f,
+        privacy,
+        wrapped,
+        ..
+    } = regions();
+    f.owner.set_device_pixel_ratio(2.0);
+    f.flush();
+    assert_rows(
+        &f,
+        vec![
+            (
+                "a region past another's doubled box",
+                privacy,
+                at(85.0, 20.0),
+                ids(&[20, 1]),
+                true,
+            ),
+            (
+                "a wrapped link's second line",
+                wrapped,
+                at(30.0, 230.0),
+                ids(&[22, 1]),
+                true,
+            ),
+        ],
+    );
 }
 
 fn rect_of(target: ElementRef) -> LogicalRect {

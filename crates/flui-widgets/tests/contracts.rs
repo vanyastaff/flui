@@ -396,6 +396,7 @@ fn text_editing() {
             ("text::a_link_the_layout_cut_takes_no_focus", crate::text::a_link_the_layout_cut_takes_no_focus),
             ("text::links_keep_their_focus_and_presses_when_links_before_them_change", crate::text::links_keep_their_focus_and_presses_when_links_before_them_change),
             ("text::unmounting_a_linked_paragraph_releases_its_links", crate::text::unmounting_a_linked_paragraph_releases_its_links),
+            ("text::an_agent_taps_each_link_of_a_wrapped_paragraph", crate::text::an_agent_taps_each_link_of_a_wrapped_paragraph),
         ],
     );
 }

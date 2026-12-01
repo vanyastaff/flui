@@ -155,6 +155,10 @@
   the checkbox that selects data row `row` (1-based) of a table, "Select row 2" in
   `DefaultWidgetsLocalizations`. Flutter 3.50.1 has no such string. An implementor of the trait
   adds it.
+- `SemanticsRegion::hit_rects` and `SemanticsNode::set_hit_rects` (`flui-semantics`): where a pointer
+  reaches a region when that is less than its rect, such as the glyph boxes of a link that wraps,
+  one per line. A paragraph's link and text regions fill them; the agent's actionability check
+  reads them, and nothing is published.
 
 ### Changed
 
@@ -264,7 +268,9 @@
   is the ambient `select_all_button_label` ("Select all"), each data row's is
   `select_row_label` with its place below the heading ("Select row 1").
 - An agent's tap, click or long press on a link of a paragraph reaches it, through the input
-  injection and the semantic path alike. The actionability check maps the render object a
-  hit-test reaches to the region it authored at the point, in front of its own node; before, a
-  paragraph's link regions were never the node a pointer reached, so `Tester::tap` on a link and
-  every gesture of `semantics.act` at one failed with "the hit-test reaches - window".
+  injection and the semantic path alike, a link after wrapped text and a link that wraps itself
+  included. The actionability check maps the render object a hit-test reaches to the region it
+  authored under the point, on the region's glyph boxes, in front of its own node, and a pointer
+  aimed at a link that wraps lands on its first glyph box. Before, a paragraph's link regions were
+  never the node a pointer reached, so `Tester::tap` on a link and every gesture of
+  `semantics.act` at one failed with "the hit-test reaches - window".

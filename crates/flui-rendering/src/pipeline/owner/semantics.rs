@@ -390,6 +390,9 @@ struct BuiltSemanticsNode<'f> {
     config: SemanticsConfiguration,
     rect: Rect<f64>,
     reveal_rect: Rect<f64>,
+    /// Where a pointer reaches the node, when that is less than `rect`: see
+    /// [`PendingSemanticsNode::hit_rects`].
+    hit_rects: Option<FrameVec<'f, Rect<f64>>>,
     /// A child past `rect` is off screen: see [`PendingSemanticsNode::form`].
     clips_children: bool,
     /// Everything below the node, merged content included, lies inside the
@@ -426,6 +429,11 @@ struct PendingSemanticsNode<'f> {
     config: SemanticsConfiguration,
     rect: Rect<f64>,
     reveal_rect: Rect<f64>,
+    /// Where a pointer reaches a region's node, in the coordinates of `rect`
+    /// (the glyph boxes of a link that wraps, empty where the clips leave none
+    /// of them); `None` when the whole of `rect` is reached, as for every
+    /// render object's node.
+    hit_rects: Option<FrameVec<'f, Rect<f64>>>,
     /// Each child of the node, and so everything below it, lies under a paint
     /// clip inside its rect.
     clip_inside: bool,
@@ -485,6 +493,7 @@ impl<'f> PendingSemanticsNode<'f> {
             config: self.config,
             rect: self.rect,
             reveal_rect: self.reveal_rect,
+            hit_rects: self.hit_rects,
             clips_children,
             contained,
             children: self.children,
@@ -935,6 +944,7 @@ fn build_semantics_fragments_impl<'f>(
         config,
         rect,
         reveal_rect,
+        hit_rects: None,
         clip_inside,
         children,
         absorbed_inside,
@@ -1054,13 +1064,25 @@ fn append_region_fragments<'f>(
         if !regions.authored.insert(source) {
             regions.duplicate = Some(source);
         }
-        let Some(reveal_rect) = transformed_rect(transform * region.transform, region.rect) else {
+        let to_root = transform * region.transform;
+        let Some(reveal_rect) = transformed_rect(to_root, region.rect) else {
             continue;
         };
         let clipped = clips.apply(reveal_rect, context.has_reveal_ancestor);
         if clipped.dropped {
             continue;
         }
+        // What the clips leave of each hit rect: a region none of whose hit
+        // rects is left is reached nowhere, not everywhere.
+        let hit_rects = (!region.hit_rects.is_empty()).then(|| {
+            let mut kept = Vec::with_capacity_in(region.hit_rects.len(), regions.built);
+            kept.extend(region.hit_rects.iter().filter_map(|&hit_rect| {
+                transformed_rect(to_root, hit_rect)?
+                    .intersect(&clipped.rect)
+                    .filter(|part| !part.is_empty())
+            }));
+            kept
+        });
         let mut config = region.config;
         if config.blocks_previous_siblings() {
             fragments.clear();
@@ -1075,6 +1097,7 @@ fn append_region_fragments<'f>(
             config,
             rect: clipped.rect,
             reveal_rect,
+            hit_rects,
             clip_inside: clips.paint.is_some_and(|clip| inside(&clip, &clipped.rect)),
             children: Vec::new_in(regions.built),
             absorbed_inside: true,
@@ -1416,6 +1439,9 @@ fn semantics_node_parts<'f>(
     .with_config(built.config);
     node.set_rect(built.rect);
     node.set_reveal_rect(built.reveal_rect);
+    if let Some(hit_rects) = &built.hit_rects {
+        node.set_hit_rects(hit_rects.to_vec());
+    }
     node.set_clips_children(built.clips_children);
     (node, built.children)
 }

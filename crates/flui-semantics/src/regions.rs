@@ -22,6 +22,11 @@ pub struct SemanticsRegion {
     pub key: SemanticsRegionKey,
     /// Bounds in the region's local coordinate space.
     pub rect: Rect<f64>,
+    /// Where a pointer reaches the region, in the same space as `rect`: the
+    /// boxes of a text region's glyphs, one per line it wraps over, so a
+    /// pointer between them, inside `rect`, reaches the host instead. Empty
+    /// when the whole of `rect` is reached.
+    pub hit_rects: Vec<Rect<f64>>,
     /// Local-to-host transform; layout position is applied by the pipeline.
     pub transform: Matrix4,
     /// Existing typed semantics attributes and action handlers.
@@ -35,6 +40,7 @@ impl SemanticsRegion {
         Self {
             key,
             rect,
+            hit_rects: Vec::new(),
             transform: Matrix4::IDENTITY,
             config,
         }

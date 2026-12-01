@@ -111,6 +111,39 @@ impl Fixture {
         (left, top, width, height): (f64, f64, f64, f64),
         configure: impl FnOnce(&mut SemanticsConfiguration),
     ) -> ElementRef {
+        let rect = Rect::from_ltwh(left, top, width, height);
+        self.insert_region(parent, host, rect, None, configure)
+    }
+
+    /// As [`Self::add_region`], for a region a pointer reaches only on
+    /// `pieces` (a link that wraps, a box per line), its rect their union.
+    pub fn add_wrapped_region(
+        &mut self,
+        parent: u32,
+        host: u32,
+        pieces: &[(f64, f64, f64, f64)],
+        configure: impl FnOnce(&mut SemanticsConfiguration),
+    ) -> ElementRef {
+        let pieces = pieces
+            .iter()
+            .map(|&(left, top, width, height)| Rect::from_ltwh(left, top, width, height))
+            .collect::<Vec<Rect<f64>>>();
+        let rect = pieces
+            .iter()
+            .copied()
+            .reduce(|union, piece| union.union(&piece))
+            .expect("a wrapped region has pieces");
+        self.insert_region(parent, host, rect, Some(pieces), configure)
+    }
+
+    fn insert_region(
+        &mut self,
+        parent: u32,
+        host: u32,
+        rect: Rect<f64>,
+        hit_rects: Option<Vec<Rect<f64>>>,
+        configure: impl FnOnce(&mut SemanticsConfiguration),
+    ) -> ElementRef {
         let [region] = self
             .regions
             .allocate(1)
@@ -119,7 +152,10 @@ impl Fixture {
             panic!("one region was asked for");
         };
         let mut node = SemanticsNode::new().with_region(region, render_id(host, 5));
-        node.set_rect(Rect::from_ltwh(left, top, width, height));
+        node.set_rect(rect);
+        if let Some(hit_rects) = hit_rects {
+            node.set_hit_rects(hit_rects);
+        }
         configure(node.config_mut());
         let id = self.owner.insert(node);
         self.owner.add_child(self.id_of(parent), id);

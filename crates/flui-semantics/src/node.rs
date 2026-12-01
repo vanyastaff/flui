@@ -77,6 +77,9 @@ pub struct SemanticsNode {
     rect: Rect<f64>,
     /// Unclipped geometry used only by ancestor reveal delivery.
     reveal_rect: Option<Rect<f64>>,
+    /// Where a pointer reaches the node, in the coordinates of `rect`, when
+    /// that is less than `rect`: the glyph boxes of a region that wraps.
+    hit_rects: Option<Box<[Rect<f64>]>>,
     /// No child is painted outside `rect`, so a child wholly outside it is
     /// off screen (a scrollable's content past its viewport).
     clips_children: bool,
@@ -105,6 +108,7 @@ impl SemanticsNode {
             config: SemanticsConfiguration::new(),
             rect: Rect::ZERO,
             reveal_rect: None,
+            hit_rects: None,
             clips_children: false,
             transform: None,
             dirty: true,
@@ -260,6 +264,20 @@ impl SemanticsNode {
 
     pub(crate) fn reveal_rect(&self) -> Rect<f64> {
         self.reveal_rect.unwrap_or(self.rect)
+    }
+
+    /// Sets where a pointer reaches the node, in the coordinates of its rect,
+    /// when that is less than its rect: the glyph boxes of a link that wraps,
+    /// or none when a clip leaves none of them. A node never given any is
+    /// reached anywhere in its rect. The agent's actionability check reads
+    /// them; they are not published.
+    pub fn set_hit_rects(&mut self, rects: Vec<Rect<f64>>) {
+        self.hit_rects = Some(rects.into_boxed_slice());
+    }
+
+    /// Where a pointer reaches the node, when that is less than its rect.
+    pub(crate) fn hit_rects(&self) -> Option<&[Rect<f64>]> {
+        self.hit_rects.as_deref()
     }
 
     /// Declare that no child is painted outside this node's rect, so a child
