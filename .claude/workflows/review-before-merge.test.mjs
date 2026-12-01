@@ -7,13 +7,13 @@ const src = readFileSync(process.argv[2] ?? new URL('./review-before-merge.js', 
 const SHA = (c) => c.repeat(40)
 
 function load() {
-  return new Function('agent', 'parallel', 'log', 'phase', 'args', `return (async()=>{${src}})()`)
+  return new Function('agent', 'parallel', 'log', 'phase', 'args', 'budget', `return (async()=>{${src}})()`)
 }
-async function run(args, agentStub) {
+async function run(args, agentStub, budget) {
   const calls = []
   const agent = async (prompt, o) => { calls.push(o.label); return agentStub(prompt, o) }
   const parallel = async (thunks) => Promise.all(thunks.map((t) => t().catch(() => null)))
-  const result = await load()(agent, parallel, () => {}, () => {}, args)
+  const result = await load()(agent, parallel, () => {}, () => {}, args, budget)
   return { result, calls }
 }
 const scope = (extra = {}) => ({ base: SHA('a'), head: SHA('b'), since: '', since_base: '', since_is_ancestor: true, files: ['x.rs'], stat: '1 file', warnings: [], error: '', ...extra })
@@ -436,5 +436,126 @@ for (const mode of ['Design', 'adr', 7]) {
     assert.match(result.markdown, /^Independent read unavailable: tier .* is none of "sonnet", "opus" and "fable"/)
     assert.equal(calls.length, 0)
   }
+}
+// 13. The read of a fix runs only the lenses "lenses" names and those "unread" names; a first read,
+//     or a since that cannot be placed, runs every lens; a name that is no lens is reported; an
+//     empty list with nothing unread runs no reader at all.
+{
+  const placed = () => scope({ since: SHA('c'), since_base: SHA('a'), since_is_ancestor: true })
+  const readers = (calls) => calls.filter((l) => l.startsWith('read:')).sort()
+  const quiet = (p, o) => {
+    if (o.label === 'scope') return placed()
+    if (o.label.startsWith('read:')) return { findings: [], tried: ['t'] }
+    return { confirmed: [], rejected: [], not_kept: [] }
+  }
+  {
+    const { result, calls } = await run({ since: SHA('c'), lenses: ['tests', 'records', 'nope'], unread: ['seams'] }, quiet)
+    assert.deepEqual(readers(calls), ['read:records', 'read:seams', 'read:tests'])
+    assert.match(result.markdown, /"lenses" names "nope", not a lens/)
+    assert.match(result.markdown, /Not read again, being neither in "lenses" nor "unread": obligations, unwinding, boundaries, rules\./)
+  }
+  {
+    const prompts = {}
+    await run({ since: SHA('c'), lenses: 'tests' }, (p, o) => {
+      if (o.label.startsWith('read:')) prompts[o.label] = p
+      return quiet(p, o)
+    })
+    assert.deepEqual(Object.keys(prompts), ['read:tests'])
+    assert.match(prompts['read:tests'], /^You are one of 1 independent readers/)
+  }
+  {
+    // Without a since, and with a since that cannot be placed, every lens reads.
+    for (const [args, scoped] of [
+      [{ lenses: ['tests'] }, scope()],
+      [{ since: SHA('c'), lenses: ['tests'] }, scope({ since: '', since_base: '' })],
+    ]) {
+      const { result, calls } = await run(args, (p, o) => (o.label === 'scope' ? scoped : quiet(p, o)))
+      assert.equal(readers(calls).length, 7, JSON.stringify(args))
+      assert.match(result.markdown, /"lenses" narrows only the read of a fix; without a since that places, every lens read\./)
+    }
+  }
+  {
+    const { result, calls } = await run({ since: SHA('c'), lenses: [] }, quiet)
+    assert.deepEqual(calls, ['scope'])
+    assert.match(result.markdown, /No lens reads this fix/)
+    assert.deepEqual(result.lenses_with_findings, [])
+  }
+}
+
+// 14. The records reader of a change starts from the preflight file, and only it; a design read
+//     never gets it; a change read without one says so; a path with a quote is refused.
+{
+  const prompts = {}
+  const { result } = await run({ preflight: '/w/preflight-abc.md' }, (p, o) => {
+    if (o.label === 'scope') return scope()
+    if (o.label.startsWith('read:')) { prompts[o.label] = p; return { findings: [], tried: ['t'] } }
+    return { confirmed: [], rejected: [], not_kept: [] }
+  })
+  assert.match(prompts['read:records'], /The author's preflight \(tools\/preflight\.sh\) is the file '\/w\/preflight-abc\.md'/)
+  assert.match(prompts['read:records'], /not a prefix of b{40}/)
+  for (const [label, prompt] of Object.entries(prompts)) {
+    if (label !== 'read:records') assert.doesNotMatch(prompt, /preflight/, label)
+  }
+  assert.doesNotMatch(result.markdown, /No preflight was supplied/)
+}
+{
+  const prompts = {}
+  await run({ mode: 'design', preflight: '/w/p.md' }, (p, o) => {
+    if (o.label === 'scope') return scope({ files: ['docs/adr/ADR-0400-x.md'] })
+    if (o.label.startsWith('read:')) { prompts[o.label] = p; return { findings: [], tried: ['t'] } }
+    return { confirmed: [], rejected: [], not_kept: [] }
+  })
+  assert.doesNotMatch(prompts['read:records'], /preflight/)
+}
+{
+  const { result } = await run({}, (p, o) => {
+    if (o.label === 'scope') return scope()
+    if (o.label.startsWith('read:')) return { findings: [], tried: ['t'] }
+    return { confirmed: [], rejected: [], not_kept: [] }
+  })
+  assert.match(result.markdown, /No preflight was supplied/)
+}
+for (const preflight of ["/w/it's.md", '/w/a\nb.md', 7]) {
+  const { result, calls } = await run({ preflight }, () => assert.fail('no agent may run'))
+  assert.match(result.markdown, /^Independent read unavailable: the preflight path/)
+  assert.equal(calls.length, 0)
+}
+
+// 15. The result counts what each lens reported and what the judge kept of it, adds the output
+//     tokens the read spent where the runtime counts them, and names for the read of the fix the
+//     lenses with a confirmed finding or one the judge left unaccounted.
+{
+  let spent = 1000
+  const budget = { total: null, spent: () => spent, remaining: () => Infinity }
+  const confirmedEntry = (sources) => ({ sources, title: 't', severity: 'important', class: 'c', file: 'x.rs', line: 1, scenario: 's', verified: 'v', lenses: [] })
+  const { result } = await run({}, (p, o) => {
+    if (o.label === 'scope') return scope()
+    if (o.label === 'read:tests') return { findings: [finding('a'), finding('b')], tried: [] }
+    if (o.label === 'read:seams') return { findings: [finding('c')], tried: [] }
+    if (o.label === 'read:rules') return { findings: [finding('d')], tried: [] }
+    if (o.label.startsWith('read:')) return { findings: [], tried: ['t'] }
+    spent = 4500
+    // Findings are numbered in lens order: tests 1 and 2, seams 3, rules 4.
+    return { confirmed: [confirmedEntry([1, 2])], rejected: [{ sources: [3], title: 'r', reason: 'line' }], not_kept: [] }
+  }, budget)
+  const row = (lens) => result.lens_counts.find((r) => r.lens === lens)
+  assert.deepEqual(row('tests'), { lens: 'tests', reported: 2, confirmed: 1 })
+  assert.deepEqual(row('seams'), { lens: 'seams', reported: 1, confirmed: 0 })
+  assert.equal(result.output_tokens, 3500)
+  assert.deepEqual(result.lenses_with_findings, ['tests', 'rules'])
+  assert.match(result.markdown, /Findings by lens \(reported\/confirmed\): records 0\/0, tests 2\/1,/)
+  assert.match(result.markdown, /Output tokens of the turn while this read ran: 3500/)
+  assert.match(result.markdown, /passes `since: "b{40}"` and `lenses: \["tests","rules"\]`/)
+}
+{
+  const { result } = await run({}, (p, o) => {
+    if (o.label === 'scope') return scope()
+    if (o.label.startsWith('read:')) return { findings: [], tried: ['t'] }
+    return { confirmed: [], rejected: [], not_kept: [] }
+  })
+  assert.equal(result.output_tokens, null)
+  assert.match(result.markdown, /Output tokens: not counted by this runtime\./)
+  assert.deepEqual(result.lenses_with_findings, [])
+  assert.doesNotMatch(result.markdown, /The read of a fix passes/)
 }
 console.log('all branches behave')
