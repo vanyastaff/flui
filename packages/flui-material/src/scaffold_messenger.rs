@@ -581,11 +581,11 @@ impl MessengerCore {
     }
 
     /// Starts the front entry's display timer, paused while a presenter
-    /// hovers it. Returns `false`, doing nothing, when there is no front
-    /// entry or it already has its timer.
-    fn start_display_timer(&self) -> bool {
+    /// hovers it. Does nothing when there is no front entry or it already has
+    /// its timer, so a later settle of the same entrance keeps its deadline.
+    fn start_display_timer(&self) {
         let Some(front) = self.queue.borrow().front().cloned() else {
-            return false;
+            return;
         };
         let started = self
             .display
@@ -593,7 +593,7 @@ impl MessengerCore {
             .as_ref()
             .is_some_and(|display| display.counts_for(&front));
         if started {
-            return false;
+            return;
         }
         let duration = front.snack_bar.configured_duration();
         let countdown = if front.hovered_presenters.get() == 0 {
@@ -604,7 +604,6 @@ impl MessengerCore {
             }
         };
         self.install_display_timer(&front, countdown);
-        true
     }
 
     /// Spawns the task that hides `entry` once `remaining` has passed on the

@@ -842,7 +842,7 @@
   как их называет приложение: колодцы и поля — подписью (`Text`, `InputDecoration::label_text`),
   элементы выбора — меткой `Semantics` вокруг них (ADR-0407). Переформулированные и ослабленные утверждения, каждое в
   документе теста: пустота и число записей реестра кадров (`Vsync::is_empty`, `len`) читаются
-  как «ни один тикер не держит окно занятым» (`ticking` в `tests/common`), и зарегистрированный,
+  как «ни один тикер не держит окно занятым» (`Settled::ticking`), и зарегистрированный,
   но остановленный контроллер этим не виден (`ink_ripple::a_resting_well_holds_no_state_layer_animation`,
   `progress_*`); замена реестра под паузой в
   `nested_pause_and_policy_changes_retain_visible_loading` убрана (у окна один реестр), а перенос
@@ -852,7 +852,7 @@
   часов; `pointer_and_keyboard_activation_write_the_owning_signal` читает `[0, 1, 2]` вместо
   `[0, 2]` (кадры касания пересобирают читателя до клавиши); `KeyEventResult::Handled`
   читается как действие клавиши (запись, фокус, `form.validate()`); наличие части мыши у
-  колодца — из `Debug` `RenderInteractive` (аксессора нет); прогон неопределённой полосы,
+  колодца — через `RenderInteractive::mouse`; прогон неопределённой полосы,
   начатый сменой корня, якорится на кадре после неё (`t.pump()` вместо `pump_for(ZERO)`, который
   у тестера не играет кадра); `ink_well_a11y_tree_matches_wrappers` сравнивает деревья `Node` с
   перенумерованными id и окном. Усилено: тест тристейта `data_table` проверяет и то, что
@@ -954,12 +954,16 @@
   `a_view_mounted_again_commits_a_released_drag` и проверка `gesture_alternatives`; касание
   скрима не закрывает ящик — `scrim_mounts_when_open_and_a_tap_closes_the_drawer` и
   `drawer_slides_without_rebuilding_per_frame`; таймер показа снэкбара вдвое длиннее — случай
-  `a display timer counts for one entry`. Выжили две: `page.round()` → `page.floor()` у страницы,
-  которую фиксирует `TabController` при покое пейджера (тесты кладут пейджер только на целую
-  страницу или на четверть), и снятый `failure.retire(self.display.take())` при выталкивании
-  записи `ScaffoldMessenger` (случай таймера показа его не видит). Снятая защита от второго
-  таймера в `start_display_timer` не роняет случай, а зацикливает его: каждый кадр заводит
-  новый таймер.
+  `a display timer counts for one entry`. Выжили две, и обе теперь держат тесты:
+  `page.round()` → `page.floor()` у страницы, которую фиксирует `TabController` при покое
+  пейджера, — таблица `a_wheel_pulse_settles_onto_the_committed_page` (импульс колеса на 0,6
+  страницы фиксирует следующую), и снятый `failure.retire(self.display.take())` при
+  выталкивании записи `ScaffoldMessenger` — `the_pop_of_an_entry_cancels_its_display_timer`.
+  Снятая защита от второго таймера в `start_display_timer` роняет
+  `a_display_timer_counts_for_one_entry` на сроке второй записи: повторный settle посреди
+  отсчёта заводил бы новый таймер и сдвигал срок. `MessengerCore::settle` перечитывает статус
+  только после выталкивания записи: запуск таймера статуса не меняет, так что цикл больше не
+  держится на защите таймера, и `start_display_timer` ничего не возвращает.
 
 
 ### TP9–TP14. `flui-widgets`

@@ -236,7 +236,7 @@ fn fanout_then_fanout() {
     exercise(false, false, 2);
 }
 /// A display timer counts for one entry: a second settle of the same
-/// entrance keeps the one task, removing the entry cancels it, and its old
+/// entrance keeps the one task and its deadline, removing the entry cancels it, and its old
 /// deadline cannot close the next entry, which times out on its own.
 fn a_display_timer_counts_for_one_entry() {
     let (mut t, handle) = mounted_handle();
@@ -263,11 +263,12 @@ fn a_display_timer_counts_for_one_entry() {
         .set_value(1.0)
         .expect("no build is running");
     assert_eq!(driver.pending_task_count(), tasks_before + 1);
-    assert!(
-        !handle.shared.start_display_timer(),
+    handle.shared.start_display_timer();
+    assert_eq!(
+        driver.pending_task_count(),
+        tasks_before + 1,
         "a second settle of the same entrance starts no second timer"
     );
-    assert_eq!(driver.pending_task_count(), tasks_before + 1);
     t.pump_for(Duration::from_millis(400));
     assert!(closed.borrow().is_empty());
 
@@ -294,6 +295,8 @@ fn a_display_timer_counts_for_one_entry() {
         AnimationStatus::ForwardSettled,
         "the removed entry's deadline cannot close the next entry"
     );
+    // A settle of the same entrance midway keeps the deadline it counts to.
+    handle.shared.start_display_timer();
     t.pump_for(Duration::from_millis(400));
     assert_eq!(
         handle.shared.entry_controller.status(),

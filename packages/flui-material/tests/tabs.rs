@@ -999,16 +999,13 @@ where
     )
 }
 
-/// Whether each tab's well carries a semantics part, read from its `Debug` (its
-/// `semantics` field): a `RenderInteractive` has no accessor for it.
+/// Whether each tab's well carries a semantics part (`RenderInteractive::semantics`).
 fn semantics_parts<S>(t: &mut Tester<Headless<S>>) -> Vec<bool>
 where
     Headless<S>: Target,
 {
     t.frame()
-        .read_all::<RenderInteractive, bool>(|well| {
-            format!("{well:?}").contains("semantics: Some(")
-        })
+        .read_all::<RenderInteractive, bool>(|well| well.semantics().is_some())
         .into_iter()
         .map(|(_, part)| part)
         .collect()

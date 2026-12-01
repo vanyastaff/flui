@@ -871,8 +871,7 @@ mod tests {
 
     /// An enabled well without a handler is not operated: it mounts no
     /// mouse part and no pointer hovers it, as Flutter's `InkWell` without
-    /// callbacks. The mouse part is read from the `Debug` of the well's
-    /// `RenderInteractive`, which has no accessor for it.
+    /// callbacks. The mouse part is the well's `RenderInteractive::mouse`.
     ///
     /// Red-check: give the node's mouse part to every enabled control (its
     /// press not asked for), and the well without a handler mounts one.
@@ -883,9 +882,7 @@ mod tests {
             let mut t = mount(well.clone());
             let has_mouse_part = t
                 .frame()
-                .read::<RenderInteractive, bool>(&find::root(), |object| {
-                    !format!("{object:?}").contains("mouse: None")
-                })
+                .read::<RenderInteractive, bool>(&find::root(), |object| object.mouse().is_some())
                 .expect("the well's node is one interactive object");
             assert_eq!(
                 has_mouse_part, handler,

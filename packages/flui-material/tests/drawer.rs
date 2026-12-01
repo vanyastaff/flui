@@ -115,7 +115,11 @@ fn pressed_moves((x, y): (f64, f64), xs: &[f64]) -> Vec<PointerAction> {
 
 /// The held contact moves through `xs` along `y`, a frame a sample.
 fn move_through(t: &mut Tester, xs: &[f64], y: f64) {
-    t.perform(&contact(xs.iter().map(|&to| step_to(to, y)).collect()));
+    t.perform(&contact(
+        xs.iter()
+            .map(|&to| step_to(to, y))
+            .collect::<Vec<PointerAction>>(),
+    ));
 }
 
 /// The held contact lifts where it is.
