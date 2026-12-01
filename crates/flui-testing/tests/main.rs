@@ -254,6 +254,8 @@ fn capability_seam() {
         ],
     );
 }
+#[path = "capture_files.rs"]
+mod capture_files;
 #[path = "close_guard.rs"]
 mod close_guard;
 #[path = "controller_restart.rs"]

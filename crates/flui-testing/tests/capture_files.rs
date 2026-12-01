@@ -1,0 +1,181 @@
+//! A frame capture as a directory of text files (ADR-0406 §2): what `FrameCapture::write` leaves
+//! is what `FrameCapture::try_read` reads back, a second capture leaves nothing of the first, and
+//! a directory that holds what its header does not list is refused.
+
+use std::fs;
+use std::path::Path;
+
+use flui_testing::frame::{CaptureReadError, CaptureWriteError, FrameCapture, Seam};
+use flui_testing::scenario::{TestWindow, Tester};
+use flui_view::BoxedView;
+use flui_view::prelude::*;
+use flui_widgets::{Column, Semantics, SizedBox, Text};
+
+/// A text and an announced box: every seam a headless window holds has a line of it.
+fn view() -> BoxedView {
+    Column::new((
+        Text::new("Hello"),
+        Semantics::new()
+            .label("stamp")
+            .child(SizedBox::new(20.0, 10.0)),
+    ))
+    .into_view()
+    .boxed()
+}
+
+/// A capture of [`view`] in a window whose semantics are on.
+fn observed() -> FrameCapture {
+    Tester::mount(view()).frame().capture()
+}
+
+/// A capture of [`view`] in a window whose semantics are off: it holds no `Semantics` record.
+fn unobserved() -> FrameCapture {
+    Tester::mount_unobserved(view(), TestWindow::default())
+        .frame()
+        .capture()
+}
+
+/// The names of the entries of `directory`, sorted.
+fn entries(directory: &Path) -> Vec<String> {
+    let mut names = fs::read_dir(directory)
+        .expect("the directory is readable")
+        .map(|entry| {
+            entry
+                .expect("the entry is readable")
+                .file_name()
+                .into_string()
+                .expect("a capture's file names are UTF-8")
+        })
+        .collect::<Vec<String>>();
+    names.sort_unstable();
+    names
+}
+
+/// A capture written to a directory that does not exist yet is read back equal, header and
+/// records, and the directory holds its header and one file a seam, each record as it is.
+///
+/// Fails if a record or a header field is changed on the way, or a seam is left out.
+#[test]
+fn a_capture_survives_its_text() {
+    let root = tempfile::tempdir().expect("a scratch directory");
+    let directory = root.path().join("step");
+    let capture = observed();
+    capture.write(&directory).expect("the capture is written");
+    let read = FrameCapture::try_read(&directory).expect("the capture is read back");
+    assert_eq!(read, capture);
+    assert_eq!(
+        entries(&directory),
+        [
+            "build.txt",
+            "configuration.txt",
+            "header.txt",
+            "layout.txt",
+            "paint.txt",
+            "scene.txt",
+            "semantics.txt",
+        ]
+    );
+    assert_eq!(
+        fs::read_to_string(directory.join("semantics.txt")).expect("the record is a file"),
+        capture.record(Seam::Semantics).expect("semantics are on"),
+    );
+    let header = fs::read_to_string(directory.join("header.txt")).expect("the header is a file");
+    assert_eq!(
+        header,
+        format!(
+            "size=800x600\nscale=1\nframe={}\nseams=build configuration layout paint semantics \
+             scene\n",
+            capture.taken_on().frame
+        )
+    );
+}
+
+/// A capture written over another leaves nothing of a seam the first held and the second does
+/// not.
+///
+/// Fails if `write` adds its files to the earlier ones.
+#[test]
+fn a_second_run_leaves_nothing_of_the_first() {
+    let root = tempfile::tempdir().expect("a scratch directory");
+    observed()
+        .write(root.path())
+        .expect("the first capture is written");
+    let second = unobserved();
+    second
+        .write(root.path())
+        .expect("the second capture is written");
+    assert!(!root.path().join("semantics.txt").exists());
+    assert_eq!(
+        FrameCapture::try_read(root.path()).expect("the second capture is read back"),
+        second
+    );
+}
+
+/// A seam file the header does not list, or anything else in the directory, is refused by the
+/// reader; and the writer leaves a directory that holds what is no part of a capture as it was.
+///
+/// Fails if a seam file of another capture is read as this one's, or if `write` removes a file
+/// it did not write.
+#[test]
+fn a_directory_with_an_unlisted_seam_is_refused() {
+    let root = tempfile::tempdir().expect("a scratch directory");
+    unobserved()
+        .write(root.path())
+        .expect("the capture is written");
+    let stray = root.path().join("semantics.txt");
+    fs::write(&stray, "SemanticsNode\n").expect("a stray seam file");
+    assert!(
+        matches!(
+            FrameCapture::try_read(root.path()),
+            Err(CaptureReadError::Unlisted { entry, .. }) if entry == stray
+        ),
+        "a seam file the header does not list"
+    );
+    fs::remove_file(&stray).expect("the stray file is removed");
+
+    let notes = root.path().join("notes.md");
+    fs::write(&notes, "kept").expect("a file of the author's");
+    assert!(matches!(
+        FrameCapture::try_read(root.path()),
+        Err(CaptureReadError::Unlisted { entry, .. }) if entry == notes
+    ));
+    assert!(matches!(
+        observed().write(root.path()),
+        Err(CaptureWriteError::Foreign { entry, .. }) if entry == notes
+    ));
+    assert_eq!(
+        fs::read_to_string(&notes).expect("the file is left"),
+        "kept"
+    );
+    assert!(
+        root.path().join("header.txt").exists(),
+        "a refused write removes nothing"
+    );
+}
+
+/// A header this build does not write is refused at its line: a field out of order, a number
+/// that is not one, a seam out of the frame's order, a line after the seams.
+///
+/// Fails if a reader takes a header in another form for this one, which would compare a capture
+/// with a misread one.
+#[test]
+fn a_header_in_another_form_is_refused_at_its_line() {
+    let rows = [
+        ("scale=1\nsize=800x600\nframe=1\nseams=build\n", 1),
+        ("size=800x600\nscale=wide\nframe=1\nseams=build\n", 2),
+        ("size=800x600\nscale=1\nframe=-1\nseams=build\n", 3),
+        ("size=800x600\nscale=1\nframe=1\nseams=layout build\n", 4),
+        ("size=800x600\nscale=1\nframe=1\nseams=build\nstep=2\n", 5),
+        ("size=800x600\nscale=1\nframe=1\n", 4),
+    ];
+    for (header, refused_at) in rows {
+        let root = tempfile::tempdir().expect("a scratch directory");
+        fs::write(root.path().join("header.txt"), header).expect("a header");
+        fs::write(root.path().join("build.txt"), "").expect("a seam file");
+        let read = FrameCapture::try_read(root.path());
+        assert!(
+            matches!(read, Err(CaptureReadError::Header { line, .. }) if line == refused_at),
+            "{header:?}: {read:?}"
+        );
+    }
+}
