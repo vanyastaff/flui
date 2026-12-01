@@ -299,8 +299,9 @@ impl Image {
     ///
     /// With the default source-in mode the colour takes the image's alpha: an
     /// opaque colour paints the image's silhouette in that colour, and a fully
-    /// transparent colour hides the image. No colour paints the image's own
-    /// colours, and no colour value does.
+    /// transparent colour hides the image. Without a colour the image paints
+    /// its own colours; in source-in mode no colour value reproduces them,
+    /// while `Dst`, or `Modulate` with opaque white, does.
     #[must_use]
     pub fn color(mut self, color: Color) -> Self {
         self.color = Some(color);
@@ -311,11 +312,14 @@ impl Image {
     /// is the source and the pixel the destination.
     ///
     /// Defaults to [`BlendMode::SrcIn`], which keeps the image's transparent
-    /// pixels transparent, as do `Clear`, `Dst`, `DstIn`, `DstOut`, `SrcATop`
-    /// and `Modulate`. Every other mode fills them with the colour: `Src`,
-    /// `SrcOver`, `DstOver`, `SrcOut`, `DstATop`, `Xor`, `Plus`, and the
-    /// separable and non-separable modes from `Screen` on (`Multiply` among
-    /// them). Has no effect without a colour.
+    /// pixels transparent. Most other modes fill them with a visible colour,
+    /// `Src`, `SrcOver` and `Multiply` among them: the image draws through
+    /// [`ColorFilter::Mode`] with this colour and mode, and
+    /// [`ColorFilter::modifies_transparent_black`] says which modes fill. Has
+    /// no effect without a colour.
+    ///
+    /// [`ColorFilter::Mode`]: flui_painting::paint::ColorFilter::Mode
+    /// [`ColorFilter::modifies_transparent_black`]: flui_painting::paint::ColorFilter::modifies_transparent_black
     #[must_use]
     pub fn color_blend_mode(mut self, color_blend_mode: BlendMode) -> Self {
         self.color_blend_mode = color_blend_mode;
@@ -496,8 +500,10 @@ impl RenderView for RawImage {
                 flui_rendering::RenderUpdateImpact::NONE
             },
         );
-        // A render object not yet attached has nothing to repaint.
-        let _paint_impact = self.update_paint(&mut render);
+        // The colour, blend mode and opacity arrive with the first build: a
+        // render element is born dirty, and every build of one pushes its
+        // configuration through `update_render_object` after the mount
+        // (`RenderBehavior::build_into_views` in flui-view), before any paint.
         render
     }
 
