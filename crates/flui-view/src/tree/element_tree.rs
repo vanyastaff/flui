@@ -300,12 +300,6 @@ impl ElementTree {
     /// element. Threads the split-borrow owner handle into the
     /// update call.
     ///
-    /// Re-clones `View::key()` into the node so the
-    /// stored key tracks whatever the new view carries. `View::can_update`
-    /// already ensures the keys match on a successful
-    /// update — the re-clone preserves that invariant explicitly rather
-    /// than relying on the caller having already filtered by it.
-    ///
     /// A panic inside the update (see `ChildHookPanic`'s doc
     /// in `tree/containment.rs`) unwinds through here exactly as it always
     /// has — the crate-internal `try_update` is the fallible core a
@@ -320,10 +314,9 @@ impl ElementTree {
     /// [`update`](Self::update)'s fallible core: the element's own `update`
     /// (`ViewState::did_update_view`, or a self-building behavior's
     /// `update_render_object`) is the containment window, and a caught panic comes back as `Err`
-    /// instead of unwinding through this call. Reading and cloning the new
-    /// view's key happens before that literal window, so a key implementation
-    /// panic remains an unbounded framework-input failure and user `update`
-    /// has not started.
+    /// instead of unwinding through this call. The node keeps no copy of the
+    /// view's key ([`ElementNode::key`] reads the element's view), so the update
+    /// calls no key code of its own.
     pub(super) fn try_update(
         &mut self,
         id: ElementId,
