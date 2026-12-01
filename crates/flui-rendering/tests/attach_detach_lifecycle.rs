@@ -422,6 +422,13 @@ pub(crate) fn local_marks_wait_for_a_hook_and_end_with_the_attachment() {
     next_handle
         .mark_needs_layout()
         .expect("replacement attachment is live");
+    assert!(
+        matches!(
+            handle.mark_needs_paint(),
+            Err(flui_rendering::pipeline::DirtySendError::OwnerGone)
+        ),
+        "the removed attachment's handle stays refused once its slot is bound again"
+    );
     assert_eq!(owner.drain_pending_dirty(), 1);
     drop(owner);
     assert!(matches!(
