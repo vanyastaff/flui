@@ -1,9 +1,9 @@
 //! The order a parent painted its children in, which the input-region and
 //! presented walks follow.
 //!
-//! Most parents paint every child first to last outside any fragment scope,
-//! and keep no list for it: [`PaintedChildren`] counts such a run and spells
-//! out the list only from the first child that leaves it.
+//! Most parents paint every child first to last at full group opacity,
+//! and keep no list for it: [`PaintedChildren`] counts such a run, and writes
+//! the whole list out, that run included, at the first child that leaves it.
 
 use smallvec::SmallVec;
 
@@ -19,13 +19,13 @@ pub(in crate::pipeline::owner) struct PaintedChild {
 }
 
 impl PaintedChild {
-    /// The child in `slot` painted outside any scope.
+    /// The child in `slot` painted at full group opacity.
     const fn plain(slot: usize) -> Self {
         Self { slot, opacity: 1.0 }
     }
 
     /// Whether this child, painted `position`th, keeps a first-to-last order
-    /// outside any scope.
+    /// at full group opacity.
     fn keeps_plain_order(self, position: usize) -> bool {
         self.slot == position && self.opacity == 1.0
     }
@@ -37,7 +37,7 @@ impl PaintedChild {
 /// spills past [`ChildPaintOrder`]'s four inline entries on every repaint.
 #[derive(Debug, Default)]
 pub(super) struct PaintedChildren {
-    /// How many children were painted first to last outside any scope before
+    /// How many children were painted first to last at full group opacity before
     /// the first that was not.
     plain: usize,
     /// Every child painted, once one left that order.
@@ -67,12 +67,16 @@ impl PaintedChildren {
     }
 
     /// The order to keep for a parent of `children` children, or `None` when
-    /// it painted each of them first to last outside any scope.
+    /// it painted each of them first to last at full group opacity.
     pub(super) fn into_order(self, children: usize) -> Option<ChildPaintOrder> {
         match self.listed {
             Some(listed) => Some(listed),
             None if self.plain == children => None,
-            None => Some((0..self.plain).map(PaintedChild::plain).collect()),
+            None => Some(
+                (0..self.plain)
+                    .map(PaintedChild::plain)
+                    .collect::<ChildPaintOrder>(),
+            ),
         }
     }
 }
@@ -82,7 +86,7 @@ mod tests {
     use super::{ChildPaintOrder, PaintedChild, PaintedChildren};
 
     /// The order kept is the one a full list gives: none for every child
-    /// painted first to last outside any scope, and the whole list for any
+    /// painted first to last at full group opacity, and the whole list for any
     /// other, the children painted before the first departure included.
     #[test]
     fn painted_children_keep_only_an_order_that_is_not_plain() {
@@ -90,9 +94,9 @@ mod tests {
         let faded = |slot| PaintedChild { slot, opacity: 0.5 };
         for (children, painted, kept) in [
             (0, vec![], None),
-            (6, (0..6).map(plain).collect(), None),
-            (6, (0..5).map(plain).collect(), Some(5)),
-            (6, (0..7).map(plain).collect(), Some(7)),
+            (6, (0..6).map(plain).collect::<Vec<_>>(), None),
+            (6, (0..5).map(plain).collect::<Vec<_>>(), Some(5)),
+            (6, (0..7).map(plain).collect::<Vec<_>>(), Some(7)),
             (3, vec![plain(0), plain(2), plain(1)], Some(3)),
             (3, vec![plain(0), faded(1), plain(2)], Some(3)),
             (3, vec![plain(0), plain(0), plain(1)], Some(3)),
