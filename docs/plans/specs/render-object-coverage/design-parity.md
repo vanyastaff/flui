@@ -261,16 +261,21 @@ rounding, so moving it would change where its child is hit. W4, W5 and W11 add f
 
 - **`BlockSemantics`** *(proposed, `crates/flui-widgets/src/semantics/`)* builds a `Semantics`
   with `block_previous_siblings`. No render object: ADR-0226 made the barrier a property of the
-  configuration, and `RenderSemanticsAnnotations` carries it. The sentences "no
-  `BlockSemantics`" in `crates/flui-widgets/src/navigator/page_route.rs`,
-  `crates/flui-widgets/tests/modal_route.rs` and `packages/flui-material/src/drawer.rs` are
-  corrected in the same change. Removing the barrier republishes the earlier siblings; R9's
-  restore test holds that no announcement is made for nodes that were live before.
+  configuration, and `RenderSemanticsAnnotations` carries it. The sentence that defers
+  `BlockSemantics` in `packages/flui-material/src/drawer.rs` is corrected in the same change;
+  ADR-0020's "Not carried" line lists what the modal route carries and stays. Removing the
+  barrier republishes the earlier siblings; R9's restore test holds that they return under the
+  ids and with the text they had. Whether a platform adapter announces a returning live region is
+  the adapter's: AccessKit's Windows and macOS adapters raise a live-region event for a named
+  live node that is added, and a barrier that removes nodes cannot prevent it (R9's record,
+  #166258).
 - **`SliverVisibility`** *(proposed, `scroll/sliver_visibility.rs`)* composes `SliverOffstage`,
-  `SliverOpacity` (whose render object has `always_include_semantics`), `SliverIgnorePointer`
-  and a replacement sliver, with the builder methods `Visibility` has (`maintain_state`,
-  `maintain_animation`, `maintain_size`, `maintain_semantics`, `maintain_interactivity`).
-  Flutter has a private render object for it; FLUI has every part as a sliver proxy already.
+  `SliverOpacity` (whose render object has `always_include_semantics`), `SliverIgnorePointer`,
+  `TickerMode`, the sliver form of `ExcludeFocus` and a replacement sliver, with the builder
+  methods `Visibility` has (`maintain_state`, `maintain_animation`, `maintain_size`,
+  `maintain_semantics`, `maintain_focusability`, `maintain_interactivity`). A hidden retained
+  sliver gives up focus as a hidden `Visibility` child does. Flutter has a private render
+  object for it; FLUI has every part as a sliver proxy already.
 - **`RenderOverflowBar`** *(proposed, `layout/overflow_bar.rs`)*, `Arity = Variable`,
   `ParentData = BoxParentData` (what `RenderWrap` uses). Children are laid out unconstrained in
   width; if their widths plus spacing fit the maximum width they form a row aligned by the

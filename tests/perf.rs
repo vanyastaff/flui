@@ -150,7 +150,7 @@ fn perf_the_application_starts_to_its_home_screen() {
 }
 
 /// A frame of the settled application with nothing changed: it builds, lays
-/// out and paints nothing, and publishes nothing.
+/// out and paints nothing, publishes nothing and asks the heap for nothing.
 #[test]
 fn perf_a_settled_application_frame_does_nothing() {
     let mut t = Tester::mount_unobserved(AcceptanceApp::new(Faults::NONE), window());
@@ -161,6 +161,11 @@ fn perf_a_settled_application_frame_does_nothing() {
     assert_eq!(report.build.elements_built, 0, "nothing is built");
     assert_eq!(report.pipeline.nodes_laid_out, 0, "nothing is laid out");
     assert_eq!(report.pipeline.nodes_painted, 0, "nothing is painted");
+    assert_eq!(
+        cost.heap().allocations,
+        0,
+        "a frame with nothing to do asks the heap for nothing"
+    );
     t.finish();
 }
 

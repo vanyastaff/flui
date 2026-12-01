@@ -93,7 +93,7 @@ more than their name suggests:
 
 | Flutter object | What the code shows | Consequence |
 |----------------|---------------------|-------------|
-| `RenderBlockSemantics` | `Semantics::block_previous_siblings` sets the sibling barrier of ADR-0226. No `BlockSemantics` widget exists, and three documents say FLUI has none | A widget by composition (R9), no render object |
+| `RenderBlockSemantics` | `Semantics::block_previous_siblings` sets the sibling barrier of ADR-0226. No `BlockSemantics` widget exists, and one document (`packages/flui-material/src/drawer.rs`) says FLUI has none | A widget by composition (R9), no render object |
 | `RenderPerformanceOverlay` | `crates/flui-runtime/src/performance_overlay.rs` and `UiRuntime::set_performance_overlay` draw the overlay as a runtime-composed scene node | Covered by a different design (R18) |
 | `Magnifier` (`_RenderMagnification`) | `crates/flui-widgets/src/magnifier.rs` has `RawMagnifier`, a composition over `BackdropFilter` and clips | Covered, nothing to build |
 | `RenderSliverClipRect`, `RenderSliverClipRRect` | `rendering/sliver_clip.dart` gives them a `ClipOverlapBehavior` | R3 takes the overlap behaviour too |
@@ -592,8 +592,10 @@ Flutter's record:
 ### R9. Three widgets are reached by composition or one new layout
 
 - `BlockSemantics` hides the semantics of everything painted before it in its parent, through
-  the sibling barrier of ADR-0226. Removing it restores the earlier siblings without announcing
-  them again.
+  the sibling barrier of ADR-0226. Removing it restores the earlier siblings under the ids and
+  with the text they had. Whether a platform adapter announces a live region that returns is the
+  adapter's: the barrier removes nodes, and an adapter sees a returning node as added (#166258
+  below).
 - `SliverVisibility` shows, hides or replaces a sliver, with the same maintain switches as
   `Visibility`.
 - `OverflowBar` lays its children in a row when they fit the available width and in a column
@@ -601,7 +603,7 @@ Flutter's record:
   is refused in every build profile.
 
 Acceptance: `block_semantics_hides_what_was_painted_before_it`,
-`removing_block_semantics_restores_earlier_siblings_without_an_announcement`,
+`removing_block_semantics_restores_earlier_siblings_with_their_ids_and_text`,
 `a_hidden_sliver_takes_no_extent_and_no_hits`,
 `a_hidden_sliver_that_maintains_size_keeps_its_extent`,
 `a_hidden_sliver_that_maintains_semantics_is_still_published`,
@@ -609,16 +611,17 @@ Acceptance: `block_semantics_hides_what_was_painted_before_it`,
 `harness_overflow_bar_intrinsics_match_its_layout`,
 `harness_overflow_bar_orders_its_column_by_direction`,
 `harness_overflow_bar_mirrors_its_row_in_rtl`,
-`an_expanded_child_of_an_overflow_bar_is_refused`. The three documents that say FLUI has no
-`BlockSemantics` are corrected in the same change.
+`an_expanded_child_of_an_overflow_bar_is_refused`. The one document that says FLUI has no
+`BlockSemantics`, `packages/flui-material/src/drawer.rs`, is corrected in the same change;
+ADR-0020's "Not carried" line, which lists what the modal route carries, stays.
 
 Flutter's record:
 
 | Issue | Scenario | Answer |
 |-------|----------|--------|
 | #188272, PR #191751 (open) | A `Spacer` in `AlertDialog.actions`: the parent data is the overflow bar's, a cast fails in release and debug shows nothing | **pin**: the refused-child test, run in the release profile too |
-| #166258†, #134297† | A live region announces again when a dialog closes; an expanded menu leaves other nodes focusable | **pin**: the restore test |
-| #44290†, #45182† | `SliverVisibility` was built from sliver opacity, ignore-pointer and offstage | The same composition |
+| #166258 (open), #134297 (open) | #166258: on Android a live region announces its unchanged text each time a dialog over it closes; the thread lays it on the barrier, which removes the page's nodes, and proposes leaving the page beneath published but unfocusable instead (waiting on #165857). #134297: an expanded `DropdownMenu` leaves the page reachable to TalkBack, where `BlockSemantics` is the expected cure | **pin** what a barrier controls: the restore test holds that the page returns as the nodes it was, under the identities it had. A barrier that removes nodes cannot keep an adapter from announcing a live region added back to its tree: AccessKit's Windows (0.35) and macOS (0.27) adapters raise a live-region event for a named live node that is added. `block_semantics_hides_what_was_painted_before_it` pins #134297's cure |
+| #44290, #45182 (closed by PR #45582) | `SliverVisibility` waited on `SliverOpacity` (#44289), `SliverIgnorePointer` (#45127) and `SliverOffstage` (#45128) | The same composition |
 
 ### R10. An image is tinted, faded, inverted and sampled as asked
 

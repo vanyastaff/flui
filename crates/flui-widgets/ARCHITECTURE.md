@@ -1181,7 +1181,8 @@ does not paint still opens the menu. A request becomes a zero-duration,
 barrier-dismissible `PopupRoute` on the nearest navigator, which already owns
 what a menu needs: focus moves into it (the route's first focus lands on the
 first item), Tab cycles inside its scope, Escape is the scope's
-`DismissIntent`, a tap outside hits the barrier, closing restores the focus
+`DismissIntent`, a tap outside hits the barrier (a button named "Dismiss menu" where the
+screen reader dismisses through it), closing restores the focus
 the area's route remembered, and the page below is hidden from assistive
 technology while the menu is up. The area therefore needs a `Navigator`
 above it; without one a request is a `flui.a11y` warning. The panel is a
@@ -3056,7 +3057,17 @@ is a provisional focus, which an `autofocus` control in its page replaces until 
 moves the focus; returning to a route restores the focus it had and that is final, so a
 late `autofocus` does not take it back. The route's key actions answer `BackIntent` (pop, declined
 at the bottom of the stack) and, for a dismissible barrier, `DismissIntent`, so Escape never
-pops a page. They sit around the route's scope, not inside it, so they answer with the focus on
+pops a page. Under the Android, iOS and macOS conventions a popup's dismissible barrier is also one
+semantics node, a button named by the localized "Dismiss" ("Dismiss menu" for a menu), read after
+the page (the page carries a sort key, the barrier none), whose click is the barrier's tap. The
+name is resolved where the barrier is built, from the localizations above the navigator, so a route
+holds which string to read and no string. The barrier's tap pops its own route through the route's
+`PageHandle`, which refuses while another route is on top and once the route has popped, so neither
+a covered barrier nor a leaving one pops another route. From its pop on, a dismissible barrier
+publishes no node (`TransitionHandle::is_active`, the edge Flutter's barrier reads as
+`isForwardOrCompleted`), where Flutter 3.50.1 keeps the node with its label and drops only its
+pointer actions; unlike Flutter's, it keeps absorbing pointers until the route is removed. Elsewhere Escape is the screen reader's way
+out and the barrier publishes nothing. The route keys sit around the route's scope, not inside it, so they answer with the focus on
 the scope itself, as it is on a page with nothing focusable (an `ErrorView` in place of a page
 whose build failed). `SimpleRoute` is the instant, scope-less bootstrap route: it has no scope to
 disable or restore, so none of this applies to it, and an app that wants keyboard
@@ -3089,9 +3100,10 @@ with every page, so a parent rebuild reaches the pages already on the stack; a
 transition duration is fixed when a page is placed, because the page's
 animation controller is made with it.
 
-**Pinned by:** `router_of_resolves_the_nearest_router_from_build` and
-`a_mutation_from_build_is_refused`. A parent rebuild reaching the pages already
-on the stack, a handle with no `Router` above it answering `NoRouter`, and a
+**Pinned by:** `router_of_resolves_the_nearest_router_from_build`,
+`a_mutation_from_build_is_refused` and `a_transition_tick_rebuilds_neither_page`
+(a new router view builds the pages already on the stack again; a push, a pop
+and a tick do not). A handle with no `Router` above it answering `NoRouter` and a
 hand-written `Routable` round trip: **Unasserted:** no test pins this.
 
 The outermost Router of a presentation owns its URL (ADR-0330 §5). In

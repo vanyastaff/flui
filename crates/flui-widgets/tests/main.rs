@@ -72,6 +72,8 @@ mod back_gesture;
 )]
 #[path = "binding_animation.rs"]
 mod binding_animation;
+#[path = "block_semantics.rs"]
+mod block_semantics;
 #[path = "carousel.rs"]
 mod carousel;
 #[path = "child_form.rs"]
@@ -184,6 +186,8 @@ mod listener;
 mod localizations;
 #[path = "media_query_fields.rs"]
 mod media_query_fields;
+#[path = "modal_barrier.rs"]
+mod modal_barrier;
 #[path = "modal_route.rs"]
 mod modal_route;
 #[expect(
@@ -289,6 +293,8 @@ mod signals;
 mod signals_legal_shapes;
 #[path = "sliver_persistent_header.rs"]
 mod sliver_persistent_header;
+#[path = "sliver_visibility.rs"]
+mod sliver_visibility;
 #[path = "stack_positioned.rs"]
 mod stack_positioned;
 #[path = "stream_builder.rs"]

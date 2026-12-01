@@ -994,23 +994,17 @@ impl NavigatorHandle {
         }
     }
 
-    /// Rebuild `route`'s content subtree on the next frame, so a route whose
-    /// builder reads the navigator widget's configuration re-reads it.
+    /// Build every route's page again on the next frame, so pages whose
+    /// builders read the configuration of the view above the navigator re-read
+    /// it (Flutter's `changedExternalState`, sent to every route).
     ///
-    /// Crate-internal: `WidgetsApp` marks its seeded home route after
-    /// writing an updated `home` into the shared cell that route's builder
-    /// reads. Inert before mount, after unmount, and for an unknown id.
-    pub(crate) fn mark_route_needs_build(&self, route: RouteId) {
-        // Cloned out, so the guard is released before `mark_needs_build` reaches
-        // `RebuildHandle::schedule`. Binding a reference *into* the guard held it
-        // across that call, which contradicts `NavigatorShared::mutate`'s own
-        // documented promise that no lock is held across `schedule`. Nothing
-        // user-supplied runs there today — this keeps the promise true rather than
-        // fixing an observed failure.
-        let entry = { self.shared.registries.entries.borrow().get(&route).cloned() };
-        if let Some(entry) = entry {
-            entry.mark_needs_build();
-        }
+    /// Crate-internal: `WidgetsApp` calls it after writing an updated `home`
+    /// into the cell its home route's builder reads, and `Router` after taking
+    /// a new page builder. A push, a pop or an offstage change does not: those
+    /// rebuild a route's transitions and keep its page. After unmount the
+    /// marks reach no entry: their rebuild handles are revoked with the tree.
+    pub(crate) fn rebuild_pages(&self) {
+        self.shared.registries.rebuild_pages();
     }
 
     /// Whether the navigator is mounted; `maybe_pop` consults it.

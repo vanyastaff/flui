@@ -47,9 +47,9 @@ impl ViewState<SoundSettings> for SoundSettingsState {
         };
 
         Column::new((
-            Slider::new(range)
-                .label("Volume")
-                .on_changed(move |ctx, proposed| volume.set(ctx, proposed)),
+            Semantics::new().label("Volume").child(
+                Slider::new(range).on_changed(move |ctx, proposed| volume.set(ctx, proposed)),
+            ),
             Disclosure::new(
                 expansion.get(ctx),
                 Text::new("Details"),
