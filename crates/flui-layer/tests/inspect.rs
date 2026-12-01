@@ -11,8 +11,8 @@ use flui_foundation::inspect::{
 use flui_layer::{
     AnnotatedRegionLayer, BackdropFilterLayer, BackdropGroupKey, BoundaryContent, Chunk,
     ClipPathLayer, ClipRRectLayer, ClipRectLayer, ClipSuperellipseLayer, ColorFilterLayer, Effect,
-    FollowerLayer, ImageFilterLayer, Layer, LayerLink, OffsetLayer, OpacityLayer, PictureLayer,
-    SceneOp, SceneOwner, SurfaceKey,
+    FollowerLayer, ImageFilterLayer, Layer, LayerLink, LeaderLayer, OffsetLayer, OpacityLayer,
+    PictureLayer, SceneOp, SceneOwner, SurfaceKey,
 };
 use flui_painting::paint::{BlendMode, Clip, ColorFilter, ImageFilter, Path};
 use flui_painting::styling::Color;
@@ -272,6 +272,60 @@ fn shared_groups_and_payloads_read_by_their_order_in_the_scene() {
         .map(|field| field.value.to_string())
         .collect();
     assert_eq!(payloads, ["&str#1", "&str#1"], "{text}");
+}
+
+/// A snapshot names layer links by the order it meets them, so a leader and its followers read
+/// as one link, two scenes linked the same way snapshot alike whichever links they were built
+/// from, and a follower moved off the leader's link reads apart.
+///
+/// Fails when a link reads by the identity the process minted, which differs between the two
+/// scenes.
+#[test]
+fn links_read_by_their_order_in_the_scene() {
+    let size = flui_foundation::geometry::Size::new(40.0, 20.0);
+    let linked = |leader: LayerLink, followed: [LayerLink; 2]| {
+        let followers = followed
+            .into_iter()
+            .map(|link| Layer::from(FollowerLayer::new(link)));
+        scene(
+            std::iter::once(Layer::from(LeaderLayer::new(leader, size))).chain(followers),
+            Nesting::Siblings,
+        )
+    };
+    let links = |snapshot: &SnapshotNode| -> Vec<String> {
+        snapshot
+            .children
+            .iter()
+            .filter_map(|node| node.field("link"))
+            .map(|field| field.value.to_string())
+            .collect()
+    };
+    let (first, second) = (LayerLink::new(), LayerLink::new());
+    let before = linked(first, [first, second]);
+    let (third, fourth) = (LayerLink::new(), LayerLink::new());
+    let after = linked(third, [third, fourth]);
+
+    assert_eq!(
+        diff(&before, &after, DiffOptions::default()),
+        Vec::new(),
+        "{before} and {after}"
+    );
+    assert_eq!(
+        links(&before),
+        ["LayerLink#1", "LayerLink#1", "LayerLink#2"],
+        "{before}"
+    );
+    let moved = linked(first, [second, second]);
+    assert_eq!(
+        links(&moved),
+        ["LayerLink#1", "LayerLink#2", "LayerLink#2"],
+        "{moved}"
+    );
+    assert_ne!(
+        diff(&before, &moved, DiffOptions::default()),
+        Vec::new(),
+        "the first follower left the leader's link"
+    );
 }
 
 /// How [`scene`] places its effects.

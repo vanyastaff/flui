@@ -48,9 +48,9 @@ struct State {
     max_scroll_extent: f64,
     viewport_dimension: f64,
     /// How `apply_viewport_dimension` reconciles `pixels` across a dimension
-    /// change. Lives inside `State` (not a separate field/mutex) so the
-    /// policy read and the recompute it drives happen under the one lock
-    /// acquisition `apply_viewport_dimension` already takes.
+    /// change. Lives inside `State` so the policy read and the recompute it
+    /// drives happen in the one borrow `apply_viewport_dimension` already
+    /// takes.
     dimension_policy: DimensionChangePolicy,
     /// Whether `apply_viewport_dimension` has ever committed a real
     /// dimension. Distinguishes "never laid out" from "laid out at literal
@@ -61,6 +61,11 @@ struct State {
     /// pixels were seeded before layout (e.g. `ScrollPosition::with_writer`) as a
     /// page count instead of a pixel offset.
     has_applied_viewport_dimension: bool,
+    /// Whether `apply_content_dimensions` has ever committed extents. The
+    /// first extents are applied even when they equal the initial `0.0`
+    /// pair, so a position seeded past them (`ScrollPosition::fixed`,
+    /// `ScrollPosition::with_writer`) is clamped by its first layout.
+    has_applied_content_dimensions: bool,
     /// The fractional page cached by `KeepFractionalPage` whenever a resize
     /// collapses the viewport to a `0.0` dimension. While the dimension is `0.0`, `pixels`
     /// itself is set to `0.0` (there is no viewport to derive a pixel offset
@@ -101,6 +106,7 @@ impl State {
                 other.viewport_dimension.to_bits(),
             ]
             && self.has_applied_viewport_dimension == other.has_applied_viewport_dimension
+            && self.has_applied_content_dimensions == other.has_applied_content_dimensions
             && self.cached_page.map(f64::to_bits) == other.cached_page.map(f64::to_bits)
     }
 
@@ -112,6 +118,7 @@ impl State {
             viewport_dimension: 0.0,
             dimension_policy: DimensionChangePolicy::KeepPixels,
             has_applied_viewport_dimension: false,
+            has_applied_content_dimensions: false,
             cached_page: None,
         }
     }
@@ -226,11 +233,13 @@ impl State {
             );
             return (false, true);
         }
-        if (self.min_scroll_extent - min_scroll_extent).abs() < f64::EPSILON
+        if self.has_applied_content_dimensions
+            && (self.min_scroll_extent - min_scroll_extent).abs() < f64::EPSILON
             && (self.max_scroll_extent - max_scroll_extent).abs() < f64::EPSILON
         {
             (false, true)
         } else {
+            self.has_applied_content_dimensions = true;
             self.min_scroll_extent = min_scroll_extent;
             self.max_scroll_extent = max_scroll_extent;
             let clamped = self.pixels.clamp(min_scroll_extent, max_scroll_extent);
@@ -290,14 +299,12 @@ fn round_snap_page(page: f64) -> f64 {
     }
 }
 
-/// A one-lock-acquisition snapshot of a [`ScrollPosition`]'s four extent
-/// fields (`pixels`, `min_scroll_extent`, `max_scroll_extent`,
-/// `viewport_dimension`).
+/// A snapshot of a [`ScrollPosition`]'s four extent fields (`pixels`,
+/// `min_scroll_extent`, `max_scroll_extent`, `viewport_dimension`), read in
+/// one borrow.
 ///
 /// Exists so a caller in a higher crate can build a physics-facing metrics
-/// value (e.g. `flui_widgets::ScrollMetrics`) without four separate
-/// mutex acquisitions — one per field — which could observe a torn read if
-/// another thread mutated the position between calls.
+/// value (e.g. `flui_widgets::ScrollMetrics`) in one call instead of four.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ScrollPositionSnapshot {
@@ -524,10 +531,10 @@ pub struct ScrollPosition {
 }
 
 impl fmt::Debug for ScrollPosition {
-    // `try_lock` rather than `lock`: `Debug` is reachable from inside a
+    // `try_borrow` rather than `borrow`: `Debug` is reachable from inside a
     // listener callback (e.g. a panic handler formatting state while
     // `notify()` is mid-iteration on another clone's stack), so this must
-    // never block or recurse into the same mutex.
+    // never panic on a state that is mutably borrowed.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut d = f.debug_struct("ScrollPosition");
         match self.inner.state.try_borrow().ok() {
@@ -541,10 +548,14 @@ impl fmt::Debug for ScrollPosition {
                         "has_applied_viewport_dimension",
                         &state.has_applied_viewport_dimension,
                     )
+                    .field(
+                        "has_applied_content_dimensions",
+                        &state.has_applied_content_dimensions,
+                    )
                     .field("cached_page", &state.cached_page);
             }
             None => {
-                d.field("state", &"<locked>");
+                d.field("state", &"<borrowed>");
             }
         }
         d.finish_non_exhaustive()
@@ -634,14 +645,14 @@ impl ScrollPosition {
     /// to the guarded `ScrollMetrics::page` formula only when it is `None`.
     /// Always `None` while not collapsed: every branch of
     /// `apply_viewport_dimension` that establishes a real (non-zero)
-    /// dimension clears it in the same lock acquisition.
+    /// dimension clears it in the same borrow.
     #[must_use]
     pub fn cached_page(&self) -> Option<f64> {
         self.inner.state.borrow_mut().cached_page
     }
 
     /// Snapshots `pixels`, `min_scroll_extent`, `max_scroll_extent`, and
-    /// `viewport_dimension` under a single lock acquisition. See
+    /// `viewport_dimension` in one borrow. See
     /// [`ScrollPositionSnapshot`].
     #[must_use]
     pub fn extents_snapshot(&self) -> ScrollPositionSnapshot {
