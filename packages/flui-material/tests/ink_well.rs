@@ -32,7 +32,7 @@ use flui_sdk::rendering::objects::FocusRingStyle;
 use flui_sdk::view::SignalWriteExt;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    Center, SizedBox, Text, WidgetState, WidgetStates, WidgetStatesController,
+    Center, Semantics, SizedBox, Text, WidgetState, WidgetStates, WidgetStatesController,
 };
 use flui_testing::scenario::gesture::{Gesture, Pointer};
 use flui_testing::scenario::tree::nodes_below_window;
@@ -311,9 +311,9 @@ pub fn a_well_shows_focus_only_when_the_keyboard_is_in_use() {
 pub fn a_checkbox_shows_focus_with_its_halo_not_a_ring() {
     let mut t = Tester::mount_in(
         themed(
-            Checkbox::new(false)
-                .semantic_label("Accept")
-                .on_changed(|_ctx, _value| {}),
+            Semantics::new()
+                .label("Accept")
+                .child(Checkbox::new(false).on_changed(|_ctx, _value| {})),
         ),
         window(48, 48),
     );
@@ -1004,28 +1004,31 @@ pub fn a_control_turned_off_or_on_builds_each_element_once() {
 
     let cases: [(&str, SwitchedBuild); 7] = [
         ("Checkbox", |on| {
-            let control = Checkbox::new(false).semantic_label("Accept");
-            if on {
-                control.on_changed(|_ctx, _| {}).boxed()
+            let control = Checkbox::new(false);
+            let control = if on {
+                control.on_changed(|_ctx, _| {})
             } else {
-                control.boxed()
-            }
+                control
+            };
+            Semantics::new().label("Accept").child(control).boxed()
         }),
         ("Radio", |on| {
-            let control = Radio::new(1, Some(1)).semantic_label("Season");
-            if on {
-                control.on_changed(|_ctx, _| {}).boxed()
+            let control = Radio::new(1, Some(1));
+            let control = if on {
+                control.on_changed(|_ctx, _| {})
             } else {
-                control.boxed()
-            }
+                control
+            };
+            Semantics::new().label("Season").child(control).boxed()
         }),
         ("Switch", |on| {
-            let control = Switch::new(false).semantic_label("Wi-Fi");
-            if on {
-                control.on_changed(|_ctx, _| {}).boxed()
+            let control = Switch::new(false);
+            let control = if on {
+                control.on_changed(|_ctx, _| {})
             } else {
-                control.boxed()
-            }
+                control
+            };
+            Semantics::new().label("Wi-Fi").child(control).boxed()
         }),
         ("ElevatedButton", |on| {
             let control = ElevatedButton::new(Text::new("Go"));

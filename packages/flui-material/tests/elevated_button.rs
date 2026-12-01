@@ -143,19 +143,19 @@ pub fn style_button_is_one_button_node_enabled_or_disabled() {
     }
 }
 
-/// Every Material control that builds its own semantics publishes the
-/// identifier its author gave it (ADR-0240) as the identifier of the node it
-/// forms, under the role it announces, and never in what it announces. A control without a
-/// label of its own is named as an application names it (the icon button by its icon's label),
-/// since the end's audit refuses an
-/// unnamed control.
+/// Every Material control that builds its own semantics publishes the identifier its author gave
+/// it (ADR-0240) as the identifier of the node it forms or joins, under the role it announces,
+/// and never in what it announces. A control without a label of its own is named as an
+/// application names it, since the end's audit refuses an unnamed control: a toggle by a
+/// `Semantics` label around it, whose node the toggle joins and keeps its identifier on
+/// (ADR-0407 §3), and the icon button by its icon's label.
 pub fn material_controls_publish_their_identifier() {
     use flui_material::{
         Checkbox, Chip, FilledButton, FilterChip, IconButton, InputDecoration, OutlinedButton,
         Radio, Switch, TextButton, TextField,
     };
     use flui_sdk::view::prelude::*;
-    use flui_sdk::widgets::{Icon, TextEditingController};
+    use flui_sdk::widgets::{Icon, Semantics, TextEditingController};
 
     /// An identifier, the role its node announces, and the control.
     type Row = (&'static str, Role, fn() -> BoxedView);
@@ -191,24 +191,33 @@ pub fn material_controls_publish_their_identifier() {
                 .boxed()
         }),
         ("checkbox", Role::CheckBox, || {
-            Checkbox::new(false)
-                .on_changed(|_ctx, _value| {})
-                .semantic_label("Accept")
-                .identifier("checkbox")
+            Semantics::new()
+                .label("Accept")
+                .child(
+                    Checkbox::new(false)
+                        .on_changed(|_ctx, _value| {})
+                        .identifier("checkbox"),
+                )
                 .boxed()
         }),
         ("switch", Role::Switch, || {
-            Switch::new(false)
-                .semantic_label("Wi-Fi")
-                .on_changed(|_ctx, _value| {})
-                .identifier("switch")
+            Semantics::new()
+                .label("Wi-Fi")
+                .child(
+                    Switch::new(false)
+                        .on_changed(|_ctx, _value| {})
+                        .identifier("switch"),
+                )
                 .boxed()
         }),
         ("radio", Role::RadioButton, || {
-            Radio::new("spring", Some("spring"))
-                .semantic_label("Season")
-                .on_changed(|_ctx, _value| {})
-                .identifier("radio")
+            Semantics::new()
+                .label("Season")
+                .child(
+                    Radio::new("spring", Some("spring"))
+                        .on_changed(|_ctx, _value| {})
+                        .identifier("radio"),
+                )
                 .boxed()
         }),
         ("chip", Role::Button, || {

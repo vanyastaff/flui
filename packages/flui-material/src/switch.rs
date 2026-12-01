@@ -38,12 +38,11 @@ use flui_sdk::view::environment::VsyncScope;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::__private::node::Description;
 use flui_sdk::widgets::{
-    CustomPaint, Directionality, MotionBuilder, Semantics, WidgetState, WidgetStateProperty,
-    WidgetStates, WidgetStatesController,
+    CustomPaint, Directionality, MotionBuilder, WidgetState, WidgetStateProperty, WidgetStates,
+    WidgetStatesController,
 };
 
 use crate::color_scheme::ColorScheme;
-use crate::control_names::ControlNames;
 use crate::ink_well::{FocusIndicator, InkWell};
 use crate::ripple::StateLayerAlpha;
 use crate::shape::MaterialShape;
@@ -176,7 +175,7 @@ pub struct Switch {
     on_changed: Option<SwitchChangeCallback>,
     active_thumb_color: Option<Color>,
     motion: MotionSpec,
-    names: ControlNames,
+    identifier: Option<std::sync::Arc<str>>,
 }
 
 impl std::fmt::Debug for Switch {
@@ -205,7 +204,7 @@ impl Switch {
             on_changed: None,
             active_thumb_color: None,
             motion: MotionSpec::default(),
-            names: ControlNames::default(),
+            identifier: None,
         }
     }
 
@@ -228,26 +227,12 @@ impl Switch {
         self
     }
 
-    /// Sets the accessible label announced by assistive technology, on the switch's own node.
-    ///
-    /// The switch forms its node on its well, so a `Semantics` label around it forms a node of
-    /// its own and leaves the switch unnamed, where Flutter 3.50.1's `Switch` (a
-    /// `Semantics(toggled: …)` that is no container) takes the label of a `Semantics` around
-    /// it; and a `MergeSemantics` that names it drops its [`identifier`](Self::identifier),
-    /// which names only the node the switch forms (ADR-0240). This label merges into the
-    /// switch's node as `Checkbox::semantic_label` does.
-    #[must_use]
-    pub fn semantic_label(mut self, label: impl Into<String>) -> Self {
-        self.names.set_label(label);
-        self
-    }
-
     /// Names the switch's node for tests and automation (ADR-0240): exported
     /// as UI Automation's `AutomationId`, never announced. It names the node
-    /// the switch's semantics form; see `Semantics::identifier`.
+    /// the switch's semantics form or join (ADR-0407); see `Semantics::identifier`.
     #[must_use]
     pub fn identifier(mut self, identifier: impl Into<std::sync::Arc<str>>) -> Self {
-        self.names.set_identifier(identifier);
+        self.identifier = Some(identifier.into());
         self
     }
 
@@ -407,17 +392,12 @@ impl ViewState<Switch> for SwitchState {
         let interactive = view.is_interactive();
         let next_value = !view.value;
         let on_changed = view.on_changed.clone();
-        let track = CustomPaint::new()
-            .size(Size::new(SWITCH_TAP_TARGET_WIDTH, SWITCH_TAP_TARGET_HEIGHT))
-            .painter(painter);
-        // The label merges into the well's node as a child `Text`'s would,
-        // so only a labelled switch pays for the element that carries it.
-        let child = match view.names.label() {
-            Some(label) => Semantics::new().label(label).child(track).boxed(),
-            None => track.boxed(),
-        };
         let mut ink_well = InkWell::new()
-            .child(child)
+            .child(
+                CustomPaint::new()
+                    .size(Size::new(SWITCH_TAP_TARGET_WIDTH, SWITCH_TAP_TARGET_HEIGHT))
+                    .painter(painter),
+            )
             .shape(MaterialShape::Stadium)
             .overlay_color(overlay_color)
             .states_controller(self.states.clone())
@@ -425,10 +405,12 @@ impl ViewState<Switch> for SwitchState {
             .focus_indicator(FocusIndicator::Halo)
             // Flutter's `Semantics(toggled: …, enabled: …)` around the switch:
             // the well's node is that one node, enabled while the well has its
-            // tap.
+            // tap. No container, so a `Semantics` label around the switch
+            // names it (flutter/flutter@3.50.1
+            // `packages/flutter/lib/src/material/switch.dart:1075`, ADR-0407).
             .description(
                 Description::new(SemanticsRole::Switch)
-                    .identifier(view.names.identifier())
+                    .identifier(view.identifier.clone())
                     .toggled(Toggled::from_bool(view.value)),
             );
         if interactive {

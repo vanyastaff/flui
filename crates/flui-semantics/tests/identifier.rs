@@ -100,10 +100,10 @@ struct Claim {
     holds: fn() -> bool,
 }
 
-/// Exported, never announced, never merged into another node, and no
-/// boundary of its own: every claim holds.
+/// Exported, never announced, carried into the node that absorbs it (first
+/// wins, a parent keeps its own), and no boundary of its own: every claim holds.
 #[test]
-fn the_identifier_is_exported_unannounced_unmerged_and_no_boundary() {
+fn the_identifier_is_exported_unannounced_no_boundary_and_joins_first_wins() {
     let claims = [
         Claim {
             claim: "exported to the adapter as author_id",
@@ -137,19 +137,41 @@ fn the_identifier_is_exported_unannounced_unmerged_and_no_boundary() {
             },
         },
         Claim {
-            claim: "not merged: a parent absorbing the node takes its label, not its identifier",
+            claim: "joins: a parent with none takes the identifier, and not as text",
             holds: || {
                 let mut parent = SemanticsConfiguration::new();
                 parent.set_label("Row 7");
                 parent.absorb(&named("Delete", IDENTIFIER));
-                parent.identifier().is_none()
+                parent.identifier() == Some(IDENTIFIER)
                     && parent
                         .label()
                         .is_some_and(|label| !label.contains(IDENTIFIER))
             },
         },
         Claim {
-            claim: "not merged: a merged parent keeps its own identifier",
+            claim: "joins first wins: the first of two absorbed identifiers names the parent",
+            holds: || {
+                let mut parent = SemanticsConfiguration::new();
+                parent.set_label("Row 7");
+                parent.absorb(&named("Delete", IDENTIFIER));
+                parent.absorb(&named("Edit", "edit"));
+                parent.identifier() == Some(IDENTIFIER)
+            },
+        },
+        Claim {
+            claim: "two identifiers are two nodes: a parent named otherwise refuses the node, \
+                    even a parent that names itself and says nothing else",
+            holds: || {
+                let mut bare_parent = SemanticsConfiguration::new();
+                bare_parent.set_identifier("row-7");
+                named("Row 7", "row-7").can_absorb(&named("Delete", "row-7"), false)
+                    && !named("Row 7", "row-7").can_absorb(&named("Delete", IDENTIFIER), false)
+                    && !bare_parent.can_absorb(&named("Delete", IDENTIFIER), false)
+                    && !named("Edit", "edit").can_join(&named("Delete", IDENTIFIER), false)
+            },
+        },
+        Claim {
+            claim: "joins first wins: a parent keeps its own identifier",
             holds: || {
                 let mut parent = named("Row 7", "row-7");
                 parent.absorb(&named("Delete", IDENTIFIER));
@@ -169,14 +191,37 @@ fn the_identifier_is_exported_unannounced_unmerged_and_no_boundary() {
         Claim {
             claim: "no boundary: an identifier alone contributes nothing to a parent",
             holds: || {
-                let mut parent = named("Row 7", "row-7");
+                // A parent with no identifier, so a carried one would show.
+                let mut parent = SemanticsConfiguration::new();
+                parent.set_label("Row 7");
                 let before = parent.clone();
                 let mut child = SemanticsConfiguration::new();
                 child.set_identifier(IDENTIFIER);
                 parent.can_absorb(&child, false) && {
                     parent.absorb(&child);
-                    parent == before
+                    parent == before && parent.identifier().is_none()
                 }
+            },
+        },
+        Claim {
+            claim: "a disabled control joins no node with a user action; a disabled node above still absorbs one",
+            holds: || {
+                let mut row = SemanticsConfiguration::new();
+                row.set_label("Row 7");
+                row.add_action(
+                    flui_semantics::SemanticsAction::Click,
+                    std::rc::Rc::new(|_| {}),
+                );
+                let mut toggle = SemanticsConfiguration::new();
+                toggle.set_label("Wi-Fi");
+                toggle.set_enabled(Some(false));
+                let mut label = SemanticsConfiguration::new();
+                label.set_label("Network");
+                !row.can_absorb(&toggle, false)
+                    && toggle.can_absorb(&row, false)
+                    && !toggle.can_join(&row, false)
+                    && !row.can_join(&toggle, false)
+                    && label.can_absorb(&toggle, false)
             },
         },
     ];

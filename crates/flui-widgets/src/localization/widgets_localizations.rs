@@ -65,6 +65,11 @@ pub trait WidgetsLocalizations: Any + fmt::Debug {
     /// Label of a toolbar's button that leaves the commands it showed and
     /// returns to its row.
     fn back_button_label(&self) -> &'static str;
+    /// Tooltip and accessible name of the button that deletes the item it sits
+    /// in, such as a chip's delete button (Flutter 3.50.1's
+    /// `MaterialLocalizations.deleteButtonTooltip` in
+    /// `packages/flutter/lib/src/material/material_localizations.dart:69`, "Delete" in English).
+    fn delete_button_tooltip(&self) -> &'static str;
 
     /// The accessibility hint for an unselected radio button.
     fn radio_button_unselected_label(&self) -> &'static str;
@@ -91,6 +96,11 @@ pub trait WidgetsLocalizations: Any + fmt::Debug {
     fn restore_window_label(&self) -> &'static str;
     /// Semantics label of a caption button that closes the window.
     fn close_window_label(&self) -> &'static str;
+    /// Semantics label of a dismissible modal route's barrier, the control
+    /// that closes a dialog without a pointer.
+    fn modal_barrier_dismiss_label(&self) -> &'static str;
+    /// Semantics label of the barrier behind an open popup menu.
+    fn menu_dismiss_label(&self) -> &'static str;
     /// What assistive technology hears after an item moved in a reorderable
     /// list: the item, when it is named, at `position` (1-based) of `count`.
     fn reorder_item_moved(&self, item: Option<&str>, position: usize, count: usize) -> String;
@@ -156,6 +166,9 @@ impl WidgetsLocalizations for DefaultWidgetsLocalizations {
     fn back_button_label(&self) -> &'static str {
         "Back"
     }
+    fn delete_button_tooltip(&self) -> &'static str {
+        "Delete"
+    }
 
     fn radio_button_unselected_label(&self) -> &'static str {
         "Not selected"
@@ -213,5 +226,13 @@ impl WidgetsLocalizations for DefaultWidgetsLocalizations {
 
     fn close_window_label(&self) -> &'static str {
         "Close"
+    }
+
+    fn modal_barrier_dismiss_label(&self) -> &'static str {
+        "Dismiss"
+    }
+
+    fn menu_dismiss_label(&self) -> &'static str {
+        "Dismiss menu"
     }
 }

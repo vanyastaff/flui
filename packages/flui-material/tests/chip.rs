@@ -9,9 +9,10 @@
 //! `InkWell` and the chip's own outer `InkWell` route a tap to exactly one of them, never both,
 //! depending on where the pointer lands. That claim rests on the gesture arena's "most specific
 //! first" nested-detector resolution; this file proves it for two plain, same-gesture-type taps
-//! at genuinely disjoint (not fully overlapping) sub-regions. Each delete button is named by its
-//! `delete_button_label`, since the end of a test audits the window and refuses an unnamed
-//! control.
+//! at genuinely disjoint (not fully overlapping) sub-regions. Each delete button is named by the
+//! ambient `WidgetsLocalizations::delete_button_tooltip` ("Delete" in English, as Flutter's
+//! `MaterialLocalizations.deleteButtonTooltip`), found by that name, and audited at the end of
+//! each test, which refuses an unnamed control.
 //!
 //! **Not covered here** (see `chip.rs`'s own unit tests instead, since
 //! neither needs a render tree): the M3 default token-table branch
@@ -42,7 +43,7 @@ use flui_testing::scenario::{TestWindow, Tester, find};
 /// chip's body but clear of its delete icon.
 const CONTAINER_PADDING: f64 = 8.0;
 
-/// The name each test gives a chip's delete button.
+/// A chip's delete button's English name, `DefaultWidgetsLocalizations::delete_button_tooltip`.
 const DELETE: &str = "Delete";
 
 /// Every `Chip`/`FilterChip` needs a [`Theme`] ancestor (`Theme::of` panics
@@ -91,7 +92,6 @@ pub fn a_right_to_left_chip_puts_its_delete_icon_on_the_left() {
             .avatar(avatar())
             .on_pressed(move |_ctx| *activations.borrow_mut() += 1)
             .on_deleted(move |_ctx| *deletions.borrow_mut() += 1)
-            .delete_button_label(DELETE)
             .boxed()
     };
     let filter_chip = |activations: Counter, deletions: Counter| -> BoxedView {
@@ -99,7 +99,6 @@ pub fn a_right_to_left_chip_puts_its_delete_icon_on_the_left() {
             .avatar(avatar())
             .on_selected(move |_ctx, _selected| *activations.borrow_mut() += 1)
             .on_deleted(move |_ctx| *deletions.borrow_mut() += 1)
-            .delete_button_label(DELETE)
             .boxed()
     };
 
@@ -175,8 +174,7 @@ pub fn tapping_the_delete_icon_fires_on_deleted_only_not_the_chip_tap() {
                 })
                 .on_deleted(move |_ctx| {
                     *delete_counter.borrow_mut() += 1;
-                })
-                .delete_button_label(DELETE),
+                }),
         ),
         TestWindow::default(),
     );
@@ -215,8 +213,7 @@ pub fn disabled_chip_and_its_delete_icon_are_both_inert_through_dispatch() {
                 })
                 .on_deleted(move |_ctx| {
                     *delete_counter.borrow_mut() += 1;
-                })
-                .delete_button_label(DELETE),
+                }),
         ),
         TestWindow::default(),
     );
@@ -360,9 +357,7 @@ pub fn a_chip_is_its_own_node_and_disabled_only_when_it_says_so() {
                 }
                 if deletable {
                     let counted = Rc::clone(&deletions);
-                    chip = chip
-                        .on_deleted(move |_ctx| *counted.borrow_mut() += 1)
-                        .delete_button_label(DELETE);
+                    chip = chip.on_deleted(move |_ctx| *counted.borrow_mut() += 1);
                 }
                 let mut t = Tester::mount_in(
                     themed(
@@ -478,6 +473,198 @@ pub fn a_chip_is_its_own_node_and_disabled_only_when_it_says_so() {
                 }
                 t.finish();
             }
+        }
+    }
+}
+
+/// A chip's delete button is named by the ambient `WidgetsLocalizations::delete_button_tooltip`,
+/// as Flutter 3.50.1 names it by `MaterialLocalizations.deleteButtonTooltip`: "Delete" with no
+/// `Localizations` above the chip, "Löschen" under a German one, for `Chip` and `FilterChip`
+/// alike. The button is found by that name alone and its click deletes the chip; the other
+/// language's name finds nothing.
+pub fn a_chip_names_its_delete_button_from_the_localizations() {
+    use std::cell::Cell;
+
+    use flui_material::FilterChip;
+    use flui_protocol::act::ActParams;
+    use flui_protocol::client::Connection as _;
+    use flui_protocol::method::SemanticsAct;
+    use flui_sdk::foundation::TextDirection;
+    use flui_sdk::platform::Locale;
+    use flui_sdk::view::{BoxedView, ViewExt};
+    use flui_sdk::widgets::{
+        BoxedLocalizationsDelegate, BoxedWidgetsLocalizations, DefaultWidgetsLocalizations,
+        Localizations, LocalizationsDelegate, WidgetsLocalizations,
+    };
+
+    /// German widgets localizations: Flutter 3.50.1's German `deleteButtonTooltip`, "Löschen", and
+    /// the English default for every other string.
+    #[derive(Debug)]
+    struct German;
+
+    impl WidgetsLocalizations for German {
+        fn text_direction(&self) -> TextDirection {
+            TextDirection::Ltr
+        }
+        fn reorder_item_to_start(&self) -> &'static str {
+            DefaultWidgetsLocalizations.reorder_item_to_start()
+        }
+        fn reorder_item_to_end(&self) -> &'static str {
+            DefaultWidgetsLocalizations.reorder_item_to_end()
+        }
+        fn reorder_item_up(&self) -> &'static str {
+            DefaultWidgetsLocalizations.reorder_item_up()
+        }
+        fn reorder_item_down(&self) -> &'static str {
+            DefaultWidgetsLocalizations.reorder_item_down()
+        }
+        fn reorder_item_left(&self) -> &'static str {
+            DefaultWidgetsLocalizations.reorder_item_left()
+        }
+        fn reorder_item_right(&self) -> &'static str {
+            DefaultWidgetsLocalizations.reorder_item_right()
+        }
+        fn copy_button_label(&self) -> &'static str {
+            DefaultWidgetsLocalizations.copy_button_label()
+        }
+        fn cut_button_label(&self) -> &'static str {
+            DefaultWidgetsLocalizations.cut_button_label()
+        }
+        fn paste_button_label(&self) -> &'static str {
+            DefaultWidgetsLocalizations.paste_button_label()
+        }
+        fn select_all_button_label(&self) -> &'static str {
+            DefaultWidgetsLocalizations.select_all_button_label()
+        }
+        fn look_up_button_label(&self) -> &'static str {
+            DefaultWidgetsLocalizations.look_up_button_label()
+        }
+        fn search_web_button_label(&self) -> &'static str {
+            DefaultWidgetsLocalizations.search_web_button_label()
+        }
+        fn share_button_label(&self) -> &'static str {
+            DefaultWidgetsLocalizations.share_button_label()
+        }
+        fn more_button_label(&self) -> &'static str {
+            DefaultWidgetsLocalizations.more_button_label()
+        }
+        fn back_button_label(&self) -> &'static str {
+            DefaultWidgetsLocalizations.back_button_label()
+        }
+        fn delete_button_tooltip(&self) -> &'static str {
+            "Löschen"
+        }
+        fn modal_barrier_dismiss_label(&self) -> &'static str {
+            DefaultWidgetsLocalizations.modal_barrier_dismiss_label()
+        }
+        fn menu_dismiss_label(&self) -> &'static str {
+            DefaultWidgetsLocalizations.menu_dismiss_label()
+        }
+        fn radio_button_unselected_label(&self) -> &'static str {
+            DefaultWidgetsLocalizations.radio_button_unselected_label()
+        }
+        fn search_results_found(&self) -> &'static str {
+            DefaultWidgetsLocalizations.search_results_found()
+        }
+        fn no_results_found(&self) -> &'static str {
+            DefaultWidgetsLocalizations.no_results_found()
+        }
+        fn context_menu_button_label(&self, target: Option<&str>) -> String {
+            DefaultWidgetsLocalizations.context_menu_button_label(target)
+        }
+        fn page_label(&self, page: usize, page_count: usize) -> String {
+            DefaultWidgetsLocalizations.page_label(page, page_count)
+        }
+        fn scroll_position_label(&self) -> &'static str {
+            DefaultWidgetsLocalizations.scroll_position_label()
+        }
+        fn autoplay_pause_label(&self) -> &'static str {
+            DefaultWidgetsLocalizations.autoplay_pause_label()
+        }
+        fn reorder_item_moved(&self, item: Option<&str>, position: usize, count: usize) -> String {
+            DefaultWidgetsLocalizations.reorder_item_moved(item, position, count)
+        }
+        fn autoplay_resume_label(&self) -> &'static str {
+            DefaultWidgetsLocalizations.autoplay_resume_label()
+        }
+        fn minimize_window_label(&self) -> &'static str {
+            DefaultWidgetsLocalizations.minimize_window_label()
+        }
+        fn maximize_window_label(&self) -> &'static str {
+            DefaultWidgetsLocalizations.maximize_window_label()
+        }
+        fn restore_window_label(&self) -> &'static str {
+            DefaultWidgetsLocalizations.restore_window_label()
+        }
+        fn close_window_label(&self) -> &'static str {
+            DefaultWidgetsLocalizations.close_window_label()
+        }
+    }
+
+    #[derive(Debug)]
+    struct GermanDelegate;
+    impl LocalizationsDelegate for GermanDelegate {
+        type Resources = BoxedWidgetsLocalizations;
+        fn is_supported(&self, _locale: &Locale) -> bool {
+            true
+        }
+        fn load(&self, _locale: &Locale) -> Self::Resources {
+            BoxedWidgetsLocalizations::new(German)
+        }
+    }
+
+    type Deletions = Rc<Cell<u32>>;
+    type Build = fn(Deletions) -> BoxedView;
+    let chips: [(&str, Build); 2] = [
+        ("Chip", |deletions| {
+            Chip::new(Text::new("Tag"))
+                .on_deleted(move |_ctx| deletions.set(deletions.get() + 1))
+                .boxed()
+        }),
+        ("FilterChip", |deletions| {
+            FilterChip::new(Text::new("Tag"))
+                .on_selected(|_ctx, _selected| {})
+                .on_deleted(move |_ctx| deletions.set(deletions.get() + 1))
+                .boxed()
+        }),
+    ];
+    for (control, chip) in chips {
+        for (language, name, other) in [
+            ("English", DELETE, "Löschen"),
+            ("German", "Löschen", DELETE),
+        ] {
+            let case = format!("{control} in {language}");
+            let deletions: Deletions = Rc::new(Cell::new(0));
+            let chip = chip(Rc::clone(&deletions));
+            let view = if language == "German" {
+                Localizations::new(
+                    Locale::try_new("de", None::<&str>).expect("valid German locale"),
+                    vec![BoxedLocalizationsDelegate::new(GermanDelegate)],
+                    chip,
+                )
+                .boxed()
+            } else {
+                chip
+            };
+            let mut t = Tester::mount_in(themed(view), TestWindow::default());
+            let shown = outline(&t.snapshot().roots);
+            assert!(
+                t.try_read(&find::button(other)).is_err(),
+                "{case}: no delete button is named {other:?}\n{shown}"
+            );
+            t.connection_mut()
+                .call::<SemanticsAct>(ActParams::new(
+                    find::button(name).locator().clone(),
+                    ActionName::Invoke,
+                ))
+                .unwrap_or_else(|error| {
+                    panic!(
+                        "{case}: the delete button named {name:?} takes a click: {error:?}\n{shown}"
+                    )
+                });
+            t.pump();
+            assert_eq!(deletions.get(), 1, "{case}: the click deletes the chip");
+            t.finish();
         }
     }
 }

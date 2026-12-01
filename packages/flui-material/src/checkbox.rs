@@ -35,7 +35,7 @@ use flui_sdk::semantics::{SemanticsRole, Toggled};
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::__private::node::Description;
 use flui_sdk::widgets::{
-    CustomPaint, Semantics, WidgetState, WidgetStateProperty, WidgetStates, WidgetStatesController,
+    CustomPaint, WidgetState, WidgetStateProperty, WidgetStates, WidgetStatesController,
 };
 use flui_sdk::{
     geometry::{Point, RRect, Rect, Size},
@@ -43,7 +43,6 @@ use flui_sdk::{
 };
 
 use crate::color_scheme::ColorScheme;
-use crate::control_names::ControlNames;
 use crate::ink_well::{FocusIndicator, InkWell};
 use crate::ripple::StateLayerAlpha;
 use crate::shape::MaterialShape;
@@ -148,7 +147,7 @@ pub struct Checkbox {
     active_color: Option<Color>,
     check_color: Option<Color>,
     is_error: bool,
-    names: ControlNames,
+    identifier: Option<std::sync::Arc<str>>,
 }
 
 /// Binary vs tristate value storage. Keeping these as one enum (not independent
@@ -209,7 +208,7 @@ impl Checkbox {
             active_color: None,
             check_color: None,
             is_error: false,
-            names: ControlNames::default(),
+            identifier: None,
         }
     }
 
@@ -224,7 +223,7 @@ impl Checkbox {
             active_color: None,
             check_color: None,
             is_error: false,
-            names: ControlNames::default(),
+            identifier: None,
         }
     }
 
@@ -265,19 +264,12 @@ impl Checkbox {
         self
     }
 
-    /// Sets the accessible label announced by assistive technology.
-    #[must_use]
-    pub fn semantic_label(mut self, label: impl Into<String>) -> Self {
-        self.names.set_label(label);
-        self
-    }
-
     /// Names the checkbox's node for tests and automation (ADR-0240): exported
     /// as UI Automation's `AutomationId`, never announced. It names the node
-    /// the checkbox's semantics form; see `Semantics::identifier`.
+    /// the checkbox's semantics form or join (ADR-0407); see `Semantics::identifier`.
     #[must_use]
     pub fn identifier(mut self, identifier: impl Into<std::sync::Arc<str>>) -> Self {
-        self.names.set_identifier(identifier);
+        self.identifier = Some(identifier.into());
         self
     }
 
@@ -434,14 +426,8 @@ impl ViewState<Checkbox> for CheckboxState {
                 CHECKBOX_TAP_TARGET_SIZE,
             ))
             .painter(painter);
-        // The label merges into the well's node as a child `Text`'s would,
-        // so only a labelled checkbox pays for the element that carries it.
-        let child = match view.names.label() {
-            Some(label) => Semantics::new().label(label).child(square).boxed(),
-            None => square.boxed(),
-        };
         let mut ink_well = InkWell::new()
-            .child(child)
+            .child(square)
             .shape(MaterialShape::Stadium)
             .overlay_color(overlay_color)
             .states_controller(self.states.clone())
@@ -449,10 +435,12 @@ impl ViewState<Checkbox> for CheckboxState {
             .focus_indicator(FocusIndicator::Halo)
             // Flutter's `Semantics(checked: …, mixed: …, enabled: …)` around
             // the checkbox: the well's node is that one node, enabled while
-            // the well has its tap.
+            // the well has its tap. No container, so a `Semantics` label
+            // around the checkbox names it (flutter/flutter@3.50.1
+            // `packages/flutter/lib/src/material/checkbox.dart:615`, ADR-0407).
             .description(
                 Description::new(SemanticsRole::CheckBox)
-                    .identifier(view.names.identifier())
+                    .identifier(view.identifier.clone())
                     .toggled(checkbox_state(view.mode)),
             );
         if interactive {

@@ -1,6 +1,6 @@
 # testing-platform: задачи
 
-- **Статус:** утверждено владельцем 2026-11-24. Сделано: ADR-0400, эта спека, TP1, TP2, TP5; TP3 — ядро (на `main`, #3189), шаблоны `flui-cli` и часть перехода (`facade_smoke`, `dialogs`, `self_rescheduling_local_post_frame`, книга, `agent_workflow` без чтений дерева рендера, раунды плато `perf.rs` у `flui-widgets` и `flui-material`); TP4 — первый срез (`Frame` и типизированные чтения, `Gesture` и `perform`, `Headless<Unobserved>` и `measure`, понижение плана в строки `HostInput` и `perform` у `Unobserved`, `WindowSpec` и `fixture::Constrain`, `scenarios!` с `each`, `Tester::replace_root`, `Tester::platform`, уровень заголовка, `selected` у узла любой роли и действие `show_context_menu` у `Node` (протокол 0.37), пометка устаревшими четырёх методов `LaidOut`, у которых замена построена; на них перешли модуль `render_tree` в `agent_workflow` и фикстура `facade_extensions`, кроме одного теста, число элементов и объектов рендера окна у `Frame`, на котором `control_cost` считает их вместо `lay_out`) и пилот на `flui-cupertino` (60 из 60 тестов и цель `perf`; E1 — 1,02×; E2, E3 и E7 сняты); TP6 — кнопки и элементы выбора `flui-material` (кроме одного теста `icon_button`); TP7 — поверхности и чернила, списки, поля ввода, тема, прогресс и значки `flui-material` (кроме тестов, названных в его состоянии); TP8 — навигация, диалоги, приложение и каркас `flui-material` (кроме тестов, названных в его состоянии). Следующая: остаток TP4 (пометка остальных старых форм по мере постройки их замены; кучу `control_cost` мерит на голом `HeadlessHost`, а перенос на тестер поднимает `text_bytes` у `raw_button_over_text` и ждёт решения владельца), затем остаток перехода TP3 (`acceptance_app/testing.rs`, `tests/tester.rs`).
+- **Статус:** утверждено владельцем 2026-11-24. Сделано: ADR-0400, эта спека, TP1, TP2, TP5; TP3 — ядро (на `main`, #3189), шаблоны `flui-cli` и часть перехода (`facade_smoke`, `dialogs`, `self_rescheduling_local_post_frame`, книга, `agent_workflow` без чтений дерева рендера, раунды плато `perf.rs` у `flui-widgets` и `flui-material`); TP4 — первый срез (`Frame` и типизированные чтения, `Gesture` и `perform`, `Headless<Unobserved>` и `measure`, понижение плана в строки `HostInput` и `perform` у `Unobserved`, `WindowSpec` и `fixture::Constrain`, `scenarios!` с `each`, `Tester::replace_root`, `Tester::platform`, уровень заголовка, `selected` у узла любой роли и действие `show_context_menu` у `Node` (протокол 0.37), пометка устаревшими четырёх методов `LaidOut`, у которых замена построена; на них перешли модуль `render_tree` в `agent_workflow` и фикстура `facade_extensions`, кроме одного теста, число элементов и объектов рендера окна у `Frame`, на котором `control_cost` считает их вместо `lay_out`) и пилот на `flui-cupertino` (60 из 60 тестов и цель `perf`; E1 — 1,02×; E2, E3 и E7 сняты); TP6 — кнопки и элементы выбора `flui-material`; TP7 — поверхности и чернила, списки, поля ввода, тема, прогресс и значки `flui-material` (кроме тестов, названных в его состоянии); TP8 — навигация, диалоги, приложение и каркас `flui-material` (кроме тестов, названных в его состоянии). Следующая: остаток TP4 (пометка остальных старых форм по мере постройки их замены; кучу `control_cost` мерит на голом `HeadlessHost`, а перенос на тестер поднимает `text_bytes` у `raw_button_over_text` и ждёт решения владельца), затем остаток перехода TP3 (`acceptance_app/testing.rs`, `tests/tester.rs`).
 - **Дизайн:** [design.md](design.md); требования: [requirements.md](requirements.md); решение:
   [ADR-0400](../../../adr/ADR-0400-a-test-is-one-tester-over-a-connection-and-every-claim-has-one-instrument.md)
 - **База:** `main` @ `aa45aa8`. Числа сняты поиском по именам; перед правкой сверить.
@@ -346,12 +346,11 @@
   `render_all`, `geometry`) и `LaidOut::pump_report` (`Frame::report` после `Tester::pump`,
   `Tester::measure`); внутри крейта их тела идут через закрытый `render_ids_named`. Их
   пользователи несут `#[expect(deprecated, reason = "ADR-0400: …")]` на строке `mod` или на
-  элементе: 28 модулей `widgets_it` и цель `perf` `flui-widgets`, 18 модулей `material_it`, тест
-  `a_toggle_cross_fades_to_its_selected_icon` модуля `icon_button` и модульный тест `ink_well`
+  элементе: 28 модулей `widgets_it` и цель `perf` `flui-widgets`, 18 модулей `material_it` и модульный тест `ink_well`
   `flui-material`, `lifecycle_panic_containment`,
   `runtime_driver` и `harness_report` в `scenario_frame` `flui-testing`, `not_shown_retry`
   `flui-runtime`. Остальные формы списка не помечены, потому что их замены нет: `lay_out` и
-  `LaidOut` (у тестера нет чтений поля каждого из нескольких объектов рендера одного типа, числа элементов, зависимых от унаследованного,
+  `LaidOut` (у тестера нет числа элементов, зависимых от унаследованного,
   reassemble, масштаба, менеджера фокуса), `Harness` и
   `harness::mount*` (нет
   чтения дерева виджетов), `dispatch_pointer_*` и `PointerScript` (их пользователи ведут
@@ -741,22 +740,27 @@
     `snack_bar.rs`, `material_app.rs`, `scaffold.rs`, `app_bar.rs`, `sliver_app_bar.rs`,
     `flexible_space_bar.rs`, `page_transitions.rs`, `open_container.rs`.
 - **Проверка в каждом:** nextest; счётчик использований по области = 0; perf по правилу E2.
-- **Состояние TP6:** сделано. Шесть файлов перешли на
-  `flui_testing::scenario::Tester` целиком, `icon_button.rs` — кроме
-  `a_toggle_cross_fades_to_its_selected_icon`: тест читает `RenderAnimatedOpacity::opacity` у
-  каждой из двух иконок посреди перехода, а у `Frame` нет чтения поля каждого из нескольких
-  объектов рендера одного типа; тест несёт `#[expect(deprecated)]` на себе, и его документ
-  называет это чтение. Корневых областей тесты не оборачивают (`MediaQuery` и `VsyncScope`
-  убраны, анимация `Switch` идёт по часам кадров окна), каждый кончается `t.finish()`.
-  Аудит конца отказал безымянным элементам управления, и это два дефекта виджетов, у каждого
-  свой коммит и строка `### Fixed`: `Switch` и `Radio` не принимали `semantic_label`
-  (Flutter 3.50.1 называет их через `Semantics(label:)` своей сборки), кнопка удаления чипа
-  не имела имени (`deleteButtonTooltipMessage`, `MaterialLocalizations.deleteButtonTooltip`) —
-  добавлен `delete_button_label` у `Chip` и `FilterChip`. Метка и идентификатор `Checkbox`, `Switch`,
-  `Radio`, `Chip` и `FilterChip` лежат в одном `ControlNames` (один указатель)
-  (`src/control_names.rs`), так что вид не вырос и базовые линии perf не тронуты.
-  Ослабленные утверждения, каждое записано в документе теста: строки таблицы
-  `toggles_and_chips_are_one_node_with_their_state` названы своими метками, а то, что голый
+- **Состояние TP6:** сделано. Семь файлов перешли на `flui_testing::scenario::Tester` целиком:
+  `a_toggle_cross_fades_to_its_selected_icon` читает `RenderAnimatedOpacity::opacity` каждой из
+  двух иконок посреди перехода через `Frame::read_all` и не несёт `#[expect(deprecated)]`.
+  Корневых областей тесты не оборачивают (`MediaQuery` и `VsyncScope` убраны, анимации `Switch` и
+  `IconButton` идут по часам кадров окна), каждый кончается `t.finish()`, и аудит конца не
+  находит безымянного элемента управления. Элементы управления названы так, как их называет
+  приложение: `Semantics::new().label(…)` вокруг `Switch`, `Radio` и `Checkbox` называет
+  собственный узел элемента (ADR-0407), и тесты находят его по этому имени
+  (`find::text`); строителей, задающих только имя, у этих элементов нет (ADR-0407 §2). В
+  `material_controls_publish_their_identifier` переключатели обёрнуты меткой, и их
+  идентификатор остаётся на общем с меткой узле (ADR-0407 §3). Аудит конца отказал безымянной
+  кнопке удаления чипа — дефект виджета со своей строкой `### Fixed`: кнопка своя у чипа,
+  `Semantics` приложения её не называет, а Flutter 3.50.1 называет её
+  `MaterialLocalizations.deleteButtonTooltip`. Теперь её имя — локализованный текст
+  `WidgetsLocalizations::delete_button_tooltip` (новый обязательный метод, «Delete» у
+  `DefaultWidgetsLocalizations`), прочитанный там, где строится иконка удаления, так что вид
+  чипа ничего не хранит; `a_chip_names_its_delete_button_from_the_localizations` находит её
+  как «Delete» и под немецким делегатом как «Löschen». Ослабленные
+  утверждения, каждое записано в документе теста: строки таблицы
+  `toggles_and_chips_are_one_node_with_their_state` названы меткой `Semantics` вокруг
+  переключателя (чип — своим текстом), клик находит узел по этой метке, а то, что голый
   переключатель не выдумывает метку, читает отдельный
   `a_bare_toggle_invents_no_label_and_the_audit_names_it`: у его узла нет имени, и
   `Tester::try_finish` отдаёт ровно одну находку аудита `Unnamed` на этот узел (`ElementRef`
@@ -766,30 +770,39 @@
   `selected`, а клик выбранного радио не зовёт обработчик (как `onChanged` у Flutter);
   проглоченное нажатие выключенного `Switch` читается как `disabled` и отказ `try_tap`;
   место FAB в `Scaffold` читается как прямоугольник узла кнопки, а не бокс ребёнка раскладки.
-- **Доказательства TP6:** счётчик из правил по крейту 640 → 565, по области 80 (76 мест и 4
-  строки `mod`) → 5, все в тесте перехода `icon_button`; строк `mod` с причиной ADR-0400 в
-  `tests/main.rs` 22 → 18. `cargo test --locked -p flui-material --tests` (heli и nextest на
-  машине нет): lib 8, `material_it` 23, `perf` 12 — все зелёные; clippy `--all-targets -D
-  warnings` и `cargo fmt --check` чистые. E2: `FLUI_PERF_BASELINE=check cargo test -p
-  flui-material --test perf` зелёный на профиле dev (opt-level 1 из-за места на диске), файлы
-  базовых линий не менялись; пробный `bless` (откачен) показал −8 байт у `chip`,
-  `filter_chip` и `radio`. E1: сам бинарник `material_it`, собранный на базе `25d85ca7a` и
-  на голове ветки, запущен напрямую по 7 раз попеременно, медиана: при потоках по умолчанию
-  379 → 359 мс (0,95×), при `--test-threads=1` 1 017 → 1 121 мс (1,10×); голова несёт и
-  новый случай голых переключателей (шесть монтирований). Только функции области (30,
-  одноразовый `run_cases`, `--test-threads=1`): ≈ 64 → 106 мс, ≈ 2,1 → 3,5 мс на функцию
-  (1,65×). Порог 1,25× по бинарнику не достигнут. Намеренные поломки, каждая откачена:
-  `next_value` чекбокса true→false роняет
-  `tristate_cycle_survives_a_rebuild_between_each_tap`; Mixed→false —
-  `indeterminate_tristate_exports_mixed_semantics`; `rtl`, всегда ложный у `Switch`, —
-  `a_toggle_is_strictly_between_its_ends_at_half_time_and_mirrored_in_rtl`; FAB без
-  темовой высоты — `fab_theme_slot_reaches_the_mounted_materials_color_and_elevation`; база
-  наложения выбранной `IconButton` из `on_surface_variant` —
-  `a_selected_icon_button_hovers_in_primary`; метка удаления чипа, не переданная иконке, —
-  четыре теста `chip`; `semantic_label` `Switch`, не применённый, — тесты `switch` и таблица
-  `checkbox` через находку аудита `Unnamed`; `Switch`, выдумывающий метку «Switch» без
-  `semantic_label`, — `a_bare_toggle_invents_no_label_and_the_audit_names_it` (строки
-  `switch` и `switch disabled`: выдуманная метка и конец без находки аудита).
+- **Доказательства TP6:** счётчик из правил по области 80 (76 мест и 4 строки `mod`) → 0: в семи
+  файлах нет ни `lay_out`, ни `LaidOut`, ни старого `Tester`; `SignalProbe` остаётся в одном тесте
+  `chip.rs`, его замены нет (см. TP4); по крейту 640 → 560; строк `mod` с причиной
+  ADR-0400 в `tests/main.rs` 22 → 18. `cargo test --locked -p flui-material --tests` (heli и
+  nextest на машине нет): lib 8, `material_it` 23, `perf` 12 — все зелёные; clippy
+  `--all-targets -D warnings` и `cargo fmt --all --check` чистые. E2:
+  `FLUI_PERF_BASELINE=check cargo test --locked -p flui-material --test perf` зелёный, и
+  перф-сценарии фасада (`--features flui/material,flui/cupertino,flui/native,flui/serde --test
+  perf`) зелёные; файлы базовых линий не тронуты: имя кнопки удаления читается из локализаций
+  при сборке, и вид чипа не вырос. E1
+  измерен на голове до перехода на ADR-0407 (`b22d063fe` против базы `25d85ca7a`), бинарник
+  `material_it` по 7 раз попеременно, медиана: при потоках по умолчанию 379 → 359 мс (0,95×),
+  при `--test-threads=1` 1 017 → 1 121 мс (1,10×); только функции области (30, одноразовый
+  `run_cases`, `--test-threads=1`) ≈ 2,1 → 3,5 мс на функцию (1,65×). Порог 1,25× по бинарнику
+  не достигнут. Намеренные поломки на текущей голове, каждая откачена: `next_value` чекбокса
+  false→true заменён на false — `tristate_cycle_survives_a_rebuild_between_each_tap`; метка
+  удаления чипа, не переданная иконке, — пять тестов `chip`, а чип, только смонтированный и
+  законченный, — находкой аудита `Unnamed` на кнопке удаления («this button has no accessible
+  name»); локализации, прочитанные мимо окружающего `Localizations` (всегда английское
+  «Delete»), — строка «German» теста
+  `a_chip_names_its_delete_button_from_the_localizations`; `Switch` контейнером, так что
+  метка `Semantics` вокруг него — отдельный узел, — пять тестов `switch`, таблица `checkbox` и
+  `named_by_semantics` через конец теста; `IconButton` без `SymbolEffect::replace` —
+  `a_toggle_cross_fades_to_its_selected_icon` («one icon at rest»); замена, не рисующая
+  уходящую иконку посреди перехода (`fading` всегда ложно в `symbol_effect.rs`), — тот же
+  тест («both icons mid-fade: [0.5]»). На голове до перехода, с теми же утверждениями:
+  Mixed→false — `indeterminate_tristate_exports_mixed_semantics`; `rtl`, всегда ложный у
+  `Switch`, — `a_toggle_is_strictly_between_its_ends_at_half_time_and_mirrored_in_rtl`; FAB
+  без темовой высоты — `fab_theme_slot_reaches_the_mounted_materials_color_and_elevation`;
+  база наложения выбранной `IconButton` из `on_surface_variant` —
+  `a_selected_icon_button_hovers_in_primary`; `Switch`, выдумывающий метку «Switch», —
+  `a_bare_toggle_invents_no_label_and_the_audit_names_it` (строки `switch` и
+  `switch disabled`: выдуманная метка и конец без находки аудита).
 - **Состояние TP7:** сделано. Сначала `children_of` и `nodes_below_window` из `tests/common`
   `flui-cupertino` и `flui-material` переехали в комплект как `flui_testing::scenario::tree`
   (тест `the_tree_reads_name_a_nodes_children_and_every_node_below_the_window_in_order`,
@@ -821,13 +834,13 @@
   убраны. Каждый тест кончается `t.finish()`; `finish_unchecked` — только там, где предмет теста
   — работа, идущая, пока виджет смонтирован: неопределённый индикатор, бегущая волна,
   обновление, которое не завершается. Аудит конца назвал два безымянных элемента управления, и
-  виджеты не правились (имя элемента управления переходит в `flui_widgets::Description`
-  отдельным изменением): `BackButton` имени не берёт (Flutter 3.50.1 называет его
+  виджеты не правились (их имена — отдельное изменение по ADR-0407:
+  локализованная подсказка или метка `Semantics`): `BackButton` имени не берёт (Flutter 3.50.1 называет его
   `MaterialLocalizations.backButtonTooltip`), чекбоксы строк `DataTable` безымянны (как
   `_buildCheckbox` у Flutter); строка `BackButton` в `icon_face` и тесты чекбоксов `data_table`
   кончаются `try_finish` ровно с находками `Unnamed` на эти узлы. Остальные элементы названы,
   как их называет приложение: колодцы и поля — подписью (`Text`, `InputDecoration::label_text`),
-  элементы выбора — `semantic_label`. Переформулированные и ослабленные утверждения, каждое в
+  элементы выбора — меткой `Semantics` вокруг них (ADR-0407). Переформулированные и ослабленные утверждения, каждое в
   документе теста: пустота и число записей реестра кадров (`Vsync::is_empty`, `len`) читаются
   как «ни один тикер не держит окно занятым» (`ticking` в `tests/common`), и зарегистрированный,
   но остановленный контроллер этим не виден (`ink_ripple::a_resting_well_holds_no_state_layer_animation`,
@@ -844,7 +857,7 @@
   у тестера не играет кадра); `ink_well_a11y_tree_matches_wrappers` сравнивает деревья `Node` с
   перенумерованными id и окном. Усилено: тест тристейта `data_table` проверяет и то, что
   обработчик позван.
-- **Доказательства TP7:** счётчик из правил по крейту 565 → 346, по области 259 (242 места, 9
+- **Доказательства TP7:** счётчик из правил по крейту 560 → 341, по области 259 (242 места, 9
   строк `mod` и 8 мест в `src/ink_well.rs`) → 40, все в тестах, названных выше (`ink_well` 14,
   `text_field` 8, `progress_variants` 7, `progress_indicator` 5, `ink_ripple` 4, `theme` 2);
   строк `mod` с причиной ADR-0400 в `tests/main.rs` 18 → 9. `cargo test --locked -p
@@ -912,7 +925,7 @@
   и движения);
   `a_display_timer_counts_for_one_entry` доводит выход до конца кадрами окна (`t.settle()`)
   вместо ручного `set_value(0.0)` и запроса кадра.
-- **Доказательства TP8:** счётчик из правил по крейту 346 → 102, по области 300 (290 мест, 9
+- **Доказательства TP8:** счётчик из правил по крейту 341 → 97, по области 300 (290 мест, 9
   строк `mod` и 1 место в `src/scaffold_messenger.rs`) → 56, все в тестах, названных выше
   (`drawer` 20, `page_transitions` 9, `open_container` 9, `gesture_alternatives` 7,
   `material_app` 4, `scaffold` 3, `tabs` 2, `snack_bar` 2); строк `mod` с причиной ADR-0400 в

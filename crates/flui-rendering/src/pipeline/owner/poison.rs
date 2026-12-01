@@ -12,7 +12,9 @@
 //!
 //! Recovery: `PipelineOwner::mark_needs_layout` lifts the poison on every
 //! node its invalidation walk visits, so a real property / child / tree
-//! change gives the node another chance. The failure counter itself is only
+//! change gives the node another chance, and `PipelineOwner::reassemble`
+//! lifts it on every node, since a hot reload may have replaced the code
+//! that failed. The failure counter itself is only
 //! reset by an observed *successful* layout — a node that is un-poisoned and
 //! fails again re-poisons immediately (one bounded attempt per external
 //! invalidation) instead of earning a fresh budget it has not shown to
@@ -262,8 +264,9 @@ impl LayoutPoison {
     /// Lifts the poison on `id` without touching its failure counter: the
     /// next layout attempt runs again, and if it fails the node re-poisons
     /// immediately (its counter is already at budget). Called by the
-    /// `mark_needs_layout` invalidation walk for every node it visits, so
-    /// an actual property / child / tree change is always what re-arms a
+    /// `mark_needs_layout` invalidation walk for every node it visits and by
+    /// `PipelineOwner::reassemble` for every node, so
+    /// an actual property / child / tree change, or a reload of the code, is what re-arms a
     /// poisoned node.
     #[inline]
     pub(super) fn unpoison(&mut self, id: RenderId) {

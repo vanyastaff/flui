@@ -10,6 +10,8 @@ use flui_rendering::{
 };
 use flui_semantics::SemanticsConfiguration;
 
+use super::pass_through;
+
 /// Describes a sliver subtree to accessibility while preserving its geometry.
 /// Boundary, merge, reading-order and sibling-barrier policies use the same
 /// configuration and assembly rules as box annotations.
@@ -67,14 +69,11 @@ impl RenderSliver for RenderSliverSemanticsAnnotations {
         ctx: &mut SliverLayoutContext<'_, Single, Self::ParentData>,
     ) -> flui_rendering::RenderResult<SliverGeometry> {
         let constraints = *ctx.constraints();
-        if ctx.child_count() == 0 {
-            return Ok(SliverGeometry::ZERO);
-        }
-        ctx.layout_child(0, constraints)
+        pass_through::lay_out_child(ctx, constraints)
     }
 
     fn hit_test(&self, ctx: &mut SliverHitTestContext<'_, Single, Self::ParentData>) -> bool {
-        ctx.hit_test_child_at_layout_offset(0)
+        pass_through::hit_test_child(ctx)
     }
 
     fn describe_semantics_configuration(&self, config: &mut SemanticsConfiguration) {

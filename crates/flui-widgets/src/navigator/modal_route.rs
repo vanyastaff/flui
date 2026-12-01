@@ -44,16 +44,36 @@
 //!   barrier, `DismissIntent` (`route_keys.rs`). Still absent:
 //!   `traversalEdgeBehavior` (no node-layer flag) and a `requestFocus = false`
 //!   opt-out.
-//! * **Routes beneath are hidden from semantics, the barrier has none of its
-//!   own.** A non-opaque modal route (a popup) is [`NavigatorRoute::is_modal`], so
-//!   its overlay entry hides every entry below it from assistive technology while
-//!   it is onstage (`OnstagePlan::semantics_blocked`). An opaque one leaves both
-//!   pages reachable through its transition and then covers the one beneath.
-//!   The barrier publishes no dismiss action
-//!   and no label, and there is no semantics sort key; it absorbs *pointers*
-//!   only.
-//! * **The barrier is not pointer-ignoring while the route pops.** It absorbs
-//!   pointers for the whole life of the route, including while it pops.
+//! * **Routes beneath are hidden from semantics.** A non-opaque modal route (a
+//!   popup) is [`NavigatorRoute::is_modal`], so its overlay entry hides every
+//!   entry below it from assistive technology while it is onstage
+//!   (`OnstagePlan::semantics_blocked`). An opaque one leaves both pages
+//!   reachable through its transition and then covers the one beneath.
+//! * **A dismissible barrier is a button where the screen reader dismisses
+//!   through it.** Under the Android, iOS and macOS conventions
+//!   (`PlatformConvention`), as Flutter 3.50.1's `ModalBarrier` publishes
+//!   it, the dismissible barrier of a route that is not opaque publishes one
+//!   node: a button named by the localized
+//!   `WidgetsLocalizations::modal_barrier_dismiss_label` ("Dismiss"), or by
+//!   `menu_dismiss_label` for a menu, whose click is the barrier's tap and pops the route with no
+//!   value. The page carries a semantics sort key and the barrier none, so a
+//!   screen reader reaches the page first and the barrier last. FLUI's
+//!   semantics has no dismiss action, so the click is the node's one action
+//!   (`docs/gaps.md`, "Accessibility bridge fidelity"). Under other
+//!   conventions a screen-reader user closes the route with Escape
+//!   (`DismissIntent`), and the barrier publishes nothing; nor does one that
+//!   is not dismissible, or one an opaque page covers. Such a barrier absorbs
+//!   pointers only.
+//! * **A dismissible barrier pops only its own route.** Its tap, and so its
+//!   node's click, pops through the route's `PageHandle`, which refuses while
+//!   another route is on top (a page pushed over a popup, still entering) and
+//!   once the route has popped. From the pop on, while the route leaves, the
+//!   barrier publishes no node (`TransitionHandle::is_active`, the edge
+//!   Flutter 3.50.1's barrier reads as `animation.isForwardOrCompleted`),
+//!   where Flutter's `IgnorePointer` keeps the node with its label and drops
+//!   only its pointer actions. It still absorbs pointers until the route is
+//!   removed, as every barrier does here, where Flutter's `IgnorePointer`
+//!   lets them through to the route below.
 //! * **No `filter` / `BackdropFilter`, and no cached modal scope.**
 
 // `ModalRoute` is private; `PageRoute` / `PopupRoute` are its production
@@ -87,7 +107,7 @@ use super::navigator::NavigatorHandle;
 use super::overlay_route::{
     NavigatorRoute, RouteAnimation, RouteContentBuilder, RoutePageBuilder, RouteTransitionsBuilder,
 };
-use super::page_handle::PageScope;
+use super::page_handle::{PageHandle, PageScope};
 use super::page_transitions::{AdoptedTransition, transitions_of};
 use super::pop_scope::{PopEntryRegistry, PopEntryScope};
 use super::route::{PushCompletion, Route, RouteId, RouteSettings};
@@ -99,15 +119,48 @@ use super::transition_route::{
 use flui_interaction::focus::FocusScopeNode;
 
 use flui_objects::StackFit;
+use flui_platform::TargetPlatform;
+use flui_semantics::{SemanticsConfiguration, SemanticsRole, SemanticsSortKey};
+use flui_view::environment::PlatformConvention;
 
+use crate::localization::{
+    BoxedWidgetsLocalizations, DefaultWidgetsLocalizations, WidgetsLocalizations,
+};
 use crate::{
-    AbsorbPointer, AnimatedBuilder, ColoredBox, FocusScope, GestureDetector, Offstage, SizedBox,
-    Stack,
+    AbsorbPointer, AnimatedBuilder, ColoredBox, FocusScope, GestureDetector, Offstage, Semantics,
+    SizedBox, Stack,
 };
 
 /// The curve the barrier's colour fades in along (Flutter's
 /// `ModalRoute.barrierCurve` default, `Curves.ease`).
 const BARRIER_CURVE: flui_animation::Cubic = curves::EASE;
+
+/// The sort key of the page of a route whose barrier may publish a node. Keyed
+/// semantics siblings precede unkeyed ones, so the page reads before the
+/// barrier, which the `Stack` holds first to paint it below (Flutter 3.50.1's
+/// `ModalRoute` keys the modal scope `OrdinalSortKey(0.0)` and the barrier
+/// `OrdinalSortKey(1.0)`; FLUI's barrier needs no key to follow).
+const MODAL_SCOPE_ORDER: f64 = 0.0;
+
+/// Whether a dismissible barrier publishes its semantics node under
+/// `platform`'s conventions: on Android, iOS and macOS, as Flutter 3.50.1's
+/// `ModalBarrier` does. Elsewhere a screen-reader user closes a modal with
+/// Escape, which the route answers as `DismissIntent` (`route_keys.rs`), and
+/// a whole-window button behind the dialog would only be one more stop.
+fn platform_dismisses_through_barrier(platform: TargetPlatform) -> bool {
+    matches!(
+        platform,
+        TargetPlatform::Android | TargetPlatform::iOS | TargetPlatform::MacOS
+    )
+}
+
+/// Whether a dismissible barrier publishes its semantics node: its route has
+/// not popped ([`TransitionHandle::is_active`]). Its tap needs no such check:
+/// it pops through the route's own [`PageHandle`], which refuses a route that
+/// has popped.
+fn barrier_is_live(transition: Option<&TransitionHandle>) -> bool {
+    transition.is_some_and(TransitionHandle::is_active)
+}
 
 /// The default transitions builder: a jump cut.
 pub(crate) fn default_transitions_builder() -> RouteTransitionsBuilder {
@@ -136,9 +189,19 @@ struct ModalInner {
     /// never flips (`ModalScopeState::build` reads it once per build, but the
     /// value itself never changes after construction).
     back_gesture_enabled: Cell<bool>,
-    /// The barrier colour. `None` means an invisible barrier that still absorbs
-    /// pointers.
-    barrier_color: Cell<Option<Color>>,
+    /// The barrier colour. Transparent, the default, means an invisible
+    /// barrier that still absorbs pointers.
+    ///
+    /// A colour and not an `Option`: the barrier paints nothing for a
+    /// transparent one either way, and the option's tag would cost every route
+    /// a word (the perf scenarios' baselines hold this struct's size).
+    barrier_color: Cell<Color>,
+    /// The string of the [`WidgetsLocalizations`] that names a dismissible
+    /// barrier's semantics node, read where the barrier is built so a route
+    /// reads no localizations before then: `modal_barrier_dismiss_label`
+    /// ("Dismiss", Flutter 3.50.1's `DialogRoute` default) unless a menu sets
+    /// another. Set only before the route is pushed, as `barrier_dismissible`.
+    barrier_label: Cell<fn(&dyn WidgetsLocalizations) -> &'static str>,
 
     /// Builds the page.
     page: super::lifecycle::Terminal<RoutePageBuilder>,
@@ -278,35 +341,107 @@ impl ModalInner {
     /// itself hit-testable — but only when `barrier_color` is set, which is not the
     /// contract. (Found by red-check: with `absorbing(false)` and a colour, every
     /// test stayed green.)
-    fn build_barrier(&self, ctx: &dyn BuildContext) -> BoxedView {
+    fn build_barrier(&self, ctx: &dyn BuildContext, page: Option<PageHandle>) -> BoxedView {
         if self.offstage.get() {
             return AbsorbPointer::new().absorbing(false).boxed();
         }
 
+        let dismissible = self.barrier_dismissible.get();
         let mut barrier = AbsorbPointer::new().absorbing(true);
-        if let Some(color) = self
-            .barrier_color
-            .get()
-            .filter(|color| !color.is_transparent())
-        {
+        let color = self.barrier_color.get();
+        if !color.is_transparent() {
             barrier = barrier.child(self.barrier_fill(color));
         }
 
-        if !self.barrier_dismissible.get() {
+        if !dismissible {
             return barrier.boxed();
         }
 
-        // A tap on the barrier pops the route. The handle is cloned out from under the tree
-        // borrow here and popped later, from the gesture callback.
-        let navigator = NavigatorHandle::maybe_of(ctx);
-        GestureDetector::new()
+        // The tap pops this route through its own `PageHandle`, which refuses while another
+        // route is on top (a page pushed over the popup, still entering) and once this route
+        // has popped (it is no longer present, and the route below is current), so a tap or a
+        // click on a leaving or covered barrier pops nothing. The node publishes only until
+        // the route pops, the edge Flutter 3.50.1's barrier reads as
+        // `animation.isForwardOrCompleted`: `ModalRoute::did_pop` rebuilds the entry, so this
+        // build sees the pop. The detector publishes its tap as a click, which the barrier's
+        // node takes as its own action, so assistive technology dismisses through this same
+        // callback.
+        let live = barrier_is_live(self.transition.get());
+        let detector = GestureDetector::new()
             .on_tap(move |_ctx| {
-                if let Some(navigator) = &navigator {
-                    navigator.maybe_pop();
+                if let Some(page) = &page {
+                    page.maybe_pop();
                 }
             })
-            .child(barrier)
+            .child(barrier);
+        self.barrier_semantics(ctx, live).child(detector).boxed()
+    }
+
+    /// Whether this route's barrier can publish a semantics node: it is
+    /// dismissible and the route is not opaque. Fixed for the route's life, so
+    /// the [`MODAL_SCOPE_ORDER`] wrapper this decides never comes or goes
+    /// under a mounted page.
+    ///
+    /// An opaque route's page covers its barrier: Flutter's overlay stops
+    /// building the barrier entry beneath an opaque page entry once it has
+    /// entered, and this route keeps both in one entry.
+    fn barrier_may_publish(&self) -> bool {
+        self.barrier_dismissible.get()
+            && !self
+                .transition
+                .get()
+                .is_some_and(TransitionHandle::is_opaque)
+    }
+
+    /// Whether this route's barrier publishes its node under the platform
+    /// conventions at `ctx`.
+    fn barrier_publishes(&self, ctx: &dyn BuildContext) -> bool {
+        self.barrier_may_publish()
+            && platform_dismisses_through_barrier(PlatformConvention::of(ctx))
+    }
+
+    /// `scope` ordered before the barrier's node: for a route whose barrier may
+    /// publish one, wrapped in a semantics annotation that adds no node and
+    /// carries [`MODAL_SCOPE_ORDER`], so the page reads before the barrier.
+    fn ordered_scope(self: &Rc<Self>) -> BoxedView {
+        let scope = self.build_scope();
+        if !self.barrier_may_publish() {
+            return scope;
+        }
+        let mut configuration = SemanticsConfiguration::new();
+        configuration.set_sort_key(SemanticsSortKey::new(MODAL_SCOPE_ORDER));
+        Semantics::from_configuration(configuration)
+            .child(scope)
             .boxed()
+    }
+
+    /// The semantics over a dismissible barrier's gesture detector: while the
+    /// barrier is `live` and on the platforms whose screen readers dismiss
+    /// through it, one node, a button named by
+    /// [`barrier_label_at`](Self::barrier_label_at) whose click is the
+    /// detector's tap; otherwise an annotation that adds nothing, kept so the
+    /// detector's place in the tree does not depend on the platform or the pop.
+    ///
+    /// The node has no sort key, so it follows the page, which has one
+    /// ([`ordered_scope`](Self::ordered_scope)).
+    fn barrier_semantics(&self, ctx: &dyn BuildContext, live: bool) -> Semantics {
+        if !live || !self.barrier_publishes(ctx) {
+            return Semantics::new();
+        }
+        Semantics::new()
+            .container(true)
+            .role(SemanticsRole::Button)
+            .label(self.barrier_label_at(ctx))
+    }
+
+    /// The route's barrier string of the [`WidgetsLocalizations`] at `ctx`
+    /// ("Dismiss" unless a menu set another).
+    fn barrier_label_at(&self, ctx: &dyn BuildContext) -> Rc<str> {
+        let pick = self.barrier_label.get();
+        Rc::from(BoxedWidgetsLocalizations::maybe_of(ctx).map_or_else(
+            || pick(&DefaultWidgetsLocalizations),
+            |boxed| pick(&**boxed),
+        ))
     }
 
     /// Build the modal scope, without `Semantics` or a primary scroll controller.
@@ -708,7 +843,9 @@ impl ExplicitTransition {
             inner.back_gesture_enabled.set(chrome.back_gesture);
         }
         if !self.barrier_color {
-            inner.barrier_color.set(chrome.barrier_color);
+            inner
+                .barrier_color
+                .set(chrome.barrier_color.unwrap_or(Color::TRANSPARENT));
         }
     }
 
@@ -746,7 +883,8 @@ impl<T: 'static> ModalRoute<T> {
             maintain_state: Cell::new(true),
             barrier_dismissible: Cell::new(false),
             back_gesture_enabled: Cell::new(false),
-            barrier_color: Cell::new(None),
+            barrier_color: Cell::new(Color::TRANSPARENT),
+            barrier_label: Cell::new(<dyn WidgetsLocalizations>::modal_barrier_dismiss_label),
             page: super::lifecycle::Terminal::new(page),
             transitions: super::lifecycle::Terminal::new(RefCell::new(
                 default_transitions_builder(),
@@ -775,24 +913,29 @@ impl<T: 'static> ModalRoute<T> {
         let content = {
             let inner = Rc::clone(&inner);
             move |ctx: &dyn BuildContext| -> BoxedView {
-                // Barrier first: it paints below the page and is hit-tested after
-                // it.
-                let children = vec![inner.build_barrier(ctx), inner.build_scope()];
-                let modal = Stack::new(children).fit(StackFit::Expand).boxed();
                 // The page and every builder of the route resolve
-                // `PageHandle::of` to this route (ADR-0330 §3). `None` only in
-                // the window before `install()` binds the route, the same
-                // window `build_scope` guards.
+                // `PageHandle::of` to this route (ADR-0330 §3), and the barrier
+                // pops through the same handle. `None` only in the window
+                // before `install()` binds the route, the same window
+                // `build_scope` guards.
                 let route = inner
                     .transition
                     .get()
                     .and_then(TransitionHandle::binding)
                     .map(|binding| binding.route_id());
-                match (NavigatorHandle::maybe_of(ctx), route) {
-                    (Some(navigator), Some(route)) => {
-                        PageScope::new(navigator, route, modal).boxed()
-                    }
-                    _ => modal,
+                let page = NavigatorHandle::maybe_of(ctx)
+                    .zip(route)
+                    .map(|(navigator, route)| PageHandle::new(&navigator, route));
+                // Barrier first: it paints below the page and is hit-tested after
+                // it.
+                let children = vec![
+                    inner.build_barrier(ctx, page.clone()),
+                    inner.ordered_scope(),
+                ];
+                let modal = Stack::new(children).fit(StackFit::Expand).boxed();
+                match page {
+                    Some(page) => PageScope::new(page, modal).boxed(),
+                    None => modal,
                 }
             }
         };
@@ -980,8 +1123,19 @@ impl<T: 'static> ModalRoute<T> {
     /// The barrier colour.
     #[must_use]
     pub fn barrier_color(mut self, color: Color) -> Self {
-        self.inner.barrier_color.set(Some(color));
+        self.inner.barrier_color.set(color);
         self.explicit.barrier_color = true;
+        self
+    }
+
+    /// Name a dismissible barrier by a string of the [`WidgetsLocalizations`]
+    /// in scope where the barrier is built, in place of "Dismiss".
+    #[must_use]
+    pub(crate) fn localized_barrier_label(
+        self,
+        label: fn(&dyn WidgetsLocalizations) -> &'static str,
+    ) -> Self {
+        self.inner.barrier_label.set(label);
         self
     }
 
@@ -1256,11 +1410,23 @@ impl<T: 'static> Route for ModalRoute<T> {
     /// `changed_internal_state`) are **owed**, not fired: this runs under the
     /// history borrow, and `NavigatorShared::apply` delivers them outside it
     /// (ADR-0025).
+    ///
+    /// A route that pops marks its entry for a rebuild when its barrier is
+    /// dismissible, so the barrier's node goes (`build_barrier`). Marking
+    /// only queues the entry's id, so it runs no code of the application's
+    /// under the borrow.
     fn did_pop(&mut self) -> bool {
         if self.inner.local_history.pop_last_deferred() {
             return false;
         }
-        self.transition.did_pop()
+        let popped = self.transition.did_pop();
+        if popped
+            && self.inner.barrier_dismissible.get()
+            && let Some(binding) = self.binding()
+        {
+            binding.mark_entry_needs_build();
+        }
+        popped
     }
 
     fn did_complete(&mut self, result: Option<&T>) {

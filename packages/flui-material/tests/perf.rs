@@ -34,7 +34,9 @@ use flui_sdk::view::environment::{MediaQuery, MediaQueryData};
 use flui_sdk::view::prelude::*;
 use flui_sdk::view::{Signal, WriterSource};
 use flui_sdk::widgets::IconData;
-use flui_sdk::widgets::{Column, Icon, MergeSemantics, PageHandle, Routable, Router, Row, Text};
+use flui_sdk::widgets::{
+    Column, Icon, MergeSemantics, PageHandle, Routable, Router, Row, Semantics, Text,
+};
 use flui_testing::control_cost::{
     ControlCost, control_alone_under, control_over_text, control_over_text_under,
 };
@@ -414,7 +416,9 @@ impl ViewState<Inbox> for InboxState {
             .body(Column::new((
                 Text::new(answer.get(ctx)),
                 TextButton::new(Text::new("Open message 1")).on_pressed(open),
-                Checkbox::new(false).semantic_label("Starred"),
+                Semantics::new()
+                    .label("Starred")
+                    .child(Checkbox::new(false)),
                 MergeSemantics::new()
                     .child(Row::new((Text::new("Notifications"), Switch::new(true)))),
             )))

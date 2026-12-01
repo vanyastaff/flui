@@ -31,13 +31,13 @@
 //! | `RenderAnimatedOpacity` | `harness_animated_opacity_*` | yes | yes | yes | yes | tick dirty-marking |
 //! | `RenderAnimatedTransform` | `harness_animated_transform_*` | yes | yes | yes | yes | tick dirty-marking, cached sample |
 //! | `RenderAnimatedAlign` | `harness_animated_align_*` | yes | yes | — | yes | tick relayout, queries, refused sample |
-//! | `RenderAnimatedInset` | `harness_animated_inset_*` | yes | yes | — | yes | tick relayout, queries |
+//! | `RenderAnimatedInset` | `harness_animated_inset_*` | yes | yes | yes | yes | tick relayout, queries, shown clip |
 //! | `RenderAnimatedDecoratedBox` | `harness_animated_decorated_box_*` | yes | yes | yes | yes | tick repaint |
 //! | `RenderPaintAnchor` | `harness_paint_anchor_*`, `harness_skeleton_band_*` | yes | yes | yes | — | anchor offset across a boundary |
 //! | `RenderSkeleton` | `harness_skeleton_*` | yes | — | yes | — | tick repaint, shared band |
 //! | `RenderShimmerMask` | `harness_shimmer_mask_*` | yes | yes | yes | — | mask only mid-sweep |
 //! | `RenderTransform` | `harness_transform_*` | yes | — | yes | yes | paint transform |
-//! | `RenderFittedBox` | `harness_fitted_box_*` | yes | — | — | yes | paint transform |
+//! | `RenderFittedBox` | `harness_fitted_box_*` | yes | yes | yes | yes | paint transform, shown clip |
 //! | `RenderFractionallySizedBox` | `harness_fractionally_sized_box_*` | yes | — | — | yes | — |
 //! | `RenderFractionalTranslation` | `harness_fractional_translation_*` | yes | — | — | yes | paint transform |
 //! | `RenderDecoratedBox` | `harness_decorated_box_*` | yes | — | yes | yes | — |
@@ -57,15 +57,15 @@
 //! | `RenderRepaintBoundary` | `harness_repaint_boundary_*` | yes | — | yes | yes | — |
 //! | `RenderSubtreeAnchor` | `harness_subtree_anchor_*` | yes | yes | yes | yes | attach/detach identity |
 //! | `RenderSemanticsAnnotations` | `harness_semantics_annotations_*` | yes | — | — | yes | semantics |
-//! | `RenderSliverSemanticsAnnotations` | `harness_sliver_semantics_annotations_*` | yes | yes | yes | — | semantics |
-//! | `RenderSliverConstrainedCrossAxis` | `harness_sliver_constrained_cross_axis_*` | yes | yes | yes | — | updates |
+//! | `RenderSliverSemanticsAnnotations` | `harness_sliver_semantics_annotations_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | yes | — | semantics, pass-through |
+//! | `RenderSliverConstrainedCrossAxis` | `harness_sliver_constrained_cross_axis_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | yes | — | updates, pass-through |
 //! | `RenderIndexedSemantics` | `harness_indexed_semantics_*` | yes | — | — | yes | semantics |
 //! | `RenderMergeSemantics` | `harness_merge_semantics_*` | yes | — | — | yes | semantics |
 //! | `RenderExcludeSemantics` | `harness_exclude_semantics_*` | yes | — | — | yes | semantics |
 //! | `RenderMetaData` | `harness_metadata_*` | yes | — | — | yes | — |
 //! | `RenderFlex` | `harness_flex_*` | yes | — | — | yes | queries, baseline |
-//! | `RenderStack` | `harness_stack_*` | yes | yes | — | yes | queries |
-//! | `RenderIndexedStack` | `harness_indexed_stack_*` | yes | yes | yes | yes | baseline |
+//! | `RenderStack` | `harness_stack_*` | yes | yes | yes | yes | queries, shown clip |
+//! | `RenderIndexedStack` | `harness_indexed_stack_*` | yes | yes | yes | yes | baseline, shown clip |
 //! | `RenderTheater` | `harness_theater_*` | yes | yes | yes | yes | skip_count, semantics_blocked_count |
 //! | `RenderListBody` | `harness_list_body_*` | yes | yes | — | yes | dry baseline |
 //! | `RenderToolbarItems` | `harness_toolbar_items_*` | yes | yes | yes | yes | split, semantics |
@@ -90,24 +90,24 @@
 //! | `RenderSliverFillRemaining` | `harness_sliver_fill_remaining_*` | yes | — | — | yes | — |
 //! | `RenderSliverFillRemainingAndOverscroll` | `harness_sliver_fill_remaining_and_overscroll_*` | yes | — | — | yes | — |
 //! | `RenderSliverFillRemainingWithScrollable` | `harness_sliver_fill_remaining_with_scrollable_*` | yes | — | — | yes | — |
-//! | `RenderSliverIgnorePointer` | `harness_sliver_ignore_pointer_*` | yes | yes | — | yes | — |
-//! | `RenderSliverSubtreeAnchor` | `harness_sliver_subtree_anchor_*` | yes | yes | — | — | attach identity |
+//! | `RenderSliverIgnorePointer` | `harness_sliver_ignore_pointer_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | — | yes | pass-through |
+//! | `RenderSliverSubtreeAnchor` | `harness_sliver_subtree_anchor_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | — | — | attach identity, pass-through |
 //! | `RenderSliverList` | `harness_sliver_list_*` | yes | — | — | yes | — |
 //! | `RenderSliverMainAxisGroup` | `harness_sliver_main_axis_group_*` | yes | — | — | yes | — |
 //! | `RenderSliverCrossAxisGroup` | `harness_sliver_cross_axis_group_*` | yes | yes | yes | — | axes, tracks |
-//! | `RenderSliverOffstage` | `harness_sliver_offstage_*` | yes | — | — | yes | — |
-//! | `RenderSliverOpacity` | `harness_sliver_opacity_*` | yes | — | yes | yes | compositing |
-//! | `RenderSliverAnimatedOpacity` | `harness_sliver_animated_opacity_*` | yes | yes | yes | yes | tick dirty-marking |
+//! | `RenderSliverOffstage` | `harness_sliver_offstage_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | — | yes | pass-through, dropped correction |
+//! | `RenderSliverOpacity` | `harness_sliver_opacity_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | yes | yes | compositing, pass-through |
+//! | `RenderSliverAnimatedOpacity` | `harness_sliver_animated_opacity_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | yes | yes | tick dirty-marking, pass-through |
 //! | `RenderViewport` | `harness_viewport_*` | yes | — | — | yes | — |
 //! | `RenderShrinkWrappingViewport` | `harness_shrink_wrapping_viewport_*` | yes | — | — | yes | — |
-//! | `RenderWrap` | `harness_render_wrap_*` | yes | yes | — | yes | — |
+//! | `RenderWrap` | `harness_render_wrap_*`, `harness_wrap_*` | yes | yes | yes | yes | shown clip |
 //! | `RenderIntrinsicWidth` | `harness_intrinsic_width_*` | yes | — | — | yes | queries |
 //! | `RenderIntrinsicHeight` | `harness_intrinsic_height_*` | yes | — | — | yes | queries |
 //! | `RenderConstrainedOverflowBox` | `harness_constrained_overflow_box_*` | yes | — | — | yes | — |
 //! | `RenderSizedOverflowBox` | `harness_sized_overflow_box_*` | yes | — | — | yes | — |
-//! | `RenderConstraintsTransformBox` | `harness_constraints_transform_box_*` | yes | — | yes | yes | intrinsics |
+//! | `RenderConstraintsTransformBox` | `harness_constraints_transform_box_*` | yes | yes | yes | yes | intrinsics, shown clip |
 //! | `RenderRotatedBox` | `harness_rotated_box_*` | yes | yes | — | yes | paint transform |
-//! | `RenderAnimatedSize` | `harness_render_animated_size_*` | yes | — | yes | yes | state machine |
+//! | `RenderAnimatedSize` | `harness_render_animated_size_*`, `harness_animated_size_*` | yes | yes | yes | yes | state machine, shown clip |
 //! | `RenderSliverScrollingPersistentHeader` | `harness_sliver_persistent_header_scrolling_*` | yes | — | — | — | stretch trigger |
 //! | `RenderSliverPinnedPersistentHeader` | `harness_sliver_persistent_header_pinned_*` | yes | — | — | — | viewport wiring |
 //! | `RenderSliverFloatingPersistentHeader` | `harness_sliver_persistent_header_floating_*` | yes | — | — | — | state machine |
@@ -143,6 +143,12 @@
 // prefixed `render_object_harness__harness_snapshot__` accordingly.
 #[path = "harness_snapshot.rs"]
 mod harness_snapshot;
+
+// Family files of rows, listed in `FAMILY_FILES`.
+#[path = "harness/shown.rs"]
+mod shown;
+#[path = "harness/sliver_pass_through.rs"]
+mod sliver_pass_through;
 
 use std::{any::Any, cell::Cell, collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 
@@ -13706,7 +13712,7 @@ macro_rules! family_files {
 /// `#[path = "harness/<name>.rs"]` and `mod <name>;` (`is_mounted` says where
 /// the two lines may stand). A file counts toward the catalog only when it is
 /// listed here and mounted (`family_files_are_mounted_and_listed`).
-const FAMILY_FILES: &[(&str, &str)] = family_files![];
+const FAMILY_FILES: &[(&str, &str)] = family_files![shown, sliver_pass_through];
 
 /// The directory of the family files. The run's `CARGO_MANIFEST_DIR` comes
 /// first: cargo and nextest set it for the test process, and a nextest archive
@@ -16191,6 +16197,140 @@ fn family_multi_child() {
             (
                 "toolbar_items_keep_every_command_reachable",
                 harness_toolbar_items_keep_every_command_reachable,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn family_shown() {
+    run_family(
+        "shown",
+        &[
+            (
+                "stack_hits_and_publishes_a_child_only_where_it_paints",
+                shown::harness_stack_hits_and_publishes_a_child_only_where_it_paints,
+            ),
+            (
+                "indexed_stack_hits_and_publishes_a_child_only_where_it_paints",
+                shown::harness_indexed_stack_hits_and_publishes_a_child_only_where_it_paints,
+            ),
+            (
+                "wrap_hits_and_publishes_a_child_only_where_it_paints",
+                shown::harness_wrap_hits_and_publishes_a_child_only_where_it_paints,
+            ),
+            (
+                "fitted_box_hits_and_publishes_a_child_only_where_it_paints",
+                shown::harness_fitted_box_hits_and_publishes_a_child_only_where_it_paints,
+            ),
+            (
+                "animated_size_hits_and_publishes_a_child_only_where_it_paints",
+                shown::harness_animated_size_hits_and_publishes_a_child_only_where_it_paints,
+            ),
+            (
+                "constraints_transform_box_hits_and_publishes_a_child_only_where_it_paints",
+                shown::harness_constraints_transform_box_hits_and_publishes_a_child_only_where_it_paints,
+            ),
+            (
+                "animated_inset_hits_and_publishes_a_child_only_where_it_paints",
+                shown::harness_animated_inset_hits_and_publishes_a_child_only_where_it_paints,
+            ),
+            (
+                "stack_cuts_semantics_and_regions_at_its_overflow_clip",
+                shown::harness_stack_cuts_semantics_and_regions_at_its_overflow_clip,
+            ),
+            (
+                "indexed_stack_cuts_semantics_and_regions_at_its_overflow_clip",
+                shown::harness_indexed_stack_cuts_semantics_and_regions_at_its_overflow_clip,
+            ),
+            (
+                "wrap_cuts_semantics_and_regions_at_its_overflow_clip",
+                shown::harness_wrap_cuts_semantics_and_regions_at_its_overflow_clip,
+            ),
+            (
+                "fitted_box_cuts_semantics_and_regions_at_its_overflow_clip",
+                shown::harness_fitted_box_cuts_semantics_and_regions_at_its_overflow_clip,
+            ),
+            (
+                "animated_size_cuts_semantics_and_regions_at_its_overflow_clip",
+                shown::harness_animated_size_cuts_semantics_and_regions_at_its_overflow_clip,
+            ),
+            (
+                "constraints_transform_box_cuts_semantics_and_regions_at_its_overflow_clip",
+                shown::harness_constraints_transform_box_cuts_semantics_and_regions_at_its_overflow_clip,
+            ),
+            (
+                "animated_inset_cuts_semantics_and_regions_at_its_overflow_clip",
+                shown::harness_animated_inset_cuts_semantics_and_regions_at_its_overflow_clip,
+            ),
+            (
+                "overflow_clip_publishes_what_a_clip_rect_publishes",
+                shown::harness_overflow_clip_publishes_what_a_clip_rect_publishes,
+            ),
+            (
+                "an_overflow_box_clips_after_a_layout_that_fails",
+                shown::harness_an_overflow_box_clips_after_a_layout_that_fails,
+            ),
+            (
+                "an_indexed_stack_answers_through_a_hidden_child_that_fails",
+                shown::harness_an_indexed_stack_answers_through_a_hidden_child_that_fails,
+            ),
+            (
+                "an_overflow_answer_is_cleared_by_a_layout_that_returns_early",
+                shown::harness_an_overflow_answer_is_cleared_by_a_layout_that_returns_early,
+            ),
+            (
+                "no_overflow_reports_no_clip",
+                shown::harness_no_overflow_reports_no_clip,
+            ),
+            (
+                "an_overflow_box_clips_before_its_first_layout",
+                shown::harness_an_overflow_box_clips_before_its_first_layout,
+            ),
+            (
+                "an_overflow_by_one_operand_alone_clips",
+                shown::harness_an_overflow_by_one_operand_alone_clips,
+            ),
+            (
+                "a_child_that_fits_exactly_does_not_clip",
+                shown::harness_a_child_that_fits_exactly_does_not_clip,
+            ),
+            (
+                "an_animated_size_answers_from_where_its_child_lies",
+                shown::harness_an_animated_size_answers_from_where_its_child_lies,
+            ),
+            (
+                "an_animated_size_serves_the_baseline_of_the_child_it_laid_out",
+                shown::harness_an_animated_size_serves_the_baseline_of_the_child_it_laid_out,
+            ),
+            (
+                "an_overflow_box_clips_after_a_size_the_walk_refuses",
+                shown::harness_an_overflow_box_clips_after_a_size_the_walk_refuses,
+            ),
+            (
+                "an_unclipped_overflow_is_painted_and_published_but_hit_only_inside_the_box",
+                shown::harness_an_unclipped_overflow_is_painted_and_published_but_hit_only_inside_the_box,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn family_sliver_pass_through() {
+    run_family(
+        "sliver_pass_through",
+        &[
+            (
+                "a_sliver_proxy_reports_its_child_geometry_and_passes_hits_to_it",
+                sliver_pass_through::harness_a_sliver_proxy_reports_its_child_geometry_and_passes_hits_to_it,
+            ),
+            (
+                "a_sliver_proxy_forwards_its_child_correction_unless_hidden",
+                sliver_pass_through::harness_a_sliver_proxy_forwards_its_child_correction_unless_hidden,
+            ),
+            (
+                "a_childless_sliver_proxy_has_zero_geometry",
+                sliver_pass_through::harness_a_childless_sliver_proxy_has_zero_geometry,
             ),
         ],
     );

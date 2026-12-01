@@ -144,9 +144,16 @@
   controller reads true; one stopped while it stays registered with the window reads false,
   as it names no cause. `t.freeze_at(Duration::ZERO).ticking()` reads it at the current
   instant and runs no frame.
+- `WidgetsLocalizations::delete_button_tooltip` (`flui-widgets`), a required method: the
+  tooltip and accessible name of a button that deletes the item it sits in, "Delete" in
+  `DefaultWidgetsLocalizations` (Flutter 3.50.1's `MaterialLocalizations.deleteButtonTooltip`).
+  An implementor of the trait adds it.
 
 ### Changed
 
+- `WidgetsLocalizations` gains the required method `delete_button_tooltip` (`BREAKING` for an
+  implementor outside the framework, which adds it; `DefaultWidgetsLocalizations` returns
+  "Delete").
 - Protocol 0.32 is breaking (`BREAKING`: `UnsettledCause.cleared_by` and `WaitOutcome.end` are
   required, `WaitOutcome.satisfied` is removed): an app speaking 0.32 refuses older clients, an
   older `flui-driver` or CLI among them, with `version`.
@@ -235,3 +242,7 @@
   a tab carrying its selection, whose activation (AccessKit's click, sent for UI Automation's
   `Select`) runs `on_tap`. Before, an item had a selected state and no role, and AccessKit offers
   no action on such a node, so no assistive technology and no `semantics.act` could tap it.
+- A material chip's delete button has a name: the localized tooltip text,
+  `WidgetsLocalizations::delete_button_tooltip` of the ambient `Localizations` ("Delete" in
+  English), as Flutter 3.50.1 names it by `MaterialLocalizations.deleteButtonTooltip`. Before,
+  every `Chip` and `FilterChip` with `on_deleted` had an unnamed button no reader could announce.

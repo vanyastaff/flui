@@ -184,6 +184,8 @@ mod listener;
 mod localizations;
 #[path = "media_query_fields.rs"]
 mod media_query_fields;
+#[path = "modal_barrier.rs"]
+mod modal_barrier;
 #[path = "modal_route.rs"]
 mod modal_route;
 #[expect(
@@ -200,6 +202,8 @@ mod navigator;
 )]
 #[path = "navigator_public.rs"]
 mod navigator_public;
+#[path = "overflow_probe.rs"]
+mod overflow_probe;
 /// Issue #536: an `Opacity` rebuild reaches the composited layer.
 #[path = "overlay.rs"]
 mod overlay;

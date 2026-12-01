@@ -160,6 +160,19 @@ assert_eq!(
 | `assert_has_committed_size(node)` | `size` fact present |
 | `assert_has_committed_geometry(node)` | Sliver `geometry` fact present |
 
+### Seam records ([`seam`](../src/testing/seam.rs))
+
+The text of what a pipeline holds once a frame has run, for comparing two frames (ADR-0406
+§1). A render object is a line, named by its place in the walk; no record holds a
+`RenderId` or a dirty flag.
+
+| Function | Record |
+|----------|--------|
+| `configuration(&owner)` | Each render object's kind and the fields it describes itself by |
+| `layout(&owner)` | Each render object's protocol, constraints, size or sliver geometry and offset (`LAYOUT_FACTS`) |
+| `paint(&owner)` | The frame's content and each published boundary's: effect layers, paint runs with their commands, child slots |
+| `write_command(&mut record, depth, command)` | One draw command as a line: an image by its size and a digest of its pixels, a paragraph with its spans, a texture by the order the record met it in |
+
 ### `FrameReport`
 
 Snapshot returned by `pump` / `advance_*` / `simulate`: `painted`, `structure`
@@ -279,7 +292,7 @@ Sub-project A of render-harness 2.0 adds three integrated capabilities:
 
 - **A.1** — Phase-granular run handles (compile-checked, not runtime-gated).
 - **A.2** — Structural layer-tree + display-list snapshot via `insta`.
-- **A.3** — Fallible run entry points + `has_overflow` flag read.
+- **A.3** — Fallible run entry points, and reading an overflow answer from the object.
 
 ### A.1 — Phase-granular run handles
 
@@ -394,15 +407,15 @@ let err = RenderTester::mount(box_node(PanicPaintBox::new()))
 assert!(matches!(err, RenderError::Poisoned { .. }));
 ```
 
-#### `has_overflow`
+#### Reading an overflow answer
 
-`has_overflow(probe, node)` reads the `has_visual_overflow` flag committed by
-`RenderFittedBox`, `RenderStack`, and `RenderViewport` after layout.  Overflow is a flag,
-not an error variant.
+Overflow is a flag on the render object, not an error variant, and `flui_rendering::testing`
+has no reader for it: the boxes that answer it live in `flui-objects`. A test reads the
+object's own `has_visual_overflow()` through the run's owner:
 
 ```rust
 use flui_objects::{RenderColoredBox, RenderFittedBox};
-use flui_rendering::testing::{RenderTester, box_node, has_overflow};
+use flui_rendering::testing::{Probe, RenderTester, box_node};
 use flui_foundation::geometry::Size;
 use flui_painting::{Alignment, BoxFit, paint::Clip};
 
@@ -414,8 +427,18 @@ let run = RenderTester::mount(
 .with_size(Size::new(50.0, 50.0))
 .run_layout();
 
-assert!(has_overflow(&run, run.id("fitted")));   // 100×100 child in 50×50 box
+let fitted = run
+    .owner()
+    .render_object::<RenderFittedBox>(run.id("fitted"))
+    .expect("the labelled node is the fitted box");
+assert!(fitted.has_visual_overflow());   // 100×100 child in 50×50 box
 ```
+
+A box whose clip follows an `OverflowClip` answers `true` before its first layout and after
+a layout that failed, that a descendant degraded or whose size the walk refused: it then
+clips to the size it keeps. The rows of
+[`flui-objects/tests/harness/shown.rs`](../../flui-objects/tests/harness/shown.rs) read the
+answer this way for each such box.
 
 ### Dogfood integration tests
 

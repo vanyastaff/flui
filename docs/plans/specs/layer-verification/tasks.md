@@ -1,7 +1,8 @@
 # layer-verification: задачи
 
 - **Статус:** утверждена 2026-11-30 (решение координатора по поручению владельца). Сделано:
-  ADR-0406, эта спека, правило закрепления в `AGENTS.md`. Следующая задача: LV1.
+  ADR-0406, эта спека, правило закрепления в `AGENTS.md`, исправление `reassemble` из LV2,
+  первая часть LV1. Следующая задача: вторая часть LV1.
 - **Дизайн:** [design.md](design.md); требования: [requirements.md](requirements.md); решение:
   [ADR-0406](../../../adr/ADR-0406-a-failure-names-its-layer-every-seam-of-a-frame-has-a-record-and-a-retained-result-is-held-to-its-recomputation.md)
 - **База:** `main` @ `af8d59a`. Имена сняты поиском; перед правкой сверить.
@@ -23,8 +24,8 @@
 
 | Задача | Состояние | Зависит от |
 |---|---|---|
-| LV1. Слепок кадра | не начата | `Frame` из TP4 (на `main`) |
-| LV2. `recompute` | не начата | LV1; исправление `reassemble` идёт первым и ничего не ждёт |
+| LV1. Слепок кадра | часть 1 сделана: слепок в памяти и сравнение; часть 2 (файлы, `Semantics`, остаток заголовка) не начата | `Frame` из TP4 (на `main`) |
+| LV2. `recompute` | исправление `reassemble` сделано (кэш layout и layout-poison); глагол не начат | LV1 |
 | LV3. Пересчёт в конце теста | не начата | LV2; опыты X2, X3 |
 | LV4. Перекрёстные проверки | не начата | LV1; опыт X4 |
 | LV5. Движок под тестом: `Raster` и `Pixels` | не начата | TP20; LV2; перенос в `RasterBase` не ждёт ничего |
@@ -57,11 +58,55 @@
   `measure_counts_no_capture`; compile-fail `capture` на `Tester` над обобщённым `Connection`;
   ожидаемая ошибка `try_`-формы файлов не оставляет.
 
+**Сделано (часть 1).** `Seam` с `reads`, `FrameCapture`, `CaptureHeader` (размер, масштаб,
+номер кадра), `Divergences`, `NotComparable`, `Frame::capture` с записями `Build`
+(`flui_view::testing::seam::build`), `Configuration`, `Layout`, `Paint`
+(`flui_rendering::testing::seam`) и `Scene`. Текст записи пишет один писатель,
+`flui_foundation::testing::seam::Record`, поверх общего снимка дерева
+(`flui_foundation::inspect::snapshot`): паника описания одного узла остаётся в его строке,
+общий объект печатается номером. Держат: `captures_of_two_mounts_of_one_view_are_equal`,
+`a_frame_reached_by_patches_and_the_frame_painted_whole_capture_alike`,
+`a_planted_change_moves_its_seam_and_its_readers` (строки `Build`, `Configuration`, `Layout`,
+`Paint` и каждое ребро `reads` между швами, которые слепок держит),
+`captures_of_other_windows_are_not_compared`, `a_restyled_span_moves_the_paint_record`,
+`a_capture_leaves_the_frame_as_it_was` и `frame::capture::tests` в `flui-testing`;
+`seam_records` в `flui-rendering`; `seam_record` в `flui-foundation`. Compile-fail на
+обобщённом `Connection` держит существующий `frame_on_a_connection`: `capture` есть только у
+`Frame`.
+
+**X1, первая половина.** Снята: число и вывод записаны в
+[design.md](design.md#опыты-до-размножения). ADR-0406 §2 переписывается под фильтр тестов в
+задаче, которая строит `flui test --capture` (LV10), со своим чтением решения.
+
+**Осталось (часть 2).** Шов `Semantics` (нужен вызов агента через соединение); поля
+заголовка: платформенная конвенция, устоялся ли кадр, шаг журнала; `write` и `try_read`;
+путь; писатель тестера и хук соединения; `FLUI_TEST_CAPTURE` и `FLUI_TEST_CAPTURE_EVERY`;
+вторая половина X1 (набор `flui-cupertino` со слепком каждого шага); строка `Scene` таблицы
+подложенных изменений (нужен приёмник, который подкладывает сцену: приходит с LV5).
+Проверки части 2: `a_capture_survives_its_text` и все тесты записи на диск из списка выше.
+
+**Осталось в модели описания (до LV2, отдельными PR).** Запись `Configuration` печатает все
+собственные поля render-объекта, а часть из них пишет раскладка (`attached_child_count` и
+`pending_correction` у списка-сливера, `laid_out_children` у группы по главной оси): такое
+изменение раскладки читается как расхождение `Configuration`. Модель `Inspect` должна
+отличать поле, которое пишет раскладка, от поля, которое задаёт элемент, и проверка по
+`render_object_harness` должна держать это для каждого объекта. Там же `LayerLink`
+описывается как общий объект (`Value::Shared`), текстура называется типом, а не именем поля
+(`texture` у `RenderTexture`), и список имён полей `MINTED` в
+`flui_rendering::testing::seam` уходит. Данные родителя, которые пишет вид (доля flex,
+позиция в stack), входят в запись `Configuration` строкой ребёнка: сейчас их нет ни в одной
+записи, и такая правка читается как расхождение `Layout`. Изображение в шейдере краски
+печатается размером и дайджестом пикселей, как изображение команды, а не каждым байтом.
+Сбой описания вида (`inspect_failed`) запись `Build` печатает с текстом паники: если текст
+несёт значение конфигурации, расхождение читается как `Build`, а не `Configuration`.
+
 ### LV2. `recompute`
 
-- **Что:** первым PR исправление дефекта: `PipelineOwner::reassemble` чистит кэш layout каждого
-  узла, как `markNeedsLayout` во Flutter (`a_reassemble_forgets_a_memoized_intrinsic` в
-  `flui-rendering`). Затем `Tester::recompute` и `try_recompute` над `request_reassemble`;
+- **Что:** `PipelineOwner::reassemble` чистит кэш layout каждого узла, как `markNeedsLayout` во
+  Flutter, и снимает с узла layout-poison: сделано, держат
+  `a_reassemble_forgets_a_memoized_intrinsic` и `a_reassemble_lifts_poison_and_layout_recovers`
+  в `flui-rendering`.
+  Осталось: `Tester::recompute` и `try_recompute` над `request_reassemble`;
   `Recomputation`; `TestError::Stale` с диагнозом и `TestError::NotRecomputed`; оба слепка
   разошедшегося `recompute` (`<шаг>/` и `<шаг>.recomputed/`).
 - **Проверка:** `a_planted_stale_result_is_named_at_its_seam`, строка на дефект таблицы

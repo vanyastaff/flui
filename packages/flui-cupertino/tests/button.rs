@@ -270,6 +270,31 @@ pub fn button_publishes_its_identifier() {
     t.finish();
 }
 
+/// `CupertinoButton` is `Semantics(button: true)` in Flutter 3.50.1, no container
+/// (`packages/flutter/lib/src/cupertino/button.dart:572`): a label around it names the button's
+/// own node, which keeps the button's identifier and its tap (ADR-0407).
+pub fn a_label_around_a_button_names_the_buttons_own_node() {
+    let taps = std::rc::Rc::new(std::cell::Cell::new(0_u32));
+    let counter = std::rc::Rc::clone(&taps);
+    let mut t = Tester::mount_in(
+        Constrain::loose(Size::new(200.0, 200.0)).child(
+            flui_sdk::widgets::Semantics::new().label("Send").child(
+                CupertinoButton::new(Text::new("Go"))
+                    .on_pressed(move |_ctx| counter.set(counter.get() + 1))
+                    .identifier("send"),
+            ),
+        ),
+        TestWindow::default(),
+    );
+    let named = t.read(&find::text_containing("Send"));
+    assert_eq!(named.role, Role::Button, "{named:?}");
+    assert_eq!(named.identifier.as_deref(), Some("send"), "{named:?}");
+    assert_eq!(t.read(&find::role(Role::Button)).id, named.id, "one node");
+    t.tap(&find::text_containing("Send"));
+    assert_eq!(taps.get(), 1);
+    t.finish();
+}
+
 /// A button with both callbacks answers a held contact with its long press
 /// alone, and a quick one with its tap alone: the two compete in one press
 /// group, as Flutter's `GestureDetector` with both slots does.

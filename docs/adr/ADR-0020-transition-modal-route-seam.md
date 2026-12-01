@@ -101,9 +101,28 @@ that one entry; paint and hit-test order are unchanged. Costs: a barrier-only re
 the page too, and a covered `maintain_state` route keeps its stateless barrier mounted.
 
 The barrier is an `AbsorbPointer` that absorbs within its bounds whether or not it has a
-colour, with a `GestureDetector` that calls `maybe_pop` when dismissible. `offstage` hides the
-scope, drops the barrier and swaps the route's animation proxies to always-complete /
-always-dismissed so heroes measure final geometry. The page is wrapped in
+colour, until its route is removed. A dismissible one adds a `GestureDetector` whose tap calls
+`maybe_pop` on the route's own `PageHandle` (ADR-0330 §3), which refuses while another route is on
+top and once the route has popped, so the barrier never pops a route above or below its own. Its
+node publishes only until the route pops (`TransitionHandle::is_active`, the edge Flutter's
+barrier reads as `animation.isForwardOrCompleted`), and `ModalRoute::did_pop` rebuilds the entry
+so the build sees the pop.
+
+Under the Android, iOS and macOS conventions (`PlatformConvention`), as Flutter 3.50.1's
+`ModalBarrier` gates it, a dismissible barrier of a route that is not opaque is one semantics
+node: a button named by a string of the `WidgetsLocalizations` above the navigator, read where
+the barrier is built: "Dismiss" (`modal_barrier_dismiss_label`), and "Dismiss menu"
+(`menu_dismiss_label`) for a menu; a route takes no label of its own. Its one
+action is a click, the detector's tap merged into the node: FLUI's `SemanticsAction` follows
+`accesskit::Action` (ADR-0203), which has no dismiss action, so VoiceOver's escape and TalkBack's
+`ACTION_DISMISS` reach no node (`docs/gaps.md`, "Accessibility bridge fidelity"). The page of such
+a route carries the sort key `MODAL_SCOPE_ORDER` and the barrier none, so the page is read first,
+as Flutter's `OrdinalSortKey(0.0)` scope and `OrdinalSortKey(1.0)` barrier order them. Under the
+other conventions, Escape (`DismissIntent`) is the screen reader's way out and the barrier
+publishes nothing; neither does one that is not dismissible, nor one an opaque page covers.
+
+`offstage` hides the scope, drops the barrier and swaps the route's animation proxies to
+always-complete / always-dismissed so heroes measure final geometry. The page is wrapped in
 `FocusScope::with_external_node` (ADR-0026).
 
 `ModalScope` is an `AnimatedView` over a relay notifier fed by both animations.
@@ -127,9 +146,16 @@ route, so a popup over a page drives no secondary animation on it.
 - `canSizeOverlay`/`alwaysSizeToContent` are not ported; under unbounded constraints
   `RenderTheater` falls back to `constraints.smallest()` instead of throwing.
 - `TransitionRoute.opaque` defaults to `false`.
-- **Not carried:** `didReplace` controller-value inheritance, `BlockSemantics` and barrier
-  semantics, `barrierLabel`, `AnimatedModalBarrier`/`barrierCurve`,
-  `IgnorePointer(ignoring: !isForwardOrCompleted)`, `filter`/`BackdropFilter`,
+- The barrier: a dismissible one is named by the localized "Dismiss" and a route takes no label of
+  its own, where Flutter's `showGeneralDialog` takes a `barrierLabel` and asserts that it has one;
+  its node offers a click and no dismiss action; an opaque route's barrier publishes nothing,
+  where Flutter's overlay skips its entry once the page has entered; and a leaving barrier's node
+  is removed, where Flutter 3.50.1's `IgnorePointer(ignoring: !isForwardOrCompleted)`
+  (`routes.dart:2278-2282`) keeps it labelled and drops only its pointer actions.
+- **Not carried:** `didReplace` controller-value inheritance, `BlockSemantics`,
+  `AnimatedModalBarrier`/`barrierCurve`, `IgnorePointer(ignoring: !isForwardOrCompleted)` for
+  pointers (a leaving barrier still absorbs them, though its tap pops nothing),
+  `ModalRoute.semanticsDismissible` (always true here), `filter`/`BackdropFilter`,
   `fullscreenDialog`, `allowSnapshotting`, delegated transitions, `_ModalScopeStatus` aspects.
 
 ## Alternatives rejected

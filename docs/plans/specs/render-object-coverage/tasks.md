@@ -73,9 +73,9 @@
 | Task | Content | Req. | Crates | Depends on | Gated | Status |
 |------|---------|------|--------|------------|:-----:|--------|
 | RC0 | Harness reads family modules; the guard counts `pub` rows, whole names and mounted files; `docs/testing.md` drops the copied count | R1 | `flui-objects` (tests), docs | — | | done |
-| RC1 | The `shown` module with `OverflowClip`, the shared row and its guard; six overflow objects move onto it; the gap entry leaves | R2 | `flui-objects`, docs | RC0 | | not started |
+| RC1 | The `shown` module with `OverflowClip`, the shared row and its guard; seven overflow objects move onto it; the gap entry narrows to the toolbar and the pipeline's recovery defect gets one | R2 | `flui-objects`, `flui-widgets`, `flui-testing`, docs | RC0 | | done |
 | RC43 | `ShownChildren` and the sliver frame; the carousel, the list, the fixed-extent list and the grid move onto it; `PinnedChildren` returns its slots and keeps none | R2 | `flui-objects`, docs | RC1 | | not started |
-| RC2 | Sliver pass-through base; six proxies move to it | R3, R4 | `flui-objects` | RC0 | | not started |
+| RC2 | Sliver pass-through base; seven proxies move to it | R3, R4 | `flui-objects` | RC0 | | done |
 | RC3 | `MaxPaintRect`, `RenderSliverClip<S>`, `SliverClipRect`, `SliverClipRRect` | R3 | `flui-objects`, `flui-widgets` | RC43, RC2 | | not started |
 | RC4 | `RenderDecoratedSliver`, `DecoratedSliver` | R4 | `flui-objects`, `flui-widgets` | RC3 | | not started |
 | RC5 | `BlockSemantics`, `SliverVisibility` | R9 | `flui-widgets`, `flui-material` docs | — | | not started |
@@ -197,26 +197,47 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
 ### RC1. The shown answer: the overflow record
 
 - **What:** W2's first task and the seam of [design.md](design.md), "The shown answer".
-  `crates/flui-objects/src/shown.rs` with `OverflowClip` (`begin`, `commit`, `clip`). It
-  replaces the `has_visual_overflow` field in `RenderStack`, `RenderIndexedStack`,
-  `RenderWrap`, `RenderFittedBox`, `RenderAnimatedSize` and `RenderConstraintsTransformBox`:
-  each one's `perform_layout` is `begin`, its own `lay_out`, `commit`; each reports the clip
-  from `describe_approximate_paint_clip` and keeps its public `has_visual_overflow()` as a
-  read of the record. The generic shared row with its two builders and the guard that every
-  keeper of a record runs it are added to the harness. The gap entry "An overflow clip cuts
-  off paint but not semantics or input regions" leaves `docs/gaps.md`. "Mapping decisions"
-  records the contract and the hit rule of an unclipped overflow.
+  `crates/flui-objects/src/shown.rs` with `OverflowClip` (`begin`, `commit(ctx, ..)`,
+  `leaves`, `clip`). It replaces the `has_visual_overflow` field of `RenderStack`,
+  `RenderIndexedStack`, `RenderWrap`, `RenderFittedBox`, `RenderAnimatedSize` and
+  `RenderConstraintsTransformBox`, and the private flag of `RenderAnimatedInset`: each one's
+  `perform_layout` is `begin`, its own `lay_out`, `commit`; each reports the clip from
+  `describe_approximate_paint_clip` and answers `has_visual_overflow()` from the record.
+  `commit` stores an answer only for a pass the walk accepts: a pass in which a descendant
+  was degraded to a stand-in, or whose size `validate_layout_output` refuses, keeps the clip
+  `begin` wrote until the box lays out again. The pipeline does not lay the box out again
+  when a descendant recovers below a relayout boundary; that defect is recorded in
+  `docs/gaps.md` ("A layout that recovers below a relayout boundary leaves the nodes above it
+  degraded") and left to the pipeline. The generic shared row and the guard that every keeper of
+  a record runs it are added to the harness. The gap entry narrows to the toolbar ("A
+  toolbar's overflow clip cuts off paint but not semantics or input regions"), which still
+  clips from a flag of its own. "Mapping decisions" records the contract and the hit rule of
+  an unclipped overflow.
 - **Owns:** `crates/flui-objects/src/shown.rs` (new), `layout/stack.rs`, `wrap.rs`,
-  `fitted_box.rs`, `animated_size.rs`, `constraints_transform_box.rs`;
-  `crates/flui-objects/tests/harness/shown.rs` (new); that entry of `docs/gaps.md`. Not
-  owned, because the accessors keep their meaning: `crates/flui-testing/src/widgets.rs` and
-  the two documents of `flui-rendering` that name `has_visual_overflow`; the task's last step
-  is `rg has_visual_overflow` and a reading of each hit against the code.
-- **Tests:** R2's rows for the six overflow objects, as named there, the shared row for each,
-  `every_keeper_of_a_shown_record_runs_the_shared_row` and
-  `the_keeper_guard_finds_a_record_field_in_literal_source`.
-- **Checks:** clippy and nextest for `flui-objects`; nextest for `flui-widgets` and
-  `flui-testing` (the objects' widgets and the overflow probe have tests there).
+  `fitted_box.rs`, `animated_size.rs`, `constraints_transform_box.rs`, `animated_inset.rs`;
+  `crates/flui-objects/tests/harness/shown.rs` (new); that entry of `docs/gaps.md` and the
+  new entry for the pipeline's recovery defect; the clip docs of the `Stack`, `IndexedStack`,
+  `Wrap`, `FittedBox`, `AnimatedSize` and `UnconstrainedBox` widgets; the overflow probe of
+  `crates/flui-testing/src/widgets.rs` and its test,
+  `crates/flui-widgets/tests/overflow_probe.rs` (new); in `crates/flui-widgets/tests/`, the
+  doc of the fitted-box case in `semantics.rs` and the stack case of
+  `system_gesture_exclusion.rs`, sized so the stack's clip keeps every region; in
+  `flui-rendering`, the `docs/TESTING.md` section on reading an overflow answer, the
+  overflow-gated clips of `ARCHITECTURE.md` (the paint-scope producers and the deferred
+  producers' row), and two stale comments in `src/testing/harness.rs` and `src/testing/mod.rs`,
+  which change no code there.
+- **Tests:** R2's rows for the seven overflow objects, as named there, among them
+  `harness_overflow_clip_publishes_what_a_clip_rect_publishes`; the shared row and the
+  semantics row for each; `harness_an_overflow_box_clips_after_a_size_the_walk_refuses`,
+  `harness_an_indexed_stack_answers_through_a_hidden_child_that_fails`,
+  `harness_a_child_that_fits_exactly_does_not_clip`,
+  `harness_an_animated_size_serves_the_baseline_of_the_child_it_laid_out`,
+  `every_keeper_of_a_shown_record_runs_the_shared_row`,
+  `the_keeper_guard_finds_a_record_field_in_literal_source` and, in `flui-widgets`,
+  `the_overflow_probe_reads_every_box_that_clips_at_its_overflow`.
+- **Checks:** clippy and nextest for `flui-objects`, `flui-widgets` and `flui-testing` (the
+  objects' widgets and the overflow probe have tests in `flui-widgets`); `flui-rendering`'s
+  for its harness documentation.
 - **Depends:** RC0 **Size:** M
 
 ### RC43. The shown answer: the per-child record and the lazy slivers `main` has
@@ -243,17 +264,26 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
 
 ### RC2. The sliver pass-through base
 
-- **What:** W3, the pass-through half: `sliver/pass_through.rs`; the six pass-through slivers
-  call the shared rules, the layout rule taking the child's constraints as a parameter. No
-  behaviour change. `MaxPaintRect` is not built here: it is `pub(crate)` and its first caller
-  is RC3, which brings it.
+- **What:** W3, the pass-through half: `sliver/pass_through.rs`, crate-visible; the seven
+  pass-through slivers (the six of `sliver/` and `RenderSliverSubtreeAnchor` in `proxy/`) call
+  the shared rules, the layout rule taking the child's constraints as a parameter. No
+  behaviour change, so `RenderSliverOffstage` keeps forwarding its own hit position to the
+  child (the walk's override path) instead of the hit rule's layout offset, which in a reversed
+  axis re-derives the position through both paint extents. `MaxPaintRect` is not built here:
+  it is `pub(crate)` and its first caller is RC3, which brings it.
 - **Owns:** the new file, `sliver_semantics.rs`, `sliver_ignore_pointer.rs`,
   `sliver_opacity.rs`, `sliver_offstage.rs`, `sliver_animated_opacity.rs`,
-  `sliver_constrained_cross_axis.rs` under `crates/flui-objects/src/sliver/`.
+  `sliver_constrained_cross_axis.rs` under `crates/flui-objects/src/sliver/`; the
+  `RenderSliver` implementation of `crates/flui-objects/src/proxy/subtree_anchor.rs`;
+  `crates/flui-objects/tests/harness/sliver_pass_through.rs` (new) and the seven types' rows of
+  the harness header's coverage map; W3 of [design-parity.md](design-parity.md).
 - **Tests:** the existing rows of `family_sliver_wrappers` unchanged and green. The change is a
-  refactoring, so its evidence is the mutation run over the two shared rules: each mutant is
-  caught by an existing row, or the task adds the row that catches it
-  (`harness_a_childless_sliver_proxy_has_zero_geometry`, one table over the six objects).
+  refactoring, so its evidence is the mutation run over the two shared rules and their call
+  sites: each mutant is caught by an existing row or by a row of the family file
+  `tests/harness/sliver_pass_through.rs`, each one table over the seven objects:
+  `harness_a_childless_sliver_proxy_has_zero_geometry`,
+  `harness_a_sliver_proxy_reports_its_child_geometry_and_passes_hits_to_it` (the four axis
+  directions) and `harness_a_sliver_proxy_forwards_its_child_correction_unless_hidden`.
 - **Checks:** clippy and nextest for `flui-objects`.
 - **Depends:** RC0 **Size:** S
 
@@ -302,14 +332,14 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
 
 ### RC5. `BlockSemantics` and `SliverVisibility`
 
-- **What:** W6, the two compositions. `rg BlockSemantics` has four hits outside this spec.
-  The three that say FLUI has no `BlockSemantics` are corrected. The fourth,
+- **What:** W6, the two compositions. `rg BlockSemantics` has two hits outside this spec.
+  `packages/flui-material/src/drawer.rs` ("Deferred, and named") says FLUI has no
+  `BlockSemantics` and is corrected. The other,
   `docs/adr/ADR-0020-transition-modal-route-seam.md` ("Not carried: … `BlockSemantics`"),
   lists what the modal route carries, which this task does not change, and stays.
 - **Owns:** `crates/flui-widgets/src/semantics/block_semantics.rs` (new),
   `crates/flui-widgets/src/scroll/sliver_visibility.rs` (new), their test modules; the doc
-  comments in `crates/flui-widgets/src/navigator/page_route.rs`,
-  `crates/flui-widgets/tests/modal_route.rs`, `packages/flui-material/src/drawer.rs`.
+  comment in `packages/flui-material/src/drawer.rs`.
 - **Tests:** `block_semantics_hides_what_was_painted_before_it`,
   `removing_block_semantics_restores_earlier_siblings_without_an_announcement`,
   `a_hidden_sliver_takes_no_extent_and_no_hits`,
@@ -1085,3 +1115,39 @@ ran with their results, and the pull request.
 `cargo clippy --locked -p flui-objects --all-targets -- -D warnings` and `cargo fmt --all --check`:
 clean. The guard's tests are listed in design-parity.md W1; each was seen failing with its fix
 taken out by hand. The mutation run and typos were not run on the branch. Pull request: #3185.
+
+### RC1
+
+`cargo test --locked -p flui-objects`: 10 unit, 40 harness, 19 and 2 doc tests passed.
+`cargo test --locked --no-fail-fast -p flui-widgets -p flui-testing` and
+`cargo test --locked -p flui-rendering`: passed. `cargo clippy --locked -p flui-objects -p
+flui-widgets -p flui-testing -p flui-rendering --all-targets -- -D warnings` and
+`cargo fmt --all --check`: clean. The shown family's rows are listed under RC1's Tests; each fix
+was seen failing with it taken out by hand. The mutation run and typos were not run on the
+branch. Pull request: #3186.
+
+### RC2
+
+`cargo test --locked -p flui-objects`: 10 unit, 41 harness, 19 and 2 doc tests passed.
+`cargo clippy --locked -p flui-objects --all-targets -- -D warnings` and `cargo fmt --all
+--check`: clean. The three rows of `family_sliver_pass_through` pass over the seven objects as
+`main` has them too. cargo-gamma was not available, so each line of the two rules and each
+changed call site was mutated by hand, one at a time, and the harness run. Caught: the
+childless geometry and the cross axis's childless claim by
+`harness_a_childless_sliver_proxy_has_zero_geometry`; the ignore-pointer and anchor layouts,
+the onstage offstage geometry and the hit tests of the ignore pointer, both opacities and the
+anchor by `harness_a_sliver_proxy_reports_its_child_geometry_and_passes_hits_to_it`; a layout
+rule that drops a correction and a hidden offstage that forwards its child's geometry by
+`harness_a_sliver_proxy_forwards_its_child_correction_unless_hidden`; the rest by existing rows
+of the semantics, sliver-wrapper and sliver-list families. Two mutants survive, each
+equivalent. The layout rule without its childless branch lays out child 0 of a childless node,
+and both sliver layout contexts answer a missing child with `SliverGeometry::ZERO` themselves
+(`DriverSliverLayoutContext::layout_child` and the direct storage of
+`RawSliverLayoutContext::layout_child` in `flui-rendering/src/protocol/sliver_protocol.rs`).
+The cross axis without `|| geometry.scroll_offset_correction.is_some()` puts its claim on a
+correcting geometry and positions its child at the zero offset it already has; no consumer
+reads a correcting geometry past its correction (the viewport returns it at once in
+`sliver/viewport/core.rs` and caches no correcting geometry, the cross-axis group returns it,
+the main-axis group and the padding answer a fresh correction), and the next pass lays the
+sliver out again, so no row can see the guard; the correction row holds that the correction
+reaches the viewport. Typos was not run.

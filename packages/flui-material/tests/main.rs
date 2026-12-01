@@ -110,6 +110,9 @@ mod material;
 #[path = "material_app.rs"]
 mod material_app;
 
+#[path = "named_by_semantics.rs"]
+mod named_by_semantics;
+
 #[path = "navigation_bar.rs"]
 mod navigation_bar;
 
@@ -304,6 +307,10 @@ fn action_component_contracts() {
             chip::a_right_to_left_chip_puts_its_delete_icon_on_the_left,
         ),
         (
+            "chip::a chip names its delete button from the localizations",
+            chip::a_chip_names_its_delete_button_from_the_localizations,
+        ),
+        (
             "list_tile::a selectable tile is an option whether or not selected",
             list_tile::a_selectable_tile_is_an_option_whether_or_not_selected,
         ),
@@ -426,6 +433,18 @@ fn selection_control_contracts() {
         (
             "checkbox::a bare toggle invents no label and the audit names it",
             checkbox::a_bare_toggle_invents_no_label_and_the_audit_names_it,
+        ),
+        (
+            "named_by_semantics::a label around a control names the controls own node",
+            named_by_semantics::a_label_around_a_control_names_the_controls_own_node,
+        ),
+        (
+            "named_by_semantics::a toggle keeps its identifier whatever names the node above it",
+            named_by_semantics::a_toggle_keeps_its_identifier_whatever_names_the_node_above_it,
+        ),
+        (
+            "named_by_semantics::a disabled toggle does not join a row that taps",
+            named_by_semantics::a_disabled_toggle_does_not_join_a_row_that_taps,
         ),
         (
             "radio::a mounted radio announces as a radio button",
@@ -574,6 +593,10 @@ fn overlay_contracts() {
         (
             "show_dialog::a shown dialog hides the page beneath from assistive technology",
             show_dialog::a_shown_dialog_hides_the_page_beneath_from_assistive_technology,
+        ),
+        (
+            "show_dialog::a dialog barrier is a dismiss button that closes it",
+            show_dialog::a_dialog_barrier_is_a_dismiss_button_that_closes_it,
         ),
         (
             "snack_bar::a snack bar completion cannot write another presentations signal",

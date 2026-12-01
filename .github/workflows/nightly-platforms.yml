@@ -4,8 +4,8 @@ name: Nightly platforms
 # night on GitHub's hosted runners against main (the repository is public, so
 # they are free). On a pull request ci.yml runs Linux alone, and stays that fast:
 # this workflow runs on a schedule, by hand, and on a pull request that edits
-# this file, the live scenario or the reader of an image's code ranges, never on
-# any other.
+# this file, the live scenario, the image session `flui run` drives it with, or the
+# reader of an image's code ranges, never on any other.
 #
 #   desktop — on windows-latest and macos-latest: flui-native's suite
 #             (Win32 on the run's own desktop, then the Win32 cases that
@@ -27,7 +27,9 @@ name: Nightly platforms
 #
 # The reload scenario, `an_edited_counter_keeps_its_count_across_two_images` in the same file,
 # runs on the Linux and macOS legs (Windows skips it): it presses Increment, saves two edits
-# of the counter's label and reads the new label with the count kept after each reload.
+# of the counter's label and reads the new label with the count kept after each reload, then
+# adds a field to the counter's state and reads the new label with the count at 0 after the
+# restart.
 #
 # The acceptance scenario, `an_agent_drives_the_acceptance_app_on_the_desktop` in the same
 # file, runs on the desktop legs: it builds tests/fixtures/acceptance_app/ as a project of
@@ -56,6 +58,7 @@ on:
       - ".github/workflows/nightly-platforms.yml"
       - "crates/flui-cli/tests/cli_live_agent.rs"
       - "packages/flui-hot-reload/src/image/code_range.rs"
+      - "crates/flui-cli/src/commands/run/image_session.rs"
 
 permissions:
   contents: read

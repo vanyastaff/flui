@@ -182,6 +182,8 @@ flui-platform = { path = "../flui-platform" }
 insta = { workspace = true }
 # `testing::ScriptedPipe` for the tests of what the served endpoints write.
 flui-protocol = { workspace = true, features = ["serde", "testing"] }
+# Writes a Mach-O image on any host, for the test of how its exports are named.
+object = { version = "0.40", default-features = false, features = ["read", "std", "write"] }
 
 # Consolidated integration-test binary (see `autotests = false` above).
 # All five suites drive the built `flui` binary in subprocesses via

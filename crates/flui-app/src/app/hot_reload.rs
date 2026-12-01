@@ -589,7 +589,11 @@ impl RuntimeReload {
                     }
                 },
             };
-            let reassembled = ui_runtime.perform_reassemble_entered(image);
+            // A presentation whose reassemble panicked leaves the others reassembled: the
+            // reassemble is recorded below as any other, the raise and the report (user code)
+            // run under the same hold, and the first panic of them all is raised last.
+            let mut first = FirstPanic::new();
+            let reassembled = ui_runtime.perform_reassemble_entered(image, &mut first);
             // With no presentation mounted no frame comes: its outcome is reported at once.
             let framed = reassembled.is_some();
             let adoptions = reassembled.unwrap_or_default();
@@ -603,11 +607,12 @@ impl RuntimeReload {
                 self.owed.set(Some(version));
             }
             if let Some(view) = adoptions.refused() {
-                Self::raise(reload, version, view);
+                first.contain(|| Self::raise(reload, version, view));
             }
             if !framed {
-                self.report_owed(ui_runtime);
+                first.contain(|| self.report_owed(ui_runtime));
             }
+            first.resume();
         } else {
             // An element an update or a mount found behind since and could not adopt raises as
             // one the reassemble refused does; the view types still behind are the next

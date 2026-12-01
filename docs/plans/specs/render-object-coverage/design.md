@@ -157,26 +157,45 @@ that exist.*
 
 `crates/flui-objects/src/sliver/carousel/render.rs` already has the form: a private
 `shown: Vec<Shown>` written in layout, which `paint`, `hit_test`, `visits_child_for_semantics`,
-`describe_approximate_paint_clip` and `describe_semantics_clip` read. The six overflow objects
-do not: each keeps `has_visual_overflow: bool`, resets it at the start of `perform_layout` and
-clips only in `paint`. The gap entry names the cure: "one owner, written when layout commits".
+`describe_approximate_paint_clip` and `describe_semantics_clip` read. The overflow objects
+keep `OverflowClip`, below; `RenderToolbarItems` still keeps a `clipped` flag that only `paint`
+reads, and its gap entry names the cure: one owner, written when layout commits.
 The lazy list, fixed-extent list and grid keep a third form: their readers ask
 `PinnedChildren::is_pinned_slot` (`crates/flui-objects/src/sliver/pinned.rs`) which slots to
 skip.
 
-- **Shape.** A `pub(crate)` module `crates/flui-objects/src/shown.rs` *(proposed)* with two
-  types. Each is written by `begin` and `commit` and by nothing else:
+- **Shape.** A `pub(crate)` module `crates/flui-objects/src/shown.rs` with two types. Each is
+  written by `begin` and `commit` and by nothing else (`OverflowClip` is built; the per-child
+  record is *(proposed)*):
 
   ```rust
-  /// Whether the box must clip to its size: `true` until a layout that returned `Ok` says no
-  /// child lies outside it.
+  /// Whether the box must clip to its size: `true` until a layout that returned `Ok`, from a
+  /// pass with no stand-in and with a size the walk accepts, says no child lies outside it.
   pub(crate) struct OverflowClip { /* clips: bool */ }
 
   impl OverflowClip {
       /// Starts a layout: the box clips until `commit` says otherwise.
       pub(crate) fn begin(&mut self);
-      /// Ends it. `Ok` stores the layout's answer and hands the size on; `Err` stores nothing.
-      pub(crate) fn commit(&mut self, laid_out: RenderResult<(Size, bool)>) -> RenderResult<Size>;
+      /// Ends it. `Ok((size, overflows))` stores `overflows` and hands `size` on when no
+      /// descendant's layout in the pass was degraded (`ctx.descendant_layout_degraded()`)
+      /// and `size` passes `Protocol::validate_layout_output`; otherwise, and on `Err`, the
+      /// box keeps clipping as `begin` left it.
+      pub(crate) fn commit(
+          &mut self,
+          ctx: &BoxLayoutContext<'_, A, PD>,
+          laid_out: RenderResult<(Size, bool)>,
+      ) -> RenderResult<Size>;
+      /// Ends it for a box that lays out children it does not show (an indexed stack):
+      /// `Some(overflows)` is read from the shown child, `None` is a pass whose shown child
+      /// read a stand-in. A hidden child's stand-in holds nothing back.
+      pub(crate) fn commit_shown(
+          &mut self,
+          ctx: &BoxLayoutContext<'_, A, PD>,
+          laid_out: RenderResult<(Size, Option<bool>)>,
+      ) -> RenderResult<Size>;
+      /// Whether a child of `child_size` at `offset` leaves a box of `size` on any side by
+      /// more than `PRECISION_ERROR_TOLERANCE`.
+      pub(crate) fn leaves(size: Size, offset: Offset, child_size: Size) -> bool;
       /// The box's rectangle when it must clip and `behavior` clips, else `None`.
       pub(crate) fn clip(&self, behavior: Clip, size: Size) -> Option<Rect>;
   }
@@ -230,7 +249,13 @@ skip.
      layout that returns `Err`, or that panics and is caught by the pipeline, leaves what
      `begin` wrote: the overflow box clips to the size it keeps, and the per-child record is
      empty. The failed pass has already moved children with `position_child`, so no earlier
-     answer is true of them. The picture stays the last one painted, since paint skips a node
+     answer is true of them. A pass in which a descendant's layout was degraded to a stand-in,
+     or whose size the walk refuses after `perform_layout` returns, commits no overflow answer
+     either: the clip stays until the box lays out again. An indexed stack counts only a
+     stand-in its displayed child read (`commit_shown`). A descendant that recovers below a
+     relayout boundary does not lay the box out again ([gaps.md](../../../gaps.md), "A layout
+     that recovers below a relayout boundary leaves the nodes above it degraded"). The picture stays
+     the last one painted, since paint skips a node
      that still needs layout (`crates/flui-rendering/src/pipeline/owner/paint.rs`), and no
      part is hit or published until a layout succeeds.
   2. *Readers delegate.* `paint` draws `parts()` in order, each under its clip, transform and
@@ -282,14 +307,14 @@ skip.
   to' action has somewhere to aim"), as it does under a `RenderClipRect`. An object of this
   spec reports its clip through this hook and gets that rule; none adds a rule of its own.
   Whether a child cut by an authored clip should stay published under a scrollable is a
-  question for that seam and every clip, not for six objects.
+  question for that seam and every clip, not for the overflow objects.
 
   `describe_semantics_clip` is overridden only by the viewports, with
   `SemanticsClip::ScrollCache`, and by the carousel, with `SemanticsClip::Bounds` for an
   item's mask. `Bounds` replaces the inherited semantics clip and clears the inherited cache
   (`descend`: `Bounds(replacement) => Some(replacement)`, `cache => None`), so an overflow
   object that returned it inside a scroll view would publish content the viewport's cache had
-  cut. None of the six does.
+  cut. No overflow object does.
 - **"Is this child painted."** No object answers it. The pipeline derives it from the record of
   the last paint (`last_child_paint_orders`), so an object cannot say "painted" for a child it
   left out, which is Flutter's #196649 across eleven render objects.
@@ -308,7 +333,7 @@ skip.
   crate's sources and fails for a type with an `OverflowClip` or `ShownChildren` field that
   the row's call list does not name. Its matcher is tested on literal text. The failed exits
   of contract 1, the hit order of contract 2 and contract 6 each have a named row (R2).
-- **What lands when.** W2's first task brings `OverflowClip`, the six overflow objects, the
+- **What lands when.** W2's first task brings `OverflowClip`, the seven overflow objects, the
   shared row and its guard. Its second brings `ShownChildren` with the slot, the clip, the
   announced slots and the sliver frame, and moves the four lazy slivers onto it in the same
   change; every later lazy sliver is born on it. `Shown::transform`, `Shown::opacity`,

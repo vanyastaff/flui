@@ -511,7 +511,12 @@ const BARRIER_COLOR: Color = Color::from_argb(0x8A00_0000);
 ///
 /// Pushes `builder`'s content as a [`PopupRoute`] with the Material dialog
 /// defaults (not a generic route's `0x80000000` barrier): `barrierDismissible:
-/// true`, `barrierColor: Colors.black54` (`0x8A000000`).
+/// true`, `barrierColor: Colors.black54` (`0x8A000000`), and the barrier named
+/// by the localized "Dismiss" (`WidgetsLocalizations::modal_barrier_dismiss_label`,
+/// the default of every dismissible popup), as Flutter's `DialogRoute` names
+/// it `MaterialLocalizations.modalBarrierDismissLabel`. Under the Android, iOS
+/// and macOS conventions that barrier is a button for assistive technology
+/// whose click closes the dialog with no value, as a tap on it does.
 ///
 /// **Takes the opening page's [`PageHandle`], not a `BuildContext`.** The
 /// Flutter takes `context` and resolves `Navigator.of(context)` inside. A FLUI
@@ -543,12 +548,13 @@ const BARRIER_COLOR: Color = Color::from_argb(0x8A00_0000);
 ///   it, which under a nested `Router` is that Router's area.
 /// - **No `barrierDismissible`/`barrierColor`/`barrierLabel` knobs.** These
 ///   are `showDialog` *parameters* in Flutter, not internal constants;
-///   `show_dialog` hardcodes them (see above), so a non-dismissible dialog,
-///   a custom barrier color, or a custom barrier label is unreachable
-///   through this function. Construct a [`PopupRoute`] directly (with
+///   `show_dialog` hardcodes them (see above), so a non-dismissible dialog
+///   or a custom barrier color is unreachable through this function.
+///   Construct a [`PopupRoute`] directly (with
 ///   `.barrier_dismissible(false)`/`.barrier_color(...)`, wrapping the same
-///   [`Dialog`]/[`AlertDialog`] content this function builds) when any of
-///   those need to vary.
+///   [`Dialog`]/[`AlertDialog`] content this function builds) when either
+///   needs to vary. A custom barrier label is reachable through no route:
+///   a public one waits for `show_dialog` to need it.
 /// - Flutter's `InheritedTheme` capture/replay (`CapturedThemes`) that
 ///   lets a dialog pushed onto a *different* navigator scope still see the
 ///   calling context's `Theme`. FLUI relies on the pushed route's page

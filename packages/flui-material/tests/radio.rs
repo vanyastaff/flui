@@ -5,7 +5,8 @@
 //! `is_selected` equality, painter `should_repaint`). Exercised with a concrete
 //! `T = &'static str`, proving the generic `Radio<T>` mounts and takes a tap for a
 //! non-trivial `T` (not just the primitive `u32` the unit tests use) — see the `Radio` docs for
-//! why no monomorphic fallback was needed. Each radio here is named by its `semantic_label`,
+//! why no monomorphic fallback was needed. Each radio here is named the way an application names
+//! one, by a `Semantics` label around it that its own node joins (ADR-0407), and found by it,
 //! since the end of a test audits the window and refuses an unnamed control.
 //!
 //! **Not covered here:** the M3 default token-table branch
@@ -19,6 +20,7 @@ use std::rc::Rc;
 
 use flui_material::{Radio, Theme, ThemeData};
 use flui_protocol::wire::Role;
+use flui_sdk::widgets::Semantics;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
 /// The window a radio fills: its full tap target, the minimum interactive dimension.
@@ -29,7 +31,10 @@ fn radio_window() -> TestWindow {
 /// Every `Radio` needs a [`Theme`] ancestor (`Theme::of` panics without
 /// one) — mirrors `tests/checkbox.rs`'s own `themed` helper — and a name.
 fn themed(radio: Radio<&'static str>) -> Theme {
-    Theme::new(ThemeData::light(), radio.semantic_label("Season"))
+    Theme::new(
+        ThemeData::light(),
+        Semantics::new().label("Season").child(radio),
+    )
 }
 
 /// Issue #1117: `Radio::new(value, group_value)` makes a radio a mutually-exclusive group
@@ -62,7 +67,7 @@ pub fn tap_on_an_unselected_radio_fires_on_changed_with_its_own_value() {
         radio_window(),
     );
 
-    t.tap(&find::role(Role::RadioButton));
+    t.tap(&find::text("Season"));
 
     assert_eq!(
         *observed.borrow(),

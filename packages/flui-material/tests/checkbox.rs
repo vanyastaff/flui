@@ -11,6 +11,9 @@
 //! `(None, tristate: false)` pair is unrepresentable at the type level
 //! (`CheckboxMode`); the a11y case below proves indeterminate still exports
 //! a mixed checked state.
+//!
+//! Each toggle here is named the way an application names one, by a `Semantics` label around
+//! it that its own node joins (ADR-0407), and found by that name.
 
 use crate::common;
 
@@ -19,6 +22,7 @@ use std::rc::Rc;
 
 use flui_material::{Checkbox, Theme, ThemeData};
 use flui_protocol::wire::{ActionName, Checked, Role};
+use flui_sdk::widgets::Semantics;
 use flui_testing::scenario::tree::nodes_below_window;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
@@ -32,9 +36,12 @@ fn checkbox_window() -> TestWindow {
 /// Every `Checkbox` needs a [`Theme`] ancestor (`Theme::of` panics without
 /// one) — this wraps the M3 light baseline around `checkbox`, matching how
 /// every other themed-widget integration test in this crate mounts its
-/// subject (see e.g. `tests/card.rs`).
-fn themed(checkbox: Checkbox) -> Theme {
-    Theme::new(ThemeData::light(), checkbox)
+/// subject (see e.g. `tests/card.rs`), and names it with a `Semantics` label.
+fn themed(label: &str, checkbox: Checkbox) -> Theme {
+    Theme::new(
+        ThemeData::light(),
+        Semantics::new().label(label).child(checkbox),
+    )
 }
 
 /// The tristate cycle is false -> true -> null -> false. Each tap replaces the root with the
@@ -47,14 +54,13 @@ pub fn tristate_cycle_survives_a_rebuild_between_each_tap() {
     let build = |value: Option<bool>| {
         let sink = Rc::clone(&observed);
         themed(
-            Checkbox::tristate(value)
-                .semantic_label("Agree")
-                .on_changed(move |_ctx, next| {
-                    *sink.borrow_mut() = next;
-                }),
+            "Agree",
+            Checkbox::tristate(value).on_changed(move |_ctx, next| {
+                *sink.borrow_mut() = next;
+            }),
         )
     };
-    let checkbox = find::role(Role::CheckBox);
+    let checkbox = find::text("Agree");
 
     let mut t = Tester::mount_in(build(Some(false)), checkbox_window());
     t.tap(&checkbox);
@@ -73,18 +79,17 @@ pub fn tristate_cycle_survives_a_rebuild_between_each_tap() {
 }
 
 /// Issue #1102 AC: valid tristate `None` paints the dash AND exports mixed — never the old
-/// release hole of dash + unchecked.
+/// release hole of dash + unchecked. The node the label names is the checkbox's own.
 pub fn indeterminate_tristate_exports_mixed_semantics() {
     let mut t = Tester::mount_in(
         themed(
-            Checkbox::tristate(None)
-                .semantic_label("indeterminate")
-                .on_changed(|_ctx, _| {}),
+            "indeterminate",
+            Checkbox::tristate(None).on_changed(|_ctx, _| {}),
         ),
         checkbox_window(),
     );
-    let node = t.read(&find::role(Role::CheckBox));
-    assert_eq!(node.name.as_deref(), Some("indeterminate"), "{node:?}");
+    let node = t.read(&find::text("indeterminate"));
+    assert_eq!(node.role, Role::CheckBox, "{node:?}");
     assert_eq!(node.checked, Some(Checked::Mixed), "{node:?}");
     t.finish();
 }
@@ -94,8 +99,10 @@ pub fn indeterminate_tristate_exports_mixed_semantics() {
 /// and the click it acts on, which reaches the handler. `Switch`, `Radio` and the chips
 /// describe themselves on their well as `Checkbox` does, so they are rows here too.
 ///
-/// Every row names its control by its own label (a chip by its text), since the end's audit
-/// refuses a control without a name; that a bare toggle invents no label of its own is read by
+/// Every toggle row names its control by a `Semantics` label around it, as an application does,
+/// and a chip by its text, since the end's audit refuses a control without a name: the label's
+/// annotation and the toggle are that one node, and the click finds it by that name. That a
+/// bare toggle invents no label of its own is read by
 /// [`a_bare_toggle_invents_no_label_and_the_audit_names_it`]. A disabled toggle's lack of a
 /// click is not on the wire: a toggle lists its `toggle` action from its checked state whatever
 /// its click, as UI Automation's Toggle pattern does, so a disabled toggle's row reads
@@ -140,9 +147,9 @@ pub fn toggles_and_chips_are_one_node_with_their_state() {
             click: ActionName::Toggle,
             clicks: 1,
             view: |calls| {
-                Checkbox::new(false)
-                    .semantic_label("Remember")
-                    .on_changed(move |_ctx, _value| count(&calls))
+                Semantics::new()
+                    .label("Remember")
+                    .child(Checkbox::new(false).on_changed(move |_ctx, _value| count(&calls)))
                     .boxed()
             },
         },
@@ -156,9 +163,9 @@ pub fn toggles_and_chips_are_one_node_with_their_state() {
             click: ActionName::Toggle,
             clicks: 1,
             view: |calls| {
-                Checkbox::new(true)
-                    .on_changed(move |_ctx, _value| count(&calls))
-                    .semantic_label("Agree")
+                Semantics::new()
+                    .label("Agree")
+                    .child(Checkbox::new(true).on_changed(move |_ctx, _value| count(&calls)))
                     .boxed()
             },
         },
@@ -171,7 +178,12 @@ pub fn toggles_and_chips_are_one_node_with_their_state() {
             label: "Agree",
             click: ActionName::Toggle,
             clicks: 1,
-            view: |_calls| Checkbox::new(true).semantic_label("Agree").boxed(),
+            view: |_calls| {
+                Semantics::new()
+                    .label("Agree")
+                    .child(Checkbox::new(true))
+                    .boxed()
+            },
         },
         Row {
             name: "switch on",
@@ -183,9 +195,9 @@ pub fn toggles_and_chips_are_one_node_with_their_state() {
             click: ActionName::Toggle,
             clicks: 1,
             view: |calls| {
-                Switch::new(true)
-                    .semantic_label("Wi-Fi")
-                    .on_changed(move |_ctx, _value| count(&calls))
+                Semantics::new()
+                    .label("Wi-Fi")
+                    .child(Switch::new(true).on_changed(move |_ctx, _value| count(&calls)))
                     .boxed()
             },
         },
@@ -198,7 +210,12 @@ pub fn toggles_and_chips_are_one_node_with_their_state() {
             label: "Wi-Fi",
             click: ActionName::Toggle,
             clicks: 1,
-            view: |_calls| Switch::new(false).semantic_label("Wi-Fi").boxed(),
+            view: |_calls| {
+                Semantics::new()
+                    .label("Wi-Fi")
+                    .child(Switch::new(false))
+                    .boxed()
+            },
         },
         Row {
             name: "radio selected",
@@ -212,9 +229,9 @@ pub fn toggles_and_chips_are_one_node_with_their_state() {
             // (`onChanged`, not invoked when already selected and not `toggleable`).
             clicks: 0,
             view: |calls| {
-                Radio::new("a", Some("a"))
-                    .semantic_label("Option A")
-                    .on_changed(move |_ctx, _value| count(&calls))
+                Semantics::new()
+                    .label("Option A")
+                    .child(Radio::new("a", Some("a")).on_changed(move |_ctx, _value| count(&calls)))
                     .boxed()
             },
         },
@@ -228,8 +245,9 @@ pub fn toggles_and_chips_are_one_node_with_their_state() {
             click: ActionName::Select,
             clicks: 1,
             view: |_calls| {
-                Radio::new("a", Some("b"))
-                    .semantic_label("Option A")
+                Semantics::new()
+                    .label("Option A")
+                    .child(Radio::new("a", Some("b")))
                     .boxed()
             },
         },
@@ -336,7 +354,7 @@ pub fn toggles_and_chips_are_one_node_with_their_state() {
         }
         if row.enabled {
             let clicked = t.connection_mut().call::<SemanticsAct>(ActParams::new(
-                find::role(row.role).locator().clone(),
+                find::text(row.label).locator().clone(),
                 row.click,
             ));
             if let Err(error) = clicked {

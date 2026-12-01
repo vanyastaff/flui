@@ -62,16 +62,10 @@ fn an_icon_of_the_family_shapes_to_a_glyph_of_the_embedded_face() {
 #[test]
 fn a_widget_draws_the_glyph_the_face_names_for_its_icon() {
     let back_button = || -> BoxedView { BackButton::new().on_pressed(|_ctx| {}).boxed() };
-    let chip = || -> BoxedView {
-        Chip::new(Text::new("Tag"))
-            .on_deleted(|_ctx| {})
-            .delete_button_label("Delete")
-            .boxed()
-    };
+    let chip = || -> BoxedView { Chip::new(Text::new("Tag")).on_deleted(|_ctx| {}).boxed() };
     let filter_chip = || -> BoxedView {
         FilterChip::new(Text::new("Tag"))
             .on_deleted(|_ctx| {})
-            .delete_button_label("Delete")
             .boxed()
     };
     // The label's own glyphs come from the text face; an icon is the one

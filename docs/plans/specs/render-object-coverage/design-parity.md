@@ -112,25 +112,24 @@ own it.
 
 ## W2. The shown answer, starting with the overflow clip
 
-`layout/stack.rs` (two objects), `wrap.rs`, `fitted_box.rs`, `animated_size.rs` and
-`constraints_transform_box.rs` each keep `has_visual_overflow: bool`, reset it at the start of
-`perform_layout`, and clip in `paint` when it is set and the clip behaviour is not `Clip::None`.
-None overrides `describe_approximate_paint_clip`, so semantics and input regions are not cut.
-Each also has a public `has_visual_overflow()` accessor, which `flui-testing` reads
-(`crates/flui-testing/src/widgets.rs`, `has_visual_overflow`) and two documents of
-`flui-rendering` name.
+Before the first task, `layout/stack.rs` (two objects), `wrap.rs`, `fitted_box.rs`,
+`animated_size.rs` and `constraints_transform_box.rs` each kept `has_visual_overflow: bool`,
+reset it at the start of `perform_layout`, and clipped in `paint` only, so semantics and input
+regions were not cut; `animated_inset.rs` kept a private flag of its own that a failed pass
+left stale. `RenderToolbarItems` still clips its paint from such a flag (its gap entry).
 
 - **Shape, first task.** The `shown` module of [design.md](design.md), "The shown answer", is
-  built here with `OverflowClip`. The six objects each hold one. Their `lay_out` returns the
-  size with "a child overflows" as a value, and `perform_layout` is `begin`, `lay_out`,
-  `commit`; `paint` clips only when `clip(behavior, size)` is `Some`, and
-  `describe_approximate_paint_clip` returns the same value for every child. The bool field
-  and its reset are deleted from the six in the same change.
+  built here with `OverflowClip`. The seven objects each hold one. Their `lay_out` returns the
+  size with "a child overflows" as a value (`OverflowClip::leaves` for a child placed by
+  offset), and `perform_layout` is `begin`, `lay_out`, `commit(ctx, ..)`; `paint` clips only
+  when `clip(behavior, size)` is `Some`, and `describe_approximate_paint_clip` returns the same
+  value for every child. The bool fields and their resets are gone.
 - **The public accessor stays.** `has_visual_overflow()` on each object returns the record's
-  bool. Its meaning is unchanged where a layout succeeds; after a layout that fails it
-  reports `true`, the state `begin` wrote, where today it reports whatever the failed pass
-  reached. `flui-testing` and the documents that name the accessor stay true and are not
-  edited.
+  bool, and `RenderAnimatedInset` gains one. Its meaning is unchanged where a layout succeeds;
+  after a layout that fails, that a descendant degraded or whose size the walk refused, it
+  reports `true`, the state `begin` wrote. `flui-testing` reads it
+  (`crates/flui-testing/src/widgets.rs`); `flui-rendering`'s `docs/TESTING.md` shows how a test
+  reads it.
 - **Shape, second task.** `ShownChildren` lands with every lazy sliver `main` has:
   `RenderSliverCarousel` moves from its private `Shown` table, and `RenderSliverList`,
   `RenderSliverFixedExtentList` and `RenderSliverGrid` stop asking
@@ -139,14 +138,14 @@ Each also has a public `has_visual_overflow()` accessor, which `flui-testing` re
   No behaviour changes (their rows and ADR-0265's tests are the check). The carousel's
   `describe_semantics_clip` keeps returning `SemanticsClip::Bounds` for an item's mask.
 - **What an overflow clip does to semantics** is what any authored clip does
-  ([design.md](design.md), "Which clip hook"): the six objects report through the paint-clip
+  ([design.md](design.md), "Which clip hook"): the overflow objects report through the paint-clip
   hook, as `RenderClip` does, and add no semantics-clip override. R2 holds that by comparison,
   not by a rule of its own: an object with an overflow clip publishes what the same children
   under a `RenderClipRect` of the box publish, alone and under a scrollable.
 - **Hit testing** is unchanged and now stated: an overflowing child is hit only inside its
   parent's box, clipped or not (R2, #19445).
 - **Breaks.** None in public API: the fields are private, the accessors stay and
-  `PinnedChildren` is private to the `sliver` module. One visible change of behaviour: after a failed layout
+  `PinnedChildren` is private to the `sliver` module. One visible change of behaviour: after a failed, degraded or refused layout
   `has_visual_overflow()` is `true` and a lazy sliver's children are neither hit nor
   published until a layout succeeds.
 - **Alternatives** are those of the seam ([design.md](design.md)).
@@ -156,16 +155,21 @@ Each also has a public `has_visual_overflow()` accessor, which `flui-testing` re
 
 ## W3. The sliver pass-through base and the maximum paint rectangle
 
-Six slivers pass layout through to one child by hand (`sliver_semantics.rs`,
+Seven slivers pass layout through to one child by hand (`sliver_semantics.rs`,
 `sliver_ignore_pointer.rs`, `sliver_opacity.rs`, `sliver_offstage.rs`,
-`sliver_animated_opacity.rs`, `sliver_constrained_cross_axis.rs`): `Arity = Single`,
-`ParentData = SliverPhysicalParentData`, `SliverGeometry::ZERO` without a child, otherwise the
-child's geometry, and a hit test at the child's layout offset. Five lay the child out under
-their own constraints; `sliver_constrained_cross_axis.rs` rewrites `cross_axis_extent` for the
-child and sets `geometry.cross_axis_extent`. W4, W5 and W11 add five more.
+`sliver_animated_opacity.rs`, `sliver_constrained_cross_axis.rs` and, in `proxy/`, the sliver
+half of `subtree_anchor.rs`): `Arity = Single`, `ParentData = SliverPhysicalParentData`,
+`SliverGeometry::ZERO` without a child, otherwise the child's geometry. Six lay the child out
+under their own constraints; `sliver_constrained_cross_axis.rs` rewrites `cross_axis_extent`
+for the child and sets `geometry.cross_axis_extent`. Six hit-test the child at its layout
+offset. `sliver_offstage.rs` forwards the position it was given instead (the walk's override
+path): the layout-offset walk derives the child's position from the child's paint offset and,
+in a reversed axis, from both paint extents, which can differ from the forwarded position by a
+rounding, so moving it would change where its child is hit. W4, W5 and W11 add five more.
 
-- **Shape.** A private module `sliver/pass_through.rs` *(proposed)* with the two rules as
-  functions the proxies call from their own `perform_layout` and `hit_test`. The layout
+- **Shape.** A module `sliver/pass_through.rs` *(proposed)*, crate-visible so the anchor in
+  `proxy/` reaches it, with the two rules as functions the proxies call from their own
+  `perform_layout` and `hit_test`; the offstage sliver calls the layout rule only. The layout
   function takes the constraints to give the child as a parameter, so the cross-axis proxy
   passes its narrowed ones and adjusts the returned geometry itself.
 - **`MaxPaintRect`** *(proposed, `pub(crate)`, `sliver/max_paint_rect.rs`)*: the rectangle W4
@@ -182,14 +186,14 @@ child and sets `geometry.cross_axis_extent`. W4, W5 and W11 add five more.
     the constraints' cross-axis extent otherwise;
   - for the axis directions left and up (after the growth direction is applied) the rectangle
     is flipped about the paint extent.
-- **Migration.** The six existing proxies move to the functions in the same change, with no
+- **Migration.** The seven existing proxies move to the functions in the same change, with no
   behaviour change (their harness rows are the check).
 - **Alternative: a generic `RenderSliverProxy<B>` with a behaviour trait,** as `RenderClip<S>`
-  is generic over its shape. The six objects differ in which hooks they override (paint
-  effects, semantics, hit testing, cross-axis constraints), so the behaviour trait would
+  is generic over its shape. The seven objects differ in which hooks they override (paint
+  effects, semantics, hit testing, cross-axis constraints, identity), so the behaviour trait would
   re-declare most of `RenderSliver` with defaults, and every public name would become an alias
   the export guard must special-case. Rejected: two shared rules do not pay for a second trait.
-- **Alternative: leave them hand-written.** Eleven copies of the childless rule. Rejected.
+- **Alternative: leave them hand-written.** Twelve copies of the childless rule. Rejected.
 
 ## W4. Sliver clips
 
@@ -257,10 +261,9 @@ child and sets `geometry.cross_axis_extent`. W4, W5 and W11 add five more.
 
 - **`BlockSemantics`** *(proposed, `crates/flui-widgets/src/semantics/`)* builds a `Semantics`
   with `block_previous_siblings`. No render object: ADR-0226 made the barrier a property of the
-  configuration, and `RenderSemanticsAnnotations` carries it. The sentences "no
-  `BlockSemantics`" in `crates/flui-widgets/src/navigator/page_route.rs`,
-  `crates/flui-widgets/tests/modal_route.rs` and `packages/flui-material/src/drawer.rs` are
-  corrected in the same change. Removing the barrier republishes the earlier siblings; R9's
+  configuration, and `RenderSemanticsAnnotations` carries it. The sentence that defers
+  `BlockSemantics` in `packages/flui-material/src/drawer.rs` is corrected in the same change;
+  ADR-0020's "Not carried" line lists what the modal route carries and stays. Removing the barrier republishes the earlier siblings; R9's
   restore test holds that no announcement is made for nodes that were live before.
 - **`SliverVisibility`** *(proposed, `scroll/sliver_visibility.rs`)* composes `SliverOffstage`,
   `SliverOpacity` (whose render object has `always_include_semantics`), `SliverIgnorePointer`

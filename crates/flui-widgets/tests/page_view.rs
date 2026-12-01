@@ -624,6 +624,9 @@ fn the_page_label_comes_from_the_widgets_localizations() {
         fn back_button_label(&self) -> &'static str {
             DefaultWidgetsLocalizations.back_button_label()
         }
+        fn delete_button_tooltip(&self) -> &'static str {
+            DefaultWidgetsLocalizations.delete_button_tooltip()
+        }
         fn radio_button_unselected_label(&self) -> &'static str {
             DefaultWidgetsLocalizations.radio_button_unselected_label()
         }
@@ -662,6 +665,12 @@ fn the_page_label_comes_from_the_widgets_localizations() {
         }
         fn close_window_label(&self) -> &'static str {
             DefaultWidgetsLocalizations.close_window_label()
+        }
+        fn modal_barrier_dismiss_label(&self) -> &'static str {
+            DefaultWidgetsLocalizations.modal_barrier_dismiss_label()
+        }
+        fn menu_dismiss_label(&self) -> &'static str {
+            DefaultWidgetsLocalizations.menu_dismiss_label()
         }
     }
     #[derive(Debug)]
