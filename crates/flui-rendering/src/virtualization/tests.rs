@@ -240,20 +240,22 @@ fn a_splice_of_an_unbounded_list_keeps_it_endless() {
     assert_eq!(v.anchor_item(), (2, 0.0));
 
     // An anchor pushed off the far end is clamped to the last item with no
-    // correction, and the measurements pushed off leave the tally. The items
-    // that fall off are large, so a correction measured against the new end
-    // of the list would show at offsets this far out.
+    // correction, and the measurements pushed off leave the tally and its
+    // total. The items that fall off are large, so a correction measured
+    // against the new end of the list would show at offsets this far out.
     let mut v = Virtualizer::new(usize::MAX, 1.0);
     let anchor = (usize::MAX - 2, 0.0);
+    let _ = v.set_measured(0, 2.0, anchor);
     for i in usize::MAX - 5..usize::MAX - 2 {
         let _ = v.set_measured(i, 1e9, anchor);
     }
     let _ = v.set_measured(usize::MAX - 1, 7.0, anchor);
-    assert_eq!(v.measured_count(), 4);
+    assert_eq!(v.measured_count(), 5);
     assert_eq!(v.splice(0, 0, 5), None);
     assert_eq!(v.anchor_item(), (usize::MAX - 1, 0.0));
-    assert_eq!(v.measured_count(), 0);
-    assert_eq!(v.measured_mean(), None);
+    assert_eq!(v.extent_of(5), Some(measured(2.0)));
+    assert_eq!(v.measured_count(), 1);
+    assert_eq!(v.measured_mean(), Some(2.0));
     assert_eq!(
         v.extent_of(usize::MAX - 1),
         Some(ItemExtent::Unmeasured { hint: 1.0 })
