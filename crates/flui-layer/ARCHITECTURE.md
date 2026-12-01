@@ -289,14 +289,16 @@ owner held alone; `SceneOwner::restock` takes them back up to `SPARE_CONTENTS` c
 `SPARE_CHUNKS` chunks, each emptied one bounded in the room it keeps: a chunk only while its
 command list's room is at most `KEPT_CHUNK_ROOM`, a content's stream while its vectors' room is at
 most `KEPT_STREAM_ROOM` and its layer vector and layer indexes while theirs is at most
-`KEPT_LAYER_ROOM`. A write that copies a shared table node
-copies it into an emptied one, an apply's version takes an emptied record, `with_effects`
-writes into an emptied content (of the newest `SPARES_READ`, one with room for its layers,
-one without a stream of its own first), `SceneWriter::content_builder` starts a repainted
-boundary's content over an emptied one (of the newest `SPARES_READ`, one that kept a stream of
-its own first), and `SceneWriter::chunk` writes a repainted run
-into an emptied chunk and hands back its emptied command list for the next recording, so a
-steady layer update and a steady repaint reuse the same buffers each frame. A
+`KEPT_LAYER_ROOM`. The owner holds its emptied contents in two lists, those that kept a stream of
+their own and those that kept only layer room, so each taker finds its kind whatever order a frame
+released them in. A write that copies a shared table node copies it into an emptied one, an
+apply's version takes an emptied record, `with_effects` writes into an emptied content that kept
+only layer room (of the newest `LAYER_SPARES_READ`, one with room for its layers, else the
+newest; one that kept a stream only when none is held), `SceneWriter::content_builder` starts a
+repainted boundary's content over one that kept a stream (else one that kept only layer room),
+and `SceneWriter::chunk` writes a repainted run into an emptied chunk and hands back its emptied
+command list for the next recording, so a steady layer update and a steady repaint reuse the same
+buffers each frame, in one frame or apart. A
 painter that gives up contents it recorded for a patch never applied hands them to
 `SceneWriter::discard`; the owner drops them when `writer` opens the next patch or `renew` returns
 them, both outside the painter's borrows.

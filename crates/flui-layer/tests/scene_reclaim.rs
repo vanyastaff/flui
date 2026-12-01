@@ -515,11 +515,15 @@ fn a_content_built_into_a_spare_holds_only_what_was_built() {
     }
     let stocked = scene.owner.spares_len();
     let other = chunk(101, version);
-    let built = {
+    let layer = translate(7.0);
+    let expected = format!("{:?}", Some(layer.as_layer()));
+    let (effect, built) = {
         let mut writer = scene.owner.writer();
         let mut builder = writer.content_builder();
+        let effect = builder.push_effect(layer, RenderId::new(101), 0);
         builder.chunk(Arc::clone(&other));
-        builder.finish_shared()
+        builder.pop_effect();
+        (effect, builder.finish_shared())
     };
     assert!(
         scene.owner.spares_len() < stocked,
@@ -528,16 +532,101 @@ fn a_content_built_into_a_spare_holds_only_what_was_built() {
     assert!(
         matches!(
             built.entries(),
-            [flui_layer::Entry::Chunk { chunk, .. }] if Arc::ptr_eq(chunk, &other)
+            [
+                flui_layer::Entry::Effect { .. },
+                flui_layer::Entry::Chunk { chunk, .. },
+            ] if Arc::ptr_eq(chunk, &other)
         ),
-        "the content holds the one run built into it: {:?}",
+        "the content holds the effect and the run built into it: {:?}",
         built.entries()
     );
-    assert_eq!(built.effect_layers().len(), 0, "no effect is left");
+    assert_eq!(
+        format!("{:?}", built.effect_layer(effect)),
+        expected,
+        "the effect holds the layer built into it"
+    );
+    assert_eq!(built.effect_layers().len(), 1, "one effect, one layer");
     assert_eq!(built.slots().count(), 0, "no slot is left");
     assert_eq!(
         built.commands(),
         u64::try_from(other.commands().len()).expect("a small list"),
         "only the run's commands"
     );
+}
+
+/// An emptied content keeps its layer room only up to a bound: the content a
+/// composited-layer update replaced comes back holding its room when it held
+/// a few layers, and without it when it held hundreds, so the owner never
+/// pins a heavy boundary's layers.
+#[test]
+fn a_heavy_content_lets_its_layer_room_go() {
+    for (effects, kept) in [(1_usize, true), (300, false)] {
+        let mut owner = SceneOwner::new();
+        let node = {
+            let mut writer = owner.writer();
+            let root = writer.current().root();
+            let version = writer.next_content_version().expect("a version");
+            let node = writer.mint_node();
+            let mut content = BoundaryContent::builder();
+            for ordinal in 0..effects {
+                content.push_effect(
+                    translate(0.0),
+                    RenderId::new(1),
+                    u32::try_from(ordinal).expect("a few effects"),
+                );
+                content.pop_effect();
+            }
+            content.chunk(chunk(1, version));
+            writer.push(SceneOp::Publish {
+                node,
+                content: Arc::new(content.finish()),
+            });
+            let mut holder = BoundaryContent::builder();
+            holder.slot(node);
+            writer.push(SceneOp::Publish {
+                node: root,
+                content: Arc::new(holder.finish()),
+            });
+            node
+        };
+        drop(owner.apply(SURFACE).expect("the first frame applies"));
+        let content = Arc::clone(
+            owner
+                .current()
+                .node(node)
+                .expect("a live boundary")
+                .content(),
+        );
+        let first = content
+            .effect_layers()
+            .next()
+            .map(|(entry, _)| entry)
+            .expect("an effect");
+        {
+            let mut writer = owner.writer();
+            let moved = writer
+                .with_effects(&content, [(first, translate(1.0))])
+                .expect("the boundary's effect");
+            writer.push(SceneOp::Publish {
+                node,
+                content: moved,
+            });
+        }
+        drop(content);
+        let applied = owner.apply(SURFACE).expect("the update applies");
+        owner.restock(applied.released.reclaim());
+        show(&mut owner);
+        let room = owner.spare_layer_room();
+        if kept {
+            assert!(
+                room >= effects,
+                "{effects} layers: the replaced content keeps its room, {room}"
+            );
+        } else {
+            assert!(
+                room < effects,
+                "{effects} layers: the replaced content lets its room go, {room}"
+            );
+        }
+    }
 }

@@ -472,7 +472,8 @@ those contents (each with its `Arc<DisplayList>`) the owner held alone; `SceneOw
 them back, the next apply copies a shared table node into an emptied one, and a composited-layer
 update (`SceneWriter::with_effects`) writes into an emptied content, so a frame that moves a layer
 allocates nothing in the scene once the owner holds as many emptied contents as the frame
-releases, each within the caps below. A repaint builds each boundary's content into an emptied one
+releases and each content stays within the room an emptied one keeps. A repaint builds each
+boundary's content into an emptied one
 (`SceneWriter::content_builder`, finished by `ContentBuilder::finish_shared`), its
 layer vector and `Arc` reused, and its stream's `Arc` and vectors too while the emptied content
 kept a stream of its own (each emptied content keeps bounded room; `flui-layer`'s
