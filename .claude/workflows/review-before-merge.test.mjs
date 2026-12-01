@@ -548,6 +548,30 @@ for (const preflight of ["/w/it's.md", '/w/a\nb.md', 7]) {
   assert.match(result.markdown, /passes `since: "b{40}"` and `lenses: \["tests","rules"\]`/)
 }
 {
+  // A confirmed mutant, the only finding, is answered with a test: the tests lens reads that fix.
+  const confirmedEntry = { sources: [1], title: 't', severity: 'important', class: 'c', file: 'x.rs', line: 1, scenario: 's', verified: 'v', lenses: [] }
+  const { result } = await run({ mutants: 'D:/m' }, (p, o) => {
+    if (o.label === 'scope') return scope()
+    if (o.label === 'read:mutants') return gamma()
+    if (o.label.startsWith('read:')) return { findings: [], tried: ['t'] }
+    return { confirmed: [confirmedEntry], rejected: [], not_kept: [] }
+  })
+  assert.deepEqual(result.lens_counts.find((r) => r.lens === 'mutants'), { lens: 'mutants', reported: 1, confirmed: 1 })
+  assert.deepEqual(result.lenses_with_findings, ['tests'])
+}
+{
+  // Without a judge every finding stands, so each lens that reported one reads the fix.
+  const { result } = await run({ mutants: 'D:/m' }, (p, o) => {
+    if (o.label === 'scope') return scope()
+    if (o.label === 'read:mutants') return gamma()
+    if (o.label === 'read:seams') return { findings: [finding('s')], tried: [] }
+    if (o.label.startsWith('read:')) return { findings: [], tried: ['t'] }
+    return null
+  })
+  assert.equal(result.judge, null)
+  assert.deepEqual(result.lenses_with_findings, ['tests', 'seams'])
+}
+{
   const { result } = await run({}, (p, o) => {
     if (o.label === 'scope') return scope()
     if (o.label.startsWith('read:')) return { findings: [], tried: ['t'] }

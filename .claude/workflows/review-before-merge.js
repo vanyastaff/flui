@@ -19,7 +19,8 @@ export const meta = {
 //   since     the head an earlier read covered; this read starts from the fix after it
 //   unread    lenses the earlier read could not run; they read the whole change, not the fix
 //   lenses    with since: the lenses that read the fix, as the earlier read's result names them in
-//             `lenses_with_findings` (those with a confirmed finding); "unread" lenses join them.
+//             `lenses_with_findings` (those with a finding the judge confirmed or left unaccounted
+//             for, and tests after a confirmed mutant); "unread" lenses join them.
 //             Left out, or without a since that places, every lens reads
 //   mode      "design" reads an ADR or a spec's design with the design lenses, before its code;
 //             anything else (the default) reads a change
@@ -593,7 +594,7 @@ if (!reading.length) {
     confirmed: [],
     rejected: [],
     lenses_with_findings: [],
-    markdown: `${header} No lens reads this fix: the earlier read confirmed no finding and left no lens unread.${footer()}`,
+    markdown: `${header} No lens reads this fix: "lenses" names none and "unread" names none.${footer()}`,
   }
 }
 if (spared.length) notes.push(`Not read again, being neither in "lenses" nor "unread": ${spared.map((l) => l.key).join(', ')}.`)
@@ -839,6 +840,8 @@ if (!judge) {
     confirmed: [],
     rejected: [],
     lens_counts: tally(null),
+    // Unjudged, every finding stands: each lens that reported one reads the fix.
+    lenses_with_findings: lenses.map((l) => l.key).filter((key) => reported.some((f) => f.lens === key) || (key === 'tests' && mutantFindings.length > 0)),
     output_tokens: spent,
     markdown: `${header} ${lensLine}\n\nNo judge could be started, so the readers' findings below are unverified: the author answers each one.\n\n${reported.map(readerFindingLine).join('\n')}${triedBlock}\n\n${tallyLine(tally(null))}${footer()}`,
   }
@@ -875,9 +878,11 @@ if (notKept.length) {
 // keeps its lens in, since nobody has ruled it out. The mutation run is not a lens: the preflight
 // over the fix runs it again.
 const counts = tally(confirmed)
-const withFindings = reading
+// A confirmed mutant is answered with a test, so the tests lens reads that fix.
+const mutantKept = counts.some((r) => r.lens === 'mutants' && r.confirmed > 0) || unaccounted.some((f) => f.lens === 'mutants')
+const withFindings = lenses
   .map((l) => l.key)
-  .filter((key) => counts.some((r) => r.lens === key && r.confirmed > 0) || unaccounted.some((f) => f.lens === key))
+  .filter((key) => counts.some((r) => r.lens === key && r.confirmed > 0) || unaccounted.some((f) => f.lens === key) || (key === 'tests' && mutantKept))
 const fixLine = withFindings.length
   ? ` The read of a fix passes \`since: "${scope.head}"\` and \`lenses: ${JSON.stringify(withFindings)}\`.`
   : ''

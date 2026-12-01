@@ -139,8 +139,9 @@ conversation:
 - **A replacement finishes in its own change.** A PR that brings a form to replace another (a
   primitive, an API, a rule, an ADR decision) moves every user of the old form and deletes it, or
   marks it `#[deprecated(note = "use …")]` and adds a `docs/gaps.md` entry for what is left.
-  Every user includes the documents: `rg` the old name and the old rule across `crates/`,
-  `packages/`, `docs/`, each `ARCHITECTURE.md` and this file, and correct them in the same PR.
+  Every user includes the documents: the preflight lists each removed or renamed name still
+  named across the repository, and the old rule is searched by its wording across `crates/`,
+  `packages/`, `docs/`, each `ARCHITECTURE.md` and this file; correct them in the same PR.
 - **A document states the current rule.** When a rule changes, the ADR, `ARCHITECTURE.md` or spec
   that states it is rewritten, not appended to: no "Amended" line over an unchanged body, no dated
   session entries, no progress diary. History is git's. A spec's `tasks.md` is a status table
@@ -338,9 +339,9 @@ under each line ([testing](docs/testing.md#a-changes-own-lines)).
     worktree of its own at the commit under review. A mutant that survives, or that no test
     reaches, is a line no test pins: add the test through the public API, or show from the code
     that the mutation changes nothing or the line is built only for another target. The run's
-    worktree goes to the review as the workflow's `mutants`, and the report as its `preflight`. A fix of a
-    regression is also taken out by hand (a WIP commit, then the fix reverted in the working
-    tree) to see its new test fail.
+    worktree goes to the review as the workflow's `mutants`, and the report as its `preflight`.
+    A fix of a regression is also taken out by hand (a WIP commit, then the fix reverted in the
+    working tree) to see its new test fail.
 11. **Repository rules.** A generic-return call names its target type, a new `pub` item has a
     production caller or a named follow-up, no requirement or task IDs in code, `docs/gaps.md`
     and `crates/flui-native/platform-parity.toml` updated with a platform change.
@@ -355,8 +356,9 @@ under each line ([testing](docs/testing.md#a-changes-own-lines)).
     `*.stderr`, `*.snap` or protocol schema, a raised perf baseline, fewer tests, a new
     `#[ignore]`, a new `deny.toml` or `typos.toml` value? For each, was the old expectation
     wrong, or is the code? An expectation moved to turn a check green is the defect the check was
-    there to find. The preflight lists them, and `## Preflight` says why for each. A change to the steps of a job only
-    main runs links a full-lane run of the head that merges (`gh workflow run CI --ref <branch>`).
+    there to find. The preflight lists them, and `## Preflight` says why for each. A change to
+    the steps of a job only main runs links a full-lane run of the head that merges
+    (`gh workflow run CI --ref <branch>`).
 
 ## Before a merge
 
