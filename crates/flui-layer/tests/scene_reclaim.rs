@@ -263,9 +263,14 @@ fn a_refused_effect_update_drops_its_layers_outside_the_writer() {
 }
 
 /// Repaints the root with one run `width` wide through
-/// [`SceneWriter::chunk`], applies it, and restocks what the apply released.
-/// Returns the chunk, and the buffer `chunk` left behind.
-fn repaint_root(owner: &mut SceneOwner, width: f64) -> (Arc<Chunk>, DisplayList) {
+/// [`SceneWriter::chunk`], in a content built through
+/// [`SceneWriter::content_builder`], applies it, and restocks what the apply
+/// released. Returns the chunk, the buffer `chunk` left behind, and the
+/// content published.
+fn repaint_root(
+    owner: &mut SceneOwner,
+    width: f64,
+) -> (Arc<Chunk>, DisplayList, Arc<BoundaryContent>) {
     let mut writer = owner.writer();
     let root = writer.current().root();
     let version = writer.next_content_version().expect("a version");
@@ -276,15 +281,16 @@ fn repaint_root(owner: &mut SceneOwner, width: f64) -> (Arc<Chunk>, DisplayList)
     );
     let mut commands = canvas.take_recording();
     let chunk = writer.chunk(RenderId::new(1), 0, version, &mut commands);
-    let mut content = BoundaryContent::builder();
+    let mut content = writer.content_builder();
     content.chunk(Arc::clone(&chunk));
+    let content = content.finish_shared();
     writer.push(SceneOp::Publish {
         node: root,
-        content: Arc::new(content.finish()),
+        content: Arc::clone(&content),
     });
     let applied = owner.apply(SURFACE).expect("a repaint applies");
     owner.restock(applied.released.reclaim());
-    (chunk, commands)
+    (chunk, commands, content)
 }
 
 /// Shows the current version and restocks what its completion released.
@@ -302,13 +308,13 @@ fn show(owner: &mut SceneOwner) {
 fn a_repaint_records_into_the_chunks_the_owner_reclaimed() {
     for held in [false, true] {
         let mut owner = SceneOwner::new();
-        let (first, _) = repaint_root(&mut owner, 10.0);
+        let (first, _, _) = repaint_root(&mut owner, 10.0);
         let first_at = Arc::as_ptr(&first);
         let kept = held.then(|| Arc::clone(&first));
         drop(first);
         drop(repaint_root(&mut owner, 20.0));
         show(&mut owner);
-        let (third, left) = repaint_root(&mut owner, 30.0);
+        let (third, left, _) = repaint_root(&mut owner, 30.0);
         assert_eq!(
             third.bounds(),
             Bounds::Finite(Rect::from_xywh(0.0, 0.0, 30.0, 10.0)),
@@ -330,6 +336,63 @@ fn a_repaint_records_into_the_chunks_the_owner_reclaimed() {
             assert!(
                 left.is_empty() && left.room() > 0,
                 "the reclaimed chunk's emptied buffer comes back for the canvas"
+            );
+        }
+    }
+}
+
+/// Once a completion hands back the content a repaint replaced, the next
+/// repaint's builder starts over it, its `Arc` reused, and the content holds
+/// only what was built into it; a content someone still holds is never taken
+/// and keeps what it was built with. That the reuse saves the allocations is
+/// held by the perf baselines.
+#[test]
+fn a_repaint_builds_into_the_content_the_owner_reclaimed() {
+    for held in [false, true] {
+        let mut owner = SceneOwner::new();
+        let (_, _, first) = repaint_root(&mut owner, 10.0);
+        let first_at = Arc::as_ptr(&first);
+        let kept = held.then(|| Arc::clone(&first));
+        drop(first);
+        drop(repaint_root(&mut owner, 20.0));
+        show(&mut owner);
+        let stocked = owner.spares_len();
+        let (run, built) = {
+            let mut writer = owner.writer();
+            let version = writer.next_content_version().expect("a version");
+            let run = chunk(2, version);
+            let mut builder = writer.content_builder();
+            builder.chunk(Arc::clone(&run));
+            (run, builder.finish_shared())
+        };
+        let taken = stocked - owner.spares_len();
+        assert!(
+            matches!(
+                built.entries(),
+                [flui_layer::Entry::Chunk { chunk, .. }] if Arc::ptr_eq(chunk, &run)
+            ),
+            "held {held}: the content holds the one run built into it"
+        );
+        if let Some(kept) = kept {
+            assert_ne!(
+                Arc::as_ptr(&built),
+                first_at,
+                "a held content is not reused"
+            );
+            let Some(flui_layer::Entry::Chunk { chunk: old, .. }) = kept.entries().first() else {
+                panic!("a held content keeps its chunk");
+            };
+            assert_eq!(
+                old.bounds(),
+                Bounds::Finite(Rect::from_xywh(0.0, 0.0, 10.0, 10.0)),
+                "a held content keeps what it was built with"
+            );
+        } else {
+            assert_eq!(taken, 1, "the builder starts over the reclaimed content");
+            assert_eq!(
+                Arc::as_ptr(&built),
+                first_at,
+                "the content is built into the reclaimed one"
             );
         }
     }

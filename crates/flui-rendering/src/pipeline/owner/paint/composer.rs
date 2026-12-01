@@ -42,11 +42,16 @@ pub(super) struct BoundaryBuild {
 }
 
 impl BoundaryBuild {
-    fn new(boundary: Option<RenderId>, serial: u64, previous: Option<PreviousChunks>) -> Self {
+    fn new(
+        boundary: Option<RenderId>,
+        serial: u64,
+        previous: Option<PreviousChunks>,
+        builder: ContentBuilder,
+    ) -> Self {
         Self {
             boundary,
             serial,
-            builder: BoundaryContent::builder(),
+            builder,
             open: DisplayList::new(),
             open_run: None,
             effect_slots: Vec::new(),
@@ -60,7 +65,7 @@ impl BoundaryBuild {
     pub(super) fn into_record(self, node: SceneNodeId, placed: Placed) -> BoundaryRecord {
         BoundaryRecord {
             node,
-            content: Arc::new(self.builder.finish()),
+            content: self.builder.finish_shared(),
             placed,
             effect_slots: (!self.effect_slots.is_empty())
                 .then(|| self.effect_slots.into_boxed_slice()),
@@ -189,9 +194,12 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
         let previous = previous
             .filter(|_| self.keep_chunks)
             .map(|content| PreviousChunks::new(serial, content));
-        self.work
-            .builds
-            .push(BoundaryBuild::new(boundary, serial, previous));
+        self.work.builds.push(BoundaryBuild::new(
+            boundary,
+            serial,
+            previous,
+            self.writer.content_builder(),
+        ));
     }
 
     /// Ends the innermost content, its open run sealed.

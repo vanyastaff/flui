@@ -288,7 +288,9 @@ emptied, the version records, table nodes (`table.rs` `Spares`), contents and th
 owner held alone; `SceneOwner::restock` takes them back under small caps (a chunk only while its
 command list's room is at most `KEPT_CHUNK_ROOM`). A write that copies a shared table node
 copies it into an emptied one, an apply's version takes an emptied record, `with_effects`
-writes into an emptied content, and `SceneWriter::chunk` writes a repainted run into an emptied
+writes into an emptied content, `SceneWriter::content_builder` starts a repainted boundary's
+content over an emptied one (its stream kept while its vectors' room is at most
+`KEPT_STREAM_ROOM`), and `SceneWriter::chunk` writes a repainted run into an emptied
 chunk and hands back its emptied command list for the next recording, so a steady layer update
 and a steady repaint reuse the same buffers each frame. A
 painter that gives up contents it recorded for a patch never applied hands them to
@@ -305,7 +307,9 @@ what it was applied with while the owner reuses what it held alone
 (`reclaimed_buffers_never_change_a_version_someone_holds`, against an owner that reclaims nothing),
 an update takes what a completion handed back (`an_update_writes_into_what_the_owner_reclaimed`),
 a repaint writes into a reclaimed chunk and never into a held one
-(`a_repaint_records_into_the_chunks_the_owner_reclaimed`), and a refused update drops none of its layers while the writer borrows the owner
+(`a_repaint_records_into_the_chunks_the_owner_reclaimed`), a repaint builds into a reclaimed
+content and never into a held one (`a_repaint_builds_into_the_content_the_owner_reclaimed`), and a
+refused update drops none of its layers while the writer borrows the owner
 (`a_refused_effect_update_drops_its_layers_outside_the_writer`).
 
 ### Deleted, with the reason
