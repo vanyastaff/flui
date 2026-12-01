@@ -405,7 +405,11 @@ jobs:
       - name: What the image build probe recorded
         if: always()
         shell: bash
-        run: cat "$RUNNER_TEMP/image_build_probe.log" || true
+        run: |
+          cat "$RUNNER_TEMP/image_build_probe.log" || true
+          for config in "$CARGO_HOME/config.toml" "$CARGO_HOME/config" "$USERPROFILE/.cargo/config.toml"; do
+            echo "== $config"; cat "$config" 2>/dev/null || true
+          done
 
   report:
     name: report

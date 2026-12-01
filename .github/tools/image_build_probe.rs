@@ -26,7 +26,18 @@ fn code(status: std::process::ExitStatus) -> ExitCode {
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
     let rustc = args.next().expect("cargo names rustc");
-    let args: Vec<OsString> = args.collect();
+    let given: Vec<OsString> = args.collect();
+    // On Windows cargo hands a long command line over in an argument file, one argument a line.
+    let mut args = Vec::new();
+    for arg in &given {
+        match arg.to_str().and_then(|arg| arg.strip_prefix('@')) {
+            Some(file) => match std::fs::read_to_string(file) {
+                Ok(text) => args.extend(text.lines().map(OsString::from)),
+                Err(_) => args.push(arg.clone()),
+            },
+            None => args.push(arg.clone()),
+        }
+    }
     let crate_name = args
         .iter()
         .position(|arg| arg == "--crate-name")
@@ -38,13 +49,13 @@ fn main() -> ExitCode {
         && args.iter().any(|arg| arg == "cdylib");
     if !image {
         let started = Instant::now();
-        let status = Command::new(&rustc).args(&args).status().expect("run rustc");
+        let status = Command::new(&rustc).args(&given).status().expect("run rustc");
         record(&format!("call {crate_name}: {} ms", started.elapsed().as_millis()));
         return code(status);
     }
     let started = Instant::now();
     let output = Command::new(&rustc)
-        .args(&args)
+        .args(&given)
         .arg("-Ztime-passes")
         .env("RUSTC_BOOTSTRAP", "1")
         .output()
@@ -86,6 +97,13 @@ fn main() -> ExitCode {
             plain.push(arg.clone());
         }
     }
+    // Handed over as cargo hands it, in an argument file, which a long line needs on Windows.
+    let argfile = out.join("args");
+    let lines: Vec<String> = plain.iter().map(|arg| arg.to_string_lossy().into_owned()).collect();
+    std::fs::write(&argfile, lines.join("\n")).expect("the probe's argument file");
+    let mut at = OsString::from("@");
+    at.push(&argfile);
+    let plain = [at];
     let variants: [(&str, &[&str]); 6] = [
         ("not incremental", &[]),
         ("not incremental, rust-lld", &["-Clinker=rust-lld"]),
