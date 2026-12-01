@@ -18,8 +18,8 @@ use flui_testing::widgets::SharedSignal;
 use flui_view::BoxedView;
 use flui_view::prelude::*;
 use flui_widgets::{
-    Center, ColoredBox, Column, CustomPaint, CustomSingleChildLayout, ListView, Opacity, Padding,
-    RepaintBoundary, SizedBox, Text,
+    Center, ColoredBox, Column, CustomPaint, CustomSingleChildLayout, Expanded, ListView, Opacity,
+    Padding, RepaintBoundary, SizedBox, Text,
 };
 
 /// The seams a capture of a mounted window holds until the semantics, the engine and the
@@ -108,6 +108,8 @@ struct Planted {
     shift: f64,
     /// The shade the painter stamps.
     shade: u8,
+    /// How much more of a row the first of two expanded boxes takes than the second.
+    share: i32,
 }
 
 /// Builds its child and nothing else.
@@ -160,6 +162,11 @@ fn panel(planted: Planted) -> BoxedView {
         CustomPaint::new()
             .painter(Stamp(planted.shade))
             .size(Size::new(16.0, 16.0)),
+        SizedBox::new(200.0, 10.0).child(flui_widgets::Row::new((
+            Expanded::new(SizedBox::new(0.0, 10.0).child(ColoredBox::new(Color::rgb(4, 5, 6))))
+                .flex(1 + planted.share),
+            Expanded::new(SizedBox::new(0.0, 10.0).child(ColoredBox::new(Color::rgb(7, 8, 9)))),
+        ))),
         SizedBox::new(200.0, 60.0).child(ListView::new(
             20.0,
             (Text::new("first"), Text::new("second")),
@@ -397,6 +404,15 @@ fn a_planted_change_moves_its_seam_and_its_readers() {
             },
             blamed: Seam::Configuration,
             moves: &[Seam::Configuration, Seam::Paint, Seam::Scene],
+        },
+        Row {
+            name: "a box a parent-data view gives more of its row",
+            planted: Planted {
+                share: 1,
+                ..Planted::default()
+            },
+            blamed: Seam::Configuration,
+            moves: &[Seam::Configuration, Seam::Layout, Seam::Paint, Seam::Scene],
         },
         Row {
             name: "a layout that places a painted box elsewhere",
