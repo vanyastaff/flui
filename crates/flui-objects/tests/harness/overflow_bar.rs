@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use super::{RenderTestBox, SizedBaselineProbe};
 use flui_foundation::geometry::{Offset, Size};
-use flui_foundation::inspect::{Fields, Inspect};
+use flui_foundation::inspect::{Fields, Inspect, Unit};
 use flui_foundation::{Leaf, TextDirection};
 use flui_objects::{
     CrossAxisAlignment, MainAxisAlignment, OverflowBarAlignment, RenderCenter, RenderColoredBox,
@@ -783,6 +783,31 @@ pub(super) fn harness_overflow_bar_relays_out_only_for_a_changed_configuration()
             "{field} back"
         );
     }
+
+    // A changed configuration drops the recorded baselines, even one cloned from the laid-out
+    // bar, which carries them; the layout it reports records them again.
+    run.owner_mut().mark_needs_layout(root);
+    run.pump();
+    assert_eq!(
+        actual_baseline(&mut run, TextBaseline::Alphabetic),
+        Some(15.0)
+    );
+    let impact = edit_render_object::<RenderOverflowBar, _>(run.owner_mut(), root, |bar| {
+        let cloned = bar.clone().with_spacing(SPACING + 1.0);
+        bar.update_configuration(cloned)
+    });
+    assert_eq!(impact, RenderUpdateImpact::LAYOUT);
+    assert_eq!(
+        actual_baseline(&mut run, TextBaseline::Alphabetic),
+        None,
+        "a changed configuration keeps no baseline of the last layout"
+    );
+    run.owner_mut().mark_needs_layout(root);
+    run.pump();
+    assert_eq!(
+        actual_baseline(&mut run, TextBaseline::Alphabetic),
+        Some(15.0)
+    );
 }
 
 /// A 30×20 leaf with its alphabetic baseline at 15 whose layout returns an error while armed.
@@ -872,3 +897,71 @@ pub(super) fn harness_overflow_bar_reports_no_baseline_after_a_layout_that_fails
         "the next good layout reports again"
     );
 }
+
+pub(super) fn harness_overflow_bar_describes_its_configuration() {
+    let describe = |bar: RenderOverflowBar| {
+        let run =
+            RenderTester::mount(box_node(bar).child(box_node(RenderColoredBox::red(10.0, 10.0))))
+                .with_size(Size::new(100.0, 100.0))
+                .run_layout();
+        let tree = run.render_snapshot();
+        let node = tree
+            .find_by_kind("RenderOverflowBar")
+            .unique()
+            .expect("one bar");
+        FIELDS.map(|name| {
+            let field = node.field(name).expect("described");
+            (
+                name,
+                field.value.to_string(),
+                field.unit,
+                field.is_default(),
+            )
+        })
+    };
+
+    // Each field: its value as shown, its unit, and whether it shows as its default.
+    let px = Some(Unit::LogicalPx);
+    assert_eq!(
+        describe(RenderOverflowBar::new()),
+        [
+            ("spacing", "0".to_owned(), px, true),
+            ("alignment", "none".to_owned(), None, false),
+            ("overflow_spacing", "0".to_owned(), px, true),
+            ("overflow_alignment", "Start".to_owned(), None, true),
+            ("overflow_direction", "Down".to_owned(), None, true),
+            ("text_direction", "Ltr".to_owned(), None, false),
+        ],
+        "a bar of the defaults"
+    );
+    assert_eq!(
+        describe(
+            RenderOverflowBar::new()
+                .with_spacing(6.0)
+                .with_alignment(Some(MainAxisAlignment::End))
+                .with_overflow_spacing(4.0)
+                .with_overflow_alignment(OverflowBarAlignment::Center)
+                .with_overflow_direction(VerticalDirection::Up)
+                .with_text_direction(TextDirection::Rtl),
+        ),
+        [
+            ("spacing", "6".to_owned(), px, false),
+            ("alignment", "End".to_owned(), None, false),
+            ("overflow_spacing", "4".to_owned(), px, false),
+            ("overflow_alignment", "Center".to_owned(), None, false),
+            ("overflow_direction", "Up".to_owned(), None, false),
+            ("text_direction", "Rtl".to_owned(), None, false),
+        ],
+        "a bar with every field set"
+    );
+}
+
+/// The fields the bar describes itself by, in the order it describes them.
+const FIELDS: [&str; 6] = [
+    "spacing",
+    "alignment",
+    "overflow_spacing",
+    "overflow_alignment",
+    "overflow_direction",
+    "text_direction",
+];
