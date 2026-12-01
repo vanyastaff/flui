@@ -5,9 +5,10 @@
 //! algorithm walks a 20-slot circular buffer and runs a least-squares
 //! quadratic fit on the surviving samples; cost is O(N) where N ≤ 20.
 //!
-//! The question: how long do `estimate_at` fits (a full buffer, a short one,
-//! repeated queries) and a run of twenty `add_position` pushes take, to
-//! compare a change to the tracker before and after it.
+//! The question: how long `estimate_at` fits take (least squares over a full buffer, a short one
+//! and repeated queries, and the iOS and impulse strategies over a full buffer), how long a run of
+//! twenty `add_position` pushes takes and how long one `OneEuroFilter2D` step takes, to compare a
+//! change to the tracker or the filter before and after it.
 //!
 //! Run with `cargo bench -p flui-interaction --bench velocity_tracker_bench`.
 

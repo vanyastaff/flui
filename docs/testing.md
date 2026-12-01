@@ -785,13 +785,14 @@ A `criterion` bench answers a question about wall time on a quiet machine, and i
 names that question (ADR-0396 §6). It is not a regression gate: a cost a change must not raise is a
 counted `perf_*` scenario, held by its file (see "Phase counters and the perf baseline" below),
 and a bench whose question such a scenario answers becomes that scenario. A bench whose question
-was a decision now made, such as one design against another, leaves the tree with the decision;
-its numbers stay in the pull request that made it.
+was a decision now made, such as one design against another, leaves the tree with the decision,
+and its numbers stay in the pull request that made it, unless an accepted ADR keeps it to see that
+the decision still holds (`signals_rebuilds`, `virtualizer`).
 
 Results are written under `target/criterion/` as HTML reports.
 
 `cargo bench -p flui-widgets --bench signals_rebuilds -- --noplot`
-(`crates/flui-widgets/benches/signals_rebuilds.rs`) runs ADR-0074's go/no-go: `setState` against UI runtime-scoped signals on
+(`crates/flui-widgets/benches/signals_rebuilds.rs`) reruns the comparison behind ADR-0074's go/no-go: `setState` against UI runtime-scoped signals on
 the same widget tree, printing a table of elements rebuilt per `RebuildReason` and
 layout roots per frame before the criterion timings. The counts come from two telemetry
 accessors any test can use: `BuildOwner::last_frame_build_report()` (what the last
@@ -799,9 +800,9 @@ accessors any test can use: `BuildOwner::last_frame_build_report()` (what the la
 `PipelineOwner::layout_roots_total()` (monotonic; a frame's figure is the difference
 across it, because `run_layout` runs several times per frame).
 
-CI builds every bench and lints it (the `test` job's `cargo build --all-targets` step links them,
-and `clippy` checks them), so a bench always compiles; no job runs one, since shared runners are
-too noisy to compare timings on. A comparison is local, one target at a time:
+CI builds every bench and lints it (`clippy` type-checks them on every pull request, and the `test`
+job's `cargo build --all-targets` step links them on `main`), so a bench always compiles; no job
+runs one, since shared runners are too noisy to compare timings on. A comparison is local, one target at a time:
 `cargo bench -p <crate> --bench <target> [--features <its required features>] -- --save-baseline before`
 on the base commit, then the same with `--save-baseline after` on the change, and
 `critcmp before after` (`cargo binstall critcmp`). Criterion also prints its own change estimate
