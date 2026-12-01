@@ -2020,7 +2020,7 @@ graph LR
     `attach_root`, the snapshots) check the phase before taking the lock and answer
     `Err(TreeBusy { phase })`;
   - a snapshot catches a panic in one node's `View::inspect` and records it on that node as the
-    fact `inspect_failed`; the other nodes are still read;
+    field `inspect_failed`; the other nodes are still read;
   - the render tree's snapshot takes the same guard: a render object's description that reaches
     the pipeline through a retained `WeakPipelineCell` gets `TreeBusy` instead of the
     `PipelineCell` borrow panic.

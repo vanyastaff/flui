@@ -1290,10 +1290,11 @@ fn a_const_generic_kind_reports_its_value() {
     assert_eq!(args(&Columns::<3> { gap: 8.0 }), ["3"]);
 }
 
-/// A node whose description panics keeps the fields it wrote and records the panic as a fact,
-/// and the walk goes on to its children and siblings.
+/// A node whose description panics keeps the fields it wrote and records the panic as its field,
+/// not as a fact the tree knows of it, and the walk goes on to its children and siblings.
 ///
-/// Fails without the containment: the panic escapes `snapshot` and no snapshot is taken.
+/// Fails without the containment, where the panic escapes `snapshot` and no snapshot is taken,
+/// or if the panic is recorded as a fact.
 #[test]
 fn a_panicking_description_is_recorded_on_its_node_and_the_walk_goes_on() {
     let mut tree = sample(8.0);
@@ -1308,8 +1309,13 @@ fn a_panicking_description_is_recorded_on_its_node_and_the_walk_goes_on() {
         .find_by_link(Link::Render(render_id(2)))
         .expect("r2 is still taken");
     assert_eq!(
-        padding.fact_as::<&str>(INSPECT_FAILED),
+        padding.get::<&str>(INSPECT_FAILED),
         Ok("RenderPadding cannot describe itself")
+    );
+    assert_eq!(
+        padding.fact(INSPECT_FAILED),
+        None,
+        "the object's panic is not the tree's"
     );
     assert_eq!(
         padding.get::<f64>("left"),
@@ -1319,7 +1325,7 @@ fn a_panicking_description_is_recorded_on_its_node_and_the_walk_goes_on() {
     assert_eq!(padding.children.len(), 1, "its child is still taken");
     assert_eq!(root.children.len(), 3, "its siblings are still taken");
     assert_eq!(
-        root.fact(INSPECT_FAILED),
+        root.field(INSPECT_FAILED),
         None,
         "only the node that panicked records it"
     );
@@ -1398,11 +1404,12 @@ fn a_panic_over_a_node_s_facts_is_recorded_on_that_node_and_the_walk_goes_on() {
     assert_eq!(root.fact_as::<bool>("attached"), Ok(true));
 }
 
-/// When the tree and then the object panic over one node, the node records the first panic once.
+/// When the tree and then the object panic over one node, each panic is recorded once, with
+/// the part it cut short: the tree's as a fact, the object's as a field.
 ///
-/// Fails if the object's later panic replaces the tree's, or if each records its own.
+/// Fails if one panic is lost, or if either is recorded with the other's part.
 #[test]
-fn a_node_whose_facts_and_description_both_panic_records_the_first_panic() {
+fn a_node_whose_facts_and_description_both_panic_records_each_with_its_part() {
     let mut tree = sample(8.0);
     tree.nodes
         .get_mut(&render_id(2))
@@ -1415,15 +1422,23 @@ fn a_node_whose_facts_and_description_both_panic_records_the_first_panic() {
     let padding = root
         .find_by_link(Link::Render(render_id(2)))
         .expect("r2 is still taken");
-    let failures = padding
-        .facts
-        .iter()
-        .filter(|fact| fact.name == INSPECT_FAILED)
-        .count();
-    assert_eq!(failures, 1, "one failure a node");
+    let failures = |part: &[flui_foundation::inspect::OwnedField]| {
+        part.iter()
+            .filter(|field| field.name == INSPECT_FAILED)
+            .count()
+    };
+    assert_eq!(
+        (failures(&padding.facts), failures(&padding.fields)),
+        (1, 1),
+        "one failure a part"
+    );
     assert_eq!(
         padding.fact_as::<&str>(INSPECT_FAILED),
         Ok("the tree lost what it knew of the node")
+    );
+    assert_eq!(
+        padding.get::<&str>(INSPECT_FAILED),
+        Ok("RenderPadding cannot describe itself")
     );
     assert_eq!(
         padding.get::<f64>("left"),

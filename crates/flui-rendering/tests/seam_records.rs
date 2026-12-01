@@ -557,9 +557,12 @@ fn what_a_layout_computed_is_in_the_layout_record() {
     );
 }
 
-/// A box whose description of its layout panics, beside a configuration that does not.
+/// A box whose description of its layout panics with a value its layout computed, beside a
+/// configuration that does not.
 #[derive(Debug)]
-struct Unmeasurable;
+struct Unmeasurable {
+    measured: u64,
+}
 
 impl flui_foundation::inspect::Inspect for Unmeasurable {
     fn kind(&self) -> &'static str {
@@ -587,22 +590,27 @@ impl flui_rendering::traits::RenderBox for Unmeasurable {
     }
 
     fn inspect_layout(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
-        out.field("measured", &1_u64);
-        panic!("the layout cannot be described");
+        out.field("measured", &self.measured);
+        panic!("the layout of {} cannot be described", self.measured);
     }
+}
+
+/// A frame of one [`Unmeasurable`] box that measured `measured`.
+fn unmeasurable(measured: u64) -> flui_rendering::testing::FrameRun {
+    RenderTester::mount(box_node(Unmeasurable { measured }))
+        .with_constraints(BoxConstraints::loose(Size::new(100.0, 100.0)))
+        .run_frame()
 }
 
 /// A render object whose description of its layout panics loses only what it had not written:
 /// the node keeps the facts the tree wrote before it and the configuration its `inspect`
-/// writes after it, and records the panic.
+/// writes after it, and records the panic as a fact.
 ///
 /// Fails if the hook runs before the tree's own facts, or if one containment holds the tree's
 /// facts and the object's `inspect`.
 #[test]
 fn a_panic_describing_a_layout_costs_only_what_it_had_not_written() {
-    let run = RenderTester::mount(box_node(Unmeasurable))
-        .with_constraints(BoxConstraints::loose(Size::new(100.0, 100.0)))
-        .run_frame();
+    let run = unmeasurable(1);
     let snapshot = flui_rendering::testing::inspect::render_snapshot(run.owner());
     let node = snapshot
         .find_by_kind("Unmeasurable")
@@ -610,14 +618,34 @@ fn a_panic_describing_a_layout_costs_only_what_it_had_not_written() {
         .expect("one box");
     assert_eq!(
         node.fact_as::<&str>(flui_foundation::inspect::INSPECT_FAILED),
-        Ok("the layout cannot be described")
+        Ok("the layout of 1 cannot be described")
     );
     assert_eq!(node.fact_as::<bool>("needs_paint"), Ok(false));
     assert_eq!(node.fact_as::<u64>("measured"), Ok(1));
     assert_eq!(node.get::<f64>("width"), Ok(8.0));
+}
+
+/// A panic describing a layout is the `Layout` record's, which prints its message; the
+/// `Configuration` record names the failure alone, so two boxes of one configuration whose
+/// layouts differ and whose descriptions of them panic with that difference part at `Layout`.
+///
+/// Fails if the `Configuration` record prints the message, which would name it as the seam
+/// two such frames part at.
+#[test]
+fn a_panic_describing_a_layout_is_not_blamed_on_the_configuration() {
+    let (one, two) = (unmeasurable(1), unmeasurable(2));
     assert_eq!(
-        seam::configuration(run.owner()),
-        "Unmeasurable  inspect_failed=\"the layout cannot be described\"  width=8\n",
-        "the failure is printed, and the configuration after it"
+        seam::configuration(one.owner()),
+        "Unmeasurable  inspect_failed  width=8\n"
     );
+    assert_eq!(
+        seam::configuration(one.owner()),
+        seam::configuration(two.owner())
+    );
+    let layout = seam::layout(one.owner());
+    assert!(
+        layout.contains("inspect_failed=\"the layout of 1 cannot be described\""),
+        "{layout}"
+    );
+    assert_ne!(layout, seam::layout(two.owner()));
 }

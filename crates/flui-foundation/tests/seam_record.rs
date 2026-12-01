@@ -7,8 +7,8 @@ use std::sync::Arc;
 use flui_foundation::RenderId;
 use flui_foundation::generation::Generation;
 use flui_foundation::inspect::{
-    Fields, Inspect, InspectId, InspectTree, Level, Link, Links, NodeView, Rgba, Shared, Untyped,
-    Value,
+    Fields, INSPECT_FAILED, Inspect, InspectId, InspectTree, Level, Link, Links, NodeView, Rgba,
+    Shared, Untyped, Value,
 };
 use flui_foundation::testing::seam::{Kept, Names, Record};
 
@@ -363,10 +363,13 @@ fn raises(out: &mut Fields<'_>) {
 }
 
 /// An object whose description panics keeps its line, with the fields it wrote before and the
-/// failure as a fact, in a tree and alone, and the nodes after it are written: one object's
-/// defect does not cost the record of the frame. The failure is printed whatever is kept.
+/// failure, in a tree and alone, and the nodes after it are written: one object's defect does
+/// not cost the record of the frame. The failure is printed in every record, with its message
+/// only in a record that keeps the object's fields, since the message may hold one of their
+/// values: a record of the tree's facts alone names the failure and no more.
 ///
-/// Fails if the panic leaves the record, or if a record that keeps no field hides it.
+/// Fails if the panic leaves the record, if a record that keeps no field hides it, or if one
+/// that keeps no field prints its message.
 #[test]
 fn a_description_that_panics_keeps_its_line() {
     let tree = Tree(vec![
@@ -377,14 +380,81 @@ fn a_description_that_panics_keeps_its_line() {
     let alone = Node::new("Bad", raises);
     let mut record = Record::new();
     record.tree(0, &tree, Kept::kind());
+    record.tree(0, &tree, Kept::kind().facts(Names::Only(&["owed"])));
     record.node(0, &alone, Kept::kind().fields(Names::All));
     assert_eq!(
         record.finish(),
         concat!(
             "Row\n",
-            "  Bad  inspect_failed=\"the description gave up\"\n",
+            "  Bad  inspect_failed\n",
             "  Leaf\n",
-            "Bad  inspect_failed=\"the description gave up\"  before=1\n",
+            "Row  owed=true\n",
+            "  Bad  owed=true  inspect_failed\n",
+            "  Leaf  owed=true\n",
+            "Bad  before=1  inspect_failed=\"the description gave up\"\n",
+        )
+    );
+}
+
+/// The tree whose facts panic over the node in `slot`, after writing one.
+struct Reticent(Tree, u32);
+
+impl InspectTree for Reticent {
+    type Node = Node;
+
+    fn root(&self) -> Option<InspectId> {
+        self.0.root()
+    }
+
+    fn node(&self, id: InspectId) -> Option<NodeView<'_, Node>> {
+        self.0.node(id)
+    }
+
+    fn children(&self, id: InspectId) -> impl Iterator<Item = InspectId> + '_ {
+        self.0.children(id)
+    }
+
+    fn facts(&self, id: InspectId, out: &mut Fields<'_>) {
+        self.0.facts(id, out);
+        assert!(
+            id != InspectId::from(render(self.1)),
+            "the tree lost the node"
+        );
+    }
+}
+
+/// A panic of what a tree says of a node prints its message in a record that keeps the node's
+/// facts, and a panic of the node's own description in one that keeps its fields. A record
+/// that keeps neither part names the failure once, and one that prints a message prints no
+/// bare name beside it.
+///
+/// Fails if a record prints a message of a part it does not keep, or names one failure twice.
+#[test]
+fn a_tree_that_panics_over_a_node_prints_its_message_with_the_facts() {
+    let tree = Reticent(
+        Tree(vec![
+            (Node::new("Row", nothing), vec![1]),
+            (Node::new("Bad", raises), vec![]),
+        ]),
+        1,
+    );
+    let mut record = Record::new();
+    record.tree(
+        0,
+        &tree,
+        Kept::kind().facts(Names::Only(&["owed", INSPECT_FAILED])),
+    );
+    record.tree(0, &tree, Kept::kind().fields(Names::All));
+    record.tree(0, &tree, Kept::kind());
+    assert_eq!(
+        record.finish(),
+        concat!(
+            "Row  owed=true\n",
+            "  Bad  owed=true  inspect_failed=\"the tree lost the node\"\n",
+            "Row\n",
+            "  Bad  before=1  inspect_failed=\"the description gave up\"\n",
+            "Row\n",
+            "  Bad  inspect_failed\n",
         )
     );
 }
