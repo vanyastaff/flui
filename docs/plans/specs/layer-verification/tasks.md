@@ -102,12 +102,20 @@
 `a_selection_handle_names_its_link_by_where_it_was_met`,
 `a_texture_box_names_its_texture_by_where_it_was_met`, `an_identity_prints_as_where_it_was_met`.
 
-**Осталось в модели описания (до LV2, отдельными PR).** Данные родителя, которые пишет вид
-(доля flex, позиция в stack), входят в запись `Configuration` строкой ребёнка: сейчас их нет
-ни в одной записи, и такая правка читается как расхождение `Layout`. Изображение в шейдере
-краски печатается размером и дайджестом пикселей, как изображение команды, а не каждым байтом.
-Сбой описания вида (`inspect_failed`) запись `Build` печатает с текстом паники: если текст
-несёт значение конфигурации, расхождение читается как `Build`, а не `Configuration`.
+**Сбой описания.** Сбой фактов дерева записывается фактом, сбой `Inspect::inspect` полем
+`inspect_failed`; запись печатает текст паники только там, где её `Names` для упавшей части
+хранят `inspect_failed`, а в остальных записях одно имя `inspect_failed`. Имя занято: поле,
+которое описание пишет под ним, не записывается. Проверки:
+`a_description_that_panics_keeps_its_line`,
+`a_tree_that_panics_over_a_node_prints_its_message_with_the_facts`,
+`a_node_whose_facts_and_description_both_panic_records_each_with_its_part`,
+`a_panic_describing_a_layout_is_not_blamed_on_the_configuration`,
+`a_field_written_under_the_failure_s_name_is_not_recorded`.
+
+**Осталось в модели описания (до LV2, отдельным PR).** Данные родителя, которые пишет вид
+(доля flex, позиция в stack), входят в запись `Configuration` строкой ребёнка с префиксом
+`parent.` (`ParentData::inspect`); `offset` остаётся фактом `Layout`. Сейчас их нет ни в одной
+записи, и такая правка читается как расхождение `Layout`.
 
 ### LV2. `recompute`
 

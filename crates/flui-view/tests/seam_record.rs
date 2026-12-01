@@ -73,8 +73,9 @@ fn build_record(root: &Outer) -> String {
 
 /// The `Build` record prints each element by the type of its view, with its type arguments, a
 /// line an element under its parent, and nothing else the tree knows of it: no key, no
-/// lifecycle and no flag. An element whose key cannot be printed keeps its line and says so,
-/// and the elements under it are still written.
+/// lifecycle and no flag. An element whose key cannot be printed keeps its line and says it
+/// failed, without the panic's message, which may print the key; the elements under it are
+/// still written.
 ///
 /// Fails if a fact of an element reaches the record, or if a key's `Debug` that panics takes
 /// the record with it.
@@ -89,7 +90,7 @@ fn the_build_record_names_each_element_by_its_view() {
         concat!(
             "RootRenderView\n",
             "  Outer\n",
-            "    Keyed<view_it::seam_record::Unprintable>  inspect_failed=\"a key that cannot be printed\"\n",
+            "    Keyed<view_it::seam_record::Unprintable>  inspect_failed\n",
             "      ErrorView\n",
         )
     );

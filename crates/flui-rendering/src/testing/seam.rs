@@ -171,8 +171,6 @@ fn write_content<'a>(
 /// meets textures in paint order and the `Configuration` record in tree order, so a texture's
 /// number can differ between the two: the command's chunk names the line of the box that
 /// painted it, and that line names the box's texture.
-///
-/// An image a paint's shader holds is not one of these: it prints by `Debug`, every byte.
 pub fn write_command(record: &mut Record<'_>, depth: usize, command: DrawCommand<'_>) {
     let transform = command.transform;
     match command.op {
