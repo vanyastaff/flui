@@ -145,7 +145,12 @@ impl Hash for SliverMultiBoxAdaptorParentData {
     }
 }
 
-impl crate::parent_data::base::ParentData for SliverMultiBoxAdaptorParentData {}
+impl crate::parent_data::base::ParentData for SliverMultiBoxAdaptorParentData {
+    fn inspect(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
+        out.field("parent.index", &self.index);
+        out.field("parent.semantic_index", &self.semantic_index);
+    }
+}
 
 // ============================================================================
 // SLIVER PHYSICAL PARENT DATA
