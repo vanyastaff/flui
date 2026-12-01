@@ -16,6 +16,10 @@ mod composited_layer_update_readback;
 
 mod facade_consumer;
 
+// The GPU readback of an image's colour, blend mode and opacity; `#[ignore]`d without an
+// adapter.
+mod image_paint_readback;
+
 // `flui/serde` is what gives each owner crate's value types their `Serialize` impls.
 #[cfg(feature = "serde")]
 mod facade_serde;
