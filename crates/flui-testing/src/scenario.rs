@@ -10,7 +10,7 @@
 //!   [`Condition`](flui_protocol::wait::Condition).
 //! - [`gesture`]: [`Gesture`], multi-pointer, keyed and timed input as the protocol's
 //!   [`ActionSequence`](flui_protocol::input::ActionSequence), which
-//!   [`Tester::perform`] sends.
+//!   [`Tester::perform`] sends, and [`gesture::tap_at`], a tap at a point.
 //! - [`Headless`]: a view mounted in process on a [`VirtualClock`], with its agent
 //!   ([`Observed`]) or without ([`Unobserved`], for cost scenarios); its frame is read in process
 //!   through [`Tester::frame`] ([`crate::frame`]), its root view replaced with

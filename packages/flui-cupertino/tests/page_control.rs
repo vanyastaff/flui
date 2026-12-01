@@ -12,7 +12,7 @@ use flui_sdk::widgets::{
     MenuSpec, PageController, PageIntent, PageView,
 };
 use flui_testing::frame::DrawList;
-use flui_testing::scenario::gesture::{Gesture, Pointer};
+use flui_testing::scenario::gesture::tap_at;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
 
 const SIDE: f64 = 300.0;
@@ -66,15 +66,7 @@ fn the_control_draws_ios_dots_and_turns_its_pager() {
     // The four dots span 4 · 7 + 3 · 9 = 55 pt, centred, in the bottom 16 pt: the tap lands
     // on the control's last end, which no element names.
     let right = f64::midpoint(SIDE, 55.0) - 4.0;
-    t.perform(
-        &Gesture::new()
-            .pointer(
-                Pointer::touch(LogicalPoint::new(right, SIDE - 8.0))
-                    .down()
-                    .up(),
-            )
-            .build(),
-    );
+    t.perform(&tap_at(LogicalPoint::new(right, SIDE - 8.0)));
     t.pump_for(Duration::from_millis(16 * 60));
     assert_eq!(
         controller.page(),

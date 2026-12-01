@@ -20,7 +20,7 @@ use flui_testing::FrameReport;
 use flui_testing::heap::{CountingAllocator, HeapCounts};
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
 use flui_testing::perf::measure;
-use flui_testing::scenario::gesture::{Gesture, GestureError, Keys, Pointer};
+use flui_testing::scenario::gesture::{Gesture, GestureError, Keys, Pointer, tap_at};
 use flui_testing::scenario::{FRAME, TestError, TestWindow, Tester, find};
 use flui_testing::widgets::{SharedSignal, lay_out, tight};
 use flui_view::BoxedView;
@@ -816,11 +816,7 @@ fn tap_counter(taps: &Rc<Cell<u32>>) -> impl IntoView + use<> {
 fn an_unobserved_tester_performs_a_tap() {
     let taps = Rc::new(Cell::new(0_u32));
     let mut t = Tester::mount_unobserved(tap_counter(&taps), TestWindow::default());
-    t.perform(
-        &Gesture::new()
-            .pointer(Pointer::touch(MIDDLE).down().up())
-            .build(),
-    );
+    t.perform(&tap_at(MIDDLE));
     assert_eq!(taps.get(), 1, "the tap reached the detector once");
     t.finish();
 }
@@ -1069,15 +1065,7 @@ fn an_unobserved_tester_aims_at_the_render_object_a_read_picks() {
         .rect()
         .expect("a laid-out paragraph has bounds")
         .center();
-    t.perform(
-        &Gesture::new()
-            .pointer(
-                Pointer::touch(LogicalPoint::new(centre.x, centre.y))
-                    .down()
-                    .up(),
-            )
-            .build(),
-    );
+    t.perform(&tap_at(LogicalPoint::new(centre.x, centre.y)));
     assert_eq!(
         taps.each_ref().map(|count| count.get()),
         [0, 1, 0],

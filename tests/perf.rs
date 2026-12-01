@@ -44,7 +44,7 @@ use flui_protocol::geometry::LogicalPoint;
 use flui_testing::heap::CountingAllocator;
 use flui_testing::heap::sites::SiteProfiler;
 use flui_testing::perf::{Baselines, Cost};
-use flui_testing::scenario::gesture::{Gesture, Pointer};
+use flui_testing::scenario::gesture::{Gesture, Pointer, tap_at};
 use flui_testing::scenario::{Headless, TestWindow, Tester, Unobserved, WindowSpec};
 use flui_testing::storage::MemoryStorage;
 
@@ -211,19 +211,15 @@ fn aim(t: &mut UnobservedTester, text: &str) -> LogicalPoint {
 }
 
 /// Tap `at`, then run until the application settles.
-fn tap_at(t: &mut UnobservedTester, at: LogicalPoint) {
-    t.perform(
-        &Gesture::new()
-            .pointer(Pointer::touch(at).down().up())
-            .build(),
-    );
+fn tap_and_settle(t: &mut UnobservedTester, at: LogicalPoint) {
+    t.perform(&tap_at(at));
     t.settle();
 }
 
 /// Tap the paragraph that reads `text`, outside a measured window.
 fn tap(t: &mut UnobservedTester, text: &str) {
     let at = aim(t, text);
-    tap_at(t, at);
+    tap_and_settle(t, at);
 }
 
 /// The settled application on its Home screen.
@@ -249,7 +245,7 @@ fn tree(t: &mut UnobservedTester) -> [(&'static str, u64); 2] {
 fn perf_a_note_opens_from_the_list() {
     let mut t = settled_home();
     let row = aim(&mut t, "Note 1");
-    let cost = measured(&mut t, "app_open_note", |t| tap_at(t, row));
+    let cost = measured(&mut t, "app_open_note", |t| tap_and_settle(t, row));
     let work = tree(&mut t);
     let _held = baselines().hold_measured("app_open_note", &work, &cost);
     assert!(shows(&mut t, "Editing note 1"), "the Note page is on top");
@@ -261,7 +257,7 @@ fn perf_a_note_opens_from_the_list() {
 fn perf_settings_opens_over_home() {
     let mut t = settled_home();
     let settings = aim(&mut t, "Settings");
-    let cost = measured(&mut t, "app_settings_open", |t| tap_at(t, settings));
+    let cost = measured(&mut t, "app_settings_open", |t| tap_and_settle(t, settings));
     let work = tree(&mut t);
     let _held = baselines().hold_measured("app_settings_open", &work, &cost);
     assert!(shows(&mut t, "Compact rows are off"), "Settings is on top");
@@ -276,7 +272,7 @@ fn perf_settings_closes_to_home() {
     let home = tree(&mut t);
     tap(&mut t, "Settings");
     let back = aim(&mut t, "Back");
-    let cost = measured(&mut t, "app_settings_close", |t| tap_at(t, back));
+    let cost = measured(&mut t, "app_settings_close", |t| tap_and_settle(t, back));
     let work = tree(&mut t);
     let _held = baselines().hold_measured("app_settings_close", &work, &cost);
     assert!(shows(&mut t, "Compact rows: off"), "Back returns to Home");
@@ -290,7 +286,7 @@ fn perf_settings_closes_to_home() {
 fn perf_compact_rows_toggle() {
     let mut t = settled_home();
     let toggle = aim(&mut t, "Compact rows: off");
-    let cost = measured(&mut t, "app_toggle_compact", |t| tap_at(t, toggle));
+    let cost = measured(&mut t, "app_toggle_compact", |t| tap_and_settle(t, toggle));
     let work = tree(&mut t);
     let _held = baselines().hold_measured("app_toggle_compact", &work, &cost);
     assert!(shows(&mut t, "Compact rows: on"), "the toggle took");
@@ -352,15 +348,7 @@ fn perf_a_title_is_typed() {
         .rect()
         .expect("the field is laid out")
         .center();
-    t.perform(
-        &Gesture::new()
-            .pointer(
-                Pointer::touch(LogicalPoint::new(field.x, field.y))
-                    .down()
-                    .up(),
-            )
-            .build(),
-    );
+    t.perform(&tap_at(LogicalPoint::new(field.x, field.y)));
     t.settle();
     let cost = measured(&mut t, "app_type_title", |t| {
         t.perform(&Gesture::new().text(" and groceries").build());
