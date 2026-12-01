@@ -20,13 +20,20 @@ reviews:
   profile: quiet
 
   auto_review:
-    # A review runs on a pull request that carries the `coderabbit` label, and on what is
-    # pushed to it afterwards. The hourly allowance of reviews is per author, and one
-    # account opens almost every pull request here: reviewing each push of each pull request
-    # would spend it on work in progress and leave none for a change that asked for a read.
+    # A review runs once, when a pull request gets the `coderabbit` label, and reads the
+    # whole change at that head. A later push is read when someone asks with
+    # `@coderabbitai review`. Reviews are counted per author, an author's hourly allowance
+    # shrinks as the last seven days fill with reviews, and one account opens almost every
+    # pull request here: a review of each push would spend the allowance on work in progress
+    # and slow the review of the change that asked for one.
     enabled: false
     labels:
       - coderabbit
+    auto_incremental_review: false
+
+  # Without the label CodeRabbit posts nothing: its "Review skipped" comment would land on
+  # every other pull request. Its check run still says what it did.
+  review_status: false
 
   # Exclusions only: one include pattern would turn the list into an allowlist. Lock files,
   # images, fonts and folders named `generated` are skipped by CodeRabbit's defaults. A file
