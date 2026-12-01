@@ -136,9 +136,9 @@ impl TreeNode {
         self
     }
 
-    /// Attaches a [`ParentDataSeed`] cloned into the pipeline before each
-    /// layout walk so parents that read child parent data (stack, flex, …)
-    /// see widget-level configuration in headless tests.
+    /// Attaches the parent data the view above this node would set: the harness installs
+    /// it on the node at mount, as production writes it through
+    /// [`PipelineOwner::update_parent_data`], and the parent owns it from then on.
     #[must_use]
     pub fn with_parent_data_seed(mut self, seed: ParentDataSeed) -> Self {
         self.parent_data_seed = Some(seed);

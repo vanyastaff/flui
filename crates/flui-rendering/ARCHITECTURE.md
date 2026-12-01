@@ -1391,7 +1391,7 @@ The structural shape of individual components in this crate is designed for Rust
 **Rule.** The three query contexts — `BoxDryLayoutContext`, `BoxIntrinsicsContext`,
 `BoxDryBaselineContext` — expose `child_parent_data(i) -> Option<&dyn ParentData>` and
 `child_parent_data_as::<T>(i)`, backed by a per-node slice the query driver fills from each
-child's own parent data (with harness seeds overlaid in test builds). `perform_layout` keeps
+child's own parent data. `perform_layout` keeps
 its typed `BoxLayoutContext<Arity, PD>::child_parent_data`. Multi-child containers keep sizing
 math in one ctx-free routine that takes a measuring closure (`RenderFlex::compute_sizes`), called
 by both `perform_layout` (with `layout_child`) and `compute_dry_layout` (with

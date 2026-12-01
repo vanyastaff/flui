@@ -61,9 +61,6 @@ use flui_foundation::geometry::Matrix4;
 use flui_semantics::SemanticsOwner;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-#[cfg(any(test, feature = "testing"))]
-use crate::testing::parent_data::ParentDataSeed;
-
 use crate::{constraints::BoxConstraints, storage::RenderTree};
 
 use super::{
@@ -364,16 +361,6 @@ pub struct PipelineOwner {
     /// Receiver end of the bounded dirty-request channel. Drained into
     /// `dirty` by `drain_pending_dirty` at phase boundaries.
     dirty_rx: crossbeam_channel::Receiver<DirtyRequest>,
-
-    /// Harness-only parent-data presets keyed by child [`RenderId`].
-    ///
-    /// Cloned into per-walk [`ErasedChildState`](crate::protocol::ErasedChildState) /
-    /// [`ErasedSliverChildState`](crate::protocol::ErasedSliverChildState)
-    /// slots before layout so headless tests can express widget-level
-    /// configuration (stack positioning, flex factors, future animation
-    /// parent slots) without an element tree.
-    #[cfg(any(test, feature = "testing"))]
-    parent_data_seeds: FxHashMap<RenderId, ParentDataSeed>,
 
     /// One-shot semantics failure injected after paint by cross-crate frame
     /// integration tests. Absent from production builds.
