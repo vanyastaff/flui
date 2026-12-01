@@ -23,7 +23,9 @@
 //! of `flui-widgets`' `perf` target says how CI checks and blesses them.
 //!
 //! A target of its own, not a module of `tests/main.rs`: it installs the
-//! kit's counting global allocator and reads the environment.
+//! kit's counting global allocator and reads the environment. The flush
+//! registry's settle is held to zero allocations here too, since only this
+//! target counts the heap.
 
 // A scenario's `perf::Held` writes a bless when it drops; `let _ =` would
 // drop it before the scenario's assertions run.
