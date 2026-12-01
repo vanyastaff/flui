@@ -302,7 +302,12 @@ Its frame driver is `HeadlessHost`, which pumps a
   it, and `FrameCapture::try_read` reads back, refusing an entry the header does not list and
   a header in another form than `write` prints (`a_capture_survives_its_text`,
   `a_directory_with_an_unlisted_seam_is_refused`,
-  `entries_named_like_a_capture_are_not_taken_for_one`). The
+  `entries_named_like_a_capture_are_not_taken_for_one`). With `FLUI_TEST_CAPTURE` naming a
+  root, the panicking form of every verb writes its step's capture before it raises, through
+  `Tester::raise`, to `<root>/<binary>/<test>/<tester>/<step>/` (`src/scenario/capture.rs`),
+  and the diagnosis names it (`StepCapture`); the connection writes it through its one hook,
+  `Connection::write_frame_capture`, which a connection with no frame in process answers
+  `NoFrame` (`two_tests_and_two_testers_write_apart`, `every_raising_verb_leaves_a_capture`). The
   seams not held yet and what no record holds are in
   [gaps](../../docs/gaps.md#accepted-adr-sections-not-built-yet).
 - **A tree is held to the frame its reassemble computes whole.** `Tester::recompute`
