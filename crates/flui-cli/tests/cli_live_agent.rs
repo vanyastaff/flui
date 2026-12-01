@@ -948,7 +948,21 @@ fn an_image_reload_is_timed_against_the_static_build() {
 fn timed_edits(project: &Path, env: &[(&str, &OsStr)], tier: &str, label: &mut String) -> [u64; 2] {
     let lib = project.join("src/lib.rs");
     let (received, _run, started) = launch(project, "desktop", Edits::Reloaded, env);
-    started.unwrap_or_else(|message| panic!("{message}"));
+    let before = started.unwrap_or_else(|message| panic!("{message}"));
+    // A save before the watcher reports its paths is a change the run never sees.
+    if !before.iter().any(|event| event["event"] == "run.watch") {
+        let deadline = Instant::now() + RELOAD;
+        loop {
+            let event = received
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap_or_else(|_| panic!("flui run watched no sources within {RELOAD:?}"));
+            match event["event"].as_str() {
+                Some("run.watch") => break,
+                Some("run.app.exit" | "error") => panic!("the app ended before the watch: {event}"),
+                _ => {}
+            }
+        }
+    }
     let mut times = [0; 2];
     for (time, edited) in times.iter_mut().zip([
         format!("Pushed so far ({tier}):"),
