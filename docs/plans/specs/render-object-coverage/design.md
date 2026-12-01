@@ -155,18 +155,15 @@ Each is designed once here; a work item that uses one says so and adds nothing o
 *Users: W2, W4, W8, W9, W10, W14, W15, W16, W20, W21, W22, W24, W25, and the four lazy slivers
 that exist.*
 
-`crates/flui-objects/src/sliver/carousel/render.rs` already has the form: a private
-`shown: Vec<Shown>` written in layout, which `paint`, `hit_test`, `visits_child_for_semantics`,
-`describe_approximate_paint_clip` and `describe_semantics_clip` read. The overflow objects
-keep `OverflowClip`, below; `RenderToolbarItems` still keeps a `clipped` flag that only `paint`
-reads, and its gap entry names the cure: one owner, written when layout commits.
-The lazy list, fixed-extent list and grid keep a third form: their readers ask
-`PinnedChildren::is_pinned_slot` (`crates/flui-objects/src/sliver/pinned.rs`) which slots to
-skip.
+Two records in `crates/flui-objects/src/shown.rs` hold the answer: `OverflowClip` for the
+seven overflow boxes, below, and `SliverParts` for the four lazy slivers (the carousel, the list,
+the fixed-extent list and the grid), whose `paint`, `hit_test`, `visits_child_for_semantics`,
+`describe_approximate_paint_clip` and (the carousel's) `describe_semantics_clip` read it.
+`RenderToolbarItems` still keeps a `clipped` flag that only `paint` reads, and its gap entry
+names the cure: one owner, written when layout commits.
 
-- **Shape.** A `pub(crate)` module `crates/flui-objects/src/shown.rs` with two types. Each is
-  written by `begin` and `commit` and by nothing else (`OverflowClip` is built; the per-child
-  record is *(proposed)*):
+- **Shape.** A `pub(crate)` module `crates/flui-objects/src/shown.rs` with the two records. Each
+  is written by `begin` and `commit` and by nothing else:
 
   ```rust
   /// Whether the box must clip to its size: `true` until a layout that returned `Ok`, from a
@@ -200,30 +197,42 @@ skip.
       pub(crate) fn clip(&self, behavior: Clip, size: Size) -> Option<Rect>;
   }
 
-  /// What is drawn of one child: an entry per drawn part, in paint order.
-  pub(crate) struct Shown {
-      pub(crate) slot: usize,
-      pub(crate) clip: Option<Rect>,         // in the object's paint coordinates
-      pub(crate) transform: Option<Matrix4>, // about the child's committed offset
-      pub(crate) opacity: Option<f32>,
+  /// What is drawn of a run of consecutive children: their slots and the clip they are drawn
+  /// under. Slots shown whole one after another are one part.
+  pub(crate) struct Part {
+      slots: Range<usize>,  // never empty
+      clip: Option<Rect>,   // in the object's paint coordinates
   }
 
-  /// What one layout shows: its parts, and the slots it lays out and publishes without
-  /// drawing.
-  pub(crate) struct ShownPass { /* parts, announced slots, the sliver frame */ }
+  /// What one layout shows: its parts in paint order (one inline), the slots it lays out and
+  /// publishes without drawing, and the axis and growth directions of its constraints.
+  pub(crate) struct PartsBuilder { /* parts, announced slots, directions */ }
 
-  pub(crate) struct ShownChildren { /* the last committed pass, or nothing */ }
+  impl PartsBuilder {
+      /// Shows `slot` under `clip`; a clip that is not finite is refused.
+      pub(crate) fn show(&mut self, slot: usize, clip: Option<Rect>);
+      pub(crate) fn announce(&mut self, slot: usize);
+      /// Puts the parts in slot order, for the slivers whose children attach in any order.
+      pub(crate) fn order_by_slot(&mut self);
+  }
 
-  impl ShownChildren {
+  /// The last committed pass with its `SliverFrame`, or nothing.
+  pub(crate) struct SliverParts { /* parts, announced slots, Option<SliverFrame> */ }
+
+  impl SliverParts {
       /// Starts a layout: the record is empty until `commit`, and the pass reuses its buffers.
-      pub(crate) fn begin(&mut self) -> ShownPass;
-      /// Ends it. `Ok` stores the pass and hands the geometry on; `Err` stores nothing.
-      pub(crate) fn commit<G>(&mut self, laid_out: RenderResult<(G, ShownPass)>) -> RenderResult<G>;
-      pub(crate) fn parts(&self) -> &[Shown];          // paint order
-      pub(crate) fn shows(&self, slot: usize) -> bool;
+      pub(crate) fn begin(&mut self, constraints: &SliverConstraints) -> PartsBuilder;
+      /// Ends it. `Ok` stores the pass and the frame when the walk will accept the geometry
+      /// (`SliverGeometry::validation_error`) and hands the geometry on; `Err` stores nothing.
+      pub(crate) fn commit(
+          &mut self,
+          laid_out: RenderResult<(SliverGeometry, PartsBuilder)>,
+      ) -> RenderResult<SliverGeometry>;
+      pub(crate) fn shown_count(&self) -> usize; // the `shown` layout fact
       pub(crate) fn publishes(&self, slot: usize) -> bool;
       pub(crate) fn clip_of(&self, slot: usize) -> Option<Rect>;
-      pub(crate) fn transform_of(&self, slot: usize) -> Option<&Matrix4>;
+      pub(crate) fn paint(&self, ctx: &mut PaintContext<'_, Variable>);
+      pub(crate) fn hit_test<PD: ParentData>(&self, ctx: &mut SliverHitTestContext<'_, Variable, PD>) -> bool;
   }
   ```
 
@@ -232,43 +241,49 @@ skip.
   `child_clips_of` intends (the size is passed in because "every implementor would otherwise
   have to commit its own copy of a value the walk already has",
   `crates/flui-rendering/src/pipeline/owner/semantics/clips.rs`). A child's offset is not in
-  `Shown`: it stays the committed parent-data offset. The carousel's private `Shown` also
-  holds `offset`, `main` and `mask_extent`; none is stored on the record: the offset is the
-  parent data's, the mask is the part's `clip`, and the order `mask_extent` sorted by is the
-  order the parts are pushed in.
+  a `Part`: it stays the committed parent-data offset. The carousel's mask is the part's
+  `clip`, an item whose mask is empty is not shown, and the items are shown smallest mask first,
+  so the largest is painted last and hit first. A pass that shows its band whole and in slot
+  order is one inline part, so the record asks the heap for nothing on a frame (the
+  `list_10k_scroll_one_screen` and `app_start` perf baselines hold it).
 - **Three states of a child.** *Shown*: it has a part; it is painted, hit and published.
   *Announced only*: the pass announced its slot and it has no part; it is laid out and
   published and is neither painted nor hit. This is ADR-0265's pinned lazy child (§2: "Paint
   and hit testing skip its slot explicitly, by the slots the last pass recorded", and the
   semantics visit admits it). *Absent*: in neither; not painted, not hit, not published.
 - **Contract.**
-  1. *One writer, on every exit.* `perform_layout` is three statements: `begin`, the
-     object's own `lay_out`, which returns the geometry with the answer as a value, and
-     `commit` of that result. An early `return Ok(..)` inside `lay_out` (a childless stack, a
-     hidden index, an empty wrap) therefore returns an answer like the last line does. A
-     layout that returns `Err`, or that panics and is caught by the pipeline, leaves what
-     `begin` wrote: the overflow box clips to the size it keeps, and the per-child record is
-     empty. The failed pass has already moved children with `position_child`, so no earlier
-     answer is true of them. A pass in which a descendant's layout was degraded to a stand-in,
-     or whose size the walk refuses after `perform_layout` returns, commits no overflow answer
-     either: the clip stays until the box lays out again. An indexed stack counts only a
-     stand-in its displayed child read (`commit_shown`). A descendant that recovers below a
-     relayout boundary does not lay the box out again ([gaps.md](../../../gaps.md), "A layout
-     that recovers below a relayout boundary leaves the nodes above it degraded"). The picture stays
-     the last one painted, since paint skips a node
-     that still needs layout (`crates/flui-rendering/src/pipeline/owner/paint.rs`), and no
-     part is hit or published until a layout succeeds.
-  2. *Readers delegate.* `paint` draws `parts()` in order, each under its clip, transform and
-     opacity. `hit_test` walks `parts()` in reverse, rejects a point outside the part's clip and
-     maps it through the inverse of the part's transform.
+  1. *One writer, on every exit.* `perform_layout` is `begin`, the object's own `lay_out`,
+     which returns the geometry with the answer as a value (the sliver's fills the
+     `PartsBuilder` it is handed and returns it), and `commit` of that result. An early
+     `return Ok(..)` inside `lay_out` (a childless stack, a hidden index, an empty wrap)
+     therefore returns an answer like the last line does. A layout that returns `Err`, or that
+     panics and is caught by the pipeline, leaves what `begin` wrote: the overflow box clips to
+     the size it keeps, and the per-child record is empty. The failed pass has already moved
+     children with `position_child`, so no earlier answer is true of them. A pass whose size
+     or geometry the walk refuses after `perform_layout` returns commits nothing either. A pass
+     in which a descendant's layout was degraded to a stand-in commits no overflow answer: the
+     clip stays until the box lays out again. An indexed stack counts only a stand-in its
+     displayed child read (`commit_shown`). A descendant that recovers below a relayout
+     boundary does not lay the box out again ([gaps.md](../../../gaps.md), "A layout that
+     recovers below a relayout boundary leaves the nodes above it degraded"). The picture stays
+     the last one painted, since paint skips a node that still needs layout
+     (`crates/flui-rendering/src/pipeline/owner/paint.rs`), and no part is hit or published
+     until a layout succeeds. The per-child record still commits a pass in which a child's
+     layout failed and was handed a stand-in, after which the walk keeps the sliver
+     `NEEDS_LAYOUT`: the layout context answers only `descendant_layout_degraded`, which a
+     poisoned child served its stand-in in a later pass also sets, and refusing that would
+     empty the sliver for as long as one child stays poisoned. Closing it takes a
+     `flui-rendering` change, which the freeze leaves to the owner.
+  2. *Readers delegate.* `paint` draws the parts in order, each under its clip. `hit_test`
+     maps the hit position through `SliverFrame`, walks the parts in reverse, and in each the
+     slots in reverse, and rejects a point outside the part's clip.
      `describe_approximate_paint_clip(slot)` returns `clip_of(slot)`;
-     `visits_child_for_semantics(slot)` returns `publishes(slot)`; `apply_paint_transform`
-     applies `transform_of(slot)`.
+     `visits_child_for_semantics(slot)` returns `publishes(slot)`. With the wheel (W15) a part
+     gains a transform and an opacity, `paint` and `hit_test` apply them, a part with either
+     holds one slot, and `apply_paint_transform` applies `transform_of(slot)`.
   3. *No second place.* No field or helper of the object besides the record says whether a
-     child is painted, hit or published. `PinnedChildren::lay_out` returns the slots it laid
-     out, the sliver announces them on its pass, and `PinnedChildren`'s own `slots`,
-     `is_pinned_slot` and `clear_slots` are deleted, so no lazy sliver can stay on the old
-     form.
+     child is painted, hit or published. `PinnedChildren::lay_out` announces the slots it lays
+     out on the sliver's pass and keeps none.
   4. *A child in two parts* (the wheel's item across the band's edge) has two entries for one
      slot. `clip_of` is the bounding rectangle of its parts' clips and `transform_of` is the
      transform of its first part; the writer puts the part holding the child's centre first.
@@ -331,13 +346,13 @@ skip.
   after `shows` and expects nothing left of the first.
 - **What holds the contract.** A type that keeps a record has to run that row:
   `every_keeper_of_a_shown_record_runs_the_shared_row`, a test of `flui-objects`, reads the
-  crate's sources and fails for a type with an `OverflowClip` or `ShownChildren` field that
+  crate's sources and fails for a type with an `OverflowClip` or `SliverParts` field that
   the row's call list does not name. Its matcher is tested on literal text. The failed exits
   of contract 1, the hit order of contract 2 and contract 6 each have a named row (R2).
 - **What lands when.** W2's first task brings `OverflowClip`, the seven overflow objects, the
-  shared row and its guard. Its second brings `ShownChildren` with the slot, the clip, the
+  shared row and its guard. Its second brings `SliverParts` with the slot, the clip, the
   announced slots and the sliver frame, and moves the four lazy slivers onto it in the same
-  change; every later lazy sliver is born on it. `Shown::transform`, `Shown::opacity`,
+  change; every later lazy sliver is born on it. `Part::transform`, `Part::opacity`,
   `transform_of` and the two-part rule land with their first caller, the wheel (W15), so no
   field waits for a user.
 - **Alternative: commit the clip rectangle,** not the bool. The rectangle is the box's size
