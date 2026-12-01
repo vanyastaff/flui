@@ -267,7 +267,7 @@ fn a_display_timer_counts_for_one_entry() {
     assert_eq!(
         driver.pending_task_count(),
         tasks_before + 1,
-        "a second settle of the same entrance starts no second timer"
+        "a second settle of the same entrance leaves one timer task (a replaced timer cancels its own, so the deadline below is what pins the guard)"
     );
     t.pump_for(Duration::from_millis(400));
     assert!(closed.borrow().is_empty());

@@ -38,6 +38,8 @@ pub fn run_cases(cases: &[(&str, fn())]) {
 /// [`Unnamed`](flui_protocol::audit::AuditRule::Unnamed) findings on the nodes `unnamed`, one
 /// each in any order, and nothing else unpassed, soft or skipped. A test of a control the
 /// application cannot name ends here, so the control stays a finding until it can be named.
+/// The controls that end here are listed in `docs/gaps.md`, "A back button and a data
+/// table's row checkboxes have no accessible name".
 pub fn finish_with_unnamed(
     t: flui_testing::scenario::Tester,
     unnamed: &[flui_protocol::tree::ElementId],

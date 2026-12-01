@@ -346,7 +346,7 @@
   `render_all`, `geometry`) и `LaidOut::pump_report` (`Frame::report` после `Tester::pump`,
   `Tester::measure`); внутри крейта их тела идут через закрытый `render_ids_named`. Их
   пользователи несут `#[expect(deprecated, reason = "ADR-0400: …")]` на строке `mod` или на
-  элементе: 28 модулей `widgets_it` и цель `perf` `flui-widgets`, 18 модулей `material_it` и модульный тест `ink_well`
+  элементе: 28 модулей `widgets_it` и цель `perf` `flui-widgets`, три теста `material_it` (`scaffold`, `ink_well`, `text_field`) и помощник модуля `drawer`
   `flui-material`, `lifecycle_panic_containment`,
   `runtime_driver` и `harness_report` в `scenario_frame` `flui-testing`, `not_shown_retry`
   `flui-runtime`. Остальные формы списка не помечены, потому что их замены нет: `lay_out` и
@@ -739,7 +739,7 @@
     `tab_bar_view.rs`, `gesture_alternatives.rs`, `drawer.rs`, `dialog.rs`, `show_dialog.rs`,
     `snack_bar.rs`, `material_app.rs`, `scaffold.rs`, `app_bar.rs`, `sliver_app_bar.rs`,
     `flexible_space_bar.rs`, `page_transitions.rs`, `open_container.rs`.
-- **Проверка в каждом:** nextest; счётчик использований по области = 0; perf по правилу E2.
+- **Проверка в каждом:** nextest; счётчик использований по области равен числу мест, ждущих чтения, которое названо в документе их теста (как у пилота TP4); perf по правилу E2.
 - **Состояние TP6:** сделано. Семь файлов перешли на `flui_testing::scenario::Tester` целиком:
   `a_toggle_cross_fades_to_its_selected_icon` читает `RenderAnimatedOpacity::opacity` каждой из
   двух иконок посреди перехода через `Frame::read_all` и не несёт `#[expect(deprecated)]`.
@@ -896,7 +896,8 @@
   фокуса доступности и не читает менеджер фокуса); `drawer::grabbing_a_closing_drawer_preserves_its_panel`
   (снятие регистрации тикера ящика при размонтировании: `Settled::ticking` видит идущие тикеры,
   а не зарегистрированные) и `drawer::drawer_slides_without_rebuilding_per_frame` (сборки кадра,
-  который доставляет движение указателя), оба через помощник модуля с `#[expect(deprecated)]`;
+  который доставляет движение указателя; без устаревших форм); первый — через помощник модуля
+  с `#[expect(deprecated)]`;
   `page_transitions.rs` (два теста) и `open_container.rs` (таблица) целиком — они читают
   альфу, с которой страница и закрытое содержимое композитятся, а `Frame::draw_list` ставит
   команду через слои над ней без их непрозрачности. Строк `mod` с причиной ADR-0400 в

@@ -53,8 +53,8 @@ flui-layer = { workspace = true }
 # The scaffold messenger's fault tests mount a probe on a bare build owner and
 # element tree, which only `flui_view::__runtime` names (ADR-0081 §4).
 flui-view = { workspace = true }
-# The gesture settings the drawer tests publish inside the tree
-# (`gesture::GestureSettingsSource`, `GestureSettingsProvider`), which the SDK does not re-export.
+# The gesture settings source the drawer tests publish inside the tree
+# (`gesture::GestureSettingsSource`), which the SDK does not re-export.
 flui-interaction = { workspace = true }
 # `tests/animated_icon_data.rs` regenerates the animated icon constants: kurbo reads the SVG
 # path data of the key frames, roxmltree the SVG files, and regex Flutter's generated Dart

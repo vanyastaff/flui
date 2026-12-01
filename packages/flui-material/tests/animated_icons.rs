@@ -40,7 +40,7 @@ fn points(data: AnimatedIconData, progress: f64, direction: TextDirection) -> Ve
         )),
         TestWindow::new(WindowSpec::new(200, 200)),
     );
-    let drawn = t
+    let drawn: Vec<Point<f64>> = t
         .frame()
         .draw_list()
         .iter()

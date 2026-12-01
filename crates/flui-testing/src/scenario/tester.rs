@@ -1109,9 +1109,10 @@ impl<C: Target> Settled<'_, C> {
 
     /// Whether a ticker runs at the frame held: a cause of [`UnsettledReason::Ticker`] among
     /// [`Self::running`]. A running ticker, an animation controller's run among them, asks for
-    /// every frame and keeps the window busy; a controller registered with the window but
-    /// stopped names no cause. Read at the instant it holds, as `t.freeze_at(ZERO).ticking()`,
-    /// it runs no frame.
+    /// every frame and keeps the window busy. No cause is named for a controller registered with
+    /// the window but stopped, nor for a running one while the window is hidden or closing, its
+    /// frames are off or its motion clock is paused. Read at the instant it holds, as
+    /// `t.freeze_at(ZERO).ticking()`, it runs no frame.
     #[must_use]
     pub fn ticking(&self) -> bool {
         self.running

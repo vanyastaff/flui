@@ -41,7 +41,7 @@ use flui_testing::scenario::{FRAME, TestWindow, Tester, WindowSpec, find};
 
 #[derive(Clone, StatelessView)]
 struct DrawerFlingProfile {
-    provider: flui_interaction::gesture::GestureSettingsProvider,
+    provider: flui_sdk::interaction::GestureSettingsProvider,
     child: flui_sdk::view::BoxedView,
 }
 
@@ -354,7 +354,7 @@ pub fn incoming_end_drawer_scrim_covers_the_outgoing_start_panel() {
 fn drawer_settling_uses_profile(initially_open: bool) {
     for (min, max) in [(50.0, 100.0), (5000.0, 5000.0)] {
         let profile = |min, max| {
-            flui_interaction::gesture::GestureSettings::default()
+            flui_sdk::interaction::GestureSettings::default()
                 .try_with_fling_velocity(min, max)
                 .expect("valid fling range")
         };
@@ -1129,7 +1129,7 @@ const FLING_SETTLE_PUMPS: usize = 60;
 /// [`drawer_panels`] on the widget harness.
 #[expect(
     deprecated,
-    reason = "ADR-0400: the two tests on the widget harness find the panels by render type"
+    reason = "ADR-0400: the grab test on the widget harness finds the panels by render type"
 )]
 fn harness_panels(laid: &common::LaidOut) -> Vec<flui_sdk::foundation::RenderId> {
     laid.find_all_by_render_type("RenderPhysicalShape")

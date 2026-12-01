@@ -460,6 +460,9 @@ pub fn the_field_carries_its_label_hint_and_error_for_assistive_technology() {
 ///
 /// Mutation red-check: drop `.text_input(view.text_input)` where
 /// `TextField` builds its `EditableText` — the store keeps reporting free text.
+///
+/// Stays on the widget harness: it mounts with an input method (`mount_with_ime`) and reads the
+/// active text store, which the scenario tester has no read of.
 pub fn the_text_input_reaches_the_text_store() {
     use flui_material::TextFormField;
     use flui_sdk::platform::text_store::{EnterAction, TextInputOptions, TextInputPurpose};
