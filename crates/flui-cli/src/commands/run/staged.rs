@@ -92,27 +92,69 @@ impl Staging {
     ///
     /// `built` cannot be read, or the copy cannot be written.
     pub(super) fn stage(&self, built: &Path) -> std::io::Result<StagedExecutable> {
-        let digest = content_digest(built)?;
-        let name = built.file_name().ok_or_else(|| {
-            std::io::Error::new(
+        self.stage_with(built, &[])
+    }
+
+    /// [`stage`](Self::stage) `built` with the dynamic libraries `beside` it, which its process
+    /// loads, in one directory named by all of their contents: the loader searches the
+    /// executable's own directory first ([`launch::command`](super::launch::command)), so the
+    /// process maps the copies and a build may write the libraries while it runs. Each copy keeps
+    /// its file name, which the executable's imports name it by.
+    ///
+    /// # Errors
+    ///
+    /// A file cannot be read, two share a name, or a copy cannot be written.
+    pub(super) fn stage_with(
+        &self,
+        built: &Path,
+        beside: &[&Path],
+    ) -> std::io::Result<StagedExecutable> {
+        let files: Vec<&Path> = std::iter::once(built)
+            .chain(beside.iter().copied())
+            .collect();
+        let named = |file: &Path| {
+            file.file_name().map(ToOwned::to_owned).ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("{} names no file", file.display()),
+                )
+            })
+        };
+        let names = files
+            .iter()
+            .map(|file| named(file))
+            .collect::<std::io::Result<Vec<std::ffi::OsString>>>()?;
+        if let Some(twice) = names
+            .iter()
+            .enumerate()
+            .find_map(|(nth, name)| names[..nth].contains(name).then_some(name))
+        {
+            return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
-                format!("{} names no file", built.display()),
-            )
-        })?;
+                format!("two staged files are named {}", twice.to_string_lossy()),
+            ));
+        }
+        let digest = content_digest(&files)?;
         let directory = self.directory.join(&digest);
-        let path = directory.join(name);
-        if !path.is_file() {
+        for (file, name) in files.iter().zip(&names) {
+            let path = directory.join(name);
+            if path.is_file() {
+                continue;
+            }
             std::fs::create_dir_all(&directory)?;
             // Written under another name, then renamed: a copy that exists is whole.
             let partial = directory.join(".partial");
             let _ = std::fs::remove_file(&partial);
-            let linked = cfg!(unix) && std::fs::hard_link(built, &partial).is_ok();
+            let linked = cfg!(unix) && std::fs::hard_link(file, &partial).is_ok();
             if !linked {
-                std::fs::copy(built, &partial)?;
+                std::fs::copy(file, &partial)?;
             }
             std::fs::rename(&partial, &path)?;
         }
-        Ok(StagedExecutable { path, digest })
+        Ok(StagedExecutable {
+            path: directory.join(&names[0]),
+            digest,
+        })
     }
 
     /// This run's directory, which holds its copies and what the run writes beside them for the
@@ -180,17 +222,21 @@ fn is_digest(name: &str) -> bool {
     name.len() == NAME_DIGITS && name.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-/// The hex digest of `path`'s content, cut to [`NAME_DIGITS`].
-fn content_digest(path: &Path) -> std::io::Result<String> {
-    let mut file = File::open(path)?;
+/// The hex digest of the contents of `paths`, in order, cut to [`NAME_DIGITS`]. Each content is
+/// preceded by its length, so two sets whose concatenations agree are still told apart.
+fn content_digest(paths: &[&Path]) -> std::io::Result<String> {
     let mut hasher = Sha256::new();
     let mut buffer = vec![0_u8; 1 << 20];
-    loop {
-        let read = file.read(&mut buffer)?;
-        if read == 0 {
-            break;
+    for path in paths {
+        let mut file = File::open(path)?;
+        hasher.update(file.metadata()?.len().to_le_bytes());
+        loop {
+            let read = file.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            hasher.update(&buffer[..read]);
         }
-        hasher.update(&buffer[..read]);
     }
     let digest = hasher.finalize();
     let mut hex = String::with_capacity(NAME_DIGITS);
@@ -255,6 +301,64 @@ mod tests {
         );
         drop(staging);
         assert!(!second.path.exists(), "a run's copies go when it ends");
+    }
+
+    /// An executable staged with the library it loads gets one directory holding both under their
+    /// own names, named by both contents: a build of the library alone stages to another
+    /// directory, and the running copies stay as they were. Fails if the library is staged apart
+    /// from the executable, if a changed library reuses the executable's directory, or if two
+    /// files of one name are staged over each other.
+    #[test]
+    fn an_executable_is_staged_with_the_libraries_it_loads() {
+        let temp = tempfile::tempdir().expect("fixture dir");
+        let output = temp.path().join("target/debug");
+        std::fs::create_dir_all(output.join("deps")).expect("the profile's output");
+        let launcher = output.join("launcher");
+        let library = output.join("deps/libdev.so");
+        std::fs::write(&launcher, b"a launcher").expect("a build");
+        std::fs::write(&library, b"a library").expect("a build");
+        let staging = Staging::open(&output).expect("a staging directory");
+
+        let first = staging.stage_with(&launcher, &[&library]).expect("staged");
+        let directory = first.path.parent().expect("the copies' directory");
+        assert_eq!(first.path.file_name(), launcher.file_name());
+        assert_eq!(
+            std::fs::read(directory.join("libdev.so")).expect("the library's copy"),
+            b"a library",
+            "the library is staged beside the executable, under its own name"
+        );
+        assert_eq!(
+            staging.stage_with(&launcher, &[&library]).expect("again"),
+            first,
+            "one content, one copy"
+        );
+
+        // The library alone is rebuilt, its output replaced as a linker replaces it.
+        let next = output.join("deps/.next");
+        std::fs::write(&next, b"a rebuilt library").expect("the next build");
+        std::fs::rename(&next, &library).expect("the build replaces its output");
+        let second = staging.stage_with(&launcher, &[&library]).expect("staged");
+        assert_ne!(
+            second.digest, first.digest,
+            "the library's content names it"
+        );
+        assert_eq!(
+            std::fs::read(directory.join("libdev.so")).expect("the running copy"),
+            b"a library",
+            "the running library is not written by the next build"
+        );
+        assert_ne!(
+            staging.stage(&launcher).expect("alone").digest,
+            first.digest,
+            "the executable alone is another set"
+        );
+
+        let same_name = temp.path().join("launcher");
+        std::fs::write(&same_name, b"another file").expect("a file");
+        assert!(
+            staging.stage_with(&launcher, &[&same_name]).is_err(),
+            "two files of one name are refused"
+        );
     }
 
     /// Two runs on one target directory keep each other's copies, and a run removes the copies

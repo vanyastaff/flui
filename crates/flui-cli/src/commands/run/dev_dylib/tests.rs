@@ -530,3 +530,45 @@ fn the_unit_check_names_each_way_two_builds_disagree() {
         nothing.why
     );
 }
+
+/// ADR-0096 §4: a dylib past the export budget, or one that did not link, leaves the run on the
+/// static build, while an error of the application's own build keeps it waiting for a fix. The
+/// count reads the built dylib's export table. Fails if the budget admits one export more, if a
+/// link failure of the dependencies waits for an edit that cannot fix it, or if the count reads
+/// nothing.
+#[test]
+fn a_dylib_past_the_export_budget_leaves_the_static_build() {
+    use flui_protocol::build::Diagnostics;
+
+    assert!(super::within_export_budget(super::EXPORT_BUDGET).is_ok());
+    let over = super::within_export_budget(super::EXPORT_BUDGET + 1)
+        .expect_err("one export past the budget");
+    assert!(
+        matches!(over, DevDylibError::Exports { count } if count == super::EXPORT_BUDGET + 1),
+        "{over}"
+    );
+    assert!(over.leaves_the_static_build());
+    let unlinked = DevDylibError::Build {
+        what: super::DYLIB_BUILD,
+        errors: Diagnostics::new(),
+    };
+    assert!(
+        unlinked.leaves_the_static_build(),
+        "a dylib that did not link"
+    );
+    let application = DevDylibError::Build {
+        what: "application's library",
+        errors: Diagnostics::new(),
+    };
+    assert!(
+        !application.leaves_the_static_build(),
+        "the author's error waits for a fix"
+    );
+
+    let fixture = Fixture::new(None);
+    let metadata = fixture.metadata();
+    let plan = Plan::of(&metadata, &id(&metadata, "app")).expect("a plan");
+    let built = dev_dylib(&fixture, &plan).expect("the dylib builds");
+    let count = super::export_count(&built.dylib).expect("the dylib's exports");
+    assert!(count > 0, "the dylib exports what the image imports");
+}

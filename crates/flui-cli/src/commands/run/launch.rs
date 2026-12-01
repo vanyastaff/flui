@@ -32,7 +32,10 @@ pub(super) enum Executable<'a> {
 }
 
 /// The command that starts `program`, a copy of `built`'s executable, with the library path
-/// `cargo run` would set for that executable.
+/// `cargo run` would set for that executable after `program`'s own directory, which holds the
+/// copies of the libraries staged with it (`Staging::stage_with`). Windows searches an
+/// executable's directory first whatever the variable says; Linux and macOS search it first
+/// because it leads the variable.
 pub(super) fn command(
     program: &Path,
     built: &BuiltExecutable,
@@ -40,6 +43,7 @@ pub(super) fn command(
 ) -> Command {
     let mut cmd = Command::new(program);
     let (variable, value) = library_path(
+        program.parent(),
         &built.linked_paths,
         profile_output(&built.path),
         toolchain,
@@ -167,18 +171,20 @@ pub(super) fn profile_output(executable: &Path) -> Option<&Path> {
     }
 }
 
-/// The value of [`LIBRARY_PATH_VARIABLE`] the app starts with, as `cargo run` builds it: the
-/// directories the build scripts link from that lie inside the profile's `output`, its `deps`
-/// and itself, the toolchain's libraries for the target (a `-C prefer-dynamic` build links its
-/// standard library from there), then what the variable held. On macOS an unset variable keeps
-/// the loader's own fallback (`~/lib`, `/usr/local/lib`, `/usr/lib`).
+/// The value of [`LIBRARY_PATH_VARIABLE`] the app starts with: the directory `staged` the program
+/// runs from, then as `cargo run` builds it: the directories the build scripts link from that
+/// lie inside the profile's `output`, its `deps` and itself, the toolchain's libraries for the
+/// target (a `-C prefer-dynamic` build links its standard library from there), then what the
+/// variable held. On macOS an unset variable keeps the loader's own fallback (`~/lib`,
+/// `/usr/local/lib`, `/usr/lib`).
 fn library_path(
+    staged: Option<&Path>,
     linked_paths: &[PathBuf],
     output: Option<&Path>,
     toolchain: Option<&Path>,
     inherited: Option<OsString>,
 ) -> (&'static str, OsString) {
-    let mut directories = Vec::new();
+    let mut directories: Vec<PathBuf> = staged.map(Path::to_path_buf).into_iter().collect();
     if let Some(output) = output {
         directories.extend(
             linked_paths
@@ -247,9 +253,10 @@ mod tests {
     use super::{Executable, LIBRARY_PATH_VARIABLE, choose, library_path, profile_output};
     use crate::build::util::cargo_messages::BuiltBinary;
 
-    /// The app's library path is `cargo run`'s: the link directories inside the profile's output
-    /// first, its `deps` and itself, the toolchain's, then what the run inherited; a directory
-    /// outside the output is not searched.
+    /// The app's library path is its staged directory, then `cargo run`'s: the link directories
+    /// inside the profile's output, its `deps` and itself, the toolchain's, then what the run
+    /// inherited; a directory outside the output is not searched. Fails if a library built after
+    /// the process started could be found before its staged copy.
     #[test]
     fn the_app_searches_the_libraries_cargo_run_would() {
         let output = Path::new("/app/target/debug");
@@ -260,6 +267,7 @@ mod tests {
         ];
         let inherited = std::env::join_paths([Path::new("/inherited")]).expect("a path list");
         let (variable, value) = library_path(
+            Some(Path::new("/app/target/debug/flui-run/1/abc")),
             &linked,
             Some(output),
             Some(Path::new("/toolchain/lib")),
@@ -270,6 +278,7 @@ mod tests {
         assert_eq!(
             searched,
             [
+                PathBuf::from("/app/target/debug/flui-run/1/abc"),
                 PathBuf::from("/app/target/debug/build/sys-1/out"),
                 PathBuf::from("/app/target/debug/build/bare-2/out"),
                 PathBuf::from("/app/target/debug/deps"),

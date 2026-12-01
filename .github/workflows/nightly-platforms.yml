@@ -26,12 +26,17 @@ name: Nightly platforms
 # drive the device yet it fails as that device's docs/gaps.md entry.
 #
 # The reload scenario, `an_edited_counter_keeps_its_count_across_two_images` in the same file,
-# runs on the Linux and macOS legs (Windows skips it): it presses Increment, saves two edits
+# runs on the desktop legs: it presses Increment, saves two edits
 # of the counter's label and reads the new label with the count kept after each reload, saves
 # the size its own render object lays out at and reads the node at the new size with the count
 # kept, doubles the state of a view a macro declares in a body and reads the restart its refused
 # adopt raises, then adds a field to the counter's state and reads the new label with the count
 # at 0 after the restart.
+#
+# The export scenario, `the_dylib_of_every_official_package_fits_a_windows_dll` in the same
+# file, runs on the Windows leg (the others skip it): it runs a counter that names every
+# official package and every facade feature that links one, and reads the export count of its
+# development dylib against the budget of ADR-0096 §4.
 #
 # The acceptance scenario, `an_agent_drives_the_acceptance_app_on_the_desktop` in the same
 # file, runs on the desktop legs: it builds tests/fixtures/acceptance_app/ as a project of
@@ -61,6 +66,9 @@ on:
       - "crates/flui-cli/tests/cli_live_agent.rs"
       - "packages/flui-hot-reload/src/image/code_range.rs"
       - "crates/flui-cli/src/commands/run/image_session.rs"
+      - "crates/flui-cli/src/commands/run/dev_dylib.rs"
+      - "crates/flui-cli/src/commands/run/staged.rs"
+      - "crates/flui-cli/src/commands/run/launch.rs"
 
 permissions:
   contents: read
@@ -83,9 +91,9 @@ env:
   RUST_BACKTRACE: 1
   RUSTUP_HOME: ${{ github.workspace }}/../flui-nightly-rustup
   SCENARIO: cli_live_agent::an_agent_presses_the_counter_on_a_live_device
-  # The desktop legs also run the reload scenario (Windows loads no images yet and
-  # skips it) and drive the acceptance application through `flui mcp`.
-  DESKTOP_SCENARIOS: "test(=cli_live_agent::an_agent_presses_the_counter_on_a_live_device) | test(=cli_live_agent::an_edited_counter_keeps_its_count_across_two_images) | test(=cli_live_agent::the_acceptance_app_builds_and_answers_on_the_desktop) | test(=cli_live_agent::an_agent_drives_the_acceptance_app_on_the_desktop)"
+  # The desktop legs also run the reload scenario and drive the acceptance application
+  # through `flui mcp`.
+  DESKTOP_SCENARIOS: "test(=cli_live_agent::an_agent_presses_the_counter_on_a_live_device) | test(=cli_live_agent::an_edited_counter_keeps_its_count_across_two_images) | test(=cli_live_agent::the_dylib_of_every_official_package_fits_a_windows_dll) | test(=cli_live_agent::the_acceptance_app_builds_and_answers_on_the_desktop) | test(=cli_live_agent::an_agent_drives_the_acceptance_app_on_the_desktop)"
 
 jobs:
   desktop:

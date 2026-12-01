@@ -307,8 +307,8 @@ enum Edits {
 }
 
 /// `flui run --agent --device <device>` in `project`, its JSON events on the
-/// returned channel, and whether the app started: an `Err` carries the
-/// message `flui run` reported instead. `edits` says what a saved edit does,
+/// returned channel, and whether the app started, with the events before its start: an `Err`
+/// carries the message `flui run` reported instead. `edits` says what a saved edit does,
 /// and `env` is added to the run's
 /// environment. The channel comes first, so bound in this order it drops
 /// after the run on every exit and still takes the run's last events while
@@ -318,7 +318,7 @@ fn launch(
     device: &str,
     edits: Edits,
     env: &[(&str, &Path)],
-) -> (mpsc::Receiver<Value>, Session, Result<(), String>) {
+) -> (mpsc::Receiver<Value>, Session, Result<Vec<Value>, String>) {
     let mut command = flui();
     command
         .current_dir(project)
@@ -348,14 +348,19 @@ fn launch(
             }
         }
     });
+    let mut before = Vec::new();
     let started = loop {
         let Ok(event) = received.recv() else {
             break Err("flui run ended before the app started".to_owned());
         };
         match event["event"].as_str() {
-            Some("run.app.start" | "run.android.start" | "run.web.open") => break Ok(()),
+            Some("run.app.start" | "run.android.start" | "run.web.open") => break Ok(before),
             Some("error") => break Err(event["message"].to_string()),
-            _ => {}
+            // A failed build leaves `flui run` watching for an edit no scenario makes.
+            Some("run.build.done") if event["ok"] == false => {
+                break Err(format!("the app failed to build: {event}"));
+            }
+            _ => before.push(event),
         }
     };
     (received, run, started)
@@ -419,7 +424,7 @@ fn an_agent_presses_the_counter_on_a_live_device() {
                 return;
             }
             Err(message) => panic!("the scenario failed as {message}, expected docs/gaps.md#{gap}"),
-            Ok(()) => panic!(
+            Ok(_) => panic!(
                 "docs/gaps.md#{gap} is closed on {platform}: remove it from KNOWN_GAPS and \
                  update the entry"
             ),
@@ -582,7 +587,7 @@ fn swatch_width(tree: &Value) -> Option<f64> {
         .as_f64()
 }
 
-/// A `flui create` counter keeps its count across two edits on Linux and macOS: each saved edit
+/// A `flui create` counter keeps its count across two edits on the desktops: each saved edit
 /// of its library is built as an image the running app loads, and the element tree adopts it
 /// with its `State`, so the label changes and the count the button raised stays (ADR-0394). A
 /// third image changes the size the application's own render object lays out at (`SWATCH`): its
@@ -591,15 +596,11 @@ fn swatch_width(tree: &Value) -> Option<f64> {
 /// edit, and the element's size refuses its adopt, which the app raises to a restart. A fifth
 /// edit adds a field to the state, which loads its image at a restart: the entry runs
 /// again and the count starts over (ADR-0393 §4). Run where `FLUI_CLI_LIVE_DEVICE` is
-/// `desktop`; Windows loads no image yet and goes on by process restart, which keeps no state.
+/// `desktop`.
 #[test]
 fn an_edited_counter_keeps_its_count_across_two_images() {
     const TEST: &str = "an_edited_counter_keeps_its_count_across_two_images";
     if !on_the_desktop(TEST) {
-        return;
-    }
-    if cfg!(windows) {
-        eprintln!("skipping {TEST}: Windows loads no edit as an image yet");
         return;
     }
     let workdir = TempDir::new().expect("scaffold workdir");
@@ -838,6 +839,66 @@ fn acceptance_project(workdir: &Path, name: &str, storage: &str) -> PathBuf {
     )
     .expect("write the launcher");
     project
+}
+
+/// The development dylib of a project with every official package and every facade feature that
+/// links one fits a Windows DLL (ADR-0096 §4): `flui run` reports its export count, which stays
+/// within the budget, so the run reloads by images and does not fall back to the static build.
+/// Fails if the count is over the budget or never reported. The count is a PE export table's,
+/// so the scenario runs on Windows.
+#[test]
+fn the_dylib_of_every_official_package_fits_a_windows_dll() {
+    const TEST: &str = "the_dylib_of_every_official_package_fits_a_windows_dll";
+    /// `EXPORT_BUDGET` in `crates/flui-cli/src/commands/run/dev_dylib.rs`.
+    const EXPORT_BUDGET: u64 = 55_000;
+    if !on_the_desktop(TEST) {
+        return;
+    }
+    if !cfg!(windows) {
+        eprintln!("skipping {TEST}: it reads a PE export table, which only Windows links");
+        return;
+    }
+    let workdir = TempDir::new().expect("scaffold workdir");
+    let project = counter_project(workdir.path(), "flui_every_package");
+    let manifest = project.join("Cargo.toml");
+    let written = std::fs::read_to_string(&manifest).expect("read the counter's manifest");
+    let facade_features = "features = [\"webgl2\"]";
+    assert_eq!(
+        written.matches(facade_features).count(),
+        1,
+        "the counter names the facade's features once"
+    );
+    let devtools = repo_root().join("packages/flui-devtools");
+    let every_package = written
+        .replacen(
+            facade_features,
+            "features = [\"webgl2\", \"material\", \"material-icons\", \"cupertino\", \
+             \"cupertino-icons\", \"system\", \"http\", \"images\", \"single-instance\"]",
+            1,
+        )
+        .replacen(
+            "[dependencies]\n",
+            &format!(
+                "[dependencies]\nflui-devtools = {{ path = '{}' }}\n",
+                devtools.display()
+            ),
+            1,
+        );
+    assert_ne!(every_package, written, "the manifest names every package");
+    std::fs::write(&manifest, every_package).expect("write the manifest");
+
+    let (_received, _run, started) = launch(&project, "desktop", Edits::Reloaded, &[]);
+    let before = started.unwrap_or_else(|message| panic!("{message}"));
+    let exports = before
+        .iter()
+        .find(|event| event["event"] == "run.dylib")
+        .and_then(|event| event["exports"].as_u64())
+        .unwrap_or_else(|| panic!("no `run.dylib` event before the app started: {before:?}"));
+    eprintln!("{TEST}: the development dylib exports {exports} symbols");
+    assert!(
+        exports <= EXPORT_BUDGET,
+        "the dylib exports {exports} symbols, over the budget of {EXPORT_BUDGET}"
+    );
 }
 
 /// Whether `FLUI_CLI_LIVE_DEVICE` asks for the desktop scenarios; `test`

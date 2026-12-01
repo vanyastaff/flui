@@ -99,6 +99,75 @@ pub(crate) enum DevDylibError {
     /// A crate would be linked twice.
     #[error(transparent)]
     Units(#[from] UnitMismatch),
+    /// The dylib exports more than [`EXPORT_BUDGET`] symbols on a host whose dynamic libraries
+    /// hold at most 65,535 (ADR-0096 §4).
+    #[error(
+        "the development dylib exports {count} symbols, over the {EXPORT_BUDGET} that leave a \
+         Windows DLL room for the application's own"
+    )]
+    Exports { count: usize },
+    /// The dylib's export table could not be read.
+    #[error("could not read the exports of {}: {why}", .path.display())]
+    UnreadableExports { path: PathBuf, why: String },
+}
+
+impl DevDylibError {
+    /// Whether the run goes on by the static build with a process restart for every edit
+    /// (ADR-0096 §4): the dylib cannot serve the project, though the application's own code built.
+    /// A dylib that did not link is one: the application's library built first, with the same
+    /// units, so what fails is the link of the dependencies alone (`LNK1189` past 65,535 exports
+    /// on Windows), which no edit of the application fixes.
+    pub(crate) fn leaves_the_static_build(&self) -> bool {
+        match self {
+            Self::Build { what, .. } => *what == DYLIB_BUILD,
+            Self::Exports { .. } | Self::UnreadableExports { .. } => true,
+            Self::Project(_)
+            | Self::UnsupportedSource { .. }
+            | Self::NoReloadPackage(_)
+            | Self::Write { .. }
+            | Self::NoArtifact(_)
+            | Self::Units(_) => false,
+        }
+    }
+}
+
+/// What the build of the generated workspace is called in its errors: the dylib and the launcher.
+const DYLIB_BUILD: &str = "development dylib";
+
+/// The exports a development dylib may hold on Windows (ADR-0096 §4): a PE export table numbers
+/// its entries with 16 bits, so 65,535 at most, and the rest is the margin for the dependencies an
+/// application adds after the count was measured.
+pub(crate) const EXPORT_BUDGET: usize = 55_000;
+
+/// Whether `count` exports fit the dylib's budget on Windows.
+fn within_export_budget(count: usize) -> Result<(), DevDylibError> {
+    if count > EXPORT_BUDGET {
+        Err(DevDylibError::Exports { count })
+    } else {
+        Ok(())
+    }
+}
+
+/// How many symbols the dynamic library at `path` exports.
+fn export_count(path: &Path) -> Result<usize, DevDylibError> {
+    use object::Object as _;
+
+    let unreadable = |why: String| DevDylibError::UnreadableExports {
+        path: path.to_path_buf(),
+        why,
+    };
+    let bytes = std::fs::read(path).map_err(|error| unreadable(error.to_string()))?;
+    let file = object::File::parse(&*bytes).map_err(|error| unreadable(error.to_string()))?;
+    let mut count = 0_usize;
+    // An export that cannot be read ends the count, as it ends `exports_symbol`'s walk.
+    for export in file
+        .exports()
+        .map_err(|error| unreadable(error.to_string()))?
+    {
+        export.map_err(|error| unreadable(error.to_string()))?;
+        count += 1;
+    }
+    Ok(count)
 }
 
 /// Where a dependency comes from, as a manifest names it.
@@ -403,6 +472,8 @@ pub(crate) struct DevDylib {
     /// for the crates the dylib names: cargo writes each unit to a directory of its own and gives
     /// a build the directories of its own dependencies alone.
     pub(crate) unit_dirs: BTreeSet<PathBuf>,
+    /// How many symbols the dylib exports, which a Windows DLL holds at most 65,535 of.
+    pub(crate) exports: usize,
 }
 
 /// How the tool builds for one project.
@@ -522,7 +593,7 @@ impl Builds<'_> {
             .arg(dir.join("Cargo.toml"))
             .args(["-p", LAUNCHER_PACKAGE]);
         let built = launch::messages(launcher).map_err(|errors| DevDylibError::Build {
-            what: "development dylib",
+            what: DYLIB_BUILD,
             errors,
         })?;
         units::check(
@@ -532,6 +603,12 @@ impl Builds<'_> {
             &target_output,
         )?;
         let dylib = dylib_file(&built.libraries).ok_or(DevDylibError::NoArtifact("dylib"))?;
+        // A PE export table holds 65,535 entries: an application whose dependencies come near it
+        // goes on by the static build before a dependency it adds fails the link (ADR-0096 §4).
+        let exports = export_count(&dylib)?;
+        if cfg!(windows) {
+            within_export_budget(exports)?;
+        }
         let unit_dirs: BTreeSet<PathBuf> = built
             .libraries
             .iter()
@@ -552,6 +629,7 @@ impl Builds<'_> {
             launcher,
             target_dir: self.target_dir(),
             unit_dirs,
+            exports,
         })
     }
 
