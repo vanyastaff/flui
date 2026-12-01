@@ -2,10 +2,12 @@
 //!
 //! This module owns *windowing math only*: given a [`ScrollWindow`] and a set of
 //! per-item extents (measured or estimated), it answers "which item indices are
-//! visible (plus a cache buffer)?" in `O(log n)`, supports `O(log n)` structural
-//! edits (mid-list insert/delete via [`Virtualizer::set_count`]), and corrects
-//! the scroll anchor — by **item identity**, not raw pixel — when a measured
-//! extent differs from its estimate.
+//! visible (plus a cache buffer)?" in `O(log n)`, edits the middle of the list
+//! with [`Virtualizer::splice`] in `O(log n)` plus the runs it removes (a
+//! mid-list insert or delete; [`Virtualizer::set_count`] only appends or
+//! truncates), and corrects the scroll anchor — by **item identity**, not raw
+//! pixel — when a measured extent differs from its estimate or an edit above
+//! the anchor moves it.
 //!
 //! # Agnostic by contract (no render or sliver types in the public surface)
 //!
@@ -24,7 +26,7 @@
 //! The [`Virtualizer`] is backed by a focused augmented B+-tree
 //! (`sumtree::ExtentTree`) over per-item extents — `{ count, total_extent }`
 //! summaries at every node give `O(log n)` seek in both directions
-//! (offset→index and index→offset) *and* `O(log n)` insert/delete. Each item is
+//! (offset→index and index→offset) *and* an `O(log n)` splice. Each item is
 //! type-level [`ItemExtent::Unmeasured`] | [`ItemExtent::Measured`] so
 //! "estimated vs. measured" is unrepresentable as anything but a variant — not a
 //! side boolean.
@@ -34,7 +36,8 @@
 //! The scroll anchor is `(index, sub_offset)`. A raw-pixel anchor silently jumps
 //! when an item *above* the viewport is re-measured (the canonical "items jump"
 //! bug). [`Virtualizer::set_measured`] therefore returns a **signed**
-//! [`AnchorCorrection`] iff a re-measure shifts content above the anchor item;
+//! [`AnchorCorrection`] iff a re-measure shifts content above the anchor item,
+//! and [`Virtualizer::splice`] returns one iff an edit moves the anchor item;
 //! the caller accumulates and applies it (sync or deferred) at its discretion.
 //! The *policy* of when to apply, defer, or suppress a correction is a consumer
 //! concern and lives with the consumer, not here.
@@ -249,8 +252,9 @@ impl ItemExtent {
 /// Answers *visible-range* and *anchor* queries only — it is **build-agnostic**:
 /// it never builds, lays out, or names a child render object. It is pure
 /// arithmetic over `usize` indices and `f64` extents, backed by a focused
-/// augmented B+-tree so every operation below is `O(log n)` (worst case as well
-/// as average; the tree is balanced by construction).
+/// augmented B+-tree so a seek, a point update and a splice are `O(log n)`
+/// (worst case as well as average; the tree is balanced by construction).
+/// Each method states its own complexity.
 ///
 /// # Estimate-then-correct
 ///
@@ -264,7 +268,7 @@ pub struct Virtualizer {
     /// Augmented B+-tree over per-item extents.
     tree: ExtentTree,
     /// Default estimate seeded into newly-created [`ItemExtent::Unmeasured`]
-    /// items (by `set_count` growth and `invalidate_from`).
+    /// items (by `set_count` growth, `splice` and `invalidate_from`).
     default_estimate: f64,
     /// How many items are currently [`ItemExtent::Measured`]. Maintained
     /// incrementally so [`total_extent`](Self::total_extent) /
@@ -337,6 +341,110 @@ impl Virtualizer {
         }
         self.clamp_anchor();
     }
+
+    /// Replaces the `removed` items starting at `at` with `inserted` new
+    /// [`ItemExtent::Unmeasured`] items carrying the default estimate: a
+    /// mid-list insert (`removed == 0`), delete (`inserted == 0`) or
+    /// replacement. Every other item keeps its extent, measured or not.
+    ///
+    /// The anchor moves with its item. An anchor before `at` stays where it
+    /// is; one after the removed range shifts by `inserted - removed` and
+    /// keeps its sub-offset; one inside the removed range lands on the edit,
+    /// `(at, 0.0)`, clamped like [`set_count`](Self::set_count) clamps when
+    /// the edit left no item at `at`.
+    ///
+    /// Returns `Some(AnchorCorrection)` **iff** the anchor item's offset
+    /// changed: `delta` is its offset after the edit (for a removed anchor,
+    /// `offset_of(at)`, where the edit begins) minus its offset before, the
+    /// value [`set_measured`](Self::set_measured) returns for a re-measure
+    /// above the anchor and for the same accumulator. `None` for an edit at
+    /// or after the anchor item, an edit whose removed and inserted extents
+    /// cancel, and an empty list, whose anchor names no item.
+    ///
+    /// `removed` is clamped to the items from `at` to the end. The count stays
+    /// at most `usize::MAX`, the unbounded sentinel (ADR-0053): the items an
+    /// insert pushes past it fall off the far end, so an endless list stays
+    /// endless and every item before the end keeps its index; an anchor that
+    /// falls off is clamped to the last item, with no correction. An `at`
+    /// past [`len`](Self::len) is a caller error, refused like an
+    /// out-of-range [`set_measured`](Self::set_measured): nothing changes.
+    ///
+    /// Complexity: `O(log n)` plus the runs removed — the tree is cut at both
+    /// ends of the edit and joined again, and the subtrees beside the cuts
+    /// move whole.
+    pub fn splice(
+        &mut self,
+        at: usize,
+        removed: usize,
+        inserted: usize,
+    ) -> Option<AnchorCorrection> {
+        let len = self.tree.len();
+        debug_assert!(at <= len, "splice position out of range");
+        if at > len {
+            return None;
+        }
+        let removed = removed.min(len - at);
+        if removed == 0 && inserted == 0 {
+            return None;
+        }
+        let (anchor_index, sub_offset) = self.anchor;
+        let anchor_offset_before = (anchor_index < len).then(|| self.tree.offset_of(anchor_index));
+
+        let (dropped, dropped_total) = self.tree.splice(
+            at,
+            removed,
+            inserted,
+            ItemExtent::Unmeasured {
+                hint: self.default_estimate,
+            },
+        );
+        self.measured -= dropped;
+        self.measured_total -= dropped_total;
+        if self.measured == 0 {
+            // Never let float drift leave a phantom total behind an empty set.
+            self.measured_total = 0.0;
+        }
+
+        let before = anchor_offset_before?;
+        let landed = if anchor_index < at {
+            return None;
+        } else if anchor_index >= at + removed {
+            let moved = (anchor_index - removed).saturating_add(inserted);
+            if moved >= self.tree.len() {
+                // The anchor item fell off the far end of an endless list:
+                // no item is left whose offset could be kept.
+                // `moved` passed the new count, so the list is not empty.
+                self.anchor = (self.tree.len() - 1, 0.0);
+                return None;
+            }
+            self.anchor = (moved, sub_offset);
+            moved
+        } else {
+            self.anchor = (at, 0.0);
+            at
+        };
+        // `landed <= len()`: a moved anchor is a live item, and `at` is at
+        // most the new count, where `offset_of` is the total.
+        let delta = self.tree.offset_of(landed) - before;
+        self.clamp_anchor();
+        (delta != 0.0).then_some(AnchorCorrection { delta })
+    }
+
+    /// What the item at `index` holds: the extent
+    /// [`set_measured`](Self::set_measured) stored, exactly as stored, or the
+    /// estimate it is hinted with. `None` for an out-of-range index.
+    ///
+    /// Read this rather than `offset_of(index + 1) - offset_of(index)`: the
+    /// two offsets are sums of every earlier extent, and their difference
+    /// carries those sums' rounding, so a stored `100.0` can read back as
+    /// `99.99999999999999`.
+    ///
+    /// Complexity: `O(log n)`.
+    #[must_use]
+    pub fn extent_of(&self, index: usize) -> Option<ItemExtent> {
+        (index < self.tree.len()).then(|| *self.tree.get(index))
+    }
+
     /// The extent currently hinted for every unmeasured item.
     #[inline]
     #[must_use]

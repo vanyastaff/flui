@@ -13,6 +13,10 @@
 //! - **point update** ([`ExtentTree::set`]): descend to the leaf, split or merge
 //!   the run it lands in, repair summaries on the way back up, and split or
 //!   rebalance the leaf if that changed its entry count. `O(log n)`.
+//! - **splice** ([`ExtentTree::splice`]): cut the tree at both ends of the
+//!   removed range, drop the middle, and join the two outer parts around one
+//!   run of inserted items. `O(log n)` plus the runs removed: the cuts follow
+//!   two root-to-leaf paths, and the subtrees beside them move whole.
 //! - **bulk reshape** ([`ExtentTree::resize`], [`ExtentTree::invalidate_from`],
 //!   [`ExtentTree::rehint_unmeasured`]): walk the runs, transform, rebuild.
 //!   `O(runs)` — which is `O(measured)`, because unmeasured items collapse.
@@ -20,9 +24,8 @@
 //!   what makes an unbounded list expressible: growing to, or clamping back
 //!   from, `usize::MAX` touches one run rather than `usize::MAX` items.
 //!
-//! Item-wise structural insert/delete still exists but is `#[cfg(test)]`: it is
-//! the exerciser for the split/merge/borrow machinery the operations above rely
-//! on, driven by the property test, not a production path.
+//! The split, merge and borrow machinery is driven by the point update and the
+//! splice, and the property tests run both against an item-wise `Vec` model.
 //!
 //! # Why a mutable B-tree (not a generic `SumTree<T, Summary>`)
 //!
@@ -875,14 +878,196 @@ impl Node {
         summaries[left_index] = children[left_index].summary();
     }
 
+    // ---- join (the splice's half that grows) ------------------------------
+
+    /// Concatenates the entries of two siblings of one height, `left`'s first,
+    /// into one node, or into two halves when they exceed `MAX`.
+    ///
+    /// Two nodes of `[1, MAX]` entries make at most `2 * MAX`, so the halves
+    /// fit; a split happens only past `MAX = 2 * MIN`, so each half holds at
+    /// least `MIN`. A lone result holds at least as many entries as the larger
+    /// input less one: only the two runs that meet at the seam can coalesce.
+    fn merge_or_split(left: Node, right: Node) -> (Node, Option<Node>) {
+        let mut merged = match (left, right) {
+            (Node::Leaf { runs: mut left }, Node::Leaf { runs: right }) => {
+                for run in right {
+                    push_coalesced(&mut left, run);
+                }
+                Node::Leaf { runs: left }
+            }
+            (
+                Node::Internal {
+                    children: mut lc,
+                    summaries: mut ls,
+                },
+                Node::Internal {
+                    children: mut rc,
+                    summaries: mut rs,
+                },
+            ) => {
+                lc.append(&mut rc);
+                ls.append(&mut rs);
+                Node::Internal {
+                    children: lc,
+                    summaries: ls,
+                }
+            }
+            _ => unreachable!("BUG: merge_or_split joins two nodes of one height"),
+        };
+        if merged.len() <= MAX {
+            return (merged, None);
+        }
+        let mutation = match merged {
+            Node::Leaf { .. } => merged.split_leaf(),
+            Node::Internal { .. } => merged.split_internal(),
+        };
+        let Mutation::Split { right, .. } = mutation else {
+            unreachable!("BUG: splitting a node always yields its right half")
+        };
+        (merged, Some(right))
+    }
+
+    /// Hangs `sub`, a tree of height `sub_height`, after the last item of this
+    /// subtree of height `height > sub_height`, on its right spine.
+    ///
+    /// `sub` is a tree's root, so it may hold fewer than `MIN` entries; it is
+    /// then merged with the sibling it lands beside, or the pair is split in
+    /// half (see [`Self::merge_or_split`]). An overflow on the way up splits as
+    /// an insert does. `O(height - sub_height)`.
+    fn append_subtree(&mut self, height: usize, sub: Node, sub_height: usize) -> Mutation {
+        debug_assert!(
+            height > sub_height,
+            "append_subtree descends to a lower height"
+        );
+        let Node::Internal {
+            children,
+            summaries,
+        } = self
+        else {
+            unreachable!("BUG: a node taller than a subtree is internal")
+        };
+        let last = children.len() - 1;
+        if height > sub_height + 1 {
+            let mutation = children[last].append_subtree(height - 1, sub, sub_height);
+            return self.apply_child_insert_mutation(last, mutation);
+        }
+        if sub.len() >= MIN {
+            summaries.push(sub.summary());
+            children.push(sub);
+        } else {
+            let prev = children
+                .pop()
+                .expect("BUG: an internal node has at least one child");
+            summaries.pop();
+            let (merged, rest) = Self::merge_or_split(prev, sub);
+            summaries.push(merged.summary());
+            children.push(merged);
+            if let Some(rest) = rest {
+                summaries.push(rest.summary());
+                children.push(rest);
+            }
+        }
+        if children.len() > MAX {
+            self.split_internal()
+        } else {
+            Mutation::Done
+        }
+    }
+
+    /// Hangs `sub`, a tree of height `sub_height`, before the first item of
+    /// this subtree of height `height > sub_height`, on its left spine: the
+    /// mirror of [`Self::append_subtree`].
+    fn prepend_subtree(&mut self, height: usize, sub: Node, sub_height: usize) -> Mutation {
+        debug_assert!(
+            height > sub_height,
+            "prepend_subtree descends to a lower height"
+        );
+        let Node::Internal {
+            children,
+            summaries,
+        } = self
+        else {
+            unreachable!("BUG: a node taller than a subtree is internal")
+        };
+        if height > sub_height + 1 {
+            let mutation = children[0].prepend_subtree(height - 1, sub, sub_height);
+            return self.apply_child_insert_mutation(0, mutation);
+        }
+        if sub.len() >= MIN {
+            summaries.insert(0, sub.summary());
+            children.insert(0, sub);
+        } else {
+            let next = children.remove(0);
+            summaries.remove(0);
+            let (merged, rest) = Self::merge_or_split(sub, next);
+            if let Some(rest) = rest {
+                summaries.insert(0, rest.summary());
+                children.insert(0, rest);
+            }
+            summaries.insert(0, merged.summary());
+            children.insert(0, merged);
+        }
+        if children.len() > MAX {
+            self.split_internal()
+        } else {
+            Mutation::Done
+        }
+    }
+
+    /// The measured items of this subtree and their total extent, in one walk
+    /// over its runs.
+    fn measured_tally(&self) -> (usize, f64) {
+        match self {
+            Node::Leaf { runs } => runs.iter().filter(|run| run.extent.is_measured()).fold(
+                (0usize, 0.0_f64),
+                |(count, total), run| {
+                    (
+                        count.saturating_add(run.count),
+                        total + run.count as f64 * run.extent.extent(),
+                    )
+                },
+            ),
+            Node::Internal { children, .. } => {
+                children
+                    .iter()
+                    .fold((0usize, 0.0_f64), |(count, total), child| {
+                        let (c, t) = child.measured_tally();
+                        (count.saturating_add(c), total + t)
+                    })
+            }
+        }
+    }
+
     // ---- debug / invariant helpers ----------------------------------------
 
-    /// Depth of this subtree (a lone leaf has depth 1).
-    #[cfg(test)]
+    /// Depth of this subtree (a lone leaf has depth 1). Every leaf sits at
+    /// the same depth, so the leftmost path measures it in `O(depth)`.
     fn depth(&self) -> usize {
         match self {
             Node::Leaf { .. } => 1,
             Node::Internal { children, .. } => 1 + children[0].depth(),
+        }
+    }
+
+    /// The depth of every leaf under this node, or `Err` naming the first
+    /// node whose children sit at different depths.
+    #[cfg(test)]
+    fn leaf_depth(&self) -> Result<usize, String> {
+        match self {
+            Node::Leaf { .. } => Ok(1),
+            Node::Internal { children, .. } => {
+                let mut depths = children.iter().map(Node::leaf_depth);
+                let first = depths
+                    .next()
+                    .ok_or_else(|| "internal node with no children".to_string())??;
+                for depth in depths {
+                    let depth = depth?;
+                    if depth != first {
+                        return Err(format!("children at depths {first} and {depth}"));
+                    }
+                }
+                Ok(first + 1)
+            }
         }
     }
 
@@ -983,6 +1168,193 @@ fn balanced_chunk_sizes(n: usize) -> Vec<usize> {
     // small-tail case), so it is a legal final chunk.
     sizes.push(remaining);
     sizes
+}
+
+/// A tree cut from an [`ExtentTree`] by [`split`], or about to be joined into
+/// one by [`join`]: a root node and its height.
+///
+/// Its root may hold fewer than `MIN` entries, as a tree's root may; every node
+/// below the root holds `[MIN, MAX]` and every leaf sits at depth `height`.
+struct Piece {
+    node: Node,
+    /// The depth of every leaf under `node`; a leaf is height 1.
+    height: usize,
+}
+
+impl Piece {
+    /// The tree of no items.
+    fn empty() -> Self {
+        Self {
+            node: Node::new_leaf(),
+            height: 1,
+        }
+    }
+
+    /// A tree of one leaf holding `runs`, which must already be coalesced.
+    fn leaf(runs: Vec<Run>) -> Self {
+        Self {
+            node: Node::Leaf { runs },
+            height: 1,
+        }
+    }
+
+    /// The tree over consecutive `children` of one parent of `height`.
+    ///
+    /// A lone child is its own tree, one level lower, so no piece has a root
+    /// with a single child.
+    fn over_children(mut children: Vec<Node>, summaries: Vec<Summary>, height: usize) -> Self {
+        match children.len() {
+            0 => Self::empty(),
+            1 => Self {
+                node: children.pop().expect("BUG: matched one child"),
+                height: height - 1,
+            },
+            _ => Self {
+                node: Node::Internal {
+                    children,
+                    summaries,
+                },
+                height,
+            },
+        }
+    }
+
+    /// The tree a root of `height` makes after an edit reported `mutation`:
+    /// a split root grows a level.
+    fn grown(root: Node, mutation: Mutation, height: usize) -> Self {
+        match mutation {
+            Mutation::Split {
+                right,
+                right_summary,
+            } => Self {
+                node: Node::Internal {
+                    summaries: vec![root.summary(), right_summary],
+                    children: vec![root, right],
+                },
+                height: height + 1,
+            },
+            Mutation::Done => Self { node: root, height },
+            Mutation::Underflow => unreachable!("BUG: a join never underflows its root"),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.node.len() == 0
+    }
+}
+
+/// Cuts the subtree `node` of `height` at its local `index` into the items
+/// before it and the items from it on.
+///
+/// Only the path to `index` is cut: every subtree beside the path keeps its
+/// nodes and moves into one of the halves whole, and the halves are rebuilt
+/// bottom-up by [`join`]. Each join along the path costs the difference of the
+/// heights it joins, and those differences telescope, so the cut is
+/// `O(height)`, which is `O(log n)`.
+fn split(node: Node, height: usize, index: usize) -> (Piece, Piece) {
+    match node {
+        Node::Leaf { runs } => {
+            let mut left = Vec::with_capacity(runs.len());
+            let mut right = Vec::with_capacity(runs.len());
+            let mut before = 0usize;
+            for run in runs {
+                let kept = index.saturating_sub(before).min(run.count);
+                push_coalesced(
+                    &mut left,
+                    Run {
+                        count: kept,
+                        extent: run.extent,
+                    },
+                );
+                push_coalesced(
+                    &mut right,
+                    Run {
+                        count: run.count - kept,
+                        extent: run.extent,
+                    },
+                );
+                before = before.saturating_add(run.count);
+            }
+            (Piece::leaf(left), Piece::leaf(right))
+        }
+        Node::Internal {
+            mut children,
+            mut summaries,
+        } => {
+            let mut remaining = index;
+            let mut cut_at = None;
+            for (i, summary) in summaries.iter().enumerate() {
+                if remaining < summary.count {
+                    cut_at = Some(i);
+                    break;
+                }
+                remaining -= summary.count;
+            }
+            let Some(cut_at) = cut_at else {
+                // `index` is this subtree's item count: every item is before it.
+                return (
+                    Piece::over_children(children, summaries, height),
+                    Piece::empty(),
+                );
+            };
+            let right_children = children.split_off(cut_at + 1);
+            let right_summaries = summaries.split_off(cut_at + 1);
+            let cut = children
+                .pop()
+                .expect("BUG: the child holding the cut is in the left part");
+            summaries.pop();
+            let (cut_left, cut_right) = split(cut, height - 1, remaining);
+            (
+                join(Piece::over_children(children, summaries, height), cut_left),
+                join(
+                    cut_right,
+                    Piece::over_children(right_children, right_summaries, height),
+                ),
+            )
+        }
+    }
+}
+
+/// Concatenates two trees, every item of `left` before every item of `right`.
+///
+/// The shorter tree hangs on the taller one's facing spine at its own height
+/// (`Node::append_subtree`, `Node::prepend_subtree`); two trees of one height
+/// become the children of a new root, or one root when their entries fit in
+/// one node. `O(|left.height - right.height| + 1)`.
+fn join(left: Piece, right: Piece) -> Piece {
+    if left.is_empty() {
+        return right;
+    }
+    if right.is_empty() {
+        return left;
+    }
+    match left.height.cmp(&right.height) {
+        std::cmp::Ordering::Equal => {
+            let height = left.height;
+            match Node::merge_or_split(left.node, right.node) {
+                (node, None) => Piece { node, height },
+                (first, Some(second)) => Piece {
+                    node: Node::Internal {
+                        summaries: vec![first.summary(), second.summary()],
+                        children: vec![first, second],
+                    },
+                    height: height + 1,
+                },
+            }
+        }
+        std::cmp::Ordering::Greater => {
+            let height = left.height;
+            let mut root = left.node;
+            let mutation = root.append_subtree(height, right.node, right.height);
+            Piece::grown(root, mutation, height)
+        }
+        std::cmp::Ordering::Less => {
+            let height = right.height;
+            let mut root = right.node;
+            let mutation = root.prepend_subtree(height, left.node, left.height);
+            Piece::grown(root, mutation, height)
+        }
+    }
 }
 
 /// A balanced, augmented B+-tree over per-item extents.
@@ -1230,6 +1602,72 @@ impl ExtentTree {
         (dropped_count, dropped_total)
     }
 
+    /// Replaces the `removed` items from `at` with `inserted` items that all
+    /// carry `extent`, reporting `(measured items removed, their total extent)`.
+    ///
+    /// Every other item keeps its extent and its position relative to its
+    /// neighbours. The count cannot name more than `usize::MAX` items, the
+    /// unbounded sentinel (ADR-0053), so the items an insert pushes past it
+    /// fall off the far end and count as removed: an endless list stays
+    /// endless and every item before the end keeps its index.
+    ///
+    /// The tree is cut at `at` and at `at + removed` ([`split`]), the inserted
+    /// items are one run, and the parts are joined ([`join`]): `O(log n)` for
+    /// the cuts and joins plus the runs removed, which the tally walks and the
+    /// drop frees. No bound depends on how many items a run covers, so a
+    /// splice of an unbounded list is as cheap as one of a short list.
+    ///
+    /// # Panics
+    /// Panics if `at + removed > len()`; the virtualizer clamps before it
+    /// calls.
+    pub(super) fn splice(
+        &mut self,
+        at: usize,
+        removed: usize,
+        inserted: usize,
+        extent: ItemExtent,
+    ) -> (usize, f64) {
+        let len = self.len();
+        assert!(
+            at <= len && removed <= len - at,
+            "splice range out of range"
+        );
+        if removed == 0 && inserted == 0 {
+            return (0, 0.0);
+        }
+        let root = std::mem::replace(&mut self.root, Node::new_leaf());
+        let height = root.depth();
+        let (head, rest) = split(root, height, at);
+        let (cut, tail) = split(rest.node, rest.height, removed);
+        let (mut count, mut total) = cut.node.measured_tally();
+
+        let room = usize::MAX - at;
+        let inserted = inserted.min(room);
+        let tail_len = len - at - removed;
+        let tail_kept = tail_len.min(room - inserted);
+        let tail = if tail_kept < tail_len {
+            let (kept, beyond) = split(tail.node, tail.height, tail_kept);
+            let (beyond_count, beyond_total) = beyond.node.measured_tally();
+            count = count.saturating_add(beyond_count);
+            total += beyond_total;
+            kept
+        } else {
+            tail
+        };
+
+        let fresh = if inserted == 0 {
+            Piece::empty()
+        } else {
+            Piece::leaf(vec![Run {
+                count: inserted,
+                extent,
+            }])
+        };
+        self.root = join(join(head, fresh), tail).node;
+        self.shrink_root_if_needed();
+        (count, total)
+    }
+
     /// Number of items in the tree.
     #[inline]
     pub(super) fn len(&self) -> usize {
@@ -1354,8 +1792,8 @@ impl ExtentTree {
         old
     }
 
-    /// Grows a new root level when the old root split. Shared by `insert` and
-    /// `set` — with run-length leaves both can overflow.
+    /// Grows a new root level when the old root split: with run-length leaves
+    /// a point update can overflow the root.
     fn grow_root_if_split(&mut self, mutation: Mutation) {
         if let Mutation::Split {
             right,
@@ -1391,10 +1829,11 @@ impl ExtentTree {
     }
 
     /// Checks every structural invariant (balance, summary correctness, the
-    /// `MIN`/`MAX` bounds). Used by property tests.
+    /// `MIN`/`MAX` bounds, every leaf at one depth). Used by property tests.
     #[cfg(test)]
     pub(super) fn check_invariants(&self) -> Result<(), String> {
-        self.root.check_invariants(true)
+        self.root.check_invariants(true)?;
+        self.root.leaf_depth().map(|_| ())
     }
 }
 
