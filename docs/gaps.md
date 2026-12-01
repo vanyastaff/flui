@@ -695,6 +695,7 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 > **Environments:** all · **Who it hurts:** Anyone who reads an accepted ADR as the code's current shape · **Parity:** [Quality bar](platform-parity.md#quality-bar)
 
 - An accepted ADR is the rule; whether the code follows it yet is not its status ([`adr/README.md`](adr/README.md)). Where a section is not built, a bullet here names it as `ADR-NNNN §k` and the record's Status stays `Accepted (date)`; the pull request that builds the section removes its bullet, and the record becomes `Implemented (date)` when none is left.
+- **ADR-0051 decision 1.** No lazy sliver calls `Virtualizer::splice`, so no sliver applies a structural edit's correction before its walk queries: the tree sliver of `docs/plans/specs/render-object-coverage/` is its first caller, which applies each roster edit as a splice.
 - **ADR-0082.** `flui-native` keeps the thread-local `OWNER_VALUES` (`crates/flui-native/src/owner/slot.rs`): owner-thread storage of the shared backends' non-`Send` input callbacks, until each backend's owner context holds them as Win32's does.
 - **ADR-0083 §3.** Beside `APP_RUNTIME`, `flui-app` keeps three secondary-window thread-locals (`crates/flui-app/src/app/runner/secondary_window.rs`), which ADR-0083 removes.
 - **ADR-0085 §5.** A graph no element reads still pays the map lookups, since `begin_element_build` (`crates/flui-view/src/reactive/mod.rs`) looks the element up on every build.

@@ -481,8 +481,11 @@ gets wrong.
   1. `update(config)`. Edits since the applied revision are applied as
      `Virtualizer::splice`, in order, so several toggles in one build are several splices;
      the first is passed the anchor the last layout saw and each later one the anchor the
-     splice before it returned, and each returned correction joins the sliver's pending
-     scroll correction: the row at the top of the window stays where it is. `None` is a reset: `set_count(len)` and
+     splice before it returned. The returned corrections sum into a pending splice
+     correction, kept apart from the walk's accumulator: the next layout returns it as the
+     scroll offset correction of a pass that does nothing else, before its walk queries,
+     and the viewport lays out again at the corrected offset, so the row at the top of the
+     window stays where it is. `None` is a reset: `set_count(len)` and
      `invalidate_from(0)`. Afterwards the index's length must equal the snapshot's `len()`;
      a mismatch is a reset with a diagnostic, never an index used at the wrong length.
   2. The authored source, in the walk: `set_measured` for a row not yet asked, and the

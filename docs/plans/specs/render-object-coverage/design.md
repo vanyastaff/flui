@@ -434,29 +434,38 @@ two things the new users need are not there.
 
   *Decision.* `Virtualizer::splice(at, removed, inserted, anchor) -> Result<SplicedAnchor,
   SpliceOutOfRange>`: `removed` items leave at `at` and `inserted` unmeasured ones take their
-  place, in O(log n) plus the runs it removes (the tree splits at the runs around the edit
-  and joins the pieces). Items on either side keep their state, and the runs on both sides of
-  the edit are cut with it, so no two equal runs are left side by side. The caller passes its
-  anchor, as it does to `set_measured`; one past the end leaves the stored anchor in place
-  and returns no correction. The anchor moves with its item: one after the edit shifts by
-  `inserted - removed` (one pushed past the end of an endless list lands on its last item,
-  with no correction), one inside the removed range lands on `at` (on the last item when the
-  edit took the tail, at `0` when it took every item). `SplicedAnchor` carries the anchor
-  where it landed and the change of that item's offset: the sum of the extents the edit
-  inserted less those it removed above the anchor, read from the runs it cut, so an edit that
-  moves no content above the anchor returns `None` exactly. The caller adds the correction to
-  the accumulator the walk already drains into `SliverGeometry`'s scroll offset correction
-  (`accumulate_anchor_correction`, `virtualized_band.rs`) and keeps the anchor for its next
-  call. An `at` past the end is `SpliceOutOfRange` in every build and changes nothing. The
-  module documentation states the splice. Acceptance, in `flui-rendering`'s tests:
+  place, in O(log n) plus the runs it removes (the tree is cut at `at` and at the end of the
+  run after the edit, and the pieces are joined). Items on either side keep their state, and
+  what the run after the edit keeps is rebuilt with the inserted run, so no two equal runs are
+  left side by side. The caller passes its anchor, as it does to `set_measured`; one past the
+  end leaves the stored anchor in place and returns no correction. The anchor moves with its
+  item: one after the edit shifts by `inserted - removed` and keeps its sub-offset (one pushed
+  past the end of an endless list lands on its last item, with no correction); one inside the
+  removed range lands on the leading edge of the item at `at`, of the last item when the edit
+  took the tail, or at `(0, 0.0)` when it took every item. `SplicedAnchor` carries the anchor
+  where it landed and the change of the anchored position, so that `offset_of(anchor.0) +
+  anchor.1` after the splice is the position before it plus `delta`: the sum of the extents
+  the edit inserted less those it removed above the anchor (and, for a removed anchor, its
+  sub-offset into the removed item), read from the runs it cut, so an edit that moves nothing
+  above the anchor returns `None` exactly. The correction is relative to the scroll offset the
+  anchor was observed at, not to the offset the next layout starts from, so it is never added
+  to the accumulator the walk drains (`accumulate_anchor_correction`, `virtualized_band.rs`):
+  the sliver sums the corrections of the splices it applied and returns that sum as the
+  scroll offset correction of a pass that does nothing else, before its walk queries, and the
+  viewport lays out again at the corrected offset. An `at` past the end is
+  `SpliceOutOfRange` in every build and changes nothing. The module documentation states the
+  splice. Acceptance, in `flui-rendering`'s tests: through the public API in `tests/`,
   `a_splice_keeps_the_extents_on_both_sides`, `a_splice_moves_the_anchor_with_its_item`,
   `a_splice_above_the_anchor_returns_its_correction`,
   `a_splice_of_a_removed_anchor_lands_on_the_edit`,
   `a_splice_that_moves_no_content_returns_no_correction`,
-  `a_splice_or_a_measure_past_the_end_changes_nothing`,
+  `a_splice_correction_is_applied_before_the_next_query`,
+  `a_splice_or_a_measure_past_the_end_changes_nothing` and
+  `an_insert_into_an_endless_feed_drops_no_measurement`; beside the tree, which they read,
   `a_splice_leaves_no_equal_runs_side_by_side`, the far-end truncation of an endless list
   (`a_splice_of_an_unbounded_list_keeps_it_endless`,
-  `a_splice_past_the_sentinel_truncates_a_deep_tree`), and
+  `a_splice_past_the_sentinel_truncates_a_deep_tree`),
+  `a_join_that_overflows_the_root_grows_the_tree`, and
   `splice_matches_the_item_wise_model`, a property test against `Vec::splice` on an
   item-wise model.
 - **The anchor the index holds is the walk's.** The index adopts the anchor its caller
@@ -465,8 +474,8 @@ two things the new users need are not there.
   so its anchor is current. The authored source stores only what the index has not been
   told, so in every pass it also re-stores the first visible item at its stored extent, which
   changes no extent and hands the anchor over. A splice between two layouts takes the anchor
-  the last layout saw and returns where it moved, so it corrects against the row the user is
-  looking at.
+  the last layout saw and returns where it moved, so its correction, applied before the next
+  walk queries, puts the row the user was looking at back at the top.
 - **One owner, every writer.** The render object owns its `Virtualizer`, and an object whose
   extents are authored states every operation that writes it, because a write the design
   missed is a row that asks its delegate at the wrong revision. For the walk these are
