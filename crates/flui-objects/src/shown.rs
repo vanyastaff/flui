@@ -108,7 +108,6 @@ use flui_rendering::context::{PaintContext, SliverHitTestContext};
 use flui_rendering::{
     BoxLayoutContext, BoxProtocol, LayoutContextApi, ParentData, Protocol, RenderResult,
 };
-use smallvec::SmallVec;
 
 /// Whether a box must clip its children to its size: `true` until a layout that returned `Ok`,
 /// from a pass with no stand-in and with a size the walk accepts, says no child lies outside it.
@@ -294,10 +293,96 @@ impl Part {
     }
 }
 
-/// The parts of one pass, one inline: a lazy sliver that shows its band whole and in slot order
-/// keeps one part, so its record asks the heap for nothing while no child is announced. A pass
-/// with more parts (a carousel's clipped items) spills once and the record keeps that capacity.
-type Parts = SmallVec<[Part; 1]>;
+/// The parts and announced slots of one pass, in as little room as the common case needs. A
+/// lazy sliver's render object is one heap block, which every frame that mounts one asks for,
+/// so the record stays as small as what it replaced (`SliverParts` asserts it): the first part,
+/// when it draws its slots whole and they fit in `u32`, lives inline, and only a pass with
+/// another part or an announced slot spills into a block the record keeps from then on.
+#[derive(Debug, Clone, Default)]
+struct Parts {
+    /// The first part, drawn whole; empty when the first part is clipped or there is none.
+    first: Range<u32>,
+    /// The parts after `first` (all of them while `first` is empty), and the announced slots.
+    spill: Option<Box<Spill>>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Spill {
+    parts: Vec<Part>,
+    announced: Vec<usize>,
+}
+
+impl Parts {
+    /// Empties the parts and the announced slots, keeping the spill's capacity.
+    fn clear(&mut self) {
+        self.first = 0..0;
+        if let Some(spill) = &mut self.spill {
+            spill.parts.clear();
+            spill.announced.clear();
+        }
+    }
+
+    fn spill(&mut self) -> &mut Spill {
+        self.spill.get_or_insert_default()
+    }
+
+    /// The parts after `first`, in paint order.
+    fn spilled(&self) -> &[Part] {
+        self.spill.as_deref().map_or(&[], |spill| &spill.parts)
+    }
+
+    fn announced(&self) -> &[usize] {
+        self.spill.as_deref().map_or(&[], |spill| &spill.announced)
+    }
+
+    /// The inline first part, if there is one.
+    fn first(&self) -> Option<Part> {
+        let slots = self.first.start as usize..self.first.end as usize;
+        (!slots.is_empty()).then_some(Part { slots, clip: None })
+    }
+
+    /// Every part, in paint order.
+    fn iter(&self) -> impl DoubleEndedIterator<Item = Part> + '_ {
+        self.first()
+            .into_iter()
+            .chain(self.spilled().iter().cloned())
+    }
+
+    /// Adds `part` after the others, joined to the last one when it continues it.
+    fn push(&mut self, part: Part) {
+        if self.spilled().is_empty() {
+            if part.clip.is_none()
+                && let (Ok(start), Ok(end)) = (
+                    u32::try_from(part.slots.start),
+                    u32::try_from(part.slots.end),
+                )
+            {
+                if self.first.is_empty() {
+                    self.first = start..end;
+                    return;
+                }
+                if self.first.end == start {
+                    self.first.end = end;
+                    return;
+                }
+            }
+            self.spill_first();
+        }
+        let parts = &mut self.spill().parts;
+        if !parts.last_mut().is_some_and(|last| last.absorb(&part)) {
+            parts.push(part);
+        }
+    }
+
+    /// Moves the inline first part to the front of the spill, where it keeps its place in paint
+    /// order.
+    fn spill_first(&mut self) {
+        if let Some(first) = self.first() {
+            self.first = 0..0;
+            self.spill().parts.insert(0, first);
+        }
+    }
+}
 
 /// What one layout shows: its parts in paint order, the slots it lays out and publishes without
 /// drawing, and the directions it was laid out in. Built by [`SliverParts::begin`] and stored
@@ -305,7 +390,6 @@ type Parts = SmallVec<[Part; 1]>;
 #[derive(Debug)]
 pub(crate) struct PartsBuilder {
     parts: Parts,
-    announced: Vec<usize>,
     axis_direction: AxisDirection,
     growth_direction: GrowthDirection,
 }
@@ -318,27 +402,30 @@ impl PartsBuilder {
         if clip.is_some_and(|clip| !clip.is_finite()) {
             return;
         }
-        let part = Part {
+        self.parts.push(Part {
             slots: slot..slot + 1,
             clip,
-        };
-        if !self.parts.last_mut().is_some_and(|last| last.absorb(&part)) {
-            self.parts.push(part);
-        }
+        });
     }
 
     /// Announces the child in `slot`: laid out and published, neither painted nor hit.
     pub(crate) fn announce(&mut self, slot: usize) {
-        self.announced.push(slot);
+        self.parts.spill().announced.push(slot);
     }
 
     /// Puts the children in the order of their slots, the order a lazy sliver paints its
     /// children in: the element tree attaches them in any order, not the order of their logical
     /// indices (ADR-0003). The slivers that sort show each slot once, so the sort needs no
-    /// stability and asks the heap for no scratch.
+    /// stability and asks the heap for no scratch. Children shown in slot order already are one
+    /// inline part, which needs nothing.
     pub(crate) fn order_by_slot(&mut self) {
-        self.parts.sort_unstable_by_key(|part| part.slots.start);
-        self.parts.dedup_by(|next, last| last.absorb(next));
+        if self.parts.spilled().is_empty() {
+            return;
+        }
+        self.parts.spill_first();
+        let parts = &mut self.parts.spill().parts;
+        parts.sort_unstable_by_key(|part| part.slots.start);
+        parts.dedup_by(|next, last| last.absorb(next));
     }
 }
 
@@ -347,17 +434,22 @@ impl PartsBuilder {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct SliverParts {
     parts: Parts,
-    announced: Vec<usize>,
     /// The frame of the committed pass; `None` while the record is empty.
     frame: Option<SliverFrame>,
 }
+
+// The record takes the place of a count and a `Vec` of pinned slots in each lazy sliver, and
+// the application start's heap baseline counts the sliver's block to the byte.
+const _: () = assert!(std::mem::size_of::<SliverParts>() <= 32);
 
 impl SliverParts {
     /// A record no layout has written: nothing is shown.
     pub(crate) const fn new() -> Self {
         Self {
-            parts: SmallVec::new_const(),
-            announced: Vec::new(),
+            parts: Parts {
+                first: 0..0,
+                spill: None,
+            },
             frame: None,
         }
     }
@@ -367,12 +459,9 @@ impl SliverParts {
     pub(crate) fn begin(&mut self, constraints: &SliverConstraints) -> PartsBuilder {
         let mut parts = std::mem::take(&mut self.parts);
         parts.clear();
-        let mut announced = std::mem::take(&mut self.announced);
-        announced.clear();
         self.frame = None;
         PartsBuilder {
             parts,
-            announced,
             axis_direction: constraints.axis_direction,
             growth_direction: constraints.growth_direction,
         }
@@ -392,10 +481,8 @@ impl SliverParts {
         let accepted = geometry.validation_error().is_none();
         if !accepted {
             pass.parts.clear();
-            pass.announced.clear();
         }
         self.parts = pass.parts;
-        self.announced = pass.announced;
         self.frame = accepted.then_some(SliverFrame {
             axis_direction: pass.axis_direction,
             growth_direction: pass.growth_direction,
@@ -411,7 +498,8 @@ impl SliverParts {
 
     /// Whether the child in `slot` is published: shown or announced.
     pub(crate) fn publishes(&self, slot: usize) -> bool {
-        self.parts.iter().any(|part| part.slots.contains(&slot)) || self.announced.contains(&slot)
+        self.parts.iter().any(|part| part.slots.contains(&slot))
+            || self.parts.announced().contains(&slot)
     }
 
     /// The clip the child in `slot` is drawn under, when it is shown under one.
@@ -424,7 +512,7 @@ impl SliverParts {
 
     /// Paints the children in order, each part's under its clip as a hard edge.
     pub(crate) fn paint(&self, ctx: &mut PaintContext<'_, Variable>) {
-        for part in &self.parts {
+        for part in self.parts.iter() {
             match part.clip {
                 Some(clip) => ctx.with_clip_rect(clip, Clip::HardEdge, |ctx| {
                     for slot in part.slots.clone() {
@@ -432,7 +520,7 @@ impl SliverParts {
                     }
                 }),
                 None => {
-                    for slot in part.slots.clone() {
+                    for slot in part.slots {
                         ctx.paint_child(slot);
                     }
                 }
@@ -455,7 +543,7 @@ impl SliverParts {
             if !part.takes(at) {
                 continue;
             }
-            for slot in part.slots.clone().rev() {
+            for slot in part.slots.rev() {
                 if ctx.hit_test_child_at_layout_offset(slot) {
                     return true;
                 }
@@ -521,7 +609,7 @@ mod tests {
                 shown
                     .parts
                     .iter()
-                    .map(|part| part.slots.clone())
+                    .map(|part| part.slots)
                     .collect::<Vec<Range<usize>>>(),
                 vec![1..2],
                 "{clip:?}: only the finite part is painted and hit"
@@ -602,8 +690,48 @@ mod tests {
         }
         pass.order_by_slot();
         shown.commit(Ok((geometry, pass))).expect("handed on");
-        let parts: Vec<Range<usize>> = shown.parts.iter().map(|part| part.slots.clone()).collect();
+        let parts: Vec<Range<usize>> = shown.parts.iter().map(|part| part.slots).collect();
         assert_eq!(parts, vec![0..1, 2..6]);
         assert_eq!(shown.shown_count(), 5);
+    }
+
+    /// A band shown whole in slot order, sorted or not, is one inline part: the record asks the
+    /// heap for nothing until a pass shows a second part or announces a slot. A slot past `u32`
+    /// is shown from the spill.
+    #[test]
+    fn a_band_shown_in_slot_order_asks_the_heap_for_nothing() {
+        let geometry = SliverGeometry::new(10.0, 10.0, 0.0);
+        let mut shown = SliverParts::new();
+        for sorts in [false, true] {
+            let mut pass = shown.begin(&at_the_top());
+            for slot in 0..40 {
+                pass.show(slot, None);
+            }
+            if sorts {
+                pass.order_by_slot();
+            }
+            shown.commit(Ok((geometry, pass))).expect("handed on");
+            assert!(
+                shown.parts.spill.is_none(),
+                "sorted {sorts}: nothing spilled"
+            );
+            assert_eq!(shown.shown_count(), 40, "sorted {sorts}");
+            assert!(
+                shown.publishes(39) && !shown.publishes(40),
+                "sorted {sorts}"
+            );
+        }
+
+        #[cfg(target_pointer_width = "64")]
+        {
+            let far = u32::MAX as usize + 1;
+            let mut pass = shown.begin(&at_the_top());
+            pass.show(far - 1, None);
+            pass.show(far, None);
+            shown.commit(Ok((geometry, pass))).expect("handed on");
+            let parts: Vec<Range<usize>> = shown.parts.iter().map(|part| part.slots).collect();
+            assert_eq!(parts, vec![far - 1..far + 1], "one part, from the spill");
+            assert!(shown.publishes(far) && shown.publishes(far - 1));
+        }
     }
 }

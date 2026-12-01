@@ -32,7 +32,6 @@ flui-foundation = { workspace = true }
 flui-animation = { workspace = true }
 flui-interaction = { workspace = true }
 tracing = { workspace = true }
-smallvec = { workspace = true }
 thiserror = { workspace = true }
 
 [features]

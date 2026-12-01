@@ -204,9 +204,9 @@ names the cure: one owner, written when layout commits.
       clip: Option<Rect>,   // in the object's paint coordinates
   }
 
-  /// What one layout shows: its parts in paint order (one inline), the slots it lays out and
+  /// What one layout shows: its parts in paint order, the slots it lays out and
   /// publishes without drawing, and the axis and growth directions of its constraints.
-  pub(crate) struct PartsBuilder { /* parts, announced slots, directions */ }
+  pub(crate) struct PartsBuilder { /* the parts, directions */ }
 
   impl PartsBuilder {
       /// Shows `slot` under `clip`; a clip that is not finite is refused.
@@ -217,7 +217,7 @@ names the cure: one owner, written when layout commits.
   }
 
   /// The last committed pass with its `SliverFrame`, or nothing.
-  pub(crate) struct SliverParts { /* parts, announced slots, Option<SliverFrame> */ }
+  pub(crate) struct SliverParts { /* the parts, Option<SliverFrame>; 32 bytes at most */ }
 
   impl SliverParts {
       /// Starts a layout: the record is empty until `commit`, and the pass reuses its buffers.
@@ -243,9 +243,11 @@ names the cure: one owner, written when layout commits.
   `crates/flui-rendering/src/pipeline/owner/semantics/clips.rs`). A child's offset is not in
   a `Part`: it stays the committed parent-data offset. The carousel's mask is the part's
   `clip`, never empty since every keyline has a positive size, and the items are shown
-  smallest mask first, so the largest is painted last and hit first. A pass that shows its band
-  whole and in slot order is one inline part, so the record asks the heap for nothing on a frame
-  (the `list_10k_scroll_one_screen` and `app_start` perf baselines hold it).
+  smallest mask first, so the largest is painted last and hit first. The parts keep their first
+  part inline while it draws its slots whole, and spill the rest and the announced slots into a
+  block the record keeps: a pass that shows its band whole and in slot order asks the heap for
+  nothing, and the record takes no more of the sliver's block than the count and the pinned
+  slots it replaced (the `list_10k_scroll_one_screen` and `app_start` perf baselines hold both).
 - **Three states of a child.** *Shown*: it has a part; it is painted, hit and published.
   *Announced only*: the pass announced its slot and it has no part; it is laid out and
   published and is neither painted nor hit. This is ADR-0265's pinned lazy child (§2: "Paint
