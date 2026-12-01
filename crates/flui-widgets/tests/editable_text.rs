@@ -3255,9 +3255,11 @@ fn selection_retarget(replace: bool) {
         )));
     }
     let before = current.caret_byte_offset();
+    // A point away from the press: a contact that has not moved from where it went down
+    // edits nothing here, retired or not, so the assertion would hold either way.
     own.move_to(
         &mut t,
-        at(if replace { 1.0 } else { 400.0 }, 5.0),
+        at(if replace { 40.0 } else { 400.0 }, 5.0),
         Duration::ZERO,
     );
     assert_eq!(
