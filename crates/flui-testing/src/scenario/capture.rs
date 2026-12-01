@@ -8,7 +8,8 @@
 //!   empties `<root>/<binary>/<test>/`, so that directory holds one run of the test;
 //! - `<step>` is the step of the tester's journal.
 //!
-//! `FLUI_TEST_CAPTURE_EVERY` set beside it writes the capture of each step that returns too.
+//! The panicking form of a verb writes its step's capture before it raises; a `try_` form's
+//! error writes none, since the test may expect it.
 
 use std::fmt;
 use std::path::PathBuf;
@@ -76,11 +77,6 @@ mod wasm {
             Self
         }
 
-        /// Whether each step that returns writes its capture: never.
-        pub(crate) fn every(&self) -> bool {
-            false
-        }
-
         /// Why no capture is written.
         pub(crate) fn refusal(&self) -> StepCapture {
             StepCapture::Off
@@ -91,19 +87,17 @@ mod wasm {
 #[cfg(not(target_arch = "wasm32"))]
 mod files {
     use std::cell::RefCell;
-    use std::ffi::OsString;
     use std::io;
     use std::path::{Path, PathBuf};
 
     use flui_protocol::client::FrameCaptureWrite;
 
     use super::StepCapture;
+    use crate::frame::FrameCapture;
     use crate::scenario::target::sealed::Ends;
 
     /// The variable that names the root captures are written under.
     const ROOT: &str = "FLUI_TEST_CAPTURE";
-    /// The variable that, set beside [`ROOT`], writes the capture of each step that returns.
-    const EVERY: &str = "FLUI_TEST_CAPTURE_EVERY";
 
     /// The test the testers of this thread were mounted by, as the harness names its thread.
     struct TestRun {
@@ -125,8 +119,8 @@ mod files {
     /// A tester's place for captures, fixed when it is mounted.
     #[derive(Debug)]
     pub(crate) struct CaptureSite {
+        /// The tester's place, or why it writes no capture.
         place: Result<Place, StepCapture>,
-        every: bool,
     }
 
     /// Where a tester's step directories are.
@@ -144,36 +138,29 @@ mod files {
         /// The place of a tester mounted now: the root the environment names, the running
         /// binary and test, and the tester's number in the test, counted here.
         pub(crate) fn of_mount() -> Self {
-            Self::at(std::env::var_os(ROOT), std::env::var_os(EVERY).is_some())
-        }
-
-        fn at(root: Option<OsString>, every: bool) -> Self {
-            let place = match root {
+            let place = match std::env::var_os(ROOT) {
                 Some(root) if !root.is_empty() => place(Path::new(&root)),
                 _ => Err(StepCapture::Off),
             };
-            Self { place, every }
+            Self { place }
         }
 
-        /// Whether each step that returns writes its capture.
-        pub(crate) fn every(&self) -> bool {
-            self.every && self.place.is_ok()
+        /// The place under `root` of a tester the running test mounts now, as `of_mount` finds
+        /// it with `FLUI_TEST_CAPTURE` naming `root`.
+        #[cfg(test)]
+        pub(crate) fn under(root: &Path) -> Self {
+            Self { place: place(root) }
         }
 
-        /// The directory of `step`, `suffix` appended to its number (`.recomputed`).
-        pub(crate) fn directory(&self, step: u64, suffix: &str) -> Result<PathBuf, StepCapture> {
-            let place = self.place.as_ref().map_err(Clone::clone)?;
-            Ok(place.tester.join(format!("{step}{suffix}")))
-        }
-
-        /// Write the capture of `step` through `connection` to the step's directory, `suffix`
-        /// appended to its number, emptying the test's directory first when no tester of the
-        /// test has written yet.
+        /// Write `taken`, or the capture of `step` through `connection`, to the step's
+        /// directory, `suffix` appended to its number, emptying the test's directory first when
+        /// no tester of the test has written yet.
         pub(crate) fn write(
             &self,
             connection: &mut impl Ends,
             step: u64,
             suffix: &str,
+            taken: Option<&FrameCapture>,
         ) -> StepCapture {
             let place = match &self.place {
                 Ok(place) => place,
@@ -184,6 +171,15 @@ mod files {
                 return StepCapture::Refused {
                     path,
                     reason: format!("{} could not be emptied: {error}", place.test.display()),
+                };
+            }
+            if let Some(taken) = taken {
+                return match taken.write(&path) {
+                    Ok(()) => StepCapture::Written { path },
+                    Err(error) => StepCapture::Refused {
+                        path,
+                        reason: error.to_string(),
+                    },
                 };
             }
             match connection.write_capture(step, &path) {
