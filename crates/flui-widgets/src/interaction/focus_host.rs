@@ -32,6 +32,7 @@ use flui_view::{Provided, RebuildHandle};
 use super::actions::FocusRecord;
 use super::focus::{FocusChangeHandler, FocusParent, enclosing_focus_parent, request_autofocus};
 use super::focus_reveal::{FocusRevealScope, SharedRevealTarget};
+use crate::{WidgetState, WidgetStatesController};
 
 /// A key handler as a focus widget stores it: it decides the event's
 /// routing, and may write signals through the `ctx` it receives.
@@ -70,6 +71,8 @@ struct Shared {
     on_focus_change: Cell<Option<FocusChangeHandler>>,
     /// The current `on_visible_focus_change` handler, read the same way.
     on_visible_focus_change: Cell<Option<FocusChangeHandler>>,
+    /// The states controller the edges write to, read the same way.
+    states: Cell<Option<WidgetStatesController>>,
     /// Generation-checked ownership of the host's attachment: holding the
     /// token prevents a stale lifecycle callback from detaching a newer
     /// host. Kept here so the assistive focus request can tell whether this
@@ -157,14 +160,19 @@ pub(crate) struct RareFocusConfig {
     pub(crate) traversal_overrides: Option<FocusTraversalOverrides>,
 }
 
-/// The two focus edges a host reports: the handlers its widget was given,
-/// or what its owner wraps them in for one build.
+/// Where a host reports its two focus edges: the handlers its widget was
+/// given, and the states controller its owner writes `Focused` and
+/// `FocusVisible` to before they run (ADR-0322 §3). The host writes the
+/// states itself, so a control rebuilt with the controller it had wraps
+/// nothing for the build.
 #[derive(Clone, Default)]
 pub(crate) struct FocusEdges {
     /// Called as the node or a descendant gains or loses the focus.
     pub(crate) focused: Option<FocusChangeHandler>,
     /// Called as the node gains or loses the shown primary focus.
     pub(crate) shown: Option<FocusChangeHandler>,
+    /// Written on each edge, before its handler runs.
+    pub(crate) states: Option<WidgetStatesController>,
 }
 
 impl FocusConfig {
@@ -223,6 +231,7 @@ impl FocusConfig {
             .map_or_else(FocusEdges::default, |rare| FocusEdges {
                 focused: rare.on_focus_change.clone(),
                 shown: rare.on_visible_focus_change.clone(),
+                states: None,
             })
     }
 
@@ -378,6 +387,30 @@ fn cloned<T: Clone + Default>(cell: &Cell<T>) -> T {
     copy
 }
 
+/// Report one focus edge: write `state` to `states`, then call `handler`,
+/// in one write (ADR-0086). The controller's value is committed before its
+/// listeners and the handler run (ADR-0287); a listener that panics
+/// leaves the handler uncalled, as one handler wrapping the other would.
+fn report_edge(
+    writer: &WriterSource,
+    states: Option<&WidgetStatesController>,
+    state: WidgetState,
+    handler: Option<&FocusChangeHandler>,
+    on: bool,
+) {
+    if states.is_none() && handler.is_none() {
+        return;
+    }
+    writer.write(|ctx| {
+        if let Some(states) = states {
+            states.update(state, on);
+        }
+        if let Some(handler) = handler {
+            handler(ctx, on);
+        }
+    });
+}
+
 /// What a shown focus on a hosted node is revealed through: the nearest
 /// reveal scope above the element and the node's live geometry, both acquired
 /// in lifecycle hooks.
@@ -458,6 +491,7 @@ impl FocusHost {
             node_revision: Cell::new(0),
             on_focus_change: Cell::new(edges.focused),
             on_visible_focus_change: Cell::new(edges.shown),
+            states: Cell::new(edges.states),
             attachment: RefCell::new(None),
             reveal: RevealSlot::default(),
             record: Cell::new(None),
@@ -518,18 +552,32 @@ impl FocusHost {
                 // cloned out of its cell before it runs for the same
                 // re-entrancy reason: an `update` it causes replaces the cell.
                 let handler = cloned(&shared.on_focus_change);
-                if let Some(handler) = handler {
-                    failure.contain(|| shared.writer.write(|ctx| handler(ctx, now_focused)));
-                }
+                let states = cloned(&shared.states);
+                failure.contain(|| {
+                    report_edge(
+                        &shared.writer,
+                        states.as_ref(),
+                        WidgetState::Focused,
+                        handler.as_ref(),
+                        now_focused,
+                    );
+                });
             }
             // Recorded before user code runs, so a notification it causes
             // compares against this one's value.
             let was_shown = shared.was_shown.replace(now_shown);
             if was_shown != now_shown {
                 let handler = cloned(&shared.on_visible_focus_change);
-                if let Some(handler) = handler {
-                    failure.contain(|| shared.writer.write(|ctx| handler(ctx, now_shown)));
-                }
+                let states = cloned(&shared.states);
+                failure.contain(|| {
+                    report_edge(
+                        &shared.writer,
+                        states.as_ref(),
+                        WidgetState::FocusVisible,
+                        handler.as_ref(),
+                        now_shown,
+                    );
+                });
             }
             // Shown focus is never left where the user cannot see it
             // (WCAG 2.4.11): on the edge into it, the scopes above bring the
@@ -663,6 +711,7 @@ impl FocusHost {
         let replaced = (
             self.shared.on_focus_change.replace(edges.focused),
             self.shared.on_visible_focus_change.replace(edges.shown),
+            self.shared.states.replace(edges.states),
         );
         drop(replaced);
 
@@ -788,7 +837,8 @@ impl FocusHost {
         let record = self.shared.record.take();
         let focused = self.shared.on_focus_change.take();
         let shown = self.shared.on_visible_focus_change.take();
-        drop((record, focused, shown));
+        let states = self.shared.states.take();
+        drop((record, focused, shown, states));
         self.parent = None;
     }
 
