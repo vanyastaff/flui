@@ -5,13 +5,11 @@
 //! against the chain the field recorded on its node. The clipboard read back
 //! is the one the harness installs, the headless platform's type.
 //!
-//! Every test here stays on the widget harness, for what the scenario tester does
-//! not give: the platform clipboard and primary selection (`Harness::clipboard`,
-//! `Harness::primary_selection`: a read, a held write and a claim, which `TestPlatform`,
-//! `crates/flui-testing/src/scenario/platform.rs:64`, has none of), whether a key
-//! was consumed (`Tester::press_keys` answers nothing, `crates/flui-testing/src/scenario/tester.rs:612`),
-//! platform IME events (`Harness::dispatch_ime`; a `Tester` verb would go in
-//! `crates/flui-testing/src/scenario/in_process.rs`, beside `replace_root`).
+//! Every test here stays on the widget harness, because the scenario tester gives no read of the
+//! platform clipboard or primary selection, no input-method host and no answer whether a key was
+//! consumed; what is missing is listed under ADR-0400 in `docs/gaps.md`. Except
+//! `the_harness_releases_the_button_it_pressed`, which tests the harness's own pointer stream and
+//! goes away with the harness.
 
 use flui_view::LifecycleContext;
 use std::rc::Rc;

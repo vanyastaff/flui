@@ -5,35 +5,17 @@
 //!
 //! The tests of the pointer, the selection contacts, the painted highlight, the ambient
 //! direction and the obscured text run on the scenario tester. The others stay on the widget
-//! harness; those that mount through the harness (`mount_with_ime`) do so each for
-//! what the tester does not give:
+//! harness, each for a read or a verb the tester does not give; what is missing is listed
+//! under ADR-0400 in `docs/gaps.md`:
 //!
-//! - an input-method host in the window (`mount_with_ime`, `mount_with_push_ime`) and its
-//!   reads: the focused field's text store (`Harness::active_text_store`), the host's
-//!   recorded calls (`store_host_calls`, `field_status_calls`), the clients it holds
-//!   (`active_ime_clients`) and the events it is sent (`dispatch_ime`). A `TestWindow`
-//!   cannot be given the host (it would go beside `TestWindow::plugin`,
-//!   `crates/flui-testing/src/scenario/window.rs:213`), and a `Tester` has no read of the
-//!   store or verb for those events (they would go beside `Tester::replace_root`,
-//!   `crates/flui-testing/src/scenario/in_process.rs:82`). The tests that need them:
-//!   `native_actions::a_deferred_focus_change_preserves_the_semantic_edit_that_follows_it`,
-//!   `native_actions::re_adoption_during_a_deferred_grant_refuses_the_resumed_semantic_edit`,
-//!   `focus_gain_attaches_an_ime_client_and_routes_preedit_to_the_controller`,
-//!   `a_tap_on_the_focused_field_asks_for_the_keyboard`, `a_fields_bounds_are_its_box`,
-//!   `inherited_text_sizing_updates_editable_glyphs_and_caret`,
-//!   `a_pointer_down_and_a_paste_commit_the_composition_first`,
-//!   `moving_focus_off_a_composing_field_commits_it_in_either_mount_order`,
-//!   `a_press_reentered_by_its_commit_is_not_a_second_contact`,
-//!   `text_store::unmounting_a_composing_field_commits_the_preedit_once`,
-//!   `text_store::long_input_reveals_the_caret_and_maps_visible_pointer_positions`,
-//!   `the_store_reports_the_text_input_the_field_was_built_with` and
-//!   `a_push_platform_is_told_the_focused_fields_status`;
+//! - those that mount an input-method host (`mount_with_ime`, `mount_with_push_ime`) share that
+//!   need: they read the host's text store, its recorded calls or its clients, or send it
+//!   events, or read the platform clipboard;
 //! - `a_field_measures_and_hit_tests_the_current_text_scale` reads the render object's
-//!   intrinsic dimensions, which `Frame` does not give (a read of a render object takes
-//!   `&R`, `crates/flui-testing/src/frame.rs:255`, and an intrinsic needs the owner), and the
-//!   platform clipboard;
+//!   intrinsic dimensions (`Frame::read` takes `&R`, `crates/flui-testing/src/frame.rs:255`,
+//!   and an intrinsic needs the owner);
 //! - `text_store::editable_paint_places_long_text_under_the_viewport_clip` reads each
-//!   picture's ancestors in the layer tree and their clip behaviour and width, where
+//!   picture's ancestors in the layer tree with their clip behaviour and width, where
 //!   `Frame::layers` names kinds only (`crates/flui-testing/src/frame/layers.rs:12`);
 //! - `arrow_keys_step_toward_the_side_of_the_line_they_name` asserts that the field consumed
 //!   each key, which `Tester::press_keys` does not answer
@@ -1681,7 +1663,7 @@ pub(crate) fn a_drag_selects_from_its_start_to_the_pointer() {
     mouse.press(&mut t, start);
     let from = controller.caret_byte_offset();
     let end = field_point(&mut t, 400.0, 5.0);
-    mouse.move_to(&mut t, end, Duration::ZERO);
+    mouse.move_to(&mut t, end);
 
     let selection = controller.selection();
     assert_eq!(
@@ -3177,14 +3159,14 @@ pub(crate) fn selection_drag_survives_a_same_controller_rebuild() {
     t.replace_root(named_field(
         EditableText::new(controller.clone(), Rc::clone(&focus)).caret_height(19.0),
     ));
-    contact.move_to(&mut t, at(400.0, 5.0), Duration::ZERO);
+    contact.move_to(&mut t, at(400.0, 5.0));
     assert_eq!(controller.selection().start, anchor);
     assert!(controller.selection().end > anchor);
     contact.cancel(&mut t);
     let next = selection_contact("contact-42");
     next.press(&mut t, at(400.0, 5.0));
     let next_anchor = controller.caret_byte_offset();
-    next.move_to(&mut t, at(1.0, 5.0), Duration::ZERO);
+    next.move_to(&mut t, at(1.0, 5.0));
     assert!(controller.caret_byte_offset() < next_anchor);
     next.release(&mut t);
     t.finish();
@@ -3202,7 +3184,7 @@ fn foreign_selection_terminal(cancel: bool) {
         anchor,
         "first contact owns selection"
     );
-    foreign.move_to(&mut t, at(400.0, 5.0), Duration::ZERO);
+    foreign.move_to(&mut t, at(400.0, 5.0));
     assert_eq!(
         controller.caret_byte_offset(),
         anchor,
@@ -3213,7 +3195,7 @@ fn foreign_selection_terminal(cancel: bool) {
     } else {
         foreign.release(&mut t);
     }
-    own.move_to(&mut t, at(400.0, 5.0), Duration::ZERO);
+    own.move_to(&mut t, at(400.0, 5.0));
     assert_eq!(controller.selection().start, anchor);
     assert!(
         controller.selection().end > anchor,
@@ -3223,7 +3205,7 @@ fn foreign_selection_terminal(cancel: bool) {
     let next = selection_contact("contact-53");
     next.press(&mut t, at(400.0, 5.0));
     let next_anchor = controller.caret_byte_offset();
-    next.move_to(&mut t, at(1.0, 5.0), Duration::ZERO);
+    next.move_to(&mut t, at(1.0, 5.0));
     assert!(controller.caret_byte_offset() < next_anchor);
     next.release(&mut t);
     t.finish();
@@ -3257,11 +3239,7 @@ fn selection_retarget(replace: bool) {
     let before = current.caret_byte_offset();
     // A point away from the press: a contact that has not moved from where it went down
     // edits nothing here, retired or not, so the assertion would hold either way.
-    own.move_to(
-        &mut t,
-        at(if replace { 40.0 } else { 400.0 }, 5.0),
-        Duration::ZERO,
-    );
+    own.move_to(&mut t, at(if replace { 40.0 } else { 400.0 }, 5.0));
     assert_eq!(
         current.caret_byte_offset(),
         before,
@@ -3271,7 +3249,7 @@ fn selection_retarget(replace: bool) {
     let next = selection_contact("contact-62");
     next.press(&mut t, at(400.0, 5.0));
     let anchor = current.caret_byte_offset();
-    next.move_to(&mut t, at(1.0, 5.0), Duration::ZERO);
+    next.move_to(&mut t, at(1.0, 5.0));
     assert!(
         current.caret_byte_offset() < anchor,
         "new contact edits after retirement"

@@ -3,8 +3,6 @@
 //! refuses a press it does not lift, so each step here is a sequence built by hand and
 //! played through [`Tester::perform`], which the window's input lease holds between steps.
 
-use std::time::Duration;
-
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::{
     ActionSequence, InputSource, PointerAction, PointerButton, PointerDevice,
@@ -26,12 +24,14 @@ impl Contact {
         }
     }
 
-    /// The window's one touch contact.
+    /// The pointer named `held-touch`, a touch contact of its own: a source apart from the
+    /// `gesture-pointer-N` ones of a [`Gesture`](flui_testing::scenario::gesture::Gesture).
     pub fn touch() -> Self {
         Self::named("held-touch", PointerDevice::Touch)
     }
 
-    /// The window's one mouse.
+    /// The pointer named `held-mouse`, a mouse of its own: a source apart from the
+    /// `gesture-pointer-N` ones of a [`Gesture`](flui_testing::scenario::gesture::Gesture).
     pub fn mouse() -> Self {
         Self::named("held-mouse", PointerDevice::Mouse)
     }
@@ -62,13 +62,13 @@ impl Contact {
         );
     }
 
-    /// The pointer moves to `to` over `over`, in steps of a frame.
-    pub fn move_to(&self, t: &mut Tester, to: LogicalPoint, over: Duration) {
+    /// The pointer jumps to `to`, in one tick, still down.
+    pub fn move_to(&self, t: &mut Tester, to: LogicalPoint) {
         self.step(
             t,
             vec![PointerAction::Move {
                 to,
-                duration_ms: u64::try_from(over.as_millis()).expect("a short move"),
+                duration_ms: 0,
                 pressure: None,
             }],
         );

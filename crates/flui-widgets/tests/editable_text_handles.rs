@@ -914,7 +914,7 @@ pub(crate) fn an_edit_in_reply_to_a_long_press_ends_it() {
     scene.t.pump();
     let after_edit = scene.selection();
     let gamma = scene.along(start_of("alpha beta ga"));
-    Contact::touch().move_to(&mut scene.t, gamma, Duration::ZERO);
+    Contact::touch().move_to(&mut scene.t, gamma);
     scene.t.pump_for(Duration::from_millis(50));
     Contact::touch().release(&mut scene.t);
     scene.settle();
@@ -942,7 +942,7 @@ pub(crate) fn an_edit_during_a_long_press_ends_it() {
     scene.controller.set_text("one two three");
     let after_edit = scene.selection();
     let gamma = scene.along(start_of("alpha beta ga"));
-    Contact::touch().move_to(&mut scene.t, gamma, Duration::ZERO);
+    Contact::touch().move_to(&mut scene.t, gamma);
     scene.t.pump_for(Duration::from_millis(50));
     Contact::touch().release(&mut scene.t);
     scene.settle();

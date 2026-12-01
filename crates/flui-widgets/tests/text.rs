@@ -4,13 +4,13 @@
 //!
 //! The tests run on the scenario tester, except those that need a read it does
 //! not give: a paragraph's intrinsics, the window's cursor, an assistive
-//! technology's focus request, the dependents of `Directionality`, and a
-//! pointer held down across a rebuild. Those stay on the `lay_out` harness, and
-//! each says which read it waits for.
+//! technology's focus request and the dependents of `Directionality`. Those stay
+//! on the `lay_out` harness, and each says which read it waits for.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use crate::common::contact::Contact;
 use crate::common::{lay_out, loose};
 use flui_foundation::geometry::{Rect, Size};
 use flui_objects::RenderParagraph;
@@ -1586,23 +1586,26 @@ pub(crate) fn links_keep_their_focus_when_links_before_them_change() {
 ///
 /// Red-check: match links to their recognizers by their place in the text
 /// (the press opens the link that took the pressed one's place).
-///
-/// Stays on the widget harness: a gesture the scenario tester plays lets go of
-/// what it presses, so no pointer stays down across a rebuild.
 pub(crate) fn a_press_spanning_a_rebuild_opens_the_link_it_began_on() {
     let opened = Rc::new(RefCell::new(Vec::new()));
-    let mut laid = lay_out(named_links(&opened, &["terms", "privacy"]), loose(400.0));
-    laid.pump();
-    let paragraph = laid.find_by_render_type("RenderParagraph");
-    let (x, y) = glyph_center(&laid, paragraph, 0.."terms".len());
-    laid.dispatch_pointer_down(x, y);
-    laid.pump_widget(named_links(&opened, &["cookies", "terms", "privacy"]));
-    laid.dispatch_pointer_up(x, y);
+    let mut t = Tester::mount(loose_space(
+        400.0,
+        named_links(&opened, &["terms", "privacy"]),
+    ));
+    let at = glyph_middle(&mut t, 0, selection::<0, 5>);
+    let mouse = Contact::mouse();
+    mouse.press(&mut t, at);
+    t.replace_root(loose_space(
+        400.0,
+        named_links(&opened, &["cookies", "terms", "privacy"]),
+    ));
+    mouse.release(&mut t);
     assert_eq!(
         opened.borrow().last().map(String::as_str),
         Some("app://terms"),
         "the press opens the link it began on"
     );
+    t.finish();
 }
 
 /// Unmounting a paragraph with links releases what its links registered in
@@ -1611,9 +1614,6 @@ pub(crate) fn a_press_spanning_a_rebuild_opens_the_link_it_began_on() {
 ///
 /// Red-check: leave the links' lane registrations behind at unmount (the
 /// handler outlives the paragraph).
-///
-/// Stays on the widget harness: a gesture the scenario tester plays lets go of
-/// what it presses, so no pointer stays down across the unmount.
 pub(crate) fn unmounting_a_linked_paragraph_releases_its_links() {
     use flui_widgets::SizedBox;
 
@@ -1621,7 +1621,8 @@ pub(crate) fn unmounting_a_linked_paragraph_releases_its_links() {
     let witness = Rc::downgrade(&captured);
     let opened = Rc::new(RefCell::new(Vec::new()));
     let record = Rc::clone(&opened);
-    let mut laid = lay_out(
+    let mut t = Tester::mount(loose_space(
+        400.0,
         flui_widgets::Text::rich(
             flui_painting::typography::TextSpan::new("read ").with_child(
                 flui_painting::typography::TextSpan::new("more").with_link("app://more"),
@@ -1631,15 +1632,13 @@ pub(crate) fn unmounting_a_linked_paragraph_releases_its_links() {
             std::hint::black_box(&captured);
             record.borrow_mut().push(link.to_string());
         }),
-        loose(400.0),
-    );
-    laid.pump();
-    let paragraph = laid.find_by_render_type("RenderParagraph");
-    let (x, y) = glyph_center(&laid, paragraph, 5..9);
-    laid.dispatch_pointer_down(x, y);
-    laid.pump_widget(SizedBox::shrink());
-    laid.dispatch_pointer_up(x, y);
-    laid.pump();
+    ));
+    let at = glyph_middle(&mut t, 0, selection::<5, 9>);
+    let mouse = Contact::mouse();
+    mouse.press(&mut t, at);
+    t.replace_root(loose_space(400.0, SizedBox::shrink()));
+    mouse.release(&mut t);
+    t.pump();
     assert!(
         opened.borrow().is_empty(),
         "the press in flight opened nothing"
@@ -1648,6 +1647,7 @@ pub(crate) fn unmounting_a_linked_paragraph_releases_its_links() {
         witness.upgrade().is_none(),
         "the links' handler leaves the owner lane with the paragraph"
     );
+    t.finish();
 }
 
 /// An agent's tap reaches each link of a paragraph that wraps, through the
