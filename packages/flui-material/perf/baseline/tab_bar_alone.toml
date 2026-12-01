@@ -3,7 +3,7 @@
 
 [tab_bar_alone]
 allocations = 362
-bytes = 56972
+bytes = 55956
 elements = 39
 reallocations = 2
 render_nodes = 24
