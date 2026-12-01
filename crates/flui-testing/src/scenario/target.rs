@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use flui_protocol::client::{CallError, ClockReading, Connection, EndChecks};
+use flui_protocol::client::{CallError, ClockReading, Connection, EndChecks, FrameCaptureWrite};
 use flui_protocol::input::ActionSequence;
 use flui_protocol::method::SemanticsRead;
 use flui_protocol::report::UnpassedCheck;
@@ -14,7 +14,7 @@ use super::headless::{Headless, Unobserved};
 pub(super) mod sealed {
     use std::time::Duration;
 
-    use flui_protocol::client::{CallError, ClockReading, EndChecks};
+    use flui_protocol::client::{CallError, ClockReading, EndChecks, FrameCaptureWrite};
     use flui_protocol::input::ActionSequence;
     use flui_protocol::report::UnpassedCheck;
     use flui_protocol::tree::WindowId;
@@ -48,6 +48,11 @@ pub(super) mod sealed {
         fn end(&mut self, checks: &EndChecks) -> Vec<UnpassedCheck>;
         /// The window's outline a diagnosis shows, cut to its first lines.
         fn outline(&mut self, window: WindowId) -> String;
+        /// Write the window's frame capture to `directory`, its header naming `step`, as
+        /// [`Connection::write_frame_capture`](flui_protocol::client::Connection::write_frame_capture)
+        /// does (ADR-0406 §2).
+        #[cfg(not(target_arch = "wasm32"))]
+        fn write_capture(&mut self, step: u64, directory: &std::path::Path) -> FrameCaptureWrite;
     }
 }
 
@@ -87,5 +92,10 @@ impl<C: Connection> sealed::Ends for C {
             Ok(tree) => super::tester::excerpt(&tree),
             Err(error) => format!("(the semantics tree could not be read: {error})"),
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn write_capture(&mut self, step: u64, directory: &std::path::Path) -> FrameCaptureWrite {
+        self.write_frame_capture(step, directory)
     }
 }

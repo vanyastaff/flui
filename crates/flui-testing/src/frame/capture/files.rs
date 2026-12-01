@@ -26,7 +26,10 @@ use std::path::{Path, PathBuf};
 use flui_foundation::geometry::{DevicePixelRatio, Size};
 use flui_platform::TargetPlatform;
 
+use flui_protocol::client::FrameCaptureWrite;
+
 use super::{CaptureHeader, FrameCapture};
+use crate::scenario::Headless;
 use crate::seam::Seam;
 
 /// The name of the file that holds a capture's header.
@@ -178,6 +181,24 @@ impl FrameCapture {
             seams,
             records,
         })
+    }
+}
+
+impl<S> Headless<S> {
+    /// Write the window's capture to `directory`, its header naming `step` of the tester's
+    /// journal: the connection's answer to [`Connection::write_frame_capture`]. The capture is
+    /// read after one owner turn with no frame, as a lent [`Frame`](crate::frame::Frame)'s is
+    /// (ADR-0400 §4).
+    ///
+    /// [`Connection::write_frame_capture`]: flui_protocol::client::Connection::write_frame_capture
+    pub(crate) fn write_capture(&mut self, step: u64, directory: &Path) -> FrameCaptureWrite {
+        if let Ok(host) = self.host_mut() {
+            host.owner_turn();
+        }
+        match self.capture(step).write(directory) {
+            Ok(()) => FrameCaptureWrite::Written,
+            Err(error) => FrameCaptureWrite::Refused(error.to_string()),
+        }
     }
 }
 
