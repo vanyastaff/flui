@@ -69,9 +69,6 @@ const RELOAD_HOOK_FEATURE: &str = "host-hook";
 /// `#[flui::main]` then links the dylib (ADR-0394 §1).
 const IMAGE_CFG: &str = "flui_dev_image";
 
-/// The file under the tool's directory that lists an image build's search paths for rustc.
-const IMAGE_ARGUMENTS: &str = "image-search-paths.args";
-
 /// The facade, whose version and source the reload package shares.
 const FACADE_PACKAGE: &str = "flui";
 
@@ -480,10 +477,10 @@ pub(crate) struct DevDylib {
     pub(crate) launcher: launch::BuiltExecutable,
     /// The tool's own target directory, which an image is built into too.
     pub(crate) target_dir: PathBuf,
-    /// The directories of the units the dylib was linked from, which an image's build searches
-    /// for the crates the dylib names: cargo writes each unit to a directory of its own and gives
-    /// a build the directories of its own dependencies alone.
-    pub(crate) unit_dirs: BTreeSet<PathBuf>,
+    /// One directory holding a link to every unit the dylib was linked from, which an image's
+    /// build searches for the crates the dylib names: cargo writes each unit to a directory of
+    /// its own, and hundreds of search paths pass Windows' 32,767 characters of command line.
+    pub(crate) units: PathBuf,
     /// How many symbols the dylib exports, counted where the host has a budget for them.
     pub(crate) exports: Option<usize>,
 }
@@ -521,6 +518,43 @@ impl Builds<'_> {
     /// The generated workspace's directory.
     fn workspace_dir(&self) -> PathBuf {
         self.target_directory.join(TOOL_DIRECTORY).join("workspace")
+    }
+
+    /// The directory an image's build finds the dylib's units in.
+    fn units_dir(&self) -> PathBuf {
+        self.target_directory.join(TOOL_DIRECTORY).join("units")
+    }
+
+    /// Links every file of the units the dylib was linked from into [`Self::units_dir`], made
+    /// afresh so a unit the last build replaced is not found beside its successor. Cargo names a
+    /// unit's files by its hash, so two units do not share a name; a name seen twice is the same
+    /// unit listed again. A file that cannot be hard-linked (another volume, a file system without
+    /// links) is copied.
+    fn gather_units(&self, libraries: &[BuiltLibrary]) -> Result<PathBuf, DevDylibError> {
+        let dir = self.units_dir();
+        let write = |error| DevDylibError::Write {
+            dir: dir.clone(),
+            error,
+        };
+        match std::fs::remove_dir_all(&dir) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(write(error)),
+        }
+        std::fs::create_dir_all(&dir).map_err(write)?;
+        for file in libraries.iter().flat_map(|built| &built.filenames) {
+            let Some(name) = file.file_name() else {
+                continue;
+            };
+            let link = dir.join(name);
+            if link.exists() {
+                continue;
+            }
+            if std::fs::hard_link(file, &link).is_err() {
+                std::fs::copy(file, &link).map_err(write)?;
+            }
+        }
+        Ok(dir)
     }
 
     /// A `cargo build` of the tool's: its target directory, the host named as the target (so the
@@ -628,12 +662,7 @@ impl Builds<'_> {
             }
             None => None,
         };
-        let unit_dirs: BTreeSet<PathBuf> = built
-            .libraries
-            .iter()
-            .flat_map(|built| &built.filenames)
-            .filter_map(|file| file.parent().map(Path::to_path_buf))
-            .collect();
+        let units = self.gather_units(&built.libraries)?;
         let launcher = launch::BuiltExecutable {
             path: built
                 .executables
@@ -647,7 +676,7 @@ impl Builds<'_> {
             dylib,
             launcher,
             target_dir: self.target_dir(),
-            unit_dirs,
+            units,
             exports,
         })
     }
@@ -673,37 +702,9 @@ impl Builds<'_> {
             "-C".into(),
             "prefer-dynamic".into(),
         ];
-        // One search path per unit directory: hundreds of them pass Windows' 32,767 characters of
-        // command line, so rustc reads them from a file, one argument per line, which it takes
-        // as UTF-8. A directory whose name is not stays on the command line.
-        let mut listed = String::new();
-        for dir in &dev.unit_dirs {
-            match dir.to_str() {
-                Some(dir) if !dir.contains('\n') => {
-                    listed.push_str("-L\ndependency=");
-                    listed.push_str(dir);
-                    listed.push('\n');
-                }
-                _ => {
-                    let mut search = OsString::from("dependency=");
-                    search.push(dir);
-                    rustc.extend(["-L".into(), search]);
-                }
-            }
-        }
-        if !listed.is_empty() {
-            let arguments = self
-                .target_directory
-                .join(TOOL_DIRECTORY)
-                .join(IMAGE_ARGUMENTS);
-            std::fs::write(&arguments, listed).map_err(|error| DevDylibError::Write {
-                dir: self.target_directory.join(TOOL_DIRECTORY),
-                error,
-            })?;
-            let mut file = OsString::from("@");
-            file.push(&arguments);
-            rustc.push(file);
-        }
+        let mut search = OsString::from("dependency=");
+        search.push(&dev.units);
+        rustc.extend(["-L".into(), search]);
         let built =
             launch::messages_passing(image, &rustc).map_err(|errors| DevDylibError::Build {
                 what: "application's image",
