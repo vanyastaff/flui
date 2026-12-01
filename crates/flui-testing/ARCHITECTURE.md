@@ -283,7 +283,9 @@ Its frame driver is `HeadlessHost`, which pumps a
   record says what the frame is, never how it was reached: no id, address or dirty flag,
   a node named by its line, an identity the process minted by the order it
   was met in (`captures_of_two_mounts_of_one_view_are_equal`,
-  `a_frame_reached_by_patches_and_the_frame_painted_whole_capture_alike`). `Seam::reads` is
+  `a_frame_reached_by_patches_and_the_frame_painted_whole_capture_alike`). `Seam::reads`
+  (`src/seam.rs`, below both `frame` and `scenario`, whose `TestError::Stale` carries a
+  `Divergences`) is
   the one table of which seam is computed from which, and `FrameCapture::divergence` blames
   a seam whose record differs while every seam it reads is equal, looking through a seam
   either capture lacks to what that seam reads; a planted change holds the table to the code
@@ -293,6 +295,19 @@ Its frame driver is `HeadlessHost`, which pumps a
   a command may move, so two captures are compared when one build took both. The
   seams not held yet and what no record holds are in
   [gaps](../../docs/gaps.md#accepted-adr-sections-not-built-yet).
+- **A tree is held to the frame its reassemble computes whole.** `Tester::recompute`
+  (`src/frame/recompute.rs`, ADR-0406 §3) exists on `Tester<Headless<_>>` alone
+  (`scenario_ui`'s `recompute_on_a_connection`). It settles, captures, sends the reassemble a
+  hot reload sends (`UiCommandSender::request_reassemble`), settles, captures again and
+  compares the two: a seam they part at is `TestError::Stale`, and the window then holds the
+  frame computed whole (`a_planted_stale_result_is_named_at_its_seam`). It ends any
+  `Settled` the test held. A window that would present no frame (hidden) is refused before
+  the reassemble is sent, so a refusal leaves the tree as it was
+  (`recompute_of_a_hidden_window_is_refused`). The frame the reassemble computes is presented
+  in the turn that applies it, and a scenario's window keeps its size and scale, so a
+  recomputation that sent its reassemble always has two comparable captures
+  (`a_window_the_reassemble_minimizes_presents_the_frame_it_computed`,
+  `a_resize_asked_by_the_reassemble_leaves_the_window_compared`).
 - **A scenario's window is its `WindowSpec`, and the harness wraps nothing that lays out.**
   `scenario::WindowSpec` is the window's logical size, scale, platform convention and safe area;
   a `TestWindow` holds one and nothing else names them. `TestWindow::headless` is the one place

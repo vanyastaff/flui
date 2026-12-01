@@ -89,6 +89,8 @@
 #![deny(missing_docs)]
 #![warn(clippy::disallowed_types)]
 
+mod seam;
+
 pub mod a11y;
 pub mod agent_service;
 pub mod backend_conformance;

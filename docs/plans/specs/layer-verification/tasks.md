@@ -2,7 +2,8 @@
 
 - **Статус:** утверждена 2026-11-30 (решение координатора по поручению владельца). Сделано:
   ADR-0406, эта спека, правило закрепления в `AGENTS.md`, исправление `reassemble` из LV2,
-  первая часть LV1. Следующая задача: вторая часть LV1.
+  первая часть LV1, глагол `recompute` из LV2 со строками `Build` и `Configuration`. Следующая
+  задача: строки `Layout` и `Paint` из LV2, затем вторая часть LV1.
 - **Дизайн:** [design.md](design.md); требования: [requirements.md](requirements.md); решение:
   [ADR-0406](../../../adr/ADR-0406-a-failure-names-its-layer-every-seam-of-a-frame-has-a-record-and-a-retained-result-is-held-to-its-recomputation.md)
 - **База:** `main` @ `af8d59a`. Имена сняты поиском; перед правкой сверить.
@@ -25,7 +26,7 @@
 | Задача | Состояние | Зависит от |
 |---|---|---|
 | LV1. Слепок кадра | часть 1 сделана: слепок в памяти и сравнение; часть 2 (файлы, `Semantics`, остаток заголовка) не начата | `Frame` из TP4 (на `main`) |
-| LV2. `recompute` | исправление `reassemble` сделано (кэш layout и layout-poison); глагол не начат | LV1 |
+| LV2. `recompute` | исправление `reassemble` сделано (кэш layout и layout-poison); глагол сделан со строками `Build` и `Configuration`; строки `Layout`, `Paint`, `Semantics`, `Scene` и слепки не сделаны | LV1 |
 | LV3. Пересчёт в конце теста | не начата | LV2; опыты X2, X3 |
 | LV4. Перекрёстные проверки | не начата | LV1; опыт X4 |
 | LV5. Движок под тестом: `Raster` и `Pixels` | не начата | TP20; LV2; перенос в `RasterBase` не ждёт ничего |
@@ -126,9 +127,20 @@ more of its row» в `a_planted_change_moves_its_seam_and_its_readers`.
   Flutter, и снимает с узла layout-poison: сделано, держат
   `a_reassemble_forgets_a_memoized_intrinsic` и `a_reassemble_lifts_poison_and_layout_recovers`
   в `flui-rendering`.
-  Осталось: `Tester::recompute` и `try_recompute` над `request_reassemble`;
-  `Recomputation`; `TestError::Stale` с диагнозом и `TestError::NotRecomputed`; оба слепка
-  разошедшегося `recompute` (`<шаг>/` и `<шаг>.recomputed/`).
+  `Tester::recompute` и `try_recompute` над `request_reassemble`, `Recomputation`,
+  `TestError::Stale` с диагнозом и `TestError::NotRecomputed`: сделано, держат
+  `a_tree_with_no_stale_result_holds_its_recomputation`,
+  `a_planted_stale_result_is_named_at_its_seam` (строки `Build` и `Configuration` через
+  `flui_view::testing::stale::UnheardRead`), `work_queued_before_a_recomputation_is_settled_first`,
+  `recompute_of_a_hidden_window_is_refused`,
+  `recompute_of_a_closed_window_answers_the_settle`,
+  `a_resize_asked_by_the_reassemble_leaves_the_window_compared`,
+  `a_window_the_reassemble_minimizes_presents_the_frame_it_computed` и случай `scenario_ui`
+  `recompute_on_a_connection`. Осталось: строки `Layout` (размер без метки,
+  intrinsic, переживший вход), `Paint` (кит `flui-rendering`), `Semantics` (с её швом, LV1),
+  `Scene` (с LV5); оба слепка разошедшегося `recompute` (`<шаг>/` и `<шаг>.recomputed/`, с
+  писателем LV1); тест удержанной фоновой работы; строка `recompute` в
+  `every_raising_verb_leaves_a_capture` (с LV1).
 - **Проверка:** `a_planted_stale_result_is_named_at_its_seam`, строка на дефект таблицы
   ADR-0406 §3 без `Pixels`: вид с нечистым `build`; элемент с пропущенной зависимостью;
   render-объект, сменивший размер без метки layout; render-объект, чей запомненный intrinsic

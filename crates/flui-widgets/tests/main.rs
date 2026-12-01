@@ -88,10 +88,6 @@ mod component_child_ordering;
 mod composition;
 #[path = "controller_labels.rs"]
 mod controller_labels;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "custom_multi_child_layout.rs"]
 mod custom_multi_child_layout;
 #[expect(
@@ -310,10 +306,6 @@ mod swipe_actions;
 mod symbol_effect;
 #[path = "system_gesture_exclusion.rs"]
 mod system_gesture_exclusion;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "table.rs"]
 mod table;
 #[expect(

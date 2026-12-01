@@ -114,6 +114,25 @@ pub enum TestError {
         /// The step.
         diagnosis: Box<Diagnosis>,
     },
+    /// The frame a reassemble computed whole parts from the settled frame it was compared with
+    /// ([`Tester::recompute`](super::Tester::recompute), ADR-0406 §3): the incremental path kept
+    /// a result past its input, or did not make a mark, at each blamed seam.
+    #[non_exhaustive]
+    Stale {
+        /// The seams the two captures part at, each with its first line that differs: `ours` is
+        /// the settled frame's, `theirs` the recomputed one's.
+        divergences: Box<crate::seam::Divergences>,
+        /// The step.
+        diagnosis: Box<Diagnosis>,
+    },
+    /// A recomputation sent no reassemble: the window was hidden, so it would present no frame,
+    /// or its UI runtime refused the request (its command inbox is full). Nothing was
+    /// compared, and the tree is as it was.
+    #[non_exhaustive]
+    NotRecomputed {
+        /// The step.
+        diagnosis: Box<Diagnosis>,
+    },
 }
 
 impl TestError {
@@ -129,7 +148,9 @@ impl TestError {
             | Self::Agent { diagnosis, .. }
             | Self::NoRenderObject { diagnosis, .. }
             | Self::RenderObjectCount { diagnosis, .. }
-            | Self::Unanswered { diagnosis, .. } => diagnosis,
+            | Self::Unanswered { diagnosis, .. }
+            | Self::Stale { diagnosis, .. }
+            | Self::NotRecomputed { diagnosis } => diagnosis,
         }
     }
 
@@ -220,6 +241,16 @@ impl TestError {
                 } else {
                     "the agent did not answer that it released its input"
                 }
+            ),
+            Self::Stale { divergences, .. } => {
+                f.write_str("the frame computed whole parts from the settled frame")?;
+                for parted in &divergences.blamed {
+                    write!(f, "\n{parted}")?;
+                }
+                Ok(())
+            }
+            Self::NotRecomputed { .. } => f.write_str(
+                "the window presented no frame for the reassemble, so nothing was recomputed",
             ),
         }
     }

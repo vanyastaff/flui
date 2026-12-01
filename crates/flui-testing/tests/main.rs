@@ -288,6 +288,8 @@ mod multi_presentation_clock;
 mod occluded_window;
 #[path = "owner_local_write_paths.rs"]
 mod owner_local_write_paths;
+#[path = "recompute.rs"]
+mod recompute;
 
 #[test]
 fn owner_local_write_paths() {
