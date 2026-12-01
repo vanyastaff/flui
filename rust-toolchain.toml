@@ -7,7 +7,7 @@
 # is bumped to each new stable, and the MSRV is bumped to match within a
 # week, so in practice `channel`'s minor equals the declared MSRV, and every
 # CI job builds on it. The `checks` job in `ci.yml`
-# enforces that `Cargo.toml`, all five `flui-cli` templates, the README badge,
+# enforces that `Cargo.toml`, every `flui-cli` template, the README badge,
 # and `llms.txt` agree with `channel` here.
 #
 # `rustup` will install this exact toolchain automatically on first `cargo`
@@ -23,8 +23,8 @@
 # Bump procedure:
 #   1. Bump `channel` here to the new stable patch release.
 #   2. Bump `[workspace.package].rust-version` in `Cargo.toml` and the
-#      `rust-version` line in all five
-#      `crates/flui-cli/src/templates/{basic,counter,empty,hot_reload,widget}.rs`
+#      `rust-version` line in each
+#      `crates/flui-cli/src/templates/{basic,counter,empty,widget}.rs`
 #      — the `checks` job verifies these plus the README badge and
 #      `llms.txt` against `channel` here directly; nothing else in this list
 #      is machine-checked.
