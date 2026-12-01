@@ -1001,6 +1001,16 @@ pub(crate) fn raw_button_writes_its_states_to_the_controller() {
     enabled.set(true);
     app.pump();
     assert_eq!(one.value(), WidgetStates::NONE);
+    app.dispatch_pointer_hover(20.0, 20.0);
+    app.pump();
+    assert_eq!(
+        one.value(),
+        WidgetStates::HOVERED,
+        "a button enabled again with the same controller tracks the pointer again"
+    );
+    app.dispatch_pointer_hover(300.0, 300.0);
+    app.pump();
+    assert_eq!(one.value(), WidgetStates::NONE);
 
     app.dispatch_pointer_down(20.0, 20.0);
     app.pump_for(Duration::from_millis(200));

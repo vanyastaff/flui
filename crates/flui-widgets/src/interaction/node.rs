@@ -679,8 +679,9 @@ pub struct InteractiveNodeState {
     operable: bool,
     /// The controller the mouse part's registered callbacks write to: the
     /// update that finds the same one registers nothing again. Set only by
-    /// `update_render_object`, which takes the state shared, and `None` while
-    /// there is no registered part.
+    /// `update_render_object`, which takes the state shared, and only when
+    /// the lane took the callbacks; it is not cleared at unmount, after
+    /// which no update reads it.
     mouse_writes_to: Cell<Option<WidgetStatesController>>,
 }
 
@@ -1035,25 +1036,23 @@ impl RenderViewState<InteractiveNode> for InteractiveNodeState {
         match (hover, render_object.mouse_mut()) {
             // The part's callbacks already write to this controller, through
             // the owner's writer, which an element keeps while it is mounted:
-            // registering them again would only allocate. A part that found
-            // no writer registered nothing and is not recorded, so it tries again.
+            // registering them again would only allocate. A part whose
+            // callbacks the lane did not take is not recorded, so the next
+            // update tries again. A mouse part's update invalidates nothing.
             (Some(states), Some(_))
                 if bound.as_ref().is_some_and(|bound| bound.is_same(states)) =>
             {
                 self.mouse_writes_to.set(bound);
             }
             (Some(states), Some(part)) => {
-                let hover = MouseRegion::hovering(states);
-                impact |= RenderView::update_render_object(&hover, ctx, part);
-                let registered = part.mouse_region_target().is_some();
-                self.mouse_writes_to.set(registered.then(|| states.clone()));
+                let installed = MouseRegion::hovering(states).update_part(ctx, part);
+                self.mouse_writes_to.set(installed.then(|| states.clone()));
             }
             (Some(states), None) => {
-                let part = RenderView::create_render_object(&MouseRegion::hovering(states), ctx);
-                let registered = part.mouse_region_target().is_some();
+                let (part, installed) = MouseRegion::hovering(states).create_part(ctx);
                 let replaced = render_object.set_mouse(Some(part));
                 debug_assert!(replaced.is_none(), "BUG: the mouse part was absent");
-                self.mouse_writes_to.set(registered.then(|| states.clone()));
+                self.mouse_writes_to.set(installed.then(|| states.clone()));
             }
             (None, Some(_)) => {
                 if let Some(mut previous) = render_object.set_mouse(None) {
