@@ -104,13 +104,23 @@ impl Prepared {
     /// `socket`, and name it for the process.
     ///
     /// Call it before any thread starts: it sets the environment.
-    pub(crate) fn hold(self, mut compositor: Child, socket: &str, output: (u16, u16)) -> Session {
+    pub(crate) fn hold(self, compositor: Child, socket: &str, output: (u16, u16)) -> Session {
+        let runtime = self.runtime.0.clone();
+        let path = runtime.join(socket);
+        // Held first, so a failed wait below reaps Xvfb and the compositor
+        // as `Session::drop` does.
+        let mut session = Session {
+            server: self.server,
+            compositor,
+            display: self.display,
+            output,
+            _runtime: self.runtime,
+        };
         // The socket's file appears at its `bind`, before the compositor
         // listens on it, and stays when the compositor dies: only a
         // connection that succeeds shows a compositor a client can reach.
-        let path = self.runtime.0.join(socket);
         until("the compositor's socket", || {
-            if let Ok(Some(status)) = compositor.try_wait() {
+            if let Ok(Some(status)) = session.compositor.try_wait() {
                 panic!("the compositor exited before it listened: {status}");
             }
             std::os::unix::net::UnixStream::connect(&path).is_ok()
@@ -122,17 +132,11 @@ impl Prepared {
         // SAFETY: no thread has started; nothing reads the environment
         // while it is set.
         unsafe {
-            std::env::set_var("XDG_RUNTIME_DIR", &self.runtime.0);
+            std::env::set_var("XDG_RUNTIME_DIR", &runtime);
             std::env::set_var("WAYLAND_DISPLAY", socket);
             std::env::remove_var("DISPLAY");
         }
-        Session {
-            server: self.server,
-            compositor,
-            display: self.display,
-            output,
-            _runtime: self.runtime,
-        }
+        session
     }
 }
 
