@@ -4,6 +4,16 @@
 //! and double taps do nothing in it while it holds the input, a press lands
 //! on it only where nothing is drawn over it, and the platform's edit menu
 //! reaches it through its store as `EditCommand`s.
+//!
+//! Every test here stays on the widget harness: each needs the window's text-store
+//! host to answer `SelectionUi::Platform` (iOS's), which `TestWindow` cannot set
+//! (it would be a `text_store_host_drawing` beside `TestWindow::plugin`,
+//! `crates/flui-testing/src/scenario/window.rs:213`), and most read the focused
+//! field's store (`Harness::active_text_store`; a `Tester` read would go in
+//! `crates/flui-testing/src/scenario/in_process.rs`, beside `replace_root`),
+//! deliver platform IME events (`Harness::dispatch_ime`, the same place) or read
+//! the platform clipboard (`Harness::clipboard`; `TestPlatform`,
+//! `crates/flui-testing/src/scenario/platform.rs:64`).
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
