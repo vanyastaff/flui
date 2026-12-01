@@ -13,6 +13,11 @@ What the code doesn't tell you about FLUI, an open-source declarative UI framewo
   clone into the gitignored `.flutter/` / `.gpui/`. What crosses over is a behaviour, pinned by
   a behaviour test, and the defects their trackers record for it: code written from a reference
   repeats the reference's known bugs unless they were on the checklist.
+- **The strongest design, not the most familiar.** A design or an ADR weighs at least one option
+  beyond the conventional one, found in current work: the recent releases of the libraries it
+  touches, the latest designs of other frameworks, papers and articles, each cited. It chooses on
+  measured or reasoned merit (speed, memory, how it scales, the debt it leaves), and "the usual
+  way" is not a driver. A safe default that newer work has surpassed is named as such.
 - **Rules are types:** the compiler first, a clippy lint next, then a tool CI already runs or a
   test of the owning crate (ADR-0303). Before the first release no program holds a rule none of
   those states: it is written down and read for before a merge (ADR-0371). An

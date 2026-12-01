@@ -56,3 +56,10 @@ model: a session running on it hands it to a fork, or to a definition's `inherit
 - **A wrong result is a wrong brief.** Before a fan-out the brief runs on one unit and that
   result is reviewed; then the brief is corrected and rerun, since a hand patch teaches the
   remaining workers nothing.
+
+## Scheduled work
+
+A weekly scheduled task runs [`.claude/routines/weekly-sweep.md`](.claude/routines/weekly-sweep.md):
+duplicates and contradictions on `main`, and what changed in FLUI's libraries, other frameworks
+and published work. It writes a list for the owner and the coordinator to pick from and changes
+nothing in the repository.
