@@ -310,15 +310,15 @@ enum Edits {
 /// `flui run --agent --device <device>` in `project`, its JSON events on the
 /// returned channel, and whether the app started, with the events before its start: an `Err`
 /// carries the message `flui run` reported instead. `edits` says what a saved edit does,
-/// and `env` is added to the run's
-/// environment. The channel comes first, so bound in this order it drops
+/// and `env` sets each variable named with a value in the run's environment and removes each one
+/// named with none. The channel comes first, so bound in this order it drops
 /// after the run on every exit and still takes the run's last events while
 /// the run stops (locals drop in reverse order).
 fn launch(
     project: &Path,
     device: &str,
     edits: Edits,
-    env: &[(&str, &OsStr)],
+    env: &[(&str, Option<&OsStr>)],
 ) -> (mpsc::Receiver<Value>, Session, Result<Vec<Value>, String>) {
     let mut command = flui();
     command
@@ -336,7 +336,10 @@ fn launch(
         .stdin(Stdio::null())
         .stdout(Stdio::piped());
     for (key, value) in env {
-        command.env(key, value);
+        match value {
+            Some(value) => command.env(key, value),
+            None => command.env_remove(key),
+        };
     }
     let (events, received) = mpsc::channel::<Value>();
     let mut run = Session::spawn(command);
@@ -456,8 +459,8 @@ const RELOAD: Duration = Duration::from_mins(10);
 /// The environment that builds images on every desktop: `UNMEASURED_IMAGES` in
 /// `crates/flui-cli/src/commands/run/image_session.rs`, which Windows needs until ADR-0096 §2
 /// times its rebuild, and which the hosts that meet §2 ignore.
-fn images() -> [(&'static str, &'static OsStr); 1] {
-    [("FLUI_RUN_IMAGES", OsStr::new("1"))]
+fn images() -> [(&'static str, Option<&'static OsStr>); 1] {
+    [("FLUI_RUN_IMAGES", Some(OsStr::new("1")))]
 }
 
 /// The next `run.reload` report on `run`, failing when the app ends first or none comes within
@@ -934,8 +937,16 @@ fn an_image_reload_is_timed_against_the_static_build() {
     let workdir = TempDir::new().expect("scaffold workdir");
     let project = counter_project(workdir.path(), "flui_reload_timing");
     let mut label = "You have pushed the button this many times:".to_owned();
-    let static_ms = timed_edits(&project, &[], "process_restart", &mut label);
-    let image_ms = timed_edits(&project, &images(), "reassemble", &mut label);
+    // The builds an application's author gets: the CI job's own build settings (no incremental
+    // compilation, line tables only) leave the run.
+    let authored = [
+        ("CARGO_INCREMENTAL", None),
+        ("CARGO_PROFILE_DEV_DEBUG", None),
+        ("CARGO_PROFILE_TEST_DEBUG", None),
+    ];
+    let static_ms = timed_edits(&project, &authored, "process_restart", &mut label);
+    let image_env = [images().as_slice(), &authored].concat();
+    let image_ms = timed_edits(&project, &image_env, "reassemble", &mut label);
     eprintln!(
         "{TEST}: from the save to the outcome, the static build took {static_ms:?} ms and an \
          image {image_ms:?} ms"
@@ -945,7 +956,12 @@ fn an_image_reload_is_timed_against_the_static_build() {
 /// Starts `flui run` in `project` with `env`, saves two edits of the counter's label, which reads
 /// `label` and is left reading the second edit's, checks each is applied at `tier`, and answers
 /// each reload's milliseconds.
-fn timed_edits(project: &Path, env: &[(&str, &OsStr)], tier: &str, label: &mut String) -> [u64; 2] {
+fn timed_edits(
+    project: &Path,
+    env: &[(&str, Option<&OsStr>)],
+    tier: &str,
+    label: &mut String,
+) -> [u64; 2] {
     let lib = project.join("src/lib.rs");
     let (received, _run, started) = launch(project, "desktop", Edits::Reloaded, env);
     let before = started.unwrap_or_else(|message| panic!("{message}"));

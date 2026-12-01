@@ -1,29 +1,70 @@
 //! A `RUSTC_WRAPPER` for the reload timing job: it runs every rustc call as asked and, for the
-//! image build of `flui run` (the call that carries `--cfg flui_dev_image`), prints rustc's own
+//! image build of `flui run` (the call that carries `--cfg flui_dev_image`), records rustc's own
 //! time passes and how long the build takes again without incremental compilation, with
 //! `rust-lld` in place of the platform linker, without debug information and without a PDB.
 //! The variants write to a directory of their own, so the build the run loads is the first one.
+//! Everything it records goes to the file `FLUI_IMAGE_PROBE_LOG` names, one line per call first.
 
 use std::ffi::OsString;
+use std::io::Write as _;
 use std::process::{Command, ExitCode};
 use std::time::Instant;
+
+fn record(line: &str) {
+    let Some(path) = std::env::var_os("FLUI_IMAGE_PROBE_LOG") else {
+        return;
+    };
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(file, "{line}");
+    }
+}
+
+fn code(status: std::process::ExitStatus) -> ExitCode {
+    ExitCode::from(u8::try_from(status.code().unwrap_or(1)).unwrap_or(1))
+}
 
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
     let rustc = args.next().expect("cargo names rustc");
     let args: Vec<OsString> = args.collect();
-    if !args.iter().any(|arg| arg == "flui_dev_image") {
+    let crate_name = args
+        .iter()
+        .position(|arg| arg == "--crate-name")
+        .and_then(|at| args.get(at + 1))
+        .map_or_else(|| "?".to_owned(), |name| name.to_string_lossy().into_owned());
+    // Cargo asks rustc for its file names under the crate name `___`: not a build.
+    let image = crate_name != "___"
+        && args.iter().any(|arg| arg.to_string_lossy().contains("flui_dev_image"))
+        && args.iter().any(|arg| arg == "cdylib");
+    if !image {
+        let started = Instant::now();
         let status = Command::new(&rustc).args(&args).status().expect("run rustc");
-        return ExitCode::from(u8::try_from(status.code().unwrap_or(1)).unwrap_or(1));
+        record(&format!("call {crate_name}: {} ms", started.elapsed().as_millis()));
+        return code(status);
     }
     let started = Instant::now();
-    let status = Command::new(&rustc)
+    let output = Command::new(&rustc)
         .args(&args)
         .arg("-Ztime-passes")
         .env("RUSTC_BOOTSTRAP", "1")
-        .status()
+        .output()
         .expect("run rustc");
-    eprintln!("probe: image build {} ms (incremental, as the run builds it)", started.elapsed().as_millis());
+    let _ = std::io::stdout().write_all(&output.stdout);
+    let elapsed = started.elapsed().as_millis();
+    // rustc's time passes come before its JSON diagnostics: pass only the diagnostics on.
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let mut passes = String::new();
+    for line in stderr.lines() {
+        if line.starts_with('{') {
+            eprintln!("{line}");
+        } else {
+            passes.push_str(line);
+            passes.push('\n');
+        }
+    }
+    record(&format!(
+        "image {crate_name}: {elapsed} ms (incremental as configured, as the run builds it)\n{passes}args: {args:?}"
+    ));
 
     // The same call into a directory of its own, without the incremental session.
     let mut plain = Vec::new();
@@ -45,7 +86,7 @@ fn main() -> ExitCode {
             plain.push(arg.clone());
         }
     }
-    let variants: [(&str, &[&str]); 5] = [
+    let variants: [(&str, &[&str]); 6] = [
         ("not incremental", &[]),
         ("not incremental, rust-lld", &["-Clinker=rust-lld"]),
         ("not incremental, no debug information", &["-Cdebuginfo=0"]),
@@ -54,25 +95,26 @@ fn main() -> ExitCode {
             "not incremental, rust-lld, no debug information, no PDB",
             &["-Clinker=rust-lld", "-Cdebuginfo=0", "-Cstrip=debuginfo"],
         ),
+        ("not incremental, time passes", &["-Ztime-passes"]),
     ];
     for (name, extra) in variants {
         for round in 0..2 {
             let started = Instant::now();
-            let output = Command::new(&rustc)
+            let run = Command::new(&rustc)
                 .args(&plain)
                 .args(extra)
+                .env("RUSTC_BOOTSTRAP", "1")
                 .output()
                 .expect("run rustc");
-            eprintln!(
-                "probe: image build {} ms ({name}, round {round}): {}",
-                started.elapsed().as_millis(),
-                output.status
-            );
-            if !output.status.success() {
-                eprintln!("{}", String::from_utf8_lossy(&output.stderr));
+            let elapsed = started.elapsed().as_millis();
+            let mut line = format!("variant {elapsed} ms ({name}, round {round}): {}", run.status);
+            if !run.status.success() || name.contains("time passes") {
+                line.push('\n');
+                line.push_str(&String::from_utf8_lossy(&run.stderr));
             }
+            record(&line);
         }
     }
     let _ = std::fs::remove_dir_all(&out);
-    ExitCode::from(u8::try_from(status.code().unwrap_or(1)).unwrap_or(1))
+    code(output.status)
 }
