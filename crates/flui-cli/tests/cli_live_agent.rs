@@ -324,6 +324,8 @@ fn launch(
     command
         .current_dir(project)
         .env("CARGO_NET_OFFLINE", "true")
+        // Only `env` turns images on where the host has not timed them, whatever the shell set.
+        .env_remove("FLUI_RUN_IMAGES")
         .args(["--json", "run", "--agent"]);
     if edits == Edits::Ignored {
         command.arg("--no-hot-reload");

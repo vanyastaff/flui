@@ -377,17 +377,16 @@ fn a_mach_o_image_exports_its_entry_behind_the_c_prefix() {
 
 /// ADR-0096 §4: a dylib past the export budget leaves the run on the static build with a process
 /// restart, for body edits too, and a change of the dependencies builds the dylib again and, once
-/// it fits, brings the images back with the launcher started on one. Fails if the fallback stays
-/// after the dependencies changed, if a body edit lifts it, or if the session keeps a launcher
-/// the fallback stopped.
+/// it fits, brings the images back with the launcher started on one; a later fallback that
+/// replaces the launcher removes the copies it ran. Fails if the fallback stays after the
+/// dependencies changed, if a body edit lifts it, if the static build does not watch the lock
+/// file, or if the replaced launcher's copies stay.
 #[test]
 fn a_dylib_past_the_export_table_runs_the_static_build_until_the_dependencies_change() {
     let fixture = Fixture::new(None);
     let mut session = session(&fixture);
     session.export_budget = Some(1);
     let mut app = Running(None);
-    // The fixture's application has no binary, so the static build it falls back to fails: the
-    // session's state is what is read.
     let _ = session.build_and_spawn(&mut app.0);
     assert!(
         matches!(
@@ -409,6 +408,10 @@ fn a_dylib_past_the_export_table_runs_the_static_build_until_the_dependencies_ch
     );
 
     let lock = fixture.app().join("Cargo.lock");
+    assert!(
+        session.watch_paths().iter().any(|(path, _)| *path == lock),
+        "the static build watches the lock file whose change lifts it"
+    );
     let retried = session
         .on_change(std::slice::from_ref(&lock), &mut app.0)
         .expect("the dylib builds again");
@@ -436,7 +439,24 @@ fn a_dylib_past_the_export_table_runs_the_static_build_until_the_dependencies_ch
             .is_file(),
         "the dylib is staged beside the launcher"
     );
+    let running = launcher.path.clone();
     app.pid();
+
+    // The dependencies change again past the budget: the static build the run falls back to
+    // replaces the launcher, whose copies go with it.
+    session.export_budget = Some(1);
+    let fell_back = session
+        .on_change(std::slice::from_ref(&lock), &mut app.0)
+        .expect("the static build runs");
+    assert_eq!(tier(&fell_back), ReloadTier::ProcessRestart);
+    assert!(
+        session.fallback.is_some(),
+        "the dylib past the budget falls back"
+    );
+    assert!(
+        !running.exists(),
+        "a fallback that replaced the launcher removes the copies it ran"
+    );
 }
 
 #[test]

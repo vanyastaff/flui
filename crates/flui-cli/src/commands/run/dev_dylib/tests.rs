@@ -256,7 +256,10 @@ fn the_image_exports_its_entry_and_imports_what_the_dylib_holds() {
     let metadata = fixture.metadata();
     let plan = Plan::of(&metadata, &id(&metadata, "app")).expect("a plan");
     let built = dev_dylib(&fixture, &plan).expect("the dylib builds");
-    let image = builds(&fixture, |builds| builds.image(&plan, &built)).expect("the image builds");
+    let units = fixture.app().join("target/units");
+    super::gather_units(&units, &built.units).expect("gather the units");
+    let image =
+        builds(&fixture, |builds| builds.image(&plan, &built, &units)).expect("the image builds");
     let bytes = std::fs::read(&image).expect("read the image");
     let file = object::File::parse(&*bytes).expect("the image is an object file");
     assert!(
@@ -541,14 +544,15 @@ fn the_unit_check_names_each_way_two_builds_disagree() {
     );
 }
 
-/// ADR-0096 §4: a dylib is counted after it links where the host has a budget, and one past the
-/// budget, or whose link failed as a PE linker fails past 65,535 exports, is past the export table,
-/// which leaves the run on the static build; any other failure, the author's own included, is a
-/// build error the next edit retries. Fails if the budget admits one export more, if the count
-/// reads nothing, if a host without a budget counts, or if a link failure of another cause is
-/// read as one past the table.
+/// ADR-0096 §4: a dylib is counted after it links where the host has a budget, and a failure no
+/// edit of the application's code can fix leaves the run on the static build: a dylib past the
+/// budget, one whose exports cannot be read, and any failure of the dylib's own build, a link
+/// past the PE export table among them, whatever line the linker's message starts with. A failure
+/// of the application's own build is a build error the next edit retries. Fails if the budget
+/// admits one export more, if the count reads nothing, if a host without a budget counts, or if a
+/// failure of either kind is read as the other.
 #[test]
-fn a_dylib_past_the_export_budget_is_past_the_export_table() {
+fn a_dylib_no_application_edit_fixes_leaves_the_static_build() {
     use flui_protocol::build::{Diagnostic, Diagnostics};
 
     assert!(super::within_export_budget(10, 10).is_ok());
@@ -563,7 +567,15 @@ fn a_dylib_past_the_export_budget_is_past_the_export_table() {
         ),
         "{over}"
     );
-    assert!(over.past_the_export_table());
+    assert!(over.fixed_only_by_dependencies());
+    assert!(
+        DevDylibError::UnreadableExports {
+            path: PathBuf::from("dylib"),
+            why: "truncated".to_owned(),
+        }
+        .fixed_only_by_dependencies(),
+        "an export table that cannot be read is not the application's to fix"
+    );
     let failed = |what: &'static str, message: &str| {
         let mut errors = Diagnostics::new();
         errors.push(Diagnostic::new(message.to_owned(), None));
@@ -571,37 +583,18 @@ fn a_dylib_past_the_export_budget_is_past_the_export_table() {
     };
     for message in [
         "linking with `link.exe` failed: exit code: 1189",
-        "LNK1189: library limit of 65535 objects exceeded",
-        "linking with `rust-lld` failed: too many exported symbols",
+        "linking with `rust-lld` failed: exit code: 1",
+        "linking with `cc` failed: exit status: 1",
     ] {
         assert!(
-            failed(super::DYLIB_BUILD, message).past_the_export_table(),
+            failed(super::DYLIB_BUILD, message).fixed_only_by_dependencies(),
             "{message}"
         );
+        assert!(
+            !failed("application's library", message).fixed_only_by_dependencies(),
+            "the application's own build is retried by its next edit: {message}"
+        );
     }
-    assert!(
-        !failed(
-            super::DYLIB_BUILD,
-            "linking with `cc` failed: exit status: 1"
-        )
-        .past_the_export_table(),
-        "a link that failed for another cause is retried"
-    );
-    assert!(
-        !failed(
-            "application's library",
-            "linking with `link.exe` failed: exit code: 1189"
-        )
-        .past_the_export_table(),
-        "the author's own build is never past the dylib's table"
-    );
-    assert!(
-        !DevDylibError::UnreadableExports {
-            path: PathBuf::from("dylib"),
-            why: "truncated".to_owned(),
-        }
-        .past_the_export_table()
-    );
 
     let fixture = Fixture::new(None);
     let metadata = fixture.metadata();
@@ -620,5 +613,43 @@ fn a_dylib_past_the_export_budget_is_past_the_export_table() {
     assert!(
         matches!(refused, DevDylibError::Exports { count: refused, .. } if refused == count),
         "{refused}"
+    );
+}
+
+/// An image's build finds the dylib's units through one directory, gathered afresh for each
+/// dylib: a unit listed twice is linked once, and a unit an earlier dylib held and this one does
+/// not is gone. Fails if a stale unit stays beside its successor, or a unit is missing.
+#[test]
+fn the_units_are_gathered_afresh_into_one_directory() {
+    let root = tempfile::tempdir().expect("a directory");
+    let unit = |dir: &str, name: &str| {
+        let path = root.path().join(dir).join(name);
+        std::fs::create_dir_all(path.parent().expect("a parent"))
+            .expect("make the unit's directory");
+        std::fs::write(&path, name).expect("write the unit");
+        path
+    };
+    let view = unit("build/flui-view/1a", "libflui_view-1a.rlib");
+    let macros = unit("build/flui-macros/2b", "flui_macros-2b.dll");
+    let units = root.path().join("units");
+    std::fs::create_dir_all(&units).expect("make the directory");
+    std::fs::write(units.join("libstale-0.rlib"), "stale").expect("write a stale unit");
+
+    super::gather_units(&units, &[view.clone(), macros.clone(), view]).expect("gather the units");
+    let mut gathered = std::fs::read_dir(&units)
+        .expect("read the units")
+        .map(|entry| entry.expect("an entry").file_name())
+        .collect::<Vec<std::ffi::OsString>>();
+    gathered.sort();
+    assert_eq!(gathered, ["flui_macros-2b.dll", "libflui_view-1a.rlib"]);
+    assert_eq!(
+        std::fs::read_to_string(units.join("libflui_view-1a.rlib")).expect("read a unit"),
+        "libflui_view-1a.rlib"
+    );
+
+    super::gather_units(&units, &[macros]).expect("gather again");
+    assert!(
+        !units.join("libflui_view-1a.rlib").exists(),
+        "a unit the next dylib does not hold is gone"
     );
 }

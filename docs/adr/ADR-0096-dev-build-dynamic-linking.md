@@ -172,8 +172,9 @@ Which hosts meet them, and with what evidence, is the `development-reload-keeps-
 - **The export count.** On Windows the tool counts the dylib's export table after it links,
   writes two dylibs above 55,000 exports, and runs the static build with a process restart for
   every edit when the two still do not fit, saying so, until the application's dependencies
-  change. A link the export table refuses (`LNK1189`) is counted as past it. `flui-cli`:
-  `a_dylib_past_the_export_budget_is_past_the_export_table`,
+  change. So does an export table it cannot read, and a failed build of the dylib itself, a link
+  the export table refuses (`LNK1189`) among them: no edit of the application fixes either.
+  `flui-cli`: `a_dylib_no_application_edit_fixes_leaves_the_static_build`,
   `a_dylib_past_the_export_table_runs_the_static_build_until_the_dependencies_change`.
 - **The launcher finds std.** The tool starts the launcher with the toolchain's library directory
   on the loader's search path, as `cargo run` does, after the directory of its staged copy, which

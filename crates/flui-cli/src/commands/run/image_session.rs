@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use flui_protocol::build::{BuildState, Diagnostics};
 use flui_protocol::reload::{ReloadReason, ReloadTier, Reloaded};
 
-use super::dev_dylib::{Builds, DevDylib, DevDylibError, EXPORT_BUDGET, Plan};
+use super::dev_dylib::{Builds, DevDylib, DevDylibError, EXPORT_BUDGET, Plan, gather_units};
 use super::process_restart::ProcessRestart;
 use super::staged::{StagedExecutable, Staging};
 use super::{
@@ -114,7 +114,7 @@ pub(super) struct ImageSession {
 struct Fallback {
     restart: ProcessRestart,
     /// Why no image serves the run: a library without an image entry for the rest of the run,
-    /// a dylib past the export table until the dependencies change.
+    /// a development dylib no edit of the application fixes until the dependencies change.
     why: Unserved,
 }
 
@@ -129,8 +129,8 @@ enum Image {
 enum Unserved {
     /// The library writes no image entry.
     NoEntry,
-    /// The development dylib holds more than a DLL's export table can
-    /// (`DevDylibError::past_the_export_table`): what it says.
+    /// The development dylib failed in a way no edit of the application fixes
+    /// (`DevDylibError::fixed_only_by_dependencies`): what it says.
     Dylib(String),
 }
 
@@ -192,9 +192,9 @@ impl ImageSession {
     }
 
     /// Builds the dylib and the launcher and stages their copies; a failure is reported as its
-    /// compiler errors, or as none, having said why, and a dylib past the export table as why the
-    /// run goes on without images. A failed build leaves no dylib, so the next edit builds it
-    /// again whatever it changed.
+    /// compiler errors, or as none, having said why, and one no edit of the application fixes as
+    /// why the run goes on without images. A failed build leaves no dylib, so the next edit
+    /// builds it again whatever it changed.
     fn build_dev(&mut self) -> Result<Option<Unserved>, Diagnostics> {
         self.dev = None;
         self.launcher = None;
@@ -207,7 +207,7 @@ impl ImageSession {
                     }
                     Ok(Ok(dev))
                 }
-                Err(error) if error.past_the_export_table() => {
+                Err(error) if error.fixed_only_by_dependencies() => {
                     if let DevDylibError::Exports { count, .. } = error {
                         emit_exports(count);
                     }
@@ -223,9 +223,10 @@ impl ImageSession {
         };
         // A process runs copies of the launcher and the dylib, staged now: a build after a change
         // of dependencies, this run's or another's, then writes files no process maps, which
-        // Windows refuses to replace (ADR-0096 §3).
-        let launcher = self
-            .open_staging(&dev.launcher.path)?
+        // Windows refuses to replace (ADR-0096 §3). The dylib's units are gathered beside them,
+        // in a directory no other run writes, for the images to find.
+        let staging = self.open_staging(&dev.launcher.path)?;
+        let launcher = staging
             .stage_with(&dev.launcher.path, &[&dev.dylib])
             .map_err(|error| {
                 let _ = ui::error(format!(
@@ -233,6 +234,14 @@ impl ImageSession {
                 ));
                 Diagnostics::new()
             })?;
+        let units = staging.directory().join(UNITS);
+        gather_units(&units, &dev.units).map_err(|error| {
+            let _ = ui::error(format!(
+                "failed to gather the development dylib's units into {}: {error}",
+                units.display()
+            ));
+            Diagnostics::new()
+        })?;
         self.launcher = Some(launcher);
         self.dev = Some(dev);
         self.dylib_unstarted = true;
@@ -266,13 +275,17 @@ impl ImageSession {
 
     /// Builds the image against the dylib and stages it.
     fn build_image(&mut self) -> Result<Image, Diagnostics> {
-        let Some(dev) = &self.dev else {
+        let (Some(dev), Some(staging)) = (&self.dev, &self.staging) else {
             let _ = ui::error("the development dylib was not built");
             return Err(Diagnostics::new());
         };
+        let units = staging.directory().join(UNITS);
         let mut built = Err(Diagnostics::new());
         timed_build(|| {
-            built = self.builds().image(&self.plan, dev).map_err(refused);
+            built = self
+                .builds()
+                .image(&self.plan, dev, &units)
+                .map_err(refused);
             built.is_ok()
         });
         let built = built?;
@@ -440,10 +453,10 @@ impl ImageSession {
     }
 
     /// Goes on by process restart since no image can serve the run: `why`. A library without an
-    /// image entry stays there for the rest of the run, and a dylib past the export table until
-    /// the dependencies change ([`retry_images`](Self::retry_images)). The images and the
-    /// launcher the earlier process ran go, and the build of the binary runs beside the app,
-    /// which a build error leaves running.
+    /// image entry stays there for the rest of the run, and a dylib no edit of the application
+    /// fixes until the dependencies change ([`retry_images`](Self::retry_images)). The images
+    /// and the launcher the earlier process ran go once a new process replaced it, and the build
+    /// of the binary runs beside the app, which a build error leaves running.
     fn fall_back(&mut self, why: Unserved, child: &mut Option<AppChild>) -> CliResult<Reload> {
         match &why {
             Unserved::NoEntry => ui::warning(
@@ -468,19 +481,27 @@ impl ImageSession {
         };
         let fallback = self.fallback.insert(Fallback { restart, why });
         let reload = fallback.restart.restart(child);
-        // The process the restart replaced ran the copies this session staged.
         self.dev = None;
         self.launcher = None;
         self.mapped.clear();
-        if let Some(staging) = &self.staging {
+        // The copies this session staged go once no process runs them: a static build that
+        // failed leaves the launcher running on them, and they go with the run's staging.
+        let replaced = matches!(
+            &reload,
+            Ok(Reload {
+                outcome: Reloaded::Applied { .. },
+                ..
+            })
+        );
+        if replaced && let Some(staging) = &self.staging {
             staging.remove_others(&[]);
         }
         reload
     }
 
-    /// Leaves the static build a dylib past the export table put the run on, once `paths` change
-    /// the dependencies: the session builds the dylib again and, if it fits, replaces the process
-    /// with the launcher on an image. `None` when the fallback stays.
+    /// Leaves the static build a dylib no edit of the application fixes put the run on, once
+    /// `paths` change the dependencies: the session builds the dylib again and, if it serves,
+    /// replaces the process with the launcher on an image. `None` when the fallback stays.
     fn retry_images(
         &mut self,
         paths: &[PathBuf],
@@ -602,20 +623,24 @@ impl ImageSession {
 }
 
 impl ReloadStrategy for ImageSession {
+    /// The library's sources, its manifest, the workspace's manifest and the lock file, on the
+    /// static build too: a change of the dependencies is what lifts a fallback (`retry_images`),
+    /// and the static build's binary is in the library's package.
     fn watch_paths(&self) -> Vec<(PathBuf, bool)> {
-        if let Some(fallback) = &self.fallback {
-            return fallback.restart.watch_paths();
-        }
         let manifest_dir = self
             .project
             .library_manifest
             .parent()
             .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
-        vec![
+        let mut paths = vec![
             (self.project.library_root.clone(), true),
             (manifest_dir.join("Cargo.toml"), false),
             (self.project.workspace_root.join("Cargo.lock"), false),
-        ]
+        ];
+        if self.project.workspace_root != manifest_dir {
+            paths.push((self.project.workspace_root.join("Cargo.toml"), false));
+        }
+        paths
     }
 
     fn build_and_spawn(&mut self, child: &mut Option<AppChild>) -> CliResult<Reload> {
@@ -708,6 +733,10 @@ fn refused(error: DevDylibError) -> Diagnostics {
         }
     }
 }
+
+/// The directory of the run's staging that holds links to the development dylib's units, which
+/// each image's build searches.
+const UNITS: &str = "units";
 
 /// The environment variable that, set to `1`, builds images on a host whose rebuild ADR-0096 §2
 /// has not timed against the static build yet. The nightly scenarios set it on Windows, which has
