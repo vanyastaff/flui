@@ -56,7 +56,6 @@ serde = { workspace = true, optional = true }
 dhat = { workspace = true, optional = true }
 
 [dev-dependencies]
-criterion = { workspace = true }
 serde_json = { workspace = true }
 flui-foundation = { path = ".", features = ["testing"] }
 
@@ -95,10 +94,6 @@ path = "tests/inspect_allocation.rs"
 [[test]]
 name = "heap_counting"
 path = "tests/heap_counting.rs"
-
-[[bench]]
-name = "geometry_bench"
-harness = false
 
 [features]
 default = []

@@ -1,4 +1,10 @@
-//! Borrowed intrinsic path parent-data benchmark (flui-rendering ARCHITECTURE.md, parent-data accessor).
+//! Borrowed intrinsic path parent-data benchmark (flui-rendering ARCHITECTURE.md, parent-data
+//! accessor).
+//!
+//! The question: how long `run_layout` takes when a parent's `perform_layout` asks a flex row of 1,
+//! 8 or 64 children for its maximum intrinsic width, so that `box_intrinsic_query_borrowed` builds
+//! its parent-data slices on a cold intrinsic cache, to compare a change to that path before and
+//! after it.
 //!
 //! Every `box_intrinsic_query_borrowed` call for a non-leaf node eagerly
 //! builds three heap collections:

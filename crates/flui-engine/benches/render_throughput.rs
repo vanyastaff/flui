@@ -2,6 +2,12 @@
 // missing_docs on a bench binary is noise (no external consumers of the items).
 //! Render-throughput and per-frame allocation micro-benchmarks for flui-engine.
 //!
+//! The question: how long the painter takes to record, encode, submit and complete a frame (a
+//! fixed rect, gradient and text scene; ordered rect runs of 32 or 256 draws; draws over 1 or 16
+//! imported allocations), how long it takes to record warm geometry and the allocation sites of
+//! that path without a GPU, and what a partial-damage frame saves against a full repaint at
+//! 1920 × 1080 with 4, 16 and 64 layers, to compare a change to `WgpuPainter` before and after it.
+//!
 //! Benchmark groups (the damage ones are documented on their functions):
 //!
 //! ## `render_throughput`

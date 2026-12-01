@@ -1,5 +1,9 @@
 //! Production dense-child update latency for stable and reordered keyed fan-outs.
 //!
+//! The question: how long a parent takes to update and drain `BuildOwner` for 32, 256 and 1,024
+//! keyed children, kept in their slots or reversed, to compare a change to the dense child update
+//! path before and after it.
+//!
 //! Fixture construction and the initial build are outside the timed closure. The
 //! measured operation updates the real render parent and drains `BuildOwner`, so
 //! every child crosses the production dense `update_child` path.
