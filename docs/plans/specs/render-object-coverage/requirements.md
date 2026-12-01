@@ -148,7 +148,7 @@ bullets and ADR-0306 has none, so the four crates are frozen.
 Ungated: R1–R5, R7–R9, R12, R18, R20–R24, the geometry observer of R19 and the first half of
 R10. Gated in part: R11, R13–R17, R25, R26, the visibility observer of R19 (two fields on the
 leader watch) and the second half of R10. R6 waits on one defect fix in `flui-rendering`
-(`Virtualizer::splice`, which ADR-0003 decided and the code lacks); the freeze admits a defect
+(`Virtualizer::splice`, which ADR-0003 decided and the code lacked; RC42); the freeze admits a defect
 fix, and the owner confirms that reading ([design.md](design.md), "Decisions for the owner",
 12). R5 uses one read that lands with the same fix (decision 13) and R3 may need a defect fix
 in `flui-engine`'s clip snapping, only if its readback row shows a seam.
@@ -452,7 +452,8 @@ hand-over and before layout),
 `harness_tree_sliver_ignores_an_item_count_that_differs_from_its_revision`; in
 `flui-rendering`'s tests the splice's own (`a_splice_keeps_the_extents_on_both_sides`,
 `a_splice_moves_the_anchor_with_its_item`, `a_splice_above_the_anchor_returns_its_correction`,
-`a_splice_of_a_removed_anchor_lands_on_the_edit`);
+`a_splice_of_a_removed_anchor_lands_on_the_edit`,
+`a_splice_that_moves_no_content_returns_no_correction`, `splice_matches_the_item_wise_model`);
 widget tests `a_row_keeps_its_state_when_rows_are_inserted_above_it`,
 `a_changed_extent_rule_starts_a_new_roster`,
 `a_toggle_during_a_layout_builder_pass_keeps_rows_and_extents_in_step`,

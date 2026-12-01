@@ -85,9 +85,10 @@ Two things were unsettled when #530 opened:
 ## Decision
 
 1. **The anchor is the first visible item, and it stays pixel-stationary.**
-   Every extent change above it — a remeasure (`Virtualizer::set_measured`) or
+   Every extent change above it — a remeasure (`Virtualizer::set_measured`),
    an adaptive re-hint of unmeasured items (`Virtualizer::adapt_default_estimate`)
-   — contributes its delta to one accumulator, emitted as
+   or a structural edit above it (`Virtualizer::splice`, which also moves the
+   anchor index with its item) — contributes its delta to one accumulator, emitted as
    `SliverGeometry::scroll_offset_correction` at the end of the pass. The
    viewport applies it and re-runs layout in the same pass (Flutter's own
    correction loop, `RenderViewport.performLayout`), so a frame never paints an
