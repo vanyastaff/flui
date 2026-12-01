@@ -134,8 +134,9 @@ impl TextureId {
     }
 
     /// The texture as an object nodes share by identity ([`ToValue`](flui_foundation::inspect::ToValue)
-    /// describes it so): a box that shows it and the command that draws it name one texture,
-    /// by the number a snapshot gives it and not by the registry's id.
+    /// describes it so): a description names it by the order it was met in among the textures
+    /// it holds, not by the id the registry minted, so two registries that minted other ids
+    /// describe one frame alike.
     #[must_use]
     pub const fn shared(self) -> flui_foundation::inspect::Shared<'static> {
         flui_foundation::inspect::Shared::minted("Texture", self.0)

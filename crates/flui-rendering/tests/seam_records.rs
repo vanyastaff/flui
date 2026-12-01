@@ -123,12 +123,14 @@ fn two_mounts_of_one_tree_print_the_same_records() {
     );
 }
 
-/// The `Layout` record holds what a node was asked, what it answered and where it stands, for
-/// a box and for a sliver, and none of what the tree owes: a node marked for paint after the
-/// frame prints as it did.
+/// The `Layout` record holds what a node was asked, what it answered, where it stands and what
+/// its layout computed beyond that, for a box and for a sliver, and none of what the tree
+/// owes: a node marked for paint after the frame prints as it did.
 ///
 /// Fails if the record keeps a dirty flag, drops a box's constraints or size or a sliver's
-/// constraints or geometry, or if the tree reports a fact the record's list has not placed.
+/// constraints or geometry, or if the tree reports a fact this test has not placed as laid out
+/// or as owed. A layout builder's `needs_build` is held by flui-objects' harness
+/// (`what_a_layout_computes_is_a_fact_of_the_node`).
 #[test]
 fn the_layout_record_holds_what_was_laid_out_and_nothing_owed() {
     let mut run = RenderTester::mount(
@@ -145,8 +147,8 @@ fn the_layout_record_holds_what_was_laid_out_and_nothing_owed() {
         lines[0].starts_with("RenderViewport<")
             && lines[0].contains(">  protocol=\"Box\"  constraints_min_width=")
             && lines[0].contains("  size=")
-            && lines[0].ends_with("  offset=@0,0"),
-        "a box prints its constraints, size and offset: {}",
+            && lines[0].ends_with("  offset=@0,0  scroll_offset=0"),
+        "a box prints its constraints, size and offset, and a viewport where its offset stands: {}",
         lines[0]
     );
     assert!(
@@ -163,15 +165,35 @@ fn the_layout_record_holds_what_was_laid_out_and_nothing_owed() {
         lines[2]
     );
 
-    // The facts the record leaves out are the ones that say what a node owes, and the tree
-    // reports its three dirty flags among them.
+    // Every fact the tree reports of these nodes is either laid out or owed, never both: a
+    // new fact the tree writes has to be placed, since `layout` prints every fact not owed.
+    let laid_out = [
+        "protocol",
+        "constraints_min_width",
+        "constraints_max_width",
+        "constraints_min_height",
+        "constraints_max_height",
+        "size",
+        "constraints",
+        "geometry",
+        "offset",
+        // The viewport's `inspect_layout`: where its offset stands after the layout.
+        "scroll_offset",
+    ];
     let snapshot = flui_rendering::testing::inspect::render_snapshot(run.owner());
-    for owed in ["needs_layout", "needs_paint", "needs_semantics"] {
-        assert!(OWED_FACTS.contains(&owed), "`{owed}` is owed");
+    let reported = snapshot
+        .iter()
+        .flat_map(|node| node.facts.iter().map(|fact| fact.name))
+        .collect::<std::collections::BTreeSet<&str>>();
+    for name in &reported {
         assert!(
-            snapshot
-                .iter()
-                .any(|node| node.facts.iter().any(|fact| fact.name == owed)),
+            laid_out.contains(name) != OWED_FACTS.contains(name),
+            "`{name}` is laid out or owed, and only one"
+        );
+    }
+    for owed in ["needs_layout", "needs_paint", "needs_semantics"] {
+        assert!(
+            reported.contains(owed),
             "`{owed}` is a fact the tree reports"
         );
     }
@@ -422,8 +444,8 @@ fn textured(ids: [u64; 3]) -> TreeNode {
 
 /// A box that shows a texture names it by the order the record met it in, in the
 /// `Configuration` record as in the commands it paints: two windows whose registries minted
-/// other ids print one frame, and the two records agree about which box shows which texture.
-/// A texture numbers apart from a link.
+/// other ids print one frame. Each record numbers by its own order, which this column, painted
+/// in tree order, makes one. A texture numbers apart from a link.
 ///
 /// Fails if a texture's id reaches a record, if two textures print alike, or if a texture and
 /// a link share one numbering.
@@ -534,5 +556,70 @@ fn what_a_layout_computed_is_in_the_layout_record() {
         line(&layout).ends_with("  attached_child_count=3"),
         "{}",
         line(&layout)
+    );
+}
+
+/// A box whose description of its layout panics, beside a configuration that does not.
+#[derive(Debug)]
+struct Unmeasurable;
+
+impl flui_foundation::inspect::Inspect for Unmeasurable {
+    fn kind(&self) -> &'static str {
+        "Unmeasurable"
+    }
+
+    fn inspect(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
+        out.field("width", &8.0_f64);
+    }
+}
+
+impl flui_rendering::traits::RenderBox for Unmeasurable {
+    type Arity = flui_foundation::Leaf;
+    type ParentData = flui_rendering::parent_data::BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut flui_rendering::context::BoxLayoutContext<
+            '_,
+            flui_foundation::Leaf,
+            Self::ParentData,
+        >,
+    ) -> flui_rendering::RenderResult<Size> {
+        Ok(ctx.constraints().constrain(Size::new(8.0, 8.0)))
+    }
+
+    fn inspect_layout(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
+        out.field("measured", &1_u64);
+        panic!("the layout cannot be described");
+    }
+}
+
+/// A render object whose description of its layout panics loses only what it had not written:
+/// the node keeps the facts the tree wrote before it and the configuration its `inspect`
+/// writes after it, and records the panic.
+///
+/// Fails if the hook runs before the tree's own facts, or if one containment holds the tree's
+/// facts and the object's `inspect`.
+#[test]
+fn a_panic_describing_a_layout_costs_only_what_it_had_not_written() {
+    let run = RenderTester::mount(box_node(Unmeasurable))
+        .with_constraints(BoxConstraints::loose(Size::new(100.0, 100.0)))
+        .run_frame();
+    let snapshot = flui_rendering::testing::inspect::render_snapshot(run.owner());
+    let node = snapshot
+        .find_by_kind("Unmeasurable")
+        .unique()
+        .expect("one box");
+    assert_eq!(
+        node.fact_as::<&str>(flui_foundation::inspect::INSPECT_FAILED),
+        Ok("the layout cannot be described")
+    );
+    assert_eq!(node.fact_as::<bool>("needs_paint"), Ok(false));
+    assert_eq!(node.fact_as::<u64>("measured"), Ok(1));
+    assert_eq!(node.get::<f64>("width"), Ok(8.0));
+    assert_eq!(
+        seam::configuration(run.owner()),
+        "Unmeasurable  inspect_failed=\"the layout cannot be described\"  width=8\n",
+        "the failure is printed, and the configuration after it"
     );
 }

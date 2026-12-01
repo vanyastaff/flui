@@ -88,12 +88,17 @@
 **Модель описания: что пишет раскладка (сделано).** Описание render-объекта (`inspect`) это
 его конфигурация; то, что раскладка вычисляет сверх геометрии, объект пишет в
 `RenderBox::inspect_layout` или `RenderSliver::inspect_layout`, и дерево отдаёт это фактом
-узла рядом с размером: запись `Layout` это печатает, запись `Configuration` нет. Тринадцать
-типов `flui-objects` перенесли такие поля. `LayerLink` и `TextureId` описывают себя как общий
-объект (`Shared::minted`), и список имён полей в `flui_rendering::testing::seam` удалён.
+узла после фактов самого дерева: запись `Layout` это печатает, запись `Configuration` нет.
+Тринадцать типов `flui-objects` и смещение вьюпорта перенесли такие поля. Паника в
+`inspect_layout` стоит узлу только того, что он не успел написать. `LayerLink` и `TextureId`
+описывают себя как общий объект (`Shared::minted`), и список имён полей в
+`flui_rendering::testing::seam` удалён.
 Держат: `a_layout_leaves_the_configuration_as_it_was` (строка на каждый тип
 `RENDER_OBJECT_TYPES`: запись `Configuration` до первой раскладки, после неё и после раскладки
-под другими ограничениями одинакова), `what_a_layout_computed_is_in_the_layout_record`,
+под другими ограничениями одинакова), `what_a_layout_computes_is_a_fact_of_the_node` (каждое
+значение раскладки есть в `Layout` и нет в `Configuration`),
+`what_a_layout_computed_is_in_the_layout_record`,
+`a_selection_handle_names_its_link_by_where_it_was_met`,
 `a_texture_box_names_its_texture_by_where_it_was_met`, `an_identity_prints_as_where_it_was_met`.
 
 **Осталось в модели описания (до LV2, отдельными PR).** Данные родителя, которые пишет вид

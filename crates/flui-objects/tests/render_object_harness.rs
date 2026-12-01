@@ -10680,7 +10680,7 @@ fn harness_shrink_wrapping_viewport_sizes_to_sliver_extent_under_unbounded_main_
     assert_descendant_properties(
         &run.render_snapshot(),
         "RenderShrinkWrappingViewport",
-        &["axis_direction", "scroll_offset"],
+        &["axis_direction"],
     );
     assert_eq!(
         run.render_snapshot()

@@ -268,6 +268,21 @@ fn an_identity_prints_as_where_it_was_met() {
     );
 }
 
+/// An object named by its address and one named by an id the process minted are two objects,
+/// though the id equals the address and both carry one type.
+///
+/// Fails if the numbering keys a shared object by its type and a bare number.
+#[test]
+fn an_address_and_a_minted_id_never_name_one_object() {
+    let object = Arc::new(0_u8);
+    let address = Arc::as_ptr(&object).addr() as u64;
+    let mut record = Record::new();
+    let by_address = record.number(Shared::arc("Link", &object));
+    let by_id = record.number(link(address));
+    assert_ne!(by_address, by_id);
+    assert_eq!(record.number(Shared::arc("Link", &object)), by_address);
+}
+
 fn tinted(out: &mut Fields<'_>) {
     out.field("tint", &Rgba::new(1.0, 0.5, 0.0, 0.5));
 }

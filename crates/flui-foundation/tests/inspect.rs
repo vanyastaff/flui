@@ -1353,10 +1353,12 @@ impl InspectTree for Reticent<'_> {
 }
 
 /// A node whose facts the tree panics over keeps the facts written before the panic and
-/// records it, is not asked to describe itself, and the walk goes on to its children and
-/// siblings. A fact runs code the tree does not own: one that holds a `Debug` value formats it.
+/// records it, still describes itself, and the walk goes on to its children and siblings. A
+/// fact runs code the tree does not own: one that holds a `Debug` value formats it, and a
+/// render object writes what its layout computed through the tree.
 ///
-/// Fails without the containment: the panic escapes `snapshot` and no snapshot is taken.
+/// Fails without the containment, where the panic escapes `snapshot` and no snapshot is taken,
+/// or if one containment holds both, where the node loses its own fields with the tree's.
 #[test]
 fn a_panic_over_a_node_s_facts_is_recorded_on_that_node_and_the_walk_goes_on() {
     let tree = sample(8.0);
@@ -1376,9 +1378,14 @@ fn a_panic_over_a_node_s_facts_is_recorded_on_that_node_and_the_walk_goes_on() {
         "written before the panic"
     );
     assert_eq!(
-        padding.fields.len(),
-        0,
-        "nothing written before the panic is taken for the node's own field"
+        padding.get::<f64>("left"),
+        Ok(8.0),
+        "the object describes itself after the tree's panic"
+    );
+    assert_eq!(
+        padding.fact("left"),
+        None,
+        "the object's own field is not taken for a fact"
     );
     assert_eq!(padding.children.len(), 1, "its child is still taken");
     assert_eq!(root.children.len(), 3, "its siblings are still taken");
@@ -1389,6 +1396,40 @@ fn a_panic_over_a_node_s_facts_is_recorded_on_that_node_and_the_walk_goes_on() {
         "a node whose facts were written describes itself after them"
     );
     assert_eq!(root.fact_as::<bool>("attached"), Ok(true));
+}
+
+/// When the tree and then the object panic over one node, the node records the first panic once.
+///
+/// Fails if the object's later panic replaces the tree's, or if each records its own.
+#[test]
+fn a_node_whose_facts_and_description_both_panic_records_the_first_panic() {
+    let mut tree = sample(8.0);
+    tree.nodes
+        .get_mut(&render_id(2))
+        .expect("the sample has r2")
+        .0
+        .panics = true;
+    let root = snapshot(&Reticent(&tree, render_id(2)), SnapshotQuery::default())
+        .expect("the sample has a root");
+
+    let padding = root
+        .find_by_link(Link::Render(render_id(2)))
+        .expect("r2 is still taken");
+    let failures = padding
+        .facts
+        .iter()
+        .filter(|fact| fact.name == INSPECT_FAILED)
+        .count();
+    assert_eq!(failures, 1, "one failure a node");
+    assert_eq!(
+        padding.fact_as::<&str>(INSPECT_FAILED),
+        Ok("the tree lost what it knew of the node")
+    );
+    assert_eq!(
+        padding.get::<f64>("left"),
+        Ok(8.0),
+        "the object's fields written before its own panic"
+    );
 }
 
 /// A link or a window-qualified reference reads back as the text that printed it, and text that

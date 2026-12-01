@@ -699,12 +699,17 @@ impl<O: ViewportOffset + 'static, L: PassRecord> ViewportCore<O, L> {
     pub(super) fn inspect(&self, out: &mut Fields<'_>) {
         out.field("axis_direction", &self.axis_direction);
         out.field("cross_axis_direction", &self.cross_axis_direction);
-        out.field("scroll_offset", &self.offset.pixels())
-            .unit(Unit::LogicalPx);
         out.field("cache_extent", &self.cache_extent)
             .unit(Unit::LogicalPx);
         out.field("cache_extent_style", &self.cache_extent_style);
         out.field("paint_order", &self.paint_order);
+    }
+
+    /// Reports where the offset stands after the last layout, which clamps it into the extents
+    /// the slivers reported and applies their corrections: a fact of the node, not a setting.
+    pub(super) fn inspect_layout(&self, out: &mut Fields<'_>) {
+        out.field("scroll_offset", &self.offset.pixels())
+            .unit(Unit::LogicalPx);
     }
 
     /// Paints the children in paint order, clipped to the viewport's bounds

@@ -1265,16 +1265,6 @@ Isolation is deliberately strict: a panic in `paint_effects` (`PoisonPhase::Pain
 
 `Inspect::kind(&self) -> &'static str`, the supertrait of every render object, is the static identifier embedded in `RenderError::Poisoned`; `RenderNode::kind` forwards it. A type that does not override it gets the last path segment of `core::any::type_name::<Self>()`.
 
-What a render object writes in `Inspect::inspect` is its configuration: what the view that
-built it set, which no layout changes. What its layout computes and keeps beyond its geometry
-(a count of children laid out, a pending scroll correction, an overflow) it writes in
-`RenderBox::inspect_layout` or `RenderSliver::inspect_layout`, and `RenderInspect::facts`
-reports it as a fact of the node after its constraints, size and offset. A frame record of
-the configuration so stays put under a layout, and a record of the layout holds all of it
-(ADR-0406 §1). flui-objects' harness holds every exported type to this: its configuration is
-the same before its first layout, after it and after a layout under other constraints
-(`a_layout_leaves_the_configuration_as_it_was`).
-
 **Alternatives:**
 
 - **Process-wide `panic::set_hook`** -- rejected, leaks pipeline concerns into global process state and can't differentiate phase-of-origin.
@@ -1282,6 +1272,35 @@ the same before its first layout, after it and after a layout under other constr
 - **Return the owner beside the error** -- rejected, awkward to compose; a frame borrows its owner, so the error alone comes back.
 
 **Accepted trade-off:** `AssertUnwindSafe` is documented inline at each wrapper. The render object's internal state may be torn after a panic; the pipeline treats the node as poisoned and lets the caller drop or replace it. Process-level safety is preserved; the render tree itself is not corrupted.
+
+### A render object describes its configuration and its layout apart
+
+**Rule:** what a render object writes in `Inspect::inspect` is its configuration: what the
+view that built it set, which no layout changes. What its layout computes and keeps beyond
+its geometry (a count of children laid out, a pending scroll correction, an overflow, where a
+viewport's offset was clamped to) it writes in `RenderBox::inspect_layout` or
+`RenderSliver::inspect_layout`, and `RenderInspect::facts` reports it as a fact of the node,
+after the facts the tree writes itself (protocol, constraints, size or geometry, offset, dirty
+flags).
+
+**Choice:** a provided method on each protocol trait, which the blanket `RenderObject` impls
+forward, so a type that computes nothing beyond its geometry writes nothing. A frame record of
+the configuration stays put under a layout, and a record of the layout holds all of it
+(ADR-0406 §1). The method runs the object's code, so it comes last among the facts, and the
+snapshot contains the tree's facts and the object's `inspect` apart: a panic in it costs only
+what it had not written yet.
+
+flui-objects' harness holds every exported type to this: its configuration is the same before
+its first layout, after it and after a layout under other constraints
+(`a_layout_leaves_the_configuration_as_it_was`), and each value a type's layout computes is
+in the `Layout` record and not in the `Configuration` record
+(`what_a_layout_computes_is_a_fact_of_the_node`).
+
+**Alternatives:** an `#[inspect(layout)]` mark on a field of the derive, which marks only what
+a derive writes and leaves a hand-written `inspect` unmarked; one list in the manner of
+Flutter's `debugFillProperties`, where `RenderObject` and `RenderBox` add `constraints` and
+`size` beside a subclass's configuration and nothing tells a diff which entries a layout
+changes.
 
 ### A frame that unwinds keeps its owner
 

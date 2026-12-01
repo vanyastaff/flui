@@ -420,7 +420,8 @@ impl<O: ViewportOffset + 'static> RenderBox for RenderShrinkWrappingViewport<O> 
     type Arity = Variable;
     type ParentData = BoxParentData;
 
-    fn inspect_layout(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
+    fn inspect_layout(&self, out: &mut Fields<'_>) {
+        self.core.inspect_layout(out);
         out.field("shrink_wrap_extent", &self.core.layout.shrink_wrap_extent)
             .unit(Unit::LogicalPx);
     }

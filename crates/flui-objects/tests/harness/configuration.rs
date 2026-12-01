@@ -4,10 +4,12 @@
 //! record of the frame's `Configuration` does not blame a layout change on the configuration
 //! (ADR-0406 §1).
 //!
-//! Each row mounts one tree twice, under constraints that differ in every bound, and compares
-//! the `Configuration` record of the two frames. A row's tree holds the row's type and what it
-//! needs to lay out: a sliver stands in a viewport, a list holds more children than the
-//! smaller viewport shows, a parent-data view stands over a parent that reads it.
+//! Each row's tree is mounted, laid out, and laid out again under constraints that differ in
+//! every bound, and the `Configuration` records of the three states are compared. A row's tree
+//! holds the row's type and what it needs to lay out: a sliver stands in a viewport, a list
+//! holds more children than the smaller viewport shows, a viewport's offset stands past the
+//! end of its content, a parent-data view stands over a parent that reads it. A second table
+//! names what each type's layout computes, which the `Layout` record prints.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -30,6 +32,7 @@ use flui_rendering::parent_data::{SliverMultiBoxAdaptorParentData, StackParentDa
 use flui_rendering::testing::seam;
 use flui_rendering::testing::{ParentDataSeed, RenderTester, TreeNode, box_node, sliver_node};
 use flui_rendering::traits::TextBaseline;
+use flui_rendering::view::ScrollPosition;
 
 use super::RENDER_OBJECT_TYPES;
 
@@ -50,6 +53,11 @@ fn leaf() -> TreeNode {
 /// `sliver` as the only sliver of a viewport.
 fn in_viewport(sliver: TreeNode) -> TreeNode {
     box_node(RenderViewport::new(AxisDirection::TopToBottom)).child(sliver)
+}
+
+/// An offset past the end of every row's content.
+fn past_the_end() -> ScrollPosition {
+    ScrollPosition::fixed(500.0)
 }
 
 /// A sliver that adapts one box, for a row whose sliver needs a sliver child.
@@ -520,11 +528,18 @@ const ROWS: &[(&str, BuildTree)] = &[
         )
     }),
     ("RenderViewport", || {
-        box_node(RenderViewport::new(AxisDirection::TopToBottom)).child(adapter())
+        box_node(RenderViewport::with_offset(
+            AxisDirection::TopToBottom,
+            AxisDirection::LeftToRight,
+            past_the_end(),
+        ))
+        .child(adapter())
     }),
     ("RenderShrinkWrappingViewport", || {
-        box_node(RenderShrinkWrappingViewport::new(
+        box_node(RenderShrinkWrappingViewport::with_offset(
             AxisDirection::TopToBottom,
+            AxisDirection::LeftToRight,
+            past_the_end(),
         ))
         .child(adapter())
     }),
@@ -624,5 +639,155 @@ fn a_layout_leaves_the_configuration_as_it_was() {
     assert_eq!(
         rows, types,
         "a row for each render object type, and one only"
+    );
+}
+
+/// What each type's layout computes beyond its geometry, as the `Layout` record prints it after
+/// a layout of the type's row under the first constraints: the type, the fact's name and its
+/// value.
+const LAYOUT_FACTS: &[(&str, &str, &str)] = &[
+    ("RenderLayoutBuilder", "published_min_width", "0"),
+    ("RenderLayoutBuilder", "published_min_height", "0"),
+    ("RenderLayoutBuilder", "published_max_width", "400"),
+    ("RenderLayoutBuilder", "published_max_height", "300"),
+    ("RenderToolbarItems", "row_len", "2"),
+    ("RenderListener", "has_child", "true"),
+    ("RenderSliverCarousel", "shown", "5"),
+    ("RenderSliverFixedExtentList", "attached_child_count", "12"),
+    ("RenderSliverGrid", "attached_child_count", "12"),
+    ("RenderSliverList", "attached_child_count", "12"),
+    ("RenderSliverList", "pending_correction", "0"),
+    ("RenderSliverMainAxisGroup", "laid_out_children", "2"),
+    ("RenderViewport", "scroll_offset", "500"),
+    ("RenderShrinkWrappingViewport", "scroll_offset", "500"),
+    ("RenderShrinkWrappingViewport", "shrink_wrap_extent", "40"),
+    ("RenderWrap", "has_visual_overflow", "false"),
+    ("RenderAnimatedSize", "state", "Stable"),
+    (
+        "RenderSliverFloatingPersistentHeader",
+        "effective_scroll_offset",
+        "0",
+    ),
+    (
+        "RenderSliverFloatingPinnedPersistentHeader",
+        "effective_scroll_offset",
+        "0",
+    ),
+];
+
+/// The line of the first node of `kind` in `record`, its indent cut.
+fn line_of<'r>(record: &'r str, kind: &str) -> Option<&'r str> {
+    record.lines().map(str::trim_start).find(|line| {
+        line.strip_prefix(kind)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '<']))
+    })
+}
+
+/// What a type's layout computes is printed in the `Layout` record and not in the
+/// `Configuration` record, for each value a type writes in `inspect_layout`; and a layout
+/// builder's `needs_build`, which says what its children owe, is a fact of the node that
+/// neither record prints.
+///
+/// Fails if a type stops reporting a value its layout computed, writes it in `inspect` again,
+/// or if `needs_build` leaves the facts a record leaves out.
+#[test]
+fn what_a_layout_computes_is_a_fact_of_the_node() {
+    let [first, _] = constraints();
+    let mut missing = Vec::new();
+    for (kind, name, value) in LAYOUT_FACTS {
+        let (_, tree) = ROWS
+            .iter()
+            .find(|(row, _)| row == kind)
+            .expect("each type in the table has a row");
+        let mut run = RenderTester::mount(tree())
+            .with_constraints(first)
+            .run_mount();
+        run.relayout();
+        let layout = seam::layout(run.owner());
+        let configuration = seam::configuration(run.owner());
+        let printed = format!("  {name}={value}");
+        let in_layout = line_of(&layout, kind).is_some_and(|line| line.contains(&printed));
+        let in_configuration =
+            line_of(&configuration, kind).is_some_and(|line| line.contains(&format!("  {name}=")));
+        if !in_layout || in_configuration {
+            missing.push(format!(
+                "{kind} {name}={value}:\n{}\n{}",
+                line_of(&layout, kind).unwrap_or("no layout line"),
+                line_of(&configuration, kind).unwrap_or("no configuration line"),
+            ));
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "these layout facts are not where they belong:\n{}",
+        missing.join("\n")
+    );
+
+    let (_, tree) = ROWS
+        .iter()
+        .find(|(row, _)| *row == "RenderLayoutBuilder")
+        .expect("the layout builder has a row");
+    let mut run = RenderTester::mount(tree())
+        .with_constraints(first)
+        .run_mount();
+    run.relayout();
+    let builder = flui_rendering::testing::inspect::render_snapshot(run.owner());
+    let builder = builder
+        .find_by_kind("RenderLayoutBuilder")
+        .unique()
+        .expect("one layout builder");
+    assert!(
+        builder.fact("needs_build").is_some(),
+        "the builder reports what its children owe"
+    );
+    for record in [seam::layout(run.owner()), seam::configuration(run.owner())] {
+        assert!(!record.contains("needs_build"), "{record}");
+    }
+}
+
+/// A column of a paragraph and an editable field, each publishing both selection handles on
+/// links of its own.
+fn handled() -> TreeNode {
+    let mut paragraph = RenderParagraph::new(TextSpan::new("selected"), TextDirection::Ltr);
+    let _ = paragraph.set_selection_handles(Some(LayerLink::new()), Some(LayerLink::new()));
+    let mut editable = RenderEditable::new(TextSpan::new("edit me"), TextDirection::Ltr);
+    let _ = editable.set_selection_handles(Some(LayerLink::new()), Some(LayerLink::new()));
+    box_node(RenderFlex::column())
+        .child(box_node(paragraph))
+        .child(box_node(editable))
+}
+
+/// A selection handle names its link by the order the record met it in, as a leader's link
+/// does: the process minted the link, so two mounts print one record.
+///
+/// Fails if a handle prints the id the process minted, or prints nothing for a link it holds.
+#[test]
+fn a_selection_handle_names_its_link_by_where_it_was_met() {
+    let [first, _] = constraints();
+    let records = [handled(), handled()].map(|tree| {
+        let run = RenderTester::mount(tree)
+            .with_constraints(first)
+            .run_mount();
+        seam::configuration(run.owner())
+    });
+    assert_eq!(records[0], records[1]);
+    let handles = |kind: &str| {
+        line_of(&records[0], kind).map(|line| {
+            line.split("  ")
+                .filter(|field| field.contains("_handle="))
+                .collect::<Vec<&str>>()
+        })
+    };
+    assert_eq!(
+        handles("RenderParagraph"),
+        Some(vec!["start_handle=LayerLink#1", "end_handle=LayerLink#2"]),
+        "{}",
+        records[0]
+    );
+    assert_eq!(
+        handles("RenderEditable"),
+        Some(vec!["start_handle=LayerLink#3", "end_handle=LayerLink#4"]),
+        "{}",
+        records[0]
     );
 }

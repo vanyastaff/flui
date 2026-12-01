@@ -640,6 +640,10 @@ impl<O: ViewportOffset + 'static> RenderBox for RenderViewport<O> {
     type Arity = Variable;
     type ParentData = BoxParentData;
 
+    fn inspect_layout(&self, out: &mut Fields<'_>) {
+        self.core.inspect_layout(out);
+    }
+
     // The viewport subscribes to its `ViewportOffset` in `attach` and tears
     // the subscription down in `detach`; `ViewportCore::attach` says what
     // fires the mark and why it can never re-enter `perform_layout`.

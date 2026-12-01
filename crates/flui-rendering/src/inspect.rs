@@ -170,18 +170,19 @@ impl InspectTree for RenderInspect<'_> {
         out.field("offset", &node.offset())
             .unit(Unit::LogicalPx)
             .default(&Offset::ZERO);
-        // What the layout computed beyond the geometry: a fact of the node like its size, and
-        // not part of the configuration its own `inspect` writes.
-        match node {
-            RenderNode::Box(entry) => entry.render_object().inspect_layout(out),
-            RenderNode::Sliver(entry) => entry.render_object().inspect_layout(out),
-        }
         for (name, set) in [
             ("needs_layout", node.needs_layout()),
             ("needs_paint", node.needs_paint()),
             ("needs_semantics", node.needs_semantics()),
         ] {
             out.field(name, &set).level(Level::Detail).default(&false);
+        }
+        // What the layout computed beyond the geometry: a fact of the node like its size, and
+        // not part of the configuration its own `inspect` writes. It runs the object's code, so
+        // it comes after every fact the tree writes itself: a panic in it costs only its own.
+        match node {
+            RenderNode::Box(entry) => entry.render_object().inspect_layout(out),
+            RenderNode::Sliver(entry) => entry.render_object().inspect_layout(out),
         }
     }
 }

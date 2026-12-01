@@ -166,9 +166,11 @@ fn write_content<'a>(
 /// Three kinds of operation print otherwise. One that draws an image names it by its size and
 /// a digest of its pixels, where `Debug` would print every byte. One that draws a paragraph
 /// adds what reached the shaper for each span, which the paragraph's `Debug` leaves out and
-/// a restyled span changes nothing else of. One that draws a texture names it by its number
-/// among the textures of the record, as a texture box's line does, since a registry minted its
-/// id.
+/// a restyled span changes nothing else of. One that draws a texture names it by the order
+/// `record` met it in among its textures, since a registry minted its id. The `Paint` record
+/// meets textures in paint order and the `Configuration` record in tree order, so a texture's
+/// number can differ between the two: the command's chunk names the line of the box that
+/// painted it, and that line names the box's texture.
 ///
 /// An image a paint's shader holds is not one of these: it prints by `Debug`, every byte.
 pub fn write_command(record: &mut Record<'_>, depth: usize, command: DrawCommand<'_>) {

@@ -282,9 +282,11 @@ impl<'a> Record<'a> {
         }
     }
 
-    /// The number of `shared` among the objects of its type the record met, from 1, as a node's
-    /// field that holds it prints it: what a caller prints on a line it writes itself, so that
-    /// a draw command names the texture a node holds by the number the node's line gives it.
+    /// The number of `shared` among the objects of its type this record met, from 1, as a
+    /// node's field that holds it prints it: what a caller prints on a line it writes itself.
+    /// The numbering is this record's: an object met first on a line the caller writes takes
+    /// the next number, and another record that meets the same objects in another order
+    /// numbers them otherwise.
     pub fn number(&mut self, shared: Shared<'a>) -> NonZeroU32 {
         self.shared.number(shared)
     }

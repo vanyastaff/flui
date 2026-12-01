@@ -12,7 +12,8 @@
 - The layout outputs of `RenderSliverList`, `RenderSliverGrid`, `RenderSliverFixedExtentList`,
   `RenderSliverMainAxisGroup`, `RenderSliverCarousel`, `RenderShrinkWrappingViewport`,
   `RenderLayoutBuilder`, `RenderToolbarItems`, `RenderListener`, `RenderWrap`,
-  `RenderAnimatedSize` and the floating persistent headers are facts of their node, read with
+  `RenderAnimatedSize` and the floating persistent headers, and the `scroll_offset` of
+  `RenderViewport` and `RenderShrinkWrappingViewport`, are facts of their node, read with
   `SnapshotNode::fact`, no longer fields.
 - A layer link (`link`, `start_handle`, `end_handle`) and a texture (`texture`) describe
   themselves as shared objects (`LayerLink#1`, `Texture#1`), not as the number the process
