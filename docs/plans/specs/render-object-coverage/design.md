@@ -269,11 +269,9 @@ names the cure: one owner, written when layout commits.
      the last one painted, since paint skips a node that still needs layout
      (`crates/flui-rendering/src/pipeline/owner/paint.rs`), and no part is hit or published
      until a layout succeeds. The per-child record still commits a pass in which a child's
-     layout failed and was handed a stand-in, after which the walk keeps the sliver
-     `NEEDS_LAYOUT`: the layout context answers only `descendant_layout_degraded`, which a
-     poisoned child served its stand-in in a later pass also sets, and refusing that would
-     empty the sliver for as long as one child stays poisoned. Closing it takes a
-     `flui-rendering` change, which the freeze leaves to the owner.
+     layout failed and was handed a stand-in, which paint skips
+     ([gaps.md](../../../gaps.md), "A lazy sliver whose child's layout fails is hit and
+     published before it is painted").
   2. *Readers delegate.* `paint` draws the parts in order, each under its clip. `hit_test`
      maps the hit position through `SliverFrame`, walks the parts in reverse, and in each the
      slots in reverse, and rejects a point outside the part's clip.

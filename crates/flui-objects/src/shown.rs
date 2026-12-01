@@ -64,14 +64,18 @@
 //! Contract:
 //!
 //! - **One writer, on every exit.** `perform_layout` is four statements: [`SliverParts::begin`]
-//!   under the pass's constraints, the object's own `lay_out`, which fills the [`PartsBuilder`] it is
-//!   handed and returns it with the geometry, and [`SliverParts::commit`] of that result, which
-//!   hands the geometry on. A layout that returns `Err`, or panics and is caught by the pipeline,
-//!   leaves the record empty as `begin` left it: no child is hit or published until a layout
-//!   succeeds, and the picture stays the last one painted, since paint skips a node that still
-//!   needs layout. The failed pass may already have laid children out and moved them, so no
-//!   earlier answer is true of them. A pass whose geometry the walk refuses once `perform_layout`
-//!   returns commits nothing either.
+//!   under the pass's constraints, the object's own `lay_out`, which fills the [`PartsBuilder`]
+//!   it is handed and returns it with the geometry, and [`SliverParts::commit`] of that result,
+//!   which hands the geometry on. A layout that returns `Err`, or panics and is caught by the
+//!   pipeline, leaves the record empty as `begin` left it: no child is hit or published until a
+//!   layout succeeds, and the picture stays the last one painted, since paint skips a node that
+//!   still needs layout. The failed pass may already have laid children out and moved them, so
+//!   no earlier answer is true of them. A pass whose geometry the walk refuses once
+//!   `perform_layout` returns commits nothing either. A pass in which a child's layout failed
+//!   and was handed a stand-in returns `Ok` and is committed, though paint skips it: the context
+//!   answers only `descendant_layout_degraded`, which a pass serving a poisoned child its
+//!   stand-in also sets, and that pass must stay shown (`docs/gaps.md`, "A lazy sliver whose
+//!   child's layout fails is hit and published before it is painted").
 //! - **Readers delegate.** [`SliverParts::paint`] draws the parts in the order the pass showed
 //!   them, each under its clip; [`SliverParts::hit_test`] walks them in reverse and reaches a
 //!   child only where its part's clip holds the point; `visits_child_for_semantics` is

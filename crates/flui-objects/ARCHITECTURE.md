@@ -758,7 +758,7 @@ indices of its pinned residents outside the retained band
 child out under the band's child constraints, at the place the band would give
 it: the virtualizer's offset, `index × item_extent`, the tile layout's cell, or
 the carousel item's rest place on the large keyline. `PinnedChildren::lay_out`
-returns the slots it laid out and keeps none.
+announces the slots it lays out on the sliver's pass and keeps none.
 
 Which of its children a sliver shows is one record, its `SliverParts`
 (`src/shown.rs`), written once by each layout: `perform_layout` begins it, lays
@@ -770,8 +770,10 @@ and compute nothing of their own. The pinned child gets a fresh
 placed-generation stamp, so the pipeline's walks reach it and semantics and
 focus see it; it is the record that keeps it out of paint and hit testing, since
 a viewport clip would hide it only under a clipping viewport, and `Clip::None`
-has none. A layout that returns an error or panics leaves the record empty, so
-no child is hit or published until a layout succeeds. A hit is read back into
+has none. A layout of the sliver that returns an error or panics leaves the record empty, so
+no child is hit or published until a layout succeeds. A pass in which a child's layout
+failed and was handed a stand-in still commits ([gaps](../../docs/gaps.md#a-lazy-sliver-whose-childs-layout-fails-is-hit-and-published-before-it-is-painted)).
+A hit is read back into
 the sliver's paint coordinates through the directions and paint extent of the
 committed layout, so a child is hit where it is painted in every axis and growth
 direction. The pinned child's extent feeds none of the geometry, the anchor
@@ -796,7 +798,8 @@ which the widget reads in paint. The scroll extent is the strip's range plus the
 controller asking for an item before the first layout opens there through a scroll-offset
 correction. Under an unbounded viewport (a shrink-wrapping one) there is no keyline to measure
 against: the sliver publishes zero geometry and warns once.
-`harness_sliver_carousel_geometry_and_frames` and the widgets row
+`harness_sliver_carousel_geometry_and_frames`, `harness_a_carousel_paints_its_largest_mask_last`
+and the widgets row
 `carousel::a_tap_lands_only_where_an_item_shows` pin it.
 
 ### Editable text scrolls its content within the allocated viewport
