@@ -9,10 +9,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use flui_foundation::RenderId;
 use flui_foundation::SurfaceGeneration;
 use flui_foundation::geometry::{Matrix4, Offset, Rect};
+use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
 use flui_layer::Effect;
 use flui_layer::{
     AnnotatedRegionLayer, Applied, BoundaryContent, Bounds, Chunk, ContentVersion, EntryIndex,
-    Placement, SceneNodeId, SceneOp, SceneOwner, SceneVersion, SurfaceKey, TransformLayer,
+    Placement, SceneNodeId, SceneOp, SceneOwner, SceneVersion, SceneWriter, SurfaceKey,
+    TransformLayer,
 };
 use flui_painting::styling::Color;
 use flui_painting::{Canvas, DisplayList, paint::Paint};
@@ -263,9 +265,14 @@ fn a_refused_effect_update_drops_its_layers_outside_the_writer() {
 }
 
 /// Repaints the root with one run `width` wide through
-/// [`SceneWriter::chunk`], applies it, and restocks what the apply released.
-/// Returns the chunk, and the buffer `chunk` left behind.
-fn repaint_root(owner: &mut SceneOwner, width: f64) -> (Arc<Chunk>, DisplayList) {
+/// [`SceneWriter::chunk`], in a content built through
+/// [`SceneWriter::content_builder`], applies it, and restocks what the apply
+/// released. Returns the chunk, the buffer `chunk` left behind, and the
+/// content published.
+fn repaint_root(
+    owner: &mut SceneOwner,
+    width: f64,
+) -> (Arc<Chunk>, DisplayList, Arc<BoundaryContent>) {
     let mut writer = owner.writer();
     let root = writer.current().root();
     let version = writer.next_content_version().expect("a version");
@@ -276,15 +283,16 @@ fn repaint_root(owner: &mut SceneOwner, width: f64) -> (Arc<Chunk>, DisplayList)
     );
     let mut commands = canvas.take_recording();
     let chunk = writer.chunk(RenderId::new(1), 0, version, &mut commands);
-    let mut content = BoundaryContent::builder();
+    let mut content = writer.content_builder();
     content.chunk(Arc::clone(&chunk));
+    let content = content.finish_shared();
     writer.push(SceneOp::Publish {
         node: root,
-        content: Arc::new(content.finish()),
+        content: Arc::clone(&content),
     });
     let applied = owner.apply(SURFACE).expect("a repaint applies");
     owner.restock(applied.released.reclaim());
-    (chunk, commands)
+    (chunk, commands, content)
 }
 
 /// Shows the current version and restocks what its completion released.
@@ -302,13 +310,13 @@ fn show(owner: &mut SceneOwner) {
 fn a_repaint_records_into_the_chunks_the_owner_reclaimed() {
     for held in [false, true] {
         let mut owner = SceneOwner::new();
-        let (first, _) = repaint_root(&mut owner, 10.0);
+        let (first, _, _) = repaint_root(&mut owner, 10.0);
         let first_at = Arc::as_ptr(&first);
         let kept = held.then(|| Arc::clone(&first));
         drop(first);
         drop(repaint_root(&mut owner, 20.0));
         show(&mut owner);
-        let (third, left) = repaint_root(&mut owner, 30.0);
+        let (third, left, _) = repaint_root(&mut owner, 30.0);
         assert_eq!(
             third.bounds(),
             Bounds::Finite(Rect::from_xywh(0.0, 0.0, 30.0, 10.0)),
@@ -330,6 +338,294 @@ fn a_repaint_records_into_the_chunks_the_owner_reclaimed() {
             assert!(
                 left.is_empty() && left.room() > 0,
                 "the reclaimed chunk's emptied buffer comes back for the canvas"
+            );
+        }
+    }
+}
+
+/// Once a completion hands back the content a repaint replaced, the next
+/// repaint's builder starts over it, its `Arc` reused, and the content holds
+/// only what was built into it; a content someone still holds is never taken
+/// and keeps what it was built with. That the reuse saves the allocations is
+/// held by `a_steady_frame_builds_its_contents_without_allocating`.
+#[test]
+fn a_repaint_builds_into_the_content_the_owner_reclaimed() {
+    for held in [false, true] {
+        let mut owner = SceneOwner::new();
+        let (_, _, first) = repaint_root(&mut owner, 10.0);
+        let first_at = Arc::as_ptr(&first);
+        let kept = held.then(|| Arc::clone(&first));
+        drop(first);
+        drop(repaint_root(&mut owner, 20.0));
+        show(&mut owner);
+        let stocked = owner.spares_len();
+        let (run, built) = {
+            let mut writer = owner.writer();
+            let version = writer.next_content_version().expect("a version");
+            let run = chunk(2, version);
+            let mut builder = writer.content_builder();
+            builder.chunk(Arc::clone(&run));
+            (run, builder.finish_shared())
+        };
+        let taken = stocked - owner.spares_len();
+        assert!(
+            matches!(
+                built.entries(),
+                [flui_layer::Entry::Chunk { chunk, .. }] if Arc::ptr_eq(chunk, &run)
+            ),
+            "held {held}: the content holds the one run built into it"
+        );
+        if let Some(kept) = kept {
+            assert_ne!(
+                Arc::as_ptr(&built),
+                first_at,
+                "a held content is not reused"
+            );
+            let Some(flui_layer::Entry::Chunk { chunk: old, .. }) = kept.entries().first() else {
+                panic!("a held content keeps its chunk");
+            };
+            assert_eq!(
+                old.bounds(),
+                Bounds::Finite(Rect::from_xywh(0.0, 0.0, 10.0, 10.0)),
+                "a held content keeps what it was built with"
+            );
+        } else {
+            assert_eq!(taken, 1, "the builder starts over the reclaimed content");
+            assert_eq!(
+                Arc::as_ptr(&built),
+                first_at,
+                "the content is built into the reclaimed one"
+            );
+        }
+    }
+}
+
+/// The root repainted as one effect over `run` and a slot of each of the
+/// scene's boundaries, built through the owner's builder, with boundary 0
+/// moved by a composited-layer update in the same patch, built and published
+/// before the repaint when `effects_first`: what the content building of that
+/// frame asked of the heap.
+fn repaint_root_and_slide(
+    scene: &mut Scene,
+    run: &Arc<Chunk>,
+    dx: f64,
+    effects_first: bool,
+) -> HeapCounts {
+    let layer = translate(dx);
+    let mut moved_layer = Some(translate(-dx));
+    let node = scene.nodes[0];
+    let effect = scene.effect;
+    let content = Arc::clone(
+        scene
+            .owner
+            .current()
+            .node(node)
+            .expect("a live boundary")
+            .content(),
+    );
+    let mut writer = scene.owner.writer();
+    let root = writer.current().root();
+    let mut slide = |writer: &mut SceneWriter<'_>| {
+        let layer = moved_layer.take().expect("one update a frame");
+        writer
+            .with_effects(&content, [(effect, layer)])
+            .expect("the boundary's effect")
+    };
+    let (heap, (root_content, moved)) = HeapCounts::during(|| {
+        let early = effects_first.then(|| slide(&mut writer));
+        let mut builder = writer.content_builder();
+        builder.push_effect(layer, RenderId::new(100), 0);
+        builder.chunk(Arc::clone(run));
+        for &child in &scene.nodes {
+            builder.slot(child);
+        }
+        builder.pop_effect();
+        let root_content = builder.finish_shared();
+        let moved = early.unwrap_or_else(|| slide(&mut writer));
+        (root_content, moved)
+    });
+    let repaint = SceneOp::Publish {
+        node: root,
+        content: root_content,
+    };
+    let update = SceneOp::Publish {
+        node,
+        content: moved,
+    };
+    let ops = if effects_first {
+        [update, repaint]
+    } else {
+        [repaint, update]
+    };
+    for op in ops {
+        writer.push(op);
+    }
+    drop(content);
+    let applied = scene.owner.apply(SURFACE).expect("the frame applies");
+    scene.owner.restock(applied.released.reclaim());
+    show(&mut scene.owner);
+    heap
+}
+
+/// A frame that repaints one boundary and moves another's layer builds both
+/// contents into ones the owner reclaimed: once it holds as many as a frame
+/// releases, the frame's content building asks nothing of the heap, in either
+/// order: the update takes an emptied content that holds no stream of its own
+/// and the repaint's builder one that does.
+#[test]
+fn a_steady_frame_builds_its_contents_without_allocating() {
+    assert!(
+        CountingAllocator::is_installed(),
+        "the layer contracts count allocations"
+    );
+    for effects_first in [false, true] {
+        let mut scene = Scene::new();
+        let version = scene
+            .owner
+            .writer()
+            .next_content_version()
+            .expect("a version");
+        let run = chunk(100, version);
+        for frame in 0..4 {
+            let _warm = repaint_root_and_slide(&mut scene, &run, f64::from(frame), effects_first);
+        }
+        let heap = repaint_root_and_slide(&mut scene, &run, 10.0, effects_first);
+        assert_eq!(
+            (heap.allocations, heap.reallocations),
+            (0, 0),
+            "update first {effects_first}: a steady frame's contents are built into \
+             reclaimed ones: {heap:?}"
+        );
+    }
+}
+
+/// An emptied content that held effects, chunks and slots holds none of them
+/// once a content of one run is built into it.
+#[test]
+fn a_content_built_into_a_spare_holds_only_what_was_built() {
+    let mut scene = Scene::new();
+    let version = scene
+        .owner
+        .writer()
+        .next_content_version()
+        .expect("a version");
+    let run = chunk(100, version);
+    for frame in 0..3 {
+        let _warm = repaint_root_and_slide(&mut scene, &run, f64::from(frame), false);
+    }
+    let stocked = scene.owner.spares_len();
+    let other = chunk(101, version);
+    let layer = translate(7.0);
+    let expected = format!("{:?}", Some(layer.as_layer()));
+    let (effect, built) = {
+        let mut writer = scene.owner.writer();
+        let mut builder = writer.content_builder();
+        let effect = builder.push_effect(layer, RenderId::new(101), 0);
+        builder.chunk(Arc::clone(&other));
+        builder.pop_effect();
+        (effect, builder.finish_shared())
+    };
+    assert!(
+        scene.owner.spares_len() < stocked,
+        "the builder starts over a reclaimed content"
+    );
+    assert!(
+        matches!(
+            built.entries(),
+            [
+                flui_layer::Entry::Effect { .. },
+                flui_layer::Entry::Chunk { chunk, .. },
+            ] if Arc::ptr_eq(chunk, &other)
+        ),
+        "the content holds the effect and the run built into it: {:?}",
+        built.entries()
+    );
+    assert_eq!(
+        format!("{:?}", built.effect_layer(effect)),
+        expected,
+        "the effect holds the layer built into it"
+    );
+    assert_eq!(built.effect_layers().len(), 1, "one effect, one layer");
+    assert_eq!(built.slots().count(), 0, "no slot is left");
+    assert_eq!(
+        built.commands(),
+        u64::try_from(other.commands().len()).expect("a small list"),
+        "only the run's commands"
+    );
+}
+
+/// An emptied content keeps its layer room only up to a bound: the content a
+/// composited-layer update replaced comes back holding its room when it held
+/// a few layers, and without it when it held hundreds, so the owner never
+/// pins a heavy boundary's layers.
+#[test]
+fn a_heavy_content_lets_its_layer_room_go() {
+    for (effects, kept) in [(1_usize, true), (300, false)] {
+        let mut owner = SceneOwner::new();
+        let node = {
+            let mut writer = owner.writer();
+            let root = writer.current().root();
+            let version = writer.next_content_version().expect("a version");
+            let node = writer.mint_node();
+            let mut content = BoundaryContent::builder();
+            for ordinal in 0..effects {
+                content.push_effect(
+                    translate(0.0),
+                    RenderId::new(1),
+                    u32::try_from(ordinal).expect("a few effects"),
+                );
+                content.pop_effect();
+            }
+            content.chunk(chunk(1, version));
+            writer.push(SceneOp::Publish {
+                node,
+                content: Arc::new(content.finish()),
+            });
+            let mut holder = BoundaryContent::builder();
+            holder.slot(node);
+            writer.push(SceneOp::Publish {
+                node: root,
+                content: Arc::new(holder.finish()),
+            });
+            node
+        };
+        drop(owner.apply(SURFACE).expect("the first frame applies"));
+        let content = Arc::clone(
+            owner
+                .current()
+                .node(node)
+                .expect("a live boundary")
+                .content(),
+        );
+        let first = content
+            .effect_layers()
+            .next()
+            .map(|(entry, _)| entry)
+            .expect("an effect");
+        {
+            let mut writer = owner.writer();
+            let moved = writer
+                .with_effects(&content, [(first, translate(1.0))])
+                .expect("the boundary's effect");
+            writer.push(SceneOp::Publish {
+                node,
+                content: moved,
+            });
+        }
+        drop(content);
+        let applied = owner.apply(SURFACE).expect("the update applies");
+        owner.restock(applied.released.reclaim());
+        show(&mut owner);
+        let room = owner.spare_layer_room();
+        if kept {
+            assert!(
+                room >= effects,
+                "{effects} layers: the replaced content keeps its room, {room}"
+            );
+        } else {
+            assert!(
+                room < effects,
+                "{effects} layers: the replaced content lets its room go, {room}"
             );
         }
     }

@@ -3,8 +3,8 @@
 # counts, not timings.
 
 [first_frame_1000_rows]
-allocated_bytes = 7209572
-allocations = 7469
+allocated_bytes = 7209668
+allocations = 7471
 frames_produced = 1
 instructions = 23122997
 layers_produced = 1001
