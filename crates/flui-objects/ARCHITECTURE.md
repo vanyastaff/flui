@@ -782,6 +782,18 @@ bounded layout and recorded paint for every fit at tiny scales, and
 `harness_image_placement_slices_and_repeats_in_logical_units` pins a mounted
 2x slice and logical-size repetition.
 
+Its colour reaches every drawn region as a `ColorFilter::Mode` in its colour
+blend mode, source-in by default so that a tint keeps the image's transparent
+pixels transparent, and its opacity as the alpha of the region's paint. The
+engine filters each source texel before it multiplies by the paint's colour,
+so the tint applies first and the fade after it, as Flutter 3.50.1's Impeller
+draws an image whose paint has a colour filter (`Canvas::DrawImageRect` defers
+the texture's opacity to the filter). Both are paint-only. The facade's
+`image_paint_readbacks` rows (`tests/image_paint_readback.rs`) hold the
+pixels, and `harness_image_intrinsics_are_finite_before_the_image_resolves`
+holds an image with no pixels yet to finite intrinsics under unbounded
+constraints.
+
 ### Rounded clips hit the shape they paint
 
 `RenderClipRRect` hit-tests with `RRect::contains`, which fits oversized radii

@@ -43,6 +43,9 @@ const RIGHT: usize = 12;
 /// 8-bit colour through floating point rounds either way.
 const TOLERANCE: u8 = 2;
 
+/// The RGBA pixels at `LEFT` and `RIGHT` of the middle row, in that order.
+type Samples = [[u8; 4]; 2];
+
 /// The image: 16 by 16, its left 8 columns `OPAQUE`, its right 8 columns
 /// transparent black.
 fn half_transparent() -> Image {
@@ -101,7 +104,7 @@ impl Mounted {
 
     /// Runs a frame and reads the pixels at `LEFT` and `RIGHT` of the middle
     /// row.
-    fn sample(&mut self) -> [[u8; 4]; 2] {
+    fn sample(&mut self) -> Samples {
         let layers = self
             .scene
             .run_frame(&mut self.owner)
@@ -136,7 +139,7 @@ fn near(actual: [u8; 4], expected: [u8; 4]) -> bool {
 }
 
 #[track_caller]
-fn assert_pixels(actual: [[u8; 4]; 2], expected: [[u8; 4]; 2], case: &str) {
+fn assert_pixels(actual: Samples, expected: Samples, case: &str) {
     assert!(
         near(actual[0], expected[0]) && near(actual[1], expected[1]),
         "{case}: the opaque and the transparent half read {actual:?}, expected {expected:?}"
@@ -145,11 +148,11 @@ fn assert_pixels(actual: [[u8; 4]; 2], expected: [[u8; 4]; 2], case: &str) {
 
 /// The image with no property set: its own colour, and the backdrop through
 /// its transparent half.
-const UNSET: [[u8; 4]; 2] = [OPAQUE, BACKDROP];
+const UNSET: Samples = [OPAQUE, BACKDROP];
 
 /// Mounts the image, holds that it paints `UNSET`, applies `edit` and returns
 /// the next frame's samples.
-fn after(edit: impl FnOnce(&mut RenderImage) -> RenderUpdateImpact) -> [[u8; 4]; 2] {
+fn after(edit: impl FnOnce(&mut RenderImage) -> RenderUpdateImpact) -> Samples {
     let mut mounted = Mounted::new();
     assert_pixels(mounted.sample(), UNSET, "before the edit");
     mounted.edit(edit);
@@ -163,7 +166,7 @@ const GREEN: Color = Color::rgb(0, 255, 0);
 /// times the colour's), `Src` (the colour everywhere, the transparent half
 /// filled). Each differs from the untinted image on its opaque half.
 fn an_image_is_tinted_by_its_colour_and_blend_mode() {
-    let rows: [(&str, Option<BlendMode>, [[u8; 4]; 2]); 3] = [
+    let rows: [(&str, Option<BlendMode>, Samples); 3] = [
         ("the default mode", None, [[0, 255, 0, 255], BACKDROP]),
         (
             "Modulate",

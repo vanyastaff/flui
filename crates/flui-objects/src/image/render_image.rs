@@ -332,7 +332,8 @@ impl RenderBox for RenderImage {
         let size = ctx.size();
         // The engine filters each source texel before it multiplies by the
         // paint's colour, so the tint applies first and the opacity after it,
-        // as Flutter 3.50.1's `paintImage` orders its colour filter and alpha.
+        // as Flutter 3.50.1's Impeller draws an image with a colour filter
+        // (`Canvas::DrawImageRect` defers the opacity to the filter).
         let filter = self.color.map(|color| ColorFilter::Mode {
             color,
             blend_mode: self.color_blend_mode,
