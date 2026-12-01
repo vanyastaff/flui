@@ -42,7 +42,7 @@ use flui_sdk::{
     painting::styling::Color,
 };
 
-use crate::ambient_strings::ambient_strings;
+use crate::ambient_strings::localized;
 use crate::color_scheme::ColorScheme;
 use crate::ink_well::InkWell;
 use crate::material::Material;
@@ -544,7 +544,7 @@ impl StatelessView for Chip {
                 delete_icon_color,
                 self.enabled,
                 on_deleted,
-                ambient_strings(ctx, WidgetsLocalizations::delete_button_tooltip),
+                localized(ctx, WidgetsLocalizations::delete_button_tooltip),
             )
         });
 
@@ -835,7 +835,7 @@ impl StatelessView for FilterChip {
                 delete_icon_color,
                 enabled,
                 on_deleted,
-                ambient_strings(ctx, WidgetsLocalizations::delete_button_tooltip),
+                localized(ctx, WidgetsLocalizations::delete_button_tooltip),
             )
         });
 

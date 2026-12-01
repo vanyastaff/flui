@@ -269,29 +269,51 @@ pub fn heading_checkbox_tap_selects_all_from_the_indeterminate_state() {
 /// A table names its checkboxes in the ambient language, where Flutter 3.50.1's `DataTable`
 /// leaves them unnamed (`_buildCheckbox`): the heading's from
 /// `WidgetsLocalizations::select_all_button_label`, each data row's from `select_row_label`
-/// with its 1-based place below the heading.
+/// with its 1-based place below the heading. A row without `on_select_changed` shows a
+/// checkbox it does not let the user change, named and counted like the others. The English
+/// rows read the strings with no `Localizations` above the table and under the global
+/// delegate an application installs.
 pub fn the_checkboxes_are_named_in_the_ambient_language() {
+    use flui_sdk::platform::Locale;
     use flui_sdk::view::ViewExt;
+    use flui_sdk::widgets::{
+        BoxedLocalizationsDelegate, GlobalWidgetsLocalizationsDelegate, Localizations,
+    };
 
     let table = || {
         DataTable::new(
             vec![text_column("Name")],
             vec![
                 DataRow::new(vec![text_cell("Ada")]).on_select_changed(|_ctx, _next| {}),
-                DataRow::new(vec![text_cell("Grace")]).on_select_changed(|_ctx, _next| {}),
+                DataRow::new(vec![text_cell("Grace")]),
+                DataRow::new(vec![text_cell("Linus")]).on_select_changed(|_ctx, _next| {}),
             ],
         )
     };
+    let english = ["Select all", "Select row 1", "Select row 2", "Select row 3"];
     for (language, view, expected) in [
+        ("English without Localizations", table().boxed(), english),
         (
-            "English",
-            table().boxed(),
-            ["Select all", "Select row 1", "Select row 2"],
+            "English under the global delegate",
+            Localizations::new(
+                Locale::try_new("en", None::<&str>).expect("valid English locale"),
+                vec![BoxedLocalizationsDelegate::new(
+                    GlobalWidgetsLocalizationsDelegate,
+                )],
+                table(),
+            )
+            .boxed(),
+            english,
         ),
         (
             "German",
             common::in_german(table()),
-            ["Alle auswählen", "Zeile 1 auswählen", "Zeile 2 auswählen"],
+            [
+                "Alle auswählen",
+                "Zeile 1 auswählen",
+                "Zeile 2 auswählen",
+                "Zeile 3 auswählen",
+            ],
         ),
     ] {
         let mut t = mount(ThemeData::light(), view);

@@ -12,7 +12,7 @@ use flui_sdk::widgets::{
 
 /// `read` applied to the [`WidgetsLocalizations`] above `ctx`, registering the dependency,
 /// or to [`DefaultWidgetsLocalizations`] when none is above it.
-pub(crate) fn ambient_strings<T>(
+pub(crate) fn localized<T>(
     ctx: &dyn BuildContext,
     read: impl FnOnce(&dyn WidgetsLocalizations) -> T,
 ) -> T {

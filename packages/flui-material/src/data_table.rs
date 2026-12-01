@@ -29,7 +29,7 @@ use flui_sdk::widgets::{
     TableCell, TableRow, WidgetState, WidgetStateProperty, WidgetStates, WidgetsLocalizations,
 };
 
-use crate::ambient_strings::ambient_strings;
+use crate::ambient_strings::localized;
 use crate::checkbox::{CHECKBOX_EDGE_SIZE, Checkbox};
 use crate::color_scheme::ColorScheme;
 use crate::ink_well::InkWell;
@@ -991,7 +991,7 @@ impl StatelessView for DataTable {
                 style.checkbox_margin_start,
                 style.checkbox_margin_end,
                 direction,
-                ambient_strings(ctx, WidgetsLocalizations::select_all_button_label).to_owned(),
+                localized(ctx, WidgetsLocalizations::select_all_button_label).to_owned(),
             ));
         }
         for (index, column) in self.columns.iter().enumerate() {
@@ -1040,7 +1040,7 @@ impl StatelessView for DataTable {
                     style.checkbox_margin_start,
                     style.checkbox_margin_end,
                     direction,
-                    ambient_strings(ctx, |strings| strings.select_row_label(row_index + 1)),
+                    localized(ctx, |strings| strings.select_row_label(row_index + 1)),
                     overlay.clone(),
                 ));
             }

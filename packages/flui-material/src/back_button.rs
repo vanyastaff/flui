@@ -28,7 +28,7 @@
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{Icon, IconData, PageHandle, WidgetsLocalizations};
 
-use crate::ambient_strings::ambient_strings;
+use crate::ambient_strings::localized;
 use crate::button_style_button::PressCallback;
 use crate::icon_button::IconButton;
 
@@ -94,7 +94,7 @@ impl BackButton {
 
 impl StatelessView for BackButton {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
-        let label = ambient_strings(ctx, WidgetsLocalizations::back_button_label);
+        let label = localized(ctx, WidgetsLocalizations::back_button_label);
         let icon = Icon::new(back_arrow_icon_data()).semantic_label(label);
         let mut button = IconButton::new(icon);
 
