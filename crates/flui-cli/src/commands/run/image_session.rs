@@ -18,17 +18,19 @@
 //! an image: the run says so and goes on by process restart.
 
 use std::cell::OnceCell;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use flui_protocol::build::{BuildState, Diagnostics};
 use flui_protocol::reload::{ReloadReason, ReloadTier, Reloaded};
 
+use super::dev_dylib::image_compile::{Recorded, Replayed};
 use super::dev_dylib::{Builds, DevDylib, DevDylibError, EXPORT_BUDGET, Plan, gather_units};
 use super::process_restart::ProcessRestart;
 use super::staged::{StagedExecutable, Staging};
 use super::{
     AppChild, DesktopBuild, Outcomes, Reload, ReloadStrategy, Settled, announce_started,
-    canonical_or_given, env, kept_code, placed_reason, placement, read_by_build, reap_exited,
+    canonical_or_given, dep_info, env, kept_code, placed_reason, placement, reap_exited,
     reported_path, spawn_child, statics, stop_and_report, timed_build, with_asset_root,
     with_registration, write_build_manifest,
 };
@@ -102,8 +104,15 @@ pub(super) struct ImageSession {
     mapped: Vec<StagedExecutable>,
     /// How many images [`mapped`](Self::mapped) holds before an edit replaces the process.
     image_limit: usize,
-    /// The image the last build wrote, whose dependency information names what it read.
-    last_built: Option<PathBuf>,
+    /// The files the last image's build read, canonical, from its dependency information.
+    read: BTreeSet<PathBuf>,
+    /// The image's compile the last build through cargo recorded, run again by an edit of the
+    /// library's sources alone; none once the dylib is built again, until an image's build
+    /// through cargo records the next.
+    compile: Option<Recorded>,
+    /// This `flui`, which an image's build through cargo names its rustc wrapper to record the
+    /// compile; `None` when the program cannot name itself, and every image builds through cargo.
+    recorder: Option<PathBuf>,
     /// Where the toolchain keeps the target's own dynamic libraries, read once.
     toolchain_libraries: OnceCell<Option<PathBuf>>,
     /// The process restart the run goes on with once no image can serve it, and why.
@@ -172,7 +181,9 @@ impl ImageSession {
             staging: None,
             mapped: Vec::new(),
             image_limit: IMAGES_PER_PROCESS,
-            last_built: None,
+            read: BTreeSet::new(),
+            compile: None,
+            recorder: std::env::current_exe().ok(),
             toolchain_libraries: OnceCell::new(),
             fallback: None,
         }
@@ -188,6 +199,7 @@ impl ImageSession {
             features: &self.build.features,
             env: &self.floor_env,
             export_budget: self.export_budget,
+            recorder: self.recorder.as_deref(),
         }
     }
 
@@ -197,6 +209,7 @@ impl ImageSession {
     /// builds it again whatever it changed.
     fn build_dev(&mut self) -> Result<Option<Unserved>, Diagnostics> {
         self.dev = None;
+        self.compile = None;
         self.launcher = None;
         let mut built = Err(Diagnostics::new());
         timed_build(|| {
@@ -273,23 +286,69 @@ impl ImageSession {
             .expect("BUG: the staging directory is opened above"))
     }
 
-    /// Builds the image against the dylib and stages it.
-    fn build_image(&mut self) -> Result<Image, Diagnostics> {
+    /// Builds the image against the dylib and stages it. An edit of the library's sources alone
+    /// (`edited`) runs the image's recorded compile again without cargo; another build, or a
+    /// compile that cannot run, goes through cargo, which records the next.
+    fn build_image(&mut self, edited: bool) -> Result<Image, Diagnostics> {
         let (Some(dev), Some(staging)) = (&self.dev, &self.staging) else {
             let _ = ui::error("the development dylib was not built");
             return Err(Diagnostics::new());
         };
         let units = staging.directory().join(UNITS);
-        let mut built = Err(Diagnostics::new());
+        let record = staging.directory().join(COMPILE_RECORD);
+        let compile = self.compile.as_ref().filter(|_| edited);
+        // The image, its dependency information, the directory its relative names are in, and
+        // whether cargo built it.
+        let mut built: Result<(PathBuf, Option<PathBuf>, &Path, bool), Diagnostics> =
+            Err(Diagnostics::new());
         timed_build(|| {
-            built = self
-                .builds()
-                .image(&self.plan, dev, &units)
-                .map_err(refused);
+            let through_cargo = || {
+                self.builds()
+                    .image(&self.plan, dev, &units, &record)
+                    .map(|image| {
+                        let dep_info = image.with_extension("d");
+                        (
+                            image,
+                            Some(dep_info),
+                            self.project.workspace_root.as_path(),
+                            true,
+                        )
+                    })
+                    .map_err(refused)
+            };
+            built = match compile.map(|compile| (compile, compile.run(staging.directory()))) {
+                Some((compile, Replayed::Built { image, dep_info })) => {
+                    Ok((image, dep_info, compile.directory(), false))
+                }
+                Some((_, Replayed::Failed(errors))) => Err(errors),
+                // A compile Ctrl-C ended stops the build: the run is ending.
+                Some((_, Replayed::Unavailable(_)))
+                    if super::INTERRUPTED.load(std::sync::atomic::Ordering::SeqCst) =>
+                {
+                    Err(Diagnostics::new())
+                }
+                Some((_, Replayed::Unavailable(why))) => {
+                    ui::debug(format!("the image builds through cargo: {why}"));
+                    through_cargo()
+                }
+                None => through_cargo(),
+            };
             built.is_ok()
         });
+        let (built, read) = match built {
+            Ok((image, dep_info, base, cargo)) => {
+                ui::emit("run.image", &serde_json::json!({ "cargo": cargo }));
+                let read =
+                    dep_info.map_or_default(|dep_info| dep_info::read_by_build(&dep_info, base));
+                (Ok(image), read)
+            }
+            Err(errors) => (Err(errors), BTreeSet::new()),
+        };
+        if let Some(recorded) = Recorded::take(&record) {
+            self.compile = Some(recorded);
+        }
         let built = built?;
-        self.last_built = Some(built.clone());
+        self.read = read;
         match exports_entry(&built) {
             Ok(true) => {}
             Ok(false) => return Ok(Image::Unserved(Unserved::NoEntry)),
@@ -308,18 +367,18 @@ impl ImageSession {
             })
     }
 
-    /// [`build_image`](Self::build_image), after the dylib and the launcher when `dev`, shown over
-    /// the running app's windows.
-    fn build_shown(&mut self, dev: bool) -> Result<Image, Diagnostics> {
+    /// [`build_image`](Self::build_image) of an `edited` library, after the dylib and the launcher
+    /// when `dev`, shown over the running app's windows.
+    fn build_shown(&mut self, dev: bool, edited: bool) -> Result<Image, Diagnostics> {
         self.show(BuildState::Building);
         let built = if dev {
             match self.build_dev() {
-                Ok(None) => self.build_image(),
+                Ok(None) => self.build_image(false),
                 Ok(Some(unserved)) => Ok(Image::Unserved(unserved)),
                 Err(errors) => Err(errors),
             }
         } else {
-            self.build_image()
+            self.build_image(edited)
         };
         self.show(build_report::finished(&built));
         built
@@ -338,25 +397,71 @@ impl ImageSession {
         placement::Shapes::read(&self.project.library_root)
     }
 
-    /// The files of `paths` that change what a build places: one outside the library's sources
-    /// replaces the process, with the dylib built again, and another file of the sources that
-    /// the last image's build read (an `include_str!`) takes a restart. A Rust source is placed
-    /// by its shape, and a file no build read (an editor's scratch file) changes nothing.
+    /// The directory of the library's manifest.
+    fn package_dir(&self) -> PathBuf {
+        self.project
+            .library_manifest
+            .parent()
+            .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+    }
+
+    /// The files of `paths` that change what a build places. A file cargo reads for the package
+    /// (its manifest, the lock file or the build script beside it, a configuration under the
+    /// package's or the workspace's `.cargo`), wherever the library's root is, and a file outside
+    /// the package's directory and the library's sources, replace the process with the dylib built
+    /// again: the image's recorded compile holds what they said. Another file of the package's
+    /// directory, or of the library's sources, that the last image's build read (an
+    /// `include_str!`) takes a restart. A Rust source of the library is placed by its shape, and a
+    /// file no build read (an editor's scratch file, a README beside the manifest) changes nothing.
     fn changes(&self, paths: &[PathBuf]) -> Vec<placement::Changed> {
-        let read = self.last_built.as_deref().map_or_default(read_by_build);
+        let read = &self.read;
+        let package = canonical_or_given(&self.package_dir());
+        let configs = [
+            package.join(".cargo"),
+            canonical_or_given(&self.project.workspace_root).join(".cargo"),
+        ];
+        let read_by_cargo = |path: &Path| {
+            let beside_manifest = path.parent() == Some(package.as_path())
+                && path.file_name().is_some_and(|name| {
+                    name == "Cargo.toml" || name == "Cargo.lock" || name == "build.rs"
+                });
+            beside_manifest || configs.iter().any(|config| path.starts_with(config))
+        };
         paths
             .iter()
             .map(|path| canonical_or_given(path))
             .filter_map(|path| {
-                if !path.starts_with(&self.project.library_root) {
+                let sources = path.starts_with(&self.project.library_root);
+                let outside = !sources && path.parent() != Some(package.as_path());
+                if read_by_cargo(&path) || outside {
                     Some(placement::Changed::Dependency { path })
-                } else if path.extension().is_some_and(|ext| ext == "rs") || !read.contains(&path) {
+                } else if (sources && path.extension().is_some_and(|ext| ext == "rs"))
+                    || !read.contains(&path)
+                {
                     None
                 } else {
                     Some(placement::Changed::Read { path })
                 }
             })
             .collect()
+    }
+
+    /// Whether an edit of `paths` is one the image's recorded compile answers for: an edit, and
+    /// each file of it in the library's package. A crate whose manifest sits below the package's
+    /// (a workspace member under a library rooted at the package, `path = "lib.rs"`) is compiled
+    /// apart from the library, so its edit builds through cargo, which compiles it again.
+    fn replays(&self, paths: &[PathBuf]) -> bool {
+        let package = canonical_or_given(&self.package_dir());
+        !paths.is_empty()
+            && paths.iter().all(|path| {
+                let path = canonical_or_given(path);
+                path.starts_with(&package)
+                    && path
+                        .ancestors()
+                        .skip(1)
+                        .take_while(|dir| *dir != package)
+                        .all(|dir| !dir.join("Cargo.toml").is_file())
+            })
     }
 
     /// Warns of each static of the library that `sources` declare and the run has not warned
@@ -543,7 +648,8 @@ impl ImageSession {
         let dependency = !changes.is_empty()
             || requested == Some(placement::Tier::ProcessRestart)
             || self.dev.is_none();
-        let built = self.build_shown(dependency);
+        // A restart names no file, and builds through cargo, as does an edit of another crate.
+        let built = self.build_shown(dependency, self.replays(paths));
         // A process keeps the dylib it started with: an image built against a newer one runs only
         // in a new process, whichever edit's build it is.
         let requested = if self.dylib_unstarted {
@@ -623,22 +729,25 @@ impl ImageSession {
 }
 
 impl ReloadStrategy for ImageSession {
-    /// The library's sources, its manifest, the workspace's manifest and the lock file, on the
-    /// static build too: a change of the dependencies is what lifts a fallback (`retry_images`),
-    /// and the static build's binary is in the library's package.
+    /// The library's sources, its manifest and build script, the workspace's manifest, the lock
+    /// file and the `.cargo` configurations, on the static build too: a change of the dependencies
+    /// is what lifts a fallback (`retry_images`), and the static build's binary is in the
+    /// library's package.
     fn watch_paths(&self) -> Vec<(PathBuf, bool)> {
-        let manifest_dir = self
-            .project
-            .library_manifest
-            .parent()
-            .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+        // Beside the manifest, the files cargo reads for the package, and each `.cargo` that
+        // configures the build: an image's recorded compile holds what they said. A watch is of
+        // what exists at the start, so a build script the package gains takes `R`.
+        let package = self.package_dir();
         let mut paths = vec![
             (self.project.library_root.clone(), true),
-            (manifest_dir.join("Cargo.toml"), false),
+            (package.join("Cargo.toml"), false),
+            (package.join("build.rs"), false),
+            (package.join(".cargo"), true),
             (self.project.workspace_root.join("Cargo.lock"), false),
         ];
-        if self.project.workspace_root != manifest_dir {
+        if self.project.workspace_root != package {
             paths.push((self.project.workspace_root.join("Cargo.toml"), false));
+            paths.push((self.project.workspace_root.join(".cargo"), true));
         }
         paths
     }
@@ -738,18 +847,23 @@ fn refused(error: DevDylibError) -> Diagnostics {
 /// each image's build searches.
 const UNITS: &str = "units";
 
-/// The environment variable that, set to `1`, builds images on a host whose rebuild ADR-0096 §2
-/// has not timed against the static build yet. The nightly scenarios set it on Windows, which has
-/// run the shape and holds the export count, so its loader runs there before a user's does.
-pub(super) const UNMEASURED_IMAGES: &str = "FLUI_RUN_IMAGES";
+/// The file of the run's staging an image's build through cargo records its compile in.
+const COMPILE_RECORD: &str = "image-compile.json";
 
-/// Whether `flui run` builds images on this host (ADR-0096 §2): Linux and macOS meet the
-/// preconditions; Windows does under [`UNMEASURED_IMAGES`], whose value is `opt_in`; any other
-/// host maps no image.
-pub(super) fn builds_images(opt_in: Option<&std::ffi::OsStr>) -> bool {
-    const MEASURED: bool = cfg!(any(target_os = "linux", target_os = "macos"));
-    const UNMEASURED: bool = cfg!(windows);
-    MEASURED || (UNMEASURED && opt_in.is_some_and(|value| value == "1"))
+/// The environment variable that, set to `0`, runs the static build in place of images, with a
+/// process restart on every edit: the run an image reload is timed against (ADR-0096 §2), and a
+/// way to go on when an image does not serve.
+pub(super) const IMAGES_VARIABLE: &str = "FLUI_RUN_IMAGES";
+
+/// Whether `flui run` builds images on this host, where [`IMAGES_VARIABLE`] has `value`: on the
+/// desktops, which meet ADR-0096 §2, unless the value is `0`; any other host maps no image.
+pub(super) fn builds_images(value: Option<&std::ffi::OsStr>) -> bool {
+    const DESKTOP: bool = cfg!(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "windows"
+    ));
+    DESKTOP && value.is_none_or(|value| value != "0")
 }
 
 /// The project and plan of an image session for `selected`, the binary the run builds for

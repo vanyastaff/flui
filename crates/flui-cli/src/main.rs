@@ -705,6 +705,11 @@ fn main() {
     // this process's stdout/stderr open behind the caller's back.
     proc::keep_own_stdio_private();
 
+    // An image build names this program cargo's rustc wrapper (ADR-0394 §1).
+    if let Some(record) = std::env::var_os(commands::run::image_compile::RECORD_VARIABLE) {
+        commands::run::image_compile::wrap(std::path::Path::new(&record));
+    }
+
     let cli = Cli::parse();
 
     let verbosity = if cli.verbose {
