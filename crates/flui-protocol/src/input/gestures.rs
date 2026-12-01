@@ -279,15 +279,10 @@ pub fn tap(at: LogicalPoint, button: PointerButton, defaults: &Defaults) -> Acti
 }
 
 /// The semantics action that performs a tap of `button` on the semantic path: a primary tap
-/// invokes its target and a secondary one opens its context menu, as a right click does on
-/// every desktop platform; no other button has one.
+/// invokes its target, and no other tap has one.
 #[must_use]
 pub fn tap_action(button: PointerButton) -> Option<ActionName> {
-    match button {
-        PointerButton::Primary => Some(ActionName::Invoke),
-        PointerButton::Secondary => Some(ActionName::ShowContextMenu),
-        PointerButton::Middle | PointerButton::Back | PointerButton::Forward => None,
-    }
+    (button == PointerButton::Primary).then_some(ActionName::Invoke)
 }
 
 /// `element.double_tap`: two taps of `button` at `at`, 60 ms apart, with the window's primary

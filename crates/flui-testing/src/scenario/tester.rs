@@ -428,10 +428,12 @@ impl<C: Connection> Tester<C> {
         self.act::<ElementTap>(&step, find.locator(), params)
     }
 
-    /// Tap the one element `find` names with the secondary button, the right click that opens
-    /// its context menu, once the agent finds it actionable as [`Self::tap`] does. On the
-    /// semantic path ([`InputPath::Semantic`](flui_protocol::input::InputPath)) it is the
-    /// element's `show_context_menu` action, which assistive technology sends for the same menu.
+    /// Tap the one element `find` names with the secondary button, a right click, once the agent
+    /// finds it actionable as [`Self::tap`] does. The click reaches the element's secondary-tap
+    /// recognizers as pointer input. It has no semantic form: assistive technology's request for
+    /// a context menu is `show_context_menu`, which a widget binds where it chooses (a
+    /// `GestureDetector` binds it to its long press), so a policy that requires
+    /// [`InputPath::Semantic`](flui_protocol::input::InputPath) refuses the step.
     ///
     /// The counterpart in Flutter 3.50.1's `flutter_test` is `tap(finder, buttons:
     /// kSecondaryButton)`.
@@ -450,8 +452,8 @@ impl<C: Connection> Tester<C> {
     ///
     /// # Errors
     ///
-    /// As [`Self::try_tap`]; on a semantic path the policy requires,
-    /// [`TestError::Agent`] for an element that offers no `show_context_menu`.
+    /// As [`Self::try_tap`], and [`TestError::Agent`] with `not_supported` when the policy
+    /// requires the semantic path.
     #[track_caller]
     pub fn try_secondary_tap(&mut self, find: &Find<One>) -> Result<(), TestError> {
         let step = self.step("secondary_tap", Location::caller());

@@ -83,73 +83,76 @@ fn a_tap_and_a_long_press_reach_the_element_they_name() {
     t.finish();
 }
 
-/// A secondary tap is the right click: by default its input reaches the element's secondary-tap
-/// recognizer, and on the semantic path it is the `show_context_menu` action assistive
-/// technology sends for the same menu. A primary tap reaches neither.
+/// A secondary tap is a right click: it reaches the element's secondary-tap recognizer and not
+/// its tap recognizer, and a primary tap reaches the tap recognizer alone.
 ///
-/// Red-check: `gestures::tap_action` with no action for the secondary button refuses the
-/// semantic secondary tap; `secondary_tap` sending the primary button counts a tap instead.
+/// Red-check: `secondary_tap` sending the primary button counts a tap and no click.
 #[test]
-fn a_secondary_tap_opens_the_context_menu_on_either_path() {
-    use flui_protocol::input::{GestureOptions, InputPath, InputPolicy};
-
-    let (clicks, menus, taps) = (
-        Rc::new(Cell::new(0)),
-        Rc::new(Cell::new(0)),
-        Rc::new(Cell::new(0)),
-    );
-    let (clicked, shown, tapped) = (Rc::clone(&clicks), Rc::clone(&menus), Rc::clone(&taps));
+fn a_secondary_tap_is_a_right_click_and_a_tap_is_not() {
+    let (clicks, taps) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+    let (clicked, tapped) = (Rc::clone(&clicks), Rc::clone(&taps));
     let mut t = Tester::mount(
-        Semantics::new()
-            .container(true)
-            .label("Note")
-            .on_show_context_menu(move |_| shown.set(shown.get() + 1))
-            .child(
-                GestureDetector::new()
-                    .behavior(HitTestBehavior::Opaque)
-                    .on_tap(move |_| tapped.set(tapped.get() + 1))
-                    .on_secondary_tap(move |_| clicked.set(clicked.get() + 1))
-                    .child(SizedBox::new(80.0, 40.0)),
-            ),
-    );
-    t.secondary_tap(&find::text("Note"));
-    assert_eq!(
-        (clicks.get(), menus.get(), taps.get()),
-        (1, 0, 0),
-        "a right click"
-    );
-    let mut semantic = GestureOptions::default();
-    semantic.via = Some(InputPolicy::require(InputPath::Semantic));
-    t.with(semantic).secondary_tap(&find::text("Note"));
-    assert_eq!(
-        (clicks.get(), menus.get(), taps.get()),
-        (1, 1, 0),
-        "assistive technology's request for the context menu"
-    );
-    t.finish();
-}
-
-/// A secondary tap that must take the semantic path, on an element with no context menu, fails
-/// its step by name: the agent refuses the `show_context_menu` the element does not offer.
-///
-/// Red-check: `secondary_tap` dropping the error of `try_secondary_tap` returns quietly, and a
-/// step named otherwise names another verb.
-#[test]
-#[should_panic(expected = "`secondary_tap`")]
-fn a_secondary_tap_on_the_semantic_path_needs_a_context_menu() {
-    use flui_protocol::input::{GestureOptions, InputPath, InputPolicy};
-
-    let mut t = Tester::mount(
-        Semantics::new().container(true).label("Plain").child(
+        Semantics::new().container(true).label("Note").child(
             GestureDetector::new()
                 .behavior(HitTestBehavior::Opaque)
-                .on_tap(|_| {})
+                .on_tap(move |_| tapped.set(tapped.get() + 1))
+                .on_secondary_tap(move |_| clicked.set(clicked.get() + 1))
                 .child(SizedBox::new(80.0, 40.0)),
         ),
     );
-    let mut semantic = GestureOptions::default();
-    semantic.via = Some(InputPolicy::require(InputPath::Semantic));
-    t.with(semantic).secondary_tap(&find::text("Plain"));
+    t.secondary_tap(&find::text("Note"));
+    assert_eq!((clicks.get(), taps.get()), (1, 0), "a right click");
+    t.tap(&find::text("Note"));
+    assert_eq!((clicks.get(), taps.get()), (1, 1), "a primary tap");
+    t.finish();
+}
+
+/// A secondary tap has no semantic form: a policy that requires the semantic path refuses the
+/// step as `not_supported`, by its verb, and no click reaches the element; the panicking form
+/// raises that refusal.
+///
+/// Red-check: `secondary_tap` dropping the error of `try_secondary_tap` returns quietly; a step
+/// named otherwise names another verb; `gestures::tap_action` giving the secondary button an
+/// action answers `action_unsupported` instead.
+#[test]
+fn a_secondary_tap_has_no_semantic_form() {
+    use flui_protocol::error::ErrorCode;
+    use flui_protocol::input::{GestureOptions, InputPath, InputPolicy};
+
+    let clicks = Rc::new(Cell::new(0));
+    let clicked = Rc::clone(&clicks);
+    let mut t = Tester::mount(
+        Semantics::new().container(true).label("Note").child(
+            GestureDetector::new()
+                .behavior(HitTestBehavior::Opaque)
+                .on_tap(|_| {})
+                .on_secondary_tap(move |_| clicked.set(clicked.get() + 1))
+                .child(SizedBox::new(80.0, 40.0)),
+        ),
+    );
+    let semantic = || {
+        let mut options = GestureOptions::default();
+        options.via = Some(InputPolicy::require(InputPath::Semantic));
+        options
+    };
+    let refused = t.with(semantic()).try_secondary_tap(&find::text("Note"));
+    let Err(TestError::Agent {
+        error, diagnosis, ..
+    }) = &refused
+    else {
+        panic!("a required semantic path refuses a secondary tap: {refused:?}");
+    };
+    assert_eq!(error.code, ErrorCode::NotSupported, "{error:?}");
+    assert_eq!(diagnosis.verb, "secondary_tap");
+    assert_eq!(clicks.get(), 0, "nothing reached the element");
+
+    let payload = catch_unwind(AssertUnwindSafe(|| {
+        t.with(semantic()).secondary_tap(&find::text("Note"));
+    }))
+    .expect_err("the panicking form raises the refusal");
+    let message = payload_text(&*payload).unwrap_or_default().to_owned();
+    assert!(message.contains("`secondary_tap`"), "{message}");
+    assert_eq!(clicks.get(), 0);
 }
 
 /// A drag presses on the element its first find names and drops on the second's: from "Item 4"
