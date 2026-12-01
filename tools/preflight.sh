@@ -58,14 +58,25 @@ if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
   echo "preflight: the working tree has uncommitted edits; the preflight reads HEAD without them" >&2
 fi
 
+# Every diff the script parses, whatever the user's diff configuration: paths unquoted and with
+# their a/ and b/ prefixes, no colour, no external diff.
+gd() { git -c core.quotePath=false diff --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ "$@"; }
 # `git grep` at a commit prints `<commit>:<path>:<line>:<text>`; keep `path:line` and a short text.
 at_head() { sed -e "s/^$head://" -e "s/\`//g" -e 's/^\([^:]*:[0-9]*\):[[:space:]]*\(.\{0,120\}\).*/`\1` \2/'; }
+# A list cut at 20 lines; sed reads its whole input, so a long list cannot stop the script on SIGPIPE.
+listed() {
+  printf '%s\n' "$1" | sed -n '1,20s/^/  - /p'
+  local n
+  n=$(printf '%s\n' "$1" | wc -l)
+  if [ "$n" -gt 20 ]; then echo "  - and $((n - 20)) more"; fi
+}
 
-item='(pub(\([^)]*\))?[[:space:]]+)?((async|const|unsafe|extern "[^"]*")[[:space:]]+)*(fn|struct|enum|union|trait|type|const|static|mod|macro_rules!)[[:space:]]+[A-Za-z_][A-Za-z0-9_]*'
+keyword='(fn|struct|enum|union|trait|type|const|static|mod|macro_rules!)'
+item="^[[:space:]]*(#\\[[^]]*\\][[:space:]]*)*(pub(\\([^)]*\\))?[[:space:]]+)?((async|const|unsafe|extern \"[^\"]*\")[[:space:]]+)*$keyword[[:space:]]+(r#)?[A-Za-z_][A-Za-z0-9_]*"
 items_on() { # the names of the items the diff's lines starting with $1 declare
-  git diff -U0 --no-color "$base" "$head" -- '*.rs' \
+  gd -U0 "$base" "$head" -- '*.rs' \
     | grep -vE '^(\+\+\+|---) ' | grep -E "^\\$1" | cut -c2- \
-    | grep -oE "^[[:space:]]*$item" | awk '{ print $NF }' | sort -u || true
+    | grep -oE "$item" | awk '{ sub(/^r#/, "", $NF); print $NF }' | grep -vx '_' | sort -u || true
 }
 features_at() { # the features a manifest declares at a commit
   git show "$1:$2" 2>/dev/null | sed -n '/^\[features\]/,/^\[/p' | grep -oE '^[A-Za-z0-9_-]+' | sort -u || true
@@ -79,116 +90,148 @@ items_on + > "$tmp/plus"
 : > "$tmp/gone"
 for name in $(comm -23 "$tmp/minus" "$tmp/plus"); do
   # A name still declared somewhere else at the head moved or belongs to another item.
-  git grep -qwE "(fn|struct|enum|union|trait|type|const|static|mod|macro_rules!)[[:space:]]+$name" "$head" -- '*.rs' \
-    || echo "$name item" >> "$tmp/gone"
+  git grep -qwE "$keyword[[:space:]]+(r#)?$name" "$head" -- '*.rs' || echo "$name item" >> "$tmp/gone"
 done
+# A moved crate's manifest reads as a deletion and an addition, so its old name and features count.
 while IFS= read -r manifest; do
   for name in $(comm -23 <(features_at "$base" "$manifest") <(features_at "$head" "$manifest")); do
     echo "$name feature of \`$manifest\`" >> "$tmp/gone"
   done
   if ! git cat-file -e "$head:$manifest" 2>/dev/null; then
     package=$(git show "$base:$manifest" | sed -n '/^\[package\]/,/^\[/p' | sed -n 's/^name[[:space:]]*=[[:space:]]*"\(.*\)"/\1/p')
-    [ -n "$package" ] && echo "$package crate" >> "$tmp/gone"
+    if [ -n "$package" ] && ! git grep -qE "^name[[:space:]]*=[[:space:]]*\"$package\"" "$head" -- '*Cargo.toml'; then
+      echo "$package crate" >> "$tmp/gone"
+    fi
   fi
-done < <(git diff --name-only "$base" "$head" -- '*Cargo.toml')
+done < <(gd --name-only --no-renames "$base" "$head" -- '*Cargo.toml')
 
-# The report goes to the terminal and to a file beside the checkout, which review-before-merge
-# takes as its `preflight`.
-report="$root/../preflight-${head:0:12}.md"
-exec > >(tee "$report")
-echo "preflight: the report is also in $(cd "$root/.." && pwd)/preflight-${head:0:12}.md" >&2
+report_body() {
+  set -euo pipefail
+  echo "\`tools/preflight.sh\` at \`${head:0:12}\`, against $base_says."
+  echo
+  echo "### Removed or renamed, still named"
+  echo
+  local found=0 name kind hits status old path at b a
+  while read -r name kind; do
+    hits=$( { git grep -nw -e "$name" "$head" -- '*.md' ':(exclude)CHANGELOG.md' || true
+              git grep -nwE -e "//.*\\b$name\\b" "$head" -- '*.rs' || true; } | at_head)
+    [ -z "$hits" ] && continue
+    found=1
+    echo "- \`$name\` ($kind):"
+    listed "$hits"
+  done < "$tmp/gone"
+  while IFS=$'\t' read -r status old _; do
+    hits=$( { git grep -nF -e "$old" "$head" -- ':(exclude)CHANGELOG.md' || true; } | at_head)
+    [ -z "$hits" ] && continue
+    found=1
+    echo "- \`$old\` (file, ${status:0:1}):"
+    listed "$hits"
+  done < <(gd --name-status -M --diff-filter=DR "$base" "$head")
+  if [ "$found" = 0 ]; then echo "None found. A changed rule is not found by its name: search for its old wording."; fi
+  echo
 
-echo "\`tools/preflight.sh\` at \`${head:0:12}\`, against $base_says."
-echo
-echo "### Removed or renamed, still named"
-echo
-found=0
-while read -r name kind; do
-  hits=$( { git grep -nw -e "$name" "$head" -- '*.md' ':(exclude)CHANGELOG.md' || true
-            git grep -nwE -e "//.*\\b$name\\b" "$head" -- '*.rs' || true; } | at_head)
-  [ -z "$hits" ] && continue
-  found=1
-  echo "- \`$name\` ($kind):"
-  printf '%s\n' "$hits" | sed -n '1,20s/^/  - /p'
-  [ "$(echo "$hits" | wc -l)" -gt 20 ] && echo "  - and $(( $(echo "$hits" | wc -l) - 20 )) more"
-done < "$tmp/gone"
-while IFS=$'\t' read -r status old _new; do
-  hits=$(git grep -nF -e "$old" "$head" -- ':(exclude)CHANGELOG.md' | at_head || true)
-  [ -z "$hits" ] && continue
-  found=1
-  echo "- \`$old\` (file, ${status:0:1}):"
-  printf '%s\n' "$hits" | sed -n '1,20s/^/  - /p'
-  [ "$(echo "$hits" | wc -l)" -gt 20 ] && echo "  - and $(( $(echo "$hits" | wc -l) - 20 )) more"
-done < <(git diff --name-status -M --diff-filter=DR "$base" "$head")
-[ "$found" = 0 ] && echo "None found. A changed rule is not found by its name: search for its old wording."
-echo
+  echo "### Expectations"
+  echo
+  found=0
+  # An expectation added for new behaviour needs no reason, so additions are left out.
+  local expectation=$'^[MDT][0-9]*\t(.*\\.snap|.*\\.stderr|crates/flui-protocol/tests/schema/.*|(.*/)?perf/baseline/.*|perf/size\\.toml|deny\\.toml|typos\\.toml|\\.github/zizmor\\.yml)$'
+  while IFS=$'\t' read -r status path; do
+    found=1
+    echo "- $status \`$path\`: why the old expectation was wrong:"
+  done < <(gd --name-status --no-renames "$base" "$head" | grep -E "$expectation" || true)
+  gd -U0 "$base" "$head" -- '*.rs' | awk '
+    /^\+\+\+ / { file = substr($0, 7); sub(/\t$/, "", file); next }
+    /^@@/ { match($0, /\+[0-9]+/); line = substr($0, RSTART + 1, RLENGTH - 1) + 0; next }
+    /^\+/ { if ($0 ~ /#\[ignore/) print file ":" line; line++ }
+  ' > "$tmp/ignored"
+  while IFS= read -r at; do
+    found=1
+    echo "- a new \`#[ignore]\` at \`$at\`: why the test may stop running:"
+  done < "$tmp/ignored"
+  # Each file is compared with what it was before, under its old name when git sees a rename.
+  local before=0 after=0 fewer=0
+  while IFS=$'\t' read -r status old path; do
+    [ -n "$path" ] || path=$old
+    b=$(tests_in "$base" "$old"); a=$(tests_in "$head" "$path")
+    before=$((before + b)); after=$((after + a))
+    if [ "$a" -lt "$b" ]; then
+      found=1; fewer=$((fewer + 1))
+      echo "- \`$path\` has $a tests, $b before: where each removed one went, or why it is gone:"
+    fi
+  done < <(gd --name-status -M "$base" "$head" -- '*.rs')
+  # Tests moved between files leave the sum alone; the sum says how many left the change's files.
+  if [ "$fewer" -gt 1 ]; then echo "- all changed files together: $after tests, $before before."; fi
+  if [ "$found" = 0 ]; then echo "None."; fi
+  echo
 
-echo "### Expectations"
-echo
-found=0
-expectation='(\.snap|^crates/flui-protocol/tests/schema/.*|\.stderr|(^|/)perf/baseline/.*|^perf/size\.toml|^deny\.toml|^typos\.toml|^\.github/zizmor\.yml)$'
-while IFS=$'\t' read -r status path; do
-  found=1
-  echo "- $status \`$path\`: why the old expectation was wrong:"
-done < <(git diff --name-status --no-renames "$base" "$head" | awk -F'\t' -v re="$expectation" '$1 != "A" && $2 ~ re')
-git diff -U0 --no-color "$base" "$head" -- '*.rs' | awk '
-  /^\+\+\+ / { file = substr($0, 7); next }
-  /^@@/ { match($0, /\+[0-9]+/); line = substr($0, RSTART + 1, RLENGTH - 1) + 0; next }
-  /^\+/ { if ($0 ~ /#\[ignore/) print file ":" line; line++ }
-' > "$tmp/ignored"
-while read -r at; do
-  found=1
-  echo "- a new \`#[ignore]\` at \`$at\`: why the test may stop running:"
-done < "$tmp/ignored"
+  echo "### Mutants"
+  echo
+  mutants
+}
 tests_in() { git show "$1:$2" 2>/dev/null | grep -cE '^[[:space:]]*#\[([a-z_]+::)?(test|rstest|test_case|wasm_bindgen_test)\b' || true; }
-before=0; after=0; fewer=0
-while IFS= read -r path; do
-  b=$(tests_in "$base" "$path"); a=$(tests_in "$head" "$path")
-  before=$((before + b)); after=$((after + a))
-  if [ "$a" -lt "$b" ]; then
-    found=1; fewer=$((fewer + 1))
-    echo "- \`$path\` has $a tests, $b before: where each removed one went, or why it is gone:"
-  fi
-done < <(git diff --name-only --no-renames "$base" "$head" -- '*.rs')
-# Tests moved between files leave the sum alone; the sum says how many left the change's files.
-[ "$fewer" -gt 1 ] && echo "- all changed files together: $after tests, $before before."
-[ "$found" = 0 ] && echo "None."
-echo
 
-echo "### Mutants"
-echo
-mutation_paths=':(glob)**/src/**/*.rs'
-if [ "$no_mutants" = 1 ]; then
-  echo "Not run (\`--no-mutants\`)."
-elif git diff --quiet "$merge_base" "$head" -- "$mutation_paths"; then
-  echo "None to run: the change touches no Rust source under a \`src/\`."
-else
-  tree="$root/../mutants-${head:0:12}"
-  if [ -e "$tree" ]; then git worktree remove --force "$tree"; fi
+mutants() {
+  local mutation_paths=':(glob)**/src/**/*.rs' tree log status=0 report_json
+  if [ "$no_mutants" = 1 ]; then
+    echo "Not run (\`--no-mutants\`)."
+    return
+  fi
+  if git diff --quiet "$merge_base" "$head" -- "$mutation_paths"; then
+    echo "None to run: the change touches no Rust source under a \`src/\`."
+    return
+  fi
+  tree="$(cd "$root/.." && pwd)/mutants-${head:0:12}"
+  git worktree prune
+  if [ -e "$tree" ]; then
+    # Only an earlier run's worktree of this repository at this head is replaced.
+    if [ "$(git -C "$tree" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" = "$(git rev-parse --path-format=absolute --git-common-dir)" ] \
+      && [ "$(git -C "$tree" rev-parse HEAD 2>/dev/null)" = "$head" ]; then
+      git worktree remove --force "$tree"
+    else
+      echo "Not run: \`$tree\` exists and is not this repository's earlier run at this head."
+      return 1
+    fi
+  fi
   git worktree add -q --detach "$tree" "$head"
+  # The same command, byte for byte, as the diff review-before-merge compares it with.
   git -C "$tree" diff "$merge_base" "$head" -- "$mutation_paths" > "$tree/change.diff"
   log="$tree.log"
-  status=0
   (cd "$tree" && cargo heli --output full exec -- \
       cargo gamma run --workspace --in-diff change.diff "${test_packages[@]:-${default_test_packages[@]}}") > "$log" 2>&1 || status=$?
-  tree=$(cd "$tree" && pwd)
-  echo "The whole change's \`src/\` lines, in \`$tree\` (review-before-merge's \`mutants\`); the log is \`$tree.log\`."
+  echo "The whole change's \`src/\` lines, in \`$tree\` (review-before-merge's \`mutants\`); the log is \`$log\`."
   echo
-  if [ "$status" != 0 ]; then
+  report_json="$tree/target/cargo-gamma/gamma-report.json"
+  if [ "$status" != 0 ] || [ ! "$report_json" -nt "$tree/change.diff" ]; then
     echo "The run failed with exit $status; its last lines:"
     echo
     echo '```'
     tail -n 15 "$log"
     echo '```'
-  else
-    echo '```'
-    grep -E '^[[:space:]]+(SURVIVED|UNCOVERED|TIMEOUT|OUTOFMEM) |^Summary' "$log" || echo "No summary in the log."
-    echo '```'
-    echo
-    echo "Each SURVIVED or UNCOVERED line is a missing test or an equivalent mutant; the author says which."
+    return 1
   fi
-fi
+  # Read from the report with the selections review-before-merge uses.
+  jq -r '
+    def kind: if .status == "Survived" and ((.statusReason // "") | test("^(timed out|out of memory): ")) then "TIMED OUT"
+      elif .status == "Survived" then "SURVIVED" elif .status == "NoCoverage" then "UNCOVERED" else empty end;
+    [.files | to_entries[] | .key as $f | .value.mutants[] | {k: kind, f: $f, l: .location.start.line, d: .description, m: .mutatorName}] as $all
+    | ($all | map("- \(.k) `\(.f):\(.l)` \(.d | gsub("`"; "")) [\(.m)]") | .[]),
+      "",
+      "\([.files[].mutants[]] | length) mutants: \([.files[].mutants[] | select(.status == "Killed")] | length) killed, \($all | map(select(.k == "SURVIVED")) | length) survived, \($all | map(select(.k == "UNCOVERED")) | length) reached by no test, \($all | map(select(.k == "TIMED OUT")) | length) timed out or out of memory."
+  ' "$report_json"
+  echo
+  echo "Each SURVIVED or UNCOVERED line is a missing test, an equivalent mutant or a line built only for another target; the author says which."
+}
 
-# Let tee write the last line before the script returns.
-exec >&-
-wait
+# The report goes to the terminal and to a file beside the checkout, which review-before-merge
+# takes as its `preflight`. A run that stops early says so in the file, so it is never read as whole.
+name="preflight-${head:0:12}${since:+-since-${base:0:12}}.md"
+report="$(cd "$root/.." && pwd)/$name"
+echo "preflight: the report is also in $report" >&2
+set +e
+report_body | tee "$report"
+status=${PIPESTATUS[0]}
+set -e
+if [ "$status" != 0 ]; then
+  printf '\n**The preflight stopped before its end (exit %s): this report is incomplete.**\n' "$status" | tee -a "$report"
+  exit "$status"
+fi

@@ -630,7 +630,7 @@ Your lens: ${lens.focus}${lens.key === 'records' && mode === 'change' && preflig
 }
 // The preflight is the author's run of a script, read as evidence and checked like any other: it
 // names the head it read, and a name search finds only what is named.
-const preflightNote = `The author's preflight (tools/preflight.sh) is the file '${preflightFile}': read it with \`cat\`. Its first sentence names the head it read by a prefix of the sha; when that is not a prefix of ${scope.head}, write so in "tried" and do not use the file. Each name its "Removed or renamed, still named" section lists is a candidate finding: confirm it at the reviewed head or set it aside. Each edit its "Expectations" section lists is judged on the code, as above. Then look for what a search by name cannot find: a rule changed in prose, a count, a field or variant, a citation.`
+const preflightNote = `The author's preflight (tools/preflight.sh) is the file '${preflightFile}': read it with \`cat\`. Its first sentence names the head it read by a prefix of the sha; when that is not a prefix of ${scope.head}, write so in "tried" and do not use the file; a report that says it stopped before its end lists only part of the change. Each name its "Removed or renamed, still named" section lists is a candidate finding: confirm it at the reviewed head or set it aside. Each edit its "Expectations" section lists is judged on the code, as above. Then look for what a search by name cannot find: a rule changed in prose, a count, a field or variant, a citation.`
 
 phase('Read')
 // The mutation run is read beside the readers. It ran in a worktree of its own, detached at the

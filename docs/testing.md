@@ -641,8 +641,9 @@ These runs are not a CI gate.
 Before the review of a change, and again before the review of each fix, `tools/preflight.sh`
 answers the three questions of AGENTS.md "Before each push" a command answers better than the
 change's author (items 10, 13 and 14). It reads the commit, never the working tree, prints Markdown
-for the pull request's `## Preflight` section, writes the same report to
-`../preflight-<head>.md` beside the checkout, and decides nothing:
+for the pull request's `## Preflight` section, writes the same report to `../preflight-<head>.md`
+beside the checkout (`../preflight-<head>-since-<commit>.md` for a fix), and decides nothing. A run
+that stops early ends the file with a line saying the report is incomplete.
 
 ```bash
 tools/preflight.sh                                  # against the merge base with origin/main

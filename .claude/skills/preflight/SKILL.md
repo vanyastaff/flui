@@ -31,6 +31,6 @@ rule is AGENTS.md "Before each push". This skill is the order of the steps.
    and the worktree belong to the head the review reads.
 5. **Paste the report** under `## Preflight` in the pull request body, the answers under its lines.
 6. **Hand it to the review.** `review-before-merge` takes the worktree the report names as
-   `mutants` and the report file (`../preflight-<head>.md`) as `preflight`. For the read of a fix
+   `mutants` and the report file the script names as `preflight`. For the read of a fix
    it also takes `since` and the `lenses` the earlier read returned in `lenses_with_findings`.
 7. **Clean up after the merge:** `git worktree remove ../mutants-<head>` and the report files.

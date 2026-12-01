@@ -451,6 +451,8 @@ for (const mode of ['Design', 'adr', 7]) {
   {
     const { result, calls } = await run({ since: SHA('c'), lenses: ['tests', 'records', 'nope'], unread: ['seams'] }, quiet)
     assert.deepEqual(readers(calls), ['read:records', 'read:seams', 'read:tests'])
+    // A lens left out on purpose is not reported as one that failed.
+    assert.doesNotMatch(result.markdown, /Not read through the/)
     assert.match(result.markdown, /"lenses" names "nope", not a lens/)
     assert.match(result.markdown, /Not read again, being neither in "lenses" nor "unread": obligations, unwinding, boundaries, rules\./)
   }
@@ -473,6 +475,12 @@ for (const mode of ['Design', 'adr', 7]) {
       assert.equal(readers(calls).length, 7, JSON.stringify(args))
       assert.match(result.markdown, /"lenses" narrows only the read of a fix; without a since that places, every lens read\./)
     }
+  }
+  for (const lenses of [null, '']) {
+    // An empty or null "lenses" is no list: every lens reads the fix.
+    const { result, calls } = await run({ since: SHA('c'), lenses }, quiet)
+    assert.equal(readers(calls).length, 7, JSON.stringify(lenses))
+    assert.doesNotMatch(result.markdown, /"lenses" narrows/)
   }
   {
     const { result, calls } = await run({ since: SHA('c'), lenses: [] }, quiet)
@@ -506,6 +514,15 @@ for (const mode of ['Design', 'adr', 7]) {
     return { confirmed: [], rejected: [], not_kept: [] }
   })
   assert.doesNotMatch(prompts['read:records'], /preflight/)
+}
+{
+  // A design read has no preflight to miss.
+  const { result } = await run({ mode: 'design' }, (p, o) => {
+    if (o.label === 'scope') return scope({ files: ['docs/adr/ADR-0400-x.md'] })
+    if (o.label.startsWith('read:')) return { findings: [], tried: ['t'] }
+    return { confirmed: [], rejected: [], not_kept: [] }
+  })
+  assert.doesNotMatch(result.markdown, /No preflight was supplied/)
 }
 {
   const { result } = await run({}, (p, o) => {
@@ -570,6 +587,8 @@ for (const preflight of ["/w/it's.md", '/w/a\nb.md', 7]) {
   })
   assert.equal(result.judge, null)
   assert.deepEqual(result.lenses_with_findings, ['tests', 'seams'])
+  assert.deepEqual(result.lens_counts.find((r) => r.lens === 'seams'), { lens: 'seams', reported: 1, confirmed: null })
+  assert.match(result.markdown, /Findings by lens \(reported\): records 0, tests 0, .*seams 1, rules 0, mutants 1\. Output tokens: not counted/)
 }
 {
   const { result } = await run({}, (p, o) => {
