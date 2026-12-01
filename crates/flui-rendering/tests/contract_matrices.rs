@@ -141,6 +141,8 @@ fn layout_protocol_matrix() {
         ("intrinsics_cache::a_reassemble_with_semantics_on_reaches_every_node_when_its_wake_panics", crate::intrinsics_cache::a_reassemble_with_semantics_on_reaches_every_node_when_its_wake_panics),
         ("render_viewport::viewport_lays_out_forward_slivers_and_applies_content_dimensions", crate::render_viewport::viewport_lays_out_forward_slivers_and_applies_content_dimensions),
         ("render_viewport::viewport_positions_first_sliver_for_axis_and_growth_matrix", crate::render_viewport::viewport_positions_first_sliver_for_axis_and_growth_matrix),
+        ("render_viewport::a_position_seeded_past_content_that_fits_is_clamped_by_its_first_layout", crate::render_viewport::a_position_seeded_past_content_that_fits_is_clamped_by_its_first_layout),
+        ("render_viewport::a_position_applies_its_first_extents_although_they_equal_its_initial_ones", crate::render_viewport::a_position_applies_its_first_extents_although_they_equal_its_initial_ones),
         ("render_viewport::a_sliver_reports_its_painted_area_as_an_input_region", crate::render_viewport::a_sliver_reports_its_painted_area_as_an_input_region),
         ("sliver_direction_matrix::sliver_direction_matrix_eight_by_three", crate::sliver_direction_matrix::sliver_direction_matrix_eight_by_three),
         ("sliver_fill_remaining::sliver_fill_remaining_with_scrollable_sizes_child_to_remaining_paint_extent", crate::sliver_fill_remaining::sliver_fill_remaining_with_scrollable_sizes_child_to_remaining_paint_extent),
