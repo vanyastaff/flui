@@ -14,6 +14,7 @@ use flui_testing::perf::Baselines;
 
 /// Every scenario that may hold a file, kept sorted.
 const SCENARIOS: &[&str] = &[
+    "buttons_rebuilt",
     "caret_blink_in_10k_list",
     "filter_3000_keyed_rows",
     "filter_3000_memo_rows",

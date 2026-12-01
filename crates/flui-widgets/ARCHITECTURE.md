@@ -1785,7 +1785,8 @@ before the focused one would move the focused node to another element. **Tests:*
 `a_shadowed_link_takes_no_stop_and_a_textless_label_is_still_read`,
 `select_opens_a_link_and_space_activates_nothing_around_it`,
 `a_link_the_layout_cut_takes_no_focus`,
-`links_keep_their_focus_and_presses_when_links_before_them_change`,
+`links_keep_their_focus_when_links_before_them_change`,
+`a_press_spanning_a_rebuild_opens_the_link_it_began_on`,
 `unmounting_a_linked_paragraph_releases_its_links`.
 
 ## Forms
@@ -3593,9 +3594,9 @@ as Flutter's `Text` reads `MediaQuery.textScalerOf` and `boldTextOf`
 paragraph. `RichText` reads the ambient `Directionality` through
 `RenderObjectContext::depend_on` when it names no direction of its own, as Flutter's
 reads it in `createRenderObject` and `updateRenderObject` (`basic.dart:6665` and
-`:6687`): a direction change reconfigures the same render object, and a run that
-names a direction takes no dependency
-(`a_text_run_reads_the_ambient_direction_unless_it_names_one`). A `RichText` built
+`:6687`): a direction change reconfigures the same render object
+(`a_text_run_reads_the_ambient_direction_unless_it_names_one`), and a run that names a
+direction takes no dependency (`a_named_direction_takes_no_dependency_on_the_ambient_one`). A `RichText` built
 directly reads no `MediaQuery` and lays its spans out at their authored sizes unless it
 is given a sizing, as Flutter's defaults to `TextScaler.noScaling` (`basic.dart:6535`),
 so the ambient direction is its only dependency; `Text` gives it the `MediaQuery`'s

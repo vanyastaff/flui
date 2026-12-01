@@ -1,14 +1,101 @@
 //! Layout test for [`Text`] — proves the widget measures real text headlessly
 //! through `RenderParagraph` (a non-empty box), and that it composes as a leaf
 //! inside other widgets.
+//!
+//! The tests run on the scenario tester, except those that need a read it does
+//! not give: a paragraph's intrinsics, the window's cursor, an assistive
+//! technology's focus request and the dependents of `Directionality`. Those stay
+//! on the `lay_out` harness, and each says which read it waits for.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use crate::common::contact::Contact;
 use crate::common::{lay_out, loose};
+use flui_foundation::geometry::{Rect, Size};
+use flui_objects::RenderParagraph;
 use flui_painting::typography::TextStyle;
+use flui_platform::SystemPreferences;
+use flui_protocol::geometry::LogicalPoint;
+use flui_testing::fixture::Constrain;
+use flui_testing::scenario::gesture::tap_at;
+use flui_testing::scenario::matcher::exists;
+use flui_testing::scenario::{Find, Tester, find};
+use flui_view::IntoView;
 use flui_view::environment::{MediaQuery, MediaQueryData};
 use flui_widgets::{DefaultTextStyle, Text};
+
+/// `view` under loose constraints of `side` by `side`.
+fn loose_space(side: f64, view: impl IntoView) -> Constrain {
+    Constrain::loose(Size::new(side, side)).child(view)
+}
+
+/// Report a system text scale of `scale` and present the frame that lays the
+/// text out at it.
+fn scale_system_text(t: &mut Tester, scale: f64) {
+    t.platform().set_system_preferences(
+        SystemPreferences::default()
+            .with_text_scale(scale)
+            .expect("supported scale"),
+    );
+    t.pump();
+}
+
+/// The glyph boxes of the plain-text bytes `START..END` of a paragraph, in its
+/// own coordinates, one per line: a read [`Frame::read_all`] copies out.
+///
+/// [`Frame::read_all`]: flui_testing::frame::Frame::read_all
+fn selection<const START: usize, const END: usize>(paragraph: &RenderParagraph) -> Vec<Rect<f64>> {
+    paragraph
+        .painter()
+        .get_boxes_for_selection(START, END)
+        .into_iter()
+        .map(|text_box| text_box.rect)
+        .collect()
+}
+
+/// The window rectangles of the glyph boxes `boxes` reads from the `nth`
+/// paragraph of the window, in tree order, as it laid them out last.
+fn glyph_rects(
+    t: &mut Tester,
+    nth: usize,
+    boxes: fn(&RenderParagraph) -> Vec<Rect<f64>>,
+) -> Vec<Rect<f64>> {
+    let read = t.frame().read_all::<RenderParagraph, _>(boxes);
+    let (geometry, boxes) = read
+        .into_iter()
+        .nth(nth)
+        .unwrap_or_else(|| panic!("the window holds a paragraph at {nth}"));
+    let origin = geometry
+        .rect()
+        .expect("the paragraph is laid out and placed");
+    boxes
+        .into_iter()
+        .map(|rect| {
+            Rect::from_ltwh(
+                origin.left() + rect.left(),
+                origin.top() + rect.top(),
+                rect.width(),
+                rect.height(),
+            )
+        })
+        .collect()
+}
+
+/// The window point in the middle of the glyphs `boxes` reads from the `nth`
+/// paragraph.
+fn glyph_middle(
+    t: &mut Tester,
+    nth: usize,
+    boxes: fn(&RenderParagraph) -> Vec<Rect<f64>>,
+) -> LogicalPoint {
+    let middle = glyph_rects(t, nth, boxes)
+        .into_iter()
+        .reduce(|bounds, rect| bounds.union(&rect))
+        .expect("the range has glyphs")
+        .center();
+    LogicalPoint::new(middle.x, middle.y)
+}
 
 /// An icon's authored sizing policy applies to its box and painted glyph once.
 pub(crate) fn icon_text_sizing_keeps_box_and_glyph_together() {
@@ -74,13 +161,21 @@ pub(crate) fn icon_text_sizing_keeps_box_and_glyph_together() {
             .expect("distinct icon requests")
         };
         for tight in [false, true] {
-            let constraints = if tight {
-                crate::common::tight(40.25, 33.75)
-            } else {
-                loose(10000.0)
+            let space = |text_sizing| {
+                let space = if tight {
+                    Constrain::tight(Size::new(40.25, 33.75))
+                } else {
+                    Constrain::loose(Size::new(10_000.0, 10_000.0))
+                };
+                space.child(view(text_sizing))
             };
-            let mut laid = lay_out(view(TextSizing::fixed()), constraints);
-            let icon_id = laid.find_by_render_type("RenderIcon");
+            let icon = |t: &mut Tester| {
+                t.frame()
+                    .only::<flui_objects::RenderIcon>()
+                    .expect("the view forms one icon")
+            };
+            let mut t = Tester::mount(space(TextSizing::fixed()));
+            let icon_id = icon(&mut t).render;
             let answer_index = [18.0, 24.0, 27.5]
                 .iter()
                 .position(|size| *size == side)
@@ -99,20 +194,14 @@ pub(crate) fn icon_text_sizing_keeps_box_and_glyph_together() {
             }
             policies.push((TextSizing::fixed(), side));
             for (policy, resolved) in policies {
-                laid.pump_widget(view(policy));
+                t.replace_root(space(policy));
                 let expected = if scaling == Some(true) {
                     resolved
                 } else {
                     side
                 };
-                let box_size = laid.pipeline_owner().with(|owner| {
-                    owner
-                        .render_tree()
-                        .get(laid.root())
-                        .expect("icon box")
-                        .size()
-                        .expect("laid out box")
-                });
+                let laid_icon = icon(&mut t);
+                let box_size = laid_icon.size.expect("laid out box");
                 // BoxProtocol normalizes constraints to hundredths. The actual
                 // raster size must retain the authored fractional value below.
                 let allocated = if tight {
@@ -125,10 +214,10 @@ pub(crate) fn icon_text_sizing_keeps_box_and_glyph_together() {
                         && (box_size.height - allocated.height).abs() <= 0.005 + f64::EPSILON,
                     "icon box must use resolved size within constraints: actual={box_size:?}, allocated={allocated:?}"
                 );
-                assert_eq!(laid.find_by_render_type("RenderIcon"), icon_id);
+                assert_eq!(laid_icon.render, icon_id);
                 let mut registry = FontRegistry::new();
                 let mut painted = 0;
-                for command in laid.draw_ops() {
+                for command in t.frame().draw_list() {
                     if let DrawOp::Paragraph { paragraph, .. } = command.op {
                         for run in paragraph.runs() {
                             let key = registry.prepare_run(&run).expect("real icon face");
@@ -150,13 +239,16 @@ pub(crate) fn icon_text_sizing_keeps_box_and_glyph_together() {
                     "one actual glyph must reach paint; absent or invalid icons only reserve space"
                 );
             }
+            t.finish();
         }
     }
 }
 
 /// Only an authored icon description is exposed to assistive technology.
 pub(crate) fn icon_labels_reach_the_assembled_accessibility_tree() {
-    use flui_testing::a11y::Role;
+    use flui_protocol::tree::Node;
+    use flui_protocol::wire::Role;
+    use flui_testing::scenario::tree::nodes_below_window;
     use flui_widgets::{Icon, IconData};
 
     for code in [Some(0xe88a), None, Some(0xd800)] {
@@ -170,41 +262,49 @@ pub(crate) fn icon_labels_reach_the_assembled_accessibility_tree() {
                 None => icon,
             }
         };
-        let mut laid = lay_out(view(None), loose(100.0));
-        laid.enable_semantics();
-        laid.tick();
-        let id = laid.find_by_render_type("RenderIcon");
+        let icon = |t: &mut Tester| {
+            t.frame()
+                .only::<flui_objects::RenderIcon>()
+                .expect("the view forms one icon")
+                .render
+        };
+        let mut t = Tester::mount(loose_space(100.0, view(None)));
+        let id = icon(&mut t);
         for label in [None, Some("Open home"), Some("Go home"), None] {
-            laid.pump_widget(view(label));
-            assert_eq!(laid.find_by_render_type("RenderIcon"), id);
-            let tree = laid.a11y_tree().expect("assembled accessibility tree");
+            t.replace_root(loose_space(100.0, view(label)));
+            assert_eq!(icon(&mut t), id);
+            let tree = t.snapshot();
+            let named: Vec<&Node> = nodes_below_window(&tree)
+                .into_iter()
+                .filter(|node| node.name.is_some())
+                .collect();
             assert!(
-                tree.find_by_label("\u{e88a}").is_err(),
+                named
+                    .iter()
+                    .all(|node| node.name.as_deref() != Some("\u{e88a}")),
                 "a codepoint is not an icon description"
             );
-            assert!(tree.find_by_label("Open home").is_err() || label == Some("Open home"));
-            assert!(tree.find_by_label("Go home").is_err() || label == Some("Go home"));
-            let labelled: Vec<_> = tree
-                .nodes()
-                .filter(|node| node.raw().label().is_some())
-                .collect();
             match label {
                 Some(label) => {
                     assert_eq!(
-                        labelled.len(),
+                        named.len(),
                         1,
-                        "a labelled icon is one node, including an absent glyph"
+                        "a labelled icon is one node, including an absent glyph: {named:?}"
                     );
-                    assert_eq!(labelled[0].label(), Some(label));
+                    assert_eq!(named[0].name.as_deref(), Some(label));
                     assert_ne!(
-                        labelled[0].role(),
+                        named[0].role,
                         Role::Image,
                         "an icon names what holds it, with no role of its own"
                     );
                 }
-                None => assert!(labelled.is_empty(), "decorative icons are not announced"),
+                None => assert!(
+                    named.is_empty(),
+                    "decorative icons are not announced: {named:?}"
+                ),
             }
         }
+        t.finish();
     }
 }
 
@@ -214,6 +314,9 @@ pub(crate) fn icon_labels_reach_the_assembled_accessibility_tree() {
 /// sit under the runtime's root policy with no provider of their own. The
 /// paragraph's intrinsics agree with its layout under every scale, and
 /// clearing the observation restores the authored geometry.
+///
+/// Stays on the widget harness: the scenario tester reads no intrinsic
+/// dimension of a render object.
 pub(crate) fn the_system_text_scale_grows_each_span_once() {
     use flui_foundation::TextSizingIntent;
     use flui_painting::DrawOp;
@@ -324,8 +427,33 @@ pub(crate) fn the_system_text_scale_grows_each_span_once() {
     }
 }
 
+/// The size of the one paragraph `view` lays out under loose constraints of
+/// `side` by `side`.
+fn paragraph_size(side: f64, view: impl IntoView) -> Size {
+    let mut t = Tester::mount(loose_space(side, view));
+    let size = t
+        .frame()
+        .only::<RenderParagraph>()
+        .expect("the view forms one paragraph")
+        .size
+        .expect("the paragraph is laid out");
+    t.finish();
+    size
+}
+
 /// A preference must reach paragraph layout, not merely a data-reader widget.
 pub(crate) fn media_text_scaling_changes_the_laid_out_text() {
+    /// `view` under a `MediaQuery` that scales text by `factor`.
+    fn scaled_by(factor: f64, view: impl IntoView) -> MediaQuery {
+        MediaQuery::new(
+            MediaQueryData {
+                text_sizing: flui_painting::TextSizing::linear(factor)
+                    .expect("admitted preference"),
+                ..MediaQueryData::default()
+            },
+            view,
+        )
+    }
     // Invalid policies cannot be authored through a writable scalar field.
     // Finite arithmetic overflow is separately refused by measurement.
     for factor in [0.0, -1.0, f64::INFINITY, f64::NAN] {
@@ -333,71 +461,32 @@ pub(crate) fn media_text_scaling_changes_the_laid_out_text() {
     }
     // Exercise snapshot admission through the actual paragraph consumer. A
     // failed native observation falls back to unknown, never a non-finite size.
+    let text =
+        |content: &'static str| Text::new(content).style(TextStyle::default().with_font_size(16.0));
     for observed in [f64::MAX, f64::from_bits(1)] {
-        let preferences = flui_platform::SystemPreferences::default()
+        let preferences = SystemPreferences::default()
             .with_text_scale(observed)
             .unwrap_or_default();
-        let paragraph = lay_out(
-            MediaQuery::new(
-                MediaQueryData {
-                    text_sizing: flui_painting::TextSizing::linear(
-                        preferences.text_scale().unwrap_or(1.0),
-                    )
-                    .expect("admitted preference"),
-                    ..MediaQueryData::default()
-                },
-                Text::new("safe preference").style(TextStyle::default().with_font_size(16.0)),
-            ),
-            loose(1000.0),
-        );
-        let baseline = lay_out(
-            Text::new("safe preference").style(TextStyle::default().with_font_size(16.0)),
-            loose(1000.0),
-        );
+        let scale = preferences.text_scale().unwrap_or(1.0);
         assert_eq!(
-            paragraph.size(paragraph.root()),
-            baseline.size(baseline.root())
+            paragraph_size(1000.0, scaled_by(scale, text("safe preference"))),
+            paragraph_size(1000.0, text("safe preference"))
         );
     }
     for observed in [1.0 / 64.0, 64.0] {
-        let preferences = flui_platform::SystemPreferences::default()
+        let preferences = SystemPreferences::default()
             .with_text_scale(observed)
             .expect("supported scale boundary");
-        let paragraph = lay_out(
-            MediaQuery::new(
-                MediaQueryData {
-                    text_sizing: flui_painting::TextSizing::linear(
-                        preferences.text_scale().expect("observed scale"),
-                    )
-                    .expect("admitted preference"),
-                    ..MediaQueryData::default()
-                },
-                Text::new("boundary").style(TextStyle::default().with_font_size(16.0)),
-            ),
-            loose(100_000.0),
-        );
-        let size = paragraph.size(paragraph.root());
+        let scale = preferences.text_scale().expect("observed scale");
+        let size = paragraph_size(100_000.0, scaled_by(scale, text("boundary")));
         assert!(size.width.is_finite() && size.width > 0.0);
         assert!(size.height.is_finite() && size.height > 0.0);
     }
-    let text =
-        || Text::new("accessibility sizing").style(TextStyle::default().with_font_size(16.0));
-    let normal = lay_out(
-        MediaQuery::new(MediaQueryData::default(), text()),
-        loose(1000.0),
+    let normal_size = paragraph_size(
+        1000.0,
+        MediaQuery::new(MediaQueryData::default(), text("accessibility sizing")),
     );
-    let enlarged = lay_out(
-        MediaQuery::new(
-            MediaQueryData {
-                text_sizing: flui_painting::TextSizing::linear(2.0).expect("valid test policy"),
-                ..MediaQueryData::default()
-            },
-            text(),
-        ),
-        loose(1000.0),
-    );
-    let normal_size = normal.size(normal.root());
-    let enlarged_size = enlarged.size(enlarged.root());
+    let enlarged_size = paragraph_size(1000.0, scaled_by(2.0, text("accessibility sizing")));
     assert!(normal_size.width > 0.0 && normal_size.height > 0.0);
     assert!(
         enlarged_size.width > normal_size.width * 1.5
@@ -416,17 +505,7 @@ pub(crate) fn media_text_scaling_changes_the_laid_out_text() {
             Some(sizing) => paragraph.text_sizing(sizing),
             None => paragraph,
         };
-        let laid = lay_out(
-            MediaQuery::new(
-                MediaQueryData {
-                    text_sizing: flui_painting::TextSizing::linear(2.0).expect("valid test policy"),
-                    ..MediaQueryData::default()
-                },
-                paragraph,
-            ),
-            loose(1000.0),
-        );
-        laid.size(laid.root())
+        paragraph_size(1000.0, scaled_by(2.0, paragraph))
     };
     assert_eq!(
         rich(None),
@@ -461,19 +540,17 @@ pub(crate) fn a_rich_text_reads_the_style_and_weight_around_it() {
     let tree = || TextSpan::new("ab").with_child(TextSpan::styled("cd", sized(12.0)));
     // The laid-out paragraph's text and weight adjustment.
     let read = |view: BoxedView| {
-        let laid = lay_out(view, loose(1000.0));
-        let paragraph = laid.find_by_render_type("RenderParagraph");
-        laid.pipeline_owner().with(|owner| {
-            let painter = owner
-                .render_tree()
-                .get(paragraph)
-                .and_then(|node| node.as_box())
-                .and_then(|node| node.render_object().downcast_ref::<RenderParagraph>())
-                .expect("a mounted paragraph")
-                .painter();
-            let text = painter.text().cloned().expect("the paragraph has text");
-            (text, painter.font_weight_adjustment())
-        })
+        let mut t = Tester::mount(loose_space(1000.0, view));
+        let read = t
+            .frame()
+            .read_all::<RenderParagraph, _>(|paragraph: &RenderParagraph| {
+                let painter = paragraph.painter();
+                (painter.text().cloned(), painter.font_weight_adjustment())
+            });
+        let [(_, (text, adjustment))] = <[_; 1]>::try_from(read)
+            .unwrap_or_else(|read| panic!("the view forms {} paragraphs, not one", read.len()));
+        t.finish();
+        (text.expect("the paragraph has text"), adjustment)
     };
     let root_size = |text: &InlineSpan| match text {
         InlineSpan::Text(span) => span.style.as_ref().and_then(|style| style.font_size),
@@ -545,36 +622,36 @@ pub(crate) fn a_rich_text_reads_the_style_and_weight_around_it() {
 /// its paragraph is right-to-left and start-aligned glyphs sit at the right
 /// edge, flipping the ambient direction re-lays the same paragraph, and with no
 /// `Directionality` above it the run is left-to-right. A linked run and a run
-/// in a selection area follow it too. An explicit direction wins over the
-/// ambient one and takes no dependency on it.
+/// in a selection area follow it too.
 pub(crate) fn a_text_run_reads_the_ambient_direction_unless_it_names_one() {
-    use crate::common::tight;
     use flui_foundation::TextDirection;
-    use flui_objects::RenderParagraph;
     use flui_painting::typography::TextSpan;
     use flui_view::{BoxedView, ViewExt};
     use flui_widgets::{Directionality, RichText, SelectionArea};
 
-    // The paragraph's direction and the left edge of its glyphs.
-    let read = |laid: &crate::common::LaidOut| {
-        let paragraph = laid.find_by_render_type("RenderParagraph");
-        laid.pipeline_owner().with(|owner| {
-            let render = owner
-                .render_tree()
-                .get(paragraph)
-                .and_then(|node| node.as_box())
-                .and_then(|node| node.render_object().downcast_ref::<RenderParagraph>())
-                .expect("a mounted paragraph");
-            let glyphs = render.painter().get_boxes_for_selection(0, 3);
-            assert!(!glyphs.is_empty(), "the run has glyphs");
-            let left = glyphs
-                .iter()
-                .map(|text_box| text_box.rect.left())
-                .fold(f64::INFINITY, f64::min);
-            (render.painter().text_direction(), left)
-        })
+    // The paragraph's render object, its direction and the left edge of its glyphs.
+    let read = |t: &mut Tester| {
+        let read = t
+            .frame()
+            .read_all::<RenderParagraph, _>(|paragraph: &RenderParagraph| {
+                let glyphs = paragraph.painter().get_boxes_for_selection(0, 3);
+                let left = glyphs
+                    .iter()
+                    .map(|text_box| text_box.rect.left())
+                    .fold(f64::INFINITY, f64::min);
+                (
+                    paragraph.painter().text_direction(),
+                    left,
+                    glyphs.is_empty(),
+                )
+            });
+        let [(geometry, (direction, left, empty))] = <[_; 1]>::try_from(read)
+            .unwrap_or_else(|read| panic!("the view forms {} paragraphs, not one", read.len()));
+        assert!(!empty, "the run has glyphs");
+        (geometry.render, direction, left)
     };
-    let under = |direction, view: BoxedView| Directionality::new(direction, view);
+    let space = |view: BoxedView| Constrain::tight(Size::new(400.0, 50.0)).child(view);
+    let under = |direction, view: BoxedView| Directionality::new(direction, view).boxed();
 
     for (name, view) in [
         ("Text", Text::new("abc").boxed()),
@@ -590,8 +667,8 @@ pub(crate) fn a_text_run_reads_the_ambient_direction_unless_it_names_one() {
             SelectionArea::new(Text::new("abc")).boxed(),
         ),
     ] {
-        let alone = lay_out(view.clone(), tight(400.0, 50.0));
-        let (direction, left) = read(&alone);
+        let mut alone = Tester::mount(space(view.clone()));
+        let (_, direction, left) = read(&mut alone);
         assert_eq!(
             direction,
             Some(TextDirection::Ltr),
@@ -601,10 +678,10 @@ pub(crate) fn a_text_run_reads_the_ambient_direction_unless_it_names_one() {
             left < 200.0,
             "{name}: start-aligned glyphs at the left edge, got {left}"
         );
+        alone.finish();
 
-        let mut laid = lay_out(under(TextDirection::Rtl, view.clone()), tight(400.0, 50.0));
-        let paragraph = laid.find_by_render_type("RenderParagraph");
-        let (direction, left) = read(&laid);
+        let mut t = Tester::mount(space(under(TextDirection::Rtl, view.clone())));
+        let (paragraph, direction, left) = read(&mut t);
         assert_eq!(
             direction,
             Some(TextDirection::Rtl),
@@ -615,13 +692,9 @@ pub(crate) fn a_text_run_reads_the_ambient_direction_unless_it_names_one() {
             "{name}: start-aligned glyphs at the right edge, got {left}"
         );
 
-        laid.pump_widget(under(TextDirection::Ltr, view));
-        assert_eq!(
-            laid.find_by_render_type("RenderParagraph"),
-            paragraph,
-            "{name}: the paragraph is preserved"
-        );
-        let (direction, left) = read(&laid);
+        t.replace_root(space(under(TextDirection::Ltr, view)));
+        let (flipped, direction, left) = read(&mut t);
+        assert_eq!(flipped, paragraph, "{name}: the paragraph is preserved");
         assert_eq!(
             direction,
             Some(TextDirection::Ltr),
@@ -631,7 +704,21 @@ pub(crate) fn a_text_run_reads_the_ambient_direction_unless_it_names_one() {
             left < 200.0,
             "{name}: start-aligned glyphs at the left edge, got {left}"
         );
+        t.finish();
     }
+}
+
+/// An explicit direction wins over the ambient one and takes no dependency on
+/// it; a run with none takes one.
+///
+/// Stays on the widget harness: the scenario tester reads no element's
+/// dependents.
+pub(crate) fn a_named_direction_takes_no_dependency_on_the_ambient_one() {
+    use crate::common::tight;
+    use flui_foundation::TextDirection;
+    use flui_painting::typography::TextSpan;
+    use flui_view::ViewExt;
+    use flui_widgets::{Directionality, RichText};
 
     // The run's `RichText` element, which reads it as it configures its render
     // object, is the only reader of the ambient direction here, so the count
@@ -651,13 +738,27 @@ pub(crate) fn a_text_run_reads_the_ambient_direction_unless_it_names_one() {
             0,
         ),
     ] {
-        let mut laid = lay_out(under(TextDirection::Rtl, view), tight(400.0, 50.0));
+        let mut laid = lay_out(
+            Directionality::new(TextDirection::Rtl, view),
+            tight(400.0, 50.0),
+        );
         let expected = if dependents == 0 {
             TextDirection::Ltr
         } else {
             TextDirection::Rtl
         };
-        assert_eq!(read(&laid).0, Some(expected), "{name}");
+        let paragraph = laid.find_by_render_type("RenderParagraph");
+        let direction = laid.pipeline_owner().with(|owner| {
+            owner
+                .render_tree()
+                .get(paragraph)
+                .and_then(|node| node.as_box())
+                .and_then(|node| node.render_object().downcast_ref::<RenderParagraph>())
+                .expect("a mounted paragraph")
+                .painter()
+                .text_direction()
+        });
+        assert_eq!(direction, Some(expected), "{name}");
         assert_eq!(
             laid.inherited_dependent_count::<Directionality>(),
             dependents,
@@ -676,17 +777,17 @@ pub(crate) fn a_text_run_reads_the_ambient_direction_unless_it_names_one() {
 /// Red-check: drop the `depend_on::<DefaultTextStyle, _>` read from `Text::build`
 /// — both boxes measure identically.
 pub(crate) fn an_enclosing_default_text_style_styles_a_bare_run() {
-    let bare = lay_out(Text::new("ambient type"), loose(1000.0));
-    let styled = lay_out(
+    let bare = paragraph_size(1000.0, Text::new("ambient type"));
+    let styled = paragraph_size(
+        1000.0,
         DefaultTextStyle::new(
             TextStyle::default().with_font_size(40.0),
             Text::new("ambient type"),
         ),
-        loose(1000.0),
     );
 
     assert!(
-        styled.size(styled.root()).height > bare.size(bare.root()).height,
+        styled.height > bare.height,
         "the ambient 40pt style must produce a taller box than the default type"
     );
 }
@@ -807,8 +908,9 @@ pub(crate) fn an_icon_theme_shadow_and_opacity_paint() {
                 inner: Icon::new(IconData::new(0xe88a).with_font_family("Material Icons")).boxed(),
             },
         );
-        let laid = lay_out(view, loose(100.0));
-        let ops = laid.draw_ops();
+        let mut t = Tester::mount(loose_space(100.0, view));
+        let ops = t.frame().draw_list().commands().to_vec();
+        t.finish();
         let shadows = ops
             .iter()
             .filter_map(|command| match &command.op {
@@ -855,41 +957,39 @@ pub(crate) fn an_icon_theme_shadow_and_opacity_paint() {
 /// the link's unscaled position opens it).
 pub(crate) fn a_tap_on_a_link_reaches_on_link_at_the_current_text_scale() {
     let opened = Rc::new(RefCell::new(Vec::new()));
-    let mut laid = lay_out(linked_paragraph(&opened), loose(10_000.0));
-    let paragraph = laid.find_by_render_type("RenderParagraph");
-    let tap = |laid: &crate::common::LaidOut, (x, y): (f64, f64)| {
-        laid.dispatch_pointer_down(x, y);
-        laid.dispatch_pointer_up(x, y);
-    };
+    let mut t = Tester::mount(loose_space(10_000.0, linked_paragraph(&opened)));
+    let link = selection::<{ LINK.start }, { LINK.end }>;
 
-    let unscaled = glyph_center(&laid, paragraph, LINK);
-    tap(&laid, glyph_center(&laid, paragraph, PLAIN));
+    let unscaled = glyph_middle(&mut t, 0, link);
+    let plain = glyph_middle(&mut t, 0, selection::<{ PLAIN.start }, { PLAIN.end }>);
+    t.perform(&tap_at(plain));
     assert!(opened.borrow().is_empty(), "plain text is not a link");
-    tap(&laid, unscaled);
+    t.perform(&tap_at(unscaled));
     assert_eq!(
         *opened.borrow(),
         ["app://terms"],
         "a tap on the link opens it"
     );
 
-    scale_text(&mut laid, 2.0);
-    let scaled = glyph_center(&laid, paragraph, LINK);
+    scale_system_text(&mut t, 2.0);
+    let scaled = glyph_middle(&mut t, 0, link);
     assert!(
-        scaled.0 > unscaled.0 * 1.5,
+        scaled.x > unscaled.x * 1.5,
         "precondition: the scale moved the link: unscaled={unscaled:?}, scaled={scaled:?}"
     );
-    tap(&laid, unscaled);
+    t.perform(&tap_at(unscaled));
     assert_eq!(
         opened.borrow().len(),
         1,
         "the link's unscaled position is plain text at twice the size"
     );
-    tap(&laid, scaled);
+    t.perform(&tap_at(scaled));
     assert_eq!(
         *opened.borrow(),
         ["app://terms", "app://terms"],
         "a tap on the scaled link opens it"
     );
+    t.finish();
 }
 
 /// The pointer over a link is a pointing hand, over a span that sets a
@@ -898,6 +998,9 @@ pub(crate) fn a_tap_on_a_link_reaches_on_link_at_the_current_text_scale() {
 ///
 /// Red-check: drop the cursor from the paragraph's hit (every position shows
 /// the arrow).
+///
+/// Stays on the widget harness: the scenario tester reads no cursor of the
+/// window.
 pub(crate) fn a_link_shows_a_pointing_hand_and_a_span_its_own_cursor() {
     use flui_platform::{Cursor, CursorIcon};
 
@@ -932,75 +1035,66 @@ pub(crate) fn a_link_shows_a_pointing_hand_and_a_span_its_own_cursor() {
 /// keep the whole-text label beside them (the link is read twice).
 pub(crate) fn a_handled_link_is_a_link_node_assistive_technology_clicks() {
     use flui_painting::typography::TextSpan;
-    use flui_testing::a11y::{Action, ActionRequest, NodeId, Role, TreeId};
+    use flui_protocol::locator::Locator;
+    use flui_protocol::wire::{ActionName, Role};
 
     let opened = Rc::new(RefCell::new(Vec::new()));
-    let mut laid = lay_out(linked_paragraph(&opened), loose(10_000.0));
-    laid.enable_semantics();
-    laid.pump();
-    let link_node = |laid: &crate::common::LaidOut| -> (NodeId, f64) {
-        let tree = laid.a11y_tree().expect("semantics enabled");
-        let link = tree
-            .find_by_role_and_label(Role::Link, "link")
-            .unwrap_or_else(|error| panic!("{error}\n{}", tree.describe()));
-        assert!(link.supports_action(Action::Click), "{}", tree.describe());
-        let plain = tree
-            .find_by_label("plain ")
-            .unwrap_or_else(|error| panic!("{error}\n{}", tree.describe()));
-        tree.find_by_label(" help")
-            .unwrap_or_else(|error| panic!("{error}\n{}", tree.describe()));
+    let mut t = Tester::mount(loose_space(10_000.0, linked_paragraph(&opened)));
+    let link = Find::from_locator(Locator::role(Role::Link).name("link"));
+    // The link node's width, once its node and the text nodes around it are checked.
+    let link_width = |t: &mut Tester| {
+        let node = t.read(&link);
+        assert!(node.actions.contains(&ActionName::Invoke), "{node:?}");
+        t.expect(&find::text(" help"), exists());
         assert!(
-            tree.find_all_by_label("plain link help").is_empty(),
-            "the link is not read twice:\n{}",
-            tree.describe()
+            t.find_all(&find::text("plain link help").all()).is_empty(),
+            "the link is not read twice"
         );
-        let (link_bounds, plain_bounds) = (
-            link.bounds().expect("link bounds"),
-            plain.bounds().expect("plain bounds"),
-        );
+        let (link_bounds, plain_bounds) = (t.rect(&link), t.rect(&find::text("plain ")));
         assert!(
-            link_bounds.x0 >= plain_bounds.x1 - 0.5,
+            link_bounds.x >= plain_bounds.x + plain_bounds.width - 0.5,
             "the link follows the text before it: link={link_bounds:?}, plain={plain_bounds:?}"
         );
-        (link.id(), link_bounds.width())
+        link_bounds.width
     };
-    let (_, unscaled) = link_node(&laid);
-    scale_text(&mut laid, 2.0);
-    let (node, scaled) = link_node(&laid);
+    let unscaled = link_width(&mut t);
+    scale_system_text(&mut t, 2.0);
+    let scaled = link_width(&mut t);
     assert!(
         scaled > unscaled * 1.5,
         "the link node is bounded by its scaled glyphs: unscaled={unscaled}, scaled={scaled}"
     );
 
-    laid.invoke_semantics_action(ActionRequest {
-        action: Action::Click,
-        target_tree: TreeId::ROOT,
-        target_node: node,
-        data: None,
-    })
-    .expect("a click on a link node resolves");
+    t.with(assistive_technology()).tap(&link);
     assert_eq!(
         *opened.borrow(),
         ["app://terms"],
         "the click opens the link"
     );
+    t.finish();
 
-    let mut unhandled = lay_out(
-        flui_widgets::Text::rich(
+    let mut unhandled = Tester::mount(loose_space(
+        10_000.0,
+        Text::rich(
             TextSpan::new("plain ").with_child(TextSpan::new("link").with_link("app://terms")),
         ),
-        loose(10_000.0),
-    );
-    unhandled.enable_semantics();
-    unhandled.pump();
-    let tree = unhandled.a11y_tree().expect("semantics enabled");
-    tree.find_by_label("plain link")
-        .unwrap_or_else(|error| panic!("{error}\n{}", tree.describe()));
+    ));
+    unhandled.expect(&find::text("plain link"), exists());
     assert!(
-        tree.find_all(Role::Link).is_empty(),
-        "an unhandled link is plain text:\n{}",
-        tree.describe()
+        unhandled.find_all(&find::role(Role::Link).all()).is_empty(),
+        "an unhandled link is plain text"
     );
+    unhandled.finish();
+}
+
+/// Options for the next verb that play it as assistive technology does: a
+/// semantics action on the element's node, with no pointer or key.
+fn assistive_technology() -> flui_protocol::input::GestureOptions {
+    use flui_protocol::input::{GestureOptions, InputPath, InputPolicy};
+
+    let mut options = GestureOptions::default();
+    options.via = Some(InputPolicy::require(InputPath::Semantic));
+    options
 }
 
 /// Two links between two buttons: "go to ", "first" (`app://first`), " or ",
@@ -1036,20 +1130,10 @@ fn links_between_buttons(
     ])
 }
 
-/// Press `key` (or Shift+Tab) as the platform delivers it; then a frame.
+/// Press `key` as the platform delivers it; then a frame.
 fn press_key(laid: &mut crate::common::LaidOut, pressed: flui_platform::input::keyboard::Key) {
     let manager = laid.focus_manager();
     laid.enter_owner_scope(|| crate::keyboard_focus::press(&manager, &pressed));
-    laid.pump();
-}
-
-fn shift_tab(laid: &mut crate::common::LaidOut) {
-    use flui_platform::input::keyboard::{Key, Modifiers, NamedKey};
-
-    let manager = laid.focus_manager();
-    laid.enter_owner_scope(|| {
-        crate::keyboard_focus::chord(&manager, &Key::Named(NamedKey::Tab), Modifiers::SHIFT)
-    });
     laid.pump();
 }
 
@@ -1061,48 +1145,52 @@ fn shift_tab(laid: &mut crate::common::LaidOut) {
 /// Red-check: drop the per-link `Focus` (Tab goes from the first button to
 /// the second, and Enter presses it).
 pub(crate) fn tab_stops_on_each_link_and_enter_opens_it() {
-    use flui_platform::input::keyboard::{Key, NamedKey};
-
     let opened = Rc::new(RefCell::new(Vec::new()));
     let after = Rc::new(std::cell::Cell::new(0));
-    let mut laid = lay_out(links_between_buttons(&opened, &after, 400.0), loose(400.0));
-    scale_text(&mut laid, 1.5);
-    let open = |laid: &mut crate::common::LaidOut| {
-        press_key(laid, Key::Named(NamedKey::Enter));
+    let mut t = Tester::mount(loose_space(
+        400.0,
+        links_between_buttons(&opened, &after, 400.0),
+    ));
+    scale_system_text(&mut t, 1.5);
+    let open = |t: &mut Tester| {
+        t.press_keys(&["Enter"]);
         opened.borrow().last().cloned()
     };
 
-    press_key(&mut laid, Key::Named(NamedKey::Tab));
-    press_key(&mut laid, Key::Named(NamedKey::Tab));
+    t.press_keys(&["Tab", "Tab"]);
     assert_eq!(
-        open(&mut laid).as_deref(),
+        open(&mut t).as_deref(),
         Some("app://first"),
         "the first link is the stop after the button"
     );
-    press_key(&mut laid, Key::character(" "));
+    t.press_keys(&[" "]);
     assert_eq!(opened.borrow().len(), 1, "Space does not open a link");
-    press_key(&mut laid, Key::Named(NamedKey::Tab));
+    t.press_keys(&["Tab"]);
     assert_eq!(
-        open(&mut laid).as_deref(),
+        open(&mut t).as_deref(),
         Some("app://second"),
         "then the second link"
     );
-    press_key(&mut laid, Key::Named(NamedKey::Tab));
-    press_key(&mut laid, Key::Named(NamedKey::Enter));
+    t.press_keys(&["Tab", "Enter"]);
     assert_eq!(after.get(), 1, "then the button after the paragraph");
     assert_eq!(
         opened.borrow().len(),
         2,
         "Enter on the button opens no link"
     );
-    shift_tab(&mut laid);
+    t.press_keys(&["Shift+Tab"]);
     assert_eq!(
-        open(&mut laid).as_deref(),
+        open(&mut t).as_deref(),
         Some("app://second"),
         "Shift+Tab walks back to the second link"
     );
     assert_eq!(opened.borrow().len(), 3);
+    t.finish();
 }
+
+/// The plain-text bytes of the second link of [`links_between_buttons`]'s
+/// paragraph, "second link".
+const SECOND_LINK: std::ops::Range<usize> = 15..26;
 
 /// A link focused from the keyboard draws the ring just outside each line of
 /// its glyphs, at a text scale that moves and wraps them; focus moving on
@@ -1114,7 +1202,6 @@ pub(crate) fn a_focused_link_rings_each_line_of_its_glyphs() {
     use flui_objects::FocusRingStyle;
     use flui_painting::DrawOp;
     use flui_painting::styling::Color;
-    use flui_platform::input::keyboard::{Key, NamedKey};
     use flui_widgets::DefaultFocusRingStyle;
 
     const STYLE: FocusRingStyle = FocusRingStyle {
@@ -1124,8 +1211,9 @@ pub(crate) fn a_focused_link_rings_each_line_of_its_glyphs() {
         inner_width: 1.0,
     };
     // The inner band of every ring painted, in window coordinates.
-    let rings = |laid: &crate::common::LaidOut| -> Vec<flui_foundation::geometry::Rect<f64>> {
-        laid.draw_ops()
+    let rings = |t: &mut Tester| -> Vec<Rect<f64>> {
+        t.frame()
+            .draw_list()
             .into_iter()
             .filter_map(|command| match &command.op {
                 DrawOp::DRRect { rrects, paint } if paint.color == STYLE.inner => Some(
@@ -1140,23 +1228,23 @@ pub(crate) fn a_focused_link_rings_each_line_of_its_glyphs() {
     let opened = Rc::new(RefCell::new(Vec::new()));
     let after = Rc::new(std::cell::Cell::new(0));
     // At 1.5 the words of "second link" do not fit one 90 px line.
-    let mut laid = lay_out(
+    let mut t = Tester::mount(loose_space(
+        400.0,
         DefaultFocusRingStyle::new(STYLE, links_between_buttons(&opened, &after, 90.0)),
-        loose(400.0),
+    ));
+    scale_system_text(&mut t, 1.5);
+    t.press_keys(&["Tab", "Tab", "Tab"]);
+    // The paragraphs in tree order: "before", the links, "after".
+    let second = glyph_rects(
+        &mut t,
+        1,
+        selection::<{ SECOND_LINK.start }, { SECOND_LINK.end }>,
     );
-    scale_text(&mut laid, 1.5);
-    let paragraph = laid
-        .find_text("go to first or second link")
-        .expect("the paragraph with the links");
-    press_key(&mut laid, Key::Named(NamedKey::Tab));
-    press_key(&mut laid, Key::Named(NamedKey::Tab));
-    press_key(&mut laid, Key::Named(NamedKey::Tab));
-    let second = glyph_boxes(&laid, paragraph, 15..26);
     assert!(
         second.len() >= 2,
         "precondition: the link wraps: {second:?}"
     );
-    let painted = rings(&laid);
+    let painted = rings(&mut t);
     assert_eq!(
         painted.len(),
         second.len(),
@@ -1176,17 +1264,19 @@ pub(crate) fn a_focused_link_rings_each_line_of_its_glyphs() {
         }
     }
 
-    press_key(&mut laid, Key::Named(NamedKey::Tab));
+    t.press_keys(&["Tab"]);
+    let painted = rings(&mut t);
     assert!(
-        rings(&laid).len() <= 1,
+        painted.len() <= 1,
         "focus moved on: the link's ring is gone"
     );
     assert!(
-        rings(&laid)
+        painted
             .iter()
             .all(|ring| second.iter().all(|glyphs| ring != glyphs)),
         "no ring is left around the link"
     );
+    t.finish();
 }
 
 /// Assistive technology finds each link focusable, focuses one through its
@@ -1194,6 +1284,9 @@ pub(crate) fn a_focused_link_rings_each_line_of_its_glyphs() {
 ///
 /// Red-check: drop the Focus action from the link node (the request is
 /// refused and Enter opens nothing).
+///
+/// Stays on the widget harness: the scenario tester has no accessibility
+/// focus action.
 pub(crate) fn assistive_technology_focuses_a_link() {
     use flui_platform::input::keyboard::{Key, NamedKey};
     use flui_testing::a11y::{Action, ActionRequest, Role, TreeId};
@@ -1236,6 +1329,18 @@ pub(crate) fn assistive_technology_focuses_a_link() {
     );
 }
 
+/// The words between the two links of
+/// [`tab_to_a_link_below_the_view_scrolls_it_into_view`]'s paragraph.
+const FILLER: &str = "words to scroll past ";
+/// How many times the paragraph repeats [`FILLER`].
+const FILLER_REPEATS: usize = 40;
+/// The plain-text bytes of that paragraph's last link, "bottom", after
+/// "start top" and the filler.
+const BOTTOM_LINK: std::ops::Range<usize> = {
+    let start = "start top".len() + FILLER.len() * FILLER_REPEATS;
+    start..start + "bottom".len()
+};
+
 /// Tab to a link far down a paragraph taller than its scroll view scrolls
 /// the link's glyphs, not the paragraph's top, into view, at a text scale
 /// other than 1.0.
@@ -1244,47 +1349,41 @@ pub(crate) fn assistive_technology_focuses_a_link() {
 /// paragraph's top is already visible, so nothing scrolls).
 pub(crate) fn tab_to_a_link_below_the_view_scrolls_it_into_view() {
     use flui_painting::typography::TextSpan;
-    use flui_platform::input::keyboard::{Key, NamedKey};
     use flui_widgets::{SingleChildScrollView, SizedBox};
 
     const VIEWPORT: f64 = 120.0;
-    let filler = "words to scroll past ".repeat(40);
-    let bottom = {
-        let start = "start top".len() + filler.len();
-        start..start + "bottom".len()
-    };
-    let mut laid = lay_out(
+    let bottom = selection::<{ BOTTOM_LINK.start }, { BOTTOM_LINK.end }>;
+    let mut t = Tester::mount(loose_space(
+        400.0,
         SizedBox::new(200.0, VIEWPORT).child(
             SingleChildScrollView::new().child(
                 Text::rich(
                     TextSpan::new("start ")
                         .with_child(TextSpan::new("top").with_link("app://top"))
-                        .with_child(TextSpan::new(filler))
+                        .with_child(TextSpan::new(FILLER.repeat(FILLER_REPEATS)))
                         .with_child(TextSpan::new("bottom").with_link("app://bottom")),
                 )
                 .on_link(|_ctx, _link| {}),
             ),
         ),
-        loose(400.0),
-    );
-    scale_text(&mut laid, 1.5);
-    let paragraph = laid.find_by_render_type("RenderParagraph");
-    let below = glyph_boxes(&laid, paragraph, bottom.clone());
+    ));
+    scale_system_text(&mut t, 1.5);
+    let below = glyph_rects(&mut t, 0, bottom);
     assert!(
-        below.iter().all(|glyphs| glyphs.top() > VIEWPORT),
+        !below.is_empty() && below.iter().all(|glyphs| glyphs.top() > VIEWPORT),
         "precondition: the last link starts below the view: {below:?}"
     );
 
-    press_key(&mut laid, Key::Named(NamedKey::Tab));
-    press_key(&mut laid, Key::Named(NamedKey::Tab));
-    laid.pump_for(std::time::Duration::from_secs(2));
-    let shown = glyph_boxes(&laid, paragraph, bottom);
+    t.press_keys(&["Tab", "Tab"]);
+    t.pump_for(std::time::Duration::from_secs(2));
+    let shown = glyph_rects(&mut t, 0, bottom);
     assert!(
         shown
             .iter()
             .all(|glyphs| glyphs.top() >= -0.5 && glyphs.bottom() <= VIEWPORT + 0.5),
         "the focused link is in view: {shown:?}"
     );
+    t.finish();
 }
 
 /// A link whose only text is a child's own link links nothing: Tab skips it
@@ -1296,15 +1395,16 @@ pub(crate) fn tab_to_a_link_below_the_view_scrolls_it_into_view() {
 /// label "Read " is not published).
 pub(crate) fn a_shadowed_link_takes_no_stop_and_a_textless_label_is_still_read() {
     use flui_painting::typography::TextSpan;
-    use flui_platform::input::keyboard::{Key, NamedKey};
-    use flui_testing::a11y::Role;
+    use flui_protocol::locator::Locator;
+    use flui_protocol::wire::Role;
     use flui_view::ViewExt;
     use flui_widgets::{Column, RawButton};
 
     let opened = Rc::new(RefCell::new(Vec::new()));
     let after = Rc::new(std::cell::Cell::new(0));
     let (record, pressed) = (Rc::clone(&opened), Rc::clone(&after));
-    let mut laid = lay_out(
+    let mut t = Tester::mount(loose_space(
+        400.0,
         Column::new(vec![
             RawButton::new(Text::new("before"))
                 .on_pressed(|_ctx| {})
@@ -1325,29 +1425,23 @@ pub(crate) fn a_shadowed_link_takes_no_stop_and_a_textless_label_is_still_read()
                 .on_pressed(move |_ctx| pressed.set(pressed.get() + 1))
                 .boxed(),
         ]),
-        loose(400.0),
+    ));
+    t.expect(&find::text("Read "), exists());
+    t.expect(
+        &Find::from_locator(Locator::role(Role::Link).name("terms")),
+        exists(),
     );
-    laid.enable_semantics();
-    laid.pump();
-    let tree = laid.a11y_tree().expect("semantics enabled");
-    tree.find_by_label("Read ")
-        .unwrap_or_else(|error| panic!("the textless span's label: {error}\n{}", tree.describe()));
-    tree.find_by_role_and_label(Role::Link, "terms")
-        .unwrap_or_else(|error| panic!("{error}\n{}", tree.describe()));
 
-    press_key(&mut laid, Key::Named(NamedKey::Tab));
-    press_key(&mut laid, Key::Named(NamedKey::Tab));
-    press_key(&mut laid, Key::Named(NamedKey::Enter));
+    t.press_keys(&["Tab", "Tab", "Enter"]);
     assert_eq!(
         *opened.borrow(),
         ["app://inner"],
         "the first stop after the button is the link with text"
     );
-    press_key(&mut laid, Key::Named(NamedKey::Tab));
-    press_key(&mut laid, Key::Named(NamedKey::Tab));
-    press_key(&mut laid, Key::Named(NamedKey::Enter));
+    t.press_keys(&["Tab", "Tab", "Enter"]);
     assert_eq!(after.get(), 1, "then the terms link, then the button after");
     assert_eq!(opened.borrow().len(), 1, "the shadowed link never opened");
+    t.finish();
 }
 
 /// A focused link inside a button opens on Select as on Enter
@@ -1359,13 +1453,13 @@ pub(crate) fn a_shadowed_link_takes_no_stop_and_a_textless_label_is_still_read()
 /// button).
 pub(crate) fn select_opens_a_link_and_space_activates_nothing_around_it() {
     use flui_painting::typography::TextSpan;
-    use flui_platform::input::keyboard::{Key, NamedKey};
     use flui_widgets::RawButton;
 
     let opened = Rc::new(RefCell::new(Vec::new()));
     let pressed = Rc::new(std::cell::Cell::new(0));
     let (record, count) = (Rc::clone(&opened), Rc::clone(&pressed));
-    let mut laid = lay_out(
+    let mut t = Tester::mount(loose_space(
+        400.0,
         RawButton::new(
             Text::rich(
                 TextSpan::new("see ").with_child(TextSpan::new("help").with_link("app://help")),
@@ -1373,20 +1467,17 @@ pub(crate) fn select_opens_a_link_and_space_activates_nothing_around_it() {
             .on_link(move |_ctx, link| record.borrow_mut().push(link.to_string())),
         )
         .on_pressed(move |_ctx| count.set(count.get() + 1)),
-        loose(400.0),
-    );
-    laid.pump();
+    ));
     // The button, then the link inside it.
-    press_key(&mut laid, Key::Named(NamedKey::Tab));
-    press_key(&mut laid, Key::Named(NamedKey::Tab));
-    press_key(&mut laid, Key::character(" "));
+    t.press_keys(&["Tab", "Tab", " "]);
     assert_eq!(pressed.get(), 0, "Space on the link presses no button");
     assert!(opened.borrow().is_empty(), "Space opens no link");
-    press_key(&mut laid, Key::Named(NamedKey::Select));
+    t.press_keys(&["Select"]);
     assert_eq!(*opened.borrow(), ["app://help"], "Select opens the link");
-    press_key(&mut laid, Key::Named(NamedKey::Enter));
+    t.press_keys(&["Enter"]);
     assert_eq!(opened.borrow().len(), 2, "and so does Enter");
     assert_eq!(pressed.get(), 0, "the button is never pressed");
+    t.finish();
 }
 
 /// A link that `max_lines` cut is no Tab stop: it shows nothing to focus,
@@ -1396,14 +1487,14 @@ pub(crate) fn select_opens_a_link_and_space_activates_nothing_around_it() {
 /// Enter opens it).
 pub(crate) fn a_link_the_layout_cut_takes_no_focus() {
     use flui_painting::typography::TextSpan;
-    use flui_platform::input::keyboard::{Key, NamedKey};
     use flui_view::ViewExt;
     use flui_widgets::{Column, RawButton, SizedBox};
 
     let opened = Rc::new(RefCell::new(Vec::new()));
     let after = Rc::new(std::cell::Cell::new(0));
     let (record, pressed) = (Rc::clone(&opened), Rc::clone(&after));
-    let mut laid = lay_out(
+    let mut t = Tester::mount(loose_space(
+        400.0,
         Column::new(vec![
             RawButton::new(Text::new("before"))
                 .on_pressed(|_ctx| {})
@@ -1424,19 +1515,14 @@ pub(crate) fn a_link_the_layout_cut_takes_no_focus() {
                 .on_pressed(move |_ctx| pressed.set(pressed.get() + 1))
                 .boxed(),
         ]),
-        loose(400.0),
-    );
-    // The paragraph's first layout reports which links it shows.
-    laid.pump();
+    ));
 
-    press_key(&mut laid, Key::Named(NamedKey::Tab));
-    press_key(&mut laid, Key::Named(NamedKey::Tab));
-    press_key(&mut laid, Key::Named(NamedKey::Enter));
+    t.press_keys(&["Tab", "Tab", "Enter"]);
     assert_eq!(*opened.borrow(), ["app://shown"], "the kept link is a stop");
-    press_key(&mut laid, Key::Named(NamedKey::Tab));
-    press_key(&mut laid, Key::Named(NamedKey::Enter));
+    t.press_keys(&["Tab", "Enter"]);
     assert_eq!(after.get(), 1, "the next stop is the button after");
     assert_eq!(opened.borrow().len(), 1, "the cut link never opened");
+    t.finish();
 }
 
 /// `RichText` whose links are `names`, each linking `app://<name>`, between
@@ -1458,49 +1544,64 @@ fn named_links(opened: &Rc<RefCell<Vec<String>>>, names: &[&str]) -> flui_widget
 
 /// A link is the same link across rebuilds by what it links to: a link
 /// added before the focused one, or removed from before it, leaves the focus
-/// on it, and a press on a link that spans such a rebuild opens that link.
+/// on it.
 ///
-/// Red-check: match links to their focus nodes and recognizers by their
-/// place in the text (Enter opens the link now at the focused place, and the
-/// press opens the link that took the pressed one's place).
-pub(crate) fn links_keep_their_focus_and_presses_when_links_before_them_change() {
-    use flui_platform::input::keyboard::{Key, NamedKey};
-
+/// Red-check: match links to their focus nodes by their place in the text
+/// (Enter opens the link now at the focused place).
+pub(crate) fn links_keep_their_focus_when_links_before_them_change() {
     let opened = Rc::new(RefCell::new(Vec::new()));
-    let last = || opened.borrow().last().cloned();
-    let mut laid = lay_out(named_links(&opened, &["terms", "privacy"]), loose(400.0));
-    laid.pump();
-    press_key(&mut laid, Key::Named(NamedKey::Tab));
-    press_key(&mut laid, Key::Named(NamedKey::Tab));
+    let mut t = Tester::mount(loose_space(
+        400.0,
+        named_links(&opened, &["terms", "privacy"]),
+    ));
+    t.press_keys(&["Tab", "Tab"]);
 
-    laid.pump_widget(named_links(&opened, &["cookies", "terms", "privacy"]));
-    laid.pump();
-    press_key(&mut laid, Key::Named(NamedKey::Enter));
+    t.replace_root(loose_space(
+        400.0,
+        named_links(&opened, &["cookies", "terms", "privacy"]),
+    ));
+    t.press_keys(&["Enter"]);
+    assert_eq!(*opened.borrow(), ["app://privacy"], "a link added before");
+
+    t.replace_root(loose_space(
+        400.0,
+        named_links(&opened, &["terms", "privacy"]),
+    ));
+    t.press_keys(&["Enter"]);
     assert_eq!(
-        last().as_deref(),
-        Some("app://privacy"),
-        "a link added before"
+        *opened.borrow(),
+        ["app://privacy", "app://privacy"],
+        "a link removed before: Enter opens it once more"
     );
+    t.finish();
+}
 
-    laid.pump_widget(named_links(&opened, &["terms", "privacy"]));
-    laid.pump();
-    press_key(&mut laid, Key::Named(NamedKey::Enter));
+/// A press on a link that spans a rebuild adding a link before it opens the
+/// link it began on.
+///
+/// Red-check: in `LinkRouting::sync`, take each link's route from the
+/// paragraph's existing routes by its place in the text instead of the one
+/// the link holds (the frame fails before the release reaches a link).
+pub(crate) fn a_press_spanning_a_rebuild_opens_the_link_it_began_on() {
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    let mut t = Tester::mount(loose_space(
+        400.0,
+        named_links(&opened, &["terms", "privacy"]),
+    ));
+    let at = glyph_middle(&mut t, 0, selection::<0, 5>);
+    let mouse = Contact::mouse();
+    mouse.press(&mut t, at);
+    t.replace_root(loose_space(
+        400.0,
+        named_links(&opened, &["cookies", "terms", "privacy"]),
+    ));
+    mouse.release(&mut t);
     assert_eq!(
-        last().as_deref(),
-        Some("app://privacy"),
-        "a link removed before"
-    );
-
-    let paragraph = laid.find_by_render_type("RenderParagraph");
-    let (x, y) = glyph_center(&laid, paragraph, 0.."terms".len());
-    laid.dispatch_pointer_down(x, y);
-    laid.pump_widget(named_links(&opened, &["cookies", "terms", "privacy"]));
-    laid.dispatch_pointer_up(x, y);
-    assert_eq!(
-        last().as_deref(),
+        opened.borrow().last().map(String::as_str),
         Some("app://terms"),
         "the press opens the link it began on"
     );
+    t.finish();
 }
 
 /// Unmounting a paragraph with links releases what its links registered in
@@ -1516,7 +1617,8 @@ pub(crate) fn unmounting_a_linked_paragraph_releases_its_links() {
     let witness = Rc::downgrade(&captured);
     let opened = Rc::new(RefCell::new(Vec::new()));
     let record = Rc::clone(&opened);
-    let mut laid = lay_out(
+    let mut t = Tester::mount(loose_space(
+        400.0,
         flui_widgets::Text::rich(
             flui_painting::typography::TextSpan::new("read ").with_child(
                 flui_painting::typography::TextSpan::new("more").with_link("app://more"),
@@ -1526,15 +1628,13 @@ pub(crate) fn unmounting_a_linked_paragraph_releases_its_links() {
             std::hint::black_box(&captured);
             record.borrow_mut().push(link.to_string());
         }),
-        loose(400.0),
-    );
-    laid.pump();
-    let paragraph = laid.find_by_render_type("RenderParagraph");
-    let (x, y) = glyph_center(&laid, paragraph, 5..9);
-    laid.dispatch_pointer_down(x, y);
-    laid.pump_widget(SizedBox::shrink());
-    laid.dispatch_pointer_up(x, y);
-    laid.pump();
+    ));
+    let at = glyph_middle(&mut t, 0, selection::<5, 9>);
+    let mouse = Contact::mouse();
+    mouse.press(&mut t, at);
+    t.replace_root(loose_space(400.0, SizedBox::shrink()));
+    mouse.release(&mut t);
+    t.pump();
     assert!(
         opened.borrow().is_empty(),
         "the press in flight opened nothing"
@@ -1543,6 +1643,7 @@ pub(crate) fn unmounting_a_linked_paragraph_releases_its_links() {
         witness.upgrade().is_none(),
         "the links' handler leaves the owner lane with the paragraph"
     );
+    t.finish();
 }
 
 /// An agent's tap reaches each link of a paragraph that wraps, through the
@@ -1555,13 +1656,9 @@ pub(crate) fn unmounting_a_linked_paragraph_releases_its_links() {
 /// bounds (the tap aimed at the wrapped link's bounds lands on the text between
 /// its lines and opens nothing).
 pub(crate) fn an_agent_taps_each_link_of_a_wrapped_paragraph() {
-    use flui_foundation::geometry::Size;
     use flui_painting::typography::TextSpan;
-    use flui_protocol::input::{GestureOptions, InputPath, InputPolicy};
     use flui_protocol::locator::Locator;
     use flui_protocol::wire::Role;
-    use flui_testing::fixture::Constrain;
-    use flui_testing::scenario::{Find, Tester};
 
     let opened = Rc::new(RefCell::new(Vec::<String>::new()));
     let record = Rc::clone(&opened);
@@ -1585,12 +1682,10 @@ pub(crate) fn an_agent_taps_each_link_of_a_wrapped_paragraph() {
          wrapped={wrapped_rect:?}, help={help_rect:?}"
     );
 
-    let mut assistive_technology = GestureOptions::default();
-    assistive_technology.via = Some(InputPolicy::require(InputPath::Semantic));
     t.tap(&wrapped);
     t.tap(&help);
-    t.with(assistive_technology).tap(&wrapped);
-    t.with(assistive_technology).tap(&help);
+    t.with(assistive_technology()).tap(&wrapped);
+    t.with(assistive_technology()).tap(&help);
     assert_eq!(
         *opened.borrow(),
         ["app://wrapped", "app://help", "app://wrapped", "app://help"],
