@@ -193,26 +193,35 @@ capture the directory held (its header and the seam files that header lists) and
 directory that holds anything else, which it leaves as it was; `FrameCapture::try_read` reads
 the seams the header lists and refuses a directory that holds an entry the header does not.
 With the variable `FLUI_TEST_CAPTURE` naming a root, the tester writes to
-`<root>/<binary>/<test>/<tester>/<step>/`:
+`<root>/<package>/<binary>/<test>/<tester>/<step>/`:
 
-- `<binary>` is the running test binary's name without the hash cargo appends, so two crates'
-  tests of one name write apart;
+- `<package>` is the package whose test runs, as cargo names it to the run (`CARGO_PKG_NAME`),
+  and `<binary>` the running test binary's name without the hash cargo appends, so two crates'
+  tests of one name write apart, their binaries' names alike or not;
 - `<test>` is the running test's name with `::` replaced by `.`, which no test name holds;
-- `<tester>` counts the testers that test mounted, from 1, and the first of them to write empties
-  `<root>/<binary>/<test>/`, so that directory holds one run of the test;
+- `<tester>` counts the testers that test mounted, from 1, and the first of them empties
+  `<root>/<package>/<binary>/<test>/` when it is mounted, so that directory holds one run of the
+  test, a run that writes nothing included;
 - `<step>` is the step of the tester's journal the capture was taken at, so the same step of two
   runs is the same path under two roots and `diff -r` sets like against like.
 
+A name is taken only when it is one plain component of a path; otherwise, as with no package,
+no binary name or no test name, the tester writes nothing and says which name it lacks, so the
+directory a first tester empties is always its test's, under the root.
+
 One function of the tester writes every capture: the one that closes a step of the journal and
 builds a failed step's `Diagnosis`. It asks the connection through one hook, whose answer is
-typed and printed in the diagnosis: written at a path, no frame on this connection (`AppRun`,
-`Device`), no name for the running test, or capture off.
+typed and printed in the diagnosis: written at a path, refused at a path with the file
+system's reason, no frame on this connection (`AppRun`, `Device`, a window whose test has
+ended), a name the run lacks, capture off, or no files on this target. Writing a capture runs no
+code of the application's: it reads the trees as they stand, so a raise records the same failure
+with the variable set as without it.
 
 - The panicking form of a verb writes before it raises, so the thread is not unwinding. The
   frame is the one presented when the verb raised: the frame the verb refused, or for `checks`
   the frame at the end of its body, and the header's step says which.
 - A `recompute` that parts writes both captures it compared: the settled frame at `<step>/` and
-  the recomputed one at `<step>.recomputed/`.
+  the recomputed one at `<step>.recomputed/`, both headers naming the recomputation's step.
 - A `try_` error writes nothing, since the test may expect it; the test can ask
   `t.frame().capture()` itself.
 - With `FLUI_TEST_CAPTURE_EVERY` set as well, a step that returns writes its capture too: the run

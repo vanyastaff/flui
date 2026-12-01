@@ -26,7 +26,7 @@
 | Задача | Состояние | Зависит от |
 |---|---|---|
 | LV1. Слепок кадра | часть 1 сделана: слепок в памяти и сравнение; из части 2 сделаны шов `Semantics`, файлы слепка, заголовок и писатель тестера; `FLUI_TEST_CAPTURE_EVERY` не начат | `Frame` из TP4 (на `main`) |
-| LV2. `recompute` | исправление `reassemble` сделано (кэш layout и layout-poison); глагол сделан со строками `Build`, `Configuration`, `Layout`, `Paint` и `Semantics`; строка `Scene` и слепки не сделаны | LV1 |
+| LV2. `recompute` | исправление `reassemble` сделано (кэш layout и layout-poison); глагол сделан со строками `Build`, `Configuration`, `Layout`, `Paint` и `Semantics` и пишет оба слепка, когда разошёлся; строка `Scene` не сделана | LV1 |
 | LV3. Пересчёт в конце теста | не начата | LV2; опыты X2, X3 |
 | LV4. Перекрёстные проверки | не начата | LV1; опыт X4 |
 | LV5. Движок под тестом: `Raster` и `Pixels` | не начата | TP20; LV2; перенос в `RasterBase` не ждёт ничего |
@@ -44,7 +44,7 @@
   (`flui_view::testing`), `Configuration` и `Layout` (печать `render_snapshot`, ограничения
   рядом с размером), `Paint` (чтение содержимого границ в `flui_rendering::testing`),
   `Semantics`, `Scene`; `write`, который заменяет прежний слепок и отказывает каталогу с чужим,
-  и `try_read`, который читает по списку заголовка, вне `wasm32`; путь `<корень>/<бинарник>/<тест>/<тестер>/<шаг>/`; одна
+  и `try_read`, который читает по списку заголовка, вне `wasm32`; путь `<корень>/<пакет>/<бинарник>/<тест>/<тестер>/<шаг>/`; одна
   функция тестера на закрытии шага пишет слепок через хук соединения с типизированным ответом,
   который печатает диагноз; слепок каждого вернувшегося шага по `FLUI_TEST_CAPTURE_EVERY`.
   Конец тестера не пишет ничего.
@@ -103,15 +103,21 @@
 машины, `settled` ложно, пока записанный сигнал должен кадр, а одолженный кадр не шаг.
 
 **Сделано (часть 2, писатель).** Хук соединения `Connection::write_frame_capture` (по умолчанию
-`FrameCaptureWrite::NoFrame`; `Headless` пишет слепок после хода владельца) и место
-`<корень>/<бинарник>/<тест>/<тестер>/<шаг>/` (`src/scenario/capture.rs`). Паникующая форма
+`FrameCaptureWrite::NoFrame`; `Headless` пишет слепок деревьев как они есть, без хода
+владельца, а без хоста отвечает `NoFrame`) и место
+`<корень>/<пакет>/<бинарник>/<тест>/<тестер>/<шаг>/` (`src/scenario/capture.rs`): имя берётся,
+только если оно одна простая часть пути, первый тестер теста очищает каталог теста при
+монтировании. Паникующая форма
 каждого глагола идёт через `Tester::raise`, который пишет слепок шага до паники и кладёт ответ
 (`StepCapture`) в `Diagnosis::capture`; `checks` пишет кадр конца тела, `recompute`, который
 разошёлся, пишет оба слепка (`<шаг>/` и `<шаг>.recomputed/`). Держат
 `every_raising_verb_leaves_a_capture`, `two_testers_of_a_test_write_apart`,
 `a_parted_recomputation_writes_both_captures` и `two_tests_and_two_testers_write_apart`
 (`tests/capture_writer.rs`: тест-родитель запускает бинарник снова с `FLUI_TEST_CAPTURE`),
-`a_connection_without_a_frame_says_so` (`scenario::tester::tests`).
+`a_connection_without_a_frame_says_so` (`scenario::tester::tests`). Отказы держат
+`a_tester_on_an_unnamed_thread_writes_nothing`, `a_step_directory_that_cannot_be_made_is_refused`,
+`a_root_that_is_a_file_is_refused`, `a_run_with_no_package_writes_nothing` и
+`a_run_with_no_place_writes_nothing`; имена путей `only_a_plain_name_is_a_directory_of_a_capture`.
 
 **Осталось (часть 2).** `FLUI_TEST_CAPTURE_EVERY` и `measure_counts_no_capture`;
 вторая половина X1 (набор `flui-cupertino` со слепком каждого шага); строка `Scene` таблицы
@@ -170,9 +176,11 @@ more of its row» в `a_planted_change_moves_its_seam_and_its_readers`.
   `recompute_of_a_closed_window_answers_the_settle`,
   `a_resize_asked_by_the_reassemble_leaves_the_window_compared`,
   `a_window_the_reassemble_minimizes_presents_the_frame_it_computed` и случай `scenario_ui`
-  `recompute_on_a_connection`. Осталось: строка `Scene` (с LV5); оба слепка разошедшегося `recompute` (`<шаг>/` и `<шаг>.recomputed/`, с
-  писателем LV1); тест удержанной фоновой работы; строка `recompute` в
-  `every_raising_verb_leaves_a_capture` (с LV1).
+  `recompute_on_a_connection`. Разошедшийся `recompute` пишет оба слепка (`<шаг>/` и
+  `<шаг>.recomputed/`, оба заголовка с шагом пересчёта): `a_parted_recomputation_writes_both_captures`
+  (`tests/capture_writer.rs`) вместо строки в `every_raising_verb_leaves_a_capture`, которой
+  нужен подложенный устаревший результат. Осталось: строка `Scene` (с LV5); тест удержанной
+  фоновой работы.
 - **Проверка:** `a_planted_stale_result_is_named_at_its_seam`, строка на дефект таблицы
   ADR-0406 §3 без `Pixels`: вид с нечистым `build`; элемент с пропущенной зависимостью;
   render-объект, сменивший размер без метки layout; render-объект, чей запомненный intrinsic
