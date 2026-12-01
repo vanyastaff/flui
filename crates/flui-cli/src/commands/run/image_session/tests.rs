@@ -20,7 +20,7 @@ fn session(fixture: &Fixture) -> ImageSession {
         target_directory: app.join("target"),
         host: rust_host_triple(&app).expect("the host"),
     };
-    ImageSession::new(
+    let mut session = ImageSession::new(
         project,
         plan,
         DesktopBuild::default(),
@@ -30,7 +30,12 @@ fn session(fixture: &Fixture) -> ImageSession {
         None,
         Vec::new(),
         false,
-    )
+    );
+    // This test binary is not `flui`, and cannot be cargo's rustc wrapper: every image builds
+    // through cargo. `image_compile`'s tests run a recorded compile, and `cli_run`'s record one
+    // through the binary.
+    session.recorder = None;
+    session
 }
 
 /// The app the session started, stopped when the test ends, whichever way it ends.
@@ -479,4 +484,64 @@ fn a_host_builds_images_once_its_rebuild_is_timed_or_the_run_opts_in() {
             super::UNMEASURED_IMAGES
         );
     }
+}
+
+/// The image file the session staged last, read whole.
+fn staged_bytes(session: &ImageSession) -> Vec<u8> {
+    std::fs::read(manifest(session).0).expect("read the staged image")
+}
+
+/// ADR-0394 §1: an edit of the library's sources runs the image's recorded compile, without
+/// cargo, and stages what it wrote; a client's restart in the process, which names no edit,
+/// builds through cargo and keeps the record; an edit outside the sources builds the dylib again,
+/// and the record goes with the dylib it was made against.
+#[test]
+fn an_edit_of_the_sources_runs_the_recorded_compile() {
+    let fixture = Fixture::new(None);
+    let mut session = session(&fixture);
+    let mut app = Running(None);
+    session.build_and_spawn(&mut app.0).expect("the start");
+    let elsewhere = tempfile::tempdir().expect("a directory");
+    let (compile, out) =
+        crate::commands::run::dev_dylib::image_compile::tests::recorded_compile(elsewhere.path());
+    session.compile = Some(compile);
+
+    session
+        .on_change(&[edit_body(&fixture, 1)], &mut app.0)
+        .expect("the edit builds");
+    let replayed = std::fs::read_dir(&out)
+        .expect("the recorded compile's output")
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|file| {
+            file.to_string_lossy()
+                .ends_with(std::env::consts::DLL_SUFFIX)
+        })
+        .expect("the recorded compile wrote its image");
+    assert_eq!(
+        staged_bytes(&session),
+        std::fs::read(&replayed).expect("read the recorded compile's image"),
+        "the edit staged the recorded compile's image"
+    );
+
+    session
+        .restart_in_process(&mut app.0)
+        .expect("the restart builds");
+    assert_ne!(
+        staged_bytes(&session),
+        std::fs::read(&replayed).expect("read the recorded compile's image"),
+        "a restart builds through cargo"
+    );
+    assert!(session.compile.is_some(), "a restart keeps the record");
+
+    let dep = fixture.root.join("dep/src/lib.rs");
+    let source = std::fs::read_to_string(&dep).expect("read the dependency");
+    std::fs::write(&dep, source.replace("{ 1 }", "{ 2 }")).expect("edit the dependency");
+    session
+        .on_change(std::slice::from_ref(&dep), &mut app.0)
+        .expect("the dependency edit builds");
+    assert!(
+        session.compile.is_none(),
+        "a dylib built again drops the record of the one before"
+    );
 }

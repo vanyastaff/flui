@@ -50,6 +50,7 @@ use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
 
 mod dev_dylib;
+pub(crate) use dev_dylib::image_compile;
 mod image_session;
 mod kept_code;
 mod launch;
@@ -2653,8 +2654,9 @@ impl WorkerHost {
     /// The files the worker's last build read, from the dependency
     /// information cargo writes beside it; empty when there is none yet.
     fn read_by_worker_build(&self) -> std::collections::BTreeSet<PathBuf> {
-        self.worker_path()
-            .map_or_default(|artifact| read_by_build(&artifact))
+        self.worker_path().map_or_default(|artifact| {
+            read_by_build(&artifact.with_extension("d"), &self.project.workspace_root)
+        })
     }
 
     /// Starts the host the last build staged, on the worker at `worker_plugin`, with the library
@@ -2882,14 +2884,16 @@ fn canonical_or_given(path: &Path) -> PathBuf {
     }
 }
 
-/// The files the build that wrote `artifact` read, canonical, from the dependency information
-/// cargo writes beside it; empty when there is none.
-fn read_by_build(artifact: &Path) -> std::collections::BTreeSet<PathBuf> {
-    std::fs::read_to_string(artifact.with_extension("d")).map_or_else(
+/// The files a build read, canonical, from its dependency information `dep_info`, a relative name
+/// taken in `base`, the directory the compiler ran in: cargo writes the names whole beside the file
+/// it copies to the profile's directory (`<artifact>.d`), and rustc writes them as cargo named
+/// them beside its own. Empty when there is none.
+fn read_by_build(dep_info: &Path, base: &Path) -> std::collections::BTreeSet<PathBuf> {
+    std::fs::read_to_string(dep_info).map_or_else(
         |_| std::collections::BTreeSet::new(),
         |dep_info| {
             dep_info_paths(&dep_info)
-                .map(|path| canonical_or_given(&path))
+                .map(|path| canonical_or_given(&base.join(path)))
                 .collect()
         },
     )

@@ -85,6 +85,19 @@ Chosen option: 3.
   content-addressed name, as it stages a worker today, and writes beside it a manifest that names
   the staged file and the `CodeVersion` the tool gave the build (ADR-0393 §2), in one atomic
   replacement. The staging directory belongs to one process: the next process gets its own.
+- Between two builds of the dylib, an edit of the library's sources builds the image without
+  cargo, which would check the fingerprint of every unit of the image's graph (several hundred on
+  the facade) and find each fresh before rustc starts. The image's build through cargo names
+  `flui` its `RUSTC_WRAPPER`, which runs each compile cargo hands it and records the one that
+  takes `--cfg flui_dev_image`: its program, its arguments (an argument file's in its place, since
+  cargo deletes the file), its working directory and its environment, without cargo's jobserver.
+  The edit runs that command again under the lock cargo takes on the same output directory and
+  stages the file rustc reports. Every other build goes through cargo and records the next: the
+  start, a restart, an edit outside the sources (which builds the dylib again, and the record goes
+  with the dylib it was made against), and an edit whose recorded compile cannot run (the lock
+  held, the program gone). A package with a build script, whose compile cargo gives `OUT_DIR`,
+  and a project whose author names a rustc wrapper (`RUSTC_WRAPPER`, `build.rustc-wrapper`),
+  which this one would replace, build every image through cargo.
 - The process is the launcher of ADR-0096 §3. Its `main` passes the reload package's
   `ImageReloadHook`, reading the manifest its argument names, to `flui::app::__entry::launch`,
   which loads the first image, runs its entry, and starts the event loop with the hook
@@ -358,6 +371,7 @@ retake, or an image `Kept` or `Without`: those are held within one image, by the
 | §1 the image is a `cdylib` of the reloadable crates that takes every other crate from the dylib | `flui-cli`: `the_image_exports_its_entry_and_imports_what_the_dylib_holds` |
 | §1 `flui run` stages each image and names it in the manifest with the version its edit was placed at | `flui-cli`: `each_edit_stages_an_image_the_manifest_names_with_its_version`, `only_a_file_outside_the_library_sources_is_a_dependency_change`, `a_file_the_image_read_is_a_read_change`, `a_clients_restart_restarts_in_the_process` |
 | §1 an image runs in a process started on the dylib it was built against | `flui-cli`: `a_failed_dylib_build_is_built_again_by_the_next_edit`, `an_image_against_a_dylib_the_process_did_not_start_with_replaces_it` |
+| §1 an edit of the library's sources runs the image's recorded compile, without cargo | `flui-cli`: `an_edit_of_the_sources_runs_the_recorded_compile` (the edit stages what the recorded compile wrote, a restart in the process builds through cargo, a dylib built again drops the record), `the_rustc_wrapper_records_the_image_compile_alone` (the wrapper records the image's compile alone, and a failed compile fails the build), `the_image_compile_is_recorded_without_the_builds_own_variables`, `a_recorded_compile_runs_again_without_its_argument_file`, `a_record_is_read_once`, `an_authored_rustc_wrapper_is_read_as_cargo_reads_it` |
 | §1 an image that cannot be mapped | `flui-hot-reload`: `each_manifest_maps_an_image_whose_code_its_build_owner_tells_apart` (a manifest that names a missing file reports `Unchanged` and keeps the version loaded); `flui-cli`: `a_build_without_an_outcome_restarts_the_process` |
 | §2 `adopt` | `flui-view`: `an_adopted_element_keeps_its_state_and_its_allocation`, `an_element_of_another_type_is_handed_back` |
 | §2 the reassemble adopts by type, within one image | `flui-view`: `a_reassemble_adopts_each_element_behind_by_its_type` |
@@ -443,7 +457,8 @@ export names that contain `::` on Windows, the iOS Simulator.
   that every `TypeId` of a new shape differs and the downcast alone refuses. `cargo rustc` passes
   the flag to one crate, not to the workspace members beside it, and a new value starts that
   crate's incremental cache over. The version the tool stamps needs neither.
-- Subsecond's idea of compiling the edited crate without cargo's graph check is independent of
-  this choice and is measured apart.
+- Subsecond's idea of compiling the edited crate without cargo's graph check is §1's second
+  bullet. On the Windows runner cargo spent 0.7 to 0.8 s of an image's 3.0 s build before rustc
+  started, with no unit to compile but the library.
 - Revisit §3 when rustc offers a stable hash of a type's layout: the adopt would compare it and
   the unguarded case closes.

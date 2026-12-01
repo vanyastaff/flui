@@ -789,3 +789,77 @@ fn a_run_of_the_release_profile_is_a_release_run() {
         .unwrap_or_else(|| panic!("no run.start in {stdout}"));
     assert_eq!(start["mode"], "release", "{start}");
 }
+
+/// The record of one build that names `flui` cargo's rustc wrapper, as JSON, and whether the build
+/// succeeded; `None` for a build that recorded nothing.
+fn wrapped_build(app: &Path, record: &Path, args: &[&str]) -> (bool, Option<serde_json::Value>) {
+    let status = std::process::Command::new("cargo")
+        .current_dir(app)
+        .env("CARGO_NET_OFFLINE", "true")
+        .env("CARGO_TARGET_DIR", app.join("target"))
+        .env("RUSTC_WRAPPER", env!("CARGO_BIN_EXE_flui"))
+        .env("FLUI_RUN_RECORD_IMAGE_COMPILE", record)
+        .args(args)
+        .status()
+        .expect("cargo");
+    let recorded = std::fs::read(record)
+        .ok()
+        .map(|text| serde_json::from_slice(&text).expect("a JSON record"));
+    (status.success(), recorded)
+}
+
+/// ADR-0394 §1: an image's build through cargo names `flui` its rustc wrapper, which runs each
+/// compile cargo hands it and records the one that carries the image's `cfg`, the library's,
+/// with the arguments that name it and without the variables of the build that ran it. A compile
+/// that fails still fails the build.
+#[test]
+fn the_rustc_wrapper_records_the_image_compile_alone() {
+    let tmp = TempDir::new().expect("fixture");
+    let app = tmp.path().join("app");
+    package(&app, "app", "[workspace]\n[lib]\ncrate-type = [\"lib\"]\n");
+    std::fs::write(app.join("src/lib.rs"), "pub fn value() -> u32 { 1 }\n").expect("library");
+
+    let rlib = tmp.path().join("rlib.json");
+    let (built, recorded) = wrapped_build(&app, &rlib, &["build", "--lib"]);
+    assert!(built, "a compile without the image's cfg builds");
+    assert_eq!(recorded, None, "and is not recorded");
+
+    let image = tmp.path().join("image.json");
+    let image_build = [
+        "rustc",
+        "--lib",
+        "--crate-type",
+        "cdylib",
+        "--",
+        "--cfg",
+        "flui_dev_image",
+    ];
+    let (built, recorded) = wrapped_build(&app, &image, &image_build);
+    assert!(built, "the image builds through the wrapper");
+    let recorded = recorded.expect("the image's compile is recorded");
+    let args = recorded["args"].to_string();
+    assert!(
+        args.contains("flui_dev_image") && args.contains("--out-dir"),
+        "{recorded}"
+    );
+    let names: Vec<&str> = recorded["env"]
+        .as_array()
+        .expect("the environment")
+        .iter()
+        .filter_map(|pair| pair[0].as_str())
+        .collect();
+    assert!(names.contains(&"CARGO_PKG_NAME"), "{names:?}");
+    for unrecorded in [
+        "CARGO_MAKEFLAGS",
+        "RUSTC_WRAPPER",
+        "FLUI_RUN_RECORD_IMAGE_COMPILE",
+    ] {
+        assert!(!names.contains(&unrecorded), "{unrecorded} in {names:?}");
+    }
+
+    std::fs::write(app.join("src/lib.rs"), "pub fn value() -> u32 { \"\" }\n")
+        .expect("an edit with an error");
+    std::fs::remove_file(&image).expect("the first record");
+    let (built, _) = wrapped_build(&app, &image, &image_build);
+    assert!(!built, "a compile that fails fails the build");
+}

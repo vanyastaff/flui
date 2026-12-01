@@ -18,11 +18,13 @@
 //! an image: the run says so and goes on by process restart.
 
 use std::cell::OnceCell;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use flui_protocol::build::{BuildState, Diagnostics};
 use flui_protocol::reload::{ReloadReason, ReloadTier, Reloaded};
 
+use super::dev_dylib::image_compile::{ImageCompile, Replayed};
 use super::dev_dylib::{Builds, DevDylib, DevDylibError, EXPORT_BUDGET, Plan, gather_units};
 use super::process_restart::ProcessRestart;
 use super::staged::{StagedExecutable, Staging};
@@ -102,8 +104,15 @@ pub(super) struct ImageSession {
     mapped: Vec<StagedExecutable>,
     /// How many images [`mapped`](Self::mapped) holds before an edit replaces the process.
     image_limit: usize,
-    /// The image the last build wrote, whose dependency information names what it read.
-    last_built: Option<PathBuf>,
+    /// The files the last image's build read, canonical, from its dependency information.
+    read: BTreeSet<PathBuf>,
+    /// The image's compile the last build through cargo recorded, run again by an edit of the
+    /// library's sources alone; none once the dylib is built again, until an image's build
+    /// through cargo records the next.
+    compile: Option<ImageCompile>,
+    /// This `flui`, which an image's build through cargo names its rustc wrapper to record the
+    /// compile; `None` when the program cannot name itself, and every image builds through cargo.
+    recorder: Option<PathBuf>,
     /// Where the toolchain keeps the target's own dynamic libraries, read once.
     toolchain_libraries: OnceCell<Option<PathBuf>>,
     /// The process restart the run goes on with once no image can serve it, and why.
@@ -172,7 +181,9 @@ impl ImageSession {
             staging: None,
             mapped: Vec::new(),
             image_limit: IMAGES_PER_PROCESS,
-            last_built: None,
+            read: BTreeSet::new(),
+            compile: None,
+            recorder: std::env::current_exe().ok(),
             toolchain_libraries: OnceCell::new(),
             fallback: None,
         }
@@ -188,6 +199,7 @@ impl ImageSession {
             features: &self.build.features,
             env: &self.floor_env,
             export_budget: self.export_budget,
+            recorder: self.recorder.as_deref(),
         }
     }
 
@@ -197,6 +209,7 @@ impl ImageSession {
     /// builds it again whatever it changed.
     fn build_dev(&mut self) -> Result<Option<Unserved>, Diagnostics> {
         self.dev = None;
+        self.compile = None;
         self.launcher = None;
         let mut built = Err(Diagnostics::new());
         timed_build(|| {
@@ -273,23 +286,55 @@ impl ImageSession {
             .expect("BUG: the staging directory is opened above"))
     }
 
-    /// Builds the image against the dylib and stages it.
-    fn build_image(&mut self) -> Result<Image, Diagnostics> {
+    /// Builds the image against the dylib and stages it. An edit of the library's sources alone
+    /// (`edited`) runs the image's recorded compile again without cargo; another build, or a
+    /// compile that cannot run, goes through cargo, which records the next.
+    fn build_image(&mut self, edited: bool) -> Result<Image, Diagnostics> {
         let (Some(dev), Some(staging)) = (&self.dev, &self.staging) else {
             let _ = ui::error("the development dylib was not built");
             return Err(Diagnostics::new());
         };
         let units = staging.directory().join(UNITS);
-        let mut built = Err(Diagnostics::new());
+        let record = staging.directory().join(COMPILE_RECORD);
+        let compile = self.compile.as_ref().filter(|_| edited);
+        // The image, its dependency information, and the directory its relative names are in.
+        let mut built: Result<(PathBuf, Option<PathBuf>, &Path), Diagnostics> =
+            Err(Diagnostics::new());
         timed_build(|| {
-            built = self
-                .builds()
-                .image(&self.plan, dev, &units)
-                .map_err(refused);
+            let through_cargo = || {
+                self.builds()
+                    .image(&self.plan, dev, &units, &record)
+                    .map(|image| {
+                        let dep_info = image.with_extension("d");
+                        (image, Some(dep_info), self.project.workspace_root.as_path())
+                    })
+                    .map_err(refused)
+            };
+            built = match compile.map(|compile| (compile, compile.run(staging.directory()))) {
+                Some((compile, Replayed::Built { image, dep_info })) => {
+                    Ok((image, dep_info, compile.directory()))
+                }
+                Some((_, Replayed::Failed(errors))) => Err(errors),
+                Some((_, Replayed::Unavailable(why))) => {
+                    ui::debug(format!("the image builds through cargo: {why}"));
+                    through_cargo()
+                }
+                None => through_cargo(),
+            };
             built.is_ok()
         });
+        let (built, read) = match built {
+            Ok((image, dep_info, base)) => {
+                let read = dep_info.map_or_default(|dep_info| read_by_build(&dep_info, base));
+                (Ok(image), read)
+            }
+            Err(errors) => (Err(errors), BTreeSet::new()),
+        };
+        if let Some(recorded) = ImageCompile::take(&record) {
+            self.compile = Some(recorded);
+        }
         let built = built?;
-        self.last_built = Some(built.clone());
+        self.read = read;
         match exports_entry(&built) {
             Ok(true) => {}
             Ok(false) => return Ok(Image::Unserved(Unserved::NoEntry)),
@@ -308,18 +353,18 @@ impl ImageSession {
             })
     }
 
-    /// [`build_image`](Self::build_image), after the dylib and the launcher when `dev`, shown over
-    /// the running app's windows.
-    fn build_shown(&mut self, dev: bool) -> Result<Image, Diagnostics> {
+    /// [`build_image`](Self::build_image) of an `edited` library, after the dylib and the launcher
+    /// when `dev`, shown over the running app's windows.
+    fn build_shown(&mut self, dev: bool, edited: bool) -> Result<Image, Diagnostics> {
         self.show(BuildState::Building);
         let built = if dev {
             match self.build_dev() {
-                Ok(None) => self.build_image(),
+                Ok(None) => self.build_image(false),
                 Ok(Some(unserved)) => Ok(Image::Unserved(unserved)),
                 Err(errors) => Err(errors),
             }
         } else {
-            self.build_image()
+            self.build_image(edited)
         };
         self.show(build_report::finished(&built));
         built
@@ -343,7 +388,7 @@ impl ImageSession {
     /// the last image's build read (an `include_str!`) takes a restart. A Rust source is placed
     /// by its shape, and a file no build read (an editor's scratch file) changes nothing.
     fn changes(&self, paths: &[PathBuf]) -> Vec<placement::Changed> {
-        let read = self.last_built.as_deref().map_or_default(read_by_build);
+        let read = &self.read;
         paths
             .iter()
             .map(|path| canonical_or_given(path))
@@ -543,7 +588,8 @@ impl ImageSession {
         let dependency = !changes.is_empty()
             || requested == Some(placement::Tier::ProcessRestart)
             || self.dev.is_none();
-        let built = self.build_shown(dependency);
+        // An edit names the files it changed; a restart names none, and builds through cargo.
+        let built = self.build_shown(dependency, !paths.is_empty());
         // A process keeps the dylib it started with: an image built against a newer one runs only
         // in a new process, whichever edit's build it is.
         let requested = if self.dylib_unstarted {
@@ -737,6 +783,9 @@ fn refused(error: DevDylibError) -> Diagnostics {
 /// The directory of the run's staging that holds links to the development dylib's units, which
 /// each image's build searches.
 const UNITS: &str = "units";
+
+/// The file of the run's staging an image's build through cargo records its compile in.
+const COMPILE_RECORD: &str = "image-compile.json";
 
 /// The environment variable that, set to `1`, builds images on a host whose rebuild ADR-0096 §2
 /// has not timed against the static build yet. The nightly scenarios set it on Windows, which has

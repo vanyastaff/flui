@@ -185,6 +185,7 @@ fn builds_with<T>(
         features: &[],
         env: &[],
         export_budget,
+        recorder: None,
     })
 }
 
@@ -258,8 +259,10 @@ fn the_image_exports_its_entry_and_imports_what_the_dylib_holds() {
     let built = dev_dylib(&fixture, &plan).expect("the dylib builds");
     let units = fixture.app().join("target/units");
     super::gather_units(&units, &built.units).expect("gather the units");
-    let image =
-        builds(&fixture, |builds| builds.image(&plan, &built, &units)).expect("the image builds");
+    let image = builds(&fixture, |builds| {
+        builds.image(&plan, &built, &units, &units.join("record.json"))
+    })
+    .expect("the image builds");
     let bytes = std::fs::read(&image).expect("read the image");
     let file = object::File::parse(&*bytes).expect("the image is an object file");
     assert!(

@@ -130,7 +130,9 @@ fn is_library(artifact: &cargo_metadata::Artifact) -> bool {
 
 /// `diagnostic` as the app shows it, when it is an error the author can fix: not the compiler's
 /// closing count ("aborting due to 2 previous errors"), which has no place in the source.
-fn compile_error(diagnostic: &cargo_metadata::diagnostic::Diagnostic) -> Option<Diagnostic> {
+pub(crate) fn compile_error(
+    diagnostic: &cargo_metadata::diagnostic::Diagnostic,
+) -> Option<Diagnostic> {
     if !matches!(
         diagnostic.level,
         DiagnosticLevel::Error | DiagnosticLevel::Ice

@@ -37,8 +37,10 @@ use flui_protocol::build::Diagnostics;
 
 use super::launch;
 use crate::build::source_paths;
+use crate::build::util::cargo_config;
 use crate::build::util::cargo_messages::BuiltLibrary;
 
+pub(crate) mod image_compile;
 mod manifest;
 mod units;
 
@@ -501,6 +503,9 @@ pub(crate) struct Builds<'a> {
     /// The exports the dylib may hold, counted after it links: [`EXPORT_BUDGET`] on the host that
     /// has one, `None` where nothing is counted.
     pub(crate) export_budget: Option<usize>,
+    /// The `flui` an image's build names cargo's rustc wrapper, which records the image's
+    /// compile ([`ImageCompile`](image_compile::ImageCompile)); `None` records none.
+    pub(crate) recorder: Option<&'a Path>,
 }
 
 impl Builds<'_> {
@@ -646,7 +651,8 @@ impl Builds<'_> {
     /// crates alone, which links `dev`'s dylib, and std, for every other crate, found through
     /// `units`, the directory [`gather_units`] filled with the dylib's units, and answers the
     /// file the build wrote. The build writes it in place, so the caller stages a copy before
-    /// a launcher maps it.
+    /// a launcher maps it. A compile of the image the build runs is recorded to `record` by the
+    /// [`recorder`](Self::recorder), unless the author names a rustc wrapper of their own.
     ///
     /// # Errors
     ///
@@ -656,9 +662,21 @@ impl Builds<'_> {
         plan: &Plan,
         dev: &DevDylib,
         units: &Path,
+        record: &Path,
     ) -> Result<PathBuf, DevDylibError> {
         let mut image = self.library("rustc")?;
         image.args(["--crate-type", "cdylib"]);
+        if let Some(recorder) = self.recorder {
+            let configs = cargo_config::tables_by_precedence(
+                self.workspace_root,
+                cargo_config::cargo_home(self.workspace_root),
+            );
+            if !image_compile::authored_wrapper(|name| std::env::var_os(name), &configs) {
+                image
+                    .env("RUSTC_WRAPPER", recorder)
+                    .env(image_compile::RECORD_VARIABLE, record);
+            }
+        }
         let mut extern_dylib = OsString::from(format!("{DYLIB_CRATE}="));
         extern_dylib.push(&dev.dylib);
         let mut rustc: Vec<OsString> = vec![
