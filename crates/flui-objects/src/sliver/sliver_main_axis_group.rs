@@ -80,14 +80,16 @@ impl Inspect for RenderSliverMainAxisGroup {
         "RenderSliverMainAxisGroup"
     }
 
-    fn inspect(&self, out: &mut Fields<'_>) {
-        out.field("laid_out_children", &self.laid_out_child_count);
-    }
+    fn inspect(&self, _out: &mut Fields<'_>) {}
 }
 
 impl RenderSliver for RenderSliverMainAxisGroup {
     type Arity = Variable;
     type ParentData = SliverPhysicalParentData;
+
+    fn inspect_layout(&self, out: &mut Fields<'_>) {
+        out.field("laid_out_children", &self.laid_out_child_count);
+    }
 
     fn perform_layout(
         &mut self,

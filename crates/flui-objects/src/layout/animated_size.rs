@@ -686,13 +686,16 @@ impl flui_foundation::inspect::Inspect for RenderAnimatedSize {
         out.field("alignment", &self.inner.alignment())
             .unit(flui_foundation::inspect::Unit::Fraction);
         out.field("clip_behavior", &self.clip_behavior);
-        out.field("state", &self.state);
     }
 }
 
 impl RenderBox for RenderAnimatedSize {
     type Arity = Single;
     type ParentData = BoxParentData;
+
+    fn inspect_layout(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
+        out.field("state", &self.state);
+    }
 
     fn perform_layout(
         &mut self,

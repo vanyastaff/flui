@@ -174,7 +174,6 @@ impl flui_foundation::inspect::Inspect for RenderListener {
         out.field("has_smart_zoom_target", &self.smart_zoom_target.is_some())
             .default(&false);
         out.field("behavior", &self.behavior);
-        out.field("has_child", &self.has_child).default(&false);
         out.field("claims_presses", &self.claims_presses)
             .default(&false);
     }
@@ -183,6 +182,10 @@ impl flui_foundation::inspect::Inspect for RenderListener {
 impl RenderBox for RenderListener {
     type Arity = Single;
     type ParentData = BoxParentData;
+
+    fn inspect_layout(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
+        out.field("has_child", &self.has_child).default(&false);
+    }
 
     fn forwards_baseline_to_only_child(&self) -> bool {
         true

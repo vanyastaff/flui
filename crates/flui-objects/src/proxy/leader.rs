@@ -84,7 +84,7 @@ impl flui_foundation::inspect::Inspect for RenderLeaderLayer {
 
     fn inspect(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
         // Only `link` is surfaced.
-        out.field("link", &self.link.id());
+        out.field("link", &self.link);
     }
 }
 
