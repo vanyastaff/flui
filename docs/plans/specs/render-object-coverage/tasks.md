@@ -116,7 +116,7 @@
 | RC39 | `ItemEffect` on the four lazy slivers | R25 | `flui-objects`, `flui-view`, `flui-widgets` | RC31, RC38 | | not started |
 | RC40 | The group layer, the blend mode on `PaintOpacity`, `RenderBlendGroup`, `RenderMask`, `BlendGroup`, `Mask` | R26 | `flui-layer`, `flui-engine`, `flui-rendering`, `flui-objects`, `flui-widgets` | RC16, RC17 | yes | not started |
 | RC41 | `RenderGrid`, `GridParentData`, `Grid`, `GridCell` | R21 | `flui-objects`, `flui-widgets` | RC36, RC1, RC0 | | not started |
-| RC42 | `Virtualizer::splice`, which returns its anchor correction, and `extent_of`; the module documentation states what the code does | R5, R6 | `flui-rendering` | — | defect fix | in review |
+| RC42 | `Virtualizer::splice`, which returns the anchor it moved with its correction, and `extent_of`; the module documentation states what the code does | R5, R6 | `flui-rendering` | — | defect fix | in review |
 
 "Defect fix" in the Gated column: the task edits a frozen crate and the freeze admits it as a
 defect fix (AGENTS.md, "Build what is accepted before designing further"); the owner confirms
@@ -407,21 +407,29 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
 ### RC42. The offset index's edit in the middle — a defect fix in a frozen crate
 
 - **What:** [design.md](design.md), "The offset index". `Virtualizer::splice(at, removed,
-  inserted) -> Option<AnchorCorrection>` in O(log n) plus the runs touched, with the anchor
-  moved with its item and the change of that item's offset returned;
-  `Virtualizer::extent_of(index) -> Option<ItemExtent>`; the module documentation of
-  `virtualization/mod.rs` corrected where it says a mid-list insert or delete goes through
-  `set_count`. ADR-0003 decided both the edit and the public `ItemExtent`; the code and the
-  document disagree with it, which is why the freeze admits the change ("Decisions for the
-  owner", 12 and 13). If the owner declines 13, `extent_of` is dropped here and RC8 keeps its
-  resident band's answers itself.
+  inserted, anchor) -> Result<SplicedAnchor, SpliceOutOfRange>` in O(log n) plus the runs
+  removed, with the caller's anchor moved with its item and returned with the change of that
+  item's offset; `Virtualizer::extent_of(index) -> Option<ItemExtent>`; the module
+  documentation of `virtualization/mod.rs` corrected where it says a mid-list insert or delete
+  goes through `set_count`. ADR-0003 decided both the edit and the public `ItemExtent`; the
+  code and the document disagree with it, which is why the freeze admits the change
+  ("Decisions for the owner", 12 and 13). If the owner declines 13, `extent_of` is dropped
+  here and RC8 keeps its resident band's answers itself.
 - **Frozen-crate files:** `crates/flui-rendering/src/virtualization/mod.rs`, `sumtree.rs`.
-- **Owns:** those and their tests.
+- **Owns:** those and their tests; the other statements of the rule the splice changes:
+  `crates/flui-rendering/benches/virtualizer.rs`, `crates/flui-rendering/Cargo.toml`'s comments,
+  `crates/flui-rendering/ARCHITECTURE.md` ("Lazy-sliver scroll correction"), ADR-0051
+  (decision 1), and this spec's `design.md`, `design-parity.md` (W9) and `requirements.md`.
 - **Tests:** in `flui-rendering`'s tests: `a_splice_keeps_the_extents_on_both_sides`,
   `a_splice_moves_the_anchor_with_its_item`,
   `a_splice_above_the_anchor_returns_its_correction` (and none for one below it),
   `a_splice_of_a_removed_anchor_lands_on_the_edit`,
-  a property test of `splice` against the item-wise model of the test build,
+  `a_splice_that_moves_no_content_returns_no_correction`,
+  `a_splice_or_a_measure_past_the_end_changes_nothing`,
+  `a_splice_leaves_no_equal_runs_side_by_side`,
+  `a_splice_of_an_unbounded_list_keeps_it_endless`,
+  `a_splice_past_the_sentinel_truncates_a_deep_tree`,
+  `splice_matches_the_item_wise_model` (against `Vec::splice` on an item-wise model),
   `extent_of_returns_what_set_measured_stored` (100.0 after extents that do not sum exactly);
   the existing virtualization tests and every lazy-list row of the harness unchanged.
 - **Checks:** clippy and nextest for `flui-rendering`, `flui-objects`, `flui-widgets`;
@@ -1283,61 +1291,99 @@ children, so the order finds the same child. Typos was not run. Pull request: #3
 
 ### RC42
 
-`cargo test --locked -p flui-rendering`: 49 unit (10 of them `virtualization`), 113
+`cargo test --locked -p flui-rendering`: 53 unit (14 of them `virtualization`), 114
 `rendering_it` (1 ignored, as on `main`), the compile-fail, perf and allocation targets and 88 and
 17 doc tests passed; `cargo test --locked --doc -p flui-rendering`: passed, the module's example
-among them. `cargo test --locked -p flui-objects`: 10 unit, 42 harness, 19 and 2 doc tests passed,
+among them. `cargo test --locked -p flui-objects`: 10 unit, 46 harness, 19 and 2 doc tests passed,
 every lazy-list row unchanged. `cargo test --locked -p flui-widgets`: 35 unit, 206 `widgets_it`,
 22 perf, the image, nested-scroll and routable targets and the doc tests passed. `cargo clippy
 --locked -p flui-rendering -p flui-objects -p flui-widgets --all-targets -- -D warnings` (one crate
-at a time) and `cargo fmt --all --check`: clean. Heli and nextest were not installed, so plain
-cargo ran.
+at a time) and `cargo fmt --all --check`: clean. The growth bench ran once in test mode
+(`cargo test -p flui-rendering --bench virtualizer -- structural_growth`). Heli and nextest were
+not installed, so plain cargo ran.
 
-The tests are in `crates/flui-rendering/src/virtualization/tests.rs`, beside the existing
+**The shape.** `splice(at, removed, inserted, anchor) -> Result<SplicedAnchor,
+SpliceOutOfRange>`, not the `-> Option<AnchorCorrection>` this task first named: the correction
+is measured against an anchor, and a caller that could neither pass the anchor it saw nor read
+back where the splice moved it could not chain two splices or correct against the row on
+screen. The caller passes its anchor as it does to `set_measured` (one past the end leaves the
+stored anchor and returns no correction), and `SplicedAnchor` carries the anchor where it landed
+and the correction. An `at` past the end is `SpliceOutOfRange` in every build and changes
+nothing; `set_measured` past the end, which a debug build asserted on, likewise returns `None`
+in every build. design.md ("The offset index") and design-parity.md (W9) state the shape.
+
+**The correction** is the sum of the extents the edit inserted less those it removed above the
+anchor, read from the runs the tree cut, not the difference of the anchor's offset before and
+after (two prefix sums over differently grouped trees, which differ in the last bits for an edit
+that moves no content). A removed anchor lands on `at`, on the last item when the edit took the
+tail (measured to that item, its own extent included), at `0` when it took every item; one pushed
+past the end of an endless list lands on the last item with no correction.
+
+**Seams.** The cut widens to the end of the run after the edit, which is rebuilt with the
+inserted run as one leaf; that leaf holds fewer than `MIN` runs, so the join merges it into the
+head's last leaf and coalesces that seam too. A splice leaves no two equal runs side by side, in
+one leaf or across two. A point update (`set`) can still leave equal runs in neighbouring leaves,
+as it did before; the run count is a cost, not an invariant the tree or the virtualizer reads.
+
+**Tests**, in `crates/flui-rendering/src/virtualization/tests.rs` beside the existing
 virtualization tests, because the property tests read the tree's invariants:
 `a_splice_keeps_the_extents_on_both_sides` (a replacement, an insert at the top, a delete to the
-end and a removal clamped at the end; it also holds the running mean and that a splice removing
-every measurement leaves no phantom total), `a_splice_moves_the_anchor_with_its_item`,
-`a_splice_above_the_anchor_returns_its_correction` (with none below the anchor and none for an
-extent-neutral edit above it), `a_splice_of_a_removed_anchor_lands_on_the_edit` (in the middle,
-at the anchor itself, and with the whole tail), `a_splice_of_an_unbounded_list_keeps_it_endless`
-(an endless list stays at `usize::MAX`, what an insert pushes past it falls off the far end with
-its measurements, a delete of nearly every item finishes, which an item-wise edit would not, and
-an anchor pushed off is clamped with no correction), `extent_of_returns_what_set_measured_stored`
-(12.345, 33.3, then 100.0, where `offset_of(3) - offset_of(2)` is not 100.0 but
-99.99999999999999, which the test asserts first) and the property test
-`splice_matches_the_item_wise_model`. The sum tree has no item-wise insert or delete (its
-module documentation said it did, and design.md, "The offset index", repeats it), so the model is
-the `Vec` oracle of the existing property test, with `Vec::splice`: over measured heads of up to
-2000 distinct runs, trees of depth 1 to 4, it holds every item's `extent_of` exactly, the offsets,
-the total and its tag, the measured count and mean, the balance and uniform leaf depth, and the
-anchor and correction against the model. `invariants_hold_under_random_ops` is unchanged; the
-invariant check it shares now also refuses leaves at different depths and an internal root with a
-single child, and it passes.
+end, a removal clamped at the end, a splice into an empty list and one that removes every item;
+it also holds the running mean and that a splice removing every measurement leaves no phantom
+total), `a_splice_moves_the_anchor_with_its_item` (chained through the returned anchor, a caller's
+anchor that overrides a stale stored one, and one past the end that does not),
+`a_splice_above_the_anchor_returns_its_correction`,
+`a_splice_that_moves_no_content_returns_no_correction` (extents `0.1 * (i + 1)`, which do not sum
+exactly: a removal at the anchor and an extent-neutral replacement above it return `None`, and the
+test first asserts that the anchor's offset difference is not `0.0`, the residue the old
+computation returned), `a_splice_of_a_removed_anchor_lands_on_the_edit` (in the middle, at the
+anchor itself, with the whole tail and with every item),
+`a_splice_or_a_measure_past_the_end_changes_nothing`, `a_splice_leaves_no_equal_runs_side_by_side`
+(100,000 items with every fiftieth measured, depth at least 4: no seam, and the run count twice
+the measured count, after a removal and a replacement that join equal runs, an insert and a long
+delete), `a_splice_of_an_unbounded_list_keeps_it_endless`,
+`a_splice_past_the_sentinel_truncates_a_deep_tree` (forty distinct runs around one of nearly
+`usize::MAX` items: ten inserted at the top push the last ten measurements off, and an insert of
+`usize::MAX` itself is clamped to the room left, with the count, the mean and the extents on both
+sides of the cut), `extent_of_returns_what_set_measured_stored` (12.345, 33.3, then 100.0, where
+`offset_of(3) - offset_of(2)` is 99.99999999999999, which the test asserts first) and
+`splice_matches_the_item_wise_model`: against `Vec::splice` on the `Vec` oracle of the existing
+property test (the tree has no item-wise insert or delete), over measured heads of up to 2000
+distinct runs, trees of depth 1 to 4, with caller anchors in and out of range and stored anchors
+moved by `scroll_to_item`, it holds every item's `extent_of` exactly, the offsets, the total and
+its tag, the measured count and mean, the balance and uniform leaf depth, the anchor, a correction
+of `None` wherever nothing above the anchor moved and the model's delta elsewhere, and that a
+splice never adds a seam. `invariants_hold_under_random_ops` is unchanged; the invariant check it
+shares refuses leaves at different depths and an internal root with a single child.
 
-cargo-gamma was not available, so 35 mutations were applied by hand, one at a time, and the
-virtualization tests run. Caught: in `Virtualizer::splice`, the anchor not shifted, its sub-offset
-dropped, a removed anchor kept, `<` taken as `<=` before the edit, every correction returned, the
-dropped count, total and empty-set reset each left out, the far-end branch skipped, the final
-clamp left out, the removed count unclamped, the anchor's range test widened and the inserted
-hint zeroed; `extent_of` reading one past the end; in the tree, a short subtree hung without its
-merge on either spine, a pair never split, either spine's overflow left unsplit, the split halves
-in the wrong order, the leaf cut's running count and the internal cut's remaining index left
-out, the one-child collapse removed, a shorter tree hung on the wrong
-spine (both directions), a split root and a split pair of equal height left a level short, the
-far-end truncation skipped, its count and total left out of the tally, and unmeasured runs
-counted. The far-end total and the empty-set reset survived until the
-far-end case kept one measurement and the delete case measured in an order whose sums differ in
-the last bit; both are caught now. Four survive, each equivalent: the two empty-piece returns of
-`join` (an empty piece hung on a spine merges with its neighbour and adds no run) and the two
-no-op guards of the splice (a splice of nothing cuts and rejoins the same items and moves the
-anchor by zero). The refusal of an `at` past the end was not mutated: a debug build's assertion
-reaches it first. The root shrink after the join was removed rather than left as a line no test
-reaches: no piece has an internal root with a single child, and the invariant check refuses one.
+**Mutations.** cargo-gamma was not available, so mutations were applied by hand, one at a time,
+and the virtualization tests run. Caught, in the tree's splice: the tail-side widening dropped
+(the seam test and the property test), the leaf merge in `merge_or_split` left uncoalesced, the
+removed and prefix bounds of the tally widened, the measured count left out of the tally, the
+`inserted.min(room)` clamp, the trail's far-end truncation, its dropped count and its dropped
+total (after the mean assertion was added; it survived before), the tail's far-end truncation and
+the inserted extent zeroed. In `Virtualizer::splice`: the refusal past the end loosened, the
+caller's anchor bound widened and its adoption inverted, the correction after the edit without
+its removed part, inside the removed range zeroed, for an emptied list zeroed, for the tail
+without the last item's extent, the sub-offset kept when an anchor lands on the edit and when one
+is pushed off the end (after that case was given a sub-offset; it survived before), every
+correction returned for an out-of-range anchor and for a zero delta, and the phantom-total reset;
+`set_measured`'s refusal loosened. The head-side widening the first version of this fix had
+survived: it was redundant, since the join coalesces that seam, and it was removed. The first
+round of this task's mutations (35, on the first version) is in git history; its equivalents (the
+two empty-piece returns of `join`, the two no-op guards of the splice) still hold.
+
+**Owns, beyond the frozen files.** The splice changes a rule other files stated, so this task
+also corrected them: `crates/flui-rendering/benches/virtualizer.rs` (the growth bench drives
+`splice` at index 0, where it drove `set_count` and called that an O(log n) front insert),
+`crates/flui-rendering/Cargo.toml`'s bench and proptest comments, `ExtentTree`'s cost line and the
+tree's repair helpers, which named an item-wise insert and remove the tree does not have,
+`crates/flui-rendering/ARCHITECTURE.md` and ADR-0051's decision 1 (`splice` is the third source
+of an anchor correction), and this spec's design.md, design-parity.md and requirements.md.
 
 Neither new `pub` method has a production caller yet; the follow-ups are named. `extent_of`'s is
 RC8: `AuthoredExtents` lays a child out at the extent it stored, read back with `extent_of`
 (design-parity.md, W8, "Offsets and layout"). `splice`'s is RC9, which depends on RC8: the tree
-sliver's `update` applies each roster edit as a `splice` and adds the returned correction to the
-sliver's pending scroll correction (design-parity.md, W9, "Every writer of the index"). Typos and
-lychee were not run.
+sliver's `update` applies each roster edit as a `splice`, passes each the anchor the one before
+returned and adds the returned correction to the sliver's pending scroll correction
+(design-parity.md, W9, "Every writer of the index"). Typos and lychee were not run.
