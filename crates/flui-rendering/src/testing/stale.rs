@@ -12,6 +12,7 @@ use flui_foundation::geometry::{Point, Rect, Size};
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_painting::paint::Paint;
 use flui_painting::styling::Color;
+use flui_semantics::SemanticsConfiguration;
 
 use crate::context::{BoxIntrinsicsContext, BoxLayoutContext, PaintContext};
 use crate::parent_data::BoxParentData;
@@ -25,8 +26,9 @@ use crate::traits::RenderBox;
 /// without a layout mark); [`intrinsic`](Self::intrinsic) answers the knob as its intrinsic
 /// width, which a parent that sizes it by its intrinsics memoizes, and parts `Layout` too (a
 /// layout cache that outlived its input); [`colored`](Self::colored) paints it in the knob's
-/// colour, which parts `Paint` (one that changed what it paints without a paint mark). Its
-/// description
+/// colour, which parts `Paint` (one that changed what it paints without a paint mark);
+/// [`labeled`](Self::labeled) announces it by the knob's label, which parts `Semantics` (one
+/// that changed what it tells assistive technology without a semantics mark). Its description
 /// writes no field, so the knob never reaches `Configuration`, where the element that owns the
 /// box configured nothing.
 #[derive(Clone)]
@@ -43,6 +45,8 @@ enum Knob {
     IntrinsicWidth(Rc<Cell<f64>>),
     /// The colour it paints itself in.
     Color(Rc<Cell<Color>>),
+    /// The label it is announced by.
+    Label(Rc<Cell<&'static str>>),
 }
 
 impl RenderUnmarked {
@@ -74,6 +78,14 @@ impl RenderUnmarked {
             knob: Knob::Color(color),
         }
     }
+
+    /// A box [`SIDE`](Self::SIDE) square, painted in black and announced by `label`.
+    #[must_use]
+    pub fn labeled(label: Rc<Cell<&'static str>>) -> Self {
+        Self {
+            knob: Knob::Label(label),
+        }
+    }
 }
 
 impl RenderUnmarked {
@@ -81,7 +93,7 @@ impl RenderUnmarked {
     fn intrinsic_width(&self) -> f64 {
         match &self.knob {
             Knob::Width(width) | Knob::IntrinsicWidth(width) => width.get(),
-            Knob::Color(_) => Self::SIDE,
+            Knob::Color(_) | Knob::Label(_) => Self::SIDE,
         }
     }
 }
@@ -93,6 +105,7 @@ impl fmt::Debug for RenderUnmarked {
             Knob::Width(width) => out.field("width", &width.get()),
             Knob::IntrinsicWidth(width) => out.field("intrinsic_width", &width.get()),
             Knob::Color(color) => out.field("color", &color.get()),
+            Knob::Label(label) => out.field("label", &label.get()),
         };
         out.finish()
     }
@@ -119,7 +132,7 @@ impl RenderBox for RenderUnmarked {
         let width = match &self.knob {
             Knob::Width(width) => width.get(),
             Knob::IntrinsicWidth(_) => 0.0,
-            Knob::Color(_) => Self::SIDE,
+            Knob::Color(_) | Knob::Label(_) => Self::SIDE,
         };
         Ok(ctx.constrain(Size::new(width, Self::SIDE)))
     }
@@ -159,9 +172,15 @@ impl RenderBox for RenderUnmarked {
     fn paint(&self, ctx: &mut PaintContext<'_, Leaf>) {
         let color = match &self.knob {
             Knob::Color(color) => color.get(),
-            Knob::Width(_) | Knob::IntrinsicWidth(_) => Color::BLACK,
+            Knob::Width(_) | Knob::IntrinsicWidth(_) | Knob::Label(_) => Color::BLACK,
         };
         let area = Rect::from_origin_size(Point::ZERO, ctx.size());
         ctx.canvas().draw_rect(area, &Paint::fill(color));
+    }
+
+    fn describe_semantics_configuration(&self, config: &mut SemanticsConfiguration) {
+        if let Knob::Label(label) = &self.knob {
+            config.set_label(label.get());
+        }
     }
 }

@@ -421,12 +421,6 @@ impl flui_foundation::inspect::Inspect for RenderSemanticsAnnotations {
             .default(&false);
         out.field("has_semantics", &self.configuration.has_been_annotated())
             .default(&false);
-        // The two route flags a route's page wrapper sets, so a widget test can
-        // assert the wrapper scopes (and names) a route.
-        out.field("scopes_route", &self.configuration.scopes_route())
-            .default(&false);
-        out.field("names_route", &self.configuration.names_route())
-            .default(&false);
         // The shape of a `GestureDetector`'s action-advertising helper node,
         // so a test asking for a control's own wrapper can leave it out.
         out.field("actions_only", &self.configuration.is_actions_only())
@@ -438,6 +432,9 @@ impl flui_foundation::inspect::Inspect for RenderSemanticsAnnotations {
             &self.configuration.is_focus_state_only(),
         )
         .default(&false);
+        // What it annotates (a route's page wrapper's `scopes_route` and `names_route`
+        // among it), so the `Configuration` seam sees an annotation the update left behind.
+        self.configuration.inspect(out);
     }
 }
 

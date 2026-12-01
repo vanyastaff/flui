@@ -106,7 +106,7 @@ impl Seam {
 | `Configuration` | each render object's type, depth and own fields (`Inspect::inspect`), which no layout writes | the element that owns it | the pipeline's snapshot, `flui_rendering::testing::inspect::render_snapshot` | `Build` |
 | `Layout` | each render object's constraints, size or sliver geometry, offset, and what its layout computed beyond them (`inspect_layout`): every fact of the node but the dirty flags it owes | the render object's layout | the same snapshot | `Configuration` |
 | `Paint` | each repaint boundary's commands, in the boundary's own coordinates | the render objects' paint | the content the pipeline keeps for its frame node and for each boundary it published, `flui_rendering::testing::seam::paint` | `Configuration`, `Layout` |
-| `Semantics` | the semantics outline | the semantics phase | `flui_protocol::tree::outline` | `Configuration`, `Layout` |
+| `Semantics` | each semantics node's depth, what its configuration says (role, names, states, actions) and its transform and rect, which hold no id | the semantics phase | the semantics tree the pipeline assembled, `flui_rendering::testing::seam::semantics` | `Configuration`, `Layout` |
 | `Scene` | the presented scene: its layers by depth and its commands placed in the window | `flui-layer`, driven by the presentation in `flui-runtime` | the scene the window's sink was presented: the snapshot of its layers and its `DrawList` | `Paint`, `Layout` |
 | `Raster` | the Command IR of the scene drawn whole: each draw item in painter order with its depth, a segment's runs by kind and number of instances, an offscreen group by its operator | `flui-engine`'s recording (`WgpuPainter`, `DrawBatcher`) | `Rasterize::record` (§5) | `Scene` |
 | `Pixels` | the image the window's renderer keeps: what a window would show | `flui-engine`'s frame protocol: what it kept, its replay, its shaders and the named adapter | `Present::kept` (§5) | `Raster` |
@@ -173,7 +173,7 @@ pub struct Divergence { pub seam: Seam, pub line: usize, pub ours: String, pub t
 ```
 
 A capture exists where a `Frame` does, on `Tester<Headless<_>>`, and holds the seams that depth
-reads: `Semantics` only where the window is observed, `Raster` and `Pixels` only at a window
+reads: `Semantics` only while the window's semantics are on, `Raster` and `Pixels` only at a window
 mounted with the renderer (§5). Lending a `Frame` is one owner turn that presents no frame
 (ADR-0400 §4); every capture is taken after it, the capture of a failure included.
 
@@ -431,7 +431,7 @@ is the one its agent answers once the window has settled after the recording's l
 |------------|---------------------|
 | is refused (`RecordingError::NonReplayable`: the recording redacted the text it would type) | not found yet: the session is recorded again with `Privacy::KeepText` |
 | fails the same way | above the host, and the seams name it; or in the rows themselves, where the native recording of the same session shows a row its platform events do not warrant: the backend's translation |
-| passes, and the device's outline differs from the replay's `Semantics` record | host state the recording's header does not restore |
+| passes, and the device's outline differs from the outline the replay's agent answers | host state the recording's header does not restore |
 | passes, and the outline is the replay's | below the scene on that device: its surface, its adapter or the engine's backend there, which the readback suites run on that platform hold |
 
 A translation defect is pinned in `flui-native` as a native recording golden or a row of the
