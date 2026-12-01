@@ -3,9 +3,6 @@
 use flui_layer::SceneWriter;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-#[cfg(any(test, feature = "testing"))]
-use crate::testing::parent_data::ParentDataSeed;
-
 use crate::storage::RenderTree;
 
 use crate::pipeline::{
@@ -102,22 +99,11 @@ impl PipelineOwner {
             local_dirty,
             local_drained: Vec::new(),
             #[cfg(any(test, feature = "testing"))]
-            parent_data_seeds: FxHashMap::default(),
-            #[cfg(any(test, feature = "testing"))]
             semantics_error_once_for_test: None,
             pending_child_requests: Vec::new(),
             pending_retain_bands: Vec::new(),
             counters: super::PipelineCounters::default(),
         }
-    }
-
-    /// Records harness parent metadata for `child_id`, cloned into the
-    /// transient child slots before each layout walk.
-    ///
-    /// A second call for the same `child_id` replaces the previous seed.
-    #[cfg(any(test, feature = "testing"))]
-    pub fn seed_parent_data(&mut self, child_id: flui_foundation::RenderId, seed: ParentDataSeed) {
-        self.parent_data_seeds.insert(child_id, seed);
     }
 
     /// Fail the next frame's semantics stage after paint has committed.

@@ -649,3 +649,123 @@ fn a_panic_describing_a_layout_is_not_blamed_on_the_configuration() {
     );
     assert_ne!(layout, seam::layout(two.owner()));
 }
+
+/// What a parent-data view sets is the child's configuration: two rows that differ only in a
+/// child's flex factor part at the `Configuration` record, on that child's line, and a child
+/// whose parent data its parent created by default prints none.
+///
+/// Fails if the parent data is in no record, where the two rows read alike until `Layout`, or
+/// if a defaulted child prints the fields no view set.
+#[test]
+fn a_parent_data_view_s_setting_is_in_the_configuration_record() {
+    use flui_rendering::parent_data::FlexParentData;
+
+    let row = |flex: i32| {
+        let run = RenderTester::mount(
+            box_node(RenderFlex::row())
+                .child(
+                    box_node(RenderSizedBox::fixed(8.0, 8.0))
+                        .with_flex_parent_data(FlexParentData::flexible(flex)),
+                )
+                .child(box_node(RenderSizedBox::fixed(8.0, 8.0))),
+        )
+        .with_constraints(BoxConstraints::tight(Size::new(100.0, 20.0)))
+        .run_frame();
+        seam::configuration(run.owner())
+    };
+    let one = row(1);
+    let lines: Vec<&str> = one.lines().collect();
+    assert_eq!(
+        lines[1..],
+        [
+            "  RenderSizedBox  width=8  height=8  parent.flex=1  parent.fit=Tight",
+            "  RenderSizedBox  width=8  height=8",
+        ],
+        "{one}"
+    );
+    assert_ne!(one, row(2));
+}
+
+/// Every parent data type names what it writes `parent.<name>`, so a child's own field never
+/// shares its name, and writes nothing a view left unset: its default writes nothing at all,
+/// but for the index a list gives every child it lays out.
+///
+/// Fails if a type writes a field under another name, or writes an unset one.
+#[test]
+fn parent_data_describes_what_a_view_set_under_parent_names() {
+    use flui_foundation::inspect::{Fields, Inspect};
+    use flui_foundation::testing::seam::{Kept, Names};
+    use flui_rendering::parent_data::{
+        BoxParentData, FlexParentData, HorizontalInsets, MultiChildLayoutParentData, ParentData,
+        SliverPhysicalParentData, StackParentData, TableCellParentData, TableCellVerticalAlignment,
+    };
+
+    struct Described(Box<dyn ParentData>);
+    impl Inspect for Described {
+        fn kind(&self) -> &'static str {
+            "ParentData"
+        }
+        fn inspect(&self, out: &mut Fields<'_>) {
+            self.0.inspect(out);
+        }
+    }
+    let set: Vec<Box<dyn ParentData>> = vec![
+        Box::new(FlexParentData::flexible(2)),
+        Box::new(StackParentData::new().with_top(4.0).with_right(6.0)),
+        Box::new(
+            StackParentData::new()
+                .with_bottom(1.0)
+                .with_left(2.0)
+                .with_width(3.0)
+                .with_height(5.0),
+        ),
+        Box::new(
+            StackParentData::new().with_horizontal(HorizontalInsets::Directional {
+                start: Some(7.0),
+                end: Some(8.0),
+            }),
+        ),
+        Box::new(MultiChildLayoutParentData::zero().with_id("title".to_owned())),
+        Box::new(SliverMultiBoxAdaptorParentData::new(3)),
+        Box::new(TableCellParentData::new(
+            0,
+            0,
+            TableCellVerticalAlignment::Middle,
+        )),
+    ];
+    let defaults: Vec<Box<dyn ParentData>> = vec![
+        Box::new(BoxParentData::default()),
+        Box::new(FlexParentData::default()),
+        Box::new(StackParentData::default()),
+        Box::new(MultiChildLayoutParentData::default()),
+        Box::new(SliverPhysicalParentData::default()),
+        Box::new(TableCellParentData::default()),
+    ];
+    let described = set
+        .into_iter()
+        .chain(defaults)
+        .map(Described)
+        .collect::<Vec<_>>();
+    let mut record = Record::new();
+    for data in &described {
+        record.node(0, data, Kept::kind().fields(Names::All));
+    }
+    assert_eq!(
+        record.finish(),
+        concat!(
+            "ParentData  parent.flex=2  parent.fit=Tight\n",
+            "ParentData  parent.top=4  parent.right=6\n",
+            "ParentData  parent.bottom=1  parent.left=2  parent.width=3  parent.height=5\n",
+            "ParentData  parent.start=7  parent.end=8\n",
+            "ParentData  parent.id=\"title\"\n",
+            "ParentData  parent.index=3  parent.semantic_index=3\n",
+            "ParentData  parent.vertical_alignment=Middle\n",
+            "ParentData\n",
+            "ParentData\n",
+            "ParentData\n",
+            "ParentData\n",
+            "ParentData\n",
+            "ParentData\n",
+        )
+    );
+}

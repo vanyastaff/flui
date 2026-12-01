@@ -30,7 +30,7 @@ pub struct FlexParentData {
 }
 
 /// How flexible child should fit in allocated space.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, flui_foundation::inspect::Inspect)]
 #[expect(
     clippy::exhaustive_enums,
     reason = "a flex child fits loosely or tightly"
@@ -90,7 +90,15 @@ impl Default for FlexParentData {
     }
 }
 
-impl ParentData for FlexParentData {}
+impl ParentData for FlexParentData {
+    fn inspect(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
+        // A fit applies only to a flexible child.
+        if let Some(flex) = self.flex {
+            out.field("parent.flex", &i64::from(flex));
+            out.field("parent.fit", &self.fit);
+        }
+    }
+}
 
 impl Hash for FlexParentData {
     fn hash<H: Hasher>(&self, state: &mut H) {
@@ -289,7 +297,30 @@ impl Default for StackParentData {
     }
 }
 
-impl ParentData for StackParentData {}
+impl ParentData for StackParentData {
+    fn inspect(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
+        let mut set = |name: &'static str, value: Option<f64>| {
+            if let Some(value) = value {
+                out.field(name, &value)
+                    .unit(flui_foundation::inspect::Unit::LogicalPx);
+            }
+        };
+        set("parent.top", self.top);
+        set("parent.bottom", self.bottom);
+        match self.horizontal {
+            HorizontalInsets::Physical { left, right } => {
+                set("parent.left", left);
+                set("parent.right", right);
+            }
+            HorizontalInsets::Directional { start, end } => {
+                set("parent.start", start);
+                set("parent.end", end);
+            }
+        }
+        set("parent.width", self.width);
+        set("parent.height", self.height);
+    }
+}
 
 impl Hash for StackParentData {
     fn hash<H: Hasher>(&self, state: &mut H) {
@@ -364,7 +395,13 @@ impl Default for MultiChildLayoutParentData {
     }
 }
 
-impl ParentData for MultiChildLayoutParentData {}
+impl ParentData for MultiChildLayoutParentData {
+    fn inspect(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
+        if let Some(id) = &self.id {
+            out.field("parent.id", id.as_str());
+        }
+    }
+}
 
 impl Hash for MultiChildLayoutParentData {
     fn hash<H: Hasher>(&self, state: &mut H) {

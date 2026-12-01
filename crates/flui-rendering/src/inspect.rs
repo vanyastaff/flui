@@ -3,13 +3,15 @@
 //! [`PipelineOwner::inspect`] reads the committed tree: what each node was laid out with
 //! (protocol, constraints, size or sliver geometry, offset), its dirty flags, what its render
 //! object's layout computed beyond the geometry (`inspect_layout`, once a layout committed one),
-//! and the semantics node it contributes, followed by the render object's own properties, its
-//! configuration. A node is named by its
+//! and the semantics node it contributes, followed by its configuration: the render object's own
+//! properties, then what the view that configures it set in its parent data. A node is named by its
 //! generational [`RenderId`] (`r12`, `r12.2` after the slot is reused), so an id from before a
 //! removal answers [`SnapshotError::Gone`](flui_foundation::inspect::SnapshotError::Gone)
 //! rather than another node.
 //!
-//! The render object's own fields are its `Inspect` fields, written after the tree's facts.
+//! The render object's own fields are its `Inspect` fields and its parent data's are
+//! [`ParentData::inspect`](crate::parent_data::ParentData::inspect)'s, written after the tree's
+//! facts.
 
 use flui_foundation::geometry::{Offset, Rect};
 use flui_foundation::inspect::{
@@ -36,10 +38,15 @@ impl Inspect for RenderNode {
         }
     }
 
+    /// The render object's fields, then what the view that configures it as a child set in its
+    /// parent data (`parent.flex=2`): the node's configuration, which no layout writes.
     fn inspect(&self, out: &mut Fields<'_>) {
         match self {
             Self::Box(entry) => entry.render_object().inspect(out),
             Self::Sliver(entry) => entry.render_object().inspect(out),
+        }
+        if let Some(parent_data) = self.parent_data() {
+            parent_data.inspect(out);
         }
     }
 }

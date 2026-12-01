@@ -112,10 +112,13 @@
 `a_panic_describing_a_layout_is_not_blamed_on_the_configuration`,
 `a_field_written_under_the_failure_s_name_is_not_recorded`.
 
-**Осталось в модели описания (до LV2, отдельным PR).** Данные родителя, которые пишет вид
-(доля flex, позиция в stack), входят в запись `Configuration` строкой ребёнка с префиксом
-`parent.` (`ParentData::inspect`); `offset` остаётся фактом `Layout`. Сейчас их нет ни в одной
-записи, и такая правка читается как расхождение `Layout`.
+**Данные родителя.** То, что вид пишет в данные родителя ребёнка (доля flex, позиция в stack,
+выравнивание ячейки), входит в запись `Configuration` строкой ребёнка полями с префиксом
+`parent.` (`ParentData::inspect`); `offset` остаётся фактом `Layout`. Стенд ставит
+`ParentDataSeed` на узел при монтировании через `PipelineOwner::update_parent_data`, как вид.
+Проверки: `a_parent_data_view_s_setting_is_in_the_configuration_record`,
+`parent_data_describes_what_a_view_set_under_parent_names`, строка «a box a parent-data view gives
+more of its row» в `a_planted_change_moves_its_seam_and_its_readers`.
 
 ### LV2. `recompute`
 
