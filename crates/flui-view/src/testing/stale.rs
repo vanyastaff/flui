@@ -1,12 +1,17 @@
-//! A view that keeps a result past its input on purpose, for a test that holds a tree to its
-//! recomputation (ADR-0406 §3): what it builds plants one of this layer's defects that a
-//! reassemble repairs, so a recomputation that does not name it at its seam is the defect of the
-//! recomputation.
+//! Views that keep a result past its input on purpose, for a test that holds a tree to its
+//! recomputation (ADR-0406 §3): [`UnheardRead`] plants a stale build of this layer, and
+//! [`Unmarked`] mounts the render object of `flui-rendering`'s kit that plants a stale layout or
+//! paint. Each is a defect a reassemble repairs, so a recomputation that does not name it at its
+//! seam is the defect of the recomputation.
 
 use std::fmt;
 use std::rc::Rc;
 
-use crate::{BoxedView, BuildContext, StatelessView};
+use flui_rendering::RenderUpdateImpact;
+use flui_rendering::protocol::BoxProtocol;
+use flui_rendering::testing::stale::RenderUnmarked;
+
+use crate::{BoxedView, BuildContext, RenderObjectContext, RenderView, StatelessView};
 
 /// A view whose `build` reads what it does not depend on: the test changes what `read` returns
 /// without telling the framework, so no rebuild follows until something rebuilds the element
@@ -40,3 +45,39 @@ impl StatelessView for UnheardRead {
         (self.read)()
     }
 }
+
+/// A leaf view that mounts a [`RenderUnmarked`]: the render object reads a knob the test turns
+/// without marking itself, and the view updates nothing, so the stale size or colour stays
+/// until a reassemble marks every render object.
+#[derive(Clone, Debug)]
+pub struct Unmarked {
+    render: RenderUnmarked,
+}
+
+impl Unmarked {
+    /// A view that mounts `render`.
+    #[must_use]
+    pub fn new(render: RenderUnmarked) -> Self {
+        Self { render }
+    }
+}
+
+impl RenderView for Unmarked {
+    type Protocol = BoxProtocol;
+    type RenderObject = RenderUnmarked;
+
+    fn create_render_object(&self, _ctx: &RenderObjectContext<'_>) -> Self::RenderObject {
+        self.render.clone()
+    }
+
+    /// Nothing: the render object's knob is its whole input, and it is not marked.
+    fn update_render_object(
+        &self,
+        _ctx: &RenderObjectContext<'_>,
+        _render_object: &mut Self::RenderObject,
+    ) -> RenderUpdateImpact {
+        RenderUpdateImpact::NONE
+    }
+}
+
+crate::impl_render_view!(Unmarked);
