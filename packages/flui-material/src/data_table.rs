@@ -264,9 +264,9 @@ impl DataRow {
 /// selectable row whose `selected` differs from the new value is toggled.
 ///
 /// Assistive technology hears the heading checkbox as the ambient
-/// [`WidgetsLocalizations::select_all_button_label`](flui_sdk::widgets::WidgetsLocalizations::select_all_button_label)
+/// [`WidgetsLocalizations::select_all_button_label`]
 /// ("Select all") and each row's as
-/// [`WidgetsLocalizations::select_row_label`](flui_sdk::widgets::WidgetsLocalizations::select_row_label)
+/// [`WidgetsLocalizations::select_row_label`]
 /// with the row's 1-based place below the heading ("Select row 1"). Flutter 3.50.1's
 /// `DataTable` leaves both unnamed (`_buildCheckbox`), so a reader announced a bare checkbox.
 ///

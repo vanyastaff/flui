@@ -473,23 +473,31 @@ impl AppRun {
             .is_some_and(|node| node.has_visible_focus())
     }
 
-    /// The notes list's scroll offset, as its viewport last laid out or was
-    /// given it: the list is the only scrolling view.
+    /// The notes list's scroll offset, as its viewport last laid it out: the
+    /// list is the only scrolling view. The viewport does not describe the
+    /// offset (its position owns it between layouts); the constraints it laid
+    /// its first sliver out with carry the offset that layout used.
     pub fn list_offset(&mut self) -> f64 {
         let reading = self.tester.inspect_render();
         let mut offsets = Vec::new();
         walk(&reading.roots, &mut |node| {
             if node.kind == "RenderViewport" {
-                offsets.push(field(node, "scroll_offset"));
+                let sliver = node
+                    .children
+                    .first()
+                    .expect("the notes list's viewport lays out a sliver");
+                offsets.push(field(sliver, "constraints"));
             }
         });
         assert_eq!(offsets.len(), 1, "one notes list is mounted");
-        match offsets[0] {
-            Some(InspectValue::Float(offset)) => offset,
-            Some(InspectValue::Int(offset)) => offset as f64,
-            Some(InspectValue::Uint(offset)) => offset as f64,
-            ref other => panic!("a viewport reports its scroll offset: {other:?}"),
-        }
+        let Some(InspectValue::Debug(constraints)) = &offsets[0] else {
+            panic!("a laid-out sliver reports its constraints: {:?}", offsets[0]);
+        };
+        let offset = constraints
+            .split_once("scroll_offset: ")
+            .and_then(|(_, rest)| rest.split([',', ' ', '}']).next())
+            .and_then(|text| text.parse::<f64>().ok());
+        offset.unwrap_or_else(|| panic!("sliver constraints name their scroll offset: {constraints}"))
     }
 
     fn type_keys(&mut self, text: &str) {

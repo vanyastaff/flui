@@ -376,7 +376,7 @@ type FilterChipSelectCallback = Rc<dyn Fn(&mut flui_sdk::view::EventContext<'_>,
 /// - **Delete-button tooltip** — Flutter shows `deleteButtonTooltipMessage`
 ///   as the tooltip and names the delete button's node with it, falling back
 ///   to `MaterialLocalizations.deleteButtonTooltip`. Here the node is named by
-///   the ambient [`WidgetsLocalizations::delete_button_tooltip`](flui_sdk::widgets::WidgetsLocalizations::delete_button_tooltip) and no
+///   the ambient [`WidgetsLocalizations::delete_button_tooltip`] and no
 ///   tooltip shows; there is no `delete_button_tooltip_message` override.
 /// - **`focus_node`/`autofocus`** — [`InkWell`] itself has no `autofocus`
 ///   hook yet, matching every other selection-control's own deferred list.
