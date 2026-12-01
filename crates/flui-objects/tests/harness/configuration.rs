@@ -669,6 +669,8 @@ const LAYOUT_FACTS: &[(&str, &str, &str)] = &[
     ("RenderSliverList", "attached_child_count", "12"),
     ("RenderSliverList", "pending_correction", "0"),
     ("RenderSliverMainAxisGroup", "laid_out_children", "2"),
+    ("RenderViewport", "scroll_offset", "0"),
+    ("RenderShrinkWrappingViewport", "scroll_offset", "0"),
     ("RenderShrinkWrappingViewport", "shrink_wrap_extent", "40"),
     ("RenderWrap", "has_visual_overflow", "false"),
     ("RenderAnimatedSize", "state", "Stable"),
@@ -802,13 +804,15 @@ fn a_selection_handle_names_its_link_by_where_it_was_met() {
     );
 }
 
-/// A viewport describes no scroll offset: the position owns it and moves it between layouts,
-/// and a sliver's constraints in the `Layout` record carry the offset the last layout laid it
-/// out at, so an offset written since reads as nothing until the next layout uses it. A node no
-/// layout reached reports no layout result.
+/// A viewport's scroll offset is a fact of its layout: the position owns the offset and moves it
+/// between layouts, so the viewport reports the offset its last layout laid the slivers out at,
+/// the offset each sliver's constraints carry, and an offset written since reads as the old one
+/// until the next layout uses it. The configuration describes no offset, and a node no layout
+/// reached reports no layout result.
 ///
-/// Fails if a viewport describes the offset as it stands, or if a node reports what its layout
-/// computed before a layout ran.
+/// Fails if a viewport describes the offset as it stands, reports it as configuration, stops
+/// reporting what its layout used, or if a node reports what its layout computed before a
+/// layout ran.
 #[test]
 fn a_scroll_offset_is_read_from_what_the_layout_laid_out() {
     let [first, _] = constraints();
@@ -830,8 +834,9 @@ fn a_scroll_offset_is_read_from_what_the_layout_laid_out() {
     let mut run = RenderTester::mount(viewport)
         .with_constraints(first)
         .run_mount();
-    // What the list's line says: the offset its constraints carry, and its children laid out.
-    let list = |run: &flui_rendering::testing::LayoutRun| {
+    // The offset the list's constraints carry, its children laid out, and the offset the
+    // viewport's line reports.
+    let read = |run: &flui_rendering::testing::LayoutRun| {
         let layout = seam::layout(run.owner());
         let line = line_of(&layout, "RenderSliverFixedExtentList")
             .expect("the list has a line")
@@ -845,34 +850,45 @@ fn a_scroll_offset_is_read_from_what_the_layout_laid_out() {
             .split("  ")
             .find_map(|field| field.strip_prefix("attached_child_count="))
             .map(str::to_owned);
-        (offset, attached, layout)
+        let viewport = line_of(&layout, "RenderViewport").and_then(|line| {
+            line.split("  ")
+                .find_map(|field| field.strip_prefix("scroll_offset="))
+                .map(str::to_owned)
+        });
+        (offset, attached, viewport, layout)
     };
-    let (offset, attached, _) = list(&run);
+    let (offset, attached, viewport, _) = read(&run);
     assert_eq!(
-        (offset, attached),
-        (None, None),
+        (offset, attached, viewport),
+        (None, None, None),
         "no layout has run, so nothing was computed"
     );
     run.relayout();
-    let (offset, _, layout) = list(&run);
+    let (offset, _, viewport, layout) = read(&run);
     assert_eq!(offset.as_deref(), Some("0.0"), "{layout}");
+    assert_eq!(viewport.as_deref(), Some("0"), "{layout}");
 
     writer.set_pixels(30.0, OffsetWriteCause::Programmatic);
-    let (offset, _, layout) = list(&run);
+    let (offset, _, viewport, layout) = read(&run);
     assert_eq!(
-        offset.as_deref(),
-        Some("0.0"),
-        "an offset written since the layout is not its result"
+        (offset.as_deref(), viewport.as_deref()),
+        (Some("0.0"), Some("0")),
+        "an offset written since the layout is not its result:\n{layout}"
     );
-    for record in [layout, seam::configuration(run.owner())] {
-        assert!(
-            line_of(&record, "RenderViewport").is_some_and(|line| !line.contains("scroll_offset")),
-            "a viewport describes no offset:\n{record}"
-        );
-    }
+    let configuration = seam::configuration(run.owner());
+    assert!(
+        line_of(&configuration, "RenderViewport")
+            .is_some_and(|line| !line.contains("scroll_offset")),
+        "a viewport's configuration describes no offset:\n{configuration}"
+    );
     // The write queues the viewport's layout for the next frame; the harness marks it here.
     let root = run.root();
     run.owner_mut().mark_needs_layout(root);
     run.relayout();
-    assert_eq!(list(&run).0.as_deref(), Some("30.0"));
+    let (offset, _, viewport, layout) = read(&run);
+    assert_eq!(
+        (offset.as_deref(), viewport.as_deref()),
+        (Some("30.0"), Some("30")),
+        "{layout}"
+    );
 }
