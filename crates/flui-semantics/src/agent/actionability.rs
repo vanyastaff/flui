@@ -248,8 +248,10 @@ impl<'h> Hit<'h> {
             .tree()
             .iter()
             .filter_map(|(_, node)| {
-                let host = node.region_host().filter(|host| path.contains(host))?;
-                Some((host, NodeId(node.accessibility_id()?.as_u64())))
+                let (host, id) = node
+                    .hosted_region()
+                    .filter(|(host, _)| path.contains(host))?;
+                Some((host, NodeId(id.as_u64())))
             })
             .collect::<Vec<(RenderId, NodeId)>>();
         Self { path, regions }

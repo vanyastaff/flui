@@ -180,12 +180,12 @@ impl SemanticsNode {
         }
     }
 
-    /// The render object that authored this region node; `None` for a render
-    /// boundary or an unbound node.
+    /// The render object that authored this region node, and the region's
+    /// published identity; `None` for a render boundary or an unbound node.
     #[inline]
-    pub(crate) fn region_host(&self) -> Option<RenderId> {
+    pub(crate) fn hosted_region(&self) -> Option<(RenderId, AccessibilityNodeId)> {
         match self.origin {
-            Some(NodeOrigin::Region { host, .. }) => Some(host),
+            Some(NodeOrigin::Region { id, host }) => Some((host, id.accessibility_id())),
             _ => None,
         }
     }
