@@ -5,27 +5,27 @@
 # that changes what a pull request receives stays in this file.
 #
 # What a reviewer looks for is in AGENTS.md ("Review guidelines", "Recurring defects",
-# "Current forms") and REVIEW.md, which CodeRabbit loads as code guidelines. This file holds
-# only what those two cannot say: when a review runs, which files it reads, what it posts,
-# and the failure shapes that belong to one layer.
+# "Current forms") and REVIEW.md, which CodeRabbit loads as code guidelines by their names.
+# This file holds only what those two cannot say: when a review runs, which files it reads,
+# what it posts, and the failure shapes that belong to one layer.
 
 language: en-US
 tone_instructions: >-
   Terse and concrete. A finding states the state, the operation, the wrong result and the
-  file:line that produces it. No praise, no summary of what is good, no style advice.
+  file:line that produces it. No praise and no summary of what is good.
 
 reviews:
-  # Inline comments carry critical and major findings only; the rest are collapsed in the
-  # review summary.
+  # Inline comments carry critical and major findings; minor ones, the nits of REVIEW.md
+  # among them, are collapsed in the review summary.
   profile: quiet
 
   auto_review:
-    # A review runs once, when a pull request gets the `coderabbit` label, and reads the
-    # whole change at that head. A later push is read when someone asks with
-    # `@coderabbitai review`. Reviews are counted per author, an author's hourly allowance
-    # shrinks as the last seven days fill with reviews, and one account opens almost every
-    # pull request here: a review of each push would spend the allowance on work in progress
-    # and slow the review of the change that asked for one.
+    # A review runs once, when a pull request that is not a draft gets the `coderabbit`
+    # label, and reads the whole change at that head. A later push is read when someone asks
+    # with `@coderabbitai review`. Reviews are counted per author, an author's hourly
+    # allowance shrinks as the last seven days fill with reviews, and one account opens
+    # almost every pull request here: a review of each push would spend the allowance on
+    # work in progress and slow the review of the change that asked for one.
     enabled: false
     labels:
       - coderabbit
@@ -35,38 +35,43 @@ reviews:
   # every other pull request. Its check run still says what it did.
   review_status: false
 
-  # Exclusions only: one include pattern would turn the list into an allowlist. Lock files,
-  # images, fonts and folders named `generated` are skipped by CodeRabbit's defaults. A file
-  # excluded here is not checked out, so the pre-merge checks cannot see it either; the
-  # expectation files they read (`*.snap`, `*.stderr`, `perf/baseline/`) stay in.
+  # A `!` entry excludes; an entry without it brings back a file type CodeRabbit skips by
+  # default, and only its exact default pattern does so without turning the list into an
+  # allowlist. Lock files, images, fonts and folders named `generated` are skipped by
+  # default. An excluded file is not checked out, so the pre-merge checks cannot see it.
   path_filters:
-    # One JSON schema per protocol version, about 14,000 lines each; the crate's own tests
-    # compare them.
+    # Snapshots are skipped by default; "Expectations are justified" reads which of them a
+    # pull request edits.
+    - "**/*.snap"
+    # One JSON schema per protocol version, up to 14,000 lines. The crate's `wire_schema`
+    # test holds them: the current schema matches its file, and each published schema is
+    # additive to the next.
     - "!crates/flui-protocol/tests/schema/**"
-    # Recorded native traces, replayed by flui-native's tests.
-    - "!crates/flui-native/tests/native_recording/**"
-    # `@generated` sources: the key vocabulary, written by `tests/key_vocabulary.rs`.
+    # Recorded native traces. The tests that replay them, in the same directory, are read.
+    - "!crates/flui-native/tests/native_recording/**/*.jsonl"
+    # Generated sources: the key vocabulary, written by `tests/key_vocabulary.rs`, and the
+    # animated icons' frames, written by flui-material's `material_it`.
     - "!crates/flui-platform/src/input/keyboard/code.rs"
     - "!crates/flui-platform/src/input/keyboard/named_key.rs"
+    - "!packages/flui-material/src/animated_icons/data/**"
     # The render of crates/flui-native/platform-parity.toml; the TOML is what is reviewed.
     - "!docs/platform-parity.md"
     # Compiled Android classes.
     - "!**/*.dex"
-    # Benchmarks: no pull-request job runs them, and a cost that must hold is a perf
-    # scenario with a baseline.
+    # Benchmarks: no pull-request job runs them.
     - "!**/benches/**"
 
   path_instructions:
     - path: "**/*"
       instructions: |
-        REVIEW.md sets severity, evidence and what CI's gates already hold. Post no comment
-        without a failure scenario (the state, the operation, the wrong result) and the
-        file:line that produces it. A pattern that repeats is one comment that lists its
-        places.
+        REVIEW.md sets severity, the evidence a finding carries, the limit on nits and what
+        CI's gates already hold; follow it. A pattern that repeats is one comment that lists
+        its places.
 
-    - path: "**/tests/**/*.rs"
+    - path: "{**/tests/**/*.rs,**/*_tests.rs,**/tests.rs}"
       instructions: |
-        Flag a test only for one of these:
+        A trybuild fixture (a file under `compile_fail/`, `ui/` or `ui_pass/`) is not a test
+        function, and nothing below applies to it. In a test, look for:
         - A path through the test function that reaches no assertion: `let ... else { return }`,
           an early `return`, or a branch that skips every assertion.
         - An assertion inside a closure or hook the framework runs under panic containment
@@ -95,11 +100,11 @@ reviews:
         - A size, offset, extent or spacing that can be negative or non-finite and is
           published without a check.
 
-    - path: "crates/{flui-foundation,flui-view,flui-runtime,flui-scheduler,flui-app}/src/**/*.rs"
+    - path: "crates/{flui-foundation,flui-view,flui-runtime,flui-scheduler,flui-animation,flui-app}/src/**/*.rs"
       instructions: |
-        - User code (a callback, a hook, a waker, `Debug` or `inspect` of an application's
-          type, the `Drop` of a value just replaced) called while a `RefCell` borrow or a
-          guard is held, or before the owner's state is committed.
+        - User code (a callback, a hook, a listener, a waker, `Debug` or `inspect` of an
+          application's type, the `Drop` of a value just replaced) called while a `RefCell`
+          borrow or a guard is held, or before the owner's state is committed.
         - Cleanup after a caught panic that drops what was already written, or loses the
           first panic when a second point panics; a value whose `Drop` may panic dropped
           outside the containment that holds the first.
@@ -132,10 +137,11 @@ reviews:
         - An identity keyed by a label or a name without the file or the owner that
           makes it unique.
 
-    - path: "crates/{flui-native,flui-system,flui-platform}/**"
+    - path: "crates/{flui-native,flui-system,flui-platform}/**/*.rs"
       instructions: |
-        Two entries of AGENTS.md "Rules a reader holds" govern every file here: the one on
-        OS entries and `os_entry`, and the one on OS bindings in public paths. Beyond them:
+        AGENTS.md "Rules a reader holds" has two entries for these crates: every OS entry
+        goes through `os_entry`, and the core host's public paths name no OS binding.
+        Beyond them:
         - A limit, a normalization or a version floor written in one backend that the other
           backends and the headless host lack.
         A path not yet run on its platform is not a finding (REVIEW.md, "What a review
@@ -143,22 +149,26 @@ reviews:
 
     - path: "docs/adr/**/*.md"
       instructions: |
-        - A decision, option or confirmation that the code at this pull request's head does
-          not follow; cite the file:line that disagrees.
+        In a record whose status is Accepted and that carries no `Superseded-by:`:
+        - A decision or a confirmation the code at this pull request's head does not follow,
+          unless `docs/gaps.md` lists that section as not built yet; cite the file:line that
+          disagrees.
         - A test, type or file the record names that does not exist at the head.
+        In any record:
         - A changed decision recorded against AGENTS.md "ADR Policy": appended over a body
           that still states the old rule, or without `Supersedes:` and the matching
           `Superseded-by:`.
 
-    - path: "{docs/**/*.md,book/**/*.md,**/ARCHITECTURE.md,crates/*/docs/**/*.md,*.md}"
+    # The top level of `docs/` only: an ADR has the entry above, and a live spec under
+    # `docs/plans/specs/` gets the findings REVIEW.md "Left to the gates" allows.
+    - path: "{docs/*.md,book/**/*.md,**/ARCHITECTURE.md,crates/*/docs/**/*.md,**/README.md,*.md}"
       instructions: |
         Read each changed or neighbouring sentence against the code at this pull request's
-        head, and flag only:
+        head, and look for:
         - A sentence the same pull request's code change makes false.
         - A count, a version, a status or a list copied from a source that now differs
           (AGENTS.md, "One source per fact").
         - A name of a test, type, function, feature or file that no longer exists.
-        Wording, tone and Markdown style are not findings.
 
     - path: "changelog.d/**"
       instructions: |
@@ -168,7 +178,7 @@ reviews:
         - An entry that names something the diff does not do, or an item that no longer
           exists.
 
-    - path: "{**/*.snap,**/*.stderr,**/perf/baseline/**}"
+    - path: "{**/*.snap,**/*.stderr,**/perf/baseline/**,perf/size.toml}"
       instructions: |
         Expectation files. Their contents are not reviewed (REVIEW.md, "Left to the
         gates"); the pre-merge check "Expectations are justified" reads the pull request
@@ -183,34 +193,35 @@ reviews:
       mode: "off"
     issue_assessment:
       mode: "off"
+    # A custom check needs the Team plan, or Essentials on a public repository.
     custom_checks:
       - name: "Stale records"
         mode: warning
         instructions: |
           Applies when the diff removes or renames any of: a Rust item (`fn`, `struct`,
           `enum`, `trait`, `type`, `const`, `static`, `mod`, a macro), a test function, a
-          Cargo feature, a file, or a heading of a Markdown document.
+          Cargo feature, or a file.
 
-          For each removed or renamed name, search the pull request's head for the old name
-          as a whole word in: `docs/`, `book/`, `changelog.d/`, every `ARCHITECTURE.md`,
-          every `crates/*/docs/`, `AGENTS.md`, `REVIEW.md`, `README.md`, `CONTRIBUTING.md`,
-          and the comments (`//`, `///`, `//!`) of every `*.rs` file.
+          For each removed or renamed item, test or feature, search the pull request's head
+          for the old name as a whole word. For a removed or renamed file, search for its
+          path from the repository root, not for its base name. Search every Markdown file
+          except `CHANGELOG.md`, and the comments (`//`, `///`, `//!`) of every `*.rs` file.
 
-          Fail when a match still names the removed or renamed thing as if it existed. List
-          each one as `path:line`, with the old name and its new name if it has one.
+          A match counts unless it is one of: the changelog fragment that records this
+          removal or rename; an ADR that carries a `Superseded-by:` line; a `#[deprecated]`
+          note; a sentence that says the thing was removed or replaced.
 
-          Do not count: the changelog fragment that records the removal or rename itself; an
-          ADR whose `Superseded-by:` line is set; a `#[deprecated]` note that names the old
-          form on purpose.
-
-          Pass when the diff removes or renames nothing, or no such match remains.
+          Fail when a match counts. List each one as `path:line`, with the old name and its
+          new name if it has one. Pass when the diff removes or renames nothing, or no match
+          counts.
       - name: "Expectations are justified"
         mode: warning
         instructions: |
           Applies when the diff does any of: edits or deletes a `*.snap` or `*.stderr` file;
-          edits or deletes a file under a `perf/baseline/` directory; deletes a `#[test]`
-          function or a test file without moving it; adds `#[ignore]`; adds an entry to
-          `deny.toml`, `typos.toml` or `.github/zizmor.yml`.
+          edits or deletes a file under a `perf/baseline/` directory; raises a value in
+          `perf/size.toml`; deletes a `#[test]` function or a test file without moving it;
+          adds `#[ignore]`; adds an entry to `deny.toml`, `typos.toml` or
+          `.github/zizmor.yml`.
 
           Fail when the pull request description does not say, for each such edit, why the
           old expectation was wrong. A statement that the expectation changed, or that a
@@ -220,7 +231,8 @@ reviews:
           makes no such edit, or each one has its reason.
 
   # CodeRabbit approves nothing: the author merges on green CI after the read AGENTS.md
-  # "Before a merge" asks for.
+  # "Before a merge" asks for. This is the default, written out because an approval is the
+  # one setting here that could change a merge.
   auto_approvals:
     enabled: false
 
@@ -255,15 +267,19 @@ reviews:
       enabled: false
 
   tools:
-    # CI's own steps, with this repository's configuration (`clippy.toml`, `deny.toml`,
+    # CI's own steps, with this repository's configuration (`clippy.toml`,
     # `.github/actionlint.yaml`, `.github/zizmor.yml`): a second run reports under another
-    # configuration.
+    # configuration. checkov reads workflows too.
     clippy:
       enabled: false
     actionlint:
       enabled: false
     zizmor:
       enabled: false
+    checkov:
+      enabled: false
+    # `cargo deny check advisories` reads the same advisories, against `deny.toml`'s
+    # ignores, in CI's `deps` job and in the scheduled advisories workflow.
     osvScanner:
       enabled: false
     # Reads the failures of CI's checks and comments on them; the pull request's author
@@ -271,8 +287,8 @@ reviews:
     github-checks:
       enabled: false
     # Style linters this repository keeps no configuration for: their defaults would report
-    # on prose, YAML and the two workflow scripts under `.claude/`. `typos` and `lychee` hold
-    # spelling and links in CI.
+    # on prose, YAML, the workflow scripts under `.claude/`, the examples' HTML and the
+    # Android hosts' Java. `typos` and `lychee` hold spelling and links in CI.
     markdownlint:
       enabled: false
     languagetool:
@@ -285,6 +301,10 @@ reviews:
       enabled: false
     eslint:
       enabled: false
+    htmlhint:
+      enabled: false
+    pmd:
+      enabled: false
 
 chat:
   # CodeRabbit answers when it is mentioned. A reply to each comment an agent writes under a
@@ -294,9 +314,10 @@ chat:
 
 knowledge_base:
   code_guidelines:
-    # Added to the default names (`AGENTS.md`, `CLAUDE.md`, ...). A guideline file governs
-    # its own directory unless `applyTo` says otherwise.
+    # Added to the default names (`AGENTS.md`, `CLAUDE.md`, `REVIEW.md`, ...). A guideline
+    # file governs its own directory unless `applyTo` says otherwise. The policy's ban on a
+    # bare `unwrap()` is clippy's; what a reader holds is that a production `expect` or
+    # `panic!` names its invariant or its `try_` twin.
     filePatterns:
-      - "REVIEW.md"
       - files: "docs/PANIC-POLICY.md"
-        applyTo: "**/*.rs"
+        applyTo: "crates/*/src/**/*.rs,packages/*/src/**/*.rs,src/**/*.rs"
