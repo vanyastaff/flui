@@ -3,25 +3,41 @@
 //! place and stretch the child. Proves the ParentDataView seam for the Stack
 //! family end-to-end (offsets and resolved sizes).
 
-use crate::common::{lay_out, offset, size, tight};
+use crate::common::{boxes_under_fixture, lay_out, offset, size, tight};
 use flui_foundation::TextDirection;
+use flui_foundation::geometry::{Offset, Size};
+use flui_objects::RenderStack;
+use flui_testing::fixture::Constrain;
+use flui_testing::scenario::Tester;
+use flui_view::IntoView;
 use flui_widgets::{Directionality, Positioned, SizedBox, Stack};
+
+/// `view` laid out at exactly 200 × 200.
+fn mount_square(view: impl IntoView) -> Tester {
+    Tester::mount(Constrain::tight(Size::new(200.0, 200.0)).child(view))
+}
+
+/// The stack's one child: its size and offset.
+fn only_child(t: &mut Tester) -> (Option<Size>, Offset) {
+    let [child] = boxes_under_fixture(t)[..] else {
+        panic!("the stack holds one child");
+    };
+    (child.size, child.offset)
+}
 
 pub(crate) fn positioned_places_child_at_explicit_edges() {
     // A 200×200 stack with a 50×50 child pinned 10 from the left, 20 from top.
-    let laid = lay_out(
-        Stack::new((Positioned::new(SizedBox::new(50.0, 50.0))
-            .left(10.0)
-            .top(20.0),)),
-        tight(200.0, 200.0),
+    let mut t = mount_square(Stack::new((Positioned::new(SizedBox::new(50.0, 50.0))
+        .left(10.0)
+        .top(20.0),)));
+
+    let stack = t.frame().only::<RenderStack>().expect("one stack");
+    assert_eq!(stack.size, Some(Size::new(200.0, 200.0)));
+    assert_eq!(
+        only_child(&mut t),
+        (Some(Size::new(50.0, 50.0)), Offset::new(10.0, 20.0))
     );
-
-    let root = laid.root();
-    assert_eq!(laid.size(root), size(200.0, 200.0));
-
-    let child = laid.only_child(root);
-    assert_eq!(laid.size(child), size(50.0, 50.0));
-    assert_eq!(laid.offset(child), offset(10.0, 20.0));
+    t.finish();
 }
 
 /// `Positioned::directional`'s `start`/`end` resolve against the ambient `Directionality`:
@@ -33,25 +49,18 @@ pub(crate) fn positioned_start_resolves_against_directionality() {
             .top(20.0)
     };
 
-    let ltr = lay_out(
-        Directionality::new(TextDirection::Ltr, Stack::new((child(),))),
-        tight(200.0, 200.0),
-    );
-    assert_eq!(
-        ltr.offset(ltr.only_child(ltr.root())),
-        offset(10.0, 20.0),
-        "start = left in LTR"
-    );
-
-    let rtl = lay_out(
-        Directionality::new(TextDirection::Rtl, Stack::new((child(),))),
-        tight(200.0, 200.0),
-    );
-    assert_eq!(
-        rtl.offset(rtl.only_child(rtl.root())),
-        offset(140.0, 20.0),
-        "start = right in RTL: 200 - 10 - 50"
-    );
+    for (direction, x, case) in [
+        (TextDirection::Ltr, 10.0, "start = left in LTR"),
+        (
+            TextDirection::Rtl,
+            140.0,
+            "start = right in RTL: 200 - 10 - 50",
+        ),
+    ] {
+        let mut t = mount_square(Directionality::new(direction, Stack::new((child(),))));
+        assert_eq!(only_child(&mut t).1, Offset::new(x, 20.0), "{case}");
+        t.finish();
+    }
 }
 
 // ============================================================================
@@ -68,6 +77,9 @@ pub(crate) fn positioned_start_resolves_against_directionality() {
 /// every rebuild. A child inside the box is not clipped, and the child keeps
 /// its layout either way. A pointer outside the stack reaches nothing, even
 /// with `Clip::None`.
+///
+/// It stays on the widget harness: a frame's layer outline names each layer's kind, not a
+/// clip's behavior or rect, and the tester has no hit test at a point.
 pub(crate) fn a_stack_clips_overflow_unless_its_clip_behavior_is_none() {
     use crate::common::LaidOut;
     use flui_foundation::geometry::{Offset, Point, Rect};
@@ -158,40 +170,31 @@ pub(crate) fn a_stack_clips_overflow_unless_its_clip_behavior_is_none() {
 /// An indexed stack is heard only through the child it shows, and switching the index
 /// switches what is heard.
 pub(crate) fn an_indexed_stack_is_heard_only_through_its_shown_child() {
+    use flui_testing::scenario::find;
+    use flui_testing::scenario::matcher::{exists, gone};
     use flui_view::ViewExt;
     use flui_widgets::{IndexedStack, Semantics};
     let stack = |index| {
-        IndexedStack::new(vec![
-            Semantics::new()
-                .label("first")
-                .child(SizedBox::new(20.0, 20.0))
-                .boxed(),
-            Semantics::new()
-                .label("second")
-                .child(SizedBox::new(20.0, 20.0))
-                .boxed(),
-        ])
-        .index(Some(index))
+        Constrain::tight(Size::new(100.0, 100.0)).child(
+            IndexedStack::new(vec![
+                Semantics::new()
+                    .label("first")
+                    .child(SizedBox::new(20.0, 20.0))
+                    .boxed(),
+                Semantics::new()
+                    .label("second")
+                    .child(SizedBox::new(20.0, 20.0))
+                    .boxed(),
+            ])
+            .index(Some(index)),
+        )
     };
-    let mut laid = lay_out(stack(0), tight(100.0, 100.0));
-    laid.enable_semantics();
-    laid.tick();
-    let tree = laid.a11y_tree().expect("semantics enabled");
-    assert!(tree.find_by_label("first").is_ok(), "the shown child");
-    assert!(
-        tree.find_by_label("second").is_err(),
-        "the hidden child is not heard"
-    );
+    let mut t = Tester::mount(stack(0));
+    t.expect(&find::text("first"), exists());
+    t.expect(&find::text("second"), gone());
 
-    laid.pump_widget(stack(1));
-    laid.tick();
-    let tree = laid.a11y_tree().expect("semantics enabled");
-    assert!(
-        tree.find_by_label("second").is_ok(),
-        "the newly shown child"
-    );
-    assert!(
-        tree.find_by_label("first").is_err(),
-        "the newly hidden child"
-    );
+    t.replace_root(stack(1));
+    t.expect(&find::text("second"), exists());
+    t.expect(&find::text("first"), gone());
+    t.finish();
 }
