@@ -920,6 +920,8 @@ impl ViewState<FocusScope> for FocusScopeState {
 #[derive(Clone, StatelessView)]
 pub struct ExcludeFocus {
     excluding: bool,
+    /// Whether `child` is a sliver ([`Focus::sliver`]).
+    sliver: bool,
     child: BoxedView,
 }
 
@@ -928,8 +930,16 @@ impl ExcludeFocus {
     pub fn new(child: impl IntoView) -> Self {
         Self {
             excluding: true,
+            sliver: false,
             child: child.into_view().boxed(),
         }
+    }
+
+    /// Wrap a sliver child, through the sliver form of [`Focus`].
+    #[must_use]
+    pub(crate) fn sliver(mut self) -> Self {
+        self.sliver = true;
+        self
     }
 
     /// Whether focus is excluded from the subtree (default `true`).
@@ -952,9 +962,10 @@ impl std::fmt::Debug for ExcludeFocus {
 
 impl StatelessView for ExcludeFocus {
     fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
-        Focus::new(self.child.clone())
+        let focus = Focus::new(self.child.clone())
             .can_request_focus(false)
             .skip_traversal(true)
-            .descendants_are_focusable(!self.excluding)
+            .descendants_are_focusable(!self.excluding);
+        if self.sliver { focus.sliver() } else { focus }
     }
 }

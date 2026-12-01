@@ -646,7 +646,7 @@ not blocked on this spec.
 | Text fields that dismiss on an outside tap | `TapRegion` | W12 |
 | Chips inside a text field, rich text with icons | Inline children | W14 |
 | Chip groups that end in "+N" | A wrap that stops | W22 |
-| `BottomSheet`, `Drawer` semantics | `BlockSemantics` | W6 |
+| `BottomSheet`, `Drawer` semantics | `BlockSemantics` | W6 builds the widget; wrapping each panel in it is the catalog task, and its first production caller |
 | `SliverAppBar` variants, `CupertinoSliverNavigationBar` | Persistent headers (existing), child-sized headers | W10 |
 | Contact lists with section headers | Sticky rows | W20 |
 | `CupertinoSliverRefreshControl` | Existing slivers | Existing |

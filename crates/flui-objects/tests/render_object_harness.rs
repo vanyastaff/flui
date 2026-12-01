@@ -57,8 +57,8 @@
 //! | `RenderRepaintBoundary` | `harness_repaint_boundary_*` | yes | — | yes | yes | — |
 //! | `RenderSubtreeAnchor` | `harness_subtree_anchor_*` | yes | yes | yes | yes | attach/detach identity |
 //! | `RenderSemanticsAnnotations` | `harness_semantics_annotations_*` | yes | — | — | yes | semantics |
-//! | `RenderSliverSemanticsAnnotations` | `harness_sliver_semantics_annotations_*` | yes | yes | yes | — | semantics |
-//! | `RenderSliverConstrainedCrossAxis` | `harness_sliver_constrained_cross_axis_*` | yes | yes | yes | — | updates |
+//! | `RenderSliverSemanticsAnnotations` | `harness_sliver_semantics_annotations_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | yes | — | semantics, pass-through |
+//! | `RenderSliverConstrainedCrossAxis` | `harness_sliver_constrained_cross_axis_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | yes | — | updates, pass-through |
 //! | `RenderIndexedSemantics` | `harness_indexed_semantics_*` | yes | — | — | yes | semantics |
 //! | `RenderMergeSemantics` | `harness_merge_semantics_*` | yes | — | — | yes | semantics |
 //! | `RenderExcludeSemantics` | `harness_exclude_semantics_*` | yes | — | — | yes | semantics |
@@ -90,14 +90,14 @@
 //! | `RenderSliverFillRemaining` | `harness_sliver_fill_remaining_*` | yes | — | — | yes | — |
 //! | `RenderSliverFillRemainingAndOverscroll` | `harness_sliver_fill_remaining_and_overscroll_*` | yes | — | — | yes | — |
 //! | `RenderSliverFillRemainingWithScrollable` | `harness_sliver_fill_remaining_with_scrollable_*` | yes | — | — | yes | — |
-//! | `RenderSliverIgnorePointer` | `harness_sliver_ignore_pointer_*` | yes | yes | — | yes | — |
-//! | `RenderSliverSubtreeAnchor` | `harness_sliver_subtree_anchor_*` | yes | yes | — | — | attach identity |
+//! | `RenderSliverIgnorePointer` | `harness_sliver_ignore_pointer_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | — | yes | pass-through |
+//! | `RenderSliverSubtreeAnchor` | `harness_sliver_subtree_anchor_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | — | — | attach identity, pass-through |
 //! | `RenderSliverList` | `harness_sliver_list_*` | yes | — | — | yes | — |
 //! | `RenderSliverMainAxisGroup` | `harness_sliver_main_axis_group_*` | yes | — | — | yes | — |
 //! | `RenderSliverCrossAxisGroup` | `harness_sliver_cross_axis_group_*` | yes | yes | yes | — | axes, tracks |
-//! | `RenderSliverOffstage` | `harness_sliver_offstage_*` | yes | — | — | yes | — |
-//! | `RenderSliverOpacity` | `harness_sliver_opacity_*` | yes | — | yes | yes | compositing |
-//! | `RenderSliverAnimatedOpacity` | `harness_sliver_animated_opacity_*` | yes | yes | yes | yes | tick dirty-marking |
+//! | `RenderSliverOffstage` | `harness_sliver_offstage_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | — | yes | pass-through, dropped correction |
+//! | `RenderSliverOpacity` | `harness_sliver_opacity_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | yes | yes | compositing, pass-through |
+//! | `RenderSliverAnimatedOpacity` | `harness_sliver_animated_opacity_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | yes | yes | tick dirty-marking, pass-through |
 //! | `RenderViewport` | `harness_viewport_*` | yes | — | — | yes | — |
 //! | `RenderShrinkWrappingViewport` | `harness_shrink_wrapping_viewport_*` | yes | — | — | yes | — |
 //! | `RenderWrap` | `harness_render_wrap_*`, `harness_wrap_*` | yes | yes | yes | yes | shown clip |
@@ -147,6 +147,8 @@ mod harness_snapshot;
 // Family files of rows, listed in `FAMILY_FILES`.
 #[path = "harness/shown.rs"]
 mod shown;
+#[path = "harness/sliver_pass_through.rs"]
+mod sliver_pass_through;
 
 use std::{any::Any, cell::Cell, collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 
@@ -13710,7 +13712,7 @@ macro_rules! family_files {
 /// `#[path = "harness/<name>.rs"]` and `mod <name>;` (`is_mounted` says where
 /// the two lines may stand). A file counts toward the catalog only when it is
 /// listed here and mounted (`family_files_are_mounted_and_listed`).
-const FAMILY_FILES: &[(&str, &str)] = family_files![shown];
+const FAMILY_FILES: &[(&str, &str)] = family_files![shown, sliver_pass_through];
 
 /// The directory of the family files. The run's `CARGO_MANIFEST_DIR` comes
 /// first: cargo and nextest set it for the test process, and a nextest archive
@@ -16308,6 +16310,27 @@ fn family_shown() {
             (
                 "an_unclipped_overflow_is_painted_and_published_but_hit_only_inside_the_box",
                 shown::harness_an_unclipped_overflow_is_painted_and_published_but_hit_only_inside_the_box,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn family_sliver_pass_through() {
+    run_family(
+        "sliver_pass_through",
+        &[
+            (
+                "a_sliver_proxy_reports_its_child_geometry_and_passes_hits_to_it",
+                sliver_pass_through::harness_a_sliver_proxy_reports_its_child_geometry_and_passes_hits_to_it,
+            ),
+            (
+                "a_sliver_proxy_forwards_its_child_correction_unless_hidden",
+                sliver_pass_through::harness_a_sliver_proxy_forwards_its_child_correction_unless_hidden,
+            ),
+            (
+                "a_childless_sliver_proxy_has_zero_geometry",
+                sliver_pass_through::harness_a_childless_sliver_proxy_has_zero_geometry,
             ),
         ],
     );

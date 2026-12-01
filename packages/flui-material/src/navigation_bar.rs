@@ -243,7 +243,7 @@ impl std::fmt::Debug for NavigationDestination {
 /// Each destination is one node, its `InkWell`'s: the well's description
 /// carries the role and the selected state, the well's own parts the
 /// enabled state and the click, and the description folds the icon and
-/// label beneath it into that node (`Description::merges_descendants`), as
+/// label beneath it into that node (`Description::merging`), as
 /// Flutter's `MergeSemantics` around the destination does.
 ///
 /// **Named deferral**: the extra "Tab N of M" accessibility label
@@ -585,11 +585,8 @@ fn build_destination(
     // `Semantics(selected:, enabled:)` around the destination's `InkWell` are
     // the well's own node here (ADR-0322 §1). Its switch is `enabled`, as the
     // well is interactive exactly when the destination is.
-    let ink_well = ink_well.description(
-        Description::new(SemanticsRole::Tab)
-            .selected(selected)
-            .merges_descendants(),
-    );
+    let ink_well =
+        ink_well.description(Description::merging(SemanticsRole::Tab).selected(selected));
 
     Expanded::new(ink_well)
 }

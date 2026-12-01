@@ -3170,7 +3170,6 @@ pub(crate) fn controls_publish_their_identifier_on_the_node_they_form() {
                 let range = flui_semantics::NumericRange::try_new(25.0, 0.0, 100.0, 10.0)
                     .expect("valid range");
                 Slider::new(range)
-                    .label("Volume")
                     .on_changed(|_ctx, _value| {})
                     .identifier("volume")
                     .boxed()

@@ -89,6 +89,8 @@ mod recovered_panics;
 mod reload;
 #[path = "runtime_seam.rs"]
 mod runtime_seam;
+#[path = "seam_record.rs"]
+mod seam_record;
 #[path = "signal_reads.rs"]
 mod signal_reads;
 #[path = "stateful_render_view.rs"]

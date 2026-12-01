@@ -38,6 +38,8 @@ use flui_rendering::{
     traits::{PaintEffects, PaintOpacity, RenderSliver},
 };
 
+use super::pass_through;
+
 /// A sliver render object that applies a continuously-animated transparency
 /// to its single sliver child.
 ///
@@ -135,13 +137,9 @@ impl RenderSliver for RenderSliverAnimatedOpacity {
         &mut self,
         ctx: &mut SliverLayoutContext<'_, Single, SliverPhysicalParentData>,
     ) -> flui_rendering::RenderResult<SliverGeometry> {
+        // Opacity does not affect layout.
         let constraints = *ctx.constraints();
-        if ctx.child_count() > 0 {
-            // Transparent passthrough — opacity does not affect layout.
-            ctx.layout_child(0, constraints)
-        } else {
-            Ok(SliverGeometry::ZERO)
-        }
+        pass_through::lay_out_child(ctx, constraints)
     }
 
     fn hit_test(
@@ -149,7 +147,7 @@ impl RenderSliver for RenderSliverAnimatedOpacity {
         ctx: &mut SliverHitTestContext<'_, Single, SliverPhysicalParentData>,
     ) -> bool {
         // Same as `RenderSliverOpacity` — hit-tests regardless of alpha.
-        ctx.hit_test_child_at_layout_offset(0)
+        pass_through::hit_test_child(ctx)
     }
 
     // Mirrors `RenderSliverOpacity::always_needs_compositing`: the sliver

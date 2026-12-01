@@ -174,10 +174,12 @@ impl Semantics {
     /// Set the stable identifier tests and automation select this node by
     /// (ADR-0240), exported as UI Automation's `AutomationId`, macOS
     /// `AXIdentifier` and AT-SPI's accessible id. It is never announced, and
-    /// it does not make a node: it names this widget's node only when the
-    /// widget forms one ([`container`](Self::container), or under a parent
-    /// that requires explicit child nodes). Absorbed into an ancestor or
-    /// merged by `MergeSemantics`, it is dropped, not carried up. A node with
+    /// it does not make a node: it names the node this widget forms
+    /// ([`container`](Self::container), or under a parent that requires
+    /// explicit child nodes) or joins. Absorbed into an ancestor or merged by
+    /// `MergeSemantics`, it names that node when the node has none of its own;
+    /// outside a merge, an ancestor named otherwise leaves this widget a node
+    /// of its own (ADR-0407). A node with
     /// no role, label or text, or with the `Generic` or `Presentation` role,
     /// is lifted into its parent by the agent and the AccessKit adapters, its
     /// identifier with it: to select a widget with no semantics of its own,

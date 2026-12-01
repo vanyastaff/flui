@@ -183,9 +183,10 @@ fn end_rounded_shape(side: HorizontalSide) -> MaterialShape {
 /// ## Deferred, and named
 ///
 /// `DrawerTheme` (no such theme-extension slot exists yet in this crate — see
-/// `theme_data.rs`'s scope note), the `AppBar` auto-hamburger,
-/// `BlockSemantics`/`ExcludeSemantics`/modal-barrier
-/// semantics labeling, `FocusScope` (no focus trap inside an open drawer
+/// `theme_data.rs`'s scope note), the `AppBar` auto-hamburger, the
+/// semantics of an open drawer (the panel is not wrapped in a
+/// [`flui_sdk::widgets::BlockSemantics`], so the page under it stays
+/// published, and the scrim has no label), `FocusScope` (no focus trap inside an open drawer
 /// yet), and local-history back-dismissal (`LocalHistoryEntry` — this
 /// support has no `ModalRoute`-integrated history-entry mechanism to hang
 /// it on). `RepaintBoundary` is also skipped — a paint-layer optimization
