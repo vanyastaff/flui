@@ -1,9 +1,10 @@
 //! The plain popup menu: shows a [`MenuRequest`] as a popup route on the
 //! nearest navigator, placed at the pointer that opened
 //! it or below its anchor, with a focus trap, the focus restored on close,
-//! Escape and a tap outside as dismissal, and the page below hidden from
-//! assistive technology while it is open. [`ContextMenuArea`](crate::ContextMenuArea)
-//! presents its menu through it.
+//! Escape and a tap outside as dismissal (and, where the screen reader dismisses
+//! through the barrier, its button named by the localized "Dismiss menu"), and
+//! the page below hidden from assistive technology while it is open.
+//! [`ContextMenuArea`](crate::ContextMenuArea) presents its menu through it.
 //!
 //! The menu is plain: a white panel of rows, one per command, each labelled
 //! by its command. The design packages style it.
@@ -35,7 +36,7 @@ use crate::interaction::{
     Focus, FocusRing, GestureDetector, Intent, MenuItem, MenuPresenter, MenuRequest, Shortcuts,
     SingleActivator,
 };
-use crate::localization::{BoxedWidgetsLocalizations, Directionality};
+use crate::localization::{BoxedWidgetsLocalizations, Directionality, WidgetsLocalizations};
 use crate::navigator::{NavigatorHandle, PopupRoute, RouteId};
 use crate::{
     Align, ColoredBox, Column, ConstrainedBox, CustomSingleChildLayout, ExcludeSemantics,
@@ -134,9 +135,14 @@ impl Presenter {
             session: Rc::clone(&self.session),
             menu: Rc::clone(&menu),
         };
+        // Flutter 3.50.1's `showMenu` names its barrier
+        // `MaterialLocalizations.menuDismissLabel`. The route reads the string
+        // where it builds the barrier, so a menu that is never opened reads no
+        // localizations.
         let route =
             PopupRoute::<()>::new(move |_ctx, _animation, _secondary| panel.clone().boxed())
                 .barrier_dismissible(true)
+                .localized_barrier_label(<dyn WidgetsLocalizations>::menu_dismiss_label)
                 .transition_duration(Duration::ZERO)
                 .reverse_transition_duration(Duration::ZERO)
                 .named("ContextMenuArea");

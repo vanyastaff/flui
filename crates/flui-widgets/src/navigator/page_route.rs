@@ -29,10 +29,12 @@
 //!
 //! # Not implemented, inherited from the private layers
 //!
-//! Everything `modal_route.rs` records: no `BlockSemantics` or
-//! barrier semantics, no animated barrier colour tween, no `PopScope`, no
-//! local-history routes, no predictive back. Plus, here: no fullscreen-dialog flag,
-//! no snapshotting, no barrier label, no backdrop filter. None of these is claimed.
+//! The limits `modal_route.rs` records hold for both, and predictive back is
+//! absent. Plus, here: no fullscreen-dialog flag, no snapshotting, no backdrop
+//! filter. None of these is claimed. A [`PopupRoute`]'s dismissible barrier
+//! is a button for assistive technology, named by the localized "Dismiss"
+//! (a menu's "Dismiss menu"); a [`PageRoute`] covers its barrier with its
+//! page, so the barrier publishes nothing and has no label.
 //!
 //! [`RouteTransitionsBuilder`]: super::overlay_route::RouteTransitionsBuilder
 
@@ -459,10 +461,29 @@ impl<T: 'static> PopupRoute<T> {
 
     /// Whether tapping the barrier dismisses the route; default `false`.
     ///
-    /// When `true`, a tap on the barrier pops this route with no value.
+    /// When `true`, a tap on the barrier pops this route with no value, and on
+    /// Android, iOS and macOS the barrier is also a button for assistive
+    /// technology, after the page in reading order, whose click pops the route
+    /// the same way. The button is named by the localized "Dismiss"
+    /// ([`WidgetsLocalizations::modal_barrier_dismiss_label`]).
+    ///
+    /// [`WidgetsLocalizations::modal_barrier_dismiss_label`]: crate::WidgetsLocalizations::modal_barrier_dismiss_label
     #[must_use]
     pub fn barrier_dismissible(mut self, dismissible: bool) -> Self {
         self.modal = self.modal.barrier_dismissible(dismissible);
+        self
+    }
+
+    /// Name a dismissible barrier by a string of the [`WidgetsLocalizations`]
+    /// in scope where it is built, as a menu's "Dismiss menu".
+    ///
+    /// [`WidgetsLocalizations`]: crate::WidgetsLocalizations
+    #[must_use]
+    pub(crate) fn localized_barrier_label(
+        mut self,
+        label: fn(&dyn crate::WidgetsLocalizations) -> &'static str,
+    ) -> Self {
+        self.modal = self.modal.localized_barrier_label(label);
         self
     }
 

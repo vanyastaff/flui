@@ -332,14 +332,14 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
 
 ### RC5. `BlockSemantics` and `SliverVisibility`
 
-- **What:** W6, the two compositions. `rg BlockSemantics` has four hits outside this spec.
-  The three that say FLUI has no `BlockSemantics` are corrected. The fourth,
+- **What:** W6, the two compositions. `rg BlockSemantics` has two hits outside this spec.
+  `packages/flui-material/src/drawer.rs` ("Deferred, and named") says FLUI has no
+  `BlockSemantics` and is corrected. The other,
   `docs/adr/ADR-0020-transition-modal-route-seam.md` ("Not carried: … `BlockSemantics`"),
   lists what the modal route carries, which this task does not change, and stays.
 - **Owns:** `crates/flui-widgets/src/semantics/block_semantics.rs` (new),
   `crates/flui-widgets/src/scroll/sliver_visibility.rs` (new), their test modules; the doc
-  comments in `crates/flui-widgets/src/navigator/page_route.rs`,
-  `crates/flui-widgets/tests/modal_route.rs`, `packages/flui-material/src/drawer.rs`.
+  comment in `packages/flui-material/src/drawer.rs`.
 - **Tests:** `block_semantics_hides_what_was_painted_before_it`,
   `removing_block_semantics_restores_earlier_siblings_without_an_announcement`,
   `a_hidden_sliver_takes_no_extent_and_no_hits`,

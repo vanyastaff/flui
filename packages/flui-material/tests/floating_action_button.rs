@@ -1,18 +1,28 @@
-//! `FloatingActionButton` widget-level integration coverage — mounts a real
-//! FAB through the full render pipeline (`tests/common/mod.rs`, matching
-//! `tests/elevated_button.rs`'s established pattern), proving what only a
-//! real mount can: the M3 default token table resolved against the REAL
-//! lifecycle-synced `WidgetStatesController` (not a hand-built
-//! `WidgetStates` value, which `floating_action_button.rs`'s own unit tests
-//! already cover), a real tap firing `on_pressed`, and the 56×56 geometry a
-//! `Scaffold`'s `floating_action_button` slot actually lays out.
+//! `FloatingActionButton` mounted in a window, proving what only a mount can: the M3 default
+//! token table resolved against the lifecycle-synced `WidgetStatesController` (not a hand-built
+//! `WidgetStates` value, which `floating_action_button.rs`'s own unit tests already cover), a
+//! click pressing it, and the 56×56 geometry a `Scaffold`'s `floating_action_button` slot lays
+//! out. Each FAB's icon is labelled, as an application labels an icon-only button, since the end
+//! of a test audits the window and refuses an unnamed control.
 
-use crate::common;
-
-use common::{lay_out, rgba, tight};
 use flui_material::{FabThemeData, FloatingActionButton, Scaffold, Theme, ThemeData};
-use flui_sdk::view::environment::{MediaQuery, MediaQueryData};
-use flui_sdk::widgets::SizedBox;
+use flui_objects::RenderPhysicalShape;
+use flui_protocol::geometry::LogicalRect;
+use flui_protocol::tree::outline;
+use flui_protocol::wire::{ActionName, Role};
+use flui_sdk::painting::styling::Color;
+use flui_sdk::widgets::{Icon, SizedBox};
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
+
+/// A 24-point icon labelled "Add", the FAB's child.
+fn add_icon() -> Icon {
+    Icon::none().size(24.0).semantic_label("Add")
+}
+
+/// The window a FAB fills: 56 by 56.
+fn fab_window() -> TestWindow {
+    TestWindow::new(WindowSpec::new(56, 56))
+}
 
 /// The middle cascade tier, proven end to end: a
 /// `ThemeData.floating_action_button_theme` with a custom
@@ -20,7 +30,7 @@ use flui_sdk::widgets::SizedBox;
 /// enabled-default and (per `resolve_elevation`'s doc comment) the disabled
 /// tier of the elevation state chain.
 pub fn fab_theme_slot_reaches_the_mounted_materials_color_and_elevation() {
-    let themed_background = flui_sdk::painting::styling::Color::rgb(70, 80, 90);
+    let themed_background = Color::rgb(70, 80, 90);
     let mut theme = ThemeData::light();
     theme.floating_action_button_theme = Some(FabThemeData {
         background_color: Some(themed_background),
@@ -28,78 +38,66 @@ pub fn fab_theme_slot_reaches_the_mounted_materials_color_and_elevation() {
         ..Default::default()
     });
 
-    let laid = lay_out(
+    let mut t = Tester::mount_in(
         Theme::new(
             theme,
             FloatingActionButton::new()
-                .child(SizedBox::square(24.0))
+                .child(add_icon())
                 .on_pressed(|_ctx| {}),
         ),
-        tight(56.0, 56.0),
+        fab_window(),
     );
 
-    let material = laid
-        .try_find_by_render_type("RenderPhysicalShape")
+    let (color, elevation) = t
+        .frame()
+        .read::<RenderPhysicalShape, (Color, f64)>(&find::root(), |material| {
+            (material.color(), material.elevation())
+        })
         .expect("Material must mount");
-    let material_node = laid.render_node(material);
     assert_eq!(
-        material_node.get::<flui_sdk::foundation::inspect::Rgba>("color"),
-        Ok(rgba(themed_background)),
+        color, themed_background,
         "a configured floating_action_button_theme.background_color must reach the mounted \
          Material",
     );
     assert_eq!(
-        material_node.get::<f64>("elevation"),
-        Ok(12.0),
+        elevation, 12.0,
         "a configured floating_action_button_theme.elevation must reach the enabled tier",
     );
+    t.finish();
 }
 
+/// Mirrors `tests/scaffold.rs`'s own FAB-slot geometry tests, but with a real
+/// `FloatingActionButton` (56x56 via its own `ConstrainedBox`, not a stand-in `SizedBox`)
+/// proving this crate's `FAB_SIZE` constant reaches the Scaffold's `floating_action_button`
+/// slot unmodified. The FAB is read as the button a screen reader finds, in window coordinates.
+///
+/// `FloatingActionButtonLocation.endFloat`: kFloatingActionButtonMargin (16) from the right edge
+/// and bottom safe area, with a zero `min_view_padding_bottom`/`min_insets` here (the window's
+/// default `MediaQuery`) — the flat-margin case `scaffold.rs`'s own delegate tests already pin
+/// exactly, repeated here end to end through a real `FloatingActionButton`.
 pub fn mounted_geometry_in_a_scaffold_slot_is_exactly_56_by_56_at_the_end_float_position() {
-    // Mirrors `tests/scaffold.rs`'s own FAB-slot geometry tests, but with a
-    // real `FloatingActionButton` (56x56 via its own `ConstrainedBox`, not a
-    // stand-in `SizedBox`) proving this crate's `FAB_SIZE` constant actually
-    // reaches the Scaffold's `floating_action_button` slot unmodified.
-    let laid = lay_out(
+    let mut t = Tester::mount_in(
         Theme::new(
             ThemeData::light(),
-            MediaQuery::new(
-                MediaQueryData::default(),
-                Scaffold::new()
-                    .body(SizedBox::new(10.0, 10.0))
-                    .floating_action_button(
-                        FloatingActionButton::new()
-                            .child(SizedBox::square(24.0))
-                            .on_pressed(|_ctx| {}),
-                    ),
-            ),
+            Scaffold::new()
+                .body(SizedBox::new(10.0, 10.0))
+                .floating_action_button(
+                    FloatingActionButton::new()
+                        .child(add_icon())
+                        .on_pressed(|_ctx| {}),
+                ),
         ),
-        tight(400.0, 800.0),
+        TestWindow::new(WindowSpec::new(400, 800)),
     );
 
-    let layout_root = laid
-        .try_find_by_render_type("RenderCustomMultiChildLayoutBox")
-        .expect("Scaffold's multi-child layout must be mounted");
-    // `Scaffold::build` pushes `LayoutId`s in `body`, `floating_action_button`
-    // order when both are set and there is no `app_bar` — see `scaffold.rs`.
-    let fab = laid.child(layout_root, 1);
-
+    let fab = t.rect(&find::button("Add"));
     assert_eq!(
-        laid.size(fab),
-        common::size(56.0, 56.0),
+        fab,
+        LogicalRect::new(400.0 - 16.0 - 56.0, 800.0 - 56.0 - 16.0, 56.0, 56.0),
         "the mounted FloatingActionButton's own ConstrainedBox must pin it to exactly 56x56, \
-         regardless of the Scaffold's loose FAB constraints",
+         regardless of the Scaffold's loose FAB constraints, at the end float position",
     );
-
-    // `FloatingActionButtonLocation.endFloat`: kFloatingActionButtonMargin
-    // (16) from the right edge and bottom safe area, with a zero
-    // `min_view_padding_bottom`/`min_insets` here (default `MediaQueryData`)
-    // — the flat-margin case `scaffold.rs`'s own delegate tests already pin
-    // exactly, repeated here end to end through a real `FloatingActionButton`.
-    assert_eq!(
-        laid.offset(fab),
-        common::offset(400.0 - 16.0 - 56.0, 800.0 - 56.0 - 16.0),
-    );
+    t.finish();
 }
 
 /// A floating action button is a button to assistive technology, as
@@ -109,8 +107,10 @@ pub fn mounted_geometry_in_a_scaffold_slot_is_exactly_56_by_56_at_the_end_float_
 ///
 /// Red-check: drop the well's description (the label's node is no button).
 pub fn a_floating_action_button_is_a_button_node_enabled_or_disabled() {
+    use flui_protocol::act::ActParams;
+    use flui_protocol::client::Connection as _;
+    use flui_protocol::method::SemanticsAct;
     use flui_sdk::widgets::Text;
-    use flui_testing::a11y::{Action, ActionRequest, Role, TreeId};
     use std::cell::Cell;
     use std::rc::Rc;
 
@@ -122,34 +122,24 @@ pub fn a_floating_action_button_is_a_button_node_enabled_or_disabled() {
             let pressed = Rc::clone(&pressed);
             fab = fab.on_pressed(move |_ctx| pressed.set(pressed.get() + 1));
         }
-        let mut laid = lay_out(Theme::new(ThemeData::light(), fab), tight(56.0, 56.0));
-        laid.enable_semantics();
-        laid.pump();
-        let tree = laid
-            .a11y_tree()
-            .expect("semantics enabled before the frame");
-        let node = tree
-            .find_by_label("Add")
-            .unwrap_or_else(|error| panic!("{name}: no node labelled \"Add\": {error}"));
-        let shown = tree.describe();
-        assert_eq!(node.role(), Role::Button, "{name}:\n{shown}");
-        assert_eq!(node.is_disabled(), !enabled, "{name}:\n{shown}");
+        let mut t = Tester::mount_in(Theme::new(ThemeData::light(), fab), fab_window());
+        let add = find::text("Add");
+        let node = t.read(&add);
+        let shown = outline(&t.snapshot().roots);
+        assert_eq!(node.role, Role::Button, "{name}:\n{shown}");
+        assert_eq!(node.disabled, !enabled, "{name}:\n{shown}");
         assert_eq!(
-            node.supports_action(Action::Click),
+            node.actions.contains(&ActionName::Invoke),
             enabled,
             "{name}:\n{shown}"
         );
         if enabled {
-            let target = node.id();
-            laid.invoke_semantics_action(ActionRequest {
-                action: Action::Click,
-                target_tree: TreeId::ROOT,
-                target_node: target,
-                data: None,
-            })
-            .unwrap_or_else(|error| panic!("the button takes a click: {error}"));
-            laid.pump();
+            t.connection_mut()
+                .call::<SemanticsAct>(ActParams::new(add.locator().clone(), ActionName::Invoke))
+                .unwrap_or_else(|error| panic!("the button takes a click: {error:?}"));
+            t.pump();
             assert_eq!(pressed.get(), 1, "a click on the node presses the button");
         }
+        t.finish();
     }
 }
