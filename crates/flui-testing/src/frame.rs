@@ -13,7 +13,15 @@
 //!
 //! A `Frame` exists only on `Tester<Headless<_>>`, so a scenario over a generic
 //! [`Connection`](flui_protocol::client::Connection) that reads one does not compile: a device
-//! has no frame to lend.
+//! has no frame to lend, nor a capture of one:
+//!
+//! ```compile_fail,E0599
+//! use flui_testing::scenario::{Target, Tester};
+//!
+//! fn captured<C: Target>(t: &mut Tester<C>) {
+//!     let _ = t.frame().capture();
+//! }
+//! ```
 //!
 //! ```
 //! use flui_objects::RenderParagraph;
@@ -34,6 +42,7 @@ mod capture;
 mod draw_list;
 mod geometry;
 mod layers;
+mod recompute;
 
 use std::any::{Any, type_name};
 use std::panic::Location;
@@ -49,6 +58,7 @@ pub use self::draw_list::DrawList;
 pub(crate) use self::draw_list::scene_commands;
 pub use self::geometry::RenderGeometry;
 pub use self::layers::LayerOutline;
+pub use self::recompute::Recomputation;
 use crate::FrameReport;
 use crate::scenario::{Find, Headless, Observed, Target, TestError, Tester};
 

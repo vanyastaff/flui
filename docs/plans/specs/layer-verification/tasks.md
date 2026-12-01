@@ -126,9 +126,16 @@ more of its row» в `a_planted_change_moves_its_seam_and_its_readers`.
   Flutter, и снимает с узла layout-poison: сделано, держат
   `a_reassemble_forgets_a_memoized_intrinsic` и `a_reassemble_lifts_poison_and_layout_recovers`
   в `flui-rendering`.
-  Осталось: `Tester::recompute` и `try_recompute` над `request_reassemble`;
-  `Recomputation`; `TestError::Stale` с диагнозом и `TestError::NotRecomputed`; оба слепка
-  разошедшегося `recompute` (`<шаг>/` и `<шаг>.recomputed/`).
+  `Tester::recompute` и `try_recompute` над `request_reassemble`, `Recomputation`,
+  `TestError::Stale` с диагнозом и `TestError::NotRecomputed`: сделано, держат
+  `a_tree_with_no_stale_result_holds_its_recomputation`,
+  `a_planted_stale_result_is_named_at_its_seam` (строки `Build` и `Configuration` через
+  `flui_view::testing::stale::UnheardRead`), `recompute_of_a_hidden_window_is_refused` и
+  compile-fail в документации `frame::recompute`. Осталось: строки `Layout` (размер без метки,
+  intrinsic, переживший вход), `Paint` (кит `flui-rendering`), `Semantics` (с её швом, LV1),
+  `Scene` (с LV5); оба слепка разошедшегося `recompute` (`<шаг>/` и `<шаг>.recomputed/`, с
+  писателем LV1); тест удержанной фоновой работы; строка `recompute` в
+  `every_raising_verb_leaves_a_capture` (с LV1).
 - **Проверка:** `a_planted_stale_result_is_named_at_its_seam`, строка на дефект таблицы
   ADR-0406 §3 без `Pixels`: вид с нечистым `build`; элемент с пропущенной зависимостью;
   render-объект, сменивший размер без метки layout; render-объект, чей запомненный intrinsic

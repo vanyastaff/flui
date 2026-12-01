@@ -1,0 +1,115 @@
+//! A tree held to its recomputation (ADR-0406 §3): [`Tester::recompute`] settles, captures the
+//! frame, reassembles the window through the command a hot reload sends, settles, captures the
+//! frame computed whole, and compares the two seam by seam. A retained result the reassemble
+//! discards and the incremental path kept past its input parts the two captures at the seam that
+//! kept it.
+//!
+//! The verb exists only on `Tester<Headless<_>>`: a device's connection has no frame to compute
+//! whole, so a scenario over another [`Target`] that calls it does not compile:
+//!
+//! ```compile_fail,E0599
+//! use flui_testing::scenario::{Target, Tester};
+//!
+//! fn held<C: Target>(t: &mut Tester<C>) {
+//!     t.recompute();
+//! }
+//! ```
+
+use std::num::NonZeroU64;
+use std::panic::Location;
+
+use super::{Divergences, FrameCapture, Seam};
+use crate::scenario::{Headless, Target, TestError, Tester};
+
+/// What a [`Tester::recompute`] that held compared.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Recomputation {
+    /// The seams both captures held and the comparison found equal.
+    pub held: Vec<Seam>,
+    /// The frames the reassemble presented; never zero.
+    pub frames: NonZeroU64,
+}
+
+impl<S> Tester<Headless<S>>
+where
+    Headless<S>: Target,
+{
+    /// Settles, captures the frame, reassembles the window (ADR-0393 §1), settles, captures
+    /// again, and panics where the two captures part: a retained result that outlived its
+    /// input, or a mark the incremental path did not make.
+    ///
+    /// It ends any [`Settled`](crate::scenario::Settled) the test held, and the window holds a
+    /// frame computed whole after it, whether the comparison held or parted.
+    #[track_caller]
+    pub fn recompute(&mut self) -> Recomputation {
+        match self.try_recompute() {
+            Ok(recomputation) => recomputation,
+            Err(error) => error.raise(),
+        }
+    }
+
+    /// [`Self::recompute`], answering what it found.
+    ///
+    /// # Errors
+    ///
+    /// [`TestError::Stale`] with the seams the two captures part at,
+    /// [`TestError::NotRecomputed`] when the window presented no frame for the reassemble (it
+    /// is hidden, or the test has ended), and the errors of
+    /// [`try_settle`](Self::try_settle).
+    #[track_caller]
+    pub fn try_recompute(&mut self) -> Result<Recomputation, TestError> {
+        let caller = Location::caller();
+        let (step, _running) = self.begin("recompute", caller);
+        drop(self.try_settle()?);
+        let settled = self.frame().capture();
+        let reassembled = self.connection_mut().host_mut().is_ok_and(|host| {
+            host.ui_runtime()
+                .command_sender()
+                .request_reassemble()
+                .is_ok()
+        });
+        if !reassembled {
+            return Err(self.not_recomputed(&step));
+        }
+        drop(self.try_settle()?);
+        let recomputed = self.frame().capture();
+        let Some(frames) = NonZeroU64::new(
+            recomputed
+                .taken_on()
+                .frame
+                .saturating_sub(settled.taken_on().frame),
+        ) else {
+            return Err(self.not_recomputed(&step));
+        };
+        let parted = settled
+            .divergence(&recomputed)
+            .expect("BUG: a reassemble keeps the window's size and scale");
+        if !parted.blamed.is_empty() {
+            return Err(TestError::Stale {
+                divergences: Box::new(parted),
+                diagnosis: Box::new(self.diagnosis(&step, Vec::new(), Vec::new())),
+            });
+        }
+        Ok(Recomputation {
+            held: held(&settled, &recomputed, &parted),
+            frames,
+        })
+    }
+
+    fn not_recomputed(&mut self, step: &crate::scenario::Step) -> TestError {
+        TestError::NotRecomputed {
+            diagnosis: Box::new(self.diagnosis(step, Vec::new(), Vec::new())),
+        }
+    }
+}
+
+/// The seams both captures hold, which `parted` found equal.
+fn held(settled: &FrameCapture, recomputed: &FrameCapture, parted: &Divergences) -> Vec<Seam> {
+    settled
+        .seams()
+        .iter()
+        .copied()
+        .filter(|seam| recomputed.record(*seam).is_some() && !parted.absent.contains(seam))
+        .collect::<Vec<Seam>>()
+}
