@@ -103,10 +103,12 @@ fn render_objects(fixture: Constrain) -> usize {
 ///
 /// Without a child a widget forms exactly the render objects it forms around
 /// one: given the marker, it holds the marker's render objects more, so a
-/// stand-in it mounted in the child's place would show as a shortfall.
+/// stand-in it mounted in the child's place would show as a mismatch.
 pub(crate) fn optional_child_is_a_builder_and_may_be_absent() {
     let space = || Constrain::loose(Size::new(100.0, 100.0));
-    let marker_objects = render_objects(space().child(marker())) - render_objects(space());
+    let marker_objects = render_objects(space().child(marker()))
+        .checked_sub(render_objects(space()))
+        .expect("the marker adds its render objects to the fixture's");
     let mut failures = Vec::<String>::new();
     for row in rows() {
         let mut empty = mount((row.build)(None));
@@ -130,11 +132,14 @@ pub(crate) fn optional_child_is_a_builder_and_may_be_absent() {
                 row.name
             ));
         }
-        let added = full.frame().render_object_count() - empty_objects;
-        if added != marker_objects {
+        // Compared as a sum: a stand-in larger than the marker leaves the full
+        // window with fewer render objects than the empty one.
+        let full_objects = full.frame().render_object_count();
+        if full_objects != empty_objects + marker_objects {
             failures.push(format!(
-                "{}: the child added {added} render object(s), the marker forms \
-                 {marker_objects}: the childless widget mounts something in its place",
+                "{}: {empty_objects} render object(s) without the child and {full_objects} \
+                 with it, where the marker forms {marker_objects}: the childless widget \
+                 mounts something in its place",
                 row.name
             ));
         }

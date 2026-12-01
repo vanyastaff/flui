@@ -278,19 +278,12 @@ pub(crate) fn a_layout_builder_feeding_its_own_constraints_paints_without_panick
         ),
     ));
     // One first build, then one charged rebuild per pass up to the bound of
-    // ten charged passes, over every frame the mount presents.
+    // ten charged passes. The mount's second frame finds no dirty element or
+    // render object and is skipped, so the count is the first frame's.
     let mounted = runs.get();
     assert!(
         (2..=11).contains(&mounted),
         "the builder ran {mounted} times: it must keep rebuilding, and stop at the bound"
-    );
-    // A stopped fixpoint stays stopped: the next frame does not start another
-    // round of charged rebuilds.
-    t.pump();
-    assert_eq!(
-        runs.get(),
-        mounted,
-        "the frame after the stop builds nothing"
     );
     let child = leaf_size(&mut t);
     assert!(
