@@ -38,9 +38,6 @@ name: Nightly platforms
 # official package and every facade feature that links one, and reads the export count of its
 # development dylib against the budget of ADR-0096 §4.
 #
-# Windows builds images only under `FLUI_RUN_IMAGES=1` until ADR-0096 §2 has timed its rebuild,
-# so the reload and export scenarios set it, and run Windows' loader before a user's run does.
-#
 # The reload timing, `an_image_reload_is_timed_against_the_static_build` in the same file, runs
 # only when the workflow is started by hand with `time-reloads`, which runs it alone on Windows,
 # or on a push to a pull request this workflow takes while the pull request carries the

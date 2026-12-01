@@ -464,28 +464,6 @@ fn a_dylib_past_the_export_table_runs_the_static_build_until_the_dependencies_ch
     );
 }
 
-#[test]
-fn a_host_builds_images_once_its_rebuild_is_timed_or_the_run_opts_in() {
-    use std::ffi::OsStr;
-    let measured = cfg!(any(target_os = "linux", target_os = "macos"));
-    let desktop = measured || cfg!(windows);
-    assert_eq!(super::builds_images(None), measured, "without the opt-in");
-    assert_eq!(
-        super::builds_images(Some(OsStr::new("1"))),
-        desktop,
-        "`{}=1` builds images on every desktop",
-        super::UNMEASURED_IMAGES
-    );
-    for value in ["0", "", "true", "yes"] {
-        assert_eq!(
-            super::builds_images(Some(OsStr::new(value))),
-            measured,
-            "`{}={value}` is not the opt-in",
-            super::UNMEASURED_IMAGES
-        );
-    }
-}
-
 /// The image file the session staged last, read whole.
 fn staged_bytes(session: &ImageSession) -> Vec<u8> {
     std::fs::read(manifest(session).0).expect("read the staged image")
@@ -559,5 +537,28 @@ fn an_edit_of_the_sources_runs_the_recorded_compile() {
     assert!(
         session.compile.is_none(),
         "a dylib built again drops the record of the one before"
+    );
+}
+
+#[test]
+fn a_desktop_builds_images_unless_the_run_turns_them_off() {
+    use std::ffi::OsStr;
+    let desktop = cfg!(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "windows"
+    ));
+    for value in [None, Some(""), Some("1"), Some("true")] {
+        assert_eq!(
+            super::builds_images(value.map(OsStr::new)),
+            desktop,
+            "`{}` {value:?}",
+            super::IMAGES_VARIABLE
+        );
+    }
+    assert!(
+        !super::builds_images(Some(OsStr::new("0"))),
+        "`{}=0` runs the static build",
+        super::IMAGES_VARIABLE
     );
 }

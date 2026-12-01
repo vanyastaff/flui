@@ -187,8 +187,8 @@ While the app runs and stdin is a terminal:
 | `h` | Show the key legend |
 | `q` or Ctrl-C | Stop the app and exit |
 
-Hot reload works in three modes, chosen by the project (and, on Windows, by
-`FLUI_RUN_IMAGES`):
+Hot reload works in three modes, chosen by the project (and by
+`FLUI_RUN_IMAGES=0`, which runs the process restart in place of images):
 
 - **Process restart**: `src/` and `Cargo.toml` are watched; on change, and on
   `R`, the app is rebuilt while it keeps running and replaced only by a build
@@ -207,11 +207,12 @@ Hot reload works in three modes, chosen by the project (and, on Windows, by
   the library's dependencies and a launcher once, then each edit of the library
   as an image the running process maps, and the element tree keeps each `State`
   whose layout the edit left alone (ADR-0394). An edit to a manifest, the lock
-  file or another crate replaces the process. Linux and macOS run it; Windows
-  runs it under `FLUI_RUN_IMAGES=1` until its rebuild has been timed against
-  the static build (ADR-0096 §2). A dylib that fails to build, or on Windows
-  holds more than 55,000 exports, runs the process restart instead until the
-  dependencies change, since no edit of the application fixes it.
+  file or another crate replaces the process. Between two builds of the dylib,
+  an edit of the library runs its last compile again without cargo, which would
+  check every unit of the graph first. Linux, macOS and Windows run it. A dylib
+  that fails to build, or on Windows holds more than 55,000 exports, runs the
+  process restart instead until the dependencies change, since no edit of the
+  application fixes it.
 - **Worker host** (projects created with `--hot-reload`): the host keeps
   running and only the worker `cdylib` is rebuilt, so widget state survives a
   reload. A change to the shared types crate, or to the worker's shape (a

@@ -324,7 +324,7 @@ fn launch(
     command
         .current_dir(project)
         .env("CARGO_NET_OFFLINE", "true")
-        // Only `env` turns images on where the host has not timed them, whatever the shell set.
+        // Only `env` turns images off, whatever the shell set.
         .env_remove("FLUI_RUN_IMAGES")
         .args(["--json", "run", "--agent"]);
     if edits == Edits::Ignored {
@@ -455,13 +455,6 @@ fn an_agent_presses_the_counter_on_a_live_device() {
 /// How long a saved edit may take to reach the running app: an image of the library is built
 /// against the development dylib the run built at its start.
 const RELOAD: Duration = Duration::from_mins(10);
-
-/// The environment that builds images on every desktop: `UNMEASURED_IMAGES` in
-/// `crates/flui-cli/src/commands/run/image_session.rs`, which Windows needs until ADR-0096 §2
-/// times its rebuild, and which the hosts that meet §2 ignore.
-fn images() -> [(&'static str, Option<&'static OsStr>); 1] {
-    [("FLUI_RUN_IMAGES", Some(OsStr::new("1")))]
-}
 
 /// The next `run.reload` report on `run`, failing when the app ends first or none comes within
 /// [`RELOAD`].
@@ -638,7 +631,7 @@ fn an_edited_counter_keeps_its_count_across_two_images() {
         "the counter shows the swatch"
     );
     std::fs::write(&lib, with_swatch).expect("save the counter with its swatch");
-    let (received, _run, started) = launch(&project, "desktop", Edits::Reloaded, &images());
+    let (received, _run, started) = launch(&project, "desktop", Edits::Reloaded, &[]);
     started.unwrap_or_else(|message| panic!("{message}"));
 
     let mut mcp = connect(&project, None, &received);
@@ -900,7 +893,7 @@ fn the_dylib_of_every_official_package_fits_a_windows_dll() {
     assert_ne!(every_package, written, "the manifest names every package");
     std::fs::write(&manifest, every_package).expect("write the manifest");
 
-    let (_received, _run, started) = launch(&project, "desktop", Edits::Reloaded, &images());
+    let (_received, _run, started) = launch(&project, "desktop", Edits::Reloaded, &[]);
     let before = started.unwrap_or_else(|message| panic!("{message}"));
     let exports = before
         .iter()
@@ -915,11 +908,11 @@ fn the_dylib_of_every_official_package_fits_a_windows_dll() {
     );
 }
 
-/// Times two edits of a counter's label on Windows, as the static build restarts the process
-/// and as images reload it, and prints each one's time from the save to the reload's outcome:
-/// the measurement ADR-0096 §2 asks of a host before it builds images. It asserts no ratio, since
-/// a shared runner is not the idle host §2 names; it runs where `FLUI_TIME_RELOADS` is `1` and
-/// `FLUI_CLI_LIVE_DEVICE` is `desktop`, and skips elsewhere.
+/// Times two edits of a counter's label on the desktop, as the static build restarts the process
+/// (`FLUI_RUN_IMAGES=0`) and as images reload it, and prints each one's time from the save to the
+/// reload's outcome: the measurement ADR-0096 §2 asks of a host that builds images. It asserts no
+/// ratio, since a shared runner is not the idle host §2 names; it runs where `FLUI_TIME_RELOADS`
+/// is `1` and `FLUI_CLI_LIVE_DEVICE` is `desktop`, and skips elsewhere.
 #[test]
 fn an_image_reload_is_timed_against_the_static_build() {
     const TEST: &str = "an_image_reload_is_timed_against_the_static_build";
@@ -928,10 +921,6 @@ fn an_image_reload_is_timed_against_the_static_build() {
     }
     if std::env::var_os("FLUI_TIME_RELOADS").is_none_or(|value| value != "1") {
         eprintln!("skipping {TEST}: set FLUI_TIME_RELOADS=1 to time this host's reloads");
-        return;
-    }
-    if !cfg!(windows) {
-        eprintln!("skipping {TEST}: every other desktop builds images whatever the run asks");
         return;
     }
     let workdir = TempDir::new().expect("scaffold workdir");
@@ -945,9 +934,13 @@ fn an_image_reload_is_timed_against_the_static_build() {
         ("CARGO_PROFILE_DEV_DEBUG", None),
         ("CARGO_PROFILE_TEST_DEBUG", None),
     ];
-    let static_ms = timed_edits(&project, &authored, "process_restart", &mut label);
-    let image_env = [images().as_slice(), &authored].concat();
-    let image_ms = timed_edits(&project, &image_env, "reassemble", &mut label);
+    let static_env = [
+        [("FLUI_RUN_IMAGES", Some(OsStr::new("0")))].as_slice(),
+        &authored,
+    ]
+    .concat();
+    let static_ms = timed_edits(&project, &static_env, "process_restart", &mut label);
+    let image_ms = timed_edits(&project, &authored, "reassemble", &mut label);
     eprintln!(
         "{TEST}: from the save to the outcome, the static build took {static_ms:?} ms and an \
          image {image_ms:?} ms"

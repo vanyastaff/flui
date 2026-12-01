@@ -1,6 +1,6 @@
 ### Added
 
-- `flui run` builds images on Windows under `FLUI_RUN_IMAGES=1`: the application's library reloads as an image with each `State` kept, as on Linux and macOS. It is off by default there until the image reload is shown at least 30% shorter than the static build (ADR-0096 §2).
+- `flui run` builds images on Windows, as on Linux and macOS: the application's library reloads as an image with each `State` kept. An edit reloads 42–52% sooner than under the static build (ADR-0096 §2). `FLUI_RUN_IMAGES=0` runs the static build with a process restart on any desktop.
 - On Windows `flui run` counts the development dylib's exports and reports them as `run.dylib {exports}`. A dylib past 55,000 exports there, one whose exports cannot be read, or one that fails to build on any host runs the static build with a process restart until the dependencies change, since no edit of the application fixes it.
 
 ### Fixed

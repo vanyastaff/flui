@@ -787,18 +787,20 @@ const UNITS: &str = "units";
 /// The file of the run's staging an image's build through cargo records its compile in.
 const COMPILE_RECORD: &str = "image-compile.json";
 
-/// The environment variable that, set to `1`, builds images on a host whose rebuild ADR-0096 §2
-/// has not timed against the static build yet. The nightly scenarios set it on Windows, which has
-/// run the shape and holds the export count, so its loader runs there before a user's does.
-pub(super) const UNMEASURED_IMAGES: &str = "FLUI_RUN_IMAGES";
+/// The environment variable that, set to `0`, runs the static build in place of images, with a
+/// process restart on every edit: the run an image reload is timed against (ADR-0096 §2), and a
+/// way to go on when an image does not serve.
+pub(super) const IMAGES_VARIABLE: &str = "FLUI_RUN_IMAGES";
 
-/// Whether `flui run` builds images on this host (ADR-0096 §2): Linux and macOS meet the
-/// preconditions; Windows does under [`UNMEASURED_IMAGES`], whose value is `opt_in`; any other
-/// host maps no image.
-pub(super) fn builds_images(opt_in: Option<&std::ffi::OsStr>) -> bool {
-    const MEASURED: bool = cfg!(any(target_os = "linux", target_os = "macos"));
-    const UNMEASURED: bool = cfg!(windows);
-    MEASURED || (UNMEASURED && opt_in.is_some_and(|value| value == "1"))
+/// Whether `flui run` builds images on this host, where [`IMAGES_VARIABLE`] has `value`: on the
+/// desktops, which meet ADR-0096 §2, unless the value is `0`; any other host maps no image.
+pub(super) fn builds_images(value: Option<&std::ffi::OsStr>) -> bool {
+    const DESKTOP: bool = cfg!(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "windows"
+    ));
+    DESKTOP && value.is_none_or(|value| value != "0")
 }
 
 /// The project and plan of an image session for `selected`, the binary the run builds for
