@@ -79,6 +79,7 @@ pub mod scene;
 pub mod seam;
 pub mod sliver;
 pub mod snapshot;
+pub mod stale;
 pub mod tree;
 
 pub use assertions::{

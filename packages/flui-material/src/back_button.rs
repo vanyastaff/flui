@@ -49,7 +49,7 @@ pub(crate) fn back_arrow_icon_data() -> IconData {
 /// rather than panicking.
 ///
 /// Assistive technology hears it as the ambient
-/// [`WidgetsLocalizations::back_button_label`](flui_sdk::widgets::WidgetsLocalizations::back_button_label)
+/// [`WidgetsLocalizations::back_button_label`]
 /// ("Back" in English), the string Flutter 3.50.1's `BackButton` shows as its tooltip
 /// (`MaterialLocalizations.backButtonTooltip`); no tooltip shows here.
 ///

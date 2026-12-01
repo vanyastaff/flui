@@ -14,8 +14,9 @@
   `RenderLayoutBuilder`, `RenderToolbarItems`, `RenderListener`, `RenderWrap`,
   `RenderAnimatedSize` and the floating persistent headers are facts of their node, read with
   `SnapshotNode::fact`, no longer fields.
-- `RenderViewport` and `RenderShrinkWrappingViewport` no longer describe a `scroll_offset`:
-  the position owns it, and each sliver's constraints carry the offset its layout used.
+- `RenderViewport` and `RenderShrinkWrappingViewport` describe `scroll_offset` as a fact of
+  their layout, the offset the last pass laid the slivers out at, no longer as configuration:
+  the position owns the offset and moves it between layouts.
 - A layer link (`link`, `start_handle`, `end_handle`) and a texture (`texture`) describe
   themselves as shared objects (`LayerLink#1`, `Texture#1`), not as the number the process
   minted.

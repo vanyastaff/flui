@@ -278,7 +278,8 @@ Its frame driver is `HeadlessHost`, which pumps a
 - **A capture is the text of each seam of a frame.** `Frame::capture` (`src/frame/capture.rs`,
   ADR-0406 §1, §2) returns a `FrameCapture`: for each `Seam` it holds, the record the crate
   that computes the seam writes (`flui_view::testing::seam::build`,
-  `flui_rendering::testing::seam::{configuration, layout, paint}`, and the scene from the
+  `flui_rendering::testing::seam::{configuration, layout, paint, semantics}`, the last only
+  while the window's semantics are on, and the scene from the
   sink's `SceneVersion`), all through one writer, `flui_foundation::testing::seam::Record`. A
   record says what the frame is, never how it was reached: no id, address or dirty flag,
   a node named by its line, an identity the process minted by the order it

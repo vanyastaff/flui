@@ -374,3 +374,109 @@ fn a_mach_o_image_exports_its_entry_behind_the_c_prefix() {
         "a name that only begins like the entry"
     );
 }
+
+/// ADR-0096 §4: a dylib past the export budget leaves the run on the static build with a process
+/// restart, for body edits too, and a change of the dependencies builds the dylib again and, once
+/// it fits, brings the images back with the launcher started on one; a later fallback that
+/// replaces the launcher removes the copies it ran. Fails if the fallback stays after the
+/// dependencies changed, if a body edit lifts it, if the static build does not watch the lock
+/// file, or if the replaced launcher's copies stay.
+#[test]
+fn a_dylib_past_the_export_table_runs_the_static_build_until_the_dependencies_change() {
+    let fixture = Fixture::new(None);
+    let mut session = session(&fixture);
+    session.export_budget = Some(1);
+    let mut app = Running(None);
+    let _ = session.build_and_spawn(&mut app.0);
+    assert!(
+        matches!(
+            session.fallback,
+            Some(super::Fallback {
+                why: super::Unserved::Dylib(_),
+                ..
+            })
+        ),
+        "a dylib past the budget falls back"
+    );
+    assert!(session.dev.is_none() && session.launcher.is_none());
+
+    session.export_budget = None;
+    let _ = session.on_change(&[edit_body(&fixture, 1)], &mut app.0);
+    assert!(
+        session.fallback.is_some(),
+        "a body edit keeps the static build"
+    );
+
+    let lock = fixture.app().join("Cargo.lock");
+    assert!(
+        session.watch_paths().iter().any(|(path, _)| *path == lock),
+        "the static build watches the lock file whose change lifts it"
+    );
+    let retried = session
+        .on_change(std::slice::from_ref(&lock), &mut app.0)
+        .expect("the dylib builds again");
+    assert!(
+        session.fallback.is_none(),
+        "a change of the dependencies retries"
+    );
+    assert_eq!(tier(&retried), ReloadTier::ProcessRestart);
+    let launcher = session.launcher.as_ref().expect("a staged launcher");
+    assert!(launcher.path.is_file(), "the launcher runs from its copy");
+    assert!(
+        launcher
+            .path
+            .parent()
+            .expect("the copies' directory")
+            .join(
+                session
+                    .dev
+                    .as_ref()
+                    .expect("the dylib")
+                    .dylib
+                    .file_name()
+                    .expect("a name")
+            )
+            .is_file(),
+        "the dylib is staged beside the launcher"
+    );
+    let running = launcher.path.clone();
+    app.pid();
+
+    // The dependencies change again past the budget: the static build the run falls back to
+    // replaces the launcher, whose copies go with it.
+    session.export_budget = Some(1);
+    let fell_back = session
+        .on_change(std::slice::from_ref(&lock), &mut app.0)
+        .expect("the static build runs");
+    assert_eq!(tier(&fell_back), ReloadTier::ProcessRestart);
+    assert!(
+        session.fallback.is_some(),
+        "the dylib past the budget falls back"
+    );
+    assert!(
+        !running.exists(),
+        "a fallback that replaced the launcher removes the copies it ran"
+    );
+}
+
+#[test]
+fn a_host_builds_images_once_its_rebuild_is_timed_or_the_run_opts_in() {
+    use std::ffi::OsStr;
+    let measured = cfg!(any(target_os = "linux", target_os = "macos"));
+    let desktop = measured || cfg!(windows);
+    assert_eq!(super::builds_images(None), measured, "without the opt-in");
+    assert_eq!(
+        super::builds_images(Some(OsStr::new("1"))),
+        desktop,
+        "`{}=1` builds images on every desktop",
+        super::UNMEASURED_IMAGES
+    );
+    for value in ["0", "", "true", "yes"] {
+        assert_eq!(
+            super::builds_images(Some(OsStr::new(value))),
+            measured,
+            "`{}={value}` is not the opt-in",
+            super::UNMEASURED_IMAGES
+        );
+    }
+}

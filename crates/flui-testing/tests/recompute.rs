@@ -7,20 +7,22 @@ use std::rc::Rc;
 use flui_foundation::geometry::Size;
 use flui_painting::styling::Color;
 use flui_platform::{SystemPreferences, WindowExtent, WindowMode};
+use flui_rendering::testing::stale::RenderUnmarked;
 use flui_testing::frame::Seam;
 use flui_testing::scenario::{TestError, TestWindow, Tester};
 use flui_view::WindowHandle;
 use flui_view::prelude::*;
-use flui_view::testing::stale::UnheardRead;
-use flui_widgets::{ColoredBox, Column, SizedBox, Text};
+use flui_view::testing::stale::{UnheardRead, Unmarked};
+use flui_widgets::{ColoredBox, Column, IntrinsicWidth, SizedBox, Text};
 
-/// The seams a capture of a mounted window holds until the semantics, the engine and the
+/// The seams a capture of a mounted window holds, its semantics on, until the engine and the
 /// renderer have a record.
-const HELD: [Seam; 5] = [
+const HELD: [Seam; 6] = [
     Seam::Build,
     Seam::Configuration,
     Seam::Layout,
     Seam::Paint,
+    Seam::Semantics,
     Seam::Scene,
 ];
 
@@ -106,6 +108,50 @@ fn another_value() -> Planted {
     }
 }
 
+/// A render object that lays itself out at another size once its knob turns, with no layout
+/// mark.
+fn another_size() -> Planted {
+    let width = Rc::new(Cell::new(10.0));
+    let view = Unmarked::new(RenderUnmarked::sized(Rc::clone(&width)));
+    Planted {
+        view: view.into_view().boxed(),
+        turn: Box::new(move || width.set(30.0)),
+    }
+}
+
+/// A render object whose intrinsic width another one memoized, and which answers another once
+/// its knob turns, with no layout mark.
+fn another_intrinsic() -> Planted {
+    let width = Rc::new(Cell::new(10.0));
+    let view =
+        IntrinsicWidth::new().child(Unmarked::new(RenderUnmarked::intrinsic(Rc::clone(&width))));
+    Planted {
+        view: view.into_view().boxed(),
+        turn: Box::new(move || width.set(30.0)),
+    }
+}
+
+/// A render object that paints itself in another colour once its knob turns, with no paint
+/// mark.
+fn another_color() -> Planted {
+    let color = Rc::new(Cell::new(Color::rgb(1, 2, 3)));
+    let view = Unmarked::new(RenderUnmarked::colored(Rc::clone(&color)));
+    Planted {
+        view: view.into_view().boxed(),
+        turn: Box::new(move || color.set(Color::rgb(200, 100, 50))),
+    }
+}
+
+/// A render object announced by another label once its knob turns, with no semantics mark.
+fn another_label() -> Planted {
+    let label = Rc::new(Cell::new("first"));
+    let view = Unmarked::new(RenderUnmarked::labeled(Rc::clone(&label)));
+    Planted {
+        view: view.into_view().boxed(),
+        turn: Box::new(move || label.set("second")),
+    }
+}
+
 /// Each defect of ADR-0406 §3's table a kit can plant is named at its seam: the settled frame
 /// keeps the stale result, the frame the reassemble computed whole does not, and the first seam
 /// that differs while what it reads is equal is the one blamed, with its first line that differs
@@ -131,6 +177,34 @@ fn a_planted_stale_result_is_named_at_its_seam() {
             blamed: Seam::Configuration,
             ours: "10",
             theirs: "30",
+        },
+        Row {
+            name: "a render object that changed its size without a layout mark",
+            plant: another_size,
+            blamed: Seam::Layout,
+            ours: "size=10x10",
+            theirs: "size=30x10",
+        },
+        Row {
+            name: "a memoized intrinsic that outlived its input",
+            plant: another_intrinsic,
+            blamed: Seam::Layout,
+            ours: "size=10x10",
+            theirs: "size=30x10",
+        },
+        Row {
+            name: "a render object that changed what it paints without a paint mark",
+            plant: another_color,
+            blamed: Seam::Paint,
+            ours: "r: 0.003921569",
+            theirs: "r: 0.78431374",
+        },
+        Row {
+            name: "a render object that changed what it announces without a semantics mark",
+            plant: another_label,
+            blamed: Seam::Semantics,
+            ours: "first",
+            theirs: "second",
         },
     ];
     for row in &rows {
