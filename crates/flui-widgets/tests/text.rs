@@ -1660,13 +1660,9 @@ pub(crate) fn unmounting_a_linked_paragraph_releases_its_links() {
 /// bounds (the tap aimed at the wrapped link's bounds lands on the text between
 /// its lines and opens nothing).
 pub(crate) fn an_agent_taps_each_link_of_a_wrapped_paragraph() {
-    use flui_foundation::geometry::Size;
     use flui_painting::typography::TextSpan;
-    use flui_protocol::input::{GestureOptions, InputPath, InputPolicy};
     use flui_protocol::locator::Locator;
     use flui_protocol::wire::Role;
-    use flui_testing::fixture::Constrain;
-    use flui_testing::scenario::{Find, Tester};
 
     let opened = Rc::new(RefCell::new(Vec::<String>::new()));
     let record = Rc::clone(&opened);
@@ -1690,12 +1686,10 @@ pub(crate) fn an_agent_taps_each_link_of_a_wrapped_paragraph() {
          wrapped={wrapped_rect:?}, help={help_rect:?}"
     );
 
-    let mut assistive_technology = GestureOptions::default();
-    assistive_technology.via = Some(InputPolicy::require(InputPath::Semantic));
     t.tap(&wrapped);
     t.tap(&help);
-    t.with(assistive_technology).tap(&wrapped);
-    t.with(assistive_technology).tap(&help);
+    t.with(assistive_technology()).tap(&wrapped);
+    t.with(assistive_technology()).tap(&help);
     assert_eq!(
         *opened.borrow(),
         ["app://wrapped", "app://help", "app://wrapped", "app://help"],
