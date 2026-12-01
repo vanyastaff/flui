@@ -124,9 +124,9 @@ fn bench_constraints() -> BoxConstraints {
 /// Build: `IntrinsicQueryingDriver` -> `RenderFlex::row()` -> `child_count`
 /// `RenderColoredBox` leaves, each seeded with `FlexParentData::inflexible()`.
 ///
-/// The seeds are what `build_intrinsic_child_parent_data` clones
-/// (`ParentDataSeed::to_box`) on every intrinsic call, faithfully reproducing
-/// the N-alloc cost without requiring a full element tree.
+/// The seeds are installed on the children at mount, so `build_intrinsic_child_parent_data`
+/// clones each child's own parent data on every intrinsic call, as with a view tree: the
+/// N-alloc cost without requiring a full element tree.
 fn build_intrinsic_bench_tree(child_count: usize) -> PipelineOwner {
     let flex_children = (0..child_count).map(|_| {
         box_node(RenderColoredBox::red(10.0, 10.0))

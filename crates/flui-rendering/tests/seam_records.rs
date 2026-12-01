@@ -649,3 +649,194 @@ fn a_panic_describing_a_layout_is_not_blamed_on_the_configuration() {
     );
     assert_ne!(layout, seam::layout(two.owner()));
 }
+
+/// What a parent-data view sets is the child's configuration: two rows that differ only in a
+/// child's flex factor part at the `Configuration` record, on that child's line, and a child
+/// whose parent data its parent created by default prints none.
+///
+/// Fails if the parent data is in no record, where the two rows read alike until `Layout`, or
+/// if a defaulted child prints the fields no view set.
+#[test]
+fn a_parent_data_view_s_setting_is_in_the_configuration_record() {
+    use flui_rendering::parent_data::FlexParentData;
+
+    let row = |flex: i32| {
+        let run = RenderTester::mount(
+            box_node(RenderFlex::row())
+                .child(
+                    box_node(RenderSizedBox::fixed(8.0, 8.0))
+                        .with_flex_parent_data(FlexParentData::flexible(flex)),
+                )
+                .child(box_node(RenderSizedBox::fixed(8.0, 8.0))),
+        )
+        .with_constraints(BoxConstraints::tight(Size::new(100.0, 20.0)))
+        .run_frame();
+        seam::configuration(run.owner())
+    };
+    let one = row(1);
+    let lines: Vec<&str> = one.lines().collect();
+    assert_eq!(
+        lines[1..],
+        [
+            "  RenderSizedBox  width=8  height=8  parent.flex=1  parent.fit=Tight",
+            "  RenderSizedBox  width=8  height=8",
+        ],
+        "{one}"
+    );
+    assert_ne!(one, row(2));
+}
+
+/// A box whose own description panics after writing its width.
+#[derive(Debug)]
+struct Unprintable;
+
+impl flui_foundation::inspect::Inspect for Unprintable {
+    fn kind(&self) -> &'static str {
+        "Unprintable"
+    }
+
+    fn inspect(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
+        out.field("width", &8.0_f64);
+        panic!("the box cannot describe itself");
+    }
+}
+
+impl flui_rendering::traits::RenderBox for Unprintable {
+    type Arity = flui_foundation::Leaf;
+    type ParentData = flui_rendering::parent_data::BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut flui_rendering::context::BoxLayoutContext<
+            '_,
+            flui_foundation::Leaf,
+            Self::ParentData,
+        >,
+    ) -> flui_rendering::RenderResult<Size> {
+        Ok(ctx.constraints().constrain(Size::new(8.0, 8.0)))
+    }
+}
+
+/// A child whose own description panics still describes what its parent-data view set: the
+/// object and its parent data are different code, so the configuration line keeps both and
+/// records the panic after them.
+///
+/// Fails if one containment holds the object's `inspect` and its parent data's, so the panic
+/// costs the `parent.` fields.
+#[test]
+fn a_panic_describing_a_child_keeps_what_its_parent_data_view_set() {
+    use flui_rendering::parent_data::FlexParentData;
+
+    let run = RenderTester::mount(
+        box_node(RenderFlex::row())
+            .child(box_node(Unprintable).with_flex_parent_data(FlexParentData::flexible(1))),
+    )
+    .with_constraints(BoxConstraints::tight(Size::new(100.0, 20.0)))
+    .run_frame();
+    let configuration = seam::configuration(run.owner());
+    assert_eq!(
+        configuration.lines().nth(1),
+        Some(
+            "  Unprintable  width=8  parent.flex=1  parent.fit=Tight  \
+             inspect_failed=\"the box cannot describe itself\""
+        ),
+        "{configuration}"
+    );
+}
+
+/// Every parent data type a view writes names what it writes `parent.<name>`, so a child's own
+/// field never shares its name, and writes nothing a view left unset: its default writes nothing
+/// at all, nor does the parent data no view writes (a list child's slot, an offset).
+///
+/// Fails if a type writes a field under another name, or writes an unset one.
+#[test]
+fn parent_data_describes_what_a_view_set_under_parent_names() {
+    use std::num::NonZeroU32;
+
+    use flui_foundation::inspect::{Fields, Inspect};
+    use flui_foundation::testing::seam::{Kept, Names};
+    use flui_rendering::parent_data::{
+        BoxParentData, FlexParentData, HorizontalInsets, MultiChildLayoutParentData, ParentData,
+        SliverCrossAxisAllocation, SliverCrossAxisParentData, SliverPhysicalParentData,
+        StackParentData, TableCellParentData, TableCellVerticalAlignment,
+    };
+
+    struct Described(Box<dyn ParentData>);
+    impl Inspect for Described {
+        fn kind(&self) -> &'static str {
+            "ParentData"
+        }
+        fn inspect(&self, out: &mut Fields<'_>) {
+            self.0.inspect(out);
+        }
+    }
+    let set: Vec<Box<dyn ParentData>> = vec![
+        Box::new(FlexParentData::flexible(2)),
+        Box::new(StackParentData::new().with_top(4.0).with_right(6.0)),
+        Box::new(
+            StackParentData::new()
+                .with_bottom(1.0)
+                .with_left(2.0)
+                .with_width(3.0)
+                .with_height(5.0),
+        ),
+        Box::new(
+            StackParentData::new().with_horizontal(HorizontalInsets::Directional {
+                start: Some(7.0),
+                end: Some(8.0),
+            }),
+        ),
+        Box::new(MultiChildLayoutParentData::zero().with_id("title".to_owned())),
+        Box::new(SliverCrossAxisParentData {
+            allocation: SliverCrossAxisAllocation::Content,
+        }),
+        Box::new(SliverCrossAxisParentData {
+            allocation: SliverCrossAxisAllocation::Flex(NonZeroU32::new(3).expect("3 is not zero")),
+        }),
+        Box::new(TableCellParentData::new(
+            0,
+            0,
+            TableCellVerticalAlignment::Middle,
+        )),
+    ];
+    let defaults: Vec<Box<dyn ParentData>> = vec![
+        Box::new(BoxParentData::default()),
+        Box::new(FlexParentData::default()),
+        Box::new(StackParentData::default()),
+        Box::new(MultiChildLayoutParentData::default()),
+        Box::new(SliverPhysicalParentData::default()),
+        Box::new(TableCellParentData::default()),
+        Box::new(SliverCrossAxisParentData::default()),
+        Box::new(SliverMultiBoxAdaptorParentData::new(3)),
+    ];
+    let described = set
+        .into_iter()
+        .chain(defaults)
+        .map(Described)
+        .collect::<Vec<_>>();
+    let mut record = Record::new();
+    for data in &described {
+        record.node(0, data, Kept::kind().fields(Names::All));
+    }
+    assert_eq!(
+        record.finish(),
+        concat!(
+            "ParentData  parent.flex=2  parent.fit=Tight\n",
+            "ParentData  parent.top=4  parent.right=6\n",
+            "ParentData  parent.bottom=1  parent.left=2  parent.width=3  parent.height=5\n",
+            "ParentData  parent.start=7  parent.end=8\n",
+            "ParentData  parent.id=\"title\"\n",
+            "ParentData  parent.allocation=Content\n",
+            "ParentData  parent.allocation=Flex  parent.flex=3\n",
+            "ParentData  parent.vertical_alignment=Middle\n",
+            "ParentData\n",
+            "ParentData\n",
+            "ParentData\n",
+            "ParentData\n",
+            "ParentData\n",
+            "ParentData\n",
+            "ParentData\n",
+            "ParentData\n",
+        )
+    );
+}

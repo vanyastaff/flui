@@ -1151,8 +1151,9 @@ Parent metadata that widgets normally write before layout (stack
 positioning, flex factors, future animation parent slots) can be expressed
 in harness trees via [`ParentDataSeed`](../crates/flui-rendering/src/testing/parent_data.rs)
 on [`TreeNode::with_parent_data_seed`](../crates/flui-rendering/src/testing/tree.rs).
-The pipeline clones each seed into the per-walk child slots before
-`perform_layout` runs.
+The harness installs each seed on its node at mount, through the same
+`PipelineOwner::update_parent_data` a view writes with, so the parent reads it as it reads a
+view's and the configuration record describes it.
 
 ### Multi-frame and animation testing
 

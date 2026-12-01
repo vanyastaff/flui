@@ -61,6 +61,19 @@ pub trait ParentData: Debug + Any + sealed::CloneParentData {
     /// Override to clean up resources (listeners, subscriptions, etc).
     /// Default implementation does nothing.
     fn detach(&mut self) {}
+
+    /// Writes what the view that configures this child set: a flex factor, a stack position, a
+    /// layout id. The render tree's snapshot writes these on the child's node after the child's
+    /// own fields, so a seam's `Configuration` record holds them.
+    ///
+    /// A field is named `parent.<name>`, so it never shares a name with the child's own. What
+    /// the parent's layout writes (an offset) is not one of them: the tree reports where the
+    /// parent put the child as the node's fact `offset`. A field the view left unset is not
+    /// written, so a child whose parent data its parent created by default describes as one
+    /// with none. Writes nothing by default.
+    fn inspect(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
+        let _ = out;
+    }
 }
 
 impl dyn ParentData {
