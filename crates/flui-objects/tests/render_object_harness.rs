@@ -81,9 +81,9 @@
 //! | `RenderListener` | `harness_listener_*` | yes | yes | — | yes | — |
 //! | `RenderMouseRegion` | `harness_mouse_region_*` | yes | yes | — | yes | cursor/annotation |
 //! | `RenderInteractive` | `harness_interactive_*` | yes | yes | yes | yes | targets, semantics, baseline, identity |
-//! | `RenderSliverCarousel` | `harness_sliver_carousel_*` | yes | — | — | yes | frames |
-//! | `RenderSliverFixedExtentList` | `harness_sliver_fixed_extent_list_*` | yes | — | — | yes | — |
-//! | `RenderSliverGrid` | `harness_render_sliver_grid_*` | yes | yes | — | yes | — |
+//! | `RenderSliverCarousel` | `harness_sliver_carousel_*`, `harness_a_sliver_part_*` | yes | yes | yes | yes | frames, shown record |
+//! | `RenderSliverFixedExtentList` | `harness_sliver_fixed_extent_list_*` | yes | yes | yes | yes | shown record |
+//! | `RenderSliverGrid` | `harness_sliver_grid_*`, `harness_overlapping_parts_*` | yes | yes | yes | yes | shown record |
 //! | `RenderSliverPadding` | `harness_sliver_padding_*` | yes | — | — | yes | — |
 //! | `RenderSliverToBoxAdapter` | `harness_sliver_to_box_adapter_*` | yes | — | — | yes | — |
 //! | `RenderSliverFillViewport` | `harness_sliver_fill_viewport_*` | yes | — | — | yes | — |
@@ -92,7 +92,7 @@
 //! | `RenderSliverFillRemainingWithScrollable` | `harness_sliver_fill_remaining_with_scrollable_*` | yes | — | — | yes | — |
 //! | `RenderSliverIgnorePointer` | `harness_sliver_ignore_pointer_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | — | yes | pass-through |
 //! | `RenderSliverSubtreeAnchor` | `harness_sliver_subtree_anchor_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | — | — | attach identity, pass-through |
-//! | `RenderSliverList` | `harness_sliver_list_*` | yes | — | — | yes | — |
+//! | `RenderSliverList` | `harness_sliver_list_*` | yes | yes | yes | yes | shown record |
 //! | `RenderSliverMainAxisGroup` | `harness_sliver_main_axis_group_*` | yes | — | — | yes | — |
 //! | `RenderSliverCrossAxisGroup` | `harness_sliver_cross_axis_group_*` | yes | yes | yes | — | axes, tracks |
 //! | `RenderSliverOffstage` | `harness_sliver_offstage_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | — | yes | pass-through, dropped correction |
