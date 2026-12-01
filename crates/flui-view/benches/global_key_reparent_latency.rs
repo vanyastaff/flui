@@ -1,5 +1,9 @@
 //! Production GlobalKey render-relocation latency.
 //!
+//! The question: how long a `GlobalKey`ed render child takes to move to a new render parent when
+//! the destination holds 32, 256 or 1,024 unrelated render nodes, to compare a change to
+//! relocation before and after it.
+//!
 //! The timed operation updates a destination render parent, retakes an active
 //! keyed render child through `BuildOwner::build_scope`, performs its targeted
 //! provisional synchronization, and commits the coalesced authoritative render

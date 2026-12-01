@@ -66,7 +66,7 @@ static_assertions = { workspace = true }
 trybuild = { workspace = true }
 # Property tests of the gesture arena and of the velocity and resampling numerics.
 proptest = { workspace = true }
-# Criterion — hot-path regression guards. Benches cover VelocityTracker
+# Criterion — wall-time benches of the hot paths. They cover VelocityTracker
 # (per-pointer-move), GestureArena (per-pointer-up), TapGestureRecognizer
 # (per-pointer-event), PointerEventResampler (per-raw-input), and
 # InteractionLane route resolution/invocation.

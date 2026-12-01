@@ -1,4 +1,10 @@
 //! Full mounted CPU-frame allocation observations, separate from timing.
+//!
+//! The question: how many allocation requests and how many requested bytes a mounted frame makes
+//! while a color, an opacity or both animate over 1, 100 or 1,000 visible cells and while a list
+//! scrolls (steady, admission, cancel and idle frames), to compare a change to the frame pipeline
+//! before and after it.
+//!
 //! Run `cargo bench -p flui-widgets --bench mounted_motion_allocations`.
 //! Add `-- --normal` to exclude the separate fractional-alpha control.
 //! Counts allocation requests and requested bytes, not peak live memory.

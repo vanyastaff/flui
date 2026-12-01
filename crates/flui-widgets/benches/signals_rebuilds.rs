@@ -1,6 +1,11 @@
 //! ADR-0074 §8 go/no-go: `setState` (variant **A**) against UI runtime-scoped
 //! signals (variant **B**) on the **same widget tree**, in one file.
 //!
+//! The question: how much one frame costs after a one-value change, in elements built, layout
+//! roots and the wall time of `change + tick`, when state lives in `setState` and when it lives in
+//! UI runtime-scoped signals, to compare a change to either before and after it. ADR-0074 §8 made
+//! its go/no-go on these numbers and ADR-0085 keeps the bench to see that they still hold.
+//!
 //! For every scenario both variants mount the identical tree shape (a `Column`
 //! of `SizedBox` cells, a 20-field form with a "Save" cell, three "screens" of
 //! cells reading one setting), apply the same one-value change, pump one frame,
