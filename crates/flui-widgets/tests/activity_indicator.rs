@@ -200,7 +200,7 @@ fn indicator_ticks_preserve_surrounding_paint_content() {
             .find_map(|entry| match entry {
                 flui_layer::Entry::Chunk { chunk, .. } => Some(chunk.version()),
                 flui_layer::Entry::Slot { node, .. } => first_run(version, *node),
-                _ => None,
+                flui_layer::Entry::Effect { .. } => None,
             })
     }
     let surrounding_content = |laid: &LaidOut| {
