@@ -2,12 +2,11 @@
 
 - **Status:** Accepted (2026-12-01)
 - **Date:** 2026-12-01
-- **Supersedes in part:** [ADR-0151](ADR-0151-platform-layer-boundary-and-names.md) §7's dependency
-  line for `parking_lot` only ("`DisplayRegistry` moves from `parking_lot` to `std::sync::Mutex`"
-  and `parking_lot` in the contract's `reach-forbid`): the contract locks with `parking_lot` and
-  names none of its types in a public signature. Unchanged: the contract does not log, and
-  `tracing` stays in its `reach-forbid`. [ADR-0092](ADR-0092-per-realm-text-over-parley.md) step
-  6a's "`parking_lot` leaves flui-painting" only: flui-painting's text context locks with it.
+- **Supersedes:** [ADR-0151](ADR-0151-platform-layer-boundary-and-names.md) §7 only (its
+  `parking_lot` line: the contract locks with `parking_lot`, names none of its types in a public
+  signature and no longer lists it in its `reach-forbid`; the contract still does not log), and
+  [ADR-0092](ADR-0092-per-realm-text-over-parley.md) step 6a only (its "`parking_lot` leaves
+  flui-painting": the host face cache, off the text path, locks with it)
 - **Related:** [ADR-0258](ADR-0258-owner-turn-panic-boundary-and-terminal-exit.md) and
   [ADR-0287](ADR-0287-owner-state-is-committed-before-user-code-runs.md) (a caught panic is
   contained and the next operation runs),
@@ -16,14 +15,14 @@
   [ADR-0089](ADR-0089-upstream-types-in-stable-signatures.md) §2 (upstream types in a Stable
   crate's public API)
 - **Sources:** Rust 1.62.0 release notes (std's `Mutex`, `Condvar` and `RwLock` on futexes on
-  Linux); rust-lang/rust#134645 (`std::sync::nonpoison`, unstable in Rust 1.100); Armin Ronacher,
+  Linux); rust-lang/rust#134645 (`std::sync::nonpoison`, open and unstable on 2026-12-01); Armin Ronacher,
   "Abolish Lock Poisoning" (2026-11-25); `parking_lot` 0.12.5
 
 ## Context and problem statement
 
-Where two threads share state, the workspace had three ways to lock it: `parking_lot::Mutex` (about
-180 production uses in 17 crates), `std::sync::Mutex` read through
-`unwrap_or_else(PoisonError::into_inner)` (about 66 uses in 29 files), and `std::sync::Mutex` read
+Where two threads share state, the workspace had three ways to lock it: `parking_lot::Mutex` (in
+146 production files of 15 crates), `std::sync::Mutex` read through
+`unwrap_or_else(PoisonError::into_inner)` (97 uses in 38 files of 12 crates), and `std::sync::Mutex` read
 through `lock().expect(…)`, which turns a poisoned lock into a panic on every later call. Each new
 file copied whichever form its neighbour used.
 
@@ -91,8 +90,8 @@ application, and no new public type.
   `std::sync::RwLock::read`, `write`, `try_read`, `try_write` and `std::sync::Condvar::wait`, so
   the workspace gate (`cargo clippy --workspace --all-targets -- -D warnings`) refuses a std lock
   in production code.
-  Test code is exempt from that lint at its crate root (ADR-0303 §5); no std lock is left there
-  either.
+  Test code is exempt from that lint at its crate root (ADR-0303 §5): no std lock is left there,
+  and a reader of the review before a merge holds the rule in tests.
 - AGENTS.md "Current forms" names `parking_lot` in its "Use" column and the std lock in "Not".
 
 ## Pros and cons of the options
@@ -108,7 +107,7 @@ application, and no new public type.
 - Good, because no crate depends on `parking_lot` for its own locks.
 - Bad, because the helper is a second way to call `lock()` that a new file can skip; the plain
   `lock()` still returns a `Result`.
-- Bad, because about 180 `parking_lot` sites move for no behavioural gain.
+- Bad, because 146 files that lock with `parking_lot` move for no behavioural gain.
 
 ### 3. A newtype in `flui-foundation`
 

@@ -125,9 +125,10 @@ impl Drop for FanOut {
 
 #[cfg(test)]
 mod tests {
+    use parking_lot::Mutex;
     use std::cell::Cell;
     use std::sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicUsize, Ordering},
     };
 
@@ -147,7 +148,7 @@ mod tests {
         let poster = OwnerPoster::new({
             let (queue, posts) = (Arc::clone(&queue), Arc::clone(&posts));
             move |job| {
-                queue.lock().expect("queue").push(job);
+                queue.lock().push(job);
                 // The host's answer is the first post; the first reader's
                 // delivery is the second.
                 assert_ne!(
@@ -161,7 +162,7 @@ mod tests {
         let pending = PendingCompletions::new();
         let completions = CompletionSource::new(poster, pending.clone());
         let turn = || {
-            let jobs = std::mem::take(&mut *queue.lock().expect("queue"));
+            let jobs = std::mem::take(&mut *queue.lock());
             let scope = OwnerScope::new(&pending);
             for job in jobs {
                 job.run(&scope);

@@ -112,6 +112,8 @@ flui-rendering = { workspace = true }
 flui-view = { workspace = true }
 # The composition an app ships: FLUI's log subscriber plus the profiler layer.
 flui-log = { workspace = true }
+# The tests' shared observation cells (ADR-0408); the crate's own dependency is optional.
+parking_lot = { workspace = true }
 # The observer-overhead bench.
 criterion = { workspace = true }
 

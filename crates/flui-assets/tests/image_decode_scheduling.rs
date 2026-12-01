@@ -134,10 +134,11 @@ impl Gate {
     fn pass(&self) -> std::io::Result<()> {
         self.decodes.fetch_add(1, Ordering::SeqCst);
         let mut open = self.open.lock();
-        let timeout = self
-            .opened
+        // The condition, not `timed_out()`: parking_lot reports a timeout without checking it again
+        // when the gate opened during the last wait.
+        self.opened
             .wait_while_for(&mut open, |open| !*open, Duration::from_secs(5));
-        if timeout.timed_out() {
+        if !*open {
             return Err(std::io::Error::other("the gate never opened"));
         }
         Ok(())

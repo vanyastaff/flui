@@ -95,11 +95,4 @@ all-features = true
 tier = "C"
 tier-kind = "stable"
 order = 1
-reach-forbid = [
-    "accesskit",
-    "dpi",
-    "keyboard-types",
-    "tokio",
-    "tracing",
-    "ui-events",
-]
+reach-forbid = ["accesskit", "dpi", "keyboard-types", "tokio", "tracing", "ui-events"]

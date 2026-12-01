@@ -34,7 +34,8 @@ disallowed-methods = [
     # that only grows with them.
     { path = "wayland_client::globals::registry_queue_init", reason = "it keeps every global the compositor announces: read the registry through a `Dispatch<WlRegistry, ()>` that binds a global as it is announced and keeps none" },
     # ADR-0408: state two threads share is locked with `parking_lot`, whose locks do not poison.
-    # Listing the calls that take a std guard refuses a std lock wherever it is used.
+    # Listing the calls that take a std guard refuses a std lock in production code; test code is
+    # exempt at its crate root (ADR-0303 §5), where a reader holds the rule.
     { path = "std::sync::Mutex::lock", reason = "ADR-0408: lock with parking_lot::Mutex, which does not poison" },
     { path = "std::sync::Mutex::try_lock", reason = "ADR-0408: lock with parking_lot::Mutex, which does not poison" },
     { path = "std::sync::RwLock::read", reason = "ADR-0408: lock with parking_lot::RwLock, which does not poison" },

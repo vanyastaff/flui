@@ -488,10 +488,6 @@ impl<T> ClaimHandle<T> {
     /// `wait` and taking the non-blocking `try_take` path (or the `Future`
     /// impl, which is always non-blocking) instead.
     ///
-    /// # Panics
-    /// A poisoned state lock means a panic interrupted a transition elsewhere
-    /// in this module; waiting cannot safely continue from that partial state.
-    ///
     /// # Owner obligation
     /// The owner must still guarantee it always eventually calls `deliver`,
     /// typically via a panic-safe guard that calls it unconditionally on

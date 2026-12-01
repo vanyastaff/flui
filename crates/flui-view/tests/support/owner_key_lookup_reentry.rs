@@ -6,13 +6,14 @@ use flui_rendering::{
 };
 use flui_view::__runtime::{BuildOwner, ElementTree, GlobalKeyScope};
 use flui_view::{RebuildReason, RenderView, View, ViewExt};
+use parking_lot::Mutex;
 use std::{
     any::Any,
     cell::{Cell, RefCell},
     fmt,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
@@ -268,11 +269,7 @@ impl ViewKey for Key {
 impl Drop for Key {
     fn drop(&mut self) {
         if self.ordinal == 1 || self.ordinal == 2 {
-            self.control
-                .events
-                .lock()
-                .expect("events")
-                .push((self.id, self.ordinal));
+            self.control.events.lock().push((self.id, self.ordinal));
         }
         assert!(
             !(self.ordinal == 2 && self.control.fail_scope.load(Ordering::SeqCst)),
@@ -413,7 +410,7 @@ fn retirement(kind: &str) {
         peer.register_global_key(key.as_ref(), element(key.id as u32));
         PEERS.with(|slot| slot.borrow_mut().push((peer, Arc::clone(key))));
     }
-    events.lock().expect("events").clear();
+    events.lock().clear();
     if kind != "healthy" {
         a.control
             .fail_scope
@@ -436,7 +433,7 @@ fn retirement(kind: &str) {
         assert_eq!(shared.claim_count(), 1);
         incoming.unregister_global_key(c.as_ref());
         assert_eq!(
-            &*events.lock().expect("events"),
+            &*events.lock(),
             &[(1, 1), (2, 1), (1, 2), (2, 2), (3, 1), (3, 2)]
         );
     } else {
@@ -446,7 +443,7 @@ fn retirement(kind: &str) {
         );
         assert_eq!(incoming.element_for_global_key(c.as_ref()), None);
         assert_eq!(shared.claim_count(), 0);
-        let observed = events.lock().expect("events");
+        let observed = events.lock();
         assert!(observed.contains(&(1, 1)) && observed.contains(&(2, 1)));
         assert_eq!(
             observed.iter().filter(|(_, role)| *role == 2).count(),
@@ -573,7 +570,7 @@ fn release_identity() {
     a.disarm();
     assert_eq!(shared.claim_count(), 0);
     assert_eq!(original.element_for_global_key(a.as_ref()), None);
-    assert_eq!(&*events.lock().expect("events"), &[(1, 1), (1, 2)]);
+    assert_eq!(&*events.lock(), &[(1, 1), (1, 2)]);
     next(&shared, &events);
     clear();
 }
@@ -649,7 +646,7 @@ fn incoming_release() {
     let mut original = owner(&shared);
     original.register_global_key(a.as_ref(), element(1));
     a.control.hash_read.store(true, Ordering::SeqCst);
-    events.lock().expect("events").clear();
+    events.lock().clear();
     struct Release<'a>(&'a mut BuildOwner, &'a Key);
     impl Drop for Release<'_> {
         fn drop(&mut self) {
@@ -668,7 +665,7 @@ fn incoming_release() {
     assert_eq!(original.element_for_global_key(a.as_ref()), None);
     assert_eq!(shared.claim_count(), 0);
     assert_eq!(
-        *events.lock().expect("events"),
+        *events.lock(),
         [(1, 1), (1, 2)],
         "the withdrawn key owners are destroyed during the unwind"
     );

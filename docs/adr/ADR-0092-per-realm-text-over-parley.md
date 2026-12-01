@@ -29,7 +29,7 @@
   for the `xtask globals` and `xtask reach` gates only (§10, Verification): the rule stands and
   its reader confirms it.
   [ADR-0408](ADR-0408-a-lock-is-parking-lots-which-does-not-poison.md) for step 6a's
-  "`parking_lot` leaves flui-painting" only: flui-painting's text context locks with
+  "`parking_lot` leaves flui-painting" only: flui-painting's host face cache, off the text path, locks with
   `parking_lot`.
 - **Revised:** 2026-09-26 (rasterization prototype; see Context); 2026-09-29 (§10 step 3
   split into 3a and 3b; the UI runtime lends its context through a shared handle; Parley
@@ -791,8 +791,8 @@ that wires what it adds.
 6. **cosmic-text removed; `FONT_SYSTEM` leaves.** Split in three on 2026-09-30: removing the
    crate, moving discovery off the owner thread and moving the editor to ICU4X touch different
    crates and fail in different ways, so each is its own change.
-   - (6a) Landed. cosmic-text and `unicode-script` leave the workspace, and `parking_lot` leaves
-     flui-painting. Host discovery is fontdb's, a direct dependency: `HostFonts::scan` scans once
+   - (6a) Landed. cosmic-text and `unicode-script` leave the workspace, and the text path takes
+     no lock (the host face cache, off it, locks with `parking_lot`, ADR-0408). Host discovery is fontdb's, a direct dependency: `HostFonts::scan` scans once
      and picks the generic families and the fallback lists for the host locale (`sys-locale`),
      and the app's shared engine services feed the collection from it
      (`FontCollection::with_host_fonts`), still synchronously. FLUI owns the per-platform

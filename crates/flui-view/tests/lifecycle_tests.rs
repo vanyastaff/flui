@@ -4,9 +4,10 @@
 //! Defunct
 
 use flui_view::LifecycleContext;
+use parking_lot::Mutex;
 use std::future::Future;
 use std::sync::{
-    Arc, Mutex,
+    Arc,
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use std::task::{Context, Waker};
@@ -219,7 +220,7 @@ fn desktop_close_guard(delivered: bool) -> (CloseGuardSource, Signals) {
     let signals = Signals::default();
     let log = Arc::clone(&signals);
     let notify = OwnerNotify::new(move |event| {
-        log.lock().expect("signal log").push(event);
+        log.lock().push(event);
         if delivered {
             Ok(())
         } else {
@@ -232,7 +233,6 @@ fn desktop_close_guard(delivered: bool) -> (CloseGuardSource, Signals) {
 fn due_signals(signals: &Signals) -> usize {
     signals
         .lock()
-        .expect("signal log")
         .iter()
         .filter(|event| **event == LifecycleEvent::CloseDue)
         .count()
@@ -430,10 +430,7 @@ pub(crate) fn a_change_recorded_under_a_hold_wakes_on_the_owner_turn() {
     assert_eq!(after_settle, 0, "settle wakes nothing itself");
     assert!(pending_before && changed.as_mut().poll(&mut ctx).is_ready());
     assert!(
-        signals
-            .lock()
-            .expect("signal log")
-            .contains(&LifecycleEvent::CloseChanged),
+        signals.lock().contains(&LifecycleEvent::CloseChanged),
         "the change signalled the owner"
     );
 }
