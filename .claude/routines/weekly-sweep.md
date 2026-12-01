@@ -43,9 +43,14 @@ not list:
   areas FLUI is building; Compose, SwiftUI, Xilem and Masonry, GPUI, Slint, Iced, Dioxus and
   Blitz: their design documents and merged pull requests on layout, rendering, text, input,
   accessibility, animation and testing.
-- **Articles and papers.** This Week in Rust, the Linebender blog, the authors of those
-  frameworks, conference talks, papers on GPU rendering, text layout, incremental computation
-  and UI testing.
+- **Articles, talks and papers.** At least these, each read for the last seven days:
+  This Week in Rust (`this-week-in-rust.org`, including its "Call for Testing" and "Final
+  Comment Period" sections), the Rust blog and Inside Rust, the Linebender blog and its Zulip
+  digests, Raph Levien's blog, the wgpu and naga changelogs, the Zed blog (GPUI), the Slint,
+  Iced and Dioxus blogs, the Flutter blog and its design documents, the Android Developers blog
+  (Compose), Swift forums and WWDC sessions (SwiftUI), `r/rust`, Lobsters' `rust` and
+  `graphics` tags, and arXiv `cs.GR` and `cs.PL` for GPU rendering, text layout, incremental
+  computation and UI testing. A source the run could not reach is named in the report.
 
 For each item FLUI could use: what it is, its link, the FLUI code or ADR it bears on
 (`file:line` or ADR number), what FLUI would gain (speed, memory, scale, removed debt, a feature
