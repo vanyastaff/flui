@@ -1,8 +1,12 @@
-//! U1a — layout pipeline benchmark.
+//! Layout pipeline benchmark.
 //!
-//! Measures `PipelineOwner::run_layout` and `layout_dirty_root` over three
-//! canonical tree shapes. Each benchmark builds a fresh tree in `setup` (not
-//! counted) then times only the work that happens on every frame.
+//! The question: how long `PipelineOwner::run_layout` takes over a flat tree (a `RenderFlex` root
+//! with N leaves), a deep single-child chain and a wide tree, each at 10, 100 and 1,000 nodes, and
+//! how long `layout_dirty_root` takes over the flat tree, to compare a change to layout before and
+//! after it.
+//!
+//! Each benchmark builds a fresh tree in `setup` (not counted) then times only the work that
+//! happens on every frame.
 //!
 //! Run with:
 //!   cargo bench -p flui-rendering --bench layout
@@ -44,7 +48,7 @@ fn bench_flat_run_layout(c: &mut Criterion) {
 }
 
 // ============================================================================
-// Deep: 1 000-node single-child chain
+// Deep: single-child chains of 10, 100 and 1 000 nodes
 // ============================================================================
 
 fn bench_deep_run_layout(c: &mut Criterion) {

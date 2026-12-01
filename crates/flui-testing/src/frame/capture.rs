@@ -35,6 +35,11 @@ use flui_layer::SceneVersion;
 use flui_platform::PlatformWindow as _;
 use flui_rendering::testing::seam as render_seam;
 
+#[cfg(not(target_arch = "wasm32"))]
+mod files;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use self::files::{CaptureReadError, CaptureWriteError};
 use super::{DrawList, Frame};
 use crate::scenario::{Headless, Target};
 use crate::seam::{Divergence, Divergences, Seam, first_difference};

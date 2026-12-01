@@ -10,8 +10,8 @@
 //! drive the device, the scenario fails as that device's entry of
 //! `docs/gaps.md` ([`KNOWN_GAPS`]), and fails outright once the entry closes.
 //!
-//! On Linux and macOS a second scenario saves two edits of the counter while it runs and reads the count
-//! kept across both reloads.
+//! On Linux, macOS and Windows a second scenario saves two edits of the counter while it runs and
+//! reads the count kept across both reloads.
 //!
 //! On the desktop another scenario drives the acceptance application
 //! (`tests/fixtures/acceptance_app/`) the same way: from its home page to
@@ -310,21 +310,21 @@ enum Edits {
 /// `flui run --agent --device <device>` in `project`, its JSON events on the
 /// returned channel, and whether the app started, with the events before its start: an `Err`
 /// carries the message `flui run` reported instead. `edits` says what a saved edit does,
-/// and `env` is added to the run's
-/// environment. The channel comes first, so bound in this order it drops
+/// and `env` sets each variable named with a value in the run's environment and removes each one
+/// named with none. The channel comes first, so bound in this order it drops
 /// after the run on every exit and still takes the run's last events while
 /// the run stops (locals drop in reverse order).
 fn launch(
     project: &Path,
     device: &str,
     edits: Edits,
-    env: &[(&str, &OsStr)],
+    env: &[(&str, Option<&OsStr>)],
 ) -> (mpsc::Receiver<Value>, Session, Result<Vec<Value>, String>) {
     let mut command = flui();
     command
         .current_dir(project)
         .env("CARGO_NET_OFFLINE", "true")
-        // Only `env` turns images on where the host has not timed them, whatever the shell set.
+        // Only `env` turns images off, whatever the shell set.
         .env_remove("FLUI_RUN_IMAGES")
         .args(["--json", "run", "--agent"]);
     if edits == Edits::Ignored {
@@ -336,7 +336,10 @@ fn launch(
         .stdin(Stdio::null())
         .stdout(Stdio::piped());
     for (key, value) in env {
-        command.env(key, value);
+        match value {
+            Some(value) => command.env(key, value),
+            None => command.env_remove(key),
+        };
     }
     let (events, received) = mpsc::channel::<Value>();
     let mut run = Session::spawn(command);
@@ -449,29 +452,36 @@ fn an_agent_presses_the_counter_on_a_live_device() {
     });
 }
 
+/// `RUSTC_WRAPPER` set empty, which names no rustc wrapper for a run whatever the host's
+/// environment or cargo configuration names, so that an edit of the sources runs the image's
+/// recorded compile.
+fn no_rustc_wrapper() -> (&'static str, Option<&'static OsStr>) {
+    ("RUSTC_WRAPPER", Some(OsStr::new("")))
+}
+
 /// How long a saved edit may take to reach the running app: an image of the library is built
 /// against the development dylib the run built at its start.
 const RELOAD: Duration = Duration::from_mins(10);
 
-/// The environment that builds images on every desktop: `UNMEASURED_IMAGES` in
-/// `crates/flui-cli/src/commands/run/image_session.rs`, which Windows needs until ADR-0096 §2
-/// times its rebuild, and which the hosts that meet §2 ignore.
-fn images() -> [(&'static str, &'static OsStr); 1] {
-    [("FLUI_RUN_IMAGES", OsStr::new("1"))]
-}
-
 /// The next `run.reload` report on `run`, failing when the app ends first or none comes within
 /// [`RELOAD`].
 fn next_reload(run: &mpsc::Receiver<Value>, what: &str) -> Value {
+    next_reload_after(run, what).1
+}
+
+/// The events `run` reported before its next `run.reload`, and that report, failing as
+/// [`next_reload`] does.
+fn next_reload_after(run: &mpsc::Receiver<Value>, what: &str) -> (Vec<Value>, Value) {
     let deadline = Instant::now() + RELOAD;
+    let mut before = Vec::new();
     loop {
         let event = run
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .unwrap_or_else(|_| panic!("no reload of {what} within {RELOAD:?}"));
         match event["event"].as_str() {
-            Some("run.reload") => return event,
+            Some("run.reload") => return (before, event),
             Some("run.app.exit" | "error") => panic!("the app ended before {what}: {event}"),
-            _ => {}
+            _ => before.push(event),
         }
     }
 }
@@ -635,7 +645,10 @@ fn an_edited_counter_keeps_its_count_across_two_images() {
         "the counter shows the swatch"
     );
     std::fs::write(&lib, with_swatch).expect("save the counter with its swatch");
-    let (received, _run, started) = launch(&project, "desktop", Edits::Reloaded, &images());
+    // A rustc wrapper the host names (an `sccache`) builds every image through cargo; an empty one
+    // names none, over the environment and cargo's configuration alike.
+    let (received, _run, started) =
+        launch(&project, "desktop", Edits::Reloaded, &[no_rustc_wrapper()]);
     started.unwrap_or_else(|message| panic!("{message}"));
 
     let mut mcp = connect(&project, None, &received);
@@ -656,7 +669,17 @@ fn an_edited_counter_keeps_its_count_across_two_images() {
         let source = std::fs::read_to_string(&lib).expect("read the counter's library");
         assert!(source.contains(&label), "the library shows {label:?}");
         std::fs::write(&lib, source.replacen(&label, edited, 1)).expect("save the edit");
-        let reload = next_reload(&received, edited);
+        let (before, reload) = next_reload_after(&received, edited);
+        // The start's build through cargo recorded the image's compile, and each edit of the
+        // sources runs it again without cargo (ADR-0394 §1).
+        assert_eq!(
+            before
+                .iter()
+                .filter(|event| event["event"] == "run.image")
+                .collect::<Vec<&Value>>(),
+            [&json!({ "event": "run.image", "cargo": false })],
+            "the edit's image is built by the recorded compile: {before:?}"
+        );
         assert_eq!(
             reload["reason"],
             json!({ "kind": "bodies", "file": "src/lib.rs" }),
@@ -897,7 +920,7 @@ fn the_dylib_of_every_official_package_fits_a_windows_dll() {
     assert_ne!(every_package, written, "the manifest names every package");
     std::fs::write(&manifest, every_package).expect("write the manifest");
 
-    let (_received, _run, started) = launch(&project, "desktop", Edits::Reloaded, &images());
+    let (_received, _run, started) = launch(&project, "desktop", Edits::Reloaded, &[]);
     let before = started.unwrap_or_else(|message| panic!("{message}"));
     let exports = before
         .iter()
@@ -912,11 +935,12 @@ fn the_dylib_of_every_official_package_fits_a_windows_dll() {
     );
 }
 
-/// Times two edits of a counter's label on Windows, as the static build restarts the process
-/// and as images reload it, and prints each one's time from the save to the reload's outcome:
-/// the measurement ADR-0096 §2 asks of a host before it builds images. It asserts no ratio, since
-/// a shared runner is not the idle host §2 names; it runs where `FLUI_TIME_RELOADS` is `1` and
-/// `FLUI_CLI_LIVE_DEVICE` is `desktop`, and skips elsewhere.
+/// Times two edits of a counter's label on the desktop, as the static build restarts the process
+/// (`FLUI_RUN_IMAGES=0`) and as images reload it, and prints each one's time from the save to the
+/// reload's outcome: the measurement ADR-0096 §2 asks of a host that builds images, read from the
+/// job that runs it alone on its runner. It asserts no ratio, since a runner's speed differs from
+/// one run to the next by more than a bound could hold; it runs where `FLUI_TIME_RELOADS` is `1`
+/// and `FLUI_CLI_LIVE_DEVICE` is `desktop`, and skips elsewhere.
 #[test]
 fn an_image_reload_is_timed_against_the_static_build() {
     const TEST: &str = "an_image_reload_is_timed_against_the_static_build";
@@ -927,15 +951,25 @@ fn an_image_reload_is_timed_against_the_static_build() {
         eprintln!("skipping {TEST}: set FLUI_TIME_RELOADS=1 to time this host's reloads");
         return;
     }
-    if !cfg!(windows) {
-        eprintln!("skipping {TEST}: every other desktop builds images whatever the run asks");
-        return;
-    }
     let workdir = TempDir::new().expect("scaffold workdir");
     let project = counter_project(workdir.path(), "flui_reload_timing");
     let mut label = "You have pushed the button this many times:".to_owned();
-    let static_ms = timed_edits(&project, &[], "process_restart", &mut label);
-    let image_ms = timed_edits(&project, &images(), "reassemble", &mut label);
+    // The builds an application's author gets: the CI job's own build settings (no incremental
+    // compilation, line tables only) leave the run, and the development profile's incremental
+    // compilation is named, since a removed `CARGO_INCREMENTAL` left it off on the runner.
+    let authored = [
+        ("CARGO_INCREMENTAL", Some(OsStr::new("1"))),
+        no_rustc_wrapper(),
+        ("CARGO_PROFILE_DEV_DEBUG", None),
+        ("CARGO_PROFILE_TEST_DEBUG", None),
+    ];
+    let static_env = [
+        [("FLUI_RUN_IMAGES", Some(OsStr::new("0")))].as_slice(),
+        &authored,
+    ]
+    .concat();
+    let static_ms = timed_edits(&project, &static_env, "process_restart", &mut label);
+    let image_ms = timed_edits(&project, &authored, "reassemble", &mut label);
     eprintln!(
         "{TEST}: from the save to the outcome, the static build took {static_ms:?} ms and an \
          image {image_ms:?} ms"
@@ -943,9 +977,15 @@ fn an_image_reload_is_timed_against_the_static_build() {
 }
 
 /// Starts `flui run` in `project` with `env`, saves two edits of the counter's label, which reads
-/// `label` and is left reading the second edit's, checks each is applied at `tier`, and answers
+/// `label` and is left reading the second edit's, checks each is applied at `tier` (an image
+/// built by the recorded compile where `tier` is a reassemble), and answers
 /// each reload's milliseconds.
-fn timed_edits(project: &Path, env: &[(&str, &OsStr)], tier: &str, label: &mut String) -> [u64; 2] {
+fn timed_edits(
+    project: &Path,
+    env: &[(&str, Option<&OsStr>)],
+    tier: &str,
+    label: &mut String,
+) -> [u64; 2] {
     let lib = project.join("src/lib.rs");
     let (received, _run, started) = launch(project, "desktop", Edits::Reloaded, env);
     let before = started.unwrap_or_else(|message| panic!("{message}"));
@@ -974,7 +1014,20 @@ fn timed_edits(project: &Path, env: &[(&str, &OsStr)], tier: &str, label: &mut S
             "the library shows {label:?}"
         );
         std::fs::write(&lib, source.replacen(label.as_str(), &edited, 1)).expect("save the edit");
-        let reload = next_reload(&received, &edited);
+        let (before, reload) = next_reload_after(&received, &edited);
+        // The static build builds no image; an image of an edit of the sources is the recorded
+        // compile's, which is what these times measure (ADR-0394 §1).
+        let images = before
+            .iter()
+            .filter(|event| event["event"] == "run.image")
+            .map(|event| event["cargo"].clone())
+            .collect::<Vec<Value>>();
+        let replayed = if tier == "reassemble" {
+            vec![json!(false)]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(images, replayed, "the images the edit built: {before:?}");
         assert_eq!(
             reload["outcome"],
             json!({ "applied": { "tier": tier } }),
@@ -1061,8 +1114,8 @@ impl AcceptanceRun {
             "desktop",
             Edits::Ignored,
             &[
-                ("XDG_DATA_HOME", data.as_os_str()),
-                ("CARGO_TARGET_DIR", target_dir.as_os_str()),
+                ("XDG_DATA_HOME", Some(data.as_os_str())),
+                ("CARGO_TARGET_DIR", Some(target_dir.as_os_str())),
             ],
         );
         started.unwrap_or_else(|message| panic!("{message}"));

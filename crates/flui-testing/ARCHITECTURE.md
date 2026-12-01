@@ -293,7 +293,14 @@ Its frame driver is `HeadlessHost`, which pumps a
   (`a_planted_change_moves_its_seam_and_its_readers`). Captures of windows of another size
   or scale are refused, not compared (`captures_of_other_windows_are_not_compared`). A draw
   command prints as its `Debug`, which one build fixes and a toolchain or a field added to
-  a command may move, so two captures are compared when one build took both. The
+  a command may move, so two captures are compared when one build took both. Off `wasm32` a
+  capture is a directory (`src/frame/capture/files.rs`): `header.txt` and one `<seam>.txt` a
+  held seam, which `FrameCapture::write` writes over the capture the directory held (its
+  header and the seam files that header lists), refusing a directory with anything else in
+  it, and `FrameCapture::try_read` reads back, refusing an entry the header does not list and
+  a header in another form than `write` prints (`a_capture_survives_its_text`,
+  `a_directory_with_an_unlisted_seam_is_refused`,
+  `entries_named_like_a_capture_are_not_taken_for_one`). The
   seams not held yet and what no record holds are in
   [gaps](../../docs/gaps.md#accepted-adr-sections-not-built-yet).
 - **A tree is held to the frame its reassemble computes whole.** `Tester::recompute`

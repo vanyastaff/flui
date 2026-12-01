@@ -1,6 +1,8 @@
-//! The raster share of a frame (ADR-0305 §10): on a grid scene, how much of
-//! one frame's wall-clock time is the raster executor's turn and how much is
-//! the owner's thread.
+//! The raster share of a frame (ADR-0305 §10).
+//!
+//! The question: on a grid scene, how much of one frame's wall-clock time is the raster executor's
+//! turn and how much is the owner's thread, for a first frame and five kinds of update, to compare
+//! a change to the frame's split before and after it.
 //!
 //! The scene is a grid of N × N cells, each a coloured box with a short text
 //! label, at N = 10, 30 and 60. Six frames are measured for each N:

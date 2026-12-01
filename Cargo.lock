@@ -2095,7 +2095,6 @@ dependencies = [
 name = "flui-foundation"
 version = "0.2.0-dev"
 dependencies = [
- "criterion",
  "dhat",
  "flui-foundation",
  "flui-macros",
@@ -2491,7 +2490,6 @@ name = "flui-scheduler"
 version = "0.2.0-dev"
 dependencies = [
  "bitflags",
- "criterion",
  "flui-foundation",
  "flui-testing",
  "parking_lot",
@@ -2612,6 +2610,7 @@ dependencies = [
  "serde",
  "serde_json",
  "syn 3.0.10",
+ "tempfile",
  "thiserror 2.0.21",
  "tracing",
  "trybuild",

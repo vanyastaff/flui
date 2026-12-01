@@ -49,7 +49,9 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
 
+mod dep_info;
 mod dev_dylib;
+pub(crate) use dev_dylib::image_compile;
 mod image_session;
 mod kept_code;
 mod launch;
@@ -282,8 +284,8 @@ fn run_session(
                 // The desktops map images where ADR-0096 §2 holds (ADR-0394 §6); a development
                 // dylib past a Windows DLL's export budget leaves the run on the static build
                 // (ADR-0096 §4).
-                let opt_in = std::env::var_os(image_session::UNMEASURED_IMAGES);
-                let images = if image_session::builds_images(opt_in.as_deref()) {
+                let value = std::env::var_os(image_session::IMAGES_VARIABLE);
+                let images = if image_session::builds_images(value.as_deref()) {
                     let root = std::env::current_dir()
                         .context("failed to resolve application directory")?;
                     let host = crate::build::DesktopBuilder::detect_host_target(&root)?;
@@ -2653,8 +2655,9 @@ impl WorkerHost {
     /// The files the worker's last build read, from the dependency
     /// information cargo writes beside it; empty when there is none yet.
     fn read_by_worker_build(&self) -> std::collections::BTreeSet<PathBuf> {
-        self.worker_path()
-            .map_or_default(|artifact| read_by_build(&artifact))
+        self.worker_path().map_or_default(|artifact| {
+            dep_info::read_by_build(&artifact.with_extension("d"), &self.project.workspace_root)
+        })
     }
 
     /// Starts the host the last build staged, on the worker at `worker_plugin`, with the library
@@ -2880,49 +2883,6 @@ fn canonical_or_given(path: &Path) -> PathBuf {
             .map_or_else(|_| path.to_path_buf(), |parent| parent.join(name)),
         _ => path.to_path_buf(),
     }
-}
-
-/// The files the build that wrote `artifact` read, canonical, from the dependency information
-/// cargo writes beside it; empty when there is none.
-fn read_by_build(artifact: &Path) -> std::collections::BTreeSet<PathBuf> {
-    std::fs::read_to_string(artifact.with_extension("d")).map_or_else(
-        |_| std::collections::BTreeSet::new(),
-        |dep_info| {
-            dep_info_paths(&dep_info)
-                .map(|path| canonical_or_given(&path))
-                .collect()
-        },
-    )
-}
-
-/// The files a cargo dependency-information file (`<artifact>.d`) names:
-/// each line is `target: file file …`, with a space in a name written `\ `.
-/// Cargo escapes nothing else, so a Windows path keeps its backslashes.
-fn dep_info_paths(dep_info: &str) -> impl Iterator<Item = PathBuf> + '_ {
-    dep_info.lines().flat_map(|line| {
-        let files = line.split_once(": ").map_or("", |(_, files)| files);
-        let mut names = Vec::new();
-        let mut name = String::new();
-        let mut chars = files.chars().peekable();
-        while let Some(c) = chars.next() {
-            match c {
-                '\\' if chars.peek() == Some(&' ') => {
-                    name.push(' ');
-                    chars.next();
-                }
-                ' ' => {
-                    if !name.is_empty() {
-                        names.push(PathBuf::from(std::mem::take(&mut name)));
-                    }
-                }
-                c => name.push(c),
-            }
-        }
-        if !name.is_empty() {
-            names.push(PathBuf::from(name));
-        }
-        names
-    })
 }
 
 /// The warning `flui run` prints for the view types a reassemble left on an earlier build's code
@@ -4018,7 +3978,7 @@ mod tests {
     /// space in a name escaped and a Windows path's backslashes kept.
     #[test]
     fn dep_info_names_each_file_the_build_read() {
-        let paths: Vec<std::path::PathBuf> = super::dep_info_paths(
+        let paths: Vec<std::path::PathBuf> = super::dep_info::paths(
             "/t/libapp.so: /src/lib.rs /src/my\\ assets/a.txt\n\n/src/lib.rs:\n\
              C:\\t\\app.dll: C:\\src\\lib.rs\n",
         )

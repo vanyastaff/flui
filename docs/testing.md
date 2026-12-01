@@ -61,7 +61,7 @@ the same bug found by a whole-demo snapshot names a demo.
 | **Frame** | A **whole headless frame** on a virtual clock: build → layout → paint → composite, gestures, animation, async tasks | `flui_testing::host::HeadlessHost` | dev-dependency |
 | Runtime | A `UiRuntime`'s own frame transaction, multi-presentation routing and failure containment, submitting to a scripted sink | `flui_runtime::ui_runtime::UiRuntime::for_test` with `flui_runtime::testing::ScriptedSink` and the window double `flui_platform::testing::MockWindow` (the UI runtime tests live in `crates/flui-runtime/src/ui_runtime/`) | `flui-runtime/testing` |
 | **Widget** | A mounted widget tree with geometry probes and synthetic input, every frame the UI runtime's own `UiRuntime::pump` on a manual clock | `flui_testing::widgets::{lay_out, LaidOut}`, `flui_testing::host::HeadlessHost` | dev-dependency |
-| Seam records | A frame as the record of each seam, the seam two frames part at, and the frame a reassemble computes whole compared with the settled one (ADR-0406) | `flui_testing::frame::{FrameCapture, Seam}`, `Tester::recompute`; a stale view or render object to plant: `flui_view::testing::stale`, `flui_rendering::testing::stale` | dev-dependency |
+| Seam records | A frame as the record of each seam, the seam two frames part at, and the frame a reassemble computes whole compared with the settled one (ADR-0406) | `flui_testing::frame::{FrameCapture, Seam}` (`write` and `try_read` for a directory), `Tester::recompute`; a stale view or render object to plant: `flui_view::testing::stale`, `flui_rendering::testing::stale` | dev-dependency |
 | Accessibility | The assembled semantics tree, queried by role | `flui_testing::a11y::{A11yTree, A11yQuery}` | dev-dependency |
 | Gesture replay | A scripted gesture replayed with its timing | `flui_testing::replay::PointerScript` | dev-dependency |
 | Log capture | The `tracing` events a frame emitted | `flui_log::testing::capture` (`flui_testing::log_capture` re-exports it for the crates whose edges go through the testing kit) | dev-dependency (`flui-log`'s `testing` feature, which `flui-testing` turns on) |
@@ -781,18 +781,18 @@ of `fuzz.yml`'s matrix.
 
 ## Benchmarks
 
-`criterion` is used for regression detection. Per-crate benchmark commands:
+A `criterion` bench answers a question about wall time on a quiet machine, and its file's header
+names that question (ADR-0396 §6). It is not a regression gate: a cost a change must not raise is a
+counted `perf_*` scenario, held by its file (see "Phase counters and the perf baseline" below),
+and a bench whose question such a scenario answers becomes that scenario. A bench whose question
+was a decision now made, such as one design against another, leaves the tree with the decision,
+and its numbers stay in the pull request that made it, unless an accepted ADR keeps it to see that
+the decision still holds (`signals_rebuilds`, `virtualizer`).
 
-```bash
-cargo bench -p flui-foundation
-cargo bench -p flui-rendering
-cargo bench -p flui-engine
-```
-
-Benchmark results are written under `target/criterion/` as HTML reports.
+Results are written under `target/criterion/` as HTML reports.
 
 `cargo bench -p flui-widgets --bench signals_rebuilds -- --noplot`
-(`crates/flui-widgets/benches/signals_rebuilds.rs`) runs ADR-0074's go/no-go: `setState` against UI runtime-scoped signals on
+(`crates/flui-widgets/benches/signals_rebuilds.rs`) reruns the comparison behind ADR-0074's go/no-go: `setState` against UI runtime-scoped signals on
 the same widget tree, printing a table of elements rebuilt per `RebuildReason` and
 layout roots per frame before the criterion timings. The counts come from two telemetry
 accessors any test can use: `BuildOwner::last_frame_build_report()` (what the last
@@ -800,28 +800,13 @@ accessors any test can use: `BuildOwner::last_frame_build_report()` (what the la
 `PipelineOwner::layout_roots_total()` (monotonic; a frame's figure is the difference
 across it, because `run_layout` runs several times per frame).
 
-Compiling benches (the `test` job's `cargo build --all-targets` step links
-them) proves they build; it does not detect a regression — numbers have to
-be collected and compared. The workflow for that:
-
-- **Local A/B (the authoritative comparison).** Run on a quiet machine:
-  `cargo bench -p <crate> --bench <target> [--features <its required features>] -- --save-baseline before`
-  on the baseline commit, apply the change, then the same with `--save-baseline after` and
-  `critcmp before after` (needs
-  `critcmp`, e.g. `cargo binstall critcmp`). Criterion also prints its own change
-  estimate against the last run of the same bench when run directly.
-- **Weekly trend (advisory).** The `bench` job in `weekly.yml` executes the
-  full suite and uploads `target/criterion` as a 90-day artifact. Shared
-  runners are noisy, so this is drift-over-weeks data — it never gates a
-  merge and a single outlier means nothing. GPU benches self-exclude via
-  their `required-features` gate.
-
-Performance targets defined by the constitution:
-
-- Widget rebuild: < 1 ms for 1000 widgets.
-- Layout pass: single-pass O(n) where possible.
-- Frame target: 60 fps on desktop (16 ms frame budget).
-- Hot-path allocations: zero allocations in layout and paint after the initial build.
+CI builds every bench and lints it (`clippy` type-checks them on every pull request, and the `test`
+job's `cargo build --all-targets` step links them on `main`), so a bench always compiles; no job
+runs one, since shared runners are too noisy to compare timings on. A comparison is local, one target at a time:
+`cargo bench -p <crate> --bench <target> [--features <its required features>] -- --save-baseline before`
+on the base commit, then the same with `--save-baseline after` on the change, and
+`critcmp before after` (`cargo binstall critcmp`). Criterion also prints its own change estimate
+against the last run of the same bench.
 
 ### Phase counters and the perf baseline
 
@@ -1606,7 +1591,7 @@ scenario `an_agent_presses_the_counter_on_a_live_device` (`flui-cli`'s
 `tests/cli_live_agent.rs`), which `FLUI_CLI_LIVE_DEVICE` points at a device
 and which fails as the device's `docs/gaps.md` entry where FLUI cannot drive
 it yet. A pull request runs it only when it edits the workflow, the
-scenario, the image session `flui run` drives it with (`crates/flui-cli/src/commands/run/image_session.rs`) or the reader of code ranges. It saves no cache, so ci.yml's entries keep the repository's 10 GB,
+scenario, the files of the image session `flui run` drives it with or the reader of code ranges, which the workflow's `pull_request.paths` list. It saves no cache, so ci.yml's entries keep the repository's 10 GB,
 and a red run on main keeps the "Nightly platforms are red on main" issue
 open. A parity row these runs pass names its run in its `nightly` table
 (`crates/flui-native/platform-parity.toml`), rendered as ✅ᴺ.

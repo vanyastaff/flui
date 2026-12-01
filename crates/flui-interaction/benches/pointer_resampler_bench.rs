@@ -1,5 +1,10 @@
 //! Owned pointer resampling with deterministic source times and frame windows.
 //!
+//! The question: how long the pointer resampler takes to turn a recorded pointer sequence into
+//! frame-aligned events (a second of 60 or 240 Hz input resampled to 60 Hz frames, ending in an up
+//! or a cancel; adding an event; sampling; stopping; and a history that reaches its capacity), to
+//! compare a change to the resampler before and after it.
+//!
 //! Each fixture proves delivery before measurement. Construction and retirement
 //! are outside sample/stop/overflow timings; frame traces include admission,
 //! sampling, callback consumption and the terminal flush. These are workload
