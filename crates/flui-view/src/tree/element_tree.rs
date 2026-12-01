@@ -7,10 +7,10 @@ use std::cell::Cell;
 
 use std::rc::Rc;
 
+use flui_foundation::ElementId;
 #[cfg(test)]
 use flui_foundation::generation::Generation;
 use flui_foundation::generation::{GenSlots, Release};
-use flui_foundation::{ElementId, ViewKey};
 use slab::Slab;
 
 use crate::element::ElementKind;
@@ -336,7 +336,6 @@ impl ElementTree {
         let Some(node) = self.get_mut(id) else {
             return Ok(());
         };
-        let stored_key = view.key().map(ViewKey::clone_key);
         let update_result = {
             let element = node.element_mut();
             contain_window(|| element.update(view, owner))
@@ -349,7 +348,6 @@ impl ElementTree {
                 payload,
             });
         }
-        node.set_key(stored_key);
         // A reconfigured `ParentDataView` ancestor reaches this render child via
         // its own re-`update` (the reconciler walks children after their
         // parent), so re-deriving parent data here keeps it current — e.g.
