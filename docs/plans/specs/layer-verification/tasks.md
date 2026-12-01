@@ -2,7 +2,7 @@
 
 - **Статус:** утверждена 2026-11-30 (решение координатора по поручению владельца). Сделано:
   ADR-0406, эта спека, правило закрепления в `AGENTS.md`, исправление `reassemble` из LV2,
-  первая часть LV1, её шов `Semantics` и файлы слепка, глагол `recompute` из LV2 со строками `Build`,
+  первая часть LV1, её шов `Semantics`, файлы слепка и писатель тестера, глагол `recompute` из LV2 со строками `Build`,
   `Configuration`, `Layout`, `Paint` и `Semantics`. Следующая задача: остаток второй части LV1.
 - **Дизайн:** [design.md](design.md); требования: [requirements.md](requirements.md); решение:
   [ADR-0406](../../../adr/ADR-0406-a-failure-names-its-layer-every-seam-of-a-frame-has-a-record-and-a-retained-result-is-held-to-its-recomputation.md)
@@ -25,7 +25,7 @@
 
 | Задача | Состояние | Зависит от |
 |---|---|---|
-| LV1. Слепок кадра | часть 1 сделана: слепок в памяти и сравнение; из части 2 сделаны шов `Semantics` и файлы слепка; путь и писатель тестера не начаты | `Frame` из TP4 (на `main`) |
+| LV1. Слепок кадра | часть 1 сделана: слепок в памяти и сравнение; из части 2 сделаны шов `Semantics`, файлы слепка, заголовок и писатель тестера; `FLUI_TEST_CAPTURE_EVERY` не начат | `Frame` из TP4 (на `main`) |
 | LV2. `recompute` | исправление `reassemble` сделано (кэш layout и layout-poison); глагол сделан со строками `Build`, `Configuration`, `Layout`, `Paint` и `Semantics`; строка `Scene` и слепки не сделаны | LV1 |
 | LV3. Пересчёт в конце теста | не начата | LV2; опыты X2, X3 |
 | LV4. Перекрёстные проверки | не начата | LV1; опыт X4 |
@@ -102,7 +102,18 @@
 держит `a_capture_says_what_it_was_taken_on` (`tests/frame_capture.rs`): платформа окна, не
 машины, `settled` ложно, пока записанный сигнал должен кадр, а одолженный кадр не шаг.
 
-**Осталось (часть 2).** Путь; писатель тестера и хук соединения; `FLUI_TEST_CAPTURE` и `FLUI_TEST_CAPTURE_EVERY`;
+**Сделано (часть 2, писатель).** Хук соединения `Connection::write_frame_capture` (по умолчанию
+`FrameCaptureWrite::NoFrame`; `Headless` пишет слепок после хода владельца) и место
+`<корень>/<бинарник>/<тест>/<тестер>/<шаг>/` (`src/scenario/capture.rs`). Паникующая форма
+каждого глагола идёт через `Tester::raise`, который пишет слепок шага до паники и кладёт ответ
+(`StepCapture`) в `Diagnosis::capture`; `checks` пишет кадр конца тела, `recompute`, который
+разошёлся, пишет оба слепка (`<шаг>/` и `<шаг>.recomputed/`). Держат
+`every_raising_verb_leaves_a_capture`, `two_testers_of_a_test_write_apart`,
+`a_parted_recomputation_writes_both_captures` и `two_tests_and_two_testers_write_apart`
+(`tests/capture_writer.rs`: тест-родитель запускает бинарник снова с `FLUI_TEST_CAPTURE`),
+`a_connection_without_a_frame_says_so` (`scenario::tester::tests`).
+
+**Осталось (часть 2).** `FLUI_TEST_CAPTURE_EVERY` и `measure_counts_no_capture`;
 вторая половина X1 (набор `flui-cupertino` со слепком каждого шага); строка `Scene` таблицы
 подложенных изменений (нужен приёмник, который подкладывает сцену: приходит с LV5).
 Проверки части 2: `a_capture_survives_its_text` и все тесты записи на диск из списка выше.
