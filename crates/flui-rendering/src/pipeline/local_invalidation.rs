@@ -11,7 +11,7 @@ use std::{
     rc::{Rc, Weak},
 };
 
-use flui_foundation::RenderId;
+use flui_foundation::{RenderId, generation::Generation};
 
 use super::{
     handle::{AttachmentEpoch, DirtyKind, SendError},
@@ -21,7 +21,9 @@ use super::{
 /// The marks one attachment of a render-tree slot has retained.
 #[derive(Clone, Copy)]
 struct Attachment {
-    id: RenderId,
+    /// The generation of the node that holds the slot; the slot is the
+    /// entry's index.
+    generation: Generation,
     epoch: AttachmentEpoch,
     /// Cleared when the attachment is withdrawn; a withdrawn attachment
     /// refuses marks until the slot is bound again.
@@ -31,9 +33,14 @@ struct Attachment {
     marks: u8,
 }
 
+// An entry is half the record it replaced (16 of 40 bytes with the record's
+// counts), so a table at twice the tree's slots holds no more than records did.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<Option<Attachment>>() == 16);
+
 impl Attachment {
     fn holds(&self, id: RenderId, epoch: AttachmentEpoch) -> bool {
-        self.id == id && self.epoch == epoch
+        self.generation == id.generation() && self.epoch == epoch
     }
 }
 
@@ -95,7 +102,7 @@ impl LocalDirtyInbox {
             attachments.resize(index + 1, None);
         }
         let replaced = attachments[index].replace(Attachment {
-            id,
+            generation: id.generation(),
             epoch,
             active: true,
             queued: false,
@@ -107,7 +114,7 @@ impl LocalDirtyInbox {
         {
             self.pending
                 .borrow_mut()
-                .retain(|queued| *queued != replaced.id);
+                .retain(|queued| slot_index(*queued) != index);
         }
         LocalRenderInvalidationHandle {
             inbox: Rc::downgrade(self),
@@ -138,7 +145,7 @@ impl LocalDirtyInbox {
         let mut attachments = self.attachments.borrow_mut();
         drained.extend(pending.drain(..).filter_map(|id| {
             let attachment = attachments.get_mut(slot_index(id))?.as_mut()?;
-            if attachment.id != id || !attachment.queued {
+            if attachment.generation != id.generation() || !attachment.queued {
                 return None;
             }
             attachment.queued = false;
