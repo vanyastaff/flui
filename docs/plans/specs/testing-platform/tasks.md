@@ -995,9 +995,10 @@
   перестройку и через размонтирование (`Gesture` отпускает всё, что нажал). Касание ссылки по
   семантическому пути (`Tester::with` и `InputPath::Semantic`) потребовало исправить проверку
   агента: указатель над ссылкой абзаца доходит до узла-региона, который абзац создал
-  (`flui-semantics`, `actionability`). Счётчик по `crates/flui-widgets`: 2114 → 2075 в 105
-  файлах. Дальше: `editable_text*.rs`, `selection_area*.rs`, `selection_menu`,
-  `context_menu_area`, `toolbar_items`, `text_field_widget`.
+  (`flui-semantics`, `actionability`). Счётчик по `crates/flui-widgets`: 2114 → 2063 в 103
+  файлах. `toolbar_items.rs` и `text_field_widget.rs` перешли на тестер целиком, на старой форме
+  не осталось ни одного теста. Дальше: `editable_text*.rs`, `selection_area*.rs`, `selection_menu`,
+  `context_menu_area`.
 
 ### TP15. Цель `perf` в `flui-widgets`
 
