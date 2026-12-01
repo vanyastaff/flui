@@ -10,48 +10,16 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_interaction::focus::FocusNode;
-use flui_protocol::geometry::LogicalPoint;
-use flui_protocol::input::{
-    ActionSequence, InputSource, PointerAction, PointerButton, PointerDevice,
-};
+use flui_protocol::input::PointerDevice;
 use flui_testing::scenario::{Tester, find};
 use flui_view::prelude::*;
 use flui_widgets::{Column, Focus, RawTextField, Semantics, SizedBox, TextEditingController};
 
+use crate::common::contact;
+
 /// `field` heard as `label`.
 fn named(label: &str, field: RawTextField) -> Semantics {
     Semantics::new().label(label).child(field)
-}
-
-/// The mouse button goes down at `at` and stays down, as the window's input lease keeps it
-/// across steps.
-fn press(t: &mut Tester, at: LogicalPoint) {
-    t.perform(&ActionSequence::new(vec![InputSource::Pointer {
-        id: "mouse".to_owned(),
-        device: PointerDevice::Mouse,
-        actions: vec![
-            PointerAction::Move {
-                to: at,
-                duration_ms: 0,
-                pressure: None,
-            },
-            PointerAction::Down {
-                button: PointerButton::Primary,
-                pressure: None,
-            },
-        ],
-    }]));
-}
-
-/// The held mouse button lifts.
-fn release(t: &mut Tester) {
-    t.perform(&ActionSequence::new(vec![InputSource::Pointer {
-        id: "mouse".to_owned(),
-        device: PointerDevice::Mouse,
-        actions: vec![PointerAction::Up {
-            button: PointerButton::Primary,
-        }],
-    }]));
 }
 
 /// `RawTextField` forwards the `ctx` its `EditableText` opens, so both of its
@@ -103,9 +71,9 @@ pub(crate) fn a_press_on_a_field_takes_no_focus_back_once_focus_moves_on() {
     ]);
     let mut t = Tester::mount(view);
     let at = t.rect(&find::id("pressed-field")).center();
-    press(&mut t, at);
+    contact::press(&mut t, PointerDevice::Mouse, at);
     assert!(field.has_primary_focus(), "the press focused the field");
-    release(&mut t);
+    contact::release(&mut t, PointerDevice::Mouse);
     let _ = next.request_focus();
     for _ in 0..40 {
         t.pump_for(Duration::from_millis(16));
