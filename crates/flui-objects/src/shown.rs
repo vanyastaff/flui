@@ -86,8 +86,9 @@
 //!   geometry: it is stored by the commit that hands the geometry on, only when the walk will
 //!   accept it, and the walk stores that geometry unchanged, so the two are written by one pass.
 //! - **Finite.** A part whose clip is not finite is refused: the child is not shown.
-//! - **Pure.** The readers are functions of the record and of what the hook is handed, and run no
-//!   user code.
+//! - **Read-only.** The readers decide from the record and what the hook is handed alone, and
+//!   take `&self`: only a layout writes the record, so a child's hit test that the walk runs
+//!   cannot change it.
 //!
 //! A child's offset is not in the record: it stays the parent data's committed offset.
 
@@ -495,7 +496,10 @@ mod tests {
         pass.announce([1]);
         let refused = SliverGeometry::new(-10.0, 10.0, 0.0);
         assert!(refused.validation_error().is_some(), "precondition");
-        assert_eq!(shown.commit(Ok((refused, pass))).expect("handed on"), refused);
+        assert_eq!(
+            shown.commit(Ok((refused, pass))).expect("handed on"),
+            refused
+        );
         assert!(
             shown.parts().is_empty() && !shown.publishes(0) && !shown.publishes(1),
             "a refused geometry shows and announces nothing"

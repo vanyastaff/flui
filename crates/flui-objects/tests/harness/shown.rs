@@ -830,7 +830,7 @@ fn in_viewport(
 ) -> TreeNode {
     let viewport = slivers
         .into_iter()
-        .fold(box_node(viewport), |node, sliver| node.child(sliver));
+        .fold(box_node(viewport), TreeNode::child);
     box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
         300.0, 300.0,
     ))))

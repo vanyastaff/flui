@@ -8,5 +8,5 @@
 
 - After a layout that returns an error or panics, `RenderSliverList`,
   `RenderSliverFixedExtentList`, `RenderSliverGrid` and `RenderSliverCarousel` hit no child, and
-  the next semantics pass publishes none, until a layout succeeds; the lists and the grid used to
-  hit the children of their last good layout.
+  the next semantics pass publishes none, until a layout succeeds; they used to hit the children
+  of their last good layout.
