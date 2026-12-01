@@ -78,7 +78,7 @@
 | RC2 | Sliver pass-through base; seven proxies move to it | R3, R4 | `flui-objects` | RC0 | | done |
 | RC3 | `MaxPaintRect`, `RenderSliverClip<S>`, `SliverClipRect`, `SliverClipRRect` | R3 | `flui-objects`, `flui-widgets` | RC43, RC2 | | not started |
 | RC4 | `RenderDecoratedSliver`, `DecoratedSliver` | R4 | `flui-objects`, `flui-widgets` | RC3 | | not started |
-| RC5 | `BlockSemantics`, `SliverVisibility` | R9 | `flui-widgets`, `flui-material` docs | — | | not started |
+| RC5 | `BlockSemantics`, `SliverVisibility` | R9 | `flui-widgets`, `flui-material` docs | — | | done |
 | RC6 | `RenderOverflowBar`, `OverflowBar` | R9 | `flui-objects`, `flui-widgets` | RC0 | | in review |
 | RC7 | `RenderImage` colour, blend mode and opacity | R10 | `flui-objects`, `flui-widgets` | RC0 | | not started |
 | RC8 | The walk takes its extent source; `RenderSliverVariedExtentList` with authored extents, `SliverVariedExtentList`, the `ListView` constructor | R5 | `flui-objects`, `flui-view`, `flui-widgets` | RC0, RC42, RC43 | | not started |
@@ -150,7 +150,7 @@ ADR for a frozen pipeline, written when that code task may start ("Execution rul
 7. **RC29 waits for the owner.**
 
 Files edited by tasks that do not depend on each other are rebased, not owned twice:
-`crates/flui-widgets/src/navigator/page_route.rs` (a doc sentence in RC5, the popup's group in
+`crates/flui-widgets/src/navigator/page_route.rs` (the popup's group in
 RC15), `crates/flui-widgets/src/popup_menu.rs` (the placement in RC33, passing the opener's
 group in RC15) and `crates/flui-widgets/src/text/selection_menu/toolbar.rs` (the placement in RC33,
 joining the field's group in RC15). Whoever lands second rebases.
@@ -339,14 +339,27 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
   lists what the modal route carries, which this task does not change, and stays.
 - **Owns:** `crates/flui-widgets/src/semantics/block_semantics.rs` (new),
   `crates/flui-widgets/src/scroll/sliver_visibility.rs` (new), their test modules; the doc
-  comment in `packages/flui-material/src/drawer.rs`.
+  comment in `packages/flui-material/src/drawer.rs`; the sliver form of `ExcludeFocus` in
+  `crates/flui-widgets/src/interaction/focus.rs` and the replacement docs of
+  `crates/flui-widgets/src/interaction/visibility.rs`.
 - **Tests:** `block_semantics_hides_what_was_painted_before_it`,
-  `removing_block_semantics_restores_earlier_siblings_without_an_announcement`,
+  `removing_block_semantics_restores_earlier_siblings_with_their_ids_and_text`,
   `a_hidden_sliver_takes_no_extent_and_no_hits`,
   `a_hidden_sliver_that_maintains_size_keeps_its_extent`,
-  `a_hidden_sliver_that_maintains_semantics_is_still_published`.
+  `a_hidden_sliver_that_maintains_semantics_is_still_published`,
+  `a_hidden_offstage_sliver_mutes_its_animations_unless_it_maintains_them`,
+  `toggling_visible_keeps_state_only_in_a_retained_sliver`,
+  `a_hidden_sliver_shows_its_replacement`, `a_hidden_retained_sliver_gives_up_focus`,
+  `a_switch_without_the_one_it_requires_does_not_build_in_a_debug_build`.
 - **Checks:** clippy and nextest for `flui-widgets`; clippy for `flui-material` (a doc comment
   changed).
+- **Follow-up:** neither widget has a production caller here. The first callers of
+  `BlockSemantics` are the material `Drawer` and `BottomSheet` wrapping their panels in it, the
+  catalog row "`BottomSheet`, `Drawer` semantics" of [design.md](design.md), "What the catalogs
+  need from the render layer", a catalog task outside this spec. `SliverVisibility` has no
+  caller in `crates/` or `packages/` and no catalog row of design.md needs one: like
+  `Visibility`, which no framework widget calls either, it is for applications, and no
+  follow-up gives it a production caller.
 - **Depends:** — **Size:** S
 
 ### RC6. Overflow bar
@@ -1161,6 +1174,62 @@ reads a correcting geometry past its correction (the viewport returns it at once
 the main-axis group and the padding answer a fresh correction), and the next pass lays the
 sliver out again, so no row can see the guard; the correction row holds that the correction
 reaches the viewport. Typos was not run.
+
+### RC5
+
+`cargo test --locked -p flui-widgets --tests`: 35 unit, 194 `widgets_it`, 22 perf and the
+image, nested-scroll and routable targets passed; `cargo test --locked -p flui-widgets --doc`:
+passed. `cargo clippy --locked -p flui-widgets --all-targets -- -D warnings`,
+`cargo clippy --locked -p flui-material --all-targets -- -D warnings` and `cargo fmt --all
+--check`: clean. Heli and nextest were not installed, so plain cargo ran. The tests are modules
+`block_semantics` and `sliver_visibility` of `widgets_it`, over `flui_testing::scenario::Tester`,
+named under RC5's Tests; the toggle and focus tests rebuild one mounted tree through a
+`SharedSignal`.
+
+cargo-gamma was not available, so each line of the two builds and of the sliver form of
+`ExcludeFocus` was mutated by hand, one at a time, and the two modules run. Caught:
+
+- `BlockSemantics`: the barrier set to `false` by both semantics tests; `default` made
+  non-blocking, and the childless arm built without the barrier, by the default row of
+  `block_semantics_hides_what_was_painted_before_it`.
+- The default mode: the replacement swapped for the sliver by the no-extent test; the
+  replacement ignored by `a_hidden_sliver_shows_its_replacement`.
+- The offstage mode: the offstage flag held `false` by the no-extent test; the arm taken only
+  while hidden (a remount on each toggle) by the toggle test; the ticker mode held enabled, or
+  always added, by the animation test.
+- The size mode: the opacity held at `1.0`, or at `0.0` when shown, the branch skipped, and the
+  ignore-pointer without `hidden` by the size test; `always_include_semantics` held `false`
+  and the ignore-pointer held `false` or `hidden` by the semantics test.
+- Focus: `focusable_sliver()` replaced by the bare sliver in one arm at a time, by that arm's
+  row of `a_hidden_retained_sliver_gives_up_focus` ("offstage", "offstage, animating", "size
+  kept"), each at the key pressed after hiding, which still reaches the hidden button (2 presses
+  against 1); traversal alone skips an offstage sliver, so before that key the offstage rows did
+  not catch it. The exclusion held off in all arms by the same three rows, the exclusion
+  ignoring `maintain_focusability` by its focusable row, and `ExcludeFocus` building the box
+  form around a sliver by five of the module's tests.
+- Each of the five `debug_assert!`s, removed one at a time, by
+  `a_switch_without_the_one_it_requires_does_not_build_in_a_debug_build`, whose rows publish the
+  content in a mode of their own once the check is gone.
+
+Each retained arm, and what pins each wrapper it adds or leaves out (a dash: the arm builds no
+such wrapper, and an offstage sliver neither paints nor takes hits, so none would show):
+
+| Arm | Offstage | Ticker | Ignore-pointer | Opacity | Focus |
+|-----|----------|--------|----------------|---------|-------|
+| offstage | added: no-extent test, "offstage" | added: animation test, `maintain_animation` false | — | — | "offstage" focus row |
+| offstage, animating | added: no-extent test, "offstage, animating" | absent: animation test, `maintain_animation` true | — | — | "offstage, animating" focus row |
+| size kept | absent: size test | absent: toggle test, "size kept" (runs hidden) | size test; semantics test, both `maintain_interactivity` rows | size test; semantics test | "size kept" focus row; focusable row |
+
+The toggle test's replaced row asserts no ticker state while hidden: its probe is unmounted
+then, and the cell it would read holds the last value the shown probe wrote.
+
+None survived. The mutations of the size and offstage arms other than the toggle's were run
+before the focus wrapper went in; the wrapper sits inside each arm around the sliver and
+changes none of what those lines decide. R9's record was read (requirements.md, the corrected rows): a barrier that
+removes nodes cannot keep a platform adapter from announcing a live region added back to its
+tree (AccessKit's `node_added` on Windows and macOS), so the restore test holds that the page's
+nodes return under the ids and with the text they had, and R9, W6 and the test's name say that
+and no more. Typos and lychee were not run.
 
 ### RC6
 

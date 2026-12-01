@@ -286,8 +286,8 @@ pub use scroll::{
     SliverCrossAxisItem, SliverFillRemaining, SliverFillRemainingAndOverscroll,
     SliverFillRemainingWithScrollable, SliverFillViewport, SliverFixedExtentList, SliverGrid,
     SliverIgnorePointer, SliverList, SliverMainAxisGroup, SliverOffstage, SliverOpacity,
-    SliverPadding, SliverPersistentHeader, SliverToBoxAdapter, SnapPolicy, Viewport,
-    ViewportFraction, WheelScrollDistances,
+    SliverPadding, SliverPersistentHeader, SliverToBoxAdapter, SliverVisibility, SnapPolicy,
+    Viewport, ViewportFraction, WheelScrollDistances,
 };
 pub use scroll::{
     Carousel, CarouselAutoplay, CarouselAutoplayError, CarouselController, CarouselItemScope,
@@ -298,7 +298,7 @@ pub use scroll::{
     InteractiveViewerState, PanAxis, PanIntent, WheelScaleGate, ZoomIntent,
 };
 pub use semantics::{
-    ExcludeSemantics, IndexedSemantics, MergeSemantics, Semantics, SliverSemantics,
+    BlockSemantics, ExcludeSemantics, IndexedSemantics, MergeSemantics, Semantics, SliverSemantics,
 };
 pub use stack::{DirectionalPositioned, IndexedStack, Positioned, Stack};
 pub use swipe::{
@@ -348,14 +348,14 @@ pub mod prelude {
     // The widget catalog.
     pub use crate::{
         AbsorbPointer, Action, ActionOutcome, Actions, ActivateIntent, Align, AspectRatio,
-        AutovalidateMode, BackdropFilter, BackdropGroup, Baseline, ButtonActivateIntent,
-        CallbackAction, CallbackShortcuts, Center, ClipOval, ClipPath, ClipRRect,
-        ClipRSuperellipse, ClipRect, ColoredBox, Column, ConstrainedBox, Container, ContentShape,
-        CopySelectionTextIntent, CustomMultiChildLayout, CustomPaint, CustomScrollView,
-        CustomSingleChildLayout, DecoratedBox, DefaultFocusTraversal, DefaultFocusTraversalState,
-        DefaultSelectionControls, DefaultSelectionStyle, DefaultTextStyle,
-        DefaultWidgetsLocalizations, Directionality, Disclosure, DisclosureState, DotHandles,
-        DragSlot, Draggable, DropTarget, EditableText, EditableTextState, ExcludeFocus,
+        AutovalidateMode, BackdropFilter, BackdropGroup, Baseline, BlockSemantics,
+        ButtonActivateIntent, CallbackAction, CallbackShortcuts, Center, ClipOval, ClipPath,
+        ClipRRect, ClipRSuperellipse, ClipRect, ColoredBox, Column, ConstrainedBox, Container,
+        ContentShape, CopySelectionTextIntent, CustomMultiChildLayout, CustomPaint,
+        CustomScrollView, CustomSingleChildLayout, DecoratedBox, DefaultFocusTraversal,
+        DefaultFocusTraversalState, DefaultSelectionControls, DefaultSelectionStyle,
+        DefaultTextStyle, DefaultWidgetsLocalizations, Directionality, Disclosure, DisclosureState,
+        DotHandles, DragSlot, Draggable, DropTarget, EditableText, EditableTextState, ExcludeFocus,
         ExcludeSemantics, Expanded, ExpansionState, FittedBox, Flex, Flexible, FlightDirection,
         Flow, Focus, FocusScope, FocusTraversalGroup, Form, FormField, FormFieldHandle, FormHandle,
         FractionalTranslation, FractionallySizedBox, FutureBuilder, GestureDetector, GridView,
@@ -376,10 +376,10 @@ pub mod prelude {
         SliverChildBuilderDelegate, SliverFadeTransition, SliverFillRemaining,
         SliverFillRemainingAndOverscroll, SliverFillRemainingWithScrollable, SliverFillViewport,
         SliverFixedExtentList, SliverGrid, SliverIgnorePointer, SliverList, SliverOffstage,
-        SliverOpacity, SliverPadding, SliverToBoxAdapter, Spacer, Stack, StreamBuilder,
-        SubmitCallback, Table, TableCell, TableRow, Text, TextEditingController, TickerMode,
-        Transform, UnconstrainedBox, ValueListenableBuilder, Viewport, Visibility, VisibilityGate,
-        WidgetState, WidgetStateConstraint, WidgetStateProperty, WidgetStates,
+        SliverOpacity, SliverPadding, SliverToBoxAdapter, SliverVisibility, Spacer, Stack,
+        StreamBuilder, SubmitCallback, Table, TableCell, TableRow, Text, TextEditingController,
+        TickerMode, Transform, UnconstrainedBox, ValueListenableBuilder, Viewport, Visibility,
+        VisibilityGate, WidgetState, WidgetStateConstraint, WidgetStateProperty, WidgetStates,
         WidgetStatesController, WidgetsApp, WidgetsLocalizations, Wrap,
     };
 
