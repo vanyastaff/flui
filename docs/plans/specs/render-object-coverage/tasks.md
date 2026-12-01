@@ -1175,6 +1175,67 @@ the main-axis group and the padding answer a fresh correction), and the next pas
 sliver out again, so no row can see the guard; the correction row holds that the correction
 reaches the viewport. Typos was not run.
 
+### RC43
+
+`cargo test --locked -p flui-objects`: 12 unit, 42 harness, 19 and 2 doc tests passed.
+`cargo test --locked -p flui-view`: 39 unit, 108, 24 (53 ignored), 16, 5 and 1 passed.
+`cargo test --locked --no-fail-fast -p flui-widgets`: 35 unit, 206 `widgets_it`, 22 perf, the image,
+nested-scroll and routable targets and the doc tests passed. These ran on the branch merged with
+`main` at `467bd43`.
+`cargo clippy --locked -p flui-objects --all-targets -- -D warnings`, the same for `flui-view` and
+`flui-widgets` (one crate at a time) and `cargo fmt --all --check`: clean. Heli and nextest were
+not installed, so plain cargo ran. `rg 'is_pinned_slot|clear_slots' crates/ docs/adr/` finds
+nothing. The inspection field `attached_child_count` became `shown`; it is still named in a doc
+comment of `crates/flui-rendering/src/testing/seam.rs`, a crate this task does not change, and in
+`docs/plans/specs/layer-verification/tasks.md`, another spec's file.
+
+The rows, in `tests/harness/shown.rs` and the `family_shown` table: the shared row
+`harness_<object>_hits_and_publishes_a_child_only_where_it_paints` for `sliver_list`,
+`sliver_fixed_extent_list`, `sliver_grid` and `sliver_carousel`, alone and under a scrollable,
+over the `Keeper` trait the seven overflow boxes now run it through too;
+`harness_a_sliver_part_is_hit_where_it_is_painted` (the carousel's masked item, four axis
+directions, both growth directions); `harness_a_lazy_sliver_shows_nothing_after_a_layout_that_fails`
+(a returned error for each of the four slivers, and a panic for the grid);
+`harness_overlapping_parts_are_hit_in_reverse_paint_order` (two overlapping grid tiles attached
+in both orders, and a fixed-extent list attached out of order);
+`harness_<sliver>_publishes_its_pinned_child_without_painting_it` for the four slivers; and the
+keeper guard `every_keeper_of_a_shown_record_runs_the_shared_row` with `ShownChildren` among its
+record types. `harness_a_part_with_a_non_finite_clip_is_not_shown` and
+`a_geometry_the_walk_refuses_leaves_the_record_empty` are unit tests of `src/shown.rs`: no
+keeper's public API builds a non-finite clip or a geometry the walk refuses, so the refusal and
+the commit gate are read on the record. ADR-0265's `harness_lazy_slivers_keep_a_pinned_child_out_of_band`
+and every other lazy-list row are unchanged and pass.
+
+One expectation is reversed: `harness_render_sliver_grid_hit_test_keeps_pre_panic_band_after_a_poisoned_relayout`
+held that a grid whose delegate panics mid-layout still hits the tiles of its last good layout.
+R2 asks the opposite (no child is hit or published until a layout succeeds), so the row is
+removed and the failed-layout row asserts the reverse with the same delegate (`NoColumns`).
+With `src/` at the base commit and these tests, the failed-layout row fails (the list hits
+`target` after a refused layout), as do the pinned rows of the list, the fixed-extent list and
+the grid (their semantics visit admitted an unpinned child the band left); the shared row, the
+hit-where-painted row and the overlapping row pass there, since they pin behaviour this task
+keeps. A refused layout ends the frame before semantics, so the published tree stays the last
+frame's, as the picture does; the row reads the record's semantics visit there, and the
+published tree after the frame that contains the grid's panic.
+
+cargo-gamma was not available, so each changed line of the record and of the readers was
+mutated by hand, one at a time, and the rows run. Caught: the hit walk run forward and the
+grid's or the fixed-extent list's `order_by_slot` dropped by the overlapping row; the clip test
+of a hit dropped and the carousel's reported clip held `None` by the carousel's shared row and
+the hit-where-painted row; the reversed main axis not inverted, or inverted from a zero paint
+extent, by the hit-where-painted row; the axis swapped by those two and the failed-layout row;
+the commit gate held open by `a_geometry_the_walk_refuses_leaves_the_record_empty`; the finite
+check dropped and `begin` keeping the last pass's parts by
+`harness_a_part_with_a_non_finite_clip_is_not_shown`; the list's semantics visit held `true` by
+the failed-layout row and the list's pinned row; the list's or the grid's pinned slots shown
+instead of announced, or not announced, by their pinned rows and ADR-0265's row. Two survive,
+each equivalent. `begin` without `self.frame = None`: `begin` takes the parts, so a stale frame
+gates no part and the hit test answers `false` either way. The carousel's semantics clip held
+`None`: a part's mask lies inside its item, so the paint clip already cuts the published
+rectangle the same way, and no shown part lies wholly outside its mask. The list showed its
+children in the walk's slot order already, so its `order_by_slot` was removed rather than left
+unpinned. Typos and lychee were not run.
+
 ### RC5
 
 `cargo test --locked -p flui-widgets --tests`: 35 unit, 194 `widgets_it`, 22 perf and the
