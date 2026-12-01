@@ -5,12 +5,9 @@
 //! algorithm walks a 20-slot circular buffer and runs a least-squares
 //! quadratic fit on the surviving samples; cost is O(N) where N ≤ 20.
 //!
-//! Performance targets (per `docs/testing.md` and the constitution's "60 fps
-//! / 16 ms frame" budget):
-//! - `estimate_at` on a full 20-sample buffer: < 5 µs (about 0.03% of a 16 ms
-//!   frame; this is a target, not a measured frame-time guarantee).
-//! - `add_position` push: < 100 ns (one slot write; must not allocate).
-//!   The push row measures construction plus 20 pushes, not one push.
+//! The question: how long do `estimate_at` fits (a full buffer, a short one,
+//! repeated queries) and a run of twenty `add_position` pushes take, to
+//! compare a change to the tracker before and after it.
 //!
 //! Run with `cargo bench -p flui-interaction --bench velocity_tracker_bench`.
 
