@@ -21,7 +21,8 @@
   [ADR-0081](ADR-0081-workspace-tiers-and-reach-facts.md) (the tiers that place §5's traits)
 - **Revised:** 2026-12-01 — the `Semantics` record is the semantics tree the pipeline assembled
   (`flui_rendering::testing::seam::semantics`), held while the window's semantics are on, not the
-  agent's outline, which prints ids the process mints and no geometry
+  agent's outline, which prints ids the process mints and no geometry; `FrameCapture::write`
+  refuses a directory that holds anything but a capture, where it emptied the directory
 - **Sources:** `flutter/flutter@3.50.1` (commit `ae9b586f`) `packages/flutter`,
   `packages/flutter_test`; cited inline
 
@@ -187,9 +188,10 @@ that computes it moves that seam's record and no record outside the seams that r
 or through another; and every edge of the table is shown by a row whose planted change moves the
 reader. An edge the table lacks fails the first half, one it has without cause fails the second.
 
-**Where a capture is written.** Off `wasm32`, `FrameCapture::write(&self, directory)` empties the
-directory and writes the header and one text file a held seam, and `FrameCapture::try_read` reads
-the seams the header lists and refuses a directory that holds a seam file the header does not.
+**Where a capture is written.** Off `wasm32`, `FrameCapture::write(&self, directory)` removes the
+capture the directory held and writes the header and one text file a held seam, and refuses a
+directory that holds anything else, which it leaves as it was; `FrameCapture::try_read` reads
+the seams the header lists and refuses a directory that holds an entry the header does not.
 With the variable `FLUI_TEST_CAPTURE` naming a root, the tester writes to
 `<root>/<binary>/<test>/<tester>/<step>/`:
 

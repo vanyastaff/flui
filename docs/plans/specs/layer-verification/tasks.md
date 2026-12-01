@@ -87,7 +87,16 @@
 `Configuration` видит подпись, которую обновление оставило старой. Слепок читает дерево
 конвейера окна, без агента.
 
-**Осталось (часть 2).** Поля заголовка: платформенная конвенция, устоялся ли кадр, шаг журнала; `write` и `try_read`;
+**Сделано (часть 2, файлы).** `FrameCapture::write` и `try_read` вне `wasm32`
+(`src/frame/capture/files.rs`): `header.txt` (размер, масштаб, номер кадра, список швов) и
+`<шов>.txt` на шов. `write` убирает прежний слепок и отказывает каталогу с чужим файлом
+(`CaptureWriteError::Foreign`), `try_read` отказывает файлу вне списка
+(`CaptureReadError::Unlisted`) и заголовку другой формы (`CaptureReadError::Header` со
+строкой). Держат `a_capture_survives_its_text`, `a_second_run_leaves_nothing_of_the_first`,
+`a_directory_with_an_unlisted_seam_is_refused` и
+`a_header_in_another_form_is_refused_at_its_line` (`tests/capture_files.rs`).
+
+**Осталось (часть 2).** Поля заголовка: платформенная конвенция, устоялся ли кадр, шаг журнала;
 путь; писатель тестера и хук соединения; `FLUI_TEST_CAPTURE` и `FLUI_TEST_CAPTURE_EVERY`;
 вторая половина X1 (набор `flui-cupertino` со слепком каждого шага); строка `Scene` таблицы
 подложенных изменений (нужен приёмник, который подкладывает сцену: приходит с LV5).
