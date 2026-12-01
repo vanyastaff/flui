@@ -315,7 +315,7 @@ impl SparseChildren {
             .by_logical_index
             .iter()
             .map(|(&index, &id)| {
-                let key_hash = resident_key(tree, id).map(ViewKey::key_hash);
+                let key_hash = tree.get(id).and_then(ElementNode::key_hash);
                 // Carrying over is an optimisation for a resident that is
                 // *about to be dropped* by the band eviction that follows, so
                 // rebuilding it would call the builder for an item on its way
@@ -814,13 +814,13 @@ fn find_index_or_none(
 /// and a keyless one reconciles by type alone.
 ///
 /// [`ViewKey`]: flui_foundation::ViewKey
+fn resident_type_matches(tree: &ElementTree, existing: ElementId, new: &dyn View) -> bool {
+    crate::tree::id_reconcile::can_update_by_id(tree, existing, new)
+}
+
 /// The key a resident's node carries, borrowed from the tree.
 fn resident_key(tree: &ElementTree, resident: ElementId) -> Option<&dyn ViewKey> {
     tree.get(resident).and_then(|node| node.key())
-}
-
-fn resident_type_matches(tree: &ElementTree, existing: ElementId, new: &dyn View) -> bool {
-    crate::tree::id_reconcile::can_update_by_id(tree, existing, new)
 }
 
 // Called from `SparseChildren::ensure` via the lazy-sliver adaptor element.
