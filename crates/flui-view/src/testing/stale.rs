@@ -1,6 +1,7 @@
-//! Views that keep a result past its input on purpose, for a test that holds a tree to its
-//! recomputation (ADR-0406 §3): each is a defect of this layer a reassemble repairs, so a
-//! recomputation that does not name it at its seam is the defect of the recomputation.
+//! A view that keeps a result past its input on purpose, for a test that holds a tree to its
+//! recomputation (ADR-0406 §3): what it builds plants one of this layer's defects that a
+//! reassemble repairs, so a recomputation that does not name it at its seam is the defect of the
+//! recomputation.
 
 use std::fmt;
 use std::rc::Rc;

@@ -4,9 +4,12 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use flui_foundation::geometry::Size;
 use flui_painting::styling::Color;
+use flui_platform::{SystemPreferences, WindowExtent};
 use flui_testing::frame::Seam;
 use flui_testing::scenario::{TestError, TestWindow, Tester};
+use flui_view::WindowHandle;
 use flui_view::prelude::*;
 use flui_view::testing::stale::UnheardRead;
 use flui_widgets::{ColoredBox, Column, SizedBox, Text};
@@ -22,10 +25,11 @@ const HELD: [Seam; 5] = [
 ];
 
 /// A tree with no stale result: a frame computed whole is the frame its incremental path
-/// presented, at every seam, and the recomputation can be asked again.
+/// presented, at every seam, the reassemble presents one frame, and the recomputation can be
+/// asked again.
 ///
 /// Fails if a seam's record depends on how the frame was reached (an id, a count of rebuilds,
-/// a mark), or if the verb compares nothing.
+/// a mark), if the verb compares nothing, or if it counts the frames it did not present.
 #[test]
 fn a_tree_with_no_stale_result_holds_its_recomputation() {
     let mut t = Tester::mount(Column::new((
@@ -34,8 +38,24 @@ fn a_tree_with_no_stale_result_holds_its_recomputation() {
     )));
     let first = t.recompute();
     assert_eq!(first.held, HELD);
-    assert!(first.frames.get() >= 1);
+    assert_eq!(first.frames.get(), 1, "one reassemble presents one frame");
     assert_eq!(t.recompute().held, HELD, "a recomputed frame holds again");
+}
+
+/// Work the test queued before the verb is settled before the frame is captured: the settled
+/// frame is the one the queued work presents, not the one before it.
+///
+/// Fails if the verb captures the frame before it settles, which parts the two captures at the
+/// work the settle would have done and blames the tree for it.
+#[test]
+fn work_queued_before_a_recomputation_is_settled_first() {
+    let mut t = Tester::mount(Column::new((Text::new("Hello"), SizedBox::new(10.0, 10.0))));
+    t.platform().set_system_preferences(
+        SystemPreferences::default()
+            .with_text_scale(2.0)
+            .expect("a finite text scale"),
+    );
+    assert_eq!(t.recompute().held, HELD);
 }
 
 /// A stale result of this layer that a reassemble repairs: what a row plants in the view under
@@ -46,6 +66,10 @@ struct Row {
     plant: fn() -> Planted,
     /// The seam the two captures part at.
     blamed: Seam,
+    /// A part of the settled frame's first line that differs.
+    ours: &'static str,
+    /// A part of the recomputed frame's first line that differs.
+    theirs: &'static str,
 }
 
 /// A planted view, and what turns the knob it reads without a dependency.
@@ -84,10 +108,12 @@ fn another_value() -> Planted {
 
 /// Each defect of ADR-0406 §3's table a kit can plant is named at its seam: the settled frame
 /// keeps the stale result, the frame the reassemble computed whole does not, and the first seam
-/// that differs while what it reads is equal is the one blamed. After the verb the window holds
-/// the frame computed whole, so the next recomputation holds.
+/// that differs while what it reads is equal is the one blamed, with its first line that differs
+/// in the error's message. After the verb the window holds the frame computed whole, so the next
+/// recomputation holds.
 ///
 /// Fails if the verb compares a frame with itself, blames a seam that only reads the stale one,
+/// names a line the stale result did not write, leaves the seam or its line out of the message,
 /// or leaves the stale frame in place.
 #[test]
 fn a_planted_stale_result_is_named_at_its_seam() {
@@ -96,11 +122,15 @@ fn a_planted_stale_result_is_named_at_its_seam() {
             name: "a build that is not a function of its inputs",
             plant: another_kind,
             blamed: Seam::Build,
+            ours: "SizedBox",
+            theirs: "ColoredBox",
         },
         Row {
             name: "an element that did not rebuild when what it reads changed",
             plant: another_value,
             blamed: Seam::Configuration,
+            ours: "10",
+            theirs: "30",
         },
     ];
     for row in &rows {
@@ -108,35 +138,155 @@ fn a_planted_stale_result_is_named_at_its_seam() {
         let mut t = Tester::mount(Column::new((view, Text::new("beside"))));
         drop(t.settle());
         turn();
-        match t.try_recompute() {
-            Err(TestError::Stale { divergences, .. }) => assert_eq!(
-                divergences
-                    .blamed
-                    .iter()
-                    .map(|parted| parted.seam)
-                    .collect::<Vec<Seam>>(),
-                [row.blamed],
-                "{}: {divergences:?}",
-                row.name
-            ),
-            other => panic!("{}: the recomputation answered {other:?}", row.name),
-        }
+        let error = t.try_recompute();
+        let Err(TestError::Stale { divergences, .. }) = &error else {
+            panic!("{}: the recomputation answered {error:?}", row.name);
+        };
+        let [parted] = divergences.blamed.as_slice() else {
+            panic!("{}: one seam is blamed, not {divergences:?}", row.name);
+        };
+        assert_eq!(parted.seam, row.blamed, "{}: {parted}", row.name);
+        assert!(
+            parted.ours.contains(row.ours) && parted.theirs.contains(row.theirs),
+            "{}: the first line that differs is the planted one: {parted}",
+            row.name
+        );
+        let message = error
+            .as_ref()
+            .expect_err("the recomputation parted")
+            .to_string();
+        assert!(
+            message.starts_with("the frame computed whole parts from the settled frame\n")
+                && message.contains(&parted.to_string()),
+            "{}: the message names the seam and its line: {message}",
+            row.name
+        );
+        drop(error);
         assert_eq!(t.recompute().held, HELD, "{}: repaired", row.name);
     }
 }
 
-/// A hidden window presents no frame for the reassemble, so nothing is recomputed, and the verb
-/// says so rather than holding.
+/// A hidden window would present no frame for the reassemble, so nothing is recomputed, the
+/// verb says so rather than holding, and it sends no reassemble: once the window is shown, the
+/// stale result it holds is still named.
 ///
 /// Fails if a recomputation that presented no frame compares the settled frame with itself and
-/// passes.
+/// passes, or if the refused verb leaves a reassemble applied unseen, which makes the next
+/// settled frame one computed whole.
 #[test]
 fn recompute_of_a_hidden_window_is_refused() {
-    let mut t = Tester::mount_in(SizedBox::new(10.0, 10.0), TestWindow::default());
-    t.platform().set_window_visible(false);
+    let Planted { view, turn } = another_value();
+    let mut t = Tester::mount_in(view, TestWindow::default());
     drop(t.settle());
+    t.platform().set_window_visible(false);
+    turn();
+    let refused = t.try_recompute();
+    let Err(TestError::NotRecomputed { .. }) = &refused else {
+        panic!("a hidden window is not recomputed: {refused:?}");
+    };
+    let message = refused.expect_err("refused").to_string();
     assert!(
-        matches!(t.try_recompute(), Err(TestError::NotRecomputed { .. })),
-        "a hidden window is not recomputed"
+        message.starts_with(
+            "the window presented no frame for the reassemble, so nothing was recomputed\n"
+        ),
+        "{message}"
     );
+    t.platform().set_window_visible(true);
+    assert!(
+        matches!(t.try_recompute(), Err(TestError::Stale { .. })),
+        "the stale result outlived the refusal"
+    );
+}
+
+/// What an application asks of the window it is recomputed in, at each build once its knob
+/// turns.
+#[derive(Clone, StatefulView)]
+struct AsksItsWindow {
+    turned: Rc<Cell<bool>>,
+    ask: fn(&WindowHandle),
+}
+
+impl std::fmt::Debug for AsksItsWindow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AsksItsWindow")
+            .field("turned", &self.turned.get())
+            .finish_non_exhaustive()
+    }
+}
+
+/// The window the state was born with.
+struct AsksItsWindowState {
+    window: Option<WindowHandle>,
+}
+
+impl StatefulView for AsksItsWindow {
+    type State = AsksItsWindowState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        AsksItsWindowState {
+            window: ctx.window(),
+        }
+    }
+}
+
+impl ViewState<AsksItsWindow> for AsksItsWindowState {
+    fn build(&self, view: &AsksItsWindow, _ctx: &dyn BuildContext) -> impl IntoView {
+        if view.turned.get()
+            && let Some(window) = &self.window
+        {
+            (view.ask)(window);
+        }
+        SizedBox::new(10.0, 10.0)
+    }
+}
+
+/// A window the application closed presents nothing more: the verb answers the settle's
+/// refusal, without unwinding.
+///
+/// Fails if the verb reaches the UI runtime the closed window's host retired.
+#[test]
+fn recompute_of_a_closed_window_answers_the_settle() {
+    let mut t = Tester::mount_in(
+        AsksItsWindow {
+            turned: Rc::new(Cell::new(true)),
+            ask: |window| window.request_close().expect("the window is open"),
+        },
+        TestWindow::default(),
+    );
+    drop(t.try_settle());
+    let answered = t.try_recompute();
+    let Err(TestError::Agent { diagnosis, .. }) = &answered else {
+        panic!("a closed window is not recomputed: {answered:?}");
+    };
+    assert_eq!(
+        diagnosis.verb, "settle",
+        "the settle refused it: {diagnosis}"
+    );
+}
+
+/// A scenario's window keeps the size it was built to, a resize its tree asks for while the
+/// reassemble rebuilds it included, so the two captures are compared.
+///
+/// Fails if the headless window carries out a resize, which would leave the verb two captures
+/// of windows of two sizes to compare.
+#[test]
+fn a_resize_asked_by_the_reassemble_leaves_the_window_compared() {
+    let turned = Rc::new(Cell::new(false));
+    let mut t = Tester::mount_in(
+        AsksItsWindow {
+            turned: Rc::clone(&turned),
+            ask: |window| {
+                let extent =
+                    WindowExtent::try_new(Size::new(123.0, 45.0)).expect("a finite extent");
+                assert!(
+                    window.set_size(extent).is_err(),
+                    "the window keeps its size"
+                );
+            },
+        },
+        TestWindow::default(),
+    );
+    drop(t.settle());
+    turned.set(true);
+    assert_eq!(t.recompute().held, HELD);
 }

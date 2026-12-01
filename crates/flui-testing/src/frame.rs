@@ -13,15 +13,7 @@
 //!
 //! A `Frame` exists only on `Tester<Headless<_>>`, so a scenario over a generic
 //! [`Connection`](flui_protocol::client::Connection) that reads one does not compile: a device
-//! has no frame to lend, nor a capture of one:
-//!
-//! ```compile_fail,E0599
-//! use flui_testing::scenario::{Target, Tester};
-//!
-//! fn captured<C: Target>(t: &mut Tester<C>) {
-//!     let _ = t.frame().capture();
-//! }
-//! ```
+//! has no frame to lend, so nothing to capture (`scenario_ui`'s `frame_on_a_connection`).
 //!
 //! ```
 //! use flui_objects::RenderParagraph;

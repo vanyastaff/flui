@@ -125,8 +125,10 @@ pub enum TestError {
         /// The step.
         diagnosis: Box<Diagnosis>,
     },
-    /// The window presented no frame for the reassemble a recomputation asked for: it is
-    /// hidden, or the test has ended. Nothing was compared.
+    /// The window presented no frame for the reassemble a recomputation asked for. When it was
+    /// hidden before the request, nothing was sent. When the application hid it while the
+    /// reassemble settled, the reassemble stays applied, and the frame the window presents once
+    /// shown is computed whole. Nothing was compared.
     #[non_exhaustive]
     NotRecomputed {
         /// The step.

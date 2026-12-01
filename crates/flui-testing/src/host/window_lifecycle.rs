@@ -105,6 +105,15 @@ impl HeadlessHost {
         self.open.iter().any(|open| open.id == window.0)
     }
 
+    /// Whether the primary window presents a frame when its tree changes: its UI runtime is
+    /// live, and the window open and shown, so its frame clock runs.
+    pub(crate) fn primary_presents(&self) -> bool {
+        self.try_ui_runtime().is_some_and(|ui_runtime| {
+            !self.is_closed(self.primary_window())
+                && ui_runtime.presentation_hidden_for_test(self.primary.id) == Some(false)
+        })
+    }
+
     /// Open `window` beside the existing ones, as a runner installs a
     /// presentation for a window the app opened: the UI runtime builds it a
     /// pipeline of its own at the window's scale factor. It shows nothing

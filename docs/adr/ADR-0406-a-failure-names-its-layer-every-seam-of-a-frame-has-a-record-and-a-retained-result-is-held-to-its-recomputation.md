@@ -478,8 +478,9 @@ without the fix, and a reader checks that the test is the fixed crate's own.
 
 ### Confirmation
 
-- Compile-fail: `capture` and `recompute` on a `Tester` over a generic `Connection`, in
-  `flui-testing`'s `scenario_ui` cases beside `settle_on_a_connection`.
+- Compile-fail: `recompute` and `frame`, through which alone `capture` is reached, on a
+  `Tester` over a generic `Connection`: `flui-testing`'s `scenario_ui` cases
+  `recompute_on_a_connection` and `frame_on_a_connection`, beside `settle_on_a_connection`.
 - The code a record's producer adds is behind its crate's `testing` feature, which no release
   build of an application turns on: the compiler leaves it out.
 - `captures_of_two_mounts_of_one_view_are_equal`,

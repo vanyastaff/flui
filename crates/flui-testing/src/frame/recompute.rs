@@ -5,15 +5,8 @@
 //! kept it.
 //!
 //! The verb exists only on `Tester<Headless<_>>`: a device's connection has no frame to compute
-//! whole, so a scenario over another [`Target`] that calls it does not compile:
-//!
-//! ```compile_fail,E0599
-//! use flui_testing::scenario::{Target, Tester};
-//!
-//! fn held<C: Target>(t: &mut Tester<C>) {
-//!     t.recompute();
-//! }
-//! ```
+//! whole, so a scenario over another [`Target`] that calls it does not compile (`scenario_ui`'s
+//! `recompute_on_a_connection`).
 
 use std::num::NonZeroU64;
 use std::panic::Location;
@@ -54,20 +47,23 @@ where
     /// # Errors
     ///
     /// [`TestError::Stale`] with the seams the two captures part at,
-    /// [`TestError::NotRecomputed`] when the window presented no frame for the reassemble (it
-    /// is hidden, or the test has ended), and the errors of
-    /// [`try_settle`](Self::try_settle).
+    /// [`TestError::NotRecomputed`] when the window presents no frame for the reassemble (it is
+    /// hidden), and the errors of [`try_settle`](Self::try_settle), which answer a closed
+    /// window.
     #[track_caller]
     pub fn try_recompute(&mut self) -> Result<Recomputation, TestError> {
         let caller = Location::caller();
         let (step, _running) = self.begin("recompute", caller);
         drop(self.try_settle()?);
         let settled = self.frame().capture();
+        // A window that would present nothing is refused before the reassemble is sent: one
+        // applied unseen would make the frame the window presents once shown a frame computed
+        // whole, which the next recomputation would take for the settled one.
         let reassembled = self.connection_mut().host_mut().is_ok_and(|host| {
-            host.ui_runtime()
-                .command_sender()
-                .request_reassemble()
-                .is_ok()
+            host.primary_presents()
+                && host.try_ui_runtime().is_some_and(|ui_runtime| {
+                    ui_runtime.command_sender().request_reassemble().is_ok()
+                })
         });
         if !reassembled {
             return Err(self.not_recomputed(&step));
@@ -82,9 +78,11 @@ where
         ) else {
             return Err(self.not_recomputed(&step));
         };
+        // A scenario's window keeps the size and scale it was built to (ADR-0400 §1): the
+        // headless window refuses a resize and keeps a frame or a mode it takes as chrome.
         let parted = settled
             .divergence(&recomputed)
-            .expect("BUG: a reassemble keeps the window's size and scale");
+            .expect("BUG: a scenario's window keeps the size and scale it was built to");
         if !parted.blamed.is_empty() {
             return Err(TestError::Stale {
                 divergences: Box::new(parted),

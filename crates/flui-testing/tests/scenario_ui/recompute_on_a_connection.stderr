@@ -1,0 +1,17 @@
+error[E0599]: no method named `recompute` found for mutable reference `&mut flui_testing::scenario::Tester<C>` in the current scope
+ --> tests/scenario_ui/recompute_on_a_connection.rs:8:19
+  |
+8 |     let _held = t.recompute();
+  |                   ^^^^^^^^^ method not found in `&mut flui_testing::scenario::Tester<C>`
+
+error[E0599]: no method named `try_recompute` found for mutable reference `&mut flui_testing::scenario::Tester<C>` in the current scope
+ --> tests/scenario_ui/recompute_on_a_connection.rs:9:23
+  |
+9 |     let _answered = t.try_recompute();
+  |                       ^^^^^^^^^^^^^
+  |
+help: there is a method `try_rect` with a similar name, but with different arguments
+ --> src/scenario/tester.rs
+  |
+  |     pub fn try_rect(&mut self, find: &Find<One>) -> Result<LogicalRect, TestError> {
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
