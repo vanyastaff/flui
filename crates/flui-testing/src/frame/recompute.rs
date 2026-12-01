@@ -47,9 +47,9 @@ where
     /// # Errors
     ///
     /// [`TestError::Stale`] with the seams the two captures part at,
-    /// [`TestError::NotRecomputed`] when the window presents no frame for the reassemble (it is
-    /// hidden), and the errors of [`try_settle`](Self::try_settle), which answer a closed
-    /// window.
+    /// [`TestError::NotRecomputed`] when the window would present no frame for the reassemble
+    /// (it is hidden) or its UI runtime refused the request (its command inbox is full), and the
+    /// errors of [`try_settle`](Self::try_settle), which answer a closed window.
     #[track_caller]
     pub fn try_recompute(&mut self) -> Result<Recomputation, TestError> {
         let caller = Location::caller();
@@ -70,14 +70,15 @@ where
         }
         drop(self.try_settle()?);
         let recomputed = self.frame().capture();
-        let Some(frames) = NonZeroU64::new(
+        // The frame the reassemble computes is presented in the turn that applies it: a mode the
+        // rebuilt tree asks of its window reaches the UI runtime at the next turn, after it.
+        let frames = NonZeroU64::new(
             recomputed
                 .taken_on()
                 .frame
                 .saturating_sub(settled.taken_on().frame),
-        ) else {
-            return Err(self.not_recomputed(&step));
-        };
+        )
+        .expect("BUG: a shown window presents the frame its reassemble schedules");
         // A scenario's window keeps the size and scale it was built to (ADR-0400 §1): the
         // headless window refuses a resize and keeps a frame or a mode it takes as chrome.
         let parted = settled

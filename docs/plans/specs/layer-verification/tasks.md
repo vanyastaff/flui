@@ -134,7 +134,8 @@ more of its row» в `a_planted_change_moves_its_seam_and_its_readers`.
   `flui_view::testing::stale::UnheardRead`), `work_queued_before_a_recomputation_is_settled_first`,
   `recompute_of_a_hidden_window_is_refused`,
   `recompute_of_a_closed_window_answers_the_settle`,
-  `a_resize_asked_by_the_reassemble_leaves_the_window_compared` и случай `scenario_ui`
+  `a_resize_asked_by_the_reassemble_leaves_the_window_compared`,
+  `a_window_the_reassemble_minimizes_presents_the_frame_it_computed` и случай `scenario_ui`
   `recompute_on_a_connection`. Осталось: строки `Layout` (размер без метки,
   intrinsic, переживший вход), `Paint` (кит `flui-rendering`), `Semantics` (с её швом, LV1),
   `Scene` (с LV5); оба слепка разошедшегося `recompute` (`<шаг>/` и `<шаг>.recomputed/`, с

@@ -121,14 +121,13 @@ pub enum TestError {
     Stale {
         /// The seams the two captures part at, each with its first line that differs: `ours` is
         /// the settled frame's, `theirs` the recomputed one's.
-        divergences: Box<crate::frame::Divergences>,
+        divergences: Box<crate::seam::Divergences>,
         /// The step.
         diagnosis: Box<Diagnosis>,
     },
-    /// The window presented no frame for the reassemble a recomputation asked for. When it was
-    /// hidden before the request, nothing was sent. When the application hid it while the
-    /// reassemble settled, the reassemble stays applied, and the frame the window presents once
-    /// shown is computed whole. Nothing was compared.
+    /// A recomputation sent no reassemble: the window was hidden, so it would present no frame,
+    /// or its UI runtime refused the request (its command inbox is full). Nothing was
+    /// compared, and the tree is as it was.
     #[non_exhaustive]
     NotRecomputed {
         /// The step.

@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use flui_foundation::geometry::Size;
 use flui_painting::styling::Color;
-use flui_platform::{SystemPreferences, WindowExtent};
+use flui_platform::{SystemPreferences, WindowExtent, WindowMode};
 use flui_testing::frame::Seam;
 use flui_testing::scenario::{TestError, TestWindow, Tester};
 use flui_view::WindowHandle;
@@ -199,11 +199,12 @@ fn recompute_of_a_hidden_window_is_refused() {
 }
 
 /// What an application asks of the window it is recomputed in, at each build once its knob
-/// turns.
+/// turns, counting the asks.
 #[derive(Clone, StatefulView)]
 struct AsksItsWindow {
     turned: Rc<Cell<bool>>,
     ask: fn(&WindowHandle),
+    asked: Rc<Cell<u32>>,
 }
 
 impl std::fmt::Debug for AsksItsWindow {
@@ -235,6 +236,7 @@ impl ViewState<AsksItsWindow> for AsksItsWindowState {
             && let Some(window) = &self.window
         {
             (view.ask)(window);
+            view.asked.set(view.asked.get() + 1);
         }
         SizedBox::new(10.0, 10.0)
     }
@@ -243,13 +245,15 @@ impl ViewState<AsksItsWindow> for AsksItsWindowState {
 /// A window the application closed presents nothing more: the verb answers the settle's
 /// refusal, without unwinding.
 ///
-/// Fails if the verb reaches the UI runtime the closed window's host retired.
+/// Fails if the verb unwinds on a closed window, or answers it with anything but the settle's
+/// refusal.
 #[test]
 fn recompute_of_a_closed_window_answers_the_settle() {
     let mut t = Tester::mount_in(
         AsksItsWindow {
             turned: Rc::new(Cell::new(true)),
             ask: |window| window.request_close().expect("the window is open"),
+            asked: Rc::default(),
         },
         TestWindow::default(),
     );
@@ -268,10 +272,11 @@ fn recompute_of_a_closed_window_answers_the_settle() {
 /// reassemble rebuilds it included, so the two captures are compared.
 ///
 /// Fails if the headless window carries out a resize, which would leave the verb two captures
-/// of windows of two sizes to compare.
+/// of windows of two sizes to compare, or if the reassemble does not rebuild the tree that asks.
 #[test]
 fn a_resize_asked_by_the_reassemble_leaves_the_window_compared() {
     let turned = Rc::new(Cell::new(false));
+    let asked = Rc::new(Cell::new(0));
     let mut t = Tester::mount_in(
         AsksItsWindow {
             turned: Rc::clone(&turned),
@@ -283,10 +288,45 @@ fn a_resize_asked_by_the_reassemble_leaves_the_window_compared() {
                     "the window keeps its size"
                 );
             },
+            asked: Rc::clone(&asked),
         },
         TestWindow::default(),
     );
     drop(t.settle());
     turned.set(true);
     assert_eq!(t.recompute().held, HELD);
+    assert_eq!(asked.get(), 1, "the reassemble rebuilt the tree that asks");
+}
+
+/// A tree that minimizes its window as the reassemble rebuilds it still presents the frame the
+/// reassemble computed: the window takes the mode at once and the UI runtime hears of it at the
+/// next turn, after that frame. So a recomputation that sent its reassemble always has a frame
+/// to compare.
+///
+/// Fails if a window the rebuilt tree hides presents no frame for the reassemble, which leaves
+/// the verb nothing computed whole to compare.
+#[test]
+fn a_window_the_reassemble_minimizes_presents_the_frame_it_computed() {
+    let turned = Rc::new(Cell::new(false));
+    let asked = Rc::new(Cell::new(0));
+    let mut t = Tester::mount_in(
+        AsksItsWindow {
+            turned: Rc::clone(&turned),
+            ask: |window| {
+                window
+                    .set_mode(WindowMode::Minimized)
+                    .expect("the window minimizes");
+            },
+            asked: Rc::clone(&asked),
+        },
+        TestWindow::default(),
+    );
+    drop(t.settle());
+    turned.set(true);
+    let recomputed = t.recompute();
+    assert_eq!(
+        (recomputed.held, recomputed.frames.get()),
+        (HELD.to_vec(), 1)
+    );
+    assert_eq!(asked.get(), 1, "the reassemble rebuilt the tree that asks");
 }
