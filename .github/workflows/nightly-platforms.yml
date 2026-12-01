@@ -27,9 +27,11 @@ name: Nightly platforms
 #
 # The reload scenario, `an_edited_counter_keeps_its_count_across_two_images` in the same file,
 # runs on the Linux and macOS legs (Windows skips it): it presses Increment, saves two edits
-# of the counter's label and reads the new label with the count kept after each reload, then
-# adds a field to the counter's state and reads the new label with the count at 0 after the
-# restart.
+# of the counter's label and reads the new label with the count kept after each reload, saves
+# the size its own render object lays out at and reads the node at the new size with the count
+# kept, doubles the state of a view a macro declares in a body and reads the restart its refused
+# adopt raises, then adds a field to the counter's state and reads the new label with the count
+# at 0 after the restart.
 #
 # The acceptance scenario, `an_agent_drives_the_acceptance_app_on_the_desktop` in the same
 # file, runs on the desktop legs: it builds tests/fixtures/acceptance_app/ as a project of
