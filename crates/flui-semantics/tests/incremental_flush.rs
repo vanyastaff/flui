@@ -886,6 +886,74 @@ fn unused_reveal_snapshot_contains_single_and_competing_capture_retirement() {
     );
 }
 
+/// A node given no reveal rect is revealed by its rect, and a reveal rect set
+/// after the rect replaces it, for the target and the scrollable alike.
+#[test]
+fn a_reveal_measures_a_node_by_its_rect_until_a_reveal_rect_is_set() {
+    use flui_foundation::geometry::Rect;
+    use flui_semantics::{ActionCall, Reveal, SemanticsAction, SemanticsActionRequest};
+
+    for revealed_as_set in [false, true] {
+        let received = Rc::new(std::cell::RefCell::new(Vec::<Reveal>::new()));
+        let sink = Rc::clone(&received);
+        let mut scroller = node(0, "List");
+        scroller.set_rect(Rect::new(0.0, 0.0, 200.0, 100.0));
+        scroller.config_mut().add_action(
+            SemanticsAction::ScrollIntoView,
+            Rc::new(move |call| {
+                if let ActionCall::ScrollIntoView(Some(reveal)) = call {
+                    sink.borrow_mut().push(reveal);
+                }
+            }),
+        );
+        let mut row = node(1, "Row");
+        row.set_rect(Rect::new(0.0, 80.0, 200.0, 100.0));
+        if revealed_as_set {
+            scroller.set_reveal_rect(Rect::new(0.0, 0.0, 200.0, 400.0));
+            row.set_reveal_rect(Rect::new(0.0, 300.0, 200.0, 340.0));
+        }
+        row.config_mut().set_has_reveal_ancestor(true);
+        let identity = row.accessibility_id().expect("render-backed row");
+        let mut owner = SemanticsOwner::new(Rc::new(|_: &TreeUpdate| {}));
+        let scroller = owner.insert(scroller);
+        let row = owner.insert(row);
+        owner.add_child(scroller, row);
+        owner.set_root(Some(scroller));
+        owner
+            .resolve_action(SemanticsActionRequest::new(
+                identity,
+                ActionCall::ScrollIntoView(None),
+            ))
+            .expect("a rooted row with a scrollable above it is revealed")
+            .invoke();
+
+        let received = received.borrow();
+        let [reveal] = received.as_slice() else {
+            panic!("one reveal reaches the scrollable: {received:?}");
+        };
+        let (target, viewport) = if revealed_as_set {
+            (
+                Rect::new(0.0, 300.0, 200.0, 340.0),
+                Rect::new(0.0, 0.0, 200.0, 400.0),
+            )
+        } else {
+            (
+                Rect::new(0.0, 80.0, 200.0, 100.0),
+                Rect::new(0.0, 0.0, 200.0, 100.0),
+            )
+        };
+        assert_eq!(
+            (reveal.target_rect, reveal.viewport_rect),
+            (target, viewport),
+            "reveal rects set: {revealed_as_set}"
+        );
+    }
+    assert!(
+        SemanticsNode::new().is_dirty(),
+        "a new node is not yet published"
+    );
+}
+
 #[test]
 fn descendant_reveal_snapshots_preserve_identity_failure_and_recovery() {
     if let Ok(mode) = std::env::var("FLUI_REVEAL_RETIREMENT_WORKER") {

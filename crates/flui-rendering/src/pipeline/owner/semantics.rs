@@ -39,7 +39,7 @@ use flui_foundation::{RenderId, TextDirection};
 use flui_semantics::{
     SemanticsConfiguration, SemanticsNode, SemanticsOwner, SemanticsRegions, SemanticsTree,
 };
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
     error::SemanticsError,
@@ -249,6 +249,7 @@ impl PipelineOwner {
                         regions.authored.clear();
                         regions.duplicate = None;
                         regions.invalid_sort_key = None;
+                        regions.hit_rects.clear();
                         assemble_semantics_root(&self.render_tree, self.root_id, &mut regions).map(
                             |root| {
                                 SemanticsPlan::Rebuild(
@@ -291,6 +292,7 @@ impl PipelineOwner {
                                 owner,
                                 built.map(|node| *node),
                                 &self.semantics_regions,
+                                &mut regions.hit_rects,
                                 &mut uncontained,
                             );
                         }
@@ -302,6 +304,7 @@ impl PipelineOwner {
                                     anchor,
                                     built,
                                     &self.semantics_regions,
+                                    &mut regions.hit_rects,
                                     &mut uncontained,
                                 );
                             }
@@ -390,9 +393,6 @@ struct BuiltSemanticsNode<'f> {
     config: SemanticsConfiguration,
     rect: Rect<f64>,
     reveal_rect: Rect<f64>,
-    /// Where a pointer reaches the node, when that is less than `rect`: see
-    /// [`PendingSemanticsNode::hit_rects`].
-    hit_rects: Option<FrameVec<'f, Rect<f64>>>,
     /// A child past `rect` is off screen: see [`PendingSemanticsNode::form`].
     clips_children: bool,
     /// Everything below the node, merged content included, lies inside the
@@ -429,11 +429,6 @@ struct PendingSemanticsNode<'f> {
     config: SemanticsConfiguration,
     rect: Rect<f64>,
     reveal_rect: Rect<f64>,
-    /// Where a pointer reaches a region's node, in the coordinates of `rect`
-    /// (the glyph boxes of a link that wraps, empty where the clips leave none
-    /// of them); `None` when the whole of `rect` is reached, as for every
-    /// render object's node.
-    hit_rects: Option<FrameVec<'f, Rect<f64>>>,
     /// Each child of the node, and so everything below it, lies under a paint
     /// clip inside its rect.
     clip_inside: bool,
@@ -493,7 +488,6 @@ impl<'f> PendingSemanticsNode<'f> {
             config: self.config,
             rect: self.rect,
             reveal_rect: self.reveal_rect,
-            hit_rects: self.hit_rects,
             clips_children,
             contained,
             children: self.children,
@@ -944,7 +938,6 @@ fn build_semantics_fragments_impl<'f>(
         config,
         rect,
         reveal_rect,
-        hit_rects: None,
         clip_inside,
         children,
         absorbed_inside,
@@ -1074,15 +1067,18 @@ fn append_region_fragments<'f>(
         }
         // What the clips leave of each hit rect: a region none of whose hit
         // rects is left is reached nowhere, not everywhere.
-        let hit_rects = (!region.hit_rects.is_empty()).then(|| {
-            let mut kept = Vec::with_capacity_in(region.hit_rects.len(), regions.built);
-            kept.extend(region.hit_rects.iter().filter_map(|&hit_rect| {
-                transformed_rect(to_root, hit_rect)?
-                    .intersect(&clipped.rect)
-                    .filter(|part| !part.is_empty())
-            }));
-            kept
-        });
+        if !region.hit_rects.is_empty() {
+            let kept = region
+                .hit_rects
+                .iter()
+                .filter_map(|&hit_rect| {
+                    transformed_rect(to_root, hit_rect)?
+                        .intersect(&clipped.rect)
+                        .filter(|part| !part.is_empty())
+                })
+                .collect::<Vec<Rect<f64>>>();
+            regions.hit_rects.insert(source, kept);
+        }
         let mut config = region.config;
         if config.blocks_previous_siblings() {
             fragments.clear();
@@ -1097,7 +1093,6 @@ fn append_region_fragments<'f>(
             config,
             rect: clipped.rect,
             reveal_rect,
-            hit_rects,
             clip_inside: clips.paint.is_some_and(|clip| inside(&clip, &clipped.rect)),
             children: Vec::new_in(regions.built),
             absorbed_inside: true,
@@ -1408,6 +1403,7 @@ fn rebuild_semantics_owner(
     owner: &mut SemanticsOwner,
     root: Option<BuiltSemanticsNode<'_>>,
     regions: &RegionIdentities,
+    hit_rects: &mut FxHashMap<RegionSource, Vec<Rect<f64>>>,
     uncontained: &mut FxHashSet<flui_foundation::SemanticsId>,
 ) {
     owner.clear();
@@ -1417,14 +1413,16 @@ fn rebuild_semantics_owner(
         return;
     };
 
-    let root_id = insert_built_semantics_node(owner, root, regions, uncontained);
+    let root_id = insert_built_semantics_node(owner, root, regions, hit_rects, uncontained);
     owner.set_root(Some(root_id));
 }
 
-/// Splits an assembled node into its arena representation and its children.
+/// Splits an assembled node into its arena representation and its children;
+/// a region's node takes its hit rects from `hit_rects`.
 fn semantics_node_parts<'f>(
     built: BuiltSemanticsNode<'f>,
     regions: &RegionIdentities,
+    hit_rects: &mut FxHashMap<RegionSource, Vec<Rect<f64>>>,
 ) -> (SemanticsNode, FrameVec<'f, BuiltSemanticsNode<'f>>) {
     let mut node = match built.source {
         SemanticsSource::Render(id) => SemanticsNode::new().with_source_render_id(id),
@@ -1434,7 +1432,7 @@ fn semantics_node_parts<'f>(
                 .get(&source)
                 .expect("BUG: region identities are reserved before tree mutation"),
             source.host,
-            built.hit_rects.as_deref().map(<[Rect<f64>]>::to_vec),
+            hit_rects.remove(&source),
         ),
     }
     .with_config(built.config);
@@ -1448,16 +1446,17 @@ fn insert_built_semantics_node(
     owner: &mut SemanticsOwner,
     built: BuiltSemanticsNode<'_>,
     regions: &RegionIdentities,
+    hit_rects: &mut FxHashMap<RegionSource, Vec<Rect<f64>>>,
     uncontained: &mut FxHashSet<flui_foundation::SemanticsId>,
 ) -> flui_foundation::SemanticsId {
     let contained = built.contained;
-    let (node, children) = semantics_node_parts(built, regions);
+    let (node, children) = semantics_node_parts(built, regions, hit_rects);
     let id = owner.insert(node);
     if !contained {
         uncontained.insert(id);
     }
     for child in children {
-        let child_id = insert_built_semantics_node(owner, child, regions, uncontained);
+        let child_id = insert_built_semantics_node(owner, child, regions, hit_rects, uncontained);
         owner.add_child(id, child_id);
     }
     id

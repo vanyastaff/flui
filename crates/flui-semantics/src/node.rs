@@ -217,10 +217,12 @@ impl SemanticsNode {
     /// published identity; `None` for a render boundary or an unbound node.
     #[inline]
     pub(crate) fn hosted_region(&self) -> Option<(RenderId, AccessibilityNodeId)> {
-        match self.origin.as_ref()? {
-            NodeOrigin::Render(_) => None,
-            NodeOrigin::Region { id, host } => Some((*host, id.accessibility_id())),
-            NodeOrigin::PartlyReached(region) => Some((region.host, region.id.accessibility_id())),
+        match &self.origin {
+            Some(NodeOrigin::Region { id, host }) => Some((*host, id.accessibility_id())),
+            Some(NodeOrigin::PartlyReached(region)) => {
+                Some((region.host, region.id.accessibility_id()))
+            }
+            Some(NodeOrigin::Render(_)) | None => None,
         }
     }
 
