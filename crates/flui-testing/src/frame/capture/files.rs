@@ -156,6 +156,17 @@ impl FrameCapture {
             move |source| CaptureReadError::Io { path, source }
         };
         let header_path = directory.join(HEADER);
+        // A header that is not a file (a link, a pipe nothing writes to) is no capture's, and
+        // opening a pipe would wait for a writer.
+        if !fs::symlink_metadata(&header_path)
+            .map_err(io(&header_path))?
+            .is_file()
+        {
+            return Err(CaptureReadError::Unlisted {
+                directory: directory.to_path_buf(),
+                entry: header_path,
+            });
+        }
         let text = fs::read_to_string(&header_path).map_err(io(&header_path))?;
         let (header, seams) =
             parse_header(&text).map_err(|(line, reason)| CaptureReadError::Header {
@@ -227,14 +238,24 @@ fn header_text(header: &CaptureHeader, seams: &[Seam]) -> String {
 
 /// Write `contents` to `file` whole: to `.<name>.partial` beside it, then renamed to `file`,
 /// so that `file` holds the earlier contents or these, never a part. The partial file is
-/// removed when either step fails.
+/// created new: a second writer to the same directory fails on it instead of cutting the
+/// first one's short. It is removed when the write or the rename fails.
 fn write_whole(file: &Path, contents: &str) -> io::Result<()> {
+    use std::io::Write as _;
+
     let name = file
         .file_name()
         .and_then(|name| name.to_str())
         .expect("BUG: a capture's files are named by this module, in UTF-8");
     let partial = file.with_file_name(format!(".{name}.partial"));
-    let written = fs::write(&partial, contents).and_then(|()| fs::rename(&partial, file));
+    let mut created = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&partial)?;
+    let written = created.write_all(contents.as_bytes()).and_then(|()| {
+        drop(created);
+        fs::rename(&partial, file)
+    });
     if written.is_err() {
         // The error returned is the write's; a partial file left behind is refused as foreign
         // by the next `write`.
