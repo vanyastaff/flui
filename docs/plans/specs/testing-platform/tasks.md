@@ -876,7 +876,8 @@
   «40 %» вместо «40%» — пять тестов прогресса; `InkWell` без `focusable` — дерево доступности и
   фокус по Tab в `ink_well`. Выжила одна: `HitTestBehavior::Translucent` вместо `Opaque` у узла
   `InkWell` — `a_disabled_ink_well_is_disabled_in_every_part` её не видит (утверждение
-  перенесено с `lay_out` без изменений).
+  перенесено с `lay_out` без изменений); её держит новый
+  `ink_well::a_well_is_hit_over_its_whole_box_and_hides_what_is_behind`.
 - **Состояние TP8:** сделано. На `flui_testing::scenario::Tester` перешли целиком `dialog.rs`,
   `show_dialog.rs`, `navigation_bar.rs`, `app_bar.rs`, `sliver_app_bar.rs`,
   `flexible_space_bar.rs`, `tab_bar_view.rs` и модульные случаи `src/scaffold_messenger.rs`
