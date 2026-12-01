@@ -337,18 +337,21 @@ Each decision and what holds it. A test of one image builds elements and asks th
 adopt them into the image the process already runs. Across two images, the live counter scenario
 of the first row runs on the Linux and macOS legs. It reaches:
 - adoption by type of a `build`;
-- adoption by the parent's view after the pass (the counter's `Column` is generic and writes no
-  adopter entry);
-- a render object of the application's own;
-- the size guard of §3, through a view a macro declares in a body (the case "What they do not
-  cover" names) whose state the edit makes larger;
+- a render object of the application's own, adopted with its element;
+- the size guard of §3, through a view a macro declares in a body (an edit placed among the
+  bodies) whose state the edit makes larger;
 - a restart.
+
+Across two images it does not observe adoption by the parent's view after the pass (the outcome
+names no view behind whether or not an element went that way), parent data reboxed, a render
+object refused by its size, the inherited, animated, proxy and stateful-render families, a key's
+retake, or an image `Kept` or `Without`: those are held within one image, by the rows that say so.
 
 | Decision | Held by |
 |---|---|
 | A `flui create` project reloads with `State` kept, end to end | `flui-cli`: `an_edited_counter_keeps_its_count_across_two_images`, on the Linux and macOS legs of `nightly-platforms.yml` (a counter with a render object of its own, Increment pressed, two edits of its label saved: each reported as a reassemble that names no view behind, and the new label shown with the count kept; an edit of the size its render object lays out at, reported as a reassemble that names no view behind, and the node shown at the new size with the count kept; an edit that doubles the state of a view a macro declares in a body, reported as a reassemble that names it behind, and the application restarted with the count at 0; then a field added to its state, reported as a restart, and the new label shown with the count at 0) |
-| §2 by the parent's view after the pass, and a render object, across two images | `flui-cli`: `an_edited_counter_keeps_its_count_across_two_images` (the generic `Column` is behind after the pass and adopted by its parent's view, since the outcome names no view behind; the swatch's render object lays out at the size of the second image's code) |
-| §1 the entry runs at the start and at a restart only, across two images | `flui-cli`: `an_edited_counter_keeps_its_count_across_two_images` (the two reassembles keep the count, so neither ran the entry; the restart composes the application again) |
+| §2 a render object, across two images | `flui-cli`: `an_edited_counter_keeps_its_count_across_two_images` (the swatch's render object lays out at the size of the second image's code, with no view behind) |
+| §1 the entry runs at the start and at a restart only, across two images | `flui-cli`: `an_edited_counter_keeps_its_count_across_two_images` (the three reassembles that name no view behind keep the count, so none ran the entry; each of the two restarts composes the application again with the count at 0) |
 | §1 the image's exports, within one image | `flui-app`: `a_restart_runs_the_entry_the_image_exports`, `the_image_exports_its_own_adopter_table`, `an_images_entry_outside_a_hand_over_runs_nothing` |
 | §1 the launcher runs the first image's entry through the hand-over | `flui-app`: `a_launch_composes_the_first_images_application_and_installs_its_hook`, `a_launch_whose_entry_hands_nothing_over_is_refused`; `flui-hot-reload`: `a_launchers_entry_maps_the_first_image_before_the_attach` |
 | §1 the image is a `cdylib` of the reloadable crates that takes every other crate from the dylib | `flui-cli`: `the_image_exports_its_entry_and_imports_what_the_dylib_holds` |
@@ -371,8 +374,8 @@ of the first row runs on the Linux and macOS legs. It reaches:
 | §5 | `flui-cli`: `a_static_in_a_reloadable_crate_is_warned_once`, `the_image_exports_its_entry_and_imports_what_the_dylib_holds` (the image imports a held crate's static and defines no copy of it) |
 | Nothing of it outside the tool's build | the compiler: without `cfg(flui_dev_reload)` or `testing` `flui-view` has no `reload` module and `View` no `adopt_element`, and the workspace's lints name the `cfg` |
 
-Runs owed on devices are rows of `crates/flui-native/platform-parity.toml`: the Windows and macOS
-loaders, export names that contain `::` on Windows, the iOS Simulator.
+Runs owed on devices are rows of `crates/flui-native/platform-parity.toml`: the Windows loader,
+export names that contain `::` on Windows, the iOS Simulator.
 
 ## Pros and cons of the options
 

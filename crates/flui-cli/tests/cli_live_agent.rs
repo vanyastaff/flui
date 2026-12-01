@@ -584,10 +584,9 @@ fn swatch_width(tree: &Value) -> Option<f64> {
 
 /// A `flui create` counter keeps its count across two edits on Linux and macOS: each saved edit
 /// of its library is built as an image the running app loads, and the element tree adopts it
-/// with its `State`, so the label changes and the count the button raised stays (ADR-0394). The
-/// counter's generic `Column` writes no adopter entry, so the outcome naming no view behind shows
-/// it adopted by its parent's view after the pass. A third image changes the size the
-/// application's own render object lays out at (`SWATCH`): its render object runs the new code.
+/// with its `State`, so the label changes and the count the button raised stays (ADR-0394). A
+/// third image changes the size the application's own render object lays out at (`SWATCH`): its
+/// render object runs the new code.
 /// A fourth doubles the state of a view a macro declares in a body: placement reads it as a body
 /// edit, and the element's size refuses its adopt, which the app raises to a restart. A fifth
 /// edit adds a field to the state, which loads its image at a restart: the entry runs
@@ -669,6 +668,10 @@ fn an_edited_counter_keeps_its_count_across_two_images() {
     // The swatch's layout states a size twice as wide: the render object adopted with its element
     // lays out with the new image's code, so its node is twice as wide, and the count stays.
     let narrow = mcp.read_until(&received, "the swatch's width", swatch_width);
+    assert!(
+        narrow >= 1.0,
+        "the swatch is laid out with a width, read {narrow}"
+    );
     let source = std::fs::read_to_string(&swatch).expect("read the swatch module");
     assert_eq!(
         source.matches("24.0").count(),
