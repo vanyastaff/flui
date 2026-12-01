@@ -380,6 +380,42 @@ fn measure_unobserved_matches_pump_report() {
     t.finish();
 }
 
+/// `SharedSignal::set_if_changed` writes only a value that differs, before a view binds the
+/// signal (the seed) and after (the signal, whose readers rebuild): it returns whether it wrote.
+///
+/// Fails if the comparison is inverted, if a differing value is not kept, or if an equal write
+/// to the bound signal schedules its reader.
+#[test]
+fn set_if_changed_writes_only_a_different_value() {
+    let number = SharedSignal::new(0);
+    assert!(number.set_if_changed(1), "the seed takes a different value");
+    assert_eq!(number.value(), 1);
+    assert!(!number.set_if_changed(1), "an equal seed is not written");
+
+    let mut t = Tester::mount_unobserved(
+        Shown {
+            number: number.clone(),
+        },
+        TestWindow::default(),
+    );
+    t.pump();
+    assert!(!number.set_if_changed(1), "an equal value is not written");
+    t.pump();
+    assert_eq!(
+        t.frame().report().build.builds_run,
+        0,
+        "and schedules nobody"
+    );
+    assert!(number.set_if_changed(2), "a different value is written");
+    assert_eq!(number.value(), 2);
+    t.pump();
+    assert!(
+        t.frame().report().build.builds_run > 0,
+        "and its reader rebuilds"
+    );
+    t.finish();
+}
+
 /// A panel of painted rows that a `SlideTransition` moves, over its own layer, and the
 /// controller the test sets: a tick moves the layer and rebuilds nothing.
 fn sliding_panel() -> (BoxedView, AnimationController) {
