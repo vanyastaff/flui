@@ -171,6 +171,10 @@ mod theme_fields;
 fn action_component_contracts() {
     common::run_cases(&[
         (
+            "elevated_button::a button rebuilt under another theme takes its defaults",
+            elevated_button::a_button_rebuilt_under_another_theme_takes_its_defaults,
+        ),
+        (
             "elevated_button::elevated button with text child announces one labelled button node",
             elevated_button::elevated_button_with_text_child_announces_one_labelled_button_node,
         ),

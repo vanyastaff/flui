@@ -60,6 +60,35 @@ pub fn widget_level_style_wins_over_the_elevated_button_theme() {
     t.finish();
 }
 
+/// A button rebuilt under another theme takes that theme's defaults: the
+/// default style the button keeps between builds follows the theme it was
+/// computed from, read as the colour of the Material surface it composes.
+pub fn a_button_rebuilt_under_another_theme_takes_its_defaults() {
+    let themed = |surface: Color| {
+        let mut theme = ThemeData::light();
+        theme.color_scheme.surface_container_low = surface;
+        theme
+    };
+    let button = || ElevatedButton::new(Text::new("Save")).on_pressed(|_ctx| {});
+    let surface = |t: &mut Tester<_>| {
+        t.frame()
+            .read::<RenderPhysicalShape, Color>(&find::root(), RenderPhysicalShape::color)
+            .expect("ElevatedButton must compose one Material surface")
+    };
+    let (first, second) = (Color::rgba(1, 2, 3, 255), Color::rgba(4, 5, 6, 255));
+
+    let mut t = Tester::mount_in(Theme::new(themed(first), button()), button_window());
+    assert_eq!(surface(&mut t), first, "the first theme's default surface");
+    t.replace_root(Theme::new(themed(second), button()));
+    t.pump();
+    assert_eq!(
+        surface(&mut t),
+        second,
+        "the button rebuilt under another theme takes that theme's default surface"
+    );
+    t.finish();
+}
+
 // ===========================================================================
 // Accessibility semantics: the button node on the well
 // ===========================================================================

@@ -16,7 +16,9 @@ use flui_sdk::{
 
 use crate::ThemeData;
 use crate::button_style::ButtonStyle;
-use crate::button_style_button::{ButtonStyleButtonCore, PressCallback, resolve_property};
+use crate::button_style_button::{
+    ButtonStyleButtonCore, DefaultStyle, PressCallback, resolve_property,
+};
 use crate::elevated_button::pressed_hovered_overlay;
 use crate::shape::MaterialShape;
 use crate::theme::Theme;
@@ -310,9 +312,12 @@ impl StatelessView for IconButton {
         };
         let themed_icon = IconTheme::new(icon_theme, icon);
 
-        let mut core = ButtonStyleButtonCore::new(default, themed_icon.boxed())
-            .style(self.style.clone())
-            .selected(self.selected);
+        let mut core = ButtonStyleButtonCore::new(
+            DefaultStyle::new(Rc::clone(&theme), default_style),
+            themed_icon.boxed(),
+        )
+        .style(self.style.clone())
+        .selected(self.selected);
         if let Some(theme_style) = theme_style {
             core = core.theme_style(Rc::new(theme_style));
         }
