@@ -185,18 +185,27 @@ fn indicator_ticks_preserve_surrounding_paint_content() {
         vsync,
     );
     laid.pump_for(Duration::ZERO);
-    // The red box is the first picture the root boundary paints; a tick that
-    // keeps the boundary's content keeps that recording itself.
-    let surrounding_content = |laid: &LaidOut| {
-        laid.layer_tree()
-            .expect("painted scene")
+    // The red box is the first run the scene records, in paint order; a tick
+    // that keeps the boundary's content keeps that run, which a recording
+    // again would give a new content version.
+    fn first_run(
+        version: &flui_layer::SceneVersion,
+        node: flui_layer::SceneNodeId,
+    ) -> Option<flui_layer::ContentVersion> {
+        version
+            .node(node)?
+            .content()
+            .entries()
             .iter()
-            .find_map(|(_, node)| match node.layer() {
-                flui_layer::Layer::Picture(picture) => {
-                    Some(std::ptr::from_ref(picture.picture()).addr())
-                }
+            .find_map(|entry| match entry {
+                flui_layer::Entry::Chunk { chunk, .. } => Some(chunk.version()),
+                flui_layer::Entry::Slot { node, .. } => first_run(version, *node),
                 _ => None,
             })
+    }
+    let surrounding_content = |laid: &LaidOut| {
+        let version = laid.sink().version().expect("painted scene");
+        first_run(version, version.root())
             .expect("the presentation's root paints the surrounding box")
     };
     let original = surrounding_content(&laid);
