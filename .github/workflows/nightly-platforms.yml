@@ -99,7 +99,9 @@ jobs:
   desktop:
     name: ${{ matrix.os }} (flui-native, GPU readback on ${{ matrix.gpu }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
+    # The suites take about 70 minutes on Windows, and each scenario builds a project of its own
+    # from cold, about 16 minutes there.
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:

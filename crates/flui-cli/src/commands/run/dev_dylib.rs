@@ -69,6 +69,9 @@ const RELOAD_HOOK_FEATURE: &str = "host-hook";
 /// `#[flui::main]` then links the dylib (ADR-0394 §1).
 const IMAGE_CFG: &str = "flui_dev_image";
 
+/// The file under the tool's directory that lists an image build's search paths for rustc.
+const IMAGE_ARGUMENTS: &str = "image-search-paths.args";
+
 /// The facade, whose version and source the reload package shares.
 const FACADE_PACKAGE: &str = "flui";
 
@@ -670,10 +673,36 @@ impl Builds<'_> {
             "-C".into(),
             "prefer-dynamic".into(),
         ];
+        // One search path per unit directory: hundreds of them pass Windows' 32,767 characters of
+        // command line, so rustc reads them from a file, one argument per line, which it takes
+        // as UTF-8. A directory whose name is not stays on the command line.
+        let mut listed = String::new();
         for dir in &dev.unit_dirs {
-            let mut search = OsString::from("dependency=");
-            search.push(dir);
-            rustc.extend(["-L".into(), search]);
+            match dir.to_str() {
+                Some(dir) if !dir.contains('\n') => {
+                    listed.push_str("-L\ndependency=");
+                    listed.push_str(dir);
+                    listed.push('\n');
+                }
+                _ => {
+                    let mut search = OsString::from("dependency=");
+                    search.push(dir);
+                    rustc.extend(["-L".into(), search]);
+                }
+            }
+        }
+        if !listed.is_empty() {
+            let arguments = self
+                .target_directory
+                .join(TOOL_DIRECTORY)
+                .join(IMAGE_ARGUMENTS);
+            std::fs::write(&arguments, listed).map_err(|error| DevDylibError::Write {
+                dir: self.target_directory.join(TOOL_DIRECTORY),
+                error,
+            })?;
+            let mut file = OsString::from("@");
+            file.push(&arguments);
+            rustc.push(file);
         }
         let built =
             launch::messages_passing(image, &rustc).map_err(|errors| DevDylibError::Build {
