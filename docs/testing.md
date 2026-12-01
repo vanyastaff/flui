@@ -781,18 +781,18 @@ of `fuzz.yml`'s matrix.
 
 ## Benchmarks
 
-`criterion` is used for regression detection. Per-crate benchmark commands:
+A `criterion` bench answers a question about wall time on a quiet machine, and its file's header
+names that question (ADR-0396 §6). It is not a regression gate: a cost a change must not raise is a
+counted `perf_*` scenario, held by its file (see "Phase counters and the perf baseline" below),
+and a bench whose question such a scenario answers becomes that scenario. A bench whose question
+was a decision now made, such as one design against another, leaves the tree with the decision,
+and its numbers stay in the pull request that made it, unless an accepted ADR keeps it to see that
+the decision still holds (`signals_rebuilds`, `virtualizer`).
 
-```bash
-cargo bench -p flui-foundation
-cargo bench -p flui-rendering
-cargo bench -p flui-engine
-```
-
-Benchmark results are written under `target/criterion/` as HTML reports.
+Results are written under `target/criterion/` as HTML reports.
 
 `cargo bench -p flui-widgets --bench signals_rebuilds -- --noplot`
-(`crates/flui-widgets/benches/signals_rebuilds.rs`) runs ADR-0074's go/no-go: `setState` against UI runtime-scoped signals on
+(`crates/flui-widgets/benches/signals_rebuilds.rs`) reruns the comparison behind ADR-0074's go/no-go: `setState` against UI runtime-scoped signals on
 the same widget tree, printing a table of elements rebuilt per `RebuildReason` and
 layout roots per frame before the criterion timings. The counts come from two telemetry
 accessors any test can use: `BuildOwner::last_frame_build_report()` (what the last
@@ -800,28 +800,13 @@ accessors any test can use: `BuildOwner::last_frame_build_report()` (what the la
 `PipelineOwner::layout_roots_total()` (monotonic; a frame's figure is the difference
 across it, because `run_layout` runs several times per frame).
 
-Compiling benches (the `test` job's `cargo build --all-targets` step links
-them) proves they build; it does not detect a regression — numbers have to
-be collected and compared. The workflow for that:
-
-- **Local A/B (the authoritative comparison).** Run on a quiet machine:
-  `cargo bench -p <crate> --bench <target> [--features <its required features>] -- --save-baseline before`
-  on the baseline commit, apply the change, then the same with `--save-baseline after` and
-  `critcmp before after` (needs
-  `critcmp`, e.g. `cargo binstall critcmp`). Criterion also prints its own change
-  estimate against the last run of the same bench when run directly.
-- **Weekly trend (advisory).** The `bench` job in `weekly.yml` executes the
-  full suite and uploads `target/criterion` as a 90-day artifact. Shared
-  runners are noisy, so this is drift-over-weeks data — it never gates a
-  merge and a single outlier means nothing. GPU benches self-exclude via
-  their `required-features` gate.
-
-Performance targets defined by the constitution:
-
-- Widget rebuild: < 1 ms for 1000 widgets.
-- Layout pass: single-pass O(n) where possible.
-- Frame target: 60 fps on desktop (16 ms frame budget).
-- Hot-path allocations: zero allocations in layout and paint after the initial build.
+CI builds every bench and lints it (`clippy` type-checks them on every pull request, and the `test`
+job's `cargo build --all-targets` step links them on `main`), so a bench always compiles; no job
+runs one, since shared runners are too noisy to compare timings on. A comparison is local, one target at a time:
+`cargo bench -p <crate> --bench <target> [--features <its required features>] -- --save-baseline before`
+on the base commit, then the same with `--save-baseline after` on the change, and
+`critcmp before after` (`cargo binstall critcmp`). Criterion also prints its own change estimate
+against the last run of the same bench.
 
 ### Phase counters and the perf baseline
 

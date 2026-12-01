@@ -69,11 +69,11 @@ impl SceneVersion {
                     let version = writer
                         .next_content_version()
                         .expect("BUG: a fresh owner mints fewer than 2^64 - 1 recordings");
-                    content.chunk(Arc::new(Chunk::of_shared(
+                    content.chunk(Arc::new(Chunk::new(
                         render,
                         0,
                         version,
-                        Arc::clone(picture.shared()),
+                        picture.picture().clone(),
                     )));
                     stack.extend(children);
                 }

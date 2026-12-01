@@ -137,10 +137,6 @@ workspace = true
 name = "display_list_record"
 harness = false
 
-[[bench]]
-name = "color_bench"
-harness = false
-
 # What text costs before the first frame and while it is held: collection
 # build, host scan and feed timings, and the heap a collection and a laid-out
 # painter keep (ADR-0092 gate 6). Run with

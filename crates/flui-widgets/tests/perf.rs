@@ -569,6 +569,89 @@ fn perf_a_label_toggling_between_kept_strings_shares_their_layouts() {
     let _baseline = baseline::baselines().hold_measured("label_change_kept", &[], &cost);
 }
 
+/// The buttons [`RebuiltButtons`] rebuilds on each frame of its scenario.
+const REBUILT_BUTTONS: usize = 100;
+
+/// A column of [`REBUILT_BUTTONS`] pressable rows that a signal rebuilds
+/// whole: every button gets a new view and the states controller it had.
+#[derive(Clone, StatefulView)]
+struct RebuiltButtons {
+    generation: SharedSignal<u32>,
+}
+
+struct RebuiltButtonsState {
+    generation: SharedSignal<u32>,
+    /// One controller per button, kept across rebuilds.
+    controllers: Vec<flui_widgets::WidgetStatesController>,
+}
+
+impl StatefulView for RebuiltButtons {
+    type State = RebuiltButtonsState;
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        RebuiltButtonsState {
+            generation: self.generation.clone(),
+            controllers: (0..REBUILT_BUTTONS)
+                .map(|_| flui_widgets::WidgetStatesController::default())
+                .collect(),
+        }
+    }
+}
+
+impl ViewState<RebuiltButtons> for RebuiltButtonsState {
+    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+        self.generation.bind(ctx);
+    }
+    fn build(&self, _view: &RebuiltButtons, ctx: &dyn BuildContext) -> impl IntoView {
+        let _generation = self.generation.get(ctx);
+        let rows: Vec<_> = self
+            .controllers
+            .iter()
+            .enumerate()
+            .map(|(row, controller)| {
+                RawButton::new(Text::new(format!("Row {row}")))
+                    .states_controller(controller.clone())
+                    .on_pressed(|_ctx| {})
+                    .boxed()
+            })
+            .collect();
+        Column::new(rows)
+    }
+}
+
+/// What rebuilding [`REBUILT_BUTTONS`] buttons costs, over
+/// [`SCALING_FRAMES`] frames. A button rebuilt with the controller it already
+/// writes to keeps the hover callbacks the interaction lane holds: building
+/// and registering them again on each rebuild raises the allocations here by
+/// four for each button and frame.
+#[test]
+fn perf_rebuilt_buttons_keep_their_hover_callbacks() {
+    let generation = SharedSignal::new(0_u32);
+    let mut host = HeadlessHost::new(HeadlessWindow::new(WIDTH as u32, HEIGHT as u32));
+    host.attach(&RebuiltButtons {
+        generation: generation.clone(),
+    })
+    .expect("a fresh host takes a root");
+    for _ in 0..3 {
+        let _ = host.pump(FRAME);
+    }
+    let frames = u32::try_from(SCALING_FRAMES).expect("a handful of frames");
+    let ((), cost) = measure(|| {
+        for frame in 1..=frames {
+            generation.set(frame);
+            let _ = host.pump(FRAME);
+        }
+    });
+    let heap = cost.heap();
+    let _baseline = baseline::baselines().hold(
+        "buttons_rebuilt",
+        &[
+            ("allocations", heap.allocations),
+            ("reallocations", heap.reallocations),
+            ("allocated_bytes", heap.allocated_bytes),
+        ],
+    );
+}
+
 /// The rows a filter scenario mounts, all eager, so every one is an element,
 /// a render object and a paragraph before the filter runs.
 const FILTER_ROWS: u32 = 3_000;

@@ -3,7 +3,7 @@
 
 [list_tile_over_text]
 allocations = 125
-bytes = 24160
+bytes = 24168
 elements = 17
 reallocations = 2
 render_nodes = 8
