@@ -1014,6 +1014,47 @@ impl Node {
         }
     }
 
+    /// The run entry holding subtree-local `index`, and the local index its
+    /// first item has. `O(depth)`.
+    fn run_at(&self, index: usize) -> (usize, Run) {
+        let mut before = 0usize;
+        match self {
+            Node::Leaf { runs } => {
+                for run in runs {
+                    if index - before < run.count {
+                        return (before, *run);
+                    }
+                    before += run.count;
+                }
+            }
+            Node::Internal {
+                children,
+                summaries,
+            } => {
+                for (child, summary) in children.iter().zip(summaries) {
+                    if index - before < summary.count {
+                        let (start, run) = child.run_at(index - before);
+                        return (before + start, run);
+                    }
+                    before += summary.count;
+                }
+            }
+        }
+        unreachable!("BUG: run_at's index is below the subtree's count")
+    }
+
+    /// Calls `visit` with every run of this subtree in index order.
+    fn for_each_run(&self, visit: &mut impl FnMut(&Run)) {
+        match self {
+            Node::Leaf { runs } => runs.iter().for_each(visit),
+            Node::Internal { children, .. } => {
+                for child in children {
+                    child.for_each_run(visit);
+                }
+            }
+        }
+    }
+
     /// The measured items of this subtree and their total extent, in one walk
     /// over its runs.
     fn measured_tally(&self) -> (usize, f64) {
@@ -1172,6 +1213,25 @@ fn balanced_chunk_sizes(n: usize) -> Vec<usize> {
     // small-tail case), so it is a legal final chunk.
     sizes.push(remaining);
     sizes
+}
+
+/// What an [`ExtentTree::splice`] removed and inserted: the virtualizer's
+/// measured tally moves by the first two fields, and its anchor correction is
+/// made of the extents, each summed over the edit's own runs.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(super) struct SpliceTally {
+    /// Measured items that left: the removed range and what fell off the far
+    /// end.
+    pub(super) dropped_measured: usize,
+    /// The total extent of those measured items.
+    pub(super) dropped_measured_total: f64,
+    /// The extent of the first `prefix` removed items, run by run.
+    pub(super) removed_prefix_extent: f64,
+    /// How many inserted items the tree holds: all of them, unless the count
+    /// reached `usize::MAX`.
+    pub(super) inserted: usize,
+    /// Their total extent.
+    pub(super) inserted_extent: f64,
 }
 
 /// A tree cut from an [`ExtentTree`] by [`split`], or about to be joined into
@@ -1607,7 +1667,8 @@ impl ExtentTree {
     }
 
     /// Replaces the `removed` items from `at` with `inserted` items that all
-    /// carry `extent`, reporting `(measured items removed, their total extent)`.
+    /// carry `extent`, and reports what left and what arrived
+    /// ([`SpliceTally`]), with the extent of the first `prefix` removed items.
     ///
     /// Every other item keeps its extent and its position relative to its
     /// neighbours. The count cannot name more than `usize::MAX` items, the
@@ -1615,63 +1676,131 @@ impl ExtentTree {
     /// fall off the far end and count as removed: an endless list stays
     /// endless and every item before the end keeps its index.
     ///
-    /// The tree is cut at `at` and at `at + removed` ([`split`]), the inserted
-    /// items are one run, and the parts are joined ([`join`]): `O(log n)` for
-    /// the cuts and joins plus the runs removed, which the tally walks and the
-    /// drop frees. No bound depends on how many items a run covers, so a
-    /// splice of an unbounded list is as cheap as one of a short list.
+    /// The tree is cut at the start of the run before the edit and at the end
+    /// of the run after it ([`split`]); what those two runs keep and the
+    /// inserted run become one coalesced leaf, and the parts are joined
+    /// ([`join`]). `O(log n)` for the cuts and joins plus the runs removed,
+    /// which the tally walks and the drop frees. No bound depends on how many
+    /// items a run covers, so a splice of an unbounded list is as cheap as one
+    /// of a short list.
     ///
     /// # Panics
-    /// Panics if `at + removed > len()`; the virtualizer clamps before it
-    /// calls.
+    /// Panics if `at + removed > len()` or `prefix > removed`; the
+    /// virtualizer clamps both before it calls.
     pub(super) fn splice(
         &mut self,
         at: usize,
         removed: usize,
         inserted: usize,
         extent: ItemExtent,
-    ) -> (usize, f64) {
+        prefix: usize,
+    ) -> SpliceTally {
         let len = self.len();
         assert!(
-            at <= len && removed <= len - at,
-            "splice range out of range"
+            at <= len && removed <= len - at && prefix <= removed,
+            "BUG: the virtualizer clamps a splice's range before the tree sees it"
         );
         if removed == 0 && inserted == 0 {
-            return (0, 0.0);
+            return SpliceTally::default();
         }
+        let edit_end = at + removed;
+        // The cut widens to the whole run before the edit and the whole run
+        // after it, so those two and the inserted run are rebuilt as one
+        // coalesced leaf: a splice leaves no two equal runs side by side,
+        // in one leaf or across two, where it joined.
+        let (cut_start, before) = if at > 0 {
+            let (start, run) = self.root.run_at(at - 1);
+            (start, run.extent)
+        } else {
+            (0, extent)
+        };
+        let (cut_end, after) = if edit_end < len {
+            let (start, run) = self.root.run_at(edit_end);
+            (start + run.count, run.extent)
+        } else {
+            (len, extent)
+        };
+        let lead = at - cut_start;
+        let trail = cut_end - edit_end;
+
         let root = std::mem::replace(&mut self.root, Node::new_leaf());
         let height = root.depth();
-        let (head, rest) = split(root, height, at);
-        let (cut, tail) = split(rest.node, rest.height, removed);
-        let (mut count, mut total) = cut.node.measured_tally();
+        let (head, rest) = split(root, height, cut_start);
+        let (cut, tail) = split(rest.node, rest.height, cut_end - cut_start);
 
+        let mut tally = SpliceTally::default();
+        let removed_end = lead + removed;
+        let prefix_end = lead + prefix;
+        let mut position = 0usize;
+        cut.node.for_each_run(&mut |run| {
+            let run_end = position + run.count;
+            let from = position.max(lead);
+            let to = run_end.min(removed_end);
+            if from < to && run.extent.is_measured() {
+                tally.dropped_measured += to - from;
+                tally.dropped_measured_total += (to - from) as f64 * run.extent.extent();
+            }
+            let to = run_end.min(prefix_end);
+            if from < to {
+                let part = Run {
+                    count: to - from,
+                    extent: run.extent,
+                };
+                tally.removed_prefix_extent =
+                    finite_or_max(tally.removed_prefix_extent + part.total());
+            }
+            position = run_end;
+        });
+
+        // The count cannot pass `usize::MAX`: what the insert pushes past it
+        // falls off the far end, the rest of the run after the edit first.
         let room = usize::MAX - at;
-        let inserted = inserted.min(room);
-        let tail_len = len - at - removed;
-        let tail_kept = tail_len.min(room - inserted);
+        tally.inserted = inserted.min(room);
+        let trail_kept = trail.min(room - tally.inserted);
+        if trail_kept < trail && after.is_measured() {
+            tally.dropped_measured += trail - trail_kept;
+            tally.dropped_measured_total += (trail - trail_kept) as f64 * after.extent();
+        }
+        let tail_len = len - cut_end;
+        let tail_kept = tail_len.min(room - tally.inserted - trail_kept);
         let tail = if tail_kept < tail_len {
             let (kept, beyond) = split(tail.node, tail.height, tail_kept);
             let (beyond_count, beyond_total) = beyond.node.measured_tally();
-            count = count.saturating_add(beyond_count);
-            total += beyond_total;
+            tally.dropped_measured += beyond_count;
+            tally.dropped_measured_total += beyond_total;
             kept
         } else {
             tail
         };
 
-        let fresh = if inserted == 0 {
-            Piece::empty()
-        } else {
-            Piece::leaf(vec![Run {
-                count: inserted,
-                extent,
-            }])
+        let inserted_run = Run {
+            count: tally.inserted,
+            extent,
         };
+        tally.inserted_extent = if tally.inserted == 0 {
+            0.0
+        } else {
+            inserted_run.total()
+        };
+        let mut middle = Vec::with_capacity(3);
+        for run in [
+            Run {
+                count: lead,
+                extent: before,
+            },
+            inserted_run,
+            Run {
+                count: trail_kept,
+                extent: after,
+            },
+        ] {
+            push_coalesced(&mut middle, run);
+        }
         // No piece has an internal root with a single child (`over_children`
         // collapses one, and a join never lowers its taller root's child
         // count), so the joined root needs no shrinking.
-        self.root = join(join(head, fresh), tail).node;
-        (count, total)
+        self.root = join(join(head, Piece::leaf(middle)), tail).node;
+        tally
     }
 
     /// Number of items in the tree.
@@ -1832,6 +1961,30 @@ impl ExtentTree {
     #[cfg(test)]
     pub(super) fn depth(&self) -> usize {
         self.root.depth()
+    }
+
+    /// How many run entries the leaves hold.
+    #[cfg(test)]
+    pub(super) fn run_count(&self) -> usize {
+        let mut count = 0;
+        self.root.for_each_run(&mut |_| count += 1);
+        count
+    }
+
+    /// How many pairs of neighbouring runs carry one extent. Within a leaf
+    /// that is an invariant violation; across two leaves it is legal, but each
+    /// such seam is an entry coalescing would save.
+    #[cfg(test)]
+    pub(super) fn seams(&self) -> usize {
+        let mut seams = 0;
+        let mut previous: Option<ItemExtent> = None;
+        self.root.for_each_run(&mut |run| {
+            if previous == Some(run.extent) {
+                seams += 1;
+            }
+            previous = Some(run.extent);
+        });
+        seams
     }
 
     /// Checks every structural invariant (balance, summary correctness, the

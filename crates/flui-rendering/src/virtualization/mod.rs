@@ -176,6 +176,34 @@ pub struct AnchorCorrection {
     pub delta: f64,
 }
 
+/// Where a [`Virtualizer::splice`] left the anchor, and the correction that
+/// keeps its content still.
+///
+/// A caller that applies several edits before the next layout passes
+/// `anchor` to the next splice, so each edit moves the anchor the one before
+/// it moved, and adds every `correction` to one accumulator.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[must_use]
+pub struct SplicedAnchor {
+    /// The anchor `(index, sub_offset)` after the edit, which
+    /// [`Virtualizer::anchor_item`] now also returns.
+    pub anchor: (usize, f64),
+    /// The change of the anchored content's offset, or `None` when it did not
+    /// move.
+    pub correction: Option<AnchorCorrection>,
+}
+
+/// A [`Virtualizer::splice`] at a position past the end of the list. Nothing
+/// changed: not the items, not the tally, not the anchor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("splice at {at} is past the end of a list of {len} items")]
+pub struct SpliceOutOfRange {
+    /// The position the splice named.
+    pub at: usize,
+    /// The list's length, which `at` passed.
+    pub len: usize,
+}
+
 /// The total scroll extent of all items, distinguishing "fully known" from
 /// "still estimated".
 ///
@@ -349,30 +377,38 @@ impl Virtualizer {
     /// mid-list insert (`removed == 0`), delete (`inserted == 0`) or
     /// replacement. Every other item keeps its extent, measured or not.
     ///
-    /// The anchor moves with its item. An anchor before `at` stays where it
-    /// is; one after the removed range shifts by `inserted - removed` and
-    /// keeps its sub-offset; one inside the removed range lands on the edit,
-    /// `(at, 0.0)`, clamped like [`set_count`](Self::set_count) clamps when
-    /// the edit left no item at `at`.
+    /// `anchor` is the caller's anchor `(index, sub_offset)`, the content it
+    /// keeps still: as for [`set_measured`](Self::set_measured), it becomes
+    /// the virtualizer's anchor when it points at a live item, and an
+    /// out-of-range one is ignored, the stored anchor kept. The anchor then
+    /// moves with its item. One before `at` stays where it is; one after the
+    /// removed range shifts by `inserted - removed` and keeps its sub-offset;
+    /// one inside the removed range lands on the edit, `(at, 0.0)`, or on the
+    /// last item, `(len() - 1, 0.0)`, when the edit left none at `at`. The
+    /// result carries where it landed, so a caller with several edits passes
+    /// it to the next.
     ///
-    /// Returns `Some(AnchorCorrection)` **iff** the anchor item's offset
-    /// changed: `delta` is its offset after the edit (for a removed anchor,
-    /// `offset_of(at)`, where the edit begins) minus its offset before, the
-    /// value [`set_measured`](Self::set_measured) returns for a re-measure
-    /// above the anchor and for the same accumulator. `None` when that offset
-    /// is unchanged (an edit that begins after the anchor item, a removal
-    /// that begins at it, an edit whose removed and inserted extents cancel)
-    /// and when no item's offset can be kept (an empty list, whose anchor
-    /// names no item, and an anchor that falls off the far end, below). An
-    /// insert at the anchor's own index goes before it and moves it.
+    /// The correction is the change of the landed item's offset: the extent
+    /// inserted above it minus the extent removed above it, each summed over
+    /// the edit's own runs, not a difference of two offsets over two trees.
+    /// So it is `None` exactly when the anchored content does not move: an
+    /// edit that begins after the anchor item, a removal that begins at it,
+    /// an edit whose removed and inserted extents are equal. It is also
+    /// `None` for an out-of-range `anchor`, which names no content to keep,
+    /// for an empty list, and for an anchor that falls off the far end
+    /// (below). An insert at the anchor's own index goes before it and
+    /// moves it. The value goes to the accumulator
+    /// [`set_measured`](Self::set_measured)'s corrections go to.
     ///
     /// `removed` is clamped to the items from `at` to the end. The count stays
     /// at most `usize::MAX`, the unbounded sentinel (ADR-0053): the items an
     /// insert pushes past it fall off the far end, so an endless list stays
     /// endless and every item before the end keeps its index; an anchor that
-    /// falls off is clamped to the last item, with no correction. An `at`
-    /// past [`len`](Self::len) is a caller error, refused like an
-    /// out-of-range [`set_measured`](Self::set_measured): nothing changes.
+    /// falls off is clamped to the last item, with no correction.
+    ///
+    /// # Errors
+    /// [`SpliceOutOfRange`] when `at` is past [`len`](Self::len); nothing
+    /// changes, in every build.
     ///
     /// Complexity: `O(log n)` plus the runs removed — the tree is cut at both
     /// ends of the edit and joined again, and the subtrees beside the cuts
@@ -382,57 +418,84 @@ impl Virtualizer {
         at: usize,
         removed: usize,
         inserted: usize,
-    ) -> Option<AnchorCorrection> {
+        anchor: (usize, f64),
+    ) -> Result<SplicedAnchor, SpliceOutOfRange> {
         let len = self.tree.len();
-        debug_assert!(at <= len, "splice position out of range");
         if at > len {
-            return None;
+            return Err(SpliceOutOfRange { at, len });
         }
         let removed = removed.min(len - at);
+        let anchor_in_range = anchor.0 < len;
+        if anchor_in_range {
+            self.anchor = anchor;
+        }
         if removed == 0 && inserted == 0 {
-            return None;
+            return Ok(SplicedAnchor {
+                anchor: self.anchor,
+                correction: None,
+            });
         }
         let (anchor_index, sub_offset) = self.anchor;
-        let anchor_offset_before = (anchor_index < len).then(|| self.tree.offset_of(anchor_index));
-
-        let (dropped, dropped_total) = self.tree.splice(
+        // How many removed items lie above the anchor: all of them for an
+        // anchor after the edit, those before it for one inside.
+        let above = if anchor_index >= at {
+            (anchor_index - at).min(removed)
+        } else {
+            0
+        };
+        let tally = self.tree.splice(
             at,
             removed,
             inserted,
             ItemExtent::Unmeasured {
                 hint: self.default_estimate,
             },
+            above,
         );
-        self.measured -= dropped;
-        self.measured_total -= dropped_total;
+        self.measured -= tally.dropped_measured;
+        self.measured_total -= tally.dropped_measured_total;
         if self.measured == 0 {
             // Never let float drift leave a phantom total behind an empty set.
             self.measured_total = 0.0;
         }
 
-        let before = anchor_offset_before?;
-        let landed = if anchor_index < at {
-            return None;
+        let new_len = self.tree.len();
+        let delta = if len == 0 || anchor_index < at {
+            // An empty list's anchor names no item; one before the edit has
+            // nothing above it that changed.
+            0.0
         } else if anchor_index >= at + removed {
-            let moved = (anchor_index - removed).saturating_add(inserted);
-            if moved >= self.tree.len() {
-                // The anchor item fell off the far end of an endless list:
-                // no item is left whose offset could be kept.
-                // `moved` passed the new count, so the list is not empty.
-                self.anchor = (self.tree.len() - 1, 0.0);
-                return None;
+            let moved = (anchor_index - removed).saturating_add(tally.inserted);
+            if moved < new_len {
+                self.anchor = (moved, sub_offset);
+                tally.inserted_extent - tally.removed_prefix_extent
+            } else {
+                // The anchor item fell off the far end of an endless list: no
+                // item is left whose content could be kept. `moved` passed the
+                // new count, so the list is not empty.
+                self.anchor = (new_len - 1, 0.0);
+                0.0
             }
-            self.anchor = (moved, sub_offset);
-            moved
-        } else {
+        } else if at < new_len {
             self.anchor = (at, 0.0);
-            at
+            -tally.removed_prefix_extent
+        } else if new_len == 0 {
+            // Every item left (`at` is 0): the content above the anchor was
+            // the removed items before it.
+            self.anchor = (0, 0.0);
+            -tally.removed_prefix_extent
+        } else {
+            // The edit removed the tail: the anchor lands on the last item,
+            // which sat just above the edit, so its own extent is above the
+            // old anchor too.
+            let last = new_len - 1;
+            self.anchor = (last, 0.0);
+            -(tally.removed_prefix_extent + self.tree.get(last).extent())
         };
-        // `landed <= len()`: a moved anchor is a live item, and `at` is at
-        // most the new count, where `offset_of` is the total.
-        let delta = self.tree.offset_of(landed) - before;
-        self.clamp_anchor();
-        (delta != 0.0).then_some(AnchorCorrection { delta })
+        Ok(SplicedAnchor {
+            anchor: self.anchor,
+            correction: (anchor_in_range && delta != 0.0).then_some(AnchorCorrection { delta }),
+        })
     }
 
     /// What the item at `index` holds: the extent
@@ -549,6 +612,9 @@ impl Virtualizer {
     /// `None` for a measure at or below the anchor, an out-of-range anchor, or
     /// one that did not change the extent.
     ///
+    /// An `index` past the end is refused in every build: nothing changes,
+    /// the anchor included, and the result is `None`.
+    ///
     /// Complexity: `O(log n)` (one tree point-update plus the anchor compare).
     pub fn set_measured(
         &mut self,
@@ -556,7 +622,6 @@ impl Virtualizer {
         extent: f64,
         anchor: (usize, f64),
     ) -> Option<AnchorCorrection> {
-        debug_assert!(index < self.tree.len(), "set_measured index out of range");
         if index >= self.tree.len() {
             return None;
         }

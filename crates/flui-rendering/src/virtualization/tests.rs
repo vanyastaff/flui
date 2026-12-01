@@ -47,7 +47,7 @@ fn anchor_correction_keeps_content_stationary() {
 }
 
 // ============================================================================
-// set_count — O(log n) structural edits
+// set_count — append and truncate
 // ============================================================================
 
 // ============================================================================
@@ -56,10 +56,10 @@ fn anchor_correction_keeps_content_stationary() {
 
 /// Ten items, item `i` measured at `11 + i` px: every extent distinct, so an
 /// item that moves to the wrong index or loses its measurement shows.
-fn measured_ten(anchor: (usize, f64)) -> Virtualizer {
+fn measured_ten() -> Virtualizer {
     let mut v = Virtualizer::new(10, 10.0);
     for i in 0..10 {
-        let _ = v.set_measured(i, 11.0 + i as f64, anchor);
+        let _ = v.set_measured(i, 11.0 + i as f64, (0, 0.0));
     }
     v
 }
@@ -68,14 +68,26 @@ fn measured(extent: f64) -> ItemExtent {
     ItemExtent::Measured { extent }
 }
 
+/// A splice the test knows to be in range.
+fn spliced(
+    v: &mut Virtualizer,
+    at: usize,
+    removed: usize,
+    inserted: usize,
+    anchor: (usize, f64),
+) -> SplicedAnchor {
+    v.splice(at, removed, inserted, anchor)
+        .expect("the test's splice is in range")
+}
+
 #[test]
 fn a_splice_keeps_the_extents_on_both_sides() {
     let unmeasured = Some(ItemExtent::Unmeasured { hint: 10.0 });
     // (at, removed, inserted): a replacement, an insert at the top, a delete
     // to the end, and a removal past the end, which is clamped to it.
     for (at, removed, inserted) in [(3, 2, 4), (0, 0, 3), (4, 6, 0), (8, 5, 1)] {
-        let mut v = measured_ten((0, 0.0));
-        let _ = v.splice(at, removed, inserted);
+        let mut v = measured_ten();
+        let _ = spliced(&mut v, at, removed, inserted, (0, 0.0));
         let removed = removed.min(10 - at);
         let case = format!("splice({at}, {removed}, {inserted})");
 
@@ -125,6 +137,31 @@ fn a_splice_keeps_the_extents_on_both_sides() {
         );
     }
 
+    // Into an empty list: the items arrive, and the anchor, which named no
+    // item, stays at the seed with no correction.
+    let mut v = Virtualizer::new(0, 10.0);
+    let result = spliced(&mut v, 0, 0, 3, (0, 0.0));
+    assert_eq!(
+        result,
+        SplicedAnchor {
+            anchor: (0, 0.0),
+            correction: None
+        }
+    );
+    assert_eq!(v.anchor_item(), (0, 0.0));
+    assert_eq!(v.len(), 3);
+    assert_eq!(v.extent_of(2), unmeasured);
+    assert_eq!(v.total_extent(), Extent::Estimated(30.0));
+
+    // Every item removed: an empty list, an empty tally, the seed anchor.
+    let mut v = measured_ten();
+    let _ = spliced(&mut v, 0, 10, 0, (0, 0.0));
+    assert!(v.is_empty());
+    assert_eq!(v.anchor_item(), (0, 0.0));
+    assert_eq!(v.measured_count(), 0);
+    assert_eq!(v.measured_mean(), None);
+    assert_eq!(v.total_extent(), Extent::Exact(0.0));
+
     // A splice that removes every measurement leaves no phantom total behind:
     // measured in one order and tallied in index order, the sums differ in
     // their last bit, which would skew the next mean.
@@ -132,87 +169,254 @@ fn a_splice_keeps_the_extents_on_both_sides() {
     for (i, extent) in [(2, 12.345), (0, 0.1), (1, 0.2)] {
         let _ = v.set_measured(i, extent, (0, 0.0));
     }
-    let _ = v.splice(0, 3, 0);
+    let _ = spliced(&mut v, 0, 3, 0, (0, 0.0));
     assert_eq!(v.measured_mean(), None);
     let _ = v.set_measured(0, 0.001, (0, 0.0));
     assert_eq!(v.measured_mean(), Some(0.001));
 }
 
 #[test]
+fn a_splice_leaves_no_equal_runs_side_by_side() {
+    // Every 50th item measured at 30 px among 20 px estimates: runs
+    // alternate measured, unmeasured, over a tree several levels deep, and
+    // there are exactly two runs per measured item.
+    let mut v = Virtualizer::new(100_000, 20.0);
+    for i in (0..100_000).step_by(50) {
+        let _ = v.set_measured(i, 30.0, (0, 0.0));
+    }
+    let two_runs_per_measurement = |v: &Virtualizer, case: &str| {
+        assert_eq!(v.tree.seams(), 0, "{case}: equal runs side by side");
+        assert_eq!(v.tree.run_count(), 2 * v.measured_count(), "{case}: runs");
+        v.tree
+            .check_invariants()
+            .unwrap_or_else(|e| panic!("{case}: {e}"));
+    };
+    assert!(
+        v.tree.depth() >= 4,
+        "the case needs joins above leaf height"
+    );
+    two_runs_per_measurement(&v, "before");
+
+    // A measured item leaves: the estimates on both sides become one run.
+    let _ = spliced(&mut v, 500, 1, 0, (0, 0.0));
+    two_runs_per_measurement(&v, "a measured item removed");
+    // A measured item replaced by an estimate: the same, with the insert.
+    let _ = spliced(&mut v, 999, 1, 1, (0, 0.0));
+    two_runs_per_measurement(&v, "a measured item replaced");
+    // Estimates inserted inside a run of estimates join it.
+    let _ = spliced(&mut v, 25, 0, 3, (0, 0.0));
+    two_runs_per_measurement(&v, "estimates inserted among estimates");
+    // A range that spans many measured items: what is left on both sides
+    // of it meets as one run.
+    let _ = spliced(&mut v, 2_010, 3_000, 0, (0, 0.0));
+    two_runs_per_measurement(&v, "a range of many runs removed");
+}
+
+#[test]
 fn a_splice_moves_the_anchor_with_its_item() {
-    // After the edit: index shifts by inserted - removed, sub-offset kept.
-    let mut v = measured_ten((6, 2.5));
-    let _ = v.splice(2, 1, 3);
-    assert_eq!(v.anchor_item(), (8, 2.5));
-    let _ = v.splice(0, 4, 0);
-    assert_eq!(v.anchor_item(), (4, 2.5));
+    // After the edit: index shifts by inserted - removed, sub-offset kept,
+    // and the result names where it landed for the next edit.
+    let mut v = measured_ten();
+    let first = spliced(&mut v, 2, 1, 3, (6, 2.5));
+    assert_eq!(first.anchor, (8, 2.5));
+    let second = spliced(&mut v, 0, 4, 0, first.anchor);
+    assert_eq!(second.anchor, (4, 2.5));
     // An insert at the anchor's own index goes before it.
-    let _ = v.splice(4, 0, 2);
-    assert_eq!(v.anchor_item(), (6, 2.5));
+    let third = spliced(&mut v, 4, 0, 2, second.anchor);
+    assert_eq!(third.anchor, (6, 2.5));
+    assert_eq!(v.anchor_item(), third.anchor);
 
     // Before the edit: the anchor stays.
-    let mut v = measured_ten((1, 4.0));
-    assert_eq!(v.splice(2, 3, 7), None);
-    assert_eq!(v.anchor_item(), (1, 4.0));
+    let mut v = measured_ten();
+    let result = spliced(&mut v, 2, 3, 7, (1, 4.0));
+    assert_eq!(
+        result,
+        SplicedAnchor {
+            anchor: (1, 4.0),
+            correction: None
+        }
+    );
+
+    // The caller's anchor wins over a stale one the virtualizer stored: an
+    // earlier pass anchored item 3, the list has since scrolled to item 200,
+    // and an insert at 100 sits above what the user sees.
+    let mut v = Virtualizer::new(1000, 24.0);
+    let _ = v.set_measured(3, 24.0, (3, 0.0));
+    let result = spliced(&mut v, 100, 0, 5, (200, 0.0));
+    assert_eq!(result.anchor, (205, 0.0));
+    assert_eq!(
+        result.correction,
+        Some(AnchorCorrection { delta: 5.0 * 24.0 })
+    );
+
+    // An out-of-range anchor names no content: the stored anchor still
+    // moves with its item, and there is no correction.
+    let mut v = measured_ten();
+    let _ = spliced(&mut v, 0, 0, 0, (6, 0.0));
+    let result = spliced(&mut v, 2, 0, 3, (10, 0.0));
+    assert_eq!(
+        result,
+        SplicedAnchor {
+            anchor: (9, 0.0),
+            correction: None
+        }
+    );
 }
 
 #[test]
 fn a_splice_above_the_anchor_returns_its_correction() {
-    let mut v = measured_ten((6, 0.0));
+    let mut v = measured_ten();
     let before = v.offset_of(6);
     // Item 2 (13 px) leaves, three 10 px estimates arrive: +17 px above.
-    let correction = v
-        .splice(2, 1, 3)
+    let result = spliced(&mut v, 2, 1, 3, (6, 0.0));
+    let correction = result
+        .correction
         .expect("an edit above the anchor moves it");
-    let after = v.offset_of(8);
-    assert_eq!(correction.delta, after - before);
+    assert_eq!(correction.delta, v.offset_of(8) - before);
     assert_eq!(correction.delta, 17.0);
 
     // A delete above: the anchor moves up by what left.
     let before = v.offset_of(8);
-    let correction = v.splice(0, 2, 0).expect("a delete above moves the anchor");
-    assert_eq!(v.anchor_item(), (6, 0.0));
-    assert_eq!(correction.delta, v.offset_of(6) - before);
-    assert_eq!(correction.delta, -(11.0 + 12.0));
+    let result = spliced(&mut v, 0, 2, 0, result.anchor);
+    assert_eq!(result.anchor, (6, 0.0));
+    assert_eq!(
+        result.correction,
+        Some(AnchorCorrection {
+            delta: -(11.0 + 12.0)
+        })
+    );
+    assert_eq!(v.offset_of(6) - before, -(11.0 + 12.0));
 
     // Below the anchor: no correction, and the anchor's offset is unchanged.
     let before = v.offset_of(6);
-    assert_eq!(v.splice(7, 2, 5), None);
-    assert_eq!(v.anchor_item(), (6, 0.0));
+    let result = spliced(&mut v, 7, 2, 5, result.anchor);
+    assert_eq!(
+        result,
+        SplicedAnchor {
+            anchor: (6, 0.0),
+            correction: None
+        }
+    );
     assert_eq!(v.offset_of(6), before);
+}
 
-    // Above the anchor but extent-neutral: one 10 px estimate (item 1, which
-    // the first splice inserted) for another.
-    assert_eq!(v.extent_of(1), Some(ItemExtent::Unmeasured { hint: 10.0 }));
-    assert_eq!(v.splice(1, 1, 1), None);
-    assert_eq!(v.anchor_item(), (6, 0.0));
+#[test]
+fn a_splice_that_moves_no_content_returns_no_correction() {
+    // Twenty fractional extents in index order: a tree of several leaves
+    // whose prefix sums round differently once a splice regroups them, so a
+    // correction taken as the difference of two offsets would not be zero.
+    let extents: Vec<f64> = (0..20).map(|i| 0.1 * f64::from(i + 1)).collect();
+    let build = || {
+        let mut v = Virtualizer::new(20, extents[2]);
+        for (i, &extent) in extents.iter().enumerate() {
+            let _ = v.set_measured(i, extent, (0, 0.0));
+        }
+        v
+    };
+
+    // A removal that begins at the anchor leaves the anchored content where
+    // it was.
+    let mut v = build();
+    let before = v.offset_of(8);
+    let result = spliced(&mut v, 8, 1, 0, (8, 0.0));
+    assert_eq!(
+        result,
+        SplicedAnchor {
+            anchor: (8, 0.0),
+            correction: None
+        }
+    );
+    assert_ne!(
+        v.offset_of(8) - before,
+        0.0,
+        "the case must be one where two offsets disagree"
+    );
+
+    // Item 2, measured at the default estimate, replaced by an estimate above
+    // the anchor: the same extent leaves and arrives.
+    let mut v = build();
+    let result = spliced(&mut v, 2, 1, 1, (15, 0.0));
+    assert_eq!(
+        result,
+        SplicedAnchor {
+            anchor: (15, 0.0),
+            correction: None
+        }
+    );
+    assert_eq!(
+        v.extent_of(2),
+        Some(ItemExtent::Unmeasured { hint: extents[2] })
+    );
 }
 
 #[test]
 fn a_splice_of_a_removed_anchor_lands_on_the_edit() {
     // Removed from the middle: the anchor lands on the first inserted item,
     // and the correction brings the edit to where the anchor was.
-    let mut v = measured_ten((5, 3.0));
+    let mut v = measured_ten();
     let before = v.offset_of(5);
-    let correction = v
-        .splice(3, 4, 2)
+    let result = spliced(&mut v, 3, 4, 2, (5, 3.0));
+    assert_eq!(result.anchor, (3, 0.0));
+    let correction = result
+        .correction
         .expect("items between the edit and the anchor left");
-    assert_eq!(v.anchor_item(), (3, 0.0));
     assert_eq!(correction.delta, v.offset_of(3) - before);
     assert_eq!(correction.delta, -(14.0 + 15.0));
 
     // The anchor is the first removed item: it lands where it was.
-    let mut v = measured_ten((3, 1.0));
-    assert_eq!(v.splice(3, 2, 0), None);
-    assert_eq!(v.anchor_item(), (3, 0.0));
+    let mut v = measured_ten();
+    let result = spliced(&mut v, 3, 2, 0, (3, 1.0));
+    assert_eq!(
+        result,
+        SplicedAnchor {
+            anchor: (3, 0.0),
+            correction: None
+        }
+    );
 
-    // Removed with the whole tail: the edit is the new end, and the anchor
-    // is clamped to the last item that is left.
-    let mut v = measured_ten((8, 0.0));
+    // Removed with the whole tail: the anchor lands on the last item left,
+    // and the correction is measured to that item.
+    let mut v = measured_ten();
     let before = v.offset_of(8);
-    let correction = v.splice(7, 3, 0).expect("item 7 above the anchor left");
-    assert_eq!(v.anchor_item(), (6, 0.0));
-    assert_eq!(correction.delta, v.offset_of(7) - before);
+    let result = spliced(&mut v, 7, 3, 0, (8, 0.0));
+    assert_eq!(result.anchor, (6, 0.0));
+    let correction = result
+        .correction
+        .expect("items 6 and 7 sat above the anchor");
+    assert_eq!(correction.delta, v.offset_of(6) - before);
+    assert_eq!(correction.delta, -(17.0 + 18.0));
+
+    // Removed with every item: the content above it is gone.
+    let mut v = measured_ten();
+    let result = spliced(&mut v, 0, 10, 0, (5, 0.0));
+    assert_eq!(result.anchor, (0, 0.0));
+    assert_eq!(
+        result.correction,
+        Some(AnchorCorrection {
+            delta: -(11.0 + 12.0 + 13.0 + 14.0 + 15.0)
+        })
+    );
+}
+
+#[test]
+fn a_splice_or_a_measure_past_the_end_changes_nothing() {
+    let mut v = measured_ten();
+    let _ = v.set_measured(0, 11.0, (4, 1.0));
+    let total = v.total_extent();
+    assert_eq!(
+        v.splice(11, 0, 1, (6, 0.0)),
+        Err(SpliceOutOfRange { at: 11, len: 10 })
+    );
+    assert_eq!(v.len(), 10);
+    assert_eq!(v.measured_count(), 10);
+    assert_eq!(v.total_extent(), total);
+    assert_eq!(v.anchor_item(), (4, 1.0));
+
+    assert_eq!(v.set_measured(10, 99.0, (6, 0.0)), None);
+    assert_eq!(v.len(), 10);
+    assert_eq!(v.measured_count(), 10);
+    assert_eq!(v.total_extent(), total);
+    assert_eq!(v.anchor_item(), (4, 1.0));
 }
 
 #[test]
@@ -223,17 +427,21 @@ fn a_splice_of_an_unbounded_list_keeps_it_endless() {
     }
     // An insert near the top: the items after it keep their extents at their
     // shifted indices, and what passes `usize::MAX` falls off the far end.
-    let correction = v.splice(1, 0, 5).expect("five estimates above the anchor");
+    let result = spliced(&mut v, 1, 0, 5, (3, 0.0));
     assert_eq!(v.len(), usize::MAX);
-    assert_eq!(correction.delta, 5.0 * 24.0);
-    assert_eq!(v.anchor_item(), (8, 0.0));
+    assert_eq!(result.anchor, (8, 0.0));
+    assert_eq!(
+        result.correction,
+        Some(AnchorCorrection { delta: 5.0 * 24.0 })
+    );
     assert_eq!(v.extent_of(0), Some(measured(30.0)));
     assert_eq!(v.extent_of(6), Some(measured(31.0)));
     assert_eq!(v.extent_of(8), Some(measured(33.0)));
     assert_eq!(v.measured_count(), 4);
 
-    // A delete of nearly every item is one cut, not a walk over the items.
-    let _ = v.splice(2, usize::MAX - 10, 0);
+    // A delete of nearly every item finishes, which an item-wise edit would
+    // not.
+    let _ = spliced(&mut v, 2, usize::MAX - 10, 0, result.anchor);
     assert_eq!(v.len(), 10);
     assert_eq!(v.extent_of(0), Some(measured(30.0)));
     assert_eq!(v.measured_count(), 1);
@@ -251,8 +459,14 @@ fn a_splice_of_an_unbounded_list_keeps_it_endless() {
     }
     let _ = v.set_measured(usize::MAX - 1, 7.0, anchor);
     assert_eq!(v.measured_count(), 5);
-    assert_eq!(v.splice(0, 0, 5), None);
-    assert_eq!(v.anchor_item(), (usize::MAX - 1, 0.0));
+    let result = spliced(&mut v, 0, 0, 5, anchor);
+    assert_eq!(
+        result,
+        SplicedAnchor {
+            anchor: (usize::MAX - 1, 0.0),
+            correction: None
+        }
+    );
     assert_eq!(v.extent_of(5), Some(measured(2.0)));
     assert_eq!(v.measured_count(), 1);
     assert_eq!(v.measured_mean(), Some(2.0));
@@ -260,6 +474,57 @@ fn a_splice_of_an_unbounded_list_keeps_it_endless() {
         v.extent_of(usize::MAX - 1),
         Some(ItemExtent::Unmeasured { hint: 1.0 })
     );
+}
+
+#[test]
+fn a_splice_past_the_sentinel_truncates_a_deep_tree() {
+    // Twenty distinct measurements at each end of an endless list: a tree
+    // of several levels, so the far-end cut descends internal nodes.
+    let build = || {
+        let mut v = Virtualizer::new(usize::MAX, 24.0);
+        for i in 0..20 {
+            let _ = v.set_measured(i, 30.0 + i as f64, (0, 0.0));
+            let _ = v.set_measured(usize::MAX - 20 + i, 1000.0 + i as f64, (0, 0.0));
+        }
+        v
+    };
+    let v = build();
+    assert!(v.tree.depth() >= 2, "the case needs an internal root");
+
+    // Ten inserted at the top push the last ten measurements off.
+    let mut v = build();
+    let _ = spliced(&mut v, 0, 0, 10, (0, 0.0));
+    assert_eq!(v.len(), usize::MAX);
+    assert_eq!(v.measured_count(), 30);
+    assert_eq!(v.extent_of(10), Some(measured(30.0)));
+    assert_eq!(v.extent_of(usize::MAX - 1), Some(measured(1009.0)));
+    v.tree
+        .check_invariants()
+        .unwrap_or_else(|e| panic!("after a far-end cut: {e}"));
+
+    // An insert of `usize::MAX` items is clamped to the room left: every
+    // item from the edit on is pushed off, and the count stays at the
+    // sentinel.
+    let mut v = build();
+    let result = spliced(&mut v, 5, 0, usize::MAX, (2, 0.0));
+    assert_eq!(
+        result,
+        SplicedAnchor {
+            anchor: (2, 0.0),
+            correction: None
+        }
+    );
+    assert_eq!(v.len(), usize::MAX);
+    assert_eq!(v.measured_count(), 5);
+    assert_eq!(v.extent_of(4), Some(measured(34.0)));
+    assert_eq!(v.extent_of(5), Some(ItemExtent::Unmeasured { hint: 24.0 }));
+    assert_eq!(
+        v.extent_of(usize::MAX - 1),
+        Some(ItemExtent::Unmeasured { hint: 24.0 })
+    );
+    v.tree
+        .check_invariants()
+        .unwrap_or_else(|e| panic!("after a clamped insert: {e}"));
 }
 
 // ============================================================================
@@ -448,9 +713,12 @@ mod prop {
             at: usize,
             removed: usize,
             inserted: usize,
+            /// The caller's anchor index, taken modulo two past the length,
+            /// so it is sometimes out of range.
+            anchor: usize,
         },
-        /// Adopts an anchor through `scroll_to_item`, so a splice meets
-        /// anchors before, inside and after its range.
+        /// Stores an anchor through `scroll_to_item`, the one a splice keeps
+        /// when the caller's is out of range.
         ScrollTo(usize),
     }
 
@@ -469,8 +737,9 @@ mod prop {
         // `op_strategy` are rare, so the trees stay deep.
         let span = || prop_oneof![0usize..8, 0usize..600];
         prop_oneof![
-            6 => (0usize..4000, span(), span())
-                .prop_map(|(at, removed, inserted)| Op::Splice { at, removed, inserted }),
+            6 => (0usize..4000, span(), span(), 0usize..4000).prop_map(
+                |(at, removed, inserted, anchor)| Op::Splice { at, removed, inserted, anchor }
+            ),
             2 => (0usize..4000).prop_map(Op::ScrollTo),
             3 => (0usize..4000, extent_in(0.1, 100.0))
                 .prop_map(|(index, extent)| Op::SetMeasured { index, extent }),
@@ -500,14 +769,8 @@ mod prop {
                 v.invalidate_from(i);
                 oracle.invalidate_from(i);
             }
-            Op::Splice {
-                at,
-                removed,
-                inserted,
-            } => {
-                let at = at % (oracle.items.len() + 1);
-                let _ = v.splice(at, removed, inserted);
-                oracle.splice(at, removed, inserted);
+            Op::Splice { .. } => {
+                unreachable!("splice_matches_the_item_wise_model applies its splices itself")
             }
             Op::ScrollTo(index) => {
                 if !oracle.items.is_empty() {
@@ -517,33 +780,46 @@ mod prop {
         }
     }
 
-    /// Where the item-wise model puts the anchor `(index, sub_offset)` after
-    /// `oracle.splice(at, removed, inserted)`, and the change of its offset;
-    /// `before` is the model's length and the anchor item's offset before it.
+    /// Where the item-wise model puts `anchor` after
+    /// `oracle.splice(at, removed, inserted)`, and the correction it expects:
+    /// `None` where none may be returned, else the change of the landed
+    /// item's offset. `before` is the model's length and the anchor item's
+    /// offset before the edit; `caller_in_range` whether `anchor` is the
+    /// caller's own rather than the stored one.
     fn spliced_anchor(
         oracle: &Oracle,
         before: (usize, f64),
         anchor: (usize, f64),
+        caller_in_range: bool,
         (at, removed, inserted): (usize, usize, usize),
-    ) -> ((usize, f64), f64) {
+    ) -> ((usize, f64), Option<f64>) {
         let (len, offset_before) = before;
-        if anchor.0 >= len || anchor.0 < at {
-            return (anchor, 0.0);
+        if len == 0 || anchor.0 < at {
+            return (anchor, None);
         }
         let removed = removed.min(len - at);
-        if anchor.0 >= at + removed {
-            let moved = anchor.0 - removed + inserted;
-            return ((moved, anchor.1), oracle.offset_of(moved) - offset_before);
-        }
         let new_len = oracle.items.len();
-        let landed = if at < new_len {
-            (at, 0.0)
-        } else if new_len == 0 {
-            (0, 0.0)
+        let (landed, delta) = if anchor.0 >= at + removed {
+            let moved = anchor.0 - removed + inserted;
+            (
+                (moved, anchor.1),
+                Some(oracle.offset_of(moved) - offset_before),
+            )
+        } else if anchor.0 == at && at < new_len {
+            // A removal that begins at the anchor moves no content.
+            ((at, 0.0), None)
         } else {
-            (new_len - 1, 0.0)
+            let landed = if at < new_len {
+                at
+            } else {
+                new_len.saturating_sub(1)
+            };
+            (
+                (landed, 0.0),
+                Some(oracle.offset_of(landed) - offset_before),
+            )
         };
-        (landed, oracle.offset_of(at) - offset_before)
+        (landed, delta.filter(|_| caller_in_range))
     }
 
     proptest! {
@@ -665,26 +941,49 @@ mod prop {
             }
 
             for op in &ops {
-                if let Op::Splice { at, removed, inserted } = *op {
+                if let Op::Splice { at, removed, inserted, anchor } = *op {
                     let len = oracle.items.len();
                     let at = at % (len + 1);
-                    let anchor = v.anchor_item();
+                    // An index past the end hands the splice an anchor it
+                    // must ignore in favour of the stored one.
+                    let caller = (anchor % (len + 2), 2.5);
+                    let caller_in_range = caller.0 < len;
+                    let anchor = if caller_in_range { caller } else { v.anchor_item() };
                     let offset_before = if anchor.0 < len { oracle.offset_of(anchor.0) } else { 0.0 };
-                    let correction = v.splice(at, removed, inserted);
+                    let seams_before = v.tree.seams();
+                    let result = v
+                        .splice(at, removed, inserted, caller)
+                        .expect("`at` is taken modulo one past the length");
                     oracle.splice(at, removed, inserted);
 
                     let (expected_anchor, expected_delta) = spliced_anchor(
                         &oracle,
                         (len, offset_before),
                         anchor,
+                        caller_in_range,
                         (at, removed, inserted),
                     );
+                    prop_assert_eq!(result.anchor, expected_anchor);
                     prop_assert_eq!(v.anchor_item(), expected_anchor);
-                    let delta = correction.map_or(0.0, |c| c.delta);
+                    match expected_delta {
+                        None => prop_assert_eq!(
+                            result.correction, None,
+                            "splice({}, {}, {}) corrected where nothing above the anchor moved",
+                            at, removed, inserted
+                        ),
+                        Some(expected) => {
+                            let delta = result.correction.map_or(0.0, |c| c.delta);
+                            prop_assert!(
+                                approx_sum(delta, expected),
+                                "splice({}, {}, {}) corrected {} where the model moved the anchor by {}",
+                                at, removed, inserted, delta, expected
+                            );
+                        }
+                    }
                     prop_assert!(
-                        approx_sum(delta, expected_delta),
-                        "splice({}, {}, {}) corrected {} where the model moved the anchor by {}",
-                        at, removed, inserted, delta, expected_delta
+                        v.tree.seams() <= seams_before,
+                        "splice({}, {}, {}) left equal runs side by side: {} seams, {} before",
+                        at, removed, inserted, v.tree.seams(), seams_before
                     );
                 } else {
                     apply(op, &mut v, &mut oracle);
