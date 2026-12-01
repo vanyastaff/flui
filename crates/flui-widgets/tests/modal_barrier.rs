@@ -426,6 +426,9 @@ impl WidgetsLocalizations for German {
     fn close_window_label(&self) -> &'static str {
         DefaultWidgetsLocalizations.close_window_label()
     }
+    fn delete_button_tooltip(&self) -> &'static str {
+        DefaultWidgetsLocalizations.delete_button_tooltip()
+    }
     fn modal_barrier_dismiss_label(&self) -> &'static str {
         "Schließen"
     }

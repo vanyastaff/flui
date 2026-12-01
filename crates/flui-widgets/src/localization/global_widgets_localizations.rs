@@ -106,6 +106,9 @@ impl WidgetsLocalizations for GlobalWidgetsLocalizations {
     fn back_button_label(&self) -> &'static str {
         DefaultWidgetsLocalizations.back_button_label()
     }
+    fn delete_button_tooltip(&self) -> &'static str {
+        DefaultWidgetsLocalizations.delete_button_tooltip()
+    }
 
     fn radio_button_unselected_label(&self) -> &'static str {
         DefaultWidgetsLocalizations.radio_button_unselected_label()

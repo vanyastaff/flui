@@ -36,13 +36,17 @@ tracing = { workspace = true }
 # SDK surface does not re-export that runtime seam.
 flui-animation = { workspace = true }
 flui-painting = { workspace = true }
-# The headless harness `tests/common/mod.rs` re-exports
-# (`flui_testing::widgets`), a dev edge only, so the normal build never links
-# the test driver.
+# The scenario tester (`flui_testing::scenario`) and the headless harness
+# `tests/common/mod.rs` re-exports (`flui_testing::widgets`), a dev edge only, so
+# the normal build never links the test driver.
 flui-testing = { workspace = true }
-# The agent protocol's vocabulary a scenario test names: the roles the
-# finders match (`Role`) and the input path a gesture takes (`GestureOptions`),
-# which `flui_testing::scenario` takes without re-exporting.
+# The render object types a test reads a frame through (`Tester::frame`,
+# `Frame::only::<R>`, `Frame::read::<R, T>`, `Frame::read_all::<R, T>`).
+flui-objects = { workspace = true }
+# The agent protocol's vocabulary the scenario tester's finders, gestures and
+# calls name (`Role`, `Checked`, `ActionName`, `ActParams`, `SemanticsAct`,
+# `GestureOptions`, the tree outline), which `flui_testing::scenario` takes
+# without re-exporting.
 flui-protocol = { workspace = true }
 # Committed scene inspection includes ancestor transform and opacity layers.
 flui-layer = { workspace = true }

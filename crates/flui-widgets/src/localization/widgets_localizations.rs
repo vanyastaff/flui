@@ -65,6 +65,11 @@ pub trait WidgetsLocalizations: Any + fmt::Debug {
     /// Label of a toolbar's button that leaves the commands it showed and
     /// returns to its row.
     fn back_button_label(&self) -> &'static str;
+    /// Tooltip and accessible name of the button that deletes the item it sits
+    /// in, such as a chip's delete button (Flutter 3.50.1's
+    /// `MaterialLocalizations.deleteButtonTooltip` in
+    /// `packages/flutter/lib/src/material/material_localizations.dart:69`, "Delete" in English).
+    fn delete_button_tooltip(&self) -> &'static str;
 
     /// The accessibility hint for an unselected radio button.
     fn radio_button_unselected_label(&self) -> &'static str;
@@ -160,6 +165,9 @@ impl WidgetsLocalizations for DefaultWidgetsLocalizations {
     }
     fn back_button_label(&self) -> &'static str {
         "Back"
+    }
+    fn delete_button_tooltip(&self) -> &'static str {
+        "Delete"
     }
 
     fn radio_button_unselected_label(&self) -> &'static str {
