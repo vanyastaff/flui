@@ -117,16 +117,13 @@ impl PipelineOwner {
             }
             self.apply_pending_mark(req.id, req.kind, recovery);
         }
-        let mut local = self.local_dirty.take_pending();
+        let mut local = std::mem::take(&mut self.local_drained);
+        self.local_dirty.drain_into(&mut local);
         for queued in local.drain(..) {
-            let Some(record) = queued.upgrade() else {
-                continue;
-            };
-            let marks = record.take_marks();
             if !self
                 .render_tree
-                .get(record.id)
-                .is_some_and(|node| node.is_attached_for(record.epoch))
+                .get(queued.id)
+                .is_some_and(|node| node.is_attached_for(queued.epoch))
             {
                 continue;
             }
@@ -138,14 +135,14 @@ impl PipelineOwner {
                 DirtyKind::CompositedLayerUpdate,
                 DirtyKind::SemanticsGeometry,
             ] {
-                if marks & super::super::local_invalidation::bit(kind) == 0 {
+                if queued.marks & super::super::local_invalidation::bit(kind) == 0 {
                     continue;
                 }
                 drained += 1;
-                self.apply_pending_mark(record.id, kind, recovery);
+                self.apply_pending_mark(queued.id, kind, recovery);
             }
         }
-        self.local_dirty.recycle(local);
+        self.local_drained = local;
         self.apply_font_change_with_recovery(recovery);
         drained
     }

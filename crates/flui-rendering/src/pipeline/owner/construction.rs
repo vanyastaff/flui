@@ -100,6 +100,7 @@ impl PipelineOwner {
             dirty_sender,
             dirty_rx,
             local_dirty,
+            local_drained: Vec::new(),
             #[cfg(any(test, feature = "testing"))]
             parent_data_seeds: FxHashMap::default(),
             #[cfg(any(test, feature = "testing"))]

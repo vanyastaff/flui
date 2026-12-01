@@ -2,8 +2,8 @@
 # counts, not timings.
 
 [switch_alone]
-allocations = 90
-bytes = 13877
+allocations = 88
+bytes = 13878
 elements = 4
 reallocations = 2
 render_nodes = 2

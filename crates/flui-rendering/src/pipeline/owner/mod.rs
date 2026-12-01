@@ -136,6 +136,9 @@ pub struct PipelineOwner {
     /// First to retire: every attachment loses admission before user-owned
     /// resources in the remaining fields run their destructors.
     local_dirty: std::rc::Rc<super::local_invalidation::LocalDirtyInbox>,
+    /// The drain buffer of `local_dirty`, kept with its capacity between
+    /// frames.
+    local_drained: Vec<super::local_invalidation::DrainedMarks>,
 
     /// The UI runtime's text context, lent to every measurement in this
     /// pipeline's layout, paint, intrinsic and dry queries (ADR-0092 §10 step 3).

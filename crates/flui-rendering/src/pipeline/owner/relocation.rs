@@ -437,7 +437,7 @@ impl PipelineOwner {
                 .render_tree
                 .get_mut(record.render_id)
                 .expect("BUG: attach preflight guaranteed every recorded node remains live")
-                .attach(epoch, handle);
+                .attach(handle);
             debug_assert!(
                 attached,
                 "attach preflight guaranteed the next attachment epoch"
