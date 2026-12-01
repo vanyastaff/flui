@@ -1,15 +1,19 @@
 //! Where a tester writes the capture of a step (ADR-0406 §2): with `FLUI_TEST_CAPTURE` naming a
-//! root, `<root>/<binary>/<test>/<tester>/<step>/`.
+//! root, `<root>/<package>/<binary>/<test>/<tester>/<step>/`.
 //!
+//! - `<package>` is the package whose test runs, as cargo names it to the run
+//!   (`CARGO_PKG_NAME`), so two packages' test binaries of one name write apart;
 //! - `<binary>` is the running test binary's name without the hash cargo appends;
 //! - `<test>` is the running test's name, the name of the thread the test harness runs it on,
 //!   with `::` replaced by `.`;
-//! - `<tester>` counts the testers the test mounted, from 1, and the first of them to write
-//!   empties `<root>/<binary>/<test>/`, so that directory holds one run of the test;
+//! - `<tester>` counts the testers the test mounted, from 1, and the first of them empties
+//!   `<root>/<package>/<binary>/<test>/` when it is mounted, so that directory holds one run of
+//!   the test;
 //! - `<step>` is the step of the tester's journal.
 //!
-//! The panicking form of a verb writes its step's capture before it raises; a `try_` form's
-//! error writes none, since the test may expect it.
+//! Each of the names is taken only when it is one plain component of a path, so the directory a
+//! first tester empties is always under the root. The panicking form of a verb writes its step's
+//! capture before it raises; a `try_` form's error writes none, since the test may expect it.
 
 use std::fmt;
 use std::path::PathBuf;
@@ -24,20 +28,36 @@ pub enum StepCapture {
         /// The step's directory.
         path: PathBuf,
     },
-    /// The connection reads no frame in process, an application it reaches over a wire.
+    /// The connection reads no frame in process: an application it reaches over a wire, or a
+    /// window whose test has ended.
     NoFrame,
-    /// The running test has no name to write under: the tester runs on a thread the test
-    /// harness did not name for a test.
-    UnnamedTest,
+    /// The run has no name to write under.
+    Unnamed(MissingName),
     /// `FLUI_TEST_CAPTURE` names no root.
     Off,
+    /// The target has no files to write a capture to (`wasm32`).
+    NoFiles,
     /// The capture could not be written at `path`.
     Refused {
-        /// The step's directory.
+        /// The step's directory, or the test's directory its first tester could not empty.
         path: PathBuf,
         /// What the directory or the file system refused.
         reason: String,
     },
+}
+
+/// Which name of a capture's path the run does not have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MissingName {
+    /// `CARGO_PKG_NAME` is not set, or is no plain path component: the test does not run
+    /// through cargo.
+    Package,
+    /// The running executable has no name that reads as text.
+    Binary,
+    /// The tester runs on a thread the test harness did not name for a test, or whose name is
+    /// no plain path component.
+    Test,
 }
 
 impl fmt::Display for StepCapture {
@@ -45,11 +65,18 @@ impl fmt::Display for StepCapture {
         match self {
             Self::Written { path } => write!(f, "written to {}", path.display()),
             Self::NoFrame => f.write_str("none: the connection reads no frame in process"),
-            Self::UnnamedTest => f.write_str(
+            Self::Unnamed(MissingName::Package) => f.write_str(
+                "none: CARGO_PKG_NAME names no package to write under; run the test through cargo",
+            ),
+            Self::Unnamed(MissingName::Binary) => {
+                f.write_str("none: the running executable has no name to write under")
+            }
+            Self::Unnamed(MissingName::Test) => f.write_str(
                 "none: the test runs on a thread the test harness did not name, so it has no \
                  directory",
             ),
             Self::Off => f.write_str("none: set FLUI_TEST_CAPTURE to a directory to write one"),
+            Self::NoFiles => f.write_str("none: this target writes no files"),
             Self::Refused { path, reason } => {
                 write!(f, "not written to {}: {reason}", path.display())
             }
@@ -79,64 +106,43 @@ mod wasm {
 
         /// Why no capture is written.
         pub(crate) fn refusal(&self) -> StepCapture {
-            StepCapture::Off
+            StepCapture::NoFiles
         }
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 mod files {
-    use std::cell::RefCell;
     use std::io;
-    use std::path::{Path, PathBuf};
+    use std::num::NonZeroU32;
+    use std::path::{Component, Path, PathBuf};
 
+    use flui_foundation::IdMint;
     use flui_protocol::client::FrameCaptureWrite;
 
-    use super::StepCapture;
-    use crate::frame::FrameCapture;
+    use super::{MissingName, StepCapture};
     use crate::scenario::target::sealed::Ends;
 
     /// The variable that names the root captures are written under.
     const ROOT: &str = "FLUI_TEST_CAPTURE";
 
-    /// The test the testers of this thread were mounted by, as the harness names its thread.
-    struct TestRun {
-        /// The test's name, its directory's.
-        test: String,
-        /// How many testers the test mounted.
-        testers: u32,
-        /// Whether one of them wrote, which emptied the test's directory first.
-        emptied: bool,
-    }
-
     thread_local! {
-        /// The test running on this thread and the count of its testers (ADR-0406 §2): the
-        /// harness runs each test on a thread of its own, so a test's count starts at 1 on its
-        /// first mount.
-        static RUN: RefCell<Option<TestRun>> = const { RefCell::new(None) };
+        /// The numbers of the testers this thread mounts, from 1. The harness runs each test on
+        /// a thread of its own, so a test's first tester is 1.
+        static TESTERS: IdMint<NonZeroU32> = const { IdMint::new() };
     }
 
     /// A tester's place for captures, fixed when it is mounted.
     #[derive(Debug)]
     pub(crate) struct CaptureSite {
-        /// The tester's place, or why it writes no capture.
-        place: Result<Place, StepCapture>,
-    }
-
-    /// Where a tester's step directories are.
-    #[derive(Debug)]
-    struct Place {
-        /// `<root>/<binary>/<test>/`, which the test's first write empties.
-        test: PathBuf,
-        /// `<test>/<tester>/`.
-        tester: PathBuf,
-        /// The test's name, by which this thread's run is told from the next.
-        name: String,
+        /// `<test>/<tester>/`, or why the tester writes no capture.
+        place: Result<PathBuf, StepCapture>,
     }
 
     impl CaptureSite {
         /// The place of a tester mounted now: the root the environment names, the running
-        /// binary and test, and the tester's number in the test, counted here.
+        /// package, binary and test, and the tester's number in the test, counted here. The
+        /// test's first tester empties the test's directory.
         pub(crate) fn of_mount() -> Self {
             let place = match std::env::var_os(ROOT) {
                 Some(root) if !root.is_empty() => place(Path::new(&root)),
@@ -152,36 +158,21 @@ mod files {
             Self { place: place(root) }
         }
 
-        /// Write `taken`, or the capture of `step` through `connection`, to the step's
-        /// directory, `suffix` appended to its number, emptying the test's directory first when
-        /// no tester of the test has written yet.
-        pub(crate) fn write(
-            &self,
-            connection: &mut impl Ends,
-            step: u64,
-            suffix: &str,
-            taken: Option<&FrameCapture>,
-        ) -> StepCapture {
-            let place = match &self.place {
-                Ok(place) => place,
-                Err(refusal) => return refusal.clone(),
+        /// The directory of `step`'s capture, `suffix` appended to its number, or why the
+        /// tester writes none.
+        pub(crate) fn directory(&self, step: u64, suffix: &str) -> Result<PathBuf, StepCapture> {
+            match &self.place {
+                Ok(tester) => Ok(tester.join(format!("{step}{suffix}"))),
+                Err(refusal) => Err(refusal.clone()),
+            }
+        }
+
+        /// Write the capture of `step` through `connection` to the step's directory.
+        pub(crate) fn write(&self, connection: &mut impl Ends, step: u64) -> StepCapture {
+            let path = match self.directory(step, "") {
+                Ok(path) => path,
+                Err(refusal) => return refusal,
             };
-            let path = place.tester.join(format!("{step}{suffix}"));
-            if let Err(error) = place.empty_once() {
-                return StepCapture::Refused {
-                    path,
-                    reason: format!("{} could not be emptied: {error}", place.test.display()),
-                };
-            }
-            if let Some(taken) = taken {
-                return match taken.write(&path) {
-                    Ok(()) => StepCapture::Written { path },
-                    Err(error) => StepCapture::Refused {
-                        path,
-                        reason: error.to_string(),
-                    },
-                };
-            }
             match connection.write_capture(step, &path) {
                 FrameCaptureWrite::Written => StepCapture::Written { path },
                 FrameCaptureWrite::NoFrame => StepCapture::NoFrame,
@@ -194,57 +185,46 @@ mod files {
         }
     }
 
-    impl Place {
-        /// Empty the test's directory unless a tester of this run already wrote.
-        fn empty_once(&self) -> io::Result<()> {
-            let first = RUN.with_borrow_mut(|run| match run {
-                Some(run) if run.test == self.name && !run.emptied => {
-                    run.emptied = true;
-                    true
-                }
-                _ => false,
+    /// The directory under `root` of a tester the running test mounts now, counted in its test;
+    /// the test's first tester empties the test's directory.
+    fn place(root: &Path) -> Result<PathBuf, StepCapture> {
+        let package = std::env::var("CARGO_PKG_NAME")
+            .ok()
+            .filter(|package| is_component(package))
+            .ok_or(StepCapture::Unnamed(MissingName::Package))?;
+        let binary = binary_name().ok_or(StepCapture::Unnamed(MissingName::Binary))?;
+        let test = test_name().ok_or(StepCapture::Unnamed(MissingName::Test))?;
+        let tester = TESTERS
+            .with(IdMint::next)
+            .expect("BUG: a test mounts fewer than u32::MAX testers");
+        let test = root.join(package).join(binary).join(test);
+        if tester.get() == 1
+            && let Err(error) = std::fs::remove_dir_all(&test)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            return Err(StepCapture::Refused {
+                reason: format!("an earlier run's captures could not be removed: {error}"),
+                path: test,
             });
-            if !first {
-                return Ok(());
-            }
-            match std::fs::remove_dir_all(&self.test) {
-                Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-                _ => Ok(()),
-            }
         }
+        Ok(test.join(tester.to_string()))
     }
 
-    /// The place under `root` of a tester the running test mounts now, counted in its test.
-    fn place(root: &Path) -> Result<Place, StepCapture> {
-        let name = test_name().ok_or(StepCapture::UnnamedTest)?;
-        let binary = binary_name().ok_or(StepCapture::UnnamedTest)?;
-        let tester = RUN.with_borrow_mut(|run| {
-            let run = match run {
-                Some(run) if run.test == name => run,
-                _ => run.insert(TestRun {
-                    test: name.clone(),
-                    testers: 0,
-                    emptied: false,
-                }),
-            };
-            run.testers = run.testers.saturating_add(1);
-            run.testers
-        });
-        let test = root.join(binary).join(name.replace("::", "."));
-        Ok(Place {
-            tester: test.join(tester.to_string()),
-            test,
-            name,
-        })
+    /// Whether `name` is one plain component of a path: not empty, `.`, `..`, a root or a
+    /// prefix, and with no separator.
+    fn is_component(name: &str) -> bool {
+        let mut components = Path::new(name).components();
+        matches!(components.next(), Some(Component::Normal(only)) if only == name)
+            && components.next().is_none()
     }
 
-    /// The running test's name: the name the harness gave the thread it runs the test on. The
-    /// main thread is no test's.
+    /// The running test's name, `::` replaced by `.`: the name the harness gave the thread it
+    /// runs the test on, when that is one plain component of a path.
     fn test_name() -> Option<String> {
         std::thread::current()
             .name()
-            .filter(|name| *name != "main")
-            .map(str::to_owned)
+            .map(|name| name.replace("::", "."))
+            .filter(|name| is_component(name))
     }
 
     /// The running binary's name without the `-<hash>` cargo appends to a test binary.
@@ -268,7 +248,7 @@ mod files {
 
     #[cfg(test)]
     mod tests {
-        use super::without_hash;
+        use super::{is_component, without_hash};
 
         /// A test binary's name loses cargo's hash and keeps every other `-`.
         ///
@@ -282,8 +262,33 @@ mod files {
                 ("render-objects-77975667f3753123", "render-objects"),
                 ("render-objects", "render-objects"),
                 ("a-77975667f375312", "a-77975667f375312"),
+                ("a-zzzzzzzzzzzzzzzz", "a-zzzzzzzzzzzzzzzz"),
+                ("a-77975667f375312z", "a-77975667f375312z"),
             ] {
                 assert_eq!(without_hash(stem), name, "{stem}");
+            }
+        }
+
+        /// A name is a directory of a capture's path only when it is one plain component, so
+        /// the directory a test's first tester empties is under the root.
+        ///
+        /// Fails if a name that climbs out of the root, names it, or holds a separator is
+        /// taken, or if a plain name is refused.
+        #[test]
+        fn only_a_plain_name_is_a_directory_of_a_capture() {
+            for (name, plain) in [
+                ("capture_writer.a_test", true),
+                ("flui-testing", true),
+                ("main", true),
+                ("", false),
+                (".", false),
+                ("..", false),
+                ("a/b", false),
+                ("a/..", false),
+                ("/tmp", false),
+                ("a/", false),
+            ] {
+                assert_eq!(is_component(name), plain, "{name:?}");
             }
         }
     }

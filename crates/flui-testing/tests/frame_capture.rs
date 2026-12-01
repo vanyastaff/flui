@@ -644,7 +644,10 @@ fn a_capture_says_what_it_was_taken_on() {
     assert_eq!(header.platform, TargetPlatform::MacOS);
     assert!(header.settled, "the pumped window owes nothing");
     let step = header.step;
-    assert!(step > 0, "the mount and the pump are steps of the journal");
+    assert_eq!(
+        step, 1,
+        "the pump is the journal's first step; a mount is none"
+    );
 
     planted.set(Planted {
         padding: 6.0,

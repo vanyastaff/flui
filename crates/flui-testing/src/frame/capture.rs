@@ -178,14 +178,21 @@ where
     /// presented one. A connection whose test has ended holds no seam.
     #[must_use]
     pub fn capture(&self) -> FrameCapture {
-        self.tester.connection().capture(self.tester.journal_step())
+        self.capture_of_step(self.tester.journal_step())
+    }
+
+    /// [`Self::capture`], its header naming `step` of the journal: the step a verb that captures
+    /// within steps of its own files the capture under.
+    pub(crate) fn capture_of_step(&self, step: u64) -> FrameCapture {
+        self.tester.connection().capture(step)
     }
 }
 
 impl<S> Headless<S> {
     /// The records of every seam the window's frame holds, as [`Frame::capture`] reads them,
-    /// the header naming `step` of the tester's journal; the caller has run the owner turn that
-    /// lends the frame.
+    /// the header naming `step` of the tester's journal, read from the trees as they stand:
+    /// [`Frame::capture`] after the owner turn that lends the frame, a tester's writer with no
+    /// turn.
     pub(crate) fn capture(&self, step: u64) -> FrameCapture {
         let mut capture = FrameCapture {
             header: CaptureHeader {

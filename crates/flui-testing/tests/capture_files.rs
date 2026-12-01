@@ -240,6 +240,31 @@ fn entries_named_like_a_capture_are_not_taken_for_one() {
         fs::remove_file(&scene).expect("the link is removed");
     }
 
+    // A header that is not a file is no capture's: read through, a link could name another
+    // directory's header, and a pipe would wait for a writer.
+    let header = root.path().join("header.txt");
+    let written = fs::read_to_string(&header).expect("the second capture's header");
+    fs::remove_file(&header).expect("the header is removed");
+    fs::create_dir(&header).expect("a directory with the header's name");
+    assert!(matches!(
+        FrameCapture::try_read(root.path()),
+        Err(CaptureReadError::HeaderNotFile { path }) if path == header
+    ));
+    fs::remove_dir(&header).expect("the directory is removed");
+    #[cfg(unix)]
+    {
+        let elsewhere = tempfile::tempdir().expect("a scratch directory");
+        let target = elsewhere.path().join("header.txt");
+        fs::write(&target, &written).expect("a header elsewhere");
+        std::os::unix::fs::symlink(&target, &header).expect("a link with the header's name");
+        assert!(matches!(
+            FrameCapture::try_read(root.path()),
+            Err(CaptureReadError::HeaderNotFile { path }) if path == header
+        ));
+        fs::remove_file(&header).expect("the link is removed");
+    }
+    drop(written);
+
     let missing = root.path().join("missing");
     assert!(matches!(
         FrameCapture::try_read(&missing),
@@ -288,6 +313,9 @@ fn a_header_in_another_form_is_refused_at_its_line() {
         ("seams=build", "seams=glyphs", 7),
         ("seams=build", "seams=build ", 7),
         ("seams=build\n", "seams=build", 7),
+        ("platform=linux\n", "", 3),
+        ("settled=false\n", "", 4),
+        ("step=2\n", "", 5),
     ];
     let crlf = READ.replace('\n', "\r\n");
     let rows = rows

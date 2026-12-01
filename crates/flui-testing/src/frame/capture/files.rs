@@ -82,6 +82,13 @@ pub enum CaptureReadError {
         /// The entry the header does not list.
         entry: PathBuf,
     },
+    /// The header is not a regular file: a link, a directory or a pipe, which no capture's
+    /// header is, and whose reading could follow it elsewhere or wait for a writer.
+    #[error("{} is not a file", .path.display())]
+    HeaderNotFile {
+        /// The header's path.
+        path: PathBuf,
+    },
     /// The file system refused an operation on `path`: the directory could not be listed, or
     /// the header or a seam file it lists could not be read, a file missing among them.
     #[error("{}: {source}", .path.display())]
@@ -146,7 +153,8 @@ impl FrameCapture {
     ///
     /// # Errors
     ///
-    /// [`CaptureReadError::Header`] when the header is not one this build writes,
+    /// [`CaptureReadError::HeaderNotFile`] when the header is not a regular file,
+    /// [`CaptureReadError::Header`] when it is not one this build writes,
     /// [`CaptureReadError::Unlisted`] when the directory holds an entry the header does not
     /// list, and [`CaptureReadError::Io`] when the directory cannot be listed or a file cannot
     /// be read: the header, or a seam file the header lists.
@@ -156,16 +164,11 @@ impl FrameCapture {
             move |source| CaptureReadError::Io { path, source }
         };
         let header_path = directory.join(HEADER);
-        // A header that is not a file (a link, a pipe nothing writes to) is no capture's, and
-        // opening a pipe would wait for a writer.
         if !fs::symlink_metadata(&header_path)
             .map_err(io(&header_path))?
             .is_file()
         {
-            return Err(CaptureReadError::Unlisted {
-                directory: directory.to_path_buf(),
-                entry: header_path,
-            });
+            return Err(CaptureReadError::HeaderNotFile { path: header_path });
         }
         let text = fs::read_to_string(&header_path).map_err(io(&header_path))?;
         let (header, seams) =
@@ -198,13 +201,14 @@ impl FrameCapture {
 impl<S> Headless<S> {
     /// Write the window's capture to `directory`, its header naming `step` of the tester's
     /// journal: the connection's answer to [`Connection::write_frame_capture`]. The capture is
-    /// read after one owner turn with no frame, as a lent [`Frame`](crate::frame::Frame)'s is
-    /// (ADR-0400 §4).
+    /// of the frame the window presented last, read as it stands: no turn runs the application
+    /// first, so writing it runs no code of the application's. A window whose host is gone
+    /// has no frame.
     ///
     /// [`Connection::write_frame_capture`]: flui_protocol::client::Connection::write_frame_capture
     pub(crate) fn write_capture(&mut self, step: u64, directory: &Path) -> FrameCaptureWrite {
-        if let Ok(host) = self.host_mut() {
-            host.owner_turn();
+        if self.host().is_none() {
+            return FrameCaptureWrite::NoFrame;
         }
         match self.capture(step).write(directory) {
             Ok(()) => FrameCaptureWrite::Written,
@@ -238,24 +242,14 @@ fn header_text(header: &CaptureHeader, seams: &[Seam]) -> String {
 
 /// Write `contents` to `file` whole: to `.<name>.partial` beside it, then renamed to `file`,
 /// so that `file` holds the earlier contents or these, never a part. The partial file is
-/// created new: a second writer to the same directory fails on it instead of cutting the
-/// first one's short. It is removed when the write or the rename fails.
+/// removed when the write or the rename fails.
 fn write_whole(file: &Path, contents: &str) -> io::Result<()> {
-    use std::io::Write as _;
-
     let name = file
         .file_name()
         .and_then(|name| name.to_str())
         .expect("BUG: a capture's files are named by this module, in UTF-8");
     let partial = file.with_file_name(format!(".{name}.partial"));
-    let mut created = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&partial)?;
-    let written = created.write_all(contents.as_bytes()).and_then(|()| {
-        drop(created);
-        fs::rename(&partial, file)
-    });
+    let written = fs::write(&partial, contents).and_then(|()| fs::rename(&partial, file));
     if written.is_err() {
         // The error returned is the write's; a partial file left behind is refused as foreign
         // by the next `write`.
@@ -263,18 +257,6 @@ fn write_whole(file: &Path, contents: &str) -> io::Result<()> {
     }
     written
 }
-
-/// The platforms a header names, by [`TargetPlatform::as_str`]. A platform this list lacks is
-/// written and refused on reading as no platform, so a capture never reads back as another.
-const PLATFORMS: [TargetPlatform; 7] = [
-    TargetPlatform::iOS,
-    TargetPlatform::Android,
-    TargetPlatform::Linux,
-    TargetPlatform::MacOS,
-    TargetPlatform::Windows,
-    TargetPlatform::Fuchsia,
-    TargetPlatform::Unknown,
-];
 
 /// The file that holds `seam`'s record in `directory`.
 fn seam_file(directory: &Path, seam: Seam) -> PathBuf {
@@ -393,9 +375,7 @@ fn parse_header(text: &str) -> Result<(CaptureHeader, Vec<Seam>), (usize, String
         ),
     };
     let (line, platform) = field("platform")?;
-    let platform = PLATFORMS
-        .into_iter()
-        .find(|known| known.as_str() == platform)
+    let platform = TargetPlatform::from_name(platform)
         .ok_or_else(|| (line, format!("`{platform}` is no platform")))?;
     let (line, settled) = field("settled")?;
     let settled = settled
@@ -517,6 +497,24 @@ mod tests {
             assert_eq!(
                 FrameCapture::try_read(root.path()).expect("the capture is read back"),
                 capture
+            );
+        }
+    }
+
+    /// A capture taken on any platform reads back as taken on that platform.
+    ///
+    /// Fails if a platform the writer prints is refused, or read back as another.
+    #[test]
+    fn every_platform_survives_its_header() {
+        for platform in TargetPlatform::ALL {
+            let root = tempfile::tempdir().expect("a scratch directory");
+            let mut capture = capture(Size::new(800.0, 600.0), None);
+            capture.header.platform = platform;
+            capture.write(root.path()).expect("the capture is written");
+            assert_eq!(
+                FrameCapture::try_read(root.path()).expect("the capture is read back"),
+                capture,
+                "{platform}"
             );
         }
     }

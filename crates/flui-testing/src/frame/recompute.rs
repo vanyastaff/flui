@@ -12,7 +12,7 @@ use std::num::NonZeroU64;
 use std::panic::Location;
 
 use super::{Divergences, FrameCapture, Seam};
-use crate::scenario::{Headless, Target, TestError, Tester};
+use crate::scenario::{Headless, StepCapture, Target, TestError, Tester};
 
 /// What a [`Tester::recompute`] that held compared.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,7 +36,8 @@ where
     /// frame computed whole after it, whether the comparison held or parted.
     ///
     /// A recomputation that parts writes both captures it compared (ADR-0406 §2): the settled
-    /// frame's as the step's, the recomputed one's beside it at `<step>.recomputed/`.
+    /// frame's as the step's, the recomputed one's beside it at `<step>.recomputed/`. Both
+    /// headers name the recomputation's step, though each is taken after a settle of its own.
     #[track_caller]
     pub fn recompute(&mut self) -> Recomputation {
         match self.recompute_step(Location::caller()) {
@@ -47,9 +48,12 @@ where
                 recomputed,
             }) => {
                 let step = error.diagnosis().step;
-                let written = self.write_capture(step, "", Some(&settled));
                 // The settled capture is the step's; the recomputed one is beside it.
-                let _beside = self.write_capture(step, ".recomputed", Some(&recomputed));
+                let written = self.write_taken(step, "", &settled);
+                let beside = self.write_taken(step, ".recomputed", &recomputed);
+                if let StepCapture::Refused { .. } = beside {
+                    tracing::warn!(step, capture = %beside, "the recomputed capture");
+                }
                 error.diagnosis_mut().capture = Some(written);
                 error.raise()
             }
@@ -80,7 +84,7 @@ where
     ) -> Result<Recomputation, Refused> {
         let (step, _running) = self.begin("recompute", caller);
         drop(self.try_settle()?);
-        let settled = self.frame().capture();
+        let settled = self.frame().capture_of_step(step.number());
         // A window that would present nothing is refused before the reassemble is sent: one
         // applied unseen would make the frame the window presents once shown a frame computed
         // whole, which the next recomputation would take for the settled one.
@@ -94,7 +98,7 @@ where
             return Err(Refused::Other(self.not_recomputed(&step)));
         }
         drop(self.try_settle()?);
-        let recomputed = self.frame().capture();
+        let recomputed = self.frame().capture_of_step(step.number());
         // The frame the reassemble computes is presented in the turn that applies it: a mode the
         // rebuilt tree asks of its window reaches the UI runtime at the next turn, after it.
         let frames = NonZeroU64::new(
@@ -123,6 +127,29 @@ where
             held: held(&settled, &recomputed, &parted),
             frames,
         })
+    }
+
+    /// Write `capture`, taken earlier in `step`, to the step's directory, `suffix` appended.
+    fn write_taken(&self, step: u64, suffix: &str, capture: &FrameCapture) -> StepCapture {
+        let path = match self.capture_directory(step, suffix) {
+            Ok(path) => path,
+            Err(refusal) => return refusal,
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            match capture.write(&path) {
+                Ok(()) => StepCapture::Written { path },
+                Err(error) => StepCapture::Refused {
+                    path,
+                    reason: error.to_string(),
+                },
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (path, capture);
+            StepCapture::NoFiles
+        }
     }
 
     fn not_recomputed(&mut self, step: &crate::scenario::Step) -> TestError {

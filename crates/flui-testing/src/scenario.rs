@@ -53,7 +53,7 @@ pub(crate) mod window;
 pub(crate) use headless::Windows;
 pub(crate) use tester::Step;
 
-pub use capture::StepCapture;
+pub use capture::{MissingName, StepCapture};
 pub use clock::{Advanced, VirtualClock};
 pub use error::{Diagnosis, TestError};
 pub use find::Find;

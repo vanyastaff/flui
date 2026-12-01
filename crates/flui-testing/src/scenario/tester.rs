@@ -32,7 +32,6 @@ use super::report::{Exit, Report, Running, TestReport, write_report};
 use super::target::Target;
 use super::window::TestWindow;
 use crate::drop_ledger::DropLedger;
-use crate::frame::FrameCapture;
 
 /// How long an expectation holds out by default, on the connection's clock.
 pub const EXPECT_LIMIT: Duration = Duration::from_secs(5);
@@ -111,6 +110,13 @@ pub(crate) struct Step {
     number: u64,
     verb: &'static str,
     caller: &'static Location<'static>,
+}
+
+impl Step {
+    /// The step's number in the journal, from 1.
+    pub(crate) fn number(&self) -> u64 {
+        self.number
+    }
 }
 
 impl std::fmt::Display for Step {
@@ -222,7 +228,7 @@ impl<C: Target> Tester<C> {
     #[track_caller]
     pub(crate) fn raise(&mut self, mut error: TestError) -> ! {
         let step = error.diagnosis().step;
-        error.diagnosis_mut().capture = Some(self.write_capture(step, "", None));
+        error.diagnosis_mut().capture = Some(self.write_capture(step));
         error.raise()
     }
 
@@ -235,23 +241,36 @@ impl<C: Target> Tester<C> {
         }
     }
 
-    /// Write `taken`, or the capture of the window's frame, as the capture of `step`, `suffix`
-    /// appended to its directory: the one function that writes a tester's captures.
-    pub(crate) fn write_capture(
-        &mut self,
-        step: u64,
-        suffix: &str,
-        taken: Option<&FrameCapture>,
-    ) -> StepCapture {
+    /// Write the capture of the window's frame as the capture of `step`, through the
+    /// connection's hook. Writing it runs no code of the application's, so a raise that writes
+    /// first commits the same failure as one that does not.
+    pub(crate) fn write_capture(&mut self, step: u64) -> StepCapture {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.capture
-                .write(&mut self.connection, step, suffix, taken)
+            self.capture.write(&mut self.connection, step)
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = (step, suffix, taken);
+            let _ = step;
             self.capture.refusal()
+        }
+    }
+
+    /// The directory of `step`'s capture, `suffix` appended to its number, for a capture taken
+    /// before the frame moved on (a parted recomputation's), or why the tester writes none.
+    pub(crate) fn capture_directory(
+        &self,
+        step: u64,
+        suffix: &str,
+    ) -> Result<std::path::PathBuf, StepCapture> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.capture.directory(step, suffix)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (step, suffix);
+            Err(self.capture.refusal())
         }
     }
 
@@ -767,10 +786,11 @@ impl<C: Connection> Tester<C> {
         let step = self.step("checks", caller);
         let _running = self.report.guard(step.verb, step.caller);
         let result = body(&mut Checks { tester: self });
-        let soft = self.report.take_soft();
-        if !soft.is_empty() {
-            // The frame at the end of the body, which the soft failures were read in.
-            let capture = self.write_capture(step.number, "", None);
+        if self.report.has_soft() {
+            // The frame at the end of the body, which the soft failures were read in, written
+            // while the report still holds them.
+            let capture = self.write_capture(step.number);
+            let soft = self.report.take_soft();
             let message = format!(
                 "{} soft failure(s) in the checks at {caller}:\n- {}\nThe frame's capture: \
                  {capture}",
@@ -1265,7 +1285,7 @@ mod tests {
 
     use super::super::find;
     use super::super::headless::Headless;
-    use super::super::testing::RecordingConnection;
+    use super::super::testing::{FramelessConnection, RecordingConnection};
     use super::super::window::TestWindow;
     use super::{CaptureSite, StepCapture, TestError, Tester};
 
@@ -1305,7 +1325,7 @@ mod tests {
         let root = tempfile::tempdir().expect("a scratch directory");
         let connection = Headless::mount(Text::new("Hello"), &TestWindow::default());
         let window = connection.window_id();
-        let mut t = Tester::over(RecordingConnection::new(connection), window);
+        let mut t = Tester::over(FramelessConnection::new(connection), window);
         t.capture = CaptureSite::under(root.path());
         let refused = t.try_tap(&find::text("Absent"));
         let step = refused
@@ -1314,7 +1334,12 @@ mod tests {
             .diagnosis()
             .step;
         drop(refused);
-        assert_eq!(t.write_capture(step, "", None), StepCapture::NoFrame);
+        let capture = t.write_capture(step);
+        assert_eq!(capture, StepCapture::NoFrame);
+        assert_eq!(
+            capture.to_string(),
+            "none: the connection reads no frame in process"
+        );
         assert_eq!(
             std::fs::read_dir(root.path())
                 .expect("the root is readable")

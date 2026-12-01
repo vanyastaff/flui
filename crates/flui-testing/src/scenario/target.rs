@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use flui_protocol::client::{CallError, ClockReading, Connection, EndChecks, FrameCaptureWrite};
+use flui_protocol::client::{CallError, ClockReading, Connection, EndChecks};
 use flui_protocol::input::ActionSequence;
 use flui_protocol::method::SemanticsRead;
 use flui_protocol::report::UnpassedCheck;
@@ -14,7 +14,7 @@ use super::headless::{Headless, Unobserved};
 pub(super) mod sealed {
     use std::time::Duration;
 
-    use flui_protocol::client::{CallError, ClockReading, EndChecks, FrameCaptureWrite};
+    use flui_protocol::client::{CallError, ClockReading, EndChecks};
     use flui_protocol::input::ActionSequence;
     use flui_protocol::report::UnpassedCheck;
     use flui_protocol::tree::WindowId;
@@ -52,7 +52,11 @@ pub(super) mod sealed {
         /// [`Connection::write_frame_capture`](flui_protocol::client::Connection::write_frame_capture)
         /// does (ADR-0406 §2).
         #[cfg(not(target_arch = "wasm32"))]
-        fn write_capture(&mut self, step: u64, directory: &std::path::Path) -> FrameCaptureWrite;
+        fn write_capture(
+            &mut self,
+            step: u64,
+            directory: &std::path::Path,
+        ) -> flui_protocol::client::FrameCaptureWrite;
     }
 }
 
@@ -95,7 +99,11 @@ impl<C: Connection> sealed::Ends for C {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn write_capture(&mut self, step: u64, directory: &std::path::Path) -> FrameCaptureWrite {
+    fn write_capture(
+        &mut self,
+        step: u64,
+        directory: &std::path::Path,
+    ) -> flui_protocol::client::FrameCaptureWrite {
         self.write_frame_capture(step, directory)
     }
 }
