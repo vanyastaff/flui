@@ -2,10 +2,11 @@
 //! answers, when an agent goes back to the pool, and what each `ureq` error
 //! means to the caller.
 
+use parking_lot::Mutex;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 
 use flui_platform::http::{HeaderName, HeaderValue, HttpError, HttpRequest, Method};
 
@@ -89,9 +90,7 @@ fn serve(stream: TcpStream, respond: fn(&str) -> Vec<u8>, log: &Mutex<Vec<Seen>>
             return;
         }
         let path = head.split_whitespace().nth(1).unwrap_or("/").to_owned();
-        log.lock()
-            .expect("BUG: nothing panics holding the log")
-            .push(Seen { head, body });
+        log.lock().push(Seen { head, body });
         if writer.write_all(&respond(&path)).is_err() {
             return;
         }
@@ -192,10 +191,7 @@ fn a_request_carries_its_parts_and_any_status_answers() {
     );
     assert_eq!(drain(connection.as_mut()).expect("the body"), b"gone");
     {
-        let seen = server
-            .seen
-            .lock()
-            .expect("BUG: nothing panics holding the log");
+        let seen = server.seen.lock();
         let [seen] = seen.as_slice() else {
             panic!("one request reached the server: {seen:?}");
         };

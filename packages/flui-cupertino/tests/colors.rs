@@ -7,7 +7,8 @@
     reason = "a panic from `unwrap` is the test failure report (docs/PANIC-POLICY.md)"
 )]
 
-use std::sync::{Arc, Mutex};
+use parking_lot::Mutex;
+use std::sync::Arc;
 
 use flui_cupertino::{
     CupertinoColor, CupertinoColors, CupertinoDynamicColor, CupertinoTheme, CupertinoThemeData,
@@ -33,7 +34,7 @@ struct StaticResolveCapture {
 impl StatelessView for StaticResolveCapture {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
         let resolved = CupertinoColor::Static(self.sentinel).resolve(ctx);
-        *self.captured.lock().unwrap() = Some(resolved);
+        *self.captured.lock() = Some(resolved);
         SizedBox::shrink()
     }
 }
@@ -64,7 +65,6 @@ pub fn static_color_resolves_to_itself_through_a_real_context() {
 
     let resolved = captured
         .lock()
-        .unwrap()
         .expect("build should have run and captured a resolved color");
     t.finish();
     assert_eq!(resolved, sentinel);

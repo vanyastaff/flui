@@ -53,6 +53,7 @@ bin-dir = "{ bin }{ binary-ext }"
 pkg-fmt = "zip"
 
 [dependencies]
+parking_lot.workspace = true
 # The one internal dependency is the contract crate `flui-protocol`, for the
 # driver agent's launch contract and wire types (ADR-0239). The build pipeline
 # (`src/build/`) and the source watcher (`src/watch.rs`) are modules here, the hot-reload

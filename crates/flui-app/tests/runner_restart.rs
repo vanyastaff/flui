@@ -4,8 +4,9 @@
 //! application on the headless platform with the testing kit's scripted
 //! hook.
 
+use parking_lot::Mutex;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 
 use flui_app::testing::{
     HeadlessRun, HeadlessRunHandle, RestartReason, ScriptedOutcome, ScriptedReload,
@@ -343,7 +344,7 @@ fn a_restart_cancels_and_joins_the_earlier_applications_tasks() {
                         ended.store(true, Ordering::SeqCst);
                     })
                     .expect("the compute lane admits the task");
-                *kept.lock().expect("the test's slot") = Some((context.spawner().clone(), task));
+                *kept.lock() = Some((context.spawner().clone(), task));
                 let cancellation = context.cancellation().clone();
                 Box::pin(async move { cancellation.cancelled().await })
             },
@@ -367,11 +368,7 @@ fn a_restart_cancels_and_joins_the_earlier_applications_tasks() {
         Application::new().config(development(&hook).service(service)),
         note(&Lives::new()),
     );
-    let (spawner, task) = kept
-        .lock()
-        .expect("the test's slot")
-        .take()
-        .expect("the service spawned its task");
+    let (spawner, task) = kept.lock().take().expect("the service spawned its task");
     assert!(!ended.load(Ordering::SeqCst), "the task runs");
 
     hook.load(version(2, 2));
@@ -401,9 +398,7 @@ fn an_app_handle_of_the_earlier_application_is_refused() {
     let application = Application::new()
         .config(development(&hook))
         .on_ready(move |handle| {
-            kept.lock()
-                .expect("the test's lock is not poisoned")
-                .replace(handle.clone());
+            kept.lock().replace(handle.clone());
         });
     let run = running_with(&hook, application, note(&Lives::new()));
 
@@ -412,7 +407,6 @@ fn an_app_handle_of_the_earlier_application_is_refused() {
     assert_eq!(hook.take_outcomes(), [restarted(version(2, 2))]);
     let handle = earlier
         .lock()
-        .expect("the test's lock is not poisoned")
         .take()
         .expect("the earlier application was ready");
     assert!(
@@ -495,10 +489,7 @@ fn a_second_run_in_one_entry_is_refused_and_the_first_is_composed() {
                 .run(composed.clone())
                 .expect("the first run hands its application over");
             let answer = Application::new().run(refused.clone());
-            second
-                .lock()
-                .expect("the test's lock is not poisoned")
-                .replace(answer);
+            second.lock().replace(answer);
         });
     }
     let run = running(&hook, note(&Lives::new()));
@@ -506,10 +497,7 @@ fn a_second_run_in_one_entry_is_refused_and_the_first_is_composed() {
     turns(&run);
     assert_eq!(hook.take_outcomes(), [restarted(version(2, 2))]);
     assert!(matches!(
-        second
-            .lock()
-            .expect("the test's lock is not poisoned")
-            .take(),
+        second.lock().take(),
         Some(Err(LaunchError::AlreadyHandedOver))
     ));
     assert_eq!((composed.created(), refused.created()), (1, 0));
@@ -744,7 +732,7 @@ impl flui_view::StatefulView for Asks {
     fn create_state(&self, ctx: &dyn flui_view::LifecycleContext) -> Self::State {
         use flui_view::LifecycleContextExt as _;
         let answer = ctx.capability::<Provided>().ok();
-        self.0.lock().expect("the answers lock").push(answer);
+        self.0.lock().push(answer);
         AsksState
     }
 }
@@ -785,7 +773,7 @@ fn a_restart_composes_the_later_applications_capabilities() {
     turns(&run);
     assert_eq!(hook.take_outcomes(), [restarted(version(2, 2))]);
     assert_eq!(
-        *answers.lock().expect("the answers lock"),
+        *answers.lock(),
         [Some(1), Some(2)],
         "each application's widgets acquire its own provider"
     );
@@ -801,9 +789,7 @@ fn a_restart_keeps_the_window_and_registers_the_fonts_again() {
         let seen = Arc::clone(seen);
         move |_| {
             let outcome = flui_app::register_font(PROBE_FONT);
-            seen.lock()
-                .expect("the outcomes lock")
-                .push(format!("{outcome:?}"));
+            seen.lock().push(format!("{outcome:?}"));
         }
     }
     let outcomes = Arc::new(Mutex::new(Vec::new()));
@@ -828,7 +814,7 @@ fn a_restart_keeps_the_window_and_registers_the_fonts_again() {
     assert_eq!(hook.take_outcomes(), [restarted(version(2, 2))]);
     assert_eq!(window_ids(&run), window, "the restart kept the window");
     assert_eq!(
-        *outcomes.lock().expect("the outcomes lock"),
+        *outcomes.lock(),
         ["Ok(())", "Ok(())"],
         "the later application registers the font the earlier one did"
     );
@@ -875,10 +861,7 @@ fn opened_files_after_a_restart_reach_the_later_application() {
     ) -> impl Fn(&[flui_platform::OpenedFile]) + 'static {
         let heard = Arc::clone(heard);
         move |files| {
-            heard
-                .lock()
-                .expect("the heard lock")
-                .extend(files.iter().map(|_| who));
+            heard.lock().extend(files.iter().map(|_| who));
         }
     }
     fn open(run: &HeadlessRunHandle) {
@@ -914,7 +897,7 @@ fn opened_files_after_a_restart_reach_the_later_application() {
     turns(&run);
     assert_eq!(hook.take_outcomes(), [restarted(version(2, 2))]);
     open(&run);
-    assert_eq!(*heard.lock().expect("the heard lock"), ["earlier", "later"]);
+    assert_eq!(*heard.lock(), ["earlier", "later"]);
     run.join().expect("the run ends");
 }
 

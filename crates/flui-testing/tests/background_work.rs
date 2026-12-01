@@ -175,18 +175,18 @@ pub(crate) fn a_refused_spawn_answers_refused_at_the_next_pump() {
 /// waker they run with.
 #[derive(Clone, Default)]
 struct Handed {
-    jobs: Arc<std::sync::Mutex<Vec<ComputeJob>>>,
-    futures: Arc<std::sync::Mutex<Vec<IoFuture>>>,
+    jobs: Arc<parking_lot::Mutex<Vec<ComputeJob>>>,
+    futures: Arc<parking_lot::Mutex<Vec<IoFuture>>>,
 }
 
 impl Executor for Handed {
     fn spawn_compute(&self, job: ComputeJob) -> Result<(), SpawnError> {
-        self.jobs.lock().expect("BUG: test lock").push(job);
+        self.jobs.lock().push(job);
         Ok(())
     }
 
     fn spawn_io(&self, future: IoFuture) -> Result<(), SpawnError> {
-        self.futures.lock().expect("BUG: test lock").push(future);
+        self.futures.lock().push(future);
         Ok(())
     }
 
@@ -224,12 +224,7 @@ pub(crate) fn a_task_cancelled_while_its_job_runs_answers_cancelled() {
         job_go.wait();
         5
     });
-    let job = executor
-        .jobs
-        .lock()
-        .expect("BUG: test lock")
-        .pop()
-        .expect("the job was spawned");
+    let job = executor.jobs.lock().pop().expect("the job was spawned");
     let worker = std::thread::spawn(job);
     started.wait();
     task.cancel();
@@ -275,7 +270,6 @@ pub(crate) fn a_replaced_waker_that_cancels_as_it_drops_does_not_deadlock() {
     let mut future = executor
         .futures
         .lock()
-        .expect("BUG: test lock")
         .pop()
         .expect("the future was spawned");
 
@@ -361,7 +355,6 @@ pub(crate) fn a_future_whose_poll_panicked_is_kept_not_dropped() {
     let mut future = executor
         .futures
         .lock()
-        .expect("BUG: test lock")
         .pop()
         .expect("the future was spawned");
     assert_eq!(
@@ -391,7 +384,6 @@ pub(crate) fn work_handed_to_on_complete_is_cancelled_when_its_runtime_ends() {
     let mut future = executor
         .futures
         .lock()
-        .expect("BUG: test lock")
         .pop()
         .expect("the future was spawned");
     assert_eq!(

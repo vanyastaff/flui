@@ -1,9 +1,10 @@
 //! The seats' text inputs as the dispatch reaches them: what a seat's text
 //! input reported reaches its window in order with the seat's going.
 
+use parking_lot::Mutex;
 use std::os::unix::net::UnixStream;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Weak};
 
 use flui_platform::WindowId;
 use flui_platform::text::store::{TextStore, TextStoreHost};
@@ -24,16 +25,13 @@ struct Queued(Mutex<Vec<TextWire>>);
 
 impl Queued {
     fn take(&self) -> Vec<TextWire> {
-        std::mem::take(&mut *self.0.lock().expect("BUG: the queue is never poisoned"))
+        std::mem::take(&mut *self.0.lock())
     }
 }
 
 impl TextRecorder for Queued {
     fn record_text(&self, wire: TextWire) {
-        self.0
-            .lock()
-            .expect("BUG: the queue is never poisoned")
-            .push(wire);
+        self.0.lock().push(wire);
     }
 }
 

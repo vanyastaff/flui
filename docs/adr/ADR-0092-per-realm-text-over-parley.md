@@ -28,6 +28,7 @@
   [ADR-0371](ADR-0371-before-the-first-release-no-xtask-gate-holds-a-rule-about-the-sources.md)
   for the `xtask globals` and `xtask reach` gates only (§10, Verification): the rule stands and
   its reader confirms it.
+  [ADR-0408](ADR-0408-a-lock-is-parking-lots-which-does-not-poison.md) for step 6a's "`parking_lot` leaves flui-painting" only: flui-painting's text context locks with `parking_lot`.
 - **Revised:** 2026-09-26 (rasterization prototype; see Context); 2026-09-29 (§10 step 3
   split into 3a and 3b; the UI runtime lends its context through a shared handle; Parley
   measurement behind `parley-layout`; a pipeline is built with its context, and the hot-reload

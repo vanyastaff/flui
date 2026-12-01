@@ -797,14 +797,14 @@ mod tests {
     #[test]
     fn a_monitor_resolves_only_once_its_snapshot_is_published() {
         let source = DisplaySource::new();
-        let resolvable = std::sync::Mutex::new(Vec::<u32>::new());
+        let resolvable = parking_lot::Mutex::new(Vec::<u32>::new());
         let seen_during_sample = Cell::new(None);
         source
             .snapshot_with_aux(
                 || {
                     // A reader on another thread, between the OS read and the
                     // publish, must not find the new monitor.
-                    seen_during_sample.set(Some(resolvable.lock().expect("lock").clone()));
+                    seen_during_sample.set(Some(resolvable.lock().clone()));
                     Ok((one_display(&source, 1.0), vec![42]))
                 },
                 |monitors| {
@@ -813,12 +813,12 @@ mod tests {
                         1,
                         "the snapshot is published before its monitors resolve"
                     );
-                    *resolvable.lock().expect("lock") = monitors;
+                    *resolvable.lock() = monitors;
                 },
             )
             .expect("the sample publishes");
         assert_eq!(seen_during_sample.take(), Some(vec![]));
-        assert_eq!(*resolvable.lock().expect("lock"), vec![42]);
+        assert_eq!(*resolvable.lock(), vec![42]);
 
         // A sample that cannot be published commits nothing.
         source.invalidate();
@@ -828,10 +828,10 @@ mod tests {
                     message: "the OS refused".into(),
                 })
             },
-            |monitors| *resolvable.lock().expect("lock") = monitors,
+            |monitors| *resolvable.lock() = monitors,
         );
         assert!(failed.is_err());
-        assert_eq!(*resolvable.lock().expect("lock"), vec![42]);
+        assert_eq!(*resolvable.lock(), vec![42]);
     }
 
     #[test]

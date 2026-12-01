@@ -672,7 +672,7 @@ mod tests {
             std::fs::write(dirs.roaming.join("notes"), b"kept").expect("a kept value");
             let roaming = dirs.roaming.clone();
             let (release, released) = std::sync::mpsc::channel::<()>();
-            let released = std::sync::Mutex::new(released);
+            let released = parking_lot::Mutex::new(released);
             let (starting, started) = std::sync::mpsc::channel();
             let finds = Arc::new(AtomicUsize::new(0));
             let counting = Arc::clone(&finds);
@@ -683,7 +683,6 @@ mod tests {
                     let _ = starting.send(());
                     let _ = released
                         .lock()
-                        .expect("one find at a time")
                         .recv_timeout(std::time::Duration::from_secs(30));
                     Ok(Some(flui_native::storage::FileStore::new(dirs.clone())))
                 },

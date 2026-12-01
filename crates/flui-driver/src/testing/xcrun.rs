@@ -1,10 +1,11 @@
 //! A Simulator scripted for the iOS Simulator lane: [`ScriptedXcrun`]; and the host side's test
 //! hooks, [`host_xcrun_with`] and [`simulator_lock_in`].
 
+use parking_lot::Mutex;
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use flui_protocol::act::{Effect, EffectKind};
@@ -66,8 +67,8 @@ pub struct ScriptedXcrun {
     script: Arc<Mutex<Script>>,
 }
 
-fn lock(script: &Mutex<Script>) -> std::sync::MutexGuard<'_, Script> {
-    script.lock().unwrap_or_else(PoisonError::into_inner)
+fn lock(script: &Mutex<Script>) -> parking_lot::MutexGuard<'_, Script> {
+    script.lock()
 }
 
 impl ScriptedXcrun {

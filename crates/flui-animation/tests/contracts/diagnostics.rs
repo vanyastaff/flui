@@ -1,10 +1,11 @@
 //! Observation is optional and cannot become an animation failure boundary.
 
 use flui_animation::__runtime::VsyncDriver;
+use parking_lot::Mutex;
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use flui_animation::{
@@ -156,7 +157,7 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for Observer {
         if event.metadata().target() == "flui.animation.diagnostics" {
             self.touch(Hook::Event, "animation transition");
         }
-        self.records.lock().expect("observer records").push(fields);
+        self.records.lock().push(fields);
     }
 }
 
@@ -197,7 +198,7 @@ fn transitions_follow_real_run_outcomes() {
         peer.controller().tick_at(Duration::from_millis(100));
         assert!(peer_run.is_complete());
     });
-    let records = records.lock().expect("observer records");
+    let records = records.lock();
     assert!(
         records
             .iter()
@@ -273,7 +274,7 @@ fn filtered_diagnostics_do_not_emit() {
         assert!(run.is_complete());
         assert_eq!(controller.value(), 1.0);
     });
-    let records = records.lock().expect("observer records");
+    let records = records.lock();
     assert!(
         records
             .iter()
@@ -460,7 +461,7 @@ fn subscriber_commands_preserve_committed_receipts() {
             OBSERVED.with(|observed| *observed.borrow_mut() = None);
         },
     );
-    let records = records.lock().expect("receipts");
+    let records = records.lock();
     let transitions: Vec<_> = records
         .iter()
         .filter(|record| record.get("transition").is_some())
@@ -493,7 +494,7 @@ fn playback_and_motion_policy_changes_are_observable() {
         configured
             .set_playback_rate(flui_animation::PlaybackRate::try_new(2.0).expect("initial rate"));
         assert!(
-            records.lock().expect("receipts").iter().any(|record| {
+            records.lock().iter().any(|record| {
                 record.get("transition") == Some("playback")
                     && record.get("run_generation") == Some("0")
                     && record.get("active") == Some("false")
@@ -526,7 +527,7 @@ fn playback_and_motion_policy_changes_are_observable() {
         controller.stop().expect("cancel repeat");
         assert!(run.is_canceled());
     });
-    let records = records.lock().expect("receipts");
+    let records = records.lock();
     let kinds: Vec<_> = records
         .iter()
         .filter_map(|record| record.get("transition"))
@@ -928,10 +929,7 @@ fn controller_events_keep_their_owning_dispatcher() {
                     .parent()
                     .and_then(|id| ctx.span(id))
                     .map(|span| span.name());
-                self.0
-                    .lock()
-                    .expect("dispatcher capture")
-                    .push((fields, parent));
+                self.0.lock().push((fields, parent));
             }
         }
     }
@@ -959,10 +957,10 @@ fn controller_events_keep_their_owning_dispatcher() {
         });
     });
     assert!(
-        second.lock().expect("foreign dispatcher").is_empty(),
+        second.lock().is_empty(),
         "foreign subscriber must not receive another subscriber's identity"
     );
-    let first = first.lock().expect("owning dispatcher");
+    let first = first.lock();
     for transition in ["start", "complete"] {
         let (fields, parent) = first
             .iter()
@@ -1227,11 +1225,9 @@ impl<S: Subscriber> Layer<S> for RefusalCapture {
         let mut fields = Fields::default();
         event.record(&mut fields);
         let field = |name| fields.get(name).unwrap_or_default().to_owned();
-        self.0.lock().expect("refusal records").push((
-            *event.metadata().level(),
-            field("operation"),
-            field("kind"),
-        ));
+        self.0
+            .lock()
+            .push((*event.metadata().level(), field("operation"), field("kind")));
     }
 }
 
@@ -1240,7 +1236,7 @@ fn refusals(command: impl FnOnce()) -> Vec<Refusal> {
     let captured = Arc::new(Mutex::new(Vec::new()));
     let subscriber = tracing_subscriber::registry().with(RefusalCapture(Arc::clone(&captured)));
     tracing::subscriber::with_default(subscriber, command);
-    captured.lock().expect("refusal records").clone()
+    captured.lock().clone()
 }
 
 /// `command` is refused, and says so exactly once at `warn`.
@@ -1692,11 +1688,10 @@ impl<S: Subscriber> Layer<S> for OriginCapture {
         let mut fields = Fields::default();
         attrs.record(&mut fields);
         let field = |name| fields.get(name).unwrap_or_default().to_owned();
-        self.0.lock().expect("origins").spans.push((
-            id.clone(),
-            field("label"),
-            field("created_at"),
-        ));
+        self.0
+            .lock()
+            .spans
+            .push((id.clone(), field("label"), field("created_at")));
     }
     fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
         if event.metadata().target() != REFUSAL_TARGET {
@@ -1705,11 +1700,10 @@ impl<S: Subscriber> Layer<S> for OriginCapture {
         let mut fields = Fields::default();
         event.record(&mut fields);
         let field = |name| fields.get(name).unwrap_or_default().to_owned();
-        self.0.lock().expect("origins").refusals.push((
-            event.parent().cloned(),
-            field("label"),
-            field("created_at"),
-        ));
+        self.0
+            .lock()
+            .refusals
+            .push((event.parent().cloned(), field("label"), field("created_at")));
     }
 }
 
@@ -1741,7 +1735,7 @@ fn controllers_carry_their_label_and_creation_site() {
         assert_ne!(first_site.line(), second_site.line());
         first.dispose();
         assert!(first.controller().forward().is_err());
-        let origins = captured.lock().expect("origins");
+        let origins = captured.lock();
         let sites = [first_site.to_string(), second_site.to_string()];
         assert_eq!(origins.spans.len(), 2);
         assert_ne!(
@@ -1777,7 +1771,7 @@ fn settle_reasons(scenario: impl FnOnce()) -> Vec<String> {
         fault: None,
     };
     tracing::subscriber::with_default(tracing_subscriber::registry().with(observer), scenario);
-    let records = records.lock().expect("receipts");
+    let records = records.lock();
     records
         .iter()
         .filter(|record| record.get("transition") == Some("complete"))
@@ -1868,11 +1862,9 @@ impl<S: Subscriber> Layer<S> for ContainedPanics {
         let mut fields = Fields::default();
         event.record(&mut fields);
         let field = |name| fields.get(name).unwrap_or_default().to_owned();
-        self.reports.lock().expect("reports").push((
-            field("phase"),
-            field("payload"),
-            field("label"),
-        ));
+        self.reports
+            .lock()
+            .push((field("phase"), field("payload"), field("label")));
         assert!(!self.fails, "contained-panic subscriber failure");
     }
 }
@@ -1913,7 +1905,7 @@ fn competing_status_panics(fails: bool) -> (String, Vec<(String, String, String)
                 .unwrap_or_default()
                 .to_owned()
         });
-    let reports = reports.lock().expect("reports").clone();
+    let reports = reports.lock().clone();
     (escaped, reports)
 }
 
@@ -1948,7 +1940,6 @@ fn never_settles_reports(scenario: impl FnOnce()) -> Vec<String> {
                 event.record(&mut fields);
                 self.0
                     .lock()
-                    .expect("reports")
                     .push(fields.get("label").unwrap_or_default().to_owned());
             }
         }
@@ -1957,7 +1948,7 @@ fn never_settles_reports(scenario: impl FnOnce()) -> Vec<String> {
     let reports = Arc::new(Mutex::new(Vec::new()));
     let subscriber = tracing_subscriber::registry().with(Reports(Arc::clone(&reports)));
     tracing::subscriber::with_default(subscriber, scenario);
-    reports.lock().expect("reports").clone()
+    reports.lock().clone()
 }
 
 /// A simulation whose `is_done` never holds.

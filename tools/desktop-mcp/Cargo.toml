@@ -24,6 +24,7 @@ tier-kind = "tool"
 wasm = false
 
 [dependencies]
+parking_lot.workspace = true
 anyhow = { workspace = true }
 base64 = "0.23"
 # Unicode full case folding for `name_contains` (Straße matches STRASSE).

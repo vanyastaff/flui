@@ -3,12 +3,13 @@ use flui_foundation::testing::CountingWaker;
 use flui_platform::transfer::data::{
     TransferCompleter, TransferError, TransferPayload, TransferRequest,
 };
+use parking_lot::Mutex;
 use std::future::Future;
 use std::io::Read;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
 use std::time::{Duration, Instant};
 
@@ -76,11 +77,7 @@ fn clone_reenters_completion() {
     let owner = Arc::new(Mutex::new(Some(completer)));
     let clone_owner = Arc::clone(&owner);
     let waker = cloning_waker(move || {
-        let completer = clone_owner
-            .lock()
-            .expect("owner")
-            .take()
-            .expect("live owner");
+        let completer = clone_owner.lock().take().expect("live owner");
         assert!(!completer.is_cancelled());
         completer.complete(Ok(TransferPayload::Text("reentered".into())));
     });
@@ -202,15 +199,7 @@ fn cancellation_wake_failure_preserves_cancelled_state() {
 struct ReenterOnRetirement(Arc<Mutex<Option<TransferCompleter>>>);
 impl Drop for ReenterOnRetirement {
     fn drop(&mut self) {
-        assert!(
-            !self
-                .0
-                .lock()
-                .expect("owner")
-                .as_ref()
-                .expect("producer")
-                .is_cancelled()
-        );
+        assert!(!self.0.lock().as_ref().expect("producer").is_cancelled());
     }
 }
 fn displaced_executor_retirement_reenters_producer() {
@@ -224,7 +213,6 @@ fn displaced_executor_retirement_reenters_producer() {
     assert!(poll(&mut request, Waker::noop()).is_pending());
     owner
         .lock()
-        .expect("owner")
         .take()
         .expect("producer")
         .complete(Ok(TransferPayload::Text("replacement".into())));

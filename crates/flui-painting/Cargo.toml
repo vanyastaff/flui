@@ -21,6 +21,7 @@ exclude = ["/ARCHITECTURE.md", "/benches/", "/fuzz/"]
 autotests = false
 
 [dependencies]
+parking_lot.workspace = true
 flui-foundation = { workspace = true }
 
 # `Path` geometry: arcs and ovals as curves, exact winding, tight bounds (ADR-0098 §7).

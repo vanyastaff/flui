@@ -565,7 +565,8 @@ fn a_runtime_starts_in_its_window_lifecycle() {
 fn window_observations_update_only_the_target_runtime_lifecycle() {
     use flui_runtime::owner::WindowObservation;
     use flui_scheduler::AppLifecycleState::{Hidden, Inactive, Paused, Resumed};
-    use std::sync::{Arc, Mutex};
+    use parking_lot::Mutex;
+    use std::sync::Arc;
 
     let owner = OwnerHost::new();
     let mut installed = Vec::new();
@@ -581,10 +582,7 @@ fn window_observations_update_only_the_target_runtime_lifecycle() {
         let observed = Arc::new(Mutex::new(Vec::new()));
         let callback_observed = Arc::clone(&observed);
         let listening = runtime.scheduler().listen_lifecycle_state(move |state| {
-            callback_observed
-                .lock()
-                .expect("observation lock")
-                .push(state);
+            callback_observed.lock().push(state);
         });
         let address = owner
             .publication(owner.prepare_runtime(runtime))
@@ -620,17 +618,11 @@ fn window_observations_update_only_the_target_runtime_lifecycle() {
         );
     }
     assert_eq!(
-        *installed[0].1.lock().expect("observations"),
+        *installed[0].1.lock(),
         [Inactive, Hidden, Paused, Hidden, Inactive, Resumed],
         "the application climbs back through each state, as it stepped down"
     );
-    assert!(
-        installed[1]
-            .1
-            .lock()
-            .expect("other runtime observations")
-            .is_empty()
-    );
+    assert!(installed[1].1.lock().is_empty());
     assert!(
         effects.trace.borrow().is_empty(),
         "observations do not fabricate frames"
@@ -641,12 +633,12 @@ fn window_observations_update_only_the_target_runtime_lifecycle() {
 /// attached from the start.
 #[derive(Default)]
 struct RecordingBridge {
-    updates: std::sync::Mutex<Vec<accesskit::TreeUpdate>>,
+    updates: parking_lot::Mutex<Vec<accesskit::TreeUpdate>>,
 }
 
 impl flui_semantics::platform::PlatformAccessibility for RecordingBridge {
     fn publish(&self, update: accesskit::TreeUpdate) {
-        self.updates.lock().expect("updates").push(update);
+        self.updates.lock().push(update);
     }
     fn is_active(&self) -> bool {
         true
@@ -746,7 +738,6 @@ fn accessibility_input_reaches_the_semantics_owner() {
         bridge
             .updates
             .lock()
-            .expect("updates")
             .iter()
             .flat_map(|update| update.nodes.iter())
             .find(|(_, node)| node.label() == Some(label))

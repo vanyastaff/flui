@@ -23,9 +23,9 @@
 //! remote-desktop client reads every change): no assertion depends on its
 //! absence beyond waiting up to [`ANSWER_WITHIN`] for it to let go.
 
+use parking_lot::{Mutex, MutexGuard};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use windows::Win32::UI::WindowsAndMessaging::{GetMessageW, WM_RENDERFORMAT};
@@ -65,7 +65,7 @@ struct ClipboardTest {
 
 impl ClipboardTest {
     fn begin() -> Self {
-        let serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+        let serial = SERIAL.lock();
         // A save refused because another process held the clipboard past the
         // request's patience is asked again, within the test's own patience.
         let started = Instant::now();

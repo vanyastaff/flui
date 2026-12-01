@@ -1102,7 +1102,7 @@ pub const EXIT_CODE_HUNG: i32 = 124;
 pub(super) struct ExitWatchdog {
     // Dropped with the watchdog: its thread sees the channel close and ends.
     _stop: std::sync::mpsc::Sender<!>,
-    reached: std::sync::Arc<std::sync::Mutex<Option<TeardownStep>>>,
+    reached: std::sync::Arc<parking_lot::Mutex<Option<TeardownStep>>>,
 }
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
@@ -1114,7 +1114,7 @@ impl ExitWatchdog {
                 .ok()
                 .and_then(|state| state.application.flush_host.clone())
         });
-        let reached = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let reached = std::sync::Arc::new(parking_lot::Mutex::new(None));
         let (stop, stopped) = std::sync::mpsc::channel::<!>();
         let watched = std::sync::Arc::clone(&reached);
         let spawned = std::thread::Builder::new()
@@ -1126,8 +1126,7 @@ impl ExitWatchdog {
                     return;
                 }
                 let reached = *watched
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    .lock();
                 crate::app::lifecycle::contain_lifecycle_diagnostic(|| {
                     tracing::error!(
                         after = ?reached,
@@ -1158,10 +1157,7 @@ impl ExitWatchdog {
 
     /// Note that `step` of the exit order ended.
     pub(super) fn reached(&self, step: TeardownStep) {
-        *self
-            .reached
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(step);
+        *self.reached.lock() = Some(step);
     }
 }
 

@@ -2,8 +2,9 @@
 //! its own on the calling thread with one window: what the selection
 //! harnesses (`wayland_clipboard`, `wayland_primary_selection`) drive.
 
+use parking_lot::Mutex;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use flui_native::testing::wayland::{present, run_for};
@@ -44,7 +45,7 @@ impl Answers {
 
     /// Settle what the resolvers answered since the last call.
     fn settle(&self) {
-        let jobs = std::mem::take(&mut *self.queue.lock().expect("the answers"));
+        let jobs = std::mem::take(&mut *self.queue.lock());
         let scope = OwnerScope::new(&self.pending);
         for job in jobs {
             job.run(&scope);

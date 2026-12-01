@@ -393,7 +393,7 @@ impl Dispatch<WlDataDevice, ()> for State {
             } => {
                 let types = offer
                     .data::<OfferTypes>()
-                    .map_or_default(|types| types.0.lock().expect("the types").clone());
+                    .map_or_default(|types| types.0.lock().clone());
                 let accepted = wanted.mime.clone().filter(|mime| types.contains(mime));
                 offer.set_actions(wanted.action, wanted.action);
                 offer.accept(serial, accepted);
@@ -436,7 +436,7 @@ impl Dispatch<WlDataDevice, ()> for State {
 
 /// The types an offer named.
 #[derive(Default)]
-struct OfferTypes(std::sync::Mutex<Vec<String>>);
+struct OfferTypes(parking_lot::Mutex<Vec<String>>);
 
 impl Dispatch<WlDataOffer, OfferTypes> for State {
     fn event(
@@ -448,7 +448,7 @@ impl Dispatch<WlDataOffer, OfferTypes> for State {
         _: &QueueHandle<Self>,
     ) {
         if let wl_data_offer::Event::Offer { mime_type } = event {
-            types.0.lock().expect("the types").push(mime_type);
+            types.0.lock().push(mime_type);
         }
     }
 }

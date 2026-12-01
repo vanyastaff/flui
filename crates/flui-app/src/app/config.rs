@@ -867,7 +867,8 @@ fn os_options_for(config: &AppConfig) -> flui_platform::window::os_options::OsWi
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
+    use parking_lot::Mutex;
+    use std::sync::Arc;
 
     use flui_interaction::events::Code;
     use flui_interaction::testing::input::KeyEventBuilder;
@@ -925,7 +926,7 @@ mod tests {
             let made = Arc::clone(&made);
             move |_start: &crate::RecordingStart| {
                 let index = {
-                    let mut made = made.lock().expect("factory count");
+                    let mut made = made.lock();
                     *made += 1;
                     *made
                 };
@@ -934,9 +935,7 @@ mod tests {
                     if let InputRecord::Input(row) = record
                         && let HostInput::Platform(PlatformInput::Keyboard(key)) = &row.input
                     {
-                        seen.lock()
-                            .expect("records")
-                            .push((index, format!("{:?}", key.code)));
+                        seen.lock().push((index, format!("{:?}", key.code)));
                     }
                 })
             }
@@ -953,9 +952,6 @@ mod tests {
                 );
             });
         }
-        assert_eq!(
-            *seen.lock().expect("records"),
-            [(1, "F1".to_owned()), (2, "F2".to_owned())]
-        );
+        assert_eq!(*seen.lock(), [(1, "F1".to_owned()), (2, "F2".to_owned())]);
     }
 }

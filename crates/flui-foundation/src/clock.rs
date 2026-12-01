@@ -14,8 +14,9 @@
 //! frames — and the scheduler/animation layers can read it without reaching
 //! sideways across the crate graph.
 
+use parking_lot::{Mutex, MutexGuard};
 use std::fmt;
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock};
 // `std::time::{Duration, Instant}` on native targets; on wasm32 an
 // `Instant` backed by `performance.now()` — the std one panics there,
 // and this clock is what the gesture arena reads on every pointer event.
@@ -92,9 +93,8 @@ impl ManualClock {
 
     fn elapsed_guard(&self) -> MutexGuard<'_, Duration> {
         // A `Duration` is always valid, including when an earlier addition
-        // panicked before assigning a new one. Recovering it cannot publish
-        // damaged clock state and preserves the old lock's behavior.
-        self.elapsed.lock().unwrap_or_else(PoisonError::into_inner)
+        // panicked before assigning a new one.
+        self.elapsed.lock()
     }
 
     /// Move the virtual timeline forward by `dt`.

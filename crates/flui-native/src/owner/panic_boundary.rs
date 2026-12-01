@@ -100,9 +100,10 @@ pub(crate) fn retain_off_owner_resource<T>(resource: T, report: impl FnOnce()) {
 // A panic on wasm32 aborts instead of unwinding, so there is nothing to catch.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
+    use parking_lot::Mutex;
     use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex};
 
     use super::contain_owner_callback;
 
@@ -162,10 +163,7 @@ mod tests {
             assert!(!self.panics, "a subscriber that panics on every event");
             let mut fields = Fields(Vec::new());
             event.record(&mut fields);
-            self.seen
-                .lock()
-                .expect("the recorder is not poisoned")
-                .extend(fields.0);
+            self.seen.lock().extend(fields.0);
         }
 
         fn enter(&self, _: &tracing::span::Id) {}
@@ -182,10 +180,7 @@ mod tests {
         tracing::subscriber::with_default(recorder, || {
             contain_owner_callback(|| panic!("a hook's failure"));
         });
-        assert_eq!(
-            *seen.lock().expect("the recorder is not poisoned"),
-            ["logged: a hook's failure"]
-        );
+        assert_eq!(*seen.lock(), ["logged: a hook's failure"]);
     }
 
     fn off_owner_retention_case(fail_report: bool, already_unwinding: bool) {

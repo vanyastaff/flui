@@ -430,7 +430,7 @@ fn an_element_that_turns_actionable_on_the_last_frame_is_acted_on() {
 /// are asked for at most that long, and its failure names the bound.
 #[test]
 fn a_composed_gesture_waits_no_longer_than_a_day_whatever_its_timeout() {
-    let asked = Arc::new(std::sync::Mutex::new(Vec::<u64>::new()));
+    let asked = Arc::new(parking_lot::Mutex::new(Vec::<u64>::new()));
     let log = Arc::clone(&asked);
     let agent = ScriptedAgent::start(
         &[
@@ -451,7 +451,6 @@ fn a_composed_gesture_waits_no_longer_than_a_day_whatever_its_timeout() {
             })),
             "wait.until" => {
                 log.lock()
-                    .expect("the log")
                     .push(params["timeout_ms"].as_u64().unwrap_or(u64::MAX));
                 Reply::Result(json!({
                     "end": "unsatisfied",
@@ -476,7 +475,7 @@ fn a_composed_gesture_waits_no_longer_than_a_day_whatever_its_timeout() {
             if message.contains(&format!("within {day} ms"))),
         "{refused:?}"
     );
-    let asked = asked.lock().expect("the log");
+    let asked = asked.lock();
     assert!(
         !asked.is_empty()
             && asked

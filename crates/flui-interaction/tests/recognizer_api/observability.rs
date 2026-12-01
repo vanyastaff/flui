@@ -1,10 +1,7 @@
 //! Stable tracing event kinds observed through public recognizer dispatch.
 
-use std::{
-    fmt,
-    rc::Rc,
-    sync::{Arc, Mutex},
-};
+use parking_lot::Mutex;
+use std::{fmt, rc::Rc, sync::Arc};
 
 use flui_foundation::geometry::Offset;
 use flui_interaction::{
@@ -39,10 +36,7 @@ struct RecognizerEvents(Arc<Mutex<Vec<String>>>);
 impl RecognizerEvents {
     fn append(&self, visitor: EventKindVisitor) {
         if let Some(kind) = visitor.0 {
-            self.0
-                .lock()
-                .expect("test event collector is not poisoned")
-                .push(kind);
+            self.0.lock().push(kind);
         }
     }
 }
@@ -108,8 +102,7 @@ fn observes(kind: RecognizerKind, expected: &str) {
         let control_arena = GestureArena::new();
         let control = TapAndDragGestureRecognizer::builder(control_arena.clone()).build();
         dispatch_contact(&*control, &control_arena);
-        let collected =
-            std::mem::take(&mut *events.lock().expect("test event collector is not poisoned"));
+        let collected = std::mem::take(&mut *events.lock());
         assert!(
             collected.iter().any(|value| value == expected),
             "production control did not emit {expected}: {collected:?}"
@@ -124,10 +117,7 @@ fn observes(kind: RecognizerKind, expected: &str) {
             }
         };
         dispatch_contact(&*recognizer, &arena);
-        let collected = events
-            .lock()
-            .expect("test event collector is not poisoned")
-            .clone();
+        let collected = events.lock().clone();
         assert!(
             collected.iter().any(|value| value == expected),
             "recognizer did not emit stable {expected}: {collected:?}"

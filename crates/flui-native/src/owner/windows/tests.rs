@@ -1,9 +1,10 @@
 //! The window class's dispatch rule, through a hook set of the tests' own
 //! over the quiet host's sources.
 
+use parking_lot::Mutex;
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Weak};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -372,10 +373,7 @@ impl tracing::Subscriber for Logged {
         let mut fields = Fields::default();
         event.record(&mut fields);
         if let Some(panic) = fields.panic {
-            self.0
-                .lock()
-                .expect("the log is not poisoned")
-                .push((fields.entry, panic));
+            self.0.lock().push((fields.entry, panic));
         }
     }
 
@@ -405,7 +403,7 @@ fn a_failing_subscriber_is_logged_and_a_session_end_still_granted() {
         receiver.send_with_for_test(WM_QUERYENDSESSION, 0, 0)
     });
     assert_eq!(answer, 1, "the session end is granted");
-    let log = log.lock().expect("the log is not poisoned");
+    let log = log.lock();
     assert!(
         log.iter().any(|(entry, panic)| {
             entry == "the broadcast receiver's procedure"

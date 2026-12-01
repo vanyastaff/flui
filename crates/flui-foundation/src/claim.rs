@@ -65,9 +65,10 @@ use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crate::panic::FirstPanic;
+use parking_lot::{Condvar, Mutex, MutexGuard};
 use std::pin::Pin;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::task::{Context, Poll, Waker};
 
 /// Fired exactly once, the moment a request transitions into `Abandoned` —
@@ -111,15 +112,11 @@ struct Inner<T> {
 
 impl<T> Inner<T> {
     fn state(&self) -> MutexGuard<'_, SlotState<T>> {
-        self.state
-            .lock()
-            .expect("BUG: ClaimSlot's state lock runs no user code and cannot unwind")
+        self.state.lock()
     }
 
     fn waker(&self) -> MutexGuard<'_, Option<Waker>> {
-        self.waker
-            .lock()
-            .expect("BUG: ClaimSlot's waker lock runs no user code and cannot unwind")
+        self.waker.lock()
     }
 
     /// Fires the wake callback outside the state lock (never call this
@@ -172,7 +169,7 @@ impl<T> Inner<T> {
     /// must observe the lock already released.
     #[cfg(test)]
     fn is_unlocked(&self) -> bool {
-        self.waker.try_lock().is_ok()
+        !self.waker.is_locked()
     }
 }
 
@@ -519,9 +516,7 @@ impl<T> ClaimHandle<T> {
                     return ClaimOutcome::Delivered(value);
                 }
                 SlotState::Pending => {
-                    state = self.inner.delivered.wait(state).expect(
-                        "BUG: ClaimHandle::wait's critical section runs no user code and cannot unwind",
-                    );
+                    self.inner.delivered.wait(&mut state);
                 }
                 // Already resolved by an earlier `try_take` on this same
                 // handle -- a caller-sequencing fact, not a bug: nothing

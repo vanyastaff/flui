@@ -19,9 +19,10 @@
 //! nothing. Whatever ended the dialog, the thread hands the answer on only
 //! when nobody dismissed it.
 
+use parking_lot::Mutex;
 use std::cell::{Cell, RefCell};
 use std::num::NonZeroIsize;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use flui_platform::WindowId;
 use flui_platform::capability::{Capability, Resolver};
@@ -141,9 +142,9 @@ pub(crate) struct Shared {
 }
 
 impl Shared {
-    fn stage(&self) -> std::sync::MutexGuard<'_, Stage> {
+    fn stage(&self) -> parking_lot::MutexGuard<'_, Stage> {
         // A stage is a plain value; a panic while it was held leaves one.
-        self.stage.lock().unwrap_or_else(PoisonError::into_inner)
+        self.stage.lock()
     }
 }
 
@@ -388,7 +389,8 @@ fn dismissal_message(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM)
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex, mpsc};
+    use parking_lot::Mutex;
+    use std::sync::{Arc, mpsc};
     use std::time::Duration;
 
     use windows::Win32::UI::WindowsAndMessaging::{

@@ -14,9 +14,10 @@
     reason = "a panic from `unwrap` is the test failure report (docs/PANIC-POLICY.md)"
 )]
 
+use parking_lot::Mutex;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use flui_cupertino::{
     CupertinoApp, CupertinoColor, CupertinoColors, CupertinoTheme, CupertinoThemeData,
@@ -50,7 +51,7 @@ struct Probe {
 impl StatelessView for Probe {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
         let theme = CupertinoTheme::of(ctx);
-        *self.captured.lock().unwrap() = Some(Observed {
+        *self.captured.lock() = Some(Observed {
             brightness: CupertinoTheme::brightness_of(ctx),
             published_primary: theme.primary_color,
             label_resolved_here: CupertinoColor::Dynamic(CupertinoColors::LABEL).resolve(ctx),
@@ -73,7 +74,6 @@ fn probe() -> (Probe, Arc<Mutex<Option<Observed>>>) {
 
 fn observed(cell: &Arc<Mutex<Option<Observed>>>) -> Observed {
     cell.lock()
-        .unwrap()
         .clone()
         .expect("the probe below CupertinoApp must have built")
 }

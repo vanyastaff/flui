@@ -24,7 +24,8 @@
     reason = "a panic in a test is the failure report"
 )]
 
-use std::sync::{Arc, Mutex};
+use parking_lot::Mutex;
+use std::sync::Arc;
 
 use flui_foundation::Variable;
 use flui_foundation::geometry::Size;
@@ -108,7 +109,7 @@ impl RenderBox for BoxWithSliverChild {
     ) -> flui_rendering::RenderResult<Size> {
         Ok({
             let geom = ctx.layout_sliver_child(0, self.sliver_constraints)?;
-            *self.captured.lock().unwrap() = Some(geom);
+            *self.captured.lock() = Some(geom);
             ctx.constraints().biggest()
         })
     }
@@ -171,7 +172,6 @@ pub(crate) fn cross_protocol_layout_sliver_child_on_box_child_returns_zero_and_p
 
     let geom = captured
         .lock()
-        .unwrap()
         .expect("perform_layout must have called layout_sliver_child");
     assert_eq!(
         geom,
