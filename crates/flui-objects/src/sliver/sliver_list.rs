@@ -327,7 +327,6 @@ impl RenderSliverList {
         for child in &self.placed {
             pass.show(child.slot, None);
         }
-        pass.order_by_slot();
         let item_count = self.item_count;
         let virtualizer = &self.virtualizer;
         let pinned_constraints = constraints.as_box_constraints(0.0, f64::INFINITY, None);
