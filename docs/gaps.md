@@ -341,6 +341,14 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - Not in the contract, and the scene has no form for one: the ADR that brings native views decides how one sits in the scene, composites with the GPU surface, takes hit tests and joins the semantics tree. The scene keeps no placeholder layer for it before then.
 - Needs an owner decision.
 
+### Video and external content never reach an OS compositor layer
+
+> **Environments:** all · **Who it hurts:** Video, camera and streaming apps; battery life during playback · **Parity:** [Windows](platform-parity.md#windows)
+
+- FLUI composites every pixel itself into one GPU surface per window. An external texture is a CPU frame (straight-alpha sRGB RGBA8, [ADR-0233](adr/ADR-0233-external-texture-registry.md)), copied to the GPU each frame it changes, and a GPU texture cannot be imported without a copy. So a video decoded in hardware is read back and uploaded again, and it never reaches the display's hardware overlay planes, which players use to scan out without the GPU composing a frame.
+- No host gives content its own OS layer: no DirectComposition visual on Windows, no content `CALayer` under the window's Metal layer on macOS and iOS, no `wl_subsurface` for content on Wayland (the native host's subsurfaces carry only its client-side title bar and borders), no `SurfaceControl` on Android, and no DOM element over the canvas on the Web.
+- Not scheduled. While the render-scaling spec has open gates, no ADR for this lands ([Accepted ADR sections not built yet](#accepted-adr-sections-not-built-yet)). The ADR that brings it decides how a layer the OS composes sits in the retained scene (its clip, its order with FLUI's own content above and below it, its damage), and shares its seam with [native views](#no-native-views-inside-the-ui-web-view-map-video).
+
 ### Window looks
 
 > **Environments:** desktop; mobile for capture · **Who it hurts:** Apps with a native look; apps showing sensitive data · **Parity:** [Windows](platform-parity.md#windows)
