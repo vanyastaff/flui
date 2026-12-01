@@ -610,3 +610,22 @@ fn a_gestures_play_bound_counts_what_its_parameters_play() {
         "keys with a target count the tap that focuses it"
     );
 }
+
+/// A tap on the semantic path is the action its button stands for: the primary button invokes,
+/// the secondary one opens the context menu (`showContextMenu` in AccessKit and on the wire),
+/// and no other button has an action.
+#[test]
+fn a_taps_semantics_action_is_the_one_its_button_stands_for() {
+    use flui_protocol::wire::ActionName;
+
+    let rows = [
+        (PointerButton::Primary, Some(ActionName::Invoke)),
+        (PointerButton::Secondary, Some(ActionName::ShowContextMenu)),
+        (PointerButton::Middle, None),
+        (PointerButton::Back, None),
+        (PointerButton::Forward, None),
+    ];
+    for (button, action) in rows {
+        assert_eq!(gestures::tap_action(button), action, "{button:?}");
+    }
+}

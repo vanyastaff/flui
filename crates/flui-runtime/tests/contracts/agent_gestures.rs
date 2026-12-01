@@ -2307,10 +2307,10 @@ fn a_gesture_answers_by_its_target_and_path_rules() {
             Ok(InputPath::Synthetic),
         ),
         (
-            "a secondary tap requiring the semantic path",
+            "a middle tap requiring the semantic path",
             |_, lease| {
                 let mut tap = TapParams::new(named("Go"));
-                tap.button = PointerButton::Secondary;
+                tap.button = PointerButton::Middle;
                 tap.options.via = Some(InputPolicy::require(InputPath::Semantic));
                 ask::<method::ElementTap>(lease, tap)
             },

@@ -83,6 +83,52 @@ fn a_tap_and_a_long_press_reach_the_element_they_name() {
     t.finish();
 }
 
+/// A secondary tap is the right click: by default its input reaches the element's secondary-tap
+/// recognizer, and on the semantic path it is the `show_context_menu` action assistive
+/// technology sends for the same menu. A primary tap reaches neither.
+///
+/// Red-check: `gestures::tap_action` with no action for the secondary button refuses the
+/// semantic secondary tap; `secondary_tap` sending the primary button counts a tap instead.
+#[test]
+fn a_secondary_tap_opens_the_context_menu_on_either_path() {
+    use flui_protocol::input::{GestureOptions, InputPath, InputPolicy};
+
+    let (clicks, menus, taps) = (
+        Rc::new(Cell::new(0)),
+        Rc::new(Cell::new(0)),
+        Rc::new(Cell::new(0)),
+    );
+    let (clicked, shown, tapped) = (Rc::clone(&clicks), Rc::clone(&menus), Rc::clone(&taps));
+    let mut t = Tester::mount(
+        Semantics::new()
+            .container(true)
+            .label("Note")
+            .on_show_context_menu(move |_| shown.set(shown.get() + 1))
+            .child(
+                GestureDetector::new()
+                    .behavior(HitTestBehavior::Opaque)
+                    .on_tap(move |_| tapped.set(tapped.get() + 1))
+                    .on_secondary_tap(move |_| clicked.set(clicked.get() + 1))
+                    .child(SizedBox::new(80.0, 40.0)),
+            ),
+    );
+    t.secondary_tap(&find::text("Note"));
+    assert_eq!(
+        (clicks.get(), menus.get(), taps.get()),
+        (1, 0, 0),
+        "a right click"
+    );
+    let mut semantic = GestureOptions::default();
+    semantic.via = Some(InputPolicy::require(InputPath::Semantic));
+    t.with(semantic).secondary_tap(&find::text("Note"));
+    assert_eq!(
+        (clicks.get(), menus.get(), taps.get()),
+        (1, 1, 0),
+        "assistive technology's request for the context menu"
+    );
+    t.finish();
+}
+
 /// A drag presses on the element its first find names and drops on the second's: from "Item 4"
 /// onto "Item 1" the list scrolls up by their distance, less at most the slop the recognizer
 /// takes. The other way round, at the top of the list, nothing scrolls.
