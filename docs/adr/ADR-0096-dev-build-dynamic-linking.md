@@ -171,12 +171,18 @@ Which hosts meet them, and with what evidence, is the `development-reload-keeps-
   `a_crate_built_differently_for_the_dylib_is_named`.
 - **The export count.** On Windows the tool counts the dylib's export table after it links,
   writes two dylibs above 55,000 exports, and runs the static build with a process restart for
-  every edit when the two still do not fit, saying so.
+  every edit when the two still do not fit, saying so, until the application's dependencies
+  change. A link the export table refuses (`LNK1189`) is counted as past it. `flui-cli`:
+  `a_dylib_past_the_export_budget_is_past_the_export_table`,
+  `a_dylib_past_the_export_table_runs_the_static_build_until_the_dependencies_change`.
 - **The launcher finds std.** The tool starts the launcher with the toolchain's library directory
-  on the loader's search path, as `cargo run` does.
-- The nightly Windows run's `flui-cli` scenarios gain one that generates a project with every
-  official package, builds its dylib and reads the count, added by the change that builds
-  the count.
+  on the loader's search path, as `cargo run` does, after the directory of its staged copy, which
+  holds the dylib staged beside it. `flui-cli`: `a_staged_copy_loads_the_libraries_staged_beside_it`,
+  `an_executable_is_staged_with_the_libraries_it_loads`.
+- The nightly Windows run's `flui-cli` scenarios include
+  `the_dylib_of_every_official_package_fits_a_windows_dll`, which generates a project with every
+  official package at the profile `flui create` writes, builds its dylib and holds its count
+  under the budget.
 
 ### 5. The dylib is not a reload boundary
 

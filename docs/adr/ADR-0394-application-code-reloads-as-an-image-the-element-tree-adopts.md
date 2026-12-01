@@ -374,7 +374,7 @@ retake, or an image `Kept` or `Without`: those are held within one image, by the
 | §5 | `flui-cli`: `a_static_in_a_reloadable_crate_is_warned_once`, `the_image_exports_its_entry_and_imports_what_the_dylib_holds` (the image imports a held crate's static and defines no copy of it) |
 | Nothing of it outside the tool's build | the compiler: without `cfg(flui_dev_reload)` or `testing` `flui-view` has no `reload` module and `View` no `adopt_element`, and the workspace's lints name the `cfg` |
 
-Runs owed on devices are rows of `crates/flui-native/platform-parity.toml`: the Windows loader,
+Runs owed on devices are rows of `crates/flui-native/platform-parity.toml`:
 export names that contain `::` on Windows, the iOS Simulator.
 
 ## Pros and cons of the options
