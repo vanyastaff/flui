@@ -129,6 +129,29 @@ fn a_secondary_tap_opens_the_context_menu_on_either_path() {
     t.finish();
 }
 
+/// A secondary tap that must take the semantic path, on an element with no context menu, fails
+/// its step by name: the agent refuses the `show_context_menu` the element does not offer.
+///
+/// Red-check: `secondary_tap` dropping the error of `try_secondary_tap` returns quietly, and a
+/// step named otherwise names another verb.
+#[test]
+#[should_panic(expected = "`secondary_tap`")]
+fn a_secondary_tap_on_the_semantic_path_needs_a_context_menu() {
+    use flui_protocol::input::{GestureOptions, InputPath, InputPolicy};
+
+    let mut t = Tester::mount(
+        Semantics::new().container(true).label("Plain").child(
+            GestureDetector::new()
+                .behavior(HitTestBehavior::Opaque)
+                .on_tap(|_| {})
+                .child(SizedBox::new(80.0, 40.0)),
+        ),
+    );
+    let mut semantic = GestureOptions::default();
+    semantic.via = Some(InputPolicy::require(InputPath::Semantic));
+    t.with(semantic).secondary_tap(&find::text("Plain"));
+}
+
 /// A drag presses on the element its first find names and drops on the second's: from "Item 4"
 /// onto "Item 1" the list scrolls up by their distance, less at most the slop the recognizer
 /// takes. The other way round, at the top of the list, nothing scrolls.
