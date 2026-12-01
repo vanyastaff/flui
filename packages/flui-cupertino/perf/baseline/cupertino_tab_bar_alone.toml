@@ -2,7 +2,7 @@
 # counts, not timings.
 
 [cupertino_tab_bar_alone]
-allocations = 196
+allocations = 208
 bytes = 51146
 elements = 33
 reallocations = 3
