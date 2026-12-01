@@ -33,7 +33,7 @@ use flui_protocol::wire::{ActionName, Role};
 use flui_sdk::geometry::Size;
 use flui_sdk::widgets::Text;
 use flui_testing::fixture::Constrain;
-use flui_testing::scenario::gesture::{Gesture, Pointer};
+use flui_testing::scenario::gesture::tap_at;
 use flui_testing::scenario::tree::nodes_below_window;
 use flui_testing::scenario::{TestWindow, Tester, find};
 
@@ -61,17 +61,6 @@ fn container_size(t: &mut Tester) -> Size {
         .expect("Chip/FilterChip must compose one Material surface")
         .size
         .expect("the surface is laid out")
-}
-
-/// A press and release of the primary contact at `at` in the window, which the test places
-/// itself: a point of the chip's body clear of its delete icon, or a disabled chip, which no
-/// tap aimed through its node reaches.
-fn tap_at(t: &mut Tester, at: LogicalPoint) {
-    t.perform(
-        &Gesture::new()
-            .pointer(Pointer::touch(at).down().up())
-            .build(),
-    );
 }
 
 /// Under a right-to-left `Directionality` a chip's row runs from the right, for
@@ -145,10 +134,10 @@ pub fn a_right_to_left_chip_puts_its_delete_icon_on_the_left() {
             (1, 0),
             "{name}: a tap on the delete icon only deletes"
         );
-        tap_at(
-            &mut t,
-            LogicalPoint::new(size.width - CONTAINER_PADDING - 2.0, size.height / 2.0),
-        );
+        t.perform(&tap_at(LogicalPoint::new(
+            size.width - CONTAINER_PADDING - 2.0,
+            size.height / 2.0,
+        )));
         assert_eq!(
             (*deletions.borrow(), *activations.borrow()),
             (1, 1),
@@ -219,8 +208,8 @@ pub fn disabled_chip_and_its_delete_icon_are_both_inert_through_dispatch() {
     );
 
     let delete = t.rect(&find::button(DELETE)).center();
-    tap_at(&mut t, delete);
-    tap_at(&mut t, LogicalPoint::new(CONTAINER_PADDING + 2.0, 16.0));
+    t.perform(&tap_at(delete));
+    t.perform(&tap_at(LogicalPoint::new(CONTAINER_PADDING + 2.0, 16.0)));
 
     assert_eq!(
         *presses.borrow(),
@@ -441,7 +430,7 @@ pub fn a_chip_is_its_own_node_and_disabled_only_when_it_says_so() {
                         });
                     t.pump();
                 }
-                tap_at(&mut t, LogicalPoint::new(4.0, 4.0));
+                t.perform(&tap_at(LogicalPoint::new(4.0, 4.0)));
                 assert_eq!(*taps.borrow(), 2 * usize::from(operable), "{case}: taps");
                 assert_eq!(
                     *deletions.borrow(),

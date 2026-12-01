@@ -29,7 +29,7 @@ use flui_sdk::foundation::geometry::Rect;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{ColoredBox, Column, Expanded, SizedBox, Text};
-use flui_testing::scenario::gesture::{Gesture, Pointer};
+use flui_testing::scenario::gesture::{Gesture, Pointer, tap_at};
 use flui_testing::scenario::matcher::{disabled, enabled, gone};
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
@@ -51,15 +51,6 @@ fn pump_ms(t: &mut Tester, millis: u64) {
 /// A mouse moves to `at` with no button down.
 fn hover(t: &mut Tester, at: LogicalPoint) {
     t.perform(&Gesture::new().pointer(Pointer::mouse(at)).build());
-}
-
-/// A tap at `at`, in window coordinates.
-fn tap_at(t: &mut Tester, at: LogicalPoint) {
-    t.perform(
-        &Gesture::new()
-            .pointer(Pointer::touch(at).down().up())
-            .build(),
-    );
 }
 
 /// A tappable, visibly-sized marker body — `Scaffold`'s body slot is loosely
@@ -281,7 +272,7 @@ pub fn action_press_closes_the_snack_bar_and_is_single_fire() {
     t.expect(&action, gone());
 
     // After dismissal the same point no longer reaches the action.
-    tap_at(&mut t, at);
+    t.perform(&tap_at(at));
     assert_eq!(
         action_presses.load(Ordering::SeqCst),
         1,

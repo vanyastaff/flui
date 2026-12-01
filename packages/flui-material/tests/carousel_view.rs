@@ -14,7 +14,7 @@ use flui_sdk::painting::Alignment;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::rendering::objects::CarouselLayout;
 use flui_sdk::widgets::{CarouselItemScope, ColoredBox, KeylineSnap, Text};
-use flui_testing::scenario::gesture::{Gesture, Pointer};
+use flui_testing::scenario::gesture::{Gesture, Pointer, tap_at};
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
 const WIDTH: f64 = 360.0;
@@ -213,11 +213,7 @@ pub fn a_tap_reports_its_card_and_cards_are_buttons_only_with_on_tap() {
     let mut t = mount(tapped);
     let large = shown(&scopes, 0).expect("item 0 shows");
     let at = LogicalPoint::new(large / 2.0, HEIGHT / 2.0);
-    t.perform(
-        &Gesture::new()
-            .pointer(Pointer::touch(at).down().up())
-            .build(),
-    );
+    t.perform(&tap_at(at));
     settle(&mut t);
     assert_eq!(*taps.borrow(), [0]);
     let buttons = t.find_all(&find::role(Role::Button).all()).len();

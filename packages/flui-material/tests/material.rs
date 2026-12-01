@@ -23,7 +23,7 @@ use flui_objects::RenderPhysicalShape;
 use flui_protocol::geometry::LogicalPoint;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::widgets::{ColoredBox, GestureDetector, SizedBox};
-use flui_testing::scenario::gesture::{Gesture, Pointer};
+use flui_testing::scenario::gesture::tap_at;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
 /// A point near the top-left corner of a 120x40 rect: outside the Stadium's
@@ -47,11 +47,7 @@ pub fn stadium_shape_excludes_a_corner_a_sharp_rectangle_would_include() {
         TestWindow::new(WindowSpec::new(120, 40)),
     );
 
-    t.perform(
-        &Gesture::new()
-            .pointer(Pointer::touch(CORNER_PROBE).down().up())
-            .build(),
-    );
+    t.perform(&tap_at(CORNER_PROBE));
 
     assert_eq!(
         taps.get(),
