@@ -17,7 +17,10 @@ What the code doesn't tell you about FLUI, an open-source declarative UI framewo
   beyond the conventional one, found in current work: the recent releases of the libraries it
   touches, the latest designs of other frameworks, papers and articles, each cited. It chooses on
   measured or reasoned merit (speed, memory, how it scales, the debt it leaves), and "the usual
-  way" is not a driver. A safe default that newer work has surpassed is named as such.
+  way" is not a driver. A safe default that newer work has surpassed is named as such. Rust is
+  the lever: ownership, the type system, zero-cost abstractions and compile-time checks replace
+  the runtime checks, conventions and historical workarounds another framework carries, and a
+  design that ports such a workaround names the reason Rust cannot do better.
 - **The agent sets the bar.** The owner describes the task; the agent writes its targets before
   the first design: the numbers a result has to meet (time per frame or per call, allocations,
   memory, the size it scales to, binary size) and the shape of the API an application author
