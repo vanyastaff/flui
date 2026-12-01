@@ -3,8 +3,8 @@
 # counts, not timings.
 
 [first_frame_1000_rows]
-allocated_bytes = 7256164
-allocations = 10460
+allocated_bytes = 7209572
+allocations = 7469
 frames_produced = 1
 instructions = 23122997
 layers_produced = 1001
@@ -15,6 +15,6 @@ layout_roots = 2001
 nodes_acquired = 2001
 nodes_laid_out = 2001
 nodes_painted = 2001
-reallocations = 224
+reallocations = 233
 scene_ops = 2001
 semantics_nodes_updated = 0

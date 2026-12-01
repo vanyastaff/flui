@@ -9,7 +9,7 @@ use crate::geometry::{EdgeInsets, Matrix4, Offset, Rect, Size};
 
 use super::fields::{Field, Fields, Inspect, Level, Meta, Seq, Sink, Unit};
 use super::tree::{InspectId, InspectTree, Link, Links};
-use super::value::{Rgba, Shared, Value};
+use super::value::{Identity, Rgba, Shared, Value};
 
 /// A [`Value`] that owns its data, as a snapshot keeps it.
 #[derive(Clone, Debug, PartialEq)]
@@ -251,10 +251,13 @@ pub enum SnapshotError {
     Busy(&'static str),
 }
 
-/// The fact a snapshot records on a node whose description panicked, in its
-/// [`Inspect::inspect`] or in what the tree says of it ([`InspectTree::facts`]): the panic's
-/// message, or `"opaque panic"` for a payload without one. What was written before the panic
-/// is kept, and the walk goes on to the next node.
+/// What a snapshot records on a node whose description panicked: a fact when what the tree says
+/// of it ([`InspectTree::facts`]) panicked, a field when its [`Inspect::inspect`] did, each the
+/// panic's message, or `"opaque panic"` for a payload without one. What was written before the
+/// panic is kept, and the walk goes on to the next node.
+///
+/// The name is reserved: a field a description writes under it is not recorded, so a snapshot
+/// that holds it holds a failure.
 pub const INSPECT_FAILED: &str = "inspect_failed";
 
 /// Takes an owned snapshot of `tree` from the query's start node.
@@ -350,18 +353,21 @@ fn take<T: InspectTree + ?Sized>(
 pub(crate) struct Described {
     /// Its kind's type arguments.
     pub(crate) kind_args: Vec<&'static str>,
-    /// What `facts` wrote, up to its panic when it raised one, and [`INSPECT_FAILED`] after
-    /// them when it or the object's `inspect` panicked.
+    /// What `facts` wrote, up to its panic when it raised one, and then [`INSPECT_FAILED`] with
+    /// the panic's message.
     pub(crate) facts: Vec<OwnedField>,
-    /// What the object's `inspect` wrote, up to its panic when it raised one.
+    /// What the object's `inspect` wrote, up to its panic when it raised one, and then
+    /// [`INSPECT_FAILED`] with the panic's message.
     pub(crate) fields: Vec<OwnedField>,
     /// How many of the two are [`Value::Debug`].
     pub(crate) debug_fields: u32,
 }
 
 /// Describes `object` with the fields at or under `level`, after the facts `facts` writes of
-/// it. A panic of `facts` or of its [`Inspect::inspect`] is recorded as the [`INSPECT_FAILED`]
-/// fact and goes no further; after a panic of `facts` the object is not asked.
+/// it. A panic of `facts` is recorded as the [`INSPECT_FAILED`] fact and a panic of its
+/// [`Inspect::inspect`] as the [`INSPECT_FAILED`] field, and what each wrote before it is kept.
+/// The two are contained apart, so a description the tree could not finish still leaves the
+/// object's own, and a failure is read with the part it cut short.
 pub(crate) fn describe<N: Inspect + ?Sized>(
     object: &N,
     level: Level,
@@ -376,33 +382,21 @@ pub(crate) fn describe<N: Inspect + ?Sized>(
         debug_fields: 0,
         numbering,
     };
-    // How many fields the sink held when `facts` returned.
-    let mut facts_written = None;
-    // Both run user code: a fact that holds a `Debug` value formats it (a view's key), and an
-    // object's `inspect` is its author's. A panic of either is this node's, not the snapshot's.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: a description's panic is recorded on its node, not the snapshot"
-    )]
-    let described = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        facts(&mut Fields::new(&mut sink));
-        facts_written = Some(sink.fields.len());
-        object.inspect(&mut Fields::new(&mut sink));
-    }));
+    // Both run user code: a fact that holds a `Debug` value formats it (a view's key), a render
+    // object writes what its layout computed through the tree, and an object's `inspect` is its
+    // author's. A panic of either is this node's, not the snapshot's, and is recorded in the
+    // part it cut short.
+    let mut facts_failure = crate::panic::FirstPanic::new();
+    facts_failure.contain(|| facts(&mut Fields::new(&mut sink)));
+    let written = sink.fields.len();
+    let mut fields_failure = crate::panic::FirstPanic::new();
+    fields_failure.contain(|| object.inspect(&mut Fields::new(&mut sink)));
     let mut facts = sink.fields;
-    // What a panic of `facts` left is all facts, and the object wrote nothing.
-    let fields = facts_written.map_or_else(Vec::new, |written| facts.split_off(written));
-    if let Err(payload) = described {
-        let message = crate::panic::payload_text(&*payload).unwrap_or("opaque panic");
-        facts.push(OwnedField {
-            name: INSPECT_FAILED,
-            value: OwnedValue::Str(message.to_owned()),
-            level: Level::Summary,
-            unit: None,
-            default: None,
-        });
-        crate::panic::discard_payload(payload);
-    }
+    let mut fields = facts.split_off(written);
+    record_failure(&facts_failure, &mut facts);
+    record_failure(&fields_failure, &mut fields);
+    // Dropping the collectors discards the payloads under containment.
+    drop((facts_failure, fields_failure));
     Described {
         kind_args,
         facts,
@@ -411,23 +405,37 @@ pub(crate) fn describe<N: Inspect + ?Sized>(
     }
 }
 
+/// Appends [`INSPECT_FAILED`] to `part` when `failure` holds the panic that cut it short.
+fn record_failure(failure: &crate::panic::FirstPanic, part: &mut Vec<OwnedField>) {
+    if let Some(payload) = failure.held() {
+        let message = crate::panic::payload_text(payload).unwrap_or("opaque panic");
+        part.push(OwnedField {
+            name: INSPECT_FAILED,
+            value: OwnedValue::Str(message.to_owned()),
+            level: Level::Summary,
+            unit: None,
+            default: None,
+        });
+    }
+}
+
 /// Numbers shared objects per type, in the order a walk meets them.
 #[derive(Default)]
 pub(crate) struct Numbering {
-    numbers: HashMap<(&'static str, usize), NonZeroU32>,
+    numbers: HashMap<(&'static str, Identity), NonZeroU32>,
     last: HashMap<&'static str, NonZeroU32>,
 }
 
 impl Numbering {
-    fn number(&mut self, shared: Shared<'_>) -> NonZeroU32 {
-        let Some(address) = shared.address() else {
+    pub(crate) fn number(&mut self, shared: Shared<'_>) -> NonZeroU32 {
+        let Some(identity) = shared.identity() else {
             return shared
                 .number()
                 .expect("BUG: a shared value is either live or numbered");
         };
         *self
             .numbers
-            .entry((shared.ty(), address))
+            .entry((shared.ty(), identity))
             .or_insert_with(|| {
                 let next = self.last.get(shared.ty()).map_or(NonZeroU32::MIN, |last| {
                     last.checked_add(1)
@@ -449,6 +457,10 @@ struct OwnedSink<'n> {
 
 impl OwnedSink<'_> {
     fn push(&mut self, name: &'static str, value: OwnedValue, meta: Meta<'_>) {
+        // The name a failure is recorded under means a failure: a field written under it is not.
+        if name == INSPECT_FAILED {
+            return;
+        }
         if matches!(value, OwnedValue::Debug(_)) {
             self.debug_fields = self.debug_fields.saturating_add(1);
         }

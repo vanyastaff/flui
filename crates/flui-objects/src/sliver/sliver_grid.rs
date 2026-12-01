@@ -349,7 +349,6 @@ impl Inspect for RenderSliverGrid {
 
     fn inspect(&self, out: &mut Fields<'_>) {
         out.field("item_count", &self.item_count);
-        out.field("attached_child_count", &self.attached_child_count);
     }
 }
 
@@ -360,6 +359,10 @@ impl Inspect for RenderSliverGrid {
 impl RenderSliver for RenderSliverGrid {
     type Arity = Variable;
     type ParentData = SliverMultiBoxAdaptorParentData;
+
+    fn inspect_layout(&self, out: &mut Fields<'_>) {
+        out.field("attached_child_count", &self.attached_child_count);
+    }
 
     fn describe_semantics_configuration(
         &self,

@@ -779,8 +779,8 @@ fn a_stopping_relay_tries_the_abandons_it_owes_once() {
         relayed_with_backoff(Box::new(Tab(Arc::clone(&state))), Duration::from_secs(3600));
     let mut first = Client::connect(&session);
     let mut second = Client::connect(&session);
-    first.send("hello");
-    second.send("hello");
+    first.send_unless_closed("hello");
+    second.send_unless_closed("hello");
     assert_eq!(first.next(), None);
     assert_eq!(second.next(), None);
     eventually(&state, |page| tries_of(page, "1") == 1);

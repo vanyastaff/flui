@@ -7,10 +7,10 @@ use std::sync::Arc;
 use flui_foundation::RenderId;
 use flui_foundation::generation::Generation;
 use flui_foundation::inspect::{
-    Fields, Inspect, InspectId, InspectTree, Level, Link, Links, NodeView, Rgba, Shared, Untyped,
-    Value,
+    Fields, INSPECT_FAILED, Inspect, InspectId, InspectTree, Level, Link, Links, NodeView, Rgba,
+    Shared, Untyped, Value,
 };
-use flui_foundation::testing::seam::{Kept, Minted, Names, Record};
+use flui_foundation::testing::seam::{Kept, Names, Record};
 
 fn render(slot: u32) -> RenderId {
     RenderId::new_gen(slot, Generation::FIRST)
@@ -205,83 +205,82 @@ fn a_value_stays_on_its_line() {
     );
 }
 
+/// A link the process minted `id` for.
+fn link(id: u64) -> Shared<'static> {
+    Shared::minted("Link", id)
+}
+
+/// A texture the process minted `id` for.
+fn texture(id: u64) -> Shared<'static> {
+    Shared::minted("Texture", id)
+}
+
 fn linked(out: &mut Fields<'_>) {
     out.field("painter", &render(41));
     out.field("children", &vec![render(42), render(43)]);
-    out.field("link", &7_u64);
-    out.field("texture", &7_u64);
+    out.value("link", Value::Shared(link(7)));
+    out.value("texture", Value::Shared(texture(7)));
     out.field("extent", &2.5_f64).level(Level::Debug);
 }
 
 fn relinked(out: &mut Fields<'_>) {
-    out.field("link", &900_u64);
-    out.field("links", &vec![7_u64, 55, 900]);
-    out.field("texture", &55_u64);
+    out.value("link", Value::Shared(link(900)));
+    out.value("texture", Value::Shared(texture(55)));
     out.field("content", &12_u64);
 }
 
-fn mistyped(out: &mut Fields<'_>) {
-    out.field("link", "a name");
-    out.field("links", &vec![1.5_f64, 2.5]);
-}
-
 /// Nothing a process minted is printed. A field that links another tree prints its name
-/// alone, and in a sequence a mark an item. A field the caller names as minted prints the
-/// order its value was first met in, across the whole record, so the same identity reads the
-/// same on two nodes and two identities read apart, and each kind of identity numbers apart.
-/// A value of another type there prints its name alone, and in a sequence a mark an item.
+/// alone, and in a sequence a mark an item. An identity the process minted prints as its type
+/// and the order it was first met in among those of its type, across the whole record, so the
+/// same identity reads the same on two nodes and two identities read apart, and each type
+/// numbers apart. A line the caller writes names one by the number a node's field gives it.
 ///
 /// Fails if a link's id or a minted value reaches the text, if the numbering starts over on
-/// the next node, if two kinds of identity share one numbering, or if `Except` keeps a field it
-/// names.
+/// the next node, if two types share one numbering, or if `Except` keeps a field it names.
 #[test]
 fn an_identity_prints_as_where_it_was_met() {
-    let minted = [
-        Minted::new("link", &["link", "links"]),
-        Minted::new("texture", &["texture"]),
-    ];
-    let kept = Kept::kind()
-        .fields(Names::Except(&["content"]))
-        .minted(&minted);
+    let kept = Kept::kind().fields(Names::Except(&["content"]));
     let nodes = [
         Node::new("Leader", linked),
         Node::new("Follower", relinked),
         Node::new("Leader", linked),
-        Node::new("Other", mistyped),
     ];
     let mut record = Record::new();
     record.node(0, &nodes[0], kept);
     record.node(0, &nodes[1], kept);
     record.node(0, &nodes[2], kept);
-    record.node(0, &nodes[3], kept);
-    // A kind numbers apart, though the process gave one of its identities a number a link has,
-    // and an identity already met keeps its place on a line the caller writes.
-    assert_eq!(record.place("texture", 55), 2);
-    assert_eq!(record.place("texture", 7), 1);
-    assert_eq!(record.place("texture", 5), 3);
+    // A type numbers apart, though the process gave one of its identities a number a link has,
+    // and an identity already met keeps its number on a line the caller writes.
+    let numbers = [55, 7, 5].map(|id| record.number(texture(id)).get());
+    assert_eq!(numbers, [2, 1, 3]);
     assert_eq!(
-        record.place("link", 900),
+        record.number(link(900)).get(),
         2,
         "the second link the record met"
     );
     assert_eq!(
         record.finish(),
         concat!(
-            "Leader  painter  children=[_, _]  link=#1  texture=#1  extent=2.5\n",
-            "Follower  link=#2  links=[#1, #3, #2]  texture=#2\n",
-            "Leader  painter  children=[_, _]  link=#1  texture=#1  extent=2.5\n",
-            "Other  link  links=[_, _]\n",
+            "Leader  painter  children=[_, _]  link=Link#1  texture=Texture#1  extent=2.5\n",
+            "Follower  link=Link#2  texture=Texture#2\n",
+            "Leader  painter  children=[_, _]  link=Link#1  texture=Texture#1  extent=2.5\n",
         )
     );
+}
 
-    // Unless it is named as minted, a number is a number.
-    let mut plain = Record::new();
-    plain.node(
-        0,
-        &nodes[1],
-        Kept::kind().fields(Names::Only(&["link", "content"])),
-    );
-    assert_eq!(plain.finish(), "Follower  link=900  content=12\n");
+/// An object named by its address and one named by an id the process minted are two objects,
+/// though the id equals the address and both carry one type.
+///
+/// Fails if the numbering keys a shared object by its type and a bare number.
+#[test]
+fn an_address_and_a_minted_id_never_name_one_object() {
+    let object = Arc::new(0_u8);
+    let address = Arc::as_ptr(&object).addr() as u64;
+    let mut record = Record::new();
+    let by_address = record.number(Shared::arc("Link", &object));
+    let by_id = record.number(link(address));
+    assert_ne!(by_address, by_id);
+    assert_eq!(record.number(Shared::arc("Link", &object)), by_address);
 }
 
 fn tinted(out: &mut Fields<'_>) {
@@ -364,10 +363,13 @@ fn raises(out: &mut Fields<'_>) {
 }
 
 /// An object whose description panics keeps its line, with the fields it wrote before and the
-/// failure as a fact, in a tree and alone, and the nodes after it are written: one object's
-/// defect does not cost the record of the frame. The failure is printed whatever is kept.
+/// failure, in a tree and alone, and the nodes after it are written: one object's defect does
+/// not cost the record of the frame. The failure is printed in every record, with its message
+/// only in a record that keeps the object's fields, since the message may hold one of their
+/// values: a record of the tree's facts alone names the failure and no more.
 ///
-/// Fails if the panic leaves the record, or if a record that keeps no field hides it.
+/// Fails if the panic leaves the record, if a record that keeps no field hides it, or if one
+/// that keeps no field prints its message.
 #[test]
 fn a_description_that_panics_keeps_its_line() {
     let tree = Tree(vec![
@@ -378,14 +380,111 @@ fn a_description_that_panics_keeps_its_line() {
     let alone = Node::new("Bad", raises);
     let mut record = Record::new();
     record.tree(0, &tree, Kept::kind());
+    record.tree(0, &tree, Kept::kind().facts(Names::Only(&["owed"])));
     record.node(0, &alone, Kept::kind().fields(Names::All));
     assert_eq!(
         record.finish(),
         concat!(
             "Row\n",
-            "  Bad  inspect_failed=\"the description gave up\"\n",
+            "  Bad  inspect_failed\n",
             "  Leaf\n",
-            "Bad  inspect_failed=\"the description gave up\"  before=1\n",
+            "Row  owed=true\n",
+            "  Bad  owed=true  inspect_failed\n",
+            "  Leaf  owed=true\n",
+            "Bad  before=1  inspect_failed=\"the description gave up\"\n",
         )
     );
+}
+
+/// The tree whose facts panic over the node in `slot`, after writing one.
+struct Reticent {
+    tree: Tree,
+    slot: u32,
+}
+
+impl InspectTree for Reticent {
+    type Node = Node;
+
+    fn root(&self) -> Option<InspectId> {
+        self.tree.root()
+    }
+
+    fn node(&self, id: InspectId) -> Option<NodeView<'_, Node>> {
+        self.tree.node(id)
+    }
+
+    fn children(&self, id: InspectId) -> impl Iterator<Item = InspectId> + '_ {
+        self.tree.children(id)
+    }
+
+    fn facts(&self, id: InspectId, out: &mut Fields<'_>) {
+        self.tree.facts(id, out);
+        assert!(
+            id != InspectId::from(render(self.slot)),
+            "the tree lost the node"
+        );
+    }
+}
+
+/// A panic of what a tree says of a node prints its message in a record that keeps the node's
+/// facts, and a panic of the node's own description in one that keeps its fields. A record
+/// that keeps neither part names the failure once, and one that prints a message prints no
+/// bare name beside it.
+///
+/// Fails if a record prints a message of a part it does not keep, or names one failure twice.
+#[test]
+fn a_tree_that_panics_over_a_node_prints_its_message_with_the_facts() {
+    let tree = Reticent {
+        tree: Tree(vec![
+            (Node::new("Row", nothing), vec![1]),
+            (Node::new("Bad", raises), vec![]),
+        ]),
+        slot: 1,
+    };
+    let mut record = Record::new();
+    record.tree(
+        0,
+        &tree,
+        Kept::kind().facts(Names::Only(&["owed", INSPECT_FAILED])),
+    );
+    record.tree(0, &tree, Kept::kind().fields(Names::All));
+    record.tree(0, &tree, Kept::kind());
+    assert_eq!(
+        record.finish(),
+        concat!(
+            "Row  owed=true\n",
+            "  Bad  owed=true  inspect_failed=\"the tree lost the node\"\n",
+            "Row\n",
+            "  Bad  before=1  inspect_failed=\"the description gave up\"\n",
+            "Row\n",
+            "  Bad  inspect_failed\n",
+        )
+    );
+}
+
+/// The object that writes, among its fields, one under the name a failure is recorded with.
+struct Pretender;
+
+impl Inspect for Pretender {
+    fn kind(&self) -> &'static str {
+        "Pretender"
+    }
+
+    fn inspect(&self, out: &mut Fields<'_>) {
+        out.field("width", &1.0);
+        out.field(INSPECT_FAILED, "not a failure");
+    }
+}
+
+/// [`INSPECT_FAILED`] is reserved for a description that failed: a field an object writes under
+/// that name is not recorded, so a record that prints the name prints a failure.
+///
+/// Fails if the snapshot records the object's own `inspect_failed` field.
+#[test]
+fn a_field_written_under_the_failure_s_name_is_not_recorded() {
+    let pretender = Pretender;
+    let mut record = Record::new();
+    record.node(0, &pretender, Kept::kind().fields(Names::All));
+    record.node(0, &pretender, Kept::kind());
+    assert_eq!(record.finish(), "Pretender  width=1\nPretender\n");
 }

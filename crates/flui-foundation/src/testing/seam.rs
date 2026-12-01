@@ -10,15 +10,17 @@
 //! A record is the [`snapshot`](crate::inspect::snapshot()) of what it was given, printed, so
 //! what the snapshot decides holds here too. An object whose description panics, in its
 //! [`Inspect::inspect`] or in what its tree says of it, keeps its line, with what was written
-//! before and the fact [`INSPECT_FAILED`], and the walk goes on. An object nodes
+//! before and [`INSPECT_FAILED`], and the walk goes on. The panic's message prints in a record
+//! whose [`Names`] for the part the panic cut short keep that name, and the bare name prints
+//! in any other, so a record cannot be blamed for a part it does not keep. An object nodes
 //! share ([`Value::Shared`](crate::inspect::Value::Shared)) prints as its type and its number
-//! among the objects of that type the record met (`group=BackdropGroup#2`).
+//! among the objects of that type the record met (`group=BackdropGroup#2`), whether the object
+//! is held by address or is an identity the process minted ([`Shared::minted`]), so two mounts
+//! print one text and two nodes that hold one link still read as holding one (`link=LayerLink#1`).
 //!
 //! Nothing a process mints is printed, since two runs mint apart. A node has no id: its line is
 //! its place in the walk. A field whose value is a [`Value::Link`](crate::inspect::Value::Link)
-//! prints its name alone. A field [`Kept::minted`] names prints the order its value first
-//! appeared in, in this record (`link=#1`), so two nodes that hold one identity still read as
-//! holding one.
+//! prints its name alone.
 //!
 //! ```
 //! use flui_foundation::inspect::{Fields, Inspect};
@@ -44,9 +46,11 @@
 use core::fmt::{self, Write as _};
 use core::marker::PhantomData;
 
+use core::num::NonZeroU32;
+
 use crate::inspect::snapshot::{Numbering, describe, snapshot_numbered};
 use crate::inspect::{
-    INSPECT_FAILED, Inspect, InspectTree, Level, OwnedField, OwnedValue, SnapshotQuery,
+    INSPECT_FAILED, Inspect, InspectTree, Level, OwnedField, OwnedValue, Shared, SnapshotQuery,
 };
 
 /// Which of a node's facts, or of its fields, a record keeps, by name.
@@ -74,27 +78,11 @@ impl Names<'_> {
     }
 }
 
-/// The fields of a node that hold identities of one kind the process minted.
-#[derive(Clone, Copy, Debug)]
-pub struct Minted<'a> {
-    identity: &'static str,
-    fields: &'a [&'static str],
-}
-
-impl<'a> Minted<'a> {
-    /// The fields named `fields`, as identities of the kind `identity` (`"link"`).
-    #[must_use]
-    pub const fn new(identity: &'static str, fields: &'a [&'static str]) -> Self {
-        Self { identity, fields }
-    }
-}
-
 /// What a record prints of a node after its kind.
 #[derive(Clone, Copy, Debug)]
 pub struct Kept<'a> {
     facts: Names<'a>,
     fields: Names<'a>,
-    minted: &'a [Minted<'a>],
 }
 
 impl<'a> Kept<'a> {
@@ -104,7 +92,6 @@ impl<'a> Kept<'a> {
         Self {
             facts: Names::None,
             fields: Names::None,
-            minted: &[],
         }
     }
 
@@ -119,19 +106,6 @@ impl<'a> Kept<'a> {
     #[must_use]
     pub const fn fields(mut self, fields: Names<'a>) -> Self {
         self.fields = fields;
-        self
-    }
-
-    /// With the fields each of `minted` names taken as identities the process minted, of the
-    /// kind it names them by. An unsigned value prints as `#n`, the order it first appeared in
-    /// among the identities of that kind in the record. A sequence prints its items each so,
-    /// and an item that is not unsigned as `_`. Any other value prints its name alone.
-    ///
-    /// Two kinds number apart, so a link and a texture the process happened to give one number
-    /// do not read as one.
-    #[must_use]
-    pub const fn minted(mut self, minted: &'a [Minted<'a>]) -> Self {
-        self.minted = minted;
         self
     }
 }
@@ -163,9 +137,6 @@ impl<'a> Kept<'a> {
 /// ```
 pub struct Record<'a> {
     text: String,
-    /// The minted identities met so far, each after its kind: one prints as its place among
-    /// those of its kind, from 1.
-    minted: Vec<(&'static str, u64)>,
     /// The shared objects met so far, numbered per type as a snapshot numbers them.
     shared: Numbering,
     alive: PhantomData<&'a ()>,
@@ -191,7 +162,6 @@ impl<'a> Record<'a> {
     pub fn new() -> Self {
         Self {
             text: String::new(),
-            minted: Vec::new(),
             shared: Numbering::default(),
             alive: PhantomData,
         }
@@ -257,42 +227,40 @@ impl<'a> Record<'a> {
         if !arguments.is_empty() {
             self.text.push('>');
         }
-        for fact in facts {
-            // A description that failed says so in every record of its node, whatever is kept.
-            if fact.name == INSPECT_FAILED || kept.facts.keeps(fact.name) {
-                self.field(fact, kept.minted);
-            }
-        }
-        for field in fields {
-            if kept.fields.keeps(field.name) {
-                self.field(field, kept.minted);
+        // A description that failed says so in every record of its node. Its message, which
+        // may hold a value of the part it cut short, prints only where the names kept of that
+        // part keep `INSPECT_FAILED`; any other record prints the bare name, once, where the
+        // failure was met.
+        let printed = |names: Names<'_>, part: &[OwnedField]| {
+            names.keeps(INSPECT_FAILED) && part.iter().any(|field| field.name == INSPECT_FAILED)
+        };
+        let mut failure_named = printed(kept.facts, facts) || printed(kept.fields, fields);
+        for (names, part) in [(kept.facts, facts), (kept.fields, fields)] {
+            for field in part {
+                if names.keeps(field.name) {
+                    self.field(field);
+                } else if field.name == INSPECT_FAILED && !failure_named {
+                    self.text.push_str("  ");
+                    self.text.push_str(INSPECT_FAILED);
+                    failure_named = true;
+                }
             }
         }
         self.text.push('\n');
     }
 
     /// `field` after the gap that parts two fields.
-    fn field(&mut self, field: &OwnedField, minted: &[Minted<'_>]) {
+    fn field(&mut self, field: &OwnedField) {
         self.text.push_str("  ");
         self.text.push_str(field.name);
-        let minted = minted
-            .iter()
-            .find(|minted| minted.fields.contains(&field.name))
-            .map(|minted| minted.identity);
-        let named_alone = match &field.value {
-            OwnedValue::Link(_) => true,
-            OwnedValue::Uint(_) | OwnedValue::Seq(_) => false,
-            _ => minted.is_some(),
-        };
-        if !named_alone {
+        if !matches!(field.value, OwnedValue::Link(_)) {
             self.text.push('=');
-            self.value(&field.value, minted);
+            self.value(&field.value);
         }
     }
 
-    /// `value` as a record prints it; `minted` is the kind of identity its field holds, when it
-    /// holds ones the process minted.
-    fn value(&mut self, value: &OwnedValue, minted: Option<&'static str>) {
+    /// `value` as a record prints it.
+    fn value(&mut self, value: &OwnedValue) {
         match value {
             OwnedValue::Seq(items) => {
                 self.text.push('[');
@@ -300,17 +268,12 @@ impl<'a> Record<'a> {
                     if index > 0 {
                         self.text.push_str(", ");
                     }
-                    self.value(item, minted);
+                    self.value(item);
                 }
                 self.text.push(']');
             }
-            OwnedValue::Uint(value) if let Some(identity) = minted => {
-                let place = self.place(identity, *value);
-                write_one_line(&mut self.text, format_args!("#{place}"));
-            }
-            // An identity with no place to print: the item is counted, not named.
+            // A link has no place to print: the item is counted, not named.
             OwnedValue::Link(_) => self.text.push('_'),
-            _ if minted.is_some() => self.text.push('_'),
             // The text its `Debug` wrote, as it wrote it.
             OwnedValue::Debug(text) => write_one_line(&mut self.text, format_args!("{text}")),
             // A colour displays as its four bytes; the record prints the channels it holds.
@@ -329,21 +292,13 @@ impl<'a> Record<'a> {
         }
     }
 
-    /// The place `value` first appeared at among the identities of the kind `identity` in the
-    /// record, from 1: what a value the process minted prints as, on a line a caller writes
-    /// itself as on a node's. Two kinds number apart, so a link and a texture that the process
-    /// happened to give one number do not read as one.
-    pub fn place(&mut self, identity: &'static str, value: u64) -> usize {
-        let mut of_kind = self.minted.iter().filter(|(kind, _)| *kind == identity);
-        let met = of_kind.position(|(_, seen)| *seen == value);
-        met.unwrap_or_else(|| {
-            self.minted.push((identity, value));
-            self.minted
-                .iter()
-                .filter(|(kind, _)| *kind == identity)
-                .count()
-                - 1
-        }) + 1
+    /// The number of `shared` among the objects of its type this record met, from 1, as a
+    /// node's field that holds it prints it: what a caller prints on a line it writes itself.
+    /// The numbering is this record's: an object met first on a line the caller writes takes
+    /// the next number, and another record that meets the same objects in another order
+    /// numbers them otherwise.
+    pub fn number(&mut self, shared: Shared<'a>) -> NonZeroU32 {
+        self.shared.number(shared)
     }
 
     /// Writes `text` as one line at `depth`: what a record says that no object describes.

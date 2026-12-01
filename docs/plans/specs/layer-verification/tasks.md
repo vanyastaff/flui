@@ -85,20 +85,40 @@
 подложенных изменений (нужен приёмник, который подкладывает сцену: приходит с LV5).
 Проверки части 2: `a_capture_survives_its_text` и все тесты записи на диск из списка выше.
 
-**Осталось в модели описания (до LV2, отдельными PR).** Запись `Configuration` печатает все
-собственные поля render-объекта, а часть из них пишет раскладка (`attached_child_count` и
-`pending_correction` у списка-сливера, `laid_out_children` у группы по главной оси): такое
-изменение раскладки читается как расхождение `Configuration`. Модель `Inspect` должна
-отличать поле, которое пишет раскладка, от поля, которое задаёт элемент, и проверка по
-`render_object_harness` должна держать это для каждого объекта. Там же `LayerLink`
-описывается как общий объект (`Value::Shared`), текстура называется типом, а не именем поля
-(`texture` у `RenderTexture`), и список имён полей `MINTED` в
-`flui_rendering::testing::seam` уходит. Данные родителя, которые пишет вид (доля flex,
-позиция в stack), входят в запись `Configuration` строкой ребёнка: сейчас их нет ни в одной
-записи, и такая правка читается как расхождение `Layout`. Изображение в шейдере краски
-печатается размером и дайджестом пикселей, как изображение команды, а не каждым байтом.
-Сбой описания вида (`inspect_failed`) запись `Build` печатает с текстом паники: если текст
-несёт значение конфигурации, расхождение читается как `Build`, а не `Configuration`.
+**Модель описания: что пишет раскладка (сделано).** Описание render-объекта (`inspect`) это
+его конфигурация; то, что раскладка вычисляет сверх геометрии, объект пишет в
+`RenderBox::inspect_layout` или `RenderSliver::inspect_layout`, и дерево отдаёт это фактом
+узла после фактов самого дерева: запись `Layout` это печатает, запись `Configuration` нет.
+Тринадцать типов `flui-objects` перенесли такие поля; вьюпорт смещение не описывает (его
+несут ограничения sliver). Паника в
+`inspect_layout` стоит узлу только того, что он не успел написать. `LayerLink` и `TextureId`
+описывают себя как общий объект (`Shared::minted`), и список имён полей в
+`flui_rendering::testing::seam` удалён.
+Держат: `a_layout_leaves_the_configuration_as_it_was` (строка на каждый тип
+`RENDER_OBJECT_TYPES`: запись `Configuration` до первой раскладки, после неё и после раскладки
+под другими ограничениями одинакова), `what_a_layout_computes_is_a_fact_of_the_node` (каждое
+значение раскладки есть в `Layout` и нет в `Configuration`),
+`what_a_layout_computed_is_in_the_layout_record`,
+`a_selection_handle_names_its_link_by_where_it_was_met`,
+`a_texture_box_names_its_texture_by_where_it_was_met`, `an_identity_prints_as_where_it_was_met`.
+
+**Сбой описания.** Сбой фактов дерева записывается фактом, сбой `Inspect::inspect` полем
+`inspect_failed`; запись печатает текст паники только там, где её `Names` для упавшей части
+хранят `inspect_failed`, а в остальных записях одно имя `inspect_failed`. Имя занято: поле,
+которое описание пишет под ним, не записывается. Проверки:
+`a_description_that_panics_keeps_its_line`,
+`a_tree_that_panics_over_a_node_prints_its_message_with_the_facts`,
+`a_node_whose_facts_and_description_both_panic_records_each_with_its_part`,
+`a_panic_describing_a_layout_is_not_blamed_on_the_configuration`,
+`a_field_written_under_the_failure_s_name_is_not_recorded`.
+
+**Данные родителя.** То, что вид пишет в данные родителя ребёнка (доля flex, позиция в stack,
+выравнивание ячейки), входит в запись `Configuration` строкой ребёнка полями с префиксом
+`parent.` (`ParentData::inspect`); `offset` остаётся фактом `Layout`. Стенд ставит
+`ParentDataSeed` на узел при монтировании через `PipelineOwner::update_parent_data`, как вид.
+Проверки: `a_parent_data_view_s_setting_is_in_the_configuration_record`,
+`parent_data_describes_what_a_view_set_under_parent_names`, строка «a box a parent-data view gives
+more of its row» в `a_planted_change_moves_its_seam_and_its_readers`.
 
 ### LV2. `recompute`
 

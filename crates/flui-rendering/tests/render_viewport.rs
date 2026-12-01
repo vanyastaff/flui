@@ -2,7 +2,7 @@
 
 use flui_foundation::Leaf;
 use flui_foundation::geometry::{Offset, Point, Rect, Size};
-use flui_objects::RenderViewport;
+use flui_objects::{RenderShrinkWrappingViewport, RenderViewport};
 use flui_rendering::constraints::AxisDirection;
 use flui_rendering::input_regions::{InputRegion, InputRegionKind};
 use flui_rendering::{
@@ -170,6 +170,118 @@ pub(crate) fn viewport_lays_out_forward_slivers_and_applies_content_dimensions()
         render_offset(&owner, second_id),
         Offset::new(0.0, 30.0),
         "second sliver advances by first.layout_extent after the first sliver consumes 40px of scroll",
+    );
+}
+
+/// A position seeded past content that fits the viewport is clamped by the
+/// first layout, although the extents it reports equal the position's initial
+/// `0.0` pair: under either viewport, with a sliver or with none.
+pub(crate) fn a_position_seeded_past_content_that_fits_is_clamped_by_its_first_layout() {
+    #[derive(Debug, Clone, Copy)]
+    enum Viewport {
+        Plain,
+        ShrinkWrapping,
+    }
+    // Each case's offset and, with a sliver, how much of the sliver's 70 px it
+    // paints: laid out at an offset of 500, it would paint none of them.
+    let mut laid_out_at = Vec::new();
+    for viewport in [Viewport::Plain, Viewport::ShrinkWrapping] {
+        for with_sliver in [true, false] {
+            let (written, _writer) = ScrollPosition::with_writer(500.0);
+            for (seed, position) in [
+                ("fixed", ScrollPosition::fixed(500.0)),
+                ("with_writer", written),
+            ] {
+                let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+                let root_id = match viewport {
+                    Viewport::Plain => owner.insert(Box::new(RenderViewport::with_offset(
+                        AxisDirection::TopToBottom,
+                        AxisDirection::LeftToRight,
+                        position.clone(),
+                    ))),
+                    Viewport::ShrinkWrapping => {
+                        owner.insert(Box::new(RenderShrinkWrappingViewport::with_offset(
+                            AxisDirection::TopToBottom,
+                            AxisDirection::LeftToRight,
+                            position.clone(),
+                        )))
+                    }
+                };
+                let sliver_id = with_sliver.then(|| {
+                    owner
+                        .insert_sliver_child_render_object(
+                            root_id,
+                            Box::new(FixedSliver::new(70.0)) as BoxedSliverObject,
+                        )
+                        .expect("the sliver")
+                });
+
+                let owner = laid_out(owner, root_id);
+
+                let painted = sliver_id.map(|sliver_id| {
+                    owner
+                        .render_tree()
+                        .get(sliver_id)
+                        .and_then(flui_rendering::storage::RenderNode::geometry_sliver)
+                        .map(|geometry| geometry.paint_extent)
+                });
+                laid_out_at.push((
+                    format!("{viewport:?}, sliver: {with_sliver}, {seed}"),
+                    position.max_scroll_extent(),
+                    position.pixels(),
+                    painted,
+                ));
+            }
+        }
+    }
+    let expected: Vec<(String, f64, f64, Option<Option<f64>>)> = laid_out_at
+        .iter()
+        .map(|(case, ..)| {
+            let painted = case.contains("sliver: true").then_some(Some(70.0));
+            (case.clone(), 0.0, 0.0, painted)
+        })
+        .collect();
+    assert_eq!(
+        laid_out_at, expected,
+        "the content fits the 100 px viewport, so 500 clamps to 0 and the sliver paints whole",
+    );
+}
+
+/// A position's first extents bound it even when they equal its initial
+/// `0.0` pair: called directly, as a `ScrollController` does, and through a
+/// layout proposal. A proposal taken before them is stale, since accepting it
+/// would take them back.
+pub(crate) fn a_position_applies_its_first_extents_although_they_equal_its_initial_ones() {
+    use flui_rendering::error::RenderError;
+    use flui_rendering::view::ViewportLayout as _;
+
+    let mut position = ScrollPosition::fixed(500.0);
+    let first = position.apply_content_dimensions(0.0, 0.0);
+    let after_first = position.pixels();
+    let second = position.apply_content_dimensions(0.0, 0.0);
+    assert_eq!(
+        (first, after_first, second),
+        (false, 0.0, true),
+        "the first extents clamp 500 to 0, so the layout is not accepted; the same extents again change nothing",
+    );
+
+    let mut position = ScrollPosition::fixed(500.0);
+    let mut proposal = position.begin_layout();
+    let accepted = proposal.apply_content_dimensions(0.0, 0.0);
+    position
+        .accept_layout(proposal)
+        .expect("nothing changed the position while the proposal was measured");
+    assert_eq!((accepted, position.pixels()), (false, 0.0));
+
+    let mut position = ScrollPosition::fixed(0.0);
+    let proposal = position.begin_layout();
+    assert!(position.apply_content_dimensions(0.0, 0.0));
+    assert!(
+        matches!(
+            position.accept_layout(proposal),
+            Err(RenderError::ViewportOffsetChanged)
+        ),
+        "the proposal predates the first extents",
     );
 }
 

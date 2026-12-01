@@ -131,7 +131,13 @@ impl Default for TableCellParentData {
     }
 }
 
-impl ParentData for TableCellParentData {}
+impl ParentData for TableCellParentData {
+    fn inspect(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
+        if let Some(alignment) = &self.vertical_alignment {
+            out.field("parent.vertical_alignment", alignment);
+        }
+    }
+}
 
 impl Hash for TableCellParentData {
     fn hash<H: Hasher>(&self, state: &mut H) {

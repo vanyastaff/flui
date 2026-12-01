@@ -6,6 +6,15 @@
 //! protocols.
 
 use flui_foundation::RenderId;
+use smallvec::SmallVec;
+
+/// A node's child ids. Two fit inline in the 24 bytes a `Vec` takes, so the
+/// leaves and the single- and two-child nodes most of a tree is made of hold
+/// their children without a heap block.
+pub(crate) type ChildIds = SmallVec<[RenderId; 2]>;
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<ChildIds>() == size_of::<Vec<RenderId>>());
 
 /// Tree structure links shared across all protocols.
 ///
@@ -24,7 +33,7 @@ use flui_foundation::RenderId;
 #[derive(Debug, Clone)]
 pub struct NodeLinks {
     /// Child node IDs in insertion order.
-    children: Vec<RenderId>,
+    children: ChildIds,
 
     /// Depth in the tree (root = 0).
     depth: u16,
@@ -52,7 +61,7 @@ impl NodeLinks {
     #[inline]
     pub fn with_depth(depth: u16) -> Self {
         Self {
-            children: Vec::new(),
+            children: ChildIds::new(),
             depth,
             layout_walk: 0,
         }
@@ -108,13 +117,13 @@ impl NodeLinks {
     /// the tree while it rewrites the list; [`Self::restore_children`] puts
     /// it back.
     #[inline]
-    pub(crate) fn take_children(&mut self) -> Vec<RenderId> {
+    pub(crate) fn take_children(&mut self) -> ChildIds {
         std::mem::take(&mut self.children)
     }
 
     /// Puts back a list [`Self::take_children`] took.
     #[inline]
-    pub(crate) fn restore_children(&mut self, children: Vec<RenderId>) {
+    pub(crate) fn restore_children(&mut self, children: ChildIds) {
         self.children = children;
     }
 

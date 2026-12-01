@@ -4,7 +4,7 @@
 
 [app_settings_close]
 allocated_bytes = 556024
-allocations = 1635
+allocations = 1632
 elements = 518
 instructions = 7309384
 reallocations = 306

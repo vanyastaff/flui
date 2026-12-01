@@ -1273,6 +1273,48 @@ Isolation is deliberately strict: a panic in `paint_effects` (`PoisonPhase::Pain
 
 **Accepted trade-off:** `AssertUnwindSafe` is documented inline at each wrapper. The render object's internal state may be torn after a panic; the pipeline treats the node as poisoned and lets the caller drop or replace it. Process-level safety is preserved; the render tree itself is not corrupted.
 
+### A render object describes its configuration and its layout apart
+
+**Rule:** what a render object writes in `Inspect::inspect` is its configuration: what the
+view that built it set, which no layout changes. What its layout computes and keeps beyond
+its geometry (a count of children laid out, a pending scroll correction, an overflow) it
+writes in `RenderBox::inspect_layout` or `RenderSliver::inspect_layout`, and
+`RenderInspect::facts` reports it as a fact of the node, once a layout committed a geometry,
+after the facts the tree writes itself (protocol, constraints, size or geometry, offset, dirty
+flags). A viewport's scroll offset is neither: the position owns it and moves it between
+layouts, and each sliver's constraints carry the offset its last layout used.
+
+**Choice:** a provided method on each protocol trait, which the blanket `RenderObject` impls
+forward, so a type that computes nothing beyond its geometry writes nothing. A frame record of
+the configuration stays put under a layout, and a record of the layout holds all of it
+(ADR-0406 §1). The method runs the object's code, so it comes last among the facts, and the
+snapshot contains the tree's facts and the object's `inspect` apart: a panic in it costs only
+what it had not written yet.
+
+flui-objects' harness holds every exported type to this: its configuration is the same before
+its first layout, after it and after a layout under other constraints
+(`a_layout_leaves_the_configuration_as_it_was`), and each value a type's layout computes is
+in the `Layout` record and not in the `Configuration` record
+(`what_a_layout_computes_is_a_fact_of_the_node`).
+
+The parent data a parent-data view writes on a child (a flex factor, a stack inset, a table
+cell's alignment) is the child's configuration too: `ParentData::inspect` writes what the view
+set as fields named `parent.<name>`, nothing it left unset, and the node's description adds them
+after the object's own, each contained apart, so a panic describing the object keeps the
+parent data (`a_panic_describing_a_child_keeps_what_its_parent_data_view_set`). The offset in
+the same parent data is the parent's layout output and stays the node's `offset` fact, and a
+list child's index is its slot, which no view sets, so neither is written. So a child given
+another flex factor moves the `Configuration` record
+(`a_parent_data_view_s_setting_is_in_the_configuration_record`). The render-object
+harness writes its `ParentDataSeed` on the node at mount through
+`PipelineOwner::update_parent_data`, as a view does, so what it seeds is what the record reads.
+
+**Alternatives:** an `#[inspect(layout)]` mark on a field of the derive, which marks only what
+a derive writes and leaves a hand-written `inspect` unmarked; one list in the manner of
+Flutter's `debugFillProperties`, where `RenderObject` and `RenderBox` add `constraints` and
+`size` beside a subclass's configuration and nothing tells a diff which entries a layout
+changes.
+
 ### A frame that unwinds keeps its owner
 
 **Rule:** some user code runs outside every per-node wrapper: a `tracing` subscriber (the phase spans and events), the visual-update wake, a render object's `always_needs_compositing`. A panic there unwinds out of the phase. The frame does not catch it: each pass borrows the owner where it lies (`FramePass`, ADR-0399), so the unwind leaves the same owner in its slot, and a pass holds nothing of its own to restore. A pass has no `Drop` (`pass.rs` asserts `needs_drop` is false), so a pass forgotten instead of dropped leaves the owner the same way. Before the unwind leaves a phase, the phase settles its own state:
@@ -1361,7 +1403,7 @@ The structural shape of individual components in this crate is designed for Rust
 **Rule.** The three query contexts — `BoxDryLayoutContext`, `BoxIntrinsicsContext`,
 `BoxDryBaselineContext` — expose `child_parent_data(i) -> Option<&dyn ParentData>` and
 `child_parent_data_as::<T>(i)`, backed by a per-node slice the query driver fills from each
-child's own parent data (with harness seeds overlaid in test builds). `perform_layout` keeps
+child's own parent data. `perform_layout` keeps
 its typed `BoxLayoutContext<Arity, PD>::child_parent_data`. Multi-child containers keep sizing
 math in one ctx-free routine that takes a measuring closure (`RenderFlex::compute_sizes`), called
 by both `perform_layout` (with `layout_child`) and `compute_dry_layout` (with

@@ -14,8 +14,9 @@
 //!    tagging nodes with [`TreeNode::label`], and optionally attaching
 //!    [`ParentDataSeed`] presets (stack positioning, flex factors, …) via
 //!    [`TreeNode::with_parent_data_seed`].
-//! 2. Hand it to [`RenderTester::mount`] and pick a run depth — both apply
+//! 2. Hand it to [`RenderTester::mount`] and pick a run depth — each applies
 //!    equally to Box and Sliver:
+//!    - [`RenderTester::run_mount`] -> [`LayoutRun`] (mounted, not laid out);
 //!    - [`RenderTester::run_layout`] -> [`LayoutRun`] (geometry/offsets,
 //!      no frame);
 //!    - [`RenderTester::run_frame`] -> [`FrameRun`] (full frame: layer

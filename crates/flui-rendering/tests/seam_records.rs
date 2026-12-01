@@ -2,21 +2,22 @@
 //! `Paint`, as `flui_rendering::testing::seam` prints them.
 
 use flui_foundation::geometry::{Matrix4, Point, Rect, Size};
-use flui_foundation::inspect::{Fields, Inspect, InspectId};
+use flui_foundation::inspect::InspectId;
 use flui_foundation::testing::seam::Record;
 use flui_layer::LayerLink;
 use flui_objects::{
     RenderColoredBox, RenderConstrainedBox, RenderFlex, RenderFollowerLayer, RenderLeaderLayer,
-    RenderOpacity, RenderRepaintBoundary, RenderSizedBox, RenderSliverToBoxAdapter, RenderTexture,
-    RenderViewport,
+    RenderOpacity, RenderRepaintBoundary, RenderSizedBox, RenderSliverFixedExtentList,
+    RenderSliverToBoxAdapter, RenderTexture, RenderViewport,
 };
 use flui_painting::paint::{BlendMode, ColorFilter, FilterQuality, Image, ImageRepeat, TextureId};
 use flui_painting::styling::Color;
 use flui_painting::{Canvas, DisplayList};
 use flui_rendering::constraints::{AxisDirection, BoxConstraints};
-use flui_rendering::testing::seam::{self, LAYOUT_FACTS};
+use flui_rendering::parent_data::SliverMultiBoxAdaptorParentData;
+use flui_rendering::testing::seam::{self, OWED_FACTS};
 use flui_rendering::testing::{
-    FrameRun, Probe as _, RenderTester, TreeNode, box_node, sliver_node,
+    FrameRun, ParentDataSeed, Probe as _, RenderTester, TreeNode, box_node, sliver_node,
 };
 
 /// A column of a leader around a box, a follower of it, and a second pair on a link of its
@@ -102,10 +103,10 @@ fn two_mounts_of_one_tree_print_the_same_records() {
     };
     let named = |kinds: [&str; 2]| {
         [
-            (kinds[0], "#1"),
-            (kinds[0], "#2"),
-            (kinds[1], "#2"),
-            (kinds[1], "#1"),
+            (kinds[0], "LayerLink#1"),
+            (kinds[0], "LayerLink#2"),
+            (kinds[1], "LayerLink#2"),
+            (kinds[1], "LayerLink#1"),
         ]
         .map(|(kind, link)| (kind.to_owned(), link.to_owned()))
     };
@@ -122,12 +123,14 @@ fn two_mounts_of_one_tree_print_the_same_records() {
     );
 }
 
-/// The `Layout` record holds what a node was asked, what it answered and where it stands, for
-/// a box and for a sliver, and none of what the tree owes: a node marked for paint after the
-/// frame prints as it did.
+/// The `Layout` record holds what a node was asked, what it answered, where it stands and what
+/// its layout computed beyond that, for a box and for a sliver, and none of what the tree
+/// owes: a node marked for paint after the frame prints as it did.
 ///
 /// Fails if the record keeps a dirty flag, drops a box's constraints or size or a sliver's
-/// constraints or geometry, or if the tree reports a fact the record's list has not placed.
+/// constraints or geometry, or if the tree reports a fact this test has not placed as laid out
+/// or as owed. A layout builder's `needs_build` is held by flui-objects' harness
+/// (`what_a_layout_computes_is_a_fact_of_the_node`).
 #[test]
 fn the_layout_record_holds_what_was_laid_out_and_nothing_owed() {
     let mut run = RenderTester::mount(
@@ -162,18 +165,38 @@ fn the_layout_record_holds_what_was_laid_out_and_nothing_owed() {
         lines[2]
     );
 
-    // Every fact the tree reports is one the record placed: laid out, or owed.
-    let owed = ["needs_layout", "needs_paint", "needs_semantics"];
+    // Every fact the tree reports of these nodes is either laid out or owed, never both: a
+    // new fact the tree writes has to be placed, since `layout` prints every fact not owed.
+    let laid_out = [
+        "protocol",
+        "constraints_min_width",
+        "constraints_max_width",
+        "constraints_min_height",
+        "constraints_max_height",
+        "size",
+        "constraints",
+        "geometry",
+        "offset",
+    ];
     let snapshot = flui_rendering::testing::inspect::render_snapshot(run.owner());
-    for node in snapshot.iter() {
-        for fact in &node.facts {
-            assert!(
-                LAYOUT_FACTS.contains(&fact.name) != owed.contains(&fact.name),
-                "the fact `{}` of {} is in neither list, or in both",
-                fact.name,
-                node.kind
-            );
-        }
+    let reported = snapshot
+        .iter()
+        .flat_map(|node| node.facts.iter().map(|fact| fact.name))
+        .collect::<std::collections::BTreeSet<&str>>();
+    for name in &reported {
+        assert!(
+            laid_out.contains(name) != OWED_FACTS.contains(name),
+            "`{name}` is laid out or owed, and only one"
+        );
+    }
+    for owed in ["needs_layout", "needs_paint", "needs_semantics"] {
+        assert!(
+            reported.contains(owed),
+            "`{owed}` is a fact the tree reports"
+        );
+    }
+    for owed in OWED_FACTS {
+        assert!(!settled[1].contains(owed), "{}", settled[1]);
     }
 
     let sized = run.id("box");
@@ -390,7 +413,7 @@ fn a_texture_command_names_its_texture_by_where_it_was_met() {
                 .unwrap_or(line)
         })
         .collect::<Vec<&str>>();
-    assert_eq!(named, ["#1", "#2", "#1"], "{lines:?}");
+    assert_eq!(named, ["Texture#1", "Texture#2", "Texture#1"], "{lines:?}");
     assert!(
         lines[0].contains("filter_quality: None, opacity: 1.0 }"),
         "what stands beside the texture is still printed: {}",
@@ -419,8 +442,8 @@ fn textured(ids: [u64; 3]) -> TreeNode {
 
 /// A box that shows a texture names it by the order the record met it in, in the
 /// `Configuration` record as in the commands it paints: two windows whose registries minted
-/// other ids print one frame, and the two records agree about which box shows which texture.
-/// A texture numbers apart from a link.
+/// other ids print one frame. Each record numbers by its own order, which this column, painted
+/// in tree order, makes one. A texture numbers apart from a link.
 ///
 /// Fails if a texture's id reaches a record, if two textures print alike, or if a texture and
 /// a link share one numbering.
@@ -442,13 +465,17 @@ fn a_texture_box_names_its_texture_by_where_it_was_met() {
     let [configuration, _, paint] = records(&first);
     assert_eq!(
         named(&configuration, "  texture="),
-        ["#1", "#2", "#1"],
+        ["Texture#1", "Texture#2", "Texture#1"],
         "{configuration}"
     );
-    assert_eq!(named(&configuration, "  link="), ["#1"], "{configuration}");
+    assert_eq!(
+        named(&configuration, "  link="),
+        ["LayerLink#1"],
+        "{configuration}"
+    );
     assert_eq!(
         named(&paint, "op: Texture { texture: "),
-        ["#1", "#2", "#1"],
+        ["Texture#1", "Texture#2", "Texture#1"],
         "{paint}"
     );
 }
@@ -492,39 +519,324 @@ fn the_paint_record_says_what_the_tree_no_longer_holds() {
     );
 }
 
-/// Names a link by each field a render object or a layer names one by.
-struct Handles([LayerLink; 2]);
+/// What a layout computes beyond the geometry is a fact of its node: the `Layout` record prints
+/// it and the `Configuration` record does not, so a layout that attached other children does
+/// not read as a change of what the list was configured with.
+///
+/// Fails if the render tree does not report what a render object's layout wrote, or if the
+/// object still describes it as part of its configuration.
+#[test]
+fn what_a_layout_computed_is_in_the_layout_record() {
+    let mut list = sliver_node(RenderSliverFixedExtentList::new(10.0, 3));
+    for index in 0..3 {
+        list = list.child(
+            box_node(RenderSizedBox::fixed(4.0, 4.0)).with_parent_data_seed(
+                ParentDataSeed::SliverMultiBoxAdaptor(SliverMultiBoxAdaptorParentData::new(index)),
+            ),
+        );
+    }
+    let run =
+        RenderTester::mount(box_node(RenderViewport::new(AxisDirection::TopToBottom)).child(list))
+            .run_frame();
+    let [configuration, layout, _] = records(&run);
+    let line = |record: &str| {
+        record
+            .lines()
+            .find(|line| line.trim_start().starts_with("RenderSliverFixedExtentList"))
+            .map(str::to_owned)
+            .expect("the list has a line")
+    };
+    assert_eq!(
+        line(&configuration),
+        "  RenderSliverFixedExtentList  item_extent=10  item_count=3"
+    );
+    assert!(
+        line(&layout).ends_with("  attached_child_count=3"),
+        "{}",
+        line(&layout)
+    );
+}
 
-impl Inspect for Handles {
+/// A box whose description of its layout panics with a value its layout computed, beside a
+/// configuration that does not.
+#[derive(Debug)]
+struct Unmeasurable {
+    measured: u64,
+}
+
+impl flui_foundation::inspect::Inspect for Unmeasurable {
     fn kind(&self) -> &'static str {
-        "Handles"
+        "Unmeasurable"
     }
 
-    fn inspect(&self, out: &mut Fields<'_>) {
-        out.field("start_handle", &Some(self.0[0].id()));
-        out.field("end_handle", &Some(self.0[1].id()));
-        out.field("link", &self.0[0].id());
-        out.field("absent", &None::<u64>);
+    fn inspect(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
+        out.field("width", &8.0_f64);
     }
 }
 
-/// A link prints as the order the record met it in under each name a description gives one:
-/// a leader's and a follower's `link`, and the selection handles of a paragraph and of an
-/// editable, whose links two mounts mint apart.
+impl flui_rendering::traits::RenderBox for Unmeasurable {
+    type Arity = flui_foundation::Leaf;
+    type ParentData = flui_rendering::parent_data::BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut flui_rendering::context::BoxLayoutContext<
+            '_,
+            flui_foundation::Leaf,
+            Self::ParentData,
+        >,
+    ) -> flui_rendering::RenderResult<Size> {
+        Ok(ctx.constraints().constrain(Size::new(8.0, 8.0)))
+    }
+
+    fn inspect_layout(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
+        out.field("measured", &self.measured);
+        panic!("the layout of {} cannot be described", self.measured);
+    }
+}
+
+/// A frame of one [`Unmeasurable`] box that measured `measured`.
+fn unmeasurable(measured: u64) -> flui_rendering::testing::FrameRun {
+    RenderTester::mount(box_node(Unmeasurable { measured }))
+        .with_constraints(BoxConstraints::loose(Size::new(100.0, 100.0)))
+        .run_frame()
+}
+
+/// A render object whose description of its layout panics loses only what it had not written:
+/// the node keeps the facts the tree wrote before it and the configuration its `inspect`
+/// writes after it, and records the panic as a fact.
 ///
-/// Fails if a field that holds a link prints the number the process minted.
+/// Fails if the hook runs before the tree's own facts, or if one containment holds the tree's
+/// facts and the object's `inspect`.
 #[test]
-fn a_selection_handle_names_its_link_by_where_it_was_met() {
-    let line = |handles: &Handles| {
-        let mut record = Record::new();
-        record.node(0, handles, seam::LAYER);
-        record.finish()
-    };
-    let first = Handles([LayerLink::new(), LayerLink::new()]);
-    let second = Handles([LayerLink::new(), LayerLink::new()]);
+fn a_panic_describing_a_layout_costs_only_what_it_had_not_written() {
+    let run = unmeasurable(1);
+    let snapshot = flui_rendering::testing::inspect::render_snapshot(run.owner());
+    let node = snapshot
+        .find_by_kind("Unmeasurable")
+        .unique()
+        .expect("one box");
     assert_eq!(
-        line(&first),
-        "Handles  start_handle=#1  end_handle=#2  link=#1  absent=none\n"
+        node.fact_as::<&str>(flui_foundation::inspect::INSPECT_FAILED),
+        Ok("the layout of 1 cannot be described")
     );
-    assert_eq!(line(&first), line(&second));
+    assert_eq!(node.fact_as::<bool>("needs_paint"), Ok(false));
+    assert_eq!(node.fact_as::<u64>("measured"), Ok(1));
+    assert_eq!(node.get::<f64>("width"), Ok(8.0));
+}
+
+/// A panic describing a layout is the `Layout` record's, which prints its message; the
+/// `Configuration` record names the failure alone, so two boxes of one configuration whose
+/// layouts differ and whose descriptions of them panic with that difference part at `Layout`.
+///
+/// Fails if the `Configuration` record prints the message, which would name it as the seam
+/// two such frames part at.
+#[test]
+fn a_panic_describing_a_layout_is_not_blamed_on_the_configuration() {
+    let (one, two) = (unmeasurable(1), unmeasurable(2));
+    assert_eq!(
+        seam::configuration(one.owner()),
+        "Unmeasurable  inspect_failed  width=8\n"
+    );
+    assert_eq!(
+        seam::configuration(one.owner()),
+        seam::configuration(two.owner())
+    );
+    let layout = seam::layout(one.owner());
+    assert!(
+        layout.contains("inspect_failed=\"the layout of 1 cannot be described\""),
+        "{layout}"
+    );
+    assert_ne!(layout, seam::layout(two.owner()));
+}
+
+/// What a parent-data view sets is the child's configuration: two rows that differ only in a
+/// child's flex factor part at the `Configuration` record, on that child's line, and a child
+/// whose parent data its parent created by default prints none.
+///
+/// Fails if the parent data is in no record, where the two rows read alike until `Layout`, or
+/// if a defaulted child prints the fields no view set.
+#[test]
+fn a_parent_data_view_s_setting_is_in_the_configuration_record() {
+    use flui_rendering::parent_data::FlexParentData;
+
+    let row = |flex: i32| {
+        let run = RenderTester::mount(
+            box_node(RenderFlex::row())
+                .child(
+                    box_node(RenderSizedBox::fixed(8.0, 8.0))
+                        .with_flex_parent_data(FlexParentData::flexible(flex)),
+                )
+                .child(box_node(RenderSizedBox::fixed(8.0, 8.0))),
+        )
+        .with_constraints(BoxConstraints::tight(Size::new(100.0, 20.0)))
+        .run_frame();
+        seam::configuration(run.owner())
+    };
+    let one = row(1);
+    let lines: Vec<&str> = one.lines().collect();
+    assert_eq!(
+        lines[1..],
+        [
+            "  RenderSizedBox  width=8  height=8  parent.flex=1  parent.fit=Tight",
+            "  RenderSizedBox  width=8  height=8",
+        ],
+        "{one}"
+    );
+    assert_ne!(one, row(2));
+}
+
+/// A box whose own description panics after writing its width.
+#[derive(Debug)]
+struct Unprintable;
+
+impl flui_foundation::inspect::Inspect for Unprintable {
+    fn kind(&self) -> &'static str {
+        "Unprintable"
+    }
+
+    fn inspect(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
+        out.field("width", &8.0_f64);
+        panic!("the box cannot describe itself");
+    }
+}
+
+impl flui_rendering::traits::RenderBox for Unprintable {
+    type Arity = flui_foundation::Leaf;
+    type ParentData = flui_rendering::parent_data::BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut flui_rendering::context::BoxLayoutContext<
+            '_,
+            flui_foundation::Leaf,
+            Self::ParentData,
+        >,
+    ) -> flui_rendering::RenderResult<Size> {
+        Ok(ctx.constraints().constrain(Size::new(8.0, 8.0)))
+    }
+}
+
+/// A child whose own description panics still describes what its parent-data view set: the
+/// object and its parent data are different code, so the configuration line keeps both and
+/// records the panic after them.
+///
+/// Fails if one containment holds the object's `inspect` and its parent data's, so the panic
+/// costs the `parent.` fields.
+#[test]
+fn a_panic_describing_a_child_keeps_what_its_parent_data_view_set() {
+    use flui_rendering::parent_data::FlexParentData;
+
+    let run = RenderTester::mount(
+        box_node(RenderFlex::row())
+            .child(box_node(Unprintable).with_flex_parent_data(FlexParentData::flexible(1))),
+    )
+    .with_constraints(BoxConstraints::tight(Size::new(100.0, 20.0)))
+    .run_frame();
+    let configuration = seam::configuration(run.owner());
+    assert_eq!(
+        configuration.lines().nth(1),
+        Some(
+            "  Unprintable  width=8  parent.flex=1  parent.fit=Tight  \
+             inspect_failed=\"the box cannot describe itself\""
+        ),
+        "{configuration}"
+    );
+}
+
+/// Every parent data type a view writes names what it writes `parent.<name>`, so a child's own
+/// field never shares its name, and writes nothing a view left unset: its default writes nothing
+/// at all, nor does the parent data no view writes (a list child's slot, an offset).
+///
+/// Fails if a type writes a field under another name, or writes an unset one.
+#[test]
+fn parent_data_describes_what_a_view_set_under_parent_names() {
+    use std::num::NonZeroU32;
+
+    use flui_foundation::inspect::{Fields, Inspect};
+    use flui_foundation::testing::seam::{Kept, Names};
+    use flui_rendering::parent_data::{
+        BoxParentData, FlexParentData, HorizontalInsets, MultiChildLayoutParentData, ParentData,
+        SliverCrossAxisAllocation, SliverCrossAxisParentData, SliverPhysicalParentData,
+        StackParentData, TableCellParentData, TableCellVerticalAlignment,
+    };
+
+    struct Described(Box<dyn ParentData>);
+    impl Inspect for Described {
+        fn kind(&self) -> &'static str {
+            "ParentData"
+        }
+        fn inspect(&self, out: &mut Fields<'_>) {
+            self.0.inspect(out);
+        }
+    }
+    let set: Vec<Box<dyn ParentData>> = vec![
+        Box::new(FlexParentData::flexible(2)),
+        Box::new(StackParentData::new().with_top(4.0).with_right(6.0)),
+        Box::new(
+            StackParentData::new()
+                .with_bottom(1.0)
+                .with_left(2.0)
+                .with_width(3.0)
+                .with_height(5.0),
+        ),
+        Box::new(
+            StackParentData::new().with_horizontal(HorizontalInsets::Directional {
+                start: Some(7.0),
+                end: Some(8.0),
+            }),
+        ),
+        Box::new(MultiChildLayoutParentData::zero().with_id("title".to_owned())),
+        Box::new(SliverCrossAxisParentData {
+            allocation: SliverCrossAxisAllocation::Content,
+        }),
+        Box::new(SliverCrossAxisParentData {
+            allocation: SliverCrossAxisAllocation::Flex(NonZeroU32::new(3).expect("3 is not zero")),
+        }),
+        Box::new(TableCellParentData::new(
+            0,
+            0,
+            TableCellVerticalAlignment::Middle,
+        )),
+    ];
+    let defaults: Vec<Box<dyn ParentData>> = vec![
+        Box::new(BoxParentData::default()),
+        Box::new(FlexParentData::default()),
+        Box::new(StackParentData::default()),
+        Box::new(MultiChildLayoutParentData::default()),
+        Box::new(SliverPhysicalParentData::default()),
+        Box::new(TableCellParentData::default()),
+        Box::new(SliverCrossAxisParentData::default()),
+        Box::new(SliverMultiBoxAdaptorParentData::new(3)),
+    ];
+    let described = set
+        .into_iter()
+        .chain(defaults)
+        .map(Described)
+        .collect::<Vec<_>>();
+    let mut record = Record::new();
+    for data in &described {
+        record.node(0, data, Kept::kind().fields(Names::All));
+    }
+    assert_eq!(
+        record.finish(),
+        concat!(
+            "ParentData  parent.flex=2  parent.fit=Tight\n",
+            "ParentData  parent.top=4  parent.right=6\n",
+            "ParentData  parent.bottom=1  parent.left=2  parent.width=3  parent.height=5\n",
+            "ParentData  parent.start=7  parent.end=8\n",
+            "ParentData  parent.id=\"title\"\n",
+            "ParentData  parent.allocation=Content\n",
+            "ParentData  parent.allocation=Flex  parent.flex=3\n",
+            "ParentData  parent.vertical_alignment=Middle\n",
+            "ParentData\n",
+            "ParentData\n",
+            "ParentData\n",
+            "ParentData\n",
+            "ParentData\n",
+            "ParentData\n",
+            "ParentData\n",
+            "ParentData\n",
+        )
+    );
 }

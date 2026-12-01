@@ -1,13 +1,11 @@
 //! Cloneable parent-data presets for the render-object test harness.
 //!
-//! Production layout creates per-walk [`crate::protocol::ErasedChildState`] slots with
-//! `parent_data: None` and lazily inserts `ParentData::default()` on the
-//! first mutable access. Widget configuration that lives on the child's
-//! parent data (stack positioning, flex factors, future animation parent
-//! slots) is normally applied by the element layer before layout; headless
-//! harness tests mount render objects directly, so [`ParentDataSeed`] bridges
-//! that gap by cloning a typed preset into the pipeline before each layout
-//! walk.
+//! Widget configuration that lives on the child's parent data (stack positioning, flex factors,
+//! a sliver child's index) is written by the view layer through
+//! [`PipelineOwner::update_parent_data`](crate::pipeline::PipelineOwner::update_parent_data).
+//! Harness tests mount render objects without views, so a [`ParentDataSeed`] is that write: the
+//! harness installs it on the child at mount, the parent's layout reads and writes it where it
+//! lies, and the child's configuration record describes it as it describes a view's.
 //!
 //! Attach a seed to a [`TreeNode`](super::tree::TreeNode) via
 //! [`TreeNode::with_parent_data_seed`](super::tree::TreeNode::with_parent_data_seed)
@@ -50,7 +48,7 @@ pub enum ParentDataSeed {
 }
 
 impl ParentDataSeed {
-    /// Materializes the seed into the erased slot the layout walk expects.
+    /// The seed as the parent data the harness installs on its node at mount.
     #[must_use]
     pub fn to_box(&self) -> Box<dyn ParentData> {
         match self {
