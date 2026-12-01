@@ -1,11 +1,13 @@
 //! The records of the seams this crate computes (ADR-0406 §1): [`configuration`], [`layout`],
 //! [`paint`] and [`semantics`], each the text of what a pipeline holds once a frame has run.
 //!
-//! Every record follows the pipeline's snapshot ([`PipelineOwner::inspect`], the tree
-//! [`render_snapshot`](super::inspect::render_snapshot) takes), so a render object is named by
-//! the line it has in the `Configuration` and `Layout` records, counted from 1: the `Paint`
-//! record calls a boundary `boundary 4` and a paint run `chunk 7` by those lines. No record
-//! holds a `RenderId` or a dirty flag, so two mounts of one view print the same four texts.
+//! The `Configuration`, `Layout` and `Paint` records follow the pipeline's snapshot
+//! ([`PipelineOwner::inspect`], the tree [`render_snapshot`](super::inspect::render_snapshot)
+//! takes), so a render object is named by the line it has in the `Configuration` and `Layout`
+//! records, counted from 1: the `Paint` record calls a boundary `boundary 4` and a paint run
+//! `chunk 7` by those lines. The `Semantics` record walks the semantics tree the pipeline
+//! assembled, a node by its place in that walk. No record holds a `RenderId`, a `SemanticsId` or
+//! a dirty flag, so two mounts of one view print the same four texts.
 
 use std::hash::Hasher as _;
 

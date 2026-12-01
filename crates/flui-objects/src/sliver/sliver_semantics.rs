@@ -57,7 +57,13 @@ impl flui_foundation::inspect::Inspect for RenderSliverSemanticsAnnotations {
         "RenderSliverSemanticsAnnotations"
     }
 
-    fn inspect(&self, _out: &mut flui_foundation::inspect::Fields<'_>) {}
+    /// What it annotates, as `RenderSemanticsAnnotations` writes it, so the `Configuration`
+    /// seam sees an annotation the update left behind.
+    fn inspect(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
+        out.field("exclude_descendants", &self.exclude_descendants)
+            .default(&false);
+        flui_foundation::inspect::Inspect::inspect(&self.configuration, out);
+    }
 }
 
 impl RenderSliver for RenderSliverSemanticsAnnotations {

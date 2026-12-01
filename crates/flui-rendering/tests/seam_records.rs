@@ -1,5 +1,7 @@
-//! The records of the seams the pipeline computes (ADR-0406 §1): `Configuration`, `Layout` and
-//! `Paint`, as `flui_rendering::testing::seam` prints them.
+//! The records of the seams the pipeline computes (ADR-0406 §1): `Configuration`, `Layout`,
+//! `Paint` and `Semantics`, as `flui_rendering::testing::seam` prints them.
+
+use std::rc::Rc;
 
 use flui_foundation::geometry::{Matrix4, Point, Rect, Size};
 use flui_foundation::inspect::InspectId;
@@ -7,8 +9,8 @@ use flui_foundation::testing::seam::Record;
 use flui_layer::LayerLink;
 use flui_objects::{
     RenderColoredBox, RenderConstrainedBox, RenderFlex, RenderFollowerLayer, RenderLeaderLayer,
-    RenderOpacity, RenderRepaintBoundary, RenderSizedBox, RenderSliverFixedExtentList,
-    RenderSliverToBoxAdapter, RenderTexture, RenderViewport,
+    RenderOpacity, RenderRepaintBoundary, RenderSemanticsAnnotations, RenderSizedBox,
+    RenderSliverFixedExtentList, RenderSliverToBoxAdapter, RenderTexture, RenderViewport,
 };
 use flui_painting::paint::{BlendMode, ColorFilter, FilterQuality, Image, ImageRepeat, TextureId};
 use flui_painting::styling::Color;
@@ -18,6 +20,9 @@ use flui_rendering::parent_data::SliverMultiBoxAdaptorParentData;
 use flui_rendering::testing::seam::{self, OWED_FACTS};
 use flui_rendering::testing::{
     FrameRun, ParentDataSeed, Probe as _, RenderTester, TreeNode, box_node, sliver_node,
+};
+use flui_semantics::{
+    HeadingLevel, LiveSetting, SemanticsAction, SemanticsConfiguration, SemanticsRole, Toggled,
 };
 
 /// A column of a leader around a box, a follower of it, and a second pair on a link of its
@@ -838,5 +843,55 @@ fn parent_data_describes_what_a_view_set_under_parent_names() {
             "ParentData\n",
             "ParentData\n",
         )
+    );
+}
+
+/// A semantics node's line says what its configuration tells assistive technology (its role,
+/// its label, a state, its heading level, its live region, the actions and the custom actions it
+/// offers) and where it is, in window coordinates; it prints no id the semantics owner minted.
+/// Without semantics the pipeline holds no record.
+///
+/// Fails if a field is left out, printed under another's name, or if an action the node does
+/// not offer is printed.
+#[test]
+fn the_semantics_record_says_what_a_node_announces() {
+    let mut config = SemanticsConfiguration::new();
+    config.set_role(SemanticsRole::Button);
+    config.set_label("Save");
+    config.set_toggled(Some(Toggled::On));
+    config.set_heading_level(HeadingLevel::H2);
+    config.set_live_region(LiveSetting::Polite);
+    config.add_action(SemanticsAction::Click, Rc::new(|_| {}));
+    config.add_custom_action("Archive", Rc::new(|_| {}));
+    let annotated = || {
+        box_node(RenderSemanticsAnnotations::from_configuration(
+            config.clone(),
+        ))
+        .child(box_node(RenderSizedBox::fixed(20.0, 10.0)))
+    };
+    let run = RenderTester::mount(annotated())
+        .with_semantics_enabled()
+        .run_to_semantics();
+    let record = seam::semantics(run.pipeline()).expect("semantics are on");
+    // A heading level makes the node a heading, whatever role it was given.
+    assert_eq!(
+        record,
+        concat!(
+            "SemanticsNode  rect=0,0 20x10  role=heading  label=\"Save\"  value=none  hint=none",
+            "  tooltip=none  placeholder=none  heading_level=2  toggled=On  selected=none",
+            "  expanded=none  enabled=none  read_only=none  focusable=none  focused=none",
+            "  hidden=none  modal=none  required=none  busy=none  invalid=none  current=none",
+            "  has_popup=none  auto_complete=none  orientation=none  scopes_route=none",
+            "  names_route=none  live_region=Polite  live_atomic=none  identifier=none",
+            "  role_description=none  keyboard_shortcut=none  language=none  url=none",
+            "  text_direction=none  position_in_set=none  level=none  multiselectable=none",
+            "  scroll_position=none  scroll_extent_min=none  scroll_extent_max=none",
+            "  actions=[click, customAction]  custom_actions=[\"Archive\"]  transform=none\n",
+        )
+    );
+    assert_eq!(
+        seam::semantics(RenderTester::mount(annotated()).run_frame().owner()),
+        None,
+        "a pipeline with semantics off"
     );
 }

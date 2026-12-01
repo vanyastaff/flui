@@ -2,14 +2,20 @@
 //! element, render and layer trees are: a node describes what assistive technology is told of
 //! it, and the tree walks the nodes from the root in their children's order.
 //!
-//! A configuration writes its role, its names, the states it declares and the actions it offers,
-//! and a render object that annotates its subtree writes them through it; a node writes its
-//! configuration and its transform, and the tree gives its rect, as a fact, and its links.
-//! Nothing a process mints is a field: no [`SemanticsId`], no accessibility id, no anchor, no
-//! dirty flag. A relation, a collection, a numeric range, a scroll position and text content are
-//! not described yet.
+//! A configuration writes its role, its names, the states it declares, its live region, its
+//! place in a set, its scroll position and the actions and custom actions it offers, and a render
+//! object that annotates its subtree writes them through it; a node writes its configuration and
+//! its transform, and the tree gives its rect, as a fact, and its links. Nothing a process mints
+//! is a field: no [`SemanticsId`], no accessibility id, no anchor, no dirty flag.
+//!
+//! Not described yet, so a change to one alone moves no record: relations, the collection, table
+//! shape and cell position, the size of a set, the sort key and sort direction, the numeric range,
+//! the scroll direction, text content, the document selection and the hosted runs.
+
+use std::num::NonZeroU32;
 
 use flui_foundation::SemanticsId;
+use flui_foundation::TextDirection;
 use flui_foundation::geometry::Axis;
 use flui_foundation::inspect::{
     Fields, Inspect, InspectId, InspectTree, Link, Links, NodeView, ToValue, Value,
@@ -17,7 +23,10 @@ use flui_foundation::inspect::{
 
 use crate::properties::HeadingLevel;
 use crate::states::{AutoComplete, Current, HasPopup, Invalid, Toggled};
-use crate::{SemanticsAction, SemanticsConfiguration, SemanticsNode, SemanticsRole, SemanticsTree};
+use crate::{
+    LiveSetting, SemanticsAction, SemanticsConfiguration, SemanticsNode, SemanticsRole,
+    SemanticsTree,
+};
 
 impl Inspect for SemanticsConfiguration {
     fn kind(&self) -> &'static str {
@@ -81,6 +90,40 @@ impl Inspect for SemanticsConfiguration {
             .default(&None::<bool>);
         out.field("names_route", &states.names_route())
             .default(&None::<bool>);
+        out.field("live_region", &self.live_region())
+            .default(&None::<LiveSetting>);
+        out.field("live_atomic", &self.live_atomic())
+            .default(&None::<bool>);
+        out.field("identifier", &self.identifier())
+            .default(&None::<&str>);
+        out.field("role_description", &self.role_description())
+            .default(&None::<&str>);
+        out.field("keyboard_shortcut", &self.keyboard_shortcut())
+            .default(&None::<&str>);
+        out.field("language", &self.language())
+            .default(&None::<&str>);
+        out.field("url", &self.url()).default(&None::<&str>);
+        let direction = self.text_direction().map(|direction| Value::Variant {
+            ty: "TextDirection",
+            name: match direction {
+                TextDirection::Ltr => "Ltr",
+                TextDirection::Rtl => "Rtl",
+            },
+        });
+        out.field("text_direction", &direction)
+            .default(&None::<Value<'static>>);
+        out.field("position_in_set", &self.position_in_set())
+            .default(&None::<usize>);
+        out.field("level", &self.level().map(NonZeroU32::get))
+            .default(&None::<u32>);
+        out.field("multiselectable", &self.multiselectable())
+            .default(&None::<bool>);
+        out.field("scroll_position", &self.scroll_position())
+            .default(&None::<f64>);
+        out.field("scroll_extent_min", &self.scroll_extent_min())
+            .default(&None::<f64>);
+        out.field("scroll_extent_max", &self.scroll_extent_max())
+            .default(&None::<f64>);
         let offered = self.effective_actions_as_bits();
         let actions = SemanticsAction::ALL
             .iter()
@@ -91,6 +134,11 @@ impl Inspect for SemanticsConfiguration {
             })
             .collect::<Vec<Value<'static>>>();
         out.field("actions", &actions);
+        let custom_actions = self
+            .effective_custom_actions()
+            .map(|(_, label)| label)
+            .collect::<Vec<&str>>();
+        out.field("custom_actions", &custom_actions);
     }
 }
 
@@ -121,8 +169,9 @@ impl InspectTree for SemanticsTree {
         let node = self.get(id)?;
         Some(NodeView {
             object: node,
-            // A node's rect is in the space its `transform` maps to its parent's, not its
-            // parent's coordinates: it is a fact of the node, not the view's bounds.
+            // Assembly sets no transform and keeps a node's rect in window coordinates; a node
+            // given a transform has its rect in the space that transform maps from. Either way
+            // the rect is a fact of the node, not the view's bounds.
             rect: None,
             links: Links {
                 render: node.source_render_id(),
@@ -195,3 +244,8 @@ variant_value!(HasPopup {
     Dialog
 });
 variant_value!(AutoComplete { Inline, List, Both });
+variant_value!(LiveSetting {
+    Off,
+    Polite,
+    Assertive
+});

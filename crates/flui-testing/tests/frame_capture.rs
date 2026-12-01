@@ -240,6 +240,23 @@ fn captures_of_two_mounts_of_one_view_are_equal() {
     );
 }
 
+/// A window whose semantics are off holds no `Semantics` record, not an empty one.
+///
+/// Fails if a capture holds a record of a semantics tree nobody assembled.
+#[test]
+fn a_window_without_semantics_holds_no_semantics_record() {
+    let unobserved = Tester::mount_unobserved(panel(Planted::default()), TestWindow::default())
+        .frame()
+        .capture();
+    assert_eq!(
+        unobserved.seams(),
+        HELD.into_iter()
+            .filter(|seam| *seam != Seam::Semantics)
+            .collect::<Vec<Seam>>()
+    );
+    assert_eq!(unobserved.record(Seam::Semantics), None);
+}
+
 /// Shows [`panel`] as a signal the test holds says to.
 #[derive(Clone, StatefulView)]
 struct Live {

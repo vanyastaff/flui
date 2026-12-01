@@ -434,7 +434,15 @@ impl flui_foundation::inspect::Inspect for RenderSemanticsAnnotations {
         .default(&false);
         // What it annotates (a route's page wrapper's `scopes_route` and `names_route`
         // among it), so the `Configuration` seam sees an annotation the update left behind.
-        self.configuration.inspect(out);
+        flui_foundation::inspect::Inspect::inspect(&self.configuration, out);
+        // The custom actions added after the configuration's own, by label: whether a gated
+        // one is offered is its gate's answer, code this description does not run.
+        let gated = self
+            .custom_actions
+            .iter()
+            .map(|action| action.label.as_str())
+            .collect::<Vec<&str>>();
+        out.field("gated_custom_actions", &gated);
     }
 }
 
@@ -647,7 +655,10 @@ impl flui_foundation::inspect::Inspect for RenderMergeSemantics {
         "RenderMergeSemantics"
     }
 
-    fn inspect(&self, _out: &mut flui_foundation::inspect::Fields<'_>) {}
+    fn inspect(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
+        out.field("identifier", &self.identifier)
+            .default(&None::<std::sync::Arc<str>>);
+    }
 }
 
 /// A render object that drops its descendant semantics while leaving layout,
