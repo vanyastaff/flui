@@ -3100,9 +3100,10 @@ with every page, so a parent rebuild reaches the pages already on the stack; a
 transition duration is fixed when a page is placed, because the page's
 animation controller is made with it.
 
-**Pinned by:** `router_of_resolves_the_nearest_router_from_build` and
-`a_mutation_from_build_is_refused`. A parent rebuild reaching the pages already
-on the stack, a handle with no `Router` above it answering `NoRouter`, and a
+**Pinned by:** `router_of_resolves_the_nearest_router_from_build`,
+`a_mutation_from_build_is_refused` and `a_transition_tick_rebuilds_neither_page`
+(a new router view builds the pages already on the stack again; a push, a pop
+and a tick do not). A handle with no `Router` above it answering `NoRouter` and a
 hand-written `Routable` round trip: **Unasserted:** no test pins this.
 
 The outermost Router of a presentation owns its URL (ADR-0330 §5). In
