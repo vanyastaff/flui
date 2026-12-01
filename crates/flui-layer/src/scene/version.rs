@@ -864,7 +864,6 @@ impl VersionInner {
 
 #[cfg(any(test, feature = "testing"))]
 mod flatten {
-
     use flui_foundation::LayerId;
 
     use super::SceneVersion;

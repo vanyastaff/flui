@@ -577,15 +577,24 @@ mod tests {
         generation: flui_foundation::SurfaceGeneration::ZERO,
     };
 
+    /// A chunk of `owner` that fills a 10×10 square at `at`, in an opaque
+    /// color no other square of the test binary has: a test that tells chunks
+    /// apart by their recording's fingerprint, which a version and the tree
+    /// it flattens to share, tells apart two squares at one `at`.
     fn square(
         owner: usize,
         version: flui_layer::ContentVersion,
         at: (f64, f64),
     ) -> std::sync::Arc<flui_layer::Chunk> {
+        static PAINTED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let painted = PAINTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        assert!(painted < 1 << 24, "BUG: more squares than opaque colors");
         let mut canvas = flui_painting::Canvas::new();
         canvas.draw_rect(
             Rect::from_xywh(at.0, at.1, 10.0, 10.0),
-            &flui_painting::paint::Paint::fill(flui_painting::styling::Color::RED),
+            &flui_painting::paint::Paint::fill(flui_painting::styling::Color::from_argb(
+                0xFF00_0000 | painted,
+            )),
         );
         std::sync::Arc::new(flui_layer::Chunk::new(
             flui_foundation::RenderId::new(owner),
