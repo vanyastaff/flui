@@ -498,15 +498,24 @@ fn the_hit_reaches_the_region_its_render_object_authored_at_the_point() {
 }
 
 /// A pointer aimed at a link that wraps lands on its first glyph box, which
-/// the link's bounds would miss: their centre lies on the text before it.
+/// the link's bounds would miss: their centre lies on the text before it. The
+/// facts read with no point aim there too, and the link receives it.
 #[test]
 fn a_pointer_aimed_at_a_wrapped_link_lands_on_its_glyphs() {
     let Regions { f, wrapped, .. } = regions();
+    let glyphs = Some(LogicalPoint::new(320.0, 210.0));
     let point = f
         .owner
         .actionability_point(wrapped, None, placement())
         .expect("the tree reads");
-    assert_eq!(point, Some(LogicalPoint::new(320.0, 210.0)));
+    assert_eq!(point, glyphs);
+    let facts = f
+        .owner
+        .actionability_wire(wrapped, None, None, &ids(&[22, 1]), placement())
+        .expect("the tree reads")
+        .facts;
+    assert_eq!(facts.point, glyphs, "{facts:?}");
+    assert!(facts.receives, "{facts:?}");
 }
 
 /// Regions are compared in logical pixels at any device ratio.

@@ -94,16 +94,10 @@ impl SemanticsOwner {
     /// [`Self::actionability_wire`], with no hit-test. `false` before the first
     /// assembly and on a tree that breaks AccessKit's contract.
     pub(super) fn is_shown(&self, element: ElementRef, placement: Placement) -> bool {
+        // Where a pointer would land does not change whether the element is
+        // shown, so its hit rects are not read.
         self.with_published(|state, _| {
-            let hit_rects = hit_rects_of(self, element);
-            Facts::read(
-                state,
-                self.device_pixel_ratio(),
-                element,
-                placement,
-                hit_rects,
-            )
-            .visible
+            Facts::read(state, self.device_pixel_ratio(), element, placement, None).visible
         })
         .unwrap_or(false)
     }
