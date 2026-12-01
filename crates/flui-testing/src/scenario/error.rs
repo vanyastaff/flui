@@ -274,22 +274,6 @@ impl TestError {
     }
 }
 
-/// A `try_` verb's result, raised at the plain verb's caller.
-pub(crate) trait OrRaise<T> {
-    /// The value, or a panic at the caller with the error.
-    fn or_raise(self) -> T;
-}
-
-impl<T> OrRaise<T> for Result<T, TestError> {
-    #[track_caller]
-    fn or_raise(self) -> T {
-        match self {
-            Ok(value) => value,
-            Err(error) => error.raise(),
-        }
-    }
-}
-
 impl fmt::Display for TestError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.headline(f)?;

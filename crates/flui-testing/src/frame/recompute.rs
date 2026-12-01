@@ -34,11 +34,26 @@ where
     ///
     /// It ends any [`Settled`](crate::scenario::Settled) the test held, and the window holds a
     /// frame computed whole after it, whether the comparison held or parted.
+    ///
+    /// A recomputation that parts writes both captures it compared (ADR-0406 §2): the settled
+    /// frame's as the step's, the recomputed one's beside it at `<step>.recomputed/`.
     #[track_caller]
     pub fn recompute(&mut self) -> Recomputation {
-        match self.try_recompute() {
+        match self.recompute_step(Location::caller()) {
             Ok(recomputation) => recomputation,
-            Err(error) => error.raise(),
+            Err(Refused::Parted {
+                mut error,
+                settled,
+                recomputed,
+            }) => {
+                let step = error.diagnosis().step;
+                let written = self.write_capture(step, "", Some(&settled));
+                // The settled capture is the step's; the recomputed one is beside it.
+                let _beside = self.write_capture(step, ".recomputed", Some(&recomputed));
+                error.diagnosis_mut().capture = Some(written);
+                error.raise()
+            }
+            Err(Refused::Other(error)) => self.raise(error),
         }
     }
 
@@ -52,7 +67,17 @@ where
     /// errors of [`try_settle`](Self::try_settle), which answer a closed window.
     #[track_caller]
     pub fn try_recompute(&mut self) -> Result<Recomputation, TestError> {
-        let caller = Location::caller();
+        self.recompute_step(Location::caller())
+            .map_err(|refused| match refused {
+                Refused::Parted { error, .. } | Refused::Other(error) => error,
+            })
+    }
+
+    /// The step of [`Self::recompute`] and [`Self::try_recompute`].
+    fn recompute_step(
+        &mut self,
+        caller: &'static Location<'static>,
+    ) -> Result<Recomputation, Refused> {
         let (step, _running) = self.begin("recompute", caller);
         drop(self.try_settle()?);
         let settled = self.frame().capture();
@@ -66,7 +91,7 @@ where
                 })
         });
         if !reassembled {
-            return Err(self.not_recomputed(&step));
+            return Err(Refused::Other(self.not_recomputed(&step)));
         }
         drop(self.try_settle()?);
         let recomputed = self.frame().capture();
@@ -85,9 +110,13 @@ where
             .divergence(&recomputed)
             .expect("BUG: a scenario's window keeps the size and scale it was built to");
         if !parted.blamed.is_empty() {
-            return Err(TestError::Stale {
-                divergences: Box::new(parted),
-                diagnosis: Box::new(self.diagnosis(&step, Vec::new(), Vec::new())),
+            return Err(Refused::Parted {
+                error: TestError::Stale {
+                    divergences: Box::new(parted),
+                    diagnosis: Box::new(self.diagnosis(&step, Vec::new(), Vec::new())),
+                },
+                settled: Box::new(settled),
+                recomputed: Box::new(recomputed),
             });
         }
         Ok(Recomputation {
@@ -100,6 +129,24 @@ where
         TestError::NotRecomputed {
             diagnosis: Box::new(self.diagnosis(step, Vec::new(), Vec::new())),
         }
+    }
+}
+
+/// Why a recomputation answered no [`Recomputation`].
+enum Refused {
+    /// The two captures parted: the error, and the captures it compared.
+    Parted {
+        error: TestError,
+        settled: Box<FrameCapture>,
+        recomputed: Box<FrameCapture>,
+    },
+    /// Any other refusal.
+    Other(TestError),
+}
+
+impl From<TestError> for Refused {
+    fn from(error: TestError) -> Self {
+        Self::Other(error)
     }
 }
 

@@ -137,7 +137,10 @@ where
         let (step, _running) = self.tester.begin(verb, Location::caller());
         match self.tester.connection_mut().host_mut() {
             Ok(host) => write(host),
-            Err(error) => self.tester.failed(&step, error).raise(),
+            Err(error) => {
+                let error = self.tester.failed(&step, error);
+                self.tester.raise(error)
+            }
         }
         self
     }
