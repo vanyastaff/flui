@@ -123,6 +123,12 @@ fn run_with_root(test: &str, root: &Path) {
     );
 }
 
+/// A verb and a call of its panicking form that raises on [`hello`]'s window.
+struct Raising {
+    verb: &'static str,
+    raise: fn(&mut Tester),
+}
+
 /// Each raising verb writes its step's capture before it raises, the step's frame as it stands
 /// after the verb refused, and names it in the diagnosis: an action whose target is missing, a
 /// read, an expectation that runs out and the soft failures of `checks` at the end of its body.
@@ -130,15 +136,25 @@ fn run_with_root(test: &str, root: &Path) {
 /// Fails if a verb raises with no capture, or writes one that is not its step's.
 #[test]
 fn every_raising_verb_leaves_a_capture() {
-    let rows: [(&str, fn(&mut Tester)); 4] = [
-        ("tap", |t| t.tap(&find::text("Absent"))),
-        ("read", |t| drop(t.read(&find::text("Absent")))),
-        ("expect", |t| t.expect(&find::text("Absent"), exists())),
-        ("checks", |t| {
-            t.checks(|checks| checks.expect(&find::text("Absent"), exists()));
-        }),
+    let rows = [
+        Raising {
+            verb: "tap",
+            raise: |t| t.tap(&find::text("Absent")),
+        },
+        Raising {
+            verb: "read",
+            raise: |t| drop(t.read(&find::text("Absent"))),
+        },
+        Raising {
+            verb: "expect",
+            raise: |t| t.expect(&find::text("Absent"), exists()),
+        },
+        Raising {
+            verb: "checks",
+            raise: |t| t.checks(|checks| checks.expect(&find::text("Absent"), exists())),
+        },
     ];
-    for (tester, (verb, raise)) in (1..).zip(rows) {
+    for (tester, Raising { verb, raise }) in (1..).zip(rows) {
         let message = raised(|| {
             let mut t = hello();
             raise(&mut t);
