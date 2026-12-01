@@ -61,11 +61,9 @@ impl PaintedChildren {
 
     /// The slots painted so far, in the order they were painted.
     pub(super) fn slots(&self) -> impl Iterator<Item = usize> + '_ {
-        let plain = match &self.listed {
-            Some(_) => 0..0,
-            None => 0..self.plain,
-        };
-        plain.chain(self.listed.iter().flatten().map(|child| child.slot))
+        // Once listed, the list holds the plain run too.
+        let counted = if self.listed.is_some() { 0 } else { self.plain };
+        (0..counted).chain(self.listed.iter().flatten().map(|child| child.slot))
     }
 
     /// The order to keep for a parent of `children` children, or `None` when
