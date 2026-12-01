@@ -11,11 +11,11 @@ rule is AGENTS.md "Before each push". This skill is the order of the steps.
 
 1. **Commit.** The script reads `HEAD`, not the working tree: commit the change (a WIP commit
    is fine) and push it, so the head it reports is the head the review reads.
-2. **Pick the crates whose tests judge the mutants.** The crates that own the changed lines run
-   their own tests; the script adds `flui-testing` and `flui-widgets` unless `--test-package`
-   names others. Name them when the change sits where those two do not reach it (the CLI, a
-   protocol crate) or when another crate's tests do: each named crate's tests are compiled for
-   the run.
+2. **Pick the crates whose tests also judge the mutants.** The crates that own the changed lines
+   always run their own tests. Add a crate with `--test-package` when its tests reach the changed
+   lines from above (a widget change pinned by `flui-widgets` scenarios, a runtime change pinned
+   by `flui-testing`): each named crate's tests are compiled and run for every mutant, so name
+   only the ones that reach the change.
 3. **Run it once, in the foreground.** `tools/preflight.sh [--test-package <crate>]...` for the
    change; `tools/preflight.sh --since <the head the review read>` for a fix. Cargo queues through
    heli, so a second run beside it only waits. A change with no Rust under a `src/` has no

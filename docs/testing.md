@@ -622,8 +622,9 @@ floor, and skipping the nested-cargo tests).
 cargo binstall cargo-gamma      # or: cargo install cargo-gamma --locked
 cargo gamma run -p flui-painting --file crates/flui-painting/src/styling/color.rs
 cargo gamma run -p flui-foundation # a whole crate
-# Also let another crate's tests judge the mutants (a crate that depends on it):
-cargo gamma run -p flui-foundation --test-package flui-painting
+# Let another crate's tests judge the mutants too (a crate that depends on it). Naming one
+# replaces the default judges, the mutated crate's own tests, so that crate is named as well:
+cargo gamma run -p flui-foundation --test-package flui-foundation --test-package flui-painting
 ```
 
 The report is in `target/cargo-gamma/` (`gamma-report.html` to browse,
@@ -647,7 +648,7 @@ that stops early ends the file with a line saying the report is incomplete.
 
 ```bash
 tools/preflight.sh                                  # against the merge base with origin/main
-tools/preflight.sh --test-package flui-view         # flui-view's tests judge the mutants, not the defaults
+tools/preflight.sh --test-package flui-widgets      # flui-widgets' tests judge the mutants too
 tools/preflight.sh --since <the head the review read>   # a fix: names and expectations since then
 ```
 
@@ -674,8 +675,9 @@ head, so nothing edits its sources while it runs and the worktree itself says wh
 report belongs to. Its `change.diff` is the change's diff over `src/` from the merge base, also
 under `--since`: that is the diff the review checks the report against. `--since` refuses a branch
 that took main's commits after the read, whose diff would hold main's own edits. The crates that
-own the changed lines run their tests, and so, unless `--test-package` names others, do
-`flui-testing` and `flui-widgets`, whose tests reach most of the framework from above. The diff names
+own the changed lines always judge the mutants with their tests, and each `--test-package` adds a
+crate whose tests join them: cargo-gamma's own `--test-package` replaces the mutated crate's tests
+rather than adding to them, so the script names the owners itself. The diff names
 only files under a `src/`: cargo-gamma mutates the sources of library and binary targets and
 refuses a diff that names any other Rust file (a test, a bench, an example, a build script) rather
 than report a score for part of the change. It mutates the lines it has a mutator for, so a

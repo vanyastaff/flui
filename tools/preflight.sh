@@ -15,16 +15,14 @@
 #   tools/preflight.sh --since <commit>      a fix: names and expectations from <commit> on; the
 #                                            mutation run still covers the whole change, which is
 #                                            the diff review-before-merge checks its report against
-#   tools/preflight.sh --test-package <crate>  a crate whose tests judge the mutants beside the crates
-#                                            that own the lines (repeat it); without one, flui-testing
-#                                            and flui-widgets, whose tests reach most of the framework
+#   tools/preflight.sh --test-package <crate>  a crate whose tests also judge the mutants, beside the
+#                                            crates that own the changed lines (repeat it)
 #   tools/preflight.sh --no-mutants          no mutation run (a change with no `src/` Rust has none)
 set -euo pipefail
 
 since=''
 no_mutants=0
 test_packages=()
-default_test_packages=(--test-package flui-testing --test-package flui-widgets)
 while [ $# -gt 0 ]; do
   case "$1" in
     --since) since="${2:?--since needs a commit}"; shift 2 ;;
@@ -195,9 +193,15 @@ mutants() {
   git worktree add -q --detach "$tree" "$head"
   # The same command, byte for byte, as the diff review-before-merge compares it with.
   git -C "$tree" diff "$merge_base" "$head" -- "$mutation_paths" > "$tree/change.diff"
+  # cargo-gamma judges with the tests of the packages `--test-package` names and no others, so the
+  # packages that own the changed lines are named beside the ones the author adds.
+  local dir judges=()
+  while IFS= read -r dir; do
+    judges+=(--test-package "$(git show "$head:${dir:+$dir/}Cargo.toml" | sed -n '/^\[package\]/,/^\[/p' | sed -n 's/^name[[:space:]]*=[[:space:]]*"\(.*\)"/\1/p')")
+  done < <(git -c core.quotePath=false diff --name-only "$merge_base" "$head" -- "$mutation_paths" | sed -e 's|^src/.*||' -e 's|/src/.*||' | sort -u)
   log="$tree.log"
   (cd "$tree" && cargo heli --output full exec -- \
-      cargo gamma run --workspace --in-diff change.diff "${test_packages[@]:-${default_test_packages[@]}}") > "$log" 2>&1 || status=$?
+      cargo gamma run --workspace --in-diff change.diff "${judges[@]}" ${test_packages[@]+"${test_packages[@]}"}) > "$log" 2>&1 || status=$?
   echo "The whole change's \`src/\` lines, in \`$tree\` (review-before-merge's \`mutants\`); the log is \`$log\`."
   echo
   report_json="$tree/target/cargo-gamma/gamma-report.json"
