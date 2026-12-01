@@ -1038,8 +1038,6 @@ impl Node {
         }
     }
 
-    // ---- debug / invariant helpers ----------------------------------------
-
     /// Depth of this subtree (a lone leaf has depth 1). Every leaf sits at
     /// the same depth, so the leftmost path measures it in `O(depth)`.
     fn depth(&self) -> usize {
@@ -1048,6 +1046,8 @@ impl Node {
             Node::Internal { children, .. } => 1 + children[0].depth(),
         }
     }
+
+    // ---- debug / invariant helpers ----------------------------------------
 
     /// The depth of every leaf under this node, or `Err` naming the first
     /// node whose children sit at different depths.

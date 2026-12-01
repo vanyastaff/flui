@@ -160,7 +160,9 @@ impl VisibleRange {
 /// A signed scroll-anchor correction, in main-axis pixels.
 ///
 /// Emitted by [`Virtualizer::set_measured`] when re-measuring an item *above*
-/// the anchor changes the total extent of the content preceding the anchor: the
+/// the anchor changes the total extent of the content preceding the anchor, by
+/// [`Virtualizer::adapt_default_estimate`] when a re-hint does, and by
+/// [`Virtualizer::splice`] when an edit moves the anchor item: the
 /// anchor's pixel position would shift by `delta`, so the caller adjusts the
 /// scroll offset by `delta` to keep the anchored content visually stationary.
 /// The sign is meaningful (a larger-than-estimated item yields a positive delta;
@@ -357,9 +359,12 @@ impl Virtualizer {
     /// changed: `delta` is its offset after the edit (for a removed anchor,
     /// `offset_of(at)`, where the edit begins) minus its offset before, the
     /// value [`set_measured`](Self::set_measured) returns for a re-measure
-    /// above the anchor and for the same accumulator. `None` for an edit at
-    /// or after the anchor item, an edit whose removed and inserted extents
-    /// cancel, and an empty list, whose anchor names no item.
+    /// above the anchor and for the same accumulator. `None` when that offset
+    /// is unchanged (an edit that begins after the anchor item, a removal
+    /// that begins at it, an edit whose removed and inserted extents cancel)
+    /// and when no item's offset can be kept (an empty list, whose anchor
+    /// names no item, and an anchor that falls off the far end, below). An
+    /// insert at the anchor's own index goes before it and moves it.
     ///
     /// `removed` is clamped to the items from `at` to the end. The count stays
     /// at most `usize::MAX`, the unbounded sentinel (ADR-0053): the items an
