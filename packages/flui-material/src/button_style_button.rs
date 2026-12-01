@@ -6,8 +6,9 @@
 //! Rust has no implementation inheritance, so there is no abstract button base
 //! class: each concrete button (`elevated_button.rs` etc.)
 //! is a thin [`StatelessView`] that reads
-//! the ambient [`Theme`](crate::Theme), computes its own `default_style`
-//! table, reads its own `ThemeData` component-theme slot (`elevated_button_theme`
+//! the ambient [`Theme`](crate::Theme), names its own `default_style` table
+//! with that theme ([`DefaultStyle`], which the core's state computes once
+//! per theme), reads its own `ThemeData` component-theme slot (`elevated_button_theme`
 //! and friends), and hands all three to this module's [`ButtonStyleButtonCore`]
 //! — the `StatefulView` that owns the interactive-state machinery and the
 //! actual composition. **Named reduction**: there is no standalone
@@ -28,9 +29,9 @@
 //! `theme_style` is threaded in via [`ButtonStyleButtonCore::theme_style`] —
 //! each concrete button passes its own `ThemeData` component-theme slot's
 //! `style` (when configured) at the same `Theme::of` read it already
-//! performs to compute `default_style`. A button whose slot is unset passes
+//! performs to name `default_style`. A button whose slot is unset passes
 //! nothing, so `theme_style` stays `None` and the cascade falls straight
-//! through to `default_style` — unchanged from before this slot was wired.
+//! through to `default_style`.
 //!
 //! # Composition
 //!
@@ -97,6 +98,7 @@ use flui_sdk::widgets::{
 use crate::button_style::ButtonStyle;
 use crate::ink_well::InkWell;
 use crate::material::Material;
+use crate::theme_data::ThemeData;
 use flui_sdk::widgets::__private::node::Description;
 
 pub(crate) use crate::event_callback::PressCallback;
@@ -134,6 +136,34 @@ macro_rules! resolve_field {
     };
 }
 
+/// A concrete button's default style, as the table that computes it from a
+/// theme (its port of the button's `_*DefaultsM3` class) and the theme it reads. The core's
+/// state computes the style once and again only when the theme or the table
+/// changes, so a rebuild under the same theme allocates no style.
+#[derive(Clone)]
+pub(crate) struct DefaultStyle {
+    theme: Rc<ThemeData>,
+    table: fn(&ThemeData) -> ButtonStyle,
+}
+
+impl DefaultStyle {
+    /// `table` computed against `theme`.
+    pub(crate) fn new(theme: Rc<ThemeData>, table: fn(&ThemeData) -> ButtonStyle) -> Self {
+        Self { theme, table }
+    }
+
+    /// Whether `other` computes the same style: the same theme, compared by
+    /// its `Rc`, and the same table. A table compared unequal only costs a
+    /// recomputation.
+    fn same_source(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.theme, &other.theme) && std::ptr::fn_addr_eq(self.table, other.table)
+    }
+
+    fn compute(&self) -> Rc<ButtonStyle> {
+        Rc::new((self.table)(&self.theme))
+    }
+}
+
 /// The shared machinery every M3 button composes through: resolves its
 /// [`ButtonStyle`] (widget-level `style`, falling through to
 /// `default_style`) against the current interactive states, then wires
@@ -144,7 +174,7 @@ pub(crate) struct ButtonStyleButtonCore {
     on_pressed: Option<PressCallback>,
     style: Option<Rc<ButtonStyle>>,
     theme_style: Option<Rc<ButtonStyle>>,
-    default_style: Rc<ButtonStyle>,
+    default_style: DefaultStyle,
     identifier: Option<std::sync::Arc<str>>,
     selected: Option<bool>,
     child: BoxedView,
@@ -153,14 +183,14 @@ pub(crate) struct ButtonStyleButtonCore {
 impl ButtonStyleButtonCore {
     /// `child` wrapped with no press handler (disabled) and no style
     /// override; `default_style` is the concrete button's own
-    /// `_TokenDefaultsM3` table, computed by the caller against the ambient
-    /// theme.
-    pub(crate) fn new(default_style: ButtonStyle, child: BoxedView) -> Self {
+    /// `_TokenDefaultsM3` table against the ambient theme, computed by the
+    /// core's state.
+    pub(crate) fn new(default_style: DefaultStyle, child: BoxedView) -> Self {
         Self {
             on_pressed: None,
             style: None,
             theme_style: None,
-            default_style: Rc::new(default_style),
+            default_style,
             identifier: None,
             selected: None,
             child,
@@ -239,6 +269,9 @@ pub(crate) struct ButtonStyleButtonCoreState {
     /// Rebuilds the button on every change of `states`; detaches when the
     /// state drops.
     _states_listener: Subscription,
+    /// The view's [`DefaultStyle`] computed, refreshed when the view names
+    /// another theme or table.
+    default_style: Rc<ButtonStyle>,
 }
 
 impl StatefulView for ButtonStyleButtonCore {
@@ -262,6 +295,7 @@ impl StatefulView for ButtonStyleButtonCore {
         ButtonStyleButtonCoreState {
             states,
             _states_listener: states_listener,
+            default_style: self.default_style.compute(),
         }
     }
 }
@@ -276,6 +310,9 @@ impl ViewState<ButtonStyleButtonCore> for ButtonStyleButtonCoreState {
             self.states
                 .update(WidgetState::Disabled, !new_view.is_interactive());
         }
+        if !new_view.default_style.same_source(&old_view.default_style) {
+            self.default_style = new_view.default_style.compute();
+        }
         if new_view.is_selected() != old_view.is_selected() {
             self.states
                 .update(WidgetState::Selected, new_view.is_selected());
@@ -285,7 +322,7 @@ impl ViewState<ButtonStyleButtonCore> for ButtonStyleButtonCoreState {
     fn build(&self, view: &ButtonStyleButtonCore, _ctx: &dyn BuildContext) -> impl IntoView {
         let states = self.states.value();
         let widget_style = view.style.as_deref();
-        let default_style = Some(&*view.default_style);
+        let default_style = Some(&*self.default_style);
         // Set by the caller via `theme_style` when its `ThemeData`
         // component-theme slot is configured — see the module docs.
         let theme_style = view.theme_style.as_deref();
@@ -354,7 +391,7 @@ impl ViewState<ButtonStyleButtonCore> for ButtonStyleButtonCoreState {
 
         let constraints = effective_constraints(minimum_size, maximum_size, fixed_size);
 
-        let overlay_color = overlay_color_property(widget_style, theme_style, &view.default_style);
+        let overlay_color = overlay_color_property(widget_style, theme_style, &self.default_style);
 
         // Flutter's `Semantics(container: true, button: true, enabled: …)`
         // around the button is the well's own node here: one element and one
