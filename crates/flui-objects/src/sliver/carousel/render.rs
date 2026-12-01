@@ -316,13 +316,16 @@ impl Inspect for RenderSliverCarousel {
         out.field("item_count", &self.item_count);
         out.field("spacing", &self.config.spacing)
             .unit(Unit::LogicalPx);
-        out.field("shown", &self.shown.len());
     }
 }
 
 impl RenderSliver for RenderSliverCarousel {
     type Arity = Variable;
     type ParentData = SliverMultiBoxAdaptorParentData;
+
+    fn inspect_layout(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
+        out.field("shown", &self.shown.len());
+    }
 
     fn describe_semantics_configuration(
         &self,

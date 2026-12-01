@@ -118,11 +118,7 @@ impl ElementTree {
             );
         }
 
-        let mut node = ElementNode::new(element, None, 0);
-        // Store the cloned `View::key()` on the
-        // node so the keyed reconciler can index by it without
-        // crossing the typed-`V` boundary.
-        node.set_key(view.key().map(ViewKey::clone_key));
+        let node = ElementNode::new(element, None, 0);
 
         let slab_index = self.nodes.insert(node);
         // Mint the generational id from the slot's current generation
@@ -405,7 +401,6 @@ impl ElementTree {
 
             let mut node = ElementNode::new(element, Some(parent), slot);
             node.set_depth(parent_depth + 1);
-            node.set_key(view.key().map(ViewKey::clone_key));
 
             let slab_index = self.nodes.insert(node);
             let id = self.alloc_id(slab_index);

@@ -297,10 +297,14 @@ impl SparseChildren {
             .map(|node| node.element().view_type_id())
             .expect("BUG: host must be live while reconciling its own lazy children");
         // ── Phase 1: snapshot the residents, decide what to build, build ──
+        // A resident's key stays on its node: neither the user callbacks of
+        // this pass (`find_index_by_key`, the item builder) nor the matching
+        // reach the tree, so it is read there where it is needed, and the
+        // snapshot keeps only its hash.
         struct Resident {
             index: usize,
             id: ElementId,
-            key: Option<Box<dyn ViewKey>>,
+            key_hash: Option<u64>,
             claimed: bool,
             /// Keyless and outside the band: left to the band eviction.
             carried_over: bool,
@@ -311,9 +315,7 @@ impl SparseChildren {
             .by_logical_index
             .iter()
             .map(|(&index, &id)| {
-                let key = tree
-                    .get(id)
-                    .and_then(|node| node.key().map(ViewKey::clone_key));
+                let key_hash = tree.get(id).and_then(ElementNode::key_hash);
                 // Carrying over is an optimisation for a resident that is
                 // *about to be dropped* by the band eviction that follows, so
                 // rebuilding it would call the builder for an item on its way
@@ -322,11 +324,11 @@ impl SparseChildren {
                 // its data said when it left the band, and would deny it the
                 // update that might release the hold. Held children therefore
                 // reconcile like in-band residents.
-                let carried_over = key.is_none() && !in_band(index) && !held.contains(&id);
+                let carried_over = key_hash.is_none() && !in_band(index) && !held.contains(&id);
                 Resident {
                     index,
                     id,
-                    key,
+                    key_hash,
                     claimed: false,
                     carried_over,
                 }
@@ -339,10 +341,10 @@ impl SparseChildren {
             .collect();
         if let Some(find) = find_index_by_key {
             for resident in &residents {
-                if let Some(key) = &resident.key
+                if let Some(key) = resident_key(tree, resident.id)
                     && let Some(new_index) = find_index_or_none(
                         find,
-                        SaltedKey::unsalt(&**key),
+                        SaltedKey::unsalt(key),
                         host,
                         host_view_type_id,
                         owner,
@@ -377,8 +379,8 @@ impl SparseChildren {
         let mut keyed_by_hash = KeyHashIndex::over(residents.len());
         let mut keyless_by_index: FxHashMap<usize, usize> = FxHashMap::default();
         for (pos, resident) in residents.iter().enumerate() {
-            match &resident.key {
-                Some(key) => keyed_by_hash.insert(key.key_hash(), pos),
+            match resident.key_hash {
+                Some(key_hash) => keyed_by_hash.insert(key_hash, pos),
                 None => {
                     keyless_by_index.insert(resident.index, pos);
                 }
@@ -393,7 +395,8 @@ impl SparseChildren {
             let candidate = if let Some(key) = view.key() {
                 keyed_by_hash.candidates(key.key_hash()).find(|&pos| {
                     let resident = &residents[pos];
-                    !resident.claimed && resident.key.as_deref().is_some_and(|rk| rk.key_eq(key))
+                    !resident.claimed
+                        && resident_key(tree, resident.id).is_some_and(|rk| rk.key_eq(key))
                 })
             } else {
                 keyless_by_index
@@ -813,6 +816,11 @@ fn find_index_or_none(
 /// [`ViewKey`]: flui_foundation::ViewKey
 fn resident_type_matches(tree: &ElementTree, existing: ElementId, new: &dyn View) -> bool {
     crate::tree::id_reconcile::can_update_by_id(tree, existing, new)
+}
+
+/// The key a resident's node carries, borrowed from the tree.
+fn resident_key(tree: &ElementTree, resident: ElementId) -> Option<&dyn ViewKey> {
+    tree.get(resident).and_then(|node| node.key())
 }
 
 // Called from `SparseChildren::ensure` via the lazy-sliver adaptor element.

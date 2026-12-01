@@ -321,11 +321,11 @@ which the workspace has left. Invariants:
   object prints its number, one
   numbering for everything written into a record, which borrows it all for its lifetime so
   that no address is taken twice (`a_shared_object_prints_its_number_in_the_record`). A
-  node has no id, a `Value::Link` field prints its name alone, and a field `Kept::minted`
-  names prints the order its value was first met in among the identities of its kind, so
-  two mounts of one tree print one text and two nodes that hold one identity still read as
-  holding one (`an_identity_prints_as_where_it_was_met`). A line break inside a value is
-  escaped, so a line is always a node.
+  node has no id, a `Value::Link` field prints its name alone, and an identity the process
+  minted is a shared object (`Shared::minted`: a layer link, a texture), numbered as the
+  others are, so two mounts of one tree print one text and two nodes that hold one identity
+  still read as holding one (`an_identity_prints_as_where_it_was_met`). A line break inside a
+  value is escaped, so a line is always a node.
 - **The diff's tolerance is the unit's.** Pixels for geometry and `logical_px`/`device_px`
   fields, and an exact comparison for a field with no unit.
 

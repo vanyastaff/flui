@@ -664,8 +664,8 @@ impl Inspect for RenderParagraph {
             &self.selection.as_ref().map(|range| range.end),
         );
         out.field("selection_color", &self.selection_color);
-        out.field("start_handle", &self.start_handle.map(|link| link.id()));
-        out.field("end_handle", &self.end_handle.map(|link| link.id()));
+        out.field("start_handle", &self.start_handle);
+        out.field("end_handle", &self.end_handle);
         out.field("max_lines", &self.painter.max_lines());
         out.field("ellipsis", &self.painter.ellipsis());
         // The plain text lets a test find a paragraph by its content without walking the

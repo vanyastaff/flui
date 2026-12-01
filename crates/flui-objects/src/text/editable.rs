@@ -782,8 +782,8 @@ impl Inspect for RenderEditable {
             &self.selection.as_ref().map(|range| range.end),
         );
         out.field("selection_color", &self.selection_color);
-        out.field("start_handle", &self.start_handle.map(|link| link.id()));
-        out.field("end_handle", &self.end_handle.map(|link| link.id()));
+        out.field("start_handle", &self.start_handle);
+        out.field("end_handle", &self.end_handle);
     }
 }
 
