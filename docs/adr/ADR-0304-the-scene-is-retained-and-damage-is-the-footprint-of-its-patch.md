@@ -468,7 +468,7 @@ two it retires and hands each back the same way once no other holder (the raster
 pipeline, a probe) reads it, or when a newer one pushes it out; `renew` hands back its version and
 every retiring one. The caller frees what it is handed with `ReleasedContents::reclaim`, which runs
 those destructors and keeps, emptied, the version records, table nodes, contents and the chunks of
-those contents (each with its `Arc<DisplayList>`) the owner held alone; `SceneOwner::restock` takes
+those contents (each with its `DisplayList`) the owner held alone; `SceneOwner::restock` takes
 them back, the next apply copies a shared table node into an emptied one, and a composited-layer
 update (`SceneWriter::with_effects`) writes into an emptied content, so a frame that moves a layer
 allocates nothing in the scene once the owner holds as many emptied contents as the frame
@@ -479,7 +479,7 @@ layer vector and `Arc` reused, and its stream's `Arc` and vectors too while the 
 kept a stream of its own (each emptied content keeps bounded room; `flui-layer`'s
 `ARCHITECTURE.md` names the caps), and writes each run into an emptied chunk
 (`SceneWriter::chunk`), which hands the run's buffer the chunk's emptied command list for the
-canvas to record the next run into (`Canvas::record_into`); a chunk or list someone else still
+canvas to record the next run into (`Canvas::record_into`); a chunk someone else still
 holds is dropped, never emptied.
 Buffers come back with the completion while only the `Copy` id crosses up (ADR-0045 §1). A refused
 submit changes nothing: the next publication's damage still starts at `acked`.
