@@ -278,11 +278,12 @@ fn perf_scrolling_a_10k_list_one_screen_lays_out_only_the_band() {
     assert!(report.pipeline.frames_produced >= 1, "{report:#?}");
 }
 
-/// One-screen scrolls a scenario pumps before it measures a steady one. A
-/// margin, not a measured threshold: the scenario asserts that the two scrolls
-/// after it cost the same within [`STEADY_SLACK`], so a warm-up that runs past
-/// it fails there.
-const WARM_SCROLLS: u32 = 8;
+/// One-screen scrolls a scenario pumps before it measures a steady one: the
+/// scene owner's spare contents grow their vectors to the band's contents over
+/// the first nine or so (ADR-0304 §7). A margin, not a measured threshold: the
+/// scenario asserts that the two scrolls after it cost the same within
+/// [`STEADY_SLACK`], so a warm-up that runs past it fails there.
+const WARM_SCROLLS: u32 = 12;
 
 /// How many allocations or reallocations two steady scrolls may differ by: the
 /// rows a band rebuilds are not the same rows from one screen to the next.
