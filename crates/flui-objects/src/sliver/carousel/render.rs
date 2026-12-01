@@ -378,8 +378,9 @@ impl RenderSliverCarousel {
 
         let cross = constraints.cross_axis_extent;
         let horizontal = self.axis == Axis::Horizontal;
-        // Each placed item with a visible mask: its mask's extent, its slot and the mask in
-        // the sliver's coordinates.
+        // Each placed item: its mask's extent, its slot and the mask in the sliver's
+        // coordinates. A mask is never empty: every keyline has a positive size, and a placement
+        // is one, or a blend of two, held to the positive item extent (`Strategy::place`).
         let mut masked = Vec::with_capacity(placed.len());
         let mut frames = Vec::with_capacity(placed.len());
         for (index, slot, layout_offset, placement) in placed {
@@ -393,13 +394,11 @@ impl RenderSliverCarousel {
                     progress: placement.progress,
                 },
             ));
-            if placement.mask_extent > 0.0 {
-                masked.push((
-                    placement.mask_extent,
-                    slot,
-                    mask.translate_offset(paint_offset),
-                ));
-            }
+            masked.push((
+                placement.mask_extent,
+                slot,
+                mask.translate_offset(paint_offset),
+            ));
         }
         masked.sort_by(|a, b| a.0.total_cmp(&b.0));
         for (_, slot, clip) in masked {

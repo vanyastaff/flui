@@ -1002,6 +1002,58 @@ pub(super) fn harness_a_sliver_part_is_hit_where_it_is_painted() {
     }
 }
 
+/// A carousel paints its items smallest mask first, so the largest is painted
+/// last, over any smaller one, and hit first. At rest, six items weighted 1,
+/// 2 and 1 put item 0 on the large keyline, items 1 and 2 on the small ones
+/// and items 3 and 4 on the end anchor: slot order would paint the largest
+/// first.
+pub(super) fn harness_a_carousel_paints_its_largest_mask_last() {
+    const LABELS: [&str; 6] = ["item0", "item1", "item2", "item3", "item4", "item5"];
+    let items = LABELS
+        .iter()
+        .map(|&label| seen_child(label, leaf_of(ITEM)))
+        .collect();
+    let run = mount(
+        Host::Alone,
+        in_viewport(
+            scrolled_viewport(AxisDirection::TopToBottom, 0.0),
+            [with_items(sliver_carousel(LABELS.len()), items)],
+        ),
+    );
+    let id = run.id("sliver");
+    let mask = |slot: usize| {
+        (SLIVER_CAROUSEL.clip_of)(run.owner(), id, slot)
+            .unwrap_or_else(|| panic!("precondition: item {slot} is shown under a mask"))
+    };
+    let masks: Vec<Rect> = (0..5).map(mask).collect();
+    assert!(
+        masks[0].height() > masks[1].height() && masks[1].height() > masks[3].height(),
+        "precondition: item 0's mask is the largest and item 3's the smallest: {masks:?}"
+    );
+    // The clip layers in paint order, the viewport's own first.
+    let clips = run.layer_tree().map_or_default(inspect::clip_rects);
+    let painted: Vec<Rect> = clips
+        .into_iter()
+        .filter(|clip| masks.contains(clip))
+        .collect();
+    assert_eq!(
+        painted.len(),
+        masks.len(),
+        "every mask is a clip layer: {painted:?}"
+    );
+    assert!(
+        painted
+            .windows(2)
+            .all(|pair| pair[0].height() <= pair[1].height()),
+        "the items paint smallest mask first: {painted:?}"
+    );
+    assert_eq!(
+        painted.last(),
+        Some(&masks[0]),
+        "the largest mask paints last"
+    );
+}
+
 /// A grid delegate whose layout has no column: `SliverGridLayout`'s offsets
 /// divide by the column count, so the grid's own layout panics.
 #[derive(Debug)]

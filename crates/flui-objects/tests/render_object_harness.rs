@@ -16137,6 +16137,10 @@ fn family_shown() {
                 shown::harness_a_sliver_part_is_hit_where_it_is_painted,
             ),
             (
+                "a_carousel_paints_its_largest_mask_last",
+                shown::harness_a_carousel_paints_its_largest_mask_last,
+            ),
+            (
                 "a_lazy_sliver_shows_nothing_after_a_layout_that_fails",
                 shown::harness_a_lazy_sliver_shows_nothing_after_a_layout_that_fails,
             ),

@@ -242,10 +242,10 @@ names the cure: one owner, written when layout commits.
   have to commit its own copy of a value the walk already has",
   `crates/flui-rendering/src/pipeline/owner/semantics/clips.rs`). A child's offset is not in
   a `Part`: it stays the committed parent-data offset. The carousel's mask is the part's
-  `clip`, an item whose mask is empty is not shown, and the items are shown smallest mask first,
-  so the largest is painted last and hit first. A pass that shows its band whole and in slot
-  order is one inline part, so the record asks the heap for nothing on a frame (the
-  `list_10k_scroll_one_screen` and `app_start` perf baselines hold it).
+  `clip`, never empty since every keyline has a positive size, and the items are shown
+  smallest mask first, so the largest is painted last and hit first. A pass that shows its band
+  whole and in slot order is one inline part, so the record asks the heap for nothing on a frame
+  (the `list_10k_scroll_one_screen` and `app_start` perf baselines hold it).
 - **Three states of a child.** *Shown*: it has a part; it is painted, hit and published.
   *Announced only*: the pass announced its slot and it has no part; it is laid out and
   published and is neither painted nor hit. This is ADR-0265's pinned lazy child (§2: "Paint
