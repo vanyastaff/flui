@@ -33,6 +33,7 @@
 #![deny(missing_docs)]
 #![warn(clippy::disallowed_types)]
 
+mod ambient_strings;
 mod animated_icons;
 mod app;
 mod app_bar;

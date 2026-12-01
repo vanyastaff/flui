@@ -162,6 +162,9 @@ impl WidgetsLocalizations for GlobalWidgetsLocalizations {
     fn menu_dismiss_label(&self) -> &'static str {
         DefaultWidgetsLocalizations.menu_dismiss_label()
     }
+    fn select_row_label(&self, row: usize) -> String {
+        DefaultWidgetsLocalizations.select_row_label(row)
+    }
 }
 
 /// A [`LocalizationsDelegate`] that resolves a [`GlobalWidgetsLocalizations`]

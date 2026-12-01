@@ -2,10 +2,12 @@
 //! profile names the line of this file that allocated.
 //!
 //! Its own target, built only with the `dhat` feature: it installs the process's global
-//! allocator and runs its one DHAT profiler.
+//! allocator, and each test runs one DHAT profiler, in the process nextest starts for it
+//! (DHAT keeps one per process).
 
 use flui_testing::heap::sites::SiteProfiler;
 use flui_testing::heap::{CountingAllocator, HeapCounts};
+use flui_testing::perf::{MEASURED_STEPS, measure};
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
@@ -63,4 +65,32 @@ fn a_profiled_stretch_counts_and_names_only_what_the_program_asked() {
         "the site's function is named in full:\n{sites}"
     );
     assert_eq!((site.blocks, site.bytes), (5, 248), "{sites}");
+}
+
+/// A profile summed within [`MEASURED_STEPS`] keeps what a `perf::measure` window allocated
+/// and leaves out what ran outside it, in the build every test runs (line tables only), where
+/// an inlined generic is named by its last segment.
+#[test]
+fn a_profile_within_the_measured_steps_keeps_only_the_window() {
+    let profiler = SiteProfiler::start(format!(
+        "{}/heap_sites/measured_steps.json",
+        env!("CARGO_TARGET_TMPDIR")
+    ))
+    .expect("this target is built with the `dhat` feature");
+
+    drop(std::hint::black_box(grow_a_vec()));
+    let (grown, cost) = measure(grow_a_vec);
+    drop(grown);
+
+    let sites = profiler
+        .finish(MEASURED_STEPS)
+        .expect("the profile reads back");
+    let [site] = sites.sites() else {
+        panic!("one site, the push in `grow_a_vec` inside the window:\n{sites}");
+    };
+    assert_eq!(
+        (site.blocks, cost.heap().allocations),
+        (5, 5),
+        "only the window's allocations, the same the window counted:\n{sites}"
+    );
 }

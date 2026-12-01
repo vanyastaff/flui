@@ -149,6 +149,10 @@
   tooltip and accessible name of a button that deletes the item it sits in, "Delete" in
   `DefaultWidgetsLocalizations` (Flutter 3.50.1's `MaterialLocalizations.deleteButtonTooltip`).
   An implementor of the trait adds it.
+- `WidgetsLocalizations::select_row_label(row)` (`flui-widgets`), a required method: the name of
+  the checkbox that selects data row `row` (1-based) of a table, "Select row 2" in
+  `DefaultWidgetsLocalizations`. Flutter 3.50.1 has no such string. An implementor of the trait
+  adds it.
 
 ### Changed
 
@@ -247,3 +251,10 @@
   `WidgetsLocalizations::delete_button_tooltip` of the ambient `Localizations` ("Delete" in
   English), as Flutter 3.50.1 names it by `MaterialLocalizations.deleteButtonTooltip`. Before,
   every `Chip` and `FilterChip` with `on_deleted` had an unnamed button no reader could announce.
+- A material `BackButton` has a name: the ambient `WidgetsLocalizations::back_button_label`
+  ("Back" in English), the string Flutter 3.50.1's `BackButton` shows as its tooltip
+  (`MaterialLocalizations.backButtonTooltip`). Before, every app bar that implied a back button
+  showed a reader an unnamed button.
+- A `DataTable`'s checkboxes have names, where Flutter 3.50.1 leaves them unnamed: the heading's
+  is the ambient `select_all_button_label` ("Select all"), each data row's is
+  `select_row_label` with its place below the heading ("Select row 1").
