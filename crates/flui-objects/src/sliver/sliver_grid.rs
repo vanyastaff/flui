@@ -320,7 +320,7 @@ impl fmt::Debug for RenderSliverGrid {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RenderSliverGrid")
             .field("item_count", &self.item_count)
-            .field("shown", &self.shown.parts().len())
+            .field("shown", &self.shown.shown_count())
             .field("grid_delegate", &self.grid_delegate)
             .finish_non_exhaustive()
     }
@@ -620,9 +620,11 @@ impl RenderSliverGrid {
         }
 
         // Pinned tiles go to their own cell, row and column, after the window.
-        let pinned = self
-            .pinned
-            .lay_out(first_in_window..last_in_window + 1, ctx, |index| {
+        self.pinned.lay_out(
+            first_in_window..last_in_window + 1,
+            ctx,
+            &mut pass,
+            |index| {
                 (index < effective_item_count).then(|| {
                     let layout_offset = tile_layout.scroll_offset_of_child(index);
                     let cross = tile_layout.cross_axis_offset_of_child(index);
@@ -638,8 +640,8 @@ impl RenderSliverGrid {
                         ),
                     }
                 })
-            })?;
-        pass.announce(pinned);
+            },
+        )?;
 
         Ok((geometry, pass))
     }
@@ -651,7 +653,7 @@ impl RenderSliver for RenderSliverGrid {
 
     /// What the last layout shows: the number of its parts.
     fn inspect_layout(&self, out: &mut Fields<'_>) {
-        out.field("shown", &self.shown.parts().len());
+        out.field("shown", &self.shown.shown_count());
     }
 
     fn describe_semantics_configuration(

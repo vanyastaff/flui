@@ -2327,6 +2327,7 @@ dependencies = [
  "flui-semantics",
  "insta",
  "serde",
+ "smallvec",
  "static_assertions",
  "tempfile",
  "thiserror 2.0.21",

@@ -527,22 +527,22 @@ impl RenderSliverFixedExtentList {
 
         let item_count = self.item_count;
         let item_extent = self.item_extent;
-        let pinned = self.pinned.lay_out(first..last + 1, ctx, |index| {
-            (index < item_count).then(|| {
-                let layout_offset = item_extent * index as f64;
-                PinnedPlace {
-                    constraints: child_constraints,
-                    layout_offset,
-                    paint_offset: child_paint_offset(
-                        &constraints,
-                        &geometry,
+        self.pinned
+            .lay_out(first..last + 1, ctx, &mut pass, |index| {
+                (index < item_count).then(|| {
+                    let layout_offset = item_extent * index as f64;
+                    PinnedPlace {
+                        constraints: child_constraints,
                         layout_offset,
-                        item_extent,
-                    ),
-                }
-            })
-        })?;
-        pass.announce(pinned);
+                        paint_offset: child_paint_offset(
+                            &constraints,
+                            &geometry,
+                            layout_offset,
+                            item_extent,
+                        ),
+                    }
+                })
+            })?;
 
         Ok((geometry, pass))
     }
@@ -554,7 +554,7 @@ impl RenderSliver for RenderSliverFixedExtentList {
 
     /// What the last layout shows: the number of its parts.
     fn inspect_layout(&self, out: &mut Fields<'_>) {
-        out.field("shown", &self.shown.parts().len());
+        out.field("shown", &self.shown.shown_count());
     }
 
     fn describe_semantics_configuration(

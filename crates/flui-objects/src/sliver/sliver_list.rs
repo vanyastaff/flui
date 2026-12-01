@@ -238,7 +238,7 @@ impl fmt::Debug for RenderSliverList {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RenderSliverList")
             .field("item_count", &self.item_count)
-            .field("shown", &self.shown.parts().len())
+            .field("shown", &self.shown.shown_count())
             .field("pending_correction", &self.pending_correction)
             .finish_non_exhaustive()
     }
@@ -327,23 +327,23 @@ impl RenderSliverList {
         let item_count = self.item_count;
         let virtualizer = &self.virtualizer;
         let pinned_constraints = constraints.as_box_constraints(0.0, f64::INFINITY, None);
-        let pinned = self.pinned.lay_out(cache_first..cache_last, ctx, |index| {
-            (index < item_count).then(|| {
-                let layout_offset = virtualizer.offset_of(index);
-                let extent = item_extent_from_virtualizer(virtualizer, index);
-                PinnedPlace {
-                    constraints: pinned_constraints,
-                    layout_offset,
-                    paint_offset: child_paint_offset(
-                        &constraints,
-                        &geometry,
+        self.pinned
+            .lay_out(cache_first..cache_last, ctx, &mut pass, |index| {
+                (index < item_count).then(|| {
+                    let layout_offset = virtualizer.offset_of(index);
+                    let extent = item_extent_from_virtualizer(virtualizer, index);
+                    PinnedPlace {
+                        constraints: pinned_constraints,
                         layout_offset,
-                        extent,
-                    ),
-                }
-            })
-        })?;
-        pass.announce(pinned);
+                        paint_offset: child_paint_offset(
+                            &constraints,
+                            &geometry,
+                            layout_offset,
+                            extent,
+                        ),
+                    }
+                })
+            })?;
         // Signal the retained band to the element tree via the pending_retain_bands
         // channel.  The binding layer forwards this to `SparseChildren::retain_band`
         // between layout passes of this frame's fixpoint, evicting everything
@@ -360,7 +360,7 @@ impl RenderSliver for RenderSliverList {
     /// What the last layout shows, the number of its parts, and the anchor correction it
     /// holds for the next pass.
     fn inspect_layout(&self, out: &mut Fields<'_>) {
-        out.field("shown", &self.shown.parts().len());
+        out.field("shown", &self.shown.shown_count());
         out.field("pending_correction", &self.pending_correction)
             .unit(Unit::LogicalPx);
     }

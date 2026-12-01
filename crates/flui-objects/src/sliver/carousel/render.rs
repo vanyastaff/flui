@@ -411,19 +411,24 @@ impl RenderSliverCarousel {
         // keylines at the current offset park every item outside them at an
         // edge, which is no place to reveal it from.
         let item_count = self.item_count;
-        let pinned = self.pinned.lay_out(first..last + 1, ctx, |index| {
-            (index < item_count).then(|| {
-                let rest = geometry.rest_offset(index);
-                let placement = geometry.place(index, rest);
-                let layout_offset = rest + placement.center - extent / 2.0;
-                PinnedPlace {
-                    constraints: child_constraints,
-                    layout_offset,
-                    paint_offset: child_paint_offset(&constraints, &sliver, layout_offset, extent),
-                }
-            })
-        })?;
-        pass.announce(pinned);
+        self.pinned
+            .lay_out(first..last + 1, ctx, &mut pass, |index| {
+                (index < item_count).then(|| {
+                    let rest = geometry.rest_offset(index);
+                    let placement = geometry.place(index, rest);
+                    let layout_offset = rest + placement.center - extent / 2.0;
+                    PinnedPlace {
+                        constraints: child_constraints,
+                        layout_offset,
+                        paint_offset: child_paint_offset(
+                            &constraints,
+                            &sliver,
+                            layout_offset,
+                            extent,
+                        ),
+                    }
+                })
+            })?;
         Ok((sliver, pass))
     }
 }
@@ -434,7 +439,7 @@ impl RenderSliver for RenderSliverCarousel {
 
     /// What the last layout shows: the number of its parts.
     fn inspect_layout(&self, out: &mut Fields<'_>) {
-        out.field("shown", &self.shown.parts().len());
+        out.field("shown", &self.shown.shown_count());
     }
 
     fn describe_semantics_configuration(

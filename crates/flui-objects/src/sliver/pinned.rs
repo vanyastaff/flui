@@ -5,7 +5,7 @@
 //! band. The sliver lays it out after the band, at its estimated place, so the
 //! semantics tree keeps it and focus can measure it. It is laid out and placed
 //! like any other child, which is what the semantics walk asks for, so the
-//! sliver announces the slots [`PinnedChildren::lay_out`] returns on its shown
+//! sliver announces the slots [`PinnedChildren::lay_out`] lays out on its shown
 //! record (`crate::shown::ShownChildren`), which paint and hit testing read:
 //! nothing else would keep it off screen, since a viewport clip is not there
 //! under `Clip::None`. Its extent goes into none of the sliver's geometry,
@@ -20,6 +20,8 @@ use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::context::SliverLayoutContext;
 use flui_rendering::parent_data::SliverMultiBoxAdaptorParentData;
+
+use crate::shown::ShownPass;
 
 /// Where one pinned child goes: the constraints it is laid out under, its
 /// main-axis layout offset and its paint offset.
@@ -48,17 +50,17 @@ impl PinnedChildren {
 
     /// Lay out and place every pinned index outside `band` that has an
     /// attached child, at the place `place` gives for its logical index, and
-    /// return the dense slots laid out, for the sliver to announce. An index
-    /// `place` has no place for (past the end of the data) is skipped.
+    /// announce each slot laid out on `pass`. An index `place` has no place
+    /// for (past the end of the data) is skipped.
     pub(super) fn lay_out(
         &self,
         band: Range<usize>,
         ctx: &mut SliverLayoutContext<'_, Variable, SliverMultiBoxAdaptorParentData>,
+        pass: &mut ShownPass,
         mut place: impl FnMut(usize) -> Option<PinnedPlace>,
-    ) -> flui_rendering::RenderResult<Vec<usize>> {
-        let mut slots = Vec::new();
+    ) -> flui_rendering::RenderResult<()> {
         if self.indices.is_empty() {
-            return Ok(slots);
+            return Ok(());
         }
         for slot in 0..ctx.child_count() {
             let Some(index) = ctx.child_parent_data(slot).map(|data| data.index) else {
@@ -75,8 +77,8 @@ impl PinnedChildren {
             if let Some(data) = ctx.child_parent_data_mut(slot) {
                 data.layout_offset = at.layout_offset;
             }
-            slots.push(slot);
+            pass.announce(slot);
         }
-        Ok(slots)
+        Ok(())
     }
 }
