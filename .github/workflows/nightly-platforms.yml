@@ -386,6 +386,17 @@ jobs:
       - name: cargo fetch
         run: cargo fetch --locked
 
+      # Experiment: the Visual Studio environment a developer prompt sets, so each link finds
+      # link.exe on PATH instead of asking the Visual Studio installer.
+      - name: Visual Studio environment
+        shell: bash
+        run: |
+          vs=$("/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest -property installationPath)
+          echo "Visual Studio: $vs"
+          cmd //c "\"$vs\\VC\\Auxiliary\\Build\\vcvars64.bat\" >nul && set" \
+            | grep -E '^(Path|PATH|LIB|LIBPATH|INCLUDE|VCINSTALLDIR|VSINSTALLDIR|VCToolsInstallDir|VSCMD_ARG_TGT_ARCH|WindowsSdkDir|WindowsSDKVersion|UCRTVersion|UniversalCRTSdkDir)=' \
+            | tr -d '\r' | tee -a "$GITHUB_ENV" | cut -c1-120
+
       - name: Time the static build and an image reload
         env:
           FLUI_CLI_LIVE_DEVICE: desktop
