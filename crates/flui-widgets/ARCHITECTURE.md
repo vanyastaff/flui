@@ -1785,7 +1785,8 @@ before the focused one would move the focused node to another element. **Tests:*
 `a_shadowed_link_takes_no_stop_and_a_textless_label_is_still_read`,
 `select_opens_a_link_and_space_activates_nothing_around_it`,
 `a_link_the_layout_cut_takes_no_focus`,
-`links_keep_their_focus_and_presses_when_links_before_them_change`,
+`links_keep_their_focus_when_links_before_them_change`,
+`a_press_spanning_a_rebuild_opens_the_link_it_began_on`,
 `unmounting_a_linked_paragraph_releases_its_links`.
 
 ## Forms
