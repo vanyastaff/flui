@@ -386,30 +386,13 @@ jobs:
       - name: cargo fetch
         run: cargo fetch --locked
 
-      # Prints where the image build spends its time on this runner (`.github/tools/image_build_probe.rs`).
-      - name: Build the image build probe
-        shell: bash
-        run: rustc --edition 2024 -O .github/tools/image_build_probe.rs -o "$RUNNER_TEMP/image_build_probe.exe"
-
       - name: Time the static build and an image reload
         env:
           FLUI_CLI_LIVE_DEVICE: desktop
           FLUI_TIME_RELOADS: "1"
-          RUSTC_WRAPPER: ${{ runner.temp }}\image_build_probe.exe
-          CARGO_LOG: cargo::compiler::job_queue=debug
-          FLUI_IMAGE_PROBE_LOG: ${{ runner.temp }}\image_build_probe.log
         run: >-
           cargo nextest run -p flui-cli --locked --no-capture --test cli_it
           -E 'test(=cli_live_agent::an_image_reload_is_timed_against_the_static_build)'
-
-      - name: What the image build probe recorded
-        if: always()
-        shell: bash
-        run: |
-          cat "$RUNNER_TEMP/image_build_probe.log" || true
-          for config in "$CARGO_HOME/config.toml" "$CARGO_HOME/config" "$USERPROFILE/.cargo/config.toml"; do
-            echo "== $config"; cat "$config" 2>/dev/null || true
-          done
 
   report:
     name: report
