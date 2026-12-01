@@ -1288,7 +1288,7 @@ The first step ran #27827's case. The thread was not read: `gh api` was refused 
 (`packages/flutter/test/painting/paint_image_test.dart`, "centerSlice tolerates floating-point
 rounding when scale divides unevenly" and "centerSlice does not throw when the destination rect
 is smaller than the slice borders"), and `paintImage` skips its slice assertion when the borders
-do not fit, so the row's "(open)" in requirements.md is stale against that release. The same
+do not fit, so requirements.md's row no longer calls it open. The same
 inputs through a mounted `RenderImage` (a 208x142 image at scale 3, the box forced): the slice
 `(15.5, 15.5)–(16.5, 16.5)` into 100x46 records six regions, the horizontal borders at their
 logical 5.17 and 63.83, the vertical ones (47 logical) shrunk in proportion to 5.06 and 40.94,
@@ -1303,37 +1303,45 @@ Tests: the facade's `image_paint_readbacks` table (`tests/image_paint_readback.r
 `an_image_of_zero_opacity_paints_nothing`,
 `a_tinted_image_keeps_its_transparent_pixels_transparent` and
 `a_fully_transparent_tint_with_src_in_hides_the_image`; each samples the mounted image with the
-property unset, then sets it on the mounted object and samples the next frame.
-`harness_image_intrinsics_are_finite_before_the_image_resolves` is the row of
-`family_image_paint` (`crates/flui-objects/tests/harness/image_paint.rs`).
-`changing_an_images_colour_blend_mode_or_opacity_repaints_it` in `flui-widgets`' `image` target
-mounts an `Image` with all three set over the scenario tester and changes one at a time. The
-readbacks live in the facade because no crate below it has both the pipeline and
-`HeadlessRenderer`; CI's two GPU readback steps, the nightly platforms' and the `gpu-readback`
-group of `.config/nextest.toml` take the module by name, and `docs/testing.md` states the
-filter.
+property unset, then sets it on the mounted object, holds that the edit marks paint alone, and
+samples the next frame. The facade's two readback tables run through one `run_rows` in
+`tests/main.rs`, which carries the test crate's one `disallowed_methods` allowance (ADR-0303
+§5) and discards each failed row's payload with `discard_payload`. `family_image_paint`
+(`crates/flui-objects/tests/harness/image_paint.rs`) has two rows:
+`harness_image_intrinsics_are_finite_before_the_image_resolves`, and
+`harness_image_paint_properties_mark_paint_only_on_a_change`, which reads the impact each
+setter returns: paint alone on a change, nothing for the value already held, an opacity of 2
+after 1 and NaN after 0 included. `changing_an_images_colour_blend_mode_or_opacity_repaints_it`
+in `flui-widgets`' `image` target mounts an `Image` with all three set over the scenario tester
+and changes one at a time. `RawImage::create_render_object` sets none of the three: a render
+element is born dirty and every build pushes its configuration through `update_render_object`
+after the mount (`RenderBehavior::build_into_views`, `crates/flui-view/src/element/behavior.rs`),
+so the first build is their one source, and the widget test's mount reads it. The readbacks
+live in the facade because no crate below it has both the pipeline and `HeadlessRenderer`; CI's
+two GPU readback steps, the nightly platforms' and the `gpu-readback` group of
+`.config/nextest.toml` take the module by name, and `docs/testing.md` states the filter.
 
 `FLUI_REQUIRE_GPU=1 cargo test --locked -p flui --no-default-features --test facade_it --
---ignored --test-threads 1` on lavapipe (`WGPU_BACKEND=vulkan`): both readback tables passed;
-`image_paint_readbacks` passed with `WGPU_BACKEND=gl` too. `cargo test --locked -p
-flui-objects`: 10 unit, 42 harness, 19 and 2 doc tests passed. `cargo test --locked
---no-fail-fast -p flui-widgets --tests`: 35 unit, 203 `widgets_it`, 22 perf, the image,
-nested-scroll and routable targets passed; the `image`, `image_async` and `image_network`
-targets with `--features images,asset-images`: 3, 3 and 4 passed. `cargo clippy --locked
---all-targets -- -D warnings` for `flui-objects` and `flui-widgets`, `cargo clippy --locked -p
-flui --no-default-features --tests -- -D warnings` and `cargo fmt --all --check`: clean. Heli
-and nextest were not installed, so plain cargo ran.
+--ignored --test-threads 1` on lavapipe: both readback tables passed with `WGPU_BACKEND=vulkan`
+and with `WGPU_BACKEND=gl`. `cargo test --locked -p flui-objects`: 10 unit, 43 harness, 19 and
+2 doc tests passed. `cargo test --locked --no-fail-fast -p flui-widgets --tests`: 35 unit, 206
+`widgets_it`, 22 perf, 2 `image`, 1 nested-scroll and 1 routable passed (`image_async` and
+`image_network` hold no test without their features); with `--features images,asset-images`
+the `image`, `image_async` and `image_network` targets passed 3, 3 and 4. `cargo clippy
+--locked --all-targets -- -D warnings` for `flui-objects` and `flui-widgets`, `cargo clippy
+--locked -p flui --no-default-features --tests -- -D warnings` and `cargo fmt --all --check`:
+clean. `cargo doc -p flui-widgets --no-deps` with `-D warnings` reports nothing in the image
+module (it fails on four private links under `navigator/`, which this task does not touch).
+Heli and nextest were not installed, so plain cargo ran.
 
 cargo-gamma was not available, so each changed line was mutated by hand, one at a time. Caught
 by the readbacks: the filter or the paint left out of the draw, the opacity's condition
 inverted, the blend mode ignored in the filter, the default mode made source-over, the opacity
-not clamped (the NaN row), and `set_color` or `set_opacity` returning no impact. Caught by the
-widget test: `set_color_blend_mode` returning no impact (every readback edit that sets a mode
-sets a colour beside it), the widget's default mode source-over, each builder ignored, the
-blend mode dropped between `Image` and its leaf, and each setter left out of the update. One
-survives as equivalent: the widget's `create_render_object` without its paint properties,
-because every build of a render element pushes its configuration after the mount
-(`crates/flui-view/src/element/behavior.rs`, `push_config` in the build half). The intrinsics
-row caught the overflow cap taken out of `compute_size`. Typos and lychee were not run, and the
-change to the GL step, which only main runs, still needs `gh workflow run CI --ref` on the
-branch.
+not clamped (the NaN row), `set_color` or `set_opacity` returning no impact, and `set_opacity`
+returning layout. Caught by the setter row: each of the three setters returning layout, each
+with its equality guard taken out, and the opacity compared before it is clamped. Caught by the
+widget test: the widget's default mode source-over, each builder ignored, the blend mode dropped
+between `Image` and its leaf, each setter left out of the update, and `update_paint` left out of
+`update_render_object`. The intrinsics row caught the overflow cap taken out of
+`compute_size`. Typos and lychee were not run, and the change to the GL step, which only main
+runs, still needs `gh workflow run CI --ref` on the branch.
