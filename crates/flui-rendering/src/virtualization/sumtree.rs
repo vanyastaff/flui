@@ -176,9 +176,10 @@ enum Node {
     },
 }
 
-/// What an insert/remove produced for the parent to act on after recursing into
-/// a child: nothing, an overflow split (the right half to adopt as a new
-/// sibling), or an underflow (the child fell below `MIN` and needs rebalancing).
+/// What a point update or a hung subtree produced for the parent to act on
+/// after recursing into a child: nothing, an overflow split (the right half to
+/// adopt as a new sibling), or an underflow (the child fell below `MIN` and
+/// needs rebalancing).
 enum Mutation {
     /// The child handled the edit internally; nothing structural to propagate.
     Done,
@@ -464,7 +465,7 @@ impl Node {
     /// Unlike a flat-item leaf, this can grow the node: writing into the middle
     /// of a run splits it into up to three (before / the new item / after), so
     /// a leaf can overflow `MAX` and must report a [`Mutation`] the way
-    /// the structural insert path does.
+    /// a subtree hung on a spine does.
     fn set(&mut self, index: usize, item: ItemExtent) -> (ItemExtent, Mutation) {
         match self {
             Node::Leaf { runs } => {
@@ -532,7 +533,7 @@ impl Node {
                 (old, mutation)
             }
             Node::Internal { .. } => {
-                let (child_index, local) = self.locate_child_for_remove(index);
+                let (child_index, local) = self.locate_child(index);
                 let (old, child_mutation) = {
                     let Node::Internal { children, .. } = self else {
                         unreachable!()
@@ -545,13 +546,13 @@ impl Node {
         }
     }
 
-    /// Folds a child's `set` mutation back into this node. Unlike insert or
-    /// remove, a point update can produce a split *or* an underflow, so this
+    /// Folds a child's `set` mutation back into this node. Unlike a hung
+    /// subtree, a point update can produce a split *or* an underflow, so this
     /// routes to whichever repair applies.
     fn apply_child_set_mutation(&mut self, child_index: usize, mutation: Mutation) -> Mutation {
         match mutation {
-            Mutation::Underflow => self.apply_child_remove_mutation(child_index, mutation),
-            split_or_done => self.apply_child_insert_mutation(child_index, split_or_done),
+            Mutation::Underflow => self.repair_child_underflow(child_index, mutation),
+            split_or_done => self.adopt_child_split(child_index, split_or_done),
         }
     }
 
@@ -584,12 +585,12 @@ impl Node {
         }
     }
 
-    // ---- structural insert ------------------------------------------------
+    // ---- a child that split ----------------------------------------------
 
-    /// After recursing an insert into `children[child_index]`, fold the child's
+    /// After recursing into `children[child_index]`, fold the child's
     /// reported mutation back into this node (adopt a split sibling, refresh the
     /// cached summary), and report whether *this* node now overflows.
-    fn apply_child_insert_mutation(&mut self, child_index: usize, mutation: Mutation) -> Mutation {
+    fn adopt_child_split(&mut self, child_index: usize, mutation: Mutation) -> Mutation {
         let Node::Internal {
             children,
             summaries,
@@ -615,7 +616,7 @@ impl Node {
                     Mutation::Done
                 }
             }
-            Mutation::Underflow => unreachable!("insert never underflows a child"),
+            Mutation::Underflow => unreachable!("BUG: a growing child never underflows"),
         }
     }
 
@@ -658,13 +659,13 @@ impl Node {
         }
     }
 
-    // ---- structural remove ------------------------------------------------
+    // ---- a child that underflowed ----------------------------------------
 
     /// For an internal node, picks which child holds subtree-local `index`,
     /// returning `(child_index, index_within_child)`.
-    fn locate_child_for_remove(&self, index: usize) -> (usize, usize) {
+    fn locate_child(&self, index: usize) -> (usize, usize) {
         let Node::Internal { summaries, .. } = self else {
-            unreachable!("locate_child_for_remove on a leaf")
+            unreachable!("locate_child on a leaf")
         };
         let mut remaining = index;
         for (i, summ) in summaries.iter().enumerate() {
@@ -673,13 +674,13 @@ impl Node {
             }
             remaining -= summ.count;
         }
-        unreachable!("index out of range in locate_child_for_remove")
+        unreachable!("index out of range in locate_child")
     }
 
-    /// After recursing a remove into `children[child_index]`, refresh the cached
-    /// summary, rebalance the child if it underflowed, and report whether *this*
-    /// node now underflows.
-    fn apply_child_remove_mutation(&mut self, child_index: usize, mutation: Mutation) -> Mutation {
+    /// After recursing a point update into `children[child_index]`, refresh
+    /// the cached summary, rebalance the child if it underflowed, and report
+    /// whether *this* node now underflows.
+    fn repair_child_underflow(&mut self, child_index: usize, mutation: Mutation) -> Mutation {
         match mutation {
             Mutation::Done => {
                 let Node::Internal {
@@ -693,7 +694,7 @@ impl Node {
                 Mutation::Done
             }
             Mutation::Underflow => self.rebalance_child(child_index),
-            Mutation::Split { .. } => unreachable!("remove never splits a child"),
+            Mutation::Split { .. } => unreachable!("BUG: a split goes to adopt_child_split"),
         }
     }
 
@@ -933,7 +934,7 @@ impl Node {
     /// `sub` is a tree's root, so it may hold fewer than `MIN` entries; it is
     /// then merged with the sibling it lands beside, or the pair is split in
     /// half (see [`Self::merge_or_split`]). An overflow on the way up splits as
-    /// an insert does. `O(height - sub_height)`.
+    /// a point update's does. `O(height - sub_height)`.
     fn append_subtree(&mut self, height: usize, sub: Node, sub_height: usize) -> Mutation {
         debug_assert!(
             height > sub_height,
@@ -949,7 +950,7 @@ impl Node {
         let last = children.len() - 1;
         if height > sub_height + 1 {
             let mutation = children[last].append_subtree(height - 1, sub, sub_height);
-            return self.apply_child_insert_mutation(last, mutation);
+            return self.adopt_child_split(last, mutation);
         }
         if sub.len() >= MIN {
             summaries.push(sub.summary());
@@ -991,7 +992,7 @@ impl Node {
         };
         if height > sub_height + 1 {
             let mutation = children[0].prepend_subtree(height - 1, sub, sub_height);
-            return self.apply_child_insert_mutation(0, mutation);
+            return self.adopt_child_split(0, mutation);
         }
         if sub.len() >= MIN {
             summaries.insert(0, sub.summary());
@@ -1423,13 +1424,16 @@ fn join(left: Piece, right: Piece) -> Piece {
 
 /// A balanced, augmented B+-tree over per-item extents.
 ///
-/// Owns a single root [`Node`]. All public operations are `O(log n)` (worst
-/// case as well as average — the tree is balanced by construction, so there is
-/// no degenerate-shape worst case the way an unbalanced BST would have).
+/// Owns a single root [`Node`]. Seeks, offsets and point updates are
+/// `O(log n)`, and a splice is `O(log n)` plus the runs it removes (worst case
+/// as well as average — the tree is balanced by construction, so there is no
+/// degenerate-shape worst case the way an unbalanced BST would have). The bulk
+/// reshapes (`resize`, `invalidate_from`, `rehint_unmeasured`) walk every
+/// run, `O(runs)`.
 ///
 /// The tree is the deleted `FenwickExtents`' replacement: where a flat-array
 /// Fenwick/BIT paid `O(n)` to insert or delete mid-list (every later index
-/// shifts), this pays `O(log n)`.
+/// shifts), this splices in `O(log n)` plus the runs removed.
 #[derive(Debug, Clone)]
 pub(super) struct ExtentTree {
     root: Node,
@@ -1676,10 +1680,10 @@ impl ExtentTree {
     /// fall off the far end and count as removed: an endless list stays
     /// endless and every item before the end keeps its index.
     ///
-    /// The tree is cut at the start of the run before the edit and at the end
-    /// of the run after it ([`split`]); what those two runs keep and the
-    /// inserted run become one coalesced leaf, and the parts are joined
-    /// ([`join`]). `O(log n)` for the cuts and joins plus the runs removed,
+    /// The tree is cut at `at` and at the end of the run after the edit
+    /// ([`split`]); the inserted run and what that run keeps become one
+    /// coalesced leaf, and the parts are joined ([`join`]), so no two equal
+    /// runs are left side by side where they meet. `O(log n)` for the cuts and joins plus the runs removed,
     /// which the tally walks and the drop frees. No bound depends on how many
     /// items a run covers, so a splice of an unbounded list is as cheap as one
     /// of a short list.
@@ -1704,43 +1708,37 @@ impl ExtentTree {
             return SpliceTally::default();
         }
         let edit_end = at + removed;
-        // The cut widens to the whole run before the edit and the whole run
-        // after it, so those two and the inserted run are rebuilt as one
-        // coalesced leaf: a splice leaves no two equal runs side by side,
-        // in one leaf or across two, where it joined.
-        let (cut_start, before) = if at > 0 {
-            let (start, run) = self.root.run_at(at - 1);
-            (start, run.extent)
-        } else {
-            (0, extent)
-        };
+        // The cut widens to the end of the run after the edit, so what that
+        // run keeps is rebuilt with the inserted run as one coalesced leaf.
+        // That leaf holds fewer than `MIN` runs, so the join hangs it on the
+        // head's last leaf and coalesces that seam too (`merge_or_split`);
+        // the tail joins as whole subtrees, whose seam nothing coalesces,
+        // and it starts where the original tree had a run boundary. A splice
+        // so leaves no two equal runs side by side where it joined.
         let (cut_end, after) = if edit_end < len {
             let (start, run) = self.root.run_at(edit_end);
             (start + run.count, run.extent)
         } else {
             (len, extent)
         };
-        let lead = at - cut_start;
         let trail = cut_end - edit_end;
 
         let root = std::mem::replace(&mut self.root, Node::new_leaf());
         let height = root.depth();
-        let (head, rest) = split(root, height, cut_start);
-        let (cut, tail) = split(rest.node, rest.height, cut_end - cut_start);
+        let (head, rest) = split(root, height, at);
+        let (cut, tail) = split(rest.node, rest.height, cut_end - at);
 
         let mut tally = SpliceTally::default();
-        let removed_end = lead + removed;
-        let prefix_end = lead + prefix;
         let mut position = 0usize;
         cut.node.for_each_run(&mut |run| {
+            let from = position;
             let run_end = position + run.count;
-            let from = position.max(lead);
-            let to = run_end.min(removed_end);
+            let to = run_end.min(removed);
             if from < to && run.extent.is_measured() {
                 tally.dropped_measured += to - from;
                 tally.dropped_measured_total += (to - from) as f64 * run.extent.extent();
             }
-            let to = run_end.min(prefix_end);
+            let to = run_end.min(prefix);
             if from < to {
                 let part = Run {
                     count: to - from,
@@ -1782,12 +1780,8 @@ impl ExtentTree {
         } else {
             inserted_run.total()
         };
-        let mut middle = Vec::with_capacity(3);
+        let mut middle = Vec::with_capacity(2);
         for run in [
-            Run {
-                count: lead,
-                extent: before,
-            },
             inserted_run,
             Run {
                 count: trail_kept,

@@ -459,7 +459,7 @@ fn a_splice_of_an_unbounded_list_keeps_it_endless() {
     }
     let _ = v.set_measured(usize::MAX - 1, 7.0, anchor);
     assert_eq!(v.measured_count(), 5);
-    let result = spliced(&mut v, 0, 0, 5, anchor);
+    let result = spliced(&mut v, 0, 0, 5, (usize::MAX - 2, 6.5));
     assert_eq!(
         result,
         SplicedAnchor {
@@ -496,6 +496,7 @@ fn a_splice_past_the_sentinel_truncates_a_deep_tree() {
     let _ = spliced(&mut v, 0, 0, 10, (0, 0.0));
     assert_eq!(v.len(), usize::MAX);
     assert_eq!(v.measured_count(), 30);
+    assert_eq!(v.measured_mean(), Some((790.0 + 10_045.0) / 30.0));
     assert_eq!(v.extent_of(10), Some(measured(30.0)));
     assert_eq!(v.extent_of(usize::MAX - 1), Some(measured(1009.0)));
     v.tree
@@ -516,6 +517,9 @@ fn a_splice_past_the_sentinel_truncates_a_deep_tree() {
     );
     assert_eq!(v.len(), usize::MAX);
     assert_eq!(v.measured_count(), 5);
+    // The measured item at the edit, the rest of its run, fell off with
+    // its extent: the mean holds only items 0 to 4.
+    assert_eq!(v.measured_mean(), Some(32.0));
     assert_eq!(v.extent_of(4), Some(measured(34.0)));
     assert_eq!(v.extent_of(5), Some(ItemExtent::Unmeasured { hint: 24.0 }));
     assert_eq!(
