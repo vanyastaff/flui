@@ -21,7 +21,7 @@
 //!             │    └─ offset: OffsetCell
 //!             └─ links: NodeLinks
 //!                  ├─ parent: Option<RenderId>
-//!                  ├─ children: Vec<RenderId>
+//!                  ├─ children: ChildIds (two inline)
 //!                  └─ depth: u16
 //! ```
 //!

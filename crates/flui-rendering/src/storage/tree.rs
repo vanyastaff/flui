@@ -547,7 +547,7 @@ impl RenderTree {
             return;
         };
         let mut children = parent.links_mut().take_children();
-        children.retain(|&child| self.nodes.contains(child));
+        children.retain(|child| self.nodes.contains(*child));
         self.get_mut(parent_id)
             .expect("BUG: the parent read above is still in the tree")
             .links_mut()
