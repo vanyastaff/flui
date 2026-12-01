@@ -3,6 +3,10 @@
 - `RenderSliverList`, `RenderSliverFixedExtentList` and `RenderSliverGrid` report the children
   their last layout showed as the layout fact `shown` (`SnapshotNode::fact`), which replaces the
   fact `attached_child_count`.
+- `RenderSliverList`, `RenderSliverFixedExtentList` and `RenderSliverGrid` paint, hit and publish
+  (`visits_child_for_semantics`) only the children their last layout showed, and publish a pinned
+  child without painting or hitting it; they used to paint and hit every attached child but a
+  pinned one and to answer `true` for every child.
 
 ### Fixed
 

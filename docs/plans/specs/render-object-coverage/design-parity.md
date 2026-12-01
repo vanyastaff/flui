@@ -134,9 +134,13 @@ left stale. `RenderToolbarItems` still clips its paint from such a flag (its gap
   `RenderSliverCarousel` moves from its private `Shown` table, and `RenderSliverList`,
   `RenderSliverFixedExtentList` and `RenderSliverGrid` stop asking
   `PinnedChildren::is_pinned_slot` in `paint` and `hit_test`. Each announces the slots
-  `PinnedChildren::lay_out` returns; `slots`, `is_pinned_slot` and `clear_slots` are deleted.
-  No behaviour changes (their rows and ADR-0265's tests are the check). The carousel's
-  `describe_semantics_clip` keeps returning `SemanticsClip::Bounds` for an item's mask.
+  `PinnedChildren::lay_out` lays out on its pass; `slots`, `is_pinned_slot` and `clear_slots` are
+  deleted. Two behaviours change: the three slivers paint, hit and publish only the children
+  their last layout showed or announced, where they painted and hit every attached child but
+  the pinned and let the semantics walk publish every child it saw placed, and after their own
+  failed layout they show nothing until one succeeds. Their rows and ADR-0265's tests are the
+  check. The carousel's `describe_semantics_clip` keeps returning `SemanticsClip::Bounds` for
+  an item's mask.
 - **What an overflow clip does to semantics** is what any authored clip does
   ([design.md](design.md), "Which clip hook"): the overflow objects report through the paint-clip
   hook, as `RenderClip` does, and add no semantics-clip override. R2 holds that by comparison,

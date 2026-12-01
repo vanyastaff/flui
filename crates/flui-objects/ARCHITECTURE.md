@@ -783,6 +783,7 @@ all four slivers under both clips; in `tests/harness/shown.rs` the four
 `harness_<sliver>_publishes_its_pinned_child_without_painting_it` rows, the
 shared row `harness_<sliver>_hits_and_publishes_a_child_only_where_it_paints`,
 `harness_a_lazy_sliver_shows_nothing_after_a_layout_that_fails`,
+`harness_a_lazy_sliver_keeps_showing_past_a_poisoned_child`,
 `harness_a_sliver_part_is_hit_where_it_is_painted` and
 `harness_overlapping_parts_are_hit_in_reverse_paint_order` pin the record.
 
@@ -793,12 +794,15 @@ keyline) and draws it at the centre the keylines give it, clipped to a mask of t
 keyline has at that offset, so an item shrinks without its content reflowing. Paint clips each
 item to its mask, the largest in front; hit testing and the semantics clip use the same mask, so
 a tap or a touch exploration reaches only the item that shows there, though a neighbour's box
-reaches over it. The masks and parallax progress of the last layout go to `CarouselItemFrames`,
+reaches over it. An item whose mask is empty (a centred hero layout whose spacing leaves its
+large keyline no room) is laid out and not shown. The masks and parallax progress of the last
+layout go to `CarouselItemFrames`,
 which the widget reads in paint. The scroll extent is the strip's range plus the viewport, and a
 controller asking for an item before the first layout opens there through a scroll-offset
 correction. Under an unbounded viewport (a shrink-wrapping one) there is no keyline to measure
 against: the sliver publishes zero geometry and warns once.
-`harness_sliver_carousel_geometry_and_frames`, `harness_a_carousel_paints_its_largest_mask_last`
+`harness_sliver_carousel_geometry_and_frames`, `harness_a_carousel_paints_its_largest_mask_last`,
+`harness_a_carousel_item_with_an_empty_mask_is_not_shown`
 and the widgets row
 `carousel::a_tap_lands_only_where_an_item_shows` pin it.
 

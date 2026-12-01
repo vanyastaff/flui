@@ -242,17 +242,18 @@ names the cure: one owner, written when layout commits.
   have to commit its own copy of a value the walk already has",
   `crates/flui-rendering/src/pipeline/owner/semantics/clips.rs`). A child's offset is not in
   a `Part`: it stays the committed parent-data offset. The carousel's mask is the part's
-  `clip`, never empty since every keyline has a positive size, and the items are shown
-  smallest mask first, so the largest is painted last and hit first. The parts keep their first
+  `clip`, and an item whose mask is empty (a centred hero layout whose spacing leaves its large
+  keyline no room) is not shown. The items are shown smallest mask first, so the largest is
+  painted last and hit first. The parts keep their first
   part inline while it draws its slots whole, and spill the rest and the announced slots into a
   block the record keeps: a pass that shows its band whole and in slot order asks the heap for
   nothing, and the record takes no more of the sliver's block than the count and the pinned
   slots it replaced (the `list_10k_scroll_one_screen` and `app_start` perf baselines hold both).
 - **Three states of a child.** *Shown*: it has a part; it is painted, hit and published.
   *Announced only*: the pass announced its slot and it has no part; it is laid out and
-  published and is neither painted nor hit. This is ADR-0265's pinned lazy child (§2: "Paint
-  and hit testing skip its slot explicitly, by the slots the last pass recorded", and the
-  semantics visit admits it). *Absent*: in neither; not painted, not hit, not published.
+  published and is neither painted nor hit. This is ADR-0265's pinned lazy child (§2: "an
+  announced child is published and neither painted nor hit"). *Absent*: in neither; not
+  painted, not hit, not published.
 - **Contract.**
   1. *One writer, on every exit.* `perform_layout` is `begin`, the object's own `lay_out`,
      which returns the geometry with the answer as a value (the sliver's fills the
@@ -267,11 +268,13 @@ names the cure: one owner, written when layout commits.
      clip stays until the box lays out again. An indexed stack counts only a stand-in its
      displayed child read (`commit_shown`). A descendant that recovers below a relayout
      boundary does not lay the box out again ([gaps.md](../../../gaps.md), "A layout that
-     recovers below a relayout boundary leaves the nodes above it degraded"). The picture stays
-     the last one painted, since paint skips a node that still needs layout
-     (`crates/flui-rendering/src/pipeline/owner/paint.rs`), and no part is hit or published
-     until a layout succeeds. The per-child record still commits a pass in which a child's
-     layout failed and was handed a stand-in, which paint skips
+     recovers below a relayout boundary leaves the nodes above it degraded"). After an error,
+     which ends the frame, the picture stays the last one painted, since paint skips a node that
+     still needs layout (`crates/flui-rendering/src/pipeline/owner/paint.rs`). A panic in a
+     lazy sliver's own layout poisons it: the walk hands its parent a zero stand-in geometry,
+     clears its need for layout and paints it, and the empty record draws nothing. Either way
+     no part is hit or published until a layout succeeds. The per-child record still commits a
+     pass in which a child's layout failed and was handed a stand-in, which paint skips
      ([gaps.md](../../../gaps.md), "A lazy sliver whose child's layout fails is hit and
      published before it is painted").
   2. *Readers delegate.* `paint` draws the parts in order, each under its clip. `hit_test`

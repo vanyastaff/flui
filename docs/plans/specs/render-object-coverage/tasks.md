@@ -247,8 +247,9 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
   `begin` and `commit`. `PinnedChildren::lay_out` announces the slots it lays out on the pass;
   its `slots` field, `is_pinned_slot` and `clear_slots` are deleted. `RenderSliverCarousel` moves from
   its private `Shown` table, and `RenderSliverList`, `RenderSliverFixedExtentList` and
-  `RenderSliverGrid` from `is_pinned_slot`, onto the record, their pinned slots announced. No
-  behaviour changes. The record "Lazy slivers lay out a pinned child outside the band" of
+  `RenderSliverGrid` from `is_pinned_slot`, onto the record, their pinned slots announced. The
+  three slivers then show only what their last layout showed (design-parity.md, "Shape, second
+  task"). The record "Lazy slivers lay out a pinned child outside the band" of
   `crates/flui-objects/ARCHITECTURE.md` is rewritten for the three states. The last step is
   `rg 'is_pinned_slot|clear_slots' crates/ docs/adr/` with no hit left.
 - **Owns:** the `SliverParts` half of `crates/flui-objects/src/shown.rs`,
@@ -1177,7 +1178,7 @@ reaches the viewport. Typos was not run.
 
 ### RC43
 
-`cargo test --locked -p flui-objects`: 13 unit, 46 harness, 19 and 2 doc tests passed.
+`cargo test --locked -p flui-objects`: 14 unit, 46 harness, 19 and 2 doc tests passed.
 `cargo test --locked -p flui-view`: 39 unit, 108, 24 (53 ignored), 16, 5 and 1 passed.
 `cargo test --locked --no-fail-fast -p flui-widgets`: 35 unit, 206 `widgets_it`, 22 perf, the image,
 nested-scroll and routable targets and the doc tests passed. `cargo test --locked -p
@@ -1196,18 +1197,25 @@ still named by `crates/flui-rendering/tests/seam_records.rs` (the fixed-extent l
 `attached_child_count=3`, which now fails), `crates/flui-rendering/src/testing/inspect.rs` and
 `crates/flui-rendering/docs/TESTING.md`, a crate this task does not change.
 
-The perf targets ran with `FLUI_PERF_BASELINE=check CARGO_PROFILE_DEV_OPT_LEVEL=0`, one at a
-time: `flui-widgets`, `flui-material`, `flui-cupertino`, `flui-rendering`, `flui-view` and `flui`
-(`--features material,cupertino,native,serde`) passed, and no baseline file changed. The record
-first kept one 48-byte part per shown child in a `Vec`, which grew on the frame a band outgrew
-it: `list_10k_scroll_one_screen` rose to 592168 bytes, 1505 allocations and 159 reallocations
-(baseline 586024, 1504, 158), and `app_start` to 1544581, 6232 and 258 (baseline 1541669, 6228,
-255). Consecutive slots shown whole are now one part, kept inline, the pinned children announce
-on the pass instead of returning a `Vec`, and the slot sort is unstable: `list_10k_scroll_one_screen`
-records its baseline exactly, and the application's records fall below theirs (`app_start`
-1541533 bytes and 6226 allocations, `app_open_note` 828042 and 3031, `app_settings_open` 742050
-and 2065, `app_settings_close` 554264 and 1630, `app_toggle_compact` 1220138 and 4558, one
-reallocation fewer in each but `app_start`), which CI's next step prints for a bless on `main`.
+The perf targets ran as CI runs them, `FLUI_PERF_BASELINE=check CARGO_PROFILE_DEV_OPT_LEVEL=0
+cargo test --locked --workspace --exclude flui-native --features
+flui/material,flui/cupertino,flui/native,flui/serde --test perf` (the workspace's features
+unify, which moves the application's counts): `flui`, `flui-cupertino`, `flui-material`,
+`flui-rendering`, `flui-view` and `flui-widgets` passed, and every record equals its baseline
+file on `main` at `ab9e5ba`. The record first kept one 48-byte part per shown child in a `Vec`,
+which grew on the frame a band outgrew it: `list_10k_scroll_one_screen` rose to 592168 bytes,
+1505 allocations and 159 reallocations (baseline 586024, 1504, 158). Kept in a one-part
+`SmallVec` with a `Vec` of announced slots, it made each lazy sliver's render object 72 bytes
+larger than the count and the pinned slots it replaced, and `app_start`, which mounts one list,
+rose to 1509373 bytes (baseline 1509301). Now its first part lives inline as a `u32` range while
+it draws its slots whole, the other parts and the announced slots spill into a boxed block the
+record keeps, and the record is 32 bytes (a const assertion holds it); `-p flui` alone counts
+`app_start` 72 bytes lower than before the change (1509165 to 1509093).
+
+A lazy sliver whose own layout panics is poisoned: the walk hands the viewport a zero stand-in,
+clears the sliver's need for layout and paints it, so the empty record draws nothing. R2's "the
+picture stays the last one painted" holds for an error, which ends the frame, and not for that
+panic; the failed-layout row reads both.
 
 A pass in which a child's layout fails and is handed a stand-in still commits, and the sliver is
 hit and published before it is painted again: the layout context cannot tell that pass from one
@@ -1219,16 +1227,22 @@ The rows, in `tests/harness/shown.rs` and the `family_shown` table: the shared r
 `sliver_fixed_extent_list`, `sliver_grid` and `sliver_carousel`, alone and under a scrollable,
 over the `Keeper` trait the seven overflow boxes now run it through too;
 `harness_a_sliver_part_is_hit_where_it_is_painted` (the carousel's masked item, four axis
-directions, both growth directions); `harness_a_carousel_paints_its_largest_mask_last` (six
+directions, both growth directions, and the clip's edges, half-open in paint coordinates);
+`harness_a_carousel_paints_its_largest_mask_last` (six
 items at rest, where slot order would paint the largest mask first); `harness_a_lazy_sliver_shows_nothing_after_a_layout_that_fails`
-(a returned error for each of the four slivers, and a panic for the grid);
+(a returned error for each of the four slivers, and a panic for the grid, which then draws no
+child); `harness_a_lazy_sliver_keeps_showing_past_a_poisoned_child` (a child whose layout
+panics, and the next pass, which serves it its stand-in and shows the others);
+`harness_a_carousel_item_with_an_empty_mask_is_not_shown` (a centred hero layout in 140 px with
+24 px spacing, whose large keyline has no room);
 `harness_overlapping_parts_are_hit_in_reverse_paint_order` (two overlapping grid tiles attached
 in both orders, and a fixed-extent list attached out of order);
 `harness_<sliver>_publishes_its_pinned_child_without_painting_it` for the four slivers; and the
 keeper guard `every_keeper_of_a_shown_record_runs_the_shared_row` with `SliverParts` among its
 record types. `harness_a_part_with_a_non_finite_clip_is_not_shown`,
-`a_geometry_the_walk_refuses_leaves_the_record_empty` and
-`consecutive_slots_shown_whole_are_one_part` are unit tests of `src/shown.rs`: no keeper's
+`a_geometry_the_walk_refuses_leaves_the_record_empty`,
+`consecutive_slots_shown_whole_are_one_part` and `a_band_shown_in_slot_order_asks_the_heap_for_nothing`
+are unit tests of `src/shown.rs`: no keeper's
 public API builds a non-finite clip or a geometry the walk refuses, and none shows how many
 parts the record keeps, so the refusal, the commit gate and the runs are read on the record. ADR-0265's `harness_lazy_slivers_keep_a_pinned_child_out_of_band`
 and every other lazy-list row are unchanged and pass.
@@ -1265,11 +1279,12 @@ unpinned. The runs: a part joined to a slot that does not follow it, and `order_
 joining the sorted parts, are caught by `consecutive_slots_shown_whole_are_one_part`; the slots
 of a part hit forward by the overlapping row; a refused geometry that keeps its pass's parts by
 `a_geometry_the_walk_refuses_leaves_the_record_empty`; the carousel's mask sort dropped or
-reversed by `harness_a_carousel_paints_its_largest_mask_last`. The carousel's `mask_extent > 0.0`
-gate was removed: no input reaches it, since every keyline has a positive size and a placement
-is one, or a blend of two, held to the positive item extent (a sweep of every layout kind over
-viewports from 0.5 to 1000, both spacings, one to eight items and the whole scroll range found
-no mask under 0.0049). Typos and lychee were not run.
+reversed by `harness_a_carousel_paints_its_largest_mask_last`; the carousel's `mask_extent > 0.0`
+gate opened by `harness_a_carousel_item_with_an_empty_mask_is_not_shown`; each of the four
+comparisons of `Part::takes` moved onto its edge by the hit-where-painted row; `begin` keeping
+the parts while the pass runs by the failed-layout row. The poisoned-child row holds a
+contract no line of this change implements alone: `commit` storing a pass whatever its
+children's poison. Typos and lychee were not run.
 
 ### RC5
 
