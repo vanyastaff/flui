@@ -66,7 +66,9 @@ fn glyph_rects(
         .into_iter()
         .nth(nth)
         .unwrap_or_else(|| panic!("the window holds a paragraph at {nth}"));
-    let origin = geometry.rect().expect("the paragraph is laid out and placed");
+    let origin = geometry
+        .rect()
+        .expect("the paragraph is laid out and placed");
     boxes
         .into_iter()
         .map(|rect| {
@@ -459,9 +461,8 @@ pub(crate) fn media_text_scaling_changes_the_laid_out_text() {
     }
     // Exercise snapshot admission through the actual paragraph consumer. A
     // failed native observation falls back to unknown, never a non-finite size.
-    let text = |content: &'static str| {
-        Text::new(content).style(TextStyle::default().with_font_size(16.0))
-    };
+    let text =
+        |content: &'static str| Text::new(content).style(TextStyle::default().with_font_size(16.0));
     for observed in [f64::MAX, f64::from_bits(1)] {
         let preferences = SystemPreferences::default()
             .with_text_scale(observed)
@@ -638,7 +639,11 @@ pub(crate) fn a_text_run_reads_the_ambient_direction_unless_it_names_one() {
                     .iter()
                     .map(|text_box| text_box.rect.left())
                     .fold(f64::INFINITY, f64::min);
-                (paragraph.painter().text_direction(), left, glyphs.is_empty())
+                (
+                    paragraph.painter().text_direction(),
+                    left,
+                    glyphs.is_empty(),
+                )
             });
         let [(geometry, (direction, left, empty))] = <[_; 1]>::try_from(read)
             .unwrap_or_else(|read| panic!("the view forms {} paragraphs, not one", read.len()));
@@ -1076,9 +1081,7 @@ pub(crate) fn a_handled_link_is_a_link_node_assistive_technology_clicks() {
     ));
     unhandled.expect(&find::text("plain link"), exists());
     assert!(
-        unhandled
-            .find_all(&find::role(Role::Link).all())
-            .is_empty(),
+        unhandled.find_all(&find::role(Role::Link).all()).is_empty(),
         "an unhandled link is plain text"
     );
     unhandled.finish();
@@ -1126,7 +1129,6 @@ fn links_between_buttons(
             .boxed(),
     ])
 }
-
 
 /// Press `key` as the platform delivers it; then a frame.
 fn press_key(laid: &mut crate::common::LaidOut, pressed: flui_platform::input::keyboard::Key) {
@@ -1282,6 +1284,9 @@ pub(crate) fn a_focused_link_rings_each_line_of_its_glyphs() {
 ///
 /// Red-check: drop the Focus action from the link node (the request is
 /// refused and Enter opens nothing).
+///
+/// Stays on the widget harness: the scenario tester has no accessibility
+/// focus action.
 pub(crate) fn assistive_technology_focuses_a_link() {
     use flui_platform::input::keyboard::{Key, NamedKey};
     use flui_testing::a11y::{Action, ActionRequest, Role, TreeId};
@@ -1546,7 +1551,10 @@ fn named_links(opened: &Rc<RefCell<Vec<String>>>, names: &[&str]) -> flui_widget
 pub(crate) fn links_keep_their_focus_when_links_before_them_change() {
     let opened = Rc::new(RefCell::new(Vec::new()));
     let last = || opened.borrow().last().cloned();
-    let mut t = Tester::mount(loose_space(400.0, named_links(&opened, &["terms", "privacy"])));
+    let mut t = Tester::mount(loose_space(
+        400.0,
+        named_links(&opened, &["terms", "privacy"]),
+    ));
     t.press_keys(&["Tab", "Tab"]);
 
     t.replace_root(loose_space(
@@ -1560,7 +1568,10 @@ pub(crate) fn links_keep_their_focus_when_links_before_them_change() {
         "a link added before"
     );
 
-    t.replace_root(loose_space(400.0, named_links(&opened, &["terms", "privacy"])));
+    t.replace_root(loose_space(
+        400.0,
+        named_links(&opened, &["terms", "privacy"]),
+    ));
     t.press_keys(&["Enter"]);
     assert_eq!(
         last().as_deref(),
@@ -1600,6 +1611,9 @@ pub(crate) fn a_press_spanning_a_rebuild_opens_the_link_it_began_on() {
 ///
 /// Red-check: leave the links' lane registrations behind at unmount (the
 /// handler outlives the paragraph).
+///
+/// Stays on the widget harness: a gesture the scenario tester plays lets go of
+/// what it presses, so no pointer stays down across the unmount.
 pub(crate) fn unmounting_a_linked_paragraph_releases_its_links() {
     use flui_widgets::SizedBox;
 
