@@ -298,6 +298,56 @@ fn a_gesture_refuses_an_unpaired_press_or_release() {
     );
 }
 
+/// `tap_at` is one touch contact, not a mouse, that moves to the point, goes down there and
+/// lifts, Flutter's `tapAt`.
+///
+/// Fails if `tap_at` taps with another device, at another point, with another button, or leaves
+/// the contact down.
+#[test]
+fn tap_at_is_one_touch_contact_down_and_up_at_its_point() {
+    use flui_protocol::input::{InputSource, PointerAction, PointerButton, PointerDevice};
+
+    let at = LogicalPoint::new(12.0, 34.0);
+    let sequence = tap_at(at);
+    let [
+        InputSource::Pointer {
+            device, actions, ..
+        },
+    ] = sequence.sources.as_slice()
+    else {
+        panic!("a tap is one pointer source: {sequence:?}");
+    };
+    assert_eq!(*device, PointerDevice::Touch, "a tap is a touch contact");
+    assert_eq!(
+        actions.as_slice(),
+        [
+            PointerAction::Move {
+                to: at,
+                duration_ms: 0,
+                pressure: None,
+            },
+            PointerAction::Down {
+                button: PointerButton::Primary,
+                pressure: None,
+            },
+            PointerAction::Up {
+                button: PointerButton::Primary,
+            },
+        ],
+        "the contact moves to the point, goes down and lifts there"
+    );
+}
+
+/// A finite point past the plan's range is refused where the tap is built.
+///
+/// Fails if `tap_at` builds a sequence no path can play.
+#[test]
+#[should_panic(expected = "the gesture cannot be built")]
+fn tap_at_refuses_a_point_past_the_plans_range() {
+    let past_the_range = flui_protocol::input::MAX_COORDINATE * 2.0;
+    let _refused = tap_at(LogicalPoint::new(past_the_range, 0.0));
+}
+
 /// Shows the number a test sets, as text.
 #[derive(Clone, StatefulView)]
 struct Shown {

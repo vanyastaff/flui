@@ -150,7 +150,9 @@ impl Gesture {
 ///
 /// # Panics
 ///
-/// When the plan refuses `at` (a coordinate that is not finite), as [`Gesture::build`] panics.
+/// When the plan refuses `at`, a coordinate that is not finite or lies past
+/// [`MAX_COORDINATE`](flui_protocol::input::MAX_COORDINATE) logical pixels from the origin, as
+/// [`Gesture::build`] panics.
 #[track_caller]
 #[must_use]
 pub fn tap_at(at: LogicalPoint) -> ActionSequence {
