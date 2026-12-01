@@ -311,6 +311,11 @@ pub(crate) const CHUNK_BLOCK: usize = 16;
 /// so one heavy boundary does not pin its memory.
 const KEPT_STREAM_ROOM: usize = 1024;
 
+/// The most room, in elements summed over its layer vector and the indexes of
+/// its layers, an emptied content keeps: a content that held more lets them
+/// go, for the same reason.
+const KEPT_LAYER_ROOM: usize = 256;
+
 /// A run of a content's entries the cull may skip in one test: what its
 /// chunks draw and what its entries are.
 #[derive(Debug, Clone, Copy)]
@@ -668,6 +673,11 @@ impl LayerIndexes {
         self.textures.clear();
         self.closures.clear();
     }
+
+    /// The room the three vectors hold, summed.
+    fn room(&self) -> usize {
+        self.links.capacity() + self.textures.capacity() + self.closures.capacity()
+    }
 }
 
 /// What one boundary paints: one paint-order stream of effects, chunks and
@@ -956,25 +966,38 @@ impl BoundaryContent {
         }
     }
 
-    /// Lets go of everything the content holds, keeping its vectors' room
-    /// and taking `empty`'s stream: what is left holds no value of the scene.
-    /// The layers and stream it held drop here, an annotation's value among
-    /// them, so a caller runs this with no borrow held.
+    /// Lets go of everything the content holds: what is left holds no value
+    /// of the scene. A stream nothing else holds is emptied in place while its
+    /// room is at most [`KEPT_STREAM_ROOM`], for the next content built into
+    /// this one ([`ContentBuilder::over_spare`]); any other is replaced by
+    /// `empty`'s. The layer vector and the layers' indexes are emptied while
+    /// their room is at most [`KEPT_LAYER_ROOM`], and let go otherwise. The
+    /// layers and stream it held drop here, an annotation's value among them,
+    /// so a caller runs this with no borrow held.
     pub(crate) fn scrub(&mut self, empty: &Self) {
         match Arc::get_mut(&mut self.stream) {
-            // A stream nothing else holds keeps its room for the next
-            // content built into this one ([`ContentBuilder::into_spare`]).
             Some(stream) if stream.room() <= KEPT_STREAM_ROOM => stream.clear(),
             _ => self.stream = Arc::clone(&empty.stream),
         }
-        self.layers.clear();
-        self.indexes.clear();
+        if self.layers.capacity() + self.indexes.room() <= KEPT_LAYER_ROOM {
+            self.layers.clear();
+            self.indexes.clear();
+        } else {
+            self.layers = Vec::new();
+            self.indexes = LayerIndexes::default();
+        }
+    }
+
+    /// Whether this emptied content holds a stream of its own, which a
+    /// builder writes into and a composited-layer update would let go.
+    pub(crate) fn holds_stream(&self) -> bool {
+        Arc::strong_count(&self.stream) == 1
     }
 
     /// Whether this emptied content holds room a builder or a
     /// composited-layer update would otherwise allocate.
     pub(crate) fn holds_room(&self) -> bool {
-        self.layer_room() > 0 || Arc::strong_count(&self.stream) == 1
+        self.layer_room() > 0 || self.holds_stream()
     }
 
     /// Whether `other` puts the same entries into the three indexes.
@@ -1089,7 +1112,9 @@ impl ContentBuilder {
     /// [`Self::finish`] behind the `Arc` a scene holds contents by, written
     /// into the emptied content the builder was started over
     /// ([`SceneWriter::content_builder`](super::SceneWriter::content_builder))
-    /// when there is one, so its vectors and both `Arc`s are reused.
+    /// when there is one: its `Arc` and its layer vector are reused, and so is
+    /// its stream, `Arc` and vectors, when [`BoundaryContent::scrub`] kept
+    /// one of its own.
     #[must_use]
     pub fn finish_shared(self) -> Arc<BoundaryContent> {
         let Self {

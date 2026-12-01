@@ -428,7 +428,7 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
             Some(frame) if frame.node.lineage() == lineage => frame.node,
             _ => self.mint_node(),
         };
-        let content = Arc::new(build.builder.finish());
+        let content = build.builder.finish_shared();
         self.publish(node, Arc::clone(&content));
         self.staged.frame = Some(FrameRecord {
             node,

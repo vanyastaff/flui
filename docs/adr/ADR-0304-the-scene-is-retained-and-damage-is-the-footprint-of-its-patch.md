@@ -471,9 +471,12 @@ those destructors and keeps, emptied, the version records, table nodes, contents
 those contents (each with its `Arc<DisplayList>`) the owner held alone; `SceneOwner::restock` takes
 them back, the next apply copies a shared table node into an emptied one, and a composited-layer
 update (`SceneWriter::with_effects`) writes into an emptied content, so a frame that moves a layer
-allocates nothing in the scene. A repaint builds each boundary's content into an emptied one
-(`SceneWriter::content_builder`, finished by `ContentBuilder::finish_shared`), its stream's and
-layers' vectors and both `Arc`s reused, and writes each run into an emptied chunk
+allocates nothing in the scene once the owner holds as many emptied contents as the frame
+releases, each within the caps below. A repaint builds each boundary's content into an emptied one
+(`SceneWriter::content_builder`, finished by `ContentBuilder::finish_shared`), its
+layer vector and `Arc` reused, and its stream's `Arc` and vectors too while the emptied content
+kept a stream of its own (each emptied content keeps bounded room; `flui-layer`'s
+`ARCHITECTURE.md` names the caps), and writes each run into an emptied chunk
 (`SceneWriter::chunk`), which hands the run's buffer the chunk's emptied command list for the
 canvas to record the next run into (`Canvas::record_into`); a chunk or list someone else still
 holds is dropped, never emptied.

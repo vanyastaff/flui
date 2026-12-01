@@ -9,10 +9,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use flui_foundation::RenderId;
 use flui_foundation::SurfaceGeneration;
 use flui_foundation::geometry::{Matrix4, Offset, Rect};
+use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
 use flui_layer::Effect;
 use flui_layer::{
     AnnotatedRegionLayer, Applied, BoundaryContent, Bounds, Chunk, ContentVersion, EntryIndex,
-    Placement, SceneNodeId, SceneOp, SceneOwner, SceneVersion, SurfaceKey, TransformLayer,
+    Placement, SceneNodeId, SceneOp, SceneOwner, SceneVersion, SceneWriter, SurfaceKey,
+    TransformLayer,
 };
 use flui_painting::styling::Color;
 use flui_painting::{Canvas, DisplayList, paint::Paint};
@@ -345,7 +347,7 @@ fn a_repaint_records_into_the_chunks_the_owner_reclaimed() {
 /// repaint's builder starts over it, its `Arc` reused, and the content holds
 /// only what was built into it; a content someone still holds is never taken
 /// and keeps what it was built with. That the reuse saves the allocations is
-/// held by the perf baselines.
+/// held by `a_steady_frame_builds_its_contents_without_allocating`.
 #[test]
 fn a_repaint_builds_into_the_content_the_owner_reclaimed() {
     for held in [false, true] {
@@ -396,4 +398,146 @@ fn a_repaint_builds_into_the_content_the_owner_reclaimed() {
             );
         }
     }
+}
+
+/// The root repainted as one effect over `run` and a slot of each of the
+/// scene's boundaries, built through the owner's builder, with boundary 0
+/// moved by a composited-layer update in the same patch, built and published
+/// before the repaint when `effects_first`: what the content building of that
+/// frame asked of the heap.
+fn repaint_root_and_slide(
+    scene: &mut Scene,
+    run: &Arc<Chunk>,
+    dx: f64,
+    effects_first: bool,
+) -> HeapCounts {
+    let layer = translate(dx);
+    let mut moved_layer = Some(translate(-dx));
+    let node = scene.nodes[0];
+    let effect = scene.effect;
+    let content = Arc::clone(
+        scene
+            .owner
+            .current()
+            .node(node)
+            .expect("a live boundary")
+            .content(),
+    );
+    let mut writer = scene.owner.writer();
+    let root = writer.current().root();
+    let mut slide = |writer: &mut SceneWriter<'_>| {
+        let layer = moved_layer.take().expect("one update a frame");
+        writer
+            .with_effects(&content, [(effect, layer)])
+            .expect("the boundary's effect")
+    };
+    let (heap, (root_content, moved)) = HeapCounts::during(|| {
+        let early = effects_first.then(|| slide(&mut writer));
+        let mut builder = writer.content_builder();
+        builder.push_effect(layer, RenderId::new(100), 0);
+        builder.chunk(Arc::clone(run));
+        for &child in &scene.nodes {
+            builder.slot(child);
+        }
+        builder.pop_effect();
+        let root_content = builder.finish_shared();
+        let moved = early.unwrap_or_else(|| slide(&mut writer));
+        (root_content, moved)
+    });
+    let repaint = SceneOp::Publish {
+        node: root,
+        content: root_content,
+    };
+    let update = SceneOp::Publish {
+        node,
+        content: moved,
+    };
+    let ops = if effects_first {
+        [update, repaint]
+    } else {
+        [repaint, update]
+    };
+    for op in ops {
+        writer.push(op);
+    }
+    drop(content);
+    let applied = scene.owner.apply(SURFACE).expect("the frame applies");
+    scene.owner.restock(applied.released.reclaim());
+    show(&mut scene.owner);
+    heap
+}
+
+/// A frame that repaints one boundary and moves another's layer builds both
+/// contents into ones the owner reclaimed: once it holds as many as a frame
+/// releases, the frame's content building asks nothing of the heap, in either
+/// order: the update takes an emptied content that holds no stream of its own
+/// and the repaint's builder one that does.
+#[test]
+fn a_steady_frame_builds_its_contents_without_allocating() {
+    assert!(
+        CountingAllocator::is_installed(),
+        "the layer contracts count allocations"
+    );
+    for effects_first in [false, true] {
+        let mut scene = Scene::new();
+        let version = scene
+            .owner
+            .writer()
+            .next_content_version()
+            .expect("a version");
+        let run = chunk(100, version);
+        for frame in 0..4 {
+            let _warm = repaint_root_and_slide(&mut scene, &run, f64::from(frame), effects_first);
+        }
+        let heap = repaint_root_and_slide(&mut scene, &run, 10.0, effects_first);
+        assert_eq!(
+            (heap.allocations, heap.reallocations),
+            (0, 0),
+            "update first {effects_first}: a steady frame's contents are built into \
+             reclaimed ones: {heap:?}"
+        );
+    }
+}
+
+/// An emptied content that held effects, chunks and slots holds none of them
+/// once a content of one run is built into it.
+#[test]
+fn a_content_built_into_a_spare_holds_only_what_was_built() {
+    let mut scene = Scene::new();
+    let version = scene
+        .owner
+        .writer()
+        .next_content_version()
+        .expect("a version");
+    let run = chunk(100, version);
+    for frame in 0..3 {
+        let _warm = repaint_root_and_slide(&mut scene, &run, f64::from(frame), false);
+    }
+    let stocked = scene.owner.spares_len();
+    let other = chunk(101, version);
+    let built = {
+        let mut writer = scene.owner.writer();
+        let mut builder = writer.content_builder();
+        builder.chunk(Arc::clone(&other));
+        builder.finish_shared()
+    };
+    assert!(
+        scene.owner.spares_len() < stocked,
+        "the builder starts over a reclaimed content"
+    );
+    assert!(
+        matches!(
+            built.entries(),
+            [flui_layer::Entry::Chunk { chunk, .. }] if Arc::ptr_eq(chunk, &other)
+        ),
+        "the content holds the one run built into it: {:?}",
+        built.entries()
+    );
+    assert_eq!(built.effect_layers().len(), 0, "no effect is left");
+    assert_eq!(built.slots().count(), 0, "no slot is left");
+    assert_eq!(
+        built.commands(),
+        u64::try_from(other.commands().len()).expect("a small list"),
+        "only the run's commands"
+    );
 }
