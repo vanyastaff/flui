@@ -628,6 +628,10 @@ fn recording_contract() {
                 recording::a_command_describes_itself_wherever_its_payload_sits,
             ),
             (
+                "a_texture_reads_by_the_order_it_was_met",
+                recording::a_texture_reads_by_the_order_it_was_met,
+            ),
+            (
                 "a_fingerprint_reads_what_the_commands_draw",
                 recording::a_fingerprint_reads_what_the_commands_draw,
             ),

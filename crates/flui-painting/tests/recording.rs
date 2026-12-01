@@ -1,5 +1,6 @@
 //! Recording contracts of `Canvas` and `DisplayList`: save/restore balance,
-//! isolated appends, paint interning, and hand-off to another thread.
+//! isolated appends, paint interning, hand-off to another thread, and how the
+//! id of a texture a command draws describes itself.
 
 use std::sync::Arc;
 use std::thread;
@@ -1320,5 +1321,47 @@ pub(crate) fn a_balanced_recording_is_silent_at_the_default_filter() {
         counter.events.load(std::sync::atomic::Ordering::Relaxed),
         0,
         "a balanced, finite recording reported an event at the default filter"
+    );
+}
+
+/// A texture describes itself by the order a record met it among the textures it holds, not by
+/// the id its registry minted: one texture met twice reads as one, and two registries that
+/// minted other ids describe one frame alike.
+pub(crate) fn a_texture_reads_by_the_order_it_was_met() {
+    use flui_foundation::inspect::{Fields, Inspect};
+    use flui_foundation::testing::seam::{Kept, Names, Record};
+    use flui_painting::paint::TextureId;
+
+    struct Shown(TextureId);
+    impl Inspect for Shown {
+        fn kind(&self) -> &'static str {
+            "Shown"
+        }
+        fn inspect(&self, out: &mut Fields<'_>) {
+            out.field("texture", &self.0);
+        }
+    }
+
+    let frame = |ids: [u64; 3]| {
+        let shown = ids.map(|id| Shown(TextureId::new(id)));
+        let mut record = Record::new();
+        for texture in &shown {
+            record.node(0, texture, Kept::kind().fields(Names::All));
+        }
+        record.finish()
+    };
+    let minted_by_one = frame([900, 900, 17]);
+    assert_eq!(
+        minted_by_one,
+        "Shown  texture=Texture#1\nShown  texture=Texture#1\nShown  texture=Texture#2\n",
+    );
+    assert_eq!(frame([5, 5, 6]), minted_by_one, "another registry's ids");
+
+    let mut record = Record::new();
+    let numbers = [900, 17, 900].map(|id| record.number(TextureId::new(id).shared()).get());
+    assert_eq!(
+        numbers,
+        [1, 2, 1],
+        "a seam numbers a texture id as a field reads it"
     );
 }
