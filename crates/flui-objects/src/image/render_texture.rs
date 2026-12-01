@@ -84,7 +84,7 @@ impl Inspect for RenderTexture {
     }
 
     fn inspect(&self, out: &mut Fields<'_>) {
-        out.field("texture", &self.texture.get());
+        out.field("texture", &self.texture);
     }
 }
 

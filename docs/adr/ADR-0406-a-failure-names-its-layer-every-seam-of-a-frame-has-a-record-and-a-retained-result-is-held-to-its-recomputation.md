@@ -103,8 +103,8 @@ impl Seam {
 | Seam | Record: one line a node | Computed by | Read from | Reads |
 |------|-------------------------|-------------|-----------|-------|
 | `Build` | each element's view type and depth | `flui-view`, from the views an application wrote | the element tree, `flui_view::testing` | nothing |
-| `Configuration` | each render object's type, depth and own fields | the element that owns it | the pipeline's snapshot, `flui_rendering::testing::inspect::render_snapshot` | `Build` |
-| `Layout` | each render object's constraints, size and offset | the render object's layout | the same snapshot | `Configuration` |
+| `Configuration` | each render object's type, depth and own fields (`Inspect::inspect`), which no layout writes | the element that owns it | the pipeline's snapshot, `flui_rendering::testing::inspect::render_snapshot` | `Build` |
+| `Layout` | each render object's constraints, size or sliver geometry, offset, and what its layout computed beyond them (`inspect_layout`): every fact of the node but the dirty flags it owes | the render object's layout | the same snapshot | `Configuration` |
 | `Paint` | each repaint boundary's commands, in the boundary's own coordinates | the render objects' paint | the content the pipeline keeps for its frame node and for each boundary it published, `flui_rendering::testing::seam::paint` | `Configuration`, `Layout` |
 | `Semantics` | the semantics outline | the semantics phase | `flui_protocol::tree::outline` | `Configuration`, `Layout` |
 | `Scene` | the presented scene: its layers by depth and its commands placed in the window | `flui-layer`, driven by the presentation in `flui-runtime` | the scene the window's sink was presented: the snapshot of its layers and its `DrawList` | `Paint`, `Layout` |

@@ -413,14 +413,17 @@ impl<O: ViewportOffset + 'static> Inspect for RenderShrinkWrappingViewport<O> {
 
     fn inspect(&self, out: &mut Fields<'_>) {
         self.core.inspect(out);
-        out.field("shrink_wrap_extent", &self.core.layout.shrink_wrap_extent)
-            .unit(Unit::LogicalPx);
     }
 }
 
 impl<O: ViewportOffset + 'static> RenderBox for RenderShrinkWrappingViewport<O> {
     type Arity = Variable;
     type ParentData = BoxParentData;
+
+    fn inspect_layout(&self, out: &mut Fields<'_>) {
+        out.field("shrink_wrap_extent", &self.core.layout.shrink_wrap_extent)
+            .unit(Unit::LogicalPx);
+    }
 
     // `ViewportCore::attach`/`detach` hold the offset subscription, the same
     // for both viewports.

@@ -403,7 +403,6 @@ impl Inspect for RenderSliverFixedExtentList {
         out.field("item_extent", &self.item_extent)
             .unit(Unit::LogicalPx);
         out.field("item_count", &self.item_count);
-        out.field("shown", &self.shown.parts().len());
     }
 }
 
@@ -552,6 +551,11 @@ impl RenderSliverFixedExtentList {
 impl RenderSliver for RenderSliverFixedExtentList {
     type Arity = Variable;
     type ParentData = SliverMultiBoxAdaptorParentData;
+
+    /// What the last layout shows: the number of its parts.
+    fn inspect_layout(&self, out: &mut Fields<'_>) {
+        out.field("shown", &self.shown.parts().len());
+    }
 
     fn describe_semantics_configuration(
         &self,

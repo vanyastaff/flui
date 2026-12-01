@@ -1,8 +1,9 @@
 ### Changed
 
-- `RenderSliverList`, `RenderSliverFixedExtentList` and `RenderSliverGrid` describe the children
-  their last layout showed as the inspection field `shown`, which replaces
-  `attached_child_count`.
+- `RenderSliverList`, `RenderSliverFixedExtentList` and `RenderSliverGrid` report the children
+  their last layout showed as the layout fact `shown` (`SnapshotNode::fact`), which replaces the
+  fact `attached_child_count`; `RenderSliverCarousel`'s `shown` no longer counts an item whose
+  mask is empty.
 
 ### Fixed
 

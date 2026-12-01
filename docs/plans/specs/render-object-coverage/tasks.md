@@ -1185,9 +1185,13 @@ nested-scroll and routable targets and the doc tests passed. These ran on the br
 `cargo clippy --locked -p flui-objects --all-targets -- -D warnings`, the same for `flui-view` and
 `flui-widgets` (one crate at a time) and `cargo fmt --all --check`: clean. Heli and nextest were
 not installed, so plain cargo ran. `rg 'is_pinned_slot|clear_slots' crates/ docs/adr/` finds
-nothing. The inspection field `attached_child_count` became `shown`; it is still named in a doc
-comment of `crates/flui-rendering/src/testing/seam.rs`, a crate this task does not change, and in
-`docs/plans/specs/layer-verification/tasks.md`, another spec's file.
+nothing. The layout fact `attached_child_count` of the list, the fixed-extent list and the grid
+became `shown`, written by `inspect_layout` as `main` now asks of a layout's outputs; the rows of
+`LAYOUT_FACTS` in `tests/harness/configuration.rs` read it at the counts the record shows (11 for
+the fixed-extent list and 6 for the grid, where every attached child was counted before). It is
+still named by `crates/flui-rendering/tests/seam_records.rs` (the fixed-extent list's
+`attached_child_count=3`, which now fails), `crates/flui-rendering/src/testing/inspect.rs` and
+`crates/flui-rendering/docs/TESTING.md`, a crate this task does not change.
 
 The rows, in `tests/harness/shown.rs` and the `family_shown` table: the shared row
 `harness_<object>_hits_and_publishes_a_child_only_where_it_paints` for `sliver_list`,
