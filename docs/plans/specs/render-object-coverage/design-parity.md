@@ -277,11 +277,17 @@ rounding, so moving it would change where its child is hit. W4, W5 and W11 add f
   sliver gives up focus as a hidden `Visibility` child does. Flutter has a private render
   object for it; FLUI has every part as a sliver proxy already.
 - **`RenderOverflowBar`** *(proposed, `layout/overflow_bar.rs`)*, `Arity = Variable`,
-  `ParentData = BoxParentData` (what `RenderWrap` uses). Children are laid out unconstrained in
-  width; if their widths plus spacing fit the maximum width they form a row aligned by the
+  `ParentData = BoxParentData` (what `RenderWrap` uses). Children are laid out under the bar's
+  constraints loosened, as Flutter's are, so no child is wider than the bar may be; if their
+  widths plus spacing fit the maximum width they form a row aligned by the
   main-axis alignment, otherwise a column with `overflow_spacing`, `overflow_alignment` and a
-  vertical direction. Intrinsics follow the same branch (the row's when it fits at that width),
-  and the dry layout is the layout without placement. No baseline. Widget `OverflowBar`.
+  vertical direction. The intrinsic heights decide the branch by a row of the children's maximum
+  intrinsic widths, each bounded by the width (an intrinsics query has no child dry layout, so a
+  child that breaks narrower than that bound can make them answer the column where the layout
+  takes the row), and the dry layout is the layout without placement. The baseline is the
+  highest child baseline where the child is placed, in the layout and the dry baseline alike,
+  and a negative or non-finite spacing is taken as 0, so no two children overlap. Widget
+  `OverflowBar`.
   Flutter keeps this object private; FLUI exports it because `flui-widgets` cannot reach a
   private type of another crate.
 - **A flex child under an overflow bar** (#188272). The parent data type is `BoxParentData`, so

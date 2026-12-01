@@ -79,7 +79,7 @@
 | RC3 | `MaxPaintRect`, `RenderSliverClip<S>`, `SliverClipRect`, `SliverClipRRect` | R3 | `flui-objects`, `flui-widgets` | RC43, RC2 | | not started |
 | RC4 | `RenderDecoratedSliver`, `DecoratedSliver` | R4 | `flui-objects`, `flui-widgets` | RC3 | | not started |
 | RC5 | `BlockSemantics`, `SliverVisibility` | R9 | `flui-widgets`, `flui-material` docs | — | | done |
-| RC6 | `RenderOverflowBar`, `OverflowBar` | R9 | `flui-objects`, `flui-widgets` | RC0 | | not started |
+| RC6 | `RenderOverflowBar`, `OverflowBar` | R9 | `flui-objects`, `flui-widgets` | RC0 | | done |
 | RC7 | `RenderImage` colour, blend mode and opacity | R10 | `flui-objects`, `flui-widgets` | RC0 | | not started |
 | RC8 | The walk takes its extent source; `RenderSliverVariedExtentList` with authored extents, `SliverVariedExtentList`, the `ListView` constructor | R5 | `flui-objects`, `flui-view`, `flui-widgets` | RC0, RC42, RC43 | | not started |
 | RC9 | `RenderTreeSliver` with the reveal map and roster snapshots, `TreeSliver` and its roster | R6 | `flui-objects`, `flui-view`, `flui-widgets` | RC8, RC43, RC42 | | not started |
@@ -367,12 +367,22 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
 - **What:** W6, `RenderOverflowBar` and `OverflowBar`.
 - **Owns:** `crates/flui-objects/src/layout/overflow_bar.rs` (new),
   `crates/flui-objects/tests/harness/overflow_bar.rs` (new),
-  `crates/flui-widgets/src/layout/overflow_bar.rs` (new) and its test module.
+  `crates/flui-widgets/src/layout/overflow_bar.rs` (new) and its test module
+  `crates/flui-widgets/tests/overflow_bar.rs` (new); W6's sentences on the child constraints,
+  which said they were unconstrained in width, and on the intrinsics, the baseline and the
+  spacing, in design-parity.md; R9's sentence and acceptance list; and the entry "A baseline
+  that moves below a relayout boundary leaves its reader where it was" in `docs/gaps.md`.
 - **Tests:** `harness_overflow_bar_wraps_to_a_column_when_its_row_does_not_fit`,
-  `harness_overflow_bar_intrinsics_match_its_layout`,
+  `harness_overflow_bar_intrinsic_heights_decide_by_intrinsic_widths`,
   `harness_overflow_bar_orders_its_column_by_direction`,
   `harness_overflow_bar_mirrors_its_row_in_rtl`,
-  `an_expanded_child_of_an_overflow_bar_is_refused`.
+  `harness_overflow_bar_reports_its_highest_baseline`,
+  `harness_overflow_bar_reports_no_baseline_after_a_layout_that_fails`,
+  `harness_overflow_bar_relays_out_only_for_a_changed_configuration`,
+  `harness_overflow_bar_describes_its_configuration`,
+  `an_expanded_child_of_an_overflow_bar_is_refused`,
+  `an_overflow_bar_lays_its_row_out_in_the_ambient_direction`,
+  `an_overflow_bar_hands_its_settings_to_its_layout`.
 - **Checks:** clippy and nextest for `flui-objects` and `flui-widgets`.
 - **Depends:** RC0 **Size:** S
 
@@ -1220,3 +1230,53 @@ removes nodes cannot keep a platform adapter from announcing a live region added
 tree (AccessKit's `node_added` on Windows and macOS), so the restore test holds that the page's
 nodes return under the ids and with the text they had, and R9, W6 and the test's name say that
 and no more. Typos and lychee were not run.
+
+### RC6
+
+`cargo test --locked -p flui-objects`: 10 unit, 42 harness, 19 and 2 doc tests passed.
+`cargo test --locked --no-fail-fast -p flui-widgets`: passed, the three `overflow_bar` tests
+among them. In the release profile, `cargo test --locked --release -p flui-objects --test
+render_object_harness family_overflow_bar` passed, so a negative or non-finite gap is taken as 0
+without a debug assertion, and `cargo test --locked --release -p flui-widgets --test widgets_it
+overflow_bar` passed its three tests, so the refusal holds there too (#188272). `cargo clippy
+--locked -p flui-objects -p flui-widgets --all-targets -- -D warnings` (one crate at a time) and
+`cargo fmt --all --check`: clean. The rows are the eight of `family_overflow_bar` and the three
+tests of `crates/flui-widgets/tests/overflow_bar.rs` listed under RC6's Tests. Flutter 3.50.1's
+`_RenderOverflowBar` was read for the behaviour; the bar keeps its loosened child constraints,
+its centring of row children and its highest actual baseline, and departs where
+`crates/flui-objects/ARCHITECTURE.md` ("An overflow bar decides its form once…") lists. The
+right-to-left case of PR #82380 (a bar held wider than its row) is a case of
+`harness_overflow_bar_mirrors_its_row_in_rtl`.
+
+The intrinsic heights cannot take the layout's form in every case: `BoxIntrinsicsContext` offers
+a child's intrinsics and no dry layout, so they decide by each child's maximum intrinsic width
+bounded by the width. `harness_overflow_bar_intrinsic_heights_decide_by_intrinsic_widths` pins
+the case where the two part (a line of words that breaks narrower than its maximum intrinsic
+width: layout 20, intrinsics 40). The spread alignments' gaps are qualified rather than clamped:
+a clamp of the free width at zero changed no row past the tolerance. A baseline-aligned parent
+above a bar that is a relayout boundary keeps the old baseline when the bar's moves at an
+unchanged size, a pipeline gap recorded in `docs/gaps.md` ("A baseline that moves below a
+relayout boundary leaves its reader where it was").
+
+cargo-gamma was not available, so mutations were applied by hand, one at a time, and the rows
+run. The first round applied 28 to the render object and 9 to the widget and its update path,
+and switched the render object's parent data to `FlexParentData` to see the refusal test fail.
+The second applied 21 to the gap, the fit tolerance, the configuration comparison and the
+baseline (each compared field made `true`, the update's early return skipped, the highest
+baseline taken as the lowest or the last, the placement offset, the non-finite filter, the
+baseline slots swapped, the reset before layout and the record after it dropped, the dry
+baseline's offsets, child constraints and child baselines), and removed the two gap builders'
+clamp under `--release`. The third applied 6: the update's drop of the recorded baselines
+(caught by the cloned configuration of
+`harness_overflow_bar_relays_out_only_for_a_changed_configuration`), and in the inspector a
+changed default, a removed default, a removed unit, a removed field and an `alignment` that
+always reads `None` (caught by `harness_overflow_bar_describes_its_configuration`). Every
+mutant was caught but these. The non-finite filter and the dry baseline's child constraints
+survived until the baseline row gained a child of infinite and of NaN baseline and a centre as
+tall as its child under tight constraints; both are caught now. Two are equivalent: a
+`SpaceBetween` row of one child without its guard computes a gap after the last child that
+nothing reads (the single-child cases of `harness_overflow_bar_mirrors_its_row_in_rtl` pin its
+offsets), and `create_render_object` handed a fixed direction is reconfigured by the element's
+first build before the first layout (`Directionality::of_render_object`). The hit test's
+reverse order was not mutated: with the gaps taken as at least 0, neither form overlaps two
+children, so the order finds the same child. Typos was not run. Pull request: #3283.
