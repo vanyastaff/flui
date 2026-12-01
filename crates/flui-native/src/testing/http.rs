@@ -2,8 +2,9 @@
 //! (`http::blocking`), whose connections answer a test's body and block
 //! until aborted where the test asks.
 
+use parking_lot::{Condvar, Mutex};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
-use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use flui_platform::http::{Headers, HttpError, HttpRequest, StatusCode};
@@ -73,7 +74,7 @@ impl Abort for LineAbort {
     fn abort(&self) {
         std::thread::sleep(self.delay);
         self.counters.aborted.fetch_add(1, AtomicOrdering::SeqCst);
-        *self.line.aborted.lock().expect("BUG: the line's lock") = true;
+        *self.line.aborted.lock() = true;
         self.line.changed.notify_all();
     }
 }
@@ -90,7 +91,7 @@ struct ScriptedConnection {
 
 impl ScriptedConnection {
     fn aborted(&self) -> bool {
-        *self.line.aborted.lock().expect("BUG: the line's lock")
+        *self.line.aborted.lock()
     }
 }
 
@@ -130,13 +131,9 @@ impl Connection for ScriptedConnection {
 
     fn send(&mut self) -> Result<Head, HttpError> {
         if self.silent {
-            let mut aborted = self.line.aborted.lock().expect("BUG: the line's lock");
+            let mut aborted = self.line.aborted.lock();
             while !*aborted {
-                aborted = self
-                    .line
-                    .changed
-                    .wait(aborted)
-                    .expect("BUG: the line's lock");
+                self.line.changed.wait(&mut aborted);
             }
         }
         if self.aborted() {

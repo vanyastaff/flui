@@ -3030,7 +3030,7 @@ fn attach_whose_platform_enable_panics() {
 #[derive(Default)]
 struct FailsToEnableOnce {
     failed: std::sync::atomic::AtomicBool,
-    allowed: std::sync::Mutex<Vec<bool>>,
+    allowed: parking_lot::Mutex<Vec<bool>>,
 }
 
 impl PlatformTextInput for FailsToEnableOnce {
@@ -3039,10 +3039,7 @@ impl PlatformTextInput for FailsToEnableOnce {
             self.failed.swap(true, std::sync::atomic::Ordering::SeqCst),
             "platform failure enabling input"
         );
-        self.allowed
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(allowed);
+        self.allowed.lock().push(allowed);
     }
     fn set_ime_cursor_area(&self, _: Bounds<f64>) {}
     fn set_field_status(&self, _status: flui_platform::text::store::TextStoreStatus) {}
@@ -3054,10 +3051,7 @@ impl FailsToEnableOnce {
     /// The completed calls so far, copied out so no guard is held while a
     /// row asserts on them.
     fn allowed(&self) -> Vec<bool> {
-        self.allowed
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+        self.allowed.lock().clone()
     }
 }
 
@@ -3518,7 +3512,7 @@ fn editable_store_outliving_its_field() {
     let controller = TextEditingController::new();
     // The store ends up holding the controller's last handle; a listener
     // capture of it panics when destroyed.
-    let listener_capture = std::sync::Mutex::new(PanicsOnDropSend("listener capture destroyed"));
+    let listener_capture = parking_lot::Mutex::new(PanicsOnDropSend("listener capture destroyed"));
     let _listener = controller.listen(std::rc::Rc::new(move || {
         let _keep_alive = &listener_capture;
     }));
@@ -3922,21 +3916,18 @@ fn editable_update_to_a_node_attached_elsewhere() {
 
 /// Records the message of every lifecycle-hook panic the element tree
 /// contains (`ElementOwner::push_recovered_panic`'s `panic_message` field).
-struct RecordsContainedPanics<'a>(&'a std::sync::Mutex<Vec<String>>);
+struct RecordsContainedPanics<'a>(&'a parking_lot::Mutex<Vec<String>>);
 
 impl tracing::field::Visit for RecordsContainedPanics<'_> {
     fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
         if field.name() == "panic_message" {
-            self.0
-                .lock()
-                .expect("the recorder is not poisoned")
-                .push(format!("{value:?}"));
+            self.0.lock().push(format!("{value:?}"));
         }
     }
 }
 
 /// [`RecordsContainedPanics`] as a subscriber.
-struct ContainedPanics(Arc<std::sync::Mutex<Vec<String>>>);
+struct ContainedPanics(Arc<parking_lot::Mutex<Vec<String>>>);
 
 impl tracing::Subscriber for ContainedPanics {
     fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
@@ -3972,7 +3963,7 @@ fn editable_update_obscuring_and_to_a_node_attached_elsewhere() {
     let parent = second
         .parent()
         .expect("the second field's node is attached");
-    let contained = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let contained = Arc::new(parking_lot::Mutex::new(Vec::new()));
     tracing::subscriber::with_default(ContainedPanics(Arc::clone(&contained)), || {
         harness.swap_root(flui_widgets::Column::new((
             EditableText::new(controllers.0.clone(), Rc::clone(&second)).obscure_text(true),
@@ -3981,11 +3972,7 @@ fn editable_update_obscuring_and_to_a_node_attached_elsewhere() {
     });
     field.set_observer(None);
     assert_eq!(
-        contained
-            .lock()
-            .expect("the recorder is not poisoned")
-            .first()
-            .map(String::as_str),
+        contained.lock().first().map(String::as_str),
         Some("observer failure on status"),
         "the first failure is the update's, not the later rejection"
     );

@@ -5,10 +5,10 @@
 //! everything those start, dies even when the server itself is killed
 //! without running any cleanup.
 
+use parking_lot::{Condvar, Mutex};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -165,12 +165,8 @@ impl Children {
         }
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Tracked> {
-        // A poisoned set is still a correct set: every operation on it is a
-        // single insert, remove or move.
-        self.tracked
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    fn lock(&self) -> parking_lot::MutexGuard<'_, Tracked> {
+        self.tracked.lock()
     }
 
     /// Starts the program with null stdio and records it.
@@ -523,10 +519,7 @@ impl Children {
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 if !contained {
-                    tracked = self
-                        .settled
-                        .wait(tracked)
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    self.settled.wait(&mut tracked);
                     continue;
                 }
                 tracing::warn!(
@@ -536,11 +529,7 @@ impl Children {
                 );
                 break;
             }
-            tracked = self
-                .settled
-                .wait_timeout(tracked, left)
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .0;
+            let _timed_out = self.settled.wait_for(&mut tracked, left);
         }
         // Marked as being ended while out of `running`, so a `kill` in
         // between does not take them for exited.

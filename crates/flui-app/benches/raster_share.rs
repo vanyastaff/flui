@@ -73,9 +73,10 @@ fn main() {
 
 #[cfg(target_os = "linux")]
 mod grid {
+    use parking_lot::Mutex;
     use std::rc::Rc;
+    use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
-    use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
     use flui_engine::{
@@ -556,12 +557,7 @@ mod grid {
 
     impl TimedTarget {
         fn take_pre_presents(&self) -> Vec<Instant> {
-            std::mem::take(
-                &mut *self
-                    .pre_presents
-                    .lock()
-                    .expect("BUG: nothing panics holding the notes"),
-            )
+            std::mem::take(&mut *self.pre_presents.lock())
         }
     }
 
@@ -579,10 +575,7 @@ mod grid {
 
     impl SurfaceTarget for TimedTarget {
         fn pre_present_notify(&self, frame: Option<FrameStamp>, statistics: SwapChainStatistics) {
-            self.pre_presents
-                .lock()
-                .expect("BUG: nothing panics holding the notes")
-                .push(Instant::now());
+            self.pre_presents.lock().push(Instant::now());
             self.inner.pre_present_notify(frame, statistics);
         }
 
@@ -650,10 +643,7 @@ mod grid {
             let mut counts = CountFields::default();
             event.record(&mut counts);
             if counts.passes_seen {
-                *self
-                    .last
-                    .lock()
-                    .expect("BUG: nothing panics holding the counts") = Some(counts.counts);
+                *self.last.lock() = Some(counts.counts);
             }
         }
 
@@ -826,7 +816,6 @@ mod grid {
             let counts = self
                 .counts
                 .lock()
-                .expect("BUG: nothing panics holding the counts")
                 .take()
                 .expect("the window slot reports what it counted for the frame");
             let verdict = self

@@ -11,10 +11,11 @@
 //! newest state each time it is free, so the dock ends on the last state set
 //! however a burst of changes and a slow connection interleave.
 
+use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 
 use flui_platform::{Unsupported, UnsupportedReason};
 use futures_util::future::select;

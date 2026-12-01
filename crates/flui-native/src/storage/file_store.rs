@@ -661,17 +661,14 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let (checked_tx, checked_rx) = mpsc::channel::<()>();
         let (tried_tx, tried_rx) = mpsc::channel::<()>();
-        let tried_rx = std::sync::Mutex::new(tried_rx);
+        let tried_rx = parking_lot::Mutex::new(tried_rx);
 
         let first = FileStore::new(dirs_in(&dir)).with_step_hook(move |step| {
             if step == Step::VersionChecked {
                 checked_tx.send(()).expect("the second writer waits");
                 // Bounded, so a store that lets the second write through
                 // without waiting still finishes and fails the assertions.
-                let _ = tried_rx
-                    .lock()
-                    .expect("one writer")
-                    .recv_timeout(Duration::from_secs(10));
+                let _ = tried_rx.lock().recv_timeout(Duration::from_secs(10));
             }
             ControlFlow::Continue(())
         });

@@ -338,15 +338,11 @@ fn worker_wake_keeps_failed_receipt_across_next_healthy_turn() {
     let hook_capture = HookCapture(Arc::clone(&hook_drops));
     let (entered, started) = std::sync::mpsc::channel();
     let (release, continue_hook) = std::sync::mpsc::channel();
-    let continue_hook = std::sync::Mutex::new(continue_hook);
+    let continue_hook = parking_lot::Mutex::new(continue_hook);
     scheduler.set_on_frame_scheduled(Some(Arc::new(move || {
         let _ = &hook_capture;
         entered.send(()).expect("owner awaits worker");
-        continue_hook
-            .lock()
-            .expect("hook channel lock")
-            .recv()
-            .expect("owner releases worker");
+        continue_hook.lock().recv().expect("owner releases worker");
     })));
     let worker = RefCell::new(None);
     let failure_drops = Arc::new(AtomicUsize::new(0));
@@ -420,14 +416,10 @@ fn late_worker_failure_does_not_contaminate_completed_owner_custody() {
     let owner = OwnerFrame::try_new(&scheduler).expect("fresh owner");
     let (entered, started) = std::sync::mpsc::channel();
     let (release, continue_hook) = std::sync::mpsc::channel();
-    let continue_hook = std::sync::Mutex::new(continue_hook);
+    let continue_hook = parking_lot::Mutex::new(continue_hook);
     scheduler.set_on_frame_scheduled(Some(Arc::new(move || {
         entered.send(()).expect("owner awaits worker");
-        continue_hook
-            .lock()
-            .expect("hook channel lock")
-            .recv()
-            .expect("owner releases worker");
+        continue_hook.lock().recv().expect("owner releases worker");
         panic!("late worker hook failure");
     })));
     let worker = RefCell::new(None);

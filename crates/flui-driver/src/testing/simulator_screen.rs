@@ -1,7 +1,8 @@
 //! The Simulator's window scripted for the iOS Simulator lane's accessibility read:
 //! [`ScriptedSimulatorScreen`].
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use parking_lot::{Mutex, MutexGuard};
+use std::sync::Arc;
 
 use crate::error::Result;
 use crate::lane::ios_simulator::accessibility::{
@@ -47,7 +48,7 @@ pub struct ScriptedSimulatorScreen {
 }
 
 fn lock(script: &Mutex<Script>) -> MutexGuard<'_, Script> {
-    script.lock().unwrap_or_else(PoisonError::into_inner)
+    script.lock()
 }
 
 impl ScriptedSimulatorScreen {

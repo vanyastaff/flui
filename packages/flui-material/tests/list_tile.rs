@@ -126,7 +126,7 @@ pub fn merge_semantics_over_a_tile_and_radio_clicks_the_radio() {
     use flui_protocol::act::ActParams;
     use flui_protocol::client::Connection as _;
     use flui_protocol::method::SemanticsAct;
-    use std::sync::Mutex;
+    use parking_lot::Mutex;
 
     for shared in [false, true] {
         let ran = Arc::new(Mutex::new(Vec::<&'static str>::new()));
@@ -137,13 +137,13 @@ pub fn merge_semantics_over_a_tile_and_radio_clicks_the_radio() {
                     ListTile::new()
                         .leading(
                             Radio::new("spring", Some("autumn")).on_changed(move |_ctx, _| {
-                                radio_ran.lock().expect("not poisoned").push("radio");
+                                radio_ran.lock().push("radio");
                             }),
                         )
                         .title(Text::new("Spring"))
                         .on_tap(move |_ctx| {
                             let who = if shared { "radio" } else { "tile" };
-                            tile_ran.lock().expect("not poisoned").push(who);
+                            tile_ran.lock().push(who);
                         }),
                 ),
             ),
@@ -161,11 +161,7 @@ pub fn merge_semantics_over_a_tile_and_radio_clicks_the_radio() {
             .call::<SemanticsAct>(ActParams::new(radio.locator().clone(), click))
             .unwrap_or_else(|error| panic!("the merged node takes a click: {error:?}"));
         t.pump();
-        assert_eq!(
-            *ran.lock().expect("not poisoned"),
-            ["radio"],
-            "shared callback: {shared}"
-        );
+        assert_eq!(*ran.lock(), ["radio"], "shared callback: {shared}");
         t.finish();
     }
 }

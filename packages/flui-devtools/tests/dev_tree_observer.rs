@@ -6,7 +6,8 @@
     not(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))
 ))]
 
-use std::sync::{Arc, Mutex};
+use parking_lot::Mutex;
+use std::sync::Arc;
 
 use flui_app::testing::HeadlessRun;
 use flui_app::{AppConfig, Application, DiagnosticsProfile};
@@ -29,7 +30,7 @@ fn an_apps_dev_tree_observer_counts_its_runtimes_mounts() {
         let counters = Arc::clone(&counters);
         let asked = Arc::clone(&asked);
         move |runtime| {
-            asked.lock().expect("the test's record").push(runtime);
+            asked.lock().push(runtime);
             Arc::clone(&counters) as Arc<dyn TreeObserver>
         }
     });
@@ -37,11 +38,7 @@ fn an_apps_dev_tree_observer_counts_its_runtimes_mounts() {
     let run = HeadlessRun::start(Application::new().config(config), SizedBox::new(32.0, 32.0));
     run.run_owner_turn();
     let running = counters.snapshot();
-    assert_eq!(
-        asked.lock().expect("the test's record").len(),
-        1,
-        "one window, one runtime, one call"
-    );
+    assert_eq!(asked.lock().len(), 1, "one window, one runtime, one call");
     assert!(
         running.mounts > 0,
         "the window's tree mounted under the observer: {running:?}"

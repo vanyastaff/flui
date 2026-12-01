@@ -588,10 +588,11 @@ impl DialogSystem for ComDialogs {
 
 #[cfg(test)]
 mod tests {
+    use parking_lot::Mutex;
     use std::cell::{Cell, RefCell};
     use std::path::PathBuf;
     use std::rc::Rc;
-    use std::sync::{Arc, Mutex, mpsc};
+    use std::sync::{Arc, mpsc};
     use std::time::Duration;
 
     use flui_platform::capability::{Abandoned, WindowRef};
@@ -906,36 +907,20 @@ mod tests {
             let closed = Rc::new(Cell::new(false));
             let closing = Rc::clone(&closed);
             dismisser.on_dismiss(move || closing.set(true));
-            let _ = self
-                .ended
-                .lock()
-                .expect("BUG: the test's lock")
-                .send(Ended::Shown);
+            let _ = self.ended.lock().send(Ended::Shown);
             loop {
                 pump();
                 if closed.get() {
-                    let _ = self
-                        .ended
-                        .lock()
-                        .expect("BUG: the test's lock")
-                        .send(Ended::ClosedByItsDismissal);
-                    let linger = self.linger.lock().expect("BUG: the test's lock").take();
+                    let _ = self.ended.lock().send(Ended::ClosedByItsDismissal);
+                    let linger = self.linger.lock().take();
                     if let Some(linger) = linger {
                         let _ = linger.recv();
                     }
                     return Ok(None);
                 }
-                let answer = self
-                    .answers
-                    .lock()
-                    .expect("BUG: the test's lock")
-                    .try_recv();
+                let answer = self.answers.lock().try_recv();
                 if let Ok(answer) = answer {
-                    let _ = self
-                        .ended
-                        .lock()
-                        .expect("BUG: the test's lock")
-                        .send(Ended::Answered);
+                    let _ = self.ended.lock().send(Ended::Answered);
                     return answer;
                 }
                 std::thread::sleep(Duration::from_millis(1));

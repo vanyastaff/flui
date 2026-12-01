@@ -33,9 +33,10 @@ pub use adb::{Responder, ScriptedAdb};
 pub use simulator_screen::ScriptedSimulatorScreen;
 pub use xcrun::{ScriptedXcrun, host_xcrun_with, simulator_lock_in};
 
+use parking_lot::Mutex;
 use std::io::{self, Read, Write};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -70,10 +71,7 @@ impl LaneLog {
     /// The events the lane sent, in order.
     #[must_use]
     pub fn sent(&self) -> Vec<OsEvent> {
-        self.sent
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.sent.lock().clone()
     }
 
     /// How many times the lane released everything it held.
@@ -109,11 +107,7 @@ impl ActivityGuard for ScriptedGuard {
 
     fn foreign_input(&mut self) -> Option<ForeignInput> {
         let (after, description) = self.after.as_ref()?;
-        let sent = self
-            .sent
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .len();
+        let sent = self.sent.lock().len();
         if !self.watching || sent < *after || self.reported {
             return None;
         }
@@ -312,11 +306,7 @@ impl ScriptedLane {
 
     /// Log `event` as sent whole.
     fn log_sent(&self, event: &OsEvent) {
-        self.log
-            .sent
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(event.clone());
+        self.log.sent.lock().push(event.clone());
     }
 
     fn make_guard(&self, after: Option<(usize, String)>) -> ScriptedGuard {

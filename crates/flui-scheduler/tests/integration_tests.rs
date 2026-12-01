@@ -49,7 +49,7 @@ fn a_post_frame_callback_runs_once_after_the_pipeline() {
 /// scheduler starts with.
 #[test]
 fn frame_span_carries_the_display_period() {
-    use std::sync::Mutex;
+    use parking_lot::Mutex;
     use std::time::Duration;
 
     use tracing::field::{Field, Visit};
@@ -78,7 +78,7 @@ fn frame_span_carries_the_display_period() {
             let mut visitor = PeriodVisitor::default();
             values.record(&mut visitor);
             if let Some(period) = visitor.0 {
-                self.0.lock().expect("period log").push(period);
+                self.0.lock().push(period);
             }
         }
         fn record_follows_from(&self, _: &Id, _: &Id) {}
@@ -102,7 +102,7 @@ fn frame_span_carries_the_display_period() {
         scheduler.set_display_period(Duration::from_nanos(8_341_675));
         drive();
     });
-    let seen = seen.lock().expect("period log");
+    let seen = seen.lock();
     assert_eq!(seen.len(), 2);
     assert_eq!(
         seen[0], 16_666,

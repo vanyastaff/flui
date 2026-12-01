@@ -863,7 +863,7 @@ fn acceptance_target_dir() -> PathBuf {
 /// writes there, so under `cargo test`'s threads one run's client would read
 /// the other's credentials. nextest's `live-acceptance-app` group keeps its
 /// processes apart; this keeps the threads of one process apart.
-static ACCEPTANCE_TARGET: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static ACCEPTANCE_TARGET: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
 /// The acceptance application started with `flui run --agent` on the
 /// desktop and drawn: its home page has a Settings button. The fields drop
@@ -879,7 +879,7 @@ struct AcceptanceRun {
     _received: mpsc::Receiver<Value>,
     _documents: RunDocuments,
     _workdir: TempDir,
-    _target: std::sync::MutexGuard<'static, ()>,
+    _target: parking_lot::MutexGuard<'static, ()>,
 }
 
 impl AcceptanceRun {
@@ -888,11 +888,9 @@ impl AcceptanceRun {
     /// in the shared target directory, which Windows can still hold open
     /// for a moment after the run's tree is killed.
     fn start(name: &str) -> Self {
-        // A run that panicked poisons the lock; the directory is still the
-        // next run's to use.
-        let target = ACCEPTANCE_TARGET
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // A run that panicked releases the lock; the directory is the next
+        // run's to use.
+        let target = ACCEPTANCE_TARGET.lock();
         let workdir = TempDir::new().expect("scaffold workdir");
         // A storage directory of the run's own: the user's acceptance
         // application keeps its session, and a page it left open cannot start

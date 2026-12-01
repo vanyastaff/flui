@@ -161,7 +161,7 @@ impl<S> Drop for SurfaceLease<S> {
 #[cfg(test)]
 mod tests {
 
-    use std::sync::Mutex;
+    use parking_lot::Mutex;
 
     use raw_window_handle::{
         DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
@@ -179,10 +179,7 @@ mod tests {
 
     impl Drop for RecordingSurface {
         fn drop(&mut self) {
-            self.0
-                .lock()
-                .expect("BUG: test-only mutex is never poisoned")
-                .push("surface");
+            self.0.lock().push("surface");
         }
     }
 
@@ -195,10 +192,7 @@ mod tests {
 
     impl Drop for RecordingTarget {
         fn drop(&mut self) {
-            self.log
-                .lock()
-                .expect("BUG: test-only mutex is never poisoned")
-                .push("target");
+            self.log.lock().push("target");
         }
     }
 
@@ -233,13 +227,10 @@ mod tests {
         )
     }
 
-    /// The log's contents, cloned out of the lock before it is returned: an
-    /// assertion that panicked while holding the guard would poison the mutex
-    /// and turn a clean test failure into a destructor panic during unwinding.
+    /// The log's contents, cloned out of the lock before it is returned, so an
+    /// assertion runs with no guard held.
     fn drop_log(log: &DropLog) -> Vec<&'static str> {
-        log.lock()
-            .expect("BUG: test-only mutex is never poisoned")
-            .clone()
+        log.lock().clone()
     }
 
     #[test]

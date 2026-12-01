@@ -6,9 +6,10 @@
 //! an abort, not a failed assertion.
 
 use flui_animation::__runtime::VsyncDriver;
+use parking_lot::Mutex;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
@@ -28,11 +29,11 @@ fn poll(run: &mut AnimationRunFuture) -> Poll<Result<(), flui_animation::RunCanc
 fn counter() -> (Arc<Mutex<usize>>, impl Fn() + Send + Sync + 'static) {
     let count = Arc::new(Mutex::new(0));
     let sink = Arc::clone(&count);
-    (count, move || *sink.lock().expect("tick count") += 1)
+    (count, move || *sink.lock() += 1)
 }
 
 fn ticks(count: &Arc<Mutex<usize>>) -> usize {
-    *count.lock().expect("tick count")
+    *count.lock()
 }
 
 fn reads_inside_a_status_listener_see_the_commit() {
@@ -43,8 +44,7 @@ fn reads_inside_a_status_listener_see_the_commit() {
     controller
         .listen_status(std::rc::Rc::new(move |status| {
             if status == AnimationStatus::ForwardSettled {
-                *sink.lock().expect("observed read") =
-                    Some((reader.value(), reader.status(), format!("{reader:?}")));
+                *sink.lock() = Some((reader.value(), reader.status(), format!("{reader:?}")));
             }
         }))
         .forget();
@@ -53,7 +53,6 @@ fn reads_inside_a_status_listener_see_the_commit() {
 
     let (value, status, debug) = observed
         .lock()
-        .expect("observed read")
         .take()
         .expect("the listener saw ForwardSettled");
     assert_eq!((value, status), (1.0, AnimationStatus::ForwardSettled));
@@ -70,12 +69,12 @@ fn nested_commit_is_not_overwritten() {
             if status != AnimationStatus::ForwardSettled {
                 return;
             }
-            let owner = slot.lock().expect("retarget slot").take();
+            let owner = slot.lock().take();
             if let Some(controller) = owner {
                 let _run = controller
                     .animate_to(0.3, Some(Duration::from_secs(1)))
                     .expect("retarget from a listener");
-                *sink.lock().expect("nested commit") = Some(controller.status());
+                *sink.lock() = Some(controller.status());
             }
         }))
         .forget();
@@ -83,11 +82,7 @@ fn nested_commit_is_not_overwritten() {
 
     controller.tick_at(std::time::Duration::from_secs_f64(1.0));
 
-    let nested = nested
-        .lock()
-        .expect("nested commit")
-        .take()
-        .expect("the listener retargeted");
+    let nested = nested.lock().take().expect("the listener retargeted");
     assert_eq!(
         controller.status(),
         nested,
@@ -165,7 +160,7 @@ fn last_owner_released_from_its_own_listener_mid_walk() {
             if status != AnimationStatus::ForwardSettled {
                 return;
             }
-            let released = owners.lock().expect("owners").take();
+            let released = owners.lock().take();
             drop(released);
         }))
         .forget();

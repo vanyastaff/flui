@@ -13,12 +13,13 @@
 )]
 mod lanes;
 
+use parking_lot::{Condvar, Mutex};
 use std::ffi::OsString;
 use std::io::{Seek, SeekFrom};
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use flui_assets::{ImageCache, ImageCacheConfig, ImageSource};
@@ -132,19 +133,19 @@ struct Gate {
 impl Gate {
     fn pass(&self) -> std::io::Result<()> {
         self.decodes.fetch_add(1, Ordering::SeqCst);
-        let open = self.open.lock().expect("gate lock");
-        let (_open, timeout) = self
-            .opened
-            .wait_timeout_while(open, Duration::from_secs(5), |open| !*open)
-            .expect("gate lock");
-        if timeout.timed_out() {
+        let mut open = self.open.lock();
+        // The condition, not `timed_out()`: parking_lot reports a timeout without checking it again
+        // when the gate opened during the last wait.
+        self.opened
+            .wait_while_for(&mut open, |open| !*open, Duration::from_secs(5));
+        if !*open {
             return Err(std::io::Error::other("the gate never opened"));
         }
         Ok(())
     }
 
     fn open(&self) {
-        *self.open.lock().expect("gate lock") = true;
+        *self.open.lock() = true;
         self.opened.notify_all();
     }
 
@@ -285,7 +286,7 @@ fn decode_slots_go_to_the_earliest_admitted_ready_load() {
     ] {
         let order = Arc::clone(&order);
         register_signed_png(signature, extension, move || {
-            order.lock().expect("order log").push(name);
+            order.lock().push(name);
             Ok(())
         });
     }
@@ -315,13 +316,13 @@ fn decode_slots_go_to_the_earliest_admitted_ready_load() {
     arrive(&http, slow);
     finish(registry.load(&files.write(FILE, "ready.img"), &lanes.services()));
     assert_eq!(
-        *order.lock().expect("order log"),
+        *order.lock(),
         ["file"],
         "the ready file decodes while the earlier network load still fetches"
     );
     http.release(slow);
     finish(fetching);
-    order.lock().expect("order log").clear();
+    order.lock().clear();
 
     // With both ready and waiting, the earlier admission wins.
     let held = "https://example.test/held.img";
@@ -347,7 +348,7 @@ fn decode_slots_go_to_the_earliest_admitted_ready_load() {
         finish(load);
     }
     assert_eq!(
-        *order.lock().expect("order log"),
+        *order.lock(),
         ["network", "file"],
         "the freed slot goes to the waiting load admitted first"
     );

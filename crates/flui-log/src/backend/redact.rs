@@ -447,7 +447,8 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
+    use parking_lot::Mutex;
+    use std::sync::Arc;
 
     use tracing::span::Id;
     use tracing_subscriber::Registry;
@@ -524,7 +525,7 @@ mod tests {
 
     impl CaptureSink {
         fn events(&self) -> Vec<CapturedEvent> {
-            self.events.lock().expect("BUG: test-local mutex").clone()
+            self.events.lock().clone()
         }
     }
 
@@ -535,32 +536,23 @@ mod tests {
         fn on_new_span(&self, attributes: &Attributes<'_>, _id: &Id, _context: Context<'_, S>) {
             let mut visitor = SeenVisitor::default();
             attributes.record(&mut visitor);
-            self.span_attributes
-                .lock()
-                .expect("BUG: test-local mutex")
-                .push(visitor.0);
+            self.span_attributes.lock().push(visitor.0);
         }
 
         fn on_record(&self, _span: &Id, values: &Record<'_>, _context: Context<'_, S>) {
             let mut visitor = SeenVisitor::default();
             values.record(&mut visitor);
-            self.span_records
-                .lock()
-                .expect("BUG: test-local mutex")
-                .push(visitor.0);
+            self.span_records.lock().push(visitor.0);
         }
 
         fn on_event(&self, event: &Event<'_>, _context: Context<'_, S>) {
             let mut visitor = SeenVisitor::default();
             event.record(&mut visitor);
-            self.events
-                .lock()
-                .expect("BUG: test-local mutex")
-                .push(CapturedEvent {
-                    fields: visitor.0,
-                    explicit_parent: event.parent().cloned(),
-                    is_contextual: event.is_contextual(),
-                });
+            self.events.lock().push(CapturedEvent {
+                fields: visitor.0,
+                explicit_parent: event.parent().cloned(),
+                is_contextual: event.is_contextual(),
+            });
         }
     }
 

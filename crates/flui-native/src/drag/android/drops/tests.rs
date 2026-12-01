@@ -626,19 +626,19 @@ fn a_panic_in_one_cancel_unblocks_the_rest() {
     let (_requests, running) = entered_reads(&mut drops.lock(), start, &mut after);
     drops.lock().expire(start + READ_TIMEOUT * 2, &mut after);
     assert!(after.cancel_worker);
-    let cancelled = std::sync::Mutex::new(Vec::new());
+    let cancelled = parking_lot::Mutex::new(Vec::new());
     std::thread::scope(|scope| {
         let ended = scope
             .spawn(|| {
                 super::cancel_all(&drops, |ticket| {
-                    cancelled.lock().expect("BUG: not poisoned").push(ticket);
+                    cancelled.lock().push(ticket);
                     assert!(ticket != running[0].ticket, "the first cancel panics");
                 });
             })
             .join();
         assert!(ended.is_err(), "the panic is raised once the worker ends");
     });
-    let mut cancelled = cancelled.into_inner().expect("BUG: not poisoned");
+    let mut cancelled = cancelled.into_inner();
     cancelled.sort_unstable();
     let mut expected: Vec<_> = running.iter().map(|read| read.ticket).collect();
     expected.sort_unstable();

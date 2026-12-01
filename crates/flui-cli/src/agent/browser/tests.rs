@@ -2,10 +2,11 @@
 //! against a real browser where one is installed (`FLUI_TEST_CHROMIUM` and `FLUI_TEST_FIREFOX`
 //! name one that is not on `PATH`).
 
+use parking_lot::{Mutex, MutexGuard};
 use std::collections::VecDeque;
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, mpsc};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use flui_protocol::endpoint::PolledStream;
@@ -228,7 +229,7 @@ struct Page {
 struct Tab(Arc<Mutex<Page>>);
 
 fn page(page: &Mutex<Page>) -> MutexGuard<'_, Page> {
-    page.lock().expect("BUG: the tab's page is not poisoned")
+    page.lock()
 }
 
 impl BrowserLink for Tab {

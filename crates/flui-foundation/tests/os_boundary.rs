@@ -2,8 +2,9 @@
 //! its text and arguments and never leaves it, its answer is what the entry
 //! said it would be, and the ivars of a class are destroyed inside it.
 
+use parking_lot::Mutex;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 
 use flui_foundation::panic::{AfterPanic, ContainedIvars, contain_os_entry, os_entry};
 
@@ -63,10 +64,7 @@ impl tracing::Subscriber for Recorder {
         assert!(!self.panics, "a subscriber that panics on every event");
         let mut fields = Fields(Vec::new());
         event.record(&mut fields);
-        self.seen
-            .lock()
-            .expect("the recorder is not poisoned")
-            .extend(fields.0);
+        self.seen.lock().extend(fields.0);
     }
 
     fn enter(&self, _: &tracing::span::Id) {}
@@ -98,10 +96,7 @@ fn an_os_entry_logs_the_first_failure_then_answers() {
         )
     });
     assert_eq!(answered, -1);
-    assert_eq!(
-        *seen.lock().expect("the recorder is not poisoned"),
-        ["logged: the first failure", "answered"]
-    );
+    assert_eq!(*seen.lock(), ["logged: the first failure", "answered"]);
 }
 
 /// The answer after a panic is made from what the OS called the entry
@@ -123,7 +118,7 @@ fn an_os_entry_answers_from_its_arguments_and_logs_them() {
     });
     assert_eq!(answers, [1, 0]);
     assert_eq!(
-        *seen.lock().expect("the recorder is not poisoned"),
+        *seen.lock(),
         [
             "args: 17",
             "logged: a subscriber's failure",
@@ -168,7 +163,7 @@ fn contained_ivars_keep_a_destructors_panic_inside_the_boundary() {
     let (recorder, seen) = Recorder::recording();
     tracing::subscriber::with_default(recorder, || drop(ivars));
     assert_eq!(
-        *seen.lock().expect("the recorder is not poisoned"),
+        *seen.lock(),
         [
             "logged: a destructor's failure".to_owned(),
             format!("ivars: {}", std::any::type_name::<Ivars>()),
@@ -200,9 +195,7 @@ fn contained_ivars_survive_a_subscriber_that_panics() {
         "the captures after the failing field are destroyed"
     );
     assert!(
-        seen.lock()
-            .expect("the recorder is not poisoned")
-            .is_empty(),
+        seen.lock().is_empty(),
         "no event was recorded: the subscriber panicked on each"
     );
 }

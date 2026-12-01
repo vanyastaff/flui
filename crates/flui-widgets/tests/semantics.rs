@@ -26,8 +26,9 @@ impl accesskit_consumer::TreeChangeHandler for CollectionChanges {
 
 fn collection_consumer(
     laid: &mut crate::common::LaidOut,
-) -> std::sync::Arc<std::sync::Mutex<accesskit_consumer::Tree>> {
-    use std::sync::{Arc, Mutex};
+) -> std::sync::Arc<parking_lot::Mutex<accesskit_consumer::Tree>> {
+    use parking_lot::Mutex;
+    use std::sync::Arc;
     let consumer = Arc::new(Mutex::new(accesskit_consumer::Tree::new(
         laid.a11y_tree().expect("semantics enabled").raw().clone(),
         true,
@@ -37,7 +38,6 @@ fn collection_consumer(
         owner.set_semantics_update_callback(Rc::new(move |packet| {
             delivered
                 .lock()
-                .expect("consumer lock")
                 .update_and_process_changes(packet.clone(), &mut CollectionChanges);
         }));
     });
@@ -87,7 +87,7 @@ pub(crate) fn lazy_collection_totals_reach_the_real_consumer_after_incremental_u
         let member = published
             .find_by_label(&format!("member {index}"))
             .expect("real lazy row is published");
-        let consumer = consumer.lock().expect("consumer lock");
+        let consumer = consumer.lock();
         let member = consumer
             .state()
             .node_by_tree_local_id(member.id(), TreeId::ROOT)
@@ -170,7 +170,7 @@ pub(crate) fn collection_consumer_preserves_unknown_and_explicit_nested_sets() {
     ] {
         laid.pump_widget(content(known_inner, explicit));
         let published = laid.a11y_tree().expect("semantics enabled");
-        let tree = consumer.lock().expect("consumer lock");
+        let tree = consumer.lock();
         let member = |label: &str| {
             let id = published
                 .find_by_label(label)
@@ -224,7 +224,7 @@ pub(crate) fn collection_consumer_preserves_unknown_and_explicit_nested_sets() {
         .find_by_label("authored member")
         .expect("authored member published")
         .id();
-    let tree = consumer.lock().expect("consumer lock");
+    let tree = consumer.lock();
     let node = tree
         .state()
         .node_by_tree_local_id(id, TreeId::ROOT)
@@ -298,7 +298,7 @@ pub(crate) fn collection_consumer_uses_member_totals_for_separated_and_composed_
     for composed in [false, true, false] {
         laid.pump_widget(content(composed));
         let published = laid.a11y_tree().expect("semantics enabled");
-        let tree = consumer.lock().expect("consumer lock");
+        let tree = consumer.lock();
         let member = |label: &str| {
             let id = published
                 .find_by_label(label)
@@ -1332,7 +1332,8 @@ pub(crate) fn a_covered_retained_form_stays_absent_after_a_late_controller_updat
         Column, Form, InsertPosition, Overlay, OverlayEntry, OverlayHandle, RawTextFormField, Text,
         TextEditingController,
     };
-    use std::sync::{Arc, Mutex};
+    use parking_lot::Mutex;
+    use std::sync::Arc;
 
     let controller = TextEditingController::with_text("retained draft");
     let focus = FocusNode::new();
@@ -1394,7 +1395,7 @@ pub(crate) fn a_covered_retained_form_stays_absent_after_a_late_controller_updat
                 update.nodes.len(),
                 "published packet repeats an identity"
             );
-            let mut current = sink.lock().expect("publication mirror lock");
+            let mut current = sink.lock();
             if let Some(tree) = &update.tree {
                 current.tree = Some(tree.clone());
             }
@@ -1409,7 +1410,7 @@ pub(crate) fn a_covered_retained_form_stays_absent_after_a_late_controller_updat
             current.tree_id = update.tree_id;
         }));
     });
-    let published = || A11yTree::new(delivered.lock().expect("publication mirror lock").clone());
+    let published = || A11yTree::new(delivered.lock().clone());
     let before = published();
     let field = before
         .find(Role::TextInput)
@@ -2524,7 +2525,8 @@ fn assert_rect_near(
 pub(crate) fn published_bounds_are_physical_and_follow_the_scale_factor() {
     use flui_view::ViewExt as _;
     use flui_widgets::{Column, ScrollController, ScrollView, SingleChildScrollView};
-    use std::sync::{Arc, Mutex};
+    use parking_lot::Mutex;
+    use std::sync::Arc;
 
     let controller = ScrollController::new();
     let content = Column::new((
@@ -2552,7 +2554,7 @@ pub(crate) fn published_bounds_are_physical_and_follow_the_scale_factor() {
             flui_foundation::geometry::DevicePixelRatio::try_new(1.5).expect("a ratio in range"),
         );
         owner.set_semantics_update_callback(Rc::new(move |update| {
-            let mut mirror = sink.lock().expect("publication mirror lock");
+            let mut mirror = sink.lock();
             let Some(current) = mirror.as_ref() else {
                 *mirror = Some(flui_testing::a11y::A11yTree::new(update.clone()));
                 return;
@@ -2576,7 +2578,6 @@ pub(crate) fn published_bounds_are_physical_and_follow_the_scale_factor() {
     let published = || {
         delivered
             .lock()
-            .expect("publication mirror lock")
             .clone()
             .expect("the adapter was published to")
     };

@@ -3,11 +3,12 @@
 use flui_foundation::{
     ChangeNotifier, Listenable, Notifier, Subscription, ValueListenable, ValueNotifier,
 };
+use parking_lot::Mutex;
 use std::cell::RefCell;
 use std::io::Read;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 
 struct Bomb {
     drops: Arc<AtomicUsize>,
@@ -26,19 +27,16 @@ fn non_clone_argument() {
     let observed = Arc::new(Mutex::new(String::new()));
     let listener_observed = Arc::clone(&observed);
     let subscription = notifier.subscribe(std::rc::Rc::new(move |argument| {
-        listener_observed
-            .lock()
-            .expect("observation")
-            .clone_from(&argument.0);
+        listener_observed.lock().clone_from(&argument.0);
     }));
     let argument = Argument("borrowed value".into());
     let cloned = notifier.clone();
     cloned.notify(&argument);
-    assert_eq!(*observed.lock().expect("observation"), argument.0);
+    assert_eq!(*observed.lock(), argument.0);
     subscription.detach();
-    observed.lock().expect("observation").clear();
+    observed.lock().clear();
     notifier.notify(&argument);
-    assert!(observed.lock().expect("observation").is_empty());
+    assert!(observed.lock().is_empty());
 }
 
 fn borrowed_argument_type_accepts_a_non_static_reference() {
@@ -52,16 +50,10 @@ fn borrowed_argument_type_accepts_a_non_static_reference() {
     // A subscription needs `Arg: 'static`; a borrowed argument registers
     // through the custody form, which lives as long as the channel.
     let _id = notifier.add_with_recovery(std::rc::Rc::new(move |argument, _recovery| {
-        listener_observed
-            .lock()
-            .expect("observation")
-            .clone_from(&(*argument).to_owned());
+        listener_observed.lock().clone_from(&(*argument).to_owned());
     }));
     notifier.notify(&source.as_str());
-    assert_eq!(
-        observed.lock().expect("observation").as_str(),
-        "borrowed temporary argument"
-    );
+    assert_eq!(observed.lock().as_str(), "borrowed temporary argument");
     drop(notifier);
     drop(source);
 }
@@ -318,7 +310,7 @@ fn healthy_terminal_retirement_waits_for_the_last_owner() {
     }
     impl Drop for Capture {
         fn drop(&mut self) {
-            self.order.lock().expect("drop order").push(self.index);
+            self.order.lock().push(self.index);
         }
     }
     let notifier = Notifier::<()>::new();
@@ -336,9 +328,9 @@ fn healthy_terminal_retirement_waits_for_the_last_owner() {
         .collect();
     let last_owner = notifier.clone();
     drop(notifier);
-    assert!(order.lock().expect("drop order").is_empty());
+    assert!(order.lock().is_empty());
     drop(last_owner);
-    assert_eq!(*order.lock().expect("drop order"), [0, 1, 2]);
+    assert_eq!(*order.lock(), [0, 1, 2]);
 }
 
 /// Counts its destruction, and panics with `fails` when it is set. Only one

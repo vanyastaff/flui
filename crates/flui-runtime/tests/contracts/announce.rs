@@ -40,12 +40,12 @@ impl ViewState<Announcing> for AnnouncingState {
 /// attached from the start.
 #[derive(Default)]
 struct Bridge {
-    updates: std::sync::Mutex<Vec<accesskit::TreeUpdate>>,
+    updates: parking_lot::Mutex<Vec<accesskit::TreeUpdate>>,
 }
 
 impl flui_semantics::platform::PlatformAccessibility for Bridge {
     fn publish(&self, update: accesskit::TreeUpdate) {
-        self.updates.lock().expect("updates").push(update);
+        self.updates.lock().push(update);
     }
     fn is_active(&self) -> bool {
         true
@@ -126,21 +126,16 @@ fn an_idle_presentation_speaks_an_announcement() {
         .clone()
         .expect("a presentation hands its widgets an announcer");
     let polite_value = || {
-        bridge
-            .updates
-            .lock()
-            .expect("updates")
-            .last()
-            .and_then(|update| {
-                update.nodes.iter().find_map(|(_, node)| {
-                    (node.role() == accesskit::Role::Label
-                        && node.live() == Some(accesskit::Live::Polite))
-                    .then(|| node.value().map(str::to_owned))
-                    .flatten()
-                })
+        bridge.updates.lock().last().and_then(|update| {
+            update.nodes.iter().find_map(|(_, node)| {
+                (node.role() == accesskit::Role::Label
+                    && node.live() == Some(accesskit::Live::Polite))
+                .then(|| node.value().map(str::to_owned))
+                .flatten()
             })
+        })
     };
-    let published_before = bridge.updates.lock().expect("updates").len();
+    let published_before = bridge.updates.lock().len();
     let wakes_before = wakes.load(Ordering::Relaxed);
 
     announcer
@@ -152,20 +147,13 @@ fn an_idle_presentation_speaks_an_announcement() {
     );
     pump(&mut runtime);
     assert_eq!(
-        bridge.updates.lock().expect("updates").len(),
+        bridge.updates.lock().len(),
         published_before + 1,
         "the frame publishes the announcement"
     );
     assert_eq!(polite_value().as_deref(), Some("Message sent"));
     assert_eq!(
-        bridge
-            .updates
-            .lock()
-            .expect("updates")
-            .last()
-            .expect("an update")
-            .nodes
-            .len(),
+        bridge.updates.lock().last().expect("an update").nodes.len(),
         1,
         "only the announcer node changed"
     );

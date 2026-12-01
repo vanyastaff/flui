@@ -1287,20 +1287,19 @@ pub(crate) fn a_clipped_link_leaves_its_runs_with_the_text() {
         .0
     };
     let mut laid = mounted(view(400.0));
-    let live = std::sync::Arc::new(std::sync::Mutex::new(consumer(&laid)));
+    let live = std::sync::Arc::new(parking_lot::Mutex::new(consumer(&laid)));
     let delivered = std::sync::Arc::clone(&live);
     laid.pipeline_owner().with_mut(|owner| {
         owner.set_semantics_update_callback(Rc::new(move |packet| {
             delivered
                 .lock()
-                .expect("consumer lock")
                 .update_and_process_changes(packet.clone(), &mut NoChanges);
         }));
     });
     laid.pump_widget(view(18.0));
     laid.tick();
     let full = consumer(&laid);
-    let live = live.lock().expect("consumer lock");
+    let live = live.lock();
     for (tree, name) in [(&full, "full"), (&*live, "live")] {
         let state = tree.state();
         let links = find_all(state, Role::Link);

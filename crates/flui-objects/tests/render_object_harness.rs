@@ -4830,19 +4830,19 @@ fn harness_animated_transform_completion_keeps_semantics_after_wake_failure() {
 #[derive(Debug, Clone)]
 struct ScriptedAnimation {
     controller: AnimationController,
-    value: Arc<std::sync::Mutex<f64>>,
+    value: Arc<parking_lot::Mutex<f64>>,
 }
 
 impl ScriptedAnimation {
     fn new(value: f64) -> Self {
         Self {
             controller: ticking_controller(100, 0.0),
-            value: Arc::new(std::sync::Mutex::new(value)),
+            value: Arc::new(parking_lot::Mutex::new(value)),
         }
     }
 
     fn set(&self, value: f64) {
-        *self.value.lock().expect("unpoisoned") = value;
+        *self.value.lock() = value;
         let poke = if self.controller.value() == 0.0 {
             1.0
         } else {
@@ -4878,7 +4878,7 @@ impl Animation<f64> for ScriptedAnimation {
         self.controller.listen_status_with_recovery(observer)
     }
     fn value(&self) -> f64 {
-        *self.value.lock().expect("unpoisoned")
+        *self.value.lock()
     }
     fn status(&self) -> flui_animation::AnimationStatus {
         self.controller.status()
@@ -7175,10 +7175,10 @@ fn harness_custom_paint_regions_project_clip_and_rebind_owner() {
     // region ID. The pipeline must discard that foreign tree before publication.
     let mut foreign_source = SemanticsIdentitySource::default();
     let foreign_id = foreign_source.allocate(1).unwrap()[0];
-    let updates = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let updates = Arc::new(parking_lot::Mutex::new(Vec::new()));
     let delivered = updates.clone();
     let mut owner = SemanticsOwner::new(Rc::new(move |update| {
-        delivered.lock().expect("update log").push(update.clone());
+        delivered.lock().push(update.clone());
     }));
     let node = owner.insert(
         SemanticsNode::new()
@@ -7195,7 +7195,7 @@ fn harness_custom_paint_regions_project_clip_and_rebind_owner() {
         "owner replacement rebuilds under the pipeline authority"
     );
     {
-        let published = updates.lock().expect("update log");
+        let published = updates.lock();
         assert_eq!(
             published.len(),
             2,
@@ -11769,7 +11769,8 @@ fn harness_intrinsic_width_shrink_wrapping_width_oracle() {
 /// GREEN once the dry-intrinsics channel is wired and would be RED
 /// before it (the accessor did not exist).
 fn harness_dry_layout_child_intrinsic_channel_matches_standalone_query() {
-    use std::sync::{Arc, Mutex};
+    use parking_lot::Mutex;
+    use std::sync::Arc;
 
     use flui_foundation::Single;
     use flui_rendering::{
@@ -11823,7 +11824,7 @@ fn harness_dry_layout_child_intrinsic_channel_matches_standalone_query() {
             Ok({
                 // Read the child's max intrinsic width through the new channel.
                 let via_channel = ctx.child_max_intrinsic_width(0, f64::INFINITY)?;
-                *self.captured.lock().unwrap() = via_channel;
+                *self.captured.lock() = via_channel;
                 // Return the child dry size so the tree is structurally valid.
                 ctx.child_dry_layout(0, constraints)?
             })
@@ -11853,7 +11854,7 @@ fn harness_dry_layout_child_intrinsic_channel_matches_standalone_query() {
     let constraints = BoxConstraints::new(0.0, 500.0, 0.0, 300.0);
     run.dry_layout(run.root(), constraints);
 
-    let via_channel = *captured.lock().unwrap();
+    let via_channel = *captured.lock();
     assert!(
         !via_channel.is_nan(),
         "compute_dry_layout was not called — channel not exercised"

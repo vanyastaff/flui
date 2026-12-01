@@ -196,7 +196,7 @@ impl Executor {
 /// out under the lock and calls with the lock released: a requester is the
 /// platform's code.
 #[derive(Clone, Default)]
-struct Redraws(Arc<std::sync::Mutex<RedrawList>>);
+struct Redraws(Arc<parking_lot::Mutex<RedrawList>>);
 
 /// The redraw requesters of every attached window, shared with the wake.
 type RedrawList = Arc<[Arc<dyn RedrawRequester>]>;
@@ -204,12 +204,7 @@ type RedrawList = Arc<[Arc<dyn RedrawRequester>]>;
 impl Redraws {
     /// Ask every listed window for a frame.
     fn wake(&self) {
-        let listed = Arc::clone(
-            &*self
-                .0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
+        let listed = Arc::clone(&*self.0.lock());
         // Every window is asked whatever an earlier requester did; the first
         // panic goes on to the thread, which hands it to the owner.
         let mut caught = FirstPanic::new();
@@ -226,13 +221,7 @@ impl Redraws {
             .values()
             .filter_map(|slot| slot.redraw.clone())
             .collect();
-        let replaced = std::mem::replace(
-            &mut *self
-                .0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-            listed,
-        );
+        let replaced = std::mem::replace(&mut *self.0.lock(), listed);
         drop(replaced);
     }
 }

@@ -16,9 +16,10 @@
     )
 )]
 
+use parking_lot::Mutex;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 
 use flui_platform::capability::{ProviderContext, Resolver};
 
@@ -142,14 +143,14 @@ impl OffOwner {
         let worker = Arc::clone(&slot);
         let spawned = self.spawn(name, move || {
             let value = work();
-            let answer = worker.lock().unwrap_or_else(PoisonError::into_inner).take();
+            let answer = worker.lock().take();
             if let Some(answer) = answer {
                 // The owner retiring first leaves nothing waiting.
                 let _ = answer.resolve(value);
             }
         });
         if let Err(reason) = spawned {
-            let answer = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
+            let answer = slot.lock().take();
             if let Some(answer) = answer {
                 let _ = answer.resolve(refused(reason));
             }
@@ -187,13 +188,13 @@ mod tests {
         let owner = TestOwner::new();
         let places = OffOwner::default();
         let (release, held) = mpsc::channel::<()>();
-        let held = std::sync::Arc::new(std::sync::Mutex::new(held));
+        let held = std::sync::Arc::new(parking_lot::Mutex::new(held));
         let mut answers = Vec::new();
         for _ in 0..MAX_IN_FLIGHT {
             let (completion, answer) = owner.completions().pending::<Result<u8, NotRun>>();
             let held = std::sync::Arc::clone(&held);
             places.run("flui-system-test", answer, Err, move || {
-                held.lock().expect("no holder panics").recv().ok();
+                held.lock().recv().ok();
                 Ok(1)
             });
             answers.push(completion);

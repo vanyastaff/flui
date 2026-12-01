@@ -50,7 +50,8 @@
 //! installs/drops race its rebuild — a freshly installed collector
 //! can then miss events, tripping the vacuous-pass guard.
 
-use std::sync::{Arc, Mutex};
+use parking_lot::Mutex;
+use std::sync::Arc;
 
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Record};
@@ -117,23 +118,13 @@ impl ReconcileEventCollector {
     /// `events()` after the reconciler returns and assert on the
     /// snapshot.
     pub fn events(&self) -> Vec<CollectedEvent> {
-        // Poisoned lock means a panic in another thread mid-push.
-        // Unwrap the poison and read the data anyway — losing the
-        // mid-push event is acceptable for a TEST helper; better to
-        // surface the assertion than to swallow the poison silently.
-        self.events
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+        self.events.lock().clone()
     }
 
     /// Clear the captured events. Useful between phases of a
     /// multi-frame test.
     pub fn clear(&self) {
-        self.events
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
+        self.events.lock().clear();
     }
 }
 
@@ -168,11 +159,7 @@ where
         let mut visitor = EventFieldVisitor::default();
         event.record(&mut visitor);
         if let Some(collected) = visitor.build() {
-            // Same poison-tolerant lock as `events()`.
-            self.events
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(collected);
+            self.events.lock().push(collected);
         }
     }
 
