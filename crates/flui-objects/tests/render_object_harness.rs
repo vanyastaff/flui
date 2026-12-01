@@ -10,7 +10,7 @@
 //! | `RenderColoredBox` | `harness_colored_box_*` | yes | yes | yes | yes | — |
 //! | `RenderErrorBox` | `harness_render_error_box_*` | yes | — | — | yes | — |
 //! | `RenderCustomPaint` | `harness_custom_paint_*` | yes | yes | yes | yes | order, paint size, poison |
-//! | `RenderImage` | `harness_image_*` | yes | — | yes | yes | — |
+//! | `RenderImage` | `harness_image_*` | yes | — | yes | yes | intrinsics before the image resolves |
 //! | `RenderParagraph` | `harness_paragraph_*` | yes | — | yes | yes | semantics runs |
 //! | `RenderIcon` | `harness_icon_*` | yes | — | yes | yes | — |
 //! | `RenderEditable` | `harness_editable_*` | yes | yes | yes | yes | — |
@@ -148,6 +148,8 @@ mod harness_snapshot;
 // Family files of rows, listed in `FAMILY_FILES`.
 #[path = "harness/configuration.rs"]
 mod configuration;
+#[path = "harness/image_paint.rs"]
+mod image_paint;
 #[path = "harness/overflow_bar.rs"]
 mod overflow_bar;
 #[path = "harness/shown.rs"]
@@ -13736,8 +13738,13 @@ macro_rules! family_files {
 /// `#[path = "harness/<name>.rs"]` and `mod <name>;` (`is_mounted` says where
 /// the two lines may stand). A file counts toward the catalog only when it is
 /// listed here and mounted (`family_files_are_mounted_and_listed`).
-const FAMILY_FILES: &[(&str, &str)] =
-    family_files![configuration, overflow_bar, shown, sliver_pass_through];
+const FAMILY_FILES: &[(&str, &str)] = family_files![
+    configuration,
+    image_paint,
+    overflow_bar,
+    shown,
+    sliver_pass_through
+];
 
 /// The directory of the family files. The run's `CARGO_MANIFEST_DIR` comes
 /// first: cargo and nextest set it for the test process, and a nextest archive
@@ -16222,6 +16229,23 @@ fn family_multi_child() {
             (
                 "toolbar_items_keep_every_command_reachable",
                 harness_toolbar_items_keep_every_command_reachable,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn family_image_paint() {
+    run_family(
+        "image_paint",
+        &[
+            (
+                "image_intrinsics_are_finite_before_the_image_resolves",
+                image_paint::harness_image_intrinsics_are_finite_before_the_image_resolves,
+            ),
+            (
+                "image_paint_properties_mark_paint_only_on_a_change",
+                image_paint::harness_image_paint_properties_mark_paint_only_on_a_change,
             ),
         ],
     );

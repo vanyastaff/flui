@@ -655,7 +655,7 @@ Flutter's record:
 | #12990 (open) | A tint with most blend modes fills the transparent pixels of the image | **pin**: the transparent-pixels row; the builder method's documentation names the blend modes that fill |
 | #143670 | A fully transparent colour with `srcIn` makes the image invisible; correct blending, surprising | **pin** and document: no colour shows the original |
 | #32116 | Intrinsics return infinity before the image loads under unbounded constraints | **pin**: the intrinsics row |
-| #27827 (open) | A centre slice with a destination smaller than the source asserts: the slice is in image pixels, the output in logical pixels, and the scale is not applied | Outside R10; `Image::center_slice` exists, and the first step of the image task runs this case and records the result |
+| #27827 | A centre slice with a destination smaller than the source asserts: the slice is in image pixels, the output in logical pixels, and the scale is not applied. Flutter 3.50.1 carries two regression tests for it (`paint_image_test.dart`) and skips its slice assertion when the borders do not fit | Outside R10; the issue's inputs through a mounted `RenderImage` assert nothing and apply the scale (tasks.md, "RC7") |
 
 No recorded defect was found for `invertColors` or `filterQuality` alone.
 
