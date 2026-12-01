@@ -386,21 +386,7 @@ jobs:
       - name: cargo fetch
         run: cargo fetch --locked
 
-      # Experiment: the Visual Studio environment a developer prompt sets, so each link finds
-      # link.exe on PATH instead of asking the Visual Studio installer.
-      - name: Visual Studio environment
-        shell: bash
-        run: |
-          vs=$("/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest -property installationPath)
-          echo "Visual Studio: $vs"
-          printf '@call "%s\\VC\\Auxiliary\\Build\\vcvars64.bat" >nul\r\n@set\r\n' "$vs" > "$RUNNER_TEMP/vsenv.bat"
-          cmd //c "$(cygpath -w "$RUNNER_TEMP/vsenv.bat")" \
-            | grep -E '^(Path|PATH|LIB|LIBPATH|INCLUDE|VCINSTALLDIR|VSINSTALLDIR|VCToolsInstallDir|VSCMD_ARG_TGT_ARCH|WindowsSdkDir|WindowsSDKVersion|UCRTVersion|UniversalCRTSdkDir)=' \
-            | tr -d '\r' | tee -a "$GITHUB_ENV" | cut -c1-120
-
       - name: Time the static build and an image reload
-        # Not bash, which puts Git's own `link` ahead of Visual Studio's on PATH.
-        shell: pwsh
         env:
           FLUI_CLI_LIVE_DEVICE: desktop
           FLUI_TIME_RELOADS: "1"
