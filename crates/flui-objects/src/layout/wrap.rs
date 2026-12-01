@@ -701,7 +701,6 @@ impl flui_foundation::inspect::Inspect for RenderWrap {
         out.field("vertical_direction", &self.vertical_direction)
             .default(&VerticalDirection::Down);
         out.field("clip_behavior", &self.clip_behavior);
-        out.field("has_visual_overflow", &self.overflow.clips());
     }
 }
 
@@ -785,6 +784,10 @@ impl RenderWrap {
 impl RenderBox for RenderWrap {
     type Arity = Variable;
     type ParentData = BoxParentData;
+
+    fn inspect_layout(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
+        out.field("has_visual_overflow", &self.overflow.clips());
+    }
 
     fn perform_layout(
         &mut self,

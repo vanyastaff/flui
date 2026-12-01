@@ -475,6 +475,11 @@ pub trait RenderSliver: flui_foundation::inspect::Inspect + 'static {
         None
     }
 
+    /// Writes what this render object's last layout computed and keeps beyond its geometry.
+    ///
+    /// Default: nothing. See [`RenderObject::inspect_layout`].
+    fn inspect_layout(&self, _out: &mut flui_foundation::inspect::Fields<'_>) {}
+
     /// Marks this render object for reprocessing after hot reload.
     ///
     /// Default: no-op. See
@@ -671,6 +676,10 @@ where
         size: flui_foundation::geometry::Size,
     ) -> Option<crate::traits::SemanticsClip> {
         <T as RenderSliver>::describe_semantics_clip(self, child_slot, size)
+    }
+
+    fn inspect_layout(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
+        <T as RenderSliver>::inspect_layout(self, out);
     }
 
     fn reassemble(&mut self) {

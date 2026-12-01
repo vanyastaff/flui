@@ -11,7 +11,7 @@ use std::hash::Hasher as _;
 
 use flui_foundation::RenderId;
 use flui_foundation::inspect::{Link, SnapshotNode, SnapshotQuery, snapshot};
-use flui_foundation::testing::seam::{Kept, Minted, Names, Record};
+use flui_foundation::testing::seam::{Kept, Names, Record};
 use flui_layer::{BoundaryContent, Entry, SceneNodeId};
 use flui_painting::paint::Image;
 use flui_painting::{DrawCommand, DrawOp};
@@ -19,62 +19,45 @@ use rustc_hash::{FxHashMap, FxHasher};
 
 use crate::pipeline::PipelineOwner;
 
-/// The facts of a render object that are its layout: what it was asked, what it answered and
-/// where its parent put it. The tree's other facts say what is owed (`needs_layout`,
-/// `needs_paint`, `needs_semantics`), which is how a frame was reached and not what it is.
-pub const LAYOUT_FACTS: &[&str] = &[
-    "protocol",
-    "constraints_min_width",
-    "constraints_min_height",
-    "constraints_max_width",
-    "constraints_max_height",
-    "constraints",
-    "size",
-    "geometry",
-    "offset",
-];
-
-/// The kind a record numbers textures under.
-const TEXTURE: &str = "texture";
-
-/// The fields a render object or a layer holds an identity the process minted in, by the kind
-/// of identity: a record prints one as the order it met it in among those of its kind. A
-/// `LayerLink` is a leader's and a follower's `link` and the selection handles of a paragraph and
-/// of an editable; a texture is the `texture` a texture box shows, which a draw command names
-/// under the same kind ([`write_command`]).
-const MINTED: &[Minted<'static>] = &[
-    Minted::new("link", &["link", "start_handle", "end_handle"]),
-    Minted::new(TEXTURE, &["texture"]),
+/// The facts the render tree reports of a node that say what the node owes: how a frame was
+/// reached, not what it is. Every other fact is its layout: its protocol, what it was asked,
+/// what it answered, where its parent put it, and what its layout computed beyond that
+/// ([`RenderObject::inspect_layout`](crate::traits::RenderObject::inspect_layout)), but for a
+/// layout builder's `needs_build`, which says its children owe a build.
+pub const OWED_FACTS: &[&str] = &[
+    "needs_layout",
+    "needs_paint",
+    "needs_semantics",
+    "needs_build",
 ];
 
 /// The fields of a layer a record prints, in a boundary's content and in a presented scene: all
 /// but a picture's fingerprint, which holds across one build only and whose commands the
-/// record prints in full, and a link as the order it was met in.
-pub const LAYER: Kept<'static> = Kept::kind()
-    .fields(Names::Except(&["content"]))
-    .minted(MINTED);
+/// record prints in full.
+pub const LAYER: Kept<'static> = Kept::kind().fields(Names::Except(&["content"]));
 
 /// The `Configuration` record: each render object's type and the fields it describes itself by,
-/// a line a node, indented by its depth. A field that links another tree prints its name alone.
+/// a line a node, indented by its depth.
 ///
-/// A field is printed whoever wrote it: one a render object's layout writes (a sliver list's
-/// `attached_child_count`) is in this record and not in `Layout`.
+/// A layout writes none of these: what it computes beyond the geometry is a fact of the node,
+/// in the `Layout` record. A field that links another tree prints its name alone.
 #[must_use]
 pub fn configuration(owner: &PipelineOwner) -> String {
     let tree = owner.inspect();
     let mut record = Record::new();
-    record.tree(0, &tree, Kept::kind().fields(Names::All).minted(MINTED));
+    record.tree(0, &tree, Kept::kind().fields(Names::All));
     record.finish()
 }
 
 /// The `Layout` record: each render object's type, its protocol, the constraints it was laid
-/// out under, the size or sliver geometry it answered and its offset in its parent
-/// ([`LAYOUT_FACTS`]), a line a node, indented by its depth.
+/// out under, the size or sliver geometry it answered, its offset in its parent and what its
+/// layout computed beyond that, a line a node, indented by its depth: every fact of the node
+/// but what it owes ([`OWED_FACTS`]).
 #[must_use]
 pub fn layout(owner: &PipelineOwner) -> String {
     let tree = owner.inspect();
     let mut record = Record::new();
-    record.tree(0, &tree, Kept::kind().facts(Names::Only(LAYOUT_FACTS)));
+    record.tree(0, &tree, Kept::kind().facts(Names::Except(OWED_FACTS)));
     record.finish()
 }
 
@@ -184,7 +167,10 @@ fn write_content<'a>(
 /// a digest of its pixels, where `Debug` would print every byte. One that draws a paragraph
 /// adds what reached the shaper for each span, which the paragraph's `Debug` leaves out and
 /// a restyled span changes nothing else of. One that draws a texture names it by the order
-/// the record met it in, since a registry minted its id.
+/// `record` met it in among its textures, since a registry minted its id. The `Paint` record
+/// meets textures in paint order and the `Configuration` record in tree order, so a texture's
+/// number can differ between the two: the command's chunk names the line of the box that
+/// painted it, and that line names the box's texture.
 ///
 /// An image a paint's shader holds is not one of these: it prints by `Debug`, every byte.
 pub fn write_command(record: &mut Record<'_>, depth: usize, command: DrawCommand<'_>) {
@@ -274,11 +260,11 @@ pub fn write_command(record: &mut Record<'_>, depth: usize, command: DrawCommand
             filter_quality,
             opacity,
         } => {
-            let texture = record.place(TEXTURE, texture_id.get());
+            let texture = record.number(texture_id.shared());
             record.line(
                 depth,
                 format_args!(
-                    "DrawCommand {{ transform: {transform:?}, op: Texture {{ texture: #{texture}, \
+                    "DrawCommand {{ transform: {transform:?}, op: Texture {{ texture: Texture#{texture}, \
                      dst: {dst:?}, src: {src:?}, filter_quality: {filter_quality:?}, opacity: \
                      {opacity:?} }} }}",
                 ),

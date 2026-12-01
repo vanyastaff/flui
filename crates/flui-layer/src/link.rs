@@ -11,6 +11,7 @@ use std::num::NonZeroU64;
 
 use flui_foundation::AtomicIdMint;
 use flui_foundation::geometry::Matrix4;
+use flui_foundation::inspect::{Shared, ToValue, Value};
 
 /// The identity shared by one leader and any number of followers.
 ///
@@ -49,6 +50,14 @@ impl LayerLink {
     #[inline]
     pub fn id(&self) -> u64 {
         self.id.get()
+    }
+}
+
+/// A link is an object nodes share by identity: a leader and its followers name one link, by
+/// the number a snapshot gives it and not by the identity the process minted.
+impl ToValue for LayerLink {
+    fn to_value(&self) -> Value<'_> {
+        Value::Shared(Shared::minted("LayerLink", self.id.get()))
     }
 }
 

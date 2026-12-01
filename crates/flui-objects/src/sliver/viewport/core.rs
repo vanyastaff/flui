@@ -695,12 +695,12 @@ impl<O: ViewportOffset + 'static, L: PassRecord> ViewportCore<O, L> {
         }
     }
 
-    /// Reports the settings every viewport has, in the order both report them.
+    /// Reports the settings every viewport has, in the order both report them. The scroll
+    /// offset is not one: the position owns it and moves it between layouts, and each
+    /// sliver's constraints carry the offset the last layout laid it out at.
     pub(super) fn inspect(&self, out: &mut Fields<'_>) {
         out.field("axis_direction", &self.axis_direction);
         out.field("cross_axis_direction", &self.cross_axis_direction);
-        out.field("scroll_offset", &self.offset.pixels())
-            .unit(Unit::LogicalPx);
         out.field("cache_extent", &self.cache_extent)
             .unit(Unit::LogicalPx);
         out.field("cache_extent_style", &self.cache_extent_style);

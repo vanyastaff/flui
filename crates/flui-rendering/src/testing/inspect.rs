@@ -133,8 +133,9 @@ pub fn localize_hit_point(transform: Matrix4, global_x: f64, global_y: f64) -> O
 // ============================================================================
 
 /// Takes the typed snapshot of the whole render tree ([`PipelineOwner::inspect`]): each node's
-/// own fields (color, padding, direction, ...), the tree's facts (protocol, committed size or
-/// geometry, offset, dirty flags), and the parent/child structure.
+/// own fields (color, padding, direction, ...), the facts of its node (protocol, committed size
+/// or geometry, offset, dirty flags, and what its layout computed beyond them, such as
+/// `attached_child_count`), and the parent/child structure.
 ///
 /// Read it by type: `node.get::<f64>("width")`, `node.fact_as::<Size>("size")`.
 pub fn render_snapshot(owner: &PipelineOwner) -> SnapshotNode {
