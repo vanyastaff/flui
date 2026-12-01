@@ -287,14 +287,15 @@ skip.
   (ADR-0224, `crates/flui-objects/src/layout/flow.rs`); it stores no answer, so it has none to
   move.
 - **A sliver's hit position.** A box hit test receives a position in the object's paint
-  coordinates. A sliver's receives a main-axis and a cross-axis position and its context has
-  no constraints (`crates/flui-rendering/src/context/hit_test.rs`: `main_axis()`,
-  `cross_axis()`, `own_size()`), so a part's clip cannot be tested without the directions the
-  layout saw. A sliver commits them with its parts: `SliverFrame` *(proposed)* holds the axis
-  direction and the growth direction (two enums, not geometry), and
-  `ShownChildren::paint_position(main, cross, own_size)` maps the hit position to paint
-  coordinates as the inverse of `child_paint_offset`'s rule (`right_way_up`). One function,
-  with a row over the four axis directions and both growth directions.
+  coordinates. A sliver's receives a main-axis and a cross-axis position, and its context has
+  neither the constraints nor the sliver's size (`crates/flui-rendering/src/context/hit_test.rs`:
+  `main_axis()`, `cross_axis()`; `own_size()` is the box context's), so a part's clip cannot be
+  tested without what the layout saw. A sliver commits it with its parts: `SliverFrame` holds
+  the axis direction, the growth direction and the paint extent of the geometry the same commit
+  hands on (stored only when the walk will accept that geometry, which it stores unchanged), and
+  `SliverFrame::paint_position(main, cross)` maps the hit position to paint coordinates as the
+  inverse of `child_paint_offset`'s rule (`right_way_up`). One function, with a row over the
+  four axis directions and both growth directions.
 - **Which clip hook.** `describe_approximate_paint_clip` is the hook for an authored clip:
   the input-region walk and the presented-node walk reach it through
   `PipelineOwner::child_placement`, and the semantics walk through `child_clips_of`. What the
