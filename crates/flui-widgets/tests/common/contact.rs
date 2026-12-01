@@ -11,54 +11,81 @@ use flui_protocol::input::{
 };
 use flui_testing::scenario::Tester;
 
-/// One step of the held pointer `device`.
-fn step(t: &mut Tester, device: PointerDevice, actions: Vec<PointerAction>) {
-    t.perform(&ActionSequence::new(vec![InputSource::Pointer {
-        id: format!("held-{device:?}"),
-        device,
-        actions,
-    }]));
+/// One pointer of a device, which keeps its name across the steps; two named alike are one.
+pub struct Contact {
+    id: String,
+    device: PointerDevice,
 }
 
-/// The primary button of `device` goes down at `at` and stays down.
-pub fn press(t: &mut Tester, device: PointerDevice, at: LogicalPoint) {
-    step(
-        t,
-        device,
-        vec![
-            PointerAction::Move {
-                to: at,
-                duration_ms: 0,
+impl Contact {
+    /// The pointer named `id` of `device`.
+    pub fn named(id: &str, device: PointerDevice) -> Self {
+        Self {
+            id: id.to_owned(),
+            device,
+        }
+    }
+
+    /// The window's one touch contact.
+    pub fn touch() -> Self {
+        Self::named("held-touch", PointerDevice::Touch)
+    }
+
+    /// The window's one mouse.
+    pub fn mouse() -> Self {
+        Self::named("held-mouse", PointerDevice::Mouse)
+    }
+
+    fn step(&self, t: &mut Tester, actions: Vec<PointerAction>) {
+        t.perform(&ActionSequence::new(vec![InputSource::Pointer {
+            id: self.id.clone(),
+            device: self.device,
+            actions,
+        }]));
+    }
+
+    /// The primary button goes down at `at` and stays down.
+    pub fn press(&self, t: &mut Tester, at: LogicalPoint) {
+        self.step(
+            t,
+            vec![
+                PointerAction::Move {
+                    to: at,
+                    duration_ms: 0,
+                    pressure: None,
+                },
+                PointerAction::Down {
+                    button: PointerButton::Primary,
+                    pressure: None,
+                },
+            ],
+        );
+    }
+
+    /// The pointer moves to `to` over `over`, in steps of a frame.
+    pub fn move_to(&self, t: &mut Tester, to: LogicalPoint, over: Duration) {
+        self.step(
+            t,
+            vec![PointerAction::Move {
+                to,
+                duration_ms: u64::try_from(over.as_millis()).expect("a short move"),
                 pressure: None,
-            },
-            PointerAction::Down {
+            }],
+        );
+    }
+
+    /// The pointer lifts.
+    pub fn release(&self, t: &mut Tester) {
+        self.step(
+            t,
+            vec![PointerAction::Up {
                 button: PointerButton::Primary,
-                pressure: None,
-            },
-        ],
-    );
-}
+            }],
+        );
+    }
 
-/// The held pointer moves to `to` over `over`, in steps of a frame.
-pub fn move_to(t: &mut Tester, device: PointerDevice, to: LogicalPoint, over: Duration) {
-    step(
-        t,
-        device,
-        vec![PointerAction::Move {
-            to,
-            duration_ms: u64::try_from(over.as_millis()).expect("a short move"),
-            pressure: None,
-        }],
-    );
-}
-
-/// The held pointer lifts.
-pub fn release(t: &mut Tester, device: PointerDevice) {
-    step(
-        t,
-        device,
-        vec![PointerAction::Up {
-            button: PointerButton::Primary,
-        }],
-    );
+    /// The platform takes the contact away: it lets go without a release.
+    pub fn cancel(&self, t: &mut Tester) {
+        self.step(t, vec![PointerAction::Cancel]);
+    }
 }
