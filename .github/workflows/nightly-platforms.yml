@@ -399,6 +399,8 @@ jobs:
             | tr -d '\r' | tee -a "$GITHUB_ENV" | cut -c1-120
 
       - name: Time the static build and an image reload
+        # Not bash, which puts Git's own `link` ahead of Visual Studio's on PATH.
+        shell: pwsh
         env:
           FLUI_CLI_LIVE_DEVICE: desktop
           FLUI_TIME_RELOADS: "1"
