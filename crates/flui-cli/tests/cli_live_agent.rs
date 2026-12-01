@@ -1077,8 +1077,8 @@ impl AcceptanceRun {
             "desktop",
             Edits::Ignored,
             &[
-                ("XDG_DATA_HOME", data.as_os_str()),
-                ("CARGO_TARGET_DIR", target_dir.as_os_str()),
+                ("XDG_DATA_HOME", Some(data.as_os_str())),
+                ("CARGO_TARGET_DIR", Some(target_dir.as_os_str())),
             ],
         );
         started.unwrap_or_else(|message| panic!("{message}"));
