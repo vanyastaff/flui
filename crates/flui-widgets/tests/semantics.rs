@@ -700,6 +700,85 @@ pub(crate) fn flow_repaint_and_delegate_replacement_update_accessible_children()
     assert!(tree.find_by_label("second flow child").is_ok());
 }
 
+/// An agent reaches a custom painter's region on the hit rects it gave, where
+/// the painter sits and where a clip leaves them: under padding, with a clip
+/// that hides its first rect, the tap aims at its second and the region gets
+/// it, through the window's input and as assistive technology alike.
+///
+/// Red-check: leave the hit rects in the painter's own coordinates (the clip
+/// leaves none of them where the painter sits, so the region is not visible
+/// and the tap is refused).
+pub(crate) fn an_agent_reaches_a_painted_region_on_the_hit_rects_a_clip_leaves() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use flui_foundation::geometry::{EdgeInsets, Point, Rect, Size};
+    use flui_protocol::input::{GestureOptions, InputPath, InputPolicy};
+    use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
+    use flui_semantics::{SemanticsConfiguration, SemanticsRegion, SemanticsRegionKey};
+    use flui_testing::fixture::Constrain;
+    use flui_testing::scenario::{Tester, find};
+    use flui_widgets::{ClipRect, CustomPaint, Padding, UnconstrainedBox};
+
+    /// A 200×60 drawing whose control is drawn as two pieces: one at the top
+    /// right, one at the bottom left.
+    #[derive(Debug)]
+    struct Split(Rc<Cell<u32>>);
+    impl CustomPainter for Split {
+        fn paint(&self, _ctx: &mut CustomPaintContext<'_>) {}
+        fn should_repaint(&self, _old: &dyn CustomPainter) -> bool {
+            false
+        }
+        fn semantics_regions(&self, size: Size) -> Vec<SemanticsRegion> {
+            let taps = Rc::clone(&self.0);
+            let mut config = SemanticsConfiguration::new();
+            config.set_role(SemanticsRole::Button);
+            config.set_label("split");
+            config.add_action(
+                SemanticsAction::Click,
+                Rc::new(move |_| taps.set(taps.get() + 1)),
+            );
+            let mut region = SemanticsRegion::new(
+                SemanticsRegionKey(1),
+                Rect::from_origin_size(Point::ZERO, size),
+                config,
+            );
+            region.hit_rects = Some(vec![
+                Rect::from_ltwh(150.0, 0.0, 50.0, 20.0),
+                Rect::from_ltwh(0.0, 40.0, 50.0, 20.0),
+            ]);
+            vec![region]
+        }
+    }
+
+    let taps = Rc::new(Cell::new(0));
+    // The clip shows the drawing's left 120 points: the top-right piece is cut.
+    let mut t = Tester::mount(
+        Constrain::loose(Size::new(400.0, 300.0)).child(
+            Padding::new(EdgeInsets::new(100.0, 0.0, 0.0, 100.0)).child(
+                SizedBox::new(120.0, 60.0).child(
+                    ClipRect::new().child(
+                        UnconstrainedBox::new()
+                            .alignment(flui_painting::Alignment::TOP_LEFT)
+                            .child(
+                                CustomPaint::new()
+                                    .size(Size::new(200.0, 60.0))
+                                    .painter(Split(Rc::clone(&taps))),
+                            ),
+                    ),
+                ),
+            ),
+        ),
+    );
+    let split = find::button("split");
+    let mut assistive_technology = GestureOptions::default();
+    assistive_technology.via = Some(InputPolicy::require(InputPath::Semantic));
+    t.with(assistive_technology).tap(&split);
+    assert_eq!(taps.get(), 1, "the region's click runs");
+    t.tap(&split);
+    t.finish();
+}
+
 pub(crate) fn custom_painter_regions_follow_semantics_only_updates_and_layout_size() {
     use flui_foundation::geometry::{Point, Rect, Size};
     use flui_rendering::delegates::{CustomPaintContext, CustomPainter};

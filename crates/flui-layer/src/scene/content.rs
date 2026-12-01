@@ -1113,7 +1113,7 @@ impl ContentBuilder {
     /// into the emptied content the builder was started over
     /// ([`SceneWriter::content_builder`](super::SceneWriter::content_builder))
     /// when there is one: its `Arc` and its layer vector are reused, and so is
-    /// its stream, `Arc` and vectors, when [`BoundaryContent::scrub`] kept
+    /// its stream, `Arc` and vectors, when `BoundaryContent::scrub` kept
     /// one of its own.
     #[must_use]
     pub fn finish_shared(self) -> Arc<BoundaryContent> {
