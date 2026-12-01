@@ -474,7 +474,7 @@ impl AppRun {
     }
 
     /// The notes list's scroll offset, as its viewport last laid it out: the
-    /// list is the only scrolling view.
+    /// list is the only scrolling view, and it must be showing.
     pub fn list_offset(&mut self) -> f64 {
         let reading = self.tester.inspect_render();
         let mut offsets = Vec::new();
@@ -488,7 +488,7 @@ impl AppRun {
             Some(InspectValue::Float(offset)) => offset,
             Some(InspectValue::Int(offset)) => offset as f64,
             Some(InspectValue::Uint(offset)) => offset as f64,
-            ref other => panic!("a viewport reports its scroll offset: {other:?}"),
+            ref other => panic!("a laid-out viewport reports the offset its layout used: {other:?}"),
         }
     }
 
