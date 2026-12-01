@@ -2,7 +2,7 @@
 
 - **Статус:** утверждена 2026-11-30 (решение координатора по поручению владельца). Сделано:
   ADR-0406, эта спека, правило закрепления в `AGENTS.md`, исправление `reassemble` из LV2,
-  первая часть LV1 и её шов `Semantics`, глагол `recompute` из LV2 со строками `Build`,
+  первая часть LV1, её шов `Semantics` и файлы слепка, глагол `recompute` из LV2 со строками `Build`,
   `Configuration`, `Layout`, `Paint` и `Semantics`. Следующая задача: остаток второй части LV1.
 - **Дизайн:** [design.md](design.md); требования: [requirements.md](requirements.md); решение:
   [ADR-0406](../../../adr/ADR-0406-a-failure-names-its-layer-every-seam-of-a-frame-has-a-record-and-a-retained-result-is-held-to-its-recomputation.md)
@@ -25,7 +25,7 @@
 
 | Задача | Состояние | Зависит от |
 |---|---|---|
-| LV1. Слепок кадра | часть 1 сделана: слепок в памяти и сравнение; из части 2 сделан шов `Semantics`, файлы и остаток заголовка не начаты | `Frame` из TP4 (на `main`) |
+| LV1. Слепок кадра | часть 1 сделана: слепок в памяти и сравнение; из части 2 сделаны шов `Semantics` и файлы слепка; остаток заголовка, путь и писатель тестера не начаты | `Frame` из TP4 (на `main`) |
 | LV2. `recompute` | исправление `reassemble` сделано (кэш layout и layout-poison); глагол сделан со строками `Build`, `Configuration`, `Layout`, `Paint` и `Semantics`; строка `Scene` и слепки не сделаны | LV1 |
 | LV3. Пересчёт в конце теста | не начата | LV2; опыты X2, X3 |
 | LV4. Перекрёстные проверки | не начата | LV1; опыт X4 |
@@ -43,8 +43,8 @@
   швов), `Divergences` в `flui_testing::frame`; `Frame::capture`; записи `Build`
   (`flui_view::testing`), `Configuration` и `Layout` (печать `render_snapshot`, ограничения
   рядом с размером), `Paint` (чтение содержимого границ в `flui_rendering::testing`),
-  `Semantics`, `Scene`; `write`, который очищает каталог, и `try_read`, который читает по
-  списку заголовка, вне `wasm32`; путь `<корень>/<бинарник>/<тест>/<тестер>/<шаг>/`; одна
+  `Semantics`, `Scene`; `write`, который заменяет прежний слепок и отказывает каталогу с чужим,
+  и `try_read`, который читает по списку заголовка, вне `wasm32`; путь `<корень>/<бинарник>/<тест>/<тестер>/<шаг>/`; одна
   функция тестера на закрытии шага пишет слепок через хук соединения с типизированным ответом,
   который печатает диагноз; слепок каждого вернувшегося шага по `FLUI_TEST_CAPTURE_EVERY`.
   Конец тестера не пишет ничего.
@@ -87,7 +87,19 @@
 `Configuration` видит подпись, которую обновление оставило старой. Слепок читает дерево
 конвейера окна, без агента.
 
-**Осталось (часть 2).** Поля заголовка: платформенная конвенция, устоялся ли кадр, шаг журнала; `write` и `try_read`;
+**Сделано (часть 2, файлы).** `FrameCapture::write` и `try_read` вне `wasm32`
+(`src/frame/capture/files.rs`): `header.txt` (размер, масштаб, номер кадра, список швов) и
+`<шов>.txt` на шов. Прежний слепок каталога это его заголовок и файлы, которые заголовок
+перечисляет: `write` убирает их и отказывает каталогу со всем прочим, с файлом имени шва без
+заголовка и с заголовком другой формы (`CaptureWriteError::Foreign`); `try_read` отказывает
+записи вне списка (`CaptureReadError::Unlisted`) и заголовку другой формы
+(`CaptureReadError::Header` со строкой), число в нём читается только в той форме, в какой его
+печатает `write`. Держат `a_capture_survives_its_text`, `a_second_run_leaves_nothing_of_the_first`,
+`a_directory_with_an_unlisted_seam_is_refused`, `entries_named_like_a_capture_are_not_taken_for_one`
+и `a_header_in_another_form_is_refused_at_its_line` (`tests/capture_files.rs`),
+`every_value_of_a_header_survives_its_text` (`frame::capture::files::tests`).
+
+**Осталось (часть 2).** Поля заголовка: платформенная конвенция, устоялся ли кадр, шаг журнала;
 путь; писатель тестера и хук соединения; `FLUI_TEST_CAPTURE` и `FLUI_TEST_CAPTURE_EVERY`;
 вторая половина X1 (набор `flui-cupertino` со слепком каждого шага); строка `Scene` таблицы
 подложенных изменений (нужен приёмник, который подкладывает сцену: приходит с LV5).
