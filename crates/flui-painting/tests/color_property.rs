@@ -143,10 +143,10 @@ fn arb_motion_color() -> impl Strategy<Value = Color> {
     ]
 }
 
-/// The motion alpha draws without reaching proptest's clamp: its floor is a
-/// whole number of `ulp(1.0)` steps, and the seed below drew 609 values of
-/// the old `0.0001..=1.0` before the sampler's assertion panicked.
-pub(crate) fn motion_alpha_never_reaches_the_samplers_clamp() {
+/// The motion alpha's floor is a whole number of `ulp(1.0)` steps, so the
+/// sampler's last interval starts on it and no draw is clamped; a seeded run
+/// of the strategy stays inside its range.
+pub(crate) fn motion_alpha_floor_sits_on_the_samplers_grid() {
     use proptest::strategy::ValueTree as _;
     use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
 

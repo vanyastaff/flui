@@ -381,8 +381,8 @@ fn color_lerp_is_premultiplied_oklab() {
                 color_property::lerp_endpoints_are_exact,
             ),
             (
-                "motion_alpha_never_reaches_the_samplers_clamp",
-                color_property::motion_alpha_never_reaches_the_samplers_clamp,
+                "motion_alpha_floor_sits_on_the_samplers_grid",
+                color_property::motion_alpha_floor_sits_on_the_samplers_grid,
             ),
             (
                 "lerp_matches_the_exact_oklab_evaluation",
