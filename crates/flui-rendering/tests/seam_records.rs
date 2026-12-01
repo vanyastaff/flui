@@ -147,8 +147,8 @@ fn the_layout_record_holds_what_was_laid_out_and_nothing_owed() {
         lines[0].starts_with("RenderViewport<")
             && lines[0].contains(">  protocol=\"Box\"  constraints_min_width=")
             && lines[0].contains("  size=")
-            && lines[0].ends_with("  offset=@0,0"),
-        "a box prints its constraints, size and offset: {}",
+            && lines[0].ends_with("  offset=@0,0  scroll_offset=0"),
+        "a box prints its constraints, size, offset and what its layout computed: {}",
         lines[0]
     );
     assert!(
@@ -177,6 +177,7 @@ fn the_layout_record_holds_what_was_laid_out_and_nothing_owed() {
         "constraints",
         "geometry",
         "offset",
+        "scroll_offset",
     ];
     let snapshot = flui_rendering::testing::inspect::render_snapshot(run.owner());
     let reported = snapshot
