@@ -26,7 +26,9 @@ fn emitted(kinds: &[EventKind]) -> WaitFacts {
 }
 
 /// A window with a "Save" button that says what it does, a "Notify" check box that is on, a
-/// disabled "Later" button, and a "Terms" link laid out below the window's bottom edge.
+/// disabled "Later" button, a "Terms" link laid out below the window's bottom edge, and a
+/// "Gap" link whose two glyph boxes lie either side of the window, so only the gap between them
+/// is shown.
 fn shown() -> Fixture {
     let mut f = Fixture::new();
     f.add(None, 1, (0.0, 0.0, 400.0, 300.0), |c| c.set_label("App"));
@@ -49,6 +51,15 @@ fn shown() -> Fixture {
         c.set_role(SemanticsRole::Link);
         c.set_label("Terms");
     });
+    f.add_wrapped_region(
+        1,
+        6,
+        &[(410.0, 100.0, 40.0, 20.0), (-60.0, 120.0, 30.0, 20.0)],
+        |c| {
+            c.set_role(SemanticsRole::Link);
+            c.set_label("Gap");
+        },
+    );
     f.flush();
     f
 }
@@ -184,6 +195,15 @@ fn a_condition_holds_or_not_against_the_published_tree() {
             },
             IDLE,
             true,
+        ),
+        (
+            "shown only between the boxes a pointer reaches it on is not visible",
+            Condition::Matches {
+                locator: Locator::named("Gap"),
+                expect: Expectation::Visible,
+            },
+            IDLE,
+            false,
         ),
         (
             "laid out past the window's edge is not visible",
