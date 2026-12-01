@@ -80,7 +80,7 @@
 | RC4 | `RenderDecoratedSliver`, `DecoratedSliver` | R4 | `flui-objects`, `flui-widgets` | RC3 | | not started |
 | RC5 | `BlockSemantics`, `SliverVisibility` | R9 | `flui-widgets`, `flui-material` docs | — | | done |
 | RC6 | `RenderOverflowBar`, `OverflowBar` | R9 | `flui-objects`, `flui-widgets` | RC0 | | not started |
-| RC7 | `RenderImage` colour, blend mode and opacity | R10 | `flui-objects`, `flui-widgets` | RC0 | | not started |
+| RC7 | `RenderImage` colour, blend mode and opacity | R10 | `flui-objects`, `flui-widgets` | RC0 | | in review |
 | RC8 | The walk takes its extent source; `RenderSliverVariedExtentList` with authored extents, `SliverVariedExtentList`, the `ListView` constructor | R5 | `flui-objects`, `flui-view`, `flui-widgets` | RC0, RC42, RC43 | | not started |
 | RC9 | `RenderTreeSliver` with the reveal map and roster snapshots, `TreeSliver` and its roster | R6 | `flui-objects`, `flui-view`, `flui-widgets` | RC8, RC43, RC42 | | not started |
 | RC10 | `RenderPinnedHeaderSliver`, `RenderSliverResizingHeader`, `HeaderFrame`, their widgets; group rows | R7 | `flui-objects`, `flui-widgets` | RC43 | | not started |
@@ -1220,3 +1220,60 @@ removes nodes cannot keep a platform adapter from announcing a live region added
 tree (AccessKit's `node_added` on Windows and macOS), so the restore test holds that the page's
 nodes return under the ids and with the text they had, and R9, W6 and the test's name say that
 and no more. Typos and lychee were not run.
+
+### RC7
+
+The first step ran #27827's case. The thread was not read: `gh api` was refused access to
+`flutter/flutter` in the session. Flutter 3.50.1's source has the issue's two regression tests
+(`packages/flutter/test/painting/paint_image_test.dart`, "centerSlice tolerates floating-point
+rounding when scale divides unevenly" and "centerSlice does not throw when the destination rect
+is smaller than the slice borders"), and `paintImage` skips its slice assertion when the borders
+do not fit, so the row's "(open)" in requirements.md is stale against that release. The same
+inputs through a mounted `RenderImage` (a 208x142 image at scale 3, the box forced): the slice
+`(15.5, 15.5)–(16.5, 16.5)` into 100x46 records six regions, the horizontal borders at their
+logical 5.17 and 63.83, the vertical ones (47 logical) shrunk in proportion to 5.06 and 40.94,
+and the middle row, left with no height, not drawn; `(15, 15)–(17, 17)` into 200x100 records
+nine with 5x5 logical corners; the first slice into 20x10 and into 1x1 shrinks the borders on
+both axes. Nothing asserts or panics, and the scale is applied. One residue: a middle column
+shrunk to nothing is recorded with a positive width below a hundredth of a pixel, which draws
+nothing. No defect, so no gaps entry.
+
+Tests: the facade's `image_paint_readbacks` table (`tests/image_paint_readback.rs`), with rows
+`an_image_is_tinted_by_its_colour_and_blend_mode`, `an_image_is_faded_by_its_opacity`,
+`an_image_of_zero_opacity_paints_nothing`,
+`a_tinted_image_keeps_its_transparent_pixels_transparent` and
+`a_fully_transparent_tint_with_src_in_hides_the_image`; each samples the mounted image with the
+property unset, then sets it on the mounted object and samples the next frame.
+`harness_image_intrinsics_are_finite_before_the_image_resolves` is the row of
+`family_image_paint` (`crates/flui-objects/tests/harness/image_paint.rs`).
+`changing_an_images_colour_blend_mode_or_opacity_repaints_it` in `flui-widgets`' `image` target
+mounts an `Image` with all three set over the scenario tester and changes one at a time. The
+readbacks live in the facade because no crate below it has both the pipeline and
+`HeadlessRenderer`; CI's two GPU readback steps, the nightly platforms' and the `gpu-readback`
+group of `.config/nextest.toml` take the module by name, and `docs/testing.md` states the
+filter.
+
+`FLUI_REQUIRE_GPU=1 cargo test --locked -p flui --no-default-features --test facade_it --
+--ignored --test-threads 1` on lavapipe (`WGPU_BACKEND=vulkan`): both readback tables passed;
+`image_paint_readbacks` passed with `WGPU_BACKEND=gl` too. `cargo test --locked -p
+flui-objects`: 10 unit, 42 harness, 19 and 2 doc tests passed. `cargo test --locked
+--no-fail-fast -p flui-widgets --tests`: 35 unit, 203 `widgets_it`, 22 perf, the image,
+nested-scroll and routable targets passed; the `image`, `image_async` and `image_network`
+targets with `--features images,asset-images`: 3, 3 and 4 passed. `cargo clippy --locked
+--all-targets -- -D warnings` for `flui-objects` and `flui-widgets`, `cargo clippy --locked -p
+flui --no-default-features --tests -- -D warnings` and `cargo fmt --all --check`: clean. Heli
+and nextest were not installed, so plain cargo ran.
+
+cargo-gamma was not available, so each changed line was mutated by hand, one at a time. Caught
+by the readbacks: the filter or the paint left out of the draw, the opacity's condition
+inverted, the blend mode ignored in the filter, the default mode made source-over, the opacity
+not clamped (the NaN row), and `set_color` or `set_opacity` returning no impact. Caught by the
+widget test: `set_color_blend_mode` returning no impact (every readback edit that sets a mode
+sets a colour beside it), the widget's default mode source-over, each builder ignored, the
+blend mode dropped between `Image` and its leaf, and each setter left out of the update. One
+survives as equivalent: the widget's `create_render_object` without its paint properties,
+because every build of a render element pushes its configuration after the mount
+(`crates/flui-view/src/element/behavior.rs`, `push_config` in the build half). The intrinsics
+row caught the overflow cap taken out of `compute_size`. Typos and lychee were not run, and the
+change to the GL step, which only main runs, still needs `gh workflow run CI --ref` on the
+branch.
