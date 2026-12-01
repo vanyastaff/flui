@@ -3,8 +3,8 @@
 # counts, not timings.
 
 [app_scroll_notes]
-allocated_bytes = 860393
-allocations = 3111
+allocated_bytes = 858601
+allocations = 3069
 elements = 718
 instructions = 5775428
 reallocations = 106
