@@ -1,7 +1,7 @@
 //! A `RUSTC_WRAPPER` for the reload timing job: it runs every rustc call as asked and, for the
 //! image build of `flui run` (the call that carries `--cfg flui_dev_image`), records rustc's own
-//! time passes and how long the build takes again without incremental compilation, with
-//! `rust-lld` in place of the platform linker, without debug information and without a PDB.
+//! time passes and how long the build takes again without incremental compilation, with less
+//! debug information and with more codegen units.
 //! The variants write to a directory of their own, so the build the run loads is the first one.
 //! Everything it records goes to the file `FLUI_IMAGE_PROBE_LOG` names, one line per call first.
 
@@ -104,16 +104,11 @@ fn main() -> ExitCode {
     let mut at = OsString::from("@");
     at.push(&argfile);
     let plain = [at];
-    let variants: [(&str, &[&str]); 6] = [
+    let variants: [(&str, &[&str]); 4] = [
         ("not incremental", &[]),
-        ("not incremental, rust-lld", &["-Clinker=rust-lld"]),
+        ("not incremental, line tables only", &["-Cdebuginfo=line-tables-only"]),
         ("not incremental, no debug information", &["-Cdebuginfo=0"]),
-        ("not incremental, no PDB", &["-Cstrip=debuginfo"]),
-        (
-            "not incremental, rust-lld, no debug information, no PDB",
-            &["-Clinker=rust-lld", "-Cdebuginfo=0", "-Cstrip=debuginfo"],
-        ),
-        ("not incremental, time passes", &["-Ztime-passes"]),
+        ("not incremental, line tables only, codegen units 64", &["-Cdebuginfo=line-tables-only", "-Ccodegen-units=64"]),
     ];
     for (name, extra) in variants {
         for round in 0..2 {
@@ -126,7 +121,7 @@ fn main() -> ExitCode {
                 .expect("run rustc");
             let elapsed = started.elapsed().as_millis();
             let mut line = format!("variant {elapsed} ms ({name}, round {round}): {}", run.status);
-            if !run.status.success() || name.contains("time passes") {
+            if !run.status.success() {
                 line.push('\n');
                 line.push_str(&String::from_utf8_lossy(&run.stderr));
             }

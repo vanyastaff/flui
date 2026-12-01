@@ -938,9 +938,10 @@ fn an_image_reload_is_timed_against_the_static_build() {
     let project = counter_project(workdir.path(), "flui_reload_timing");
     let mut label = "You have pushed the button this many times:".to_owned();
     // The builds an application's author gets: the CI job's own build settings (no incremental
-    // compilation, line tables only) leave the run.
+    // compilation, line tables only) leave the run, and the development profile's incremental
+    // compilation is named, since a removed `CARGO_INCREMENTAL` left it off on the runner.
     let authored = [
-        ("CARGO_INCREMENTAL", None),
+        ("CARGO_INCREMENTAL", Some(OsStr::new("1"))),
         ("CARGO_PROFILE_DEV_DEBUG", None),
         ("CARGO_PROFILE_TEST_DEBUG", None),
     ];
