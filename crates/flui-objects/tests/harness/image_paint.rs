@@ -102,11 +102,9 @@ pub(super) fn harness_image_paint_properties_mark_paint_only_on_a_change() {
     );
     let paint = RenderUpdateImpact::PAINT;
     let none = RenderUpdateImpact::NONE;
-    let steps: [(
-        &str,
-        fn(&mut RenderImage) -> RenderUpdateImpact,
-        RenderUpdateImpact,
-    ); 14] = [
+    /// One setter call on the image, returning the impact it marks.
+    type Set = fn(&mut RenderImage) -> RenderUpdateImpact;
+    let steps: [(&str, Set, RenderUpdateImpact); 14] = [
         ("no colour, as held", |image| image.set_color(None), none),
         (
             "a colour",

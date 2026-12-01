@@ -843,7 +843,10 @@ pixels transparent, and its opacity as the alpha of the region's paint. The
 engine filters each source texel before it multiplies by the paint's colour,
 so the tint applies first and the fade after it, as Flutter 3.50.1's Impeller
 draws an image whose paint has a colour filter (`Canvas::DrawImageRect` defers
-the texture's opacity to the filter). Both are paint-only. The facade's
+the texture's opacity to the filter). Both are paint-only: a change marks
+paint alone and the value already held marks nothing, the opacity compared
+after it is clamped
+(`harness_image_paint_properties_mark_paint_only_on_a_change`). The facade's
 `image_paint_readbacks` rows (`tests/image_paint_readback.rs`) hold the
 pixels, and `harness_image_intrinsics_are_finite_before_the_image_resolves`
 holds an image with no pixels yet to finite intrinsics under unbounded
