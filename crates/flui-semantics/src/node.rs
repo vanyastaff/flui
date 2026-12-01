@@ -10,15 +10,22 @@ use flui_foundation::{RenderId, SemanticsId};
 // Use our optimized types from flui-semantics
 use crate::{configuration::SemanticsConfiguration, identity::AccessibilityNodeId};
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 enum NodeOrigin {
     Render(RenderId),
-    /// An authored region, and the render object that authored it: a pointer
-    /// that reaches the host reaches the region under it.
-    Region {
-        id: crate::SemanticsRegionId,
-        host: RenderId,
-    },
+    /// Boxed, so a node keeps the size of a render boundary's: regions are few
+    /// and every node pays for the largest origin.
+    Region(Box<RegionOrigin>),
+}
+
+/// An authored region, the render object that authored it (a pointer that
+/// reaches the host reaches the region under it), and where a pointer reaches
+/// the region when that is less than the node's rect.
+#[derive(Debug, Clone)]
+struct RegionOrigin {
+    id: crate::SemanticsRegionId,
+    host: RenderId,
+    hit_rects: Option<Box<[Rect<f64>]>>,
 }
 
 // ============================================================================
@@ -77,9 +84,6 @@ pub struct SemanticsNode {
     rect: Rect<f64>,
     /// Unclipped geometry used only by ancestor reveal delivery.
     reveal_rect: Option<Rect<f64>>,
-    /// Where a pointer reaches the node, in the coordinates of `rect`, when
-    /// that is less than `rect`: the glyph boxes of a region that wraps.
-    hit_rects: Option<Box<[Rect<f64>]>>,
     /// No child is painted outside `rect`, so a child wholly outside it is
     /// off screen (a scrollable's content past its viewport).
     clips_children: bool,
@@ -108,7 +112,6 @@ impl SemanticsNode {
             config: SemanticsConfiguration::new(),
             rect: Rect::ZERO,
             reveal_rect: None,
-            hit_rects: None,
             clips_children: false,
             transform: None,
             dirty: true,
@@ -123,11 +126,24 @@ impl SemanticsNode {
     }
 
     /// Associates independently addressable content with an allocated identity
-    /// and the render object `host` that authored it.
-    /// This replaces any render-boundary identity on the node.
+    /// and the render object `host` that authored it. `hit_rects`, in the
+    /// coordinates of the node's rect, are where a pointer reaches it when
+    /// that is less than its rect: the glyph boxes of a link that wraps, or
+    /// none when a clip leaves none of them; `None` when it is reached anywhere
+    /// in its rect. The agent's actionability check reads them; they are not
+    /// published. This replaces any render-boundary identity on the node.
     #[must_use]
-    pub fn with_region(mut self, id: crate::SemanticsRegionId, host: RenderId) -> Self {
-        self.origin = Some(NodeOrigin::Region { id, host });
+    pub fn with_region(
+        mut self,
+        id: crate::SemanticsRegionId,
+        host: RenderId,
+        hit_rects: Option<Vec<Rect<f64>>>,
+    ) -> Self {
+        self.origin = Some(NodeOrigin::Region(Box::new(RegionOrigin {
+            id,
+            host,
+            hit_rects: hit_rects.map(Vec::into_boxed_slice),
+        })));
         self
     }
 
@@ -178,8 +194,8 @@ impl SemanticsNode {
     /// Returns the render object that forms this semantics boundary.
     #[inline]
     pub fn source_render_id(&self) -> Option<RenderId> {
-        match self.origin {
-            Some(NodeOrigin::Render(id)) => Some(id),
+        match &self.origin {
+            Some(NodeOrigin::Render(id)) => Some(*id),
             _ => None,
         }
     }
@@ -188,8 +204,17 @@ impl SemanticsNode {
     /// published identity; `None` for a render boundary or an unbound node.
     #[inline]
     pub(crate) fn hosted_region(&self) -> Option<(RenderId, AccessibilityNodeId)> {
-        match self.origin {
-            Some(NodeOrigin::Region { id, host }) => Some((host, id.accessibility_id())),
+        match &self.origin {
+            Some(NodeOrigin::Region(region)) => Some((region.host, region.id.accessibility_id())),
+            _ => None,
+        }
+    }
+
+    /// Where a pointer reaches this region node, in the coordinates of its
+    /// rect, when that is less than its rect; `None` for any other node.
+    pub(crate) fn hit_rects(&self) -> Option<&[Rect<f64>]> {
+        match &self.origin {
+            Some(NodeOrigin::Region(region)) => region.hit_rects.as_deref(),
             _ => None,
         }
     }
@@ -198,9 +223,9 @@ impl SemanticsNode {
     /// region, or `None` for an unbound manually-created node.
     #[inline]
     pub fn accessibility_id(&self) -> Option<AccessibilityNodeId> {
-        self.origin.map(|origin| match origin {
-            NodeOrigin::Render(id) => AccessibilityNodeId::from(id),
-            NodeOrigin::Region { id, .. } => id.accessibility_id(),
+        self.origin.as_ref().map(|origin| match origin {
+            NodeOrigin::Render(id) => AccessibilityNodeId::from(*id),
+            NodeOrigin::Region(region) => region.id.accessibility_id(),
         })
     }
 
@@ -264,20 +289,6 @@ impl SemanticsNode {
 
     pub(crate) fn reveal_rect(&self) -> Rect<f64> {
         self.reveal_rect.unwrap_or(self.rect)
-    }
-
-    /// Sets where a pointer reaches the node, in the coordinates of its rect,
-    /// when that is less than its rect: the glyph boxes of a link that wraps,
-    /// or none when a clip leaves none of them. A node never given any is
-    /// reached anywhere in its rect. The agent's actionability check reads
-    /// them; they are not published.
-    pub fn set_hit_rects(&mut self, rects: Vec<Rect<f64>>) {
-        self.hit_rects = Some(rects.into_boxed_slice());
-    }
-
-    /// Where a pointer reaches the node, when that is less than its rect.
-    pub(crate) fn hit_rects(&self) -> Option<&[Rect<f64>]> {
-        self.hit_rects.as_deref()
     }
 
     /// Declare that no child is painted outside this node's rect, so a child

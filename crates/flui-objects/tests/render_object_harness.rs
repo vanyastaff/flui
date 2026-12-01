@@ -7182,7 +7182,7 @@ fn harness_custom_paint_regions_project_clip_and_rebind_owner() {
     }));
     let node = owner.insert(
         SemanticsNode::new()
-            .with_region(foreign_id, run.root())
+            .with_region(foreign_id, run.root(), None)
             .with_config(labelled("foreign")),
     );
     owner.set_root(Some(node));

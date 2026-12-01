@@ -155,10 +155,10 @@
   the checkbox that selects data row `row` (1-based) of a table, "Select row 2" in
   `DefaultWidgetsLocalizations`. Flutter 3.50.1 has no such string. An implementor of the trait
   adds it.
-- `SemanticsRegion::hit_rects` and `SemanticsNode::set_hit_rects` (`flui-semantics`): where a pointer
-  reaches a region when that is less than its rect, such as the glyph boxes of a link that wraps,
-  one per line. A paragraph's link and text regions fill them; the agent's actionability check
-  reads them, and nothing is published.
+- `SemanticsRegion::hit_rects` (`flui-semantics`), and the `hit_rects` a region node is built
+  with: where a pointer reaches a region when that is less than its rect, such as the glyph boxes
+  of a link that wraps, one per line. A paragraph's link and text regions fill them; the agent's
+  actionability check reads them, and nothing is published.
 
 ### Changed
 
@@ -214,9 +214,9 @@
 - `TestWindow::new(width, height)` is `TestWindow::new(spec)`, a window built to a `WindowSpec`:
   `TestWindow::new(WindowSpec::new(480, 320))`. The deprecated `flui_testing::tester::Tester`
   builds its window from the spec too.
-- `SemanticsNode::with_region_id(id)` (`flui-semantics`) is `with_region(id, host)`: a region
-  node names the render object that authored it (`BREAKING` for code that builds a semantics tree
-  by hand).
+- `SemanticsNode::with_region_id(id)` (`flui-semantics`) is `with_region(id, host, hit_rects)`:
+  a region node names the render object that authored it and where a pointer reaches it
+  (`BREAKING` for code that builds a semantics tree by hand).
 
 ### Deprecated
 

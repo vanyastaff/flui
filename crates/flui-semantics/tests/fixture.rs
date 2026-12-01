@@ -151,11 +151,8 @@ impl Fixture {
         else {
             panic!("one region was asked for");
         };
-        let mut node = SemanticsNode::new().with_region(region, render_id(host, 5));
+        let mut node = SemanticsNode::new().with_region(region, render_id(host, 5), hit_rects);
         node.set_rect(rect);
-        if let Some(hit_rects) = hit_rects {
-            node.set_hit_rects(hit_rects);
-        }
         configure(node.config_mut());
         let id = self.owner.insert(node);
         self.owner.add_child(self.id_of(parent), id);

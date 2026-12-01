@@ -1434,14 +1434,12 @@ fn semantics_node_parts<'f>(
                 .get(&source)
                 .expect("BUG: region identities are reserved before tree mutation"),
             source.host,
+            built.hit_rects.as_deref().map(<[Rect<f64>]>::to_vec),
         ),
     }
     .with_config(built.config);
     node.set_rect(built.rect);
     node.set_reveal_rect(built.reveal_rect);
-    if let Some(hit_rects) = &built.hit_rects {
-        node.set_hit_rects(hit_rects.to_vec());
-    }
     node.set_clips_children(built.clips_children);
     (node, built.children)
 }
