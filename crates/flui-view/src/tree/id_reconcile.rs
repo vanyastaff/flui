@@ -601,9 +601,6 @@ fn update_child(
         )
     };
 
-    // The bounded primitive's `try_update` re-clones the node's stored key
-    // from the new view, keeping the keyed-match field in lock-step — mirrors
-    // the box reconciler's per-update key re-clone.
     let now = tree.update_or_substitute(
         id,
         new,
