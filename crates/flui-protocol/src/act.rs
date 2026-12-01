@@ -287,7 +287,9 @@ vocabulary! {
     pub enum ActionabilityCheck {
         /// The element is in the published tree.
         Attached => "attached",
-        /// Non-empty, inside the window's visible region and every clipping ancestor.
+        /// Non-empty, inside the window's visible region and every clipping ancestor,
+        /// where a pointer reaches it: for an element reached only on parts of its
+        /// bounds (a link that wraps), one of those parts is.
         Visible => "visible",
         /// The same bounds as on the previous frame.
         Stable => "stable",
@@ -339,7 +341,9 @@ pub struct Actionability {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub rect: Option<LogicalRect>,
-    /// Non-empty and inside the window's visible region and every clipping ancestor.
+    /// Non-empty and inside the window's visible region and every clipping ancestor,
+    /// where a pointer reaches it: for an element reached only on parts of its
+    /// bounds (a link that wraps), one of those parts is.
     pub visible: bool,
     /// The same bounds as on the previous frame.
     pub stable: bool,

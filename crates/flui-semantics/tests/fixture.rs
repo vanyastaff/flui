@@ -136,6 +136,19 @@ impl Fixture {
         self.insert_region(parent, host, rect, Some(pieces), configure)
     }
 
+    /// As [`Self::add_region`], for a region no pointer reaches: a run with no
+    /// glyphs, such as a label with no text.
+    pub fn add_unreached_region(
+        &mut self,
+        parent: u32,
+        host: u32,
+        (left, top, width, height): (f64, f64, f64, f64),
+        configure: impl FnOnce(&mut SemanticsConfiguration),
+    ) -> ElementRef {
+        let rect = Rect::from_ltwh(left, top, width, height);
+        self.insert_region(parent, host, rect, Some(Vec::new()), configure)
+    }
+
     fn insert_region(
         &mut self,
         parent: u32,

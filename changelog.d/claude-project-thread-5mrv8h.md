@@ -156,9 +156,12 @@
   `DefaultWidgetsLocalizations`. Flutter 3.50.1 has no such string. An implementor of the trait
   adds it.
 - `SemanticsRegion::hit_rects` (`flui-semantics`), and the `hit_rects` a region node is built
-  with: where a pointer reaches a region when that is less than its rect, such as the glyph boxes
-  of a link that wraps, one per line. A paragraph's link and text regions fill them; the agent's
-  actionability check reads them, and nothing is published.
+  with: where a pointer reaches a region when that is less than its rect. That is the glyph boxes
+  of a link that wraps, one per line, or none for a run with no glyphs, which no pointer reaches.
+  A paragraph's link and text regions fill them. The agent's actionability check reads them,
+  and nothing is published. (`BREAKING` for code that builds a `SemanticsRegion` with a struct
+  literal: name the field, `None` for a region reached anywhere in its rect, or start from
+  `SemanticsRegion::new`.)
 
 ### Changed
 
@@ -217,6 +220,9 @@
 - `SemanticsNode::with_region_id(id)` (`flui-semantics`) is `with_region(id, host, hit_rects)`:
   a region node names the render object that authored it and where a pointer reaches it
   (`BREAKING` for code that builds a semantics tree by hand).
+- `SemanticsNode::set_rect` (`flui-semantics`) also sets the node's reveal rect, which
+  `set_reveal_rect` called after it replaces. Before, a reveal rect set first survived a later
+  `set_rect`. A hand-built node that sets both sets its rect first.
 
 ### Deprecated
 
@@ -268,8 +274,10 @@
   is the ambient `select_all_button_label` ("Select all"), each data row's is
   `select_row_label` with its place below the heading ("Select row 1").
 - An agent's tap, click or long press on a link of a paragraph reaches it, through the input
-  injection and the semantic path alike, a link after wrapped text and a link that wraps itself
-  included. The actionability check maps the render object a hit-test reaches to the region it
+  injection and the semantic path alike. That includes a link after wrapped text, a link that wraps
+  itself, and a link beside a textless span's label, which no pointer reaches. A link a window shows
+  only between its lines is not visible, since no pointer reaches it there.
+  The actionability check maps the render object a hit-test reaches to the region it
   authored under the point, on the region's glyph boxes, in front of its own node, and a pointer
   aimed at a link that wraps lands on its first glyph box. Before, a paragraph's link regions were
   never the node a pointer reached, so `Tester::tap` on a link and every gesture of

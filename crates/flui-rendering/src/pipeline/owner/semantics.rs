@@ -1067,9 +1067,8 @@ fn append_region_fragments<'f>(
         }
         // What the clips leave of each hit rect: a region none of whose hit
         // rects is left is reached nowhere, not everywhere.
-        if !region.hit_rects.is_empty() {
-            let kept = region
-                .hit_rects
+        if let Some(hit_rects) = &region.hit_rects {
+            let kept = hit_rects
                 .iter()
                 .filter_map(|&hit_rect| {
                     transformed_rect(to_root, hit_rect)?

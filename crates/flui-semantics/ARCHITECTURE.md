@@ -924,9 +924,10 @@ names the first ten as outline lines. Actionability is two calls with the caller
 `actionability_point` says where a pointer would land, `actionability_wire` takes the render
 objects the hit-test found there, most specific first. A path maps to the first render object
 that shows a node in the filtered tree: a region it authored that the point reaches (a link of a
-paragraph, on its glyph boxes alone when it wraps: `SemanticsRegion::hit_rects`), else its own
-node, whose id is the render object's id. The regions of the path's render objects are read from
-the tree the published read is translated from, by the host each region node names.
+paragraph, on its glyph boxes alone when it wraps, and nowhere for a run with no glyphs:
+`SemanticsRegion::hit_rects`), else its own node, whose id is the render object's id. The regions of
+the path's render objects are read from the tree the published read is translated from, by the
+host each region node names.
 `SemanticsOwner::revision` grows with each publication that delivered something, and matches and
 facts carry it.
 
@@ -936,7 +937,9 @@ a render object's own node by its id means there is no index to go stale, and th
 found from their hosts in the same tree, so they cannot drift from it either; a handle's generation
 makes an old handle detached after its slot is reused. `visible` leans on the clip the semantics
 assembly already applies and adds only the window region: a second clip computation here would be
-a second place to be wrong.
+a second place to be wrong. A region reached only on its hit rects is visible where one of them
+is shown, and the pointer is aimed at the first shown: `visible` never holds where no pointer
+reaches.
 
 **Test.** `locate.rs` and `actionability.rs` in `tests/`.
 

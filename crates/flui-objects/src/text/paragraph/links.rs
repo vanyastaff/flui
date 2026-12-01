@@ -432,9 +432,10 @@ impl SpanRuns {
             spans.push(range);
             let mut region = SemanticsRegion::new(key, rect, config);
             // The paragraph's hit-test answers by glyph (`run_at`): a run over
-            // several boxes is reached on them, not in the gaps of its rect.
-            if boxes.len() > 1 {
-                region.hit_rects = boxes;
+            // several boxes is reached on them, not in the gaps of its rect, and a
+            // run with none (a label with no text) is reached nowhere.
+            if boxes.len() != 1 {
+                region.hit_rects = Some(boxes);
             }
             regions.push(region);
         }

@@ -338,7 +338,8 @@ The hit-test is the caller's: `actionability_point` says where the pointer lands
 `PipelineOwner`'s pointer hit-test there and hands the path to `actionability_wire`, so no render
 code runs under a semantics borrow. The node reached is found from the first render object of the
 path that shows one: a region it authored that the point reaches (a paragraph's link, on its glyph
-boxes alone when it wraps), else its own node, whose id is the render object's id, so there is no
+boxes alone when it wraps, nowhere for a run with no glyphs), else its own node, whose id is the
+render object's id, so there is no
 separate index to keep in step; a region node names the render object that authored it.
 A render object with no node of its own and no region at the point passes the pointer up the
 path. The agent polls `stable` across two frames, passing the

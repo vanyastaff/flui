@@ -1598,3 +1598,35 @@ pub(crate) fn an_agent_taps_each_link_of_a_wrapped_paragraph() {
     );
     t.finish();
 }
+
+/// An agent's tap reaches a link beside a textless span's label: the label's
+/// region spans the paragraph and has no glyphs, so no pointer reaches it and
+/// it covers nothing.
+///
+/// Red-check: give a region with no glyph boxes its rect as where a pointer
+/// reaches it (the label, first in the tree, is reached at the link's point
+/// and the tap is refused as covered by "Read ").
+pub(crate) fn an_agent_taps_a_link_beside_a_textless_label() {
+    use flui_painting::typography::TextSpan;
+    use flui_protocol::input::{GestureOptions, InputPath, InputPolicy};
+    use flui_protocol::locator::Locator;
+    use flui_protocol::wire::Role;
+    use flui_testing::scenario::{Find, Tester};
+
+    let opened = Rc::new(RefCell::new(Vec::<String>::new()));
+    let record = Rc::clone(&opened);
+    let mut t = Tester::mount(
+        Text::rich(
+            TextSpan::with_children(vec![TextSpan::new("terms").with_link("app://terms")])
+                .with_semantics_label("Read "),
+        )
+        .on_link(move |_ctx, link| record.borrow_mut().push(link.to_string())),
+    );
+    let terms = Find::from_locator(Locator::role(Role::Link).name("terms"));
+    let mut assistive_technology = GestureOptions::default();
+    assistive_technology.via = Some(InputPolicy::require(InputPath::Semantic));
+    t.tap(&terms);
+    t.with(assistive_technology).tap(&terms);
+    assert_eq!(*opened.borrow(), ["app://terms", "app://terms"]);
+    t.finish();
+}

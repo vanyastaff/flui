@@ -16,8 +16,10 @@
 //! one: a region it authored that the point reaches (a link of a paragraph),
 //! else its own node, which is addressed by the render object's id, so no
 //! index from render object to node can go stale. A region is reached where
-//! its hit rects lie (the glyph boxes of a link that wraps, one per line), or
-//! anywhere in its bounds when it has none; it is tried before its host's own
+//! its hit rects lie (the glyph boxes of a link that wraps, one per line, and
+//! none for a run with no glyphs), or anywhere in its bounds when it has no
+//! such list; the element is visible, and is aimed at, only where the window
+//! shows one of them. A region is tried before its host's own
 //! node because it lies in front of the host's content. Only the regions of
 //! that one render object are tried, from the tree the published read is
 //! translated from. A render object with no node of its own and no region at
@@ -94,10 +96,16 @@ impl SemanticsOwner {
     /// [`Self::actionability_wire`], with no hit-test. `false` before the first
     /// assembly and on a tree that breaks AccessKit's contract.
     pub(super) fn is_shown(&self, element: ElementRef, placement: Placement) -> bool {
-        // Where a pointer would land does not change whether the element is
-        // shown, so its hit rects are not read.
         self.with_published(|state, _| {
-            Facts::read(state, self.device_pixel_ratio(), element, placement, None).visible
+            let hit_rects = hit_rects_of(self, element);
+            Facts::read(
+                state,
+                self.device_pixel_ratio(),
+                element,
+                placement,
+                hit_rects,
+            )
+            .visible
         })
         .unwrap_or(false)
     }
@@ -182,21 +190,22 @@ impl<'s> Facts<'s> {
         let rect = logical_bounds(&node, published_ratio);
         let shown = shown_bounds(state, &node, published_ratio);
         let included = common_filter(&node) == FilterResult::Include;
-        let visible = included && shown.is_some();
-        // A pointer aimed at the element lands where it reaches it: the centre
-        // of the first of its hit rects the window shows, else of what it shows.
-        let default_point = shown
-            .and_then(|shown| match hit_rects {
-                Some(rects) => rects
-                    .iter()
-                    .filter_map(|rect| rect.intersect(&shown))
-                    .find(|part| !part.is_empty()),
-                None => Some(shown),
-            })
-            .map(|aimed| {
-                let centre = aimed.center();
-                LogicalPoint::new(centre.x, centre.y)
-            });
+        // Where a pointer can reach the element: the first of its hit rects
+        // the window shows, else what it shows. An element shown only between
+        // its hit rects, or with none, is not visible: no pointer reaches it.
+        let reachable = shown.and_then(|shown| match hit_rects {
+            Some(rects) => rects
+                .iter()
+                .filter_map(|rect| rect.intersect(&shown))
+                .find(|part| !part.is_empty()),
+            None => Some(shown),
+        });
+        let visible = included && reachable.is_some();
+        // A pointer aimed at the element lands at the centre of that part.
+        let default_point = reachable.map(|aimed| {
+            let centre = aimed.center();
+            LogicalPoint::new(centre.x, centre.y)
+        });
         Self {
             enabled: !disabled_through_ancestors(&node),
             node: Some(node),

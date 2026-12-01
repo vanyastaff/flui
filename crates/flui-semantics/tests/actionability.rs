@@ -518,6 +518,62 @@ fn a_pointer_aimed_at_a_wrapped_link_lands_on_its_glyphs() {
     assert!(facts.receives, "{facts:?}");
 }
 
+/// A region is reached, and visible, only on the hit rects the window shows:
+/// a run with no glyphs is reached nowhere, so the paragraph-wide rect of a
+/// textless label does not cover the link beside it; a link whose first box
+/// is off the window is aimed at its second; one with no box shown is not
+/// visible, though its bounds cross the window.
+#[test]
+fn a_region_is_reached_only_on_the_hit_rects_the_window_shows() {
+    let mut f = Fixture::new();
+    f.add(None, 1, (0.0, 0.0, 400.0, 300.0), |c| c.set_label("Mail"));
+    let link = |label: &'static str| {
+        move |c: &mut flui_semantics::SemanticsConfiguration| {
+            c.set_role(SemanticsRole::Link);
+            c.set_label(label);
+        }
+    };
+    // First in the tree, so a slot-order tie-break would pick it.
+    let textless = f.add_unreached_region(1, 30, (0.0, 0.0, 400.0, 300.0), |c| {
+        c.set_label("Read ");
+    });
+    let terms = f.add_region(1, 30, (10.0, 10.0, 40.0, 20.0), link("terms"));
+    let cut = f.add_wrapped_region(
+        1,
+        30,
+        &[(410.0, 250.0, 40.0, 20.0), (10.0, 270.0, 30.0, 20.0)],
+        link("cut"),
+    );
+    let gone = f.add_wrapped_region(
+        1,
+        30,
+        &[(410.0, 200.0, 40.0, 20.0), (-60.0, 220.0, 30.0, 20.0)],
+        link("gone"),
+    );
+    f.flush();
+    let path = ids(&[30, 1]);
+    let read = |target, point| {
+        f.owner
+            .actionability_wire(target, point, None, &path, placement())
+            .expect("the tree reads")
+            .facts
+    };
+
+    let found = read(terms, Some(at(30.0, 20.0)));
+    assert!(
+        found.receives,
+        "the textless label does not cover the link: {found:?}"
+    );
+    let found = read(cut, None);
+    assert_eq!(found.point, Some(at(25.0, 280.0)), "{found:?}");
+    assert!(found.visible && found.receives, "{found:?}");
+    for (row, target) in [("textless", textless), ("no box shown", gone)] {
+        let found = read(target, None);
+        assert!(found.attached, "{row}: {found:?}");
+        assert!(!found.visible && found.point.is_none(), "{row}: {found:?}");
+    }
+}
+
 /// Regions are compared in logical pixels at any device ratio.
 #[test]
 fn regions_are_reached_in_logical_pixels_at_any_device_ratio() {

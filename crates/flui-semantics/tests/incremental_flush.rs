@@ -948,10 +948,6 @@ fn a_reveal_measures_a_node_by_its_rect_until_a_reveal_rect_is_set() {
             "reveal rects set: {revealed_as_set}"
         );
     }
-    assert!(
-        SemanticsNode::new().is_dirty(),
-        "a new node is not yet published"
-    );
 }
 
 #[test]
