@@ -668,7 +668,7 @@ fn parent_data_describes_what_a_view_set_under_parent_names() {
     use flui_foundation::inspect::{Fields, Inspect};
     use flui_foundation::testing::seam::{Kept, Names};
     use flui_rendering::parent_data::{
-        BoxParentData, FlexParentData, MultiChildLayoutParentData, ParentData,
+        BoxParentData, FlexParentData, HorizontalInsets, MultiChildLayoutParentData, ParentData,
         SliverPhysicalParentData, StackParentData, TableCellParentData, TableCellVerticalAlignment,
     };
 
@@ -684,6 +684,19 @@ fn parent_data_describes_what_a_view_set_under_parent_names() {
     let set: Vec<Box<dyn ParentData>> = vec![
         Box::new(FlexParentData::flexible(2)),
         Box::new(StackParentData::new().with_top(4.0).with_right(6.0)),
+        Box::new(
+            StackParentData::new()
+                .with_bottom(1.0)
+                .with_left(2.0)
+                .with_width(3.0)
+                .with_height(5.0),
+        ),
+        Box::new(
+            StackParentData::new().with_horizontal(HorizontalInsets::Directional {
+                start: Some(7.0),
+                end: Some(8.0),
+            }),
+        ),
         Box::new(MultiChildLayoutParentData::zero().with_id("title".to_owned())),
         Box::new(SliverMultiBoxAdaptorParentData::new(3)),
         Box::new(TableCellParentData::new(
@@ -714,6 +727,8 @@ fn parent_data_describes_what_a_view_set_under_parent_names() {
         concat!(
             "ParentData  parent.flex=2  parent.fit=Tight\n",
             "ParentData  parent.top=4  parent.right=6\n",
+            "ParentData  parent.bottom=1  parent.left=2  parent.width=3  parent.height=5\n",
+            "ParentData  parent.start=7  parent.end=8\n",
             "ParentData  parent.id=\"title\"\n",
             "ParentData  parent.index=3  parent.semantic_index=3\n",
             "ParentData  parent.vertical_alignment=Middle\n",
