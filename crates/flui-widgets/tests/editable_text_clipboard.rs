@@ -4,6 +4,14 @@
 //! `Shortcuts` (installed by the harness's `app_root`) resolves the intent
 //! against the chain the field recorded on its node. The clipboard read back
 //! is the one the harness installs, the headless platform's type.
+//!
+//! Every test here stays on the widget harness, for what the scenario tester does
+//! not give: the platform clipboard and primary selection (`Harness::clipboard`,
+//! `Harness::primary_selection`: a read, a held write and a claim, which `TestPlatform`,
+//! `crates/flui-testing/src/scenario/platform.rs:64`, has none of), whether a key
+//! was consumed (`Tester::press_keys` answers nothing, `crates/flui-testing/src/scenario/tester.rs:612`),
+//! platform IME events (`Harness::dispatch_ime`; a `Tester` verb would go in
+//! `crates/flui-testing/src/scenario/in_process.rs`, beside `replace_root`).
 
 use flui_view::LifecycleContext;
 use std::rc::Rc;
