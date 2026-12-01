@@ -247,6 +247,44 @@ pub(crate) fn a_position_seeded_past_content_that_fits_is_clamped_by_its_first_l
     );
 }
 
+/// A position's first extents bound it even when they equal its initial
+/// `0.0` pair: called directly, as a `ScrollController` does, and through a
+/// layout proposal. A proposal taken before them is stale, since accepting it
+/// would take them back.
+pub(crate) fn a_position_applies_its_first_extents_although_they_equal_its_initial_ones() {
+    use flui_rendering::error::RenderError;
+    use flui_rendering::view::ViewportLayout as _;
+
+    let mut position = ScrollPosition::fixed(500.0);
+    let first = position.apply_content_dimensions(0.0, 0.0);
+    let after_first = position.pixels();
+    let second = position.apply_content_dimensions(0.0, 0.0);
+    assert_eq!(
+        (first, after_first, second),
+        (false, 0.0, true),
+        "the first extents clamp 500 to 0, so the layout is not accepted; the same extents again change nothing",
+    );
+
+    let mut position = ScrollPosition::fixed(500.0);
+    let mut proposal = position.begin_layout();
+    let accepted = proposal.apply_content_dimensions(0.0, 0.0);
+    position
+        .accept_layout(proposal)
+        .expect("nothing changed the position while the proposal was measured");
+    assert_eq!((accepted, position.pixels()), (false, 0.0));
+
+    let mut position = ScrollPosition::fixed(0.0);
+    let proposal = position.begin_layout();
+    assert!(position.apply_content_dimensions(0.0, 0.0));
+    assert!(
+        matches!(
+            position.accept_layout(proposal),
+            Err(RenderError::ViewportOffsetChanged)
+        ),
+        "the proposal predates the first extents",
+    );
+}
+
 /// A sliver reports its painted area in its own paint coordinates; the
 /// viewport's scroll places it in the window.
 pub(crate) fn a_sliver_reports_its_painted_area_as_an_input_region() {

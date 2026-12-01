@@ -48,9 +48,9 @@ struct State {
     max_scroll_extent: f64,
     viewport_dimension: f64,
     /// How `apply_viewport_dimension` reconciles `pixels` across a dimension
-    /// change. Lives inside `State` (not a separate field/mutex) so the
-    /// policy read and the recompute it drives happen under the one lock
-    /// acquisition `apply_viewport_dimension` already takes.
+    /// change. Lives inside `State` so the policy read and the recompute it
+    /// drives happen in the one borrow `apply_viewport_dimension` already
+    /// takes.
     dimension_policy: DimensionChangePolicy,
     /// Whether `apply_viewport_dimension` has ever committed a real
     /// dimension. Distinguishes "never laid out" from "laid out at literal
@@ -299,14 +299,12 @@ fn round_snap_page(page: f64) -> f64 {
     }
 }
 
-/// A one-lock-acquisition snapshot of a [`ScrollPosition`]'s four extent
-/// fields (`pixels`, `min_scroll_extent`, `max_scroll_extent`,
-/// `viewport_dimension`).
+/// A snapshot of a [`ScrollPosition`]'s four extent fields (`pixels`,
+/// `min_scroll_extent`, `max_scroll_extent`, `viewport_dimension`), read in
+/// one borrow.
 ///
 /// Exists so a caller in a higher crate can build a physics-facing metrics
-/// value (e.g. `flui_widgets::ScrollMetrics`) without four separate
-/// mutex acquisitions — one per field — which could observe a torn read if
-/// another thread mutated the position between calls.
+/// value (e.g. `flui_widgets::ScrollMetrics`) in one call instead of four.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ScrollPositionSnapshot {
@@ -557,7 +555,7 @@ impl fmt::Debug for ScrollPosition {
                     .field("cached_page", &state.cached_page);
             }
             None => {
-                d.field("state", &"<locked>");
+                d.field("state", &"<borrowed>");
             }
         }
         d.finish_non_exhaustive()
@@ -647,14 +645,14 @@ impl ScrollPosition {
     /// to the guarded `ScrollMetrics::page` formula only when it is `None`.
     /// Always `None` while not collapsed: every branch of
     /// `apply_viewport_dimension` that establishes a real (non-zero)
-    /// dimension clears it in the same lock acquisition.
+    /// dimension clears it in the same borrow.
     #[must_use]
     pub fn cached_page(&self) -> Option<f64> {
         self.inner.state.borrow_mut().cached_page
     }
 
     /// Snapshots `pixels`, `min_scroll_extent`, `max_scroll_extent`, and
-    /// `viewport_dimension` under a single lock acquisition. See
+    /// `viewport_dimension` in one borrow. See
     /// [`ScrollPositionSnapshot`].
     #[must_use]
     pub fn extents_snapshot(&self) -> ScrollPositionSnapshot {
