@@ -1,6 +1,6 @@
 //! Recording contracts of `Canvas` and `DisplayList`: save/restore balance,
-//! isolated appends, paint interning, hand-off to another thread, and how a
-//! texture a command draws describes itself.
+//! isolated appends, paint interning, hand-off to another thread, and how the
+//! id of a texture a command draws describes itself.
 
 use std::sync::Arc;
 use std::thread;
@@ -1362,6 +1362,6 @@ pub(crate) fn a_texture_reads_by_the_order_it_was_met() {
     assert_eq!(
         numbers,
         [1, 2, 1],
-        "a seam numbers a texture command as a field reads it"
+        "a seam numbers a texture id as a field reads it"
     );
 }

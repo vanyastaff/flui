@@ -276,7 +276,7 @@ fn shared_groups_and_payloads_read_by_their_order_in_the_scene() {
 
 /// A snapshot names layer links by the order it meets them, so a leader and its followers read
 /// as one link, two scenes linked the same way snapshot alike whichever links they were built
-/// from, and a follower moved to another leader's link reads apart.
+/// from, and a follower moved off the leader's link reads apart.
 ///
 /// Fails when a link reads by the identity the process minted, which differs between the two
 /// scenes.
