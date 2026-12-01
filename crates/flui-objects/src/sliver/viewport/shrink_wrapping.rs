@@ -44,6 +44,9 @@ pub struct RenderShrinkWrappingViewport<O = ScrollPosition> {
 #[derive(Debug, Default)]
 struct ShrinkWrappingLayout {
     child_count: usize,
+    /// The scroll offset the pass laid its children out at: the last attempt's, after the
+    /// corrections before it.
+    scroll_offset: f64,
     max_scroll_extent: f64,
     shrink_wrap_extent: f64,
     has_visual_overflow: bool,
@@ -310,6 +313,7 @@ impl<O: ViewportOffset + 'static> RenderShrinkWrappingViewport<O> {
         self.debug_check_has_bounded_cross_axis(&constraints);
         self.core.layout.child_count = ctx.child_count();
         let mut layout_offset = self.core.offset.begin_layout();
+        self.core.layout.scroll_offset = layout_offset.pixels();
 
         if ctx.child_count() == 0 {
             let size = self.empty_size(&constraints);
@@ -331,6 +335,7 @@ impl<O: ViewportOffset + 'static> RenderShrinkWrappingViewport<O> {
         let mut degraded = false;
         let mut effective_extent = 0.0;
         for _ in 0..max_layout_cycles {
+            self.core.layout.scroll_offset = layout_offset.pixels();
             let correction = self.attempt_layout(
                 ctx,
                 main_axis_extent,
@@ -421,6 +426,8 @@ impl<O: ViewportOffset + 'static> RenderBox for RenderShrinkWrappingViewport<O> 
     type ParentData = BoxParentData;
 
     fn inspect_layout(&self, out: &mut Fields<'_>) {
+        out.field("scroll_offset", &self.core.layout.scroll_offset)
+            .unit(Unit::LogicalPx);
         out.field("shrink_wrap_extent", &self.core.layout.shrink_wrap_extent)
             .unit(Unit::LogicalPx);
     }

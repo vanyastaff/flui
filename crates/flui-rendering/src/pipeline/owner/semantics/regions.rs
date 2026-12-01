@@ -2,6 +2,7 @@
 //! pass retains while it assembles them.
 
 use flui_foundation::arena::FrameArena;
+use flui_foundation::geometry::Rect;
 use flui_foundation::{RenderId, SlotSet};
 use flui_semantics::SemanticsConfiguration;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -89,6 +90,11 @@ pub(super) struct AssemblyRegions<'f> {
     pub(super) authored: FxHashSet<RegionSource>,
     pub(super) duplicate: Option<RegionSource>,
     pub(super) invalid_sort_key: Option<RenderId>,
+    /// Where a pointer reaches each region the pass authored that it reaches
+    /// on less than its rect, in root logical pixels, until the region's node
+    /// takes them. Kept beside the nodes, not in them: few regions have any,
+    /// and every node the pass builds would pay for the field.
+    pub(super) hit_rects: FxHashMap<RegionSource, Vec<Rect<f64>>>,
     pub(super) callbacks: AssemblyCallbacks,
 }
 
@@ -108,6 +114,7 @@ impl<'f> AssemblyRegions<'f> {
             authored: FxHashSet::default(),
             duplicate: None,
             invalid_sort_key: None,
+            hit_rects: FxHashMap::default(),
             callbacks: AssemblyCallbacks::default(),
         }
     }

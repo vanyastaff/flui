@@ -249,14 +249,16 @@ fn list_offset_and_route_are_restored_on_the_first_loaded_frame() {
     );
     assert!(run.shows("Editing note 40"), "and shows it");
     assert_eq!(run.title(), "Last", "and keeps the draft");
+
+    // The list lays out again once the note above it is popped: it shows the
+    // restored offset.
+    run.tap("Back");
+    assert!(run.shows("Note 40") && !run.shows("Note 1"));
     let restored = run.list_offset();
     assert!(
         (restored - offset).abs() <= 1.0,
         "and the offset: {restored} for {offset}"
     );
-
-    run.tap("Back");
-    assert!(run.shows("Note 40") && !run.shows("Note 1"));
 }
 
 #[test]

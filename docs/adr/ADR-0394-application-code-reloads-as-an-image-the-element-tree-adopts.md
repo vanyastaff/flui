@@ -78,9 +78,10 @@ Chosen option: 3.
   build (ADR-0096 §3). That file is the *image*. Only the library's own compile takes
   `--cfg flui_dev_image`, `--extern flui_dev_dylib=<the dylib>` and `-C prefer-dynamic`, and
   `#[flui::main]` names the dylib under that `cfg` (`flui-app`'s `__image_links!`), since rustc
-  links no `--extern` crate the source does not name; the build also searches each directory the
-  dylib's units were written to, since cargo gives a build the directories of its own
-  dependencies alone. The tool stages the image under a
+  links no `--extern` crate the source does not name; the build also searches one directory of
+  links to the dylib's units, gathered in the run's staging directory each time the dylib is built,
+  since cargo gives a build the directories of its own dependencies alone, and one search path per
+  unit passes Windows' limit on a command line. The tool stages the image under a
   content-addressed name, as it stages a worker today, and writes beside it a manifest that names
   the staged file and the `CodeVersion` the tool gave the build (ADR-0393 §2), in one atomic
   replacement. The staging directory belongs to one process: the next process gets its own.
@@ -374,7 +375,7 @@ retake, or an image `Kept` or `Without`: those are held within one image, by the
 | §5 | `flui-cli`: `a_static_in_a_reloadable_crate_is_warned_once`, `the_image_exports_its_entry_and_imports_what_the_dylib_holds` (the image imports a held crate's static and defines no copy of it) |
 | Nothing of it outside the tool's build | the compiler: without `cfg(flui_dev_reload)` or `testing` `flui-view` has no `reload` module and `View` no `adopt_element`, and the workspace's lints name the `cfg` |
 
-Runs owed on devices are rows of `crates/flui-native/platform-parity.toml`: the Windows loader,
+Runs owed on devices are rows of `crates/flui-native/platform-parity.toml`:
 export names that contain `::` on Windows, the iOS Simulator.
 
 ## Pros and cons of the options

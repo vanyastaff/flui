@@ -19,16 +19,17 @@ use flui_view::BoxedView;
 use flui_view::prelude::*;
 use flui_widgets::{
     Center, ColoredBox, Column, CustomPaint, CustomSingleChildLayout, Expanded, ListView, Opacity,
-    Padding, RepaintBoundary, SizedBox, Text,
+    Padding, RepaintBoundary, Semantics, SizedBox, Text,
 };
 
-/// The seams a capture of a mounted window holds until the semantics, the engine and the
+/// The seams a capture of a mounted window holds, its semantics on, until the engine and the
 /// renderer have a record.
-const HELD: [Seam; 5] = [
+const HELD: [Seam; 6] = [
     Seam::Build,
     Seam::Configuration,
     Seam::Layout,
     Seam::Paint,
+    Seam::Semantics,
     Seam::Scene,
 ];
 
@@ -110,6 +111,8 @@ struct Planted {
     shade: u8,
     /// How much more of a row the first of two expanded boxes takes than the second.
     share: i32,
+    /// The label the stamped image is announced by.
+    label: &'static str,
 }
 
 /// Builds its child and nothing else.
@@ -159,9 +162,11 @@ fn panel(planted: Planted) -> BoxedView {
             CustomSingleChildLayout::new(Shift(planted.nudge))
                 .child(SizedBox::new(10.0, 10.0).child(ColoredBox::new(Color::rgb(1, 2, 3)))),
         ),
-        CustomPaint::new()
-            .painter(Stamp(planted.shade))
-            .size(Size::new(16.0, 16.0)),
+        Semantics::new().label(planted.label).child(
+            CustomPaint::new()
+                .painter(Stamp(planted.shade))
+                .size(Size::new(16.0, 16.0)),
+        ),
         SizedBox::new(200.0, 10.0).child(flui_widgets::Row::new((
             Expanded::new(SizedBox::new(0.0, 10.0).child(ColoredBox::new(Color::rgb(4, 5, 6))))
                 .flex(1 + planted.share),
@@ -233,6 +238,23 @@ fn captures_of_two_mounts_of_one_view_are_equal() {
             .map(|parted| (parted.blamed, parted.absent)),
         Ok((Vec::new(), Vec::new()))
     );
+}
+
+/// A window whose semantics are off holds no `Semantics` record, not an empty one.
+///
+/// Fails if a capture holds a record of a semantics tree nobody assembled.
+#[test]
+fn a_window_without_semantics_holds_no_semantics_record() {
+    let unobserved = Tester::mount_unobserved(panel(Planted::default()), TestWindow::default())
+        .frame()
+        .capture();
+    assert_eq!(
+        unobserved.seams(),
+        HELD.into_iter()
+            .filter(|seam| *seam != Seam::Semantics)
+            .collect::<Vec<Seam>>()
+    );
+    assert_eq!(unobserved.record(Seam::Semantics), None);
 }
 
 /// Shows [`panel`] as a signal the test holds says to.
@@ -384,6 +406,7 @@ fn a_planted_change_moves_its_seam_and_its_readers() {
                 Seam::Configuration,
                 Seam::Layout,
                 Seam::Paint,
+                Seam::Semantics,
                 Seam::Scene,
             ],
         },
@@ -394,7 +417,13 @@ fn a_planted_change_moves_its_seam_and_its_readers() {
                 ..Planted::default()
             },
             blamed: Seam::Configuration,
-            moves: &[Seam::Configuration, Seam::Layout, Seam::Paint, Seam::Scene],
+            moves: &[
+                Seam::Configuration,
+                Seam::Layout,
+                Seam::Paint,
+                Seam::Semantics,
+                Seam::Scene,
+            ],
         },
         Row {
             name: "a box configured with another colour",
@@ -413,6 +442,15 @@ fn a_planted_change_moves_its_seam_and_its_readers() {
             },
             blamed: Seam::Configuration,
             moves: &[Seam::Configuration, Seam::Layout, Seam::Paint, Seam::Scene],
+        },
+        Row {
+            name: "an image announced by another label",
+            planted: Planted {
+                label: "stamp",
+                ..Planted::default()
+            },
+            blamed: Seam::Configuration,
+            moves: &[Seam::Configuration, Seam::Semantics],
         },
         Row {
             name: "a layout that places a painted box elsewhere",

@@ -58,6 +58,7 @@ mod collection;
 mod configuration;
 mod document_selection;
 mod identity;
+mod inspect;
 mod node;
 mod numeric_range;
 mod owner;
