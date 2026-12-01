@@ -11,7 +11,7 @@ use flui_foundation::{RenderId, SurfaceGeneration};
 use flui_painting::DisplayList;
 use smallvec::SmallVec;
 
-use super::content::{BoundaryContent, Chunk, EntryIndex};
+use super::content::{BoundaryContent, Chunk, ContentBuilder, EntryIndex};
 use super::footprint::{self, FootprintCost};
 use super::id::{ContentVersion, Lineage, NodeKey, SceneNodeId, SceneVersionId};
 use super::pending::{Contents, PendingLog};
@@ -153,13 +153,17 @@ pub struct ReleasedContents {
     empty: Option<Arc<BoundaryContent>>,
     /// The owner's emptied buffer, which reclaiming fills with emptied chunks.
     chunks: Vec<Arc<Chunk>>,
+    /// The owner's emptied buffer, which reclaiming fills with emptied
+    /// contents.
+    spares: Vec<Arc<BoundaryContent>>,
 }
 
 impl ReleasedContents {
     /// Runs the destructors of what was released, as a drop does, and keeps
     /// the versions and contents nobody else holds, emptied, for
-    /// [`SceneOwner::restock`]: the next applies and composited-layer updates
-    /// write into them instead of allocating. Call it with no borrow held.
+    /// [`SceneOwner::restock`]: the next applies, repainted boundaries'
+    /// builders and composited-layer updates write into them instead of
+    /// allocating. Call it with no borrow held.
     #[must_use = "the emptied buffers go back to the owner through `restock`"]
     pub fn reclaim(self) -> Reclaimed {
         let Self {
@@ -167,9 +171,11 @@ impl ReleasedContents {
             versions,
             empty,
             chunks,
+            spares,
         } = self;
         let mut reclaimed = Reclaimed {
             chunks,
+            contents: spares,
             ..Reclaimed::default()
         };
         // Versions first: a content a released version still names is held
@@ -183,9 +189,10 @@ impl ReleasedContents {
             };
             held.harvest_chunks(&mut reclaimed.chunks, SPARE_CHUNKS, KEPT_CHUNK_ROOM);
             held.scrub(empty);
-            // One without room for a layer saves a composited-layer update
-            // nothing but its `Arc`, and would hold a slot a roomier one needs.
-            if held.layer_room() > 0 && reclaimed.contents.len() < SPARE_CONTENTS {
+            // One that kept no room saves a builder or a composited-layer
+            // update nothing but its `Arc`, and would hold a slot a roomier one
+            // needs.
+            if held.holds_room() && reclaimed.contents.len() < SPARE_CONTENTS {
                 reclaimed.contents.push(content);
             }
         }
@@ -197,8 +204,17 @@ impl ReleasedContents {
 /// other holder to let go so their nodes can be reclaimed.
 const RETIRING: usize = 2;
 
-/// The most emptied contents an owner keeps for composited-layer updates.
-const SPARE_CONTENTS: usize = 4;
+/// The most emptied contents an owner keeps for the next repaint's boundaries
+/// and composited-layer updates: a repaint of a few hundred boundaries writes
+/// into none it allocates. Each holds at most `KEPT_STREAM_ROOM` stream and
+/// `KEPT_LAYER_ROOM` layer elements of room (`content.rs`), so the pool's
+/// room is bounded by this times their sum.
+const SPARE_CONTENTS: usize = 512;
+
+/// How many of the newest spare contents that kept only layer room a
+/// composited-layer update reads for one with room for its layers: the cost of
+/// finding one stays flat however many the owner holds.
+const LAYER_SPARES_READ: usize = 16;
 
 /// The most emptied chunks an owner keeps for the next repaint's runs: a
 /// repaint of a few thousand leaves writes into none it allocates.
@@ -214,7 +230,7 @@ const KEPT_CHUNK_ROOM: usize = 256;
 #[derive(Debug, Default)]
 pub struct Reclaimed {
     versions: VersionSpares,
-    contents: SmallVec<[Arc<BoundaryContent>; SPARE_CONTENTS]>,
+    contents: Vec<Arc<BoundaryContent>>,
     chunks: Vec<Arc<Chunk>>,
 }
 
@@ -454,12 +470,18 @@ pub struct SceneOwner {
     /// Versions the owner replaced that another holder still read, kept
     /// until it holds them alone or newer ones push them out.
     retiring: SmallVec<[SceneVersion; RETIRING]>,
-    /// Emptied contents the next composited-layer updates write into.
-    spare_contents: SmallVec<[Arc<BoundaryContent>; SPARE_CONTENTS]>,
+    /// Emptied contents that kept a stream of their own, which the next
+    /// repaint's builders write into.
+    spare_streams: Vec<Arc<BoundaryContent>>,
+    /// Emptied contents that kept only layer room, which the next
+    /// composited-layer updates write into.
+    spare_layers: Vec<Arc<BoundaryContent>>,
     /// Emptied chunks the next repaint's runs are written into.
     spare_chunks: Vec<Arc<Chunk>>,
     /// The emptied buffer the next released set collects its chunks into.
     chunk_bag: Vec<Arc<Chunk>>,
+    /// The emptied buffer the next released set collects its contents into.
+    content_bag: Vec<Arc<BoundaryContent>>,
     /// The empty content whose stream an emptied content takes.
     empty: Arc<BoundaryContent>,
 }
@@ -514,9 +536,11 @@ impl SceneOwner {
             pending: PendingLog::default(),
             cost: ApplyCost::default(),
             retiring: SmallVec::new(),
-            spare_contents: SmallVec::new(),
+            spare_streams: Vec::new(),
+            spare_layers: Vec::new(),
             spare_chunks: Vec::new(),
             chunk_bag: Vec::new(),
+            content_bag: Vec::new(),
             empty: Arc::new(BoundaryContent::default()),
         }
     }
@@ -637,6 +661,7 @@ impl SceneOwner {
             versions,
             empty: Some(Arc::clone(&self.empty)),
             chunks: std::mem::take(&mut self.chunk_bag),
+            spares: std::mem::take(&mut self.content_bag),
         }
     }
 
@@ -644,11 +669,23 @@ impl SceneOwner {
     /// caps; the rest is freed. Nothing it takes holds a value of the scene.
     pub fn restock(&mut self, mut reclaimed: Reclaimed) {
         self.scratch.spares.absorb(&mut reclaimed.versions);
-        while self.spare_contents.len() < SPARE_CONTENTS {
-            let Some(content) = reclaimed.contents.pop() else {
-                break;
-            };
-            self.spare_contents.push(content);
+        let mut contents = reclaimed.contents;
+        let room = SPARE_CONTENTS
+            .saturating_sub(self.spare_streams.len() + self.spare_layers.len())
+            .min(contents.len());
+        // Sorted by what they kept, so a builder and an update each find
+        // theirs whatever order a frame released them in; past the cap they
+        // drop here, emptied.
+        for spare in contents.drain(..).take(room) {
+            if spare.holds_stream() {
+                self.spare_streams.push(spare);
+            } else {
+                self.spare_layers.push(spare);
+            }
+        }
+        // The emptied buffer collects the next released set's contents.
+        if self.content_bag.capacity() < contents.capacity() {
+            self.content_bag = contents;
         }
         let mut chunks = reclaimed.chunks;
         if self.spare_chunks.is_empty() {
@@ -669,7 +706,21 @@ impl SceneOwner {
     #[cfg(feature = "testing")]
     #[must_use]
     pub fn spares_len(&self) -> usize {
-        self.scratch.spares.len() + self.spare_contents.len() + self.spare_chunks.len()
+        self.scratch.spares.len()
+            + self.spare_streams.len()
+            + self.spare_layers.len()
+            + self.spare_chunks.len()
+    }
+
+    /// The layer room the owner's emptied contents hold, summed.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn spare_layer_room(&self) -> usize {
+        self.spare_streams
+            .iter()
+            .chain(&self.spare_layers)
+            .map(|spare| spare.layer_room())
+            .sum()
     }
 
     /// Starts over under a new lineage: the version holds an empty root, the
@@ -713,6 +764,7 @@ impl SceneOwner {
             versions,
             empty: Some(Arc::clone(&self.empty)),
             chunks: std::mem::take(&mut self.chunk_bag),
+            spares: std::mem::take(&mut self.content_bag),
         }
     }
 
@@ -979,15 +1031,19 @@ impl SceneWriter<'_> {
         replaced: impl IntoIterator<Item = (EntryIndex, Effect)>,
     ) -> Result<Arc<BoundaryContent>, EntryIndex> {
         let owner = &mut *self.owner;
-        // The spare with room for the layers, so the copy reuses its vector.
-        let roomy = owner
-            .spare_contents
-            .iter()
-            .position(|spare| spare.layer_room() >= content.layer_count());
-        let mut fresh = match roomy {
-            Some(at) => owner.spare_contents.swap_remove(at),
-            None => Arc::new(content.blank()),
+        // A spare that kept only layer room, so the copy reuses its vector
+        // and no stream a repaint's builder would write into is let go: of
+        // the newest few, one with room for the layers, else the newest,
+        // whose vector grows. Only when none is held, one that kept a stream.
+        let held = owner.spare_layers.len();
+        let roomy = (held.saturating_sub(LAYER_SPARES_READ)..held)
+            .rev()
+            .find(|&at| owner.spare_layers[at].layer_room() >= content.layer_count());
+        let spare = match roomy.or_else(|| held.checked_sub(1)) {
+            Some(at) => Some(owner.spare_layers.swap_remove(at)),
+            None => owner.spare_streams.pop(),
         };
+        let mut fresh = spare.unwrap_or_else(|| Arc::new(content.blank()));
         let target =
             Arc::get_mut(&mut fresh).expect("BUG: a spare content is held by its pool alone");
         match content.effects_into(target, replaced) {
@@ -998,6 +1054,22 @@ impl SceneWriter<'_> {
                 owner.discarded.push(fresh);
                 Err(index)
             }
+        }
+    }
+
+    /// A builder for a boundary's new content, started over a content the
+    /// owner reclaimed when it holds one ([`SceneOwner::restock`]), so
+    /// [`ContentBuilder::finish_shared`] reuses its vectors and `Arc`s: one
+    /// that kept a stream of its own, else one that kept only layer room.
+    pub fn content_builder(&mut self) -> ContentBuilder {
+        let owner = &mut *self.owner;
+        match owner
+            .spare_streams
+            .pop()
+            .or_else(|| owner.spare_layers.pop())
+        {
+            Some(spare) => ContentBuilder::over_spare(spare),
+            None => BoundaryContent::builder(),
         }
     }
 

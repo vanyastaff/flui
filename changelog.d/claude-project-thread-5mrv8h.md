@@ -62,7 +62,9 @@
   `Pointer` and `Keys` build the protocol's `ActionSequence` for several pointers, keys and text,
   with a press held for a stated time (`Pointer::hold`); `try_build` refuses a press the gesture
   leaves down or a release it did not press (`GestureError`). `Tester::perform` and
-  `try_perform` send it through the window's input lease.
+  `try_perform` send it through the window's input lease. `gesture::tap_at(point)` is the
+  sequence of one touch tap at a point no element names, Flutter's `WidgetTester.tapAt`:
+  `t.perform(&tap_at(point))`.
 - **A tester with no agent** (`flui-testing`; ADR-0400 §1): `Tester::mount_unobserved` mounts a
   view on a `Headless<Unobserved>` target, which attaches no development agent; it pumps on
   the virtual clock, settles (`settle`, `freeze_at`) on the host's own list of causes, reads its

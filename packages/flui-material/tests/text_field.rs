@@ -44,7 +44,7 @@ use flui_sdk::painting::DrawOp;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::view::ViewExt;
 use flui_sdk::widgets::{SizedBox, TextEditingController};
-use flui_testing::scenario::gesture::{Gesture, Pointer};
+use flui_testing::scenario::gesture::tap_at;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
 /// A window `width` by `height`.
@@ -52,18 +52,10 @@ fn window(width: u32, height: u32) -> TestWindow {
     TestWindow::new(WindowSpec::new(width, height))
 }
 
-/// A tap at `at`, in window coordinates.
-fn tap_at(t: &mut Tester, at: Rect) {
+/// A tap at the centre of `at`, in window coordinates.
+fn tap_at_centre(t: &mut Tester, at: Rect) {
     let centre = at.center();
-    t.perform(
-        &Gesture::new()
-            .pointer(
-                Pointer::touch(LogicalPoint::new(centre.x, centre.y))
-                    .down()
-                    .up(),
-            )
-            .build(),
-    );
+    t.perform(&tap_at(LogicalPoint::new(centre.x, centre.y)));
 }
 
 /// The decoration of the field's one decorated container, as its `Debug` spells it.
@@ -125,7 +117,7 @@ pub fn tapping_the_decorated_area_focuses_the_field_and_reaches_the_decorator() 
     // `FocusManager::request_focus` call. The container keeps its content
     // height inside the window, so the tap aims at its own centre.
     let container = rect_of::<RenderDecoratedBox>(&mut t);
-    tap_at(&mut t, container);
+    tap_at_centre(&mut t, container);
     t.pump();
 
     let focused = decoration(&mut t);
@@ -368,14 +360,14 @@ pub fn error_line_sits_below_the_indicator_outside_the_tap_target() {
         content.left()
     );
 
-    tap_at(&mut t, error);
+    tap_at_centre(&mut t, error);
     t.pump();
     assert!(
         !focus_node.has_focus(),
         "a tap on the error line must not focus the field"
     );
 
-    tap_at(&mut t, container);
+    tap_at_centre(&mut t, container);
     t.pump();
     assert!(
         focus_node.has_focus(),

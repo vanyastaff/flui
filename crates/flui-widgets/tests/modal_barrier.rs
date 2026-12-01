@@ -468,12 +468,9 @@ fn forced() -> GestureOptions {
 /// popup's content sitting in the middle.
 fn tap_the_corner(t: &mut Tester) {
     use flui_protocol::geometry::LogicalPoint;
-    use flui_testing::scenario::gesture::{Gesture, Pointer};
+    use flui_testing::scenario::gesture::tap_at;
 
-    let tap = Gesture::new()
-        .pointer(Pointer::touch(LogicalPoint::new(10.0, 10.0)).down().up())
-        .build();
-    t.perform(&tap);
+    t.perform(&tap_at(LogicalPoint::new(10.0, 10.0)));
 }
 
 /// A pointer reaches a settled barrier: a touch tap at the window's corner

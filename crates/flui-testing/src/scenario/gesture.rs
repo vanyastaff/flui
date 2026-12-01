@@ -143,6 +143,24 @@ impl Gesture {
     }
 }
 
+/// A tap at `at`: one touch contact that goes down and lifts there, Flutter 3.50.1's
+/// `WidgetTester.tapAt`. It is for a point no element names, such as a barrier's free area or the
+/// part of a control clear of another it holds; a tap at an element is
+/// [`Tester::tap`](super::Tester::tap), which the agent aims.
+///
+/// # Panics
+///
+/// When the plan refuses `at`, a coordinate that is not finite or lies past
+/// [`MAX_COORDINATE`](flui_protocol::input::MAX_COORDINATE) logical pixels from the origin, as
+/// [`Gesture::build`] panics.
+#[track_caller]
+#[must_use]
+pub fn tap_at(at: LogicalPoint) -> ActionSequence {
+    Gesture::new()
+        .pointer(Pointer::touch(at).down().up())
+        .build()
+}
+
 /// One pointer of a [`Gesture`]: a touch contact, a mouse, a pen or a virtual pointer, which
 /// starts where [`new`](Self::new) puts it and takes one action a tick.
 #[derive(Debug, Clone, PartialEq)]

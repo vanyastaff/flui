@@ -20,7 +20,7 @@ use flui_testing::FrameReport;
 use flui_testing::heap::{CountingAllocator, HeapCounts};
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
 use flui_testing::perf::measure;
-use flui_testing::scenario::gesture::{Gesture, GestureError, Keys, Pointer};
+use flui_testing::scenario::gesture::{Gesture, GestureError, Keys, Pointer, tap_at};
 use flui_testing::scenario::{FRAME, TestError, TestWindow, Tester, find};
 use flui_testing::widgets::{SharedSignal, lay_out, tight};
 use flui_view::BoxedView;
@@ -296,6 +296,56 @@ fn a_gesture_refuses_an_unpaired_press_or_release() {
         matches!(too_many, Err(GestureError::Plan(_))),
         "a sequence the protocol's plan refuses is refused when it is built: {too_many:?}"
     );
+}
+
+/// `tap_at` is one touch contact, not a mouse, that moves to the point, goes down there and
+/// lifts, Flutter's `tapAt`.
+///
+/// Fails if `tap_at` taps with another device, at another point, with another button, or leaves
+/// the contact down.
+#[test]
+fn tap_at_is_one_touch_contact_down_and_up_at_its_point() {
+    use flui_protocol::input::{InputSource, PointerAction, PointerButton, PointerDevice};
+
+    let at = LogicalPoint::new(12.0, 34.0);
+    let sequence = tap_at(at);
+    let [
+        InputSource::Pointer {
+            device, actions, ..
+        },
+    ] = sequence.sources.as_slice()
+    else {
+        panic!("a tap is one pointer source: {sequence:?}");
+    };
+    assert_eq!(*device, PointerDevice::Touch, "a tap is a touch contact");
+    assert_eq!(
+        actions.as_slice(),
+        [
+            PointerAction::Move {
+                to: at,
+                duration_ms: 0,
+                pressure: None,
+            },
+            PointerAction::Down {
+                button: PointerButton::Primary,
+                pressure: None,
+            },
+            PointerAction::Up {
+                button: PointerButton::Primary,
+            },
+        ],
+        "the contact moves to the point, goes down and lifts there"
+    );
+}
+
+/// A finite point past the plan's range is refused where the tap is built.
+///
+/// Fails if `tap_at` builds a sequence no path can play.
+#[test]
+#[should_panic(expected = "the gesture cannot be built")]
+fn tap_at_refuses_a_point_past_the_plans_range() {
+    let past_the_range = flui_protocol::input::MAX_COORDINATE * 2.0;
+    let _refused = tap_at(LogicalPoint::new(past_the_range, 0.0));
 }
 
 /// Shows the number a test sets, as text.
@@ -816,11 +866,7 @@ fn tap_counter(taps: &Rc<Cell<u32>>) -> impl IntoView + use<> {
 fn an_unobserved_tester_performs_a_tap() {
     let taps = Rc::new(Cell::new(0_u32));
     let mut t = Tester::mount_unobserved(tap_counter(&taps), TestWindow::default());
-    t.perform(
-        &Gesture::new()
-            .pointer(Pointer::touch(MIDDLE).down().up())
-            .build(),
-    );
+    t.perform(&tap_at(MIDDLE));
     assert_eq!(taps.get(), 1, "the tap reached the detector once");
     t.finish();
 }
@@ -1069,15 +1115,7 @@ fn an_unobserved_tester_aims_at_the_render_object_a_read_picks() {
         .rect()
         .expect("a laid-out paragraph has bounds")
         .center();
-    t.perform(
-        &Gesture::new()
-            .pointer(
-                Pointer::touch(LogicalPoint::new(centre.x, centre.y))
-                    .down()
-                    .up(),
-            )
-            .build(),
-    );
+    t.perform(&tap_at(LogicalPoint::new(centre.x, centre.y)));
     assert_eq!(
         taps.each_ref().map(|count| count.get()),
         [0, 1, 0],

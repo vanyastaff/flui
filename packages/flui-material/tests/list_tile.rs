@@ -12,7 +12,7 @@ use flui_protocol::tree::{Node, outline};
 use flui_protocol::wire::{ActionName, Role};
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{MergeSemantics, Text};
-use flui_testing::scenario::gesture::{Gesture, Pointer};
+use flui_testing::scenario::gesture::tap_at;
 use flui_testing::scenario::tree::nodes_below_window;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
@@ -24,15 +24,6 @@ fn tile_window() -> TestWindow {
 /// `child` under the light theme.
 fn themed(child: impl IntoView) -> Theme {
     Theme::new(ThemeData::light(), child)
-}
-
-/// A tap at `at`, in window coordinates.
-fn tap_at(t: &mut Tester, at: LogicalPoint) {
-    t.perform(
-        &Gesture::new()
-            .pointer(Pointer::touch(at).down().up())
-            .build(),
-    );
 }
 
 /// The click a node offers: the one of `Invoke`, `Toggle` and `Select` it lists, as the
@@ -68,10 +59,10 @@ pub fn whole_tile_tap_fires_from_a_point_inside_the_content_padding() {
         .expect("ListTile must compose a Material surface")
         .rect()
         .expect("the surface is laid out");
-    tap_at(
-        &mut t,
-        LogicalPoint::new(surface.left() + 2.0, surface.top() + 2.0),
-    );
+    t.perform(&tap_at(LogicalPoint::new(
+        surface.left() + 2.0,
+        surface.top() + 2.0,
+    )));
 
     assert_eq!(
         taps.load(Ordering::SeqCst),
@@ -270,7 +261,7 @@ pub fn a_tile_is_disabled_only_when_it_says_so_and_operable_with_a_handler() {
         );
         let list = t.read(&find::role(Role::List));
         assert!(!list.disabled, "{case}: the list is never disabled");
-        tap_at(&mut t, LogicalPoint::new(2.0, 2.0));
+        t.perform(&tap_at(LogicalPoint::new(2.0, 2.0)));
         assert_eq!(
             taps.load(Ordering::SeqCst),
             usize::from(enabled && handler),
@@ -300,7 +291,7 @@ pub fn turning_a_tile_off_and_on_keeps_its_handler_and_builds_the_well_once() {
         tile_window(),
     );
     let tap = |t: &mut Tester| {
-        tap_at(t, LogicalPoint::new(2.0, 2.0));
+        t.perform(&tap_at(LogicalPoint::new(2.0, 2.0)));
         t.pump();
     };
     tap(&mut t);

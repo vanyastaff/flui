@@ -47,6 +47,8 @@ criterion = { workspace = true }
 # Checkout-only test edge: versionless, so Cargo drops it from the published
 # manifest. `tests/` reach `SceneVersion::flatten` and the owner's table cost.
 flui-layer = { path = ".", features = ["testing"] }
+# `tests/` count allocations with `testing::heap::CountingAllocator`.
+flui-foundation = { workspace = true, features = ["testing"] }
 # The persistent table's model test against `BTreeMap`.
 proptest = { workspace = true }
 

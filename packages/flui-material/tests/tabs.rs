@@ -36,7 +36,7 @@ use flui_sdk::view::prelude::{IntoView, ViewExt as _};
 use flui_sdk::widgets::{Column, Directionality, SizedBox, Text};
 use flui_testing::fixture::Constrain;
 use flui_testing::frame::RenderGeometry;
-use flui_testing::scenario::gesture::{Gesture, Pointer};
+use flui_testing::scenario::gesture::tap_at;
 use flui_testing::scenario::{Headless, Target, TestWindow, Tester, WindowSpec, find};
 
 fn two_tabs() -> Vec<Tab> {
@@ -150,15 +150,6 @@ fn mounted_height(t: &mut Tester, constraints: BoxConstraints) -> f64 {
         panic!("one box lays the bar out, found {boxes:?}");
     };
     *height
-}
-
-/// A tap at `at`, in window coordinates.
-fn tap_at(t: &mut Tester, at: LogicalPoint) {
-    t.perform(
-        &Gesture::new()
-            .pointer(Pointer::touch(at).down().up())
-            .build(),
-    );
 }
 
 /// Every painted indicator rect in the last frame, as `(left, top, right,
@@ -420,10 +411,10 @@ pub fn a_tap_on_the_indicator_band_reaches_the_tab() {
 
     let tab = t.rect(&find::text("Two"));
     assert_eq!(tab.y + tab.height, 48.0, "the tab reaches the bar's bottom");
-    tap_at(
-        &mut t,
-        LogicalPoint::new(tab.center().x, tab.y + tab.height - 1.0),
-    );
+    t.perform(&tap_at(LogicalPoint::new(
+        tab.center().x,
+        tab.y + tab.height - 1.0,
+    )));
 
     assert_eq!(controller.index(), 1, "the band tap selects the tab");
     t.finish();
