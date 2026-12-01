@@ -38,6 +38,11 @@ The reader is a contributor who opens one file without the conversation that pro
 - **A comment says what the code cannot:** the invariant, the reason, the unit, the ADR. It
   describes the code as it stands, checked against it; the change that produced it belongs to
   the commit message.
+- **Prose states the fact and stops**, in a document, a changelog line, a comment and a pull
+  request body alike: the point in the first sentence, no opening that restates the question,
+  no closing summary of what was just said, no long dash (U+2014) and none of the filler words
+  `tools/prose-check.sh` lists. CI runs that script over the lines a change adds; a new kind of
+  filler a review finds becomes a line of its list.
 - **The language is the pinned toolchain's** (`rust-toolchain.toml`): what is stable comes from
   that release's notes, read rather than recalled.
 
@@ -221,6 +226,7 @@ are checked by `cargo heli nextest run` of the crates that own them.
 | `docs/platform-parity.md` is the render of `crates/flui-native/platform-parity.toml` (`FLUI_OVERWRITE=1` restates it), and a row of a position a host fills with `Absent` claims no support there | flui-native's `parity_document_matches_its_source` and `absent_positions_claim_no_support` (ADR-0303 §2) |
 | Every `tests/*.rs` file of a crate that sets `autotests = false` is a test target or a module of one: a file that is neither never compiles | a step of CI's `checks` job (ADR-0383 §9) |
 | No two records in `docs/adr/` share a number | a step of CI's `checks` job (ADR-0383 §9) |
+| A line a change adds to Markdown or a Rust comment holds no long dash and no word of the prose stop-list | `tools/prose-check.sh`, a step of CI's `checks` job |
 | A value crosses a thread because the compiler proves it may: `send_wrapper`-style crates are banned | `deny.toml` (ADR-0323 §3) |
 | User code runs through `flui_foundation::panic` (`commit`, `FirstPanic`) and an OS entry through `os_entry`: `std::panic::catch_unwind` is a disallowed method, and a site that still catches by hand carries `#[expect(clippy::disallowed_methods, reason = "ADR-0287: …")]` on its statement or function (ADR-0303 §6) | clippy (`disallowed-methods`) |
 | State two threads share is locked with `parking_lot`, which does not poison: a std `Mutex`, `RwLock` or `Condvar` guard is a disallowed method (ADR-0408) | clippy (`disallowed-methods`) |
