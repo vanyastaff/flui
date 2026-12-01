@@ -208,6 +208,30 @@ fn entries_named_like_a_capture_are_not_taken_for_one() {
         second
     );
 
+    #[cfg(unix)]
+    {
+        // A link with a seam's name is not the capture's file, whatever it points at.
+        let elsewhere = tempfile::tempdir().expect("a scratch directory");
+        let target = elsewhere.path().join("scene.txt");
+        fs::write(&target, "kept").expect("a file elsewhere");
+        let scene = root.path().join("scene.txt");
+        fs::remove_file(&scene).expect("the scene record is removed");
+        std::os::unix::fs::symlink(&target, &scene).expect("a link with a seam's name");
+        assert!(matches!(
+            FrameCapture::try_read(root.path()),
+            Err(CaptureReadError::Unlisted { entry, .. }) if entry == scene
+        ));
+        assert!(matches!(
+            observed().write(root.path()),
+            Err(CaptureWriteError::Foreign { entry, .. }) if entry == scene
+        ));
+        assert_eq!(
+            fs::read_to_string(&target).expect("the target is left"),
+            "kept"
+        );
+        fs::remove_file(&scene).expect("the link is removed");
+    }
+
     let missing = root.path().join("missing");
     assert!(matches!(
         FrameCapture::try_read(&missing),
@@ -242,14 +266,27 @@ fn a_header_in_another_form_is_refused_at_its_line() {
         ("size=800x600\nscale=1\nframe=1\nseams=build \n", 4),
         ("size=800x600\nscale=1\nframe=1\nseams=build", 4),
     ];
-    for (header, refused_at) in rows {
+    let crlf = "size=800x600\r\nscale=1\r\nframe=1\r\nseams=build\r\n";
+    for (header, refused_at) in rows.into_iter().chain([(crlf, 1)]) {
         let root = tempfile::tempdir().expect("a scratch directory");
-        fs::write(root.path().join("header.txt"), header).expect("a header");
+        let header_path = root.path().join("header.txt");
+        fs::write(&header_path, header).expect("a header");
         fs::write(root.path().join("build.txt"), "").expect("a seam file");
         let read = FrameCapture::try_read(root.path());
         assert!(
             matches!(read, Err(CaptureReadError::Header { line, .. }) if line == refused_at),
             "{header:?}: {read:?}"
         );
+        // A header this build did not write says the directory is no capture of its own, so a
+        // write leaves it as it was.
+        let before = entries(root.path());
+        assert!(
+            matches!(
+                unobserved().write(root.path()),
+                Err(CaptureWriteError::Foreign { entry, .. }) if entry == header_path
+            ),
+            "{header:?}"
+        );
+        assert_eq!(entries(root.path()), before, "{header:?}");
     }
 }

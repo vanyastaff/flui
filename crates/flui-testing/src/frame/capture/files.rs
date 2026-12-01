@@ -97,9 +97,12 @@ impl FrameCapture {
     /// [`CaptureWriteError::Foreign`] when the directory holds anything but a capture: an entry
     /// its header does not list, a header in another form, or files with a seam's name and no
     /// header; the directory is left as it was. [`CaptureWriteError::Io`] when the file system
-    /// refuses, which may leave part of either capture: what is left is a header and some of the
-    /// seam files it lists, which [`try_read`](Self::try_read) refuses and the next `write`
-    /// replaces.
+    /// refuses, which may leave part of either capture. Each file is written whole under another
+    /// name and then renamed to its own, so a file of the capture is never cut short: what is
+    /// left is a header and some of the seam files it lists, which [`try_read`](Self::try_read)
+    /// refuses and the next `write` replaces, and, when the file system also refused to remove
+    /// it, the file written under the other name (`.<name>.partial`), which the next `write`
+    /// refuses as [`CaptureWriteError::Foreign`].
     pub fn write(&self, directory: &Path) -> Result<(), CaptureWriteError> {
         let io = |path: &Path| {
             let path = path.to_path_buf();
@@ -123,10 +126,10 @@ impl FrameCapture {
         // The header before the seam files, so a write refused partway leaves a header that
         // lists a seam whose file is missing.
         let header = directory.join(HEADER);
-        fs::write(&header, header_text(&self.header, &self.seams)).map_err(io(&header))?;
+        write_whole(&header, &header_text(&self.header, &self.seams)).map_err(io(&header))?;
         for (seam, record) in self.seams.iter().zip(&self.records) {
             let file = seam_file(directory, *seam);
-            fs::write(&file, record).map_err(io(&file))?;
+            write_whole(&file, record).map_err(io(&file))?;
         }
         Ok(())
     }
@@ -189,6 +192,24 @@ fn header_text(header: &CaptureHeader, seams: &[Seam]) -> String {
     )
 }
 
+/// Write `contents` to `file` whole: to `.<name>.partial` beside it, then renamed to `file`,
+/// so that `file` holds the earlier contents or these, never a part. The partial file is
+/// removed when either step fails.
+fn write_whole(file: &Path, contents: &str) -> io::Result<()> {
+    let name = file
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("BUG: a capture's files are named by this module, in UTF-8");
+    let partial = file.with_file_name(format!(".{name}.partial"));
+    let written = fs::write(&partial, contents).and_then(|()| fs::rename(&partial, file));
+    if written.is_err() {
+        // The error returned is the write's; a partial file left behind is refused as foreign
+        // by the next `write`.
+        let _ = fs::remove_file(&partial);
+    }
+    written
+}
+
 /// The file that holds `seam`'s record in `directory`.
 fn seam_file(directory: &Path, seam: Seam) -> PathBuf {
     directory.join(format!("{}.txt", seam.name()))
@@ -215,10 +236,10 @@ fn held_capture(directory: &Path) -> io::Result<Held> {
     if !entries.contains(&header) {
         return Ok(Held::Foreign(first.clone()));
     }
-    let Some((_, seams)) = fs::read_to_string(&header)
-        .ok()
-        .and_then(|text| parse_header(&text).ok())
-    else {
+    if !fs::symlink_metadata(&header)?.is_file() {
+        return Ok(Held::Foreign(header));
+    }
+    let Ok((_, seams)) = parse_header(&fs::read_to_string(&header)?) else {
         return Ok(Held::Foreign(header));
     };
     if let Some(entry) = unlisted(directory, &seams)? {
@@ -345,6 +366,12 @@ fn parse_header(text: &str) -> Result<(CaptureHeader, Vec<Seam>), (usize, String
             format!("`{found}` is written `{printed}` by this build"),
         ));
     }
+    if let Some(line) = text.split('\n').position(|line| line.ends_with('\r')) {
+        return Err((
+            line + 1,
+            "the line ends in a carriage return, which `write` does not print".to_owned(),
+        ));
+    }
     if text != written {
         return Err((
             text.lines().count(),
@@ -360,11 +387,11 @@ mod tests {
 
     use super::{CaptureHeader, FrameCapture};
 
-    /// A capture of no seam on a window of a fractional size, at `scale`.
-    fn capture(scale: Option<DevicePixelRatio>) -> FrameCapture {
+    /// A capture of no seam on a window of `size`, at `scale`.
+    fn capture(size: Size, scale: Option<DevicePixelRatio>) -> FrameCapture {
         FrameCapture {
             header: CaptureHeader {
-                size: Size::new(800.5, 600.25),
+                size,
                 scale,
                 frame: 0,
             },
@@ -373,20 +400,28 @@ mod tests {
         }
     }
 
-    /// A fractional size and scale, a window with no area to draw in and a capture of no seam
-    /// read back as they were written, each in the one form `write` prints.
+    /// A fractional size and scale, a window with no area to draw in (no size, no scale) and a
+    /// capture of no seam read back as they were written, each in the one form `write` prints.
     ///
     /// Fails if a number is rounded or printed in a form the reader refuses, if `none` is
-    /// printed as a number, or if an empty list of seams is refused.
+    /// printed as a number, if a size of 0 is refused, or if an empty list of seams is refused.
     #[test]
     fn every_value_of_a_header_survives_its_text() {
-        for (scale, printed) in [(DevicePixelRatio::try_new(1.25), "1.25"), (None, "none")] {
+        let rows = [
+            (
+                Size::new(800.5, 600.25),
+                DevicePixelRatio::try_new(1.25),
+                "size=800.5x600.25\nscale=1.25",
+            ),
+            (Size::ZERO, None, "size=0x0\nscale=none"),
+        ];
+        for (size, scale, printed) in rows {
             let root = tempfile::tempdir().expect("a scratch directory");
-            let capture = capture(scale);
+            let capture = capture(size, scale);
             capture.write(root.path()).expect("the capture is written");
             assert_eq!(
                 std::fs::read_to_string(root.path().join("header.txt")).expect("a header"),
-                format!("size=800.5x600.25\nscale={printed}\nframe=0\nseams=\n")
+                format!("{printed}\nframe=0\nseams=\n")
             );
             assert_eq!(
                 FrameCapture::try_read(root.path()).expect("the capture is read back"),
