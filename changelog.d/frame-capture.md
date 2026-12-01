@@ -7,8 +7,9 @@
   §2). A record holds no id, address or dirty flag, so two mounts of one view capture alike.
 - `flui_foundation::testing::seam`: `Record`, the writer of a seam's record, a node a line,
   over the tree's snapshot, with `Kept` and `Names`, which say what of a node it
-  prints. A description that panicked prints its message only in a record that keeps the part
-  the panic cut short, and its bare name in any other.
+  prints. A description that panicked prints its message only in a record whose `Names` for
+  the part the panic cut short keep `inspect_failed`, and its bare name in any other. The name
+  is reserved: a field a description writes under it is not recorded.
 - `flui_view::testing::seam::build` and `flui_rendering::testing::seam::{configuration, layout,
   paint, write_command}`: the records of the seams each crate computes, with `OWED_FACTS`
   and `LAYER`, what the `Layout` record leaves out and what a layer's line keeps.

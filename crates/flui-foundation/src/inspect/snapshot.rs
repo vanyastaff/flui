@@ -255,6 +255,9 @@ pub enum SnapshotError {
 /// of it ([`InspectTree::facts`]) panicked, a field when its [`Inspect::inspect`] did, each the
 /// panic's message, or `"opaque panic"` for a payload without one. What was written before the
 /// panic is kept, and the walk goes on to the next node.
+///
+/// The name is reserved: a field a description writes under it is not recorded, so a snapshot
+/// that holds it holds a failure.
 pub const INSPECT_FAILED: &str = "inspect_failed";
 
 /// Takes an owned snapshot of `tree` from the query's start node.
@@ -454,6 +457,10 @@ struct OwnedSink<'n> {
 
 impl OwnedSink<'_> {
     fn push(&mut self, name: &'static str, value: OwnedValue, meta: Meta<'_>) {
+        // The name a failure is recorded under means a failure: a field written under it is not.
+        if name == INSPECT_FAILED {
+            return;
+        }
         if matches!(value, OwnedValue::Debug(_)) {
             self.debug_fields = self.debug_fields.saturating_add(1);
         }

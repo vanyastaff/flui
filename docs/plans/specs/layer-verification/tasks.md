@@ -103,12 +103,14 @@
 `a_texture_box_names_its_texture_by_where_it_was_met`, `an_identity_prints_as_where_it_was_met`.
 
 **Сбой описания.** Сбой фактов дерева записывается фактом, сбой `Inspect::inspect` полем
-`inspect_failed`; запись печатает текст паники только там, где хранит упавшую часть, а в
-остальных записях одно имя `inspect_failed`. Проверки:
+`inspect_failed`; запись печатает текст паники только там, где её `Names` для упавшей части
+хранят `inspect_failed`, а в остальных записях одно имя `inspect_failed`. Имя занято: поле,
+которое описание пишет под ним, не записывается. Проверки:
 `a_description_that_panics_keeps_its_line`,
 `a_tree_that_panics_over_a_node_prints_its_message_with_the_facts`,
 `a_node_whose_facts_and_description_both_panic_records_each_with_its_part`,
-`a_panic_describing_a_layout_is_not_blamed_on_the_configuration`.
+`a_panic_describing_a_layout_is_not_blamed_on_the_configuration`,
+`a_field_written_under_the_failure_s_name_is_not_recorded`.
 
 **Осталось в модели описания (до LV2, отдельным PR).** Данные родителя, которые пишет вид
 (доля flex, позиция в stack), входят в запись `Configuration` строкой ребёнка с префиксом

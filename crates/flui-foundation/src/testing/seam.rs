@@ -10,8 +10,9 @@
 //! A record is the [`snapshot`](crate::inspect::snapshot()) of what it was given, printed, so
 //! what the snapshot decides holds here too. An object whose description panics, in its
 //! [`Inspect::inspect`] or in what its tree says of it, keeps its line, with what was written
-//! before and [`INSPECT_FAILED`], and the walk goes on: with the panic's message in a record
-//! that keeps the part the panic cut short, its bare name in any other. An object nodes
+//! before and [`INSPECT_FAILED`], and the walk goes on. The panic's message prints in a record
+//! whose [`Names`] for the part the panic cut short keep that name, and the bare name prints
+//! in any other, so a record cannot be blamed for a part it does not keep. An object nodes
 //! share ([`Value::Shared`](crate::inspect::Value::Shared)) prints as its type and its number
 //! among the objects of that type the record met (`group=BackdropGroup#2`), whether the object
 //! is held by address or is an identity the process minted ([`Shared::minted`]), so two mounts
@@ -227,8 +228,9 @@ impl<'a> Record<'a> {
             self.text.push('>');
         }
         // A description that failed says so in every record of its node. Its message, which
-        // may hold a value of the part it cut short, prints only in a record that keeps that
-        // part; any other record prints the bare name, once, where the failure was met.
+        // may hold a value of the part it cut short, prints only where the names kept of that
+        // part keep `INSPECT_FAILED`; any other record prints the bare name, once, where the
+        // failure was met.
         let printed = |names: Names<'_>, part: &[OwnedField]| {
             names.keeps(INSPECT_FAILED) && part.iter().any(|field| field.name == INSPECT_FAILED)
         };

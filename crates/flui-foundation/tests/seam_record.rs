@@ -397,27 +397,30 @@ fn a_description_that_panics_keeps_its_line() {
 }
 
 /// The tree whose facts panic over the node in `slot`, after writing one.
-struct Reticent(Tree, u32);
+struct Reticent {
+    tree: Tree,
+    slot: u32,
+}
 
 impl InspectTree for Reticent {
     type Node = Node;
 
     fn root(&self) -> Option<InspectId> {
-        self.0.root()
+        self.tree.root()
     }
 
     fn node(&self, id: InspectId) -> Option<NodeView<'_, Node>> {
-        self.0.node(id)
+        self.tree.node(id)
     }
 
     fn children(&self, id: InspectId) -> impl Iterator<Item = InspectId> + '_ {
-        self.0.children(id)
+        self.tree.children(id)
     }
 
     fn facts(&self, id: InspectId, out: &mut Fields<'_>) {
-        self.0.facts(id, out);
+        self.tree.facts(id, out);
         assert!(
-            id != InspectId::from(render(self.1)),
+            id != InspectId::from(render(self.slot)),
             "the tree lost the node"
         );
     }
@@ -431,13 +434,13 @@ impl InspectTree for Reticent {
 /// Fails if a record prints a message of a part it does not keep, or names one failure twice.
 #[test]
 fn a_tree_that_panics_over_a_node_prints_its_message_with_the_facts() {
-    let tree = Reticent(
-        Tree(vec![
+    let tree = Reticent {
+        tree: Tree(vec![
             (Node::new("Row", nothing), vec![1]),
             (Node::new("Bad", raises), vec![]),
         ]),
-        1,
-    );
+        slot: 1,
+    };
     let mut record = Record::new();
     record.tree(
         0,
@@ -457,4 +460,31 @@ fn a_tree_that_panics_over_a_node_prints_its_message_with_the_facts() {
             "  Bad  inspect_failed\n",
         )
     );
+}
+
+/// The object that writes, among its fields, one under the name a failure is recorded with.
+struct Pretender;
+
+impl Inspect for Pretender {
+    fn kind(&self) -> &'static str {
+        "Pretender"
+    }
+
+    fn inspect(&self, out: &mut Fields<'_>) {
+        out.field("width", &1.0);
+        out.field(INSPECT_FAILED, "not a failure");
+    }
+}
+
+/// [`INSPECT_FAILED`] is reserved for a description that failed: a field an object writes under
+/// that name is not recorded, so a record that prints the name prints a failure.
+///
+/// Fails if the snapshot records the object's own `inspect_failed` field.
+#[test]
+fn a_field_written_under_the_failure_s_name_is_not_recorded() {
+    let pretender = Pretender;
+    let mut record = Record::new();
+    record.node(0, &pretender, Kept::kind().fields(Names::All));
+    record.node(0, &pretender, Kept::kind());
+    assert_eq!(record.finish(), "Pretender  width=1\nPretender\n");
 }
