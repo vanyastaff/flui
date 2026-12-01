@@ -91,11 +91,13 @@ for name in $(comm -23 "$tmp/minus" "$tmp/plus"); do
   git grep -qwE "$keyword[[:space:]]+(r#)?$name" "$head" -- '*.rs' || echo "$name item" >> "$tmp/gone"
 done
 # A moved crate's manifest reads as a deletion and an addition, so its old name and features count.
+# A crate renamed in place keeps its manifest's path: its old name counts when no manifest at the
+# head declares it.
 while IFS= read -r manifest; do
   for name in $(comm -23 <(features_at "$base" "$manifest") <(features_at "$head" "$manifest")); do
     echo "$name feature of \`$manifest\`" >> "$tmp/gone"
   done
-  if ! git cat-file -e "$head:$manifest" 2>/dev/null; then
+  if git cat-file -e "$base:$manifest" 2>/dev/null; then
     package=$(git show "$base:$manifest" | sed -n '/^\[package\]/,/^\[/p' | sed -n 's/^name[[:space:]]*=[[:space:]]*"\(.*\)"/\1/p')
     if [ -n "$package" ] && ! git grep -qE "^name[[:space:]]*=[[:space:]]*\"$package\"" "$head" -- '*Cargo.toml'; then
       echo "$package crate" >> "$tmp/gone"
