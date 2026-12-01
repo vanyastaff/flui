@@ -308,7 +308,10 @@ Its frame driver is `HeadlessHost`, which pumps a
   (`src/scenario/capture.rs`), and the diagnosis names it or says why it wrote none
   (`StepCapture`); the connection writes it through its one hook,
   `Connection::write_frame_capture`, which a connection with no frame in process answers
-  `NoFrame`. Writing a capture runs no code of the application's
+  `NoFrame`. With `FLUI_TEST_CAPTURE_EVERY` set as well, a step that returns writes its capture
+  through `Tester::returned`, except inside a `Tester::measure` window, whose last step writes
+  once the window closes (`every_returning_verb_leaves_a_capture`,
+  `measure_counts_no_capture`). Writing a capture runs no code of the application's
   (`two_tests_and_two_testers_write_apart`, `every_raising_verb_leaves_a_capture`,
   `a_run_with_no_place_writes_nothing`). The
   seams not held yet and what no record holds are in

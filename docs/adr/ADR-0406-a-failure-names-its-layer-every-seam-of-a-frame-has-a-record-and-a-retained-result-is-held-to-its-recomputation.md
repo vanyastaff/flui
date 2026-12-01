@@ -225,7 +225,9 @@ with the variable set as without it.
 - A `try_` error writes nothing, since the test may expect it; the test can ask
   `t.frame().capture()` itself.
 - With `FLUI_TEST_CAPTURE_EVERY` set as well, a step that returns writes its capture too: the run
-  of a commit that passes, which is what a failing run's step is compared with.
+  of a commit that passes, which is what a failing run's step is compared with. A step that
+  returns inside a `Tester::measure` window writes nothing there, so the window counts none of
+  it, and the window's last step writes its capture once the window closes.
 - A frame that panicked is not captured: the panic unwinds out of the pump with no frame
   presented, and what a tester's `Drop` could read then is half the failed frame and half the
   one before it.
@@ -534,8 +536,11 @@ without the fix, and a reader checks that the test is the fixed crate's own.
   `a_reassemble_lifts_poison_and_layout_recovers` (`flui-rendering`).
 - §5's host table adds no code and no test: the instruments it orders are held by ADR-0215's
   own (`native_recording_contracts`, the replay rows of `flui-testing`'s `recording`).
+- `every_returning_verb_leaves_a_capture` (`flui-testing`): with `FLUI_TEST_CAPTURE_EVERY` set,
+  each verb that returns leaves its step's capture.
 - `measure_counts_no_capture` (`flui-testing`): a window that `Tester::measure` counts, with
-  `FLUI_TEST_CAPTURE` set, costs what it costs with the variable unset.
+  `FLUI_TEST_CAPTURE_EVERY` set, costs what it costs with the variable unset, and only its last
+  step leaves a capture.
 
 ## Pros and cons of the options
 
