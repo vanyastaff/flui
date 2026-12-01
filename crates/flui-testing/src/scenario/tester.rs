@@ -918,6 +918,7 @@ impl<C: Target> Tester<C> {
             outline: shown,
             unsettled,
             journal: self.journal.before(step),
+            capture: None,
             registration: Some(self.report.register()),
         }
     }
