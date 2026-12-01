@@ -10,6 +10,7 @@ use std::panic::Location;
 use flui_protocol::input::ActionSequence;
 use flui_view::{IntoView, ViewExt as _};
 
+use super::capture::OpenWindow;
 use super::error::TestError;
 use super::headless::{Headless, Unobserved};
 use super::target::Target;
@@ -53,12 +54,19 @@ where
     /// None of the tester's own bookkeeping is counted: its journal of the steps and its reports
     /// of their frames are kept in storage made with the tester, so they ask nothing inside the
     /// window. An attached agent's work is counted, which is why a cost scenario mounts with
-    /// [`Tester::mount_unobserved`].
+    /// [`Tester::mount_unobserved`]. With `FLUI_TEST_CAPTURE_EVERY` set, the steps write no
+    /// capture inside the window: its last step writes its capture once the window closes.
     ///
     /// The counterpart in Flutter 3.50.1 is `traceAction`, whose timeline a benchmark reads in
     /// time; FLUI counts, so a baseline is held exactly.
     pub fn measure(&mut self, steps: impl FnOnce(&mut Self)) -> Cost {
+        // With every step's capture on, the steps write none inside the window, and its last
+        // step writes its capture once the window closes (ADR-0406 §2).
+        let window = self.capture_window();
         let ((), cost) = measure(|| steps(self));
+        if let Some(step) = window.and_then(OpenWindow::close) {
+            self.write_returned(step);
+        }
         cost
     }
 
@@ -86,6 +94,7 @@ where
             let error = self.failed(&step, error);
             self.raise(error);
         }
+        self.returned(&step, ());
     }
 
     /// Play `actions`, a [`Gesture`](super::gesture::Gesture) as it was built, on the window's
@@ -120,7 +129,10 @@ where
     pub fn try_perform(&mut self, actions: &ActionSequence) -> Result<(), TestError> {
         let (step, _running) = self.begin("perform", Location::caller());
         match Ends::perform(self.connection_mut(), actions) {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                self.returned(&step, ());
+                Ok(())
+            }
             Err(error) => Err(self.failed(&step, error)),
         }
     }

@@ -128,10 +128,11 @@ where
                 recomputed: Box::new(recomputed),
             });
         }
-        Ok(Recomputation {
+        let recomputation = Recomputation {
             held: held(&settled, &recomputed, &parted),
             frames,
-        })
+        };
+        Ok(self.returned(&step, recomputation))
     }
 
     /// Write `capture`, taken earlier in `step`, to the step's directory, `suffix` appended,

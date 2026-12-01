@@ -22,7 +22,7 @@ use flui_protocol::tree::{Node, ReadParams, Tree, WindowId, outline};
 use flui_protocol::wait::{SettleScope, UnsettledCause, UnsettledReason, WaitEnd};
 use flui_view::IntoView;
 
-use super::capture::{CaptureSite, StepCapture};
+use super::capture::{CaptureSite, OpenWindow, StepCapture};
 use super::clock::VirtualClock;
 use super::error::{Diagnosis, TestError};
 use super::find::{Find, Many, One, Quantity};
@@ -242,6 +242,31 @@ impl<C: Target> Tester<C> {
         }
     }
 
+    /// Close `step`, which returned `value`: with `FLUI_TEST_CAPTURE_EVERY` set, its capture is
+    /// written, or held by the open [`measure`](Tester::measure) window for when it closes. Every
+    /// verb's step that returns ends here, as every one that raises ends in [`Self::raise`].
+    pub(crate) fn returned<T>(&mut self, step: &Step, value: T) -> T {
+        if self.capture.every() && !self.capture.hold(step.number) {
+            self.write_returned(step.number);
+        }
+        value
+    }
+
+    /// A measure window over the tester's steps, opened when a step that returns writes its
+    /// capture and no window is open: see [`Tester::measure`].
+    pub(crate) fn capture_window(&self) -> Option<OpenWindow> {
+        self.capture.open_window()
+    }
+
+    /// Write the capture of `step`, which returned; a refusal or a panicked write is logged, since
+    /// no diagnosis prints it.
+    pub(crate) fn write_returned(&mut self, step: u64) {
+        let capture = self.write_capture(step);
+        if let StepCapture::Refused { .. } | StepCapture::Panicked { .. } = capture {
+            tracing::warn!(step, %capture, "the capture of a step that returned");
+        }
+    }
+
     /// Write the capture of the window's frame as the capture of `step`, through the
     /// connection's hook. Writing it runs no owner turn and no code of the application's, and a
     /// panic in it is the outcome [`StepCapture::Panicked`], so a raise that writes first
@@ -382,7 +407,8 @@ impl<C: Connection> Tester<C> {
     pub fn try_read(&mut self, find: &Find<One>) -> Result<Node, TestError> {
         let step = self.step("read", Location::caller());
         let _running = self.report.guard(step.verb, step.caller);
-        Ok(self.resolve(&step, find)?.node)
+        let node = self.resolve(&step, find)?.node;
+        Ok(self.returned(&step, node))
     }
 
     /// Every element `find` matches now, in tree order.
@@ -406,7 +432,8 @@ impl<C: Connection> Tester<C> {
     pub fn try_find_all(&mut self, find: &Find<Many>) -> Result<Vec<Match>, TestError> {
         let step = self.step("find_all", Location::caller());
         let _running = self.report.guard(step.verb, step.caller);
-        Ok(self.locate(&step, find.locator(), None)?.matches)
+        let matches = self.locate(&step, find.locator(), None)?.matches;
+        Ok(self.returned(&step, matches))
     }
 
     /// The bounds of the one element `find` names, in the window's logical pixels.
@@ -437,7 +464,7 @@ impl<C: Connection> Tester<C> {
             .call::<ElementActionability>(ActionabilityParams::new(found.element))
             .map_err(|error| self.call_error(&step, Some(find.locator()), error))?;
         match facts.rect {
-            Some(rect) => Ok(rect),
+            Some(rect) => Ok(self.returned(&step, rect)),
             None => Err(TestError::NotActionable {
                 find: Box::new(find.locator().clone()),
                 check: Some(ActionabilityCheck::Visible),
@@ -471,6 +498,7 @@ impl<C: Connection> Tester<C> {
         self.connection
             .call::<SemanticsRead>(ReadParams::new(self.window))
             .map_err(|error| self.call_error(&step, None, error))
+            .map(|tree| self.returned(&step, tree))
     }
 
     // --- Acting -----------------------------------------------------------
@@ -500,6 +528,7 @@ impl<C: Connection> Tester<C> {
         let mut params = TapParams::new(find.locator().clone());
         params.options = self.take_options();
         self.act::<ElementTap>(&step, find.locator(), params)
+            .map(|()| self.returned(&step, ()))
     }
 
     /// Tap the one element `find` names with the secondary button, a right click, once the agent
@@ -560,6 +589,7 @@ impl<C: Connection> Tester<C> {
         let mut params = LongPressParams::new(find.locator().clone());
         params.options = self.take_options();
         self.act::<ElementLongPress>(&step, find.locator(), params)
+            .map(|()| self.returned(&step, ()))
     }
 
     /// Pick up the one element `find` names and drop it on the one `to` names.
@@ -585,6 +615,7 @@ impl<C: Connection> Tester<C> {
         let mut params = DragParams::new(find.locator().clone(), to.locator().clone());
         params.options = self.take_options();
         self.act::<ElementDragTo>(&step, find.locator(), params)
+            .map(|()| self.returned(&step, ()))
     }
 
     /// Fling the one element `find` names towards `direction`: a stroke that ends above the
@@ -611,6 +642,7 @@ impl<C: Connection> Tester<C> {
         let mut params = SwipeParams::new(find.locator().clone(), direction);
         params.options = self.take_options();
         self.act::<ElementFling>(&step, find.locator(), params)
+            .map(|()| self.returned(&step, ()))
     }
 
     /// Scroll each scrollable ancestor of the one element `find` names until it is visible.
@@ -636,6 +668,7 @@ impl<C: Connection> Tester<C> {
         let mut params = ScrollIntoViewParams::new(find.locator().clone());
         params.options = self.take_options();
         self.act::<ElementScrollIntoView>(&step, find.locator(), params)
+            .map(|()| self.returned(&step, ()))
     }
 
     /// Scroll the one scrollable `scrollable` names a viewport at a time, at frame boundaries,
@@ -667,6 +700,7 @@ impl<C: Connection> Tester<C> {
             ScrollUntilParams::new(scrollable.locator().clone(), find.locator().clone());
         params.options = self.take_options();
         self.act::<ElementScrollUntil>(&step, find.locator(), params)
+            .map(|()| self.returned(&step, ()))
     }
 
     /// Focus the one field `find` names, then commit `text` into it as an input method does.
@@ -692,6 +726,7 @@ impl<C: Connection> Tester<C> {
         let mut params = TypeTextParams::new(find.locator().clone(), text);
         params.options = self.take_options();
         self.act::<ElementTypeText>(&step, find.locator(), params)
+            .map(|()| self.returned(&step, ()))
     }
 
     /// Press `chords` in turn to the window's focused element: `"Enter"`, `"Control+a"`,
@@ -729,8 +764,8 @@ impl<C: Connection> Tester<C> {
         let _running = self.report.guard(step.verb, step.caller);
         self.connection
             .call::<ElementPressKeys>(params)
-            .map(|_outcome| ())
             .map_err(|error| self.call_error(&step, None, error))
+            .map(|_outcome| self.returned(&step, ()))
     }
 
     // --- Expecting --------------------------------------------------------
@@ -769,6 +804,7 @@ impl<C: Connection> Tester<C> {
             .wait(&condition, EXPECT_LIMIT)
             .map_err(|error| self.call_error(&step, Some(find.locator()), error))?;
         if outcome.end == WaitEnd::Satisfied {
+            self.returned(&step, ());
             return Ok(());
         }
         let seen = outcome
@@ -808,6 +844,7 @@ impl<C: Connection> Tester<C> {
         let step = self.step("wait_settled", Location::caller());
         let _running = self.report.guard(step.verb, step.caller);
         self.settled(&step, EXPECT_LIMIT)
+            .map(|at| self.returned(&step, at))
     }
 
     /// Run `body` with soft expectations: each failure is kept in the report instead of
@@ -837,7 +874,7 @@ impl<C: Connection> Tester<C> {
             self.report.raised(&message);
             panic!("{message}");
         }
-        result
+        self.returned(&step, result)
     }
 }
 
@@ -1082,6 +1119,7 @@ impl<C: Target + VirtualClock> Tester<C> {
             let error = self.failed(&step, error);
             self.raise(error);
         }
+        self.returned(&step, ());
     }
 }
 
@@ -1125,6 +1163,7 @@ impl<C: Target + VirtualClock> Tester<C> {
         let step = self.step("settle", caller);
         let _running = self.report.guard(step.verb, step.caller);
         self.settled(&step, SETTLE_LIMIT)
+            .map(|at| self.returned(&step, at))
     }
 
     /// Run the application for `after`, then hold the frame at that instant with the causes
@@ -1147,6 +1186,7 @@ impl<C: Target + VirtualClock> Tester<C> {
                 self.raise(error)
             }
         };
+        self.returned(&step, ());
         Settled {
             frame: self.connection.reading().frame,
             running,
@@ -1363,7 +1403,7 @@ mod tests {
         let connection = Headless::mount(Text::new("Hello"), &TestWindow::default());
         let window = connection.window_id();
         let mut t = Tester::over(FramelessConnection::new(connection), window);
-        t.capture = CaptureSite::under(root.path());
+        t.capture = CaptureSite::under(root.path(), false);
         let refused = t.try_tap(&find::text("Absent"));
         let step = refused
             .as_ref()
@@ -1403,7 +1443,7 @@ mod tests {
             let connection = Headless::mount(Text::new("Hello"), &TestWindow::default());
             let window = connection.window_id();
             let mut t = Tester::over(PanickingCapture::new(connection), window);
-            t.capture = CaptureSite::under(root.path());
+            t.capture = CaptureSite::under(root.path(), false);
             t.tap(&find::text("Absent"));
         });
         assert!(returned.is_none(), "the tap raised");

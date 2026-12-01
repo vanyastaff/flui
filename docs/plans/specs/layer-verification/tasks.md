@@ -25,7 +25,7 @@
 
 | Задача | Состояние | Зависит от |
 |---|---|---|
-| LV1. Слепок кадра | часть 1 сделана: слепок в памяти и сравнение; из части 2 сделаны шов `Semantics`, файлы слепка, заголовок и писатель тестера; `FLUI_TEST_CAPTURE_EVERY` не начат | `Frame` из TP4 (на `main`) |
+| LV1. Слепок кадра | часть 1 сделана: слепок в памяти и сравнение; из части 2 сделаны шов `Semantics`, файлы слепка, заголовок, писатель тестера и `FLUI_TEST_CAPTURE_EVERY`; не сделаны вторая половина X1 и строка `Scene` | `Frame` из TP4 (на `main`) |
 | LV2. `recompute` | исправление `reassemble` сделано (кэш layout и layout-poison); глагол сделан со строками `Build`, `Configuration`, `Layout`, `Paint` и `Semantics` и пишет оба слепка, когда разошёлся; строка `Scene` не сделана | LV1 |
 | LV3. Пересчёт в конце теста | не начата | LV2; опыты X2, X3 |
 | LV4. Перекрёстные проверки | не начата | LV1; опыт X4 |
@@ -125,8 +125,13 @@
 `only_a_plain_name_is_a_directory_of_a_capture`, `only_a_test_thread_names_a_test` и
 `a_binary_name_loses_the_hash_cargo_appends`.
 
-**Осталось (часть 2).** `FLUI_TEST_CAPTURE_EVERY` и `measure_counts_no_capture`;
-вторая половина X1 (набор `flui-cupertino` со слепком каждого шага); строка `Scene` таблицы
+**Сделано (часть 2, каждый шаг).** С `FLUI_TEST_CAPTURE_EVERY` шаг, который вернулся, пишет
+слепок через `Tester::returned`, одно закрытие вернувшегося шага; внутри окна
+`Tester::measure` шаги не пишут, и слепок последнего шага окна пишется, когда окно закрылось.
+Держат `every_returning_verb_leaves_a_capture` и `measure_counts_no_capture`
+(`tests/capture_every.rs`: счёт кучи окна с переменной и без неё равен).
+
+**Осталось (часть 2).** Вторая половина X1 (набор `flui-cupertino` со слепком каждого шага); строка `Scene` таблицы
 подложенных изменений (нужен приёмник, который подкладывает сцену: приходит с LV5).
 Проверки части 2: `a_capture_survives_its_text` и все тесты записи на диск из списка выше.
 

@@ -142,6 +142,7 @@ where
                 self.tester.raise(error)
             }
         }
+        self.tester.returned(&step, ());
         self
     }
 }
