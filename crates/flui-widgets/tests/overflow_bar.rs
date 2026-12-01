@@ -24,11 +24,11 @@ fn refusal(view: impl IntoView) -> String {
         let _tester = Tester::mount(Constrain::loose(Size::new(200.0, 100.0)).child(view));
     }))
     .expect_err("a flex child under an overflow bar was mounted");
-    let message = payload_text(payload.as_ref())
-        .expect("the refusal is a text panic")
-        .to_owned();
+    // The payload is discarded before anything here can panic, so a payload that is not text
+    // is still dropped under containment.
+    let message = payload_text(payload.as_ref()).map(str::to_owned);
     discard_payload(payload);
-    message
+    message.expect("the refusal is a text panic")
 }
 
 /// A child that brings flex parent data meets the composition diagnostic when it is mounted,
