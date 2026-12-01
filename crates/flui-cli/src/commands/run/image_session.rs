@@ -446,6 +446,24 @@ impl ImageSession {
             .collect()
     }
 
+    /// Whether an edit of `paths` is one the image's recorded compile answers for: an edit, and
+    /// each file of it in the library's package. A crate whose manifest sits below the package's
+    /// (a workspace member under a library rooted at the package, `path = "lib.rs"`) is compiled
+    /// apart from the library, so its edit builds through cargo, which compiles it again.
+    fn replays(&self, paths: &[PathBuf]) -> bool {
+        let package = canonical_or_given(&self.package_dir());
+        !paths.is_empty()
+            && paths.iter().all(|path| {
+                let path = canonical_or_given(path);
+                path.starts_with(&package)
+                    && path
+                        .ancestors()
+                        .skip(1)
+                        .take_while(|dir| *dir != package)
+                        .all(|dir| !dir.join("Cargo.toml").is_file())
+            })
+    }
+
     /// Warns of each static of the library that `sources` declare and the run has not warned
     /// of (ADR-0394 §5).
     fn warn_statics(&mut self, sources: &placement::Shapes) -> CliResult<()> {
@@ -630,8 +648,8 @@ impl ImageSession {
         let dependency = !changes.is_empty()
             || requested == Some(placement::Tier::ProcessRestart)
             || self.dev.is_none();
-        // An edit names the files it changed; a restart names none, and builds through cargo.
-        let built = self.build_shown(dependency, !paths.is_empty());
+        // A restart names no file, and builds through cargo, as does an edit of another crate.
+        let built = self.build_shown(dependency, self.replays(paths));
         // A process keeps the dylib it started with: an image built against a newer one runs only
         // in a new process, whichever edit's build it is.
         let requested = if self.dylib_unstarted {

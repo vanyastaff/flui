@@ -12,8 +12,9 @@
   rustc starts. On a Windows runner an edit's reload, from the save to its outcome, went from
   28–37% to 42–52% shorter than the static build's of the same run. A package with a build
   script, and a project that names a rustc wrapper of its own, build every image through cargo;
-  a compile that cannot run, or that fails without reporting an error, builds that image
-  through cargo.
+  a compile that cannot run, or that fails without reporting an error, and an edit of a crate
+  whose manifest sits below the package's, build that image through cargo. The record of the
+  compile, which holds the build's environment, is readable by its owner alone.
 - **`flui-cli`**: an image session watches the package's build script and the `.cargo`
   configurations of the package and the workspace beside its manifests and lock file.
 

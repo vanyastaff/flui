@@ -207,9 +207,12 @@ Hot reload works in three modes, chosen by the project (and by
   the library's dependencies and a launcher once, then each edit of the library
   as an image the running process maps, and the element tree keeps each `State`
   whose layout the edit left alone (ADR-0394). An edit to a manifest, the lock
-  file or another crate replaces the process. Between two builds of the dylib,
-  an edit of the library runs its last compile again without cargo, which would
-  check every unit of the graph first. Linux, macOS and Windows run it. A dylib
+  file, the build script, a `.cargo` configuration or another crate replaces the
+  process. Between two builds of the dylib, an edit of the library's sources runs
+  its last compile again without cargo, which would check every unit of the
+  graph first. A package with a build script, a project that names a rustc
+  wrapper of its own, a crate below the package, a restart and a compile that
+  cannot run build the image through cargo. Linux, macOS and Windows run it. A dylib
   that fails to build, or on Windows holds more than 55,000 exports, runs the
   process restart instead until the dependencies change, since no edit of the
   application fixes it.

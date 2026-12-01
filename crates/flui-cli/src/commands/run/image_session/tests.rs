@@ -628,6 +628,36 @@ fn an_edit_of_the_sources_runs_the_recorded_compile() {
     );
 }
 
+/// ADR-0394 §1: the recorded compile answers for an edit of the library's package alone. A
+/// crate whose manifest sits below the package's, such as a workspace member under a library
+/// rooted at the package (`path = "lib.rs"`), is compiled apart, so its edit builds through
+/// cargo; so does a restart, which names no file.
+#[test]
+fn an_edit_of_another_crate_builds_through_cargo() {
+    let fixture = Fixture::new(None);
+    let session = session(&fixture);
+    let app = fixture.app();
+    assert!(session.replays(&[app.join("src/lib.rs")]));
+    assert!(!session.replays(&[]), "a restart");
+    assert!(
+        !session.replays(&[app.join("src/lib.rs"), fixture.root.join("dep/src/lib.rs")]),
+        "a crate beside the package"
+    );
+
+    let member = app.join("member");
+    std::fs::create_dir_all(member.join("src")).expect("a member's sources");
+    std::fs::write(member.join("Cargo.toml"), "[package]\nname = \"inner\"\n")
+        .expect("its manifest");
+    std::fs::write(member.join("src/lib.rs"), "").expect("its library");
+    let mut package_root = session;
+    package_root.project.library_root = super::canonical_or_given(&app);
+    assert!(package_root.replays(&[app.join("lib.rs"), app.join("notes.txt")]));
+    assert!(
+        !package_root.replays(&[member.join("src/lib.rs")]),
+        "a crate below the package"
+    );
+}
+
 #[test]
 fn a_desktop_builds_images_unless_the_run_turns_them_off() {
     use std::ffi::OsStr;

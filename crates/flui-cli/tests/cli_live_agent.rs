@@ -452,6 +452,13 @@ fn an_agent_presses_the_counter_on_a_live_device() {
     });
 }
 
+/// `RUSTC_WRAPPER` set empty, which names no rustc wrapper for a run whatever the host's
+/// environment or cargo configuration names, so that an edit of the sources runs the image's
+/// recorded compile.
+fn no_rustc_wrapper() -> (&'static str, Option<&'static OsStr>) {
+    ("RUSTC_WRAPPER", Some(OsStr::new("")))
+}
+
 /// How long a saved edit may take to reach the running app: an image of the library is built
 /// against the development dylib the run built at its start.
 const RELOAD: Duration = Duration::from_mins(10);
@@ -638,7 +645,10 @@ fn an_edited_counter_keeps_its_count_across_two_images() {
         "the counter shows the swatch"
     );
     std::fs::write(&lib, with_swatch).expect("save the counter with its swatch");
-    let (received, _run, started) = launch(&project, "desktop", Edits::Reloaded, &[]);
+    // A rustc wrapper the host names (an `sccache`) builds every image through cargo; an empty one
+    // names none, over the environment and cargo's configuration alike.
+    let (received, _run, started) =
+        launch(&project, "desktop", Edits::Reloaded, &[no_rustc_wrapper()]);
     started.unwrap_or_else(|message| panic!("{message}"));
 
     let mut mcp = connect(&project, None, &received);
@@ -949,6 +959,7 @@ fn an_image_reload_is_timed_against_the_static_build() {
     // compilation is named, since a removed `CARGO_INCREMENTAL` left it off on the runner.
     let authored = [
         ("CARGO_INCREMENTAL", Some(OsStr::new("1"))),
+        no_rustc_wrapper(),
         ("CARGO_PROFILE_DEV_DEBUG", None),
         ("CARGO_PROFILE_TEST_DEBUG", None),
     ];

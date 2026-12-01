@@ -141,7 +141,9 @@ impl Recorded {
             .then_some(compile)
     }
 
-    /// Writes the compile to `record`, whole or not at all.
+    /// Writes the compile to `record`, whole or not at all. The environment it holds can carry
+    /// the author's credentials, so on Unix the file is created readable by its owner alone, before
+    /// a byte of it is written.
     ///
     /// # Errors
     ///
@@ -151,7 +153,13 @@ impl Recorded {
         let mut partial = record.as_os_str().to_owned();
         partial.push(".partial");
         let partial = PathBuf::from(partial);
-        std::fs::write(&partial, text)?;
+        // A partial file an interrupted write left keeps the mode it was created with.
+        let _ = std::fs::remove_file(&partial);
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        options.open(&partial)?.write_all(&text)?;
         std::fs::rename(&partial, record)
     }
 

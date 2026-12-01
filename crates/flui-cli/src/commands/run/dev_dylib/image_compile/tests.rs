@@ -165,8 +165,8 @@ fn the_compiles_messages_reach_the_terminal_and_its_errors_are_kept() {
     );
 }
 
-/// A record is written whole and read once: the next build that records nothing (an image cargo
-/// found fresh) leaves no record behind.
+/// A record is written whole, readable by its owner alone, and read once: the next build that
+/// records nothing (an image cargo found fresh) leaves no record behind.
 #[test]
 fn a_record_is_read_once() {
     let dir = tempfile::tempdir().expect("a directory");
@@ -179,6 +179,26 @@ fn a_record_is_read_once() {
     )
     .expect("the image's compile");
     compile.write(&record).expect("write the record");
+    // The record holds the build's environment: its owner alone reads it, and a partial file an
+    // interrupted write left, whatever its mode, is replaced.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |file: &Path| {
+            std::fs::metadata(file)
+                .expect("the record")
+                .permissions()
+                .mode()
+                & 0o777
+        };
+        assert_eq!(mode(&record), 0o600);
+        let partial = dir.path().join("record.json.partial");
+        std::fs::write(&partial, "left").expect("a partial file");
+        std::fs::set_permissions(&partial, std::fs::Permissions::from_mode(0o644))
+            .expect("readable by others");
+        compile.write(&record).expect("write the record again");
+        assert_eq!(mode(&record), 0o600);
+    }
     assert_eq!(Recorded::take(&record).as_ref(), Some(&compile));
     assert!(!record.exists(), "the record is removed once read");
     assert_eq!(Recorded::take(&record), None);
