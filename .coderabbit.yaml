@@ -1,0 +1,295 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+#
+# CodeRabbit's settings for this repository, in the V2 schema (no `version` key). V3 fixes
+# `chat.auto_reply` on and keeps the finishing touches in the web app; here every setting
+# that changes what a pull request receives stays in this file.
+#
+# What a reviewer looks for is in AGENTS.md ("Review guidelines", "Recurring defects",
+# "Current forms") and REVIEW.md, which CodeRabbit loads as code guidelines. This file holds
+# only what those two cannot say: when a review runs, which files it reads, what it posts,
+# and the failure shapes that belong to one layer.
+
+language: en-US
+tone_instructions: >-
+  Terse and concrete. A finding states the state, the operation, the wrong result and the
+  file:line that produces it. No praise, no summary of what is good, no style advice.
+
+reviews:
+  # Inline comments carry critical and major findings only; the rest are collapsed in the
+  # review summary.
+  profile: quiet
+
+  auto_review:
+    # A review runs on a pull request that carries the `coderabbit` label, and on what is
+    # pushed to it afterwards. The hourly allowance of reviews is per author, and one
+    # account opens almost every pull request here: reviewing each push of each pull request
+    # would spend it on work in progress and leave none for a change that asked for a read.
+    enabled: false
+    labels:
+      - coderabbit
+
+  # Exclusions only: one include pattern would turn the list into an allowlist. Lock files,
+  # images, fonts and folders named `generated` are skipped by CodeRabbit's defaults. A file
+  # excluded here is not checked out, so the pre-merge checks cannot see it either; the
+  # expectation files they read (`*.snap`, `*.stderr`, `perf/baseline/`) stay in.
+  path_filters:
+    # One JSON schema per protocol version, about 14,000 lines each; the crate's own tests
+    # compare them.
+    - "!crates/flui-protocol/tests/schema/**"
+    # Recorded native traces, replayed by flui-native's tests.
+    - "!crates/flui-native/tests/native_recording/**"
+    # `@generated` sources: the key vocabulary, written by `tests/key_vocabulary.rs`.
+    - "!crates/flui-platform/src/input/keyboard/code.rs"
+    - "!crates/flui-platform/src/input/keyboard/named_key.rs"
+    # The render of crates/flui-native/platform-parity.toml; the TOML is what is reviewed.
+    - "!docs/platform-parity.md"
+    # Compiled Android classes.
+    - "!**/*.dex"
+    # Benchmarks: no pull-request job runs them, and a cost that must hold is a perf
+    # scenario with a baseline.
+    - "!**/benches/**"
+
+  path_instructions:
+    - path: "**/*"
+      instructions: |
+        REVIEW.md sets severity, evidence and what CI's gates already hold. Post no comment
+        without a failure scenario (the state, the operation, the wrong result) and the
+        file:line that produces it. A pattern that repeats is one comment that lists its
+        places.
+
+    - path: "**/tests/**/*.rs"
+      instructions: |
+        Flag a test only for one of these:
+        - A path through the test function that reaches no assertion: `let ... else { return }`,
+          an early `return`, or a branch that skips every assertion.
+        - An assertion inside a closure or hook the framework runs under panic containment
+          (a build, layout or paint callback), where its panic is caught and the test passes.
+        - A test said to cover a rule for every item, index or variant that drives only the
+          first one, so a constant in place of the varying value would pass.
+        - A test added with a fix, none of whose assertions depends on the production lines
+          the same pull request changes: it passes with the fix reverted.
+        - A value read out of `Debug` or `format!("{:?}")` text when the type has an accessor.
+        - A pump, settle, tap or hover helper written in the test file that the crate's
+          `testing` kit already provides.
+        - A new test on a form from the "Not" column of AGENTS.md "Current forms".
+
+    - path: "crates/{flui-rendering,flui-objects,flui-layer,flui-painting,flui-engine}/src/**/*.rs"
+      instructions: |
+        - A field added to a render object, its parent data or a scroll position in this
+          diff that the type's `Debug`, `inspect` or `inspect_layout` in the same crate does
+          not write. `inspect` holds what a view set; a value layout computes belongs in
+          `inspect_layout`.
+        - A rule changed for one of a pair and not for the other: `RenderViewport` and
+          `RenderShrinkWrappingViewport`, a box render object and its sliver counterpart, a
+          hit-test or layout rule that several slivers share.
+        - A loop over hooks, listeners or wakes where a panic in one skips the rest, or a
+          second caught panic replaces the first. AGENTS.md "Current forms" names the
+          primitives.
+        - A size, offset, extent or spacing that can be negative or non-finite and is
+          published without a check.
+
+    - path: "crates/{flui-foundation,flui-view,flui-runtime,flui-scheduler,flui-app}/src/**/*.rs"
+      instructions: |
+        - User code (a callback, a hook, a waker, `Debug` or `inspect` of an application's
+          type, the `Drop` of a value just replaced) called while a `RefCell` borrow or a
+          guard is held, or before the owner's state is committed.
+        - Cleanup after a caught panic that drops what was already written, or loses the
+          first panic when a second point panics; a value whose `Drop` may panic dropped
+          outside the containment that holds the first.
+        - Work accepted for every presentation, window or owner that stops at the first one
+          that fails.
+        - A cache or coalescing key that leaves out an input the result depends on.
+
+    - path: "{crates/{flui-widgets,flui-semantics,flui-interaction}/src/**/*.rs,packages/{flui-material,flui-cupertino,flui-devtools}/src/**/*.rs}"
+      instructions: |
+        - A semantics action a node advertises that its handler refuses in some state
+          (leaving, disabled, offstage), or a disabled control that makes the node it joins
+          read as disabled.
+        - A dismiss, close or back action that pops the navigator's top route in place of
+          the route the widget belongs to (`PageHandle`).
+        - A box widget and its sliver counterpart that differ in focus, hit-testing or
+          semantics while hidden or offstage.
+        - A builder or field added to a control only to name it for assistive technology:
+          the `Semantics::label` around a control names it (ADR-0407).
+
+    - path: "{crates/{flui-cli,flui-protocol,flui-assets,flui-driver}/src/**/*.rs,packages/flui-hot-reload/src/**/*.rs}"
+      instructions: |
+        These crates read bytes they did not write: object files and images, protocol
+        frames, assets.
+        - A loop over parsed input that can fail on an item without advancing past it
+          (`filter_map(Result::ok)` over such an iterator never ends).
+        - A length, count or offset from the input used to allocate, index or seek before it
+          is checked against the bytes present.
+        - A file offset taken for a memory offset, or the reverse, in Mach-O, ELF or PE
+          reading.
+        - An identity keyed by a label or a name without the file or the owner that
+          makes it unique.
+
+    - path: "crates/{flui-native,flui-system,flui-platform}/**"
+      instructions: |
+        Two entries of AGENTS.md "Rules a reader holds" govern every file here: the one on
+        OS entries and `os_entry`, and the one on OS bindings in public paths. Beyond them:
+        - A limit, a normalization or a version floor written in one backend that the other
+          backends and the headless host lack.
+        A path not yet run on its platform is not a finding (REVIEW.md, "What a review
+        cannot see").
+
+    - path: "docs/adr/**/*.md"
+      instructions: |
+        - A decision, option or confirmation that the code at this pull request's head does
+          not follow; cite the file:line that disagrees.
+        - A test, type or file the record names that does not exist at the head.
+        - A changed decision recorded against AGENTS.md "ADR Policy": appended over a body
+          that still states the old rule, or without `Supersedes:` and the matching
+          `Superseded-by:`.
+
+    - path: "{docs/**/*.md,book/**/*.md,**/ARCHITECTURE.md,crates/*/docs/**/*.md,*.md}"
+      instructions: |
+        Read each changed or neighbouring sentence against the code at this pull request's
+        head, and flag only:
+        - A sentence the same pull request's code change makes false.
+        - A count, a version, a status or a list copied from a source that now differs
+          (AGENTS.md, "One source per fact").
+        - A name of a test, type, function, feature or file that no longer exists.
+        Wording, tone and Markdown style are not findings.
+
+    - path: "changelog.d/**"
+      instructions: |
+        - A breaking change (a removed or renamed public item, a new required trait method,
+          a changed signature) filed under `### Added` and not under `### Changed` or
+          `### Removed`.
+        - An entry that names something the diff does not do, or an item that no longer
+          exists.
+
+    - path: "{**/*.snap,**/*.stderr,**/perf/baseline/**}"
+      instructions: |
+        Expectation files. Their contents are not reviewed (REVIEW.md, "Left to the
+        gates"); the pre-merge check "Expectations are justified" reads the pull request
+        description for them.
+
+  pre_merge_checks:
+    # The built-in description and title checks judge by general conventions; the pull
+    # request template and `area: what changed` are this repository's.
+    title:
+      mode: "off"
+    description:
+      mode: "off"
+    issue_assessment:
+      mode: "off"
+    custom_checks:
+      - name: "Stale records"
+        mode: warning
+        instructions: |
+          Applies when the diff removes or renames any of: a Rust item (`fn`, `struct`,
+          `enum`, `trait`, `type`, `const`, `static`, `mod`, a macro), a test function, a
+          Cargo feature, a file, or a heading of a Markdown document.
+
+          For each removed or renamed name, search the pull request's head for the old name
+          as a whole word in: `docs/`, `book/`, `changelog.d/`, every `ARCHITECTURE.md`,
+          every `crates/*/docs/`, `AGENTS.md`, `REVIEW.md`, `README.md`, `CONTRIBUTING.md`,
+          and the comments (`//`, `///`, `//!`) of every `*.rs` file.
+
+          Fail when a match still names the removed or renamed thing as if it existed. List
+          each one as `path:line`, with the old name and its new name if it has one.
+
+          Do not count: the changelog fragment that records the removal or rename itself; an
+          ADR whose `Superseded-by:` line is set; a `#[deprecated]` note that names the old
+          form on purpose.
+
+          Pass when the diff removes or renames nothing, or no such match remains.
+      - name: "Expectations are justified"
+        mode: warning
+        instructions: |
+          Applies when the diff does any of: edits or deletes a `*.snap` or `*.stderr` file;
+          edits or deletes a file under a `perf/baseline/` directory; deletes a `#[test]`
+          function or a test file without moving it; adds `#[ignore]`; adds an entry to
+          `deny.toml`, `typos.toml` or `.github/zizmor.yml`.
+
+          Fail when the pull request description does not say, for each such edit, why the
+          old expectation was wrong. A statement that the expectation changed, or that a
+          check was red, is not a reason. List each edit that has none as `path`.
+
+          An expectation file added for new behaviour needs no reason. Pass when the diff
+          makes no such edit, or each one has its reason.
+
+  # CodeRabbit approves nothing: the author merges on green CI after the read AGENTS.md
+  # "Before a merge" asks for.
+  auto_approvals:
+    enabled: false
+
+  # The pull request description is the author's record (the attribution lines, `## Review`),
+  # so the summary is not written into it.
+  high_level_summary: false
+  changed_files_summary: false
+  sequence_diagrams: false
+  estimate_code_review_effort: false
+  assess_linked_issues: false
+  related_issues: false
+  related_prs: false
+  suggested_labels: false
+  suggested_reviewers: false
+  in_progress_fortune: false
+  # Review comments are read as data by the agent that owns the pull request; a prompt
+  # addressed to it adds length and no evidence.
+  enable_prompt_for_ai_agents: false
+
+  # A task is one worktree, one branch and one writer (AGENTS.md, "Working here"), so
+  # CodeRabbit pushes no commits to a pull request's branch.
+  finishing_touches:
+    unit_tests:
+      enabled: false
+    simplify:
+      enabled: false
+    autofix:
+      enabled: false
+    fix_ci:
+      enabled: false
+    resolve_merge_conflict:
+      enabled: false
+
+  tools:
+    # CI's own steps, with this repository's configuration (`clippy.toml`, `deny.toml`,
+    # `.github/actionlint.yaml`, `.github/zizmor.yml`): a second run reports under another
+    # configuration.
+    clippy:
+      enabled: false
+    actionlint:
+      enabled: false
+    zizmor:
+      enabled: false
+    osvScanner:
+      enabled: false
+    # Reads the failures of CI's checks and comments on them; the pull request's author
+    # already reads CI.
+    github-checks:
+      enabled: false
+    # Style linters this repository keeps no configuration for: their defaults would report
+    # on prose, YAML and the two workflow scripts under `.claude/`. `typos` and `lychee` hold
+    # spelling and links in CI.
+    markdownlint:
+      enabled: false
+    languagetool:
+      enabled: false
+    yamllint:
+      enabled: false
+    biome:
+      enabled: false
+    oxc:
+      enabled: false
+    eslint:
+      enabled: false
+
+chat:
+  # CodeRabbit answers when it is mentioned. A reply to each comment an agent writes under a
+  # finding would have two bots answer each other.
+  auto_reply: false
+  art: false
+
+knowledge_base:
+  code_guidelines:
+    # Added to the default names (`AGENTS.md`, `CLAUDE.md`, ...). A guideline file governs
+    # its own directory unless `applyTo` says otherwise.
+    filePatterns:
+      - "REVIEW.md"
+      - files: "docs/PANIC-POLICY.md"
+        applyTo: "**/*.rs"
