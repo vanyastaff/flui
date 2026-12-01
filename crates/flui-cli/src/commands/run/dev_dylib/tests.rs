@@ -163,8 +163,17 @@ fn dev_dylib(fixture: &Fixture, plan: &Plan) -> Result<super::DevDylib, DevDylib
     builds(fixture, |builds| builds.dev_dylib(plan))
 }
 
-/// `build` run with the fixture's builds for the host.
+/// `build` run with the fixture's builds for the host, which count no exports.
 fn builds<T>(fixture: &Fixture, build: impl FnOnce(&Builds<'_>) -> T) -> T {
+    builds_with(fixture, None, build)
+}
+
+/// [`builds`] that count the dylib's exports against `export_budget`.
+fn builds_with<T>(
+    fixture: &Fixture,
+    export_budget: Option<usize>,
+    build: impl FnOnce(&Builds<'_>) -> T,
+) -> T {
     let app = fixture.app();
     let host = rust_host_triple(&app).expect("the host");
     build(&Builds {
@@ -175,6 +184,7 @@ fn builds<T>(fixture: &Fixture, build: impl FnOnce(&Builds<'_>) -> T) -> T {
         profile: None,
         features: &[],
         env: &[],
+        export_budget,
     })
 }
 
@@ -531,44 +541,84 @@ fn the_unit_check_names_each_way_two_builds_disagree() {
     );
 }
 
-/// ADR-0096 §4: a dylib past the export budget, or one that did not link, leaves the run on the
-/// static build, while an error of the application's own build keeps it waiting for a fix. The
-/// count reads the built dylib's export table. Fails if the budget admits one export more, if a
-/// link failure of the dependencies waits for an edit that cannot fix it, or if the count reads
-/// nothing.
+/// ADR-0096 §4: a dylib is counted after it links where the host has a budget, and one past the
+/// budget, or whose link failed as a PE linker fails past 65,535 exports, is past the export table,
+/// which leaves the run on the static build; any other failure, the author's own included, is a
+/// build error the next edit retries. Fails if the budget admits one export more, if the count
+/// reads nothing, if a host without a budget counts, or if a link failure of another cause is
+/// read as one past the table.
 #[test]
-fn a_dylib_past_the_export_budget_leaves_the_static_build() {
-    use flui_protocol::build::Diagnostics;
+fn a_dylib_past_the_export_budget_is_past_the_export_table() {
+    use flui_protocol::build::{Diagnostic, Diagnostics};
 
-    assert!(super::within_export_budget(super::EXPORT_BUDGET).is_ok());
-    let over = super::within_export_budget(super::EXPORT_BUDGET + 1)
-        .expect_err("one export past the budget");
+    assert!(super::within_export_budget(10, 10).is_ok());
+    let over = super::within_export_budget(11, 10).expect_err("one export past the budget");
     assert!(
-        matches!(over, DevDylibError::Exports { count } if count == super::EXPORT_BUDGET + 1),
+        matches!(
+            over,
+            DevDylibError::Exports {
+                count: 11,
+                budget: 10
+            }
+        ),
         "{over}"
     );
-    assert!(over.leaves_the_static_build());
-    let unlinked = DevDylibError::Build {
-        what: super::DYLIB_BUILD,
-        errors: Diagnostics::new(),
+    assert!(over.past_the_export_table());
+    let failed = |what: &'static str, message: &str| {
+        let mut errors = Diagnostics::new();
+        errors.push(Diagnostic::new(message.to_owned(), None));
+        DevDylibError::Build { what, errors }
     };
+    for message in [
+        "linking with `link.exe` failed: exit code: 1189",
+        "LNK1189: library limit of 65535 objects exceeded",
+        "linking with `rust-lld` failed: too many exported symbols",
+    ] {
+        assert!(
+            failed(super::DYLIB_BUILD, message).past_the_export_table(),
+            "{message}"
+        );
+    }
     assert!(
-        unlinked.leaves_the_static_build(),
-        "a dylib that did not link"
+        !failed(
+            super::DYLIB_BUILD,
+            "linking with `cc` failed: exit status: 1"
+        )
+        .past_the_export_table(),
+        "a link that failed for another cause is retried"
     );
-    let application = DevDylibError::Build {
-        what: "application's library",
-        errors: Diagnostics::new(),
-    };
     assert!(
-        !application.leaves_the_static_build(),
-        "the author's error waits for a fix"
+        !failed(
+            "application's library",
+            "linking with `link.exe` failed: exit code: 1189"
+        )
+        .past_the_export_table(),
+        "the author's own build is never past the dylib's table"
+    );
+    assert!(
+        !DevDylibError::UnreadableExports {
+            path: PathBuf::from("dylib"),
+            why: "truncated".to_owned(),
+        }
+        .past_the_export_table()
     );
 
     let fixture = Fixture::new(None);
     let metadata = fixture.metadata();
     let plan = Plan::of(&metadata, &id(&metadata, "app")).expect("a plan");
-    let built = dev_dylib(&fixture, &plan).expect("the dylib builds");
-    let count = super::export_count(&built.dylib).expect("the dylib's exports");
+    let uncounted = dev_dylib(&fixture, &plan).expect("the dylib builds");
+    assert_eq!(
+        uncounted.exports, None,
+        "a host without a budget counts nothing"
+    );
+    let counted = builds_with(&fixture, Some(usize::MAX), |builds| builds.dev_dylib(&plan))
+        .expect("the dylib builds within its budget");
+    let count = counted.exports.expect("a counted dylib");
     assert!(count > 0, "the dylib exports what the image imports");
+    let refused = builds_with(&fixture, Some(count - 1), |builds| builds.dev_dylib(&plan))
+        .expect_err("one export past the budget");
+    assert!(
+        matches!(refused, DevDylibError::Exports { count: refused, .. } if refused == count),
+        "{refused}"
+    );
 }

@@ -895,6 +895,7 @@ fn the_dylib_of_every_official_package_fits_a_windows_dll() {
         .and_then(|event| event["exports"].as_u64())
         .unwrap_or_else(|| panic!("no `run.dylib` event before the app started: {before:?}"));
     eprintln!("{TEST}: the development dylib exports {exports} symbols");
+    assert!(exports > 0, "the count read the export table");
     assert!(
         exports <= EXPORT_BUDGET,
         "the dylib exports {exports} symbols, over the budget of {EXPORT_BUDGET}"

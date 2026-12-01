@@ -374,3 +374,67 @@ fn a_mach_o_image_exports_its_entry_behind_the_c_prefix() {
         "a name that only begins like the entry"
     );
 }
+
+/// ADR-0096 §4: a dylib past the export budget leaves the run on the static build with a process
+/// restart, for body edits too, and a change of the dependencies builds the dylib again and, once
+/// it fits, brings the images back with the launcher started on one. Fails if the fallback stays
+/// after the dependencies changed, if a body edit lifts it, or if the session keeps a launcher
+/// the fallback stopped.
+#[test]
+fn a_dylib_past_the_export_table_runs_the_static_build_until_the_dependencies_change() {
+    let fixture = Fixture::new(None);
+    let mut session = session(&fixture);
+    session.export_budget = Some(1);
+    let mut app = Running(None);
+    // The fixture's application has no binary, so the static build it falls back to fails: the
+    // session's state is what is read.
+    let _ = session.build_and_spawn(&mut app.0);
+    assert!(
+        matches!(
+            session.fallback,
+            Some(super::Fallback {
+                why: super::Unserved::Dylib(_),
+                ..
+            })
+        ),
+        "a dylib past the budget falls back"
+    );
+    assert!(session.dev.is_none() && session.launcher.is_none());
+
+    session.export_budget = None;
+    let _ = session.on_change(&[edit_body(&fixture, 1)], &mut app.0);
+    assert!(
+        session.fallback.is_some(),
+        "a body edit keeps the static build"
+    );
+
+    let lock = fixture.app().join("Cargo.lock");
+    let retried = session
+        .on_change(std::slice::from_ref(&lock), &mut app.0)
+        .expect("the dylib builds again");
+    assert!(
+        session.fallback.is_none(),
+        "a change of the dependencies retries"
+    );
+    assert_eq!(tier(&retried), ReloadTier::ProcessRestart);
+    let launcher = session.launcher.as_ref().expect("a staged launcher");
+    assert!(launcher.path.is_file(), "the launcher runs from its copy");
+    assert!(
+        launcher
+            .path
+            .parent()
+            .expect("the copies' directory")
+            .join(
+                session
+                    .dev
+                    .as_ref()
+                    .expect("the dylib")
+                    .dylib
+                    .file_name()
+                    .expect("a name")
+            )
+            .is_file(),
+        "the dylib is staged beside the launcher"
+    );
+    app.pid();
+}

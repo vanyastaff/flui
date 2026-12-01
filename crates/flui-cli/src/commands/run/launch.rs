@@ -250,7 +250,10 @@ pub(super) fn toolchain_libraries() -> Option<PathBuf> {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{Executable, LIBRARY_PATH_VARIABLE, choose, library_path, profile_output};
+    use super::{
+        BuiltExecutable, Executable, LIBRARY_PATH_VARIABLE, choose, command, library_path,
+        profile_output,
+    };
     use crate::build::util::cargo_messages::BuiltBinary;
 
     /// The app's library path is its staged directory, then `cargo run`'s: the link directories
@@ -286,6 +289,28 @@ mod tests {
                 PathBuf::from("/toolchain/lib"),
                 PathBuf::from("/inherited"),
             ]
+        );
+    }
+
+    /// A staged copy starts with its own directory first on the library path, before the build
+    /// output its executable came from, so a library staged beside it is the one loaded. Fails if
+    /// the command searches the build output first.
+    #[test]
+    fn a_staged_copy_loads_the_libraries_staged_beside_it() {
+        let built = BuiltExecutable {
+            path: PathBuf::from("/app/target/debug/launcher"),
+            linked_paths: Vec::new(),
+        };
+        let copy = Path::new("/app/target/debug/flui-run/1/abc/launcher");
+        let cmd = command(copy, &built, None);
+        let value = cmd
+            .get_envs()
+            .find(|(name, _)| *name == LIBRARY_PATH_VARIABLE)
+            .and_then(|(_, value)| value)
+            .expect("the command sets the library path");
+        assert_eq!(
+            std::env::split_paths(value).next(),
+            Some(PathBuf::from("/app/target/debug/flui-run/1/abc")),
         );
     }
 

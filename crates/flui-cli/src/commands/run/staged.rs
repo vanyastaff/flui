@@ -353,6 +353,19 @@ mod tests {
             "the executable alone is another set"
         );
 
+        // Two sets whose contents run together alike are two sets.
+        let (a, b) = (output.join("a"), output.join("b"));
+        std::fs::write(&a, b"ab").expect("a file");
+        std::fs::write(&b, b"c").expect("a file");
+        let joined_late = staging.stage_with(&a, &[&b]).expect("staged").digest;
+        std::fs::write(&a, b"a").expect("a file");
+        std::fs::write(&b, b"bc").expect("a file");
+        assert_ne!(
+            staging.stage_with(&a, &[&b]).expect("staged").digest,
+            joined_late,
+            "each content is named apart"
+        );
+
         let same_name = temp.path().join("launcher");
         std::fs::write(&same_name, b"another file").expect("a file");
         assert!(
