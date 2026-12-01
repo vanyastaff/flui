@@ -22,6 +22,7 @@
 //! (ADR-0322 §1). Applications compose the public wrappers.
 
 use std::any::TypeId;
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -676,6 +677,11 @@ pub struct InteractiveNodeState {
     /// Whether the control can be operated: enabled and given a press. A
     /// press and a hover need it; `Disabled` reads `enabled` alone.
     operable: bool,
+    /// The controller the mouse part's registered callbacks write to: the
+    /// update that finds the same one registers nothing again. Set only by
+    /// `update_render_object`, which takes the state shared, and `None` while
+    /// there is no registered part.
+    mouse_writes_to: Cell<Option<WidgetStatesController>>,
 }
 
 impl std::fmt::Debug for InteractiveNodeState {
@@ -866,6 +872,7 @@ impl StatefulRenderView for InteractiveNode {
             states: self.states.clone(),
             enabled: self.enabled,
             operable: self.operable(),
+            mouse_writes_to: Cell::new(None),
         }
     }
 
@@ -1023,19 +1030,30 @@ impl RenderViewState<InteractiveNode> for InteractiveNodeState {
         // The mouse part exists for a reader of `Hovered`, while the control
         // can be operated: a disabled control, or one with no press, tracks
         // no pointer (ADR-0322 §2).
-        let hover = view
-            .states
-            .as_ref()
-            .filter(|_| view.operable())
-            .map(MouseRegion::hovering);
+        let hover = view.states.as_ref().filter(|_| view.operable());
+        let bound = self.mouse_writes_to.take();
         match (hover, render_object.mouse_mut()) {
-            (Some(hover), Some(part)) => {
-                impact |= RenderView::update_render_object(&hover, ctx, part);
+            // The part's callbacks already write to this controller, through
+            // the owner's writer, which an element keeps while it is mounted:
+            // registering them again would only allocate. A part that found
+            // no writer registered nothing and is not recorded, so it tries again.
+            (Some(states), Some(_))
+                if bound.as_ref().is_some_and(|bound| bound.is_same(states)) =>
+            {
+                self.mouse_writes_to.set(bound);
             }
-            (Some(hover), None) => {
-                let part = RenderView::create_render_object(&hover, ctx);
+            (Some(states), Some(part)) => {
+                let hover = MouseRegion::hovering(states);
+                impact |= RenderView::update_render_object(&hover, ctx, part);
+                let registered = part.mouse_region_target().is_some();
+                self.mouse_writes_to.set(registered.then(|| states.clone()));
+            }
+            (Some(states), None) => {
+                let part = RenderView::create_render_object(&MouseRegion::hovering(states), ctx);
+                let registered = part.mouse_region_target().is_some();
                 let replaced = render_object.set_mouse(Some(part));
                 debug_assert!(replaced.is_none(), "BUG: the mouse part was absent");
+                self.mouse_writes_to.set(registered.then(|| states.clone()));
             }
             (None, Some(_)) => {
                 if let Some(mut previous) = render_object.set_mouse(None) {

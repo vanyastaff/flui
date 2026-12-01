@@ -1054,6 +1054,16 @@ pub(crate) fn raw_button_writes_its_states_to_the_controller() {
         focus_states,
         "and the one it is given starts at what the button is, whatever it held"
     );
+    app.dispatch_pointer_hover(20.0, 20.0);
+    app.pump();
+    assert_eq!(
+        (one.value(), other.value()),
+        (WidgetStates::NONE, focus_states | WidgetStates::HOVERED),
+        "a hover after the swap reaches the controller the button is given"
+    );
+    app.dispatch_pointer_hover(300.0, 300.0);
+    app.pump();
+    assert_eq!(other.value(), focus_states, "and so does its end");
 
     app.dispatch_pointer_down(20.0, 20.0);
     app.pump_for(Duration::from_millis(200));
