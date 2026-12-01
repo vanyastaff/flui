@@ -1550,7 +1550,6 @@ fn named_links(opened: &Rc<RefCell<Vec<String>>>, names: &[&str]) -> flui_widget
 /// (Enter opens the link now at the focused place).
 pub(crate) fn links_keep_their_focus_when_links_before_them_change() {
     let opened = Rc::new(RefCell::new(Vec::new()));
-    let last = || opened.borrow().last().cloned();
     let mut t = Tester::mount(loose_space(
         400.0,
         named_links(&opened, &["terms", "privacy"]),
@@ -1562,11 +1561,7 @@ pub(crate) fn links_keep_their_focus_when_links_before_them_change() {
         named_links(&opened, &["cookies", "terms", "privacy"]),
     ));
     t.press_keys(&["Enter"]);
-    assert_eq!(
-        last().as_deref(),
-        Some("app://privacy"),
-        "a link added before"
-    );
+    assert_eq!(*opened.borrow(), ["app://privacy"], "a link added before");
 
     t.replace_root(loose_space(
         400.0,
@@ -1574,9 +1569,9 @@ pub(crate) fn links_keep_their_focus_when_links_before_them_change() {
     ));
     t.press_keys(&["Enter"]);
     assert_eq!(
-        last().as_deref(),
-        Some("app://privacy"),
-        "a link removed before"
+        *opened.borrow(),
+        ["app://privacy", "app://privacy"],
+        "a link removed before: Enter opens it once more"
     );
     t.finish();
 }
