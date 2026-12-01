@@ -116,7 +116,7 @@ impl Answers {
         let queue = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&queue);
         let poster = OwnerPoster::new(move |job| {
-            sink.lock().map_err(|_| OwnerRetired)?.push(job);
+            sink.lock().push(job);
             Ok(())
         });
         let pending = PendingCompletions::new();

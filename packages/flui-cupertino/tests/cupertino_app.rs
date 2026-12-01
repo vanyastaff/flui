@@ -9,11 +9,6 @@
 //! stateful wrapper through the `RebuildHandle` it captured at mount
 //! (ADR-0018).
 
-#![expect(
-    clippy::unwrap_used,
-    reason = "a panic from `unwrap` is the test failure report (docs/PANIC-POLICY.md)"
-)]
-
 use parking_lot::Mutex;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;

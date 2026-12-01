@@ -16,14 +16,6 @@
 //!   * `crates/flui-rendering/src/pipeline/owner/subtree_arena.rs` `layout_sliver_subtree_borrowed`
 //!   * `crates/flui-rendering/src/protocol/box_protocol.rs` `ErasedBoxLayoutContext::layout_sliver_child`
 
-// Target-level lint relaxations — crate-level allows don't reach this
-// target. `unwrap` in test/example code: a panic IS the failure report
-// (docs/PANIC-POLICY.md); style items here are ship-wave debt.
-#![expect(
-    clippy::unwrap_used,
-    reason = "a panic in a test is the failure report"
-)]
-
 use parking_lot::Mutex;
 use std::sync::Arc;
 

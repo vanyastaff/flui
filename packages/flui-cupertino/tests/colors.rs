@@ -2,11 +2,6 @@
 //! brightness and interface-level changes, authored colors, nested media
 //! overrides and the palette's values.
 
-#![expect(
-    clippy::unwrap_used,
-    reason = "a panic from `unwrap` is the test failure report (docs/PANIC-POLICY.md)"
-)]
-
 use parking_lot::Mutex;
 use std::sync::Arc;
 

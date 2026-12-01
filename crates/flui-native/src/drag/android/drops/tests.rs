@@ -638,7 +638,7 @@ fn a_panic_in_one_cancel_unblocks_the_rest() {
             .join();
         assert!(ended.is_err(), "the panic is raised once the worker ends");
     });
-    let mut cancelled = cancelled.into_inner().expect("BUG: not poisoned");
+    let mut cancelled = cancelled.into_inner();
     cancelled.sort_unstable();
     let mut expected: Vec<_> = running.iter().map(|read| read.ticket).collect();
     expected.sort_unstable();

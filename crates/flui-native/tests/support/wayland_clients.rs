@@ -10,8 +10,7 @@ use std::time::{Duration, Instant};
 use flui_native::testing::wayland::{present, run_for};
 use flui_native::{HostWindow, Platform as _, WaylandPlatform};
 use flui_platform::capability::{
-    Completion, CompletionSource, OwnerJob, OwnerPoster, OwnerRetired, OwnerScope,
-    PendingCompletions, Resolver,
+    Completion, CompletionSource, OwnerJob, OwnerPoster, OwnerScope, PendingCompletions, Resolver,
 };
 use flui_platform::{ClipboardRead, WindowOptions};
 use flui_testing::window_handler::RecordingWindowHandler;
@@ -32,7 +31,7 @@ impl Answers {
         let queue = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&queue);
         let poster = OwnerPoster::new(move |job| {
-            sink.lock().map_err(|_| OwnerRetired)?.push(job);
+            sink.lock().push(job);
             Ok(())
         });
         let pending = PendingCompletions::new();
