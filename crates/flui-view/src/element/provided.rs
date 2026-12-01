@@ -41,6 +41,9 @@ pub trait ProvidedValue: 'static {
 /// replaced value drops while its allocation waits, empty, for the next value
 /// of its type.
 trait ErasedValue: Any {
+    /// The type of the value, `T`.
+    fn value_type(&self) -> TypeId;
+
     /// `old` is the published slot of the same type. Both hold their values.
     fn should_notify(&self, old: &dyn ErasedValue) -> bool;
 
@@ -52,6 +55,10 @@ trait ErasedValue: Any {
 }
 
 impl<T: ProvidedValue> ErasedValue for Option<T> {
+    fn value_type(&self) -> TypeId {
+        TypeId::of::<T>()
+    }
+
     fn should_notify(&self, old: &dyn ErasedValue) -> bool {
         let new = self.as_ref().expect("BUG: a staged slot holds its value");
         // A slot is replaced only by a value of its own type: the caller pairs
@@ -71,20 +78,29 @@ impl<T: ProvidedValue> ErasedValue for Option<T> {
     }
 }
 
-struct Slot {
-    type_id: TypeId,
-    value: Box<dyn ErasedValue>,
-}
+/// One value's slot. Its type is asked of the value rather than kept beside
+/// it: a publishing element holds two lists of slots (its values and its
+/// spares), and a `TypeId` is as wide as the box.
+struct Slot(Box<dyn ErasedValue>);
 
 impl Slot {
-    /// The slot as the `Option<T>` its `type_id` names.
+    fn value_type(&self) -> TypeId {
+        self.0.value_type()
+    }
+
+    /// The slot as the `Option<T>` its type names.
     fn typed_mut<T: ProvidedValue>(&mut self) -> &mut Option<T> {
-        let value: &mut dyn Any = &mut *self.value;
+        let value: &mut dyn Any = &mut *self.0;
         value
             .downcast_mut::<Option<T>>()
             .expect("BUG: a slot holds a value of the type it names")
     }
 }
+
+/// The emptied slots of the values an element's last commit replaced, which
+/// its next `provide` fills before it allocates. Two cover the elements that
+/// publish one type or two; a slot past them drops.
+type Spares = [Option<Slot>; 2];
 
 /// Where a `provide` hook writes the values its element publishes.
 ///
@@ -93,7 +109,7 @@ pub struct Provided<'a> {
     staged: &'a mut SmallVec<[Slot; 2]>,
     /// The emptied slots of the values the element's last commit replaced: a
     /// value of a type found here takes its allocation.
-    spares: &'a mut SmallVec<[Slot; 2]>,
+    spares: &'a mut Spares,
 }
 
 impl std::fmt::Debug for Provided<'_> {
@@ -108,21 +124,24 @@ impl Provided<'_> {
     /// Publish `value` to the subtree under this element.
     pub fn value<T: ProvidedValue>(&mut self, value: T) {
         let type_id = TypeId::of::<T>();
-        if let Some(slot) = self.staged.iter_mut().find(|slot| slot.type_id == type_id) {
+        if let Some(slot) = self
+            .staged
+            .iter_mut()
+            .find(|slot| slot.value_type() == type_id)
+        {
             *slot.typed_mut::<T>() = Some(value);
             return;
         }
-        let mut slot = match self
+        let mut slot = self
             .spares
-            .iter()
-            .position(|spare| spare.type_id == type_id)
-        {
-            Some(at) => self.spares.swap_remove(at),
-            None => Slot {
-                type_id,
-                value: Box::new(None::<T>),
-            },
-        };
+            .iter_mut()
+            .find(|spare| {
+                spare
+                    .as_ref()
+                    .is_some_and(|spare| spare.value_type() == type_id)
+            })
+            .and_then(Option::take)
+            .unwrap_or_else(|| Slot(Box::new(None::<T>)));
         *slot.typed_mut::<T>() = Some(value);
         self.staged.push(slot);
     }
@@ -389,7 +408,7 @@ pub(crate) struct ProvidedValues {
     dependents: Dependents,
     /// The emptied slots of the values the last commit replaced, which the
     /// next `provide` fills before it allocates (see [`Provided`]).
-    spares: SmallVec<[Slot; 2]>,
+    spares: Spares,
 }
 
 impl std::fmt::Debug for ProvidedValues {
@@ -438,15 +457,19 @@ impl ProvidedValues {
     fn commit(&mut self, staged: SmallVec<[Slot; 2]>) -> (ProvideOutcome, SmallVec<[Slot; 2]>) {
         for slot in &staged {
             // Mint the bit of a type seen for the first time.
-            let _: FieldSet = self.field_of(slot.type_id);
+            let _: FieldSet = self.field_of(slot.value_type());
         }
         let mut changed = FieldSet::NONE;
         let mut set_changed = staged.len() != self.slots.len();
         for slot in &staged {
-            match self.slots.iter().find(|old| old.type_id == slot.type_id) {
+            match self
+                .slots
+                .iter()
+                .find(|old| old.value_type() == slot.value_type())
+            {
                 Some(old) => {
-                    if slot.value.should_notify(&*old.value) {
-                        changed |= self.known_field_of(slot.type_id);
+                    if slot.0.should_notify(&*old.0) {
+                        changed |= self.known_field_of(slot.value_type());
                     }
                 }
                 None => set_changed = true,
@@ -455,8 +478,11 @@ impl ProvidedValues {
         if set_changed {
             // Readers of a type that went resolve another provider now.
             for old in &self.slots {
-                if !staged.iter().any(|slot| slot.type_id == old.type_id) {
-                    changed |= self.known_field_of(old.type_id);
+                if !staged
+                    .iter()
+                    .any(|slot| slot.value_type() == old.value_type())
+                {
+                    changed |= self.known_field_of(old.value_type());
                 }
             }
         }
@@ -476,14 +502,17 @@ impl ProvidedValues {
 impl crate::element::InheritedElementAccess for ProvidedValues {
     fn provided_types(&self, visit: &mut dyn FnMut(TypeId)) {
         for slot in &self.slots {
-            visit(slot.type_id);
+            visit(slot.value_type());
         }
     }
 
     fn provided(&self, type_id: TypeId) -> Option<crate::element::ProvidedRef<'_>> {
-        let slot = self.slots.iter().find(|slot| slot.type_id == type_id)?;
+        let slot = self
+            .slots
+            .iter()
+            .find(|slot| slot.value_type() == type_id)?;
         Some(crate::element::ProvidedRef {
-            value: slot.value.get(),
+            value: slot.0.get(),
             field: Some(self.known_field_of(type_id)),
         })
     }
@@ -556,7 +585,7 @@ impl Publication {
         let mut spares = self
             .values
             .as_mut()
-            .map_or_else(SmallVec::new, |values| std::mem::take(&mut values.spares));
+            .map_or_else(Spares::default, |values| std::mem::take(&mut values.spares));
         provide(&mut Provided {
             staged: &mut staged,
             spares: &mut spares,
@@ -573,9 +602,10 @@ impl Publication {
         // published, the scope marked and the dependents scheduled; the
         // replaced slots not yet emptied drop their values with it.
         for slot in &mut replaced {
-            slot.value.clear();
+            slot.0.clear();
         }
-        values.spares = replaced;
+        let mut emptied = replaced.into_iter();
+        values.spares = std::array::from_fn(|_| emptied.next());
     }
 
     /// Whether the published types changed since the last call.
