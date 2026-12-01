@@ -386,6 +386,7 @@ jobs:
       - name: cargo fetch
         run: cargo fetch --locked
 
+      # Prints where the image build spends its time on this runner (`.github/tools/image_build_probe.rs`).
       - name: Build the image build probe
         shell: bash
         run: rustc --edition 2024 -O .github/tools/image_build_probe.rs -o "$RUNNER_TEMP/image_build_probe.exe"
