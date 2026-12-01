@@ -597,8 +597,9 @@ Flutter's record:
 - `SliverVisibility` shows, hides or replaces a sliver, with the same maintain switches as
   `Visibility`.
 - `OverflowBar` lays its children in a row when they fit the available width and in a column
-  when they do not. Its children carry no flex parent data: a `Spacer` or an `Expanded` under it
-  is refused in every build profile.
+  when they do not, reports the highest of its children's baselines, and takes a negative or
+  non-finite gap as 0. Its children carry no flex parent data: a `Spacer` or an `Expanded`
+  under it is refused in every build profile.
 
 Acceptance: `block_semantics_hides_what_was_painted_before_it`,
 `removing_block_semantics_restores_earlier_siblings_without_an_announcement`,
@@ -606,10 +607,16 @@ Acceptance: `block_semantics_hides_what_was_painted_before_it`,
 `a_hidden_sliver_that_maintains_size_keeps_its_extent`,
 `a_hidden_sliver_that_maintains_semantics_is_still_published`,
 `harness_overflow_bar_wraps_to_a_column_when_its_row_does_not_fit`,
-`harness_overflow_bar_intrinsics_match_its_layout`,
+`harness_overflow_bar_intrinsic_heights_decide_by_intrinsic_widths`,
 `harness_overflow_bar_orders_its_column_by_direction`,
 `harness_overflow_bar_mirrors_its_row_in_rtl`,
-`an_expanded_child_of_an_overflow_bar_is_refused`. The one document that says FLUI has no
+`harness_overflow_bar_reports_its_highest_baseline`,
+`harness_overflow_bar_reports_no_baseline_after_a_layout_that_fails`,
+`harness_overflow_bar_relays_out_only_for_a_changed_configuration`,
+`harness_overflow_bar_describes_its_configuration`,
+`an_expanded_child_of_an_overflow_bar_is_refused`,
+`an_overflow_bar_lays_its_row_out_in_the_ambient_direction`,
+`an_overflow_bar_hands_its_settings_to_its_layout`. The one document that says FLUI has no
 `BlockSemantics`, `packages/flui-material/src/drawer.rs`, is corrected in the same change;
 ADR-0020's "Not carried" line, which lists what the modal route carries, stays.
 

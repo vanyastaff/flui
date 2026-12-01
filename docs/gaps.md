@@ -768,6 +768,14 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - An overflow box above either node takes no answer from a degraded pass and keeps clipping to its size ("An overflow clip is one answer, written when layout commits" in [crates/flui-objects/ARCHITECTURE.md](../crates/flui-objects/ARCHITECTURE.md#an-overflow-clip-is-one-answer-written-when-layout-commits)); a viewport that withheld its scroll dimensions for the degraded pass keeps them withheld. A `RenderAnimatedSize` refuses the clip's answer from a degraded pass but still starts its motion toward the stand-in size there (`layout_stable` in `crates/flui-objects/src/layout/animated_size.rs`), so it animates toward zero and snaps back once the child recovers.
 - The entry closes when the pipeline clears the flag on every node whose degraded geometry a recovery made healthy, the leaf path included, through its one queued wake for the pass, with rows in `flui-rendering` for a recovery below a boundary and for a degraded node that loses its children.
 
+### A baseline that moves below a relayout boundary leaves its reader where it was
+
+> **Environments:** all · **Who it hurts:** Apps that align a row on baselines when a child below a relayout boundary moves its baseline without changing its size (an overflow bar whose column reverses, a text whose first line's font changes): the row keeps the child where the old baseline put it until something else lays the row out · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+
+- A parent reads a child's actual baseline in its layout through the live baseline callback (`crates/flui-rendering/src/pipeline/owner/subtree_arena.rs`), which reads the child's `actual_baseline_raw` and records no dependency in the child's layout cache. A child that is a relayout boundary (under tight constraints, for one) stops the mark walk at itself (`crates/flui-rendering/src/pipeline/scheduler.rs`, which walks on past a boundary only for cached queries), so its relayout at an unchanged size never reaches the parent that read the old baseline.
+- `RenderOverflowBar` (`crates/flui-objects/src/layout/overflow_bar.rs`) is one such child: a new `overflow_direction` or text direction changes which child is on top, and with it the baseline, at the same size.
+- The entry closes when a live baseline read records the dependency so that the child's relayout reaches the reader, with a row in `flui-rendering` for a baseline-aligned parent above a boundary whose baseline moves at an unchanged size.
+
 ### Two rest distances for logical pixels
 
 > **Environments:** all · **Who it hurts:** Apps that mix a scroll fling with an animated offset, size or rect on a dense display, where the two settle at visibly different precision · **Parity:** none (animation has no row)
