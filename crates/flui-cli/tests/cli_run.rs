@@ -863,3 +863,28 @@ fn the_rustc_wrapper_records_the_image_compile_alone() {
     let (built, _) = wrapped_build(&app, &image, &image_build);
     assert!(!built, "a compile that fails fails the build");
 }
+
+/// `flui` as cargo's rustc wrapper fails as cargo's own failures do (exit 101), saying why, when
+/// it is handed no compiler or one it cannot run.
+#[test]
+fn the_rustc_wrapper_fails_without_a_compiler_to_run() {
+    let tmp = TempDir::new().expect("fixture");
+    let record = tmp.path().join("record.json");
+    for (case, args) in [
+        ("no compiler", Vec::new()),
+        ("a missing compiler", vec![tmp.path().join("no-rustc")]),
+    ] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_flui"))
+            .env("FLUI_RUN_RECORD_IMAGE_COMPILE", &record)
+            .args(&args)
+            .output()
+            .expect("flui");
+        assert_eq!(output.status.code(), Some(101), "{case}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("error:"),
+            "{case}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(!record.exists(), "{case}: nothing is recorded");
+    }
+}

@@ -55,6 +55,28 @@ fn the_image_compile_is_recorded_without_the_builds_own_variables() {
         None,
         "a compile without the image's cfg"
     );
+    let named = args(&["--crate-name", "flui_dev_image", "--cfg", "flui_dev_reload"]);
+    assert_eq!(
+        ImageCompile::of(
+            OsStr::new("rustc"),
+            &named,
+            PathBuf::from("/app"),
+            variables.clone()
+        ),
+        None,
+        "the cfg's name as another flag's value"
+    );
+    let missing = args(&["@/a/file/cargo/deleted"]);
+    assert_eq!(
+        ImageCompile::of(
+            OsStr::new("rustc"),
+            &missing,
+            PathBuf::from("/app"),
+            variables.clone()
+        ),
+        None,
+        "an argument file that cannot be read"
+    );
     let mut with_script = variables;
     with_script.extend(env(&[("OUT_DIR", "/app/target/build/app-1/out")]));
     assert_eq!(
@@ -66,6 +88,80 @@ fn the_image_compile_is_recorded_without_the_builds_own_variables() {
         ),
         None,
         "the compile of a package with a build script"
+    );
+}
+
+/// An argument file holds Unicode alone, so a compile with a program, an argument or a variable
+/// that is not Unicode is left to cargo.
+#[cfg(unix)]
+#[test]
+fn a_compile_that_is_not_unicode_is_not_recorded() {
+    use std::os::unix::ffi::OsStringExt as _;
+
+    let raw = || OsString::from_vec(vec![b'a', 0xff]);
+    let image = args(&["--cfg", "flui_dev_image"]);
+    let variables = env(&[("CARGO_PKG_NAME", "app")]);
+    let mut raw_argument = image.clone();
+    raw_argument.push(raw());
+    let cases = [
+        ("program", raw(), image.clone(), variables.clone()),
+        ("argument", "rustc".into(), raw_argument, variables),
+        (
+            "variable's name",
+            "rustc".into(),
+            image.clone(),
+            vec![(raw(), "app".into())],
+        ),
+        (
+            "variable's value",
+            "rustc".into(),
+            image,
+            vec![("CARGO_PKG_NAME".into(), raw())],
+        ),
+    ];
+    for (case, program, args, env) in cases {
+        assert_eq!(
+            ImageCompile::of(&program, &args, PathBuf::from("/app"), env),
+            None,
+            "{case}"
+        );
+    }
+}
+
+/// rustc's messages are read as cargo reads them: each diagnostic's rendered text and each line
+/// that is not a message reach the terminal, the errors are kept, and the artifacts are listed by
+/// kind; a diagnostic this read cannot parse is passed on as text and the read goes on.
+#[test]
+fn the_compiles_messages_reach_the_terminal_and_its_errors_are_kept() {
+    let error = serde_json::json!({
+        "$message_type": "diagnostic", "message": "mismatched types", "code": null,
+        "level": "error", "spans": [], "children": [],
+        "rendered": "error[E0308]: mismatched types\n"
+    });
+    let lines = [
+        "a linker's note".to_owned(),
+        r#"{"$message_type":"diagnostic","message":"cut short"}"#.to_owned(),
+        error.to_string(),
+        r#"{"$message_type":"artifact","artifact":"deps/app.d","emit":"dep-info"}"#.to_owned(),
+        r#"{"$message_type":"artifact","artifact":"deps/libapp.so","emit":"link"}"#.to_owned(),
+    ];
+    let mut terminal = Vec::new();
+    let read = super::read_messages(lines.join("\n").as_bytes(), &mut terminal)
+        .expect("the messages read");
+    let terminal = String::from_utf8(terminal).expect("text");
+    assert!(
+        terminal.contains("a linker's note")
+            && terminal.contains("cut short")
+            && terminal.contains("error[E0308]: mismatched types"),
+        "{terminal}"
+    );
+    assert_eq!(read.errors.kept().len(), 1);
+    assert_eq!(
+        read.artifacts,
+        vec![
+            ("dep-info".to_owned(), PathBuf::from("deps/app.d")),
+            ("link".to_owned(), PathBuf::from("deps/libapp.so")),
+        ]
     );
 }
 
@@ -83,9 +179,13 @@ fn a_record_is_read_once() {
     )
     .expect("the image's compile");
     compile.write(&record).expect("write the record");
-    assert_eq!(ImageCompile::take(&record), Some(compile));
+    assert_eq!(ImageCompile::take(&record).as_ref(), Some(&compile));
     assert!(!record.exists(), "the record is removed once read");
     assert_eq!(ImageCompile::take(&record), None);
+    assert!(
+        compile.write(&dir.path().join("gone/record.json")).is_err(),
+        "a record that cannot be written says so"
+    );
 }
 
 /// The source of the image the compile below builds: an export under the image's `cfg`.
@@ -116,16 +216,14 @@ pub(crate) fn recorded_compile(dir: &Path) -> (ImageCompile, PathBuf) {
         "flui_dev_image",
         "-C",
         "extra-filename=-0123",
-        "--out-dir",
     ];
-    let mut text = lines.join("\n");
-    text.push('\n');
-    text.push_str(out.to_str().expect("a Unicode directory"));
-    std::fs::write(&argfile, text).expect("the argument file");
+    std::fs::write(&argfile, lines.join("\n")).expect("the argument file");
     let mut at = OsString::from("@");
     at.push(&argfile);
+    // The output directory is given on the command line, beside the file.
+    let given = [at, "--out-dir".into(), out.clone().into_os_string()];
     let variables = std::env::vars_os().filter(|(name, _)| name != "OUT_DIR");
-    let compile = ImageCompile::of(OsStr::new("rustc"), &[at], app, variables)
+    let compile = ImageCompile::of(OsStr::new("rustc"), &given, app, variables)
         .expect("the compile names the image's cfg in its argument file");
     std::fs::remove_file(&argfile).expect("cargo deletes the argument file");
     (compile, out)
@@ -198,9 +296,10 @@ fn an_authored_rustc_wrapper_is_read_as_cargo_reads_it() {
     let sccache = config("sccache");
     let cleared = config("");
     let unrelated: toml::Table = "[build]\njobs = 2\n".parse().expect("TOML");
+    let elsewhere: toml::Table = "[net]\noffline = true\n".parse().expect("TOML");
     // Each case's one variable, its configuration files nearest first, and whether it names one.
     let cases = [
-        ("nothing", None, vec![unrelated.clone()], false),
+        ("nothing", None, vec![unrelated.clone(), elsewhere], false),
         (
             "a configuration",
             None,

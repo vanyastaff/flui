@@ -492,9 +492,10 @@ fn staged_bytes(session: &ImageSession) -> Vec<u8> {
 }
 
 /// ADR-0394 §1: an edit of the library's sources runs the image's recorded compile, without
-/// cargo, and stages what it wrote; a client's restart in the process, which names no edit,
-/// builds through cargo and keeps the record; an edit outside the sources builds the dylib again,
-/// and the record goes with the dylib it was made against.
+/// cargo, and stages what it wrote, once a build through cargo has taken the record the wrapper
+/// wrote; a client's restart in the process, which names no edit, builds through cargo and keeps
+/// the record; an edit outside the sources builds the dylib again, and the record goes with the
+/// dylib it was made against.
 #[test]
 fn an_edit_of_the_sources_runs_the_recorded_compile() {
     let fixture = Fixture::new(None);
@@ -504,7 +505,22 @@ fn an_edit_of_the_sources_runs_the_recorded_compile() {
     let elsewhere = tempfile::tempdir().expect("a directory");
     let (compile, out) =
         crate::commands::run::dev_dylib::image_compile::tests::recorded_compile(elsewhere.path());
-    session.compile = Some(compile);
+    // What the wrapper writes during a build through cargo, which the session takes after it.
+    let record = session
+        .staging
+        .as_ref()
+        .expect("the staging directory")
+        .directory()
+        .join(super::COMPILE_RECORD);
+    compile.write(&record).expect("write the record");
+    session
+        .restart_in_process(&mut app.0)
+        .expect("the build through cargo");
+    assert_eq!(
+        session.compile,
+        Some(compile),
+        "the build through cargo takes the record"
+    );
 
     session
         .on_change(&[edit_body(&fixture, 1)], &mut app.0)

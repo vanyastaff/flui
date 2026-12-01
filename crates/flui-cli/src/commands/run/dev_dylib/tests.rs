@@ -656,3 +656,81 @@ fn the_units_are_gathered_afresh_into_one_directory() {
         "a unit the next dylib does not hold is gone"
     );
 }
+
+/// A script at `path` that runs the compile it is handed, having written `marker` to the file the
+/// recording variable names when `marker` is given.
+#[cfg(unix)]
+fn wrapper_script(path: &Path, marker: Option<&str>) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let record = marker.map_or_else(String::new, |marker| {
+        format!(
+            "printf {marker} > \"${}\"\n",
+            super::image_compile::RECORD_VARIABLE
+        )
+    });
+    std::fs::write(path, format!("#!/bin/sh\n{record}exec \"$@\"\n")).expect("the script");
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+        .expect("the script runs");
+}
+
+/// ADR-0394 §1: an image's build through cargo names the recorder its rustc wrapper, with the file
+/// to record in, so the wrapper sees the image's compile; a project whose cargo configuration
+/// names a wrapper of its own keeps it, and nothing is recorded.
+#[cfg(unix)]
+#[test]
+fn an_image_build_names_the_recorder_unless_the_author_names_a_wrapper() {
+    let fixture = Fixture::new(None);
+    let metadata = fixture.metadata();
+    let plan = Plan::of(&metadata, &id(&metadata, "app")).expect("a plan");
+    let built = dev_dylib(&fixture, &plan).expect("the dylib builds");
+    let app = fixture.app();
+    let units = app.join("target/units");
+    super::gather_units(&units, &built.units).expect("gather the units");
+    let recorder = fixture.root.join("recorder");
+    wrapper_script(&recorder, Some("recorded"));
+    let host = rust_host_triple(&app).expect("the host");
+    let image = |record: &Path| {
+        Builds {
+            workspace_root: &app,
+            library_manifest: &app.join("Cargo.toml"),
+            target_directory: &app.join("target"),
+            host: &host,
+            profile: None,
+            features: &[],
+            env: &[],
+            export_budget: None,
+            recorder: Some(&recorder),
+        }
+        .image(&plan, &built, &units, record)
+        .expect("the image builds")
+    };
+
+    let record = fixture.root.join("record");
+    image(&record);
+    assert_eq!(
+        std::fs::read_to_string(&record).ok().as_deref(),
+        Some("recorded"),
+        "the image's build ran the recorder with the record's file"
+    );
+
+    let authored = fixture.root.join("authored");
+    wrapper_script(&authored, None);
+    std::fs::write(
+        app.join(".cargo/config.toml"),
+        format!(
+            "[build]\nrustflags = [\"--cfg\", \"fixture_author\"]\nrustc-wrapper = {:?}\n",
+            authored.display().to_string()
+        ),
+    )
+    .expect("the author's wrapper");
+    let lib = app.join("src/lib.rs");
+    let source = std::fs::read_to_string(&lib).expect("the library");
+    std::fs::write(&lib, format!("{source}\npub fn edited() {{}}\n")).expect("an edit");
+    let second = fixture.root.join("second");
+    image(&second);
+    assert!(
+        !second.exists(),
+        "the author's wrapper builds the image, and records nothing"
+    );
+}
