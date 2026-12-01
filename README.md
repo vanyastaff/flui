@@ -88,9 +88,9 @@ adapters hand the semantics tree to Narrator, VoiceOver and Orca in every build.
 A module whose feature is off is *absent*, not empty. Every supported
 combination is compiled in isolation by CI's `feature-matrix` job, so a
 combination cannot pass only because a sibling crate happened to enable a
-feature. Hot reload is the official package `flui-hot-reload`, which an
-application adds beside the facade (ADR-0311 §6); `flui create --hot-reload`
-generates such a project.
+feature. Hot reload needs nothing in the project: `flui run` builds a development
+launcher with the official package `flui-hot-reload` and reloads the application's
+library on each edit (ADR-0394).
 
 ## Key Features
 

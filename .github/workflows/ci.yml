@@ -1253,11 +1253,11 @@ jobs:
 
   # ─────────────────────────────────────────────────────────────────────────
   # size — what an application costs before it does anything: the release
-  # builds of projects `flui create --local` generates, with the profile the
-  # templates write (a counter on Linux and its wasm32 module, and the host of
-  # a `--hot-reload` project), each within 2% of perf/size.toml. Three cold
-  # release builds, so main runs them; the default graph's package counts in
-  # the same file are the `deps` job's.
+  # builds of a counter `flui create --local` generates, with the profile the
+  # template writes (on Linux and as a wasm32 module, and the host's element
+  # code), each within 2% of perf/size.toml. Two cold release builds, so main
+  # runs them; the default graph's package counts in the same file are the
+  # `deps` job's.
   # ─────────────────────────────────────────────────────────────────────────
   size:
     name: size
@@ -1350,12 +1350,10 @@ jobs:
                   { sum += $2 } END { print sum + 0 }'
           }
           create perf-counter
-          create perf-reload --hot-reload
           # One assignment each, so a failed build stops the step (`set -e`).
           declare -A bytes
           bytes[counter_release_bytes]=$(size_of perf-counter perf-counter)
           bytes[counter_wasm_bytes]=$(size_of perf-counter perf-counter wasm32-unknown-unknown)
-          bytes[hot_reload_host_release_bytes]=$(size_of perf-reload perf-reload-host)
           bytes[counter_element_bytes]=$(element_bytes perf-counter perf-counter)
           failed=0
           {
@@ -1364,8 +1362,7 @@ jobs:
             echo "| counter | perf/size.toml | this commit |"
             echo "|---|---:|---:|"
           } >> "$GITHUB_STEP_SUMMARY"
-          for counter in counter_release_bytes counter_wasm_bytes hot_reload_host_release_bytes \
-            counter_element_bytes; do
+          for counter in counter_release_bytes counter_wasm_bytes counter_element_bytes; do
             current=${bytes[$counter]}
             base=$(sed -n "s/^$counter = \([0-9][0-9]*\)$/\1/p" perf/size.toml)
             echo "$counter = $current  (perf/size.toml: ${base:-none})"

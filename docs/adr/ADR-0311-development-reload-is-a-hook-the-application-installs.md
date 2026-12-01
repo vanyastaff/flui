@@ -233,36 +233,30 @@ user code:
   binding, pipeline owner and layer tree behind one frame call) and its `PluginFrameError`,
   `Scene` and `LayerTree`, and `TextContextHandle`. The binding, `PipelineCell` and
   `PipelineOwner` stay behind `PluginPipeline`, and `flui_view::__runtime` stays out of the SDK,
-  as `crates/flui-view/ARCHITECTURE.md` requires. These items leave with the dlopen path (§7).
+  as `crates/flui-view/ARCHITECTURE.md` requires. These items stay while the scene plugin does (§7).
 - No core crate, no host and not the facade names the package in any form: `flui-app`,
   `flui-runtime` and `flui` have no edge to it, and the facade has no reload feature, by the rule
   that the facade names no official package (ADR-0088 §6). An application adds the package as a
-  direct dependency. `flui create --hot-reload` generates the host, worker and types crates, each
-  of which names it directly: that split is how the package reloads, so the template has no
-  build without it, and the template leaves with the dlopen path (§7). The host turns on
-  `host-hook` only through its `reload` feature, which `flui run` builds with; its default
-  `linked` build links the logic crate and installs no hook, so a release build carries no
-  loader or watcher.
+  direct dependency, or runs under the development launcher `flui run` builds, which names it
+  (ADR-0394 §1); no `flui create` template names it, and a release build carries no loader or
+  watcher.
 - The package reaches the application only through the hooks of §1 and §3.
 
-§7. **The dlopen path is the package's implementation, and a code patcher is its exit.**
+§7. **The dlopen path is the package's implementation, and ADR-0394 is its exit.**
 
-- The worker `cdylib` with its host and types crates, the `--scene` plugin and their loaders are how
-  the package implements the hooks today. The framework states no rule about them; ADR-0108 and
-  ADR-0111 hold their lifetime contracts.
-- What the path keeps in the framework is debt whose `exit` is this record: `flui-view`'s
-  `REGISTRY_STACK` in `ManuallyDrop` form; the package's `globals` entries
-  (`dispatch::REQUEST_REBUILD`, the three statics `app_plugin!` emits,
-  the thread-local `worker::WORKER_BUILDS`); its `reach-exceptions` for `windows`
-  and `android_log-sys`, which the loader needs.
-- The dlopen path is deleted when a code patcher implements `DevReloadHook` on Windows, macOS and
-  Linux. Then the worker template, the dlopen driver, the `hot_reload_counter` and
-  `hot_reload_lifecycle_fixture` examples and the entries above go together, and `cargo xtask
-  globals` and `cargo xtask reach` report any that is left as stale. The patcher's record says
-  whether the Android scene plugin, and the entries it needs, stay.
-- A code patcher arrives as its own `Proposed` record, with the per-call seam it needs. Subsecond
-  is the candidate, under the condition in "More information". ADR-0394 is the exit, and it
-  needs no patcher.
+- The `--scene` plugin and `app_plugin!`, the worker `cdylib` with its host and types crates
+  until ADR-0394 §7 deletes it, and their loaders are how the package implements the hooks. The
+  framework states no rule about them; ADR-0108 and ADR-0111 hold their lifetime contracts.
+- What the path keeps in the framework is debt: `flui-view`'s `REGISTRY_STACK` in `ManuallyDrop`
+  form; the package's statics (`dispatch::REQUEST_REBUILD`, the three statics `app_plugin!`
+  emits, the thread-local `worker::WORKER_BUILDS`); its `reach-exceptions` for `windows` and
+  `android_log-sys`, which the loader needs.
+- ADR-0394 §7 deletes the worker path: the worker template, the worker driver and hook, the
+  `hot_reload_counter` example and `worker::WORKER_BUILDS` go together. The scene plugin stays,
+  with `app_plugin!`, the `hot_reload_lifecycle_fixture` example that loads it and the entries
+  above it needs.
+- A code patcher would arrive as its own `Proposed` record, with the per-call seam it needs;
+  ADR-0394 needs none.
 
 ### Consequences
 
@@ -277,7 +271,7 @@ user code:
 - Bad, because `cargo xtask send-positions` gains the two factories' `Send` and `Sync` positions
   while losing the hook's `Send` supertrait; they stay because the factory really crosses threads
   inside `AppConfig` (ADR-0323 §2, a `handle`).
-- Bad, because `flui create --hot-reload` stays a three-crate project until a code patcher arrives,
+- Bad, because a reload that kept `State` needed a three-crate project until ADR-0394,
   and Android and the web have no widget reload.
 - Neutral, because the reload tiers are ADR-0393's, which a hook reports as versions.
 

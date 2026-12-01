@@ -1006,9 +1006,8 @@ it. The
 generates in release, as `flui build --release` builds them: the release
 profile the templates write and the facade's `release-max-level-info`
 (ADR-0398), without the rewrites of the build machine's source paths that
-`flui build --release` adds (about 70 KB on the counter). A counter
-for the host and for wasm32, and the host of a `--hot-reload` project, which
-links the logic crate and installs no reload hook. Beside them it sums the counter's
+`flui build --release` adds (about 70 KB on the counter): a counter,
+for the host and for wasm32. Beside them it sums the counter's
 element code (`counter_element_bytes`: every symbol under `flui_view::element::`, the methods
 `Element<V, A, B>` compiles once per view type and the helpers compiled once, read with `nm`
 from the same build linked again unstripped), so a change that moves

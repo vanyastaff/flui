@@ -313,13 +313,15 @@ the tool copies images into the application's container. Android keeps the scene
 process restart for widget code, and the web has no loader. Which hosts do so is
 `crates/flui-native/platform-parity.toml`, a row per host added by the change that builds it.
 
-§7. **This mechanism is the exit ADR-0311 §7 names, in two steps.** The change that brings it to
-the three desktops deletes the worker template and its three-crate project, the
-`hot_reload_counter` and `hot_reload_lifecycle_fixture` examples, and rewrites
-`docs/hot-reload.md`. `WorkerReloadDriver`, the `WORKER_BUILDS` registry and the debt entries
-ADR-0311 §7 lists serve the iOS Simulator until it loads images: that change marks them
-`#[deprecated]` with an entry in `docs/gaps.md`, and the change that brings images to the
-Simulator deletes them. The scene plugin stays.
+§7. **This mechanism is the exit ADR-0311 §7 names: it deletes the worker path.** The worker
+template and its three-crate project, the `hot_reload_counter` example, `WorkerReloadDriver`,
+`WorkerReloadHook`, `hot_reload_worker!` and the `WORKER_BUILDS` registry, the worker half of the
+`hot_reload_lifecycle_fixture` example, `flui run`'s host/worker projects (`[hot_reload]` in
+`flui.toml`), and the debt entries ADR-0311 §7 lists for them all go, and `docs/hot-reload.md`
+teaches images. Nothing waits on another host for it: no host but the desktops ran the worker
+path under `flui run`, which launches an application on the iOS Simulator once, without reload.
+The scene plugin stays, with `app_plugin!`, the statics it emits and the
+`hot_reload_lifecycle_fixture` example that loads it.
 
 ### Consequences
 

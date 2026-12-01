@@ -139,7 +139,7 @@ one capped at `off` holds no call site to say it with.
 - `flui-log`'s `a_filter_is_beyond_the_ceiling_by_its_most_verbose_directive` and
   `a_filter_above_the_ceiling_admits_its_report` hold the level a filter selects above a ceiling
   and the filter the report passes.
-- `counter_release_bytes`, `counter_wasm_bytes` and `hot_reload_host_release_bytes` in
+- `counter_release_bytes` and `counter_wasm_bytes` in
   `perf/size.toml`, measured with the feature, as the `size` job builds them.
 
 ## Pros and cons of the options

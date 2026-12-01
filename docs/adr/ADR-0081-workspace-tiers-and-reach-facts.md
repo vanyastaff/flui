@@ -235,8 +235,7 @@ shrinks: once the change an `exit` names lands, its entry becomes stale and must
 `TREE_FACTS` moved into `reach` as ordinary facts over one root's build. Since the development
 reload hook (ADR-0311) removed `flui-app`'s feature (2026-09-29) they read: `flui-hot-reload` is absent from `flui-app`
 at its defaults and with `--all-features`, absent from the facade with `--all-features`
-(an application adds the package itself, ADR-0311 §6), and `hot-reload-counter-host`'s build enables
-`flui-hot-reload/app-plugin`. A fact that names an unknown
+(an application adds the package itself, ADR-0311 §6). A fact that names an unknown
 root, package or feature is an error, not a pass. The facts now run in `cargo xtask checks`
 instead of only in the heavy feature-matrix job.
 
