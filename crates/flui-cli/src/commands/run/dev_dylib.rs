@@ -23,7 +23,7 @@
 //!
 //! The image (ADR-0394 §1) is the application's library built as a `cdylib` against the dylib:
 //! only its own compile takes the image's `cfg`, under which `#[flui::main]` names the dylib, with
-//! the dylib as an `--extern` and the directories its units were written to, so every crate the
+//! the dylib as an `--extern` and one directory of links to its units, so every crate the
 //! dylib holds is linked from it and the image holds the reloadable crates alone. The launcher's
 //! `main` runs the facade's development launch with the reload package's `ImageReloadHook`.
 
@@ -99,6 +99,79 @@ pub(crate) enum DevDylibError {
     /// A crate would be linked twice.
     #[error(transparent)]
     Units(#[from] UnitMismatch),
+    /// The dylib exports more symbols than the host's budget (ADR-0096 §4).
+    #[error(
+        "the development dylib exports {count} symbols, over the {budget} that leave a Windows \
+         DLL room for the dependencies an application adds"
+    )]
+    Exports { count: usize, budget: usize },
+    /// The dylib's export table could not be read.
+    #[error("could not read the exports of {}: {why}", .path.display())]
+    UnreadableExports { path: PathBuf, why: String },
+}
+
+impl DevDylibError {
+    /// Whether no edit of the application's code can fix this failure, so the run goes on by the
+    /// static build until the dependencies change (ADR-0096 §4): the dylib holds more exports
+    /// than the host's budget, its export table cannot be read, or the build of the dylib and the
+    /// launcher failed after the application's library built. That build holds none of the
+    /// application's code: what fails there is its link (on Windows, a PE export table past
+    /// 65,535, which `link.exe` names `LNK1189` and `lld-link` does not tell apart from its other
+    /// failures), the launcher's own crates or the environment, and an edit of the application
+    /// changes none of them. Any other failure is reported as a build error, which the next edit
+    /// builds again.
+    pub(crate) fn fixed_only_by_dependencies(&self) -> bool {
+        match self {
+            Self::Exports { .. } | Self::UnreadableExports { .. } => true,
+            Self::Build { what, .. } => *what == DYLIB_BUILD,
+            Self::Project(_)
+            | Self::UnsupportedSource { .. }
+            | Self::NoReloadPackage(_)
+            | Self::Write { .. }
+            | Self::NoArtifact(_)
+            | Self::Units(_) => false,
+        }
+    }
+}
+
+/// What the build of the generated workspace is called in its errors: the dylib and the launcher.
+const DYLIB_BUILD: &str = "development dylib";
+
+/// The exports a development dylib may hold on Windows (ADR-0096 §4): a PE export table numbers
+/// its entries with 16 bits, so 65,535 at most, and the rest is the margin for the dependencies an
+/// application adds after the count was measured. Other hosts' loaders have no such table, and
+/// their dylibs are not counted.
+pub(crate) const EXPORT_BUDGET: Option<usize> = if cfg!(windows) { Some(55_000) } else { None };
+
+/// Whether `count` exports fit `budget`.
+fn within_export_budget(count: usize, budget: usize) -> Result<(), DevDylibError> {
+    if count > budget {
+        Err(DevDylibError::Exports { count, budget })
+    } else {
+        Ok(())
+    }
+}
+
+/// How many symbols the dynamic library at `path` exports.
+fn export_count(path: &Path) -> Result<usize, DevDylibError> {
+    use object::Object as _;
+
+    let unreadable = |why: String| DevDylibError::UnreadableExports {
+        path: path.to_path_buf(),
+        why,
+    };
+    let bytes = std::fs::read(path).map_err(|error| unreadable(error.to_string()))?;
+    let file = object::File::parse(&*bytes).map_err(|error| unreadable(error.to_string()))?;
+    let mut count = 0_usize;
+    // An export that cannot be read ends the count, as it ends `exports_symbol`'s walk.
+    for export in file
+        .exports()
+        .map_err(|error| unreadable(error.to_string()))?
+    {
+        export.map_err(|error| unreadable(error.to_string()))?;
+        count += 1;
+    }
+    Ok(count)
 }
 
 /// Where a dependency comes from, as a manifest names it.
@@ -399,10 +472,11 @@ pub(crate) struct DevDylib {
     pub(crate) launcher: launch::BuiltExecutable,
     /// The tool's own target directory, which an image is built into too.
     pub(crate) target_dir: PathBuf,
-    /// The directories of the units the dylib was linked from, which an image's build searches
-    /// for the crates the dylib names: cargo writes each unit to a directory of its own and gives
-    /// a build the directories of its own dependencies alone.
-    pub(crate) unit_dirs: BTreeSet<PathBuf>,
+    /// The files of the units the dylib was linked from, which [`gather_units`] links into the
+    /// one directory an image's build searches.
+    pub(crate) units: Vec<PathBuf>,
+    /// How many symbols the dylib exports, counted where the host has a budget for them.
+    pub(crate) exports: Option<usize>,
 }
 
 /// How the tool builds for one project.
@@ -424,6 +498,9 @@ pub(crate) struct Builds<'a> {
     pub(crate) features: &'a [String],
     /// The environment the application's floors give every build (ADR-0244 §10).
     pub(crate) env: &'a [(&'static str, String)],
+    /// The exports the dylib may hold, counted after it links: [`EXPORT_BUDGET`] on the host that
+    /// has one, `None` where nothing is counted.
+    pub(crate) export_budget: Option<usize>,
 }
 
 impl Builds<'_> {
@@ -522,7 +599,7 @@ impl Builds<'_> {
             .arg(dir.join("Cargo.toml"))
             .args(["-p", LAUNCHER_PACKAGE]);
         let built = launch::messages(launcher).map_err(|errors| DevDylibError::Build {
-            what: "development dylib",
+            what: DYLIB_BUILD,
             errors,
         })?;
         units::check(
@@ -532,12 +609,21 @@ impl Builds<'_> {
             &target_output,
         )?;
         let dylib = dylib_file(&built.libraries).ok_or(DevDylibError::NoArtifact("dylib"))?;
-        let unit_dirs: BTreeSet<PathBuf> = built
+        // A PE export table holds 65,535 entries: an application whose dependencies come near it
+        // goes on by the static build before a dependency it adds fails the link (ADR-0096 §4).
+        let exports = match self.export_budget {
+            Some(budget) => {
+                let count = export_count(&dylib)?;
+                within_export_budget(count, budget)?;
+                Some(count)
+            }
+            None => None,
+        };
+        let units = built
             .libraries
             .iter()
-            .flat_map(|built| &built.filenames)
-            .filter_map(|file| file.parent().map(Path::to_path_buf))
-            .collect();
+            .flat_map(|unit| unit.filenames.iter().cloned())
+            .collect::<Vec<PathBuf>>();
         let launcher = launch::BuiltExecutable {
             path: built
                 .executables
@@ -551,19 +637,26 @@ impl Builds<'_> {
             dylib,
             launcher,
             target_dir: self.target_dir(),
-            unit_dirs,
+            units,
+            exports,
         })
     }
 
     /// Builds the application's library as an image (ADR-0394 §1): a `cdylib` of the reloadable
-    /// crates alone, which links `dev`'s dylib, and std, for every other crate, and answers the
+    /// crates alone, which links `dev`'s dylib, and std, for every other crate, found through
+    /// `units`, the directory [`gather_units`] filled with the dylib's units, and answers the
     /// file the build wrote. The build writes it in place, so the caller stages a copy before
     /// a launcher maps it.
     ///
     /// # Errors
     ///
     /// When the build fails or names no image.
-    pub(crate) fn image(&self, plan: &Plan, dev: &DevDylib) -> Result<PathBuf, DevDylibError> {
+    pub(crate) fn image(
+        &self,
+        plan: &Plan,
+        dev: &DevDylib,
+        units: &Path,
+    ) -> Result<PathBuf, DevDylibError> {
         let mut image = self.library("rustc")?;
         image.args(["--crate-type", "cdylib"]);
         let mut extern_dylib = OsString::from(format!("{DYLIB_CRATE}="));
@@ -576,11 +669,9 @@ impl Builds<'_> {
             "-C".into(),
             "prefer-dynamic".into(),
         ];
-        for dir in &dev.unit_dirs {
-            let mut search = OsString::from("dependency=");
-            search.push(dir);
-            rustc.extend(["-L".into(), search]);
-        }
+        let mut search = OsString::from("dependency=");
+        search.push(units);
+        rustc.extend(["-L".into(), search]);
         let built =
             launch::messages_passing(image, &rustc).map_err(|errors| DevDylibError::Build {
                 what: "application's image",
@@ -596,6 +687,40 @@ impl Builds<'_> {
             .cloned()
             .ok_or(DevDylibError::NoArtifact("image"))
     }
+}
+
+/// Links each of `files`, the units the dylib was linked from, into `dir`, made afresh so a unit
+/// a later dylib build replaced is not found beside its successor: the one directory an image's
+/// build searches for the crates the dylib names (cargo writes each unit to a directory of its
+/// own, and hundreds of search paths pass Windows' 32,767 characters of command line). `dir` is
+/// the run's own, so no other run's dylib build rewrites it while this run's image builds. Cargo
+/// names a unit's files by its hash, so two units do not share a name, and a name seen twice is
+/// the same unit listed again. A file that cannot be hard-linked (another volume, a file system
+/// without links) is copied.
+///
+/// # Errors
+///
+/// When `dir` cannot be emptied or made, or a file can be neither linked nor copied.
+pub(crate) fn gather_units(dir: &Path, files: &[PathBuf]) -> std::io::Result<()> {
+    match std::fs::remove_dir_all(dir) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    std::fs::create_dir_all(dir)?;
+    for file in files {
+        let Some(name) = file.file_name() else {
+            continue;
+        };
+        let link = dir.join(name);
+        if link.exists() {
+            continue;
+        }
+        if std::fs::hard_link(file, &link).is_err() {
+            std::fs::copy(file, &link)?;
+        }
+    }
+    Ok(())
 }
 
 /// The dylib's file among the units a build wrote.

@@ -187,7 +187,8 @@ While the app runs and stdin is a terminal:
 | `h` | Show the key legend |
 | `q` or Ctrl-C | Stop the app and exit |
 
-Hot reload works in two modes, chosen automatically:
+Hot reload works in three modes, chosen by the project (and, on Windows, by
+`FLUI_RUN_IMAGES`):
 
 - **Process restart**: `src/` and `Cargo.toml` are watched; on change, and on
   `R`, the app is rebuilt while it keeps running and replaced only by a build
@@ -201,6 +202,16 @@ Hot reload works in two modes, chosen automatically:
   once, and an edit that builds the same bytes (on Linux, one to a comment
   alone) does not restart it. The changes saved while a build runs are one
   rebuild.
+- **Image** (a desktop application whose library holds its `#[flui::main]`
+  function, as `flui create` writes it): the run builds a development dylib of
+  the library's dependencies and a launcher once, then each edit of the library
+  as an image the running process maps, and the element tree keeps each `State`
+  whose layout the edit left alone (ADR-0394). An edit to a manifest, the lock
+  file or another crate replaces the process. Linux and macOS run it; Windows
+  runs it under `FLUI_RUN_IMAGES=1` until its rebuild has been timed against
+  the static build (ADR-0096 §2). A dylib that fails to build, or on Windows
+  holds more than 55,000 exports, runs the process restart instead until the
+  dependencies change, since no edit of the application fixes it.
 - **Worker host** (projects created with `--hot-reload`): the host keeps
   running and only the worker `cdylib` is rebuilt, so widget state survives a
   reload. A change to the shared types crate, or to the worker's shape (a
@@ -448,7 +459,7 @@ object with an `event` field; human text, if any, goes to stderr.
 | `device`, `devices.summary` | `devices` |
 | `emulator`, `emulators.summary`, `emulator.launch` | `emulators` |
 | `create.start`, `create.file`, `create.done` | `create` (also with `--dry-run`) |
-| `run.start`, `run.build.start`, `run.build.done`, `run.app.start`, `run.app.log`, `run.app.exit`, `run.watch {paths}`, `run.change`, `run.reload {outcome, elapsed_ms, reason}` (the report `flui_reload` answers with: `{"applied": {"tier": …, "behind"?: {"named": […], "omitted": n}, "kept"?: [{"file", "body"}]}}`, `"unchanged"` or `{"failed": {"diagnostics": […], "omitted": n}}`), `run.app.stop`, `run.stop` | `run` |
+| `run.start`, `run.build.start`, `run.build.done`, `run.dylib {exports}` (on Windows, the symbols the development dylib of an image session exports), `run.app.start`, `run.app.log`, `run.app.exit`, `run.watch {paths}`, `run.change`, `run.reload {outcome, elapsed_ms, reason}` (the report `flui_reload` answers with: `{"applied": {"tier": …, "behind"?: {"named": […], "omitted": n}, "kept"?: [{"file", "body"}]}}`, `"unchanged"` or `{"failed": {"diagnostics": […], "omitted": n}}`), `run.app.stop`, `run.stop` | `run` |
 | `run.web.serve {url, dir}`, `run.web.open {browser, url, agent?}` | `run --device browser:…` |
 | `run.agent.ready {endpoint, session, forwarded?, relayed?, run?}` | `run --agent` (`forwarded` on Android, `relayed` in a browser, `run` where it serves reloads) |
 | `build.start`, `build.phase`, `build.done` | `build` |

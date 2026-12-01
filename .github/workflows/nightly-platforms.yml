@@ -26,12 +26,27 @@ name: Nightly platforms
 # drive the device yet it fails as that device's docs/gaps.md entry.
 #
 # The reload scenario, `an_edited_counter_keeps_its_count_across_two_images` in the same file,
-# runs on the Linux and macOS legs (Windows skips it): it presses Increment, saves two edits
+# runs on the desktop legs: it presses Increment, saves two edits
 # of the counter's label and reads the new label with the count kept after each reload, saves
 # the size its own render object lays out at and reads the node at the new size with the count
 # kept, doubles the state of a view a macro declares in a body and reads the restart its refused
 # adopt raises, then adds a field to the counter's state and reads the new label with the count
 # at 0 after the restart.
+#
+# The export scenario, `the_dylib_of_every_official_package_fits_a_windows_dll` in the same
+# file, runs on the Windows leg (the others skip it): it runs a counter that names every
+# official package and every facade feature that links one, and reads the export count of its
+# development dylib against the budget of ADR-0096 §4.
+#
+# Windows builds images only under `FLUI_RUN_IMAGES=1` until ADR-0096 §2 has timed its rebuild,
+# so the reload and export scenarios set it, and run Windows' loader before a user's run does.
+#
+# The reload timing, `an_image_reload_is_timed_against_the_static_build` in the same file, runs
+# only when the workflow is started by hand with `time-reloads`, which runs it alone on Windows,
+# or on a push to a pull request this workflow takes while the pull request carries the
+# `performance` label (adding the label starts nothing):
+# it saves the same two edits under the static build and under images and prints each one's
+# time, the measurement ADR-0096 §2 asks of a host.
 #
 # The acceptance scenario, `an_agent_drives_the_acceptance_app_on_the_desktop` in the same
 # file, runs on the desktop legs: it builds tests/fixtures/acceptance_app/ as a project of
@@ -55,12 +70,20 @@ on:
   schedule:
     - cron: "43 1 * * *"
   workflow_dispatch:
+    inputs:
+      time-reloads:
+        description: "Only time an image reload against the static build on Windows (ADR-0096 §2)"
+        type: boolean
+        default: false
   pull_request:
     paths:
       - ".github/workflows/nightly-platforms.yml"
       - "crates/flui-cli/tests/cli_live_agent.rs"
       - "packages/flui-hot-reload/src/image/code_range.rs"
       - "crates/flui-cli/src/commands/run/image_session.rs"
+      - "crates/flui-cli/src/commands/run/dev_dylib.rs"
+      - "crates/flui-cli/src/commands/run/staged.rs"
+      - "crates/flui-cli/src/commands/run/launch.rs"
 
 permissions:
   contents: read
@@ -83,15 +106,18 @@ env:
   RUST_BACKTRACE: 1
   RUSTUP_HOME: ${{ github.workspace }}/../flui-nightly-rustup
   SCENARIO: cli_live_agent::an_agent_presses_the_counter_on_a_live_device
-  # The desktop legs also run the reload scenario (Windows loads no images yet and
-  # skips it) and drive the acceptance application through `flui mcp`.
-  DESKTOP_SCENARIOS: "test(=cli_live_agent::an_agent_presses_the_counter_on_a_live_device) | test(=cli_live_agent::an_edited_counter_keeps_its_count_across_two_images) | test(=cli_live_agent::the_acceptance_app_builds_and_answers_on_the_desktop) | test(=cli_live_agent::an_agent_drives_the_acceptance_app_on_the_desktop)"
+  # The desktop legs also run the reload scenario and drive the acceptance application
+  # through `flui mcp`.
+  DESKTOP_SCENARIOS: "test(=cli_live_agent::an_agent_presses_the_counter_on_a_live_device) | test(=cli_live_agent::an_edited_counter_keeps_its_count_across_two_images) | test(=cli_live_agent::the_dylib_of_every_official_package_fits_a_windows_dll) | test(=cli_live_agent::the_acceptance_app_builds_and_answers_on_the_desktop) | test(=cli_live_agent::an_agent_drives_the_acceptance_app_on_the_desktop)"
 
 jobs:
   desktop:
     name: ${{ matrix.os }} (flui-native, GPU readback on ${{ matrix.gpu }})
+    if: ${{ !inputs.time-reloads }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
+    # The suites take about 70 minutes on Windows, and each scenario builds a project of its own
+    # from cold, about 16 minutes there.
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
@@ -193,6 +219,7 @@ jobs:
   # broken here too and not as three platform failures.
   linux:
     name: Linux X11 (counter, reload and acceptance scenarios)
+    if: ${{ !inputs.time-reloads }}
     runs-on: ubuntu-26.04
     timeout-minutes: 90
     steps:
@@ -231,6 +258,7 @@ jobs:
 
   ios:
     name: iOS Simulator (counter scenario)
+    if: ${{ !inputs.time-reloads }}
     runs-on: macos-latest
     timeout-minutes: 90
     steps:
@@ -270,6 +298,7 @@ jobs:
 
   android:
     name: Android emulator (counter scenario)
+    if: ${{ !inputs.time-reloads }}
     # 24.04: the image the emulator runner's KVM and emulator dependencies are
     # documented on.
     runs-on: ubuntu-24.04
@@ -329,10 +358,46 @@ jobs:
           # in case the device has gone.
           script: cargo nextest run -p flui-cli --locked --no-capture --test cli_it -E "test(=$SCENARIO)" || { timeout 60 adb logcat -d -b crash; exit 1; }
 
+  # ADR-0096 §2 times a host's image reload against its static build on the same edit before
+  # the host builds images. Run by hand with `time-reloads`, which runs this job alone, or on a
+  # push to a pull request this workflow takes while it carries the `performance` label (adding
+  # the label starts nothing), beside the other legs;
+  # the two sessions' times are in the step's log.
+  reload-timing:
+    name: Windows (reload timing)
+    if: ${{ inputs.time-reloads || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'performance')) }}
+    runs-on: windows-latest
+    # Two sessions, each building the counter from cold, about 16 minutes each there.
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust
+        uses: ./.github/actions/rust-toolchain
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+        with:
+          tool: cargo-nextest@0.9
+
+      - name: cargo fetch
+        run: cargo fetch --locked
+
+      - name: Time the static build and an image reload
+        env:
+          FLUI_CLI_LIVE_DEVICE: desktop
+          FLUI_TIME_RELOADS: "1"
+        run: >-
+          cargo nextest run -p flui-cli --locked --no-capture --test cli_it
+          -E 'test(=cli_live_agent::an_image_reload_is_timed_against_the_static_build)'
+
   report:
     name: report
     needs: [desktop, linux, ios, android]
-    if: ${{ always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+    if: ${{ always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.time-reloads }}
     runs-on: ubuntu-26.04
     permissions:
       issues: write
