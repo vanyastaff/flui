@@ -424,13 +424,9 @@ mod tests {
 
     use super::ShownChildren;
 
-    /// A part whose clip is not finite is not shown, painted, hit or published, and the
-    /// record reports no clip for it; the finite part beside it is shown. No keeper's public
-    /// API builds such a clip (every mask and box it clips by is finite), so the refusal is
-    /// read here, on the record.
-    #[test]
-    fn harness_a_part_with_a_non_finite_clip_is_not_shown() {
-        let constraints = SliverConstraints::new(
+    /// The constraints of a sliver at the top of a 300×300 viewport that scrolls down.
+    fn at_the_top() -> SliverConstraints {
+        SliverConstraints::new(
             AxisDirection::TopToBottom,
             GrowthDirection::Forward,
             ScrollDirection::Idle,
@@ -443,7 +439,15 @@ mod tests {
             300.0,
             300.0,
             0.0,
-        );
+        )
+    }
+
+    /// A part whose clip is not finite is not shown, painted, hit or published, and the
+    /// record reports no clip for it; the finite part beside it is shown. No keeper's public
+    /// API builds such a clip (every mask and box it clips by is finite), so the refusal is
+    /// read here, on the record.
+    #[test]
+    fn harness_a_part_with_a_non_finite_clip_is_not_shown() {
         let finite = Rect::from_ltrb(0.0, 0.0, 10.0, 10.0);
         let mut shown = ShownChildren::new();
         for clip in [
@@ -451,7 +455,7 @@ mod tests {
             Rect::from_ltrb(f64::NEG_INFINITY, 0.0, 10.0, 10.0),
             Rect::from_ltrb(0.0, f64::NAN, 10.0, 10.0),
         ] {
-            let mut pass = shown.begin(&constraints);
+            let mut pass = shown.begin(&at_the_top());
             pass.show(0, Some(clip));
             pass.show(1, Some(finite));
             let geometry = shown
@@ -471,5 +475,30 @@ mod tests {
             );
             assert_eq!(shown.clip_of(1), Some(finite), "{clip:?}");
         }
+    }
+
+    /// A geometry the walk refuses (`SliverGeometry::validation_error`) is handed on for the
+    /// walk to refuse, and the record stays empty: no lazy sliver's public API builds one, so
+    /// the gate is read here, on the record.
+    #[test]
+    fn a_geometry_the_walk_refuses_leaves_the_record_empty() {
+        let mut shown = ShownChildren::new();
+        let mut pass = shown.begin(&at_the_top());
+        pass.show(0, None);
+        pass.announce([1]);
+        let good = SliverGeometry::new(10.0, 10.0, 0.0);
+        assert_eq!(shown.commit(Ok((good, pass))).expect("handed on"), good);
+        assert!(shown.publishes(0) && shown.publishes(1), "precondition");
+
+        let mut pass = shown.begin(&at_the_top());
+        pass.show(0, None);
+        pass.announce([1]);
+        let refused = SliverGeometry::new(-10.0, 10.0, 0.0);
+        assert!(refused.validation_error().is_some(), "precondition");
+        assert_eq!(shown.commit(Ok((refused, pass))).expect("handed on"), refused);
+        assert!(
+            shown.parts().is_empty() && !shown.publishes(0) && !shown.publishes(1),
+            "a refused geometry shows and announces nothing"
+        );
     }
 }

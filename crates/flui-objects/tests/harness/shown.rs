@@ -1155,7 +1155,8 @@ impl SliverGridDelegate for OverlappingTiles {
 /// Where two parts overlap, the one painted later takes the hit: the parts
 /// are hit in reverse paint order. A lazy sliver paints in slot order, and the
 /// element tree attaches children in any order, so the tiles are attached in
-/// both orders of their logical indices.
+/// both orders of their logical indices; a fixed-extent list, whose items do
+/// not overlap, is attached out of order to show its paint order alone.
 pub(super) fn harness_overlapping_parts_are_hit_in_reverse_paint_order() {
     const RED: &str = "#FF0000FF";
     const BLUE: &str = "#0000FFFF";
@@ -1211,6 +1212,39 @@ pub(super) fn harness_overlapping_parts_are_hit_in_reverse_paint_order() {
         assert_eq!(hit_at(125.0), vec!["tile1"], "attached {attached:?}");
         assert_ne!(below, above);
     }
+
+    // The fixed-extent list positions its children in the order of their
+    // logical indices; it paints them in slot order too.
+    let list = [1_usize, 0].into_iter().fold(
+        sliver_node(RenderSliverFixedExtentList::new(50.0, 2)).label("sliver"),
+        |list, index| {
+            let leaf = if index == 0 {
+                RenderColoredBox::red(300.0, 50.0)
+            } else {
+                RenderColoredBox::blue(300.0, 50.0)
+            };
+            list.child(item_at(index, box_node(leaf)))
+        },
+    );
+    let run = mount(
+        Host::Alone,
+        in_viewport(RenderViewport::new(AxisDirection::TopToBottom), [list]),
+    );
+    let painted: Vec<&str> = run
+        .display_commands()
+        .iter()
+        .filter_map(|command| {
+            [(RED, "item0"), (BLUE, "item1")]
+                .into_iter()
+                .find(|(color, _)| command.line.contains(color))
+                .map(|(_, item)| item)
+        })
+        .collect();
+    assert_eq!(
+        painted,
+        vec!["item1", "item0"],
+        "a fixed-extent list attached out of order paints in slot order"
+    );
 }
 
 /// The keeper of a [`LazySliver`].
