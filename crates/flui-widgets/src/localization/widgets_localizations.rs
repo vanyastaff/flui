@@ -51,7 +51,8 @@ pub trait WidgetsLocalizations: Any + fmt::Debug {
     fn cut_button_label(&self) -> &'static str;
     /// Label for "paste" edit buttons and menu items.
     fn paste_button_label(&self) -> &'static str;
-    /// Label for "select all" edit buttons and menu items.
+    /// Label for "select all" edit buttons and menu items, and of the
+    /// checkbox in a table's heading that selects every row.
     fn select_all_button_label(&self) -> &'static str;
     /// Label for "look up" edit buttons and menu items.
     fn look_up_button_label(&self) -> &'static str;
@@ -62,8 +63,10 @@ pub trait WidgetsLocalizations: Any + fmt::Debug {
     /// Label of a toolbar's button that shows the commands its row has no
     /// room for.
     fn more_button_label(&self) -> &'static str;
-    /// Label of a toolbar's button that leaves the commands it showed and
-    /// returns to its row.
+    /// Label of a button that goes back: a toolbar's button that leaves the
+    /// commands it showed and returns to its row, and a page's back button
+    /// (Flutter 3.50.1's `MaterialLocalizations.backButtonTooltip`, which both
+    /// read, "Back" in English).
     fn back_button_label(&self) -> &'static str;
     /// Tooltip and accessible name of the button that deletes the item it sits
     /// in, such as a chip's delete button (Flutter 3.50.1's
@@ -101,6 +104,11 @@ pub trait WidgetsLocalizations: Any + fmt::Debug {
     fn modal_barrier_dismiss_label(&self) -> &'static str;
     /// Semantics label of the barrier behind an open popup menu.
     fn menu_dismiss_label(&self) -> &'static str;
+    /// Semantics label of the checkbox that selects data row `row` (1-based,
+    /// below the heading) of a table. Flutter 3.50.1's `DataTable` leaves its
+    /// row checkboxes unnamed (`_buildCheckbox`); the heading's checkbox is
+    /// named by [`select_all_button_label`](Self::select_all_button_label).
+    fn select_row_label(&self, row: usize) -> String;
     /// What assistive technology hears after an item moved in a reorderable
     /// list: the item, when it is named, at `position` (1-based) of `count`.
     fn reorder_item_moved(&self, item: Option<&str>, position: usize, count: usize) -> String;
@@ -234,5 +242,9 @@ impl WidgetsLocalizations for DefaultWidgetsLocalizations {
 
     fn menu_dismiss_label(&self) -> &'static str {
         "Dismiss menu"
+    }
+
+    fn select_row_label(&self, row: usize) -> String {
+        format!("Select row {row}")
     }
 }

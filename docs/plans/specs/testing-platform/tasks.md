@@ -834,11 +834,13 @@
   убраны. Каждый тест кончается `t.finish()`; `finish_unchecked` — только там, где предмет теста
   — работа, идущая, пока виджет смонтирован: неопределённый индикатор, бегущая волна,
   обновление, которое не завершается. Аудит конца назвал два безымянных элемента управления, и
-  виджеты не правились (их имена — отдельное изменение по ADR-0407:
-  локализованная подсказка или метка `Semantics`): `BackButton` имени не берёт (Flutter 3.50.1 называет его
-  `MaterialLocalizations.backButtonTooltip`), чекбоксы строк `DataTable` безымянны (как
-  `_buildCheckbox` у Flutter); строка `BackButton` в `icon_face` и тесты чекбоксов `data_table`
-  кончаются `try_finish` ровно с находками `Unnamed` на эти узлы. Остальные элементы названы,
+  они названы из окружающих локализаций: `BackButton` — строкой
+  `WidgetsLocalizations::back_button_label` («Back», `MaterialLocalizations.backButtonTooltip`
+  у Flutter 3.50.1), чекбоксы `DataTable` — `select_all_button_label` у заголовка и
+  `select_row_label` у строк (у Flutter они безымянны, `_buildCheckbox`); строка `BackButton` в
+  `icon_face` и тесты `data_table` кончаются `t.finish()`, а имена на двух языках читают
+  `app_bar::a_back_button_is_named_in_the_ambient_language` и
+  `data_table::the_checkboxes_are_named_in_the_ambient_language`. Остальные элементы названы,
   как их называет приложение: колодцы и поля — подписью (`Text`, `InputDecoration::label_text`),
   элементы выбора — меткой `Semantics` вокруг них (ADR-0407). Переформулированные и ослабленные утверждения, каждое в
   документе теста: пустота и число записей реестра кадров (`Vsync::is_empty`, `len`) читаются
@@ -909,7 +911,7 @@
   конец пропустил проверки отравленного тестера. Аудит конца ни одного виджета не назвал:
   безымянные элементы названы, как их называет приложение (`TextButton` с `Text` в
   `AlertDialog`, `Semantics(label:)` у значка вкладки без текста и у панели ящика), а
-  безымянный `BackButton` в `app_bar` уходит со страницей до конца теста. Ящик открывается
+  `BackButton` в `app_bar` находится по имени «Back». Ящик открывается
   кнопкой, которая зовёт `DrawerHandle::open_drawer` (вызов ручки вне хода владельца не
   разрешает `GlobalKey`). Переформулированные и ослабленные утверждения, каждое в документе
   теста: у диалога `show_dialog` не читаются флаг modal и `labelled_by` (у `Node` их нет), читаются
