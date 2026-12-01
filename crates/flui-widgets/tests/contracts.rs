@@ -1037,6 +1037,7 @@ fn semantics_translation_and_routing() {
             ("raw_button::a_listener_panic_under_a_new_hold_leaves_no_hold_behind", crate::raw_button::a_listener_panic_under_a_new_hold_leaves_no_hold_behind),
             ("raw_button::hover_repaints_without_rebuilding", crate::raw_button::hover_repaints_without_rebuilding),
             ("raw_button::a_panicking_focus_edge_still_reports_the_shown_focus", crate::raw_button::a_panicking_focus_edge_still_reports_the_shown_focus),
+            ("raw_button::a_control_armed_with_its_kept_bindings_declares_them_live", crate::raw_button::a_control_armed_with_its_kept_bindings_declares_them_live),
         ],
     );
 }
