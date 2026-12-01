@@ -26,8 +26,9 @@
 //! reading start.
 
 use flui_sdk::view::prelude::*;
-use flui_sdk::widgets::{Icon, IconData, PageHandle};
+use flui_sdk::widgets::{Icon, IconData, PageHandle, WidgetsLocalizations};
 
+use crate::ambient_strings::localized;
 use crate::button_style_button::PressCallback;
 use crate::icon_button::IconButton;
 
@@ -46,6 +47,11 @@ pub(crate) fn back_arrow_icon_data() -> IconData {
 /// on the route it is on, Flutter's `Navigator.maybePop(context)`. Outside
 /// every route (and with no override), the button mounts disabled
 /// rather than panicking.
+///
+/// Assistive technology hears it as the ambient
+/// [`WidgetsLocalizations::back_button_label`](flui_sdk::widgets::WidgetsLocalizations::back_button_label)
+/// ("Back" in English), the string Flutter 3.50.1's `BackButton` shows as its tooltip
+/// (`MaterialLocalizations.backButtonTooltip`); no tooltip shows here.
 ///
 /// ```rust
 /// use flui_material::BackButton;
@@ -88,7 +94,8 @@ impl BackButton {
 
 impl StatelessView for BackButton {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
-        let icon = Icon::new(back_arrow_icon_data());
+        let label = localized(ctx, WidgetsLocalizations::back_button_label);
+        let icon = Icon::new(back_arrow_icon_data()).semantic_label(label);
         let mut button = IconButton::new(icon);
 
         if let Some(on_pressed) = self.on_pressed.clone() {

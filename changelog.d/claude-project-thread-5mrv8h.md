@@ -134,10 +134,25 @@
   `testing`): what a render-object frame painted, `opacities()` (every opacity layer's alpha in
   pre-order) and `pictures()` (how many picture layers); `flui_layer::testing::inspect::opacity_alphas`
   and `picture_count`, the walkers it reads through.
+- `flui_testing::scenario::tree` (`flui::testing::scenario::tree`): `children_of(tree, id)`, the
+  children of one node of a semantics tree `Tester::snapshot` returned (`None` when no node is
+  `id`), and `nodes_below_window(tree)`, every node below the window's root in tree order, each
+  before its children. A located `Node` carries no children, so a test that says what a node
+  holds, or that a view forms exactly the nodes it names, reads the snapshot through these.
+- `Settled::ticking` (`flui-testing`, `flui::testing::scenario`): whether a ticker runs at the
+  frame held, a cause of `UnsettledReason::Ticker` among `running`. A running animation
+  controller in a shown window with frames on reads true; one stopped while it stays registered
+  with the window reads false, as does a running one in a hidden window or under a paused motion
+  clock, as neither names a cause. `t.freeze_at(Duration::ZERO).ticking()` reads it at the current
+  instant and runs no frame.
 - `WidgetsLocalizations::delete_button_tooltip` (`flui-widgets`), a required method: the
   tooltip and accessible name of a button that deletes the item it sits in, "Delete" in
   `DefaultWidgetsLocalizations` (Flutter 3.50.1's `MaterialLocalizations.deleteButtonTooltip`).
   An implementor of the trait adds it.
+- `WidgetsLocalizations::select_row_label(row)` (`flui-widgets`), a required method: the name of
+  the checkbox that selects data row `row` (1-based) of a table, "Select row 2" in
+  `DefaultWidgetsLocalizations`. Flutter 3.50.1 has no such string. An implementor of the trait
+  adds it.
 
 ### Changed
 
@@ -236,3 +251,10 @@
   `WidgetsLocalizations::delete_button_tooltip` of the ambient `Localizations` ("Delete" in
   English), as Flutter 3.50.1 names it by `MaterialLocalizations.deleteButtonTooltip`. Before,
   every `Chip` and `FilterChip` with `on_deleted` had an unnamed button no reader could announce.
+- A material `BackButton` has a name: the ambient `WidgetsLocalizations::back_button_label`
+  ("Back" in English), the string Flutter 3.50.1's `BackButton` shows as its tooltip
+  (`MaterialLocalizations.backButtonTooltip`). Before, every app bar that implied a back button
+  showed a reader an unnamed button.
+- A `DataTable`'s checkboxes have names, where Flutter 3.50.1 leaves them unnamed: the heading's
+  is the ambient `select_all_button_label` ("Select all"), each data row's is
+  `select_row_label` with its place below the heading ("Select row 1").

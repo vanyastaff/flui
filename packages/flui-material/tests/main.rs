@@ -17,23 +17,11 @@ mod animated_icon_data;
 #[path = "animated_icons.rs"]
 mod animated_icons;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "app_bar.rs"]
 mod app_bar;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "card.rs"]
 mod card;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "carousel_view.rs"]
 mod carousel_view;
 
@@ -46,41 +34,21 @@ mod child_form;
 #[path = "chip.rs"]
 mod chip;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "data_table.rs"]
 mod data_table;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "dialog.rs"]
 mod dialog;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "divider.rs"]
 mod divider;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "drawer.rs"]
 mod drawer;
 
 #[path = "elevated_button.rs"]
 mod elevated_button;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "flexible_space_bar.rs"]
 mod flexible_space_bar;
 
@@ -127,31 +95,15 @@ mod icon_face;
 #[path = "ink_ripple.rs"]
 mod ink_ripple;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "ink_well.rs"]
 mod ink_well;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "input_decorator.rs"]
 mod input_decorator;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "list_tile.rs"]
 mod list_tile;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "material.rs"]
 mod material;
 
@@ -182,31 +134,15 @@ mod radio;
 #[path = "rebuild_exactness.rs"]
 mod rebuild_exactness;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "scaffold.rs"]
 mod scaffold;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "show_dialog.rs"]
 mod show_dialog;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "sliver_app_bar.rs"]
 mod sliver_app_bar;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "snack_bar.rs"]
 mod snack_bar;
 
@@ -216,17 +152,9 @@ mod switch;
 #[path = "tab_bar_view.rs"]
 mod tab_bar_view;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "tabs.rs"]
 mod tabs;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "text_field.rs"]
 mod text_field;
 
@@ -337,6 +265,10 @@ fn action_component_contracts() {
         (
             "ink_well::a rebuilt well calls its new handler and releases it when unmounted",
             ink_well::a_rebuilt_well_calls_its_new_handler_and_releases_it_when_unmounted,
+        ),
+        (
+            "ink_well::a well is hit over its whole box and hides what is behind",
+            ink_well::a_well_is_hit_over_its_whole_box_and_hides_what_is_behind,
         ),
         (
             "floating_action_button::fab theme slot reaches the mounted materials color and elevation",
@@ -551,6 +483,10 @@ fn selection_control_contracts() {
             data_table::heading_checkbox_tap_selects_all_from_the_indeterminate_state,
         ),
         (
+            "data_table::the checkboxes are named in the ambient language",
+            data_table::the_checkboxes_are_named_in_the_ambient_language,
+        ),
+        (
             "data_table::widget override beats theme beats default on a mounted tree",
             data_table::widget_override_beats_theme_beats_default_on_a_mounted_tree,
         ),
@@ -744,6 +680,10 @@ fn navigation_and_layout_contracts() {
         (
             "app_bar::tapping the implied back button pops the route",
             app_bar::tapping_the_implied_back_button_pops_the_route,
+        ),
+        (
+            "app_bar::a back button is named in the ambient language",
+            app_bar::a_back_button_is_named_in_the_ambient_language,
         ),
         (
             "app_bar::the title announces as a level one heading",

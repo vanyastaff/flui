@@ -1,14 +1,12 @@
-//! `Divider`/`VerticalDivider` widget-level integration coverage — mounts a
-//! real `Divider` through the full render pipeline (`tests/common/mod.rs`,
-//! the same harness `tests/card.rs` uses) and proves the M3 geometry
-//! (height/thickness/indents) and the theme cascade actually reach a mounted
-//! tree, not just `resolve_style` computed in isolation.
+//! `Divider` mounted in a window: the theme cascade reaches the decorated line it composes, not
+//! just `resolve_style` computed in isolation.
 
-use crate::common;
-
-use common::{lay_out, loose};
 use flui_material::{Divider, DividerThemeData, Theme, ThemeData};
+use flui_objects::RenderContainer;
+use flui_sdk::geometry::Size;
 use flui_sdk::painting::styling::Color;
+use flui_testing::fixture::Constrain;
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
 /// A widget-level `.color(...)` override wins over a configured
 /// `divider_theme.color` — the standard widget → theme → default cascade.
@@ -20,21 +18,22 @@ pub fn widget_color_override_wins_over_the_divider_theme() {
     });
     let widget_color = Color::rgb(9, 9, 9);
 
-    let laid = lay_out(
-        Theme::new(theme, Divider::new().color(widget_color)),
-        loose(400.0),
+    let mut t = Tester::mount_in(
+        Constrain::loose(Size::new(400.0, 400.0))
+            .child(Theme::new(theme, Divider::new().color(widget_color))),
+        TestWindow::new(WindowSpec::new(400, 400)),
     );
 
-    let decorated = laid
-        .try_find_by_render_type("RenderContainer")
-        .expect("Divider must compose a decorated (filled) line");
-    let decoration = laid
-        .render_debug_field(decorated, "decoration")
-        .expect("RenderContainer reports a \"decoration\" diagnostics property");
-
-    assert!(
-        decoration.contains(&format!("{widget_color:?}")),
-        "an explicit Divider::color override must win over divider_theme.color — got \
-         {decoration:?}"
+    let filled = t
+        .frame()
+        .read::<RenderContainer, Option<Color>>(&find::root(), |line| {
+            line.decoration().and_then(|decoration| decoration.color)
+        })
+        .expect("Divider must compose one decorated (filled) line");
+    assert_eq!(
+        filled,
+        Some(widget_color),
+        "an explicit Divider::color override must win over divider_theme.color"
     );
+    t.finish();
 }

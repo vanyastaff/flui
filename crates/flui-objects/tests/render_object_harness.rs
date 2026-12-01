@@ -101,6 +101,7 @@
 //! | `RenderViewport` | `harness_viewport_*` | yes | — | — | yes | — |
 //! | `RenderShrinkWrappingViewport` | `harness_shrink_wrapping_viewport_*` | yes | — | — | yes | — |
 //! | `RenderWrap` | `harness_render_wrap_*`, `harness_wrap_*` | yes | yes | yes | yes | shown clip |
+//! | `RenderOverflowBar` | `harness_overflow_bar_*` | yes | yes | — | yes | dry layout, intrinsics, baseline, rtl, updates |
 //! | `RenderIntrinsicWidth` | `harness_intrinsic_width_*` | yes | — | — | yes | queries |
 //! | `RenderIntrinsicHeight` | `harness_intrinsic_height_*` | yes | — | — | yes | queries |
 //! | `RenderConstrainedOverflowBox` | `harness_constrained_overflow_box_*` | yes | — | — | yes | — |
@@ -147,6 +148,8 @@ mod harness_snapshot;
 // Family files of rows, listed in `FAMILY_FILES`.
 #[path = "harness/configuration.rs"]
 mod configuration;
+#[path = "harness/overflow_bar.rs"]
+mod overflow_bar;
 #[path = "harness/shown.rs"]
 mod shown;
 #[path = "harness/sliver_pass_through.rs"]
@@ -319,6 +322,7 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderViewport",
     "RenderShrinkWrappingViewport",
     "RenderWrap",
+    "RenderOverflowBar",
     "RenderIntrinsicWidth",
     "RenderIntrinsicHeight",
     "RenderConstrainedOverflowBox",
@@ -13732,7 +13736,8 @@ macro_rules! family_files {
 /// `#[path = "harness/<name>.rs"]` and `mod <name>;` (`is_mounted` says where
 /// the two lines may stand). A file counts toward the catalog only when it is
 /// listed here and mounted (`family_files_are_mounted_and_listed`).
-const FAMILY_FILES: &[(&str, &str)] = family_files![configuration, shown, sliver_pass_through];
+const FAMILY_FILES: &[(&str, &str)] =
+    family_files![configuration, overflow_bar, shown, sliver_pass_through];
 
 /// The directory of the family files. The run's `CARGO_MANIFEST_DIR` comes
 /// first: cargo and nextest set it for the test process, and a nextest archive
@@ -16351,6 +16356,47 @@ fn family_sliver_pass_through() {
             (
                 "a_childless_sliver_proxy_has_zero_geometry",
                 sliver_pass_through::harness_a_childless_sliver_proxy_has_zero_geometry,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn family_overflow_bar() {
+    run_family(
+        "overflow_bar",
+        &[
+            (
+                "overflow_bar_wraps_to_a_column_when_its_row_does_not_fit",
+                overflow_bar::harness_overflow_bar_wraps_to_a_column_when_its_row_does_not_fit,
+            ),
+            (
+                "overflow_bar_intrinsic_heights_decide_by_intrinsic_widths",
+                overflow_bar::harness_overflow_bar_intrinsic_heights_decide_by_intrinsic_widths,
+            ),
+            (
+                "overflow_bar_orders_its_column_by_direction",
+                overflow_bar::harness_overflow_bar_orders_its_column_by_direction,
+            ),
+            (
+                "overflow_bar_mirrors_its_row_in_rtl",
+                overflow_bar::harness_overflow_bar_mirrors_its_row_in_rtl,
+            ),
+            (
+                "overflow_bar_reports_its_highest_baseline",
+                overflow_bar::harness_overflow_bar_reports_its_highest_baseline,
+            ),
+            (
+                "overflow_bar_reports_no_baseline_after_a_layout_that_fails",
+                overflow_bar::harness_overflow_bar_reports_no_baseline_after_a_layout_that_fails,
+            ),
+            (
+                "overflow_bar_relays_out_only_for_a_changed_configuration",
+                overflow_bar::harness_overflow_bar_relays_out_only_for_a_changed_configuration,
+            ),
+            (
+                "overflow_bar_describes_its_configuration",
+                overflow_bar::harness_overflow_bar_describes_its_configuration,
             ),
         ],
     );

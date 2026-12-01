@@ -448,14 +448,14 @@ mod tests {
                 "0x2: alloc::raw_vec::RawVec<T>::grow (/rustc/abc/library/alloc/src/raw_vec.rs:10:5)",
                 "0x3: <alloc::vec::Vec<T> as kurbo::Shape>::push (/root/.cargo/registry/src/x/kurbo-0.13.1/src/bezpath.rs:1:1)",
                 "0x4: flui_view::tree::build (crates/flui-view/src/tree.rs:120:9)",
-                "0x5: flui_testing::perf::window::measure (/home/user/flui/crates/flui-testing/src/perf/window.rs:72:9)",
+                "0x5: flui_testing::perf::window::flui_perf_measured_steps (/home/user/flui/crates/flui-testing/src/perf/window.rs:72:9)",
                 "0x6: smallvec::SmallVec<A>::push (/root/.cargo/registry/src/x/smallvec-1.16.3/src/lib.rs:1:1)",
                 "0x7: perf::settled_home (/home/user/flui/tests/perf.rs:200:5)"
               ]
             }"#,
         );
         let stacks = stacks_as_written(&profile);
-        let sites = sum_sites(&profile, &stacks, "perf::window::measure");
+        let sites = sum_sites(&profile, &stacks, crate::perf::MEASURED_STEPS);
         assert_eq!(
             sites,
             vec![
@@ -466,7 +466,7 @@ mod tests {
                     bytes: 96,
                 },
                 AllocationSite {
-                    function: "flui_testing::perf::window::measure".to_owned(),
+                    function: "flui_testing::perf::window::flui_perf_measured_steps".to_owned(),
                     location: "crates/flui-testing/src/perf/window.rs:72".to_owned(),
                     blocks: 1,
                     bytes: 16,

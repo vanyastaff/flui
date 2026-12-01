@@ -760,15 +760,17 @@ fn press_feedback(core: &Rc<Core>) -> ControlTap {
 mod tests {
     use std::cell::RefCell;
 
-    use flui_interaction::events::{Code, Key, KeyEvent, NamedKey};
-    use flui_interaction::testing::input::KeyEventBuilder;
-    use flui_sdk::widgets::{Actions, Focus, SizedBox};
-    use flui_testing::widgets::{LaidOut, SharedSignal, lay_out, tight};
+    use flui_objects::RenderInteractive;
+    use flui_protocol::geometry::LogicalPoint;
+    use flui_sdk::widgets::{Actions, Focus, SizedBox, Text};
+    use flui_testing::scenario::gesture::{Gesture, Pointer};
+    use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
+    use flui_testing::widgets::SharedSignal;
 
     use super::*;
 
     /// A well whose switch and handler a test sets apart, as a `ListTile`
-    /// does, over a focusable descendant.
+    /// does, over a focusable descendant labelled "Inside".
     #[derive(Clone, StatefulView)]
     struct SwitchedWell {
         enabled: SharedSignal<bool>,
@@ -785,10 +787,6 @@ mod tests {
                 states: WidgetStatesController::default(),
                 inner: FocusNode::with_debug_label("inside-a-switched-well"),
             }
-        }
-
-        fn mount(&self) -> LaidOut {
-            lay_out(self.clone(), tight(80.0, 40.0))
         }
 
         fn has(&self, state: WidgetState) -> bool {
@@ -819,7 +817,10 @@ mod tests {
 
         fn build(&self, view: &SwitchedWell, ctx: &dyn BuildContext) -> impl IntoView {
             let well = InkWell::new()
-                .child(Focus::new(SizedBox::new(80.0, 40.0)).focus_node(Rc::clone(&view.inner)))
+                .child(
+                    Focus::new(SizedBox::new(80.0, 40.0).child(Text::new("Inside")))
+                        .focus_node(Rc::clone(&view.inner)),
+                )
                 .states_controller(view.states.clone())
                 .enabled(self.enabled.get(ctx));
             if self.handler.get(ctx) {
@@ -830,8 +831,18 @@ mod tests {
         }
     }
 
-    fn key(code: Code, named: NamedKey) -> KeyEvent {
-        KeyEventBuilder::new(code).key(Key::Named(named)).build()
+    /// `view` in an 80 by 40 window.
+    fn mount(view: impl IntoView) -> Tester {
+        Tester::mount_in(view, TestWindow::new(WindowSpec::new(80, 40)))
+    }
+
+    /// A mouse with no button down moves to the middle of the window.
+    fn hover(t: &mut Tester) {
+        t.perform(
+            &Gesture::new()
+                .pointer(Pointer::mouse(LogicalPoint::new(40.0, 20.0)))
+                .build(),
+        );
     }
 
     /// The well's switch, not its handler, writes `Disabled`: an enabled
@@ -845,48 +856,46 @@ mod tests {
     fn the_switch_writes_disabled_whatever_the_handler() {
         for handler in [true, false] {
             let well = SwitchedWell::new(true, handler);
-            let mut laid = well.mount();
+            let mut t = mount(well.clone());
             let disabled = || well.has(WidgetState::Disabled);
             assert!(!disabled(), "handler: {handler}: enabled is not disabled");
             well.enabled.set(false);
-            laid.pump();
+            t.pump();
             assert!(disabled(), "handler: {handler}: turned off");
             well.enabled.set(true);
-            laid.pump();
+            t.pump();
             assert!(!disabled(), "handler: {handler}: turned on again");
+            t.finish();
         }
     }
 
     /// An enabled well without a handler is not operated: it mounts no
     /// mouse part and no pointer hovers it, as Flutter's `InkWell` without
-    /// callbacks.
+    /// callbacks. The mouse part is the well's `RenderInteractive::mouse`.
     ///
     /// Red-check: give the node's mouse part to every enabled control (its
     /// press not asked for), and the well without a handler mounts one.
     #[test]
-    #[expect(
-        deprecated,
-        reason = "ADR-0400: moves to Tester with its lay_out harness"
-    )]
     fn an_enabled_well_without_a_handler_tracks_no_pointer() {
         for handler in [true, false] {
             let well = SwitchedWell::new(true, handler);
-            let mut laid = well.mount();
-            let node = laid
-                .try_find_by_render_type("RenderInteractive")
-                .expect("the well's node");
+            let mut t = mount(well.clone());
+            let has_mouse_part = t
+                .frame()
+                .read::<RenderInteractive, bool>(&find::root(), |object| object.mouse().is_some())
+                .expect("the well's node is one interactive object");
             assert_eq!(
-                laid.render_node(node).get::<bool>("has_mouse_part").ok() == Some(true),
-                handler,
+                has_mouse_part, handler,
                 "handler: {handler}: the mouse part"
             );
-            laid.dispatch_pointer_hover(40.0, 20.0);
-            laid.pump();
+            hover(&mut t);
+            t.pump();
             assert_eq!(
                 well.has(WidgetState::Hovered),
                 handler,
                 "handler: {handler}: hovered"
             );
+            t.finish();
         }
     }
 
@@ -917,16 +926,14 @@ mod tests {
 
         let outer = Rc::new(RefCell::new(0_u32));
         let well = SwitchedWell::new(true, true);
-        let mut laid = lay_out(
-            Actions::new(well.clone()).action::<ActivateIntent>(Outer(Rc::clone(&outer))),
-            tight(80.0, 40.0),
-        );
-        laid.dispatch_pointer_hover(40.0, 20.0);
-        laid.pump();
+        let mut t =
+            mount(Actions::new(well.clone()).action::<ActivateIntent>(Outer(Rc::clone(&outer))));
+        hover(&mut t);
+        t.pump();
         assert!(well.has(WidgetState::Hovered), "a handled well hovers");
 
         well.handler.set(false);
-        laid.pump();
+        t.pump();
         assert!(
             !well.has(WidgetState::Hovered),
             "the hover ends with the handler"
@@ -936,18 +943,16 @@ mod tests {
             "and the well is not disabled"
         );
 
-        let manager = laid.focus_manager();
-        let _ =
-            laid.enter_owner_scope(|| manager.dispatch_key_event(&key(Code::Tab, NamedKey::Tab)));
-        laid.pump();
+        t.press_keys(&["Tab"]);
+        t.pump();
         assert!(
             well.inner.has_primary_focus(),
             "Tab skips the well and reaches the focusable inside it"
         );
-        let _ = laid
-            .enter_owner_scope(|| manager.dispatch_key_event(&key(Code::Enter, NamedKey::Enter)));
-        laid.pump();
+        t.press_keys(&["Enter"]);
+        t.pump();
         assert_eq!(*outer.borrow(), 0, "the Enter stops at the well");
         assert!(!well.has(WidgetState::Pressed), "and presses nothing");
+        t.finish();
     }
 }

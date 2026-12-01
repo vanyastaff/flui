@@ -418,6 +418,13 @@ const ROWS: &[(&str, BuildTree)] = &[
             .child(leaf())
             .child(leaf())
     }),
+    ("RenderOverflowBar", || {
+        // Three children wider than the small window, so the row overflows into a column there.
+        box_node(RenderOverflowBar::new().with_spacing(4.0))
+            .child(leaf())
+            .child(leaf())
+            .child(leaf())
+    }),
     ("RenderToolbarItems", || {
         box_node(RenderToolbarItems::new(ToolbarItemsSplit::new()).with_expanded(true))
             .child(leaf())

@@ -4,7 +4,6 @@
 //! the opacity layer it composites, and the fill's resolved alpha.
 
 use crate::common;
-use crate::common::ticking;
 
 use flui_cupertino::CupertinoButton;
 use flui_objects::RenderAnimatedOpacity;
@@ -16,6 +15,7 @@ use flui_sdk::widgets::SizedBox;
 use flui_sdk::widgets::Text;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::gesture::{Gesture, Pointer};
+use flui_testing::scenario::tree::children_of;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find, matcher};
 
 /// The window a button fills: 100 points across, the 44-point minimum tall.
@@ -101,7 +101,7 @@ fn exercise_button_fade_migration(releasing: bool) {
         "active {phase} fade: {before}"
     );
     assert_eq!(opacity_layers(&mut t), 1, "the active fade composites");
-    assert!(ticking(&mut t));
+    assert!(t.freeze_at(Duration::ZERO).ticking());
     assert_eq!(taps.get(), 1);
 
     t.replace_root(tree(false));
@@ -132,17 +132,26 @@ fn exercise_button_fade_migration(releasing: bool) {
         }),
         "the child remains painted after the release"
     );
-    assert!(!ticking(&mut t), "the release does not retrigger itself");
+    assert!(
+        !t.freeze_at(Duration::ZERO).ticking(),
+        "the release does not retrigger itself"
+    );
     assert_eq!(taps.get(), 1);
 
     t.tap(&button);
     t.pump_for(Duration::from_millis(20));
-    assert!(ticking(&mut t), "a second tap starts another fade");
+    assert!(
+        t.freeze_at(Duration::ZERO).ticking(),
+        "a second tap starts another fade"
+    );
     assert_eq!(taps.get(), 2);
     t.replace_root(two_empty_registries());
-    assert!(!ticking(&mut t), "unmount retires the active fade");
+    assert!(
+        !t.freeze_at(Duration::ZERO).ticking(),
+        "unmount retires the active fade"
+    );
     t.pump_for(Duration::from_secs(1));
-    assert!(!ticking(&mut t));
+    assert!(!t.freeze_at(Duration::ZERO).ticking());
     assert_eq!(taps.get(), 2);
     t.finish();
 }
@@ -234,7 +243,7 @@ fn assert_button_announcement(button: CupertinoButton, expected: Announced) {
         "the node offers the click and the context menu its callbacks give. Tree was:\n{shown}"
     );
     assert!(
-        common::children_of(&tree, node.id).is_some_and(<[_]>::is_empty),
+        children_of(&tree, node.id).is_some_and(<[_]>::is_empty),
         "the child paragraph's label must merge into the button's own node, not form a \
          separate child node. Tree was:\n{shown}"
     );
@@ -531,7 +540,10 @@ pub fn a_contactless_activation_runs_the_handler_without_a_fade() {
         ))
         .unwrap_or_else(|error| panic!("the button takes a click: {error:?}"));
     assert_eq!(taps.get(), 1, "the click calls the handler once");
-    assert!(!ticking(&mut t), "no fade runs, so no frames are requested");
+    assert!(
+        !t.freeze_at(Duration::ZERO).ticking(),
+        "no fade runs, so no frames are requested"
+    );
     t.pump();
     t.pump_for(Duration::from_millis(60));
     let alpha = fade_opacity(&mut t);
@@ -540,7 +552,7 @@ pub fn a_contactless_activation_runs_the_handler_without_a_fade() {
         "a contactless activation leaves full opacity, at {alpha}"
     );
     assert_eq!(opacity_layers(&mut t), 0, "and composites no fade");
-    assert!(!ticking(&mut t));
+    assert!(!t.freeze_at(Duration::ZERO).ticking());
     assert_eq!(taps.get(), 1);
     t.finish();
 }

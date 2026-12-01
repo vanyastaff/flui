@@ -860,6 +860,10 @@ fn the_page_opens_once() {
 }
 
 /// Every `OpenContainer` row.
+///
+/// Stays on the widget harness: the rows read the alpha the page and the
+/// closed content are composited at, and the scenario tester's draw list
+/// places a command through the layers above it without their opacity.
 pub fn open_container_morph_by_scenario() {
     common::run_cases(&[
         (

@@ -1,12 +1,12 @@
-//! `NavigationBar` widget-level mount/interaction coverage.
+//! `NavigationBar` mounted in a window.
 //!
 //! Complements `navigation_bar.rs`'s own unit tests (M3 default token-table
 //! probes for icon/label color, the widget → theme → default geometry
-//! cascade) with end-to-end mount proof: the destinations lay out at equal
-//! width, a real down+up reaches [`flui_material::NavigationBar::on_destination_selected`]
-//! with the tapped index, and a `selected_index` rebuild animates the
-//! indicator from the previous destination to the new one, read from the
-//! recorded display list at virtual times.
+//! cascade) with end-to-end mount proof: a tap on a destination reaches
+//! [`flui_material::NavigationBar::on_destination_selected`] with its index,
+//! and a `selected_index` rebuild animates the indicator from the previous
+//! destination to the new one, read from the presented draw list at virtual
+//! times.
 //!
 //! **Not covered here** (see `navigation_bar.rs`'s own unit tests instead,
 //! since neither needs a render tree): the M3 default icon/label color
@@ -14,52 +14,42 @@
 //! geometry cascade (`resolve_bar_geometry`).
 //!
 //! **Semantics**: `destinations_announce_as_tabs_with_their_selection` reads
-//! the published accessibility tree: a tab list whose destinations are tabs,
-//! each with its selection.
+//! the window's tree: a tab list whose destinations are tabs, each with its
+//! selection.
 //!
-//! **Constraint shape matters here**: every test mounts under a *tight
-//! width, loose height* root (see [`bar_constraints`]), matching what
-//! [`crate::common`]'s harness gives any real consumer (e.g. `Scaffold`'s
-//! `bottom_navigation_bar` slot measures with `full_width_loose_height` —
-//! see `scaffold.rs`). A fully tight root defeats `NavigationBar`'s own
-//! `SizedBox::height(80)` clamp (a tight incoming height constraint wins
-//! over the local override), which would silently make every geometry
-//! assertion below test the wrong height band.
-
-use crate::common;
+//! **Constraint shape matters here**: every test lays the bar out under a
+//! *tight width, loose height* (see [`bar`]), what any real consumer gives it
+//! (`Scaffold`'s `bottom_navigation_bar` slot measures with
+//! `full_width_loose_height` — see `scaffold.rs`). A fully tight root defeats
+//! `NavigationBar`'s own `SizedBox::height(80)` clamp (a tight incoming height
+//! constraint wins over the local override), which would silently make every
+//! geometry assertion below test the wrong height band.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use common::{LaidOut, lay_out, lay_out_animated};
 use flui_material::{NavigationBar, NavigationDestination, Theme, ThemeData};
 use flui_painting::DrawOp;
-use flui_sdk::animation::{MotionOverride, Vsync};
+use flui_protocol::input::GestureOptions;
+use flui_protocol::wire::Role;
+use flui_sdk::animation::MotionOverride;
 use flui_sdk::rendering::BoxConstraints;
-use flui_sdk::view::environment::VsyncScope;
-use flui_sdk::view::environment::{MediaQuery, MediaQueryData};
-use flui_sdk::widgets::Icon;
-use flui_sdk::widgets::IconData;
-use flui_testing::a11y::Role;
+use flui_sdk::widgets::{Icon, IconData};
+use flui_testing::fixture::Constrain;
+use flui_testing::scenario::matcher::exists;
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
-/// Tight width, loose (`0..height`) height — see the module docs' note on
-/// why a fully-tight root is the wrong shape to mount a `NavigationBar`
-/// under.
-fn bar_constraints(width: f64, height: f64) -> BoxConstraints {
-    BoxConstraints::new(width, width, 0.0, height)
+/// `bar` under the light theme, laid out at the window's 300 px width and any height up to its
+/// 800 — see the module docs' note on why a fully tight root is the wrong shape to mount a
+/// `NavigationBar` under.
+fn bar(bar: NavigationBar) -> Constrain {
+    Constrain::new(BoxConstraints::new(300.0, 300.0, 0.0, 800.0))
+        .child(Theme::new(ThemeData::light(), bar))
 }
 
-/// Every `NavigationBar` needs a [`Theme`] ancestor (`Theme::of` panics
-/// without one) and a [`MediaQuery`] ancestor (its internal `SafeArea`
-/// panics without one, same as `tests/scaffold.rs`'s app-bar coverage) —
-/// mirrors `tests/switch.rs`'s own `themed` helper, extended with the
-/// `MediaQuery` wrap this component additionally needs.
-fn themed(bar: NavigationBar) -> Theme {
-    Theme::new(
-        ThemeData::light(),
-        MediaQuery::new(MediaQueryData::default(), bar),
-    )
+fn mount(view: NavigationBar) -> Tester {
+    Tester::mount_in(bar(view), TestWindow::new(WindowSpec::new(300, 800)))
 }
 
 fn icon() -> Icon {
@@ -77,50 +67,46 @@ fn three_destinations() -> Vec<NavigationDestination> {
 pub fn tap_fires_on_destination_selected_with_the_tapped_index() {
     let observed = Rc::new(RefCell::new(None));
     let recorder = Rc::clone(&observed);
-    let laid = lay_out(
-        themed(
-            NavigationBar::new(three_destinations()).on_destination_selected(move |_ctx, index| {
-                *recorder.borrow_mut() = Some(index);
-            }),
-        ),
-        bar_constraints(300.0, 800.0),
+    let mut t = mount(
+        NavigationBar::new(three_destinations()).on_destination_selected(move |_ctx, index| {
+            *recorder.borrow_mut() = Some(index);
+        }),
     );
 
-    // Each destination cell spans 100px, 80dp tall; the second
-    // destination's midpoint is (150, 40).
-    laid.dispatch_pointer_down(150.0, 40.0);
-    laid.dispatch_pointer_up(150.0, 40.0);
+    t.tap(&find::text("Profile"));
 
     assert_eq!(
         *observed.borrow(),
         Some(1),
-        "a tap in the second destination's cell must fire on_destination_selected(1)",
+        "a tap on the second destination must fire on_destination_selected(1)",
     );
+    t.finish();
 }
 
+/// The tap is sent with its actionability checks skipped, so it reaches the disabled
+/// destination's cell, which must swallow it.
 pub fn tapping_a_disabled_destination_does_not_fire_the_callback() {
     let observed = Rc::new(RefCell::new(None));
     let recorder = Rc::clone(&observed);
     let mut destinations = three_destinations();
     destinations[1] = NavigationDestination::new(icon(), "Profile").enabled(false);
 
-    let laid = lay_out(
-        themed(
-            NavigationBar::new(destinations).on_destination_selected(move |_ctx, index| {
-                *recorder.borrow_mut() = Some(index);
-            }),
-        ),
-        bar_constraints(300.0, 800.0),
-    );
+    let mut t = mount(NavigationBar::new(destinations).on_destination_selected(
+        move |_ctx, index| {
+            *recorder.borrow_mut() = Some(index);
+        },
+    ));
 
-    laid.dispatch_pointer_down(150.0, 40.0);
-    laid.dispatch_pointer_up(150.0, 40.0);
+    let mut forced = GestureOptions::default();
+    forced.force = true;
+    t.with(forced).tap(&find::text("Profile"));
 
     assert_eq!(
         *observed.borrow(),
         None,
         "a disabled destination must swallow the tap and never fire the callback",
     );
+    t.finish();
 }
 
 fn assert_invalid_configuration_rejected(make_bar: impl FnOnce() -> NavigationBar) {
@@ -157,47 +143,28 @@ pub fn an_unrepresentable_destination_index_is_rejected() {
 /// screen reader announces: selected for the current one, explicitly
 /// unselected for the others.
 pub fn destinations_announce_as_tabs_with_their_selection() {
-    let mut laid = lay_out(
-        themed(NavigationBar::new(three_destinations()).selected_index(1)),
-        bar_constraints(300.0, 800.0),
-    );
-    laid.enable_semantics();
-    laid.pump();
-    let tree = laid
-        .a11y_tree()
-        .expect("semantics enabled before the frame");
+    let mut t = mount(NavigationBar::new(three_destinations()).selected_index(1));
 
-    tree.find(Role::TabList)
-        .unwrap_or_else(|error| panic!("{error}\n{}", tree.describe()));
-    let tabs: Vec<Option<bool>> = tree
-        .find_all(Role::Tab)
+    t.expect(&find::role(Role::TabList), exists());
+    let tabs: Vec<Option<bool>> = t
+        .find_all(&find::role(Role::Tab).all())
         .iter()
-        .map(|tab| tab.raw().is_selected())
+        .map(|tab| tab.node.selected)
         .collect();
-    assert_eq!(
-        tabs,
-        [Some(false), Some(true), Some(false)],
-        "{}",
-        tree.describe()
-    );
+    assert_eq!(tabs, [Some(false), Some(true), Some(false)]);
+    t.finish();
 }
 
 /// The full indicator width, M3's 64.
 const INDICATOR_WIDTH: f64 = 64.0;
 
-fn animated_bar(vsync: &Vsync, selected_index: usize) -> impl flui_sdk::view::View {
-    VsyncScope::new(
-        vsync.clone(),
-        themed(NavigationBar::new(three_destinations()).selected_index(selected_index)),
-    )
-}
-
 /// Each painted indicator as `(centre x, width)`, left to right: the
 /// stadiums filled with the theme's indicator colour.
-fn painted_indicators(laid: &LaidOut) -> Vec<(f64, f64)> {
+fn painted_indicators(t: &mut Tester) -> Vec<(f64, f64)> {
     let indicator = ThemeData::light().color_scheme.secondary_container;
-    let mut indicators: Vec<(f64, f64)> = laid
-        .draw_ops()
+    let mut indicators: Vec<(f64, f64)> = t
+        .frame()
+        .draw_list()
         .iter()
         .filter_map(|command| match &command.op {
             DrawOp::RRect { rrect, paint } if paint.color == indicator => {
@@ -214,36 +181,34 @@ fn painted_indicators(laid: &LaidOut) -> Vec<(f64, f64)> {
     indicators
 }
 
-/// Mounts the bar on its first destination, selects the second and pumps
-/// the frame that starts the change.
-fn second_selected(policy: MotionOverride) -> LaidOut {
-    let vsync = Vsync::new();
-    let mut laid = lay_out_animated(
-        animated_bar(&vsync, 0),
-        bar_constraints(300.0, 800.0),
-        vsync.clone(),
-    );
-    laid.set_motion_override(policy);
-    laid.pump_for(Duration::ZERO);
-    let before = painted_indicators(&laid);
+/// Mounts the bar on its first destination under `policy`, selects the second and pumps the
+/// frame that starts the change: the run, started by the root's replacement, is anchored on
+/// the frame after it.
+fn second_selected(policy: MotionOverride) -> Tester {
+    let mut t = mount(NavigationBar::new(three_destinations()).selected_index(0));
+    t.platform().set_motion(policy);
+    t.pump();
+    let before = painted_indicators(&mut t);
     assert!(
         before.len() == 1 && (before[0].1 - INDICATOR_WIDTH).abs() < 1e-6,
         "only the first destination shows a full indicator, got {before:?}"
     );
-    laid.pump_widget(animated_bar(&vsync, 1));
-    laid.pump_for(Duration::ZERO);
-    laid
+    t.replace_root(bar(
+        NavigationBar::new(three_destinations()).selected_index(1)
+    ));
+    t.pump();
+    t
 }
 
 /// On an intermediate frame of a selection change the newly selected
 /// destination's indicator is partly expanded and the previous one partly
 /// collapsed, each moving toward its end; both settle.
 pub fn a_selection_change_expands_the_new_indicator_and_collapses_the_old() {
-    let mut laid = second_selected(MotionOverride::Full);
-    laid.pump_for(Duration::from_millis(150));
-    let early = painted_indicators(&laid);
-    laid.pump_for(Duration::from_millis(50));
-    let later = painted_indicators(&laid);
+    let mut t = second_selected(MotionOverride::Full);
+    t.pump_for(Duration::from_millis(150));
+    let early = painted_indicators(&mut t);
+    t.pump_for(Duration::from_millis(50));
+    let later = painted_indicators(&mut t);
     for frame in [&early, &later] {
         assert_eq!(
             frame.len(),
@@ -263,72 +228,92 @@ pub fn a_selection_change_expands_the_new_indicator_and_collapses_the_old() {
          {early:?} then {later:?}"
     );
 
-    laid.pump_for(Duration::from_secs(1));
-    let settled = painted_indicators(&laid);
+    t.settle();
+    let settled = painted_indicators(&mut t);
     assert!(
         settled.len() == 1
             && (settled[0].1 - INDICATOR_WIDTH).abs() < 1e-6
             && (settled[0].0 - 150.0).abs() < 1e-6,
         "only the second destination's full indicator remains, got {settled:?}"
     );
+    t.finish();
 }
 
 /// Under reduced motion the first frame after a selection change shows the
 /// new selection, where full motion has not moved yet.
 pub fn reduced_motion_shows_a_selection_change_on_its_first_frame() {
-    let full = painted_indicators(&second_selected(MotionOverride::Full));
+    let mut t = second_selected(MotionOverride::Full);
+    let full = painted_indicators(&mut t);
     assert!(
         full.len() == 1 && (full[0].0 - 50.0).abs() < 1e-6,
         "full motion still shows the first destination on the first frame, got {full:?}"
     );
+    t.settle();
+    t.finish();
 
-    let reduced = painted_indicators(&second_selected(MotionOverride::Reduce));
+    let mut t = second_selected(MotionOverride::Reduce);
+    let reduced = painted_indicators(&mut t);
     assert!(
         reduced.len() == 1
             && (reduced[0].1 - INDICATOR_WIDTH).abs() < 1e-6
             && (reduced[0].0 - 150.0).abs() < 1e-6,
         "reduced motion shows the second destination's full indicator at once, got {reduced:?}"
     );
+    t.finish();
 }
 
-/// The scale of every composited transform that scales, rounded to hundredths.
-fn scaled_layers(laid: &LaidOut) -> Vec<f64> {
-    laid.transform_layer_matrices()
+/// The scale and the window x of every draw command painted under a transform that scales, the
+/// scale rounded to hundredths: a scaled layer's scale reaches every command below it, as the
+/// draw list composes each command's transform with the layers above it.
+fn scaled_commands(t: &mut Tester) -> Vec<(f64, f64)> {
+    t.frame()
+        .draw_list()
         .iter()
-        .map(|matrix| {
-            let (x0, y0) = matrix.transform_point(0.0, 0.0);
-            let (x1, y1) = matrix.transform_point(1.0, 0.0);
-            ((x1 - x0).hypot(y1 - y0) * 100.0).round() / 100.0
+        .map(|command| {
+            let (x0, y0) = command.transform.transform_point(0.0, 0.0);
+            let (x1, y1) = command.transform.transform_point(1.0, 0.0);
+            (((x1 - x0).hypot(y1 - y0) * 100.0).round() / 100.0, x0)
         })
-        .filter(|scale| (scale - 1.0).abs() > 1e-9)
+        .filter(|(scale, _)| (scale - 1.0).abs() > 1e-9)
         .collect()
 }
 
+/// The scales of the commands painted under a scaling transform, each destination cell's
+/// commands counted once by the cell (100 px wide) they paint in: one entry per scaled icon.
+fn scaled_icons(t: &mut Tester) -> Vec<(usize, f64)> {
+    let mut icons: Vec<(usize, f64)> = scaled_commands(t)
+        .into_iter()
+        .map(|(scale, x)| ((x / 100.0).floor() as usize, scale))
+        .collect();
+    icons.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    icons.dedup();
+    icons
+}
+
 /// A newly selected destination's icon bounces once, and the destination it leaves does
-/// not; under reduced motion nothing bounces.
+/// not; under reduced motion nothing bounces. The bounce is read from the scale its layer
+/// composes into the icon's draw commands, by the destination cell they paint in.
 pub fn a_newly_selected_icon_bounces() {
-    let mut laid = second_selected(MotionOverride::Full);
+    let mut t = second_selected(MotionOverride::Full);
+    assert_eq!(scaled_icons(&mut t), [], "the bounce starts at rest");
+    t.pump_for(Duration::from_millis(150));
     assert_eq!(
-        scaled_layers(&laid),
-        [] as [f64; 0],
-        "the bounce starts at rest"
-    );
-    laid.pump_for(Duration::from_millis(150));
-    assert_eq!(
-        scaled_layers(&laid),
-        [1.2],
+        scaled_icons(&mut t),
+        [(1, 1.2)],
         "one icon, the newly selected one, at the bounce's peak"
     );
-    laid.pump_for(Duration::from_secs(1));
-    assert_eq!(scaled_layers(&laid), [] as [f64; 0], "the bounce settles");
+    t.settle();
+    assert_eq!(scaled_icons(&mut t), [], "the bounce settles");
+    t.finish();
 
     let mut reduced = second_selected(MotionOverride::Reduce);
     reduced.pump_for(Duration::from_millis(150));
     assert_eq!(
-        scaled_layers(&reduced),
-        [] as [f64; 0],
+        scaled_icons(&mut reduced),
+        [],
         "no bounce under reduced motion"
     );
+    reduced.finish();
 }
 
 /// A destination whose selected icon is built differently from its plain one still bounces
@@ -342,21 +327,15 @@ pub fn a_distinct_selected_icon_bounces_too() {
             ),
         ]
     };
-    let bar = |vsync: &Vsync, selected| {
-        VsyncScope::new(
-            vsync.clone(),
-            themed(NavigationBar::new(destinations()).selected_index(selected)),
-        )
-    };
-    let vsync = Vsync::new();
-    let mut laid = lay_out_animated(bar(&vsync, 0), bar_constraints(300.0, 800.0), vsync.clone());
-    laid.pump_for(Duration::ZERO);
-    laid.pump_widget(bar(&vsync, 1));
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(Duration::from_millis(150));
-    assert_eq!(
-        scaled_layers(&laid),
-        [1.2],
-        "the selected icon at the bounce's peak"
-    );
+    let mut t = mount(NavigationBar::new(destinations()).selected_index(0));
+    t.pump();
+    t.replace_root(bar(NavigationBar::new(destinations()).selected_index(1)));
+    t.pump();
+    t.pump_for(Duration::from_millis(150));
+    let scaled: Vec<f64> = scaled_icons(&mut t)
+        .into_iter()
+        .map(|(_, scale)| scale)
+        .collect();
+    assert_eq!(scaled, [1.2], "the selected icon at the bounce's peak");
+    t.finish();
 }
