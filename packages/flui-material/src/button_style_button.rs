@@ -137,7 +137,7 @@ macro_rules! resolve_field {
 }
 
 /// A concrete button's default style, as the table that computes it from a
-/// theme (its `_TokenDefaultsM3` port) and the theme it reads. The core's
+/// theme (its port of the button's `_*DefaultsM3` class) and the theme it reads. The core's
 /// state computes the style once and again only when the theme or the table
 /// changes, so a rebuild under the same theme allocates no style.
 #[derive(Clone)]
