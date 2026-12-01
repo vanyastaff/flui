@@ -1177,13 +1177,16 @@ reaches the viewport. Typos was not run.
 
 ### RC43
 
-`cargo test --locked -p flui-objects`: 12 unit, 42 harness, 19 and 2 doc tests passed.
+`cargo test --locked -p flui-objects`: 12 unit, 46 harness, 19 and 2 doc tests passed.
 `cargo test --locked -p flui-view`: 39 unit, 108, 24 (53 ignored), 16, 5 and 1 passed.
 `cargo test --locked --no-fail-fast -p flui-widgets`: 35 unit, 206 `widgets_it`, 22 perf, the image,
-nested-scroll and routable targets and the doc tests passed. These ran on the branch merged with
-`main` at `467bd43`.
-`cargo clippy --locked -p flui-objects --all-targets -- -D warnings`, the same for `flui-view` and
-`flui-widgets` (one crate at a time) and `cargo fmt --all --check`: clean. Heli and nextest were
+nested-scroll and routable targets and the doc tests passed. `cargo test --locked -p
+flui-rendering`: all passed but `seam_records::what_a_layout_computed_is_in_the_layout_record`
+(below). These ran on the branch merged with
+`main` at `4a59a09`, and the key hand mutations below were run again there.
+`cargo clippy --locked -p flui-objects --all-targets -- -D warnings`, the same for `flui-view`,
+`flui-widgets` and `flui-rendering` (one crate at a time) and `cargo fmt --all --check`: clean. Heli
+and nextest were
 not installed, so plain cargo ran. `rg 'is_pinned_slot|clear_slots' crates/ docs/adr/` finds
 nothing. The layout fact `attached_child_count` of the list, the fixed-extent list and the grid
 became `shown`, written by `inspect_layout` as `main` now asks of a layout's outputs; the rows of
