@@ -638,37 +638,56 @@ These runs are not a CI gate.
 
 ### A change's own lines
 
-Before the review of a change (AGENTS.md, "Before each push" item 10), the lines it adds or
-changes are mutated and judged by the tests that exercise them. The run gets a worktree of its own,
-checked out detached at the commit under review, so nothing edits its sources while it runs and
-the worktree itself says which commit its report belongs to:
+Before the review of a change, and again before the review of each fix, `tools/preflight.sh`
+answers the three questions of AGENTS.md "Before each push" a command answers better than the
+change's author (items 10, 13 and 14). It reads the commit, never the working tree, prints Markdown
+for the pull request's `## Preflight` section, writes the same report to
+`../preflight-<head>.md` beside the checkout, and decides nothing:
 
 ```bash
-git fetch origin main
-head=$(git rev-parse HEAD)
-git worktree add --detach "../mutants-${head:0:12}" "$head"
-cd "../mutants-${head:0:12}"
-git diff "$(git merge-base HEAD origin/main)" HEAD -- ':(glob)**/src/**/*.rs' > change.diff
-cargo heli exec -- cargo gamma run --workspace --in-diff change.diff \
-  --test-package flui-testing --test-package flui-widgets
+tools/preflight.sh                                 # against the merge base with origin/main
+tools/preflight.sh --test-package flui-widgets     # flui-widgets' tests also judge the mutants
+tools/preflight.sh --since <the head the review read>   # a fix: names and expectations since then
 ```
 
-`--test-package` names each crate whose tests exercise the change. The diff names only files
-under a `src/`: cargo-gamma mutates the sources of library and binary targets and refuses a diff
-that names any other Rust file (a test, a bench, an example, a build script) rather than report a
-score for part of the change. It mutates the lines it has a mutator for, so a `const fn` body or a
-type definition produces no mutant, and an empty report is not a proof that every line is pinned.
-`gamma.toml` skips the tests that run rustc or cargo themselves (the trybuild suites and the
-generated projects), which would otherwise cost a full compile for every mutant.
+- **Removed or renamed, still named.** Each Rust item (a `fn`, a type, a trait, a `const`, a
+  `static`, a `mod`, a macro), Cargo feature, crate or file the diff takes away, with each line of a
+  Markdown file other than `CHANGELOG.md`, or of a Rust comment, that still names it. An item the
+  head still declares elsewhere (another type's `new`, a function moved to another file) is not
+  listed. A struct field, an enum variant and a rule changed in prose are not found by name: their
+  old wording is searched by hand.
+- **Expectations.** Each edited or deleted snapshot, `*.stderr`, file under `perf/baseline/`,
+  `perf/size.toml`, `deny.toml`, `typos.toml` and `.github/zizmor.yml`, each new `#[ignore]`, and
+  each changed file that holds fewer tests than before. The author writes under each why the old
+  expectation was wrong.
+- **Mutants.** cargo-gamma mutates the lines the whole change adds or changes under a `src/` and
+  runs the tests that reach them. The section lists each mutant that survived and each that no
+  test reached; the author answers each as a missing test, which the change then adds through the
+  public API, as an equivalent mutant (one no input tells apart, like `<` against `<=` at a
+  boundary both branches agree on), or as a line built only for another target.
 
-The worktree goes to the review workflow as `mutants`. It uses the run only when the worktree is
-checked out at the reviewed head with nothing in it but `change.diff`, the report in its
-`target/cargo-gamma/` was written after that diff, the diff is the reviewed head's over the same
-paths, and the run judged at least one mutant. Each mutant that survived, and each that no test
-reached, goes to the review's judge, who confirms it as a missing test or rejects it as an
-equivalent mutant or a line built only for another target; one the tests timed out or ran out of
-memory on is listed for the author. The worktree is removed after the merge like any other. The
-workflow's own branches are checked by `node .claude/workflows/review-before-merge.test.mjs`.
+The mutation run gets a worktree of its own, `../mutants-<head>`, checked out detached at the
+head, so nothing edits its sources while it runs and the worktree itself says which commit its
+report belongs to. Its `change.diff` is the change's diff over `src/` from the merge base, also
+under `--since`: that is the diff the review checks the report against. `--test-package` names
+each crate whose tests exercise the change beyond the crates that own its lines. The diff names
+only files under a `src/`: cargo-gamma mutates the sources of library and binary targets and
+refuses a diff that names any other Rust file (a test, a bench, an example, a build script) rather
+than report a score for part of the change. It mutates the lines it has a mutator for, so a
+`const fn` body or a type definition produces no mutant, and an empty report is not a proof that
+every line is pinned. `gamma.toml` skips the tests that run rustc or cargo themselves (the trybuild
+suites and the generated projects), which would otherwise cost a full compile for every mutant.
+
+The worktree goes to the review workflow as `mutants` and the report file as `preflight`. The
+workflow uses the run only when the worktree is checked out at the reviewed head with nothing in
+it but `change.diff`, the report in its `target/cargo-gamma/` was written after that diff, the diff
+is the reviewed head's over the same paths, and the run judged at least one mutant. Each mutant
+that survived, and each that no test reached, goes to the review's judge, who confirms it as a
+missing test or rejects it as an equivalent mutant or a line built only for another target; one
+the tests timed out or ran out of memory on is listed for the author. The records reader starts
+from the report's removed names and expectations. The worktree is removed after the merge like
+any other. The workflow's own branches are checked by
+`node .claude/workflows/review-before-merge.test.mjs`.
 
 ## Fuzzing
 
