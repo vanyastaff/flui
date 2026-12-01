@@ -864,7 +864,6 @@ impl VersionInner {
 
 #[cfg(any(test, feature = "testing"))]
 mod flatten {
-    use std::sync::Arc;
 
     use flui_foundation::LayerId;
 
@@ -967,9 +966,9 @@ mod flatten {
                         ),
                         Entry::Chunk { chunk, .. } => tree.push_child(
                             parent,
-                            LayerNode::new(Layer::from(PictureLayer::from_shared(Arc::clone(
-                                chunk.shared_commands(),
-                            ))))
+                            LayerNode::new(Layer::from(PictureLayer::new(
+                                chunk.commands().clone(),
+                            )))
                             .with_render(chunk.owner()),
                         ),
                         Entry::Slot { node: child, .. } => {

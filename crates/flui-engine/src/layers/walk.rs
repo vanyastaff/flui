@@ -514,7 +514,7 @@ mod tests {
 
     /// What a walk visits, as text two walks can be compared by: a node's
     /// placement and an offset layer read alike, a chunk and the picture
-    /// that holds its recording read alike, and a follower names the
+    /// that holds a copy of its recording read alike, and a follower names the
     /// transform it resolves.
     #[derive(Default)]
     struct Trace {
@@ -529,9 +529,9 @@ mod tests {
                 Item::Placed(offset) | Item::Layer(flui_layer::Layer::Offset(offset)) => {
                     format!("offset {:?}", offset.offset())
                 }
-                Item::Chunk(chunk) => format!("chunk {:p}", chunk.commands()),
+                Item::Chunk(chunk) => format!("chunk {:x}", chunk.commands().fingerprint()),
                 Item::Layer(flui_layer::Layer::Picture(picture)) => {
-                    format!("chunk {:p}", picture.picture())
+                    format!("chunk {:x}", picture.picture().fingerprint())
                 }
                 Item::Layer(layer @ flui_layer::Layer::Follower(_)) => {
                     // The version and the tree resolve a chain in their own
@@ -733,7 +733,7 @@ mod tests {
     #[derive(Default)]
     struct Landing {
         state: Vec<(Matrix4, Option<Rect<f64>>, bool)>,
-        chunks: Vec<(*const flui_painting::DisplayList, Option<Rect<f64>>)>,
+        chunks: Vec<(u64, Option<Rect<f64>>)>,
     }
 
     impl SceneVisitor for Landing {
@@ -762,7 +762,7 @@ mod tests {
                         None => Some(bounds),
                     })
                     .filter(|_| !hidden);
-                self.chunks.push((std::ptr::from_ref(commands), landed));
+                self.chunks.push((commands.fingerprint(), landed));
             } else {
                 match item {
                     Item::Placed(offset) => next.0 = translated(offset.offset()),
@@ -794,14 +794,15 @@ mod tests {
         }
     }
 
-    /// The chunks a walk enters.
+    /// The chunks a walk enters, by the fingerprint of their commands: a
+    /// version and the tree it flattens to hold copies of one recording.
     #[derive(Default)]
-    struct Entered(Vec<*const flui_painting::DisplayList>);
+    struct Entered(Vec<u64>);
 
     impl SceneVisitor for Entered {
         fn enter(&mut self, _site: Site<'_>, item: &Item<'_>) -> Step {
             if let Item::Chunk(chunk) = item {
-                self.0.push(std::ptr::from_ref(chunk.commands()));
+                self.0.push(chunk.commands().fingerprint());
             }
             Step::Descend
         }
