@@ -1544,3 +1544,89 @@ pub(crate) fn unmounting_a_linked_paragraph_releases_its_links() {
         "the links' handler leaves the owner lane with the paragraph"
     );
 }
+
+/// An agent's tap reaches each link of a paragraph that wraps, through the
+/// window's input and as assistive technology alike: a link on the line after
+/// wrapped text, and a link that itself wraps over two lines, whose bounds hold
+/// text that is not the link's.
+///
+/// Red-checks: map a hit to the paragraph's own node alone (every tap is
+/// refused: the hit-test reaches the window), or reach a region anywhere in its
+/// bounds (the tap aimed at the wrapped link's bounds lands on the text between
+/// its lines and opens nothing).
+pub(crate) fn an_agent_taps_each_link_of_a_wrapped_paragraph() {
+    use flui_foundation::geometry::Size;
+    use flui_painting::typography::TextSpan;
+    use flui_protocol::input::{GestureOptions, InputPath, InputPolicy};
+    use flui_protocol::locator::Locator;
+    use flui_protocol::wire::Role;
+    use flui_testing::fixture::Constrain;
+    use flui_testing::scenario::{Find, Tester};
+
+    let opened = Rc::new(RefCell::new(Vec::<String>::new()));
+    let record = Rc::clone(&opened);
+    let mut t = Tester::mount(
+        Constrain::loose(Size::new(120.0, 1000.0)).child(
+            Text::rich(
+                TextSpan::new("read these words first, then ")
+                    .with_child(TextSpan::new("the wrapped policy text").with_link("app://wrapped"))
+                    .with_child(TextSpan::new(" and after more words "))
+                    .with_child(TextSpan::new("help").with_link("app://help")),
+            )
+            .on_link(move |_ctx, link| record.borrow_mut().push(link.to_string())),
+        ),
+    );
+    let link = |name: &str| Find::from_locator(Locator::role(Role::Link).name(name));
+    let (wrapped, help) = (link("the wrapped policy text"), link("help"));
+    let (wrapped_rect, help_rect) = (t.rect(&wrapped), t.rect(&help));
+    assert!(
+        wrapped_rect.height > 1.5 * help_rect.height && help_rect.y > wrapped_rect.y,
+        "precondition: the first link wraps and the second follows wrapped text: \
+         wrapped={wrapped_rect:?}, help={help_rect:?}"
+    );
+
+    let mut assistive_technology = GestureOptions::default();
+    assistive_technology.via = Some(InputPolicy::require(InputPath::Semantic));
+    t.tap(&wrapped);
+    t.tap(&help);
+    t.with(assistive_technology).tap(&wrapped);
+    t.with(assistive_technology).tap(&help);
+    assert_eq!(
+        *opened.borrow(),
+        ["app://wrapped", "app://help", "app://wrapped", "app://help"],
+        "each tap opens the link it was aimed at"
+    );
+    t.finish();
+}
+
+/// An agent's tap reaches a link beside a textless span's label: the label's
+/// region spans the paragraph and has no glyphs, so no pointer reaches it and
+/// it covers nothing.
+///
+/// Red-check: give a region with no glyph boxes its rect as where a pointer
+/// reaches it (the label, first in the tree, is reached at the link's point
+/// and the tap is refused as covered by "Read ").
+pub(crate) fn an_agent_taps_a_link_beside_a_textless_label() {
+    use flui_painting::typography::TextSpan;
+    use flui_protocol::input::{GestureOptions, InputPath, InputPolicy};
+    use flui_protocol::locator::Locator;
+    use flui_protocol::wire::Role;
+    use flui_testing::scenario::{Find, Tester};
+
+    let opened = Rc::new(RefCell::new(Vec::<String>::new()));
+    let record = Rc::clone(&opened);
+    let mut t = Tester::mount(
+        Text::rich(
+            TextSpan::with_children(vec![TextSpan::new("terms").with_link("app://terms")])
+                .with_semantics_label("Read "),
+        )
+        .on_link(move |_ctx, link| record.borrow_mut().push(link.to_string())),
+    );
+    let terms = Find::from_locator(Locator::role(Role::Link).name("terms"));
+    let mut assistive_technology = GestureOptions::default();
+    assistive_technology.via = Some(InputPolicy::require(InputPath::Semantic));
+    t.tap(&terms);
+    t.with(assistive_technology).tap(&terms);
+    assert_eq!(*opened.borrow(), ["app://terms", "app://terms"]);
+    t.finish();
+}
