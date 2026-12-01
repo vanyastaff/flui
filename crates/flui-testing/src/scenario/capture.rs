@@ -183,10 +183,7 @@ mod files {
             if let Err(error) = place.empty_once() {
                 return StepCapture::Refused {
                     path,
-                    reason: format!(
-                        "{} could not be emptied: {error}",
-                        place.test.display()
-                    ),
+                    reason: format!("{} could not be emptied: {error}", place.test.display()),
                 };
             }
             match connection.write_capture(step, &path) {

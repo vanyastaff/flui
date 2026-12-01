@@ -32,6 +32,7 @@
 //! t.expect(&find::text("Hello"), exists());
 //! ```
 
+mod capture;
 mod clock;
 mod error;
 pub mod find;
@@ -52,6 +53,7 @@ pub(crate) mod window;
 pub(crate) use headless::Windows;
 pub(crate) use tester::Step;
 
+pub use capture::StepCapture;
 pub use clock::{Advanced, VirtualClock};
 pub use error::{Diagnosis, TestError};
 pub use find::Find;

@@ -10,6 +10,7 @@ use flui_protocol::error::ErrorObject;
 use flui_protocol::locator::Locator;
 use flui_protocol::wait::{Condition, Observation, UnsettledCause, WaitEnd};
 
+use super::capture::StepCapture;
 use super::report::Registration;
 
 /// Why a verb failed. Each carries the [`Diagnosis`] of the step that failed.
@@ -136,6 +137,23 @@ pub enum TestError {
 }
 
 impl TestError {
+    /// The diagnosis of the step that failed, to fill in before the error is raised.
+    pub(crate) fn diagnosis_mut(&mut self) -> &mut Diagnosis {
+        match self {
+            Self::NotFound { diagnosis, .. }
+            | Self::Ambiguous { diagnosis, .. }
+            | Self::NotActionable { diagnosis, .. }
+            | Self::Unsatisfied { diagnosis, .. }
+            | Self::NotSettled { diagnosis, .. }
+            | Self::Agent { diagnosis, .. }
+            | Self::NoRenderObject { diagnosis, .. }
+            | Self::RenderObjectCount { diagnosis, .. }
+            | Self::Unanswered { diagnosis, .. }
+            | Self::Stale { diagnosis, .. }
+            | Self::NotRecomputed { diagnosis } => diagnosis,
+        }
+    }
+
     /// The diagnosis of the step that failed.
     #[must_use]
     pub fn diagnosis(&self) -> &Diagnosis {
@@ -303,6 +321,9 @@ pub struct Diagnosis {
     pub unsettled: Vec<UnsettledCause>,
     /// The steps before this one, the latest last, each with its caller.
     pub journal: Vec<String>,
+    /// What became of the capture of the step's frame (ADR-0406 §2): `None` until the step
+    /// raises, since a `try_` form's error writes none.
+    pub capture: Option<StepCapture>,
     pub(crate) registration: Option<Registration>,
 }
 
@@ -318,6 +339,7 @@ impl fmt::Debug for Diagnosis {
             .field("outline", &self.outline)
             .field("unsettled", &self.unsettled)
             .field("journal", &self.journal)
+            .field("capture", &self.capture)
             .finish_non_exhaustive()
     }
 }
@@ -361,6 +383,9 @@ impl fmt::Display for Diagnosis {
             for step in &self.journal {
                 write!(f, "\n  {step}")?;
             }
+        }
+        if let Some(capture) = &self.capture {
+            write!(f, "\nThe frame's capture: {capture}")?;
         }
         write!(f, "\nThe window shows:\n{}", self.outline)
     }
