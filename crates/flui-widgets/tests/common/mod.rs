@@ -94,3 +94,22 @@ pub fn painted_selection(
     let end = |name| usize::try_from(node.get::<u64>(name).ok()?).ok();
     Some(end("selection_start")?..end("selection_end")?)
 }
+
+/// The `RenderConstrainedBox`es (a `SizedBox`, a `ConstrainedBox`) of a view mounted under a
+/// `flui_testing::fixture::Constrain`, in tree order: every one in the frame but the first,
+/// which is the fixture's own.
+#[allow(
+    dead_code,
+    reason = "each integration-test binary includes this module and uses a different subset of it"
+)]
+pub fn boxes_under_fixture(
+    t: &mut flui_testing::scenario::Tester,
+) -> Vec<flui_testing::frame::RenderGeometry> {
+    let mut boxes = t.frame().render_all::<flui_objects::RenderConstrainedBox>();
+    assert!(
+        !boxes.is_empty(),
+        "the view is mounted under the `Constrain` fixture, whose box comes first"
+    );
+    boxes.remove(0);
+    boxes
+}
