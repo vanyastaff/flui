@@ -455,10 +455,6 @@ impl ElementBase for ElementKind {
         self.element().inspect_view(out);
     }
 
-    fn current_key_hash(&self) -> Option<u64> {
-        self.element().current_key_hash()
-    }
-
     fn current_key(&self) -> Option<&dyn flui_foundation::ViewKey> {
         self.element().current_key()
     }
