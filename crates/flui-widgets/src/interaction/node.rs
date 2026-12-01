@@ -278,6 +278,46 @@ impl std::fmt::Debug for ActionBinding {
     }
 }
 
+/// The bindings a control declares on its [`InteractiveNode`], in one list
+/// of exactly their length. A control whose actions live in its state
+/// builds them once and hands a clone to each build, which shares the list.
+#[derive(Clone)]
+pub struct ActionBindings(Rc<Vec<(TypeId, ErasedAction)>>);
+
+impl ActionBindings {
+    /// The list of `bindings`, in their order: a later binding of an intent
+    /// type wins over an earlier one.
+    #[must_use]
+    pub fn new<const N: usize>(bindings: [ActionBinding; N]) -> Self {
+        Self(Rc::new(
+            bindings
+                .into_iter()
+                .map(|binding| binding.0)
+                .collect::<Vec<(TypeId, ErasedAction)>>(),
+        ))
+    }
+}
+
+impl<const N: usize> From<[ActionBinding; N]> for ActionBindings {
+    fn from(bindings: [ActionBinding; N]) -> Self {
+        Self::new(bindings)
+    }
+}
+
+impl From<&ActionBindings> for ActionBindings {
+    fn from(bindings: &ActionBindings) -> Self {
+        bindings.clone()
+    }
+}
+
+impl std::fmt::Debug for ActionBindings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list()
+            .entries(self.0.iter().map(|(intent, _)| intent))
+            .finish()
+    }
+}
+
 /// The tap family and the long press of a control on an
 /// [`InteractiveNode`]: the slots of [`GestureDetector`](crate::GestureDetector)
 /// of those families, mounted as the same press group, so the control
@@ -520,6 +560,17 @@ impl InteractiveNode {
         ))
     }
 
+    /// Whether the node declares what `other` declares: the same list of
+    /// bindings, by identity, switched the same way.
+    fn declares_as(&self, other: &Self) -> bool {
+        let same_list = match (&self.actions, &other.actions) {
+            (Some(own), Some(other)) => Rc::ptr_eq(own, other),
+            (None, None) => true,
+            _ => false,
+        };
+        same_list && self.operable() == other.operable()
+    }
+
     /// Answer the tap family `tap` sets, recognized as a
     /// [`GestureDetector`](crate::GestureDetector) with those slots
     /// recognizes it, and observe the raw contact ends it asks for. A control
@@ -584,18 +635,13 @@ impl InteractiveNode {
     /// focus node and the subtree, as an [`Actions`](crate::Actions) around
     /// a `Focus` does. The bindings replace the ones the node held.
     ///
-    /// A control names all its bindings at once, so the node keeps a list
-    /// of exactly that length.
+    /// A control that keeps its [`ActionBindings`] across builds hands the
+    /// same ones to each: the node then keeps the chain it layered them in,
+    /// and a rebuild allocates nothing for them.
     #[must_use]
-    pub fn bindings<const N: usize>(mut self, bindings: [ActionBinding; N]) -> Self {
-        self.actions = (N > 0).then(|| {
-            Rc::new(
-                bindings
-                    .into_iter()
-                    .map(|binding| binding.0)
-                    .collect::<Vec<(TypeId, ErasedAction)>>(),
-            )
-        });
+    pub fn bindings(mut self, bindings: impl Into<ActionBindings>) -> Self {
+        let bindings: ActionBindings = bindings.into();
+        self.actions = (!bindings.0.is_empty()).then_some(bindings.0);
         self
     }
 
@@ -916,15 +962,19 @@ impl RenderViewState<InteractiveNode> for InteractiveNodeState {
     /// The recognizers follow the new view first; a callback of a retired
     /// one that panics does not leave the focus node on the old
     /// configuration.
-    fn did_update_view(&mut self, _old: &InteractiveNode, new: &InteractiveNode) {
+    fn did_update_view(&mut self, old: &InteractiveNode, new: &InteractiveNode) {
         let mut failure = FirstPanic::new();
         failure.contain(|| {
             self.tap.set(new.live_tap(), new.states.as_ref());
             self.recognizers.update(self.tap.factory().as_slice());
         });
-        // The replaced bindings drop here; an action is user code.
-        let ambient = self.ambient_actions();
-        failure.contain(|| drop(self.layer_actions(ambient, new.declared_actions())));
+        // A view that declares what the old one did keeps the chain the
+        // node layered; the dependencies hang it under a new enclosing one.
+        if !new.declares_as(old) {
+            // The replaced bindings drop here; an action is user code.
+            let ambient = self.ambient_actions();
+            failure.contain(|| drop(self.layer_actions(ambient, new.declared_actions())));
+        }
         let record = self.focus_record();
         if let (Some(focus), Some(config)) = (&mut self.focus, &new.focus_config()) {
             failure.contain(|| {
