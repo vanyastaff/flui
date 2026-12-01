@@ -176,9 +176,9 @@ code on net.
 **Costs, named rather than discovered later.**
 
 - **The parked set is unbounded and user-controlled.** Nothing caps how many
-  children a page may hold. `RenderSliverList::hit_test` reverse-iterates
-  `0..attached_child_count`, and the band walk rebuilds its slot map from the
-  attached count each pass, so both become `O(band + parked)`.
+  children a page may hold. The band walk rebuilds its slot map from every
+  attached child each pass, so it becomes `O(band + parked)`; hit testing and
+  paint read only the children the last layout showed.
 - **A parked child that keeps animating still requests frames.** It lands in
   `run_paint`'s residue scan every frame (a `warn!`, plus its retained capture
   evicted), and `fire_need_visual_update` wakes the loop for a boundary whose

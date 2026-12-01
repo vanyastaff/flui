@@ -77,10 +77,10 @@ which is no place to reveal it from). The child gets a fresh placed-generation s
 and focus see it at a current rect.
 
 Its extent goes into none of `scroll_extent`, `paint_extent`, `cache_extent`, the anchor
-correction or `Virtualizer::set_measured`. Paint and hit testing skip its slot explicitly, by the
-slots the last pass recorded, since a freshly stamped child would otherwise be painted and hit.
-The carousel paints and hits only the items it shows, so its pinned child needs no skip there;
-its semantics visit admits the pinned slot alongside the shown items.
+correction or `Virtualizer::set_measured`. The sliver announces its slot on the record of what
+the layout shows (`ShownChildren`, `crates/flui-objects/src/shown.rs`), which paint, hit testing
+and the semantics visit read: an announced child is published and neither painted nor hit, since
+a freshly stamped child would otherwise be painted and hit.
 
 ### §3 A focusable list is one Tab stop, and its row holds the pin
 
@@ -120,7 +120,8 @@ The focus state lives in the row markers and a controller the list provides; it 
 - `harness_lazy_slivers_keep_a_pinned_child_out_of_band` (`crates/flui-objects/tests/render_object_harness.rs`):
   on all four slivers, under `Clip::HardEdge` and `Clip::None`, the pinned row is laid out at its
   place, announced, not painted, adds nothing to the sliver geometry, and leaves the tree when
-  unpinned; it fails with the paint skip or the pinned layout removed.
+  unpinned; it fails with the pinned slots shown instead of announced, or the pinned layout
+  removed.
 - `a_pinned_row_stays_announced_until_its_pin_is_released` (`crates/flui-widgets/tests/lazy_list.rs`):
   a pinned `ListView` row keeps its state and its node while scrolled away, and is evicted on the
   frame after the pin drops, with no scroll; it fails without the watcher notification or without

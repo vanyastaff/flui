@@ -757,14 +757,32 @@ indices of its pinned residents outside the retained band
 (`set_pinned_indices`); after the band, the sliver lays every such attached
 child out under the band's child constraints, at the place the band would give
 it: the virtualizer's offset, `index × item_extent`, the tile layout's cell, or
-the carousel item's rest place on the large keyline.
-The child gets a fresh placed-generation stamp, so semantics and focus see it,
-and that same stamp is why paint and hit testing skip it by slot explicitly: a
-viewport clip would hide it only under a clipping viewport, and `Clip::None`
-has none. Its extent feeds none of the geometry, the anchor correction or the
-measured extents, so the sliver reports the same result pinned or not
-(ADR-0265). `harness_lazy_slivers_keep_a_pinned_child_out_of_band` pins all
-four slivers under both clips.
+the carousel item's rest place on the large keyline. `PinnedChildren::lay_out`
+returns the slots it laid out and keeps none.
+
+Which of its children a sliver shows is one record, its `ShownChildren`
+(`src/shown.rs`), written once by each layout: `perform_layout` begins it, lays
+out and commits. A child the band positions is shown (painted, hit and
+published; under its mask, for the carousel), a pinned child is announced
+(published, neither painted nor hit), and every other attached child is absent.
+Paint, hit testing, the semantics visit and the reported clip read the record
+and compute nothing of their own. The pinned child gets a fresh
+placed-generation stamp, so the pipeline's walks reach it and semantics and
+focus see it; it is the record that keeps it out of paint and hit testing, since
+a viewport clip would hide it only under a clipping viewport, and `Clip::None`
+has none. A layout that returns an error or panics leaves the record empty, so
+no child is hit or published until a layout succeeds. A hit is read back into
+the sliver's paint coordinates through the directions and paint extent of the
+committed layout, so a child is hit where it is painted in every axis and growth
+direction. The pinned child's extent feeds none of the geometry, the anchor
+correction or the measured extents, so the sliver reports the same result pinned
+or not (ADR-0265). `harness_lazy_slivers_keep_a_pinned_child_out_of_band` pins
+all four slivers under both clips; in `tests/harness/shown.rs` the four
+`harness_<sliver>_publishes_its_pinned_child_without_painting_it` rows, the
+shared row `harness_<sliver>_hits_and_publishes_a_child_only_where_it_paints`,
+`harness_a_lazy_sliver_shows_nothing_after_a_layout_that_fails`,
+`harness_a_sliver_part_is_hit_where_it_is_painted` and
+`harness_overlapping_parts_are_hit_in_reverse_paint_order` pin the record.
 
 ### A carousel sliver lays items out at the large extent and masks them
 
