@@ -294,7 +294,9 @@ Its frame driver is `HeadlessHost`, which pumps a
   or scale are refused, not compared (`captures_of_other_windows_are_not_compared`). A draw
   command prints as its `Debug`, which one build fixes and a toolchain or a field added to
   a command may move, so two captures are compared when one build took both. Off `wasm32` a
-  capture is a directory (`src/frame/capture/files.rs`): `header.txt` and one `<seam>.txt` a
+  capture is a directory (`src/frame/capture/files.rs`): `header.txt` (the window's size,
+  scale and platform convention, whether the application was settled, the journal step the
+  capture followed and the frame's number) and one `<seam>.txt` a
   held seam, which `FrameCapture::write` writes over the capture the directory held (its
   header and the seam files that header lists), refusing a directory with anything else in
   it, and `FrameCapture::try_read` reads back, refusing an entry the header does not list and
