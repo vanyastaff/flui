@@ -3,16 +3,19 @@
 //! it, and the tree walks the nodes from the root in their children's order.
 //!
 //! A configuration writes its role, its names, the states it declares, its live region, its
-//! place in a set, its scroll position and the actions and custom actions it offers, and a render
-//! object that annotates its subtree writes them through it; a node writes its configuration and
-//! its transform, and the tree gives its rect, as a fact, and its links. Nothing a process mints
-//! is a field: no [`SemanticsId`], no accessibility id, no anchor, no dirty flag.
+//! place in a set and its row, its scroll position, whether it blocks the siblings before it or
+//! makes document selections, and the actions and custom actions it offers; a render object that
+//! annotates its subtree writes them through it. A node writes its configuration and its
+//! transform, and the tree gives its rect, the rect a reveal scrolls to and whether it clips its
+//! children, as facts, and its links. Nothing a process mints is a field: no [`SemanticsId`], no
+//! accessibility id, no anchor, no dirty flag.
 //!
-//! Not described yet, so a change to one alone moves no record: relations, the collection, table
-//! shape and cell position, the size of a set, the sort key and sort direction, the numeric range,
-//! the scroll direction, text content, the document selection and the hosted runs.
+//! Not described yet, so a change to one alone moves no record: relations, the collection and
+//! its collection and index origins, table shape and cell position, the size of a set, the sort
+//! key and sort direction, the numeric range, the scroll direction, text content, the document
+//! selection and the hosted runs.
 
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroUsize};
 
 use flui_foundation::SemanticsId;
 use flui_foundation::TextDirection;
@@ -33,9 +36,9 @@ impl Inspect for SemanticsConfiguration {
         "SemanticsConfiguration"
     }
 
-    /// Its role, its names, the states it declares and the actions it offers; each but the
-    /// actions carries the value at which it says nothing, so a description that leaves
-    /// defaults out keeps only what was annotated.
+    /// What the module describes of a configuration; each field but the two lists of actions
+    /// carries the value at which it says nothing, so a description that leaves defaults out
+    /// keeps only what was annotated.
     fn inspect(&self, out: &mut Fields<'_>) {
         out.value(
             "role",
@@ -114,6 +117,8 @@ impl Inspect for SemanticsConfiguration {
             .default(&None::<Value<'static>>);
         out.field("position_in_set", &self.position_in_set())
             .default(&None::<usize>);
+        out.field("row_index", &self.row_index().map(NonZeroUsize::get))
+            .default(&None::<usize>);
         out.field("level", &self.level().map(NonZeroU32::get))
             .default(&None::<u32>);
         out.field("multiselectable", &self.multiselectable())
@@ -124,6 +129,13 @@ impl Inspect for SemanticsConfiguration {
             .default(&None::<f64>);
         out.field("scroll_extent_max", &self.scroll_extent_max())
             .default(&None::<f64>);
+        out.field("blocks_previous_siblings", &self.blocks_previous_siblings())
+            .default(&false);
+        out.field(
+            "makes_document_selections",
+            &self.makes_document_selections(),
+        )
+        .default(&false);
         let offered = self.effective_actions_as_bits();
         let actions = SemanticsAction::ALL
             .iter()
@@ -189,12 +201,16 @@ impl InspectTree for SemanticsTree {
         children.iter().copied().map(InspectId::from)
     }
 
-    /// Its rect, as the node keeps it.
+    /// Its geometry as assembly published it: its rect, the unclipped rect a reveal scrolls
+    /// to, and whether it clips its children.
     fn facts(&self, id: InspectId, out: &mut Fields<'_>) {
         if let Link::Semantics(id) = id.link()
             && let Some(node) = self.get(id)
         {
             out.field("rect", &node.rect());
+            out.field("reveal_rect", &node.reveal_rect());
+            out.field("clips_children", &node.clips_children())
+                .default(&false);
         }
     }
 }

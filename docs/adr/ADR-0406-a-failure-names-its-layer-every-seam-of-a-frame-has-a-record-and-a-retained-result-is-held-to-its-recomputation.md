@@ -19,6 +19,9 @@
   [ADR-0371](ADR-0371-before-the-first-release-no-xtask-gate-holds-a-rule-about-the-sources.md)
   (where §6's rule is held);
   [ADR-0081](ADR-0081-workspace-tiers-and-reach-facts.md) (the tiers that place §5's traits)
+- **Revised:** 2026-12-01 — the `Semantics` record is the semantics tree the pipeline assembled
+  (`flui_rendering::testing::seam::semantics`), held while the window's semantics are on, not the
+  agent's outline, which prints ids the process mints and no geometry
 - **Sources:** `flutter/flutter@3.50.1` (commit `ae9b586f`) `packages/flutter`,
   `packages/flutter_test`; cited inline
 
