@@ -10,22 +10,29 @@ use flui_foundation::{RenderId, SemanticsId};
 // Use our optimized types from flui-semantics
 use crate::{configuration::SemanticsConfiguration, identity::AccessibilityNodeId};
 
+/// What a node stands for. Every node pays for the largest variant, so a
+/// region reached on less than its rect, which few are, keeps its hit rects
+/// behind a box.
 #[derive(Debug, Clone)]
 enum NodeOrigin {
     Render(RenderId),
-    /// Boxed, so a node keeps the size of a render boundary's: regions are few
-    /// and every node pays for the largest origin.
-    Region(Box<RegionOrigin>),
+    /// An authored region and the render object that authored it: a pointer
+    /// that reaches the host reaches the region under it.
+    Region {
+        id: crate::SemanticsRegionId,
+        host: RenderId,
+    },
+    /// A region reached only on its hit rects.
+    PartlyReached(Box<PartlyReached>),
 }
 
-/// An authored region, the render object that authored it (a pointer that
-/// reaches the host reaches the region under it), and where a pointer reaches
-/// the region when that is less than the node's rect.
+/// A region and its host, as [`NodeOrigin::Region`], and where a pointer
+/// reaches it, in the coordinates of the node's rect.
 #[derive(Debug, Clone)]
-struct RegionOrigin {
+struct PartlyReached {
     id: crate::SemanticsRegionId,
     host: RenderId,
-    hit_rects: Option<Box<[Rect<f64>]>>,
+    hit_rects: Box<[Rect<f64>]>,
 }
 
 // ============================================================================
@@ -82,8 +89,11 @@ pub struct SemanticsNode {
     // ========== Geometry ==========
     /// Bounding rectangle in global coordinates.
     rect: Rect<f64>,
-    /// Unclipped geometry used only by ancestor reveal delivery.
-    reveal_rect: Option<Rect<f64>>,
+    /// Unclipped geometry used only by ancestor reveal delivery: each
+    /// [`Self::set_rect`] resets it to the rect, which
+    /// [`Self::set_reveal_rect`] after it replaces. Not an `Option`, whose tag
+    /// would cost every node a word.
+    reveal_rect: Rect<f64>,
     /// No child is painted outside `rect`, so a child wholly outside it is
     /// off screen (a scrollable's content past its viewport).
     clips_children: bool,
@@ -111,7 +121,7 @@ impl SemanticsNode {
             origin: None,
             config: SemanticsConfiguration::new(),
             rect: Rect::ZERO,
-            reveal_rect: None,
+            reveal_rect: Rect::ZERO,
             clips_children: false,
             transform: None,
             dirty: true,
@@ -139,11 +149,14 @@ impl SemanticsNode {
         host: RenderId,
         hit_rects: Option<Vec<Rect<f64>>>,
     ) -> Self {
-        self.origin = Some(NodeOrigin::Region(Box::new(RegionOrigin {
-            id,
-            host,
-            hit_rects: hit_rects.map(Vec::into_boxed_slice),
-        })));
+        self.origin = Some(match hit_rects {
+            None => NodeOrigin::Region { id, host },
+            Some(hit_rects) => NodeOrigin::PartlyReached(Box::new(PartlyReached {
+                id,
+                host,
+                hit_rects: hit_rects.into_boxed_slice(),
+            })),
+        });
         self
     }
 
@@ -204,9 +217,10 @@ impl SemanticsNode {
     /// published identity; `None` for a render boundary or an unbound node.
     #[inline]
     pub(crate) fn hosted_region(&self) -> Option<(RenderId, AccessibilityNodeId)> {
-        match &self.origin {
-            Some(NodeOrigin::Region(region)) => Some((region.host, region.id.accessibility_id())),
-            _ => None,
+        match self.origin.as_ref()? {
+            NodeOrigin::Render(_) => None,
+            NodeOrigin::Region { id, host } => Some((*host, id.accessibility_id())),
+            NodeOrigin::PartlyReached(region) => Some((region.host, region.id.accessibility_id())),
         }
     }
 
@@ -214,7 +228,7 @@ impl SemanticsNode {
     /// rect, when that is less than its rect; `None` for any other node.
     pub(crate) fn hit_rects(&self) -> Option<&[Rect<f64>]> {
         match &self.origin {
-            Some(NodeOrigin::Region(region)) => region.hit_rects.as_deref(),
+            Some(NodeOrigin::PartlyReached(region)) => Some(&region.hit_rects),
             _ => None,
         }
     }
@@ -225,7 +239,8 @@ impl SemanticsNode {
     pub fn accessibility_id(&self) -> Option<AccessibilityNodeId> {
         self.origin.as_ref().map(|origin| match origin {
             NodeOrigin::Render(id) => AccessibilityNodeId::from(*id),
-            NodeOrigin::Region(region) => region.id.accessibility_id(),
+            NodeOrigin::Region { id, .. } => id.accessibility_id(),
+            NodeOrigin::PartlyReached(region) => region.id.accessibility_id(),
         })
     }
 
@@ -276,19 +291,21 @@ impl SemanticsNode {
         self.rect
     }
 
-    /// Sets the bounding rectangle.
+    /// Sets the bounding rectangle, and the reveal rect to it.
     pub fn set_rect(&mut self, rect: Rect<f64>) {
         self.rect = rect;
+        self.reveal_rect = rect;
         self.dirty = true;
     }
 
-    /// Retain the render source's unclipped root-space logical geometry.
+    /// Retain the render source's unclipped root-space logical geometry, after
+    /// [`Self::set_rect`].
     pub fn set_reveal_rect(&mut self, rect: Rect<f64>) {
-        self.reveal_rect = Some(rect);
+        self.reveal_rect = rect;
     }
 
     pub(crate) fn reveal_rect(&self) -> Rect<f64> {
-        self.reveal_rect.unwrap_or(self.rect)
+        self.reveal_rect
     }
 
     /// Declare that no child is painted outside this node's rect, so a child
