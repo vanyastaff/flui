@@ -146,6 +146,8 @@
 mod harness_snapshot;
 
 // Family files of rows, listed in `FAMILY_FILES`.
+#[path = "harness/configuration.rs"]
+mod configuration;
 #[path = "harness/overflow_bar.rs"]
 mod overflow_bar;
 #[path = "harness/shown.rs"]
@@ -220,7 +222,7 @@ fn attached_child_count(run: &impl Probe) -> u64 {
         .find_by_kind("RenderSliverGrid")
         .unique()
         .expect("grid")
-        .get::<u64>("attached_child_count")
+        .fact_as::<u64>("attached_child_count")
         .expect("count")
 }
 /// Every concrete render-object type exported from `flui_objects`.
@@ -8884,7 +8886,16 @@ fn harness_toolbar_items_hide_what_does_not_fit_behind_the_button() {
     assert_descendant_properties(
         &run.render_snapshot(),
         "RenderToolbarItems",
-        &["expanded", "text_direction", "row_len"],
+        &["expanded", "text_direction"],
+    );
+    assert_eq!(
+        run.render_snapshot()
+            .find_by_kind("RenderToolbarItems")
+            .unique()
+            .expect("one toolbar")
+            .fact_as::<u64>("row_len"),
+        Ok(3),
+        "how many items the layout put in the row is a fact of the node"
     );
 }
 
@@ -10673,7 +10684,16 @@ fn harness_shrink_wrapping_viewport_sizes_to_sliver_extent_under_unbounded_main_
     assert_descendant_properties(
         &run.render_snapshot(),
         "RenderShrinkWrappingViewport",
-        &["axis_direction", "scroll_offset", "shrink_wrap_extent"],
+        &["axis_direction"],
+    );
+    assert_eq!(
+        run.render_snapshot()
+            .find_by_kind("RenderShrinkWrappingViewport")
+            .unique()
+            .expect("one viewport")
+            .fact_as::<f64>("shrink_wrap_extent"),
+        Ok(50.0),
+        "the extent the layout shrank to is a fact of the node"
     );
 }
 
@@ -13716,7 +13736,8 @@ macro_rules! family_files {
 /// `#[path = "harness/<name>.rs"]` and `mod <name>;` (`is_mounted` says where
 /// the two lines may stand). A file counts toward the catalog only when it is
 /// listed here and mounted (`family_files_are_mounted_and_listed`).
-const FAMILY_FILES: &[(&str, &str)] = family_files![overflow_bar, shown, sliver_pass_through];
+const FAMILY_FILES: &[(&str, &str)] =
+    family_files![configuration, overflow_bar, shown, sliver_pass_through];
 
 /// The directory of the family files. The run's `CARGO_MANIFEST_DIR` comes
 /// first: cargo and nextest set it for the test process, and a nextest archive

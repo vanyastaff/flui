@@ -271,9 +271,6 @@ impl Inspect for RenderSliverList {
 
     fn inspect(&self, out: &mut Fields<'_>) {
         out.field("item_count", &self.item_count);
-        out.field("attached_child_count", &self.attached_child_count);
-        out.field("pending_correction", &self.pending_correction)
-            .unit(Unit::LogicalPx);
     }
 }
 
@@ -284,6 +281,12 @@ impl Inspect for RenderSliverList {
 impl RenderSliver for RenderSliverList {
     type Arity = Variable;
     type ParentData = SliverMultiBoxAdaptorParentData;
+
+    fn inspect_layout(&self, out: &mut Fields<'_>) {
+        out.field("attached_child_count", &self.attached_child_count);
+        out.field("pending_correction", &self.pending_correction)
+            .unit(Unit::LogicalPx);
+    }
 
     fn describe_semantics_configuration(
         &self,

@@ -389,6 +389,8 @@ pub(super) fn value_to_wire(value: &OwnedValue) -> InspectValue {
         },
         OwnedValue::Link(link) => InspectValue::Link(link.to_string()),
         // An object nodes share has no wire form of its own: it is named by type and number.
+        // The number holds within one reading (the snapshot numbers in walk order), so two
+        // readings name one link or texture alike only when their trees share it in one order.
         OwnedValue::Shared { ty, number } => InspectValue::Str(format!("{ty}#{number}")),
         OwnedValue::Debug(text) => InspectValue::Debug(text.clone()),
         OwnedValue::Seq(items) => {

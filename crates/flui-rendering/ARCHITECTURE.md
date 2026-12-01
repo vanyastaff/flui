@@ -1273,6 +1273,36 @@ Isolation is deliberately strict: a panic in `paint_effects` (`PoisonPhase::Pain
 
 **Accepted trade-off:** `AssertUnwindSafe` is documented inline at each wrapper. The render object's internal state may be torn after a panic; the pipeline treats the node as poisoned and lets the caller drop or replace it. Process-level safety is preserved; the render tree itself is not corrupted.
 
+### A render object describes its configuration and its layout apart
+
+**Rule:** what a render object writes in `Inspect::inspect` is its configuration: what the
+view that built it set, which no layout changes. What its layout computes and keeps beyond
+its geometry (a count of children laid out, a pending scroll correction, an overflow) it
+writes in `RenderBox::inspect_layout` or `RenderSliver::inspect_layout`, and
+`RenderInspect::facts` reports it as a fact of the node, once a layout committed a geometry,
+after the facts the tree writes itself (protocol, constraints, size or geometry, offset, dirty
+flags). A viewport's scroll offset is neither: the position owns it and moves it between
+layouts, and each sliver's constraints carry the offset its last layout used.
+
+**Choice:** a provided method on each protocol trait, which the blanket `RenderObject` impls
+forward, so a type that computes nothing beyond its geometry writes nothing. A frame record of
+the configuration stays put under a layout, and a record of the layout holds all of it
+(ADR-0406 §1). The method runs the object's code, so it comes last among the facts, and the
+snapshot contains the tree's facts and the object's `inspect` apart: a panic in it costs only
+what it had not written yet.
+
+flui-objects' harness holds every exported type to this: its configuration is the same before
+its first layout, after it and after a layout under other constraints
+(`a_layout_leaves_the_configuration_as_it_was`), and each value a type's layout computes is
+in the `Layout` record and not in the `Configuration` record
+(`what_a_layout_computes_is_a_fact_of_the_node`).
+
+**Alternatives:** an `#[inspect(layout)]` mark on a field of the derive, which marks only what
+a derive writes and leaves a hand-written `inspect` unmarked; one list in the manner of
+Flutter's `debugFillProperties`, where `RenderObject` and `RenderBox` add `constraints` and
+`size` beside a subclass's configuration and nothing tells a diff which entries a layout
+changes.
+
 ### A frame that unwinds keeps its owner
 
 **Rule:** some user code runs outside every per-node wrapper: a `tracing` subscriber (the phase spans and events), the visual-update wake, a render object's `always_needs_compositing`. A panic there unwinds out of the phase. The frame does not catch it: each pass borrows the owner where it lies (`FramePass`, ADR-0399), so the unwind leaves the same owner in its slot, and a pass holds nothing of its own to restore. A pass has no `Drop` (`pass.rs` asserts `needs_drop` is false), so a pass forgotten instead of dropped leaves the owner the same way. Before the unwind leaves a phase, the phase settles its own state:

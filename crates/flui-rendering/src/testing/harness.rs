@@ -2,9 +2,12 @@
 //!
 //! [`RenderTester`] is a small config (a [`TreeNode`] spec plus root
 //! constraints) that builds a real [`PipelineOwner`] and drives it to one
-//! of two depths, chosen by symmetric verbs that mirror the pipeline's own
+//! of three depths, chosen by symmetric verbs that mirror the pipeline's own
 //! methods:
 //!
+//! - [`run_mount`](RenderTester::run_mount) -> [`LayoutRun`]: the tree
+//!   mounted and not laid out, for what a render object describes before its
+//!   first layout; [`relayout`](LayoutRun::relayout) lays it out;
 //! - [`run_layout`](RenderTester::run_layout) -> [`LayoutRun`]: stops at the
 //!   `Layout` phase, for inspecting committed geometry/offsets without a
 //!   full frame (Box and Sliver alike);
@@ -194,6 +197,18 @@ impl RenderTester {
         (owner, root_id, registry)
     }
 
+    /// Mounts the tree and lays out nothing: the [`LayoutRun`] holds every render object as its
+    /// view configured it, and its [`relayout`](LayoutRun::relayout) runs the first layout.
+    #[must_use]
+    pub fn run_mount(self) -> LayoutRun {
+        let (owner, root_id, registry) = self.build();
+        LayoutRun {
+            owner,
+            root_id,
+            registry,
+        }
+    }
+
     /// Drives the tree through layout only, returning a [`LayoutRun`].
     #[must_use]
     pub fn run_layout(self) -> LayoutRun {
@@ -259,9 +274,9 @@ impl RenderTester {
         })
     }
 }
-
 /// The result of a [`RenderTester::run_layout`]: a pipeline parked in the
-/// `Layout` phase with committed geometry/offsets ready to inspect.
+/// `Layout` phase with committed geometry/offsets ready to inspect; or of a
+/// [`RenderTester::run_mount`], whose tree is not laid out yet.
 #[derive(Debug)]
 pub struct LayoutRun {
     owner: PipelineOwner,
