@@ -3,7 +3,7 @@
 
 [raw_button_over_text]
 allocations = 26
-bytes = 3289
+bytes = 3297
 elements = 2
 reallocations = 1
 render_nodes = 1
