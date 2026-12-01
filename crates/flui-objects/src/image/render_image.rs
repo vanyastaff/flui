@@ -2,19 +2,21 @@
 //!
 //! The box size preserves the image's logical aspect ratio; the placement
 //! (fit, alignment and repetition, or a stretchable centre slice) decides
-//! only where the image is painted inside that box.
+//! only where the image is painted inside that box. A colour, its blend mode
+//! and an opacity change only how each drawn pixel is coloured.
 
 use flui_foundation::Leaf;
 use flui_foundation::geometry::{Rect, Size};
 use flui_foundation::inspect::{Fields, Inspect, Unit};
 use flui_painting::ImagePlacement;
-use flui_painting::paint::Image;
+use flui_painting::paint::{BlendMode, ColorFilter, Image, Paint};
+use flui_painting::styling::Color;
 
 use flui_rendering::{
     constraints::BoxConstraints,
     context::{BoxLayoutContext, PaintContext},
     parent_data::BoxParentData,
-    traits::RenderBox,
+    traits::{PaintOpacity, RenderBox},
 };
 
 /// Render object for displaying images.
@@ -24,6 +26,7 @@ use flui_rendering::{
 /// - Placement inside the box: any [`BoxFit`](flui_painting::BoxFit) at a
 ///   fractional alignment, optional repetition, or a nine-slice centre
 /// - Intrinsic size queries based on image dimensions
+/// - A colour blended into each pixel, then an opacity, both paint-only
 #[derive(Debug, Clone)]
 pub struct RenderImage {
     /// The image to display. `None` until a source is provided (e.g. async
@@ -48,6 +51,16 @@ pub struct RenderImage {
     /// Where the image is painted inside the laid-out box. Paint-only:
     /// sizing never reads it.
     placement: ImagePlacement,
+    /// Blended into each image pixel with `color_blend_mode`, before the
+    /// opacity applies. `None` paints the image's own colours.
+    color: Option<Color>,
+    /// How `color` combines with each pixel: the colour is the source and
+    /// the pixel the destination. Source-in by default, which keeps the
+    /// image's transparent pixels transparent.
+    color_blend_mode: BlendMode,
+    /// Multiplies each pixel's alpha after the colour is blended, in
+    /// `0.0..=1.0`.
+    opacity: f64,
 }
 
 impl RenderImage {
@@ -61,6 +74,9 @@ impl RenderImage {
             height: None,
             scale: 1.0,
             placement,
+            color: None,
+            color_blend_mode: BlendMode::SrcIn,
+            opacity: 1.0,
         }
     }
 
@@ -68,14 +84,10 @@ impl RenderImage {
     ///
     /// The intrinsic size is derived from the image's pixel dimensions.
     pub fn from_image(image: Image, placement: ImagePlacement) -> Self {
-        let intrinsic_size = image.size();
         Self {
+            intrinsic_size: image.size(),
             image: Some(image),
-            intrinsic_size,
-            width: None,
-            height: None,
-            scale: 1.0,
-            placement,
+            ..Self::new(Size::ZERO, placement)
         }
     }
 
@@ -141,6 +153,41 @@ impl RenderImage {
             return flui_rendering::RenderUpdateImpact::NONE;
         }
         self.placement = placement;
+        flui_rendering::RenderUpdateImpact::PAINT
+    }
+
+    /// Sets the colour blended into each image pixel by the colour blend
+    /// mode (`None` paints the image's own colours). Paint-only.
+    pub fn set_color(&mut self, color: Option<Color>) -> flui_rendering::RenderUpdateImpact {
+        if self.color == color {
+            return flui_rendering::RenderUpdateImpact::NONE;
+        }
+        self.color = color;
+        flui_rendering::RenderUpdateImpact::PAINT
+    }
+
+    /// Sets how the colour combines with each image pixel, the colour being
+    /// the source and the pixel the destination. Paint-only.
+    pub fn set_color_blend_mode(
+        &mut self,
+        color_blend_mode: BlendMode,
+    ) -> flui_rendering::RenderUpdateImpact {
+        if self.color_blend_mode == color_blend_mode {
+            return flui_rendering::RenderUpdateImpact::NONE;
+        }
+        self.color_blend_mode = color_blend_mode;
+        flui_rendering::RenderUpdateImpact::PAINT
+    }
+
+    /// Sets the opacity multiplied into each pixel's alpha after the colour.
+    /// Values outside `0.0..=1.0` are clamped and NaN is zero, as
+    /// [`PaintOpacity::new`] takes them. Paint-only.
+    pub fn set_opacity(&mut self, opacity: f64) -> flui_rendering::RenderUpdateImpact {
+        let opacity = PaintOpacity::new(opacity).alpha();
+        if self.opacity == opacity {
+            return flui_rendering::RenderUpdateImpact::NONE;
+        }
+        self.opacity = opacity;
         flui_rendering::RenderUpdateImpact::PAINT
     }
 
@@ -255,6 +302,12 @@ impl Inspect for RenderImage {
         out.field("height", &self.height).unit(Unit::LogicalPx);
         out.field("scale", &self.scale).default(&1.0_f64);
         self.placement.inspect(out);
+        out.field("color", &self.color);
+        out.field("color_blend_mode", &self.color_blend_mode)
+            .default(&BlendMode::SrcIn);
+        out.field("opacity", &self.opacity)
+            .unit(Unit::Fraction)
+            .default(&1.0_f64);
     }
 }
 
@@ -277,13 +330,22 @@ impl RenderBox for RenderImage {
         // The recorder pre-translates to this node's origin, so the box is
         // local; its laid-out size comes from `ctx.size()`.
         let size = ctx.size();
+        // The engine filters each source texel before it multiplies by the
+        // paint's colour, so the tint applies first and the opacity after it,
+        // as Flutter 3.50.1's `paintImage` orders its colour filter and alpha.
+        let filter = self.color.map(|color| ColorFilter::Mode {
+            color,
+            blend_mode: self.color_blend_mode,
+        });
+        let paint =
+            (self.opacity < 1.0).then(|| Paint::fill(Color::WHITE.with_opacity(self.opacity)));
         self.placement.paint(
             ctx.canvas(),
             Rect::from_xywh(0.0, 0.0, size.width, size.height),
             image,
             self.natural_size(),
-            None,
-            None,
+            filter,
+            paint.as_ref(),
         );
     }
 
