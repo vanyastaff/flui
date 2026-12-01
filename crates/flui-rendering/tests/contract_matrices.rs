@@ -56,6 +56,7 @@ fn lifecycle_matrix() {
         ("owner release withdraws peer handles before user Drop", crate::attach_detach_lifecycle::owner_release_withdraws_peer_handles_before_user_drop),
         ("local marks survive a failed wake and coalesce", crate::attach_detach_lifecycle::local_marks_survive_a_failed_wake_and_coalesce),
         ("local marks wait for a hook and end with the attachment", crate::attach_detach_lifecycle::local_marks_wait_for_a_hook_and_end_with_the_attachment),
+        ("a slot bound again delivers only its own marks", crate::attach_detach_lifecycle::a_slot_bound_again_delivers_only_its_own_marks),
         ("attach_detach_lifecycle::insert_fires_exactly_one_attach_with_a_handle_bound_to_the_new_id", crate::attach_detach_lifecycle::insert_fires_exactly_one_attach_with_a_handle_bound_to_the_new_id),
         ("attach_detach_lifecycle::a_layout_mark_during_paint_is_diagnosed", crate::attach_detach_lifecycle::a_layout_mark_during_paint_is_diagnosed),
         ("attach_detach_lifecycle::a_relocated_subtree_takes_its_new_depth", crate::attach_detach_lifecycle::a_relocated_subtree_takes_its_new_depth),

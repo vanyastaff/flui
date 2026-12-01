@@ -2,9 +2,10 @@
 //!
 //! The marks a node's handle retains live in the inbox, one [`Attachment`]
 //! per render-tree slot, so binding a handle to a new attachment asks the
-//! heap for nothing once the table has grown to the tree's size. A handle
-//! names its attachment by node and epoch; it addresses the slot only while
-//! the slot holds that attachment and admits marks.
+//! heap for nothing unless the table must grow to a slot index it has not
+//! reached yet. A handle names its attachment by node and epoch; it addresses
+//! the slot only while the slot holds that attachment and admits marks, and
+//! once the attachment is withdrawn or replaced it never does again.
 
 use std::{
     cell::{Cell, RefCell},
@@ -25,16 +26,17 @@ struct Attachment {
     /// entry's index.
     generation: Generation,
     epoch: AttachmentEpoch,
-    /// Cleared when the attachment is withdrawn; a withdrawn attachment
-    /// refuses marks until the slot is bound again.
+    /// Cleared when the attachment is withdrawn. A withdrawn attachment
+    /// refuses marks for good: the slot's next bind writes another
+    /// attachment, which only its own handles address.
     active: bool,
     /// Whether the slot's id is in the inbox's pending list.
     queued: bool,
     marks: u8,
 }
 
-// An entry is half the record it replaced (16 of 40 bytes with the record's
-// counts), so a table at twice the tree's slots holds no more than records did.
+// Sixteen bytes per render-tree slot ever bound: the table grows with the
+// tree's slab, by doubling, and keeps no heap block per attachment.
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(size_of::<Option<Attachment>>() == 16);
 
@@ -88,9 +90,10 @@ impl LocalDirtyInbox {
     }
 
     /// Opens `epoch` of `id` in the slot's entry and hands out its handle.
-    /// Whatever the entry held before (an earlier attachment of the slot,
-    /// withdrawn when its node detached) is replaced, so its handles refuse
-    /// marks from here on.
+    /// Whatever the entry held before is replaced, so its handles refuse
+    /// marks from here on. A replaced attachment still queued (its node left
+    /// the tree without detaching) leaves its id in the pending list, where
+    /// the drain skips it: the entry no longer holds that id's generation.
     pub(crate) fn bind(
         self: &Rc<Self>,
         id: RenderId,
@@ -101,7 +104,7 @@ impl LocalDirtyInbox {
         if attachments.len() <= index {
             attachments.resize(index + 1, None);
         }
-        let replaced = attachments[index].replace(Attachment {
+        attachments[index] = Some(Attachment {
             generation: id.generation(),
             epoch,
             active: true,
@@ -109,13 +112,6 @@ impl LocalDirtyInbox {
             marks: 0,
         });
         drop(attachments);
-        if let Some(replaced) = replaced
-            && replaced.queued
-        {
-            self.pending
-                .borrow_mut()
-                .retain(|queued| slot_index(*queued) != index);
-        }
         LocalRenderInvalidationHandle {
             inbox: Rc::downgrade(self),
             id,
@@ -145,6 +141,9 @@ impl LocalDirtyInbox {
         let mut attachments = self.attachments.borrow_mut();
         drained.extend(pending.drain(..).filter_map(|id| {
             let attachment = attachments.get_mut(slot_index(id))?.as_mut()?;
+            // An id whose slot was bound again since it was queued names an
+            // attachment that is gone; the slot's present one may be queued
+            // under its own id.
             if attachment.generation != id.generation() || !attachment.queued {
                 return None;
             }
@@ -187,7 +186,7 @@ impl LocalDirtyInbox {
     }
 
     /// Withdraws `epoch` of `id`: its marks are dropped and its handles
-    /// refuse marks until the slot is bound again.
+    /// refuse marks for good.
     fn withdraw(&self, id: RenderId, epoch: AttachmentEpoch) {
         let mut attachments = self.attachments.borrow_mut();
         let Some(attachment) = attachments
@@ -258,9 +257,11 @@ impl LocalRenderInvalidationHandle {
         let Some(inbox) = self.inbox.upgrade() else {
             return Err(SendError::OwnerGone);
         };
-        if !inbox.admits(self.id, self.epoch) {
+        if !inbox.retain(self.id, self.epoch, marks) {
             return Err(SendError::OwnerGone);
         }
+        // Reported only for a mark the attachment accepted. A subscriber the
+        // event reaches may detach this node, which withdraws the mark with it.
         if marks & bit(DirtyKind::Layout) != 0
             && inbox.painting.get()
             && inbox.layout_during_paint.get().is_none()
@@ -270,10 +271,6 @@ impl LocalRenderInvalidationHandle {
                 id = self.id.as_u64(),
                 "a render object requested layout during paint; the mark applies next frame"
             );
-        }
-        // A subscriber the event above reached may have detached this node.
-        if !inbox.retain(self.id, self.epoch, marks) {
-            return Err(SendError::OwnerGone);
         }
         // Retry a missing or failed wake even if this phase was already queued.
         // No queue borrow, notifier guard or strong inbox reference survives

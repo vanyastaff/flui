@@ -437,6 +437,40 @@ pub(crate) fn local_marks_wait_for_a_hook_and_end_with_the_attachment() {
     ));
 }
 
+/// A node taken out of the tree while its mark waits, before anything
+/// detaches it, leaves its slot to the next node: that node's marks are
+/// delivered as its own, and the queued mark of the node that left is not.
+pub(crate) fn a_slot_bound_again_delivers_only_its_own_marks() {
+    let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+    let first = LifecycleLog::default();
+    let first_id = owner.insert(probe(first.clone()));
+    first
+        .captured_handle()
+        .mark_needs_paint()
+        .expect("the first attachment is live");
+    let taken = flui_rendering::testing::raw_tree::remove_shallow(&mut owner, first_id)
+        .expect("the first node is in the tree");
+
+    let next = LifecycleLog::default();
+    let next_id = owner.insert(probe(next.clone()));
+    assert_eq!(
+        next_id.index(),
+        first_id.index(),
+        "the next node takes the slot the first one left"
+    );
+    next.captured_handle()
+        .mark_needs_layout()
+        .expect("the slot's new attachment is live");
+
+    assert_eq!(
+        owner.drain_pending_dirty(),
+        1,
+        "the drain delivers the new node's layout mark and skips the queued id of the node that left"
+    );
+    drop(taken);
+    assert_eq!(owner.drain_pending_dirty(), 0, "nothing is left owing");
+}
+
 pub(crate) fn owner_release_withdraws_peer_handles_before_user_drop() {
     thread_local! {
         #[cfg_attr(target_os = "android", allow(clippy::missing_const_for_thread_local, reason = "Const initializer; Android std macro false positive: https://github.com/rust-lang/rust-clippy/issues/13422"))]
