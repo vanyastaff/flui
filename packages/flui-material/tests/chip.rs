@@ -34,6 +34,7 @@ use flui_sdk::geometry::Size;
 use flui_sdk::widgets::Text;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::gesture::{Gesture, Pointer};
+use flui_testing::scenario::tree::nodes_below_window;
 use flui_testing::scenario::{TestWindow, Tester, find};
 
 /// `_FilterChipDefaultsM3.padding` (`flutter/flutter@3.50.1 packages/flutter/lib/src/material/filter_chip.dart:403`,
@@ -400,7 +401,7 @@ pub fn a_chip_is_its_own_node_and_disabled_only_when_it_says_so() {
                     operable,
                     "{case}: focus\n{shown}"
                 );
-                let delete_buttons: Vec<_> = common::nodes_below_window(&tree)
+                let delete_buttons: Vec<_> = nodes_below_window(&tree)
                     .into_iter()
                     .filter(|other| other.role == Role::Button && other.id != node.id)
                     .collect();

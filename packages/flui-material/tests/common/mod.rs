@@ -34,43 +34,53 @@ pub fn run_cases(cases: &[(&str, fn())]) {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// The children of the node `id` in `tree`, as a read of the whole tree reports them; `None`
-/// when no node of the tree is `id`. A located node carries no children, so a test that says a
-/// node holds its label alone reads them here.
-pub fn children_of(
-    tree: &flui_protocol::tree::Tree,
-    id: flui_protocol::tree::ElementId,
-) -> Option<&[flui_protocol::tree::Node]> {
-    fn search(
-        nodes: &[flui_protocol::tree::Node],
-        id: flui_protocol::tree::ElementId,
-    ) -> Option<&[flui_protocol::tree::Node]> {
-        nodes.iter().find_map(|node| {
-            if node.id == id {
-                Some(node.children.as_slice())
-            } else {
-                search(&node.children, id)
-            }
-        })
-    }
-    search(&tree.roots, id)
-}
+/// Ends `t` with its checks and says whether its report holds exactly the audit's
+/// [`Unnamed`](flui_protocol::audit::AuditRule::Unnamed) findings on the nodes `unnamed`, one
+/// each in any order, and nothing else unpassed, soft or skipped. A test of a control the
+/// application cannot name ends here, so the control stays a finding until it can be named.
+/// The controls that end here are listed in `docs/gaps.md`, "A back button and a data
+/// table's row checkboxes have no accessible name".
+pub fn finish_with_unnamed(
+    t: flui_testing::scenario::Tester,
+    unnamed: &[flui_protocol::tree::ElementId],
+) -> Result<(), String> {
+    use flui_protocol::audit::AuditRule;
+    use flui_protocol::report::{Check, UnpassedCheck};
+    use flui_protocol::tree::ElementRef;
 
-/// Every node of `tree` other than a window's root, in tree order (each node before its
-/// children).
-pub fn nodes_below_window(tree: &flui_protocol::tree::Tree) -> Vec<&flui_protocol::tree::Node> {
-    fn walk<'a>(
-        nodes: &'a [flui_protocol::tree::Node],
-        out: &mut Vec<&'a flui_protocol::tree::Node>,
-    ) {
-        for node in nodes {
-            if node.role != flui_protocol::wire::Role::Window {
-                out.push(node);
-            }
-            walk(&node.children, out);
+    let window = t.window();
+    let mut findings: Vec<String> = unnamed
+        .iter()
+        .map(|id| {
+            format!(
+                "{:?} at {}: ",
+                AuditRule::Unnamed,
+                ElementRef::new(window, *id)
+            )
+        })
+        .collect();
+    findings.sort();
+    let Err(report) = t.try_finish() else {
+        return Err("the end passes, so the audit refused nothing".to_owned());
+    };
+    let audits: Vec<&Check> = report.unpassed.iter().map(UnpassedCheck::check).collect();
+    let exactly_these = match audits.as_slice() {
+        [check] if check.name == "audit" => {
+            let mut evidence: Vec<&String> = check.evidence.iter().collect();
+            evidence.sort();
+            evidence.len() == findings.len()
+                && evidence
+                    .iter()
+                    .zip(&findings)
+                    .all(|(line, finding)| line.starts_with(finding.as_str()))
         }
+        _ => false,
+    };
+    if exactly_these && report.soft.is_empty() && report.skipped.is_none() {
+        Ok(())
+    } else {
+        Err(format!(
+            "the end reports more or other than {findings:?}:\n{report}"
+        ))
     }
-    let mut out = Vec::new();
-    walk(&tree.roots, &mut out);
-    out
 }

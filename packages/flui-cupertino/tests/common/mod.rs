@@ -1,19 +1,8 @@
 //! The crate's test support: [`SignalProbe`] of [`flui_testing::widgets`], a runner of
-//! table-driven cases, a read of a node's children in a semantics tree, whether a ticker runs,
-//! and [`KeyedSubtree`] with the two ticker modes a test moves a subtree between, each with its
-//! own frame registry.
+//! table-driven cases, and [`KeyedSubtree`] with the two ticker modes a test moves a subtree
+//! between, each with its own frame registry.
 
 pub use flui_testing::widgets::SignalProbe;
-
-/// Whether a running ticker keeps the window busy at this instant, through the causes the window
-/// names. A controller that is registered but stopped names no cause: what an application sees
-/// of a frame registry is the frames it asks for.
-pub fn ticking(t: &mut flui_testing::scenario::Tester) -> bool {
-    t.freeze_at(std::time::Duration::ZERO)
-        .running()
-        .iter()
-        .any(|cause| cause.reason == flui_protocol::wait::UnsettledReason::Ticker)
-}
 
 /// Runs every `(name, scenario)` row of a table-driven test. Every row runs,
 /// and the failure report names each row that failed.
@@ -34,28 +23,6 @@ pub fn run_cases(cases: &[(&str, fn())]) {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-}
-
-/// The children of the node `id` in `tree`, as a read of the whole tree reports them; `None`
-/// when no node of the tree is `id`. A located node carries no children, so a test that says a
-/// node holds its label alone reads them here.
-pub fn children_of(
-    tree: &flui_protocol::tree::Tree,
-    id: flui_protocol::tree::ElementId,
-) -> Option<&[flui_protocol::tree::Node]> {
-    fn search(
-        nodes: &[flui_protocol::tree::Node],
-        id: flui_protocol::tree::ElementId,
-    ) -> Option<&[flui_protocol::tree::Node]> {
-        nodes.iter().find_map(|node| {
-            if node.id == id {
-                Some(node.children.as_slice())
-            } else {
-                search(&node.children, id)
-            }
-        })
-    }
-    search(&tree.roots, id)
 }
 
 /// `child` under a `GlobalKey`: a rebuild that moves it to another parent keeps its elements and

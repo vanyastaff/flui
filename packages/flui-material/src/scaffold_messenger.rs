@@ -496,16 +496,23 @@ impl MessengerCore {
         }
     }
 
+    /// Only a pop is read again: it can leave the status `ReverseSettled`
+    /// with another entry at the front (one whose entrance the controller
+    /// refused). Starting a timer changes no status, so it ends the settle
+    /// and the loop never rests on the timer's own guard.
     fn settle(&self, origin: ReconcileOrigin) {
         loop {
-            let acted = match self.entry_controller.status() {
+            let popped = match self.entry_controller.status() {
                 AnimationStatus::ReverseSettled => {
                     !self.queue.borrow().is_empty() && self.pop_and_advance(origin)
                 }
-                AnimationStatus::ForwardSettled => self.start_display_timer(),
+                AnimationStatus::ForwardSettled => {
+                    self.start_display_timer();
+                    false
+                }
                 AnimationStatus::Forward | AnimationStatus::Reverse => false,
             };
-            if !acted {
+            if !popped {
                 break;
             }
         }
@@ -574,11 +581,11 @@ impl MessengerCore {
     }
 
     /// Starts the front entry's display timer, paused while a presenter
-    /// hovers it. Returns `false`, doing nothing, when there is no front
-    /// entry or it already has its timer.
-    fn start_display_timer(&self) -> bool {
+    /// hovers it. Does nothing when there is no front entry or it already has
+    /// its timer, so a later settle of the same entrance keeps its deadline.
+    fn start_display_timer(&self) {
         let Some(front) = self.queue.borrow().front().cloned() else {
-            return false;
+            return;
         };
         let started = self
             .display
@@ -586,7 +593,7 @@ impl MessengerCore {
             .as_ref()
             .is_some_and(|display| display.counts_for(&front));
         if started {
-            return false;
+            return;
         }
         let duration = front.snack_bar.configured_duration();
         let countdown = if front.hovered_presenters.get() == 0 {
@@ -597,7 +604,6 @@ impl MessengerCore {
             }
         };
         self.install_display_timer(&front, countdown);
-        true
     }
 
     /// Spawns the task that hides `entry` once `remaining` has passed on the
@@ -1159,22 +1165,15 @@ mod tests {
         }
     }
 
-    fn mounted_handle() -> (
-        flui_testing::widgets::harness::Harness,
-        ScaffoldMessengerHandle,
-        Rc<flui_animation::__runtime::VsyncDriver>,
-    ) {
+    /// A messenger mounted in a window, and its handle.
+    fn mounted_handle() -> (flui_testing::scenario::Tester, ScaffoldMessengerHandle) {
         let captured = Rc::new(RefCell::new(None));
-        let driver = Rc::new(flui_animation::__runtime::VsyncDriver::new());
-        let harness =
-            flui_testing::widgets::harness::mount(flui_sdk::view::environment::VsyncScope::new(
-                driver.vsync().clone(),
-                ScaffoldMessenger::new(CaptureMessenger {
-                    captured: Rc::clone(&captured),
-                }),
-            ));
+        let tester =
+            flui_testing::scenario::Tester::mount(ScaffoldMessenger::new(CaptureMessenger {
+                captured: Rc::clone(&captured),
+            }));
         let handle = captured.borrow().clone().expect("messenger mounted");
-        (harness, handle, driver)
+        (tester, handle)
     }
 
     mod failure_cases;

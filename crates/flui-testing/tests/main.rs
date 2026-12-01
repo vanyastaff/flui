@@ -340,12 +340,16 @@ mod scenario;
 mod scenario_frame;
 #[path = "scenario_macro.rs"]
 mod scenario_macro;
+#[path = "scenario_tree.rs"]
+mod scenario_tree;
 #[path = "scenario_window.rs"]
 mod scenario_window;
 #[path = "scripts.rs"]
 mod scripts;
 #[path = "self_rescheduling_local_post_frame.rs"]
 mod self_rescheduling_local_post_frame;
+#[path = "settled_ticking.rs"]
+mod settled_ticking;
 #[path = "settledness.rs"]
 mod settledness;
 #[path = "tester.rs"]

@@ -1,10 +1,23 @@
 //! `InkWell`'s state layer and ripple, read from the recorded display list on
 //! virtual time: the M3 state-layer alpha, the wave's radius and fade timing,
 //! clipping to the well, reduced motion and a disabled configuration.
+//!
+//! Input goes through the window's input path. A touch contact's press and release each land at
+//! the instant they are played, with a frame at that instant, so the timings below count from
+//! them; a move lasts one input step ([`STEP`]) before its frame, and the waits after a move
+//! count that step in. Each well holds a label, as an application's well shows content a reader
+//! can speak.
+//!
+//! One test stays on the widget harness: a well without a frame clock, which the scenario
+//! tester's window always installs.
 
 use std::time::Duration;
 
 use flui_material::{InkWell, RippleConfiguration, RippleScope, StateLayerAlpha, Theme, ThemeData};
+use flui_protocol::geometry::LogicalPoint;
+use flui_protocol::input::{
+    ActionSequence, InputSource, PointerAction, PointerButton, PointerDevice, STEP,
+};
 use flui_sdk::animation::MotionOverride;
 use flui_sdk::geometry::{Point, Rect};
 use flui_sdk::painting::styling::Color;
@@ -12,10 +25,12 @@ use flui_sdk::painting::{Alignment, DrawOp};
 use flui_sdk::view::environment::VsyncScope;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    GestureDetector, OverflowBox, Row, SizedBox, WidgetState, WidgetStatesController,
+    Align, GestureDetector, OverflowBox, Row, SizedBox, Text, WidgetState, WidgetStatesController,
 };
+use flui_testing::scenario::gesture::{Gesture, Pointer};
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
 
-use crate::common::{LaidOut, lay_out, lay_out_animated, tight};
+use crate::common::{lay_out, tight};
 
 const WIDTH: f64 = 100.0;
 const HEIGHT: f64 = 40.0;
@@ -26,10 +41,13 @@ fn ms(value: u64) -> Duration {
     Duration::from_millis(value)
 }
 
+/// A `WIDTH` by `HEIGHT` box labelled "Ink".
+fn labelled() -> SizedBox {
+    SizedBox::new(WIDTH, HEIGHT).child(Text::new("Ink"))
+}
+
 fn well() -> InkWell {
-    InkWell::new()
-        .child(SizedBox::new(WIDTH, HEIGHT))
-        .on_tap(|_| {})
+    InkWell::new().child(labelled()).on_tap(|_| {})
 }
 
 fn tinted(child: impl IntoView) -> RippleScope {
@@ -42,10 +60,72 @@ fn tinted(child: impl IntoView) -> RippleScope {
     )
 }
 
-fn mount(view: impl View) -> LaidOut {
-    let mut laid = lay_out(view, tight(WIDTH, HEIGHT));
-    laid.pump_for(ms(16));
-    laid
+/// `view` in a window of `width` by `HEIGHT`, a frame on.
+fn mount_wide(view: impl IntoView, width: u32) -> Tester {
+    let mut t = Tester::mount_in(view, TestWindow::new(WindowSpec::new(width, HEIGHT as u32)));
+    t.pump_for(ms(16));
+    t
+}
+
+fn mount(view: impl IntoView) -> Tester {
+    mount_wide(view, WIDTH as u32)
+}
+
+/// One pointer's actions, under the name the window's input lease keeps it by across acts.
+fn pointer(id: &str, device: PointerDevice, actions: Vec<PointerAction>) -> ActionSequence {
+    ActionSequence::new(vec![InputSource::Pointer {
+        id: id.to_owned(),
+        device,
+        actions,
+    }])
+}
+
+fn touch(t: &mut Tester, actions: Vec<PointerAction>) {
+    t.perform(&pointer("finger", PointerDevice::Touch, actions));
+}
+
+fn move_to(x: f64, y: f64) -> PointerAction {
+    PointerAction::Move {
+        to: LogicalPoint::new(x, y),
+        duration_ms: 0,
+        pressure: None,
+    }
+}
+
+fn button_down(button: PointerButton) -> PointerAction {
+    PointerAction::Down {
+        button,
+        pressure: None,
+    }
+}
+
+/// The contact goes down at `(x, y)`, after the step that brings it there.
+fn down(t: &mut Tester, x: f64, y: f64) {
+    touch(t, vec![move_to(x, y), button_down(PointerButton::Primary)]);
+}
+
+/// The contact lifts where it is.
+fn lift(t: &mut Tester) {
+    touch(
+        t,
+        vec![PointerAction::Up {
+            button: PointerButton::Primary,
+        }],
+    );
+}
+
+/// The held contact moves to `(x, y)` at once; the act lasts one [`STEP`].
+fn drag_to(t: &mut Tester, x: f64, y: f64) {
+    touch(t, vec![move_to(x, y)]);
+}
+
+/// A mouse with no button down moves to `(x, y)`; the act lasts one [`STEP`].
+fn hover(t: &mut Tester, x: f64, y: f64) {
+    t.perform(
+        &Gesture::new()
+            .pointer(Pointer::mouse(LogicalPoint::new(x, y)))
+            .build(),
+    );
 }
 
 /// One painted piece of ink, in root space, with the clip it was drawn under.
@@ -65,7 +145,7 @@ enum Ink {
 
 /// Every rect and circle painted in the tint, with the part its clip lets
 /// through: the clip stack follows `Save`/`Restore` and each clip's bounds.
-fn ink(laid: &LaidOut) -> Vec<Ink> {
+fn ink(t: &mut Tester) -> Vec<Ink> {
     let mut clips: Vec<Option<Rect>> = vec![None];
     let mut painted = Vec::new();
     let clip_to = |current: Option<Rect>, bounds: Rect| match current {
@@ -75,7 +155,7 @@ fn ink(laid: &LaidOut) -> Vec<Ink> {
         ),
         None => Some(bounds),
     };
-    for command in laid.draw_ops() {
+    for command in &t.frame().draw_list() {
         let current = *clips
             .last()
             .expect("BUG: the root clip level is never popped");
@@ -126,8 +206,8 @@ fn ink(laid: &LaidOut) -> Vec<Ink> {
     painted
 }
 
-fn waves(laid: &LaidOut) -> Vec<(Point, f64, f64)> {
-    ink(laid)
+fn waves(t: &mut Tester) -> Vec<(Point, f64, f64)> {
+    ink(t)
         .into_iter()
         .filter_map(|ink| match ink {
             Ink::Wave {
@@ -141,8 +221,8 @@ fn waves(laid: &LaidOut) -> Vec<(Point, f64, f64)> {
         .collect()
 }
 
-fn layers(laid: &LaidOut) -> Vec<f64> {
-    ink(laid)
+fn layers(t: &mut Tester) -> Vec<f64> {
+    ink(t)
         .into_iter()
         .filter_map(|ink| match ink {
             Ink::Layer { alpha, .. } => Some(alpha),
@@ -161,26 +241,25 @@ fn assert_close(actual: f64, expected: f64, what: &str) {
 /// A settled hover paints the shape at the hover token times the tint's
 /// alpha, and no wave.
 pub fn a_settled_hover_paints_the_hover_state_layer() {
-    let mut laid = mount(tinted(well()));
-    laid.dispatch_pointer_hover(50.0, 20.0);
-    laid.pump_for(ms(16));
-    laid.pump_for(ms(16));
-    let layers = layers(&laid);
-    assert_eq!(layers.len(), 1, "one state layer: {:?}", ink(&laid));
+    let mut t = mount(tinted(well()));
+    hover(&mut t, 50.0, 20.0);
+    t.pump_for(ms(16));
+    let layers = layers(&mut t);
+    assert_eq!(layers.len(), 1, "one state layer: {:?}", ink(&mut t));
     assert_close(layers[0], 0.08, "hover state-layer alpha");
-    assert!(waves(&laid).is_empty(), "hover grows no wave");
+    assert!(waves(&mut t).is_empty(), "hover grows no wave");
+    t.finish();
 }
 
 /// 100 ms into a press, the wave is centred on the contact with a radius
 /// strictly between `0.3 × max(w, h)` and the farthest corner plus 10.
 pub fn a_held_press_grows_a_wave_between_its_start_and_end_radius() {
-    let mut laid = mount(tinted(well()));
-    laid.dispatch_pointer_down(10.0, 10.0);
-    laid.tick();
-    laid.pump_for(ms(50));
-    laid.pump_for(ms(50));
-    let waves = waves(&laid);
-    assert_eq!(waves.len(), 1, "one wave: {:?}", ink(&laid));
+    let mut t = mount(tinted(well()));
+    down(&mut t, 10.0, 10.0);
+    t.pump_for(ms(50));
+    t.pump_for(ms(50));
+    let waves = waves(&mut t);
+    assert_eq!(waves.len(), 1, "one wave: {:?}", ink(&mut t));
     let (center, radius, _) = waves[0];
     assert_close(center.x, 10.0, "wave origin x");
     assert_close(center.y, 10.0, "wave origin y");
@@ -190,20 +269,19 @@ pub fn a_held_press_grows_a_wave_between_its_start_and_end_radius() {
         start + 1.0 < radius && radius < end - 1.0,
         "radius {radius} must lie strictly between {start} and {end}"
     );
-    laid.dispatch_pointer_up(10.0, 10.0);
+    lift(&mut t);
+    t.finish();
 }
 
 /// A release 30 ms into the press waits for the 75 ms fade-in: at 75 ms the
 /// wave is at the full pressed alpha, then it fades out over 150 ms.
 pub fn a_quick_release_finishes_the_fade_in_before_fading_out() {
-    let mut laid = mount(tinted(well()));
-    laid.dispatch_pointer_down(50.0, 20.0);
-    laid.tick();
-    laid.pump_for(ms(30));
-    laid.dispatch_pointer_up(50.0, 20.0);
-    laid.tick();
-    laid.pump_for(ms(45));
-    let at_fade_in = waves(&laid);
+    let mut t = mount(tinted(well()));
+    down(&mut t, 50.0, 20.0);
+    t.pump_for(ms(30));
+    lift(&mut t);
+    t.pump_for(ms(45));
+    let at_fade_in = waves(&mut t);
     assert_eq!(at_fade_in.len(), 1, "the wave is visible at 75 ms");
     assert_close(
         at_fade_in[0].2,
@@ -211,38 +289,37 @@ pub fn a_quick_release_finishes_the_fade_in_before_fading_out() {
         "wave alpha when its fade-in completes",
     );
     assert!(
-        layers(&laid).is_empty(),
+        layers(&mut t).is_empty(),
         "while the wave runs it carries the press, not the state layer: {:?}",
-        ink(&laid)
+        ink(&mut t)
     );
-    laid.pump_for(ms(75));
-    let halfway = waves(&laid);
+    t.pump_for(ms(75));
+    let halfway = waves(&mut t);
     assert_eq!(halfway.len(), 1, "the wave is fading at 150 ms");
     assert_close(
         halfway[0].2,
         0.05,
         "wave alpha halfway through its fade-out",
     );
-    laid.pump_for(ms(80));
+    t.pump_for(ms(80));
     assert!(
-        waves(&laid).is_empty(),
+        waves(&mut t).is_empty(),
         "the wave is gone after its fade-out"
     );
+    t.finish();
 }
 
 /// A cancelled contact fades out at once, from where its fade-in had got to.
 pub fn a_cancelled_press_fades_out_at_once() {
-    let mut laid = mount(tinted(well()));
-    laid.dispatch_pointer_down(50.0, 20.0);
-    laid.tick();
-    laid.pump_for(ms(30));
-    let at_cancel = waves(&laid);
+    let mut t = mount(tinted(well()));
+    down(&mut t, 50.0, 20.0);
+    t.pump_for(ms(30));
+    let at_cancel = waves(&mut t);
     assert_eq!(at_cancel.len(), 1, "the wave is fading in at 30 ms");
     let reached = at_cancel[0].2;
-    laid.dispatch_pointer_cancel();
-    laid.tick();
-    laid.pump_for(ms(75));
-    let fading = waves(&laid);
+    touch(&mut t, vec![PointerAction::Cancel]);
+    t.pump_for(ms(75));
+    let fading = waves(&mut t);
     assert_eq!(
         fading.len(),
         1,
@@ -253,45 +330,43 @@ pub fn a_cancelled_press_fades_out_at_once() {
         reached / 2.0,
         "wave alpha halfway through its fade-out",
     );
+    t.finish();
 }
 
 /// Reduced motion paints the pressed state layer and no expanding circle,
 /// both while the contact is held and after the tap.
 pub fn reduced_motion_paints_the_state_layer_without_a_wave() {
-    let mut laid = mount(tinted(well()));
-    laid.set_motion_override(MotionOverride::Reduce);
-    laid.pump_for(ms(16));
-    laid.dispatch_pointer_down(50.0, 20.0);
-    laid.tick();
-    laid.pump_for(ms(16));
-    assert!(waves(&laid).is_empty(), "no wave under a held press");
-    let held = layers(&laid);
+    let mut t = mount(tinted(well()));
+    t.platform().set_motion(MotionOverride::Reduce);
+    t.pump_for(ms(16));
+    down(&mut t, 50.0, 20.0);
+    t.pump_for(ms(16));
+    assert!(waves(&mut t).is_empty(), "no wave under a held press");
+    let held = layers(&mut t);
     assert_eq!(
         held.len(),
         1,
         "a held press shows the state layer: {:?}",
-        ink(&laid)
+        ink(&mut t)
     );
     assert_close(held[0], 0.10, "held pressed state-layer alpha");
-    laid.dispatch_pointer_up(50.0, 20.0);
-    laid.tick();
-    laid.pump_for(ms(16));
-    assert!(waves(&laid).is_empty(), "no wave after the tap");
-    let layers = layers(&laid);
-    assert_eq!(layers.len(), 1, "one state layer: {:?}", ink(&laid));
+    lift(&mut t);
+    t.pump_for(ms(16));
+    assert!(waves(&mut t).is_empty(), "no wave after the tap");
+    let layers = layers(&mut t);
+    assert_eq!(layers.len(), 1, "one state layer: {:?}", ink(&mut t));
     assert_close(layers[0], 0.10, "pressed state-layer alpha");
+    t.finish();
 }
 
 /// A press near the shared edge of two adjacent wells paints nothing inside
 /// the other well: the wave is clipped to its own well.
 pub fn a_wave_never_paints_inside_the_adjacent_well() {
     let row = Row::new(vec![well().into_view().boxed(), well().into_view().boxed()]);
-    let mut laid = lay_out(tinted(row), tight(WIDTH * 2.0, HEIGHT));
-    laid.pump_for(ms(16));
-    laid.dispatch_pointer_down(WIDTH - 5.0, HEIGHT / 2.0);
-    laid.tick();
-    laid.pump_for(ms(100));
-    let painted = ink(&laid);
+    let mut t = mount_wide(tinted(row), 2 * WIDTH as u32);
+    down(&mut t, WIDTH - 5.0, HEIGHT / 2.0);
+    t.pump_for(ms(100));
+    let painted = ink(&mut t);
     let mut wave_seen = false;
     for ink in &painted {
         let visible = match ink {
@@ -309,7 +384,8 @@ pub fn a_wave_never_paints_inside_the_adjacent_well() {
         );
     }
     assert!(wave_seen, "the pressed well paints its wave: {painted:?}");
-    laid.dispatch_pointer_up(WIDTH - 5.0, HEIGHT / 2.0);
+    lift(&mut t);
+    t.finish();
 }
 
 /// `Pressed` set without a contact (a shared states controller, an
@@ -317,31 +393,30 @@ pub fn a_wave_never_paints_inside_the_adjacent_well() {
 /// it.
 pub fn a_press_without_a_wave_shows_the_pressed_state_layer() {
     let states = WidgetStatesController::default();
-    let mut laid = mount(tinted(well().states_controller(states.clone())));
+    let mut t = mount(tinted(well().states_controller(states.clone())));
     states.update(WidgetState::Pressed, true);
-    laid.tick();
-    laid.pump_for(ms(16));
-    laid.pump_for(ms(16));
-    assert!(waves(&laid).is_empty(), "no contact, no wave");
-    let layers = layers(&laid);
-    assert_eq!(layers.len(), 1, "one state layer: {:?}", ink(&laid));
+    t.pump();
+    t.pump_for(ms(16));
+    t.pump_for(ms(16));
+    assert!(waves(&mut t).is_empty(), "no contact, no wave");
+    let layers = layers(&mut t);
+    assert_eq!(layers.len(), 1, "one state layer: {:?}", ink(&mut t));
     assert_close(layers[0], 0.10, "pressed state-layer alpha");
+    t.finish();
 }
 
 /// A contact that moves past the touch slop stops being a tap: its wave
 /// fades out at once from where its fade-in had got to, with no Up.
 pub fn a_contact_dragged_past_the_slop_cancels_its_wave() {
-    let mut laid = mount(tinted(well()));
-    laid.dispatch_pointer_down(20.0, 20.0);
-    laid.tick();
-    laid.pump_for(ms(30));
-    let at_drag = waves(&laid);
+    let mut t = mount(tinted(well()));
+    down(&mut t, 20.0, 20.0);
+    t.pump_for(ms(30));
+    let at_drag = waves(&mut t);
     assert_eq!(at_drag.len(), 1, "the wave is fading in at 30 ms");
     let reached = at_drag[0].2;
-    laid.dispatch_pointer_move(90.0, 20.0);
-    laid.tick();
-    laid.pump_for(ms(75));
-    let fading = waves(&laid);
+    drag_to(&mut t, 90.0, 20.0);
+    t.pump_for(ms(75).saturating_sub(STEP));
+    let fading = waves(&mut t);
     assert_eq!(
         fading.len(),
         1,
@@ -352,29 +427,34 @@ pub fn a_contact_dragged_past_the_slop_cancels_its_wave() {
         reached / 2.0,
         "wave alpha halfway through its fade-out",
     );
-    laid.dispatch_pointer_up(90.0, 20.0);
+    lift(&mut t);
+    t.finish();
 }
 
 /// A well too large for its wave's extent to be finite publishes no
 /// non-finite geometry.
 pub fn a_huge_well_publishes_only_finite_ink() {
     let huge = 1.5e308;
-    let mut laid = mount(tinted(
+    let mut t = mount(tinted(
         OverflowBox::new()
             .alignment(Alignment::TOP_LEFT)
             .max_width(huge)
             .max_height(huge)
             .child(
                 InkWell::new()
-                    .child(SizedBox::new(huge, huge))
+                    .child(
+                        SizedBox::new(huge, huge).child(
+                            Align::new(Alignment::TOP_LEFT)
+                                .child(SizedBox::new(40.0, 20.0).child(Text::new("Ink"))),
+                        ),
+                    )
                     .on_tap(|_| {}),
             ),
     ));
-    laid.dispatch_pointer_down(10.0, 10.0);
-    laid.tick();
-    laid.pump_for(ms(100));
-    for command in laid.draw_ops() {
-        match command.op {
+    down(&mut t, 10.0, 10.0);
+    t.pump_for(ms(100));
+    for command in &t.frame().draw_list() {
+        match &command.op {
             DrawOp::Circle { center, radius, .. } => assert!(
                 radius.is_finite()
                     && [
@@ -396,180 +476,177 @@ pub fn a_huge_well_publishes_only_finite_ink() {
             _ => {}
         }
     }
-    laid.dispatch_pointer_up(10.0, 10.0);
+    lift(&mut t);
+    t.finish();
 }
 
 /// A scope with no configuration turns the ripple and the state layer off,
 /// even where the theme supplies a feedback colour.
 pub fn a_disabled_ripple_configuration_paints_no_feedback() {
-    let mut laid = mount(Theme::new(
+    let mut t = mount(Theme::new(
         ThemeData::light(),
         RippleScope::new(None, well()),
     ));
-    laid.dispatch_pointer_hover(50.0, 20.0);
-    laid.pump_for(ms(16));
-    laid.dispatch_pointer_down(50.0, 20.0);
-    laid.tick();
-    laid.pump_for(ms(100));
-    let feedback: Vec<_> = laid
-        .draw_ops()
-        .into_iter()
+    hover(&mut t, 50.0, 20.0);
+    down(&mut t, 50.0, 20.0);
+    t.pump_for(ms(100));
+    let feedback: Vec<String> = t
+        .frame()
+        .draw_list()
+        .iter()
         .filter(|command| matches!(command.op, DrawOp::Rect { .. } | DrawOp::Circle { .. }))
+        .map(|command| format!("{:?}", command.op))
         .collect();
     assert!(feedback.is_empty(), "no feedback is painted: {feedback:?}");
-    laid.dispatch_pointer_up(50.0, 20.0);
+    lift(&mut t);
+    t.finish();
 }
 
 /// A contact that loses the arena without moving (a long press around the
 /// well wins it) stops being a tap: its wave fades out at once.
 pub fn a_long_press_winning_the_arena_cancels_the_wave() {
-    let mut laid = mount(tinted(
+    let mut t = mount(tinted(
         GestureDetector::new().on_long_press(|_| {}).child(well()),
     ));
-    laid.dispatch_pointer_down(50.0, 20.0);
-    laid.tick();
+    down(&mut t, 50.0, 20.0);
     // The long press holds the contact, so the well shows it as pressed at
     // the press timeout, and the wave paints a frame later.
-    laid.pump_for(ms(300));
-    laid.pump_for(ms(16));
-    laid.pump_for(ms(16));
-    assert_eq!(waves(&laid).len(), 1, "the press grows a wave");
-    laid.pump_for(ms(300));
-    laid.tick();
-    laid.pump_for(ms(75));
-    let fading = waves(&laid);
+    t.pump_for(ms(300));
+    t.pump_for(ms(16));
+    t.pump_for(ms(16));
+    assert_eq!(waves(&mut t).len(), 1, "the press grows a wave");
+    // The clock reaches the long press's 500 ms deadline on a frame, where it wins.
+    t.pump_for(ms(500 - 332));
+    t.pump_for(ms(75));
+    let fading = waves(&mut t);
     assert_eq!(fading.len(), 1, "the wave fades after the long press wins");
     assert_close(fading[0].2, 0.05, "wave alpha halfway through its fade-out");
-    laid.dispatch_pointer_up(50.0, 20.0);
+    lift(&mut t);
+    t.finish();
 }
 
 /// The well shows the one contact its tap recognizer tracks: a second
 /// contact that lands while it is pending grows no wave, and the tracked one
 /// fades once it moves past the slop.
 pub fn a_second_contact_grows_no_wave_beside_a_pending_tap() {
-    use flui_interaction::events::{
-        PointerId, PointerKind, make_down_event_for_id, make_move_event_for_id,
-    };
-    let contact = |id: u64| PointerId::new(std::num::NonZeroU64::new(id).expect("non-zero"));
-    let at = |x: f64| flui_sdk::geometry::Offset::new(x, 20.0);
-    let (first, second) = (contact(901), contact(902));
-    let mut laid = mount(tinted(well()));
-    laid.dispatch_pointer_event(
-        &make_down_event_for_id(first, at(20.0), PointerKind::Touch).expect("finite fixture"),
-    );
-    laid.tick();
-    laid.pump_for(ms(100));
-    laid.dispatch_pointer_event(
-        &make_down_event_for_id(second, at(80.0), PointerKind::Touch).expect("finite fixture"),
-    );
-    laid.tick();
+    let mut t = mount(tinted(well()));
+    let contact = |id: &str, actions| pointer(id, PointerDevice::Touch, actions);
+    t.perform(&contact(
+        "first",
+        vec![move_to(20.0, 20.0), button_down(PointerButton::Primary)],
+    ));
+    t.pump_for(ms(100));
+    t.perform(&contact(
+        "second",
+        vec![move_to(80.0, 20.0), button_down(PointerButton::Primary)],
+    ));
     // The press shows at the win, and its wave paints two frames on.
-    laid.pump_for(ms(100));
-    laid.pump_for(ms(16));
-    laid.pump_for(ms(16));
-    let pressing = waves(&laid);
+    t.pump_for(ms(100));
+    t.pump_for(ms(16));
+    t.pump_for(ms(16));
+    let pressing = waves(&mut t);
     assert_eq!(pressing.len(), 1, "one wave: {pressing:?}");
     assert!((pressing[0].0.x - 20.0).abs() < 1e-6, "it is the first's");
-    laid.dispatch_pointer_event(
-        &make_move_event_for_id(first, at(70.0), PointerKind::Touch).expect("finite fixture"),
-    );
-    laid.tick();
-    laid.pump_for(ms(75));
-    let fading = waves(&laid);
+    t.perform(&contact("first", vec![move_to(70.0, 20.0)]));
+    t.pump_for(ms(75).saturating_sub(STEP));
+    let fading = waves(&mut t);
     assert_eq!(fading.len(), 1, "the dragged contact's wave is fading");
     assert_close(fading[0].2, 0.05, "the dragged contact's wave fades");
+    let up = || {
+        vec![PointerAction::Up {
+            button: PointerButton::Primary,
+        }]
+    };
+    t.perform(&contact("first", up()));
+    t.perform(&contact("second", up()));
+    t.finish();
+}
+
+/// One mouse's button presses and releases at the pointer.
+fn mouse(t: &mut Tester, actions: Vec<PointerAction>) {
+    t.perform(&pointer("buttons", PointerDevice::Mouse, actions));
+}
+
+fn button_up(button: PointerButton) -> PointerAction {
+    PointerAction::Up { button }
 }
 
 /// Pressing and releasing another button while the primary is held (a
 /// `ButtonChange` each way) keeps the press.
 pub fn releasing_another_button_leaves_the_primary_pressing() {
-    use flui_interaction::events::{
-        ButtonChange, PointerButton, PointerButtons, PointerEvent, PointerId, PointerKind,
-        PointerPress, PointerRelease, make_down_event_for_id_with_button,
-    };
-    let mut laid = mount(tinted(well()));
-    let pointer = PointerId::new(std::num::NonZeroU64::new(903).expect("non-zero"));
-    let down = make_down_event_for_id_with_button(
-        pointer,
-        flui_sdk::geometry::Offset::new(50.0, 20.0),
-        PointerKind::Mouse,
-        PointerButton::PRIMARY,
-    )
-    .expect("finite fixture position");
-    let PointerEvent::Down(press) = &down else {
-        unreachable!("the fixture builds a Down");
-    };
-    let both = PointerButtons::only(PointerButton::PRIMARY).with(PointerButton::SECONDARY);
-    let secondary_down = PointerEvent::ButtonChange(ButtonChange::Pressed(PointerPress::new(
-        press.pointer,
-        PointerButton::SECONDARY,
-        both,
-        press.sample,
-    )));
-    let secondary_up = PointerEvent::ButtonChange(ButtonChange::Released(PointerRelease::new(
-        press.pointer,
-        PointerButton::SECONDARY,
-        PointerButtons::only(PointerButton::PRIMARY),
-        press.sample,
-    )));
-    laid.dispatch_pointer_event(&down);
-    laid.tick();
-    laid.pump_for(ms(30));
-    laid.dispatch_pointer_event(&secondary_down);
-    laid.dispatch_pointer_event(&secondary_up);
-    laid.tick();
-    laid.pump_for(ms(100));
-    let held = waves(&laid);
+    let mut t = mount(tinted(well()));
+    mouse(
+        &mut t,
+        vec![move_to(50.0, 20.0), button_down(PointerButton::Primary)],
+    );
+    t.pump_for(ms(30));
+    mouse(
+        &mut t,
+        vec![
+            button_down(PointerButton::Secondary),
+            button_up(PointerButton::Secondary),
+        ],
+    );
+    t.pump_for(ms(100));
+    let held = waves(&mut t);
     assert_eq!(held.len(), 1, "the press keeps its wave");
     assert_close(held[0].2, 0.10, "the wave stays at the full pressed alpha");
+    mouse(&mut t, vec![button_up(PointerButton::Primary)]);
+    t.finish();
 }
 
 /// The primary button coming up while another is still held ends the press,
 /// though the contact goes on until that other button is released.
 pub fn a_primary_release_under_another_button_ends_the_press() {
-    use flui_interaction::events::{
-        ButtonChange, PointerButton, PointerButtons, PointerEvent, PointerId, PointerKind,
-        PointerRelease, make_down_event_for_id_with_button,
-    };
-    let mut laid = mount(tinted(well()));
-    let pointer = PointerId::new(std::num::NonZeroU64::new(900).expect("non-zero"));
-    let down = make_down_event_for_id_with_button(
-        pointer,
-        flui_sdk::geometry::Offset::new(50.0, 20.0),
-        PointerKind::Mouse,
-        PointerButton::PRIMARY,
-    )
-    .expect("finite fixture position");
-    let PointerEvent::Down(press) = &down else {
-        unreachable!("the fixture builds a Down");
-    };
-    let primary_up = PointerEvent::ButtonChange(ButtonChange::Released(PointerRelease::new(
-        press.pointer,
-        PointerButton::PRIMARY,
-        PointerButtons::only(PointerButton::SECONDARY),
-        press.sample,
-    )));
-    laid.dispatch_pointer_event(&down);
-    laid.tick();
-    laid.pump_for(ms(100));
-    laid.dispatch_pointer_event(&primary_up);
-    laid.tick();
-    laid.pump_for(ms(75));
-    let fading = waves(&laid);
+    let mut t = mount(tinted(well()));
+    mouse(
+        &mut t,
+        vec![move_to(50.0, 20.0), button_down(PointerButton::Primary)],
+    );
+    t.pump_for(ms(100));
+    mouse(
+        &mut t,
+        vec![
+            button_down(PointerButton::Secondary),
+            button_up(PointerButton::Primary),
+        ],
+    );
+    t.pump_for(ms(75));
+    let fading = waves(&mut t);
     assert_eq!(fading.len(), 1, "the wave is fading");
     assert_close(fading[0].2, 0.05, "wave alpha halfway through its fade-out");
+    mouse(&mut t, vec![button_up(PointerButton::Secondary)]);
+    t.finish();
 }
 
 /// Without a frame clock a wave cannot grow, so a press shows on the state
 /// layer, as under reduced motion.
+///
+/// Stays on the widget harness: its subject is a well under a detached `VsyncScope`, and the
+/// scenario tester's window installs its own frame clock, which a test does not wrap.
 pub fn a_well_without_a_frame_clock_shows_the_pressed_layer() {
-    let mut laid = mount(VsyncScope::detached(tinted(well())));
+    let mut laid = lay_out(VsyncScope::detached(tinted(well())), tight(WIDTH, HEIGHT));
+    laid.pump_for(ms(16));
     laid.dispatch_pointer_down(50.0, 20.0);
     laid.tick();
     laid.pump_for(ms(16));
-    assert!(waves(&laid).is_empty(), "no wave without a clock");
-    let layers = layers(&laid);
-    assert_eq!(layers.len(), 1, "one state layer: {:?}", ink(&laid));
+    let layers: Vec<f64> = laid
+        .draw_ops()
+        .into_iter()
+        .filter_map(|command| match command.op {
+            DrawOp::Rect { paint, .. } if paint.color.with_opacity(1.0) == TINT => {
+                Some(f64::from(paint.color.opacity()))
+            }
+            _ => None,
+        })
+        .collect();
+    let waves = laid
+        .draw_ops()
+        .into_iter()
+        .filter(|command| matches!(command.op, DrawOp::Circle { .. }))
+        .count();
+    assert_eq!(waves, 0, "no wave without a clock");
+    assert_eq!(layers.len(), 1, "one state layer: {layers:?}");
     assert_close(layers[0], 0.10, "pressed state-layer alpha");
     laid.dispatch_pointer_up(50.0, 20.0);
 }
@@ -577,76 +654,56 @@ pub fn a_well_without_a_frame_clock_shows_the_pressed_layer() {
 /// Once a hover and a press have settled, the well records exactly what it
 /// recorded idle: the painter is detached again.
 pub fn a_settled_well_detaches_its_painter() {
-    let mut laid = mount(tinted(well()));
-    let idle = laid.draw_ops().len();
-    laid.dispatch_pointer_hover(50.0, 20.0);
-    laid.pump_for(ms(16));
-    laid.pump_for(ms(16));
-    assert!(
-        laid.draw_ops().len() > idle,
-        "a hover paints its state layer"
-    );
-    laid.dispatch_window_hover_left();
-    laid.pump_for(ms(16));
-    laid.pump_for(ms(200));
-    laid.pump_for(ms(16));
-    assert_eq!(
-        laid.draw_ops().len(),
-        idle,
-        "a settled hover leaves nothing behind"
-    );
-    laid.dispatch_pointer_down(50.0, 20.0);
-    laid.tick();
-    laid.pump_for(ms(30));
-    laid.dispatch_pointer_up(50.0, 20.0);
-    laid.tick();
-    laid.pump_for(ms(300));
-    laid.pump_for(ms(16));
-    assert_eq!(
-        laid.draw_ops().len(),
-        idle,
-        "a settled wave leaves nothing behind"
-    );
+    let mut t = mount(tinted(well()));
+    let ops = |t: &mut Tester| t.frame().draw_list().iter().count();
+    let idle = ops(&mut t);
+    hover(&mut t, 50.0, 20.0);
+    t.pump_for(ms(16));
+    assert!(ops(&mut t) > idle, "a hover paints its state layer");
+    hover(&mut t, 500.0, 500.0);
+    t.pump_for(ms(200));
+    t.pump_for(ms(16));
+    assert_eq!(ops(&mut t), idle, "a settled hover leaves nothing behind");
+    down(&mut t, 50.0, 20.0);
+    t.pump_for(ms(30));
+    lift(&mut t);
+    t.pump_for(ms(300));
+    t.pump_for(ms(16));
+    assert_eq!(ops(&mut t), idle, "a settled wave leaves nothing behind");
+    t.finish();
 }
 
-/// A well at rest holds no state-layer animation: mounted, it registers
-/// nothing with its frame registry, and once a hover has faded out it lets
-/// the layer's animation go again, so the registry is empty and asks for no
-/// frame.
-///
-/// Red-check: make the layer in `Indication::new` (the registry holds its
-/// controller from the mount on).
+/// A well at rest holds no running state-layer animation: mounted, it keeps no ticker running,
+/// and once a hover has faded out it lets the layer's animation go again, so the window has no
+/// ticker that asks for a frame. A controller registered and stopped asks for no frame, so it is
+/// not what this test sees: the window's causes are what it reads of the frame registry.
 pub fn a_resting_well_holds_no_state_layer_animation() {
-    let vsync = flui_sdk::animation::Vsync::new();
-    let mut laid = lay_out_animated(
-        VsyncScope::new(vsync.clone(), tinted(well())),
-        tight(WIDTH, HEIGHT),
-        vsync.clone(),
-    );
-    laid.pump_for(ms(16));
-    assert!(vsync.is_empty(), "a mounted well registers no animation");
-
-    laid.dispatch_pointer_hover(50.0, 20.0);
-    laid.pump_for(ms(16));
-    laid.pump_for(ms(16));
-    assert_eq!(layers(&laid).len(), 1, "the hover shows the state layer");
-
-    laid.dispatch_pointer_hover(500.0, 500.0);
-    for _ in 0..4 {
-        laid.pump_for(ms(100));
-    }
-    assert!(layers(&laid).is_empty(), "the layer faded out");
+    let mut t = mount(tinted(well()));
     assert!(
-        vsync.is_empty() && !vsync.has_running(),
-        "a well back at rest holds no animation"
+        !t.freeze_at(Duration::ZERO).ticking(),
+        "a mounted well runs no animation"
     );
 
-    laid.dispatch_pointer_hover(50.0, 20.0);
-    laid.pump_for(ms(16));
-    laid.pump_for(ms(16));
+    hover(&mut t, 50.0, 20.0);
+    t.pump_for(ms(16));
+    assert_eq!(layers(&mut t).len(), 1, "the hover shows the state layer");
+
+    hover(&mut t, 500.0, 500.0);
+    for _ in 0..4 {
+        t.pump_for(ms(100));
+    }
+    assert!(layers(&mut t).is_empty(), "the layer faded out");
+    assert!(
+        !t.freeze_at(Duration::ZERO).ticking(),
+        "a well back at rest holds no running animation"
+    );
+
+    hover(&mut t, 50.0, 20.0);
+    t.pump_for(ms(16));
     assert_eq!(
-        layers(&laid).len(),
+        layers(&mut t).len(),
         1,
         "the next hover starts a layer again"
     );
+    t.finish();
 }

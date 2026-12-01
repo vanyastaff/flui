@@ -548,6 +548,10 @@ fn fade_through_fades_the_covered_page() {
 }
 
 /// Each platform default, one row per transition.
+///
+/// Stays on the widget harness: each row reads the alpha the page is
+/// composited at, and the scenario tester's draw list places a command
+/// through the layers above it without their opacity.
 pub fn page_transitions_by_platform_and_variant() {
     common::run_cases(&[
         ("android fade forwards", android_fades_forwards_over_450_ms),
@@ -587,6 +591,10 @@ pub fn page_transitions_by_platform_and_variant() {
 
 /// `show_dialog` under a `MaterialApp` fades in over 150 ms along
 /// `EASE_OUT`: part-way at 75 ms, opaque at 150 ms.
+///
+/// Stays on the widget harness: it reads the alpha the dialog is
+/// composited at, and the scenario tester's draw list places a command
+/// through the layers above it without their opacity.
 pub fn a_material_dialog_fades_in_over_150_ms() {
     let (navigator, mut app, registry) = mount((TargetPlatform::Unknown, ThemeData::light()));
     let _result = show_dialog::<(), _, _>(&navigator.home(), |_ctx| {

@@ -1,63 +1,43 @@
-//! `Dialog`/`AlertDialog` widget-level integration coverage — mounts each
-//! through the full render pipeline (`tests/common/mod.rs`, the same harness
-//! `tests/card.rs`/`tests/material.rs` use).
-
-use crate::common;
+//! `AlertDialog` mounted in a window: its title, content and actions compose, and an action
+//! is hit-testable where it is laid out.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use common::{lay_out, tight};
-use flui_material::{AlertDialog, Theme, ThemeData};
-use flui_sdk::painting::styling::Color;
+use flui_material::{AlertDialog, TextButton, Theme, ThemeData};
 use flui_sdk::view::ViewExt;
-use flui_sdk::widgets::{ColoredBox, GestureDetector, SizedBox, Text};
+use flui_sdk::widgets::Text;
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
-// ============================================================================
-// Dialog — _DialogDefaultsM3
-// ============================================================================
-
-// ============================================================================
-// AlertDialog — title / content / actions composition
-// ============================================================================
-
-/// A tap on an action reaches its own `on_tap` handler — the action row is
-/// hit-testable, not just laid out.
+/// A tap on an action reaches its own handler: the action row is hit-testable, not just laid
+/// out. The action is a labelled `TextButton`, as an application's is, so the tap is aimed at
+/// the action's own node and checked for being hit where it is drawn. (A bare
+/// `GestureDetector` publishes no node of its own: its click and label merge into the
+/// dialog's.)
 pub fn a_tap_on_an_action_fires_its_handler() {
     let taps = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&taps);
 
-    let laid = lay_out(
+    let mut t = Tester::mount_in(
         Theme::new(
             ThemeData::light(),
             AlertDialog::new().title(Text::new("Delete?")).actions(vec![
-                GestureDetector::new()
-                    .on_tap(move |_ctx| {
+                TextButton::new(Text::new("Yes"))
+                    .on_pressed(move |_ctx| {
                         counted.fetch_add(1, Ordering::SeqCst);
                     })
-                    .child(
-                        ColoredBox::new(Color::rgb(200, 10, 10)).child(SizedBox::new(40.0, 40.0)),
-                    )
                     .boxed(),
             ]),
         ),
-        tight(1000.0, 1000.0),
+        TestWindow::new(WindowSpec::new(1000, 1000)),
     );
 
-    let action = laid
-        .try_find_by_render_type("RenderDecoratedBox")
-        .expect("the action's ColoredBox must mount");
-    let origin = laid.absolute_offset(action);
-    let size = laid.size(action);
-    let center_x = origin.dx + size.width / 2.0;
-    let center_y = origin.dy + size.height / 2.0;
-
-    laid.dispatch_pointer_down(center_x, center_y);
-    laid.dispatch_pointer_up(center_x, center_y);
+    t.tap(&find::button("Yes"));
 
     assert_eq!(
         taps.load(Ordering::SeqCst),
         1,
-        "a down+up dispatched at the action's own on-screen position must fire its handler"
+        "a tap at the action's own on-screen position must fire its handler"
     );
+    t.finish();
 }
