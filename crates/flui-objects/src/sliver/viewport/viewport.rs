@@ -527,9 +527,7 @@ impl<O: ViewportOffset + 'static> RenderViewport<O> {
             layout.sliver_obstruction_extents.clear();
             layout.has_visual_overflow = false;
             let _ = layout_offset.apply_content_dimensions(0.0, 0.0);
-            let laid_out = layout_offset.pixels();
             self.core.offset.accept_layout(layout_offset)?;
-            self.core.record_laid_out_scroll_offset(laid_out);
             return Ok(size);
         }
 
@@ -607,15 +605,11 @@ impl<O: ViewportOffset + 'static> RenderViewport<O> {
             );
         }
 
-        // The slivers stand where the last attempt put them, also when a degraded pass
-        // publishes nothing and the offset keeps its published value.
-        let laid_out = layout_offset.pixels();
         if !degraded {
             self.core.offset.accept_layout(layout_offset)?;
         }
         let cache_extent = self.core.calculated_cache_extent(main_axis_extent);
         self.core.commit_positions(ctx, size, cache_extent);
-        self.core.record_laid_out_scroll_offset(laid_out);
         Ok(size)
     }
 }
@@ -645,10 +639,6 @@ impl<O: ViewportOffset + 'static> Inspect for RenderViewport<O> {
 impl<O: ViewportOffset + 'static> RenderBox for RenderViewport<O> {
     type Arity = Variable;
     type ParentData = BoxParentData;
-
-    fn inspect_layout(&self, out: &mut Fields<'_>) {
-        self.core.inspect_layout(out);
-    }
 
     // The viewport subscribes to its `ViewportOffset` in `attach` and tears
     // the subscription down in `detach`; `ViewportCore::attach` says what

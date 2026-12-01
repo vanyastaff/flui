@@ -335,10 +335,6 @@ pub(super) struct ViewportCore<O, L> {
     /// descendant stand-in can move, so unlike the scroll dimensions they are
     /// written on every pass rather than only on an accepted one.
     committed_clips: CommittedClipGeometry,
-    /// The scroll offset the last pass laid the slivers out at, which a layout writes only
-    /// when it finishes: the offset itself moves between layouts (a gesture, a swapped
-    /// offset, a pass over a degraded child that restores the published one).
-    laid_out_scroll_offset: f64,
 }
 
 impl<O: ViewportOffset + 'static, L: PassRecord> ViewportCore<O, L> {
@@ -362,7 +358,6 @@ impl<O: ViewportOffset + 'static, L: PassRecord> ViewportCore<O, L> {
             offset_listener: None,
             clip_behavior: Clip::HardEdge,
             committed_clips: CommittedClipGeometry::default(),
-            laid_out_scroll_offset: 0.0,
         }
     }
 
@@ -700,7 +695,9 @@ impl<O: ViewportOffset + 'static, L: PassRecord> ViewportCore<O, L> {
         }
     }
 
-    /// Reports the settings every viewport has, in the order both report them.
+    /// Reports the settings every viewport has, in the order both report them. The scroll
+    /// offset is not one: the position owns it and moves it between layouts, and each
+    /// sliver's constraints carry the offset the last layout laid it out at.
     pub(super) fn inspect(&self, out: &mut Fields<'_>) {
         out.field("axis_direction", &self.axis_direction);
         out.field("cross_axis_direction", &self.cross_axis_direction);
@@ -708,19 +705,6 @@ impl<O: ViewportOffset + 'static, L: PassRecord> ViewportCore<O, L> {
             .unit(Unit::LogicalPx);
         out.field("cache_extent_style", &self.cache_extent_style);
         out.field("paint_order", &self.paint_order);
-    }
-
-    /// Records the scroll offset a pass that finished laid the slivers out at.
-    pub(super) fn record_laid_out_scroll_offset(&mut self, pixels: f64) {
-        self.laid_out_scroll_offset = pixels;
-    }
-
-    /// Reports the scroll offset the last layout laid the slivers out at, after it clamped the
-    /// offset into the extents they reported and applied their corrections: a fact of the
-    /// node, not a setting, and not the offset as it stands now, which may have moved since.
-    pub(super) fn inspect_layout(&self, out: &mut Fields<'_>) {
-        out.field("scroll_offset", &self.laid_out_scroll_offset)
-            .unit(Unit::LogicalPx);
     }
 
     /// Paints the children in paint order, clipped to the viewport's bounds

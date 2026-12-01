@@ -662,8 +662,6 @@ const LAYOUT_FACTS: &[(&str, &str, &str)] = &[
     ("RenderSliverList", "attached_child_count", "12"),
     ("RenderSliverList", "pending_correction", "0"),
     ("RenderSliverMainAxisGroup", "laid_out_children", "2"),
-    ("RenderViewport", "scroll_offset", "500"),
-    ("RenderShrinkWrappingViewport", "scroll_offset", "500"),
     ("RenderShrinkWrappingViewport", "shrink_wrap_extent", "40"),
     ("RenderWrap", "has_visual_overflow", "false"),
     ("RenderAnimatedSize", "state", "Stable"),
@@ -797,14 +795,15 @@ fn a_selection_handle_names_its_link_by_where_it_was_met() {
     );
 }
 
-/// A viewport reports the scroll offset its last layout laid the slivers out at, and nothing
-/// before its first layout: an offset
-/// written since, which the next layout will use, is not yet what the layout computed.
+/// A viewport describes no scroll offset: the position owns it and moves it between layouts,
+/// and a sliver's constraints in the `Layout` record carry the offset the last layout laid it
+/// out at, so an offset written since reads as nothing until the next layout uses it. A node no
+/// layout reached reports no layout result.
 ///
-/// Fails if the viewport reports the offset as it stands instead of as it was laid out, or if
-/// a node no layout reached reports a layout result.
+/// Fails if a viewport describes the offset as it stands, or if a node reports what its layout
+/// computed before a layout ran.
 #[test]
-fn a_viewport_reports_the_offset_its_last_layout_used() {
+fn a_scroll_offset_is_read_from_what_the_layout_laid_out() {
     let [first, _] = constraints();
     let (position, writer) = ScrollPosition::with_writer(0.0);
     let mut list = sliver_node(RenderSliverFixedExtentList::new(50.0, 12));
@@ -824,31 +823,47 @@ fn a_viewport_reports_the_offset_its_last_layout_used() {
     let mut run = RenderTester::mount(viewport)
         .with_constraints(first)
         .run_mount();
-    let offset = |run: &flui_rendering::testing::LayoutRun| {
+    // What the list's line says: the offset its constraints carry, and its children laid out.
+    let list = |run: &flui_rendering::testing::LayoutRun| {
         let layout = seam::layout(run.owner());
-        line_of(&layout, "RenderViewport").and_then(|line| {
-            line.split("  ")
-                .find_map(|field| field.strip_prefix("scroll_offset="))
-                .map(str::to_owned)
-        })
+        let line = line_of(&layout, "RenderSliverFixedExtentList")
+            .expect("the list has a line")
+            .to_owned();
+        let offset = line
+            .split("scroll_offset: ")
+            .nth(1)
+            .and_then(|rest| rest.split(',').next())
+            .map(str::to_owned);
+        let attached = line
+            .split("  ")
+            .find_map(|field| field.strip_prefix("attached_child_count="))
+            .map(str::to_owned);
+        (offset, attached, layout)
     };
+    let (offset, attached, _) = list(&run);
     assert_eq!(
-        offset(&run),
-        None,
-        "no layout has run, so it computed nothing"
+        (offset, attached),
+        (None, None),
+        "no layout has run, so nothing was computed"
     );
     run.relayout();
-    assert_eq!(offset(&run).as_deref(), Some("0"));
+    let (offset, _, layout) = list(&run);
+    assert_eq!(offset.as_deref(), Some("0.0"), "{layout}");
 
     writer.set_pixels(30.0, OffsetWriteCause::Programmatic);
+    let (offset, _, layout) = list(&run);
     assert_eq!(
-        offset(&run).as_deref(),
-        Some("0"),
+        offset.as_deref(),
+        Some("0.0"),
         "an offset written since the layout is not its result"
+    );
+    assert!(
+        line_of(&layout, "RenderViewport").is_some_and(|line| !line.contains("scroll_offset")),
+        "{layout}"
     );
     // The write queues the viewport's layout for the next frame; the harness marks it here.
     let root = run.root();
     run.owner_mut().mark_needs_layout(root);
     run.relayout();
-    assert_eq!(offset(&run).as_deref(), Some("30"));
+    assert_eq!(list(&run).0.as_deref(), Some("30.0"));
 }

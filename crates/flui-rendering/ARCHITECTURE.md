@@ -1277,11 +1277,12 @@ Isolation is deliberately strict: a panic in `paint_effects` (`PoisonPhase::Pain
 
 **Rule:** what a render object writes in `Inspect::inspect` is its configuration: what the
 view that built it set, which no layout changes. What its layout computes and keeps beyond
-its geometry (a count of children laid out, a pending scroll correction, an overflow, where a
-viewport's offset was clamped to) it writes in `RenderBox::inspect_layout` or
-`RenderSliver::inspect_layout`, and `RenderInspect::facts` reports it as a fact of the node,
+its geometry (a count of children laid out, a pending scroll correction, an overflow) it
+writes in `RenderBox::inspect_layout` or `RenderSliver::inspect_layout`, and
+`RenderInspect::facts` reports it as a fact of the node, once a layout committed a geometry,
 after the facts the tree writes itself (protocol, constraints, size or geometry, offset, dirty
-flags).
+flags). A viewport's scroll offset is neither: the position owns it and moves it between
+layouts, and each sliver's constraints carry the offset its last layout used.
 
 **Choice:** a provided method on each protocol trait, which the blanket `RenderObject` impls
 forward, so a type that computes nothing beyond its geometry writes nothing. A frame record of
