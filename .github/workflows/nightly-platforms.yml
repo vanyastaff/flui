@@ -386,10 +386,16 @@ jobs:
       - name: cargo fetch
         run: cargo fetch --locked
 
+      - name: Build the image build probe
+        shell: bash
+        run: rustc --edition 2024 -O .github/tools/image_build_probe.rs -o "$RUNNER_TEMP/image_build_probe.exe"
+
       - name: Time the static build and an image reload
         env:
           FLUI_CLI_LIVE_DEVICE: desktop
           FLUI_TIME_RELOADS: "1"
+          RUSTC_WRAPPER: ${{ runner.temp }}\image_build_probe.exe
+          CARGO_LOG: cargo::core::compiler::job_queue=debug
         run: >-
           cargo nextest run -p flui-cli --locked --no-capture --test cli_it
           -E 'test(=cli_live_agent::an_image_reload_is_timed_against_the_static_build)'
