@@ -114,10 +114,10 @@ fn image_widget_sync_provider_swap_replaces_the_displayed_image_not_the_stale_on
     );
 }
 
-/// The colour, blend mode and opacity builders reach the drawn image, and a
-/// rebuild that changes only one of them repaints it: the image's pixels stay
-/// the same handle across rebuilds, so nothing else marks the image dirty and
-/// a missed repaint would leave the previous frame's draw in the scene.
+/// The colour, blend mode and opacity builders reach the drawn image on mount,
+/// and a rebuild that changes only one of them repaints it: the image's pixels
+/// stay the same handle across rebuilds, so nothing else marks the image dirty
+/// and a missed repaint would leave the previous frame's draw in the scene.
 #[test]
 fn changing_an_images_colour_blend_mode_or_opacity_repaints_it() {
     use flui_painting::DrawOp;
@@ -148,35 +148,39 @@ fn changing_an_images_colour_blend_mode_or_opacity_repaints_it() {
     };
     let half = Some(Color::WHITE.with_opacity(0.5));
 
-    let mut t = Tester::mount(image());
-    assert_eq!(drawn(&mut t), [(None, None)], "no colour, opaque");
+    let all = || {
+        image()
+            .color(Color::GREEN)
+            .color_blend_mode(BlendMode::Modulate)
+            .opacity(0.5)
+    };
+    let mut t = Tester::mount(all());
+    assert_eq!(
+        drawn(&mut t),
+        [(tint(BlendMode::Modulate), half)],
+        "mounted with every property"
+    );
     let rows = [
         (
-            "a colour, in the default mode",
-            image().color(Color::GREEN),
-            (tint(BlendMode::SrcIn), None),
-        ),
-        (
-            "the blend mode changed",
+            "the opacity unset",
             image()
                 .color(Color::GREEN)
                 .color_blend_mode(BlendMode::Modulate),
             (tint(BlendMode::Modulate), None),
         ),
         (
-            "the opacity changed",
-            image()
-                .color(Color::GREEN)
-                .color_blend_mode(BlendMode::Modulate)
-                .opacity(0.5),
-            (tint(BlendMode::Modulate), half),
+            "the blend mode unset",
+            image().color(Color::GREEN),
+            (tint(BlendMode::SrcIn), None),
         ),
+        ("the colour unset", image(), (None, None)),
+        ("an opacity", image().opacity(0.5), (None, half)),
         (
-            "the colour removed",
-            image().color_blend_mode(BlendMode::Modulate).opacity(0.5),
-            (None, half),
+            "a colour",
+            image().color(Color::GREEN).opacity(0.5),
+            (tint(BlendMode::SrcIn), half),
         ),
-        ("everything unset", image(), (None, None)),
+        ("a blend mode", all(), (tint(BlendMode::Modulate), half)),
     ];
     for (case, view, expected) in rows {
         t.replace_root(view);
