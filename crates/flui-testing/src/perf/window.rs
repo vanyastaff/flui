@@ -90,10 +90,10 @@ fn flui_perf_collected_window<R>(steps: impl FnOnce() -> R) -> R {
 
 /// The name of the frame every [`measure`] window's steps run in, for
 /// `SiteProfiler::finish` (`flui_testing::heap::sites`) to keep only the
-/// allocations inside a window. A dev build's line tables name an inlined
-/// generic by its last segment alone, so a path such as
-/// `perf::window::measure` is found in no stack; this frame stays out of
-/// line, and its name is in the symbol table whatever the debug info.
+/// allocations inside a window. In the workspace's dev build (opt-level 1,
+/// line tables only) `measure` is inlined and no frame of a profile's stack
+/// contains the path `perf::window::measure`; this frame stays out of line
+/// and keeps its own name.
 pub const MEASURED_STEPS: &str = "flui_perf_measured_steps";
 
 /// The frame [`MEASURED_STEPS`] names: out of line so that it is a frame of

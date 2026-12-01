@@ -6,5 +6,5 @@
 ### Fixed
 
 - The facade `perf` target's DHAT sites listed nothing: it summed within
-  `perf::window::measure`, a name the workspace's line-tables-only dev build never writes for
-  that inlined frame.
+  `perf::window::measure`, which no frame of a profile's stack contained in the workspace's
+  line-tables-only dev build, where `measure` is inlined.
