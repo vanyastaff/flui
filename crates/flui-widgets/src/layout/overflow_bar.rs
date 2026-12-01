@@ -16,8 +16,9 @@ use crate::support::generic_render_view_element;
 /// with [`overflow_spacing`](Self::overflow_spacing) between each two.
 ///
 /// The row is as wide as its children unless an [`alignment`](Self::alignment) is set, which
-/// makes it as wide as it may be; each child is centred on the tallest. The column is as wide
-/// as the bar may be and places each child across it by
+/// makes it as wide as it may be, except under an unbounded width, where it keeps its own; each
+/// child is centred on the tallest. The column is as wide as the bar may be and places each
+/// child across it by
 /// [`overflow_alignment`](Self::overflow_alignment), its first child at the top or, with
 /// [`overflow_direction`](Self::overflow_direction) `Up`, at the bottom. The ambient
 /// [`Directionality`] mirrors both: a right-to-left row starts at the right, and `Start` and
@@ -72,8 +73,9 @@ impl<C> OverflowBar<C> {
         self
     }
 
-    /// How the row places its children. Setting one makes the row as wide as the bar may be;
-    /// without one the row is as wide as its children and starts at the reading edge.
+    /// How the row places its children. Setting one makes the row as wide as the bar may be,
+    /// except under an unbounded width, where it stays as wide as its children; without one
+    /// the row is as wide as its children and starts at the reading edge.
     #[must_use]
     pub fn alignment(mut self, alignment: MainAxisAlignment) -> Self {
         self.alignment = Some(alignment);
