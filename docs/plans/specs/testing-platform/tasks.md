@@ -1,6 +1,6 @@
 # testing-platform: задачи
 
-- **Статус:** утверждено владельцем 2026-11-24. Сделано: ADR-0400, эта спека, TP1, TP2, TP5; TP3 — ядро (на `main`, #3189), шаблоны `flui-cli` и часть перехода (`facade_smoke`, `dialogs`, `self_rescheduling_local_post_frame`, книга, `agent_workflow` без чтений дерева рендера, раунды плато `perf.rs` у `flui-widgets` и `flui-material`); TP4 — первый срез (`Frame` и типизированные чтения, `Gesture` и `perform`, `Headless<Unobserved>` и `measure`, понижение плана в строки `HostInput` и `perform` у `Unobserved`, `WindowSpec` и `fixture::Constrain`, `scenarios!` с `each`, `Tester::replace_root`, `Tester::platform`, уровень заголовка, `selected` у узла любой роли и действие `show_context_menu` у `Node` (протокол 0.37), пометка устаревшими четырёх методов `LaidOut`, у которых замена построена; на них перешли модуль `render_tree` в `agent_workflow` и фикстура `facade_extensions`, кроме одного теста, число элементов и объектов рендера окна у `Frame`, на котором `control_cost` считает их вместо `lay_out`) и пилот на `flui-cupertino` (60 из 60 тестов и цель `perf`; E1 — 1,02×; E2, E3 и E7 сняты); TP6 — кнопки и элементы выбора `flui-material`; TP7 — поверхности и чернила, списки, поля ввода, тема, прогресс и значки `flui-material` (кроме тестов, названных в его состоянии); TP8 — навигация, диалоги, приложение и каркас `flui-material` (кроме тестов, названных в его состоянии). Следующая: остаток TP4 (пометка остальных старых форм по мере постройки их замены; кучу `control_cost` мерит на голом `HeadlessHost`, а перенос на тестер поднимает `text_bytes` у `raw_button_over_text` и ждёт решения владельца), затем остаток перехода TP3 (`acceptance_app/testing.rs`, `tests/tester.rs`).
+- **Статус:** утверждено владельцем 2026-11-24. Сделано: ADR-0400, эта спека, TP1, TP2, TP5; TP3 — ядро (на `main`, #3189), шаблоны `flui-cli` и часть перехода (`facade_smoke`, `dialogs`, `self_rescheduling_local_post_frame`, книга, `agent_workflow` без чтений дерева рендера, раунды плато `perf.rs` у `flui-widgets` и `flui-material`); TP4 — первый срез (`Frame` и типизированные чтения, `Gesture` и `perform`, `Headless<Unobserved>` и `measure`, понижение плана в строки `HostInput` и `perform` у `Unobserved`, `WindowSpec` и `fixture::Constrain`, `scenarios!` с `each`, `Tester::replace_root`, `Tester::platform`, уровень заголовка, `selected` у узла любой роли и действие `show_context_menu` у `Node` (протокол 0.37), пометка устаревшими четырёх методов `LaidOut`, у которых замена построена; на них перешли модуль `render_tree` в `agent_workflow` и фикстура `facade_extensions`, кроме одного теста, число элементов и объектов рендера окна у `Frame`, на котором `control_cost` считает их вместо `lay_out`) и пилот на `flui-cupertino` (60 из 60 тестов и цель `perf`; E1 — 1,02×; E2, E3 и E7 сняты); TP6 — кнопки и элементы выбора `flui-material`; TP7 — поверхности и чернила, списки, поля ввода, тема, прогресс и значки `flui-material` (кроме тестов, названных в его состоянии); TP8 — навигация, диалоги, приложение и каркас `flui-material` (кроме тестов, названных в его состоянии); TP9 — раскладка `flui-widgets` (кроме тестов, названных в его состоянии). Следующая: TP10 (текст и редактирование `flui-widgets`), затем остаток TP4 (пометка остальных старых форм по мере постройки их замены; кучу `control_cost` мерит на голом `HeadlessHost`, а перенос на тестер поднимает `text_bytes` у `raw_button_over_text` и ждёт решения владельца), затем остаток перехода TP3 (`acceptance_app/testing.rs`, `tests/tester.rs`).
 - **Дизайн:** [design.md](design.md); требования: [requirements.md](requirements.md); решение:
   [ADR-0400](../../../adr/ADR-0400-a-test-is-one-tester-over-a-connection-and-every-claim-has-one-instrument.md)
 - **База:** `main` @ `aa45aa8`. Числа сняты поиском по именам; перед правкой сверить.
@@ -976,6 +976,18 @@
   семантика и изображения. Рукописные `pump` и `const FRAME` удаляются вместе с файлом.
 - **Проверка в каждом:** nextest `-p flui-widgets`; счётчик использований падает на число
   области.
+- **Состояние TP9:** сделано. На `flui_testing::scenario::Tester` перешли `wrap.rs`,
+  `table.rs`, `composition.rs`, `flex_parent_data.rs`, `custom_multi_child_layout.rs`,
+  `parent_data_ancestry.rs`, `layout_builder.rs`, `child_form.rs`, `child_type_swap.rs`,
+  `visibility.rs`, `unchanged_child.rs`, `component_child_ordering.rs`, `media_query_fields.rs`
+  и часть `stack_positioned.rs` и `directionality_dependency.rs`. Вид монтируется под
+  `fixture::Constrain`, дети различаются порядком дерева `Frame::render_all` (общая
+  `boxes_under_fixture` снимает коробку фикстуры), тождество объекта рендера — по
+  `RenderGeometry::render` через `replace_root`. На `lay_out` остаются тесты, которым тестер не
+  даёт чтения: обрезка `Stack` (в контуре слоёв нет прямоугольника обрезки),
+  `overflow_probe.rs` (`has_visual_overflow`) и четыре теста `directionality_dependency.rs`,
+  которые считают зависимых `Directionality` (`inherited_dependent_count`). Счётчик по
+  `crates/flui-widgets`: 2167 в 116 файлах → 2114 в 105; `widgets_it` — 206 из 206.
 
 ### TP15. Цель `perf` в `flui-widgets`
 
