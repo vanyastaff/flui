@@ -1,5 +1,10 @@
 //! Static and weakly attached tap dispatch, with a fresh contact per iteration.
 //!
+//! The question: how long a tap recognizer takes to handle a complete down, move and up sequence
+//! (with no callbacks, with primary callbacks and with secondary callbacks, statically dispatched
+//! and attached through a weak handle) and to admit a pointer, to compare a change to the tap
+//! recognizer before and after it.
+//!
 //! Fixture creation and cancellation are outside Criterion's measured interval.
 //! Each sequence is also run once before measurement to check arena settlement
 //! and callback delivery. Each measured sequence uses a fresh recognizer.

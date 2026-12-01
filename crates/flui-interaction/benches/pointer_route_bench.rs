@@ -1,5 +1,9 @@
 //! Owner-routed pointer delivery benchmarks.
 //!
+//! The question: how long it takes to resolve a pointer route on Down, to invoke the cached route
+//! for a Move, and to dispatch a hit-test result directly, each over 1, 4 and 16 targets, to
+//! compare a change to pointer routing before and after it.
+//!
 //! Hot paths:
 //! - route resolution on Down captures the live owner-local cells and local
 //!   transforms once for a pointer sequence;

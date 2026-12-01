@@ -1,10 +1,11 @@
 //! Criterion benchmarks for flui-animation hot paths.
 //!
-//! These measure the paths that run every frame: tween interpolation, curve
-//! evaluation, spring stepping, the controller tick and its listener fan-out,
-//! and the cost of starting a run. Run with `cargo bench -p flui-animation`;
-//! the numbers in `docs/PERFORMANCE.md` should be sourced from here, not
-//! estimated.
+//! The question: how long the paths that run every frame take (a tween's
+//! transform, a curve's evaluation, a spring simulation, a controller tick
+//! with its value and status listener fan-out, a curved read, and starting a
+//! run), to compare a change to flui-animation before and after it. Run with
+//! `cargo bench -p flui-animation`; the numbers in `docs/PERFORMANCE.md` should
+//! be sourced from here, not estimated.
 //!
 //! Every controller benchmark measures a controller that is genuinely mid-run:
 //! a time-based run whose duration is far longer than any benchmark can

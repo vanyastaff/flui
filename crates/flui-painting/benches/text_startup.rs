@@ -1,6 +1,11 @@
 //! What text costs before the first frame and while it is held
 //! (ADR-0092 gate 6).
 //!
+//! The question: how long it takes to build the font collection (bundled fonts only, from a host
+//! scan, and from a host feed), to scan the host's fonts and to run the feed, and how much heap a
+//! host-fed collection and a laid-out `TextPainter` keep, to compare a change to text start-up
+//! before and after it.
+//!
 //! Three timings, then two heap figures:
 //!
 //! - building the bundled-only collection, scanning the host's fonts, and

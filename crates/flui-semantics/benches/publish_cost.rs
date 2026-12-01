@@ -1,5 +1,9 @@
 //! What a semantics-enabled frame costs, as a function of tree size.
 //!
+//! The question: how long the semantics owner takes to flush an idle tree, a tree with one changed
+//! node and a tree with every node changed (and the same three for a selection area's text runs),
+//! over 16, 64, 256 and 1,024 nodes, to compare a change to the flush before and after it.
+//!
 //! Filed as the prerequisite for the pipeline's scalability work: three costs
 //! are documented as "correct but O(tree)" — full assembly per pass, a
 //! whole-tree `TreeUpdate` per change, and an idle dirty check that scans. Any
