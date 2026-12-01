@@ -1584,8 +1584,9 @@ pub(crate) fn links_keep_their_focus_when_links_before_them_change() {
 /// A press on a link that spans a rebuild adding a link before it opens the
 /// link it began on.
 ///
-/// Red-check: match links to their recognizers by their place in the text
-/// (the press opens the link that took the pressed one's place).
+/// Red-check: in `LinkRouting::sync`, take each link's route from the
+/// paragraph's existing routes by its place in the text instead of the one
+/// the link holds (the frame fails before the release reaches a link).
 pub(crate) fn a_press_spanning_a_rebuild_opens_the_link_it_began_on() {
     let opened = Rc::new(RefCell::new(Vec::new()));
     let mut t = Tester::mount(loose_space(
