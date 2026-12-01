@@ -13,10 +13,12 @@
 //! - **point update** ([`ExtentTree::set`]): descend to the leaf, split or merge
 //!   the run it lands in, repair summaries on the way back up, and split or
 //!   rebalance the leaf if that changed its entry count. `O(log n)`.
-//! - **splice** ([`ExtentTree::splice`]): cut the tree at both ends of the
-//!   removed range, drop the middle, and join the two outer parts around one
-//!   run of inserted items. `O(log n)` plus the runs removed: the cuts follow
-//!   two root-to-leaf paths, and the subtrees beside them move whole.
+//! - **splice** ([`ExtentTree::splice`]): cut the tree at the edit and at the
+//!   end of the run after it, drop the removed runs, and join the head, one
+//!   leaf of the inserted run with what that run keeps, and the tail; a third
+//!   cut drops what an insert pushes past `usize::MAX`. `O(log n)` plus the
+//!   runs removed: the cuts follow root-to-leaf paths, and the subtrees beside
+//!   them move whole.
 //! - **bulk reshape** ([`ExtentTree::resize`], [`ExtentTree::invalidate_from`],
 //!   [`ExtentTree::rehint_unmeasured`]): walk the runs, transform, rebuild.
 //!   `O(runs)` — which is `O(measured)`, because unmeasured items collapse.
@@ -24,8 +26,13 @@
 //!   what makes an unbounded list expressible: growing to, or clamping back
 //!   from, `usize::MAX` touches one run rather than `usize::MAX` items.
 //!
-//! The split, merge and borrow machinery is driven by the point update and the
-//! splice, and the property tests run both against an item-wise `Vec` model.
+//! The point update splits a node that overflows and, when a write coalesces
+//! two runs of a leaf at `MIN`, repairs it by borrowing from a sibling or
+//! merging with one; the splice splits and merges through its joins. The
+//! property tests run both against an item-wise `Vec` model. Their random
+//! extents almost never coalesce, so the borrow and merge repairs are pinned
+//! by `a_coalescing_write_borrows_or_merges_its_leaf`, and a join that grows
+//! the root by `a_join_that_overflows_the_root_grows_the_tree`.
 //!
 //! # Why a mutable B-tree (not a generic `SumTree<T, Summary>`)
 //!
@@ -328,7 +335,7 @@ impl Node {
                     base += run.count;
                 }
                 // `offset` is at or past the end: clamp to the last item.
-                let last_run = runs.last().expect("leaf reached by seek is non-empty");
+                let last_run = runs.last().expect("BUG: leaf reached by seek is non-empty");
                 let last = base - 1;
                 (last, offset - (acc - last_run.extent.extent()))
             }
@@ -355,7 +362,7 @@ impl Node {
                     acc = finite_or_max(acc + summ.total_extent);
                     index_base += summ.count;
                 }
-                let last = children.last().expect("internal node has >= 1 child");
+                let last = children.last().expect("BUG: internal node has >= 1 child");
                 let (local, into) = last.seek_offset(offset - acc);
                 (index_base + local, into)
             }
@@ -450,7 +457,7 @@ impl Node {
                     idx += summ.count;
                 }
                 if start < offsets.len() {
-                    let last = children.last().expect("internal node has >= 1 child");
+                    let last = children.last().expect("BUG: internal node has >= 1 child");
                     last.seek_sorted(&offsets[start..], idx, acc, &mut out[start..]);
                 }
             }
@@ -536,7 +543,7 @@ impl Node {
                 let (child_index, local) = self.locate_child(index);
                 let (old, child_mutation) = {
                     let Node::Internal { children, .. } = self else {
-                        unreachable!()
+                        unreachable!("BUG: this arm matched an internal node")
                     };
                     children[child_index].set(local, item)
                 };
@@ -567,7 +574,7 @@ impl Node {
                     }
                     remaining -= run.count;
                 }
-                unreachable!("index out of range in Node::get")
+                unreachable!("BUG: Node::get's index is below the subtree's count")
             }
             Node::Internal {
                 children,
@@ -580,7 +587,7 @@ impl Node {
                     }
                     remaining -= summ.count;
                 }
-                unreachable!("index out of range in Node::get")
+                unreachable!("BUG: Node::get's index is below the subtree's count")
             }
         }
     }
@@ -596,7 +603,7 @@ impl Node {
             summaries,
         } = self
         else {
-            unreachable!()
+            unreachable!("BUG: adopt_child_split is called on an internal node")
         };
         match mutation {
             Mutation::Done => {
@@ -624,7 +631,7 @@ impl Node {
     /// returning the right half as a new sibling.
     fn split_leaf(&mut self) -> Mutation {
         let Node::Leaf { runs } = self else {
-            unreachable!("split_leaf on an internal node")
+            unreachable!("BUG: split_leaf is called on a leaf")
         };
         let mid = runs.len() / 2;
         let right_runs = runs.split_off(mid);
@@ -643,7 +650,7 @@ impl Node {
             summaries,
         } = self
         else {
-            unreachable!("split_internal on a leaf")
+            unreachable!("BUG: split_internal is called on an internal node")
         };
         let mid = children.len() / 2;
         let right_children = children.split_off(mid);
@@ -665,7 +672,7 @@ impl Node {
     /// returning `(child_index, index_within_child)`.
     fn locate_child(&self, index: usize) -> (usize, usize) {
         let Node::Internal { summaries, .. } = self else {
-            unreachable!("locate_child on a leaf")
+            unreachable!("BUG: locate_child is called on an internal node")
         };
         let mut remaining = index;
         for (i, summ) in summaries.iter().enumerate() {
@@ -674,7 +681,7 @@ impl Node {
             }
             remaining -= summ.count;
         }
-        unreachable!("index out of range in locate_child")
+        unreachable!("BUG: locate_child's index is below the subtree's count")
     }
 
     /// After recursing a point update into `children[child_index]`, refresh
@@ -688,7 +695,7 @@ impl Node {
                     summaries,
                 } = self
                 else {
-                    unreachable!()
+                    unreachable!("BUG: repair_child_underflow is called on an internal node")
                 };
                 summaries[child_index] = children[child_index].summary();
                 Mutation::Done
@@ -709,7 +716,7 @@ impl Node {
             summaries,
         } = self
         else {
-            unreachable!("rebalance_child on a leaf")
+            unreachable!("BUG: rebalance_child is called on an internal node")
         };
 
         // Prefer borrowing from the left sibling, then the right; fall back to a
@@ -778,9 +785,11 @@ impl Node {
         // Pop the donated entry out of the left sibling first.
         match &mut children[left_index] {
             Node::Leaf { runs } => {
-                let donated = runs.pop().expect("left sibling above MIN is non-empty");
+                let donated = runs
+                    .pop()
+                    .expect("BUG: left sibling above MIN is non-empty");
                 let Node::Leaf { runs: dst } = &mut children[child_index] else {
-                    unreachable!("sibling node kinds must match")
+                    unreachable!("BUG: siblings are of one height, so of one kind")
                 };
                 // A donated run may match the head it lands beside; merging
                 // keeps the no-adjacent-equal-runs invariant across the move.
@@ -795,14 +804,14 @@ impl Node {
                 children: lc,
                 summaries: ls,
             } => {
-                let donated_child = lc.pop().expect("left sibling above MIN is non-empty");
-                let donated_summary = ls.pop().expect("parallel arrays stay in lockstep");
+                let donated_child = lc.pop().expect("BUG: left sibling above MIN is non-empty");
+                let donated_summary = ls.pop().expect("BUG: parallel arrays stay in lockstep");
                 let Node::Internal {
                     children: dc,
                     summaries: ds,
                 } = &mut children[child_index]
                 else {
-                    unreachable!("sibling node kinds must match")
+                    unreachable!("BUG: siblings are of one height, so of one kind")
                 };
                 dc.insert(0, donated_child);
                 ds.insert(0, donated_summary);
@@ -827,7 +836,7 @@ impl Node {
             Node::Leaf { runs } => {
                 let donated = runs.remove(0);
                 let Node::Leaf { runs: dst } = &mut children[child_index] else {
-                    unreachable!("sibling node kinds must match")
+                    unreachable!("BUG: siblings are of one height, so of one kind")
                 };
                 push_coalesced(dst, donated);
             }
@@ -842,7 +851,7 @@ impl Node {
                     summaries: ds,
                 } = &mut children[child_index]
                 else {
-                    unreachable!("sibling node kinds must match")
+                    unreachable!("BUG: siblings are of one height, so of one kind")
                 };
                 dc.push(donated_child);
                 ds.push(donated_summary);
@@ -874,7 +883,7 @@ impl Node {
                 lc.append(&mut rc);
                 ls.append(&mut rs);
             }
-            _ => unreachable!("merged node kinds must match"),
+            _ => unreachable!("BUG: merged siblings are of one height, so of one kind"),
         }
         summaries[left_index] = children[left_index].summary();
     }
@@ -1522,7 +1531,7 @@ impl ExtentTree {
         Self {
             root: level
                 .pop()
-                .expect("a non-empty run list always yields at least one node"),
+                .expect("BUG: a non-empty run list always yields at least one node"),
         }
     }
 
@@ -1943,7 +1952,7 @@ impl ExtentTree {
     fn shrink_root_if_needed(&mut self) {
         while let Node::Internal { children, .. } = &mut self.root {
             if children.len() == 1 {
-                let only = children.pop().expect("len()==1 has exactly one child");
+                let only = children.pop().expect("BUG: len()==1 has exactly one child");
                 self.root = only;
             } else {
                 break;
@@ -1963,6 +1972,24 @@ impl ExtentTree {
         let mut count = 0;
         self.root.for_each_run(&mut |_| count += 1);
         count
+    }
+
+    /// How many runs each leaf holds, leaves in index order.
+    #[cfg(test)]
+    pub(super) fn leaf_run_counts(&self) -> Vec<usize> {
+        fn walk(node: &Node, out: &mut Vec<usize>) {
+            match node {
+                Node::Leaf { runs } => out.push(runs.len()),
+                Node::Internal { children, .. } => {
+                    for child in children {
+                        walk(child, out);
+                    }
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.root, &mut out);
+        out
     }
 
     /// How many pairs of neighbouring runs carry one extent. Within a leaf

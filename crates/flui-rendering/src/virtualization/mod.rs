@@ -13,8 +13,9 @@
 //!
 //! Nothing in this module's public surface names a render, sliver, or protocol
 //! type. The only types crossing the boundary are [`ScrollWindow`],
-//! [`VisibleRange`], [`AnchorCorrection`], [`Extent`], [`ItemExtent`], the
-//! [`Virtualizer`] itself, and primitives (`usize`, `f64`). This is deliberate:
+//! [`VisibleRange`], [`AnchorCorrection`], [`SplicedAnchor`],
+//! [`SpliceOutOfRange`], [`Extent`], [`ItemExtent`], the [`Virtualizer`]
+//! itself, and primitives (`usize`, `f64`). This is deliberate:
 //! it keeps the core a general-purpose abstraction (equally the math behind a
 //! virtualized list, grid, data table, timeline, or text view) and keeps it
 //! cheaply extractable into a standalone crate later, without coupling it to the
@@ -37,10 +38,13 @@
 //! when an item *above* the viewport is re-measured (the canonical "items jump"
 //! bug). [`Virtualizer::set_measured`] therefore returns a **signed**
 //! [`AnchorCorrection`] iff a re-measure shifts content above the anchor item,
-//! and [`Virtualizer::splice`] returns one iff an edit moves the anchor item;
-//! the caller accumulates and applies it (sync or deferred) at its discretion.
-//! The *policy* of when to apply, defer, or suppress a correction is a consumer
-//! concern and lives with the consumer, not here.
+//! and [`Virtualizer::splice`] returns one iff an edit moves the anchored
+//! position. A re-measure's correction is relative to the scroll offset of the
+//! pass that measured it; a splice's is relative to the offset the anchor was
+//! observed at, so it is applied before the next pass queries (see
+//! [`Virtualizer::splice`]). Beyond that order, the *policy* of when to apply,
+//! defer, or suppress a correction is a consumer concern and lives with the
+//! consumer, not here.
 //!
 //! # Example
 //!
@@ -167,7 +171,10 @@ impl VisibleRange {
 /// scroll offset by `delta` to keep the anchored content visually stationary.
 /// The sign is meaningful (a larger-than-estimated item yields a positive delta;
 /// smaller yields negative). The caller *accumulates* corrections and decides
-/// when to apply them — this type carries no policy.
+/// when to apply them — this type carries no policy — except for their order:
+/// a re-measure's correction is relative to the scroll offset of the pass
+/// that measured it, a splice's to the offset its anchor was observed at, so
+/// the two are never summed into one value (see [`Virtualizer::splice`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[must_use]
 pub struct AnchorCorrection {
@@ -181,14 +188,19 @@ pub struct AnchorCorrection {
 ///
 /// A caller that applies several edits before the next layout passes
 /// `anchor` to the next splice, so each edit moves the anchor the one before
-/// it moved, and adds every `correction` to one accumulator.
+/// it moved, and sums every `correction` into one pending splice correction,
+/// which it applies before the next layout queries (see
+/// [`Virtualizer::splice`]).
+///
+/// When `correction` is `Some`, `offset_of(anchor.0) + anchor.1` is the
+/// anchored position before the splice plus its `delta`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[must_use]
 pub struct SplicedAnchor {
     /// The anchor `(index, sub_offset)` after the edit, which
     /// [`Virtualizer::anchor_item`] now also returns.
     pub anchor: (usize, f64),
-    /// The change of the anchored content's offset, or `None` when it did not
+    /// The change of the anchored position, or `None` when it did not
     /// move.
     pub correction: Option<AnchorCorrection>,
 }
@@ -381,38 +393,56 @@ impl Virtualizer {
     /// keeps still: as for [`set_measured`](Self::set_measured), it becomes
     /// the virtualizer's anchor when it points at a live item, and an
     /// out-of-range one is ignored, the stored anchor kept. The anchor then
-    /// moves with its item. One before `at` stays where it is; one after the
-    /// removed range shifts by `inserted - removed` and keeps its sub-offset;
-    /// one inside the removed range lands on the edit, `(at, 0.0)`, or on the
-    /// last item, `(len() - 1, 0.0)`, when the edit left none at `at`. The
-    /// result carries where it landed, so a caller with several edits passes
-    /// it to the next.
+    /// moves with its item:
     ///
-    /// The correction is the change of the landed item's offset: the extent
-    /// inserted above it minus the extent removed above it, each summed over
-    /// the edit's own runs, not a difference of two offsets over two trees.
-    /// So it is `None` exactly when the anchored content does not move: an
-    /// edit that begins after the anchor item, a removal that begins at it,
-    /// an edit whose removed and inserted extents are equal. It is also
-    /// `None` for an out-of-range `anchor`, which names no content to keep,
-    /// for an empty list, and for an anchor that falls off the far end
-    /// (below). An insert at the anchor's own index goes before it and
-    /// moves it. The value goes to the accumulator
-    /// [`set_measured`](Self::set_measured)'s corrections go to.
+    /// - one before `at` stays where it is;
+    /// - one after the removed range shifts by `inserted - removed` and keeps
+    ///   its sub-offset;
+    /// - one inside the removed range lands on the leading edge of the item
+    ///   now at `at`, `(at, 0.0)`; of the last item, `(len() - 1, 0.0)`, when
+    ///   the edit took the tail; or `(0, 0.0)` when it removed every item.
+    ///
+    /// The result carries where it landed, so a caller with several edits
+    /// passes it to the next.
+    ///
+    /// The correction is the change of the anchored position: after the
+    /// splice, `offset_of(anchor.0) + anchor.1` is the position before it plus
+    /// `delta`. It is the extent inserted above the anchor minus the extent
+    /// removed above it (and, for a removed anchor, the sub-offset into its
+    /// removed item), each summed over the edit's own runs, not a difference
+    /// of two offsets over two trees. So it is `None` exactly when the
+    /// anchored position does not move: an edit that begins after the anchor
+    /// item, a removal that begins at the anchor's leading edge, an edit
+    /// whose removed and inserted extents are equal. It is also `None` for an
+    /// out-of-range `anchor`, which names no content to keep, for an empty
+    /// list, and for an anchor that falls off the far end (below), whose
+    /// content is gone. An insert at the anchor's own index goes before it
+    /// and moves it.
+    ///
+    /// The correction is owed by the scroll offset the anchor was observed
+    /// at, so it is applied before the next layout queries or measures
+    /// anything at that offset: a sliver returns the sum of its pending
+    /// splice corrections as the scroll offset correction of a pass that does
+    /// nothing else, and the viewport lays out again at the corrected offset.
+    /// It is never added to the corrections a pass's walk measures with
+    /// [`set_measured`](Self::set_measured), which are relative to the offset
+    /// that pass started from.
     ///
     /// `removed` is clamped to the items from `at` to the end. The count stays
     /// at most `usize::MAX`, the unbounded sentinel (ADR-0053): the items an
     /// insert pushes past it fall off the far end, so an endless list stays
     /// endless and every item before the end keeps its index; an anchor that
-    /// falls off is clamped to the last item, with no correction.
+    /// falls off lands on the last item, `(len() - 1, 0.0)`, with no
+    /// correction.
     ///
     /// # Errors
     /// [`SpliceOutOfRange`] when `at` is past [`len`](Self::len); nothing
     /// changes, in every build.
     ///
-    /// Complexity: `O(log n)` plus the runs removed — the tree is cut at both
-    /// ends of the edit and joined again, and the subtrees beside the cuts
-    /// move whole.
+    /// Complexity: `O(log n)` plus the runs removed — the tree is cut at `at`
+    /// and at the end of the run after the edit, and the head, one leaf of
+    /// the inserted run with what that run keeps, and the tail are joined;
+    /// the subtrees beside the cuts move whole.
     pub fn splice(
         &mut self,
         at: usize,
@@ -477,20 +507,23 @@ impl Virtualizer {
                 0.0
             }
         } else if at < new_len {
+            // The anchor lands on the leading edge of the item now at `at`:
+            // the removed content above the anchor and its sub-offset into
+            // the removed item both leave the position.
             self.anchor = (at, 0.0);
-            -tally.removed_prefix_extent
+            -(tally.removed_prefix_extent + sub_offset)
         } else if new_len == 0 {
             // Every item left (`at` is 0): the content above the anchor was
-            // the removed items before it.
+            // the removed items before it and the sub-offset into its own.
             self.anchor = (0, 0.0);
-            -tally.removed_prefix_extent
+            -(tally.removed_prefix_extent + sub_offset)
         } else {
-            // The edit removed the tail: the anchor lands on the last item,
-            // which sat just above the edit, so its own extent is above the
-            // old anchor too.
+            // The edit removed the tail: the anchor lands on the leading edge
+            // of the last item, which sat just above the edit, so its own
+            // extent is above the old anchor too.
             let last = new_len - 1;
             self.anchor = (last, 0.0);
-            -(tally.removed_prefix_extent + self.tree.get(last).extent())
+            -(tally.removed_prefix_extent + sub_offset + self.tree.get(last).extent())
         };
         Ok(SplicedAnchor {
             anchor: self.anchor,
