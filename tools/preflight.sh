@@ -199,6 +199,8 @@ mutants() {
   # packages that own the changed lines are named beside the ones the author adds.
   local dir judges=()
   while IFS= read -r dir; do
+    # A package the change deletes has no lines left to mutate and no tests to judge them.
+    git cat-file -e "$head:${dir:+$dir/}Cargo.toml" 2>/dev/null || continue
     judges+=(--test-package "$(git show "$head:${dir:+$dir/}Cargo.toml" | sed -n '/^\[package\]/,/^\[/p' | sed -n 's/^name[[:space:]]*=[[:space:]]*"\(.*\)"/\1/p')")
   done < <(git -c core.quotePath=false diff --name-only "$merge_base" "$head" -- "$mutation_paths" | sed -e 's|^src/.*||' -e 's|/src/.*||' | sort -u)
   log="$tree.log"
