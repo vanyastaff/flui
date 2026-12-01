@@ -74,7 +74,7 @@ pub(crate) fn layout_builder_constraint_change_rebuilds_in_the_same_frame() {
         Some(bounds(80.0, 60.0)),
         "the builder must re-run under the NEW constraints"
     );
-    // Documented behavior (ADR-0017): `pump_widget` both rebuilds the widget
+    // Documented behavior (ADR-0017): `replace_root` both rebuilds the widget
     // and changes the constraints, so FLUI invokes the builder twice this frame —
     // once in the leading `build_scope` with the last-published constraints, once
     // in the layout<->build fixpoint with the fresh ones. A design that defers
@@ -278,11 +278,19 @@ pub(crate) fn a_layout_builder_feeding_its_own_constraints_paints_without_panick
         ),
     ));
     // One first build, then one charged rebuild per pass up to the bound of
-    // ten charged passes.
+    // ten charged passes, over every frame the mount presents.
+    let mounted = runs.get();
     assert!(
-        (2..=11).contains(&runs.get()),
-        "the builder ran {} times: it must keep rebuilding, and stop at the bound",
-        runs.get()
+        (2..=11).contains(&mounted),
+        "the builder ran {mounted} times: it must keep rebuilding, and stop at the bound"
+    );
+    // A stopped fixpoint stays stopped: the next frame does not start another
+    // round of charged rebuilds.
+    t.pump();
+    assert_eq!(
+        runs.get(),
+        mounted,
+        "the frame after the stop builds nothing"
     );
     let child = leaf_size(&mut t);
     assert!(

@@ -85,25 +85,32 @@ fn marker() -> BoxedView {
         .boxed()
 }
 
-/// `view` mounted under loose 100 × 100 constraints, and how many markers it shows.
-fn mount(view: BoxedView) -> (Tester, usize) {
-    let mut t = Tester::mount(Constrain::loose(Size::new(100.0, 100.0)).child(view));
-    let markers = t.find_all(&find::text("marker").all()).len();
-    (t, markers)
+/// `view` mounted under loose 100 × 100 constraints.
+fn mount(view: impl flui_view::IntoView) -> Tester {
+    Tester::mount(Constrain::loose(Size::new(100.0, 100.0)).child(view))
+}
+
+/// How many render objects the window holds with `fixture` mounted.
+fn render_objects(fixture: Constrain) -> usize {
+    let mut t = Tester::mount(fixture);
+    let count = t.frame().render_object_count();
+    t.finish();
+    count
 }
 
 /// Every optional-child widget lays out without its child and mounts the one
 /// it is given.
+///
+/// Without a child a widget forms exactly the render objects it forms around
+/// one: given the marker, it holds the marker's render objects more, so a
+/// stand-in it mounted in the child's place would show as a shortfall.
 pub(crate) fn optional_child_is_a_builder_and_may_be_absent() {
+    let space = || Constrain::loose(Size::new(100.0, 100.0));
+    let marker_objects = render_objects(space().child(marker())) - render_objects(space());
     let mut failures = Vec::<String>::new();
     for row in rows() {
-        let (mut empty, empty_markers) = mount((row.build)(None));
-        if empty_markers != 0 {
-            failures.push(format!(
-                "{}: {empty_markers} child(ren) mounted with none given",
-                row.name
-            ));
-        }
+        let mut empty = mount((row.build)(None));
+        let empty_objects = empty.frame().render_object_count();
         // The fixture's box takes the size of the view it holds.
         let size = empty
             .frame()
@@ -115,10 +122,19 @@ pub(crate) fn optional_child_is_a_builder_and_may_be_absent() {
         }
         empty.finish();
 
-        let (full, markers) = mount((row.build)(Some(marker())));
+        let mut full = mount((row.build)(Some(marker())));
+        let markers = full.find_all(&find::text("marker").all()).len();
         if markers != 1 {
             failures.push(format!(
                 "{}: {markers} child(ren) mounted, expected the one given",
+                row.name
+            ));
+        }
+        let added = full.frame().render_object_count() - empty_objects;
+        if added != marker_objects {
+            failures.push(format!(
+                "{}: the child added {added} render object(s), the marker forms \
+                 {marker_objects}: the childless widget mounts something in its place",
                 row.name
             ));
         }

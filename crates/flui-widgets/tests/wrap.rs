@@ -25,7 +25,7 @@ fn wrap_layout(t: &mut Tester) -> (Size, Vec<Offset>) {
         .expect("the view forms one wrap")
         .size
         .expect("the wrap is laid out");
-    let children = frame
+    let children: Vec<Offset> = frame
         .render_all::<RenderConstrainedBox>()
         .into_iter()
         .filter(|geometry| geometry.size == Some(BOX))

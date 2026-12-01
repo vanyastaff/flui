@@ -346,7 +346,7 @@
   `render_all`, `geometry`) и `LaidOut::pump_report` (`Frame::report` после `Tester::pump`,
   `Tester::measure`); внутри крейта их тела идут через закрытый `render_ids_named`. Их
   пользователи несут `#[expect(deprecated, reason = "ADR-0400: …")]` на строке `mod` или на
-  элементе: 28 модулей `widgets_it` и цель `perf` `flui-widgets`, три теста `material_it` (`scaffold`, `ink_well`, `text_field`) и помощник модуля `drawer`
+  элементе: 26 модулей `widgets_it` и цель `perf` `flui-widgets`, три теста `material_it` (`scaffold`, `ink_well`, `text_field`) и помощник модуля `drawer`
   `flui-material`, `lifecycle_panic_containment`,
   `runtime_driver` и `harness_report` в `scenario_frame` `flui-testing`, `not_shown_retry`
   `flui-runtime`. Остальные формы списка не помечены, потому что их замены нет: `lay_out` и
@@ -987,7 +987,7 @@
   даёт чтения: обрезка `Stack` (в контуре слоёв нет прямоугольника обрезки),
   `overflow_probe.rs` (`has_visual_overflow`) и четыре теста `directionality_dependency.rs`,
   которые считают зависимых `Directionality` (`inherited_dependent_count`). Счётчик по
-  `crates/flui-widgets`: 2167 в 116 файлах → 2114 в 105; `widgets_it` — 206 из 206.
+  `crates/flui-widgets`: 2184 в 118 файлах → 2114 в 105; `widgets_it` — 206 из 206.
 
 ### TP15. Цель `perf` в `flui-widgets`
 
