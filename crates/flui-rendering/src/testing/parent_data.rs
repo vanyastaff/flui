@@ -48,7 +48,7 @@ pub enum ParentDataSeed {
 }
 
 impl ParentDataSeed {
-    /// Materializes the seed into the erased slot the layout walk expects.
+    /// The seed as the parent data the harness installs on its node at mount.
     #[must_use]
     pub fn to_box(&self) -> Box<dyn ParentData> {
         match self {

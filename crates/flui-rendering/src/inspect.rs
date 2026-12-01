@@ -40,14 +40,19 @@ impl Inspect for RenderNode {
 
     /// The render object's fields, then what the view that configures it as a child set in its
     /// parent data (`parent.flex=2`): the node's configuration, which no layout writes.
+    ///
+    /// The two are different code, so a panic in one leaves the other written: each runs
+    /// contained, and the first panic is raised once both have run, for the snapshot to record.
     fn inspect(&self, out: &mut Fields<'_>) {
-        match self {
+        let mut failure = flui_foundation::panic::FirstPanic::new();
+        failure.contain(|| match self {
             Self::Box(entry) => entry.render_object().inspect(out),
             Self::Sliver(entry) => entry.render_object().inspect(out),
-        }
+        });
         if let Some(parent_data) = self.parent_data() {
-            parent_data.inspect(out);
+            failure.contain(|| parent_data.inspect(out));
         }
+        failure.resume();
     }
 }
 

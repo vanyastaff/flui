@@ -145,12 +145,10 @@ impl Hash for SliverMultiBoxAdaptorParentData {
     }
 }
 
-impl crate::parent_data::base::ParentData for SliverMultiBoxAdaptorParentData {
-    fn inspect(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
-        out.field("parent.index", &self.index);
-        out.field("parent.semantic_index", &self.semantic_index);
-    }
-}
+/// Describes nothing: the index and the semantic position are the child's slot in its list,
+/// which the element side stamps and the list's layout rewrites, and the layout offset is the
+/// layout's output. No view sets any of them.
+impl crate::parent_data::base::ParentData for SliverMultiBoxAdaptorParentData {}
 
 // ============================================================================
 // SLIVER PHYSICAL PARENT DATA

@@ -38,7 +38,8 @@ TreeNode spec  →  RenderTester::mount  →  run_layout | run_frame
 4. **Animate** with multi-frame helpers on [`FrameRun`](../src/testing/harness.rs).
 
 Snapshots combine each render object's **own fields** (its [`Inspect`](../../flui-foundation/src/inspect/fields.rs)
-impl, its configuration) with the **facts** of its node: what the tree committed (`offset`, `size`,
+impl, its configuration, then what a parent-data view set on it as `parent.<name>` fields, such as
+`parent.flex`) with the **facts** of its node: what the tree committed (`offset`, `size`,
 sliver `geometry`, the dirty flags) and what the object's layout computed beyond that (its
 `inspect_layout`, such as `attached_child_count` or `shrink_wrap_extent`). Names use **snake_case**;
 read a field by type with `node.get::<f64>("width")` and a fact with

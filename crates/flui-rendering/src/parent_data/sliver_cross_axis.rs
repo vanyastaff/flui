@@ -28,4 +28,28 @@ pub struct SliverCrossAxisParentData {
     pub allocation: SliverCrossAxisAllocation,
 }
 
-impl super::ParentData for SliverCrossAxisParentData {}
+impl super::ParentData for SliverCrossAxisParentData {
+    /// `parent.allocation` (`Content` or `Flex`) and, for a flexible track, `parent.flex`, its
+    /// weight; nothing for the one flexible share a child the view left alone takes.
+    fn inspect(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
+        use flui_foundation::inspect::Value;
+
+        if self.allocation == SliverCrossAxisAllocation::default() {
+            return;
+        }
+        let variant = |name| Value::Variant {
+            ty: "SliverCrossAxisAllocation",
+            name,
+        };
+        match self.allocation {
+            SliverCrossAxisAllocation::Content => {
+                out.value("parent.allocation", variant("Content"));
+            }
+            SliverCrossAxisAllocation::Flex(weight) => {
+                out.value("parent.allocation", variant("Flex"));
+                // One type for `parent.flex` under every parent: `FlexParentData` writes an `i64`.
+                out.field("parent.flex", &i64::from(weight.get()));
+            }
+        }
+    }
+}
