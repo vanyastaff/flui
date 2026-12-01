@@ -104,9 +104,16 @@ impl Prepared {
     /// `socket`, and name it for the process.
     ///
     /// Call it before any thread starts: it sets the environment.
-    pub(crate) fn hold(self, compositor: Child, socket: &str, output: (u16, u16)) -> Session {
+    pub(crate) fn hold(self, mut compositor: Child, socket: &str, output: (u16, u16)) -> Session {
+        // The socket's file appears at its `bind`, before the compositor
+        // listens on it, and stays when the compositor dies: only a
+        // connection that succeeds shows a compositor a client can reach.
+        let path = self.runtime.0.join(socket);
         until("the compositor's socket", || {
-            self.runtime.0.join(socket).exists()
+            if let Ok(Some(status)) = compositor.try_wait() {
+                panic!("the compositor exited before it listened: {status}");
+            }
+            std::os::unix::net::UnixStream::connect(&path).is_ok()
         });
         #[expect(
             unsafe_code,
