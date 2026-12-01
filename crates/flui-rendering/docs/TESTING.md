@@ -38,8 +38,11 @@ TreeNode spec  →  RenderTester::mount  →  run_layout | run_frame
 4. **Animate** with multi-frame helpers on [`FrameRun`](../src/testing/harness.rs).
 
 Snapshots combine each render object's **own fields** (its [`Inspect`](../../flui-foundation/src/inspect/fields.rs)
-impl) with the **committed runtime** facts (`offset`, `size`, sliver `geometry`) the tree adds.
-Field names use **snake_case**; read them by type (`node.get::<f64>("width")`).
+impl, its configuration) with the **facts** of its node: what the tree committed (`offset`, `size`,
+sliver `geometry`, the dirty flags) and what the object's layout computed beyond that (its
+`inspect_layout`, such as `attached_child_count` or `scroll_offset`). Names use **snake_case**;
+read a field by type with `node.get::<f64>("width")` and a fact with
+`node.fact_as::<u64>("attached_child_count")`.
 
 ## Core API
 
@@ -62,6 +65,7 @@ Field names use **snake_case**; read them by type (`node.get::<f64>("width")`).
 | `mount(spec)` | `Self` | Configure from a `TreeNode` |
 | `with_constraints(c)` | `Self` | Root box constraints |
 | `with_size(size)` | `Self` | Tight root size |
+| `run_mount()` | `LayoutRun` | Mounted, not laid out (what a render object describes before its first layout) |
 | `run_layout()` | `LayoutRun` | Layout phase only (geometry / offsets) |
 | `run_frame()` | `FrameRun` | Full frame (layout → compositing → paint → semantics) |
 

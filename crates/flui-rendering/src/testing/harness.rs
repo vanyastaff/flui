@@ -2,9 +2,12 @@
 //!
 //! [`RenderTester`] is a small config (a [`TreeNode`] spec plus root
 //! constraints) that builds a real [`PipelineOwner`] and drives it to one
-//! of two depths, chosen by symmetric verbs that mirror the pipeline's own
+//! of three depths, chosen by symmetric verbs that mirror the pipeline's own
 //! methods:
 //!
+//! - [`run_mount`](RenderTester::run_mount) -> [`LayoutRun`]: the tree
+//!   mounted and not laid out, for what a render object describes before its
+//!   first layout; [`relayout`](LayoutRun::relayout) lays it out;
 //! - [`run_layout`](RenderTester::run_layout) -> [`LayoutRun`]: stops at the
 //!   `Layout` phase, for inspecting committed geometry/offsets without a
 //!   full frame (Box and Sliver alike);

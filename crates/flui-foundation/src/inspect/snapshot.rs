@@ -380,24 +380,15 @@ pub(crate) fn describe<N: Inspect + ?Sized>(
     };
     // Both run user code: a fact that holds a `Debug` value formats it (a view's key), a render
     // object writes what its layout computed through the tree, and an object's `inspect` is its
-    // author's. A panic of either is this node's, not the snapshot's.
-    let facts_failed = contained(|| facts(&mut Fields::new(&mut sink)));
+    // author's. A panic of either is this node's, not the snapshot's; the first one names it.
+    let mut failure = crate::panic::FirstPanic::new();
+    failure.contain(|| facts(&mut Fields::new(&mut sink)));
     let written = sink.fields.len();
-    let inspect_failed = contained(|| object.inspect(&mut Fields::new(&mut sink)));
+    failure.contain(|| object.inspect(&mut Fields::new(&mut sink)));
     let mut facts = sink.fields;
     let fields = facts.split_off(written);
-    let failure = match (facts_failed, inspect_failed) {
-        (Err(first), second) => {
-            if let Err(second) = second {
-                crate::panic::discard_payload(second);
-            }
-            Some(first)
-        }
-        (Ok(()), Err(payload)) => Some(payload),
-        (Ok(()), Ok(())) => None,
-    };
-    if let Some(payload) = failure {
-        let message = crate::panic::payload_text(&*payload).unwrap_or("opaque panic");
+    if let Some(payload) = failure.held() {
+        let message = crate::panic::payload_text(payload).unwrap_or("opaque panic");
         facts.push(OwnedField {
             name: INSPECT_FAILED,
             value: OwnedValue::Str(message.to_owned()),
@@ -405,23 +396,15 @@ pub(crate) fn describe<N: Inspect + ?Sized>(
             unit: None,
             default: None,
         });
-        crate::panic::discard_payload(payload);
     }
+    // Dropping the collector discards the payload under containment.
+    drop(failure);
     Described {
         kind_args,
         facts,
         fields,
         debug_fields: sink.debug_fields,
     }
-}
-
-/// Runs one part of a node's description, handing back its panic.
-fn contained(part: impl FnOnce()) -> Result<(), Box<dyn core::any::Any + Send>> {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: a description's panic is recorded on its node, not the snapshot"
-    )]
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(part))
 }
 
 /// Numbers shared objects per type, in the order a walk meets them.

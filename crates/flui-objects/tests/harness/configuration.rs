@@ -32,7 +32,7 @@ use flui_rendering::parent_data::{SliverMultiBoxAdaptorParentData, StackParentDa
 use flui_rendering::testing::seam;
 use flui_rendering::testing::{ParentDataSeed, RenderTester, TreeNode, box_node, sliver_node};
 use flui_rendering::traits::TextBaseline;
-use flui_rendering::view::ScrollPosition;
+use flui_rendering::view::{OffsetWriteCause, ScrollPosition};
 
 use super::RENDER_OBJECT_TYPES;
 
@@ -627,6 +627,10 @@ fn a_layout_leaves_the_configuration_as_it_was() {
         .iter()
         .filter_map(|(name, tree)| {
             let [mounted, laid_out, relaid] = configurations(*tree);
+            assert!(
+                line_of(&mounted, name).is_some(),
+                "the row of {name} holds a node of that type:\n{mounted}"
+            );
             (mounted != laid_out || laid_out != relaid)
                 .then(|| format!("{name}:\n{mounted}---\n{laid_out}---\n{relaid}"))
         })
@@ -705,8 +709,9 @@ fn what_a_layout_computes_is_a_fact_of_the_node() {
         run.relayout();
         let layout = seam::layout(run.owner());
         let configuration = seam::configuration(run.owner());
-        let printed = format!("  {name}={value}");
-        let in_layout = line_of(&layout, kind).is_some_and(|line| line.contains(&printed));
+        let printed = format!("{name}={value}");
+        let in_layout = line_of(&layout, kind)
+            .is_some_and(|line| line.split("  ").any(|field| field == printed));
         let in_configuration =
             line_of(&configuration, kind).is_some_and(|line| line.contains(&format!("  {name}=")));
         if !in_layout || in_configuration {
@@ -790,4 +795,60 @@ fn a_selection_handle_names_its_link_by_where_it_was_met() {
         "{}",
         records[0]
     );
+}
+
+/// A viewport reports the scroll offset its last layout laid the slivers out at, and nothing
+/// before its first layout: an offset
+/// written since, which the next layout will use, is not yet what the layout computed.
+///
+/// Fails if the viewport reports the offset as it stands instead of as it was laid out, or if
+/// a node no layout reached reports a layout result.
+#[test]
+fn a_viewport_reports_the_offset_its_last_layout_used() {
+    let [first, _] = constraints();
+    let (position, writer) = ScrollPosition::with_writer(0.0);
+    let mut list = sliver_node(RenderSliverFixedExtentList::new(50.0, 12));
+    for index in 0..12 {
+        list = list.child(
+            leaf().with_parent_data_seed(ParentDataSeed::SliverMultiBoxAdaptor(
+                SliverMultiBoxAdaptorParentData::new(index),
+            )),
+        );
+    }
+    let viewport = box_node(RenderViewport::with_offset(
+        AxisDirection::TopToBottom,
+        AxisDirection::LeftToRight,
+        position,
+    ))
+    .child(list);
+    let mut run = RenderTester::mount(viewport)
+        .with_constraints(first)
+        .run_mount();
+    let offset = |run: &flui_rendering::testing::LayoutRun| {
+        let layout = seam::layout(run.owner());
+        line_of(&layout, "RenderViewport").and_then(|line| {
+            line.split("  ")
+                .find_map(|field| field.strip_prefix("scroll_offset="))
+                .map(str::to_owned)
+        })
+    };
+    assert_eq!(
+        offset(&run),
+        None,
+        "no layout has run, so it computed nothing"
+    );
+    run.relayout();
+    assert_eq!(offset(&run).as_deref(), Some("0"));
+
+    writer.set_pixels(30.0, OffsetWriteCause::Programmatic);
+    assert_eq!(
+        offset(&run).as_deref(),
+        Some("0"),
+        "an offset written since the layout is not its result"
+    );
+    // The write queues the viewport's layout for the next frame; the harness marks it here.
+    let root = run.root();
+    run.owner_mut().mark_needs_layout(root);
+    run.relayout();
+    assert_eq!(offset(&run).as_deref(), Some("30"));
 }

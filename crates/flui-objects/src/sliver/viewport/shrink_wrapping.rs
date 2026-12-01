@@ -319,7 +319,9 @@ impl<O: ViewportOffset + 'static> RenderShrinkWrappingViewport<O> {
             layout.has_visual_overflow = false;
             let _ = layout_offset.apply_viewport_dimension(0.0);
             let _ = layout_offset.apply_content_dimensions(0.0, 0.0);
+            let laid_out = layout_offset.pixels();
             self.core.offset.accept_layout(layout_offset)?;
+            self.core.record_laid_out_scroll_offset(laid_out);
             return Ok(size);
         }
 
@@ -387,11 +389,15 @@ impl<O: ViewportOffset + 'static> RenderShrinkWrappingViewport<O> {
         // offsets in parent data and resolving them at paint would need a
         // second layout of every child; resolving them at commit does not.
         let size = self.size_from_extents(cross_axis_extent, effective_extent);
+        // The slivers stand where the last attempt put them, also when a degraded pass
+        // publishes nothing.
+        let laid_out = layout_offset.pixels();
         if !degraded {
             self.core.offset.accept_layout(layout_offset)?;
         }
         let cache_extent = self.calculated_cache_extent(main_axis_extent);
         self.core.commit_positions(ctx, size, cache_extent);
+        self.core.record_laid_out_scroll_offset(laid_out);
         Ok(size)
     }
 }

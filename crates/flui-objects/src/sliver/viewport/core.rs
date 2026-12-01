@@ -335,6 +335,10 @@ pub(super) struct ViewportCore<O, L> {
     /// descendant stand-in can move, so unlike the scroll dimensions they are
     /// written on every pass rather than only on an accepted one.
     committed_clips: CommittedClipGeometry,
+    /// The scroll offset the last pass laid the slivers out at, which a layout writes only
+    /// when it finishes: the offset itself moves between layouts (a gesture, a swapped
+    /// offset, a pass over a degraded child that restores the published one).
+    laid_out_scroll_offset: f64,
 }
 
 impl<O: ViewportOffset + 'static, L: PassRecord> ViewportCore<O, L> {
@@ -358,6 +362,7 @@ impl<O: ViewportOffset + 'static, L: PassRecord> ViewportCore<O, L> {
             offset_listener: None,
             clip_behavior: Clip::HardEdge,
             committed_clips: CommittedClipGeometry::default(),
+            laid_out_scroll_offset: 0.0,
         }
     }
 
@@ -705,10 +710,16 @@ impl<O: ViewportOffset + 'static, L: PassRecord> ViewportCore<O, L> {
         out.field("paint_order", &self.paint_order);
     }
 
-    /// Reports where the offset stands after the last layout, which clamps it into the extents
-    /// the slivers reported and applies their corrections: a fact of the node, not a setting.
+    /// Records the scroll offset a pass that finished laid the slivers out at.
+    pub(super) fn record_laid_out_scroll_offset(&mut self, pixels: f64) {
+        self.laid_out_scroll_offset = pixels;
+    }
+
+    /// Reports the scroll offset the last layout laid the slivers out at, after it clamped the
+    /// offset into the extents they reported and applied their corrections: a fact of the
+    /// node, not a setting, and not the offset as it stands now, which may have moved since.
     pub(super) fn inspect_layout(&self, out: &mut Fields<'_>) {
-        out.field("scroll_offset", &self.offset.pixels())
+        out.field("scroll_offset", &self.laid_out_scroll_offset)
             .unit(Unit::LogicalPx);
     }
 
