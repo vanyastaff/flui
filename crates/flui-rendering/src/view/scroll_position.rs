@@ -533,10 +533,10 @@ pub struct ScrollPosition {
 }
 
 impl fmt::Debug for ScrollPosition {
-    // `try_lock` rather than `lock`: `Debug` is reachable from inside a
+    // `try_borrow` rather than `borrow`: `Debug` is reachable from inside a
     // listener callback (e.g. a panic handler formatting state while
     // `notify()` is mid-iteration on another clone's stack), so this must
-    // never block or recurse into the same mutex.
+    // never panic on a state that is mutably borrowed.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut d = f.debug_struct("ScrollPosition");
         match self.inner.state.try_borrow().ok() {
@@ -549,6 +549,10 @@ impl fmt::Debug for ScrollPosition {
                     .field(
                         "has_applied_viewport_dimension",
                         &state.has_applied_viewport_dimension,
+                    )
+                    .field(
+                        "has_applied_content_dimensions",
+                        &state.has_applied_content_dimensions,
                     )
                     .field("cached_page", &state.cached_page);
             }
