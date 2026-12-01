@@ -173,6 +173,44 @@ pub(crate) fn viewport_lays_out_forward_slivers_and_applies_content_dimensions()
     );
 }
 
+/// A position seeded past content that fits the viewport is clamped by the
+/// first layout, although the extents it reports equal the position's initial
+/// `0.0` pair.
+pub(crate) fn a_position_seeded_past_content_that_fits_is_clamped_by_its_first_layout() {
+    let (written, _writer) = ScrollPosition::with_writer(500.0);
+    for (seed, position) in [
+        ("fixed", ScrollPosition::fixed(500.0)),
+        ("with_writer", written),
+    ] {
+        let viewport = RenderViewport::with_offset(
+            AxisDirection::TopToBottom,
+            AxisDirection::LeftToRight,
+            position.clone(),
+        );
+        let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+        let root_id = owner.insert(Box::new(viewport));
+        let sliver_id = owner
+            .insert_sliver_child_render_object(
+                root_id,
+                Box::new(FixedSliver::new(70.0)) as BoxedSliverObject,
+            )
+            .expect("the sliver");
+
+        let owner = laid_out(owner, root_id);
+
+        assert_eq!(
+            (position.max_scroll_extent(), position.pixels()),
+            (0.0, 0.0),
+            "{seed}: 70 px of content fit the 100 px viewport, so 500 clamps to 0",
+        );
+        assert_eq!(
+            render_offset(&owner, sliver_id),
+            Offset::new(0.0, 0.0),
+            "{seed}: the sliver is laid out at the clamped offset",
+        );
+    }
+}
+
 /// A sliver reports its painted area in its own paint coordinates; the
 /// viewport's scroll places it in the window.
 pub(crate) fn a_sliver_reports_its_painted_area_as_an_input_region() {

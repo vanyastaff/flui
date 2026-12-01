@@ -61,6 +61,11 @@ struct State {
     /// pixels were seeded before layout (e.g. `ScrollPosition::with_writer`) as a
     /// page count instead of a pixel offset.
     has_applied_viewport_dimension: bool,
+    /// Whether `apply_content_dimensions` has ever committed extents. The
+    /// first extents are applied even when they equal the initial `0.0`
+    /// pair, so a position seeded past them (`ScrollPosition::fixed`,
+    /// `ScrollPosition::with_writer`) is clamped by its first layout.
+    has_applied_content_dimensions: bool,
     /// The fractional page cached by `KeepFractionalPage` whenever a resize
     /// collapses the viewport to a `0.0` dimension. While the dimension is `0.0`, `pixels`
     /// itself is set to `0.0` (there is no viewport to derive a pixel offset
@@ -101,6 +106,7 @@ impl State {
                 other.viewport_dimension.to_bits(),
             ]
             && self.has_applied_viewport_dimension == other.has_applied_viewport_dimension
+            && self.has_applied_content_dimensions == other.has_applied_content_dimensions
             && self.cached_page.map(f64::to_bits) == other.cached_page.map(f64::to_bits)
     }
 
@@ -112,6 +118,7 @@ impl State {
             viewport_dimension: 0.0,
             dimension_policy: DimensionChangePolicy::KeepPixels,
             has_applied_viewport_dimension: false,
+            has_applied_content_dimensions: false,
             cached_page: None,
         }
     }
@@ -226,11 +233,13 @@ impl State {
             );
             return (false, true);
         }
-        if (self.min_scroll_extent - min_scroll_extent).abs() < f64::EPSILON
+        if self.has_applied_content_dimensions
+            && (self.min_scroll_extent - min_scroll_extent).abs() < f64::EPSILON
             && (self.max_scroll_extent - max_scroll_extent).abs() < f64::EPSILON
         {
             (false, true)
         } else {
+            self.has_applied_content_dimensions = true;
             self.min_scroll_extent = min_scroll_extent;
             self.max_scroll_extent = max_scroll_extent;
             let clamped = self.pixels.clamp(min_scroll_extent, max_scroll_extent);
