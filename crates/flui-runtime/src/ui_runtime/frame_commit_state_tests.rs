@@ -728,7 +728,7 @@ pub(crate) fn a_withholding_surface_backs_off_to_the_ceiling_and_starts_over_onc
 /// A subscriber, scoped to the current thread, that keeps the `host_reports_occlusion` of each
 /// `surface_withholds_frames` event.
 #[derive(Clone, Default)]
-struct WithheldReports(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+struct WithheldReports(std::sync::Arc<parking_lot::Mutex<Vec<String>>>);
 
 impl tracing::Subscriber for WithheldReports {
     fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
@@ -763,10 +763,7 @@ impl tracing::Subscriber for WithheldReports {
         let mut report = Report::default();
         event.record(&mut report);
         if report.withholds {
-            self.0
-                .lock()
-                .expect("the report log")
-                .push(report.reports_occlusion);
+            self.0.lock().push(report.reports_occlusion);
         }
     }
     fn enter(&self, _: &tracing::span::Id) {}
@@ -799,7 +796,7 @@ pub(crate) fn a_surface_that_keeps_withholding_frames_is_reported_once() {
             let _ = ui_runtime.render_frame(&mut withheld);
         }
         assert!(
-            log.lock().expect("the report log").is_empty(),
+            log.lock().is_empty(),
             "a withdrawal inside the budget is a transient, not reported"
         );
         let _ = ui_runtime.render_frame(&mut withheld);
@@ -811,7 +808,7 @@ pub(crate) fn a_surface_that_keeps_withholding_frames_is_reported_once() {
     tracing::callsite::rebuild_interest_cache();
     assert_eq!(withheld.submit_calls, budget + 4);
     assert_eq!(
-        *log.lock().expect("the report log"),
+        *log.lock(),
         ["Some(false)"],
         "one report, past the budget, saying the host tells no covering"
     );

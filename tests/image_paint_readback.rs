@@ -1,0 +1,302 @@
+//! Pixels of `RenderImage`'s colour, colour blend mode and opacity.
+//!
+//! A row mounts a 16 by 16 image over a blue backdrop, samples it, then sets
+//! the property it is about on the mounted image and samples the next frame:
+//! the first sample is the image with the property unset, so a property the
+//! frame ignores, or a change the render object does not repaint, leaves the
+//! second sample at the first. The left half of the image is opaque and the
+//! right half fully transparent, drawn one texel to a pixel, so each sample
+//! reads one texel's colour and nothing interpolated.
+//!
+//! It lives in the facade for the reason `composited_layer_update_readback`
+//! does: it needs both the render pipeline and `flui_engine::HeadlessRenderer`.
+
+use flui_engine::HeadlessRenderer;
+use flui_foundation::RenderId;
+use flui_foundation::geometry::Size;
+use flui_objects::{RenderDecoratedBox, RenderImage};
+use flui_painting::paint::{BlendMode, Image};
+use flui_painting::styling::{BoxDecoration, Color};
+use flui_painting::{Alignment, BoxFit, ImagePlacement};
+use flui_rendering::{
+    RenderUpdateImpact,
+    constraints::BoxConstraints,
+    pipeline::PipelineOwner,
+    testing::{SceneHost, box_node, tree},
+};
+
+/// The surface's side, in device pixels; one logical pixel is one device pixel.
+const SIDE: u32 = 16;
+/// The opaque texels' colour.
+const OPAQUE: [u8; 4] = [200, 100, 40, 255];
+/// The backdrop's colour, which shows wherever the image paints nothing.
+const BACKDROP: [u8; 4] = [0, 0, 255, 255];
+/// A pixel of the opaque half.
+const LEFT: usize = 4;
+/// A pixel of the transparent half.
+const RIGHT: usize = 12;
+/// How far a channel may stray from its expected value: the blend of an
+/// 8-bit colour through floating point rounds either way.
+const TOLERANCE: u8 = 2;
+
+/// The RGBA pixels at `LEFT` and `RIGHT` of the middle row, in that order.
+type Samples = [[u8; 4]; 2];
+
+/// The image: 16 by 16, its left 8 columns `OPAQUE`, its right 8 columns
+/// transparent black.
+fn half_transparent() -> Image {
+    let mut bytes = Vec::with_capacity((SIDE * SIDE * 4) as usize);
+    for _row in 0..SIDE {
+        for column in 0..SIDE {
+            bytes.extend_from_slice(if column < SIDE / 2 {
+                &OPAQUE
+            } else {
+                &[0, 0, 0, 0]
+            });
+        }
+    }
+    Image::from_rgba8(SIDE, SIDE, bytes)
+}
+
+/// A mounted image over the backdrop, its renderer and its scene.
+struct Mounted {
+    owner: PipelineOwner,
+    scene: SceneHost,
+    image: RenderId,
+    renderer: HeadlessRenderer,
+}
+
+impl Mounted {
+    /// Mounts the half-transparent image, filling the surface, over the
+    /// backdrop.
+    fn new() -> Self {
+        // No skip without an adapter: a readback that passes without one
+        // proves nothing.
+        let renderer =
+            pollster::block_on(HeadlessRenderer::new()).expect("a GPU adapter for readback");
+        let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+        let backdrop = Color::rgba(BACKDROP[0], BACKDROP[1], BACKDROP[2], BACKDROP[3]);
+        let (root, registry) = tree::mount(
+            &mut owner,
+            box_node(RenderDecoratedBox::new(BoxDecoration::with_color(backdrop))).child(
+                box_node(RenderImage::from_image(
+                    half_transparent(),
+                    ImagePlacement::fitted(BoxFit::Fill, Alignment::CENTER),
+                ))
+                .label("image"),
+            ),
+        );
+        owner.set_root_id(Some(root));
+        let side = f64::from(SIDE);
+        owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(side, side))));
+        let image = registry.get("image").expect("the image is labelled");
+        Self {
+            owner,
+            scene: SceneHost::new(),
+            image,
+            renderer,
+        }
+    }
+
+    /// Runs a frame and reads the pixels at `LEFT` and `RIGHT` of the middle
+    /// row.
+    fn sample(&mut self) -> Samples {
+        let layers = self
+            .scene
+            .run_frame(&mut self.owner)
+            .expect("an image frame")
+            .expect("the frame paints");
+        let pixels = self
+            .renderer
+            .render_layer_tree(&layers, (SIDE, SIDE))
+            .expect("the image readback");
+        let row = (SIDE / 2) as usize * SIDE as usize;
+        [LEFT, RIGHT].map(|x| {
+            let at = (row + x) * 4;
+            <[u8; 4]>::try_from(&pixels[at..at + 4]).expect("an RGBA pixel")
+        })
+    }
+
+    /// Edits the mounted image, applying the impact the edit returns. Every
+    /// row's edit changes a property from its unset value, so it marks paint
+    /// and nothing else.
+    fn edit(&mut self, edit: impl FnOnce(&mut RenderImage) -> RenderUpdateImpact) {
+        let impact = self
+            .owner
+            .update_render_object::<RenderImage>(self.image, edit);
+        assert_eq!(
+            impact,
+            Some(RenderUpdateImpact::PAINT),
+            "the labelled RenderImage marks paint only"
+        );
+    }
+}
+
+/// Whether `actual` is `expected` within `TOLERANCE` on every channel.
+fn near(actual: [u8; 4], expected: [u8; 4]) -> bool {
+    actual
+        .iter()
+        .zip(expected)
+        .all(|(actual, expected)| actual.abs_diff(expected) <= TOLERANCE)
+}
+
+#[track_caller]
+fn assert_pixels(actual: Samples, expected: Samples, case: &str) {
+    assert!(
+        near(actual[0], expected[0]) && near(actual[1], expected[1]),
+        "{case}: the opaque and the transparent half read {actual:?}, expected {expected:?}"
+    );
+}
+
+/// The image with no property set: its own colour, and the backdrop through
+/// its transparent half.
+const UNSET: Samples = [OPAQUE, BACKDROP];
+
+/// Mounts the image, holds that it paints `UNSET`, applies `edit` and returns
+/// the next frame's samples.
+fn after(edit: impl FnOnce(&mut RenderImage) -> RenderUpdateImpact) -> Samples {
+    let mut mounted = Mounted::new();
+    assert_pixels(mounted.sample(), UNSET, "before the edit");
+    mounted.edit(edit);
+    mounted.sample()
+}
+
+const GREEN: Color = Color::rgb(0, 255, 0);
+
+/// A colour is blended into each pixel by its blend mode: source-in by
+/// default (the colour where the image is), `Modulate` (the image's channels
+/// times the colour's), `Src` (the colour everywhere, the transparent half
+/// filled). Each differs from the untinted image on its opaque half.
+fn an_image_is_tinted_by_its_colour_and_blend_mode() {
+    let rows: [(&str, Option<BlendMode>, Samples); 3] = [
+        ("the default mode", None, [[0, 255, 0, 255], BACKDROP]),
+        (
+            "Modulate",
+            Some(BlendMode::Modulate),
+            [[0, OPAQUE[1], 0, 255], BACKDROP],
+        ),
+        ("Src", Some(BlendMode::Src), [[0, 255, 0, 255]; 2]),
+    ];
+    for (case, mode, expected) in rows {
+        let tinted = after(|image| {
+            image.set_color(Some(GREEN))
+                | mode.map_or(RenderUpdateImpact::NONE, |mode| {
+                    image.set_color_blend_mode(mode)
+                })
+        });
+        assert_pixels(tinted, expected, case);
+    }
+}
+
+/// An opacity fades each pixel over what is behind it, and it applies after
+/// the colour: a `Src` tint at one half is the colour at half over the
+/// backdrop on both halves, where a fade before the tint would leave the
+/// colour opaque.
+fn an_image_is_faded_by_its_opacity() {
+    let half = |over: [u8; 4], under: [u8; 4]| {
+        [0, 1, 2].map(|channel| {
+            u8::try_from((u16::from(over[channel]) + u16::from(under[channel])).div_ceil(2))
+                .expect("the mean of two bytes is a byte")
+        })
+    };
+    let faded = half(OPAQUE, BACKDROP);
+    assert_pixels(
+        after(|image| image.set_opacity(0.5)),
+        [[faded[0], faded[1], faded[2], 255], BACKDROP],
+        "the image at one half",
+    );
+    let tint = half([0, 255, 0, 255], BACKDROP);
+    let tint = [tint[0], tint[1], tint[2], 255];
+    assert_pixels(
+        after(|image| {
+            image.set_color(Some(GREEN))
+                | image.set_color_blend_mode(BlendMode::Src)
+                | image.set_opacity(0.5)
+        }),
+        [tint; 2],
+        "a Src tint at one half",
+    );
+}
+
+/// At zero opacity the backdrop shows everywhere, a tint that would fill the
+/// transparent half included; a NaN opacity is zero.
+fn an_image_of_zero_opacity_paints_nothing() {
+    assert_pixels(
+        after(|image| image.set_opacity(0.0)),
+        [BACKDROP; 2],
+        "the image",
+    );
+    assert_pixels(
+        after(|image| {
+            image.set_color(Some(GREEN))
+                | image.set_color_blend_mode(BlendMode::Src)
+                | image.set_opacity(0.0)
+        }),
+        [BACKDROP; 2],
+        "a Src tint",
+    );
+    assert_pixels(
+        after(|image| image.set_opacity(f64::NAN)),
+        [BACKDROP; 2],
+        "a NaN opacity, which is zero",
+    );
+}
+
+/// The default blend mode keeps the transparent half transparent, where the
+/// paint's own default, source-over, fills it with the colour.
+fn a_tinted_image_keeps_its_transparent_pixels_transparent() {
+    assert_pixels(
+        after(|image| image.set_color(Some(GREEN))),
+        [[0, 255, 0, 255], BACKDROP],
+        "the default mode",
+    );
+    assert_pixels(
+        after(|image| {
+            image.set_color(Some(GREEN)) | image.set_color_blend_mode(BlendMode::SrcOver)
+        }),
+        [[0, 255, 0, 255]; 2],
+        "SrcOver",
+    );
+}
+
+/// A fully transparent colour in the default mode hides the image: source-in
+/// takes the colour's alpha, which is zero.
+fn a_fully_transparent_tint_with_src_in_hides_the_image() {
+    assert_pixels(
+        after(|image| image.set_color(Some(Color::TRANSPARENT))),
+        [BACKDROP; 2],
+        "a transparent colour",
+    );
+}
+
+/// GPU readbacks of an image's colour, colour blend mode and opacity. The
+/// rows run in turn on the available GPU adapter.
+#[test]
+#[ignore = "needs a GPU adapter; CI's `test` job runs it with `--run-ignored all`"]
+fn image_paint_readbacks() {
+    crate::run_rows(
+        "image_paint_readbacks",
+        &[
+            (
+                "an_image_is_tinted_by_its_colour_and_blend_mode",
+                an_image_is_tinted_by_its_colour_and_blend_mode,
+            ),
+            (
+                "an_image_is_faded_by_its_opacity",
+                an_image_is_faded_by_its_opacity,
+            ),
+            (
+                "an_image_of_zero_opacity_paints_nothing",
+                an_image_of_zero_opacity_paints_nothing,
+            ),
+            (
+                "a_tinted_image_keeps_its_transparent_pixels_transparent",
+                a_tinted_image_keeps_its_transparent_pixels_transparent,
+            ),
+            (
+                "a_fully_transparent_tint_with_src_in_hides_the_image",
+                a_fully_transparent_tint_with_src_in_hides_the_image,
+            ),
+        ],
+    );
+}

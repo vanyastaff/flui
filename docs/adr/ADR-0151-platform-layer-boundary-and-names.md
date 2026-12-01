@@ -12,6 +12,10 @@
   [ADR-0375](ADR-0375-before-the-first-release-a-pull-request-runs-a-fixed-gate-and-no-api-contract-gate.md)
   for the `xtask api-closure` gate only (§5, §8, Confirmation): the rule stands and its reader
   confirms it.
+  [ADR-0408](ADR-0408-a-lock-is-parking-lots-which-does-not-poison.md) for §7's `parking_lot`
+  line only (`DisplayRegistry` on `std::sync::Mutex` and `parking_lot` in the contract's
+  `reach-forbid`): the contract locks with `parking_lot` and names none of its types in a public
+  signature.
 - **Amended:** 2026-10-22 — section 8: the Activity enters the core host through one function,
   `android_platform(app)`; the confirmation checks the core host's paths on every target it builds
   a host for.
@@ -269,14 +273,14 @@ The contract holds the vocabulary of windows, input, text, displays, drag and dr
 preferences, host notices, haptics and system chrome; the window and face traits; and the
 capability seam (`Capability`, the provider, `Plugin`, the registrar, `Completion<T>`,
 `Unsupported`). It holds no OS code, no `unsafe`, no test doubles, no host tables and no
-synchronous `Clipboard`, and depends on neither `tracing` nor `parking_lot` (section 7 says how
-they leave; both go into its `reach-forbid`). No public signature names an upstream type beyond
+synchronous `Clipboard`, and does not depend on `tracing` (section 7 says how it leaves; it goes
+into its `reach-forbid`). No public signature names an upstream type beyond
 ADR-0089 §2's exceptions (`raw-window-handle` 0.6 through `HasWindowHandle`, `HasDisplayHandle`
 and `HandleError`; `cursor-icon`; `serde` behind a feature), whatever ADR-0089's own status is.
 
 | Module | Fate |
 |---|---|
-| `brightness`, `locale`, `target_platform`, `event_time`, `keyboard/`, `pointer/`, `ime`, `text_input`, `input_capabilities/`, `display`, `placement`, `window_state`, `host_notice`, `preferences/`, `system_chrome`, `haptic_feedback`, `haptics/`, `drag`, `storage` | Stay. `display` moves to `std::sync::Mutex`; `haptics/` loses `FakeHaptics` |
+| `brightness`, `locale`, `target_platform`, `event_time`, `keyboard/`, `pointer/`, `ime`, `text_input`, `input_capabilities/`, `display`, `placement`, `window_state`, `host_notice`, `preferences/`, `system_chrome`, `haptic_feedback`, `haptics/`, `drag`, `storage` | Stay. `haptics/` loses `FakeHaptics` |
 | `window`, `platform_window` | Reworked by ADR-0254: snapshot, `AdmittedCommand`, `WindowHandler`, `!Send` window and `SurfaceTarget`. `WindowEvent`, `WindowBackgroundAppearance`, the getters and the command twins are removed |
 | `input` | `PlatformInput`, `DispatchEventResult` and `DragDropEvent` stay; the coordinate helpers move to the core host |
 | `input_regions` | `InputRegion`, `InputRegionKind` and `DeviceInputRegion` stay; `ProjectedInputRegions` moves to the core host |
@@ -459,8 +463,8 @@ containment, the owner hearing committed text) stand. `InMemoryTextStore` moves 
   the Android and Web hosts read it). It stays in the contract, and the application's window
   configuration, its consumer, sets it in the same series.
 - **Dependencies.** The contract does not log: the caller of a contract function does, so
-  `tracing` goes. `DisplayRegistry` moves from `parking_lot` to `std::sync::Mutex`, the last use
-  once the doubles have left. Both names join the contract's `reach-forbid`.
+  `tracing` goes and joins the contract's `reach-forbid`. Its locks are `parking_lot`'s ([ADR-0408](ADR-0408-a-lock-is-parking-lots-which-does-not-poison.md)),
+  which no public signature names.
 
 ### 8. The escape hatch is published, typed and cannot panic
 
@@ -809,7 +813,7 @@ directories). They add no area to it.
 ### Confirmation
 
 - `cargo heli xtask workspace` (tiers, layers, `allowed-dependents`), `reach` (the contract
-  forbids `accesskit`, `tokio`, `tracing` and `parking_lot`; tier K forbids `flui-native` and not
+  forbids `accesskit`, `tokio` and `tracing`; tier K forbids `flui-native` and not
   the contract), `globals` (re-keyed entries), `module-dag` (extended to `flui-native` as in
   section 10) and `checks`.
 - CI's `cross-typecheck` and `wasm-check` jobs for Windows, macOS, Android, iOS and wasm32, which

@@ -989,7 +989,7 @@ fn a_window_offers_its_text_services_as_its_host() {
 }
 
 /// Records which sink notifications the text services sent.
-struct SinkNotifications(Arc<std::sync::Mutex<Vec<String>>>);
+struct SinkNotifications(Arc<parking_lot::Mutex<Vec<String>>>);
 
 impl tracing::Subscriber for SinkNotifications {
     fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
@@ -1025,7 +1025,7 @@ impl tracing::Subscriber for SinkNotifications {
         if notification.message.as_deref() == Some("sink notification")
             && let Some(what) = notification.what
         {
-            self.0.lock().expect("notification log").push(what);
+            self.0.lock().push(what);
         }
     }
     fn enter(&self, _: &tracing::span::Id) {}
@@ -1061,10 +1061,9 @@ fn a_moved_window_tells_tsf_its_layout_changed() {
     let host = win32
         .text_store_host(OwnerThreadToken::new())
         .expect("a real window offers its host");
-    fn count(notifications: &std::sync::Mutex<Vec<String>>) -> usize {
+    fn count(notifications: &parking_lot::Mutex<Vec<String>>) -> usize {
         notifications
             .lock()
-            .expect("notification log")
             .iter()
             .filter(|what| *what == "OnLayoutChange")
             .count()
@@ -1087,7 +1086,7 @@ fn a_moved_window_tells_tsf_its_layout_changed() {
             .expect("move the window");
         }
     }
-    let notifications = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let notifications = Arc::new(parking_lot::Mutex::new(Vec::new()));
     let layout_changes = || count(&notifications);
     let move_by = |dx: i32| move_window(hwnd, dx);
     tracing::subscriber::with_default(SinkNotifications(Arc::clone(&notifications)), || {
@@ -1096,7 +1095,7 @@ fn a_moved_window_tells_tsf_its_layout_changed() {
 
         let store = composing_store();
         host.focus_store(Some(erased(&store)));
-        notifications.lock().expect("notification log").clear();
+        notifications.lock().clear();
         move_by(10);
         assert_eq!(layout_changes(), 1, "a move changes the field's layout");
         // SAFETY: the case's own window; the message carries no pointer.

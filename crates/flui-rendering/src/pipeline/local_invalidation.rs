@@ -1,30 +1,56 @@
 //! Owner-local invalidation, coalesced for one live render attachment.
+//!
+//! The marks a node's handle retains live in the inbox, one [`Attachment`]
+//! per render-tree slot, so binding a handle to a new attachment asks the
+//! heap for nothing unless the table must grow to a slot index it has not
+//! reached yet. A handle names its attachment by node and epoch; it addresses
+//! the slot only while the slot holds that attachment and admits marks, and
+//! once the attachment is withdrawn or replaced it never does again.
 
 use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
 };
 
-use flui_foundation::RenderId;
+use flui_foundation::{RenderId, generation::Generation};
 
 use super::{
     handle::{AttachmentEpoch, DirtyKind, SendError},
     notifier::SharedNotifier,
 };
 
-pub(crate) struct LocalDirtyRecord {
-    pub(crate) id: RenderId,
-    pub(crate) epoch: AttachmentEpoch,
-    active: Cell<bool>,
-    queued: Cell<bool>,
-    marks: Cell<u8>,
+/// The marks one attachment of a render-tree slot has retained.
+#[derive(Clone, Copy)]
+struct Attachment {
+    /// The generation of the node that holds the slot; the slot is the
+    /// entry's index.
+    generation: Generation,
+    epoch: AttachmentEpoch,
+    /// Cleared when the attachment is withdrawn. A withdrawn attachment
+    /// refuses marks for good: the slot's next bind writes another
+    /// attachment, which only its own handles address.
+    active: bool,
+    /// Whether the slot's id is in the inbox's pending list.
+    queued: bool,
+    marks: u8,
 }
 
-impl LocalDirtyRecord {
-    pub(crate) fn take_marks(&self) -> u8 {
-        self.queued.set(false);
-        self.marks.replace(0)
+// Sixteen bytes per render-tree slot ever bound: the table grows with the
+// tree's slab, by doubling, and keeps no heap block per attachment.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<Option<Attachment>>() == 16);
+
+impl Attachment {
+    fn holds(&self, id: RenderId, epoch: AttachmentEpoch) -> bool {
+        self.generation == id.generation() && self.epoch == epoch
     }
+}
+
+/// A pending attachment, as the owner drains it.
+pub(crate) struct DrainedMarks {
+    pub(crate) id: RenderId,
+    pub(crate) epoch: AttachmentEpoch,
+    pub(crate) marks: u8,
 }
 
 pub(crate) fn bit(kind: DirtyKind) -> u8 {
@@ -39,7 +65,11 @@ pub(crate) fn bit(kind: DirtyKind) -> u8 {
 }
 
 pub(crate) struct LocalDirtyInbox {
-    pending: RefCell<Vec<Weak<LocalDirtyRecord>>>,
+    /// One entry per render-tree slot index that has been bound, the
+    /// attachment it holds now.
+    attachments: RefCell<Vec<Option<Attachment>>>,
+    /// The nodes whose attachment holds marks not yet drained, each once.
+    pending: RefCell<Vec<RenderId>>,
     notifier: SharedNotifier,
     /// Set while the owner paints. Paint must not change geometry, so a
     /// layout mark in that window is a bug in the render object that made it.
@@ -51,6 +81,7 @@ pub(crate) struct LocalDirtyInbox {
 impl LocalDirtyInbox {
     pub(crate) fn new(notifier: SharedNotifier) -> Rc<Self> {
         Rc::new(Self {
+            attachments: RefCell::new(Vec::new()),
             pending: RefCell::new(Vec::new()),
             notifier,
             painting: Cell::new(false),
@@ -58,20 +89,33 @@ impl LocalDirtyInbox {
         })
     }
 
+    /// Opens `epoch` of `id` in the slot's entry and hands out its handle.
+    /// Whatever the entry held before is replaced, so its handles refuse
+    /// marks from here on. A replaced attachment still queued (its node left
+    /// the tree without detaching) leaves its id in the pending list, where
+    /// the drain skips it: the entry no longer holds that id's generation.
     pub(crate) fn bind(
         self: &Rc<Self>,
         id: RenderId,
         epoch: AttachmentEpoch,
     ) -> LocalRenderInvalidationHandle {
+        let index = slot_index(id);
+        let mut attachments = self.attachments.borrow_mut();
+        if attachments.len() <= index {
+            attachments.resize(index + 1, None);
+        }
+        attachments[index] = Some(Attachment {
+            generation: id.generation(),
+            epoch,
+            active: true,
+            queued: false,
+            marks: 0,
+        });
+        drop(attachments);
         LocalRenderInvalidationHandle {
             inbox: Rc::downgrade(self),
-            record: Rc::new(LocalDirtyRecord {
-                id,
-                epoch,
-                active: Cell::new(true),
-                queued: Cell::new(false),
-                marks: Cell::new(0),
-            }),
+            id,
+            epoch,
         }
     }
 
@@ -90,18 +134,80 @@ impl LocalDirtyInbox {
         !self.pending.borrow().is_empty()
     }
 
-    pub(crate) fn take_pending(&self) -> Vec<Weak<LocalDirtyRecord>> {
-        std::mem::take(&mut *self.pending.borrow_mut())
+    /// Takes the marks of every pending attachment into `drained`, clearing
+    /// them, and leaves the pending list empty with its capacity.
+    pub(crate) fn drain_into(&self, drained: &mut Vec<DrainedMarks>) {
+        let mut pending = self.pending.borrow_mut();
+        let mut attachments = self.attachments.borrow_mut();
+        drained.extend(pending.drain(..).filter_map(|id| {
+            let attachment = attachments.get_mut(slot_index(id))?.as_mut()?;
+            // An id whose slot was bound again since it was queued names an
+            // attachment that is gone; the slot's present one may be queued
+            // under its own id.
+            if attachment.generation != id.generation() || !attachment.queued {
+                return None;
+            }
+            attachment.queued = false;
+            Some(DrainedMarks {
+                id,
+                epoch: attachment.epoch,
+                marks: std::mem::replace(&mut attachment.marks, 0),
+            })
+        }));
     }
 
-    pub(crate) fn recycle(&self, mut batch: Vec<Weak<LocalDirtyRecord>>) {
-        batch.clear();
-        let mut pending = self.pending.borrow_mut();
-        if batch.capacity() > pending.capacity() {
-            batch.append(&mut pending);
-            std::mem::swap(&mut *pending, &mut batch);
+    /// Retains `marks` for `epoch` of `id`. Returns `false`, retaining
+    /// nothing, when the slot no longer holds that attachment or it was
+    /// withdrawn.
+    fn retain(&self, id: RenderId, epoch: AttachmentEpoch, marks: u8) -> bool {
+        let mut attachments = self.attachments.borrow_mut();
+        let Some(attachment) = attachments
+            .get_mut(slot_index(id))
+            .and_then(Option::as_mut)
+            .filter(|attachment| attachment.holds(id, epoch) && attachment.active)
+        else {
+            return false;
+        };
+        attachment.marks |= marks;
+        let newly_queued = !std::mem::replace(&mut attachment.queued, true);
+        drop(attachments);
+        if newly_queued {
+            self.pending.borrow_mut().push(id);
+        }
+        true
+    }
+
+    fn admits(&self, id: RenderId, epoch: AttachmentEpoch) -> bool {
+        self.attachments
+            .borrow()
+            .get(slot_index(id))
+            .and_then(Option::as_ref)
+            .is_some_and(|attachment| attachment.holds(id, epoch) && attachment.active)
+    }
+
+    /// Withdraws `epoch` of `id`: its marks are dropped and its handles
+    /// refuse marks for good.
+    fn withdraw(&self, id: RenderId, epoch: AttachmentEpoch) {
+        let mut attachments = self.attachments.borrow_mut();
+        let Some(attachment) = attachments
+            .get_mut(slot_index(id))
+            .and_then(Option::as_mut)
+            .filter(|attachment| attachment.holds(id, epoch))
+        else {
+            return;
+        };
+        attachment.active = false;
+        attachment.marks = 0;
+        let was_queued = std::mem::replace(&mut attachment.queued, false);
+        drop(attachments);
+        if was_queued {
+            self.pending.borrow_mut().retain(|queued| *queued != id);
         }
     }
+}
+
+fn slot_index(id: RenderId) -> usize {
+    usize::try_from(id.index()).expect("BUG: a render-tree slot index fits in usize")
 }
 
 /// An owner-local invalidation capability for one render-node attachment.
@@ -114,14 +220,19 @@ impl LocalDirtyInbox {
 #[derive(Clone)]
 pub struct LocalRenderInvalidationHandle {
     inbox: Weak<LocalDirtyInbox>,
-    record: Rc<LocalDirtyRecord>,
+    id: RenderId,
+    epoch: AttachmentEpoch,
 }
 
 impl std::fmt::Debug for LocalRenderInvalidationHandle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let active = self
+            .inbox
+            .upgrade()
+            .is_some_and(|inbox| inbox.admits(self.id, self.epoch));
         f.debug_struct("LocalRenderInvalidationHandle")
-            .field("id", &self.record.id)
-            .field("active", &self.record.active.get())
+            .field("id", &self.id)
+            .field("active", &active)
             .finish_non_exhaustive()
     }
 }
@@ -130,7 +241,12 @@ impl LocalRenderInvalidationHandle {
     /// The node this capability addresses during its attachment interval.
     #[must_use]
     pub fn id(&self) -> RenderId {
-        self.record.id
+        self.id
+    }
+
+    /// The attachment interval this capability addresses.
+    pub(crate) fn epoch(&self) -> AttachmentEpoch {
+        self.epoch
     }
 
     fn mark(&self, kind: DirtyKind) -> Result<(), SendError> {
@@ -138,25 +254,23 @@ impl LocalRenderInvalidationHandle {
     }
 
     fn retain(&self, marks: u8) -> Result<(), SendError> {
-        if !self.record.active.get() {
-            return Err(SendError::OwnerGone);
-        }
         let Some(inbox) = self.inbox.upgrade() else {
             return Err(SendError::OwnerGone);
         };
+        if !inbox.retain(self.id, self.epoch, marks) {
+            return Err(SendError::OwnerGone);
+        }
+        // Reported only for a mark the attachment accepted. A subscriber the
+        // event reaches may detach this node, which withdraws the mark with it.
         if marks & bit(DirtyKind::Layout) != 0
             && inbox.painting.get()
             && inbox.layout_during_paint.get().is_none()
         {
-            inbox.layout_during_paint.set(Some(self.record.id));
+            inbox.layout_during_paint.set(Some(self.id));
             tracing::error!(
-                id = self.record.id.as_u64(),
+                id = self.id.as_u64(),
                 "a render object requested layout during paint; the mark applies next frame"
             );
-        }
-        self.record.marks.set(self.record.marks.get() | marks);
-        if !self.record.queued.replace(true) {
-            inbox.pending.borrow_mut().push(Rc::downgrade(&self.record));
         }
         // Retry a missing or failed wake even if this phase was already queued.
         // No queue borrow, notifier guard or strong inbox reference survives
@@ -201,16 +315,8 @@ impl LocalRenderInvalidationHandle {
     }
 
     pub(crate) fn withdraw(&self) {
-        self.record.active.set(false);
-        self.record.marks.set(0);
-        if self.record.queued.replace(false)
-            && let Some(inbox) = self.inbox.upgrade()
-        {
-            let identity = Rc::downgrade(&self.record);
-            inbox
-                .pending
-                .borrow_mut()
-                .retain(|entry| !entry.ptr_eq(&identity));
+        if let Some(inbox) = self.inbox.upgrade() {
+            inbox.withdraw(self.id, self.epoch);
         }
     }
 

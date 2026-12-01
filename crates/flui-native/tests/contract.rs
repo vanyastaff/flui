@@ -217,13 +217,14 @@ mod native_windows {
     use flui_native::{HostWindow, OwnerPlatform, Platform, WindowsPlatform};
     use flui_platform::{DispatchEventResult, WindowFrame, WindowOptions};
     use flui_testing::window_commands::AdmitAndApply as _;
+    use parking_lot::Mutex;
     use std::{
         cell::RefCell,
         marker::PhantomData,
         process::{Command, Stdio},
         rc::Rc,
         sync::{
-            Arc, Mutex,
+            Arc,
             atomic::{AtomicBool, AtomicUsize, Ordering},
         },
         time::{Duration, Instant},
@@ -1028,7 +1029,7 @@ mod native_windows {
                 let wake_state = Arc::clone(&state);
                 owner
                     .on_wake(Box::new(move || {
-                        let mut state = wake_state.lock().expect("readmission state");
+                        let mut state = wake_state.lock();
                         if state.1 == 1 {
                             *state = (Some(initial), 2);
                         }
@@ -1039,7 +1040,7 @@ mod native_windows {
                 let weak = Rc::downgrade(&window);
                 window.handler.react_to_frame(move |_| {
                     let count = {
-                        let mut state = callback_state.lock().expect("readmission state");
+                        let mut state = callback_state.lock();
                         if state.0.is_none_or(|due| web_time::Instant::now() < due) {
                             return;
                         }
@@ -1056,7 +1057,7 @@ mod native_windows {
                 });
                 let proxy = owner.proxy();
                 log.answer_deadline_with(move || {
-                    let (deadline, stage) = *state.lock().expect("readmission state");
+                    let (deadline, stage) = *state.lock();
                     if stage == 1 {
                         // None must be observed by the loop before the next
                         // owner turn re-admits the same absolute instant.
@@ -1311,7 +1312,7 @@ mod native_windows {
                 let proxy = owner.proxy();
                 let raw_hwnd = hwnd.0 as isize;
                 window.handler.react_to_frame(move |_| {
-                    let mut pending = callback_pending.lock().expect("deadline state");
+                    let mut pending = callback_pending.lock();
                     if pending.is_none_or(|due| web_time::Instant::now() < due) {
                         return;
                     }
@@ -1319,15 +1320,15 @@ mod native_windows {
                     // The frame callback runs on the window's creating
                     // thread while its wrapper is alive.
                     let still = unpainted(HWND(raw_hwnd as *mut _), minimized);
-                    *serviced.lock().expect("serviced state") = Some(still);
+                    *serviced.lock() = Some(still);
                     proxy.request_quit().expect("quit after unpainted deadline");
                 });
-                log.answer_deadline_with(move || *pending.lock().expect("deadline state"));
+                log.answer_deadline_with(move || *pending.lock());
                 Ok(())
             }))
             .expect("native unpainted deadline loop returns normally");
         assert_eq!(
-            *result.lock().expect("serviced state"),
+            *result.lock(),
             Some(true),
             "a due deadline reaches a minimized or hidden window's frame callback"
         );
@@ -1382,7 +1383,7 @@ mod native_windows {
                     window.handler.react_to_frame(move |_| {
                         let now = web_time::Instant::now();
                         let count = {
-                            let mut deadlines = callback_deadlines.lock().expect("deadline state");
+                            let mut deadlines = callback_deadlines.lock();
                             if deadlines[index].is_none_or(|due| now < due) {
                                 if callback_armed.load(Ordering::SeqCst)
                                     && callback_counts[index].load(Ordering::SeqCst) == 0
@@ -1422,7 +1423,7 @@ mod native_windows {
                 drop(windows);
                 armed.store(true, Ordering::SeqCst);
                 let initial = web_time::Instant::now() + Duration::from_millis(80);
-                *deadlines.lock().expect("deadline state") = [Some(initial); 2];
+                *deadlines.lock() = [Some(initial); 2];
                 let hook_deadlines = Arc::clone(&deadlines);
                 log.answer_deadline_with(move || {
                     let first_query = queried.fetch_add(1, Ordering::SeqCst) == 0;
@@ -1432,15 +1433,9 @@ mod native_windows {
                             .and_then(|first| first.upgrade())
                             .expect("the hook runs on the owner thread, with the first window live")
                             .close_now();
-                        hook_deadlines.lock().expect("deadline state")[0] = None;
+                        hook_deadlines.lock()[0] = None;
                     }
-                    hook_deadlines
-                        .lock()
-                        .expect("deadline state")
-                        .iter()
-                        .flatten()
-                        .copied()
-                        .min()
+                    hook_deadlines.lock().iter().flatten().copied().min()
                 });
                 Ok(())
             }))
@@ -1747,10 +1742,7 @@ mod native_windows {
                 )
                 && let flui_platform::input::keyboard::Key::Character(text) = &keyboard.key
             {
-                typed_observations
-                    .lock()
-                    .expect("typed characters")
-                    .push(text.as_str().to_owned());
+                typed_observations.lock().push(text.as_str().to_owned());
             }
             DispatchEventResult::resolved(true, false)
         });
@@ -1814,7 +1806,7 @@ mod native_windows {
         unsafe { DispatchMessageW(&raw const keydown) };
         sender.join().expect("sender thread");
         assert_eq!(
-            *typed.lock().expect("typed characters"),
+            *typed.lock(),
             ["b", "é"],
             "the sent keydown, delivered inside the outer drain, reports its own \
              key and the outer keystroke keeps its translated character"
@@ -1919,7 +1911,7 @@ mod native_windows {
         let observed = Arc::clone(&keys);
         window.handler.react_to_input(move |event| {
             if let Some(keyboard) = event.as_keyboard() {
-                observed.lock().expect("keys").push(format!(
+                observed.lock().push(format!(
                     "{:?} {:?} {:?}",
                     keyboard.state, keyboard.key, keyboard.code
                 ));
@@ -1946,7 +1938,7 @@ mod native_windows {
             // SAFETY: dispatch the message this thread's queue returned.
             unsafe { DispatchMessageW(&raw const message) };
         }
-        let delivered = keys.lock().expect("keys").clone();
+        let delivered = keys.lock().clone();
         window.close_now();
         delivered
     }
@@ -2025,10 +2017,7 @@ mod native_windows {
                     )
                 )
             {
-                observed
-                    .lock()
-                    .expect("keys")
-                    .push((keyboard.state, keyboard.key.clone()));
+                observed.lock().push((keyboard.state, keyboard.key.clone()));
             }
             DispatchEventResult::resolved(true, false)
         });
@@ -2130,7 +2119,7 @@ mod native_windows {
             ]
         };
         assert_eq!(
-            *keys.lock().expect("keys"),
+            *keys.lock(),
             expected,
             "a dead key reports Dead on its press and on the release that \
              belongs to that press, and nothing else does"
@@ -2328,10 +2317,7 @@ mod native_windows {
                 )
                 && let flui_platform::input::keyboard::Key::Character(text) = &keyboard.key
             {
-                typed_observations
-                    .lock()
-                    .expect("typed characters")
-                    .push(text.as_str().to_owned());
+                typed_observations.lock().push(text.as_str().to_owned());
             }
             DispatchEventResult::resolved(true, false)
         });
@@ -2413,7 +2399,7 @@ mod native_windows {
             "{key}: the menu key entered modal menu mode"
         );
         assert_eq!(
-            *typed.lock().expect("typed characters"),
+            *typed.lock(),
             ["a"],
             "{key}: the character after the menu key reaches input"
         );
@@ -2476,10 +2462,7 @@ mod native_windows {
                         .as_bool()
                     {
                         if message.message == WM_SYSCHAR {
-                            pumped_observations
-                                .lock()
-                                .expect("pumped characters")
-                                .push(message.wParam.0);
+                            pumped_observations.lock().push(message.wParam.0);
                         } else {
                             // SAFETY: dispatches a message this thread's
                             // queue just returned.
@@ -2539,7 +2522,7 @@ mod native_windows {
             system_chars.push(message.wParam.0);
         }
         assert_eq!(keydowns.load(Ordering::SeqCst), 1, "keydown delivery");
-        let pumped = std::mem::take(&mut *pumped.lock().expect("pumped characters"));
+        let pumped = std::mem::take(&mut *pumped.lock());
         assert!(
             pumped.is_empty(),
             "a handler's pump reached {pumped:?} before its result was known"
@@ -2630,11 +2613,10 @@ mod native_windows {
             });
             callback_observations
                 .lock()
-                .expect("move observations")
                 .push((actual, observed.map(flui_platform::WindowPosition::at)));
         });
         for (x, y) in [(40_000, 100), (200, 150)] {
-            observations.lock().expect("move observations").clear();
+            observations.lock().clear();
             // SAFETY: this live wrapper owns the HWND on its creating thread;
             // SetWindowPos receives only by-value coordinates and flags.
             unsafe {
@@ -2649,7 +2631,7 @@ mod native_windows {
                 )
             }
             .expect("native move");
-            let values = observations.lock().expect("move observations");
+            let values = observations.lock();
             let &(actual, observed) = values.last().expect("native move delivered");
             assert!(actual.is_some(), "the moved window has a position");
             assert_eq!(actual, observed, "callback saw truncated or stale origin");
@@ -2681,7 +2663,7 @@ mod native_windows {
                 return flui_platform::DispatchEventResult::default();
             }
             if let Some(event) = event.as_keyboard() {
-                keys.lock().expect("keys").push(event.clone());
+                keys.lock().push(event.clone());
             }
             DispatchEventResult::resolved(true, false)
         });
@@ -2701,7 +2683,7 @@ mod native_windows {
             );
         }
         assert!(
-            observed.lock().expect("keys").iter().any(|event| event.key
+            observed.lock().iter().any(|event| event.key
                 == flui_platform::input::keyboard::Key::character("+")
                 && event
                     .modifiers
@@ -2761,7 +2743,6 @@ mod native_windows {
             if fields.destroyed {
                 self.0
                     .lock()
-                    .expect("recorder lock")
                     .push(fields.window_id.expect("the event names its window"));
             }
         }
@@ -2782,7 +2763,7 @@ mod native_windows {
             window.close_now();
         });
         assert_eq!(
-            *destroyed.lock().expect("recorder lock"),
+            *destroyed.lock(),
             [window.id().get().get()],
             "closing one window traces its destruction, under its own identity, once"
         );
@@ -2798,8 +2779,8 @@ mod native_windows {
 
     impl Drop for SurfaceRelease {
         fn drop(&mut self) {
-            let traced = self.destroyed.lock().expect("recorder lock").len();
-            *self.traced_before_release.lock().expect("release slot") = Some(traced);
+            let traced = self.destroyed.lock().len();
+            *self.traced_before_release.lock() = Some(traced);
         }
     }
 
@@ -2871,17 +2852,17 @@ mod native_windows {
             .expect("native resize");
         });
         assert_eq!(
-            *traced_before_release.lock().expect("release slot"),
+            *traced_before_release.lock(),
             Some(0),
             "the surface-owning handler is released before destruction is traced"
         );
         assert_eq!(
-            *replacement_release.lock().expect("replacement release"),
+            *replacement_release.lock(),
             Some(0),
             "a capture that reaches for the retiring handler is released before the notice"
         );
         assert_eq!(
-            *destroyed.lock().expect("recorder lock"),
+            *destroyed.lock(),
             [id],
             "the reentrant close still traces its destruction once"
         );
@@ -3016,19 +2997,16 @@ mod native_windows {
             // client is a correctly sized, initialized native out-parameter.
             unsafe { GetClientRect(hwnd, &raw mut client) }.expect("native client size");
             let actual = Size::new(client.right - client.left, client.bottom - client.top);
-            callback_observations
-                .lock()
-                .expect("resize observations")
-                .push((
-                    actual,
-                    size,
-                    scale,
-                    window.state().content_size,
-                    physical_of(&*window),
-                ));
+            callback_observations.lock().push((
+                actual,
+                size,
+                scale,
+                window.state().content_size,
+                physical_of(&*window),
+            ));
         });
         for (width, height) in [(40_000, 100), (100, 40_000), (320, 240)] {
-            observations.lock().expect("resize observations").clear();
+            observations.lock().clear();
             // SAFETY: this wrapper owns the HWND on the creating thread. The
             // resize supplies only dimensions and flags, with no caller memory.
             unsafe {
@@ -3043,7 +3021,7 @@ mod native_windows {
                 )
             }
             .expect("native hidden resize");
-            let values = observations.lock().expect("resize observations");
+            let values = observations.lock();
             let &(actual, delivered, scale, observed, physical) =
                 values.last().expect("native resize delivered");
             if width >= 32_768 {
@@ -3089,23 +3067,20 @@ mod native_windows {
             };
             let (size, scale) = (metrics.logical(), metrics.scale().get());
             let window = weak.upgrade().expect("live resize window");
-            callback_observations
-                .lock()
-                .expect("resize observations")
-                .push((
-                    size,
-                    scale,
-                    window.state().content_size,
-                    physical_of(&*window),
-                    scale_of(&*window),
-                ));
+            callback_observations.lock().push((
+                size,
+                scale,
+                window.state().content_size,
+                physical_of(&*window),
+                scale_of(&*window),
+            ));
         });
         for requested in [extent(500.0, 360.0), extent(440.0, 280.0)] {
             window
                 .admit_and_apply(flui_platform::WindowCommand::SetSize(requested))
                 .expect("the native window resizes");
             let requested = requested.get();
-            let values = observations.lock().expect("resize observations");
+            let values = observations.lock();
             let &(size, scale, observed, physical, observed_scale) =
                 values.last().expect("native resize delivered");
             assert_eq!(size, observed, "the snapshot is stale inside its callback");
@@ -3158,7 +3133,7 @@ mod native_windows {
                 return flui_platform::DispatchEventResult::default();
             }
             if let Some(event) = input.as_pointer() {
-                recorded.lock().expect("pointer log").push(event.clone());
+                recorded.lock().push(event.clone());
             }
             DispatchEventResult::default()
         });
@@ -3171,7 +3146,6 @@ mod native_windows {
         use flui_platform::input::pointer::PointerEvent;
         events
             .lock()
-            .expect("pointer log")
             .iter()
             .map(|event| match event {
                 PointerEvent::Down(_) => "down",
@@ -3261,7 +3235,7 @@ mod native_windows {
 
         assert_eq!(kinds(&events), ["down", "button_down", "button_up", "up"]);
         let scale = scale_of(&**window);
-        let log = events.lock().expect("pointer log");
+        let log = events.lock();
         let PointerEvent::Up(last) = log.last().expect("last release") else {
             unreachable!("kinds checked above");
         };
@@ -3331,7 +3305,7 @@ mod native_windows {
         );
         assert!(captured().is_invalid(), "the release still lets go");
 
-        events.lock().expect("pointer log").clear();
+        events.lock().clear();
         send_mouse(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, mouse_lparam(10, 10));
         assert_eq!(captured(), hwnd, "the next press captures again");
         // SAFETY: the fixture's live window; minimised without activation.
@@ -3400,7 +3374,7 @@ mod native_windows {
         window.handler.react_to_input(move |input| {
             match &input {
                 flui_platform::PlatformInput::Keyboard(key) => {
-                    timed.lock().expect("timeline").push(("key", key.time));
+                    timed.lock().push(("key", key.time));
                 }
                 flui_platform::PlatformInput::Pointer(event) => {
                     let time = match event {
@@ -3410,9 +3384,9 @@ mod native_windows {
                         _ => None,
                     };
                     if let Some(time) = time {
-                        timed.lock().expect("timeline").push(("touch", time));
+                        timed.lock().push(("touch", time));
                     }
-                    recorded.lock().expect("pointer log").push(event.clone());
+                    recorded.lock().push(event.clone());
                 }
                 _ => {}
             }
@@ -3458,7 +3432,6 @@ mod native_windows {
         let touch = || -> Vec<&'static str> {
             events
                 .lock()
-                .expect("pointer log")
                 .iter()
                 .filter_map(|event| match event {
                     PointerEvent::Down(press) if press.pointer.kind == PointerKind::Touch => {
@@ -3492,7 +3465,7 @@ mod native_windows {
         assert!(
             held_touch.first() == Some(&"down") && !held_touch.contains(&"up"),
             "the touch is held: {:?}",
-            events.lock().expect("pointer log")
+            events.lock()
         );
         // A key typed right after a reading, in the same system tick, is
         // stamped from the tick's millisecond time, the reading from its
@@ -3515,12 +3488,10 @@ mod native_windows {
             // Each round: a move, the key as soon as the move is delivered,
             // likely inside the system tick the move was read in.
             for round in 0..8 {
-                let delivered = timeline.lock().expect("timeline").len();
+                let delivered = timeline.lock().len();
                 place(POINTER_FLAG_UPDATE | held, 3 + round % 2).expect("inject a move");
                 let limit = Instant::now() + Duration::from_millis(500);
-                while timeline.lock().expect("timeline").len() == delivered
-                    && Instant::now() < limit
-                {
+                while timeline.lock().len() == delivered && Instant::now() < limit {
                     pump_pointer_thread();
                 }
                 // SAFETY: initialized keyboard union arms; the foreground
@@ -3534,7 +3505,7 @@ mod native_windows {
                 assert_eq!(sent, 2, "SendInput");
                 settle();
             }
-            let timeline = timeline.lock().expect("timeline");
+            let timeline = timeline.lock();
             let mut latest_touch = None;
             for &(kind, time) in timeline.iter() {
                 if kind == "touch" {
@@ -3562,7 +3533,7 @@ mod native_windows {
             after[before.len()..],
             ["cancel"],
             "focus loss cancels the touch, and its tail is silent: {:?}",
-            events.lock().expect("pointer log")
+            events.lock()
         );
         drop(device);
         window.close_now();
@@ -3596,7 +3567,7 @@ mod native_windows {
             "the final extended release lets go"
         );
         assert_eq!(kinds(&events), ["down", "button_down", "button_up", "up"]);
-        let log = events.lock().expect("pointer log");
+        let log = events.lock();
         let [
             PointerEvent::Down(first),
             PointerEvent::ButtonChange(ButtonChange::Pressed(second)),
@@ -3647,7 +3618,7 @@ mod native_windows {
         held.restore();
         assert_eq!(kinds(&events), ["down", "cancel"]);
         {
-            let log = events.lock().expect("pointer log");
+            let log = events.lock();
             let PointerEvent::Cancel(cancel) = &log[1] else {
                 panic!("capture loss must cancel");
             };
@@ -3688,7 +3659,7 @@ mod native_windows {
         ] {
             send_mouse(hwnd, message, 0xffff, mouse_lparam(10, 10));
         }
-        assert!(events.lock().expect("pointer log").is_empty());
+        assert!(events.lock().is_empty());
         send_mouse(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, mouse_lparam(10, 10));
         send_mouse(hwnd, WM_LBUTTONUP, 0, mouse_lparam(10, 10));
         assert_eq!(kinds(&events), ["down", "up"], "ordinary input recovers");
@@ -3778,7 +3749,7 @@ mod native_windows {
                     continue;
                 }
             };
-            events.lock().expect("pointer log").clear();
+            events.lock().clear();
             let mut supported = true;
             for (flags, pressure) in [
                 (
@@ -3895,7 +3866,7 @@ mod native_windows {
             if !supported {
                 continue;
             }
-            let log = events.lock().expect("pointer log");
+            let log = events.lock();
             let downs: Vec<_> = log
                 .iter()
                 .filter_map(|event| {
@@ -4078,7 +4049,7 @@ mod native_windows {
                 PlatformInput::Pointer(event) => vec![event],
                 _ => return DispatchEventResult::default(),
             };
-            recorded.lock().expect("pointer log").push(events);
+            recorded.lock().push(events);
             DispatchEventResult::default()
         });
         let inject = |flags: POINTER_FLAGS, dy: i32| {
@@ -4134,7 +4105,7 @@ mod native_windows {
             }
             _ => None,
         };
-        let log = deliveries.lock().expect("pointer log");
+        let log = deliveries.lock();
         let touch_deliveries: Vec<Vec<_>> = log
             .iter()
             .map(|events| events.iter().filter_map(step).collect::<Vec<_>>())
@@ -4295,7 +4266,7 @@ mod native_windows {
                 // it; the host its touches started is ended after recording.
                 watches.push(device.retire());
             }
-            let delivered = events.lock().expect("pointer log").clone();
+            let delivered = events.lock().clone();
             window.close_now();
             Some(delivered)
         });
@@ -4495,7 +4466,7 @@ mod native_windows {
                 );
                 return None;
             }
-            let delivered = events.lock().expect("pointer log").clone();
+            let delivered = events.lock().clone();
             window.close_now();
             Some(delivered)
         });
@@ -4801,7 +4772,6 @@ mod native_windows {
         }
         let hover = events
             .lock()
-            .expect("pointer log")
             .iter()
             .find_map(|event| match event {
                 PointerEvent::Move(movement) if movement.pointer.kind == PointerKind::Mouse => {
@@ -4813,7 +4783,7 @@ mod native_windows {
                 _ => None,
             })
             .expect("actual native mouse hover identity");
-        events.lock().expect("pointer log").clear();
+        events.lock().clear();
         for flags in [MOUSEEVENTF_WHEEL, MOUSEEVENTF_HWHEEL] {
             let input = INPUT {
                 r#type: INPUT_MOUSE,
@@ -4836,7 +4806,7 @@ mod native_windows {
                 std::thread::sleep(Duration::from_millis(2));
             }
         }
-        let log = events.lock().expect("pointer log");
+        let log = events.lock();
         let scrolls: Vec<_> = log
             .iter()
             .filter_map(|event| {
@@ -5007,7 +4977,7 @@ mod native_windows {
             };
             let now = window.state().hovered;
             if hovered.replace(now) != now {
-                observed.lock().expect("hover log").push(now);
+                observed.lock().push(now);
             }
         });
         let events = record_pointer(&window);
@@ -5019,16 +4989,12 @@ mod native_windows {
             window.state().hovered,
             "the entered window reports its hover"
         );
-        assert_eq!(
-            *hovers.lock().expect("hover log"),
-            [true],
-            "entering raises one hover change"
-        );
+        assert_eq!(*hovers.lock(), [true], "entering raises one hover change");
         if !send(MOUSE_EVENT_FLAGS(0), Some(screen(44, 40))) {
             return;
         }
         assert_eq!(
-            *hovers.lock().expect("hover log"),
+            *hovers.lock(),
             [true],
             "moving within the window raises no further change"
         );
@@ -5042,7 +5008,6 @@ mod native_windows {
         }
         let mouse_kinds: Vec<_> = events
             .lock()
-            .expect("pointer log")
             .iter()
             .filter_map(|event| match event {
                 PointerEvent::Down(press) if press.pointer.kind == PointerKind::Mouse => {
@@ -5061,11 +5026,10 @@ mod native_windows {
             mouse_kinds,
             ["down", "up"],
             "the release outside the window ends the press: {:?}",
-            events.lock().expect("pointer log")
+            events.lock()
         );
         let released_at = events
             .lock()
-            .expect("pointer log")
             .iter()
             .find_map(|event| match event {
                 PointerEvent::Up(release) => Some(release.sample.position.get()),
@@ -5090,10 +5054,10 @@ mod native_windows {
         assert!(
             !window.state().hovered,
             "the left window reports no hover: {:?}",
-            events.lock().expect("pointer log")
+            events.lock()
         );
         assert_eq!(
-            *hovers.lock().expect("hover log"),
+            *hovers.lock(),
             [true, false],
             "leaving raises one hover change"
         );
@@ -5134,7 +5098,7 @@ mod native_windows {
                 Some(LPARAM(0)),
             )
         };
-        let after_loss = hovers.lock().expect("hover log").clone();
+        let after_loss = hovers.lock().clone();
         // The system still holds this press for the window (the change was
         // sent, not taken): its release ends it here.
         let _ = send(MOUSEEVENTF_LEFTUP, None);
@@ -5165,7 +5129,6 @@ mod native_windows {
         pump_translated(hwnd);
         let source = events
             .lock()
-            .expect("pointer log")
             .iter()
             .find_map(|event| {
                 if let PointerEvent::Move(movement) = event {
@@ -5175,7 +5138,7 @@ mod native_windows {
                 }
             })
             .expect("native window procedure supplied hover metadata");
-        events.lock().expect("pointer log").clear();
+        events.lock().clear();
         let mut screen = POINT { x: 40, y: 40 };
         // SAFETY: a writable POINT and this row's live HWND.
         assert!(unsafe { ClientToScreen(hwnd, &raw mut screen) }.as_bool());
@@ -5205,7 +5168,7 @@ mod native_windows {
             .expect("queue native wheel packet");
             pump_translated(hwnd);
         }
-        let log = events.lock().expect("pointer log");
+        let log = events.lock();
         let scrolls: Vec<_> = log
             .iter()
             .filter_map(|event| {
@@ -5450,7 +5413,7 @@ mod native_windows {
         let events = record_pointer(&window);
         // Remove creation traffic before the two queued samples.
         pump_translated(hwnd);
-        events.lock().expect("pointer log").clear();
+        events.lock().clear();
         // SAFETY: an owned live HWND, with only integer mouse coordinates.
         unsafe { PostMessageW(Some(hwnd), WM_MOUSEMOVE, WPARAM(0), mouse_lparam(5, 5)) }
             .expect("queue first sample");
@@ -5486,7 +5449,7 @@ mod native_windows {
             native_gap >= 20,
             "samples were generated apart before dispatch"
         );
-        let log = events.lock().expect("pointer log");
+        let log = events.lock();
         let times: Vec<_> = log
             .iter()
             .filter_map(|event| match event {
@@ -5528,7 +5491,7 @@ mod native_windows {
                 _ => None,
             };
             if let Some(time) = time {
-                recorded.lock().expect("time log").push(time.as_nanos());
+                recorded.lock().push(time.as_nanos());
             }
             DispatchEventResult::default()
         });
@@ -5558,7 +5521,7 @@ mod native_windows {
             unsafe { DispatchMessageW(&raw const message) };
         }
         assert_eq!(ticks.len(), 3, "three queued native messages");
-        let times = times.lock().expect("time log").clone();
+        let times = times.lock().clone();
         assert_eq!(times.len(), 3, "each message delivered one timed input");
         for step in 0..2 {
             let native_gap = ticks[step + 1].wrapping_sub(ticks[step]);
@@ -5584,7 +5547,7 @@ mod native_windows {
         send_mouse(hwnd, WM_MOUSEMOVE, MK_SHIFT, mouse_lparam(5, 5));
         send_mouse(hwnd, WM_MOUSEMOVE, 0, mouse_lparam(6, 6));
 
-        let log = events.lock().expect("pointer log");
+        let log = events.lock();
         let modifiers: Vec<flui_platform::input::keyboard::Modifiers> = log
             .iter()
             .map(|event| match event {
@@ -5668,7 +5631,7 @@ mod native_windows {
                     let answers = Arc::clone(&answers);
                     move || {
                         let answer = allow.load(Ordering::SeqCst);
-                        answers.lock().expect("hook answers").push(answer);
+                        answers.lock().push(answer);
                         answer
                     }
                 });
@@ -5677,7 +5640,7 @@ mod native_windows {
                 // then allows exit and asks for a fresh decision.
                 let worker = std::thread::spawn(move || {
                     let start = Instant::now();
-                    while answers.lock().expect("hook answers").is_empty() {
+                    while answers.lock().is_empty() {
                         assert!(
                             start.elapsed() < Duration::from_secs(10),
                             "hook never consulted"
@@ -5690,18 +5653,17 @@ mod native_windows {
                         .request_exit_policy_reevaluation()
                         .expect("the owner takes the request");
                 });
-                *releaser.lock().expect("releaser") = Some(worker);
+                *releaser.lock() = Some(worker);
             }
         });
         releaser
             .lock()
-            .expect("releaser")
             .take()
             .expect("worker spawned")
             .join()
             .expect("worker");
         assert_eq!(
-            *answers.lock().expect("hook answers"),
+            *answers.lock(),
             [false, true],
             "the loop ended on a veto, or without the reevaluation"
         );
@@ -5786,8 +5748,9 @@ mod native_windows {
 #[cfg(target_os = "macos")]
 mod native_appkit {
     use flui_testing::window_commands::AdmitAndApply as _;
+    use parking_lot::Mutex;
     use std::sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicBool, Ordering},
     };
 
@@ -5844,14 +5807,12 @@ mod native_appkit {
             let PlatformInput::Keyboard(_) = input else {
                 return DispatchEventResult::default();
             };
-            let first = sink.lock().expect("log").is_empty();
-            sink.lock()
-                .expect("log")
-                .push(if inside.load(Ordering::SeqCst) {
-                    "nested"
-                } else {
-                    "key"
-                });
+            let first = sink.lock().is_empty();
+            sink.lock().push(if inside.load(Ordering::SeqCst) {
+                "nested"
+            } else {
+                "key"
+            });
             if first {
                 inside.store(true, Ordering::SeqCst);
                 // SAFETY: the content view is live on this main thread; a
@@ -5868,7 +5829,7 @@ mod native_appkit {
             let _: () = msg_send![view as *mut AnyObject, keyDown: key_event()];
         }
         assert_eq!(
-            *log.lock().expect("log"),
+            *log.lock(),
             ["key", "key"],
             "the nested press is queued, never run inside the callback, and delivered once"
         );

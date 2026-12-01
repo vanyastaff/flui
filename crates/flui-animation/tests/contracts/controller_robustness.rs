@@ -6,8 +6,9 @@
 //! The contract rows run in the ordinary suite.
 
 use flui_animation::__runtime::VsyncDriver;
+use parking_lot::Mutex;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use flui_animation::{
@@ -237,7 +238,7 @@ fn curved_run_never_publishes_a_non_finite_value() {
     let sink = Arc::clone(&published);
     let reader = controller.clone();
     let _listening = controller.listen(std::rc::Rc::new(move || {
-        sink.lock().expect("published values").push(reader.value());
+        sink.lock().push(reader.value());
     }));
     let _run = controller
         .animate_to_curved(1.0, Some(Duration::from_secs(1)), NanInTheMiddle)
@@ -254,7 +255,7 @@ fn curved_run_never_publishes_a_non_finite_value() {
     controller.tick_at(std::time::Duration::from_secs_f64(1.0));
     assert_eq!(controller.value(), 1.0, "the run still lands on its target");
     assert_eq!(controller.status(), AnimationStatus::ForwardSettled);
-    let published = published.lock().expect("published values").clone();
+    let published = published.lock().clone();
     assert!(
         published.iter().all(|value| value.is_finite()),
         "value listeners never read a non-finite value: {published:?}"
@@ -335,7 +336,7 @@ fn disposed_controller_ignores_set_value() {
     let notified = Arc::new(Mutex::new(0_usize));
     let sink = Arc::clone(&notified);
     let _listening = controller.listen(std::rc::Rc::new(move || {
-        *sink.lock().expect("notification count") += 1;
+        *sink.lock() += 1;
     }));
     owner.dispose();
 
@@ -349,7 +350,7 @@ fn disposed_controller_ignores_set_value() {
         0.3,
         "set_value after dispose leaves the value"
     );
-    assert_eq!(*notified.lock().expect("notification count"), 0);
+    assert_eq!(*notified.lock(), 0);
 }
 
 fn disposed_controller_drops_a_late_status_listener() {
@@ -453,7 +454,7 @@ fn repeated_frame_time_announces_completion_once() {
     let sink = Arc::clone(&statuses);
     controller
         .listen_status(std::rc::Rc::new(move |status| {
-            sink.lock().expect("status log").push(status);
+            sink.lock().push(status);
         }))
         .forget();
     driver.tick_all(
@@ -468,10 +469,7 @@ fn repeated_frame_time_announces_completion_once() {
     driver.tick_all(
         &flui_animation::MotionClock::new().frame(std::time::Duration::from_secs_f64(2.0)),
     );
-    assert_eq!(
-        *statuses.lock().expect("status log"),
-        [AnimationStatus::ForwardSettled]
-    );
+    assert_eq!(*statuses.lock(), [AnimationStatus::ForwardSettled]);
 }
 
 fn explicit_finish_completes_the_original_finite_run() {

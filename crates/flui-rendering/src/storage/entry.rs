@@ -28,16 +28,22 @@ use super::{links::NodeLinks, state::RenderState};
 use crate::pipeline::handle::AttachmentEpoch;
 use crate::protocol::{Protocol, RenderObject};
 
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(
+    size_of::<AttachmentState>() == size_of::<crate::pipeline::LocalRenderInvalidationHandle>()
+        && size_of::<AttachmentState>() == 24
+);
+
 /// Where a node stands in its attachment to a pipeline owner. The handle
 /// that lets the node's own object mark it dirty lives in the attached
-/// state, so it exists exactly while the node is attached, and the
-/// unattached states fit beside the handle's non-null pointer: the whole
-/// state is the handle's size, 24 bytes on a 64-bit target.
+/// state and carries the attachment's epoch, so it exists exactly while the
+/// node is attached, and the unattached states fit beside the handle's
+/// non-null pointer: the whole state is the handle's size, 24 bytes on a
+/// 64-bit target.
 #[derive(Debug)]
 enum AttachmentState {
     Unattached(Unattached),
     Attached {
-        epoch: AttachmentEpoch,
         invalidation: crate::pipeline::LocalRenderInvalidationHandle,
     },
 }
@@ -64,7 +70,7 @@ impl AttachmentState {
 
     fn epoch(&self) -> Option<AttachmentEpoch> {
         match *self {
-            Self::Attached { epoch, .. } => Some(epoch),
+            Self::Attached { ref invalidation } => Some(invalidation.epoch()),
             Self::Unattached(_) => None,
         }
     }
@@ -215,14 +221,12 @@ impl<P: Protocol> RenderEntry<P> {
 
     pub(crate) fn begin_attachment(
         &mut self,
-        epoch: AttachmentEpoch,
         handle: crate::pipeline::LocalRenderInvalidationHandle,
     ) -> bool {
-        if self.attachment.next_epoch() != Some(epoch) {
+        if self.attachment.next_epoch() != Some(handle.epoch()) {
             return false;
         }
         self.attachment = AttachmentState::Attached {
-            epoch,
             invalidation: handle,
         };
         true

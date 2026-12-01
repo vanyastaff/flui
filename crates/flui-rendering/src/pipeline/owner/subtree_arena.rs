@@ -9,7 +9,7 @@
 //! A walk borrows a node only through an [`EnteredNode`] (`storage/node_slab.rs`, the one module
 //! that turns a slot into a reference), which holds the node's in-flight bit while it lives. Each
 //! level of the layout walk is a [`LayoutFrame`] that owns the entry of its node; every other
-//! node a frame touches (a child it seeds, lends parent data to or places, a baseline chain, a
+//! node a frame touches (a child it reads, lends parent data to or places, a baseline chain, a
 //! child's parent data for an intrinsic query) it enters for that access alone. A cyclic child
 //! link that leads back to a node entered up the stack is refused there: a frame reports
 //! [`crate::error::RenderError::LayoutCycle`], a short access skips the node.
@@ -25,13 +25,8 @@ use std::marker::PhantomData;
 
 use flui_foundation::RenderId;
 use flui_foundation::panic::payload_text;
-#[cfg(any(test, feature = "testing"))]
-use rustc_hash::FxHashMap;
 use rustc_hash::FxHashSet;
 use std::cell::{Cell, RefCell};
-
-#[cfg(any(test, feature = "testing"))]
-use crate::testing::parent_data::ParentDataSeed;
 
 use crate::{
     constraints::{BoxConstraints, SliverConstraints, SliverGeometry},
@@ -115,10 +110,10 @@ impl WalkedChild for crate::protocol::ErasedSliverChildState {
 /// which is the parent data's contract: the parent owns it.
 ///
 /// Only the child's own parent borrows it: a torn list that names a child another node owns gets
-/// a copy of what the node holds (none while the owner's frame, above it, has it lent), as does a
-/// harness seed, and neither goes back. A child listed twice is lent to its first
+/// a copy of what the node holds (none while the owner's frame, above it, has it lent), which
+/// does not go back. A child listed twice is lent to its first
 /// slot; the second reads none this pass, and whatever it creates never replaces the original.
-/// A child entered up the stack (a cyclic link) is neither seeded nor lent nor placed: it keeps
+/// A child entered up the stack (a cyclic link) is neither read nor lent nor placed: it keeps
 /// the state's defaults, and the cycle already degrades it to a stand-in.
 ///
 /// The render tree cannot change while the walk runs (the lease holds its `&mut RenderTree`, and
@@ -142,29 +137,19 @@ impl<'a, 'tree, T: WalkedChild> LentChildren<'a, 'tree, T> {
 
     /// Fills each child's state from its node before the parent lays it out: `read` copies what
     /// the protocol carries over from the last pass (a parent that does not position a child
-    /// again keeps its prior offset), then the child's parent data is lent, or a harness seed
-    /// stands in for it unlent.
+    /// again keeps its prior offset), then the child's parent data is lent.
     fn seed(&mut self, mut read: impl FnMut(&mut T, &RenderNode)) {
         for state in self.states.iter_mut() {
             let child = state.child();
-            let entered = match self.arena.lease.enter(child) {
-                Err(EnterRefusal::InFlight) => continue,
-                entered => entered.ok(),
-            };
-            let seeded = self
-                .arena
-                .seed_child_parent_data(child, state.parent_data_slot());
-            let Some(mut entered) = entered else {
+            let Ok(mut entered) = self.arena.lease.enter(child) else {
                 continue;
             };
             read(state, entered.node());
-            if !seeded {
-                *state.parent_data_slot() = if lends_to(self.arena, self.parent, child) {
-                    entered.node_mut().take_parent_data()
-                } else {
-                    entered.node().parent_data().map(CloneParentData::clone_box)
-                };
-            }
+            *state.parent_data_slot() = if lends_to(self.arena, self.parent, child) {
+                entered.node_mut().take_parent_data()
+            } else {
+                entered.node().parent_data().map(CloneParentData::clone_box)
+            };
         }
     }
 
@@ -192,14 +177,9 @@ impl<'a, 'tree, T: WalkedChild> LentChildren<'a, 'tree, T> {
     }
 }
 
-/// Whether `child` lends its parent data to `parent`'s layout frame: it has no harness seed and
-/// names `parent` as its parent. The caller has entered `child`, so it is not in flight up the
-/// stack.
+/// Whether `child` lends its parent data to `parent`'s layout frame: it names `parent` as its
+/// parent. The caller has entered `child`, so it is not in flight up the stack.
 fn lends_to(arena: &SubtreeArena<'_>, parent: RenderId, child: RenderId) -> bool {
-    #[cfg(any(test, feature = "testing"))]
-    if arena.parent_data_seeds.contains_key(&child) {
-        return false;
-    }
     arena.lease.is_child_of(child, parent)
 }
 
@@ -221,7 +201,7 @@ impl<T: WalkedChild> Drop for LentChildren<'_, '_, T> {
     fn drop(&mut self) {
         for state in self.states.iter_mut() {
             let child = state.child();
-            // A child entered up the stack, seeded, or owned by another node holds a copy or the
+            // A child entered up the stack or owned by another node holds a copy or the
             // parent's own default, which dies with the state.
             let Ok(mut entered) = self.arena.lease.enter(child) else {
                 continue;
@@ -264,8 +244,6 @@ pub(super) struct SubtreeArena<'tree> {
     /// The node whose walk frame is innermost, the parent of whatever the next
     /// [`LayoutFrame::enter`] is asked to enter. `None` before the dirty root.
     current: Cell<Option<RenderId>>,
-    #[cfg(any(test, feature = "testing"))]
-    parent_data_seeds: &'tree FxHashMap<RenderId, ParentDataSeed>,
     /// Child-build requests from `RenderSliverList`: `(sliver_id,
     /// logical_index)` pairs recorded when an absent in-band child is
     /// encountered.  No render object is pre-built here — the element tree
@@ -386,16 +364,10 @@ impl<'tree> SubtreeArena<'tree> {
         layout_poison: &'tree LayoutPoison,
         buffers: &'tree LayoutBuffers,
         text: TextLender<'tree>,
-        #[cfg(any(test, feature = "testing"))] parent_data_seeds: &'tree FxHashMap<
-            RenderId,
-            ParentDataSeed,
-        >,
     ) -> Self {
         Self {
             lease,
             current: Cell::new(None),
-            #[cfg(any(test, feature = "testing"))]
-            parent_data_seeds,
             pending_child_requests: RefCell::new(Vec::new()),
             pending_retain_bands: RefCell::new(Vec::new()),
             laid_out: RefCell::new(Vec::new()),
@@ -410,34 +382,6 @@ impl<'tree> SubtreeArena<'tree> {
             degradation_events: Cell::new(0),
             _lifetime: PhantomData,
         }
-    }
-
-    /// Puts the harness seed for `child_id` in `slot`, and says whether there was one.
-    #[cfg(any(test, feature = "testing"))]
-    pub(super) fn seed_child_parent_data(
-        &self,
-        child_id: RenderId,
-        slot: &mut Option<Box<dyn crate::parent_data::ParentData>>,
-    ) -> bool {
-        let Some(seed) = self.parent_data_seeds.get(&child_id) else {
-            return false;
-        };
-        *slot = Some(seed.to_box());
-        true
-    }
-
-    /// A build without the harness seeds none.
-    #[cfg(not(any(test, feature = "testing")))]
-    #[expect(
-        clippy::unused_self,
-        reason = "the twin of the testing build's seed lookup, so both walks read alike"
-    )]
-    pub(super) fn seed_child_parent_data(
-        &self,
-        _child_id: RenderId,
-        _slot: &mut Option<Box<dyn crate::parent_data::ParentData>>,
-    ) -> bool {
-        false
     }
 
     /// Takes the child-build requests recorded by request-strategy slivers
@@ -582,23 +526,12 @@ impl<'tree> SubtreeArena<'tree> {
         layout_poison: &'tree LayoutPoison,
         buffers: &'tree LayoutBuffers,
         text: TextLender<'tree>,
-        #[cfg(any(test, feature = "testing"))] all_seeds: &'tree FxHashMap<
-            RenderId,
-            ParentDataSeed,
-        >,
     ) -> crate::error::RenderResult<Self> {
         let lease = render_tree.lease();
         if matches!(lease.enter(id), Err(EnterRefusal::Missing)) {
             return Err(crate::error::RenderError::NodeNotFound(id));
         }
-        Ok(Self::new(
-            lease,
-            layout_poison,
-            buffers,
-            text,
-            #[cfg(any(test, feature = "testing"))]
-            all_seeds,
-        ))
+        Ok(Self::new(lease, layout_poison, buffers, text))
     }
 }
 
@@ -756,8 +689,7 @@ pub(super) fn ensure_stack<R>(f: impl FnOnce() -> R) -> R {
 // ============================================================================
 
 /// Builds the per-child parent-data slice for an intrinsic query of the current node's
-/// children: a harness seed (test/testing feature only) overlays the copy of each child's
-/// committed parent data.
+/// children: a copy of each child's committed parent data.
 ///
 /// The returned owned `Box<dyn ParentData>` values coexist with the child-query closure that
 /// follows, which enters the children again. A child entered up the stack (a cyclic
@@ -770,10 +702,6 @@ fn build_intrinsic_child_parent_data(
     child_ids
         .iter()
         .map(|&child_id| {
-            let mut seed = None;
-            if arena.seed_child_parent_data(child_id, &mut seed) {
-                return seed;
-            }
             let entered = arena.lease.enter(child_id).ok()?;
             entered.node().parent_data().map(CloneParentData::clone_box)
         })

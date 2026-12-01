@@ -8,9 +8,10 @@
 //! A probe that has not answered within its budget is killed and reported
 //! as a timeout, so one misbehaving tool can never freeze the command.
 
+use parking_lot::Mutex;
 use std::io::{self, Read};
 use std::process::{Child, Command, Output, Stdio};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -150,11 +151,8 @@ impl PipeReader {
     fn finish(self, deadline: Instant) -> Vec<u8> {
         let remaining = deadline.saturating_duration_since(Instant::now());
         let _ = self.done.recv_timeout(remaining);
-        // A poisoned lock means the reader panicked; keep what it appended.
-        let mut guard = self
-            .buffer
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // A reader that panicked leaves what it appended.
+        let mut guard = self.buffer.lock();
         std::mem::take(&mut *guard)
     }
 }
@@ -169,9 +167,7 @@ fn spawn_reader<R: Read + Send + 'static>(mut reader: R) -> PipeReader {
             match reader.read(&mut chunk) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
-                    let mut guard = sink
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let mut guard = sink.lock();
                     guard.extend_from_slice(&chunk[..n]);
                 }
             }

@@ -3,8 +3,9 @@
 //! ask for (`ShellExecuteExW`, `IFileOperation` and `ICustomDestinationList`
 //! a single-threaded one, the WinRT storage calls a multithreaded one).
 
+use parking_lot::Mutex;
 use std::cell::RefCell;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use flui_platform::capability::Resolver;
@@ -115,14 +116,11 @@ pub(crate) struct Place(Mutex<Option<off_owner::Place>>);
 impl Place {
     fn release(&self) {
         // The slot holds a place or none; nothing runs under its lock.
-        drop(self.0.lock().unwrap_or_else(PoisonError::into_inner).take());
+        drop(self.0.lock().take());
     }
 
     fn is_released(&self) -> bool {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_none()
+        self.0.lock().is_none()
     }
 }
 
@@ -270,7 +268,7 @@ impl<T: 'static> OnceAnswer<T> {
     pub(crate) fn resolve(self, value: impl FnOnce() -> T) {
         // A slot holds a resolver or none; a panic while it was held leaves
         // one of the two.
-        let taken = self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let taken = self.0.lock().take();
         if let Some(answer) = taken {
             let _ = answer.resolve(value());
         }
@@ -279,9 +277,10 @@ impl<T: 'static> OnceAnswer<T> {
 
 #[cfg(test)]
 mod tests {
+    use parking_lot::Mutex;
     use std::cell::RefCell;
     use std::rc::Rc;
-    use std::sync::{Arc, Mutex, mpsc};
+    use std::sync::{Arc, mpsc};
     use std::time::Duration;
 
     use flui_platform::capability::Abandoned;
@@ -313,7 +312,7 @@ mod tests {
                 "flui-shell-test",
                 ApartmentKind::SingleThreaded,
                 move || {
-                    let _ = released.lock().expect("BUG: the test's lock").recv();
+                    let _ = released.lock().recv();
                     let _ = ended.send(());
                 },
             )
@@ -364,7 +363,7 @@ mod tests {
                     answer,
                     || "abandoned",
                     move || {
-                        let _ = released.lock().expect("BUG: the test's lock").recv();
+                        let _ = released.lock().recv();
                         "answered late"
                     },
                 );

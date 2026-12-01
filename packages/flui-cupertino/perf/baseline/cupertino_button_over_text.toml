@@ -2,8 +2,8 @@
 # counts, not timings.
 
 [cupertino_button_over_text]
-allocations = 80
-bytes = 12401
+allocations = 68
+bytes = 11871
 elements = 9
 reallocations = 1
 render_nodes = 6

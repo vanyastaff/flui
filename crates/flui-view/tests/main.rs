@@ -130,6 +130,7 @@ fn dense_and_production_reconcile_matrix() {
             ("dense_update_containment::phase_one_did_update_view_panic_substitutes_at_same_slot", dense_update_containment::phase_one_did_update_view_panic_substitutes_at_same_slot as fn()),
             ("dense_update_containment::phase_five_a_shifted_suffix_update_panic_uses_final_slot", dense_update_containment::phase_five_a_shifted_suffix_update_panic_uses_final_slot as fn()),
             ("lazy_keyed_residents::evicting_keyed_residents_copies_no_key", lazy_keyed_residents::evicting_keyed_residents_copies_no_key as fn()),
+            ("lazy_keyed_residents::keyed_lazy_items_mount_update_and_move_without_copying_a_key", lazy_keyed_residents::keyed_lazy_items_mount_update_and_move_without_copying_a_key as fn()),
             ("lazy_update_containment::lazy_render_update_panic_substitutes_at_its_logical_index", lazy_update_containment::lazy_render_update_panic_substitutes_at_its_logical_index as fn()),
             #[cfg(feature = "testing")]
             ("production_reconcile_emits::object_keys_follow_retained_allocations_through_reorder", production_reconcile_emits::object_keys_follow_retained_allocations_through_reorder as fn()),

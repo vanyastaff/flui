@@ -780,11 +780,12 @@ impl<D> ResultRouter<D> {
 
 #[cfg(test)]
 mod tests {
+    use parking_lot::Mutex;
     use rustc_hash::FxHashMap;
     use std::cell::RefCell;
     use std::num::NonZeroU64;
     use std::rc::Rc;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
 
     use flui_platform::capability::{
         Abandoned, ActivityBridge, ActivityResult, Capability, CapabilityId, CapabilityRegistrar,
@@ -951,7 +952,7 @@ mod tests {
         fn new() -> Self {
             let queue = Arc::new(Mutex::new(Some(Vec::new())));
             let sink = Arc::clone(&queue);
-            let poster = OwnerPoster::new(move |job| match sink.lock().expect("queue").as_mut() {
+            let poster = OwnerPoster::new(move |job| match sink.lock().as_mut() {
                 Some(jobs) => {
                     jobs.push(job);
                     Ok(())
@@ -968,7 +969,7 @@ mod tests {
         }
 
         fn turn(&self) {
-            let jobs = std::mem::take(self.queue.lock().expect("queue").as_mut().expect("live"));
+            let jobs = std::mem::take(self.queue.lock().as_mut().expect("live"));
             let scope = OwnerScope::new(&self.pending);
             for job in jobs {
                 job.run(&scope);
@@ -976,7 +977,7 @@ mod tests {
         }
 
         fn retire(&self) {
-            drop(self.queue.lock().expect("queue").take());
+            drop(self.queue.lock().take());
             assert!(self.pending.retire().is_none(), "nothing panics retiring");
         }
     }

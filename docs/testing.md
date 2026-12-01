@@ -19,10 +19,11 @@ nothing was left behind, unless a failure is already on its way to the caller. I
 `Tester::frame` reads the frame through types (`flui::testing::frame`: a render object's geometry
 or a field it copies out at an element, the element's draw commands, the layer outline), which a
 scenario over another connection does not compile with; `Tester::perform` plays a
-`scenario::gesture::Gesture` (several pointers, keys, a press held for a stated time) on the
-window's own input path, through the agent, whose input lease keeps what the gesture leaves held
-for the next step; and `Tester::mount_unobserved` mounts with no agent, for a perf scenario that
-`Tester::measure`s its frames, where `perform` plays the gesture as host input and refuses one
+`scenario::gesture::Gesture` (several pointers, keys, a press held for a stated time;
+`gesture::tap_at` is a tap at a point no element names) on the window's own input path,
+through the agent, whose input lease keeps what the gesture leaves held for the next step; and
+`Tester::mount_unobserved` mounts with no agent, for a perf scenario that `Tester::measure`s its
+frames, where `perform` plays the gesture as host input and refuses one
 that ends holding a key or a pointer, since no lease keeps it. `Tester::mount_in` takes a
 `TestWindow` built to a `scenario::WindowSpec` (size, scale, platform convention, safe area;
 `WindowSpec::phone()` and `desktop()` are documented screens), and a view laid out under other
@@ -622,8 +623,9 @@ floor, and skipping the nested-cargo tests).
 cargo binstall cargo-gamma      # or: cargo install cargo-gamma --locked
 cargo gamma run -p flui-painting --file crates/flui-painting/src/styling/color.rs
 cargo gamma run -p flui-foundation # a whole crate
-# Also let another crate's tests judge the mutants (a crate that depends on it):
-cargo gamma run -p flui-foundation --test-package flui-painting
+# Let another crate's tests judge the mutants too (a crate that depends on it). Naming one
+# replaces the default judges, the mutated crate's own tests, so that crate is named as well:
+cargo gamma run -p flui-foundation --test-package flui-foundation --test-package flui-painting
 ```
 
 The report is in `target/cargo-gamma/` (`gamma-report.html` to browse,
@@ -638,37 +640,62 @@ These runs are not a CI gate.
 
 ### A change's own lines
 
-Before the review of a change (AGENTS.md, "Before each push" item 10), the lines it adds or
-changes are mutated and judged by the tests that exercise them. The run gets a worktree of its own,
-checked out detached at the commit under review, so nothing edits its sources while it runs and
-the worktree itself says which commit its report belongs to:
+Before the review of a change, and again before the review of each fix, `tools/preflight.sh`
+answers the three questions of AGENTS.md "Before each push" a command answers better than the
+change's author (items 10, 13 and 14). It reads the commit, never the working tree, prints Markdown
+for the pull request's `## Preflight` section, writes the same report to `../preflight-<head>.md`
+beside the checkout (`../preflight-<head>-since-<commit>.md` for a fix), and decides nothing. A run
+that stops early ends the file with a line saying the report is incomplete.
 
 ```bash
-git fetch origin main
-head=$(git rev-parse HEAD)
-git worktree add --detach "../mutants-${head:0:12}" "$head"
-cd "../mutants-${head:0:12}"
-git diff "$(git merge-base HEAD origin/main)" HEAD -- ':(glob)**/src/**/*.rs' > change.diff
-cargo heli exec -- cargo gamma run --workspace --in-diff change.diff \
-  --test-package flui-testing --test-package flui-widgets
+tools/preflight.sh                                  # against the merge base with origin/main
+tools/preflight.sh --test-package flui-widgets      # flui-widgets' tests judge the mutants too
+tools/preflight.sh --since <the head the review read>   # a fix: names and expectations since then
 ```
 
-`--test-package` names each crate whose tests exercise the change. The diff names only files
-under a `src/`: cargo-gamma mutates the sources of library and binary targets and refuses a diff
-that names any other Rust file (a test, a bench, an example, a build script) rather than report a
-score for part of the change. It mutates the lines it has a mutator for, so a `const fn` body or a
-type definition produces no mutant, and an empty report is not a proof that every line is pinned.
-`gamma.toml` skips the tests that run rustc or cargo themselves (the trybuild suites and the
-generated projects), which would otherwise cost a full compile for every mutant.
+- **Removed or renamed, still named.** Each Rust item (a `fn`, a type, a trait, a `const`, a
+  `static`, a `mod`, a macro), Cargo feature or crate the diff takes away, with each line of a
+  Markdown file other than `CHANGELOG.md`, or of a Rust comment, that still names it; for a file,
+  each line of any file but `CHANGELOG.md` that names its path. An item the head still declares
+  elsewhere (another type's `new`, a function moved to another file) is not listed. A struct
+  field, an enum variant and a rule changed in prose are not found by name: their old wording is
+  searched by hand.
+- **Expectations.** Each edited or deleted snapshot, `*.stderr`, protocol schema under
+  `crates/flui-protocol/tests/schema/`, file under `perf/baseline/`, `perf/size.toml`,
+  `deny.toml`, `typos.toml` and `.github/zizmor.yml`, each new `#[ignore]`, and each changed file
+  that holds fewer tests than before. An expectation added for new behaviour is not listed. The
+  author writes under each why the old expectation was wrong.
+- **Mutants.** cargo-gamma mutates the lines the whole change adds or changes under a `src/` and
+  runs the tests that reach them. The section lists each mutant that survived and each that no
+  test reached; the author answers each as a missing test, which the change then adds through the
+  public API, as an equivalent mutant (one no input tells apart, like `<` against `<=` at a
+  boundary both branches agree on), or as a line built only for another target.
 
-The worktree goes to the review workflow as `mutants`. It uses the run only when the worktree is
-checked out at the reviewed head with nothing in it but `change.diff`, the report in its
-`target/cargo-gamma/` was written after that diff, the diff is the reviewed head's over the same
-paths, and the run judged at least one mutant. Each mutant that survived, and each that no test
-reached, goes to the review's judge, who confirms it as a missing test or rejects it as an
-equivalent mutant or a line built only for another target; one the tests timed out or ran out of
-memory on is listed for the author. The worktree is removed after the merge like any other. The
-workflow's own branches are checked by `node .claude/workflows/review-before-merge.test.mjs`.
+The mutation run gets a worktree of its own, `../mutants-<head>`, checked out detached at the
+head, so nothing edits its sources while it runs and the worktree itself says which commit its
+report belongs to. Its `change.diff` is the change's diff over `src/` from the merge base, also
+under `--since`: that is the diff the review checks the report against. `--since` refuses a branch
+that took main's commits after the read, whose diff would hold main's own edits. The crates that
+own the changed lines always judge the mutants with their tests, and each `--test-package` adds a
+crate whose tests join them: cargo-gamma's own `--test-package` replaces the mutated crate's tests
+rather than adding to them, so the script names the owners itself. The diff names
+only files under a `src/`: cargo-gamma mutates the sources of library and binary targets and
+refuses a diff that names any other Rust file (a test, a bench, an example, a build script) rather
+than report a score for part of the change. It mutates the lines it has a mutator for, so a
+`const fn` body or a type definition produces no mutant, and an empty report is not a proof that
+every line is pinned. `gamma.toml` skips the tests that run rustc or cargo themselves (the trybuild
+suites and the generated projects), which would otherwise cost a full compile for every mutant.
+
+The worktree goes to the review workflow as `mutants` and the report file as `preflight`. The
+workflow uses the run only when the worktree is checked out at the reviewed head with nothing in
+it but `change.diff`, the report in its `target/cargo-gamma/` was written after that diff, the diff
+is the reviewed head's over the same paths, and the run judged at least one mutant. Each mutant
+that survived, and each that no test reached, goes to the review's judge, who confirms it as a
+missing test or rejects it as an equivalent mutant or a line built only for another target; one
+the tests timed out or ran out of memory on is listed for the author. The records reader starts
+from the report's removed names and expectations. The worktree is removed after the merge like
+any other. The workflow's own branches are checked by
+`node .claude/workflows/review-before-merge.test.mjs`.
 
 ## Fuzzing
 
@@ -1151,8 +1178,9 @@ Parent metadata that widgets normally write before layout (stack
 positioning, flex factors, future animation parent slots) can be expressed
 in harness trees via [`ParentDataSeed`](../crates/flui-rendering/src/testing/parent_data.rs)
 on [`TreeNode::with_parent_data_seed`](../crates/flui-rendering/src/testing/tree.rs).
-The pipeline clones each seed into the per-walk child slots before
-`perform_layout` runs.
+The harness installs each seed on its node at mount, through the same
+`PipelineOwner::update_parent_data` a view writes with, so the parent reads it as it reads a
+view's and the configuration record describes it.
 
 ### Multi-frame and animation testing
 
@@ -1527,7 +1555,7 @@ needs. One row per job:
 | `checks` | `cargo fmt --all --check`, `typos`, `taplo fmt --check`, the lychee line, the steps "Changelog fragments", "The MSRV everywhere is the toolchain's", "Every tests/*.rs of an autotests = false crate compiles" and "No two ADRs share a number", `actionlint`, `zizmor .` | each step runs even when one before it failed; CI installs every tool, so none is skipped |
 | `plan` | — | CI only: a shell step over the pull request's changed files decides the lane |
 | `clippy` | `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo clippy -p flui-engine --all-targets --locked --features testing -- -D warnings`, then, on main only, `cargo clippy -p flui-native --locked --no-default-features [--features x11\|wayland\|testing] [--all-targets] -- -D warnings` | the last lints flui-native with default features off, once each for none, `x11`, `wayland` and `testing`, with and without `--all-targets`; from a Windows or macOS checkout add `--target x86_64-unknown-linux-gnu` |
-| `test` | the workspace nextest run above; `WAYLAND_DISPLAY='' FLUI_HEADLESS=1 xvfb-run -a -s '-screen 0 1280x1024x24 -noreset' cargo nextest run -p flui-native --locked --all-features --no-fail-fast -E 'not (group(trybuild) \| test(/^wayland_window::/))'`; the same without `xvfb-run` and with `-E 'test(/^wayland_window::/)'` against a Weston; `-E 'test(/^wayland_window::optional::/)'` with `--test-threads 1` under a headless sway (`FLUI_REQUIRE_COMPOSITOR`); with `FLUI_REQUIRE_GPU=1` and `WGPU_BACKEND=vulkan`, then `gl` (main only), `cargo nextest run -p flui-engine --features testing --lib --test painter_warm_path_allocation --locked --no-fail-fast --test-threads 1` and `cargo nextest run -p flui --no-default-features --run-ignored all --test facade_it -E 'test(/^composited_layer_update_readback::/)' --locked --no-fail-fast --test-threads 1`; then `cargo build --workspace --exclude flui-native --all-targets --locked --features flui/material,flui/cupertino,flui/native,flui/serde` (main only) | the GPU steps render on Mesa's lavapipe and llvmpipe, which the job installs; the all-targets build uses the test scope's packages and features, so it links the examples and benches without rebuilding the rest (a target whose `required-features` it leaves off is compiled by `feature-matrix`, not linked) (the facade's default feature set is linted by `feature-matrix`, not built here); the flui-native legs need `xvfb-run`, Weston and sway (Linux) |
+| `test` | the workspace nextest run above; `WAYLAND_DISPLAY='' FLUI_HEADLESS=1 xvfb-run -a -s '-screen 0 1280x1024x24 -noreset' cargo nextest run -p flui-native --locked --all-features --no-fail-fast -E 'not (group(trybuild) \| test(/^wayland_window::/))'`; the same without `xvfb-run` and with `-E 'test(/^wayland_window::/)'` against a Weston; `-E 'test(/^wayland_window::optional::/)'` with `--test-threads 1` under a headless sway (`FLUI_REQUIRE_COMPOSITOR`); with `FLUI_REQUIRE_GPU=1` and `WGPU_BACKEND=vulkan`, then `gl` (main only), `cargo nextest run -p flui-engine --features testing --lib --test painter_warm_path_allocation --locked --no-fail-fast --test-threads 1` and `cargo nextest run -p flui --no-default-features --run-ignored all --test facade_it -E 'test(/^(composited_layer_update_readback|image_paint_readback)::/)' --locked --no-fail-fast --test-threads 1`; then `cargo build --workspace --exclude flui-native --all-targets --locked --features flui/material,flui/cupertino,flui/native,flui/serde` (main only) | the GPU steps render on Mesa's lavapipe and llvmpipe, which the job installs; the all-targets build uses the test scope's packages and features, so it links the examples and benches without rebuilding the rest (a target whose `required-features` it leaves off is compiled by `feature-matrix`, not linked) (the facade's default feature set is linted by `feature-matrix`, not built here); the flui-native legs need `xvfb-run`, Weston and sway (Linux) |
 | `test-nested` | the nested-cargo nextest line above | generated projects and facade consumers, beside `test` and `test-trybuild`; main only |
 | `test-trybuild` | `cargo nextest run --workspace --exclude flui-native --locked --no-fail-fast --features flui/material,flui/cupertino,flui/native -E 'group(trybuild)'`, then `cargo nextest run -p flui-native --test compiler_guards --locked --no-fail-fast` | compile-fail suites in three shards (`facade`, `core`, `view`) on three runners, because every trybuild project builds under Cargo's lock on `target/tests/trybuild` and suites on one runner wait for each other; a shard adds its `--test` list and its binaries' `binary_id` filter from the job's matrix, so it builds only its own test targets with the whole run's features; locally the command above runs every suite |
 | `test-features` | the job's `cargo nextest run` lines | — |

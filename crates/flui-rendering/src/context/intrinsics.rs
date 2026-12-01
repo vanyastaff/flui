@@ -102,8 +102,7 @@ pub struct BoxDryBaselineContext<'a> {
     child_count: usize,
     /// Erased per-child parent data; indexed by child position.
     ///
-    /// Populated by the driver from each child's `RenderNode::parent_data`
-    /// (plus harness seeds when `test`/`testing` is active). Container
+    /// Populated by the driver from each child's `RenderNode::parent_data`. Container
     /// objects downcast entries via [`Self::child_parent_data_as`].
     child_parent_data: &'a [Option<&'a dyn ParentData>],
     query: &'a mut dyn FnMut(

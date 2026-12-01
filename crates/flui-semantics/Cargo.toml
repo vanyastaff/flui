@@ -25,6 +25,7 @@ default = []
 testing = []
 
 [dependencies]
+parking_lot.workspace = true
 # Foundation - canonical ID types (SemanticsId)
 flui-foundation = { workspace = true }
 
@@ -66,7 +67,6 @@ workspace = true
 criterion = { workspace = true }
 # A read tree round-trips through JSON in the agent tests.
 flui-protocol = { workspace = true, features = ["serde"] }
-parking_lot = { workspace = true }
 serde_json = { workspace = true }
 
 # Cost of a semantics-enabled frame as a function of tree size — the number the

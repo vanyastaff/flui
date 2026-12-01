@@ -13,11 +13,12 @@
 //! The stack is a [`Stack`]: Android's `HttpURLConnection` on the device, a
 //! scripted one in the tests beside this file.
 
+use parking_lot::{Condvar, Mutex, MutexGuard};
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BinaryHeap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Weak};
 use std::task::{Context, Poll, Waker};
 use std::time::Instant;
 
@@ -233,9 +234,7 @@ struct State {
 
 impl Exchange {
     fn lock(&self) -> MutexGuard<'_, State> {
-        // Nothing panics while the lock is held; a poisoned one is still
-        // whole.
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        self.state.lock()
     }
 
     fn stopped(&self) -> Option<Stop> {
@@ -285,10 +284,7 @@ impl Exchange {
         let reader = {
             let mut state = self.lock();
             while state.stop.is_none() && state.chunks.len() >= CHUNKS_IN_FLIGHT {
-                state = self
-                    .room
-                    .wait(state)
-                    .unwrap_or_else(PoisonError::into_inner);
+                self.room.wait(&mut state);
             }
             if state.stop.is_some() {
                 return false;
@@ -433,7 +429,7 @@ impl Ord for Due {
 
 impl Watchdog {
     fn lock(&self) -> MutexGuard<'_, Watch> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        self.state.lock()
     }
 
     /// Stop `exchange` with [`Stop::Timeout`] at `at`.
@@ -503,22 +499,18 @@ impl Watchdog {
                 continue;
             }
             let next = watch.due.peek().map(|Reverse(due)| due.at);
-            watch = match next {
+            match next {
                 Some(at) => {
-                    self.changed
-                        .wait_timeout(watch, at.saturating_duration_since(now))
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .0
+                    let _timed_out = self
+                        .changed
+                        .wait_for(&mut watch, at.saturating_duration_since(now));
                 }
                 None if watch.closed => {
                     watch.running = false;
                     return;
                 }
-                None => self
-                    .changed
-                    .wait(watch)
-                    .unwrap_or_else(PoisonError::into_inner),
-            };
+                None => self.changed.wait(&mut watch),
+            }
         }
     }
 }

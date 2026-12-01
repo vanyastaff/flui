@@ -1,7 +1,8 @@
 //! A device scripted for the Android lane: [`ScriptedAdb`].
 
+use parking_lot::Mutex;
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::error::{Error, Result};
@@ -94,8 +95,8 @@ pub struct ScriptedAdb {
     script: Arc<Mutex<Script>>,
 }
 
-fn lock(script: &Mutex<Script>) -> std::sync::MutexGuard<'_, Script> {
-    script.lock().unwrap_or_else(PoisonError::into_inner)
+fn lock(script: &Mutex<Script>) -> parking_lot::MutexGuard<'_, Script> {
+    script.lock()
 }
 
 impl ScriptedAdb {
@@ -231,11 +232,7 @@ impl ScriptedAdb {
         let script = lock(&self.script);
         for (command, state) in &script.open {
             if command.starts_with(stream) {
-                state
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .records
-                    .push_back(record.to_owned());
+                state.lock().records.push_back(record.to_owned());
             }
         }
     }
@@ -247,7 +244,7 @@ impl ScriptedAdb {
         let script = lock(&self.script);
         for (command, state) in &script.open {
             if command.starts_with(stream) {
-                let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut state = state.lock();
                 state
                     .timed
                     .extend(records.iter().map(|record| (at, record.clone())));
@@ -278,10 +275,7 @@ impl ScriptedAdb {
         let script = lock(&self.script);
         for (command, state) in &script.open {
             if command.starts_with(prefix) {
-                state
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .unwinds_on_drop = true;
+                state.lock().unwinds_on_drop = true;
             }
         }
     }
@@ -291,8 +285,7 @@ impl ScriptedAdb {
         let script = lock(&self.script);
         for (command, state) in &script.open {
             if command.starts_with(prefix) {
-                state.lock().unwrap_or_else(PoisonError::into_inner).ended =
-                    Some(format!("`adb {command}` ended"));
+                state.lock().ended = Some(format!("`adb {command}` ended"));
             }
         }
     }
@@ -352,11 +345,7 @@ impl Adb for ScriptedAdb {
                 .iter()
                 .find(|(command, _)| command.starts_with(&push.stream))
             {
-                state
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .records
-                    .push_back(push.record);
+                state.lock().records.push_back(push.record);
             }
         }
         let found = script
@@ -470,8 +459,8 @@ struct ScriptedStream {
 }
 
 impl ScriptedStream {
-    fn state(&self) -> std::sync::MutexGuard<'_, StreamState> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    fn state(&self) -> parking_lot::MutexGuard<'_, StreamState> {
+        self.state.lock()
     }
 }
 

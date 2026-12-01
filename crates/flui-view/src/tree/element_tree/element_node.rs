@@ -33,19 +33,6 @@ pub struct ElementNode {
     depth: usize,
     /// Slot index within parent's children.
     pub(crate) slot: usize,
-    /// Cloned `View::key()` for the view this element currently holds,
-    /// or `None` when the view is keyless.
-    ///
-    /// Populated at every `insert`/`mount_root_*`
-    /// call site (cloned via `ViewKey::clone_key`) and re-cloned at
-    /// every `update` boundary so the field stays in lock-step with
-    /// the view value the element actually holds. The keyed
-    /// reconciler reads this field directly via `key()` / `key_hash()`
-    /// — no `downcast::<V>()` needed.
-    ///
-    /// Coexists with `registered_global_key`, which narrows this to just
-    /// the keys that are `GlobalKey`s and were actually registered.
-    pub(crate) key: Option<Box<dyn ViewKey>>,
     /// The `GlobalKey` registered for this element, if any.
     ///
     /// Set at mount time by `ElementTree::insert` /
@@ -108,25 +95,16 @@ pub struct ElementNode {
 
 impl ElementNode {
     /// Create a new ElementNode.
-    ///
-    /// The `key` slot is initialised to `None`; callers that have the
-    /// originating `View::key()` in scope set it via the in-crate
-    /// `set_key` accessor immediately after construction. The two
-    /// production call sites (`ElementTree::mount_root_with_pipeline_owner`
-    /// and `ElementTree::insert`) thread the key in immediately
-    /// after `ElementNode::new` so the field is populated before
-    /// the element is returned.
     pub fn new(kind: ElementKind, parent: Option<ElementId>, slot: usize) -> Self {
         let mut node = Self {
             kind: Some(kind),
             parent,
             depth: 0,
             slot,
-            key: None,
             registered_global_key: None,
             child_ids: SmallVec::new(),
             // Empty until the tree sets the real scope against the parent's
-            // map (insert / mount_root_*), mirroring how `key`/`depth` are
+            // map (insert / mount_root_*), mirroring how `depth` is
             // finalised by the caller right after construction.
             inherited: InheritedScope::EMPTY,
         };
@@ -218,34 +196,19 @@ impl ElementNode {
         self.slot
     }
 
-    /// Borrow the cloned `View::key()` this element was mounted with,
-    /// or `None` for a keyless element.
+    /// The key of the view this element holds, or `None` for a keyless view
+    /// or a node whose element `build_scope` has taken out to build it.
     ///
-    /// The keyed reconciler reads this directly to build its
-    /// `old_keyed: FxHashMap<u64, ElementId>` index — no view-typed
-    /// `downcast::<V>()` needed.
+    /// Borrowed from the element's own view (`ElementBase::current_key`),
+    /// the one place the key lives: an update that changes the view changes
+    /// what this returns, with nothing to copy or keep in step.
     pub fn key(&self) -> Option<&dyn ViewKey> {
-        self.key.as_deref()
+        self.element_opt()?.current_key()
     }
 
-    /// `View::key().map(ViewKey::key_hash)` for this element.
-    ///
-    /// Convenience over the two-step `key().map(ViewKey::key_hash)`.
-    /// Returns `None` for keyless elements ("no key, fall back to positional"
-    /// matching).
+    /// The hash of [`Self::key`], or `None` for a keyless view.
     pub fn key_hash(&self) -> Option<u64> {
-        self.key.as_ref().map(|k| k.key_hash())
-    }
-
-    /// Replace the stored key.
-    ///
-    /// Called by `ElementTree` immediately after `ElementNode::new`
-    /// (mount path) and at every `update` boundary so the field tracks
-    /// the view value the element currently holds. The clone goes
-    /// through `ViewKey::clone_key` because `Box<dyn ViewKey>` is not
-    /// `Clone` directly.
-    pub(crate) fn set_key(&mut self, key: Option<Box<dyn ViewKey>>) {
-        self.key = key;
+        self.key().map(ViewKey::key_hash)
     }
 
     /// The `GlobalKey` registered for this element (if any).

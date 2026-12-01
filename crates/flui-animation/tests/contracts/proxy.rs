@@ -1,8 +1,8 @@
 //! Parent queries may reenter the proxy without holding its parent lock.
 
+use parking_lot::Mutex;
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -68,7 +68,7 @@ impl ReentrantParentState {
     }
 
     fn reenter(&self) {
-        let proxy = self.proxy.lock().expect("parent hook lock").take();
+        let proxy = self.proxy.lock().take();
         if let Some(proxy) = proxy.and_then(|proxy| proxy.upgrade()) {
             let replacement = if matches!(self.reentry, Reentry::Removal) {
                 ConstantAnimation::with_status(0.75, AnimationStatus::ReverseSettled)
@@ -132,7 +132,7 @@ impl Animation<f64> for ReentrantParent {
 fn fixture(reentry: Reentry) -> (Rc<ProxyAnimation<f64>>, Rc<AtomicUsize>) {
     let parent = std::rc::Rc::new(ReentrantParent::new(reentry));
     let proxy = Rc::new(ProxyAnimation::new(parent.clone()));
-    *parent.proxy.lock().expect("set parent hook") = Some(Rc::downgrade(&proxy));
+    *parent.proxy.lock() = Some(Rc::downgrade(&proxy));
     let changes = Rc::new(AtomicUsize::new(0));
     let observed = Rc::clone(&changes);
     // The counted listener stays registered for the returned proxy's whole

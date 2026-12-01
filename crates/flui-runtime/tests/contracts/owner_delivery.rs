@@ -316,7 +316,7 @@ fn a_failed_frame_is_contained_and_the_fifo_tail_runs() {
         }
     }
     let owner = OwnerHost::new();
-    let failures = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let failures = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
     let reports = std::sync::Arc::clone(&failures);
     let first_runtime = runtime();
     first_runtime.set_frame_failure_handler(Some(
@@ -325,7 +325,7 @@ fn a_failed_frame_is_contained_and_the_fifo_tail_runs() {
                 report.kind,
                 flui_runtime::frame_failure::FrameFailureKind::CallbackPanic { .. }
             ));
-            reports.lock().expect("reports").push(report.address);
+            reports.lock().push(report.address);
         }),
     ));
     let first = install(&owner, first_runtime);
@@ -345,7 +345,7 @@ fn a_failed_frame_is_contained_and_the_fifo_tail_runs() {
         "a contained frame panic does not leave the delivery"
     );
     assert_eq!(
-        *failures.lock().expect("reports"),
+        *failures.lock(),
         [first],
         "the production owner boundary reports its contained failure exactly once"
     );
@@ -412,7 +412,7 @@ fn listener_panic_reaches_the_realm_report() {
     }
 
     let owner = OwnerHost::new();
-    let reports = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let reports = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
     let seen = std::sync::Arc::clone(&reports);
     let ui_runtime = runtime();
     ui_runtime.set_frame_failure_detail(flui_runtime::frame_failure::FrameFailureDetail::Verbatim);
@@ -424,7 +424,7 @@ fn listener_panic_reaches_the_realm_report() {
                 } => Some(message.to_string()),
                 _ => None,
             };
-            seen.lock().expect("reports").push(message);
+            seen.lock().push(message);
         }),
     ));
     let address = install(&owner, ui_runtime);
@@ -443,7 +443,7 @@ fn listener_panic_reaches_the_realm_report() {
 
     assert_eq!(later.get(), 1, "the round finished: the next listener ran");
     assert_eq!(
-        *reports.lock().expect("reports"),
+        *reports.lock(),
         [Some("listener failed".to_owned())],
         "one contained callback panic, one report, with the listener's message"
     );

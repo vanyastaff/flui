@@ -89,6 +89,7 @@ and edits its row.
 | An owner changes its state, then runs code it does not own | `flui_foundation::panic::commit` / `commit_into` and `Outbox` (ADR-0287) | calling the listener, waker or `Drop` with the borrow or guard still held |
 | Keep the first of several caught panics and resume it after cleanup | `FirstPanic`; a payload nobody resumes goes to `discard_payload` (ADR-0281); a delivery a seam lends (`RecoveryScope` through a notifier, `commit_into`) keeps `PanicRecovery` (ADR-0287 §3) | a crate-local first-failure fold, `PanicRecovery` as a local fold that lends its scope to no seam, retaining or `mem::forget`ting a payload |
 | State only the owner thread touches | `Rc` with `Cell`/`RefCell`; a re-entry that finds it busy gets a typed outcome (ADR-0323 §1) | `Arc<Mutex<_>>`, atomics, `try_lock` as a re-entrancy detector, `Send + Sync` on a callback that never leaves the thread |
+| State two threads share | `parking_lot::Mutex` (`RwLock`, `ReentrantMutex` where that is the shape) and `parking_lot::Condvar`; `lock()` returns the guard, and no lock poisons (ADR-0408) | `std::sync::Mutex`, `RwLock` or `Condvar`, a `lock().expect(…)` that fails every call after a contained panic, `unwrap_or_else(PoisonError::into_inner)` |
 | A list of listeners | `Notifier<Arg>`, `ChangeNotifier`; a listener's owned handle is a `Subscription` from its channel's `listen` or `subscribe` | a hand-rolled `Vec` of callbacks guarded by a `notifying: bool` |
 | A hash table keyed by ids or fingerprints the process mints | `rustc_hash::FxHashMap`/`FxHashSet`; a per-frame set over tree ids is `flui_foundation::SlotSet`/`SlotIndex`; a crate holds it with `#![warn(clippy::disallowed_types)]` ([gaps](docs/gaps.md#most-crates-still-hash-ids-with-siphash)) | std `HashMap`/`HashSet` with its SipHash seed; a table keyed by values an application or its content supplies (view-key hashes, authored sizes, font names and paths) keeps std with `#[expect(clippy::disallowed_types, reason = "…")]` |
 | A new identity | `IdMint<I>` and `IdExhausted` (`flui_foundation::sequence`), its `AtomicIdMint` where two threads mint one id domain, or a generational key whose slot generations `GenSlots` carries (ADR-0313) | `wrapping_add`, a `pub` integer field, an ID derived from an OS handle or pointer |
@@ -103,6 +104,7 @@ and edits its row.
 | A platform's status, a version floor, an open gap | `crates/flui-native/platform-parity.toml` (rendered into `docs/platform-parity.md`), `platform-support.toml`, `docs/gaps.md` | a status line in an ADR, a spec or an `ARCHITECTURE.md`; a hand edit of `docs/platform-parity.md` |
 | A custom painter draws text | `CustomPainter::paint(&self, ctx: &mut CustomPaintContext)` with `ctx.text()` and a `TextPainter` (the Flutter counterpart is `paint(Canvas, Size)` with a `TextPainter`; FLUI lends the text context per phase) | a `TextContextHandle` or font collection held by the painter; shaping outside the loan |
 | An application shows text, a span tree included | `Text::new` or `Text::rich`, which read the ambient `DefaultTextStyle`, the `MediaQuery` sizing and bold text, a `SelectionArea` and `on_link`, and build a `RichText` (Flutter 3.50.1's `Text`/`RichText` split) | a `RichText` built by an application: it reads only `Directionality`, lays out at the authored sizes and neither selects nor opens links; `RichText::on_link`, removed |
+| Show that a change's tests pin its lines, and find what it left named or which expectations it moved | `tools/preflight.sh`: cargo-gamma in a worktree of its own, a search for each removed name, the list of edited expectations; its report under `## Preflight` ([testing](docs/testing.md#a-changes-own-lines)) | lines of the change broken by hand one at a time, a mutation run in the checkout the author edits, a search typed for one review in place of the report |
 
 ## Codebase map
 
@@ -138,8 +140,9 @@ conversation:
 - **A replacement finishes in its own change.** A PR that brings a form to replace another (a
   primitive, an API, a rule, an ADR decision) moves every user of the old form and deletes it, or
   marks it `#[deprecated(note = "use …")]` and adds a `docs/gaps.md` entry for what is left.
-  Every user includes the documents: `rg` the old name and the old rule across `crates/`,
-  `packages/`, `docs/`, each `ARCHITECTURE.md` and this file, and correct them in the same PR.
+  Every user includes the documents: the preflight lists each removed or renamed name still
+  named across the repository, and the old rule is searched by its wording across `crates/`,
+  `packages/`, `docs/`, each `ARCHITECTURE.md` and this file; correct them in the same PR.
 - **A document states the current rule.** When a rule changes, the ADR, `ARCHITECTURE.md` or spec
   that states it is rewritten, not appended to: no "Amended" line over an unchanged body, no dated
   session entries, no progress diary. History is git's. A spec's `tasks.md` is a status table
@@ -220,6 +223,7 @@ are checked by `cargo heli nextest run` of the crates that own them.
 | No two records in `docs/adr/` share a number | a step of CI's `checks` job (ADR-0383 §9) |
 | A value crosses a thread because the compiler proves it may: `send_wrapper`-style crates are banned | `deny.toml` (ADR-0323 §3) |
 | User code runs through `flui_foundation::panic` (`commit`, `FirstPanic`) and an OS entry through `os_entry`: `std::panic::catch_unwind` is a disallowed method, and a site that still catches by hand carries `#[expect(clippy::disallowed_methods, reason = "ADR-0287: …")]` on its statement or function (ADR-0303 §6) | clippy (`disallowed-methods`) |
+| State two threads share is locked with `parking_lot`, which does not poison: a std `Mutex`, `RwLock` or `Condvar` guard is a disallowed method (ADR-0408) | clippy (`disallowed-methods`) |
 
 ### Rules a reader holds
 
@@ -303,7 +307,10 @@ application saw, a scenario of the widget is added beside it, not instead (ADR-0
 ## Before each push
 
 Run this over your own diff before every push, a review fix included. Each line is a question
-with an answer you can point to in the code; the reviewers ask the same ones.
+with an answer you can point to in the code; the reviewers ask the same ones. Items 10, 13 and 14
+are answered by a command: `tools/preflight.sh` (`--since <the head the review read>` for a fix)
+prints their report, which goes under `## Preflight` in the pull request with the author's answer
+under each line ([testing](docs/testing.md#a-changes-own-lines)).
 
 1. **User code.** List every point where the diff runs code it does not own: a callback, a
    wake, a waker's `clone` or `drop`, the `Drop` of a replaced or captured value, `Into`,
@@ -330,27 +337,30 @@ with an answer you can point to in the code; the reviewers ask the same ones.
 9. **Arithmetic.** No overflow in intermediate values, no non-finite geometry published, units,
    clocks and 0- versus 1-based indexes match.
 10. **The test fails without the change.** The changed lines of Rust are broken on purpose and
-    some test must notice: a cargo-gamma run over the change's own lines, in a worktree of its
-    own at the commit under review ([testing](docs/testing.md#a-changes-own-lines)). A mutant that
-    survives, or that no test reaches, is a line no test pins: add the test through the public
-    API, or show from the code that the mutation changes nothing or the line is built only for
-    another target. The run's worktree goes to the review as the workflow's `mutants`. A fix of a
-    regression is also taken out by hand (a WIP commit, then the fix reverted in the working
-    tree) to see its new test fail.
+    some test must notice: the preflight runs cargo-gamma over the change's own lines, in a
+    worktree of its own at the commit under review. A mutant that survives, or that no test
+    reaches, is a line no test pins: add the test through the public API, or show from the code
+    that the mutation changes nothing or the line is built only for another target. The run's
+    worktree goes to the review as the workflow's `mutants`, and the report as its `preflight`.
+    A fix of a regression is also taken out by hand (a WIP commit, then the fix reverted in the
+    working tree) to see its new test fail.
 11. **Repository rules.** A generic-return call names its target type, a new `pub` item has a
     production caller or a named follow-up, no requirement or task IDs in code, `docs/gaps.md`
     and `crates/flui-native/platform-parity.toml` updated with a platform change.
 12. **A review finding fixes its class.** Apply items 1–3 to every similar point in the PR, not
     only the line the reviewer named.
-13. **Replaced forms.** What does the diff replace or reverse? Name the old form, `rg` it across
-    code and documents, and point to zero users left, or to the deprecation and its
-    `docs/gaps.md` entry. Does any new line use a form from the "Not" column of "Current forms"?
+13. **Replaced forms.** What does the diff replace or reverse? Name the old form and point to zero
+    users left, or to the deprecation and its `docs/gaps.md` entry. The preflight lists each
+    removed or renamed name a document or a comment still names; a rule changed in prose, a
+    field and a variant are searched by their old wording. Does any new line use a form from the
+    "Not" column of "Current forms"?
 14. **Expectations.** What does the diff change of what the checks compare against: a changed
     `*.stderr`, `*.snap` or protocol schema, a raised perf baseline, fewer tests, a new
     `#[ignore]`, a new `deny.toml` or `typos.toml` value? For each, was the old expectation
     wrong, or is the code? An expectation moved to turn a check green is the defect the check was
-    there to find. The pull request's body says why for each. A change to the steps of a job only
-    main runs links a full-lane run of the head that merges (`gh workflow run CI --ref <branch>`).
+    there to find. The preflight lists them, and `## Preflight` says why for each. A change to
+    the steps of a job only main runs links a full-lane run of the head that merges
+    (`gh workflow run CI --ref <branch>`).
 
 ## Before a merge
 
@@ -375,9 +385,10 @@ change read it to break it, all at once, and a judge decides what the author mus
 - **One job.** A reader assumes the change has a defect of its kinds and looks for the input,
   the order of events or the state that shows it, in the code around the diff as much as in the
   changed lines. It does not fix, does not build, and does not sum up what is good.
-- **The mutation run is evidence beside them.** Each mutant of item 10 that survived or that no
-  test reached goes to the judge as a finding, when the run read the reviewed head; the readers'
-  tests lens looks for what a one-line mutation cannot show.
+- **The preflight is evidence beside them.** Each mutant of item 10 that survived or that no test
+  reached goes to the judge as a finding, when the run read the reviewed head (the workflow's
+  `mutants`), and the records lens starts from the names and expectations the report lists (its
+  `preflight`); the readers look for what a one-line mutation and a search by name cannot show.
 - **A finding is a failure scenario**, in the form [`REVIEW.md`](REVIEW.md) asks for: the state,
   the operation, the wrong result, the `file:line`. A reader that finds none names the scenarios
   it tried.
@@ -393,9 +404,12 @@ change read it to break it, all at once, and a judge decides what the author mus
   reader's finding when no judge could be started, under `## Review` in the PR body, below the
   line that names the head read: fixed, with its class (item 12), or refuted by the line or the
   test that shows the scenario cannot happen. That it is unlikely is not a refutation.
-- **A fix is read again.** The readers that found a defect have not seen its fix: a change
-  pushed after the review gets the same lenses, starting from the fix (the workflow's `since`,
-  set to the head the review read).
+- **A fix is read again, by the lenses that found something.** A change pushed after the review
+  gets its preflight again with `--since`, and the lenses whose findings the judge confirmed or
+  left unaccounted for, starting from the fix: the workflow's `since`, set to the head the review
+  read, and `lenses`, set to the `lenses_with_findings` that read returned. A fix pushed after the
+  last read the author runs (a usage limit, a cap on rounds) is read by CodeRabbit: the author
+  comments `@coderabbitai review` on the pull request and answers its findings under `## Review`.
 
 The implementer does not review and the reviewer does not implement.
 
@@ -414,8 +428,8 @@ subagent, a usage limit) is named under `## Review` with its reason, the author 
 through it once more from the diff alone, and the next read gives it the whole change (the
 workflow's `unread`). When no reader can be started,
 the author writes `Independent read unavailable: <reason>` there, reads the diff item by item
-through "Before each push", writes the scenarios tried and what each showed, takes the automated
-review of the pull request as the second reader, and merges.
+through "Before each push", writes the scenarios tried and what each showed, takes CodeRabbit's
+review (`@coderabbitai review`) as the second reader, and merges.
 
 ## Where to read next
 

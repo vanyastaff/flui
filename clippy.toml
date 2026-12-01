@@ -33,6 +33,16 @@ disallowed-methods = [
     # ARCHITECTURE.md). This helper keeps each global the compositor announces in a list
     # that only grows with them.
     { path = "wayland_client::globals::registry_queue_init", reason = "it keeps every global the compositor announces: read the registry through a `Dispatch<WlRegistry, ()>` that binds a global as it is announced and keeps none" },
+    # ADR-0408: state two threads share is locked with `parking_lot`, whose locks do not poison.
+    # Listing the calls that take a std guard refuses a std lock in production code; test code is
+    # exempt at its crate root (ADR-0303 §5), where a reader holds the rule.
+    { path = "std::sync::Mutex::lock", reason = "ADR-0408: lock with parking_lot::Mutex, which does not poison" },
+    { path = "std::sync::Mutex::try_lock", reason = "ADR-0408: lock with parking_lot::Mutex, which does not poison" },
+    { path = "std::sync::RwLock::read", reason = "ADR-0408: lock with parking_lot::RwLock, which does not poison" },
+    { path = "std::sync::RwLock::write", reason = "ADR-0408: lock with parking_lot::RwLock, which does not poison" },
+    { path = "std::sync::RwLock::try_read", reason = "ADR-0408: lock with parking_lot::RwLock, which does not poison" },
+    { path = "std::sync::RwLock::try_write", reason = "ADR-0408: lock with parking_lot::RwLock, which does not poison" },
+    { path = "std::sync::Condvar::wait", reason = "ADR-0408: wait with parking_lot::Condvar on a parking_lot guard" },
 ]
 
 # A hash table on an owner or frame path hashes with `rustc_hash` (FxHashMap/FxHashSet); a

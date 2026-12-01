@@ -1,7 +1,8 @@
 //! The `flui.<subsystem>` targets through the real `Targets` filter: a directive selects a
 //! target and everything under it.
 
-use std::sync::{Arc, Mutex};
+use parking_lot::Mutex;
+use std::sync::Arc;
 
 use flui_log::filter::{FilterConfig, FilterError};
 use tracing::Level;
@@ -19,10 +20,7 @@ impl<S: tracing::Subscriber> Layer<S> for Seen {
             fn record_debug(&mut self, _: &Field, _: &dyn core::fmt::Debug) {}
         }
         event.record(&mut Nothing);
-        self.0
-            .lock()
-            .expect("BUG: the recorder's lock is never poisoned")
-            .push(event.metadata().target());
+        self.0.lock().push(event.metadata().target());
     }
 }
 
@@ -48,11 +46,7 @@ fn admitted(directives: &str) -> Vec<&'static str> {
         tracing::event!(target: "an_app", Level::TRACE, "x");
         tracing::event!(target: "flui_animation::controller", Level::TRACE, "x");
     });
-    let mut out = seen
-        .0
-        .lock()
-        .expect("BUG: the recorder's lock is never poisoned")
-        .clone();
+    let mut out = seen.0.lock().clone();
     out.sort_unstable();
     out
 }

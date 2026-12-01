@@ -118,7 +118,7 @@ pub(crate) fn a_panicking_semantics_callback_leaves_the_phase() {
 /// panics: the transition is already committed, so the root's first assembly
 /// is queued and announced, and the panic reaches the caller.
 pub(crate) fn a_failing_semantics_transition_keeps_it() {
-    use std::sync::Mutex;
+    use parking_lot::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     /// Panics as it is destroyed while armed.
@@ -175,9 +175,7 @@ pub(crate) fn a_failing_semantics_transition_keeps_it() {
         let mut owner =
             flui_rendering::PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
         owner.set_semantics_update_callback(Rc::new(move |update: &flui_semantics::TreeUpdate| {
-            sink.lock()
-                .expect("the list is not poisoned")
-                .push(update.nodes.len());
+            sink.lock().push(update.nodes.len());
         }));
         owner.set_root_render_object(Box::new(ActionLeaf(Arc::clone(teardown))));
         owner.set_root_constraints(Some(constraints()));
@@ -236,11 +234,7 @@ pub(crate) fn a_failing_semantics_transition_keeps_it() {
         let frame = scene.run_frame(&mut owner);
         frame.expect("the next frame runs");
         assert!(
-            published
-                .lock()
-                .expect("the list is not poisoned")
-                .last()
-                .is_some_and(|nodes| *nodes > 0),
+            published.lock().last().is_some_and(|nodes| *nodes > 0),
             "the next frame publishes the first semantics tree"
         );
     }

@@ -27,8 +27,9 @@ mod alert;
 mod saf;
 mod starts;
 
+use parking_lot::Mutex;
 use std::cell::RefCell;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, OnceLock};
 
 use flui_platform::capability::{Activity, Capability, JniFrame, ProviderContext, Resolver};
 use flui_platform::launch::{Launcher, LauncherCapability};
@@ -70,12 +71,12 @@ impl CallbackSlot {
     /// Run the closure for one call. It runs outside the lock, so a call
     /// Android makes from inside it finds nothing to run and returns.
     fn call(&self, env: &mut Env<'_>, method: &str, argument: i32) {
-        let taken = self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let taken = self.0.lock().take();
         let Some(mut called) = taken else {
             return;
         };
         called(env, method, argument);
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(called);
+        *self.0.lock() = Some(called);
     }
 }
 
@@ -268,7 +269,7 @@ impl<T: Send + 'static> Waiting<T> {
     /// The answer, for whoever takes it first.
     pub(crate) fn take(&self) -> Option<Resolver<T>> {
         // The lock is held for the take alone.
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+        self.0.lock().take()
     }
 
     /// Answer `value`, unless the answer was taken already.

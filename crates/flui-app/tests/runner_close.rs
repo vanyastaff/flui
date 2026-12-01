@@ -3,10 +3,11 @@
 //! with its main window on the headless platform through `flui_app::testing`,
 //! where the window renders with the kit's stand-in renderer.
 
+use parking_lot::Mutex;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use flui_app::testing::{HeadlessRun, HeadlessRunHandle, RunExit, StandInRenderer, TeardownStep};
@@ -273,10 +274,7 @@ fn observed_app(
             let reports = Arc::clone(&device_reports);
             let panics = Arc::clone(&frame_panics);
             FrameFailureHandler::new(move |report| match report.kind {
-                FrameFailureKind::DeviceLost { recovery, .. } => reports
-                    .lock()
-                    .expect("BUG: the frame-failure handler does not panic")
-                    .push(recovery),
+                FrameFailureKind::DeviceLost { recovery, .. } => reports.lock().push(recovery),
                 FrameFailureKind::CallbackPanic { .. } => {
                     panics.fetch_add(1, Ordering::SeqCst);
                 }
@@ -889,11 +887,7 @@ fn wake_at(started: &Started, deadline: Instant) {
 
 /// The device rebuilds the dropped frames of `observed` reported, in order.
 fn device_reports(observed: &Observed) -> Vec<DeviceRecovery> {
-    observed
-        .device_reports
-        .lock()
-        .expect("BUG: the frame-failure handler does not panic")
-        .clone()
+    observed.device_reports.lock().clone()
 }
 
 /// R21: a lost device whose rebuild keeps failing is rebuilt on its backoff,

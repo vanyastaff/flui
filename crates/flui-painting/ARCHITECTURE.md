@@ -303,8 +303,9 @@ pin actual producer output.
 raster boundary as immutable `Send + Sync` data. Sizing policies, answer leases,
 preparation debt and their `TextPainter` remain owner-local. `Canvas` and
 `TextPainter` are mutated through `&mut self` by one owner.
-The crate takes no lock of its own: its `clippy.toml` disallows `Mutex` and
-`RwLock`, with no `#[expect]`ed site, and it declares no process-global font
+The text path takes no lock: the crate's `clippy.toml` disallows `Mutex` and
+`RwLock`, and its one `#[expect]`ed site is the host face cache off that path
+(`text_layout/context.rs`, a `parking_lot::Mutex`, ADR-0408). It declares no process-global font
 state.
 
 The Parley path takes no FLUI lock. A `TextContext` is `Send` and used

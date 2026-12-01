@@ -1,7 +1,7 @@
 //! A recording [`PlatformHaptics`] for scenarios: the double of the haptics
 //! contract (ADR-0210, ADR-0243 D4).
 
-use std::sync::{Mutex, MutexGuard};
+use parking_lot::{Mutex, MutexGuard};
 
 use crate::haptics::{
     HapticCapabilities, HapticOutcome, HapticPattern, HapticRequest, PatternPlayback,
@@ -90,9 +90,7 @@ impl FakeHaptics {
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
-        self.state
-            .lock()
-            .expect("BUG: FakeHaptics runs no user code while holding its state lock")
+        self.state.lock()
     }
 
     /// This fake knowing `device` as an actuator of its own.
