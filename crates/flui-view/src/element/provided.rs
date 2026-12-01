@@ -37,18 +37,37 @@ pub trait ProvidedValue: 'static {
     fn update_should_notify(&self, old: &Self) -> bool;
 }
 
-/// The object-safe face of one published value.
+/// The object-safe face of one published value's slot: an `Option<T>`, so a
+/// replaced value drops while its allocation waits, empty, for the next value
+/// of its type.
 trait ErasedValue: Any {
-    /// `old` is the previous value of the same type.
-    fn should_notify(&self, old: &dyn Any) -> bool;
+    /// `old` is the published slot of the same type. Both hold their values.
+    fn should_notify(&self, old: &dyn ErasedValue) -> bool;
+
+    /// The value a published or staged slot holds.
+    fn get(&self) -> &dyn Any;
+
+    /// Drop the value and keep the allocation.
+    fn clear(&mut self);
 }
 
-impl<T: ProvidedValue> ErasedValue for T {
-    fn should_notify(&self, old: &dyn Any) -> bool {
+impl<T: ProvidedValue> ErasedValue for Option<T> {
+    fn should_notify(&self, old: &dyn ErasedValue) -> bool {
+        let new = self.as_ref().expect("BUG: a staged slot holds its value");
         // A slot is replaced only by a value of its own type: the caller pairs
         // values by `TypeId`.
-        old.downcast_ref::<T>()
-            .is_none_or(|old| self.update_should_notify(old))
+        old.get()
+            .downcast_ref::<T>()
+            .is_none_or(|old| new.update_should_notify(old))
+    }
+
+    fn get(&self) -> &dyn Any {
+        self.as_ref()
+            .expect("BUG: a published slot holds its value")
+    }
+
+    fn clear(&mut self) {
+        *self = None;
     }
 }
 
@@ -57,18 +76,31 @@ struct Slot {
     value: Box<dyn ErasedValue>,
 }
 
+impl Slot {
+    /// The slot as the `Option<T>` its `type_id` names.
+    fn typed_mut<T: ProvidedValue>(&mut self) -> &mut Option<T> {
+        let value: &mut dyn Any = &mut *self.value;
+        value
+            .downcast_mut::<Option<T>>()
+            .expect("BUG: a slot holds a value of the type it names")
+    }
+}
+
 /// Where a `provide` hook writes the values its element publishes.
 ///
 /// Publishing two values of one type keeps the last.
 pub struct Provided<'a> {
     staged: &'a mut SmallVec<[Slot; 2]>,
+    /// The emptied slots of the values the element's last commit replaced: a
+    /// value of a type found here takes its allocation.
+    spares: &'a mut SmallVec<[Slot; 2]>,
 }
 
 impl std::fmt::Debug for Provided<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Provided")
             .field("values", &self.staged.len())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -76,12 +108,23 @@ impl Provided<'_> {
     /// Publish `value` to the subtree under this element.
     pub fn value<T: ProvidedValue>(&mut self, value: T) {
         let type_id = TypeId::of::<T>();
-        let value: Box<dyn ErasedValue> = Box::new(value);
         if let Some(slot) = self.staged.iter_mut().find(|slot| slot.type_id == type_id) {
-            slot.value = value;
-        } else {
-            self.staged.push(Slot { type_id, value });
+            *slot.typed_mut::<T>() = Some(value);
+            return;
         }
+        let mut slot = match self
+            .spares
+            .iter()
+            .position(|spare| spare.type_id == type_id)
+        {
+            Some(at) => self.spares.swap_remove(at),
+            None => Slot {
+                type_id,
+                value: Box::new(None::<T>),
+            },
+        };
+        *slot.typed_mut::<T>() = Some(value);
+        self.staged.push(slot);
     }
 }
 
@@ -344,6 +387,9 @@ pub(crate) struct ProvidedValues {
     /// went and came back still names it.
     bits: SmallVec<[TypeId; 2]>,
     dependents: Dependents,
+    /// The emptied slots of the values the last commit replaced, which the
+    /// next `provide` fills before it allocates (see [`Provided`]).
+    spares: SmallVec<[Slot; 2]>,
 }
 
 impl std::fmt::Debug for ProvidedValues {
@@ -437,7 +483,7 @@ impl crate::element::InheritedElementAccess for ProvidedValues {
     fn provided(&self, type_id: TypeId) -> Option<crate::element::ProvidedRef<'_>> {
         let slot = self.slots.iter().find(|slot| slot.type_id == type_id)?;
         Some(crate::element::ProvidedRef {
-            value: &*slot.value,
+            value: slot.value.get(),
             field: Some(self.known_field_of(type_id)),
         })
     }
@@ -507,20 +553,29 @@ impl Publication {
         provide: impl FnOnce(&mut Provided<'_>),
     ) {
         let mut staged: SmallVec<[Slot; 2]> = SmallVec::new();
+        let mut spares = self
+            .values
+            .as_mut()
+            .map_or_else(SmallVec::new, |values| std::mem::take(&mut values.spares));
         provide(&mut Provided {
             staged: &mut staged,
+            spares: &mut spares,
         });
         let values = match &mut self.values {
             Some(values) => values,
             None if staged.is_empty() => return,
             None => self.values.insert(Box::default()),
         };
-        let (outcome, replaced) = values.commit(staged);
+        let (outcome, mut replaced) = values.commit(staged);
         self.scope_stale |= outcome.set_changed;
         values.dependents.notify(outcome.changed, owner);
         // A value's `Drop` that panics unwinds from here with the new values
-        // published, the scope marked and the dependents scheduled.
-        drop(replaced);
+        // published, the scope marked and the dependents scheduled; the
+        // replaced slots not yet emptied drop their values with it.
+        for slot in &mut replaced {
+            slot.value.clear();
+        }
+        values.spares = replaced;
     }
 
     /// Whether the published types changed since the last call.

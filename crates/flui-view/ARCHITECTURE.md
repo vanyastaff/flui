@@ -480,8 +480,13 @@ phase of its element, so its signal reads belong to the build that follows. A ru
 another set of types re-derives the scope of the element's subtree and wakes every descendant
 that read an inherited value.
 
+**Cost.** A replaced value drops and leaves its allocation, empty, to the element's next run: a
+value of a type the element published before takes it, so a rebuild that publishes the same types
+allocates nothing for them.
+
 **Evidence.** `crates/flui-view/tests/provided_values.rs` runs one table over an inherited view, a
-stateless view and a state.
+stateless view and a state; `crates/flui-view/tests/perf.rs`' `published_change_*` scenarios hold
+the cost of a rebuild that publishes.
 
 ### A render view reads inherited data while it is reconfigured
 
