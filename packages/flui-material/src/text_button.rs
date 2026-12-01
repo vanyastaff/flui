@@ -13,7 +13,7 @@ use flui_sdk::{
 
 use crate::ThemeData;
 use crate::button_style::ButtonStyle;
-use crate::button_style_button::{ButtonStyleButtonCore, PressCallback};
+use crate::button_style_button::{ButtonStyleButtonCore, DefaultStyle, PressCallback};
 use crate::elevated_button::pressed_hovered_overlay;
 use crate::shape::MaterialShape;
 use crate::theme::Theme;
@@ -104,8 +104,11 @@ impl TextButton {
 impl StatelessView for TextButton {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
         let theme = Theme::of(ctx);
-        let mut core = ButtonStyleButtonCore::new(default_style(&theme), self.child.clone())
-            .style(self.style.clone());
+        let mut core = ButtonStyleButtonCore::new(
+            DefaultStyle::new(Rc::clone(&theme), default_style),
+            self.child.clone(),
+        )
+        .style(self.style.clone());
         // Middle cascade tier — see `crate::elevated_button`'s identical
         // "simplified from `ElevatedButtonTheme.of`" note.
         if let Some(theme_style) = theme
