@@ -7,7 +7,8 @@ use flui_foundation::CreationSite;
 use flui_foundation::geometry::{Rect, Size};
 use flui_objects::RenderImage;
 use flui_painting::paint::Image as PixelImage;
-use flui_painting::paint::ImageRepeat;
+use flui_painting::paint::{BlendMode, ImageRepeat};
+use flui_painting::styling::Color;
 use flui_painting::{Alignment, BoxFit, ImagePlacement};
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::prelude::{LifecycleContext, StatefulView, ViewState};
@@ -84,6 +85,12 @@ const DEFAULT_PLACEMENT: ImagePlacement =
 /// `BoxConstraints::tighten`; omitting one lets the image's aspect ratio
 /// determine the other axis.
 ///
+/// # Colour and opacity
+///
+/// [`color`] blends a colour into each pixel with [`color_blend_mode`]
+/// (source-in by default), and [`opacity`] then fades the result. Both only
+/// repaint; neither changes the layout.
+///
 /// # Scope
 ///
 /// `Image` is a one-shot resolver, not an image stream: no chunk/progress
@@ -103,12 +110,18 @@ const DEFAULT_PLACEMENT: ImagePlacement =
 /// [`new`]: Image::new
 /// [`width`]: Image::width
 /// [`height`]: Image::height
+/// [`color`]: Image::color
+/// [`color_blend_mode`]: Image::color_blend_mode
+/// [`opacity`]: Image::opacity
 #[derive(Clone, Debug, StatefulView)]
 pub struct Image {
     provider: Rc<dyn ImageProvider>,
     placement: ImagePlacement,
     width: Option<f64>,
     height: Option<f64>,
+    color: Option<Color>,
+    color_blend_mode: BlendMode,
+    opacity: f64,
     gapless_playback: bool,
     #[view(site)]
     site: CreationSite,
@@ -118,7 +131,7 @@ impl Image {
     /// Creates an `Image` widget backed by the given provider.
     ///
     /// Defaults: [`BoxFit::Contain`] at [`Alignment::CENTER`], not repeated,
-    /// no forced width or height.
+    /// no forced width or height, no colour, fully opaque.
     ///
     /// `provider` must be `'static` because the widget is stored in the
     /// element tree. It carries no thread bound: the owner thread alone holds
@@ -131,6 +144,9 @@ impl Image {
             placement: DEFAULT_PLACEMENT,
             width: None,
             height: None,
+            color: None,
+            color_blend_mode: BlendMode::SrcIn,
+            opacity: 1.0,
             gapless_playback: false,
             site: CreationSite::here(),
         }
@@ -277,6 +293,47 @@ impl Image {
         self
     }
 
+    /// Blends `color` into each pixel of the image with
+    /// [`color_blend_mode`](Image::color_blend_mode), before the
+    /// [`opacity`](Image::opacity) applies.
+    ///
+    /// With the default source-in mode the colour takes the image's alpha: an
+    /// opaque colour paints the image's silhouette in that colour, and a fully
+    /// transparent colour hides the image. No colour paints the image's own
+    /// colours, and no colour value does.
+    #[must_use]
+    pub fn color(mut self, color: Color) -> Self {
+        self.color = Some(color);
+        self
+    }
+
+    /// Sets how [`color`](Image::color) combines with each pixel: the colour
+    /// is the source and the pixel the destination.
+    ///
+    /// Defaults to [`BlendMode::SrcIn`], which keeps the image's transparent
+    /// pixels transparent, as do `Clear`, `Dst`, `DstIn`, `DstOut`, `SrcATop`
+    /// and `Modulate`. Every other mode fills them with the colour: `Src`,
+    /// `SrcOver`, `DstOver`, `SrcOut`, `DstATop`, `Xor`, `Plus`, and the
+    /// separable and non-separable modes from `Screen` on (`Multiply` among
+    /// them). Has no effect without a colour.
+    #[must_use]
+    pub fn color_blend_mode(mut self, color_blend_mode: BlendMode) -> Self {
+        self.color_blend_mode = color_blend_mode;
+        self
+    }
+
+    /// Multiplies the alpha of each pixel by `opacity` after the colour is
+    /// blended: `0.0` paints nothing, `1.0` (the default) paints the image as
+    /// it is. Values outside `0.0..=1.0` are clamped, and NaN is `0.0`.
+    ///
+    /// The fade is applied to each pixel as the image is drawn; it pushes no
+    /// layer.
+    #[must_use]
+    pub fn opacity(mut self, opacity: f64) -> Self {
+        self.opacity = opacity;
+        self
+    }
+
     /// Keeps the previously decoded frame on screen while a new provider
     /// loads, instead of clearing to the placeholder the moment the provider
     /// key changes.
@@ -324,6 +381,9 @@ impl Image {
             placement: self.placement,
             width: self.width,
             height: self.height,
+            color: self.color,
+            color_blend_mode: self.color_blend_mode,
+            opacity: self.opacity,
         }
         .boxed()
     }
@@ -399,6 +459,20 @@ struct RawImage {
     placement: ImagePlacement,
     width: Option<f64>,
     height: Option<f64>,
+    color: Option<Color>,
+    color_blend_mode: BlendMode,
+    opacity: f64,
+}
+
+impl RawImage {
+    /// Hands the paint-only properties to `render`; the impact of each
+    /// change is at most a repaint.
+    fn update_paint(&self, render: &mut RenderImage) -> flui_rendering::RenderUpdateImpact {
+        render.set_placement(self.placement)
+            | render.set_color(self.color)
+            | render.set_color_blend_mode(self.color_blend_mode)
+            | render.set_opacity(self.opacity)
+    }
 }
 
 impl RenderView for RawImage {
@@ -422,6 +496,8 @@ impl RenderView for RawImage {
                 flui_rendering::RenderUpdateImpact::NONE
             },
         );
+        // A render object not yet attached has nothing to repaint.
+        let _paint_impact = self.update_paint(&mut render);
         render
     }
 
@@ -430,7 +506,7 @@ impl RenderView for RawImage {
         _ctx: &flui_view::RenderObjectContext<'_>,
         render: &mut RenderImage,
     ) -> flui_rendering::RenderUpdateImpact {
-        let mut impact = render.set_placement(self.placement)
+        let mut impact = self.update_paint(render)
             | render.set_width(self.width)
             | render.set_height(self.height);
 

@@ -1,12 +1,9 @@
-//! Layout tests for the `Image` widget's synchronous path.
-//!
-//! Each test exercises a distinct layout mode and asserts a computed size that
-//! would be wrong if the widget mis-wired its render object, swapped
-//! width/height, dropped the forced dimension, or failed to resolve the
-//! provider correctly.
+//! Tests for the `Image` widget's synchronous path: the size it lays out at,
+//! and what its builders hand the image it draws, on its first frame and on a
+//! rebuild.
 //!
 //! Every test below uses `Image::from_image`, whose provider has no cache key
-//! and resolves inline in `build`, so it observes the first (and only) frame.
+//! and resolves inline in `build`.
 //! `tests/image_background.rs` covers `Image::memory`/`file`, which decode on
 //! the background lanes, and `tests/image_async.rs` the `AssetImage` loads.
 
@@ -115,6 +112,77 @@ fn image_widget_sync_provider_swap_replaces_the_displayed_image_not_the_stale_on
         "the render object must carry the NEW image, not have cleared to \
          the empty placeholder",
     );
+}
+
+/// The colour, blend mode and opacity builders reach the drawn image, and a
+/// rebuild that changes only one of them repaints it: the image's pixels stay
+/// the same handle across rebuilds, so nothing else marks the image dirty and
+/// a missed repaint would leave the previous frame's draw in the scene.
+#[test]
+fn changing_an_images_colour_blend_mode_or_opacity_repaints_it() {
+    use flui_painting::DrawOp;
+    use flui_painting::paint::{BlendMode, ColorFilter};
+    use flui_painting::styling::Color;
+    use flui_testing::scenario::Tester;
+
+    let pixels = solid_image(4, 4);
+    let image = || Image::from_image(pixels.clone());
+    let drawn = |t: &mut Tester| {
+        t.frame()
+            .draw_list()
+            .iter()
+            .filter_map(|command| match &command.op {
+                DrawOp::ImageRegion { region, paint, .. } => Some((
+                    command.payload(*region).filter,
+                    paint.as_deref().map(|paint| paint.color),
+                )),
+                _ => None,
+            })
+            .collect::<Vec<(Option<ColorFilter>, Option<Color>)>>()
+    };
+    let tint = |blend_mode| {
+        Some(ColorFilter::Mode {
+            color: Color::GREEN,
+            blend_mode,
+        })
+    };
+    let half = Some(Color::WHITE.with_opacity(0.5));
+
+    let mut t = Tester::mount(image());
+    assert_eq!(drawn(&mut t), [(None, None)], "no colour, opaque");
+    let rows = [
+        (
+            "a colour, in the default mode",
+            image().color(Color::GREEN),
+            (tint(BlendMode::SrcIn), None),
+        ),
+        (
+            "the blend mode changed",
+            image()
+                .color(Color::GREEN)
+                .color_blend_mode(BlendMode::Modulate),
+            (tint(BlendMode::Modulate), None),
+        ),
+        (
+            "the opacity changed",
+            image()
+                .color(Color::GREEN)
+                .color_blend_mode(BlendMode::Modulate)
+                .opacity(0.5),
+            (tint(BlendMode::Modulate), half),
+        ),
+        (
+            "the colour removed",
+            image().color_blend_mode(BlendMode::Modulate).opacity(0.5),
+            (None, half),
+        ),
+        ("everything unset", image(), (None, None)),
+    ];
+    for (case, view, expected) in rows {
+        t.replace_root(view);
+        assert_eq!(drawn(&mut t), [expected], "{case}");
+    }
+    t.finish();
 }
 
 /// The `Image` widget: an eagerly decoded image lays out at its intrinsic size, and a
