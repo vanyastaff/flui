@@ -1,0 +1,124 @@
+//! The order a parent painted its children in, which the input-region and
+//! presented walks follow.
+//!
+//! Most parents paint every child first to last at full group opacity,
+//! and keep no list for it: [`PaintedChildren`] counts such a run, and writes
+//! the whole list out, that run included, at the first child that leaves it.
+
+use smallvec::SmallVec;
+
+/// The children a parent painted, in the order it painted them.
+pub(in crate::pipeline::owner) type ChildPaintOrder = SmallVec<[PaintedChild; 4]>;
+
+/// One child a parent painted: its slot, and the product of the group opacities of the
+/// fragment scopes the parent had open around it (`1.0` outside any).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(in crate::pipeline::owner) struct PaintedChild {
+    pub(in crate::pipeline::owner) slot: usize,
+    pub(in crate::pipeline::owner) opacity: f64,
+}
+
+impl PaintedChild {
+    /// The child in `slot` painted at full group opacity.
+    const fn plain(slot: usize) -> Self {
+        Self { slot, opacity: 1.0 }
+    }
+
+    /// Whether this child, painted `position`th, keeps a first-to-last order
+    /// at full group opacity.
+    fn keeps_plain_order(self, position: usize) -> bool {
+        self.slot == position && self.opacity == 1.0
+    }
+}
+
+/// The children one paint of a parent painted so far.
+///
+/// A parent of a long list painted in order holds a count, not a list that
+/// spills past [`ChildPaintOrder`]'s four inline entries on every repaint.
+#[derive(Debug, Default)]
+pub(super) struct PaintedChildren {
+    /// How many children were painted first to last at full group opacity before
+    /// the first that was not.
+    plain: usize,
+    /// Every child painted, once one left that order.
+    listed: Option<ChildPaintOrder>,
+}
+
+impl PaintedChildren {
+    /// Records `child` as painted after the ones before it.
+    pub(super) fn push(&mut self, child: PaintedChild) {
+        match &mut self.listed {
+            Some(listed) => listed.push(child),
+            None if child.keeps_plain_order(self.plain) => self.plain += 1,
+            None => {
+                let mut listed: ChildPaintOrder =
+                    (0..self.plain).map(PaintedChild::plain).collect();
+                listed.push(child);
+                self.listed = Some(listed);
+            }
+        }
+    }
+
+    /// The slots painted so far, in the order they were painted.
+    pub(super) fn slots(&self) -> impl Iterator<Item = usize> + '_ {
+        // Once listed, the list holds the plain run too.
+        let counted = if self.listed.is_some() { 0 } else { self.plain };
+        (0..counted).chain(self.listed.iter().flatten().map(|child| child.slot))
+    }
+
+    /// The order to keep for a parent of `children` children, or `None` when
+    /// it painted each of them first to last at full group opacity.
+    pub(super) fn into_order(self, children: usize) -> Option<ChildPaintOrder> {
+        match self.listed {
+            Some(listed) => Some(listed),
+            None if self.plain == children => None,
+            None => Some(
+                (0..self.plain)
+                    .map(PaintedChild::plain)
+                    .collect::<ChildPaintOrder>(),
+            ),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ChildPaintOrder, PaintedChild, PaintedChildren};
+
+    /// The order kept is the one a full list gives: none for every child
+    /// painted first to last at full group opacity, and the whole list for any
+    /// other, the children painted before the first departure included.
+    #[test]
+    fn painted_children_keep_only_an_order_that_is_not_plain() {
+        let plain = |slot| PaintedChild { slot, opacity: 1.0 };
+        let faded = |slot| PaintedChild { slot, opacity: 0.5 };
+        for (children, painted, kept) in [
+            (0, vec![], None),
+            (6, (0..6).map(plain).collect::<Vec<_>>(), None),
+            (6, (0..5).map(plain).collect::<Vec<_>>(), Some(5)),
+            (6, (0..7).map(plain).collect::<Vec<_>>(), Some(7)),
+            (3, vec![plain(0), plain(2), plain(1)], Some(3)),
+            (3, vec![plain(0), faded(1), plain(2)], Some(3)),
+            (3, vec![plain(0), plain(0), plain(1)], Some(3)),
+            (2, vec![faded(0), plain(1)], Some(2)),
+        ] {
+            let mut order = PaintedChildren::default();
+            for (at, &child) in painted.iter().enumerate() {
+                order.push(child);
+                assert!(
+                    order
+                        .slots()
+                        .eq(painted[..=at].iter().map(|child| child.slot)),
+                    "slots after {at} of {painted:?}"
+                );
+            }
+            let expected = kept
+                .map(|len: usize| -> ChildPaintOrder { painted[..len].iter().copied().collect() });
+            assert_eq!(
+                order.into_order(children),
+                expected,
+                "{painted:?} of {children}"
+            );
+        }
+    }
+}

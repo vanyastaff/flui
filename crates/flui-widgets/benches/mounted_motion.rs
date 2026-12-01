@@ -1,5 +1,11 @@
 //! Complete headless CPU-frame work with semantics enabled: color, group opacity
 //! and both, at 1/100/1000 visible cells. Excludes GPU presentation latency.
+//!
+//! The question: how long a mounted frame takes on the CPU while a color, an opacity or both
+//! animate over 1, 100 or 1,000 visible cells (steady frames, retargeting a run, idle frames),
+//! and the same for a scrolling list (steady, idle, cancel and animate admission), to compare a
+//! change to the frame pipeline before and after it.
+//!
 //! Steady timing covers fresh interior runs; admission and idle frames are separate.
 //! Run `cargo bench -p flui-widgets --bench mounted_motion -- 'mounted/' --noplot`.
 //! `--test` verifies workloads and the separate fractional-alpha correctness control.

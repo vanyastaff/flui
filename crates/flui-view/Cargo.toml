@@ -154,14 +154,6 @@ testing = ["dep:tracing-subscriber", "flui-foundation/testing", "flui-rendering/
 serde = ["dep:serde"]
 
 [[bench]]
-name = "key_storage_shape"
-harness = false
-
-[[bench]]
-name = "static_path_algorithm"
-harness = false
-
-[[bench]]
 name = "global_key_reparent_latency"
 harness = false
 

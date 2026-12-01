@@ -5,17 +5,9 @@
 //! joining the arena; `sweep` is the per-pointer cleanup at the end of a
 //! gesture sequence.
 //!
-//! Performance targets (per `docs/testing.md` and the constitution's 16 ms
-//! frame budget):
-//! - `add` of a single member into an empty arena: < 1 µs.
-//! - `sweep` of a single-member arena: < 1 µs.
-//! - Conflict resolution (eager + competitor) should not regress the hot
-//!   path beyond a constant factor (sharing the least-squares math
-//!   primitives across recognisers made arena dispatch cheaper; we
-//!   regression-guard against losing that win).
-//!
-//! Follows the workspace benchmark template at
-//! `rust-studio/.../templates/benchmark-report.md`.
+//! The question: how long do the arena's per-pointer operations (joining,
+//! an eager or weak resolution, closing and sweeping) take, to compare a
+//! change to the arena before and after it.
 //!
 //! Run with `cargo bench -p flui-interaction --bench gesture_arena_bench`.
 

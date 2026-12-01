@@ -16,12 +16,15 @@ use crate::{
 
 use super::{PipelineOwner, subtree_arena::ensure_stack};
 
+mod child_order;
 mod composer;
 mod effect_layers;
 mod kept_chunks;
 mod records;
 mod scratch;
 
+pub(super) use child_order::ChildPaintOrder;
+use child_order::{PaintedChild, PaintedChildren};
 use composer::{FragmentComposer, PaintOutcome};
 use effect_layers::{conjugate, own_effect_layers, scope_layer};
 use kept_chunks::PaintedSlots;
@@ -928,7 +931,7 @@ impl PipelineOwner {
         }
         composer.work.own_effects = own_effects;
 
-        let mut painted_children = ChildPaintOrder::new();
+        let mut painted_children = PaintedChildren::default();
         // Which slots this paint painted, to tell a child painted again.
         let mut painted_slots = PaintedSlots::default();
         // The group opacity of each scope the fragment has open, so a child painted inside
@@ -980,7 +983,7 @@ impl PipelineOwner {
                     let repeated = painted_slots.paint(
                         &mut composer.work.painted_slots,
                         child_ids.len(),
-                        &painted_children,
+                        painted_children.slots(),
                         index,
                     );
                     painted_children.push(PaintedChild {
@@ -1062,20 +1065,15 @@ impl PipelineOwner {
         // follow. Most parents paint every child first to last outside any scope; only the
         // rest keep their list, a parent that leaves children out included.
         if !child_ids.is_empty() {
-            let plain = painted_children.len() == child_ids.len()
-                && painted_children
-                    .iter()
-                    .enumerate()
-                    .all(|(position, child)| child.slot == position && child.opacity == 1.0);
             // A plain order is the absence of an entry: one is queued only
             // to record a list or to drop the one an earlier pass kept, so
             // the queue the pass keeps between frames does not grow with
             // every parent.
-            if !plain {
+            if let Some(order) = painted_children.into_order(child_ids.len()) {
                 composer
                     .work
                     .child_paint_orders
-                    .push((node_id, Some(painted_children)));
+                    .push((node_id, Some(order)));
             } else if self.last_child_paint_orders.contains_key(&node_id) {
                 composer.work.child_paint_orders.push((node_id, None));
             }
@@ -1331,15 +1329,4 @@ impl PaintInputs<'_> {
     fn repaints(&self, id: RenderId) -> bool {
         self.dirty_set.contains(&id) && !self.layer_updates.contains_key(&id)
     }
-}
-
-/// The children a parent painted, in the order it painted them.
-pub(super) type ChildPaintOrder = SmallVec<[PaintedChild; 4]>;
-
-/// One child a parent painted: its slot, and the product of the group opacities of the
-/// fragment scopes the parent had open around it (`1.0` outside any).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct PaintedChild {
-    pub(super) slot: usize,
-    pub(super) opacity: f64,
 }

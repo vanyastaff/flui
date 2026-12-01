@@ -1,5 +1,9 @@
 //! What a semantics assembly pass costs, as a function of render-tree size.
 //!
+//! The question: how long `run_semantics` takes end to end (mark resolution, fragment assembly,
+//! arena update and the flush it drives) when one leaf is marked and when the root is marked, over
+//! trees of 64, 253 and 1,018 nodes, to compare a change to assembly before and after it.
+//!
 //! The companion to flui-semantics' `publish_cost` bench, one layer up: that
 //! one measures the owner's flush (translate + diff + publish); this one
 //! measures `run_semantics` end to end — mark resolution, fragment assembly,
@@ -17,8 +21,8 @@
 //!   root's own forming is in question): the full-rebuild ceiling, and the
 //!   cost every pass used to pay.
 //!
-//! Sizes span 64..1024 nodes, structured as 8-leaf boundary branches — a
-//! semantics tree holds boundaries, not widgets, so 1024 is a large app.
+//! Sizes span 64..1018 nodes, structured as 8-leaf boundary branches — a
+//! semantics tree holds boundaries, not widgets, so 1018 is a large app.
 
 // Bench binary: criterion's generated main has no docs (house precedent:
 // the flui-view and flui-testing benches carry the same allow).

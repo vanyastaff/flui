@@ -273,16 +273,28 @@ fn repaint_root(
     owner: &mut SceneOwner,
     width: f64,
 ) -> (Arc<Chunk>, DisplayList, Arc<BoundaryContent>) {
+    repaint_root_with(owner, 0, &[width])
+}
+
+/// [`repaint_root`] with a run that is the `ordinal`th of its owner and draws
+/// one rect per width, each at the origin.
+fn repaint_root_with(
+    owner: &mut SceneOwner,
+    ordinal: u32,
+    widths: &[f64],
+) -> (Arc<Chunk>, DisplayList, Arc<BoundaryContent>) {
     let mut writer = owner.writer();
     let root = writer.current().root();
     let version = writer.next_content_version().expect("a version");
     let mut canvas = Canvas::new();
-    canvas.draw_rect(
-        Rect::from_xywh(0.0, 0.0, width, 10.0),
-        &Paint::fill(Color::RED),
-    );
+    for &width in widths {
+        canvas.draw_rect(
+            Rect::from_xywh(0.0, 0.0, width, 10.0),
+            &Paint::fill(Color::RED),
+        );
+    }
     let mut commands = canvas.take_recording();
-    let chunk = writer.chunk(RenderId::new(1), 0, version, &mut commands);
+    let chunk = writer.chunk(RenderId::new(1), ordinal, version, &mut commands);
     let mut content = writer.content_builder();
     content.chunk(Arc::clone(&chunk));
     let content = content.finish_shared();
@@ -340,6 +352,43 @@ fn a_repaint_records_into_the_chunks_the_owner_reclaimed() {
                 "the reclaimed chunk's emptied buffer comes back for the canvas"
             );
         }
+    }
+}
+
+/// A reclaimed chunk is written again as the run the next repaint names, its
+/// owner's ordinal included, and the owner keeps a chunk whose buffer holds
+/// room for at most 256 commands: a run of 256 rects leaves a chunk that is
+/// written again, one of 257 a chunk whose buffer goes.
+#[test]
+fn a_reclaimed_chunk_is_written_as_the_next_run_and_kept_up_to_its_room() {
+    for (rects, kept) in [(256, true), (257, false)] {
+        let mut owner = SceneOwner::new();
+        let (first, _, _) = repaint_root_with(&mut owner, 0, &vec![10.0; rects]);
+        let room = first.commands().room();
+        assert_eq!(
+            room > 256,
+            !kept,
+            "{rects} rects: the first run's buffer holds room for {room} commands"
+        );
+        drop(first);
+        drop(repaint_root(&mut owner, 20.0));
+        show(&mut owner);
+        let (third, left, _) = repaint_root_with(&mut owner, 7, &[30.0]);
+        assert_eq!(
+            (third.owner(), third.ordinal()),
+            (RenderId::new(1), 7),
+            "{rects} rects: the chunk is the run the repaint names"
+        );
+        assert_eq!(
+            third.bounds(),
+            Bounds::Finite(Rect::from_xywh(0.0, 0.0, 30.0, 10.0)),
+            "{rects} rects: the chunk holds the new run"
+        );
+        assert_eq!(
+            left.room(),
+            if kept { room } else { 0 },
+            "{rects} rects: the canvas gets the reclaimed chunk's emptied buffer only when it was kept"
+        );
     }
 }
 
