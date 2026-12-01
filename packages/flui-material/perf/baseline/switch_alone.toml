@@ -3,7 +3,7 @@
 
 [switch_alone]
 allocations = 90
-bytes = 13975
+bytes = 13877
 elements = 4
 reallocations = 2
 render_nodes = 2

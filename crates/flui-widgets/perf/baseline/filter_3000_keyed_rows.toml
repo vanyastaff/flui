@@ -3,8 +3,8 @@
 # counts, not timings.
 
 [filter_3000_keyed_rows]
-allocated_bytes = 4952222
-allocations = 12193
+allocated_bytes = 4946222
+allocations = 10693
 builds_run = 6021
 damage_full = 0
 damage_rects = 1
