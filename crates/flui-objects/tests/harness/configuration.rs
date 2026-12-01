@@ -857,10 +857,12 @@ fn a_scroll_offset_is_read_from_what_the_layout_laid_out() {
         Some("0.0"),
         "an offset written since the layout is not its result"
     );
-    assert!(
-        line_of(&layout, "RenderViewport").is_some_and(|line| !line.contains("scroll_offset")),
-        "{layout}"
-    );
+    for record in [layout, seam::configuration(run.owner())] {
+        assert!(
+            line_of(&record, "RenderViewport").is_some_and(|line| !line.contains("scroll_offset")),
+            "a viewport describes no offset:\n{record}"
+        );
+    }
     // The write queues the viewport's layout for the next frame; the harness marks it here.
     let root = run.root();
     run.owner_mut().mark_needs_layout(root);
