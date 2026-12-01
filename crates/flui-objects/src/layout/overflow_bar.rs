@@ -69,7 +69,8 @@ pub struct RenderOverflowBar {
     /// The reading direction, which mirrors the row and names the column's edges.
     text_direction: TextDirection,
     /// The highest alphabetic and ideographic baselines of the children, where the last layout
-    /// placed them: `None` before a layout, after one that failed, and where no child has one.
+    /// placed them: `None` before a layout, after one that failed or a changed configuration,
+    /// and where no child has one.
     reported_baselines: [Option<f64>; 2],
 }
 
@@ -158,15 +159,15 @@ impl RenderOverflowBar {
         self
     }
 
-    /// Takes the configuration of `configured`, reporting a layout when any of it differs. The
-    /// baselines this bar's last layout reported stay until the next layout replaces them.
+    /// Takes the configuration of `configured`, reporting a layout when any of it differs. A
+    /// changed configuration drops the recorded baselines, which the layout it reports records
+    /// again.
     pub fn update_configuration(&mut self, configured: RenderOverflowBar) -> RenderUpdateImpact {
         if self.same_configuration(&configured) {
             return RenderUpdateImpact::NONE;
         }
-        let reported_baselines = self.reported_baselines;
         *self = RenderOverflowBar {
-            reported_baselines,
+            reported_baselines: [None; 2],
             ..configured
         };
         RenderUpdateImpact::LAYOUT
