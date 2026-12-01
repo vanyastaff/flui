@@ -94,8 +94,8 @@ tier = "pkg"
 tier-kind = "official"
 order = 4
 # ADR-0088 §2 holds: the package's one framework edge is `flui-sdk`
-# (ADR-0311 §6). The reach exceptions and the globals below go with the dlopen
-# reload path (ADR-0311 §7).
+# (ADR-0311 §6). The reach exceptions are the loader's, which the scene plugin
+# and the images load through, and stay with it (ADR-0311 §7).
 reach-exceptions = [
     { to = "windows", exit = "ADR-0311", reason = "the dlopen loader's Win32 LibraryLoader calls" },
     { to = "android_log-sys", exit = "ADR-0311", reason = "the loader's Android logging" },

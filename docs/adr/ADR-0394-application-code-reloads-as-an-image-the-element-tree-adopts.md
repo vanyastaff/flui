@@ -3,11 +3,11 @@
 - **Status:** Accepted (2026-11-30)
 - **Date:** 2026-11-23
 - **Supersedes:** [ADR-0311](ADR-0311-development-reload-is-a-hook-the-application-installs.md)
-  §7's exit only: the dlopen path goes when images load, not when a code patcher arrives (§7)
+  §7's exit only: images replace the worker path, not a code patcher (§7)
 - **Related:** [ADR-0393](ADR-0393-a-development-reload-applies-one-of-three-tiers-chosen-from-the-shape-of-the-edit.md)
   (the tiers, the version a hook reports and what a restart does);
   [ADR-0311](ADR-0311-development-reload-is-a-hook-the-application-installs.md) (the hook, and §7's
-  exit of the dlopen worker path, which this record is);
+  exit of the worker path, which this record is);
   [ADR-0096](ADR-0096-dev-build-dynamic-linking.md) (the development dylib an image links);
   [ADR-0326](ADR-0326-one-entry-starts-an-application-on-every-platform.md) (the entry, which
   gains a second export in a development build);
@@ -22,9 +22,9 @@
 
 ## Context and problem statement
 
-A reload that keeps `State` exists only in the three-crate project `flui create --hot-reload`
-writes: a host that owns the element tree, a worker `cdylib` that holds the `build` functions and
-a crate of the types both name ([`docs/hot-reload.md`](../hot-reload.md)). ADR-0311 §7 names a code
+Without images, a reload that keeps `State` needs a project of three crates: a host that owns the
+element tree, a worker `cdylib` that holds the `build` functions and a crate of the types both
+name ([`docs/hot-reload.md`](../hot-reload.md)). ADR-0311 §7 names a code
 patcher as the exit of that path and Subsecond as its candidate; ADR-0094 records why Subsecond is
 declined. What bears on a replacement:
 

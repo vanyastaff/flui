@@ -205,7 +205,7 @@ mutants() {
   done < <(git -c core.quotePath=false diff --name-only "$merge_base" "$head" -- "$mutation_paths" | sed -e 's|^src/.*||' -e 's|/src/.*||' | sort -u)
   log="$tree.log"
   (cd "$tree" && cargo heli --output full exec -- \
-      cargo gamma run --workspace --in-diff change.diff "${judges[@]}" ${test_packages[@]+"${test_packages[@]}"}) > "$log" 2>&1 || status=$?
+      cargo gamma run --workspace --in-diff change.diff ${judges[@]+"${judges[@]}"} ${test_packages[@]+"${test_packages[@]}"}) > "$log" 2>&1 || status=$?
   echo "The whole change's \`src/\` lines, in \`$tree\` (review-before-merge's \`mutants\`); the log is \`$log\`."
   echo
   report_json="$tree/target/cargo-gamma/gamma-report.json"

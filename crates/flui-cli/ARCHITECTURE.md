@@ -337,8 +337,6 @@ All templates use the same validated dependency source. Resolve the source to
 an absolute path and validate its required manifests before writing a project.
 TOML serialization handles path escaping; paths that cannot be represented in a
 UTF-8 Cargo manifest are errors rather than silently altered filenames.
-Hot-reload host, worker, and types crates use that same source; their sibling
-dependencies remain relative within the generated workspace.
 
 The paths are absolute Cargo path dependencies, so the generated application
 can sit anywhere; fixed `../../crates` paths coupled its location to the

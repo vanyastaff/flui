@@ -244,12 +244,12 @@ ADR-0082's trait move landed before the gate, so no crate below `flui-app` names
 entries it reports 13 (crate, forbidden name) pairs through three edges:
 `flui-hot-reload → windows` (10, with the `windows-*` crates behind it),
 `flui-hot-reload → android_log-sys` (1) and `flui-engine → wgpu` (2: `wgpu` itself, and
-`windows` through `wgpu-hal`). Three entries are seeded: the two `flui-hot-reload` edges exit
-with the dlopen path (ADR-0311 §7), and `flui-engine`'s `wgpu` is the grant of §1. With them the
-gate is green.
+`windows` through `wgpu-hal`). Three entries are seeded: the two `flui-hot-reload` edges are its
+loader's, which stays while it loads code (ADR-0311 §7), and `flui-engine`'s `wgpu` is the
+grant of §1. With them the gate is green.
 
 Three points are decided with this section. `pkg`'s OS globs stand, so
-`flui-hot-reload → android_log-sys` is an entry of its own, whose exit is ADR-0311 §7.
+`flui-hot-reload → android_log-sys` is an entry of its own, named by ADR-0311 §7.
 `flui-engine`'s standing `grant` for `wgpu` stands. No `reach-exceptions` entry names
 `flui-native`: the three edges the gate reports without entries are the ones those entries and
 that grant excuse.
@@ -374,8 +374,9 @@ recorded:
   ADR-0088 using this record's kind rule and its dated exceptions. ADR-0028's decoupling rules
   are unchanged.
 - The reach gate is green only with its three seeded `reach-exceptions` entries, none of them
-  for `flui-native`: ADR-0082's trait move landed first. The two that exit with the dlopen path
-  (ADR-0311 §7) become stale, and must be deleted, in the change that deletes it.
+  for `flui-native`: ADR-0082's trait move landed first. The two of `flui-hot-reload` are its
+  loader's, which the scene plugin and the images load through (ADR-0311 §7), and are deleted in
+  the change that deletes the loader.
 - Applications that enabled `flui-view/runtime-internals` directly (none in this workspace
   besides the composition roots) lose the feature; the items are reachable at
   `flui_view::__runtime`, not through `flui::view` or `flui_sdk::view`.

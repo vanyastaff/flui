@@ -16,8 +16,8 @@
   the sentences of §1 and §7 that a restart event arrives with a code patcher only: the hook
   reports the version loaded, and the loop derives a reassemble or a restart from its own record.
   [ADR-0394](ADR-0394-application-code-reloads-as-an-image-the-element-tree-adopts.md) for §7's
-  exit only: the dlopen path goes when images load on the three desktops and then on the iOS
-  Simulator (ADR-0394 §7), with no code patcher.
+  exit only: images replace the worker path, which ADR-0394 §7 deletes, and the scene plugin
+  stays; no code patcher arrives.
 - **Related:** [ADR-0094](ADR-0094-hot-reload-through-subsecond.md) (the rejected Subsecond
   record this one takes the seam from); [ADR-0108](ADR-0108-plugin-scene-render-callback-safety.md)
   (the scene callback's lifetime contract); [ADR-0111](ADR-0111-worker-image-lifetime.md) (worker
@@ -250,7 +250,8 @@ user code:
 - What the path keeps in the framework is debt: `flui-view`'s `REGISTRY_STACK` in `ManuallyDrop`
   form; the package's statics (`dispatch::REQUEST_REBUILD`, the three statics `app_plugin!`
   emits, the thread-local `worker::WORKER_BUILDS`); its `reach-exceptions` for `windows` and
-  `android_log-sys`, which the loader needs.
+  `android_log-sys`, which the loader needs and which stay with it, since ADR-0394's images load
+  through it too.
 - ADR-0394 §7 deletes the worker path: the worker template, the worker driver and hook, the
   `hot_reload_counter` example and `worker::WORKER_BUILDS` go together. The scene plugin stays,
   with `app_plugin!`, the `hot_reload_lifecycle_fixture` example that loads it and the entries
@@ -290,7 +291,7 @@ user code:
   for the facade.
 - **`cargo xtask workspace`.** It refuses `edge-exceptions` under `packages/`, so the package's move
   there proves "on `flui-sdk` alone". `cargo xtask globals` and `cargo xtask reach` read §7's entries,
-  each with `exit = "ADR-0311"`, and report each as stale once the dlopen path is gone.
+  each with `exit = "ADR-0311"`, and report each as stale once nothing it names remains.
 - **Tests that exist.** The host's `dev_reload_hook_matrix` (`crates/flui-app/src/app/hot_reload/tests.rs`):
   `a_version_polled_through_the_hook_reassembles_the_ui_runtime`,
   `without_a_hook_the_frame_is_unchanged`, `one_version_reaches_every_ui_runtime_exactly_once`,
