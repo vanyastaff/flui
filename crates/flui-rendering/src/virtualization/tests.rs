@@ -124,6 +124,18 @@ fn a_splice_keeps_the_extents_on_both_sides() {
             "{case}: mean {mean} != {expected_mean}"
         );
     }
+
+    // A splice that removes every measurement leaves no phantom total behind:
+    // measured in one order and tallied in index order, the sums differ in
+    // their last bit, which would skew the next mean.
+    let mut v = Virtualizer::new(4, 10.0);
+    for (i, extent) in [(2, 12.345), (0, 0.1), (1, 0.2)] {
+        let _ = v.set_measured(i, extent, (0, 0.0));
+    }
+    let _ = v.splice(0, 3, 0);
+    assert_eq!(v.measured_mean(), None);
+    let _ = v.set_measured(0, 0.001, (0, 0.0));
+    assert_eq!(v.measured_mean(), Some(0.001));
 }
 
 #[test]
@@ -227,11 +239,25 @@ fn a_splice_of_an_unbounded_list_keeps_it_endless() {
     assert_eq!(v.measured_count(), 1);
     assert_eq!(v.anchor_item(), (2, 0.0));
 
-    // An anchor pushed off the far end is clamped to the last item.
+    // An anchor pushed off the far end is clamped to the last item with no
+    // correction, and the measurements pushed off leave the tally. The items
+    // that fall off are large, so a correction measured against the new end
+    // of the list would show at offsets this far out.
     let mut v = Virtualizer::new(usize::MAX, 1.0);
-    let _ = v.scroll_to_item(usize::MAX - 2, 0.0, 10.0);
+    let anchor = (usize::MAX - 2, 0.0);
+    for i in usize::MAX - 5..usize::MAX - 2 {
+        let _ = v.set_measured(i, 1e9, anchor);
+    }
+    let _ = v.set_measured(usize::MAX - 1, 7.0, anchor);
+    assert_eq!(v.measured_count(), 4);
     assert_eq!(v.splice(0, 0, 5), None);
     assert_eq!(v.anchor_item(), (usize::MAX - 1, 0.0));
+    assert_eq!(v.measured_count(), 0);
+    assert_eq!(v.measured_mean(), None);
+    assert_eq!(
+        v.extent_of(usize::MAX - 1),
+        Some(ItemExtent::Unmeasured { hint: 1.0 })
+    );
 }
 
 // ============================================================================
@@ -437,11 +463,16 @@ mod prop {
 
     /// The ops of [`op_strategy`] with splices and anchor moves among them.
     fn splice_op_strategy() -> impl Strategy<Value = Op> {
+        // Small edits and edits that span many leaves; the truncating ops of
+        // `op_strategy` are rare, so the trees stay deep.
+        let span = || prop_oneof![0usize..8, 0usize..600];
         prop_oneof![
-            3 => (0usize..400, 0usize..80, 0usize..80)
+            6 => (0usize..4000, span(), span())
                 .prop_map(|(at, removed, inserted)| Op::Splice { at, removed, inserted }),
-            1 => (0usize..400).prop_map(Op::ScrollTo),
-            2 => op_strategy(),
+            2 => (0usize..4000).prop_map(Op::ScrollTo),
+            3 => (0usize..4000, extent_in(0.1, 100.0))
+                .prop_map(|(index, extent)| Op::SetMeasured { index, extent }),
+            1 => op_strategy(),
         ]
     }
 
@@ -606,15 +637,19 @@ mod prop {
                 }
             }
         }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(128))]
 
         /// `splice` against `Vec::splice` on the item-wise model, over trees
-        /// of up to 300 distinct runs (four levels), so the cuts and joins
+        /// of up to 2000 distinct runs (four levels), so the cuts and joins
         /// meet subtrees of every height: the items, their extents read back
         /// exactly, the offsets, the measured tally and its mean, the tree's
         /// balance, and the anchor with its correction.
         #[test]
         fn splice_matches_the_item_wise_model(
-            measured_head in proptest::collection::vec(extent_in(0.1, 100.0), 0..300),
+            measured_head in proptest::collection::vec(extent_in(0.1, 100.0), 0..2000),
             unmeasured_tail in 0usize..60,
             default_estimate in extent_in(0.5, 50.0),
             ops in proptest::collection::vec(splice_op_strategy(), 0..80),

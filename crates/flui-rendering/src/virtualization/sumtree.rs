@@ -1089,6 +1089,10 @@ impl Node {
                 return Err("empty root must be a leaf".to_string());
             }
         }
+        if is_root && len == 1 && matches!(self, Node::Internal { .. }) {
+            // A lone child is the tree: the extra level is height a seek pays.
+            return Err("internal root with a single child".to_string());
+        }
         if let Node::Leaf { runs } = self {
             // A zero-count run is unrepresentable by construction, and two
             // adjacent runs carrying the same extent mean a coalescing site was
@@ -1663,8 +1667,10 @@ impl ExtentTree {
                 extent,
             }])
         };
+        // No piece has an internal root with a single child (`over_children`
+        // collapses one, and a join never lowers its taller root's child
+        // count), so the joined root needs no shrinking.
         self.root = join(join(head, fresh), tail).node;
-        self.shrink_root_if_needed();
         (count, total)
     }
 
