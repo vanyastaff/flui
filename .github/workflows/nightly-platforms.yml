@@ -79,6 +79,8 @@ on:
       - "packages/flui-hot-reload/src/image/code_range.rs"
       - "crates/flui-cli/src/commands/run/image_session.rs"
       - "crates/flui-cli/src/commands/run/dev_dylib.rs"
+      - "crates/flui-cli/src/commands/run/dev_dylib/image_compile.rs"
+      - "crates/flui-cli/src/commands/run/dep_info.rs"
       - "crates/flui-cli/src/commands/run/staged.rs"
       - "crates/flui-cli/src/commands/run/launch.rs"
 

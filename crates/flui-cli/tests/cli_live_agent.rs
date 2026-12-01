@@ -966,7 +966,8 @@ fn an_image_reload_is_timed_against_the_static_build() {
 }
 
 /// Starts `flui run` in `project` with `env`, saves two edits of the counter's label, which reads
-/// `label` and is left reading the second edit's, checks each is applied at `tier`, and answers
+/// `label` and is left reading the second edit's, checks each is applied at `tier` (an image
+/// built by the recorded compile where `tier` is a reassemble), and answers
 /// each reload's milliseconds.
 fn timed_edits(
     project: &Path,
@@ -1002,7 +1003,20 @@ fn timed_edits(
             "the library shows {label:?}"
         );
         std::fs::write(&lib, source.replacen(label.as_str(), &edited, 1)).expect("save the edit");
-        let reload = next_reload(&received, &edited);
+        let (before, reload) = next_reload_after(&received, &edited);
+        // The static build builds no image; an image of an edit of the sources is the recorded
+        // compile's, which is what these times measure (ADR-0394 §1).
+        let images = before
+            .iter()
+            .filter(|event| event["event"] == "run.image")
+            .map(|event| event["cargo"].clone())
+            .collect::<Vec<Value>>();
+        let replayed = if tier == "reassemble" {
+            vec![json!(false)]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(images, replayed, "the images the edit built: {before:?}");
         assert_eq!(
             reload["outcome"],
             json!({ "applied": { "tier": tier } }),

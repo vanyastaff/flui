@@ -460,8 +460,7 @@ export names that contain `::` on Windows, the iOS Simulator.
 - Subsecond's idea of compiling the edited crate without cargo's graph check is §1's second
   bullet. On the Windows runner, in a build measured with rustc's time passes on, cargo spent 0.7
   to 0.8 s of an image's 3.0 s build before rustc started, with no unit to compile but the
-  library. Runs of `an_image_reload_is_timed_against_the_static_build` on other runners, which
-  differ in speed and take no time passes, put an edit's reload from the save to its outcome at
-  3.1 to 3.3 s through cargo and at 1.7 to 1.8 s without it.
+  library. Against the static build of the same run, an edit's reload through cargo was 28 to 37%
+  shorter and without it 42 to 52% shorter ([gaps](../gaps.md), the ADR-0096 entry).
 - Revisit §3 when rustc offers a stable hash of a type's layout: the adopt would compare it and
   the unguarded case closes.

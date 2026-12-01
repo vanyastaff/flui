@@ -504,7 +504,7 @@ pub(crate) struct Builds<'a> {
     /// has one, `None` where nothing is counted.
     pub(crate) export_budget: Option<usize>,
     /// The `flui` an image's build names cargo's rustc wrapper, which records the image's
-    /// compile ([`ImageCompile`](image_compile::ImageCompile)); `None` records none.
+    /// compile ([`Recorded`](image_compile::Recorded)); `None` records none.
     pub(crate) recorder: Option<&'a Path>,
 }
 

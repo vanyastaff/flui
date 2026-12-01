@@ -804,7 +804,7 @@ fn wrapped_build(app: &Path, record: &Path, args: &[&str]) -> (bool, Option<serd
         .expect("cargo");
     let recorded = std::fs::read(record)
         .ok()
-        .map(|text| serde_json::from_slice(&text).expect("a JSON record"));
+        .map(|text| serde_json::from_slice::<serde_json::Value>(&text).expect("a JSON record"));
     (status.success(), recorded)
 }
 

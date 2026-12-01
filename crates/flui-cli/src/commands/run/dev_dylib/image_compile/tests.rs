@@ -1,7 +1,7 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
-use super::{ImageCompile, RECORD_VARIABLE, Replayed, authored_wrapper};
+use super::{RECORD_VARIABLE, Recorded, Replayed, authored_wrapper};
 
 /// `pairs` as a compile's environment.
 fn env(pairs: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
@@ -31,7 +31,7 @@ fn the_image_compile_is_recorded_without_the_builds_own_variables() {
         ("RUSTC_WRAPPER", "flui"),
         (RECORD_VARIABLE, "record.json"),
     ]);
-    let recorded = ImageCompile::of(
+    let recorded = Recorded::of(
         OsStr::new("rustc"),
         &image,
         PathBuf::from("/app"),
@@ -46,7 +46,7 @@ fn the_image_compile_is_recorded_without_the_builds_own_variables() {
 
     let dependency = args(&["--crate-name", "member", "--cfg", "flui_dev_reload"]);
     assert_eq!(
-        ImageCompile::of(
+        Recorded::of(
             OsStr::new("rustc"),
             &dependency,
             PathBuf::from("/app"),
@@ -57,7 +57,7 @@ fn the_image_compile_is_recorded_without_the_builds_own_variables() {
     );
     let named = args(&["--crate-name", "flui_dev_image", "--cfg", "flui_dev_reload"]);
     assert_eq!(
-        ImageCompile::of(
+        Recorded::of(
             OsStr::new("rustc"),
             &named,
             PathBuf::from("/app"),
@@ -68,7 +68,7 @@ fn the_image_compile_is_recorded_without_the_builds_own_variables() {
     );
     let missing = args(&["@/a/file/cargo/deleted"]);
     assert_eq!(
-        ImageCompile::of(
+        Recorded::of(
             OsStr::new("rustc"),
             &missing,
             PathBuf::from("/app"),
@@ -80,7 +80,7 @@ fn the_image_compile_is_recorded_without_the_builds_own_variables() {
     let mut with_script = variables;
     with_script.extend(env(&[("OUT_DIR", "/app/target/build/app-1/out")]));
     assert_eq!(
-        ImageCompile::of(
+        Recorded::of(
             OsStr::new("rustc"),
             &image,
             PathBuf::from("/app"),
@@ -105,23 +105,23 @@ fn a_compile_that_is_not_unicode_is_not_recorded() {
     raw_argument.push(raw());
     let cases = [
         ("program", raw(), image.clone(), variables.clone()),
-        ("argument", "rustc".into(), raw_argument, variables),
+        ("argument", OsString::from("rustc"), raw_argument, variables),
         (
             "variable's name",
-            "rustc".into(),
+            OsString::from("rustc"),
             image.clone(),
-            vec![(raw(), "app".into())],
+            vec![(raw(), OsString::from("app"))],
         ),
         (
             "variable's value",
-            "rustc".into(),
+            OsString::from("rustc"),
             image,
-            vec![("CARGO_PKG_NAME".into(), raw())],
+            vec![(OsString::from("CARGO_PKG_NAME"), raw())],
         ),
     ];
     for (case, program, args, env) in cases {
         assert_eq!(
-            ImageCompile::of(&program, &args, PathBuf::from("/app"), env),
+            Recorded::of(&program, &args, PathBuf::from("/app"), env),
             None,
             "{case}"
         );
@@ -171,7 +171,7 @@ fn the_compiles_messages_reach_the_terminal_and_its_errors_are_kept() {
 fn a_record_is_read_once() {
     let dir = tempfile::tempdir().expect("a directory");
     let record = dir.path().join("record.json");
-    let compile = ImageCompile::of(
+    let compile = Recorded::of(
         OsStr::new("rustc"),
         &args(&["--cfg", "flui_dev_image"]),
         dir.path().to_path_buf(),
@@ -179,9 +179,9 @@ fn a_record_is_read_once() {
     )
     .expect("the image's compile");
     compile.write(&record).expect("write the record");
-    assert_eq!(ImageCompile::take(&record).as_ref(), Some(&compile));
+    assert_eq!(Recorded::take(&record).as_ref(), Some(&compile));
     assert!(!record.exists(), "the record is removed once read");
-    assert_eq!(ImageCompile::take(&record), None);
+    assert_eq!(Recorded::take(&record), None);
     assert!(
         compile.write(&dir.path().join("gone/record.json")).is_err(),
         "a record that cannot be written says so"
@@ -195,7 +195,7 @@ const LIBRARY: &str =
 /// The compile of a crate `app` in `dir` whose image exports the entry, recorded through an
 /// argument file as cargo hands one over on Windows, which is deleted once recorded, as cargo
 /// deletes it; and the directory the compile writes to.
-pub(crate) fn recorded_compile(dir: &Path) -> (ImageCompile, PathBuf) {
+pub(crate) fn recorded_compile(dir: &Path) -> (Recorded, PathBuf) {
     let app = dir.join("app");
     std::fs::create_dir_all(app.join("src")).expect("the sources");
     std::fs::write(app.join("src/lib.rs"), LIBRARY).expect("the library");
@@ -221,9 +221,13 @@ pub(crate) fn recorded_compile(dir: &Path) -> (ImageCompile, PathBuf) {
     let mut at = OsString::from("@");
     at.push(&argfile);
     // The output directory is given on the command line, beside the file.
-    let given = [at, "--out-dir".into(), out.clone().into_os_string()];
+    let given = [
+        at,
+        OsString::from("--out-dir"),
+        out.clone().into_os_string(),
+    ];
     let variables = std::env::vars_os().filter(|(name, _)| name != "OUT_DIR");
-    let compile = ImageCompile::of(OsStr::new("rustc"), &given, app, variables)
+    let compile = Recorded::of(OsStr::new("rustc"), &given, app, variables)
         .expect("the compile names the image's cfg in its argument file");
     std::fs::remove_file(&argfile).expect("cargo deletes the argument file");
     (compile, out)
@@ -279,7 +283,7 @@ fn a_recorded_compile_runs_again_without_its_argument_file() {
     // cargo, which says why.
     #[cfg(unix)]
     {
-        let silent = ImageCompile {
+        let silent = Recorded {
             program: "false".to_owned(),
             ..compile.clone()
         };

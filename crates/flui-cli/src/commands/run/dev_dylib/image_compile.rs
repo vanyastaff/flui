@@ -8,7 +8,7 @@
 //! `RUSTC_WRAPPER`. Run with [`RECORD_VARIABLE`] set, `flui` is that wrapper ([`wrap`]): it runs
 //! the command cargo hands it unchanged and, for the one compile that carries the image's `cfg`,
 //! writes the command, its working directory and its environment to the file the variable names.
-//! The next edit of the library's sources runs that command again ([`ImageCompile::run`]), with
+//! The next edit of the library's sources runs that command again ([`Recorded::run`]), with
 //! the same arguments and environment, under the lock cargo takes on the same directory, and
 //! reads rustc's messages as cargo would have read them.
 //!
@@ -17,7 +17,8 @@
 //! - run the package's build script again, which cargo does on any change of the package: a
 //!   compile whose environment holds `OUT_DIR`, which cargo sets only for a package with a build
 //!   script, is not recorded;
-//! - notice a change of a manifest, the lock file or a crate outside the library's sources: the
+//! - notice a change of a file cargo reads for the package (a manifest, the lock file, the build
+//!   script, a `.cargo` configuration) or of a crate outside the library's sources: the
 //!   session builds the dylib again for those, through cargo, and the record goes with the dylib;
 //! - copy the image to the profile's directory: the run stages the file rustc wrote.
 //!
@@ -59,7 +60,7 @@ const CARGO_LOCK: &str = ".cargo-lock";
 
 /// The image's compile as cargo ran it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct ImageCompile {
+pub(crate) struct Recorded {
     /// The program cargo ran: rustc, or a workspace wrapper whose first argument is rustc.
     program: String,
     /// Its arguments, each as given or, for an argument file cargo wrote (`@file`, which cargo
@@ -96,7 +97,7 @@ pub(crate) enum Replayed {
     Unavailable(String),
 }
 
-impl ImageCompile {
+impl Recorded {
     /// The compile of `program` with `args` as this process runs it, when it is the image's: its
     /// arguments, an argument file's included, name the image's `cfg`. `None` for any other
     /// compile, for one whose package has a build script, and for an argument or a variable that
@@ -159,7 +160,7 @@ impl ImageCompile {
     pub(crate) fn take(record: &Path) -> Option<Self> {
         let text = std::fs::read(record).ok()?;
         let _ = std::fs::remove_file(record);
-        serde_json::from_slice(&text).ok()
+        serde_json::from_slice::<Self>(&text).ok()
     }
 
     /// The directory the compile runs in, which the relative names of its dependency information
@@ -378,7 +379,7 @@ pub(crate) fn wrap(record: &Path) -> ! {
     };
     let args: Vec<OsString> = args.collect();
     if let Ok(cwd) = std::env::current_dir()
-        && let Some(compile) = ImageCompile::of(&program, &args, cwd, std::env::vars_os())
+        && let Some(compile) = Recorded::of(&program, &args, cwd, std::env::vars_os())
     {
         let _ = compile.write(record);
     }

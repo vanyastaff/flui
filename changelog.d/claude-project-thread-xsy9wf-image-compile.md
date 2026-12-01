@@ -10,13 +10,17 @@
   names `flui` its `RUSTC_WRAPPER`, which records the library's compile, and each edit runs that
   compile again: it saves the check of every unit of the image's graph that cargo makes before
   rustc starts. On a Windows runner an edit's reload, from the save to its outcome, went from
-  3.1–3.3 s to 1.7–1.8 s. A package with a build script, and a project that names a rustc wrapper
-  of its own, build every image through cargo; a compile that cannot run, or that fails without
-  reporting an error, builds that image through cargo.
+  28–37% to 42–52% shorter than the static build's of the same run. A package with a build
+  script, and a project that names a rustc wrapper of its own, build every image through cargo;
+  a compile that cannot run, or that fails without reporting an error, builds that image
+  through cargo.
+- **`flui-cli`**: an image session watches the package's build script and the `.cargo`
+  configurations of the package and the workspace beside its manifests and lock file.
 
 ### Fixed
 
-- **`flui-cli`**: where a library's root is its package's (`path = "lib.rs"`), an edit of the
-  manifest, the lock file or a configuration under `.cargo` builds the development dylib again
-  and replaces the process, as one outside the library's sources does, instead of building only
-  the image against the dylib of the manifest as it was.
+- **`flui-cli`**: an edit of a file cargo reads for the package (its manifest, the lock file or
+  the build script beside it, a configuration under `.cargo`) builds the development dylib again
+  and replaces the process wherever the library's root is, `src` or the package's own
+  (`path = "lib.rs"`), instead of building only the image against the dylib of the files as they
+  were.

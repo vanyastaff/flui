@@ -31,6 +31,11 @@ fn session(fixture: &Fixture) -> ImageSession {
         Vec::new(),
         false,
     );
+    assert_eq!(
+        session.recorder,
+        std::env::current_exe().ok(),
+        "a session names the running executable, `flui`, its image builds' recorder"
+    );
     // This test binary is not `flui`, and cannot be cargo's rustc wrapper: every image builds
     // through cargo. `image_compile`'s tests run a recorded compile, and `cli_run`'s record one
     // through the binary.
@@ -212,40 +217,54 @@ fn a_failed_dylib_build_is_built_again_by_the_next_edit() {
     assert!(built_at() > first_built, "the dylib was built again");
 }
 
-/// A file outside the library's sources is a dependency change, which replaces the process with
-/// the dylib built again, and so is a file cargo reads for the package where the library's root
-/// is the package's (`path = "lib.rs"`), since the image's recorded compile holds what the
-/// manifest said; a Rust source of the library is placed by its shape, and another file of it
-/// only when the last image's build read it.
+/// A file cargo reads for the package (the manifest, the lock file and the build script beside
+/// it, a configuration under `.cargo`) is a dependency change wherever the library's root is,
+/// `src` or the package's own (`path = "lib.rs"`), since the image's recorded compile holds what
+/// it said; so is a file outside the package's directory and the library's sources. Each replaces
+/// the process with the dylib built again. A Rust source of the library is placed by its shape,
+/// and another file only when the last image's build read it.
 #[test]
 fn a_file_outside_the_library_sources_or_one_cargo_reads_is_a_dependency_change() {
     let fixture = Fixture::new(None);
     let session = session(&fixture);
-    let changes = session.changes(&[
-        fixture.app().join("Cargo.lock"),
+    let at = |file: &str| super::canonical_or_given(&fixture.app().join(file));
+    let read_by_cargo = ["Cargo.toml", "Cargo.lock", "build.rs", ".cargo/config.toml"].map(at);
+    let dependencies = || {
+        read_by_cargo
+            .clone()
+            .into_iter()
+            .chain(
+                [fixture.root.join("dep/src/lib.rs")].map(|path| super::canonical_or_given(&path)),
+            )
+            .map(|path| super::placement::Changed::Dependency { path })
+            .collect::<Vec<super::placement::Changed>>()
+    };
+    let mut paths = read_by_cargo.to_vec();
+    paths.extend([
+        fixture.root.join("dep/src/lib.rs"),
         fixture.app().join("src/lib.rs"),
         fixture.app().join("src/notes.txt"),
+        fixture.app().join("src/Cargo.toml"),
+        fixture.app().join("README.md"),
     ]);
     assert_eq!(
-        changes,
-        [super::placement::Changed::Dependency {
-            path: super::canonical_or_given(&fixture.app().join("Cargo.lock")),
-        }]
+        session.changes(&paths),
+        dependencies(),
+        "the library in `src`"
     );
 
     let mut package_root = session;
-    package_root.project.library_root = super::canonical_or_given(&fixture.app());
-    let read_by_cargo = ["Cargo.toml", "Cargo.lock", ".cargo/config.toml"]
-        .map(|file| super::canonical_or_given(&fixture.app().join(file)));
+    package_root.project.library_root = at("");
     let mut paths = read_by_cargo.to_vec();
     paths.extend([
+        fixture.root.join("dep/src/lib.rs"),
         fixture.app().join("lib.rs"),
         fixture.app().join("notes.txt"),
     ]);
     assert_eq!(
         package_root.changes(&paths),
-        read_by_cargo.map(|path| super::placement::Changed::Dependency { path }),
-        "the files cargo reads for the package are dependency changes"
+        dependencies(),
+        "the library at the package's root"
     );
 }
 

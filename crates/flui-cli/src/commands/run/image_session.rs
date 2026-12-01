@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use flui_protocol::build::{BuildState, Diagnostics};
 use flui_protocol::reload::{ReloadReason, ReloadTier, Reloaded};
 
-use super::dev_dylib::image_compile::{ImageCompile, Replayed};
+use super::dev_dylib::image_compile::{Recorded, Replayed};
 use super::dev_dylib::{Builds, DevDylib, DevDylibError, EXPORT_BUDGET, Plan, gather_units};
 use super::process_restart::ProcessRestart;
 use super::staged::{StagedExecutable, Staging};
@@ -109,7 +109,7 @@ pub(super) struct ImageSession {
     /// The image's compile the last build through cargo recorded, run again by an edit of the
     /// library's sources alone; none once the dylib is built again, until an image's build
     /// through cargo records the next.
-    compile: Option<ImageCompile>,
+    compile: Option<Recorded>,
     /// This `flui`, which an image's build through cargo names its rustc wrapper to record the
     /// compile; `None` when the program cannot name itself, and every image builds through cargo.
     recorder: Option<PathBuf>,
@@ -321,6 +321,12 @@ impl ImageSession {
                     Ok((image, dep_info, compile.directory(), false))
                 }
                 Some((_, Replayed::Failed(errors))) => Err(errors),
+                // A compile Ctrl-C ended stops the build: the run is ending.
+                Some((_, Replayed::Unavailable(_)))
+                    if super::INTERRUPTED.load(std::sync::atomic::Ordering::SeqCst) =>
+                {
+                    Err(Diagnostics::new())
+                }
                 Some((_, Replayed::Unavailable(why))) => {
                     ui::debug(format!("the image builds through cargo: {why}"));
                     through_cargo()
@@ -338,7 +344,7 @@ impl ImageSession {
             }
             Err(errors) => (Err(errors), BTreeSet::new()),
         };
-        if let Some(recorded) = ImageCompile::take(&record) {
+        if let Some(recorded) = Recorded::take(&record) {
             self.compile = Some(recorded);
         }
         let built = built?;
@@ -391,30 +397,47 @@ impl ImageSession {
         placement::Shapes::read(&self.project.library_root)
     }
 
-    /// The files of `paths` that change what a build places: one outside the library's sources,
-    /// or a file cargo reads for the package among them (a manifest, the lock file, a
-    /// configuration under `.cargo`, where the library's root is the package's), replaces the
-    /// process, with the dylib built again; another file of the sources that the last image's
-    /// build read (an `include_str!`) takes a restart. A Rust source is placed by its shape, and a
-    /// file no build read (an editor's scratch file) changes nothing.
+    /// The directory of the library's manifest.
+    fn package_dir(&self) -> PathBuf {
+        self.project
+            .library_manifest
+            .parent()
+            .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+    }
+
+    /// The files of `paths` that change what a build places. A file cargo reads for the package
+    /// (its manifest, the lock file or the build script beside it, a configuration under the
+    /// package's or the workspace's `.cargo`), wherever the library's root is, and a file outside
+    /// the package's directory and the library's sources, replace the process with the dylib built
+    /// again: the image's recorded compile holds what they said. Another file of the package's
+    /// directory, or of the library's sources, that the last image's build read (an
+    /// `include_str!`) takes a restart. A Rust source of the library is placed by its shape, and a
+    /// file no build read (an editor's scratch file, a README beside the manifest) changes nothing.
     fn changes(&self, paths: &[PathBuf]) -> Vec<placement::Changed> {
         let read = &self.read;
+        let package = canonical_or_given(&self.package_dir());
+        let configs = [
+            package.join(".cargo"),
+            canonical_or_given(&self.project.workspace_root).join(".cargo"),
+        ];
         let read_by_cargo = |path: &Path| {
-            path.file_name()
-                .is_some_and(|name| name == "Cargo.toml" || name == "Cargo.lock")
-                || path
-                    .strip_prefix(&self.project.library_root)
-                    .is_ok_and(|inside| {
-                        inside.components().any(|part| part.as_os_str() == ".cargo")
-                    })
+            let beside_manifest = path.parent() == Some(package.as_path())
+                && path.file_name().is_some_and(|name| {
+                    name == "Cargo.toml" || name == "Cargo.lock" || name == "build.rs"
+                });
+            beside_manifest || configs.iter().any(|config| path.starts_with(config))
         };
         paths
             .iter()
             .map(|path| canonical_or_given(path))
             .filter_map(|path| {
-                if !path.starts_with(&self.project.library_root) || read_by_cargo(&path) {
+                let sources = path.starts_with(&self.project.library_root);
+                let outside = !sources && path.parent() != Some(package.as_path());
+                if read_by_cargo(&path) || outside {
                     Some(placement::Changed::Dependency { path })
-                } else if path.extension().is_some_and(|ext| ext == "rs") || !read.contains(&path) {
+                } else if (sources && path.extension().is_some_and(|ext| ext == "rs"))
+                    || !read.contains(&path)
+                {
                     None
                 } else {
                     Some(placement::Changed::Read { path })
@@ -688,22 +711,25 @@ impl ImageSession {
 }
 
 impl ReloadStrategy for ImageSession {
-    /// The library's sources, its manifest, the workspace's manifest and the lock file, on the
-    /// static build too: a change of the dependencies is what lifts a fallback (`retry_images`),
-    /// and the static build's binary is in the library's package.
+    /// The library's sources, its manifest and build script, the workspace's manifest, the lock
+    /// file and the `.cargo` configurations, on the static build too: a change of the dependencies
+    /// is what lifts a fallback (`retry_images`), and the static build's binary is in the
+    /// library's package.
     fn watch_paths(&self) -> Vec<(PathBuf, bool)> {
-        let manifest_dir = self
-            .project
-            .library_manifest
-            .parent()
-            .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+        // Beside the manifest, the files cargo reads for the package, and each `.cargo` that
+        // configures the build: an image's recorded compile holds what they said. A watch is of
+        // what exists at the start, so a build script the package gains takes `R`.
+        let package = self.package_dir();
         let mut paths = vec![
             (self.project.library_root.clone(), true),
-            (manifest_dir.join("Cargo.toml"), false),
+            (package.join("Cargo.toml"), false),
+            (package.join("build.rs"), false),
+            (package.join(".cargo"), true),
             (self.project.workspace_root.join("Cargo.lock"), false),
         ];
-        if self.project.workspace_root != manifest_dir {
+        if self.project.workspace_root != package {
             paths.push((self.project.workspace_root.join("Cargo.toml"), false));
+            paths.push((self.project.workspace_root.join(".cargo"), true));
         }
         paths
     }
