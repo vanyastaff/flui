@@ -24,8 +24,8 @@ What the code doesn't tell you about FLUI, an open-source declarative UI framewo
 - **The agent sets the bar.** The owner describes the task; the agent writes its targets before
   the first design: the numbers a result has to meet (time per frame or per call, allocations,
   memory, the size it scales to, binary size) and the shape of the API an application author
-  writes, each taken from FLUI's budgets, the best result another framework or library reports
-  for the same work, and the measurement that will show it. They open the spec's
+  writes, each taken from FLUI's budgets and the best result another framework or library
+  reports for the same work, with the measurement that will show it. The targets open the spec's
   `requirements.md` or, without a spec, the pull request body, and a test or a perf scenario
   holds each number. "Sorts the list" is a task; "sorts 10 000 rows in under 1 ms with no
   allocation" is its bar.

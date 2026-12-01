@@ -59,7 +59,8 @@ model: a session running on it hands it to a fork, or to a definition's `inherit
 
 ## Scheduled work
 
-A weekly scheduled task runs [`.claude/routines/weekly-sweep.md`](.claude/routines/weekly-sweep.md):
-duplicates and contradictions on `main`, and what changed in FLUI's libraries, other frameworks
-and published work. It writes a list for the owner and the coordinator to pick from and changes
-nothing in the repository.
+A weekly scheduled task in the owner's account, not in this repository, runs
+[`.claude/routines/weekly-sweep.md`](.claude/routines/weekly-sweep.md): duplicates and
+contradictions on `main`, and what changed in FLUI's libraries, other frameworks and published
+work. It writes a list for the owner and the coordinator to pick from and changes nothing in the
+repository.
