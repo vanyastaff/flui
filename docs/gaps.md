@@ -549,13 +549,6 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - A list under a header sliver that scrolls away, or inside `SliverPadding`, has a rect smaller than the viewport's clip, so it does not. Nor does a `SingleChildScrollView`: the node holding its content sits above its viewport, outside the clip. AccessKit's filter reads only the nearest filtered parent. The content is still not `visible` to the agent and `Tester`: the actionability check narrows by every clipping ancestor, the scroll view included. A list under a pinned header does get the flag: the viewport shrinks that list's clip by the room the header takes, so a row wholly behind the header counts as past the edge, a translucent header included, as Flutter's viewport clips it.
 - It closes with a clip the viewport hands each sliver for its own extent, and with the scroll semantics node formed inside the viewport's clip.
 
-### A back button and a data table's row checkboxes have no accessible name
-
-> **Environments:** all · **Who it hurts:** Screen-reader users: `BackButton` and the row checkboxes `DataTable` builds are announced as an unnamed button and unnamed checkboxes, and an application cannot name the checkboxes, which the table builds itself · **Parity:** [Accessibility](platform-parity.md#accessibility)
-
-- `flui-material`'s tests end with exactly these `Unnamed` audit findings (`icon_face::a_widget_draws_the_glyph_the_face_names_for_its_icon`, `app_bar`, `data_table`, through `tests/common`'s `finish_with_unnamed`), so naming them fails those tests until the tests drop the expected findings.
-- It closes as ADR-0407 names a control the framework builds: `BackButton` from a localized back-button tooltip (Flutter 3.50.1's `MaterialLocalizations.backButtonTooltip`), and each row's checkbox from a localized string `DataTable` reads, as a chip's delete button reads `WidgetsLocalizations::delete_button_tooltip`.
-
 ### Add-to-app: no FLUI view inside an existing native app
 
 > **Environments:** all · **Who it hurts:** Teams adding FLUI to an app they already ship · **Parity:** [Windows](platform-parity.md#windows)

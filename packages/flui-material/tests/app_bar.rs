@@ -44,7 +44,7 @@ fn leading_icon_buttons(t: &mut Tester) -> usize {
         .count()
 }
 
-/// The implied `BackButton` is found by its role: it takes no name (Flutter 3.50.1 names it
+/// The implied `BackButton` is found by its name, the localized "Back" (Flutter 3.50.1's
 /// `MaterialLocalizations.backButtonTooltip`), and the tap pops it off the screen before the
 /// end's audit reads the window.
 pub fn tapping_the_implied_back_button_pops_the_route() {
@@ -79,7 +79,7 @@ pub fn tapping_the_implied_back_button_pops_the_route() {
         "the top page's app bar implies one back button"
     );
 
-    t.tap(&find::role(Role::Button));
+    t.tap(&find::text("Back"));
     t.settle();
 
     assert_eq!(
@@ -94,6 +94,37 @@ pub fn tapping_the_implied_back_button_pops_the_route() {
         "the home page alone implies no back button"
     );
     t.finish();
+}
+
+/// A `BackButton` is named in the ambient language by `WidgetsLocalizations::back_button_label`,
+/// as Flutter 3.50.1 names it by `MaterialLocalizations.backButtonTooltip`: "Back" with no
+/// `Localizations` above it, "Zurück" under a German one. The other language's name finds no
+/// button.
+pub fn a_back_button_is_named_in_the_ambient_language() {
+    use flui_material::BackButton;
+
+    let button = || Theme::new(ThemeData::light(), BackButton::new().on_pressed(|_ctx| {}));
+    for (language, view, name, other) in [
+        ("English", button().boxed(), "Back", "Zurück"),
+        (
+            "German",
+            crate::common::in_german(button()),
+            "Zurück",
+            "Back",
+        ),
+    ] {
+        let mut t = Tester::mount_in(view, TestWindow::new(WindowSpec::new(100, 100)));
+        assert_eq!(
+            t.read(&find::role(Role::Button)).name.as_deref(),
+            Some(name),
+            "{language}: the button's name"
+        );
+        assert!(
+            t.try_read(&find::button(other)).is_err(),
+            "{language}: no button is named {other:?}"
+        );
+        t.finish();
+    }
 }
 
 /// Under a right-to-left `Directionality` the toolbar runs from the right: the

@@ -7,9 +7,9 @@
 //! around its centred checkbox (`RenderPadding`, the only padding a data table builds), the
 //! checkbox itself the `RenderCenter` in it. A label's glyphs are the paragraph under its node.
 //!
-//! Flutter 3.50.1's `DataTable` gives its checkboxes no label (`_buildCheckbox`), and FLUI's
-//! builds them the same way, so no application can name them: a test with checkboxes ends with
-//! exactly the audit's finding on each of them.
+//! Flutter 3.50.1's `DataTable` gives its checkboxes no label (`_buildCheckbox`). FLUI's names
+//! them from the ambient localizations, and a test with checkboxes reads each name before its
+//! end, whose audit finds no unnamed control.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -18,7 +18,6 @@ use flui_material::{
     DataCell, DataColumn, DataRow, DataTable, DataTableThemeData, Theme, ThemeData,
 };
 use flui_objects::{RenderCenter, RenderPadding, RenderParagraph};
-use flui_protocol::tree::ElementId;
 use flui_protocol::wire::Role;
 use flui_sdk::geometry::{Rect, Size};
 use flui_sdk::rendering::objects::TableColumnWidth;
@@ -71,23 +70,23 @@ fn checkbox_cells(t: &mut Tester) -> Vec<Rect> {
     cells
 }
 
-/// The node of every checkbox in the window.
-fn checkboxes(t: &mut Tester) -> Vec<ElementId> {
-    t.find_all(&find::role(Role::CheckBox).all())
+/// Ends `t` after reading that its table names each checkbox as the ambient localizations
+/// do: the heading's "Select all", each data row's "Select row N" from the first row down.
+/// The end's audit then finds no unnamed control.
+fn finish_with_its_checkboxes_named(mut t: Tester) {
+    let names: Vec<Option<String>> = t
+        .find_all(&find::role(Role::CheckBox).all())
         .into_iter()
-        .map(|found| found.node.id)
-        .collect()
+        .map(|found| found.node.name)
+        .collect();
+    let expected: Vec<Option<String>> = std::iter::once("Select all".to_owned())
+        .chain((1..names.len()).map(|row| format!("Select row {row}")))
+        .map(Some)
+        .collect();
+    assert!(!names.is_empty(), "the table has checkboxes");
+    assert_eq!(names, expected, "each checkbox is named");
+    t.finish();
 }
-
-/// Ends `t`, whose only findings are its table's unnamed checkboxes.
-fn finish_with_its_checkboxes_unnamed(mut t: Tester) {
-    let unnamed = checkboxes(&mut t);
-    assert!(!unnamed.is_empty(), "the table has checkboxes");
-    if let Err(why) = common::finish_with_unnamed(t, &unnamed) {
-        panic!("{why}");
-    }
-}
-
 // =============================================================================
 // Mount + geometry
 // =============================================================================
@@ -136,7 +135,7 @@ fn table_cell_insets(theme_margin: Option<f64>, widget_margin: Option<f64>) -> [
         label(&mut t, "Entry").left() - cell(&mut t, "Entry").left(),
         checkbox_cells(&mut t)[0].width(),
     ];
-    finish_with_its_checkboxes_unnamed(t);
+    finish_with_its_checkboxes_named(t);
     insets
 }
 
@@ -208,7 +207,7 @@ pub fn a_data_table_lays_out_from_the_reading_start_edge() {
             ]
         });
         let checkbox_column_leads = checkbox_cells[0].left() < cell(&mut t, "Name").left();
-        finish_with_its_checkboxes_unnamed(t);
+        finish_with_its_checkboxes_named(t);
         (checkbox_column_leads, rows)
     };
 
@@ -257,12 +256,55 @@ pub fn heading_checkbox_tap_selects_all_from_the_indeterminate_state() {
     );
     let mut t = mount(ThemeData::light(), table);
 
-    t.tap(&find::role(Role::CheckBox).all().first());
+    t.tap(&find::text("Select all"));
 
     let calls = log.borrow().clone();
     assert!(
         !calls.is_empty() && calls.iter().all(|(_, next)| *next),
         "tapping the indeterminate heading checkbox must select every row, got {calls:?}"
     );
-    finish_with_its_checkboxes_unnamed(t);
+    finish_with_its_checkboxes_named(t);
+}
+
+/// A table names its checkboxes in the ambient language, where Flutter 3.50.1's `DataTable`
+/// leaves them unnamed (`_buildCheckbox`): the heading's from
+/// `WidgetsLocalizations::select_all_button_label`, each data row's from `select_row_label`
+/// with its 1-based place below the heading.
+pub fn the_checkboxes_are_named_in_the_ambient_language() {
+    use flui_sdk::view::ViewExt;
+
+    let table = || {
+        DataTable::new(
+            vec![text_column("Name")],
+            vec![
+                DataRow::new(vec![text_cell("Ada")]).on_select_changed(|_ctx, _next| {}),
+                DataRow::new(vec![text_cell("Grace")]).on_select_changed(|_ctx, _next| {}),
+            ],
+        )
+    };
+    for (language, view, expected) in [
+        (
+            "English",
+            table().boxed(),
+            ["Select all", "Select row 1", "Select row 2"],
+        ),
+        (
+            "German",
+            common::in_german(table()),
+            ["Alle auswählen", "Zeile 1 auswählen", "Zeile 2 auswählen"],
+        ),
+    ] {
+        let mut t = mount(ThemeData::light(), view);
+        let names: Vec<Option<String>> = t
+            .find_all(&find::role(Role::CheckBox).all())
+            .into_iter()
+            .map(|found| found.node.name)
+            .collect();
+        assert_eq!(
+            names,
+            expected.map(|name| Some(name.to_owned())),
+            "{language}: each checkbox is named"
+        );
+        t.finish();
+    }
 }

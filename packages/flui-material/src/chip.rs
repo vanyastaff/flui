@@ -34,15 +34,15 @@ use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::__private::node::Description;
 use flui_sdk::widgets::IconData;
 use flui_sdk::widgets::{
-    BoxedWidgetsLocalizations, ConstrainedBox, CustomPaint, DefaultTextStyle,
-    DefaultWidgetsLocalizations, Icon, IconTheme, IconThemeData, Opacity, Padding, Row,
-    WidgetState, WidgetStates, WidgetsLocalizations,
+    ConstrainedBox, CustomPaint, DefaultTextStyle, Icon, IconTheme, IconThemeData, Opacity,
+    Padding, Row, WidgetState, WidgetStates, WidgetsLocalizations,
 };
 use flui_sdk::{
     geometry::{EdgeInsets, Point, Size},
     painting::styling::Color,
 };
 
+use crate::ambient_strings::ambient_strings;
 use crate::color_scheme::ColorScheme;
 use crate::ink_well::InkWell;
 use crate::material::Material;
@@ -376,7 +376,7 @@ type FilterChipSelectCallback = Rc<dyn Fn(&mut flui_sdk::view::EventContext<'_>,
 /// - **Delete-button tooltip** — Flutter shows `deleteButtonTooltipMessage`
 ///   as the tooltip and names the delete button's node with it, falling back
 ///   to `MaterialLocalizations.deleteButtonTooltip`. Here the node is named by
-///   the ambient [`WidgetsLocalizations::delete_button_tooltip`] and no
+///   the ambient [`WidgetsLocalizations::delete_button_tooltip`](flui_sdk::widgets::WidgetsLocalizations::delete_button_tooltip) and no
 ///   tooltip shows; there is no `delete_button_tooltip_message` override.
 /// - **`focus_node`/`autofocus`** — [`InkWell`] itself has no `autofocus`
 ///   hook yet, matching every other selection-control's own deferred list.
@@ -544,7 +544,7 @@ impl StatelessView for Chip {
                 delete_icon_color,
                 self.enabled,
                 on_deleted,
-                delete_button_tooltip(ctx),
+                ambient_strings(ctx, WidgetsLocalizations::delete_button_tooltip),
             )
         });
 
@@ -835,7 +835,7 @@ impl StatelessView for FilterChip {
                 delete_icon_color,
                 enabled,
                 on_deleted,
-                delete_button_tooltip(ctx),
+                ambient_strings(ctx, WidgetsLocalizations::delete_button_tooltip),
             )
         });
 
@@ -883,16 +883,6 @@ impl StatelessView for FilterChip {
                     .shape(shape)
                     .child(ink_well),
             )
-    }
-}
-
-/// The delete button's name: the ambient [`WidgetsLocalizations::delete_button_tooltip`],
-/// or the English default when no `Localizations` above the chip supplies one. Read only
-/// where a delete button is built, so a chip without one depends on no localizations.
-fn delete_button_tooltip(ctx: &dyn BuildContext) -> &'static str {
-    match BoxedWidgetsLocalizations::maybe_of(ctx) {
-        Some(localizations) => localizations.delete_button_tooltip(),
-        None => DefaultWidgetsLocalizations.delete_button_tooltip(),
     }
 }
 
