@@ -378,9 +378,10 @@ impl RenderSliverCarousel {
 
         let cross = constraints.cross_axis_extent;
         let horizontal = self.axis == Axis::Horizontal;
-        // Each placed item: its mask's extent, its slot and the mask in the sliver's
-        // coordinates. A mask is never empty: every keyline has a positive size, and a placement
-        // is one, or a blend of two, held to the positive item extent (`Strategy::place`).
+        // Each placed item whose mask has extent: its mask's extent, its slot and the mask in
+        // the sliver's coordinates. An item whose mask is empty is laid out and not shown: a
+        // centred hero layout whose spacing leaves its large keyline no room gives the item on
+        // it no extent (`hero` in `keylines.rs`).
         let mut masked = Vec::with_capacity(placed.len());
         let mut frames = Vec::with_capacity(placed.len());
         for (index, slot, layout_offset, placement) in placed {
@@ -394,11 +395,13 @@ impl RenderSliverCarousel {
                     progress: placement.progress,
                 },
             ));
-            masked.push((
-                placement.mask_extent,
-                slot,
-                mask.translate_offset(paint_offset),
-            ));
+            if placement.mask_extent > 0.0 {
+                masked.push((
+                    placement.mask_extent,
+                    slot,
+                    mask.translate_offset(paint_offset),
+                ));
+            }
         }
         masked.sort_by(|a, b| a.0.total_cmp(&b.0));
         for (_, slot, clip) in masked {
@@ -436,7 +439,7 @@ impl RenderSliver for RenderSliverCarousel {
     type Arity = Variable;
     type ParentData = SliverMultiBoxAdaptorParentData;
 
-    /// What the last layout shows: the number of its parts.
+    /// What the last layout shows: the number of children it shows.
     fn inspect_layout(&self, out: &mut Fields<'_>) {
         out.field("shown", &self.shown.shown_count());
     }

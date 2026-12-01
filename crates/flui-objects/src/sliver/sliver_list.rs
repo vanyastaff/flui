@@ -357,8 +357,8 @@ impl RenderSliver for RenderSliverList {
     type Arity = Variable;
     type ParentData = SliverMultiBoxAdaptorParentData;
 
-    /// What the last layout shows, the number of its parts, and the anchor correction it
-    /// holds for the next pass.
+    /// What the last layout shows, the number of children it shows, and the anchor correction
+    /// it holds for the next pass.
     fn inspect_layout(&self, out: &mut Fields<'_>) {
         out.field("shown", &self.shown.shown_count());
         out.field("pending_correction", &self.pending_correction)

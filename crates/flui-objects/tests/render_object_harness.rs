@@ -16145,6 +16145,14 @@ fn family_shown() {
                 shown::harness_a_lazy_sliver_shows_nothing_after_a_layout_that_fails,
             ),
             (
+                "a_lazy_sliver_keeps_showing_past_a_poisoned_child",
+                shown::harness_a_lazy_sliver_keeps_showing_past_a_poisoned_child,
+            ),
+            (
+                "a_carousel_item_with_an_empty_mask_is_not_shown",
+                shown::harness_a_carousel_item_with_an_empty_mask_is_not_shown,
+            ),
+            (
                 "overlapping_parts_are_hit_in_reverse_paint_order",
                 shown::harness_overlapping_parts_are_hit_in_reverse_paint_order,
             ),

@@ -68,14 +68,17 @@
 //!   it is handed and returns it with the geometry, and [`SliverParts::commit`] of that result,
 //!   which hands the geometry on. A layout that returns `Err`, or panics and is caught by the
 //!   pipeline, leaves the record empty as `begin` left it: no child is hit or published until a
-//!   layout succeeds, and the picture stays the last one painted, since paint skips a node that
-//!   still needs layout. The failed pass may already have laid children out and moved them, so
-//!   no earlier answer is true of them. A pass whose geometry the walk refuses once
-//!   `perform_layout` returns commits nothing either. A pass in which a child's layout failed
-//!   and was handed a stand-in returns `Ok` and is committed, though paint skips it: the context
-//!   answers only `descendant_layout_degraded`, which a pass serving a poisoned child its
-//!   stand-in also sets, and that pass must stay shown (`docs/gaps.md`, "A lazy sliver whose
-//!   child's layout fails is hit and published before it is painted").
+//!   layout succeeds. The failed pass may already have laid children out and moved them, so no
+//!   earlier answer is true of them. An error ends the frame, and the picture stays the last one
+//!   painted, since paint skips a node that still needs layout. A panic poisons the sliver: the
+//!   walk hands its parent a zero stand-in geometry, clears its need for layout and paints it,
+//!   and the empty record draws nothing, which is what a zero extent shows. A pass whose
+//!   geometry the walk refuses once `perform_layout` returns commits nothing either. A pass in
+//!   which a child's layout failed and was handed a stand-in returns `Ok` and is committed,
+//!   though paint skips it: the context answers only `descendant_layout_degraded`, which a pass
+//!   serving a poisoned child its stand-in also sets, and that pass must stay shown
+//!   (`docs/gaps.md`, "A lazy sliver whose child's layout fails is hit and published before it
+//!   is painted").
 //! - **Readers delegate.** [`SliverParts::paint`] draws the parts in the order the pass showed
 //!   them, each under its clip; [`SliverParts::hit_test`] walks them in reverse and reaches a
 //!   child only where its part's clip holds the point; `visits_child_for_semantics` is
@@ -274,7 +277,8 @@ pub(crate) struct Part {
 impl Part {
     /// Whether the part takes a hit at `at`, in the object's paint coordinates: everywhere
     /// without a clip, else inside the clip's half-open extent, as a box takes a hit inside its
-    /// size.
+    /// size. The extent is half-open in paint coordinates whatever the scroll direction: the
+    /// clip's left and top edges take a hit, its right and bottom edges do not, as paint cuts it.
     fn takes(&self, at: Point) -> bool {
         self.clip.is_none_or(|clip| {
             at.x >= clip.left() && at.x < clip.right() && at.y >= clip.top() && at.y < clip.bottom()
@@ -415,7 +419,8 @@ impl PartsBuilder {
 
     /// Puts the children in the order of their slots, the order a lazy sliver paints its
     /// children in: the element tree attaches them in any order, not the order of their logical
-    /// indices (ADR-0003). The slivers that sort show each slot once, so the sort needs no
+    /// indices (`SparseChildren` in `flui-view` stamps each child's index and keeps no insertion
+    /// cursor). The slivers that sort show each slot once, so the sort needs no
     /// stability and asks the heap for no scratch. Children shown in slot order already are one
     /// inline part, which needs nothing.
     pub(crate) fn order_by_slot(&mut self) {

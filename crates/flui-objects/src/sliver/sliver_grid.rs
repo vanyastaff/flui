@@ -651,7 +651,7 @@ impl RenderSliver for RenderSliverGrid {
     type Arity = Variable;
     type ParentData = SliverMultiBoxAdaptorParentData;
 
-    /// What the last layout shows: the number of its parts.
+    /// What the last layout shows: the number of children it shows.
     fn inspect_layout(&self, out: &mut Fields<'_>) {
         out.field("shown", &self.shown.shown_count());
     }

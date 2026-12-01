@@ -33,8 +33,8 @@ use flui_foundation::geometry::{Axis, Matrix4, Offset, Point, Rect, RelativeRect
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_foundation::{Leaf, RenderId};
 use flui_objects::{
-    AnimatedSizeState, CarouselConfig, CarouselItemFrames, CarouselLayout, RenderAlign,
-    RenderAnimatedInset, RenderAnimatedSize, RenderClipRect, RenderColoredBox,
+    AnimatedSizeState, CarouselConfig, CarouselGeometry, CarouselItemFrames, CarouselLayout,
+    RenderAlign, RenderAnimatedInset, RenderAnimatedSize, RenderClipRect, RenderColoredBox,
     RenderConstrainedBox, RenderConstraintsTransformBox, RenderFittedBox, RenderIndexedStack,
     RenderInputRegion, RenderSemanticsAnnotations, RenderSliverCarousel,
     RenderSliverFixedExtentList, RenderSliverGrid, RenderSliverList, RenderSliverToBoxAdapter,
@@ -991,6 +991,41 @@ pub(super) fn harness_a_sliver_part_is_hit_where_it_is_painted() {
                     "{case}: target is hit at {point:?} only where it is painted ({painted:?})"
                 );
             }
+            // The clip is half-open in paint coordinates whatever the direction: a hit on its
+            // left or top edge lands and one on its right or bottom edge does not. An edge is
+            // read where it lies inside target and the viewport, so neither decides it; the
+            // forward axes reach the trailing edge, the reversed ones the leading edge.
+            let clip = (SLIVER_CAROUSEL.clip_of)(run.owner(), id, 0).expect("target is masked");
+            let middle = painted.center();
+            let horizontal = axis.axis() == Axis::Horizontal;
+            let on_edge = |main: f64| {
+                if horizontal {
+                    Point::new(main, middle.y)
+                } else {
+                    Point::new(middle.x, main)
+                }
+            };
+            let (start, end, inside) = if horizontal {
+                (clip.left(), clip.right(), target.left()..target.right())
+            } else {
+                (clip.top(), clip.bottom(), target.top()..target.bottom())
+            };
+            let mut edges_read = 0;
+            for (main, lands) in [(start, true), (end, false)] {
+                if main > inside.start && main < inside.end && main > 0.0 && main < 300.0 {
+                    assert_eq!(
+                        hits(&run, "target", on_edge(main)),
+                        lands,
+                        "{case}: a hit on the clip's edge at {main} lands only on its leading \
+                         edge ({clip:?})"
+                    );
+                    edges_read += 1;
+                }
+            }
+            assert!(
+                edges_read > 0,
+                "{case}: precondition: an edge of {clip:?} is read"
+            );
             match forward {
                 None => forward = Some(target),
                 Some(forward) => assert_ne!(
@@ -1009,7 +1044,7 @@ pub(super) fn harness_a_sliver_part_is_hit_where_it_is_painted() {
 /// first.
 pub(super) fn harness_a_carousel_paints_its_largest_mask_last() {
     const LABELS: [&str; 6] = ["item0", "item1", "item2", "item3", "item4", "item5"];
-    let items = LABELS
+    let items: Vec<TreeNode> = LABELS
         .iter()
         .map(|&label| seen_child(label, leaf_of(ITEM)))
         .collect();
@@ -1162,11 +1197,21 @@ pub(super) fn harness_a_lazy_sliver_shows_nothing_after_a_layout_that_fails() {
         shows(&run, "after the next good layout");
 
         if name == SLIVER_GRID.name {
+            assert!(
+                paints_target(&run),
+                "{name}: precondition: the good layout paints target"
+            );
             run.update::<RenderSliverGrid>(id, |grid| {
                 let _impact = grid.set_grid_delegate(Rc::new(NoColumns));
             });
             let _frame = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.try_pump()));
             shows_nothing(&run, "after a layout that panics");
+            // The panic poisons the grid: the walk hands the viewport a zero stand-in, clears
+            // the grid's need for layout and paints it, and the empty record draws no child.
+            assert!(
+                !paints_target(&run),
+                "{name}: the poisoned grid draws no child at its zero stand-in"
+            );
             assert_eq!(
                 published(&run),
                 Vec::new(),
@@ -1181,6 +1226,141 @@ pub(super) fn harness_a_lazy_sliver_shows_nothing_after_a_layout_that_fails() {
             shows(&run, "after the layout that follows the panic");
         }
     }
+}
+
+/// A child whose own layout panics is poisoned and hands the sliver a stand-in.
+/// The pass that serves it the stand-in again lays the sliver out and paints
+/// it, and keeps showing the sliver's other children: `target` is painted, hit
+/// where it is painted and published. The pass in which the child fails is
+/// committed too, though the walk keeps the sliver needing layout
+/// (`docs/gaps.md`, "A lazy sliver whose child's layout fails is hit and
+/// published before it is painted").
+pub(super) fn harness_a_lazy_sliver_keeps_showing_past_a_poisoned_child() {
+    for sliver in LAZY_SLIVERS {
+        let name = sliver.name;
+        let armed = Rc::new(Cell::new(None));
+        let failing = box_node(FailsWhenArmed {
+            failure: Rc::clone(&armed),
+        })
+        .label("failing");
+        let mut run = mount(
+            Host::Alone,
+            in_viewport(
+                RenderViewport::new(AxisDirection::TopToBottom),
+                [with_items(
+                    (sliver.sliver)(sliver.count.max(2)),
+                    vec![seen_child("target", leaf_of(ITEM)), failing],
+                )],
+            ),
+        );
+        let id = run.id("sliver");
+        let failing = run.id("failing");
+        let target = rect_in_root(&run, "target");
+        let painted = (sliver.clip_of)(run.owner(), id, 0)
+            .map_or(Some(target), |clip| target.intersect(&clip))
+            .expect("target is partly painted");
+
+        armed.set(Some(Failure::PanicsInLayout));
+        run.owner_mut().mark_needs_layout(failing);
+        run.owner_mut().mark_needs_layout(id);
+        run.pump();
+        assert_eq!(
+            armed.get(),
+            None,
+            "{name}: precondition: the child's layout ran and panicked"
+        );
+        // A later pass: the poisoned child is served its stand-in.
+        run.owner_mut().mark_needs_layout(id);
+        run.pump();
+
+        assert!(
+            paints_target(&run),
+            "{name}: the sliver paints target past its poisoned child"
+        );
+        assert!(
+            hits(&run, "target", painted.center()),
+            "{name}: target is hit where it is painted"
+        );
+        assert!(
+            (sliver.publishes)(run.owner(), id, 0) && published_as(&run, "target").is_some(),
+            "{name}: target is published"
+        );
+    }
+}
+
+/// A carousel item whose mask is empty is laid out and not shown: a centred
+/// hero layout whose spacing leaves its large keyline no room (a 140 px
+/// viewport, 24 px between items) gives the item on it no extent. The item is
+/// not published, no clip is reported for it, and the `shown` fact does not
+/// count it.
+pub(super) fn harness_a_carousel_item_with_an_empty_mask_is_not_shown() {
+    const LABELS: [&str; 5] = ["item0", "item1", "item2", "item3", "item4"];
+    let frames = CarouselItemFrames::new();
+    let layout = CarouselLayout::hero(Alignment::CENTER).expect("a valid alignment");
+    let carousel = sliver_node(RenderSliverCarousel::new(
+        CarouselConfig::new(layout.clone(), 24.0),
+        LABELS.len(),
+        frames.clone(),
+    ))
+    .label("sliver");
+    let items: Vec<TreeNode> = LABELS
+        .iter()
+        .map(|&label| seen_child(label, leaf_of(ITEM)))
+        .collect();
+    // At the rest of item 1, item 2 lies on the large keyline.
+    let rest = CarouselGeometry::try_new(&layout, 140.0, 24.0, LABELS.len())
+        .expect("the layout fits the viewport")
+        .rest_offset(1);
+    let viewport = box_node(scrolled_viewport(AxisDirection::TopToBottom, rest))
+        .child(with_items(carousel, items));
+    let run = mount(
+        Host::Alone,
+        box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
+            300.0, 140.0,
+        ))))
+        .child(viewport),
+    );
+    let id = run.id("sliver");
+    let masks: Vec<Option<Rect>> = (0..LABELS.len()).map(|index| frames.mask(index)).collect();
+    let empty: Vec<usize> = (0..LABELS.len())
+        .filter(|&index| masks[index].is_some_and(|mask| mask.height() <= 0.0))
+        .collect();
+    let seen = masks
+        .iter()
+        .filter(|mask| mask.is_some_and(|mask| mask.height() > 0.0))
+        .count();
+    assert!(
+        !empty.is_empty() && seen > 0,
+        "precondition: one item's mask is empty and another's is not: {masks:?}"
+    );
+    for slot in empty {
+        assert!(
+            !(SLIVER_CAROUSEL.publishes)(run.owner(), id, slot),
+            "the item in slot {slot}, whose mask is empty, is not published"
+        );
+        assert_eq!(
+            (SLIVER_CAROUSEL.clip_of)(run.owner(), id, slot),
+            None,
+            "no clip is reported for the item in slot {slot}"
+        );
+    }
+    let layout = flui_rendering::testing::seam::layout(run.owner());
+    let line = layout
+        .lines()
+        .find(|line| line.contains("RenderSliverCarousel"))
+        .expect("the carousel has a layout line");
+    assert!(
+        line.ends_with(&format!("shown={seen}")),
+        "the `shown` fact counts the {seen} items with a mask: {line}"
+    );
+}
+
+/// Whether the last frame painted `target`'s red leaf: no other leaf of these
+/// rows is red.
+fn paints_target(run: &FrameRun) -> bool {
+    run.display_commands()
+        .iter()
+        .any(|command| command.line.contains("#FF0000FF"))
 }
 
 /// Two tiles of a grid that overlap: each 100×100, their columns 50 apart.
