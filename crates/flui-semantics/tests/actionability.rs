@@ -263,6 +263,152 @@ fn the_hit_maps_to_the_nearest_node_the_tree_shows() {
     }
 }
 
+/// A 400 × 300 window holding regions, which a render object authors with no
+/// node of its own (a link of a paragraph) or beside its own node:
+///
+/// ```text
+///  1 window "Mail"
+///    link "terms" (10,10 40×20) and link "privacy" (60,10 50×20), both
+///      authored by render object 20, which has no node
+///   21 group "Help" (10,100 200×40) → link "help" (20,110 40×20), authored
+///      by 21 itself
+/// ```
+struct Regions {
+    f: Fixture,
+    terms: ElementRef,
+    privacy: ElementRef,
+    help: ElementRef,
+}
+
+fn regions() -> Regions {
+    let mut f = Fixture::new();
+    f.add(None, 1, (0.0, 0.0, 400.0, 300.0), |c| c.set_label("Mail"));
+    let link = |label: &'static str| {
+        move |c: &mut flui_semantics::SemanticsConfiguration| {
+            c.set_role(SemanticsRole::Link);
+            c.set_label(label);
+        }
+    };
+    let terms = f.add_region(1, 20, (10.0, 10.0, 40.0, 20.0), link("terms"));
+    let privacy = f.add_region(1, 20, (60.0, 10.0, 50.0, 20.0), link("privacy"));
+    f.add(Some(1), 21, (10.0, 100.0, 200.0, 40.0), |c| {
+        c.set_label("Help");
+    });
+    let help = f.add_region(21, 21, (20.0, 110.0, 40.0, 20.0), link("help"));
+    f.flush();
+    Regions {
+        f,
+        terms,
+        privacy,
+        help,
+    }
+}
+
+/// A pointer reaches the region its render object authored at the point, in
+/// front of the render object's own node, and passes up the path where no
+/// region of that render object holds the point.
+#[test]
+fn the_hit_reaches_the_region_its_render_object_authored_at_the_point() {
+    let Regions {
+        f,
+        terms,
+        privacy,
+        help,
+    } = regions();
+    let at = |x, y| Some(LogicalPoint::new(x, y));
+    /// The row, the element aimed at, where, the hit path there, and whether
+    /// the pointer reaches the element.
+    type Row = (
+        &'static str,
+        ElementRef,
+        Option<LogicalPoint>,
+        Vec<RenderId>,
+        bool,
+    );
+    let table: Vec<Row> = vec![
+        (
+            "a region of the host",
+            terms,
+            at(30.0, 20.0),
+            ids(&[20, 1]),
+            true,
+        ),
+        (
+            "its sibling region",
+            privacy,
+            at(85.0, 20.0),
+            ids(&[20, 1]),
+            true,
+        ),
+        (
+            "a sibling at the point",
+            privacy,
+            at(30.0, 20.0),
+            ids(&[20, 1]),
+            false,
+        ),
+        (
+            "the host between its regions",
+            terms,
+            at(55.0, 20.0),
+            ids(&[20, 1]),
+            false,
+        ),
+        (
+            "a render object not on the path",
+            terms,
+            at(30.0, 20.0),
+            ids(&[30, 1]),
+            false,
+        ),
+        (
+            "before the host's own node",
+            help,
+            at(40.0, 120.0),
+            ids(&[21, 1]),
+            true,
+        ),
+        (
+            "the host's own node",
+            element(21),
+            at(150.0, 120.0),
+            ids(&[21, 1]),
+            true,
+        ),
+        (
+            "the host under its region",
+            element(21),
+            at(40.0, 120.0),
+            ids(&[21, 1]),
+            true,
+        ),
+        (
+            "a region beside the point",
+            help,
+            at(150.0, 120.0),
+            ids(&[21, 1]),
+            false,
+        ),
+    ];
+    for (row, target, point, hit, receives) in table {
+        let found = f
+            .owner
+            .actionability_wire(target, point, None, &hit, placement())
+            .expect("the tree reads")
+            .facts;
+        assert!(found.visible, "{row}: the region is shown: {found:?}");
+        assert_eq!(found.receives, receives, "{row}: {found:?}");
+    }
+
+    let covered = f
+        .owner
+        .actionability_wire(privacy, at(30.0, 20.0), None, &ids(&[20, 1]), placement())
+        .expect("the tree reads")
+        .facts;
+    let line = covered.covered_by.expect("the other link covers it");
+    assert!(line.contains("\"terms\""), "{line}");
+}
+
 fn rect_of(target: ElementRef) -> LogicalRect {
     if target == element(11) {
         rect(200.0, 200.0, 100.0, 50.0)

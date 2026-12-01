@@ -13,7 +13,12 @@ use crate::{configuration::SemanticsConfiguration, identity::AccessibilityNodeId
 #[derive(Debug, Clone, Copy)]
 enum NodeOrigin {
     Render(RenderId),
-    Region(crate::SemanticsRegionId),
+    /// An authored region, and the render object that authored it: a pointer
+    /// that reaches the host reaches the region under it.
+    Region {
+        id: crate::SemanticsRegionId,
+        host: RenderId,
+    },
 }
 
 // ============================================================================
@@ -113,11 +118,12 @@ impl SemanticsNode {
         self
     }
 
-    /// Associates independently addressable content with an allocated identity.
+    /// Associates independently addressable content with an allocated identity
+    /// and the render object `host` that authored it.
     /// This replaces any render-boundary identity on the node.
     #[must_use]
-    pub fn with_region_id(mut self, id: crate::SemanticsRegionId) -> Self {
-        self.origin = Some(NodeOrigin::Region(id));
+    pub fn with_region(mut self, id: crate::SemanticsRegionId, host: RenderId) -> Self {
+        self.origin = Some(NodeOrigin::Region { id, host });
         self
     }
 
@@ -174,13 +180,23 @@ impl SemanticsNode {
         }
     }
 
+    /// The render object that authored this region node; `None` for a render
+    /// boundary or an unbound node.
+    #[inline]
+    pub(crate) fn region_host(&self) -> Option<RenderId> {
+        match self.origin {
+            Some(NodeOrigin::Region { host, .. }) => Some(host),
+            _ => None,
+        }
+    }
+
     /// Returns the stable OS-facing identity of a render boundary or authored
     /// region, or `None` for an unbound manually-created node.
     #[inline]
     pub fn accessibility_id(&self) -> Option<AccessibilityNodeId> {
         self.origin.map(|origin| match origin {
             NodeOrigin::Render(id) => AccessibilityNodeId::from(id),
-            NodeOrigin::Region(id) => id.accessibility_id(),
+            NodeOrigin::Region { id, .. } => id.accessibility_id(),
         })
     }
 

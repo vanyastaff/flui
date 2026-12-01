@@ -1405,11 +1405,12 @@ fn semantics_node_parts<'f>(
 ) -> (SemanticsNode, FrameVec<'f, BuiltSemanticsNode<'f>>) {
     let mut node = match built.source {
         SemanticsSource::Render(id) => SemanticsNode::new().with_source_render_id(id),
-        SemanticsSource::Region(source) => SemanticsNode::new().with_region_id(
+        SemanticsSource::Region(source) => SemanticsNode::new().with_region(
             *regions
                 .retained
                 .get(&source)
                 .expect("BUG: region identities are reserved before tree mutation"),
+            source.host,
         ),
     }
     .with_config(built.config);

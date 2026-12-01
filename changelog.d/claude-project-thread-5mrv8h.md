@@ -210,6 +210,9 @@
 - `TestWindow::new(width, height)` is `TestWindow::new(spec)`, a window built to a `WindowSpec`:
   `TestWindow::new(WindowSpec::new(480, 320))`. The deprecated `flui_testing::tester::Tester`
   builds its window from the spec too.
+- `SemanticsNode::with_region_id(id)` (`flui-semantics`) is `with_region(id, host)`: a region
+  node names the render object that authored it (`BREAKING` for code that builds a semantics tree
+  by hand).
 
 ### Deprecated
 
@@ -260,3 +263,8 @@
 - A `DataTable`'s checkboxes have names, where Flutter 3.50.1 leaves them unnamed: the heading's
   is the ambient `select_all_button_label` ("Select all"), each data row's is
   `select_row_label` with its place below the heading ("Select row 1").
+- An agent's tap, click or long press on a link of a paragraph reaches it, through the input
+  injection and the semantic path alike. The actionability check maps the render object a
+  hit-test reaches to the region it authored at the point, in front of its own node; before, a
+  paragraph's link regions were never the node a pointer reached, so `Tester::tap` on a link and
+  every gesture of `semantics.act` at one failed with "the hit-test reaches - window".

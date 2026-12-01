@@ -12,17 +12,20 @@
 //! # Hit mapping
 //!
 //! A hit path is the render objects under the point, most specific first. The
-//! node that receives the pointer is the first of them the filtered tree shows,
-//! because a published node is addressed by its render object's id: the index
-//! from render object to semantics node is the node id itself, and cannot go
-//! stale. A render object with no node of its own (a decoration, a layout
-//! wrapper) passes the pointer to the next one up the path; the element
-//! receives the pointer when the node found is it or lies under it.
+//! node that receives the pointer is found from the first of them that shows
+//! one: a region it authored whose bounds hold the point (a link of a
+//! paragraph), else its own node, because a published node is addressed by its
+//! render object's id: the index from render object to semantics node is the
+//! node id itself, and cannot go stale. A region is tried before its host's own
+//! node because it lies in front of the host's content. A render object with no
+//! node of its own and no region at the point (a decoration, a layout wrapper)
+//! passes the pointer to the next one up the path; the element receives the
+//! pointer when the node found is it or lies under it.
 
 use accesskit::{NodeId, TreeId};
 use accesskit_consumer::{FilterResult, NodeRef, TreeState, common_filter};
 use flui_foundation::RenderId;
-use flui_foundation::geometry::Rect as Bounds;
+use flui_foundation::geometry::{Point, Rect as Bounds};
 use flui_protocol::{
     act::Actionability, geometry::LogicalPoint, geometry::LogicalRect, tree::ElementRef,
     tree::TreeRevision, tree::outline,
@@ -113,9 +116,11 @@ impl SemanticsOwner {
         placement: Placement,
     ) -> Result<ActionabilityReading, WireReadError> {
         let revision = self.revision();
+        let hit = Hit::new(self, hit);
         let read = self.with_published(|state, _| {
-            let facts = Facts::read(state, self.device_pixel_ratio(), element, placement);
-            facts.into_actionability(state, point, previous, hit, revision)
+            let published_ratio = self.device_pixel_ratio();
+            let facts = Facts::read(state, published_ratio, element, placement);
+            facts.into_actionability(state, point, previous, &hit, published_ratio, revision)
         });
         read.map_err(|published| match published {
             super::Published::NoTree => WireReadError::NoTree,
@@ -182,7 +187,8 @@ impl<'s> Facts<'s> {
         state: &TreeState,
         point: Option<LogicalPoint>,
         previous: Option<LogicalRect>,
-        hit: &[RenderId],
+        hit: &Hit<'_>,
+        published_ratio: f64,
         revision: TreeRevision,
     ) -> ActionabilityReading {
         let rect = self
@@ -202,7 +208,7 @@ impl<'s> Facts<'s> {
             None
         };
         if let (Some(target), true) = (&self.node, self.visible) {
-            let reached = reached_node(state, hit);
+            let reached = reached_node(state, hit, out.point, published_ratio);
             out.receives = reached
                 .as_ref()
                 .is_some_and(|reached| is_self_or_under(reached, target));
@@ -223,13 +229,60 @@ impl<'s> Facts<'s> {
     }
 }
 
-/// The node the pointer reaches: the first render object of `hit` that the
-/// filtered tree shows.
-fn reached_node<'s>(state: &'s TreeState, hit: &[RenderId]) -> Option<NodeRef<'s>> {
-    hit.iter().find_map(|render| {
+/// What the caller's hit-test found: the render objects under the point, and
+/// the region nodes those render objects authored.
+struct Hit<'h> {
+    /// The render objects under the point, most specific first.
+    path: &'h [RenderId],
+    /// Each region node a render object of `path` authored, with that host,
+    /// in the order the arena holds them.
+    regions: Vec<(RenderId, NodeId)>,
+}
+
+impl<'h> Hit<'h> {
+    /// `path` with the regions `owner`'s tree holds for its render objects:
+    /// the tree the published read is translated from, so a region found here
+    /// is a node of that read.
+    fn new(owner: &SemanticsOwner, path: &'h [RenderId]) -> Self {
+        let regions = owner
+            .tree()
+            .iter()
+            .filter_map(|(_, node)| {
+                let host = node.region_host().filter(|host| path.contains(host))?;
+                Some((host, NodeId(node.accessibility_id()?.as_u64())))
+            })
+            .collect::<Vec<(RenderId, NodeId)>>();
+        Self { path, regions }
+    }
+}
+
+/// The node a pointer at `point` reaches: for the first render object of the
+/// hit path that shows one, a region it authored whose bounds hold `point`,
+/// else its own node in the filtered tree.
+fn reached_node<'s>(
+    state: &'s TreeState,
+    hit: &Hit<'_>,
+    point: Option<LogicalPoint>,
+    published_ratio: f64,
+) -> Option<NodeRef<'s>> {
+    let shown = |id: NodeId| {
         state
-            .node_by_tree_local_id(NodeId(render.as_u64()), TreeId::ROOT)
+            .node_by_tree_local_id(id, TreeId::ROOT)
             .filter(|node| common_filter(node) == FilterResult::Include)
+    };
+    hit.path.iter().find_map(|render| {
+        let region = point.and_then(|point| {
+            let point = Point::new(point.x, point.y);
+            hit.regions
+                .iter()
+                .filter(|(host, _)| host == render)
+                .filter_map(|&(_, id)| shown(id))
+                .find(|node| {
+                    logical_bounds(node, published_ratio)
+                        .is_some_and(|bounds| bounds.contains(point))
+                })
+        });
+        region.or_else(|| shown(NodeId(render.as_u64())))
     })
 }
 
