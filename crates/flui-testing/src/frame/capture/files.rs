@@ -13,7 +13,8 @@
 //! ```
 //!
 //! A number prints as the shortest text that reads back to the same value, and a window with no
-//! area to draw in has `scale=none`.
+//! area to draw in has `scale=none`. A header is read only in that form: one that holds a
+//! number written otherwise (`+3`, `1e0`, `800.0`) is no header this build wrote.
 
 use std::fs;
 use std::io;
@@ -31,8 +32,9 @@ const HEADER: &str = "header.txt";
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum CaptureWriteError {
-    /// The directory holds a file or a directory that is no part of a capture, which writing
-    /// would have removed; nothing was removed or written.
+    /// The directory holds an entry that is no part of a capture: one its header does not list,
+    /// a header in another form, or a file with a seam's name and no header beside it; nothing
+    /// was removed or written.
     #[error("{} holds {}, which is no part of a capture", .directory.display(), .entry.display())]
     Foreign {
         /// The directory the capture was to be written to.
@@ -73,8 +75,8 @@ pub enum CaptureReadError {
         /// The entry the header does not list.
         entry: PathBuf,
     },
-    /// The file system refused an operation on `path`, a seam file the header lists and the
-    /// directory lacks among them.
+    /// The file system refused an operation on `path`: the directory could not be listed, or
+    /// the header or a seam file it lists could not be read, a file missing among them.
     #[error("{}: {source}", .path.display())]
     Io {
         /// The file or directory the operation was on.
@@ -86,34 +88,42 @@ pub enum CaptureReadError {
 
 impl FrameCapture {
     /// Writes the capture to `directory`: its header and one file a seam it holds. A directory
-    /// that is missing is created; one that holds a capture already is emptied of it first, so
-    /// it holds one capture and nothing of a seam the earlier one held and this one does not.
+    /// that is missing is created; one that holds a capture already, its header and the seam
+    /// files that header lists, is emptied of it first, so it holds one capture and nothing of
+    /// a seam the earlier one held and this one does not.
     ///
     /// # Errors
     ///
-    /// [`CaptureWriteError::Foreign`] when the directory holds anything but a header and seam
-    /// files, which is left as it was; [`CaptureWriteError::Io`] when the file system refuses.
+    /// [`CaptureWriteError::Foreign`] when the directory holds anything but a capture: an entry
+    /// its header does not list, a header in another form, or files with a seam's name and no
+    /// header; the directory is left as it was. [`CaptureWriteError::Io`] when the file system
+    /// refuses, which may leave part of either capture: what is left is a header and some of the
+    /// seam files it lists, which [`try_read`](Self::try_read) refuses and the next `write`
+    /// replaces.
     pub fn write(&self, directory: &Path) -> Result<(), CaptureWriteError> {
         let io = |path: &Path| {
             let path = path.to_path_buf();
             move |source| CaptureWriteError::Io { path, source }
         };
-        let earlier = capture_files(directory)
-            .map_err(io(directory))?
-            .into_iter()
-            .map(|(entry, file)| {
-                file.ok_or_else(|| CaptureWriteError::Foreign {
+        let earlier = match held_capture(directory).map_err(io(directory))? {
+            Held::Capture(files) => files,
+            Held::Foreign(entry) => {
+                return Err(CaptureWriteError::Foreign {
                     directory: directory.to_path_buf(),
                     entry,
-                })
-            })
-            .collect::<Result<Vec<PathBuf>, CaptureWriteError>>()?;
-        for file in &earlier {
+                });
+            }
+        };
+        // The seam files before the header, so a removal refused partway leaves a header that
+        // lists what is left.
+        for file in earlier.iter().rev() {
             fs::remove_file(file).map_err(io(file))?;
         }
         fs::create_dir_all(directory).map_err(io(directory))?;
+        // The header before the seam files, so a write refused partway leaves a header that
+        // lists a seam whose file is missing.
         let header = directory.join(HEADER);
-        fs::write(&header, self.header_text()).map_err(io(&header))?;
+        fs::write(&header, header_text(&self.header, &self.seams)).map_err(io(&header))?;
         for (seam, record) in self.seams.iter().zip(&self.records) {
             let file = seam_file(directory, *seam);
             fs::write(&file, record).map_err(io(&file))?;
@@ -128,7 +138,8 @@ impl FrameCapture {
     ///
     /// [`CaptureReadError::Header`] when the header is not one this build writes,
     /// [`CaptureReadError::Unlisted`] when the directory holds an entry the header does not
-    /// list, and [`CaptureReadError::Io`] when a file cannot be read, a listed seam's among them.
+    /// list, and [`CaptureReadError::Io`] when the directory cannot be listed or a file cannot
+    /// be read: the header, or a seam file the header lists.
     pub fn try_read(directory: &Path) -> Result<Self, CaptureReadError> {
         let io = |path: &Path| {
             let path = path.to_path_buf();
@@ -142,16 +153,11 @@ impl FrameCapture {
                 line,
                 reason,
             })?;
-        for (entry, file) in capture_files(directory).map_err(io(directory))? {
-            let listed = file.is_some_and(|file| {
-                file == header_path || seams.iter().any(|seam| file == seam_file(directory, *seam))
+        if let Some(entry) = unlisted(directory, &seams).map_err(io(directory))? {
+            return Err(CaptureReadError::Unlisted {
+                directory: directory.to_path_buf(),
+                entry,
             });
-            if !listed {
-                return Err(CaptureReadError::Unlisted {
-                    directory: directory.to_path_buf(),
-                    entry,
-                });
-            }
         }
         let records = seams
             .iter()
@@ -166,22 +172,21 @@ impl FrameCapture {
             records,
         })
     }
+}
 
-    /// The header as [`write`](Self::write) prints it.
-    fn header_text(&self) -> String {
-        let CaptureHeader { size, scale, frame } = &self.header;
-        let scale = scale.map_or_else(|| "none".to_owned(), |scale| scale.get().to_string());
-        let seams = self
-            .seams
-            .iter()
-            .map(|seam| seam.name())
-            .collect::<Vec<&str>>()
-            .join(" ");
-        format!(
-            "size={}x{}\nscale={scale}\nframe={frame}\nseams={seams}\n",
-            size.width, size.height
-        )
-    }
+/// The header as [`FrameCapture::write`] prints it, for a capture that holds `seams`.
+fn header_text(header: &CaptureHeader, seams: &[Seam]) -> String {
+    let CaptureHeader { size, scale, frame } = header;
+    let scale = scale.map_or_else(|| "none".to_owned(), |scale| scale.get().to_string());
+    let seams = seams
+        .iter()
+        .map(|seam| seam.name())
+        .collect::<Vec<&str>>()
+        .join(" ");
+    format!(
+        "size={}x{}\nscale={scale}\nframe={frame}\nseams={seams}\n",
+        size.width, size.height
+    )
 }
 
 /// The file that holds `seam`'s record in `directory`.
@@ -189,29 +194,72 @@ fn seam_file(directory: &Path, seam: Seam) -> PathBuf {
     directory.join(format!("{}.txt", seam.name()))
 }
 
-/// Each entry of `directory` beside the capture file it is, `None` for an entry that is no
-/// capture's: a directory, or a file named neither for the header nor for a seam. A directory
-/// that does not exist holds none.
-fn capture_files(directory: &Path) -> io::Result<Vec<(PathBuf, Option<PathBuf>)>> {
-    let entries = match fs::read_dir(directory) {
-        Ok(entries) => entries,
+/// What a directory [`FrameCapture::write`] is asked to write to holds.
+enum Held {
+    /// A capture, its header first and then the seam files the header lists that exist; none
+    /// for an empty or missing directory.
+    Capture(Vec<PathBuf>),
+    /// An entry that is no part of a capture.
+    Foreign(PathBuf),
+}
+
+/// What `directory` holds: the capture its header lists, or the first entry, by name, that is
+/// no part of one. A header in another form makes the header itself that entry, and files with
+/// no header make the first of them that entry.
+fn held_capture(directory: &Path) -> io::Result<Held> {
+    let entries = entries(directory)?;
+    let Some(first) = entries.first() else {
+        return Ok(Held::Capture(Vec::new()));
+    };
+    let header = directory.join(HEADER);
+    if !entries.contains(&header) {
+        return Ok(Held::Foreign(first.clone()));
+    }
+    let Some((_, seams)) = fs::read_to_string(&header)
+        .ok()
+        .and_then(|text| parse_header(&text).ok())
+    else {
+        return Ok(Held::Foreign(header));
+    };
+    if let Some(entry) = unlisted(directory, &seams)? {
+        return Ok(Held::Foreign(entry));
+    }
+    let listed = seams.iter().map(|seam| seam_file(directory, *seam));
+    Ok(Held::Capture(
+        std::iter::once(header)
+            .chain(listed.filter(|file| entries.contains(file)))
+            .collect::<Vec<PathBuf>>(),
+    ))
+}
+
+/// The first entry of `directory`, by name, that is not a file a header listing `seams` lists:
+/// the header and one file a seam. A directory that does not exist holds none.
+fn unlisted(directory: &Path, seams: &[Seam]) -> io::Result<Option<PathBuf>> {
+    let header = directory.join(HEADER);
+    for entry in entries(directory)? {
+        let listed = entry == header
+            || seams
+                .iter()
+                .any(|seam| entry == seam_file(directory, *seam));
+        if !listed || !fs::symlink_metadata(&entry)?.is_file() {
+            return Ok(Some(entry));
+        }
+    }
+    Ok(None)
+}
+
+/// The entries of `directory`, sorted by name; none for a directory that does not exist.
+fn entries(directory: &Path) -> io::Result<Vec<PathBuf>> {
+    let listing = match fs::read_dir(directory) {
+        Ok(listing) => listing,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error),
     };
-    let mut files = Vec::new();
-    for entry in entries {
-        let entry = entry?;
-        let path = entry.path();
-        let named = entry.file_name().to_str().is_some_and(|name| {
-            name == HEADER
-                || Seam::ALL
-                    .iter()
-                    .any(|seam| name.strip_suffix(".txt") == Some(seam.name()))
-        });
-        let capture_file = named && entry.file_type()?.is_file();
-        files.push((path.clone(), capture_file.then_some(path)));
-    }
-    Ok(files)
+    let mut entries = listing
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<io::Result<Vec<PathBuf>>>()?;
+    entries.sort_unstable();
+    Ok(entries)
 }
 
 /// The header and the seams `text` lists, or the line, counted from 1, that is not one
@@ -236,11 +284,19 @@ fn parse_header(text: &str) -> Result<(CaptureHeader, Vec<Seam>), (usize, String
             .filter(|value| value.is_finite())
             .ok_or_else(|| (line, format!("`{text}` is not a finite number")))
     };
+    let length = |line: usize, text: &str| {
+        let value = number(line, text)?;
+        if value >= 0.0 {
+            Ok(value)
+        } else {
+            Err((line, format!("`{text}` is not a length")))
+        }
+    };
     let (line, size) = field("size")?;
     let (width, height) = size
         .split_once('x')
         .ok_or_else(|| (line, format!("`{size}` is not a width by a height")))?;
-    let size = Size::new(number(line, width)?, number(line, height)?);
+    let size = Size::new(length(line, width)?, length(line, height)?);
     let (line, scale) = field("scale")?;
     let scale = match scale {
         "none" => None,
@@ -255,7 +311,9 @@ fn parse_header(text: &str) -> Result<(CaptureHeader, Vec<Seam>), (usize, String
         .map_err(|_| (line, format!("`{frame}` is not a count of frames")))?;
     let (line, listed) = field("seams")?;
     let mut seams = Vec::new();
-    for name in listed.split(' ').filter(|name| !name.is_empty()) {
+    // An empty list holds no seam; any other is the names, a space between two.
+    let names = (!listed.is_empty()).then(|| listed.split(' '));
+    for name in names.into_iter().flatten() {
         let seam = Seam::ALL
             .into_iter()
             .find(|seam| seam.name() == name)
@@ -272,5 +330,68 @@ fn parse_header(text: &str) -> Result<(CaptureHeader, Vec<Seam>), (usize, String
     if let Some((line, extra)) = lines.next() {
         return Err((line, format!("`{extra}` follows the seams")));
     }
-    Ok((CaptureHeader { size, scale, frame }, seams))
+    let header = CaptureHeader { size, scale, frame };
+    // A number has more than one text that reads as it (`+3`, `1e0`, `800.0`), and `write`
+    // prints one: a header in another is not one this build wrote.
+    let written = header_text(&header, &seams);
+    if let Some((line, (found, printed))) = text
+        .lines()
+        .zip(written.lines())
+        .enumerate()
+        .find(|(_, (found, printed))| found != printed)
+    {
+        return Err((
+            line + 1,
+            format!("`{found}` is written `{printed}` by this build"),
+        ));
+    }
+    if text != written {
+        return Err((
+            text.lines().count(),
+            "no line feed ends the header".to_owned(),
+        ));
+    }
+    Ok((header, seams))
+}
+
+#[cfg(test)]
+mod tests {
+    use flui_foundation::geometry::{DevicePixelRatio, Size};
+
+    use super::{CaptureHeader, FrameCapture};
+
+    /// A capture of no seam on a window of a fractional size, at `scale`.
+    fn capture(scale: Option<DevicePixelRatio>) -> FrameCapture {
+        FrameCapture {
+            header: CaptureHeader {
+                size: Size::new(800.5, 600.25),
+                scale,
+                frame: 0,
+            },
+            seams: Vec::new(),
+            records: Vec::new(),
+        }
+    }
+
+    /// A fractional size and scale, a window with no area to draw in and a capture of no seam
+    /// read back as they were written, each in the one form `write` prints.
+    ///
+    /// Fails if a number is rounded or printed in a form the reader refuses, if `none` is
+    /// printed as a number, or if an empty list of seams is refused.
+    #[test]
+    fn every_value_of_a_header_survives_its_text() {
+        for (scale, printed) in [(DevicePixelRatio::try_new(1.25), "1.25"), (None, "none")] {
+            let root = tempfile::tempdir().expect("a scratch directory");
+            let capture = capture(scale);
+            capture.write(root.path()).expect("the capture is written");
+            assert_eq!(
+                std::fs::read_to_string(root.path().join("header.txt")).expect("a header"),
+                format!("size=800.5x600.25\nscale={printed}\nframe=0\nseams=\n")
+            );
+            assert_eq!(
+                FrameCapture::try_read(root.path()).expect("the capture is read back"),
+                capture
+            );
+        }
+    }
 }

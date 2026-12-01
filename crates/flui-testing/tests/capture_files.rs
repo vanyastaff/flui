@@ -139,22 +139,85 @@ fn a_directory_with_an_unlisted_seam_is_refused() {
         FrameCapture::try_read(root.path()),
         Err(CaptureReadError::Unlisted { entry, .. }) if entry == notes
     ));
+    let before = entries(root.path());
     assert!(matches!(
         observed().write(root.path()),
         Err(CaptureWriteError::Foreign { entry, .. }) if entry == notes
     ));
     assert_eq!(
+        entries(root.path()),
+        before,
+        "a refused write removes nothing"
+    );
+    assert_eq!(
         fs::read_to_string(&notes).expect("the file is left"),
         "kept"
     );
-    assert!(
-        root.path().join("header.txt").exists(),
+}
+
+/// An entry is part of a capture when the header lists it and it is a file: a directory with a
+/// seam's name, or files with seams' names and no header, are someone else's, and a capture
+/// whose listed seam file is missing is not read.
+///
+/// Fails if `write` removes a file it cannot tell it wrote, if a directory is taken for a seam
+/// file, or if a capture missing a seam reads back without it.
+#[test]
+fn entries_named_like_a_capture_are_not_taken_for_one() {
+    let root = tempfile::tempdir().expect("a scratch directory");
+    let build = root.path().join("build.txt");
+    fs::write(&build, "a log of the author's").expect("a file with a seam's name");
+    assert!(matches!(
+        observed().write(root.path()),
+        Err(CaptureWriteError::Foreign { entry, .. }) if entry == build
+    ));
+    assert_eq!(
+        entries(root.path()),
+        ["build.txt"],
         "a refused write removes nothing"
     );
+
+    let root = tempfile::tempdir().expect("a scratch directory");
+    unobserved()
+        .write(root.path())
+        .expect("the capture is written");
+    let layout = root.path().join("layout.txt");
+    fs::remove_file(&layout).expect("the layout record is removed");
+    assert!(
+        matches!(
+            FrameCapture::try_read(root.path()),
+            Err(CaptureReadError::Io { path, .. }) if path == layout
+        ),
+        "a listed seam whose file is missing"
+    );
+    fs::create_dir(&layout).expect("a directory with a seam's name");
+    assert!(matches!(
+        FrameCapture::try_read(root.path()),
+        Err(CaptureReadError::Unlisted { entry, .. }) if entry == layout
+    ));
+    assert!(matches!(
+        observed().write(root.path()),
+        Err(CaptureWriteError::Foreign { entry, .. }) if entry == layout
+    ));
+    fs::remove_dir(&layout).expect("the directory is removed");
+    let second = observed();
+    second
+        .write(root.path())
+        .expect("a capture missing a seam file is replaced");
+    assert_eq!(
+        FrameCapture::try_read(root.path()).expect("the second capture is read back"),
+        second
+    );
+
+    let missing = root.path().join("missing");
+    assert!(matches!(
+        FrameCapture::try_read(&missing),
+        Err(CaptureReadError::Io { path, .. }) if path == missing.join("header.txt")
+    ));
 }
 
 /// A header this build does not write is refused at its line: a field out of order, a number
-/// that is not one, a seam out of the frame's order, a line after the seams.
+/// that is not one or is out of its range, a number written in another form, a seam that is
+/// none, repeated or out of the frame's order, a line after the seams.
 ///
 /// Fails if a reader takes a header in another form for this one, which would compare a capture
 /// with a misread one.
@@ -167,6 +230,17 @@ fn a_header_in_another_form_is_refused_at_its_line() {
         ("size=800x600\nscale=1\nframe=1\nseams=layout build\n", 4),
         ("size=800x600\nscale=1\nframe=1\nseams=build\nstep=2\n", 5),
         ("size=800x600\nscale=1\nframe=1\n", 4),
+        ("size=800\nscale=1\nframe=1\nseams=build\n", 1),
+        ("size=infx600\nscale=1\nframe=1\nseams=build\n", 1),
+        ("size=-5x600\nscale=1\nframe=1\nseams=build\n", 1),
+        ("size=800.0x600\nscale=1\nframe=1\nseams=build\n", 1),
+        ("size=800x600\nscale=0\nframe=1\nseams=build\n", 2),
+        ("size=800x600\nscale=1e0\nframe=1\nseams=build\n", 2),
+        ("size=800x600\nscale=1\nframe=+1\nseams=build\n", 3),
+        ("size=800x600\nscale=1\nframe=1\nseams=build build\n", 4),
+        ("size=800x600\nscale=1\nframe=1\nseams=glyphs\n", 4),
+        ("size=800x600\nscale=1\nframe=1\nseams=build \n", 4),
+        ("size=800x600\nscale=1\nframe=1\nseams=build", 4),
     ];
     for (header, refused_at) in rows {
         let root = tempfile::tempdir().expect("a scratch directory");
