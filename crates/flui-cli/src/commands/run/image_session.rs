@@ -30,7 +30,7 @@ use super::process_restart::ProcessRestart;
 use super::staged::{StagedExecutable, Staging};
 use super::{
     AppChild, DesktopBuild, Outcomes, Reload, ReloadStrategy, Settled, announce_started,
-    canonical_or_given, env, kept_code, placed_reason, placement, read_by_build, reap_exited,
+    canonical_or_given, dep_info, env, kept_code, placed_reason, placement, reap_exited,
     reported_path, spawn_child, statics, stop_and_report, timed_build, with_asset_root,
     with_registration, write_build_manifest,
 };
@@ -297,8 +297,9 @@ impl ImageSession {
         let units = staging.directory().join(UNITS);
         let record = staging.directory().join(COMPILE_RECORD);
         let compile = self.compile.as_ref().filter(|_| edited);
-        // The image, its dependency information, and the directory its relative names are in.
-        let mut built: Result<(PathBuf, Option<PathBuf>, &Path), Diagnostics> =
+        // The image, its dependency information, the directory its relative names are in, and
+        // whether cargo built it.
+        let mut built: Result<(PathBuf, Option<PathBuf>, &Path, bool), Diagnostics> =
             Err(Diagnostics::new());
         timed_build(|| {
             let through_cargo = || {
@@ -306,13 +307,18 @@ impl ImageSession {
                     .image(&self.plan, dev, &units, &record)
                     .map(|image| {
                         let dep_info = image.with_extension("d");
-                        (image, Some(dep_info), self.project.workspace_root.as_path())
+                        (
+                            image,
+                            Some(dep_info),
+                            self.project.workspace_root.as_path(),
+                            true,
+                        )
                     })
                     .map_err(refused)
             };
             built = match compile.map(|compile| (compile, compile.run(staging.directory()))) {
                 Some((compile, Replayed::Built { image, dep_info })) => {
-                    Ok((image, dep_info, compile.directory()))
+                    Ok((image, dep_info, compile.directory(), false))
                 }
                 Some((_, Replayed::Failed(errors))) => Err(errors),
                 Some((_, Replayed::Unavailable(why))) => {
@@ -324,8 +330,10 @@ impl ImageSession {
             built.is_ok()
         });
         let (built, read) = match built {
-            Ok((image, dep_info, base)) => {
-                let read = dep_info.map_or_default(|dep_info| read_by_build(&dep_info, base));
+            Ok((image, dep_info, base, cargo)) => {
+                ui::emit("run.image", &serde_json::json!({ "cargo": cargo }));
+                let read =
+                    dep_info.map_or_default(|dep_info| dep_info::read_by_build(&dep_info, base));
                 (Ok(image), read)
             }
             Err(errors) => (Err(errors), BTreeSet::new()),
@@ -383,17 +391,28 @@ impl ImageSession {
         placement::Shapes::read(&self.project.library_root)
     }
 
-    /// The files of `paths` that change what a build places: one outside the library's sources
-    /// replaces the process, with the dylib built again, and another file of the sources that
-    /// the last image's build read (an `include_str!`) takes a restart. A Rust source is placed
-    /// by its shape, and a file no build read (an editor's scratch file) changes nothing.
+    /// The files of `paths` that change what a build places: one outside the library's sources,
+    /// or a file cargo reads for the package among them (a manifest, the lock file, a
+    /// configuration under `.cargo`, where the library's root is the package's), replaces the
+    /// process, with the dylib built again; another file of the sources that the last image's
+    /// build read (an `include_str!`) takes a restart. A Rust source is placed by its shape, and a
+    /// file no build read (an editor's scratch file) changes nothing.
     fn changes(&self, paths: &[PathBuf]) -> Vec<placement::Changed> {
         let read = &self.read;
+        let read_by_cargo = |path: &Path| {
+            path.file_name()
+                .is_some_and(|name| name == "Cargo.toml" || name == "Cargo.lock")
+                || path
+                    .strip_prefix(&self.project.library_root)
+                    .is_ok_and(|inside| {
+                        inside.components().any(|part| part.as_os_str() == ".cargo")
+                    })
+        };
         paths
             .iter()
             .map(|path| canonical_or_given(path))
             .filter_map(|path| {
-                if !path.starts_with(&self.project.library_root) {
+                if !path.starts_with(&self.project.library_root) || read_by_cargo(&path) {
                     Some(placement::Changed::Dependency { path })
                 } else if path.extension().is_some_and(|ext| ext == "rs") || !read.contains(&path) {
                     None

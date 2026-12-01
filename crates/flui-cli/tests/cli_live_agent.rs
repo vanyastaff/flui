@@ -10,8 +10,8 @@
 //! drive the device, the scenario fails as that device's entry of
 //! `docs/gaps.md` ([`KNOWN_GAPS`]), and fails outright once the entry closes.
 //!
-//! On Linux and macOS a second scenario saves two edits of the counter while it runs and reads the count
-//! kept across both reloads.
+//! On Linux, macOS and Windows a second scenario saves two edits of the counter while it runs and
+//! reads the count kept across both reloads.
 //!
 //! On the desktop another scenario drives the acceptance application
 //! (`tests/fixtures/acceptance_app/`) the same way: from its home page to
@@ -459,15 +459,22 @@ const RELOAD: Duration = Duration::from_mins(10);
 /// The next `run.reload` report on `run`, failing when the app ends first or none comes within
 /// [`RELOAD`].
 fn next_reload(run: &mpsc::Receiver<Value>, what: &str) -> Value {
+    next_reload_after(run, what).1
+}
+
+/// The events `run` reported before its next `run.reload`, and that report, failing as
+/// [`next_reload`] does.
+fn next_reload_after(run: &mpsc::Receiver<Value>, what: &str) -> (Vec<Value>, Value) {
     let deadline = Instant::now() + RELOAD;
+    let mut before = Vec::new();
     loop {
         let event = run
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .unwrap_or_else(|_| panic!("no reload of {what} within {RELOAD:?}"));
         match event["event"].as_str() {
-            Some("run.reload") => return event,
+            Some("run.reload") => return (before, event),
             Some("run.app.exit" | "error") => panic!("the app ended before {what}: {event}"),
-            _ => {}
+            _ => before.push(event),
         }
     }
 }
@@ -652,7 +659,17 @@ fn an_edited_counter_keeps_its_count_across_two_images() {
         let source = std::fs::read_to_string(&lib).expect("read the counter's library");
         assert!(source.contains(&label), "the library shows {label:?}");
         std::fs::write(&lib, source.replacen(&label, edited, 1)).expect("save the edit");
-        let reload = next_reload(&received, edited);
+        let (before, reload) = next_reload_after(&received, edited);
+        // The start's build through cargo recorded the image's compile, and each edit of the
+        // sources runs it again without cargo (ADR-0394 §1).
+        assert_eq!(
+            before
+                .iter()
+                .filter(|event| event["event"] == "run.image")
+                .collect::<Vec<&Value>>(),
+            [&json!({ "event": "run.image", "cargo": false })],
+            "the edit's image is built by the recorded compile: {before:?}"
+        );
         assert_eq!(
             reload["reason"],
             json!({ "kind": "bodies", "file": "src/lib.rs" }),
@@ -910,9 +927,10 @@ fn the_dylib_of_every_official_package_fits_a_windows_dll() {
 
 /// Times two edits of a counter's label on the desktop, as the static build restarts the process
 /// (`FLUI_RUN_IMAGES=0`) and as images reload it, and prints each one's time from the save to the
-/// reload's outcome: the measurement ADR-0096 §2 asks of a host that builds images. It asserts no
-/// ratio, since a shared runner is not the idle host §2 names; it runs where `FLUI_TIME_RELOADS`
-/// is `1` and `FLUI_CLI_LIVE_DEVICE` is `desktop`, and skips elsewhere.
+/// reload's outcome: the measurement ADR-0096 §2 asks of a host that builds images, read from the
+/// job that runs it alone on its runner. It asserts no ratio, since a runner's speed differs from
+/// one run to the next by more than a bound could hold; it runs where `FLUI_TIME_RELOADS` is `1`
+/// and `FLUI_CLI_LIVE_DEVICE` is `desktop`, and skips elsewhere.
 #[test]
 fn an_image_reload_is_timed_against_the_static_build() {
     const TEST: &str = "an_image_reload_is_timed_against_the_static_build";

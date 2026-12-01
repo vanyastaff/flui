@@ -49,6 +49,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
 
+mod dep_info;
 mod dev_dylib;
 pub(crate) use dev_dylib::image_compile;
 mod image_session;
@@ -2655,7 +2656,7 @@ impl WorkerHost {
     /// information cargo writes beside it; empty when there is none yet.
     fn read_by_worker_build(&self) -> std::collections::BTreeSet<PathBuf> {
         self.worker_path().map_or_default(|artifact| {
-            read_by_build(&artifact.with_extension("d"), &self.project.workspace_root)
+            dep_info::read_by_build(&artifact.with_extension("d"), &self.project.workspace_root)
         })
     }
 
@@ -2882,51 +2883,6 @@ fn canonical_or_given(path: &Path) -> PathBuf {
             .map_or_else(|_| path.to_path_buf(), |parent| parent.join(name)),
         _ => path.to_path_buf(),
     }
-}
-
-/// The files a build read, canonical, from its dependency information `dep_info`, a relative name
-/// taken in `base`, the directory the compiler ran in: cargo writes the names whole beside the file
-/// it copies to the profile's directory (`<artifact>.d`), and rustc writes them as cargo named
-/// them beside its own. Empty when there is none.
-fn read_by_build(dep_info: &Path, base: &Path) -> std::collections::BTreeSet<PathBuf> {
-    std::fs::read_to_string(dep_info).map_or_else(
-        |_| std::collections::BTreeSet::new(),
-        |dep_info| {
-            dep_info_paths(&dep_info)
-                .map(|path| canonical_or_given(&base.join(path)))
-                .collect()
-        },
-    )
-}
-
-/// The files a cargo dependency-information file (`<artifact>.d`) names:
-/// each line is `target: file file …`, with a space in a name written `\ `.
-/// Cargo escapes nothing else, so a Windows path keeps its backslashes.
-fn dep_info_paths(dep_info: &str) -> impl Iterator<Item = PathBuf> + '_ {
-    dep_info.lines().flat_map(|line| {
-        let files = line.split_once(": ").map_or("", |(_, files)| files);
-        let mut names = Vec::new();
-        let mut name = String::new();
-        let mut chars = files.chars().peekable();
-        while let Some(c) = chars.next() {
-            match c {
-                '\\' if chars.peek() == Some(&' ') => {
-                    name.push(' ');
-                    chars.next();
-                }
-                ' ' => {
-                    if !name.is_empty() {
-                        names.push(PathBuf::from(std::mem::take(&mut name)));
-                    }
-                }
-                c => name.push(c),
-            }
-        }
-        if !name.is_empty() {
-            names.push(PathBuf::from(name));
-        }
-        names
-    })
 }
 
 /// The warning `flui run` prints for the view types a reassemble left on an earlier build's code
@@ -4022,7 +3978,7 @@ mod tests {
     /// space in a name escaped and a Windows path's backslashes kept.
     #[test]
     fn dep_info_names_each_file_the_build_read() {
-        let paths: Vec<std::path::PathBuf> = super::dep_info_paths(
+        let paths: Vec<std::path::PathBuf> = super::dep_info::paths(
             "/t/libapp.so: /src/lib.rs /src/my\\ assets/a.txt\n\n/src/lib.rs:\n\
              C:\\t\\app.dll: C:\\src\\lib.rs\n",
         )

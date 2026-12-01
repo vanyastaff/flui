@@ -213,10 +213,12 @@ fn a_failed_dylib_build_is_built_again_by_the_next_edit() {
 }
 
 /// A file outside the library's sources is a dependency change, which replaces the process with
-/// the dylib built again; a Rust source of the library is placed by its shape, and another file
-/// of it only when the last image's build read it.
+/// the dylib built again, and so is a file cargo reads for the package where the library's root
+/// is the package's (`path = "lib.rs"`), since the image's recorded compile holds what the
+/// manifest said; a Rust source of the library is placed by its shape, and another file of it
+/// only when the last image's build read it.
 #[test]
-fn only_a_file_outside_the_library_sources_is_a_dependency_change() {
+fn a_file_outside_the_library_sources_or_one_cargo_reads_is_a_dependency_change() {
     let fixture = Fixture::new(None);
     let session = session(&fixture);
     let changes = session.changes(&[
@@ -229,6 +231,21 @@ fn only_a_file_outside_the_library_sources_is_a_dependency_change() {
         [super::placement::Changed::Dependency {
             path: super::canonical_or_given(&fixture.app().join("Cargo.lock")),
         }]
+    );
+
+    let mut package_root = session;
+    package_root.project.library_root = super::canonical_or_given(&fixture.app());
+    let read_by_cargo = ["Cargo.toml", "Cargo.lock", ".cargo/config.toml"]
+        .map(|file| super::canonical_or_given(&fixture.app().join(file)));
+    let mut paths = read_by_cargo.to_vec();
+    paths.extend([
+        fixture.app().join("lib.rs"),
+        fixture.app().join("notes.txt"),
+    ]);
+    assert_eq!(
+        package_root.changes(&paths),
+        read_by_cargo.map(|path| super::placement::Changed::Dependency { path }),
+        "the files cargo reads for the package are dependency changes"
     );
 }
 
@@ -471,9 +488,10 @@ fn staged_bytes(session: &ImageSession) -> Vec<u8> {
 
 /// ADR-0394 §1: an edit of the library's sources runs the image's recorded compile, without
 /// cargo, and stages what it wrote, once a build through cargo has taken the record the wrapper
-/// wrote; a client's restart in the process, which names no edit, builds through cargo and keeps
-/// the record; an edit outside the sources builds the dylib again, and the record goes with the
-/// dylib it was made against.
+/// wrote; the files the next edit is read against are the ones that compile read. Its error is
+/// the edit's, and a compile that cannot run builds through cargo. A client's restart in the
+/// process, which names no edit, builds through cargo and keeps the record; an edit outside the
+/// sources builds the dylib again, and the record goes with the dylib it was made against.
 #[test]
 fn an_edit_of_the_sources_runs_the_recorded_compile() {
     let fixture = Fixture::new(None);
@@ -516,6 +534,57 @@ fn an_edit_of_the_sources_runs_the_recorded_compile() {
         staged_bytes(&session),
         std::fs::read(&replayed).expect("read the recorded compile's image"),
         "the edit staged the recorded compile's image"
+    );
+    // What the recorded compile read, its relative names taken from its own directory.
+    let recorded_source = super::canonical_or_given(&elsewhere.path().join("app/src/lib.rs"));
+    assert!(
+        session.read.contains(&recorded_source),
+        "the read files are the recorded compile's: {:?}",
+        session.read
+    );
+
+    // An error of the recorded compile is the edit's, and leaves what the last image read.
+    let source = std::fs::read_to_string(&recorded_source).expect("the recorded library");
+    std::fs::write(
+        &recorded_source,
+        format!("{source}pub fn broken() -> u32 {{\n    \"\"\n}}\n"),
+    )
+    .expect("an edit with an error");
+    let failed = session
+        .on_change(&[edit_body(&fixture, 2)], &mut app.0)
+        .expect("the run goes on");
+    assert!(
+        matches!(failed.outcome, Reloaded::Failed(_)),
+        "{:?}",
+        failed.outcome
+    );
+    assert!(session.read.contains(&recorded_source));
+    std::fs::write(&recorded_source, source).expect("the error fixed");
+
+    // A compile that cannot run, here for cargo's lock on its build directory, builds through
+    // cargo.
+    let lock = std::fs::File::create(
+        out.parent()
+            .expect("the build directory")
+            .join(".cargo-lock"),
+    )
+    .expect("cargo's lock file");
+    lock.lock().expect("hold cargo's lock");
+    session
+        .on_change(&[edit_body(&fixture, 3)], &mut app.0)
+        .expect("the edit builds through cargo");
+    drop(lock);
+    assert_ne!(
+        staged_bytes(&session),
+        std::fs::read(&replayed).expect("read the recorded compile's image"),
+        "the edit built through cargo"
+    );
+    assert!(
+        session.read.contains(&super::canonical_or_given(
+            &fixture.app().join("src/lib.rs")
+        )),
+        "the read files are cargo's build's: {:?}",
+        session.read
     );
 
     session

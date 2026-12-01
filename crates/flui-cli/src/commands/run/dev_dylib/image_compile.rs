@@ -91,7 +91,8 @@ pub(crate) enum Replayed {
     },
     /// The compile failed with these errors, which it has printed.
     Failed(Diagnostics),
-    /// The compile could not run, for this reason: the image builds through cargo.
+    /// The compile could not run, or failed without reporting an error (killed, or a crash
+    /// before its first message), for this reason: the image builds through cargo.
     Unavailable(String),
 }
 
@@ -272,6 +273,9 @@ impl ImageCompile {
                     None => Replayed::Unavailable("the compile named no image".to_owned()),
                 }
             }
+            (Ok(read), Ok(status)) if read.errors.kept().is_empty() => Replayed::Unavailable(
+                format!("the compile ended with {status} and reported no error"),
+            ),
             (Ok(read), Ok(_)) => Replayed::Failed(read.errors),
             (Err(error), _) => {
                 Replayed::Unavailable(format!("could not read the compile's messages: {error}"))
@@ -342,9 +346,9 @@ fn read_messages(messages: impl BufRead, terminal: &mut impl Write) -> std::io::
     Ok(read)
 }
 
-/// Whether the author names a rustc wrapper of their own for a build in `dir`, which an image
-/// build's wrapper would replace: `RUSTC_WRAPPER`, then `CARGO_BUILD_RUSTC_WRAPPER`, then the
-/// nearest `build.rustc-wrapper` of the cargo configuration `configs` (nearest first) holds, as
+/// Whether the author names a rustc wrapper of their own, which an image build's wrapper would
+/// replace: `RUSTC_WRAPPER`, then `CARGO_BUILD_RUSTC_WRAPPER`, then the nearest
+/// `build.rustc-wrapper` of `configs`, the cargo configuration of the build nearest first, as
 /// cargo reads them; an empty value names none.
 pub(crate) fn authored_wrapper(
     var: impl Fn(&str) -> Option<OsString>,

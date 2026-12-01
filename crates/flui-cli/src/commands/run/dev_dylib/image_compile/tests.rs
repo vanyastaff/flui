@@ -231,8 +231,9 @@ pub(crate) fn recorded_compile(dir: &Path) -> (ImageCompile, PathBuf) {
 
 /// A recorded compile runs again once cargo has deleted its argument file: it writes the image
 /// and the dependency information that names what it read. An error in the edited source is
-/// reported where it is, and a build that holds cargo's lock on the output directory leaves the
-/// image to cargo.
+/// reported where it is; a compile that fails without an error, and a build that holds cargo's
+/// lock on the output directory, leave the image to
+/// cargo.
 #[test]
 fn a_recorded_compile_runs_again_without_its_argument_file() {
     let dir = tempfile::tempdir().expect("a directory");
@@ -273,6 +274,20 @@ fn a_recorded_compile_runs_again_without_its_argument_file() {
         ("src/lib.rs", 5),
         "{error:?}"
     );
+
+    // A compile that fails without reporting an error, as a killed one does, leaves the image to
+    // cargo, which says why.
+    #[cfg(unix)]
+    {
+        let silent = ImageCompile {
+            program: "false".to_owned(),
+            ..compile.clone()
+        };
+        assert!(
+            matches!(silent.run(&scratch), Replayed::Unavailable(why) if why.contains("no error")),
+            "a failure without an error leaves the image to cargo"
+        );
+    }
 
     let lock = std::fs::File::create(app.join("target/host/debug/.cargo-lock"))
         .expect("cargo's lock file");

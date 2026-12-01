@@ -706,12 +706,22 @@ fn an_image_build_names_the_recorder_unless_the_author_names_a_wrapper() {
         .expect("the image builds")
     };
 
+    // A wrapper the host running the test names (an `sccache` in the environment or the user's
+    // configuration) is the author's to the build as much as one the project names.
+    let hosts_wrapper = super::image_compile::authored_wrapper(
+        |name| std::env::var_os(name),
+        &crate::build::util::cargo_config::tables_by_precedence(
+            &app,
+            crate::build::util::cargo_config::cargo_home(&app),
+        ),
+    );
     let record = fixture.root.join("record");
     image(&record);
     assert_eq!(
         std::fs::read_to_string(&record).ok().as_deref(),
-        Some("recorded"),
-        "the image's build ran the recorder with the record's file"
+        (!hosts_wrapper).then_some("recorded"),
+        "the image's build ran the recorder with the record's file, unless the host names a \
+         wrapper"
     );
 
     let authored = fixture.root.join("authored");
