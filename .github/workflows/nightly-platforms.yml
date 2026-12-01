@@ -42,7 +42,8 @@ name: Nightly platforms
 # so the reload and export scenarios set it, and run Windows' loader before a user's run does.
 #
 # The reload timing, `an_image_reload_is_timed_against_the_static_build` in the same file, runs
-# only when the workflow is started by hand with `time-reloads`, which runs it alone on Windows:
+# only when the workflow is started by hand with `time-reloads`, which runs it alone on Windows,
+# or on a pull request labelled `performance`:
 # it saves the same two edits under the static build and under images and prints each one's
 # time, the measurement ADR-0096 §2 asks of a host.
 #
@@ -357,11 +358,12 @@ jobs:
           script: cargo nextest run -p flui-cli --locked --no-capture --test cli_it -E "test(=$SCENARIO)" || { timeout 60 adb logcat -d -b crash; exit 1; }
 
   # ADR-0096 §2 times a host's image reload against its static build on the same edit before
-  # the host builds images. Run by hand with `time-reloads`, which runs this job alone; the two
-  # sessions' times are in the step's log.
+  # the host builds images. Run by hand with `time-reloads`, which runs this job alone, or on a
+  # pull request this workflow takes that carries the `performance` label, beside the other legs;
+  # the two sessions' times are in the step's log.
   reload-timing:
     name: Windows (reload timing)
-    if: ${{ inputs.time-reloads }}
+    if: ${{ inputs.time-reloads || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'performance')) }}
     runs-on: windows-latest
     # Two sessions, each building the counter from cold, about 16 minutes each there.
     timeout-minutes: 120
