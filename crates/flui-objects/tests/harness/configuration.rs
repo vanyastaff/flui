@@ -33,6 +33,7 @@ use flui_rendering::testing::seam;
 use flui_rendering::testing::{ParentDataSeed, RenderTester, TreeNode, box_node, sliver_node};
 use flui_rendering::traits::TextBaseline;
 use flui_rendering::view::{OffsetWriteCause, ScrollPosition};
+use flui_semantics::SemanticsConfiguration;
 
 use super::RENDER_OBJECT_TYPES;
 
@@ -891,4 +892,116 @@ fn a_scroll_offset_is_read_from_what_the_layout_laid_out() {
         (Some("30.0"), Some("30")),
         "{layout}"
     );
+}
+
+/// A row of [`an_annotation_describes_what_it_annotates`]: a tree holding a node of `kind`, and
+/// a field its `Configuration` line writes.
+struct Annotated {
+    kind: &'static str,
+    tree: fn() -> TreeNode,
+    field: &'static str,
+}
+
+impl Annotated {
+    fn new(kind: &'static str, tree: fn() -> TreeNode, field: &'static str) -> Self {
+        Self { kind, tree, field }
+    }
+}
+
+/// Each render object that hands the semantics phase a configuration describes it, so a
+/// `Configuration` record moves when what it annotates changes, and the `Semantics` seam is not
+/// blamed for an annotation the element left behind (ADR-0406 §1).
+///
+/// Fails if a row's object leaves out of its description the value its row sets.
+#[test]
+fn an_annotation_describes_what_it_annotates() {
+    let rows = [
+        Annotated::new(
+            "RenderSemanticsAnnotations",
+            || {
+                box_node(RenderSemanticsAnnotations::from_configuration(
+                    super::labelled("Save"),
+                ))
+                .child(leaf())
+            },
+            "label=\"Save\"",
+        ),
+        Annotated::new(
+            "RenderSemanticsAnnotations",
+            || {
+                let mut route = SemanticsConfiguration::new();
+                route.set_scopes_route(true);
+                box_node(RenderSemanticsAnnotations::from_configuration(route)).child(leaf())
+            },
+            "scopes_route=true",
+        ),
+        Annotated::new(
+            "RenderSemanticsAnnotations",
+            || {
+                let mut annotations =
+                    RenderSemanticsAnnotations::from_configuration(SemanticsConfiguration::new());
+                let _ = annotations.set_custom_actions(
+                    0,
+                    vec![GatedCustomAction::new("Archive", Rc::new(|_| {}), None)],
+                );
+                box_node(annotations).child(leaf())
+            },
+            "gated_custom_actions=[\"Archive\"]",
+        ),
+        Annotated::new(
+            "RenderSliverSemanticsAnnotations",
+            || {
+                in_viewport(
+                    sliver_node(RenderSliverSemanticsAnnotations::from_configuration(
+                        super::labelled("List"),
+                    ))
+                    .child(adapter()),
+                )
+            },
+            "label=\"List\"",
+        ),
+        Annotated::new(
+            "RenderSliverSemanticsAnnotations",
+            || {
+                let mut annotations = RenderSliverSemanticsAnnotations::default();
+                let _ = annotations.set_exclude_descendants(true);
+                in_viewport(sliver_node(annotations).child(adapter()))
+            },
+            "exclude_descendants=true",
+        ),
+        Annotated::new(
+            "RenderMergeSemantics",
+            || {
+                let mut merge = RenderMergeSemantics::default();
+                let _ = merge.set_identifier(Some(Arc::from("merged")));
+                box_node(merge).child(leaf())
+            },
+            "identifier=\"merged\"",
+        ),
+        Annotated::new(
+            "RenderInteractive",
+            || {
+                let mut interactive =
+                    RenderInteractive::new(RenderListener::new(None, HitTestBehavior::Opaque));
+                let _ = interactive.set_semantics(Some(
+                    RenderSemanticsAnnotations::from_configuration(super::labelled("Tap")),
+                ));
+                box_node(interactive).child(leaf())
+            },
+            "label=\"Tap\"",
+        ),
+    ];
+    let [first, _] = constraints();
+    for Annotated { kind, tree, field } in rows {
+        let run = RenderTester::mount(tree())
+            .with_constraints(first)
+            .run_mount();
+        let record = seam::configuration(run.owner());
+        let line = line_of(&record, kind)
+            .unwrap_or_else(|| panic!("the row of {kind} holds a node of that type:\n{record}"));
+        assert!(
+            line.split("  ").any(|written| written == field),
+            "{kind} writes {field}: {line}"
+        );
+    }
 }

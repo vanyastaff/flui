@@ -1,14 +1,18 @@
-//! The records of the seams the pipeline computes (ADR-0406 §1): `Configuration`, `Layout` and
-//! `Paint`, as `flui_rendering::testing::seam` prints them.
+//! The records of the seams the pipeline computes (ADR-0406 §1): `Configuration`, `Layout`,
+//! `Paint` and `Semantics`, as `flui_rendering::testing::seam` prints them.
 
+use std::num::NonZeroU32;
+use std::rc::Rc;
+
+use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Matrix4, Point, Rect, Size};
 use flui_foundation::inspect::InspectId;
 use flui_foundation::testing::seam::Record;
 use flui_layer::LayerLink;
 use flui_objects::{
     RenderColoredBox, RenderConstrainedBox, RenderFlex, RenderFollowerLayer, RenderLeaderLayer,
-    RenderOpacity, RenderRepaintBoundary, RenderSizedBox, RenderSliverFixedExtentList,
-    RenderSliverToBoxAdapter, RenderTexture, RenderViewport,
+    RenderOpacity, RenderRepaintBoundary, RenderSemanticsAnnotations, RenderSizedBox,
+    RenderSliverFixedExtentList, RenderSliverToBoxAdapter, RenderTexture, RenderViewport,
 };
 use flui_painting::paint::{BlendMode, ColorFilter, FilterQuality, Image, ImageRepeat, TextureId};
 use flui_painting::styling::Color;
@@ -18,6 +22,10 @@ use flui_rendering::parent_data::SliverMultiBoxAdaptorParentData;
 use flui_rendering::testing::seam::{self, OWED_FACTS};
 use flui_rendering::testing::{
     FrameRun, ParentDataSeed, Probe as _, RenderTester, TreeNode, box_node, sliver_node,
+};
+use flui_semantics::{
+    AutoComplete, Current, HasPopup, Invalid, LiveSetting, SemanticsAction, SemanticsConfiguration,
+    SemanticsRole, Toggled,
 };
 
 /// A column of a leader around a box, a follower of it, and a second pair on a link of its
@@ -839,5 +847,118 @@ fn parent_data_describes_what_a_view_set_under_parent_names() {
             "ParentData\n",
             "ParentData\n",
         )
+    );
+}
+
+/// A semantics node's line says what its configuration tells assistive technology (its role,
+/// names, states, live region, place in a set, the actions and the custom actions it offers)
+/// and where it is, in window coordinates, and the nodes stand in their children's order under
+/// their parent; no line prints an id the semantics owner minted. A node that blocks user
+/// actions prints none, though its configuration declares one. Without semantics the pipeline
+/// holds no record.
+///
+/// Fails if a field is left out, printed under another's name or with another's value, if an
+/// action the node does not offer is printed, or if the nodes are out of order.
+#[test]
+fn the_semantics_record_says_what_a_node_announces() {
+    let mut announced = SemanticsConfiguration::new();
+    announced.set_role(SemanticsRole::Button);
+    announced.set_label("Save");
+    announced.set_value("draft");
+    announced.set_hint("stores the draft");
+    announced.set_tooltip("Save the draft");
+    announced.set_placeholder("untitled");
+    announced.set_toggled(Some(Toggled::On));
+    announced.set_selected(true);
+    announced.set_expanded(false);
+    announced.set_invalid(Invalid::Grammar);
+    announced.set_current(Current::Page);
+    announced.set_has_popup(HasPopup::Menu);
+    announced.set_auto_complete(AutoComplete::List);
+    announced.set_live_region(LiveSetting::Polite);
+    announced.set_identifier("save");
+    announced.set_role_description("save button");
+    announced.set_keyboard_shortcut("Ctrl+S");
+    announced.set_language("en");
+    announced.set_url("https://example.com/save");
+    announced.set_text_direction(TextDirection::Rtl);
+    announced.set_position_in_set(3);
+    announced.set_level(NonZeroU32::new(2).expect("2 is nonzero"));
+    announced.set_multiselectable(true);
+    announced.add_action(SemanticsAction::Click, Rc::new(|_| {}));
+    announced.add_custom_action("Archive", Rc::new(|_| {}));
+    let mut blocked = SemanticsConfiguration::new();
+    blocked.set_label("Blocked");
+    blocked.add_action(SemanticsAction::Click, Rc::new(|_| {}));
+    let annotated = || {
+        let node = |config: &SemanticsConfiguration, blocks: bool| {
+            box_node(
+                RenderSemanticsAnnotations::from_configuration(config.clone())
+                    .with_container(true)
+                    .with_block_user_actions(blocks),
+            )
+            .child(box_node(RenderSizedBox::fixed(20.0, 10.0)))
+        };
+        box_node(RenderFlex::column())
+            .child(node(&announced, false))
+            .child(node(&blocked, true))
+    };
+    let run = RenderTester::mount(annotated())
+        .with_semantics_enabled()
+        .run_to_semantics();
+    let record = seam::semantics(run.pipeline()).expect("semantics are on");
+    // A blocked node offers none of the actions its configuration declares.
+    let expected = [
+        concat!(
+            "SemanticsNode  rect=0,0 20x600  reveal_rect=0,0 20x600  clips_children=false",
+            "  role=none  label=none  value=none  hint=none  tooltip=none  placeholder=none",
+            "  heading_level=none  toggled=none  selected=none  expanded=none  enabled=none",
+            "  read_only=none  focusable=none  focused=none  hidden=none  modal=none",
+            "  required=none  busy=none  invalid=none  current=none  has_popup=none",
+            "  auto_complete=none  orientation=none  scopes_route=none  names_route=none",
+            "  live_region=none  live_atomic=none  identifier=none  role_description=none",
+            "  keyboard_shortcut=none  language=none  url=none  text_direction=none",
+            "  position_in_set=none  row_index=none  level=none  multiselectable=none",
+            "  scroll_position=none  scroll_extent_min=none  scroll_extent_max=none",
+            "  blocks_previous_siblings=false  makes_document_selections=false  actions=[]",
+            "  custom_actions=[]  transform=none",
+        ),
+        concat!(
+            "  SemanticsNode  rect=0,0 20x10  reveal_rect=0,0 20x10  clips_children=false",
+            "  role=button  label=\"Save\"  value=\"draft\"  hint=\"stores the draft\"",
+            "  tooltip=\"Save the draft\"  placeholder=\"untitled\"  heading_level=none",
+            "  toggled=On  selected=true  expanded=false  enabled=none  read_only=none",
+            "  focusable=none  focused=none  hidden=none  modal=none  required=none",
+            "  busy=none  invalid=Grammar  current=Page  has_popup=Menu  auto_complete=List",
+            "  orientation=none  scopes_route=none  names_route=none  live_region=Polite",
+            "  live_atomic=none  identifier=\"save\"  role_description=\"save button\"",
+            "  keyboard_shortcut=\"Ctrl+S\"  language=\"en\"  url=\"https://example.com/save\"",
+            "  text_direction=Rtl  position_in_set=3  row_index=none  level=2",
+            "  multiselectable=true  scroll_position=none  scroll_extent_min=none",
+            "  scroll_extent_max=none  blocks_previous_siblings=false",
+            "  makes_document_selections=false  actions=[click, customAction]",
+            "  custom_actions=[\"Archive\"]  transform=none",
+        ),
+        concat!(
+            "  SemanticsNode  rect=0,10 20x10  reveal_rect=0,10 20x10  clips_children=false",
+            "  role=none  label=\"Blocked\"  value=none  hint=none  tooltip=none",
+            "  placeholder=none  heading_level=none  toggled=none  selected=none",
+            "  expanded=none  enabled=none  read_only=none  focusable=none  focused=none",
+            "  hidden=none  modal=none  required=none  busy=none  invalid=none",
+            "  current=none  has_popup=none  auto_complete=none  orientation=none",
+            "  scopes_route=none  names_route=none  live_region=none  live_atomic=none",
+            "  identifier=none  role_description=none  keyboard_shortcut=none",
+            "  language=none  url=none  text_direction=none  position_in_set=none",
+            "  row_index=none  level=none  multiselectable=none  scroll_position=none",
+            "  scroll_extent_min=none  scroll_extent_max=none",
+            "  blocks_previous_siblings=false  makes_document_selections=false  actions=[]",
+            "  custom_actions=[]  transform=none",
+        ),
+    ];
+    assert_eq!(record.lines().collect::<Vec<&str>>(), expected);
+    assert_eq!(
+        seam::semantics(RenderTester::mount(annotated()).run_frame().owner()),
+        None,
+        "a pipeline with semantics off"
     );
 }

@@ -159,7 +159,8 @@ where
 {
     /// The record of every seam this frame can read, as the tree stands after the owner turn
     /// that lent the frame: `Build`, `Configuration`, `Layout` and `Paint` from the window's
-    /// element tree and pipeline, and `Scene` from the scene it presented last, once it has
+    /// element tree and pipeline, `Semantics` from the semantics tree the pipeline assembled,
+    /// while semantics are on, and `Scene` from the scene it presented last, once it has
     /// presented one. A connection whose test has ended holds no seam.
     #[must_use]
     pub fn capture(&self) -> FrameCapture {
@@ -194,16 +195,20 @@ where
             );
         }
         if let Some(pipeline) = self.pipeline() {
-            let (configuration, layout, paint) = pipeline.with(|owner| {
+            let (configuration, layout, paint, semantics) = pipeline.with(|owner| {
                 (
                     render_seam::configuration(owner),
                     render_seam::layout(owner),
                     render_seam::paint(owner),
+                    render_seam::semantics(owner),
                 )
             });
             hold(Seam::Configuration, configuration);
             hold(Seam::Layout, layout);
             hold(Seam::Paint, paint);
+            if let Some(semantics) = semantics {
+                hold(Seam::Semantics, semantics);
+            }
         }
         if let Some(version) = host.sink().version() {
             hold(Seam::Scene, scene_record(version));

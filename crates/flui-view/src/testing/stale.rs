@@ -1,7 +1,7 @@
 //! Views that keep a result past its input on purpose, for a test that holds a tree to its
 //! recomputation (ADR-0406 §3): [`UnheardRead`] plants a stale build of this layer, and
-//! [`Unmarked`] mounts the render object of `flui-rendering`'s kit that plants a stale layout or
-//! paint. Each is a defect a reassemble repairs, so a recomputation that does not name it at its
+//! [`Unmarked`] mounts the render object of `flui-rendering`'s kit that plants a stale layout,
+//! paint or semantics result. Each is a defect a reassemble repairs, so a recomputation that does not name it at its
 //! seam is the defect of the recomputation.
 
 use std::fmt;
@@ -47,8 +47,8 @@ impl StatelessView for UnheardRead {
 }
 
 /// A leaf view that mounts a [`RenderUnmarked`]: the render object reads a knob the test turns
-/// without marking itself, and the view updates nothing, so the stale size or colour stays
-/// until a reassemble marks every render object.
+/// without marking itself, and the view updates nothing, so the stale result stays until a
+/// reassemble marks every render object.
 #[derive(Clone, Debug)]
 pub struct Unmarked {
     render: RenderUnmarked,
