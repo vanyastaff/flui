@@ -18,6 +18,8 @@ const SCENARIOS: &[&str] = &[
     "filter_3000_keyed_rows",
     "filter_3000_memo_rows",
     "full_reassemble",
+    "hover_3000_rows",
+    "hover_300_rows",
     "idle_frame_retained_scene",
     "label_change_kept",
     "label_change_large",

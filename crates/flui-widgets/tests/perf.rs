@@ -54,8 +54,10 @@
 use std::time::Duration;
 
 use flui_layer::TextureRegistration;
+use flui_painting::DrawOp;
 use flui_painting::paint::{Image as PixelImage, TextureId};
 use flui_painting::styling::Color;
+use flui_protocol::geometry::LogicalPoint;
 use flui_rendering::pipeline::PipelineOwner;
 use flui_rendering::view::{OffsetWriteCause, ScrollOffsetWriter, ScrollPosition};
 use flui_testing::FrameReport;
@@ -63,12 +65,14 @@ use flui_testing::control_cost::control_over_text;
 use flui_testing::heap::{CountingAllocator, HeapCounts, assert_rounds_plateau};
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
 use flui_testing::perf::{Cost, Held, measure};
+use flui_testing::scenario::gesture::{Gesture, Pointer};
+use flui_testing::scenario::{Headless, TestWindow, Tester, Unobserved};
 use flui_testing::widgets::SharedSignal;
 use flui_testing::widgets::{LaidOut, lay_out, tight};
 use flui_widgets::prelude::*;
 use flui_widgets::{
-    ColoredBox, Column, Expanded, RawButton, RepaintBoundary, SingleChildScrollView, SizedBox,
-    SliverList, Text, Texture, Viewport,
+    ColoredBox, Column, Expanded, MouseRegion, RawButton, RepaintBoundary, SingleChildScrollView,
+    SizedBox, SliverList, Text, Texture, Viewport,
 };
 
 #[path = "perf/baseline.rs"]
@@ -1456,4 +1460,139 @@ fn a_round_that_keeps_its_allocation_breaks_the_plateau() {
 #[should_panic(expected = "no round allocated on this thread")]
 fn a_round_that_allocates_nothing_is_refused() {
     assert_rounds_plateau(|| {});
+}
+
+/// The lengths of the hover list: a short one and one as long as an inbox or
+/// a log view shows through a lazy list.
+const HOVER_ROWS: [usize; 2] = [300, 3_000];
+/// Pointer moves the hover scenario measures.
+const HOVER_MOVES: usize = 8;
+/// A hover row's colour while the mouse is over it, and otherwise.
+const HOVERED: Color = Color::rgb(70, 110, 150);
+const RESTING: Color = Color::rgb(40, 80, 120);
+
+thread_local! {
+    /// Builds of [`HoverRow`] on this thread. A thread-local rather than a
+    /// captured handle, as [`ROWS_BUILT`] is: an action's frames are not a
+    /// pump's, so the frame report does not count them.
+    static HOVER_BUILDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// A row that shades itself while the mouse is over it. Its hover is a signal
+/// of its own, written by its region's enter and exit and read in `build`, so
+/// an enter or an exit rebuilds this row alone.
+#[derive(Clone, StatefulView)]
+struct HoverRow;
+
+struct HoverRowState {
+    hovered: flui_view::Signal<bool>,
+}
+
+impl StatefulView for HoverRow {
+    type State = HoverRowState;
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        HoverRowState {
+            hovered: ctx.signal(false),
+        }
+    }
+}
+
+impl ViewState<HoverRow> for HoverRowState {
+    fn build(&self, _view: &HoverRow, ctx: &dyn BuildContext) -> impl IntoView {
+        HOVER_BUILDS.with(|built| built.set(built.get() + 1));
+        let hovered = self.hovered;
+        let shade = if hovered.get(ctx) { HOVERED } else { RESTING };
+        MouseRegion::new()
+            .on_enter(move |ctx, _pointer, _position| hovered.set(ctx, true))
+            .on_exit(move |ctx, _pointer, _position| hovered.set(ctx, false))
+            .child(SizedBox::new(WIDTH, ROW_HEIGHT).child(ColoredBox::new(shade)))
+    }
+}
+
+/// `rows` hover rows in a lazy list that fills the window.
+#[derive(Clone, StatelessView)]
+struct HoverList {
+    rows: usize,
+    position: ScrollPosition,
+}
+
+impl StatelessView for HoverList {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        let count = self.rows;
+        let rows = SliverList::new(
+            count,
+            ROW_HEIGHT,
+            std::rc::Rc::new(move |index| (index < count).then(|| HoverRow.boxed())),
+        );
+        Viewport::new(self.position.clone(), (rows,))
+    }
+}
+
+/// Moves the mouse to the middle of row `row`. The host plays the move on its
+/// clock, a frame at the end of each tick, and drains what those frames queued.
+fn hover_row(t: &mut Tester<Headless<Unobserved>>, row: usize) {
+    let at = LogicalPoint::new(WIDTH / 2.0, (row as f64 + 0.5) * ROW_HEIGHT);
+    t.perform(&Gesture::new().pointer(Pointer::mouse(at)).build());
+}
+
+/// Mounts a hover list of `rows` rows, puts the mouse over its second and
+/// third rows, and returns the cost of [`HOVER_MOVES`] moves, each to the next
+/// row, with how many rows those moves rebuilt and how many rows the frame
+/// after them paints hovered.
+fn hover_cost(rows: usize) -> (u64, usize, Cost) {
+    let (position, _writer) = ScrollPosition::with_writer(0.0);
+    let mut t = Tester::mount_unobserved(HoverList { rows, position }, TestWindow::default());
+    for row in [1, 2] {
+        hover_row(&mut t, row);
+    }
+    let before = HOVER_BUILDS.with(std::cell::Cell::get);
+    let cost = t.measure(|t| {
+        for step in 0..HOVER_MOVES {
+            hover_row(t, 3 + step);
+        }
+    });
+    let rebuilt = HOVER_BUILDS.with(std::cell::Cell::get) - before;
+    t.pump();
+    let shown_hovered = t
+        .frame()
+        .draw_list()
+        .iter()
+        .filter(
+            |command| matches!(&command.op, DrawOp::Rect { paint, .. } if paint.color == HOVERED),
+        )
+        .count();
+    t.finish();
+    (rebuilt, shown_hovered, cost)
+}
+
+/// The mouse moves down a lazy list one row at a time: each move rebuilds the
+/// row it leaves and the row it enters, and costs the same over 3 000 rows as
+/// over 300 (`Baselines::hold_scaling`), since hit-testing reaches only the
+/// rows the list has built. Flutter 3.50.1 does the same work: its
+/// `MouseTracker` compares the regions under the pointer before and after the
+/// move and calls `onExit` and `onEnter` (`flutter/flutter@3.50.1`
+/// `packages/flutter/lib/src/rendering/mouse_tracker.dart:410-427`), whose
+/// `setState` marks the two rows.
+#[test]
+fn perf_scaling_hovering_down_a_list_rebuilds_the_two_rows_it_crosses() {
+    let [short, long] = HOVER_ROWS;
+    let (short_rebuilt, short_shown, short_cost) = hover_cost(short);
+    let (long_rebuilt, long_shown, long_cost) = hover_cost(long);
+    let _baseline = baseline::baselines().hold_scaling(
+        ("hover_300_rows", &short_cost),
+        ("hover_3000_rows", &long_cost),
+    );
+    let moves = u64::try_from(HOVER_MOVES).expect("BUG: a handful of moves fits u64");
+    assert_eq!(
+        (short_rebuilt, long_rebuilt),
+        (2 * moves, 2 * moves),
+        "each move rebuilds the row left and the row entered"
+    );
+    // A host that let go of the pointer after each move would also rebuild
+    // two rows a move, the one entered and then left again, and show none.
+    assert_eq!(
+        (short_shown, long_shown),
+        (1, 1),
+        "the row under the mouse is the one row shown hovered"
+    );
 }
