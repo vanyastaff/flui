@@ -60,6 +60,10 @@ static ALLOCATOR: CountingAllocator = CountingAllocator;
 
 /// Every scenario that may hold a file, kept sorted.
 const SCENARIOS: &[&str] = &[
+    "equal_write_compared_large",
+    "equal_write_compared_small",
+    "equal_write_large",
+    "equal_write_small",
     "inherited_change_large",
     "inherited_change_small",
     "mount_1000_rows",
@@ -412,6 +416,83 @@ fn perf_scaling_an_inherited_change_rebuilds_only_its_dependents() {
         work.pipeline.nodes_painted, 0,
         "leaves left alone paint nothing"
     );
+}
+
+/// Writes the value `signal` already holds, one write a frame, after two warm
+/// frames, through `set` or, with `compared`, through `set_if_changed`; returns
+/// what the measured frames cost and what the last one did.
+fn equal_write_cost(
+    t: &mut UnobservedTester,
+    signal: &SharedSignal<u32>,
+    compared: bool,
+) -> (FrameReport, Cost) {
+    let write = |signal: &SharedSignal<u32>| {
+        if compared {
+            assert!(
+                !signal.set_if_changed(signal.value()),
+                "an equal value is not written"
+            );
+        } else {
+            signal.set(signal.value());
+        }
+    };
+    for _ in 0..2 {
+        write(signal);
+        t.pump();
+    }
+    let cost = t.measure(|t| {
+        for _ in 0..SCALING_FRAMES {
+            write(signal);
+            t.pump();
+        }
+    });
+    (t.frame().report().clone(), cost)
+}
+
+/// A row's signal is written the value it already holds, through `set`. The
+/// write marks its readers whatever the value (`SignalWriteExt::set`, as
+/// Flutter 3.50.1's `setState` marks its element dirty without comparing,
+/// `packages/flutter/lib/src/widgets/framework.dart:1223`), so
+/// the row rebuilds and updates its leaf as for a real change: what an equal
+/// write costs is that row's build, the same over 500 rows as over 5 000, not
+/// a walk of the tree.
+#[test]
+fn perf_scaling_an_equal_write_rebuilds_its_reader_alone() {
+    let (_held, work) = hold_on_both_sizes("equal_write_small", "equal_write_large", |count| {
+        let value = SharedSignal::new(0);
+        let mut t = Tester::mount_unobserved(rows(count, Some(&value)), TestWindow::default());
+        let measured = equal_write_cost(&mut t, &value, false);
+        t.finish();
+        measured
+    });
+    assert_eq!(
+        work.build.elements_built, 2,
+        "the row that reads the signal and the leaf it updates"
+    );
+    assert_eq!(work.pipeline.nodes_laid_out, 0, "{work:#?}");
+    assert_eq!(work.pipeline.nodes_painted, 0, "{work:#?}");
+}
+
+/// The same equal write through `set_if_changed`, as Flutter 3.50.1's
+/// `ValueNotifier.value` skips an equal value (its `change_notifier_test.dart`,
+/// "Value notifier"), compared by the type's `PartialEq` rather than Dart's
+/// default identity: the comparison finds the
+/// value unchanged and marks nobody, so no element builds.
+#[test]
+fn perf_scaling_an_equal_write_compared_first_builds_nothing() {
+    let (_held, work) = hold_on_both_sizes(
+        "equal_write_compared_small",
+        "equal_write_compared_large",
+        |count| {
+            let value = SharedSignal::new(0);
+            let mut t = Tester::mount_unobserved(rows(count, Some(&value)), TestWindow::default());
+            let measured = equal_write_cost(&mut t, &value, true);
+            t.finish();
+            measured
+        },
+    );
+    assert_eq!(work.build.elements_built, 0, "{work:#?}");
+    assert_eq!(work.build.builds_run, 0, "{work:#?}");
 }
 
 /// A leaf replaced by a column of 1 000 rows: every row's element mounts and
