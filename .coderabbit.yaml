@@ -20,19 +20,17 @@ reviews:
   profile: quiet
 
   auto_review:
-    # A review runs once, when a pull request that is not a draft gets the `coderabbit`
-    # label, and reads the whole change at that head. A later push is read when someone asks
-    # with `@coderabbitai review`. Reviews are counted per author, an author's hourly
-    # allowance shrinks as the last seven days fill with reviews, and one account opens
-    # almost every pull request here: a review of each push would spend the allowance on
-    # work in progress and slow the review of the change that asked for one.
+    # A review runs only when someone comments `@coderabbitai review` on a pull request, and
+    # reads the change at that head. CodeRabbit asks this of every public repository with
+    # fewer than ten stars, and the setting below keeps it so past that. Reviews are counted
+    # per author, an author's hourly allowance shrinks as the last seven days fill with
+    # reviews, and one account opens almost every pull request here: a review of each pull
+    # request or push would spend the allowance on work in progress.
     enabled: false
-    labels:
-      - coderabbit
     auto_incremental_review: false
 
-  # Without the label CodeRabbit posts nothing: its "Review skipped" comment would land on
-  # every other pull request. Its check run still says what it did.
+  # Unasked, CodeRabbit posts nothing: its "Review skipped" comment would land on every other
+  # pull request. Its check run still says what it did.
   review_status: false
 
   # A `!` entry excludes; an entry without it brings back a file type CodeRabbit skips by
