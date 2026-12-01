@@ -277,7 +277,9 @@ rounding, so moving it would change where its child is hit. W4, W5 and W11 add f
   widths plus spacing fit the maximum width they form a row aligned by the
   main-axis alignment, otherwise a column with `overflow_spacing`, `overflow_alignment` and a
   vertical direction. Intrinsics follow the same branch (the row's when it fits at that width),
-  and the dry layout is the layout without placement. No baseline. Widget `OverflowBar`.
+  and the dry layout is the layout without placement. The baseline is the highest child baseline
+  where the child is placed, in the layout and the dry baseline alike, and a negative or
+  non-finite spacing is taken as 0, so no two children overlap. Widget `OverflowBar`.
   Flutter keeps this object private; FLUI exports it because `flui-widgets` cannot reach a
   private type of another crate.
 - **A flex child under an overflow bar** (#188272). The parent data type is `BoxParentData`, so

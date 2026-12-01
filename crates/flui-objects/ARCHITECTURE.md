@@ -234,18 +234,45 @@ the widget configuration path and updates without remounting.
 `RenderOverflowBar` lays each child out once under its constraints loosened, so no child is
 wider than the bar may be, and takes a row when the children and their spacing fit the maximum
 width, else a column as wide as that maximum. Flutter 3.50.1 keeps its counterpart private;
-FLUI exports it because `flui-widgets` cannot reach a private type of another crate. The
-intrinsic heights take the form a layout at that width takes, measuring each child of the row
-by its maximum intrinsic width bounded by that width, as the loosened constraints bound it;
-Flutter decides by the minimum intrinsic widths, which answers a row's height for a bar that
-lays out as a column. The minimum intrinsic width is the widest child's, the column's, as
-`RenderWrap`'s is; the maximum is the row's. A row's spread alignments share out the width left
-after the spacing, so no gap is narrower than the spacing, and an aligned row under an unbounded
-width keeps its own width rather than an infinite one. The bar does not clip and reports no
-baseline. Its children carry `BoxParentData`, so a flex child under it meets the parent-data
-diagnostic of `flui-view` at mount. The four `harness_overflow_bar_*` rows of
-`family_overflow_bar` pin layout, intrinsics, the column's order and the mirror, and
-`an_expanded_child_of_an_overflow_bar_is_refused` the refusal.
+FLUI exports it because `flui-widgets` cannot reach a private type of another crate. Its
+children carry `BoxParentData`, so a flex child under it meets the parent-data diagnostic of
+`flui-view` at mount. Like Flutter's, it does not clip: a column taller than a bounded height
+paints below the bar, and hit testing stops at the bar's own size. Where it differs from
+Flutter's `_RenderOverflowBar`, on purpose:
+
+- **The fit has a tolerance.** A row fits when it is no wider than the maximum width within
+  `PRECISION_ERROR_TOLERANCE`, so a sum of widths that rounds a hair over the width it was
+  measured to fill stays a row; Flutter compares with a strict `>`. A fitting row up to that
+  tolerance wider than the bar leaves a negative free width, which `End`, `Center` and the
+  spread alignments share out as given.
+- **The intrinsic heights take the layout's form.** They measure each child of the row by its
+  maximum intrinsic width bounded by the queried width, as the loosened constraints bound it;
+  Flutter decides by the minimum intrinsic widths, which answers a row's height for a bar that
+  lays out as a column.
+- **The minimum intrinsic width is the widest child's**, the column's, as `RenderWrap`'s is;
+  Flutter sums the children and their spacing, the row's, which is the maximum here.
+- **Spread alignments keep the spacing.** `SpaceBetween`, `SpaceAround` and `SpaceEvenly` share
+  out the width left after the spacing, so no gap is narrower than the spacing; Flutter uses the
+  spacing only to decide the fit.
+- **An aligned row under an unbounded width keeps its own width** rather than an infinite one.
+- **A negative or non-finite gap is taken as 0**, in both forms and every build profile, so no
+  two children overlap and no non-finite offset is published; Flutter uses the value as given.
+- **The baseline is its layout's, dry or not.** Both report the highest child baseline where the
+  child is placed, as Flutter's actual baseline does, and leave a non-finite one out. Flutter's
+  dry baseline takes, in a column, the first child from the top that has one, which differs
+  when a baseline lies outside its child's box, and, in a row, offsets a child shorter than an
+  earlier one by the whole difference instead of the half its layout centres it by.
+
+The `harness_overflow_bar_*` rows of `family_overflow_bar` pin each of these: the form, the
+tolerance, the clamp and a single child (`harness_overflow_bar_wraps_to_a_column_when_its_row_does_not_fit`,
+`harness_overflow_bar_mirrors_its_row_in_rtl`), the intrinsics
+(`harness_overflow_bar_intrinsics_match_its_layout`), the column's order
+(`harness_overflow_bar_orders_its_column_by_direction`), the baseline
+(`harness_overflow_bar_reports_its_highest_baseline`,
+`harness_overflow_bar_reports_no_baseline_after_a_layout_that_fails`) and an update that relays
+out only when the configuration changes
+(`harness_overflow_bar_relays_out_only_for_a_changed_configuration`);
+`an_expanded_child_of_an_overflow_bar_is_refused` pins the refusal.
 
 ### Custom-painted accessibility follows paint traversal order
 
