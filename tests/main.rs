@@ -6,6 +6,33 @@
 //! acceptance application's perf scenarios, which install a counting global allocator) are
 //! targets of their own.
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "test code catches a panic to assert on it (ADR-0303 §5)"
+)]
+
+/// Runs every named row of `family`, even after one fails, then panics once
+/// naming each failed row with its message. A failed row's payload is
+/// discarded under containment (ADR-0281).
+pub(crate) fn run_rows(family: &str, rows: &[(&str, fn())]) {
+    let mut failures = Vec::new();
+    for &(name, row) in rows {
+        if let Err(payload) = std::panic::catch_unwind(row) {
+            let message = flui_foundation::panic::payload_text(&*payload)
+                .unwrap_or("<non-string panic payload>");
+            failures.push(format!("  {name}: {message}"));
+            flui_foundation::panic::discard_payload(payload);
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{family}: {} of {} rows failed:\n{}",
+        failures.len(),
+        rows.len(),
+        failures.join("\n")
+    );
+}
+
 // The counter template's tree: `flui::testing` exists only with `testing`, and the tree
 // includes an `ElevatedButton`, which needs `material`.
 #[cfg(all(feature = "testing", feature = "material"))]

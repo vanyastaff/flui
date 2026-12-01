@@ -11,10 +11,6 @@
 //! It lives in the facade for the reason `composited_layer_update_readback`
 //! does: it needs both the render pipeline and `flui_engine::HeadlessRenderer`.
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "test code catches a panic to assert on it (ADR-0303 §5)"
-)]
 use flui_engine::HeadlessRenderer;
 use flui_foundation::RenderId;
 use flui_foundation::geometry::Size;
@@ -121,12 +117,18 @@ impl Mounted {
         })
     }
 
-    /// Edits the mounted image, applying the impact the edit returns.
+    /// Edits the mounted image, applying the impact the edit returns. Every
+    /// row's edit changes a property from its unset value, so it marks paint
+    /// and nothing else.
     fn edit(&mut self, edit: impl FnOnce(&mut RenderImage) -> RenderUpdateImpact) {
         let impact = self
             .owner
             .update_render_object::<RenderImage>(self.image, edit);
-        assert!(impact.is_some(), "the labelled node is a RenderImage");
+        assert_eq!(
+            impact,
+            Some(RenderUpdateImpact::PAINT),
+            "the labelled RenderImage marks paint only"
+        );
     }
 }
 
@@ -267,34 +269,12 @@ fn a_fully_transparent_tint_with_src_in_hides_the_image() {
     );
 }
 
-/// Runs every row, then panics once naming each row that failed.
-fn run_cases(family: &str, cases: &[(&str, fn())]) {
-    let mut failures = Vec::new();
-    for (name, case) in cases {
-        if let Err(payload) = std::panic::catch_unwind(*case) {
-            let message = payload
-                .downcast_ref::<String>()
-                .map(String::as_str)
-                .or_else(|| payload.downcast_ref::<&str>().copied())
-                .unwrap_or("<non-string panic payload>");
-            failures.push(format!("  {name}: {message}"));
-        }
-    }
-    assert!(
-        failures.is_empty(),
-        "{family}: {} of {} rows failed:\n{}",
-        failures.len(),
-        cases.len(),
-        failures.join("\n")
-    );
-}
-
 /// GPU readbacks of an image's colour, colour blend mode and opacity. The
 /// rows run in turn on the available GPU adapter.
 #[test]
 #[ignore = "needs a GPU adapter; CI's `test` job runs it with `--run-ignored all`"]
 fn image_paint_readbacks() {
-    run_cases(
+    crate::run_rows(
         "image_paint_readbacks",
         &[
             (
