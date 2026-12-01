@@ -1,10 +1,13 @@
-//! Rows of `RenderImage` (`crates/flui-objects/src/image/render_image.rs`) that hold what it
-//! answers before its image resolves. Its colour, blend mode and opacity are held by pixels:
-//! the facade's `image_paint_readback` rows rasterize them.
+//! Rows of `RenderImage` (`crates/flui-objects/src/image/render_image.rs`): what it answers
+//! before its image resolves, and what its colour, blend mode and opacity setters mark. The
+//! pixels those properties paint are held by the facade's `image_paint_readback` rows.
 
 use flui_foundation::geometry::Size;
 use flui_objects::RenderImage;
+use flui_painting::paint::BlendMode;
+use flui_painting::styling::Color;
 use flui_painting::{Alignment, BoxFit, ImagePlacement};
+use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::testing::{BoxQueryRun, Probe, RenderTester, box_node};
 
@@ -86,5 +89,76 @@ pub(super) fn harness_image_intrinsics_are_finite_before_the_image_resolves() {
             laid_out.height,
             "{case}: the max intrinsic height at an unbounded width is the laid-out height"
         );
+    }
+}
+
+/// The colour, its blend mode and the opacity each mark paint and nothing else when they
+/// change, and nothing when set to the value already held: the opacity compares after it is
+/// clamped, so an out-of-range or NaN opacity that clamps to the held one is no change.
+pub(super) fn harness_image_paint_properties_mark_paint_only_on_a_change() {
+    let mut image = RenderImage::new(
+        Size::new(40.0, 20.0),
+        ImagePlacement::fitted(BoxFit::Contain, Alignment::CENTER),
+    );
+    let paint = RenderUpdateImpact::PAINT;
+    let none = RenderUpdateImpact::NONE;
+    let steps: [(
+        &str,
+        fn(&mut RenderImage) -> RenderUpdateImpact,
+        RenderUpdateImpact,
+    ); 14] = [
+        ("no colour, as held", |image| image.set_color(None), none),
+        (
+            "a colour",
+            |image| image.set_color(Some(Color::GREEN)),
+            paint,
+        ),
+        (
+            "the same colour",
+            |image| image.set_color(Some(Color::GREEN)),
+            none,
+        ),
+        (
+            "another colour",
+            |image| image.set_color(Some(Color::RED)),
+            paint,
+        ),
+        ("no colour", |image| image.set_color(None), paint),
+        (
+            "the default mode, as held",
+            |image| image.set_color_blend_mode(BlendMode::SrcIn),
+            none,
+        ),
+        (
+            "another mode",
+            |image| image.set_color_blend_mode(BlendMode::Modulate),
+            paint,
+        ),
+        (
+            "the same mode",
+            |image| image.set_color_blend_mode(BlendMode::Modulate),
+            none,
+        ),
+        (
+            "full opacity, as held",
+            |image| image.set_opacity(1.0),
+            none,
+        ),
+        (
+            "an opacity above one, clamped to the held one",
+            |image| image.set_opacity(2.0),
+            none,
+        ),
+        ("half opacity", |image| image.set_opacity(0.5), paint),
+        ("the same opacity", |image| image.set_opacity(0.5), none),
+        ("zero opacity", |image| image.set_opacity(0.0), paint),
+        (
+            "NaN, which is zero",
+            |image| image.set_opacity(f64::NAN),
+            none,
+        ),
+    ];
+    for (step, set, expected) in steps {
+        assert_eq!(set(&mut image), expected, "{step}");
     }
 }

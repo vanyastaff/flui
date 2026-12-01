@@ -16213,10 +16213,16 @@ fn family_multi_child() {
 fn family_image_paint() {
     run_family(
         "image_paint",
-        &[(
-            "image_intrinsics_are_finite_before_the_image_resolves",
-            image_paint::harness_image_intrinsics_are_finite_before_the_image_resolves,
-        )],
+        &[
+            (
+                "image_intrinsics_are_finite_before_the_image_resolves",
+                image_paint::harness_image_intrinsics_are_finite_before_the_image_resolves,
+            ),
+            (
+                "image_paint_properties_mark_paint_only_on_a_change",
+                image_paint::harness_image_paint_properties_mark_paint_only_on_a_change,
+            ),
+        ],
     );
 }
 
