@@ -5,7 +5,7 @@
 //! [`OverflowClip`] is the answer of a box that clips its children to its own size only while
 //! one of them lies outside it (`RenderStack`, `RenderIndexedStack`, `RenderWrap`,
 //! `RenderFittedBox`, `RenderAnimatedSize`, `RenderConstraintsTransformBox`,
-//! `RenderAnimatedInset`). [`ShownChildren`] is the answer of a sliver that shows some of the
+//! `RenderAnimatedInset`). [`SliverParts`] is the answer of a sliver that shows some of the
 //! children it lays out, each under a clip of its own (`RenderSliverList`,
 //! `RenderSliverFixedExtentList`, `RenderSliverGrid`, `RenderSliverCarousel`).
 //!
@@ -50,12 +50,12 @@
 //!
 //! # The shown children
 //!
-//! A child of a sliver that keeps [`ShownChildren`] is in one of three states, and the record is
+//! A child of a sliver that keeps [`SliverParts`] is in one of three states, and the record is
 //! the only place that says which:
 //!
-//! - *shown*: it has a part ([`ShownPass::show`]); it is painted under the part's clip, hit only
+//! - *shown*: it has a part ([`PartsBuilder::show`]); it is painted under the part's clip, hit only
 //!   inside that clip, and published;
-//! - *announced*: its slot was announced ([`ShownPass::announce`]) and it has no part; it is laid
+//! - *announced*: its slot was announced ([`PartsBuilder::announce`]) and it has no part; it is laid
 //!   out and published, neither painted nor hit. A lazy sliver's pinned child is announced
 //!   (ADR-0265): it lies outside the band, where a viewport under `Clip::None` would draw it;
 //! - *absent*: neither; it is not painted, hit or published, though the pass may have laid it
@@ -63,20 +63,20 @@
 //!
 //! Contract:
 //!
-//! - **One writer, on every exit.** `perform_layout` is four statements: [`ShownChildren::begin`]
-//!   under the pass's constraints, the object's own `lay_out`, which fills the [`ShownPass`] it is
-//!   handed and returns it with the geometry, and [`ShownChildren::commit`] of that result, which
+//! - **One writer, on every exit.** `perform_layout` is four statements: [`SliverParts::begin`]
+//!   under the pass's constraints, the object's own `lay_out`, which fills the [`PartsBuilder`] it is
+//!   handed and returns it with the geometry, and [`SliverParts::commit`] of that result, which
 //!   hands the geometry on. A layout that returns `Err`, or panics and is caught by the pipeline,
 //!   leaves the record empty as `begin` left it: no child is hit or published until a layout
 //!   succeeds, and the picture stays the last one painted, since paint skips a node that still
 //!   needs layout. The failed pass may already have laid children out and moved them, so no
 //!   earlier answer is true of them. A pass whose geometry the walk refuses once `perform_layout`
 //!   returns commits nothing either.
-//! - **Readers delegate.** [`ShownChildren::paint`] draws the parts in the order the pass showed
-//!   them, each under its clip; [`ShownChildren::hit_test`] walks them in reverse and reaches a
+//! - **Readers delegate.** [`SliverParts::paint`] draws the parts in the order the pass showed
+//!   them, each under its clip; [`SliverParts::hit_test`] walks them in reverse and reaches a
 //!   child only where its part's clip holds the point; `visits_child_for_semantics` is
-//!   [`ShownChildren::publishes`], and `describe_approximate_paint_clip` is
-//!   [`ShownChildren::clip_of`].
+//!   [`SliverParts::publishes`], and `describe_approximate_paint_clip` is
+//!   [`SliverParts::clip_of`].
 //! - **A sliver's hit position.** A sliver's hit test is handed a position along and across its
 //!   scroll axis, not a point in its paint coordinates, and its context has neither the
 //!   constraints nor the sliver's size. The record therefore keeps the axis and growth directions
@@ -261,14 +261,14 @@ impl SliverFrame {
 /// under. Slots shown whole one after another share one part, so a band shown in slot order is
 /// one part.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Shown {
+pub(crate) struct Part {
     /// Never empty.
     slots: Range<usize>,
     /// In the object's paint coordinates; `None` draws the children whole.
     clip: Option<Rect>,
 }
 
-impl Shown {
+impl Part {
     /// Whether the part takes a hit at `at`, in the object's paint coordinates: everywhere
     /// without a clip, else inside the clip's half-open extent, as a box takes a hit inside its
     /// size.
@@ -293,20 +293,20 @@ impl Shown {
 /// The parts of one pass, one inline: a lazy sliver that shows its band whole and in slot order
 /// keeps one part, so its record asks the heap for nothing while no child is announced. A pass
 /// with more parts (a carousel's clipped items) spills once and the record keeps that capacity.
-type Parts = SmallVec<[Shown; 1]>;
+type Parts = SmallVec<[Part; 1]>;
 
 /// What one layout shows: its parts in paint order, the slots it lays out and publishes without
-/// drawing, and the directions it was laid out in. Built by [`ShownChildren::begin`] and stored
-/// by [`ShownChildren::commit`].
+/// drawing, and the directions it was laid out in. Built by [`SliverParts::begin`] and stored
+/// by [`SliverParts::commit`].
 #[derive(Debug)]
-pub(crate) struct ShownPass {
+pub(crate) struct PartsBuilder {
     parts: Parts,
     announced: Vec<usize>,
     axis_direction: AxisDirection,
     growth_direction: GrowthDirection,
 }
 
-impl ShownPass {
+impl PartsBuilder {
     /// Shows the child in `slot`: painted, hit and published, cut to `clip` (in the object's
     /// paint coordinates) when there is one. A clip that is not finite is refused, and the child
     /// is not shown. Children paint in the order they are shown.
@@ -314,7 +314,7 @@ impl ShownPass {
         if clip.is_some_and(|clip| !clip.is_finite()) {
             return;
         }
-        let part = Shown {
+        let part = Part {
             slots: slot..slot + 1,
             clip,
         };
@@ -330,8 +330,8 @@ impl ShownPass {
 
     /// Puts the children in the order of their slots, the order a lazy sliver paints its
     /// children in: the element tree attaches them in any order, not the order of their logical
-    /// indices (ADR-0003). Parts never share a slot, so the sort needs no stability and asks the
-    /// heap for no scratch.
+    /// indices (ADR-0003). The slivers that sort show each slot once, so the sort needs no
+    /// stability and asks the heap for no scratch.
     pub(crate) fn order_by_slot(&mut self) {
         self.parts.sort_unstable_by_key(|part| part.slots.start);
         self.parts.dedup_by(|next, last| last.absorb(next));
@@ -341,14 +341,14 @@ impl ShownPass {
 /// Which children of a sliver the last committed layout shows, announces or leaves absent, or
 /// nothing when no layout has committed since the last one began.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct ShownChildren {
+pub(crate) struct SliverParts {
     parts: Parts,
     announced: Vec<usize>,
     /// The frame of the committed pass; `None` while the record is empty.
     frame: Option<SliverFrame>,
 }
 
-impl ShownChildren {
+impl SliverParts {
     /// A record no layout has written: nothing is shown.
     pub(crate) const fn new() -> Self {
         Self {
@@ -360,13 +360,13 @@ impl ShownChildren {
 
     /// Starts a layout under `constraints`: the record is empty until [`Self::commit`], and the
     /// pass reuses its buffers.
-    pub(crate) fn begin(&mut self, constraints: &SliverConstraints) -> ShownPass {
+    pub(crate) fn begin(&mut self, constraints: &SliverConstraints) -> PartsBuilder {
         let mut parts = std::mem::take(&mut self.parts);
         parts.clear();
         let mut announced = std::mem::take(&mut self.announced);
         announced.clear();
         self.frame = None;
-        ShownPass {
+        PartsBuilder {
             parts,
             announced,
             axis_direction: constraints.axis_direction,
@@ -382,7 +382,7 @@ impl ShownChildren {
     /// and so are its buffers.
     pub(crate) fn commit(
         &mut self,
-        laid_out: RenderResult<(SliverGeometry, ShownPass)>,
+        laid_out: RenderResult<(SliverGeometry, PartsBuilder)>,
     ) -> RenderResult<SliverGeometry> {
         let (geometry, mut pass) = laid_out?;
         let accepted = geometry.validation_error().is_none();
@@ -471,7 +471,7 @@ mod tests {
     };
     use flui_rendering::view::ScrollDirection;
 
-    use super::ShownChildren;
+    use super::SliverParts;
 
     /// The constraints of a sliver at the top of a 300×300 viewport that scrolls down.
     fn at_the_top() -> SliverConstraints {
@@ -498,7 +498,7 @@ mod tests {
     #[test]
     fn harness_a_part_with_a_non_finite_clip_is_not_shown() {
         let finite = Rect::from_ltrb(0.0, 0.0, 10.0, 10.0);
-        let mut shown = ShownChildren::new();
+        let mut shown = SliverParts::new();
         for clip in [
             Rect::from_ltrb(0.0, 0.0, f64::INFINITY, 10.0),
             Rect::from_ltrb(f64::NEG_INFINITY, 0.0, 10.0, 10.0),
@@ -531,7 +531,7 @@ mod tests {
     /// the gate is read here, on the record.
     #[test]
     fn a_geometry_the_walk_refuses_leaves_the_record_empty() {
-        let mut shown = ShownChildren::new();
+        let mut shown = SliverParts::new();
         let mut pass = shown.begin(&at_the_top());
         pass.show(0, None);
         pass.announce(1);
@@ -561,7 +561,7 @@ mod tests {
     #[test]
     fn consecutive_slots_shown_whole_are_one_part() {
         let clip = Rect::from_ltrb(0.0, 0.0, 10.0, 10.0);
-        let mut shown = ShownChildren::new();
+        let mut shown = SliverParts::new();
         let mut pass = shown.begin(&at_the_top());
         for slot in [3, 4, 5, 7] {
             pass.show(slot, None);

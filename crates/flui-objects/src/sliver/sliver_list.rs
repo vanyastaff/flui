@@ -45,7 +45,7 @@ use flui_rendering::{
 use super::pinned::{PinnedChildren, PinnedPlace};
 use super::placement::{Placed, Placement, PlacementTrack};
 use super::virtualized_band::{item_extent_from_virtualizer, walk_virtualizer_band};
-use crate::shown::{ShownChildren, ShownPass};
+use crate::shown::{PartsBuilder, SliverParts};
 
 // ============================================================================
 // RENDER OBJECT
@@ -103,7 +103,7 @@ pub struct RenderSliverList {
     /// The children the last layout positioned in the band, shown, and the
     /// pinned residents it laid out outside it, announced. Paint, hit testing
     /// and the semantics visit read it.
-    shown: ShownChildren,
+    shown: SliverParts,
 
     /// The item count already warned about for an unbounded main axis, so the
     /// truncation warns once rather than once per frame.
@@ -142,7 +142,7 @@ impl RenderSliverList {
             virtualizer: Virtualizer::new(item_count, default_extent_estimate),
             logical_to_slot: BTreeMap::new(),
             pending_correction: 0.0,
-            shown: ShownChildren::new(),
+            shown: SliverParts::new(),
             warned_unbounded: None,
             placement: PlacementTrack::default(),
             placed: Vec::new(),
@@ -287,8 +287,8 @@ impl RenderSliverList {
     fn lay_out(
         &mut self,
         ctx: &mut SliverLayoutContext<'_, Variable, SliverMultiBoxAdaptorParentData>,
-        mut pass: ShownPass,
-    ) -> flui_rendering::RenderResult<(SliverGeometry, ShownPass)> {
+        mut pass: PartsBuilder,
+    ) -> flui_rendering::RenderResult<(SliverGeometry, PartsBuilder)> {
         let constraints = *ctx.constraints();
 
         let mut requested = false;

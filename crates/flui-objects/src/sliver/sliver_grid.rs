@@ -66,7 +66,7 @@ use flui_rendering::{
 
 use super::pinned::{PinnedChildren, PinnedPlace};
 use super::placement::{Placed, Placement, PlacementTrack};
-use crate::shown::{ShownChildren, ShownPass};
+use crate::shown::{PartsBuilder, SliverParts};
 
 // ============================================================================
 // RENDER OBJECT
@@ -180,7 +180,7 @@ pub struct RenderSliverGrid {
     /// The tiles the last layout positioned in its window, shown, and the
     /// pinned residents it laid out outside it, announced. Paint, hit testing
     /// and the semantics visit read it.
-    shown: ShownChildren,
+    shown: SliverParts,
     /// The `item_count` the unbounded-window truncation warning has already
     /// been emitted for, if any.
     ///
@@ -259,7 +259,7 @@ impl RenderSliverGrid {
             collection: None,
             collection_label: None,
             logical_to_slot: BTreeMap::new(),
-            shown: ShownChildren::new(),
+            shown: SliverParts::new(),
             warned_truncation_for: None,
             placement: PlacementTrack::default(),
             placed: Vec::new(),
@@ -365,8 +365,8 @@ impl RenderSliverGrid {
     fn lay_out(
         &mut self,
         ctx: &mut SliverLayoutContext<'_, Variable, SliverMultiBoxAdaptorParentData>,
-        mut pass: ShownPass,
-    ) -> flui_rendering::RenderResult<(SliverGeometry, ShownPass)> {
+        mut pass: PartsBuilder,
+    ) -> flui_rendering::RenderResult<(SliverGeometry, PartsBuilder)> {
         let constraints = *ctx.constraints();
 
         // ── 1. Empty grid ─────────────────────────────────────────────────────

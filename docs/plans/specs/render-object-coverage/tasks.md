@@ -59,7 +59,7 @@
   [requirements.md](requirements.md) reads the thread before writing the test and corrects the
   row. A task of R19–R26 checks the pitfalls it relies on against the other framework's source
   or tracker and replaces "recollection" in its requirement with what it found.
-- **The shared row.** A task whose object keeps an `OverflowClip` or a `ShownChildren` adds
+- **The shared row.** A task whose object keeps an `OverflowClip` or a `SliverParts` adds
   its call of `harness_<object>_hits_and_publishes_a_child_only_where_it_paints`, with both
   builders; `every_keeper_of_a_shown_record_runs_the_shared_row` (RC1) fails the crate's
   tests until it does.
@@ -74,7 +74,7 @@
 |------|---------|------|--------|------------|:-----:|--------|
 | RC0 | Harness reads family modules; the guard counts `pub` rows, whole names and mounted files; `docs/testing.md` drops the copied count | R1 | `flui-objects` (tests), docs | — | | done |
 | RC1 | The `shown` module with `OverflowClip`, the shared row and its guard; seven overflow objects move onto it; the gap entry narrows to the toolbar and the pipeline's recovery defect gets one | R2 | `flui-objects`, `flui-widgets`, `flui-testing`, docs | RC0 | | done |
-| RC43 | `ShownChildren` and the sliver frame; the carousel, the list, the fixed-extent list and the grid move onto it; `PinnedChildren` returns its slots and keeps none | R2 | `flui-objects`, docs | RC1 | | in review |
+| RC43 | `SliverParts` and the sliver frame; the carousel, the list, the fixed-extent list and the grid move onto it; `PinnedChildren` returns its slots and keeps none | R2 | `flui-objects`, docs | RC1 | | in review |
 | RC2 | Sliver pass-through base; seven proxies move to it | R3, R4 | `flui-objects` | RC0 | | done |
 | RC3 | `MaxPaintRect`, `RenderSliverClip<S>`, `SliverClipRect`, `SliverClipRRect` | R3 | `flui-objects`, `flui-widgets` | RC43, RC2 | | not started |
 | RC4 | `RenderDecoratedSliver`, `DecoratedSliver` | R4 | `flui-objects`, `flui-widgets` | RC3 | | not started |
@@ -242,7 +242,7 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
 
 ### RC43. The shown answer: the per-child record and the lazy slivers `main` has
 
-- **What:** W2's second task. `ShownChildren` and `ShownPass` as far as they have callers:
+- **What:** W2's second task. `SliverParts` and `PartsBuilder` as far as they have callers:
   parts with a slot and a clip, the announced slots, the sliver frame and its hit mapping,
   `begin` and `commit`. `PinnedChildren::lay_out` returns the slots it laid out; its `slots`
   field, `is_pinned_slot` and `clear_slots` are deleted. `RenderSliverCarousel` moves from
@@ -251,7 +251,7 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
   behaviour changes. The record "Lazy slivers lay out a pinned child outside the band" of
   `crates/flui-objects/ARCHITECTURE.md` is rewritten for the three states. The last step is
   `rg 'is_pinned_slot|clear_slots' crates/ docs/adr/` with no hit left.
-- **Owns:** the `ShownChildren` half of `crates/flui-objects/src/shown.rs`,
+- **Owns:** the `SliverParts` half of `crates/flui-objects/src/shown.rs`,
   `sliver/pinned.rs`, `sliver/carousel/render.rs`, the readers (`paint`, `hit_test`, the
   semantics visit, the clip hooks) and the `perform_layout` wrapper of `sliver_list.rs`,
   `sliver_fixed_extent_list.rs` and `sliver_grid.rs`; that paragraph of the
@@ -434,7 +434,7 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
   `BandExtents`; `MeasuredExtents` is today's rule and `RenderSliverList` passes it;
   `AuthoredExtents` asks, validates, stores and lays the child out tight at the stored
   extent, and re-stores the first visible item each pass so the index holds the walk's
-  anchor. The list keeps `ShownChildren` from its first version, with its pinned slots
+  anchor. The list keeps `SliverParts` from its first version, with its pinned slots
   announced. `ItemExtentDelegate`, `ItemExtentDimensions`, `EAGER_EXTENT_LIMIT` with its perf
   scenario, `RenderSliverVariedExtentList` with `set_placement`; its `LazyMultiBoxRender`
   block, configuration and alias in a new file of `flui-view`; `SliverVariedExtentList` and
@@ -754,7 +754,7 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
 
 ### RC21. Paragraph inline children
 
-- **What:** W14 in `flui-objects` and `flui-widgets`: `InlineBoxes` over `ShownChildren`,
+- **What:** W14 in `flui-objects` and `flui-widgets`: `InlineBoxes` over `SliverParts`,
   `RenderParagraph` with `Arity = Variable` and its check of the children against the
   measured placeholders, the span builder, the multi-child element for `RichText`,
   `Text::rich`.
@@ -860,7 +860,7 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
 ### RC27. The wheel sliver
 
 - **What:** W15: `WheelGeometry` and its parameter newtypes, `RenderSliverWheel` on
-  `ShownChildren` and the seam; its `LazyMultiBoxRender` block and configuration in a new
+  `SliverParts` and the seam; its `LazyMultiBoxRender` block and configuration in a new
   file of `flui-view`. The record gains what the wheel is the first to use: a part's
   transform and opacity, `transform_of`, and the two-part rule.
 - **Owns:** `crates/flui-objects/src/sliver/wheel/` (new), `crates/flui-objects/src/shown.rs`
@@ -1206,7 +1206,7 @@ directions, both growth directions); `harness_a_lazy_sliver_shows_nothing_after_
 `harness_overlapping_parts_are_hit_in_reverse_paint_order` (two overlapping grid tiles attached
 in both orders, and a fixed-extent list attached out of order);
 `harness_<sliver>_publishes_its_pinned_child_without_painting_it` for the four slivers; and the
-keeper guard `every_keeper_of_a_shown_record_runs_the_shared_row` with `ShownChildren` among its
+keeper guard `every_keeper_of_a_shown_record_runs_the_shared_row` with `SliverParts` among its
 record types. `harness_a_part_with_a_non_finite_clip_is_not_shown` and
 `a_geometry_the_walk_refuses_leaves_the_record_empty` are unit tests of `src/shown.rs`: no
 keeper's public API builds a non-finite clip or a geometry the walk refuses, so the refusal and

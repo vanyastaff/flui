@@ -760,7 +760,7 @@ it: the virtualizer's offset, `index × item_extent`, the tile layout's cell, or
 the carousel item's rest place on the large keyline. `PinnedChildren::lay_out`
 returns the slots it laid out and keeps none.
 
-Which of its children a sliver shows is one record, its `ShownChildren`
+Which of its children a sliver shows is one record, its `SliverParts`
 (`src/shown.rs`), written once by each layout: `perform_layout` begins it, lays
 out and commits. A child the band positions is shown (painted, hit and
 published; under its mask, for the carousel), a pinned child is announced

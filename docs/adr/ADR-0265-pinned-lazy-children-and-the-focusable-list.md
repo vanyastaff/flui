@@ -78,7 +78,7 @@ and focus see it at a current rect.
 
 Its extent goes into none of `scroll_extent`, `paint_extent`, `cache_extent`, the anchor
 correction or `Virtualizer::set_measured`. The sliver announces its slot on the record of what
-the layout shows (`ShownChildren`, `crates/flui-objects/src/shown.rs`), which paint, hit testing
+the layout shows (`SliverParts`, `crates/flui-objects/src/shown.rs`), which paint, hit testing
 and the semantics visit read: an announced child is published and neither painted nor hit, since
 a freshly stamped child would otherwise be painted and hit.
 

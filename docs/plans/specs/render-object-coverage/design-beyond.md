@@ -280,7 +280,7 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
     last allowed run is split by the rule with the indicator's main-axis size as the reserve,
     and the indicator is placed after it.
   - The hidden children and, when everything fits, the indicator have no part in the wrap's
-    `ShownChildren`.
+    `SliverParts`.
   - Each layout writes a `WrapSplit` *(proposed: shown, hidden)*, the form of
     `ToolbarItemsSplit`.
 - **Who relabels the indicator.** A value written in layout wakes nobody:
@@ -442,7 +442,7 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
 - **A probe is a real layout.** A dry layout would be cheaper and cannot answer for a child
   that builds during layout: `RenderLayoutBuilder::compute_dry_layout` returns zero and
   reports through `tracing::error!`.
-- **Shown.** Only the choice is in `ShownChildren`. The others stay mounted, so their state
+- **Shown.** Only the choice is in `SliverParts`. The others stay mounted, so their state
   survives a switch; they are not painted, not hit and not published.
 - **Alternatives after the choice** are not laid out in that pass
   ([design.md](design.md), "Unverified"); if the pipeline does not accept a mounted child that

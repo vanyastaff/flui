@@ -19,7 +19,7 @@ use flui_rendering::{
 
 use super::geometry::{CarouselGeometry, mask_rect};
 use super::layout::CarouselLayout;
-use crate::shown::{ShownChildren, ShownPass};
+use crate::shown::{PartsBuilder, SliverParts};
 use crate::sliver::pinned::{PinnedChildren, PinnedPlace};
 
 /// Where each laid-out item of a carousel was last masked, for the item's own content to
@@ -127,7 +127,7 @@ pub struct RenderSliverCarousel {
     logical_to_slot: BTreeMap<usize, usize>,
     /// The items the last layout shows, each masked, the largest last; and its pinned
     /// residents, announced.
-    shown: ShownChildren,
+    shown: SliverParts,
     axis: Axis,
     warned_unbounded: bool,
     /// The accessible set the items announce, when it differs from the item count.
@@ -149,7 +149,7 @@ impl RenderSliverCarousel {
             frames,
             geometry: None,
             logical_to_slot: BTreeMap::new(),
-            shown: ShownChildren::new(),
+            shown: SliverParts::new(),
             axis: Axis::Horizontal,
             warned_unbounded: false,
             collection: None,
@@ -301,8 +301,8 @@ impl RenderSliverCarousel {
     fn lay_out(
         &mut self,
         ctx: &mut SliverLayoutContext<'_, Variable, SliverMultiBoxAdaptorParentData>,
-        mut pass: ShownPass,
-    ) -> flui_rendering::RenderResult<(SliverGeometry, ShownPass)> {
+        mut pass: PartsBuilder,
+    ) -> flui_rendering::RenderResult<(SliverGeometry, PartsBuilder)> {
         let constraints = *ctx.constraints();
         self.axis = constraints.axis_direction.axis();
         let Some(viewport) = bounded_viewport(&constraints) else {

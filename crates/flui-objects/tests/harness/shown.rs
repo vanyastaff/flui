@@ -2722,7 +2722,7 @@ pub(super) fn harness_an_unclipped_overflow_is_painted_and_published_but_hit_onl
 // ============================================================================
 
 /// The record types whose keepers must run the shared row.
-const RECORD_TYPES: [&str; 2] = ["OverflowClip", "ShownChildren"];
+const RECORD_TYPES: [&str; 2] = ["OverflowClip", "SliverParts"];
 
 /// The shared row's generic function; a call names the keeper it runs as its
 /// type argument.

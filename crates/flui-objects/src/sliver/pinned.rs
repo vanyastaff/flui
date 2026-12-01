@@ -6,7 +6,7 @@
 //! semantics tree keeps it and focus can measure it. It is laid out and placed
 //! like any other child, which is what the semantics walk asks for, so the
 //! sliver announces the slots [`PinnedChildren::lay_out`] lays out on its shown
-//! record (`crate::shown::ShownChildren`), which paint and hit testing read:
+//! record (`crate::shown::SliverParts`), which paint and hit testing read:
 //! nothing else would keep it off screen, since a viewport clip is not there
 //! under `Clip::None`. Its extent goes into none of the sliver's geometry,
 //! anchor or measured extents.
@@ -21,7 +21,7 @@ use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::context::SliverLayoutContext;
 use flui_rendering::parent_data::SliverMultiBoxAdaptorParentData;
 
-use crate::shown::ShownPass;
+use crate::shown::PartsBuilder;
 
 /// Where one pinned child goes: the constraints it is laid out under, its
 /// main-axis layout offset and its paint offset.
@@ -56,7 +56,7 @@ impl PinnedChildren {
         &self,
         band: Range<usize>,
         ctx: &mut SliverLayoutContext<'_, Variable, SliverMultiBoxAdaptorParentData>,
-        pass: &mut ShownPass,
+        pass: &mut PartsBuilder,
         mut place: impl FnMut(usize) -> Option<PinnedPlace>,
     ) -> flui_rendering::RenderResult<()> {
         if self.indices.is_empty() {

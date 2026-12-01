@@ -67,7 +67,7 @@ use flui_rendering::{
 
 use super::pinned::{PinnedChildren, PinnedPlace};
 use super::sliver_grid::{MAX_UNBOUNDED_WINDOW_CHILDREN, UNBOUNDED_SENTINEL_WINDOW};
-use crate::shown::{ShownChildren, ShownPass};
+use crate::shown::{PartsBuilder, SliverParts};
 
 /// How far a layout offset may miss an exact multiple of the item extent and
 /// still count as that multiple, in pixels.
@@ -93,7 +93,7 @@ pub struct RenderSliverFixedExtentList {
     /// The children the last layout positioned in its window, shown, and the
     /// pinned residents it laid out outside it, announced. Paint, hit testing
     /// and the semantics visit read it.
-    shown: ShownChildren,
+    shown: SliverParts,
     /// The count the unbounded-window truncation last warned about, so the
     /// warning fires once per count rather than once per frame.
     warned_truncation_for: Option<usize>,
@@ -159,7 +159,7 @@ impl RenderSliverFixedExtentList {
             collection: None,
             collection_label: None,
             logical_to_slot: BTreeMap::new(),
-            shown: ShownChildren::new(),
+            shown: SliverParts::new(),
             warned_truncation_for: None,
             pinned: PinnedChildren::default(),
         }
@@ -412,8 +412,8 @@ impl RenderSliverFixedExtentList {
     fn lay_out(
         &mut self,
         ctx: &mut SliverLayoutContext<'_, Variable, SliverMultiBoxAdaptorParentData>,
-        mut pass: ShownPass,
-    ) -> flui_rendering::RenderResult<(SliverGeometry, ShownPass)> {
+        mut pass: PartsBuilder,
+    ) -> flui_rendering::RenderResult<(SliverGeometry, PartsBuilder)> {
         let constraints = *ctx.constraints();
 
         if self.item_count == 0 {
