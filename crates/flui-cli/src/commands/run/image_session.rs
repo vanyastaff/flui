@@ -709,6 +709,20 @@ fn refused(error: DevDylibError) -> Diagnostics {
     }
 }
 
+/// The environment variable that, set to `1`, builds images on a host whose rebuild ADR-0096 §2
+/// has not timed against the static build yet. The nightly scenarios set it on Windows, which has
+/// run the shape and holds the export count, so its loader runs there before a user's does.
+pub(super) const UNMEASURED_IMAGES: &str = "FLUI_RUN_IMAGES";
+
+/// Whether `flui run` builds images on this host (ADR-0096 §2): Linux and macOS meet the
+/// preconditions; Windows does under [`UNMEASURED_IMAGES`], whose value is `opt_in`; any other
+/// host maps no image.
+pub(super) fn builds_images(opt_in: Option<&std::ffi::OsStr>) -> bool {
+    const MEASURED: bool = cfg!(any(target_os = "linux", target_os = "macos"));
+    const UNMEASURED: bool = cfg!(windows);
+    MEASURED || (UNMEASURED && opt_in.is_some_and(|value| value == "1"))
+}
+
 /// The project and plan of an image session for `selected`, the binary the run builds for
 /// `host`: `None` when its package has no library another crate can link, or when the
 /// development dylib cannot hold its dependencies, each said with why.

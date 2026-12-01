@@ -438,3 +438,25 @@ fn a_dylib_past_the_export_table_runs_the_static_build_until_the_dependencies_ch
     );
     app.pid();
 }
+
+#[test]
+fn a_host_builds_images_once_its_rebuild_is_timed_or_the_run_opts_in() {
+    use std::ffi::OsStr;
+    let measured = cfg!(any(target_os = "linux", target_os = "macos"));
+    let desktop = measured || cfg!(windows);
+    assert_eq!(super::builds_images(None), measured, "without the opt-in");
+    assert_eq!(
+        super::builds_images(Some(OsStr::new("1"))),
+        desktop,
+        "`{}=1` builds images on every desktop",
+        super::UNMEASURED_IMAGES
+    );
+    for value in ["0", "", "true", "yes"] {
+        assert_eq!(
+            super::builds_images(Some(OsStr::new(value))),
+            measured,
+            "`{}={value}` is not the opt-in",
+            super::UNMEASURED_IMAGES
+        );
+    }
+}

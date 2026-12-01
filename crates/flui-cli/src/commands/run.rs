@@ -279,9 +279,11 @@ fn run_session(
                 dev_loop(&mut strategy, None)?;
             }
             Project::Application { selected } => {
-                // The desktops map images (ADR-0394 §6); a development dylib past a Windows DLL's
-                // export budget leaves the run on the static build (ADR-0096 §4).
-                let images = if cfg!(any(target_os = "linux", target_os = "macos", windows)) {
+                // The desktops map images where ADR-0096 §2 holds (ADR-0394 §6); a development
+                // dylib past a Windows DLL's export budget leaves the run on the static build
+                // (ADR-0096 §4).
+                let opt_in = std::env::var_os(image_session::UNMEASURED_IMAGES);
+                let images = if image_session::builds_images(opt_in.as_deref()) {
                     let root = std::env::current_dir()
                         .context("failed to resolve application directory")?;
                     let host = crate::build::DesktopBuilder::detect_host_target(&root)?;

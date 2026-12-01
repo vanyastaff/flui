@@ -16,6 +16,7 @@
 //! On the desktop another scenario drives the acceptance application
 //! (`tests/fixtures/acceptance_app/`) the same way: from its home page to
 //! Settings and back, through `flui mcp` alone.
+use std::ffi::OsStr;
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -317,7 +318,7 @@ fn launch(
     project: &Path,
     device: &str,
     edits: Edits,
-    env: &[(&str, &Path)],
+    env: &[(&str, &OsStr)],
 ) -> (mpsc::Receiver<Value>, Session, Result<Vec<Value>, String>) {
     let mut command = flui();
     command
@@ -449,6 +450,13 @@ fn an_agent_presses_the_counter_on_a_live_device() {
 /// How long a saved edit may take to reach the running app: an image of the library is built
 /// against the development dylib the run built at its start.
 const RELOAD: Duration = Duration::from_mins(10);
+
+/// The environment that builds images on every desktop: `UNMEASURED_IMAGES` in
+/// `crates/flui-cli/src/commands/run/image_session.rs`, which Windows needs until ADR-0096 §2
+/// times its rebuild, and which the hosts that meet §2 ignore.
+fn images() -> [(&'static str, &'static OsStr); 1] {
+    [("FLUI_RUN_IMAGES", OsStr::new("1"))]
+}
 
 /// The next `run.reload` report on `run`, failing when the app ends first or none comes within
 /// [`RELOAD`].
@@ -625,7 +633,7 @@ fn an_edited_counter_keeps_its_count_across_two_images() {
         "the counter shows the swatch"
     );
     std::fs::write(&lib, with_swatch).expect("save the counter with its swatch");
-    let (received, _run, started) = launch(&project, "desktop", Edits::Reloaded, &[]);
+    let (received, _run, started) = launch(&project, "desktop", Edits::Reloaded, &images());
     started.unwrap_or_else(|message| panic!("{message}"));
 
     let mut mcp = connect(&project, None, &received);
@@ -887,7 +895,7 @@ fn the_dylib_of_every_official_package_fits_a_windows_dll() {
     assert_ne!(every_package, written, "the manifest names every package");
     std::fs::write(&manifest, every_package).expect("write the manifest");
 
-    let (_received, _run, started) = launch(&project, "desktop", Edits::Reloaded, &[]);
+    let (_received, _run, started) = launch(&project, "desktop", Edits::Reloaded, &images());
     let before = started.unwrap_or_else(|message| panic!("{message}"));
     let exports = before
         .iter()
@@ -900,6 +908,68 @@ fn the_dylib_of_every_official_package_fits_a_windows_dll() {
         exports <= EXPORT_BUDGET,
         "the dylib exports {exports} symbols, over the budget of {EXPORT_BUDGET}"
     );
+}
+
+/// Times two edits of a counter's label on Windows, as the static build restarts the process
+/// and as images reload it, and prints each one's time from the save to the reload's outcome:
+/// the measurement ADR-0096 §2 asks of a host before it builds images. It asserts no ratio, since
+/// a shared runner is not the idle host §2 names; it runs where `FLUI_TIME_RELOADS` is `1` and
+/// `FLUI_CLI_LIVE_DEVICE` is `desktop`, and skips elsewhere.
+#[test]
+fn an_image_reload_is_timed_against_the_static_build() {
+    const TEST: &str = "an_image_reload_is_timed_against_the_static_build";
+    if !on_the_desktop(TEST) {
+        return;
+    }
+    if std::env::var_os("FLUI_TIME_RELOADS").is_none_or(|value| value != "1") {
+        eprintln!("skipping {TEST}: set FLUI_TIME_RELOADS=1 to time this host's reloads");
+        return;
+    }
+    if !cfg!(windows) {
+        eprintln!("skipping {TEST}: every other desktop builds images whatever the run asks");
+        return;
+    }
+    let workdir = TempDir::new().expect("scaffold workdir");
+    let project = counter_project(workdir.path(), "flui_reload_timing");
+    let mut label = "You have pushed the button this many times:".to_owned();
+    let static_ms = timed_edits(&project, &[], "process_restart", &mut label);
+    let image_ms = timed_edits(&project, &images(), "reassemble", &mut label);
+    eprintln!(
+        "{TEST}: from the save to the outcome, the static build took {static_ms:?} ms and an \
+         image {image_ms:?} ms"
+    );
+}
+
+/// Starts `flui run` in `project` with `env`, saves two edits of the counter's label, which reads
+/// `label` and is left reading the second edit's, checks each is applied at `tier`, and answers
+/// each reload's milliseconds.
+fn timed_edits(project: &Path, env: &[(&str, &OsStr)], tier: &str, label: &mut String) -> [u64; 2] {
+    let lib = project.join("src/lib.rs");
+    let (received, _run, started) = launch(project, "desktop", Edits::Reloaded, env);
+    started.unwrap_or_else(|message| panic!("{message}"));
+    let mut times = [0; 2];
+    for (time, edited) in times.iter_mut().zip([
+        format!("Pushed so far ({tier}):"),
+        format!("Pressed so far ({tier}):"),
+    ]) {
+        let source = std::fs::read_to_string(&lib).expect("read the counter's library");
+        assert!(
+            source.contains(label.as_str()),
+            "the library shows {label:?}"
+        );
+        std::fs::write(&lib, source.replacen(label.as_str(), &edited, 1)).expect("save the edit");
+        let reload = next_reload(&received, &edited);
+        assert_eq!(
+            reload["outcome"],
+            json!({ "applied": { "tier": tier } }),
+            "the edit is applied at {tier}: {reload}"
+        );
+        *time = reload["elapsed_ms"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("the report has its time: {reload}"));
+        *label = edited;
+    }
+    times
 }
 
 /// Whether `FLUI_CLI_LIVE_DEVICE` asks for the desktop scenarios; `test`
@@ -976,7 +1046,10 @@ impl AcceptanceRun {
             &project,
             "desktop",
             Edits::Ignored,
-            &[("XDG_DATA_HOME", &data), ("CARGO_TARGET_DIR", &target_dir)],
+            &[
+                ("XDG_DATA_HOME", data.as_os_str()),
+                ("CARGO_TARGET_DIR", target_dir.as_os_str()),
+            ],
         );
         started.unwrap_or_else(|message| panic!("{message}"));
         let mut mcp = connect(&project, Some(&target_dir), &received);
