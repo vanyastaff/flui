@@ -1,8 +1,8 @@
 //! Rows of `RenderOverflowBar` (`crates/flui-objects/src/layout/overflow_bar.rs`): its children
 //! form a row while the row fits the maximum width and a column of the same children when it
-//! does not; the intrinsics and the dry layout take the form the layout takes; the column runs
-//! from either end and places its children across the width by its alignment; and a
-//! right-to-left bar is the left-to-right one mirrored.
+//! does not; the dry layout takes the layout's form and the intrinsic heights decide it by the
+//! children's intrinsic widths; the column runs from either end and places its children across
+//! the width by its alignment; and a right-to-left bar is the left-to-right one mirrored.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -187,7 +187,7 @@ pub(super) fn harness_overflow_bar_wraps_to_a_column_when_its_row_does_not_fit()
         assert_eq!(
             (first.dy, second.dy),
             (0.0, 0.0),
-            "{alignment:?}: the children are stacked as a column"
+            "{alignment:?}: the children are not in one row"
         );
         assert!(
             first.dx.abs() < 1e-9 && (second.dx - 0.1).abs() < 1e-9,
@@ -331,7 +331,9 @@ impl RenderBox for LineOfWords {
     }
 }
 
-pub(super) fn harness_overflow_bar_intrinsics_match_its_layout() {
+pub(super) fn harness_overflow_bar_intrinsic_heights_decide_by_intrinsic_widths() {
+    // The intrinsic heights decide the form by a row of each child's maximum intrinsic width
+    // bounded by the width, which is the layout's row wherever each child takes that width.
     // Four words of 10 (40 in a row, 10 at the narrowest) and a 30×20 box, 8 apart: a row of
     // 78. Between 48 and 77 the row of the narrowest widths would fit and the row the layout
     // measures does not.
@@ -376,6 +378,20 @@ pub(super) fn harness_overflow_bar_intrinsics_match_its_layout() {
             "maximum intrinsic height at width {width}"
         );
     }
+
+    // A child that breaks narrower than its maximum intrinsic width: at 36 the words take 30
+    // (three of four, two lines), so the layout's row of 35 beside a 5×20 box fits, while the
+    // intrinsics' row of 36 + 5 does not and they answer the column's 20 + 20.
+    let breaking = || {
+        box_node(RenderOverflowBar::new())
+            .child(box_node(words))
+            .child(box_node(RenderColoredBox::red(5.0, 20.0)))
+    };
+    let mut run = lay_out(breaking(), unbounded_height(36.0));
+    let root = run.root();
+    assert_eq!(run.box_geometry(root), Size::new(35.0, 20.0), "the row");
+    assert_eq!(run.min_intrinsic_height(root, 36.0), 40.0);
+    assert_eq!(run.max_intrinsic_height(root, 36.0), 40.0);
 
     // A child wider than the bar is as wide as the bar in the row, so beside a child of no
     // width and with no spacing the row still fits.
@@ -473,7 +489,8 @@ pub(super) fn harness_overflow_bar_orders_its_column_by_direction() {
 
 pub(super) fn harness_overflow_bar_mirrors_its_row_in_rtl() {
     // The left-to-right offsets of `a`, `b` and `c` in a bar that may be 150 wide, for each
-    // alignment, and the bar's width. Every gap is at least the spacing.
+    // alignment, and the bar's width. Every gap is at least the spacing (the
+    // row fits with room to spare, so no tolerance is shared out).
     let third = 40.0 / 3.0;
     let cases: [(Option<MainAxisAlignment>, f64, [f64; 3]); 7] = [
         (None, ROW_WIDTH, [0.0, 40.0, 90.0]),

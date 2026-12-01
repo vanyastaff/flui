@@ -16350,8 +16350,8 @@ fn family_overflow_bar() {
                 overflow_bar::harness_overflow_bar_wraps_to_a_column_when_its_row_does_not_fit,
             ),
             (
-                "overflow_bar_intrinsics_match_its_layout",
-                overflow_bar::harness_overflow_bar_intrinsics_match_its_layout,
+                "overflow_bar_intrinsic_heights_decide_by_intrinsic_widths",
+                overflow_bar::harness_overflow_bar_intrinsic_heights_decide_by_intrinsic_widths,
             ),
             (
                 "overflow_bar_orders_its_column_by_direction",

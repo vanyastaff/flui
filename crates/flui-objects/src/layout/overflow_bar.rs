@@ -204,8 +204,9 @@ impl RenderOverflowBar {
         heights + self.overflow_spacing * child_count.saturating_sub(1) as f64
     }
 
-    /// Whether a row `row_width` wide fits `max_width`. Layout, dry layout and the intrinsics
-    /// all decide by this, so they take the same form.
+    /// Whether a row `row_width` wide fits `max_width`. Layout, dry layout and the intrinsic
+    /// heights all decide by this; the intrinsic heights measure the row by other widths (see
+    /// [`Self::intrinsic_height`]).
     fn fits(row_width: f64, max_width: f64) -> bool {
         row_width - max_width <= PRECISION_ERROR_TOLERANCE
     }
@@ -328,9 +329,12 @@ impl RenderOverflowBar {
         offsets
     }
 
-    /// The bar's height at `width` from each child's height at that width (`child_height`),
-    /// in the form a layout at that maximum width takes. A child's width in the row is its
-    /// maximum intrinsic width, bounded by `width` as the loosened constraints bound it.
+    /// The bar's height at `width` from each child's height at that width (`child_height`).
+    /// The form is decided by a row of each child's maximum intrinsic width bounded by `width`,
+    /// as the loosened constraints bound it: an intrinsics query cannot ask a child for its dry
+    /// layout. A layout decides by the widths the children take, so the two forms differ when
+    /// a child takes another width than that bound, as a line of words that breaks narrower
+    /// than its maximum intrinsic width does.
     fn intrinsic_height(
         &self,
         width: f64,
@@ -512,7 +516,9 @@ impl RenderBox for RenderOverflowBar {
             .size)
     }
 
-    /// The widest child's: at that width the bar is a column no child overflows.
+    /// The widest child's minimum intrinsic width, so the bar leaves each child room for its
+    /// own minimum in either form. It decides no form: at this width the bar is a row when the
+    /// children fit beside each other and a column otherwise.
     fn compute_min_intrinsic_width(
         &self,
         _height: f64,
