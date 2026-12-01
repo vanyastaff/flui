@@ -342,11 +342,12 @@ jobs:
           fi
 
       # The prose stop-list of AGENTS.md ("Code for the next reader") over the
-      # lines this change adds to Markdown and to Rust comments. On a pull
-      # request and in the merge queue HEAD is the merge commit, and on main a
-      # squash merge, so its first parent is the base the change is read from.
+      # lines a pull request adds to Markdown and to whole-line Rust comments.
+      # HEAD is the merge commit GitHub builds, so its first parent is the base
+      # and the diff is the pull request; a push to main or a merge-queue run can
+      # hold several commits, and the pull request has already been read.
       - name: Added prose passes the stop-list
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         run: tools/prose-check.sh HEAD^1
 
       # A fragment (changelog.d/README.md) is named <branch-slug>.md and holds

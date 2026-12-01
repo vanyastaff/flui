@@ -3,7 +3,9 @@
 # document, a changelog line or a comment read as generated filler. It reads only the lines a
 # change adds, so text already on `main` is left as it is until someone edits that line.
 #
-# A line is checked when it is added to a Markdown file or is a `//` comment added to a Rust file.
+# A line is checked when it is added to a Markdown file or is a whole-line `//` comment added to a
+# Rust file; a trailing comment and a `/* */` block are not read. Code spans and URLs on the line
+# are skipped, and so is nothing else: a hunk does not show where a fenced block opens.
 # It fails on the long dash (U+2014) and on each phrase in `phrases` below, matched without case.
 # A range is written with the en dash (U+2013) or "to"; an aside is its own sentence or a pair of
 # commas. A phrase found here that is right where it stands is rephrased: the list holds only
@@ -31,9 +33,18 @@ fi
 
 word_re=$(IFS='|'; printf '%s' "${phrases[*]}")
 # The added lines, as "path<TAB>line<TAB>text", of Markdown files and Rust comments.
-added=$(git diff --unified=0 --no-color --no-ext-diff "$base" HEAD -- '*.md' '*.rs' | awk '
-  /^\+\+\+ / { path = substr($0, 7); next }
-  /^@@ / { split($3, a, ","); line = substr(a[1], 2) + 0; next }
+added=$(git -c core.quotepath=off diff --unified=0 --no-color --no-ext-diff --no-prefix "$base" HEAD -- '*.md' '*.rs' | awk '
+  # A file header is the lines between `diff --git` and the first hunk, so an added line that
+  # itself starts with "++ " is never read as one.
+  /^diff --git / { header = 1; path = ""; next }
+  header && /^\+\+\+ / {
+    path = substr($0, 5)
+    sub(/\t$/, "", path)
+    if (path ~ /^".*"$/) path = substr(path, 2, length(path) - 2)
+    next
+  }
+  /^@@ / { header = 0; split($3, a, ","); line = substr(a[1], 2) + 0; next }
+  header { next }
   /^\+/ {
     text = substr($0, 2)
     if (path ~ /\.md$/ || text ~ /^[[:space:]]*\/\//) print path "\t" line "\t" text
@@ -43,12 +54,15 @@ added=$(git diff --unified=0 --no-color --no-ext-diff "$base" HEAD -- '*.md' '*.
 [ -n "$added" ] || exit 0
 failed=0
 while IFS=$'\t' read -r path line text; do
-  if [[ "$text" == *$'\xe2\x80\x94'* ]]; then
+  # Code spans and links name things; only the prose around them is read.
+  prose=$(sed -E 's/`[^`]*`//g; s#[a-z]+://[^[:space:])>]*##g' <<< "$text")
+  if [[ "$prose" == *$'\xe2\x80\x94'* ]]; then
     echo "::error file=$path,line=$line::a long dash (U+2014): write a range with an en dash or \"to\", an aside as its own sentence or between commas"
     failed=1
   fi
-  if hit=$(grep -oiwE "$word_re" <<< "$text" | head -1); then
-    echo "::error file=$path,line=$line::\"$hit\" is on the prose stop-list (tools/prose-check.sh): say what the thing does or drop the word"
+  hit=$(grep -oiwE "$word_re" <<< "$prose" || true)
+  if [ -n "$hit" ]; then
+    echo "::error file=$path,line=$line::\"${hit%%$'\n'*}\" is on the prose stop-list (tools/prose-check.sh): say what the thing does or drop the word"
     failed=1
   fi
 done <<< "$added"

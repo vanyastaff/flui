@@ -41,8 +41,9 @@ The reader is a contributor who opens one file without the conversation that pro
 - **Prose states the fact and stops**, in a document, a changelog line, a comment and a pull
   request body alike: the point in the first sentence, no opening that restates the question,
   no closing summary of what was just said, no long dash (U+2014) and none of the filler words
-  `tools/prose-check.sh` lists. CI runs that script over the lines a change adds; a new kind of
-  filler a review finds becomes a line of its list.
+  `tools/prose-check.sh` lists. CI runs that script over the Markdown lines and whole-line Rust
+  comments a pull request adds; the rest, a pull request body included, is read by its reviewers.
+  A new kind of filler a review finds becomes a line of the list.
 - **The language is the pinned toolchain's** (`rust-toolchain.toml`): what is stable comes from
   that release's notes, read rather than recalled.
 
