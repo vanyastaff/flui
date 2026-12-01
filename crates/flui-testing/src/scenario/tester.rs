@@ -233,6 +233,11 @@ impl<C: Target> Tester<C> {
         self.journal.begin(verb, caller)
     }
 
+    /// The number of the latest step the journal began; 0 before the first.
+    pub(crate) fn journal_step(&self) -> u64 {
+        self.journal.next
+    }
+
     /// A step of the journal, and the guard that poisons the report should it unwind: what
     /// every read of the tester's target begins with.
     pub(crate) fn begin(

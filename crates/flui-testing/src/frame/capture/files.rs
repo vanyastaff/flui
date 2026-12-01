@@ -8,6 +8,9 @@
 //! ```text
 //! size=800x600
 //! scale=1
+//! platform=unknown
+//! settled=true
+//! step=4
 //! frame=3
 //! seams=build configuration layout paint semantics scene
 //! ```
@@ -21,6 +24,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use flui_foundation::geometry::{DevicePixelRatio, Size};
+use flui_platform::TargetPlatform;
 
 use super::{CaptureHeader, FrameCapture};
 use crate::seam::Seam;
@@ -179,7 +183,14 @@ impl FrameCapture {
 
 /// The header as [`FrameCapture::write`] prints it, for a capture that holds `seams`.
 fn header_text(header: &CaptureHeader, seams: &[Seam]) -> String {
-    let CaptureHeader { size, scale, frame } = header;
+    let CaptureHeader {
+        size,
+        scale,
+        platform,
+        settled,
+        step,
+        frame,
+    } = header;
     let scale = scale.map_or_else(|| "none".to_owned(), |scale| scale.get().to_string());
     let seams = seams
         .iter()
@@ -187,7 +198,8 @@ fn header_text(header: &CaptureHeader, seams: &[Seam]) -> String {
         .collect::<Vec<&str>>()
         .join(" ");
     format!(
-        "size={}x{}\nscale={scale}\nframe={frame}\nseams={seams}\n",
+        "size={}x{}\nscale={scale}\nplatform={platform}\nsettled={settled}\nstep={step}\n\
+         frame={frame}\nseams={seams}\n",
         size.width, size.height
     )
 }
@@ -209,6 +221,18 @@ fn write_whole(file: &Path, contents: &str) -> io::Result<()> {
     }
     written
 }
+
+/// The platforms a header names, by [`TargetPlatform::as_str`]. A platform this list lacks is
+/// written and refused on reading as no platform, so a capture never reads back as another.
+const PLATFORMS: [TargetPlatform; 7] = [
+    TargetPlatform::iOS,
+    TargetPlatform::Android,
+    TargetPlatform::Linux,
+    TargetPlatform::MacOS,
+    TargetPlatform::Windows,
+    TargetPlatform::Fuchsia,
+    TargetPlatform::Unknown,
+];
 
 /// The file that holds `seam`'s record in `directory`.
 fn seam_file(directory: &Path, seam: Seam) -> PathBuf {
@@ -326,6 +350,19 @@ fn parse_header(text: &str) -> Result<(CaptureHeader, Vec<Seam>), (usize, String
                 .ok_or_else(|| (line, format!("`{ratio}` is not a device pixel ratio")))?,
         ),
     };
+    let (line, platform) = field("platform")?;
+    let platform = PLATFORMS
+        .into_iter()
+        .find(|known| known.as_str() == platform)
+        .ok_or_else(|| (line, format!("`{platform}` is no platform")))?;
+    let (line, settled) = field("settled")?;
+    let settled = settled
+        .parse::<bool>()
+        .map_err(|_| (line, format!("`{settled}` is neither `true` nor `false`")))?;
+    let (line, step) = field("step")?;
+    let step = step
+        .parse::<u64>()
+        .map_err(|_| (line, format!("`{step}` is not a step of a journal")))?;
     let (line, frame) = field("frame")?;
     let frame = frame
         .parse::<u64>()
@@ -351,7 +388,14 @@ fn parse_header(text: &str) -> Result<(CaptureHeader, Vec<Seam>), (usize, String
     if let Some((line, extra)) = lines.next() {
         return Err((line, format!("`{extra}` follows the seams")));
     }
-    let header = CaptureHeader { size, scale, frame };
+    let header = CaptureHeader {
+        size,
+        scale,
+        platform,
+        settled,
+        step,
+        frame,
+    };
     // A number has more than one text that reads as it (`+3`, `1e0`, `800.0`), and `write`
     // prints one: a header in another is not one this build wrote.
     let written = header_text(&header, &seams);
@@ -385,6 +429,8 @@ fn parse_header(text: &str) -> Result<(CaptureHeader, Vec<Seam>), (usize, String
 mod tests {
     use flui_foundation::geometry::{DevicePixelRatio, Size};
 
+    use flui_platform::TargetPlatform;
+
     use super::{CaptureHeader, FrameCapture};
 
     /// A capture of no seam on a window of `size`, at `scale`.
@@ -393,6 +439,9 @@ mod tests {
             header: CaptureHeader {
                 size,
                 scale,
+                platform: TargetPlatform::Unknown,
+                settled: false,
+                step: 0,
                 frame: 0,
             },
             seams: Vec::new(),
@@ -421,7 +470,7 @@ mod tests {
             capture.write(root.path()).expect("the capture is written");
             assert_eq!(
                 std::fs::read_to_string(root.path().join("header.txt")).expect("a header"),
-                format!("{printed}\nframe=0\nseams=\n")
+                format!("{printed}\nplatform=unknown\nsettled=false\nstep=0\nframe=0\nseams=\n")
             );
             assert_eq!(
                 FrameCapture::try_read(root.path()).expect("the capture is read back"),

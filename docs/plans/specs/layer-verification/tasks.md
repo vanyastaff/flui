@@ -25,7 +25,7 @@
 
 | Задача | Состояние | Зависит от |
 |---|---|---|
-| LV1. Слепок кадра | часть 1 сделана: слепок в памяти и сравнение; из части 2 сделаны шов `Semantics` и файлы слепка; остаток заголовка, путь и писатель тестера не начаты | `Frame` из TP4 (на `main`) |
+| LV1. Слепок кадра | часть 1 сделана: слепок в памяти и сравнение; из части 2 сделаны шов `Semantics` и файлы слепка; путь и писатель тестера не начаты | `Frame` из TP4 (на `main`) |
 | LV2. `recompute` | исправление `reassemble` сделано (кэш layout и layout-poison); глагол сделан со строками `Build`, `Configuration`, `Layout`, `Paint` и `Semantics`; строка `Scene` и слепки не сделаны | LV1 |
 | LV3. Пересчёт в конце теста | не начата | LV2; опыты X2, X3 |
 | LV4. Перекрёстные проверки | не начата | LV1; опыт X4 |
@@ -59,8 +59,8 @@
   `measure_counts_no_capture`; compile-fail `capture` на `Tester` над обобщённым `Connection`;
   ожидаемая ошибка `try_`-формы файлов не оставляет.
 
-**Сделано (часть 1).** `Seam` с `reads`, `FrameCapture`, `CaptureHeader` (размер, масштаб,
-номер кадра), `Divergences`, `NotComparable`, `Frame::capture` с записями `Build`
+**Сделано (часть 1).** `Seam` с `reads`, `FrameCapture`, `CaptureHeader`, `Divergences`, `NotComparable`,
+`Frame::capture` с записями `Build`
 (`flui_view::testing::seam::build`), `Configuration`, `Layout`, `Paint`
 (`flui_rendering::testing::seam`) и `Scene`. Текст записи пишет один писатель,
 `flui_foundation::testing::seam::Record`, поверх общего снимка дерева
@@ -88,7 +88,8 @@
 конвейера окна, без агента.
 
 **Сделано (часть 2, файлы).** `FrameCapture::write` и `try_read` вне `wasm32`
-(`src/frame/capture/files.rs`): `header.txt` (размер, масштаб, номер кадра, список швов) и
+(`src/frame/capture/files.rs`): `header.txt` (размер, масштаб, платформенная конвенция, устоялось ли
+приложение, шаг журнала, номер кадра, список швов) и
 `<шов>.txt` на шов. Прежний слепок каталога это его заголовок и файлы, которые заголовок
 перечисляет: `write` убирает их и отказывает каталогу со всем прочим, с файлом имени шва без
 заголовка и с заголовком другой формы (`CaptureWriteError::Foreign`); `try_read` отказывает
@@ -97,10 +98,11 @@
 печатает `write`. Держат `a_capture_survives_its_text`, `a_second_run_leaves_nothing_of_the_first`,
 `a_directory_with_an_unlisted_seam_is_refused`, `entries_named_like_a_capture_are_not_taken_for_one`
 и `a_header_in_another_form_is_refused_at_its_line` (`tests/capture_files.rs`),
-`every_value_of_a_header_survives_its_text` (`frame::capture::files::tests`).
+`every_value_of_a_header_survives_its_text` (`frame::capture::files::tests`). Поля заголовка
+держит `a_capture_says_what_it_was_taken_on` (`tests/frame_capture.rs`): платформа окна, не
+машины, `settled` ложно, пока записанный сигнал должен кадр, а одолженный кадр не шаг.
 
-**Осталось (часть 2).** Поля заголовка: платформенная конвенция, устоялся ли кадр, шаг журнала;
-путь; писатель тестера и хук соединения; `FLUI_TEST_CAPTURE` и `FLUI_TEST_CAPTURE_EVERY`;
+**Осталось (часть 2).** Путь; писатель тестера и хук соединения; `FLUI_TEST_CAPTURE` и `FLUI_TEST_CAPTURE_EVERY`;
 вторая половина X1 (набор `flui-cupertino` со слепком каждого шага); строка `Scene` таблицы
 подложенных изменений (нужен приёмник, который подкладывает сцену: приходит с LV5).
 Проверки части 2: `a_capture_survives_its_text` и все тесты записи на диск из списка выше.
