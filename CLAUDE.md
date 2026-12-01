@@ -14,6 +14,11 @@ about the workspace. The briefing switch needs rust-studio 0.63.0 or later; on a
 those lines still appear and, like any other plugin's process, yield to AGENTS.md ("Working
 here"). A value a contributor saved for those options through `/plugin` wins over this file.
 
+The same file sets a `PreToolUse` hook, [`.claude/hooks/pr-gate.sh`](.claude/hooks/pr-gate.sh), hands two steps back
+to the agent before CI or a person sees them: a `git push` while `cargo fmt --all --check` fails,
+and a pull request created without a `## Preflight` or a `## Review` section (a draft passes). It
+runs no model; CI runs its cases (`pr-gate.test.sh`).
+
 ## Delegating
 
 The session keeps what needs the whole picture: the decomposition, the design decisions and the
