@@ -200,14 +200,18 @@ reviews:
           `enum`, `trait`, `type`, `const`, `static`, `mod`, a macro), a test function, a
           Cargo feature, or a file.
 
-          For each removed or renamed item, test or feature, search the pull request's head
-          for the old name as a whole word. For a removed or renamed file, search for its
-          path from the repository root, not for its base name. Search every Markdown file
-          except `CHANGELOG.md`, and the comments (`//`, `///`, `//!`) of every `*.rs` file.
+          An item whose name the head still declares elsewhere (another type's `new`, a
+          function moved to another file) is not removed. For each removed or renamed item,
+          test or feature, search the pull request's head for the old name as a whole word.
+          For a removed or renamed file, search for its path from the repository root, not
+          for its base name. Search every Markdown file except `CHANGELOG.md`, and the
+          comments (`//`, `///`, `//!`) of every `*.rs` file.
 
-          A match counts unless it is one of: the changelog fragment that records this
-          removal or rename; an ADR that carries a `Superseded-by:` line; a `#[deprecated]`
-          note; a sentence that says the thing was removed or replaced.
+          A match counts when it refers to the removed thing, and not when the word means
+          something else there (an English word, another item of the same name). It does not
+          count when it is one of: the changelog fragment that records this removal or
+          rename; an ADR that carries a `Superseded-by:` line; a `#[deprecated]` note; a
+          sentence that says the thing was removed or replaced.
 
           Fail when a match counts. List each one as `path:line`, with the old name and its
           new name if it has one. Pass when the diff removes or renames nothing, or no match
