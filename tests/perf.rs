@@ -43,7 +43,7 @@ use flui::widgets::SizedBox;
 use flui_protocol::geometry::LogicalPoint;
 use flui_testing::heap::CountingAllocator;
 use flui_testing::heap::sites::SiteProfiler;
-use flui_testing::perf::{Baselines, Cost};
+use flui_testing::perf::{Baselines, Cost, MEASURED_STEPS};
 use flui_testing::scenario::gesture::{Gesture, Pointer};
 use flui_testing::scenario::{Headless, TestWindow, Tester, Unobserved, WindowSpec};
 use flui_testing::storage::MemoryStorage;
@@ -107,7 +107,7 @@ fn measured(
     ));
     let cost = t.measure(steps);
     if let Some(profiler) = profiler {
-        match profiler.finish("perf::window::measure") {
+        match profiler.finish(MEASURED_STEPS) {
             Ok(sites) => println!("{scenario}: where the measured steps allocated\n{sites}"),
             Err(error) => eprintln!("{scenario}: {error}"),
         }

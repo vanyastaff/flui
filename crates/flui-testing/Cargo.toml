@@ -164,7 +164,9 @@ path = "tests/main.rs"
 name = "scenario_ui"
 path = "tests/scenario_ui.rs"
 
-# Its own process: it installs a global allocator and runs the process's one DHAT profiler.
+# Its own binary: it installs a global allocator. DHAT keeps one profiler per process and
+# each test starts one, so the target runs under nextest (a process per test); `cargo test`
+# runs its tests as threads of one process, where the second profiler panics.
 # CI's `test-features` job runs it.
 [[test]]
 name = "heap_sites"
