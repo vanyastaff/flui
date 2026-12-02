@@ -187,16 +187,18 @@ impl Followed {
     }
 }
 
-/// Whether layout changed what `now` scrolls within since `before`.
+/// Whether layout changed what `now` scrolls within since `before`. Bits,
+/// so an extent that is not a number compares equal to itself and is not
+/// heard as a change on every notification.
 fn extents_differ(before: &ScrollMetrics, now: &ScrollMetrics) -> bool {
     [
-        before.min_scroll_extent,
-        before.max_scroll_extent,
-        before.viewport_dimension,
+        before.min_scroll_extent.to_bits(),
+        before.max_scroll_extent.to_bits(),
+        before.viewport_dimension.to_bits(),
     ] != [
-        now.min_scroll_extent,
-        now.max_scroll_extent,
-        now.viewport_dimension,
+        now.min_scroll_extent.to_bits(),
+        now.max_scroll_extent.to_bits(),
+        now.viewport_dimension.to_bits(),
     ]
 }
 
