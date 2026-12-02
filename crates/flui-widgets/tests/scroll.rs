@@ -5483,3 +5483,47 @@ fn rows_a_reader_reaches(laid: &LaidOut) -> Vec<String> {
     names.sort();
     names
 }
+
+/// `SliverFillViewport`'s fraction reaches the `RenderSliverFillViewport`: in a 100 tall
+/// scroll view each page is `fraction · 100` tall and page `i` starts at `i` page
+/// extents.
+pub(crate) fn sliver_fill_viewport_fraction_reaches_the_render_object() {
+    use flui_foundation::geometry::Size;
+    use flui_testing::fixture::Constrain;
+    use flui_testing::scenario::Tester;
+    use flui_widgets::{CustomScrollView, SizedBox, SliverFillViewport};
+
+    /// A case: the fraction, and each page's window `(y, height)`.
+    type Case = (f64, [(f64, f64); 2]);
+    let rows: [Case; 2] = [
+        (0.5, [(0.0, 50.0), (50.0, 50.0)]),
+        (0.8, [(0.0, 80.0), (80.0, 80.0)]),
+    ];
+    let mut failures = Vec::new();
+    for (fraction, expected) in rows {
+        let mut t = Tester::mount(Constrain::tight(Size::new(100.0, 100.0)).child(
+            CustomScrollView::new((SliverFillViewport::new(
+                fraction,
+                vec![
+                    SizedBox::new(10.0, 10.0).boxed(),
+                    SizedBox::new(10.0, 10.0).boxed(),
+                ],
+            ),)),
+        ));
+        let pages: Vec<(f64, f64)> = crate::common::boxes_under_fixture(&mut t)
+            .into_iter()
+            .map(|page| {
+                let size = page.size.expect("the page is laid out");
+                let to_window = page.to_window.expect("the page is laid out");
+                (to_window.transform_point(0.0, 0.0).1, size.height)
+            })
+            .collect();
+        if pages != expected {
+            failures.push(format!(
+                "fraction {fraction}: pages {pages:?}, expected {expected:?}"
+            ));
+        }
+        t.finish();
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

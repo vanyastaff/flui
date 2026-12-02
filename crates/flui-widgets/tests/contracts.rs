@@ -1058,6 +1058,7 @@ fn scroll_physics_and_activity() {
             ("semantics::a_descendant_painted_past_its_holder_keeps_the_holder_unclipped", crate::semantics::a_descendant_painted_past_its_holder_keeps_the_holder_unclipped),
             ("scroll::hover_holds_while_a_touch_scroll_is_latched", crate::scroll::hover_holds_while_a_touch_scroll_is_latched),
             ("scroll::constrained_sliver_updates_layout_without_replacing_the_child", crate::scroll::constrained_sliver_updates_layout_without_replacing_the_child),
+            ("scroll::sliver_fill_viewport_fraction_reaches_the_render_object", crate::scroll::sliver_fill_viewport_fraction_reaches_the_render_object),
             ("scroll::cross_axis_sliver_tracks_reconcile_weights_and_publish_child_semantics", crate::scroll::cross_axis_sliver_tracks_reconcile_weights_and_publish_child_semantics),
             ("scroll::terminal_scroll_motion_uses_the_admitted_fling_profile", crate::scroll::terminal_scroll_motion_uses_the_admitted_fling_profile as fn()),
             ("scroll::nested_scroll_sequence_keeps_its_first_consumptive_target", crate::scroll::nested_scroll_sequence_keeps_its_first_consumptive_target as fn()),
