@@ -10,11 +10,14 @@
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct FrameReport {
-    /// The build owner's report for the frame (distinct elements rebuilt,
+    /// What the build owner built and its tree mounted and unmounted, differenced
+    /// across the frame from its running totals (elements built in each pass,
     /// builds run, per-reason split).
     pub build: flui_view::__runtime::FrameBuildReport,
     /// The pipeline's work, differenced across the frame.
     pub pipeline: flui_rendering::pipeline::PipelineCounters,
+    /// What the test-only probes of the pipeline and the text context counted.
+    pub probes: ProbeReport,
     /// The retained scene's work: what the frame's patch changed and what
     /// applying it cost (ADR-0304 §4, §8).
     pub scene: SceneReport,
@@ -25,7 +28,7 @@ impl FrameReport {
     /// names are the perf baseline's keys, so renaming one is a baseline
     /// change.
     #[must_use]
-    pub fn counters(&self) -> [(&'static str, u64); 15] {
+    pub fn counters(&self) -> [(&'static str, u64); 20] {
         COUNTERS.map(|counter| (counter.key, (counter.read)(self)))
     }
 
@@ -73,6 +76,8 @@ pub(crate) enum ReportSection {
     Build,
     /// The pipeline's counters (`PipelineCounters`).
     Pipeline,
+    /// The test-only probes (`ProbeReport`).
+    Probes,
     /// The retained scene's work (`SceneReport`).
     Scene,
 }
@@ -83,6 +88,7 @@ impl ReportSection {
         match self {
             Self::Build => "build (FrameBuildReport)",
             Self::Pipeline => "pipeline (PipelineCounters)",
+            Self::Probes => "probes (ProbeReport)",
             Self::Scene => "scene (SceneReport)",
         }
     }
@@ -111,11 +117,17 @@ impl Counter {
 
 /// Each counter of a [`FrameReport`]: its baseline key, its section and how
 /// it is read, in the order [`FrameReport::counters`] lists them.
-const COUNTERS: [Counter; 15] = {
-    use ReportSection::{Build, Pipeline, Scene};
+const COUNTERS: [Counter; 20] = {
+    use ReportSection::{Build, Pipeline, Probes, Scene};
     [
         Counter::new("elements_rebuilt", Build, |r| r.build.elements_built as u64),
         Counter::new("builds_run", Build, |r| r.build.builds_run as u64),
+        Counter::new("elements_mounted", Build, |r| {
+            r.build.elements_mounted as u64
+        }),
+        Counter::new("elements_unmounted", Build, |r| {
+            r.build.elements_unmounted as u64
+        }),
         Counter::new("layout_passes", Pipeline, |r| r.pipeline.layout_passes),
         Counter::new("layout_roots", Pipeline, |r| r.pipeline.layout_roots),
         Counter::new("nodes_laid_out", Pipeline, |r| r.pipeline.nodes_laid_out),
@@ -127,6 +139,13 @@ const COUNTERS: [Counter; 15] = {
         }),
         Counter::new("frames_produced", Pipeline, |r| r.pipeline.frames_produced),
         Counter::new("scene_ops", Pipeline, |r| r.pipeline.scene_ops),
+        Counter::new("render_objects_created", Probes, |r| {
+            r.probes.render_objects_created
+        }),
+        Counter::new("hit_test_nodes_visited", Probes, |r| {
+            r.probes.hit_test_nodes_visited
+        }),
+        Counter::new("paragraphs_shaped", Probes, |r| r.probes.paragraphs_shaped),
         Counter::new("damage_rects", Scene, |r| r.scene.damage_rects),
         Counter::new("damage_full", Scene, |r| r.scene.damage_full),
         Counter::new("scene_nodes_visited", Scene, |r| {
@@ -145,6 +164,8 @@ impl std::ops::AddAssign<&FrameReport> for FrameReport {
     fn add_assign(&mut self, rhs: &FrameReport) {
         self.build.elements_built += rhs.build.elements_built;
         self.build.builds_run += rhs.build.builds_run;
+        self.build.elements_mounted += rhs.build.elements_mounted;
+        self.build.elements_unmounted += rhs.build.elements_unmounted;
         for &(reason, count) in &rhs.build.by_reason {
             match self
                 .build
@@ -157,7 +178,31 @@ impl std::ops::AddAssign<&FrameReport> for FrameReport {
             }
         }
         self.pipeline += rhs.pipeline;
+        self.probes += rhs.probes;
         self.scene += rhs.scene;
+    }
+}
+
+/// What the test-only probes counted over a frame or a window: work the
+/// pipeline and the text context count only in a build with their `testing`
+/// feature, which a perf scenario's build has.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ProbeReport {
+    /// Render objects inserted into the pipeline's tree.
+    pub render_objects_created: u64,
+    /// Render nodes the hit tests entered: an input's delivery, and the hover
+    /// check of a resting pointer after a frame.
+    pub hit_test_nodes_visited: u64,
+    /// Paragraphs the text context shaped, a layout its cache held not counted.
+    pub paragraphs_shaped: u64,
+}
+
+impl std::ops::AddAssign for ProbeReport {
+    fn add_assign(&mut self, rhs: Self) {
+        self.render_objects_created += rhs.render_objects_created;
+        self.hit_test_nodes_visited += rhs.hit_test_nodes_visited;
+        self.paragraphs_shaped += rhs.paragraphs_shaped;
     }
 }
 
@@ -216,7 +261,7 @@ impl std::ops::AddAssign for SceneReport {
 mod tests {
     use flui_view::RebuildReason;
 
-    use super::{COUNTERS, FrameReport, ReportSection, SceneReport};
+    use super::{COUNTERS, FrameReport, ProbeReport, ReportSection, SceneReport};
 
     /// A scene report whose every counter is `value`.
     fn scene(value: u64) -> SceneReport {
@@ -239,7 +284,10 @@ mod tests {
         first.build.elements_built = 4;
         first.build.builds_run = 1;
         first.build.by_reason = vec![(RebuildReason::StateChange, 2)];
+        first.build.elements_mounted = 1;
+        first.build.elements_unmounted = 2;
         first.pipeline.nodes_laid_out = 1;
+        first.probes.hit_test_nodes_visited = 1;
         first.scene = scene(1);
         let mut second = FrameReport::default();
         second.build.elements_built = 5;
@@ -248,11 +296,17 @@ mod tests {
             (RebuildReason::StateChange, 3),
             (RebuildReason::ParentUpdate, 1),
         ];
+        second.build.elements_mounted = 3;
+        second.build.elements_unmounted = 4;
         second.pipeline.nodes_laid_out = 2;
+        second.probes.hit_test_nodes_visited = 2;
         second.scene = scene(2);
         first += &second;
         assert_eq!(first.build.elements_built, 9);
         assert_eq!(first.build.builds_run, 3);
+        assert_eq!(first.build.elements_mounted, 4);
+        assert_eq!(first.build.elements_unmounted, 6);
+        assert_eq!(first.probes.hit_test_nodes_visited, 3);
         assert_eq!(
             first.build.by_reason,
             [
@@ -289,40 +343,52 @@ mod tests {
         let mut report = FrameReport::default();
         report.build.elements_built = 1;
         report.build.builds_run = 2;
+        report.build.elements_mounted = 3;
+        report.build.elements_unmounted = 4;
         let p = &mut report.pipeline;
-        p.layout_passes = 3;
-        p.layout_roots = 4;
-        p.nodes_laid_out = 5;
-        p.nodes_painted = 6;
-        p.layers_produced = 7;
-        p.layers_reused = 8;
-        p.semantics_nodes_updated = 9;
-        p.frames_produced = 10;
-        p.scene_ops = 11;
+        p.layout_passes = 5;
+        p.layout_roots = 6;
+        p.nodes_laid_out = 7;
+        p.nodes_painted = 8;
+        p.layers_produced = 9;
+        p.layers_reused = 10;
+        p.semantics_nodes_updated = 11;
+        p.frames_produced = 12;
+        p.scene_ops = 13;
+        report.probes = ProbeReport {
+            render_objects_created: 14,
+            hit_test_nodes_visited: 15,
+            paragraphs_shaped: 16,
+        };
         report.scene = SceneReport {
-            damage_rects: 12,
-            damage_full: 13,
-            scene_nodes_visited: 14,
-            scene_depth_updates: 15,
+            damage_rects: 17,
+            damage_full: 18,
+            scene_nodes_visited: 19,
+            scene_depth_updates: 20,
         };
         assert_eq!(
             report.counters(),
             [
                 ("elements_rebuilt", 1),
                 ("builds_run", 2),
-                ("layout_passes", 3),
-                ("layout_roots", 4),
-                ("nodes_laid_out", 5),
-                ("nodes_painted", 6),
-                ("layers_produced", 7),
-                ("layers_reused", 8),
-                ("semantics_nodes_updated", 9),
-                ("frames_produced", 10),
-                ("scene_ops", 11),
-                ("damage_rects", 12),
-                ("damage_full", 13),
-                ("scene_nodes_visited", 14),
-                ("scene_depth_updates", 15),
+                ("elements_mounted", 3),
+                ("elements_unmounted", 4),
+                ("layout_passes", 5),
+                ("layout_roots", 6),
+                ("nodes_laid_out", 7),
+                ("nodes_painted", 8),
+                ("layers_produced", 9),
+                ("layers_reused", 10),
+                ("semantics_nodes_updated", 11),
+                ("frames_produced", 12),
+                ("scene_ops", 13),
+                ("render_objects_created", 14),
+                ("hit_test_nodes_visited", 15),
+                ("paragraphs_shaped", 16),
+                ("damage_rects", 17),
+                ("damage_full", 18),
+                ("scene_nodes_visited", 19),
+                ("scene_depth_updates", 20),
             ]
         );
     }
@@ -338,6 +404,16 @@ mod tests {
         let mut build = FrameReport::default();
         build.build.elements_built = 1;
         build.build.builds_run = 1;
+        build.build.elements_mounted = 1;
+        build.build.elements_unmounted = 1;
+        let probes = FrameReport {
+            probes: ProbeReport {
+                render_objects_created: 1,
+                hit_test_nodes_visited: 1,
+                paragraphs_shaped: 1,
+            },
+            ..FrameReport::default()
+        };
         let mut pipeline = FrameReport::default();
         let p = &mut pipeline.pipeline;
         for field in [
@@ -361,6 +437,7 @@ mod tests {
         for (section, report) in [
             (ReportSection::Build, build),
             (ReportSection::Pipeline, pipeline),
+            (ReportSection::Probes, probes),
             (ReportSection::Scene, scene),
         ] {
             for counter in COUNTERS {

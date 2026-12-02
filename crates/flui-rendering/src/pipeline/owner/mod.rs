@@ -28,6 +28,8 @@ mod placement;
 mod poison;
 #[cfg(any(test, feature = "testing"))]
 mod presented;
+#[cfg(any(test, feature = "testing"))]
+mod probes;
 mod query;
 #[cfg(any(test, feature = "testing"))]
 mod queues_for_testing;
@@ -46,6 +48,8 @@ pub use pass::FramePass;
 pub use placement::PresentedPlacement;
 #[cfg(any(test, feature = "testing"))]
 pub use presented::{PresentedKind, PresentedNode};
+#[cfg(any(test, feature = "testing"))]
+pub use probes::PipelineProbes;
 pub use relocation::{
     AttachRenderSubtreesError, AttachRenderSubtreesFailure, DetachRenderSubtreesError,
     DetachedRenderSubtrees, ReleaseDetachedRenderSubtreesError,
@@ -397,6 +401,10 @@ pub struct PipelineOwner {
     /// [`Self::counters`]. `layout_roots` is not stored here: the scheduler
     /// already counts it and the accessor fills it in.
     counters: PipelineCounters,
+
+    /// The totals only a test reads ([`PipelineProbes`]), absent without `testing`.
+    #[cfg(any(test, feature = "testing"))]
+    probes: probes::ProbeTotals,
 }
 
 impl std::fmt::Debug for PipelineOwner {

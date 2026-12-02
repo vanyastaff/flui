@@ -205,6 +205,10 @@ pub struct ElementOwner<'a> {
     /// [`BuildOwner::take_recovered_panics`](super::BuildOwner::take_recovered_panics).
     pub(crate) recovered_panics: &'a mut Vec<RecoveredPanic>,
 
+    /// The owner's mount and unmount totals, which the tree bumps where a
+    /// node enters and leaves its slab.
+    pub(crate) element_counts: &'a super::build_owner::ElementCounts,
+
     /// The image the tree adopts into between reassembles, and what it did with elements found
     /// behind since (ADR-0394 §2).
     #[cfg(any(flui_dev_reload, feature = "testing"))]
