@@ -169,7 +169,11 @@ impl PipelineOwner {
             .semantics_owner
             .as_ref()
             .is_some_and(|owner| owner.tree().is_empty());
-        let should_build = pending_count > 0 || moved_count > 0 || tree_is_empty;
+        // A tree whose root render object left assembles afresh, which empties it.
+        // The flag is cleared once the pass completes; a failed pass leaves it for the next.
+        let root_vacated = self.semantics_root_vacated;
+        let assemble_afresh = tree_is_empty || root_vacated;
+        let should_build = pending_count > 0 || moved_count > 0 || assemble_afresh;
 
         if should_build {
             if let Some(owner) = self.semantics_owner.as_mut() {
@@ -181,7 +185,7 @@ impl PipelineOwner {
                     &self.built_arena,
                     std::mem::take(&mut self.semantics_regions.visited),
                 );
-                if !tree_is_empty {
+                if !assemble_afresh {
                     // A moved subtree re-assembles the semantics nodes inside it,
                     // each in its own slot. One the walk cannot place that way is
                     // an ordinary mark: its anchor above re-assembles it.
@@ -207,8 +211,8 @@ impl PipelineOwner {
                         }
                     }
                 }
-                let nothing_moved = !tree_is_empty && marked.is_empty() && placed.is_empty();
-                let grafts = (!tree_is_empty && !nothing_moved)
+                let nothing_moved = !assemble_afresh && marked.is_empty() && placed.is_empty();
+                let grafts = (!assemble_afresh && !nothing_moved)
                     .then(|| {
                         plan_graft_pass(
                             &self.render_tree,
@@ -372,6 +376,7 @@ impl PipelineOwner {
         // `clear()` retains the Vec's allocated capacity; next frame's
         // pushes amortise into the existing buffer.
         self.scheduler.clear_semantics_queue();
+        self.semantics_root_vacated = false;
 
         // exit_phase clears debug_doing_semantics AND drains mid-semantics
         // marks so semantics marks made during this iteration's

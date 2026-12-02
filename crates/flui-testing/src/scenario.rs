@@ -42,6 +42,7 @@ mod in_process;
 pub mod matcher;
 mod platform;
 mod report;
+mod residue;
 mod root;
 mod scenarios;
 mod target;

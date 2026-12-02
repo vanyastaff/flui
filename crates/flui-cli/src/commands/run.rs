@@ -87,7 +87,7 @@ pub(crate) fn execute(
     ui::intro(style(" flui run ").on_green().black())?;
     ui::info(format!("Mode: {}", style(mode).cyan()))?;
 
-    let project = ensure_flui_project()?;
+    let selected = application_target()?;
     crate::config::sync_app_id_env_for_current_project()?;
 
     let target = resolve_target(device.as_deref())?;
@@ -97,7 +97,7 @@ pub(crate) fn execute(
     let serves_reloads = hot_reload && !release;
     let (agent, run_endpoint) = if agent {
         let (session, run_endpoint) = start_agent_session(
-            &project,
+            &selected,
             &target,
             release,
             profile.as_deref(),
@@ -120,7 +120,7 @@ pub(crate) fn execute(
     let build_overlay =
         build_overlay && !release && profile.as_deref().is_none_or(|profile| profile == "dev");
     let result = run_session(
-        project,
+        selected,
         &target,
         hot_reload && !release,
         release,
@@ -173,7 +173,7 @@ struct SessionExtras {
 
 /// The part of `execute` whose outcome `run.stop` reports.
 fn run_session(
-    project: Project,
+    selected: crate::build::util::cargo::CargoTarget,
     target: &Target,
     hot_reload: bool,
     release: bool,
@@ -199,7 +199,6 @@ fn run_session(
     // The application runs on this desktop: refused before it is built when
     // it opens links or files a later launch could not hand to it. Its run
     // names the binary it builds, selected once: a hot-reload session keeps it.
-    let Project { selected } = project;
     let root = std::env::current_dir().context("failed to resolve application directory")?;
     // A `[platforms]` table FLUI cannot honour is refused before anything is
     // built, whichever loop the run then takes.
@@ -326,7 +325,7 @@ fn serve_reloads(session: &mut Session) -> CliResult<Option<RunEndpoint>> {
 /// without debug assertions builds with the `driver` feature. A run that `serves_reloads` names its
 /// run endpoint in the file before `run.agent.ready` reports it.
 fn start_agent_session(
-    project: &Project,
+    selected: &crate::build::util::cargo::CargoTarget,
     target: &Target,
     release: bool,
     profile: Option<&str>,
@@ -352,7 +351,6 @@ fn start_agent_session(
                 .into(),
         });
     }
-    let Project { selected } = project;
     // Cargo's `dev` profile is the one known to keep debug assertions; any
     // other may drop them, and the feature costs nothing where they stay.
     let optimized = release || profile.is_some_and(|profile| profile != "dev");
@@ -432,6 +430,9 @@ pub(super) struct DesktopBuild {
     /// The `--package` and `--bin` of the application's binary
     /// ([`run_selection`]); empty for cargo's own choice.
     selection: Vec<String>,
+    /// The name of the target `selection` names, which names the executable the build reports
+    /// for it.
+    binary: String,
     /// The features the run's mode turns on beyond the package's defaults
     /// ([`FrameworkDependency::mode_features`](crate::build::framework::FrameworkDependency::mode_features)):
     /// the agent's driver, or a release run's ceiling.
@@ -453,6 +454,7 @@ fn desktop_build(
     };
     DesktopBuild {
         selection: selected.cargo_args(),
+        binary: selected.name().to_owned(),
         features: selected
             .framework()
             .mode_features(mode, agent.and_then(Session::driver_feature)),
@@ -2511,12 +2513,6 @@ struct ProjectPackage {
     dependencies: Vec<ProjectDependency>,
 }
 
-/// The application `flui run` found in the working directory.
-struct Project {
-    /// The binary `cargo run` would run, which every cargo command of the run names.
-    selected: crate::build::util::cargo::CargoTarget,
-}
-
 #[derive(serde::Deserialize)]
 struct ProjectDependency {
     name: String,
@@ -2570,13 +2566,12 @@ fn metadata_identifies_project(bytes: &[u8], manifest: &Path, selected: &str) ->
     Ok(has_flui_dependency(&package.dependencies))
 }
 
-/// Ensure we're in a FLUI project directory and say which kind. An
-/// application is read from the binary `cargo run` builds there
-/// ([`run_selection`]), which at a workspace root that is a package itself
-/// is a default member's: its dependencies say whether it is a FLUI app and
-/// which crate carries the build switches
+/// The binary of the FLUI application in the working directory, which every cargo command of the
+/// run names: the one `cargo run` builds there ([`run_selection`]), which at a workspace root
+/// that is a package itself is a default member's. Its dependencies say whether it is a FLUI app
+/// and which crate carries the build switches
 /// ([`CargoTarget::framework`](crate::build::util::cargo::CargoTarget::framework)).
-fn ensure_flui_project() -> CliResult<Project> {
+fn application_target() -> CliResult<crate::build::util::cargo::CargoTarget> {
     let cargo_toml = Path::new("Cargo.toml");
 
     if !cargo_toml.exists() {
@@ -2617,7 +2612,7 @@ fn ensure_flui_project() -> CliResult<Project> {
         });
     }
 
-    Ok(Project { selected })
+    Ok(selected)
 }
 
 /// Execute scene-only hot-reload mode for Android.

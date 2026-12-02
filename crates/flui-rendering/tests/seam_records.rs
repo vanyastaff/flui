@@ -559,11 +559,7 @@ fn what_a_layout_computed_is_in_the_layout_record() {
         line(&configuration),
         "  RenderSliverFixedExtentList  item_extent=10  item_count=3"
     );
-    assert!(
-        line(&layout).ends_with("  attached_child_count=3"),
-        "{}",
-        line(&layout)
-    );
+    assert!(line(&layout).ends_with("  shown=3"), "{}", line(&layout));
 }
 
 /// A box whose description of its layout panics with a value its layout computed, beside a

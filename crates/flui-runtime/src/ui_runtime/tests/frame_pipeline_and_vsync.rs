@@ -194,3 +194,79 @@ pub(crate) fn surface_lost_keeps_needs_redraw_armed_for_a_retry() {
          actually retries"
     );
 }
+
+/// A leaf that names itself to assistive technology, so the root it mounts builds a
+/// semantics node.
+#[derive(Clone)]
+struct LabelledLeafView;
+
+impl flui_view::RenderView for LabelledLeafView {
+    type Protocol = flui_rendering::protocol::BoxProtocol;
+    type RenderObject = flui_objects::RenderSemanticsAnnotations;
+
+    fn create_render_object(
+        &self,
+        _ctx: &flui_view::RenderObjectContext<'_>,
+    ) -> Self::RenderObject {
+        let mut configuration = flui_semantics::SemanticsConfiguration::new();
+        configuration.set_label("Leaf");
+        flui_objects::RenderSemanticsAnnotations::from_configuration(configuration)
+    }
+
+    fn update_render_object(
+        &self,
+        _ctx: &flui_view::RenderObjectContext<'_>,
+        _render_object: &mut Self::RenderObject,
+    ) -> flui_rendering::RenderUpdateImpact {
+        flui_rendering::RenderUpdateImpact::NONE
+    }
+}
+
+impl flui_view::View for LabelledLeafView {
+    fn create_element(self: std::rc::Rc<Self>) -> flui_view::element::ElementKind {
+        flui_view::element::ElementKind::render_variable(self)
+    }
+}
+
+/// A root unmounted while the semantics tree holds its nodes asks for the frame that removes
+/// them, though the unmount leaves no render node dirty, and that frame empties the tree.
+pub(crate) fn an_unmounted_root_asks_for_the_frame_that_empties_its_semantics() {
+    let ui_runtime = UiRuntime::for_test();
+    ui_runtime
+        .presentations
+        .primary()
+        .semantics_host()
+        .set_platform_semantics_enabled(true);
+    ui_runtime
+        .enter(|ui_runtime| ui_runtime.attach_root_widget(&LabelledLeafView))
+        .expect("attach succeeds");
+    let mut sink = ScriptedSink::always_presents();
+    ui_runtime.mark_rendered();
+    assert!(
+        ui_runtime.render_frame(&mut sink),
+        "the first frame presents"
+    );
+    let nodes = || {
+        ui_runtime.pipeline_for_test().with(|pipeline| {
+            pipeline
+                .semantics_owner()
+                .expect("semantics is enabled")
+                .tree()
+                .len()
+        })
+    };
+    assert!(nodes() > 0, "the root built a semantics node");
+    assert!(
+        !ui_runtime.has_pending_work(),
+        "nothing waits once the frame ran"
+    );
+
+    ui_runtime.enter(|ui_runtime| ui_runtime.widgets().detach_root_widget());
+    assert!(
+        ui_runtime.has_pending_work(),
+        "the removed root's semantics nodes wait for a frame"
+    );
+    ui_runtime.render_frame(&mut sink);
+    assert_eq!(nodes(), 0, "the frame removed what the root built");
+    assert!(!ui_runtime.has_pending_work());
+}

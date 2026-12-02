@@ -190,3 +190,45 @@ fn a_launchers_entry_maps_the_first_image_before_the_attach() {
     );
     assert_eq!(hook.poll(), ReloadEvent::Unchanged, "and maps it once");
 }
+
+/// An idle window draws no frame to poll in, so the hook's own watcher wakes the host for a
+/// manifest `flui run` replaced, and the poll that wake drives maps the image it names. The new
+/// manifest keeps the old one's modification time, as two builds staged within one tick of the
+/// file system's clock do: the watcher tells them apart by the image each names, and the poll
+/// maps on the watcher's flag, since the manifest's own revision did not move.
+#[test]
+fn the_watcher_wakes_an_idle_host_for_a_manifest_replaced_within_one_tick() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let first = image(directory.path(), "image_idle_first");
+    let second = image(directory.path(), "image_idle_second");
+    let manifest = directory.path().join("image.json");
+    stage(&manifest, &first, 1);
+    let mut hook = ImageReloadHook::new(&manifest);
+    let (woke, wakes) = std::sync::mpsc::channel::<()>();
+    hook.attach(ReloadWake::new(move || {
+        let _gone = woke.send(());
+    }));
+    assert_eq!(hook.poll(), ReloadEvent::Loaded(version(1)));
+    assert_eq!(hook.poll(), ReloadEvent::Unchanged);
+    while wakes.try_recv().is_ok() {}
+
+    let tick = std::fs::metadata(&manifest)
+        .and_then(|metadata| metadata.modified())
+        .expect("the manifest has a modification time");
+    stage(&manifest, &second, 2);
+    std::fs::File::options()
+        .write(true)
+        .open(&manifest)
+        .and_then(|file| file.set_modified(tick))
+        .expect("the manifest keeps the earlier modification time");
+
+    wakes
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the hook's watcher wakes the host for the replaced manifest");
+    assert_eq!(
+        hook.poll(),
+        ReloadEvent::Loaded(version(2)),
+        "the poll the wake drives maps the image the manifest names"
+    );
+    hook.detach();
+}

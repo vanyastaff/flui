@@ -1,21 +1,36 @@
 //! `PageView` is a `Scrollable` with a page `SnapPolicy`: a release settles on
 //! a page, the scroll keys turn pages, the pager admits the device kinds its
 //! author names, and assistive technology reads which page is showing.
+//!
+//! The tests run on the scenario `Tester` except the ones whose read the
+//! Tester lacks, which keep the widget harness (the `lay_out` entry of
+//! `docs/gaps.md` lists the reads):
+//! `a_page_view_turns_pages_with_the_scroll_keys` asks the focus manager
+//! whether a key was handled and where the focus went,
+//! `assistive_technology_is_offered_only_the_turns_the_page_can_make` and
+//! `a_turn_withdrawn_from_the_offer_is_refused_to_an_agent_too` read and send
+//! a node's custom actions.
 
 use std::time::Duration;
 
 use flui_animation::{SharedCurve, Vsync, curves};
 use flui_foundation::TextDirection;
-use flui_foundation::geometry::{Axis, Offset};
+use flui_foundation::geometry::{Axis, Offset, Size};
 use flui_interaction::events::{Code, Key, KeyPress, KeyState, Modifiers, NamedKey};
 use flui_painting::styling::Color;
 use flui_platform::input::capabilities::PointerKindSet;
-use flui_testing::replay::{MouseScript, PenScript, PointerScript, TouchScript};
+use flui_protocol::geometry::LogicalPoint;
+use flui_protocol::input::{ActionSequence, PointerDevice};
+use flui_testing::fixture::Constrain;
+use flui_testing::scenario::gesture::{Gesture, Pointer};
+use flui_testing::scenario::matcher::{exists, gone};
+use flui_testing::scenario::{Tester, find};
 use flui_view::environment::VsyncScope;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, ViewExt};
 use flui_widgets::{ColoredBox, Directionality, PageController, PageView, ViewportFraction};
 
+use crate::common::contact::Contact;
 use crate::common::{LaidOut, lay_out_animated, pager_alternatives, tight};
 
 const PAGE: f64 = 300.0;
@@ -28,6 +43,11 @@ fn pages(count: u8) -> Vec<BoxedView> {
                 .boxed()
         })
         .collect()
+}
+
+/// `view` in a window of exactly one page.
+fn show(view: impl IntoView) -> Tester {
+    Tester::mount(Constrain::tight(Size::new(PAGE, PAGE)).child(view))
 }
 
 fn mount(view: PageView) -> (LaidOut, Vsync) {
@@ -53,16 +73,13 @@ fn at(x: f64, y: f64) -> Offset<f64> {
     Offset::new(x, y)
 }
 
-#[derive(Clone, Copy, Debug)]
-enum Device {
-    Touch,
-    Pen,
-    Mouse,
+fn point(at: Offset<f64>) -> LogicalPoint {
+    LogicalPoint::new(at.dx, at.dy)
 }
 
-/// A drag from `from` to `to` that comes to rest before it lifts.
-fn slow_drag(device: Device, from: Offset<f64>, to: Offset<f64>) -> PointerScript {
-    let points: Vec<_> = (0..=10)
+/// The points of a drag from `from` to `to`, in ten steps.
+fn drag_points(from: Offset<f64>, to: Offset<f64>) -> Vec<Offset<f64>> {
+    (0..=10)
         .map(|step| {
             let t = f64::from(step) / 10.0;
             at(
@@ -70,36 +87,19 @@ fn slow_drag(device: Device, from: Offset<f64>, to: Offset<f64>) -> PointerScrip
                 from.dy + (to.dy - from.dy) * t,
             )
         })
-        .collect();
-    let sample = Duration::from_millis(16);
-    let hold = Duration::from_millis(300);
-    match device {
-        Device::Touch => {
-            let mut script = TouchScript::new("drag").down(1, points[0]);
-            for point in &points[1..] {
-                script = script.wait(sample).move_to(1, *point);
-            }
-            script.wait(hold).up(1).build().expect("one whole contact")
-        }
-        Device::Pen => {
-            let mut script = PenScript::new("drag").down(points[0], 0.5);
-            for point in &points[1..] {
-                script = script.wait(sample).move_to(*point, 0.5);
-            }
-            script.wait(hold).up().build().expect("one whole stroke")
-        }
-        Device::Mouse => {
-            let mut script = MouseScript::new("drag").move_to(points[0]).press(points[0]);
-            for point in &points[1..] {
-                script = script.wait(sample).move_to(*point);
-            }
-            script
-                .wait(hold)
-                .release()
-                .build()
-                .expect("one whole press")
-        }
+        .collect()
+}
+
+/// A drag from `from` to `to` that comes to rest before it lifts.
+fn slow_drag(device: PointerDevice, from: Offset<f64>, to: Offset<f64>) -> ActionSequence {
+    let points = drag_points(from, to);
+    let mut pointer = Pointer::new(device, point(points[0])).down();
+    for next in &points[1..] {
+        pointer = pointer.move_to(point(*next), Duration::from_millis(16));
     }
+    Gesture::new()
+        .pointer(pointer.hold(Duration::from_millis(300)).up())
+        .build()
 }
 
 struct Keys(std::rc::Rc<flui_interaction::focus::FocusManager>);
@@ -129,23 +129,27 @@ fn near(pixels: f64, target: f64) -> bool {
     (pixels - target).abs() < 1.0
 }
 
+/// Where a drag of `device` along `from` to `to` leaves a three-page pager.
+fn rests(device: PointerDevice, from: f64, to: f64) -> f64 {
+    let controller = PageController::new();
+    let mut t = show(PageView::new(pager_alternatives(), pages(3)).controller(controller.clone()));
+    t.perform(&slow_drag(device, at(from, 150.0), at(to, 150.0)));
+    t.settle();
+    let pixels = controller.position().extents_snapshot().pixels;
+    t.finish();
+    pixels
+}
+
+/// Red-check: the page snap rounding down on release leaves the long drag on page 0.
 #[test]
 fn a_release_settles_on_a_page() {
-    for device in [Device::Touch, Device::Pen] {
-        let rests = |from: f64, to: f64| {
-            let controller = PageController::new();
-            let (mut laid, _vsync) =
-                mount(PageView::new(pager_alternatives(), pages(3)).controller(controller.clone()));
-            laid.replay(&slow_drag(device, at(from, 150.0), at(to, 150.0)));
-            settle(&mut laid);
-            controller.position().extents_snapshot().pixels
-        };
-        let short = rests(250.0, 150.0);
+    for device in [PointerDevice::Touch, PointerDevice::Pen] {
+        let short = rests(device, 250.0, 150.0);
         assert!(
             near(short, 0.0),
             "{device:?}: a short drag returns, at {short}"
         );
-        let long = rests(280.0, 80.0);
+        let long = rests(device, 280.0, 80.0);
         assert!(
             near(long, PAGE),
             "{device:?}: past half a page, the next one, at {long}"
@@ -159,24 +163,33 @@ fn a_release_settles_on_a_page() {
 fn a_drag_across_the_axis_does_not_turn_the_page() {
     let horizontal = (at(280.0, 150.0), at(80.0, 150.0));
     let vertical = (at(150.0, 280.0), at(150.0, 80.0));
-    for device in [Device::Touch, Device::Pen] {
+    for device in [PointerDevice::Touch, PointerDevice::Pen] {
         for (axis, along, across) in [
             (Axis::Horizontal, horizontal, vertical),
             (Axis::Vertical, vertical, horizontal),
         ] {
             let drag = |(from, to): (Offset<f64>, Offset<f64>)| {
                 let controller = PageController::new();
-                let (mut laid, _vsync) = mount(
+                let mut t = show(
                     PageView::new(pager_alternatives(), pages(3))
                         .controller(controller.clone())
                         .scroll_direction(axis),
                 );
+                let contact = Contact::named("held-drag", device);
                 let mut furthest = 0.0_f64;
-                laid.replay_with(&slow_drag(device, from, to), |_, _| {
+                let points = drag_points(from, to);
+                contact.press(&mut t, point(points[0]));
+                for next in &points[1..] {
+                    contact.move_to(&mut t, point(*next));
+                    t.pump();
                     furthest = furthest.max(controller.position().extents_snapshot().pixels.abs());
-                });
-                settle(&mut laid);
-                (furthest, controller.page())
+                }
+                t.pump_for(Duration::from_millis(300));
+                contact.release(&mut t);
+                t.settle();
+                let page = controller.page();
+                t.finish();
+                (furthest, page)
             };
             let (_, page) = drag(along);
             assert_eq!(page, Some(1.0), "{device:?} {axis:?}: along the axis");
@@ -189,6 +202,7 @@ fn a_drag_across_the_axis_does_not_turn_the_page() {
         }
     }
 }
+
 /// A pager is a leaf of the nested scroll channel and its page snap settles
 /// through it: a connection above it hears the drag's steps, the release,
 /// then the settle onto the page as the same sequence's `SideEffect` steps,
@@ -202,14 +216,12 @@ fn a_page_view_settles_onto_its_page_through_the_channel() {
 
     use crate::nested_scroll::{Probe, Seen};
 
-    for device in [Device::Touch, Device::Pen] {
+    for device in [PointerDevice::Touch, PointerDevice::Pen] {
         let controller = PageController::new();
         let probe = Probe::new();
         let connection = probe.connection();
         let pager = PageView::new(pager_alternatives(), pages(3)).controller(controller.clone());
-        let (mut laid, _vsync) = mount_tree(|vsync| {
-            VsyncScope::new(vsync, NestedScroll::new(connection, pager)).boxed()
-        });
+        let mut t = show(NestedScroll::new(connection, pager));
         let released_at = Rc::new(Cell::new(f64::NAN));
         {
             let (released_at, controller) = (Rc::clone(&released_at), controller.clone());
@@ -219,8 +231,8 @@ fn a_page_view_settles_onto_its_page_through_the_channel() {
                 }
             });
         }
-        laid.replay(&slow_drag(device, at(280.0, 150.0), at(80.0, 150.0)));
-        settle(&mut laid);
+        t.perform(&slow_drag(device, at(280.0, 150.0), at(80.0, 150.0)));
+        t.settle();
         let landed = controller.position().extents_snapshot().pixels;
         assert!(
             near(landed, PAGE),
@@ -271,6 +283,7 @@ fn a_page_view_settles_onto_its_page_through_the_channel() {
              {settled} of {}",
             landed - released
         );
+        t.finish();
     }
 }
 
@@ -325,86 +338,83 @@ fn a_page_view_turns_pages_with_the_scroll_keys() {
 #[test]
 fn an_arrow_across_the_axis_is_not_a_page_key() {
     let controller = PageController::new();
-    let (mut laid, _vsync) = mount(
+    let mut t = show(
         PageView::new(pager_alternatives(), pages(3))
             .controller(controller.clone())
             .autofocus(true),
     );
-    laid.tick();
-    Keys(laid.focus_manager()).press(Code::ArrowDown, NamedKey::ArrowDown);
-    settle(&mut laid);
+    t.press_keys(&["ArrowDown"]);
+    t.settle();
     assert_eq!(controller.page(), Some(0.0), "no page turns");
+    t.finish();
 }
 
+/// Red-check: a Left key stepping back in a right-to-left pager.
 #[test]
 fn arrow_keys_follow_the_reading_direction_and_the_axis() {
     for (direction, forward) in [
-        (TextDirection::Ltr, (Code::ArrowRight, NamedKey::ArrowRight)),
-        (TextDirection::Rtl, (Code::ArrowLeft, NamedKey::ArrowLeft)),
+        (TextDirection::Ltr, "ArrowRight"),
+        (TextDirection::Rtl, "ArrowLeft"),
     ] {
         let controller = PageController::new();
-        let (mut laid, _vsync) = mount_tree(|vsync| {
-            VsyncScope::new(
-                vsync,
-                Directionality::new(
-                    direction,
-                    PageView::new(pager_alternatives(), pages(3))
-                        .controller(controller.clone())
-                        .autofocus(true),
-                ),
-            )
-            .boxed()
-        });
-        laid.tick();
-        let keys = Keys(laid.focus_manager());
-        assert!(keys.press(forward.0, forward.1), "{direction:?}");
-        settle(&mut laid);
+        let mut t = show(Directionality::new(
+            direction,
+            PageView::new(pager_alternatives(), pages(3))
+                .controller(controller.clone())
+                .autofocus(true),
+        ));
+        t.press_keys(&[forward]);
+        t.settle();
         assert_eq!(controller.page(), Some(1.0), "{direction:?}: forward");
+        t.finish();
     }
 
     let controller = PageController::new();
-    let (mut laid, _vsync) = mount(
+    let mut t = show(
         PageView::new(pager_alternatives(), pages(3))
             .controller(controller.clone())
             .scroll_direction(Axis::Vertical)
             .autofocus(true),
     );
-    laid.tick();
-    let keys = Keys(laid.focus_manager());
-    assert!(keys.press(Code::ArrowDown, NamedKey::ArrowDown));
-    settle(&mut laid);
+    t.press_keys(&["ArrowDown"]);
+    t.settle();
     assert_eq!(controller.page(), Some(1.0), "a vertical pager: down");
-    assert!(keys.press(Code::PageDown, NamedKey::PageDown));
-    settle(&mut laid);
+    t.press_keys(&["PageDown"]);
+    t.settle();
     assert_eq!(controller.page(), Some(2.0), "and PageDown");
+    t.finish();
 }
 
 #[test]
 fn allowed_devices_name_who_may_turn_the_page() {
-    let drag_page = |view: PageView, device: Device| {
+    let drag_page = |view: PageView, device: PointerDevice| {
         let controller = PageController::new();
-        let (mut laid, _vsync) = mount(view.controller(controller.clone()));
-        laid.replay(&slow_drag(device, at(280.0, 150.0), at(80.0, 150.0)));
-        settle(&mut laid);
+        let mut t = show(view.controller(controller.clone()));
+        t.perform(&slow_drag(device, at(280.0, 150.0), at(80.0, 150.0)));
+        t.settle();
+        t.finish();
         controller.page()
     };
     let touch_only =
         || PageView::new(pager_alternatives(), pages(3)).allowed_devices(PointerKindSet::TOUCH);
-    assert_eq!(drag_page(touch_only(), Device::Touch), Some(1.0));
+    assert_eq!(drag_page(touch_only(), PointerDevice::Touch), Some(1.0));
     assert_eq!(
-        drag_page(touch_only(), Device::Mouse),
+        drag_page(touch_only(), PointerDevice::Mouse),
         Some(0.0),
         "a mouse drag is refused"
     );
     assert_eq!(
-        drag_page(PageView::new(pager_alternatives(), pages(3)), Device::Mouse),
+        drag_page(
+            PageView::new(pager_alternatives(), pages(3)),
+            PointerDevice::Mouse
+        ),
         Some(0.0),
         "the default leaves a mouse drag to selection"
     );
     assert_eq!(
         drag_page(
             PageView::new(pager_alternatives(), pages(3)).allowed_devices(PointerKindSet::all()),
-            Device::Mouse
+            PointerDevice::Mouse
         ),
         Some(1.0),
         "a page view that names every device takes the mouse"
@@ -420,20 +430,21 @@ fn allowed_devices_name_who_may_turn_the_page() {
         }
     }
     let behavior: Rc<dyn flui_widgets::ScrollBehavior> = Rc::new(EveryDevice);
-    let configured = |device: Device| {
+    let configured = |device: PointerDevice| {
         let controller = PageController::new();
         let view = PageView::new(pager_alternatives(), pages(3)).controller(controller.clone());
-        let behavior = Rc::clone(&behavior);
-        let (mut laid, _vsync) = mount_tree(move |vsync| {
-            flui_widgets::ScrollConfiguration::new(behavior, VsyncScope::new(vsync, view)).boxed()
-        });
-        laid.replay(&slow_drag(device, at(280.0, 150.0), at(80.0, 150.0)));
-        settle(&mut laid);
+        let mut t = show(flui_widgets::ScrollConfiguration::new(
+            Rc::clone(&behavior),
+            view,
+        ));
+        t.perform(&slow_drag(device, at(280.0, 150.0), at(80.0, 150.0)));
+        t.settle();
+        t.finish();
         controller.page()
     };
-    assert_eq!(configured(Device::Touch), Some(1.0));
+    assert_eq!(configured(PointerDevice::Touch), Some(1.0));
     assert_eq!(
-        configured(Device::Mouse),
+        configured(PointerDevice::Mouse),
         Some(1.0),
         "the behavior admits a mouse drag"
     );
@@ -442,27 +453,28 @@ fn allowed_devices_name_who_may_turn_the_page() {
 #[test]
 fn a_refused_device_does_not_stop_a_pager_in_motion() {
     let press = || {
-        MouseScript::new("press")
-            .move_to(at(150.0, 150.0))
-            .press(at(150.0, 150.0))
-            .wait(Duration::from_millis(50))
-            .release()
+        Gesture::new()
+            .pointer(
+                Pointer::mouse(LogicalPoint::new(150.0, 150.0))
+                    .down()
+                    .hold(Duration::from_millis(50))
+                    .up(),
+            )
             .build()
-            .expect("one whole press")
     };
     let rests_at = |view: PageView| {
         let controller = PageController::new();
-        let (mut laid, _vsync) = mount(view.controller(controller.clone()));
-        laid.tick();
+        let mut t = show(view.controller(controller.clone()));
         controller.animate_to_page(
             1,
             Duration::from_millis(1000),
             SharedCurve::new(curves::LINEAR),
         );
-        laid.pump_for(Duration::from_millis(1));
-        laid.pump_for(Duration::from_millis(100));
-        laid.replay(&press());
-        settle(&mut laid);
+        t.pump_for(Duration::from_millis(1));
+        t.pump_for(Duration::from_millis(100));
+        t.perform(&press());
+        t.settle();
+        t.finish();
         controller.page()
     };
     assert_eq!(
@@ -495,34 +507,31 @@ fn a_viewport_fraction_that_is_not_finite_and_positive_is_refused() {
     }
 
     let half = ViewportFraction::try_new(0.5).expect("a positive share");
-    let controller = PageController::with_params(1, half);
-    let (mut laid, _vsync) =
-        mount(PageView::new(pager_alternatives(), pages(4)).controller(controller.clone()));
-    laid.tick();
-    assert_eq!(controller.page(), Some(1.0));
-    assert!(near(
-        controller.position().extents_snapshot().pixels,
-        PAGE / 2.0
-    ));
-    laid.replay(&slow_drag(
-        Device::Touch,
+    let controller = PageController::with_params(2, half);
+    let mut t = show(PageView::new(pager_alternatives(), pages(6)).controller(controller.clone()));
+    assert_eq!(controller.page(), Some(2.0));
+    assert!(near(controller.position().extents_snapshot().pixels, PAGE));
+    // About 120 px past page 2, after the touch slop: the nearest half-viewport
+    // page is page 3 (450 px), while a snap of full-viewport pages would rest
+    // on 300 px, which is page 2, the page the drag began on.
+    t.perform(&slow_drag(
+        PointerDevice::Touch,
         at(250.0, 150.0),
-        at(120.0, 150.0),
+        at(110.0, 150.0),
     ));
-    settle(&mut laid);
-    let page = controller.page().expect("laid out");
-    assert!(
-        (page - page.round()).abs() < 1e-6,
-        "a release rests on a half-viewport page, at page {page}"
+    t.settle();
+    assert_eq!(
+        controller.page(),
+        Some(3.0),
+        "a release rests on the nearest half-viewport page"
     );
+    t.finish();
 }
 
 #[test]
 fn the_controller_jumps_and_animates_to_a_page() {
     let controller = PageController::new();
-    let (mut laid, _vsync) =
-        mount(PageView::new(pager_alternatives(), pages(4)).controller(controller.clone()));
-    laid.tick();
+    let mut t = show(PageView::new(pager_alternatives(), pages(4)).controller(controller.clone()));
     assert_eq!(controller.page(), Some(0.0));
 
     controller.jump_to_page(2);
@@ -533,36 +542,27 @@ fn the_controller_jumps_and_animates_to_a_page() {
         Duration::from_millis(200),
         SharedCurve::new(curves::LINEAR),
     );
-    laid.pump_for(Duration::from_millis(1));
-    laid.pump_for(Duration::from_millis(100));
+    t.pump_for(Duration::from_millis(1));
+    t.pump_for(Duration::from_millis(100));
     let midway = controller.page().expect("laid out");
     assert!(midway < 2.0 && midway > 1.0, "mid-flight at {midway}");
-    settle(&mut laid);
+    t.settle();
     assert_eq!(controller.page(), Some(1.0));
+    t.finish();
 }
 
 #[test]
 fn assistive_technology_reads_the_page_showing() {
     let controller = PageController::new();
-    let (mut laid, _vsync) =
-        mount(PageView::new(pager_alternatives(), pages(3)).controller(controller.clone()));
-    laid.enable_semantics();
-    laid.tick();
-    let tree = laid.a11y_tree().expect("published semantics");
-    assert!(
-        tree.find_by_label("Page 1 of 3").is_ok(),
-        "the first page is showing"
-    );
+    let mut t = show(PageView::new(pager_alternatives(), pages(3)).controller(controller.clone()));
+    t.expect(&find::text("Page 1 of 3"), exists());
 
     controller.jump_to_page(2);
-    laid.tick();
-    laid.tick();
-    let tree = laid.a11y_tree().expect("republished semantics");
-    assert!(
-        tree.find_by_label("Page 3 of 3").is_ok(),
-        "and then the last"
-    );
-    assert!(tree.find_by_label("Page 1 of 3").is_err());
+    t.pump();
+    t.pump();
+    t.expect(&find::text("Page 3 of 3"), exists());
+    t.expect(&find::text("Page 1 of 3").all(), gone());
+    t.finish();
 }
 
 #[test]
@@ -688,21 +688,16 @@ fn the_page_label_comes_from_the_widgets_localizations() {
         }
     }
 
-    let (mut laid, _vsync) = mount_tree(|vsync| {
-        Localizations::new(
-            Locale::try_new("de", None::<&str>).expect("valid German locale"),
-            vec![BoxedLocalizationsDelegate::new(GermanDelegate)],
-            VsyncScope::new(vsync, PageView::new(pager_alternatives(), pages(3))),
-        )
-        .boxed()
-    });
-    laid.enable_semantics();
-    laid.tick();
-    let tree = laid.a11y_tree().expect("published semantics");
-    assert!(tree.find_by_label("Seite 1 von 3").is_ok());
-    assert!(tree.find_by_label("Page 1 of 3").is_err());
-    assert!(tree.find_by_label("Bildlaufposition").is_ok());
-    assert!(tree.find_by_label("Scroll position").is_err());
+    let mut t = show(Localizations::new(
+        Locale::try_new("de", None::<&str>).expect("valid German locale"),
+        vec![BoxedLocalizationsDelegate::new(GermanDelegate)],
+        PageView::new(pager_alternatives(), pages(3)),
+    ));
+    t.expect(&find::text("Seite 1 von 3"), exists());
+    t.expect(&find::text("Page 1 of 3").all(), gone());
+    t.expect(&find::text("Bildlaufposition"), exists());
+    t.expect(&find::text("Scroll position").all(), gone());
+    t.finish();
 }
 
 /// The custom actions a page view's node offers, with the ids they are

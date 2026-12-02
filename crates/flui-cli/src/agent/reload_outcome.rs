@@ -69,20 +69,27 @@ impl OutcomeWatch {
         thread::Builder::new()
             .name("flui-run-reload-outcomes".into())
             .spawn(move || watch(&credentials, &sender, &stopped))?;
-        Ok(Self {
+        Ok(Self::over(messages, stop))
+    }
+
+    /// A watch of what its thread sends on `messages`, which ends that thread through `stop`.
+    fn over(messages: mpsc::Receiver<Message>, stop: Arc<AtomicBool>) -> Self {
+        Self {
             messages,
             subscribed: false,
             stop,
-        })
+        }
     }
 
     /// Whether the subscription stands, waiting until `deadline` for it: `Ok(false)` when the
-    /// thread is still connecting then, an error once the watch ended.
+    /// thread is still connecting then, an error once the watch ended. It answers as the
+    /// subscription comes, not at the deadline.
     pub(crate) fn subscribed(&mut self, deadline: Instant) -> Result<bool, String> {
         while !self.subscribed {
-            // No outcome comes before the subscription stands.
-            if self.receive(deadline)?.is_none() {
-                return Ok(false);
+            // The thread sends the subscription before any outcome.
+            match self.next(deadline)? {
+                None => return Ok(false),
+                Some(Received::Subscribed | Received::Outcome(_)) => {}
             }
         }
         Ok(true)
@@ -95,24 +102,41 @@ impl OutcomeWatch {
         revision: NonZeroU64,
         deadline: Instant,
     ) -> Result<Option<ReloadEvent>, String> {
-        outcome_of(revision, || self.receive(deadline))
+        outcome_of(revision, || self.next_outcome(deadline))
     }
 
-    /// The next event, waiting until `deadline`, with the subscription noted on the way.
-    fn receive(&mut self, deadline: Instant) -> Result<Option<ReloadEvent>, String> {
+    /// The next event, waiting until `deadline`.
+    fn next_outcome(&mut self, deadline: Instant) -> Result<Option<ReloadEvent>, String> {
         loop {
-            let wait = deadline.saturating_duration_since(Instant::now());
-            match self.messages.recv_timeout(wait) {
-                Ok(Message::Subscribed) => self.subscribed = true,
-                Ok(Message::Outcome(event)) => return Ok(Some(event)),
-                Ok(Message::Ended(why)) => return Err(why),
-                Err(RecvTimeoutError::Timeout) => return Ok(None),
-                Err(RecvTimeoutError::Disconnected) => {
-                    return Err("the watch's thread ended".to_owned());
-                }
+            match self.next(deadline)? {
+                None => return Ok(None),
+                Some(Received::Outcome(event)) => return Ok(Some(event)),
+                Some(Received::Subscribed) => {}
             }
         }
     }
+
+    /// The next message, waiting until `deadline`, with the subscription noted: `None` when none
+    /// came by then, an error once the watch ended.
+    fn next(&mut self, deadline: Instant) -> Result<Option<Received>, String> {
+        let wait = deadline.saturating_duration_since(Instant::now());
+        match self.messages.recv_timeout(wait) {
+            Ok(Message::Subscribed) => {
+                self.subscribed = true;
+                Ok(Some(Received::Subscribed))
+            }
+            Ok(Message::Outcome(event)) => Ok(Some(Received::Outcome(event))),
+            Ok(Message::Ended(why)) => Err(why),
+            Err(RecvTimeoutError::Timeout) => Ok(None),
+            Err(RecvTimeoutError::Disconnected) => Err("the watch's thread ended".to_owned()),
+        }
+    }
+}
+
+/// A message of a watch that has not ended.
+enum Received {
+    Subscribed,
+    Outcome(ReloadEvent),
 }
 
 /// The watch's thread: connect, subscribe, then hand over each `reload` event until the watch is
@@ -232,6 +256,10 @@ fn describe(reason: &RestartFailureKind) -> String {
 mod tests {
     use std::collections::VecDeque;
     use std::num::NonZeroU64;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
 
     use flui_protocol::events::ReloadEvent;
     use flui_protocol::reload::{
@@ -239,7 +267,7 @@ mod tests {
         ViewsBehind,
     };
 
-    use super::{Settled, outcome_of};
+    use super::{Message, OutcomeWatch, Settled, outcome_of};
 
     fn reload(revision: u64, outcome: ProcessOutcome) -> ReloadEvent {
         ReloadEvent::new(
@@ -349,6 +377,64 @@ mod tests {
                 unapplied: Vec::new()
             }),
             Settled::Applied(Reloaded::applied(ReloadTier::Restart))
+        );
+    }
+
+    /// The subscription is answered as it comes, not at the deadline: a run that asks before
+    /// publishing its first build hears that the app is watched, and the outcome reported after
+    /// the subscription reaches the wait that follows.
+    #[test]
+    fn a_subscription_is_answered_as_it_comes() {
+        let (sender, messages) = mpsc::channel();
+        let mut watch = OutcomeWatch::over(messages, Arc::new(AtomicBool::new(false)));
+        sender
+            .send(Message::Subscribed)
+            .expect("the watch receives");
+        sender
+            .send(Message::Outcome(reload(
+                2,
+                ProcessOutcome::reassembled(ViewsBehind::new()),
+            )))
+            .expect("the watch receives");
+        let asked = Instant::now();
+        assert_eq!(
+            watch.subscribed(asked + Duration::from_secs(30)),
+            Ok(true),
+            "the subscription that came is answered"
+        );
+        assert!(
+            asked.elapsed() < Duration::from_secs(10),
+            "the answer did not wait for the deadline"
+        );
+        assert_eq!(
+            watch.wait_for(
+                NonZeroU64::new(2).expect("2 is not zero"),
+                Instant::now() + Duration::from_secs(30)
+            ),
+            Ok(Some(reload(
+                2,
+                ProcessOutcome::reassembled(ViewsBehind::new())
+            ))),
+            "the outcome after the subscription is kept for the wait"
+        );
+    }
+
+    /// A watch whose thread has not subscribed by the deadline answers that it is not watched
+    /// yet, and one whose thread ended says why.
+    #[test]
+    fn a_subscription_not_made_by_the_deadline_is_not_watched() {
+        let (sender, messages) = mpsc::channel();
+        let mut watch = OutcomeWatch::over(messages, Arc::new(AtomicBool::new(false)));
+        assert_eq!(
+            watch.subscribed(Instant::now() + Duration::from_millis(20)),
+            Ok(false)
+        );
+        sender
+            .send(Message::Ended("no endpoint".to_owned()))
+            .expect("the watch receives");
+        assert_eq!(
+            watch.subscribed(Instant::now() + Duration::from_secs(30)),
+            Err("no endpoint".to_owned())
         );
     }
 }

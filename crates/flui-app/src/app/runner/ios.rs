@@ -279,7 +279,7 @@ where
             );
             super::keep_native_journal(served);
             let reload = CodeReload::from_config(&config);
-            let watcher = reload.attach(runtime_wake_callback());
+            let reload_hook = reload.attach(runtime_wake_callback());
             // The loop takes the hooks and owns them until the process stops
             // (`stop_process`).
             super::dev_agents::start(&config);
@@ -287,7 +287,7 @@ where
                 bootstrap_ios(root.clone(), config.clone(), reload.clone(), window)
             });
             APP_RUNTIME.with(|slot| {
-                slot.borrow_mut().ios_controller = Some(IOSController::new(installer, watcher));
+                slot.borrow_mut().ios_controller = Some(IOSController::new(installer, reload_hook));
             });
             Ok(())
         },
