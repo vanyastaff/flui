@@ -196,7 +196,7 @@ pub(super) fn harness_pinned_header_takes_its_extent_from_its_child() {
             assert!(!hits(&run, "child", at(axis, 31.0, 10.0)), "{case}");
             assert!(hits(&run, "after", at(axis, 31.0, 10.0)), "{case}");
             // The header draws its child and the adapter draws `after`.
-            assert_eq!(run.display_commands().len(), 2, "{case}");
+            assert_eq!(run.draw_list().len(), 2, "{case}");
             let layout = layout_of(&record);
             assert_eq!(
                 (layout.min_extent(), layout.max_extent()),
@@ -436,7 +436,7 @@ pub(super) fn harness_resizing_header_never_paints_hits_or_publishes_its_prototy
             }
             // The header draws its child and the adapter draws `after`; a
             // prototype drawn would add a rectangle.
-            assert_eq!(run.display_commands().len(), 2, "{case}");
+            assert_eq!(run.draw_list().len(), 2, "{case}");
         }
     }
 }

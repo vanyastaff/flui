@@ -194,7 +194,7 @@ use flui_layer::{LayerLink, LeaderClip};
 use flui_objects::TableColumnWidth;
 use flui_objects::*;
 use flui_painting::{Alignment, BoxFit, BoxShape, ImagePlacement};
-use flui_painting::{Canvas, paint::Paint};
+use flui_painting::{Canvas, DrawOp, paint::Paint};
 use flui_painting::{
     paint::{Clip, ImageFilter, Path, Shader},
     styling::{BorderSide, BorderStyle, BoxDecoration, Color, TableBorder},
@@ -215,7 +215,7 @@ use flui_rendering::{
         StackParentData, TableCellParentData,
     },
     testing::{
-        BoxQueryRun, DrawKind, FrameRun, ParentDataSeed, Probe, RenderTester, TreeNode,
+        BoxQueryRun, FrameRun, ParentDataSeed, Probe, RenderTester, TreeNode,
         assert_descendant_properties, assert_has_committed_geometry, assert_has_committed_size,
         box_node, sliver_node,
     },
@@ -670,9 +670,7 @@ fn harness_custom_paint_failed_replacement_commits_new_painter_and_revokes_old_r
                 "accepted replacement retains its paint work even though the setter unwinds"
             );
             assert!(
-                run.display_commands()
-                    .iter()
-                    .any(|command| command.line.contains("#0000FFFF")),
+                run.draw_list().colors().contains(&Color::BLUE),
                 "the next frame paints the replacement"
             );
             old.source.notify_listeners();
@@ -862,11 +860,7 @@ fn harness_custom_paint_comparison_failure_keeps_the_old_presentation() {
         );
         old.source.notify_listeners();
         assert!(run.pump().painted);
-        assert!(
-            run.display_commands()
-                .iter()
-                .any(|command| command.line.contains("#FF0000FF"))
-        );
+        assert!(run.draw_list().colors().contains(&Color::RED));
         drop(run);
         assert_eq!(
             old_faults.drops.get(),
@@ -1008,11 +1002,7 @@ fn harness_custom_paint_old_painter_retirement_cannot_erase_the_replacement() {
     assert_eq!(caught_failure(result), "old retirement");
     assert_eq!((old.source.len(), new.source.len()), (0, 1));
     assert!(run.pump().painted);
-    assert!(
-        run.display_commands()
-            .iter()
-            .any(|command| command.line.contains("#0000FFFF"))
-    );
+    assert!(run.draw_list().colors().contains(&Color::BLUE));
     new.source.notify_listeners();
     assert!(run.pump().painted);
     assert_eq!(run.owner_mut().remove_render_object(root), 1);
@@ -1266,9 +1256,10 @@ fn harness_render_error_box_fills_bounded_constraints_and_paints() {
     // The message is shaped at layout, through the ui_runtime's text context, and
     // painted in debug builds only.
     let paints = |run: &flui_rendering::testing::FrameRun, message: &str| {
-        run.display_commands()
+        run.draw_list()
+            .texts()
             .iter()
-            .any(|command| command.line.contains("Paragraph") && command.line.contains(message))
+            .any(|text| text.contains(message))
     };
     assert_eq!(
         paints(&run, "boom"),
@@ -1326,39 +1317,20 @@ fn harness_custom_paint_orders_background_child_foreground() {
     .with_constraints(loose(200.0))
     .run_frame();
 
-    let painted = run
-        .display_commands()
-        .into_iter()
-        .map(|cmd| cmd.line)
-        .collect::<Vec<_>>();
-    let rects = painted
-        .iter()
-        .filter(|line| line.contains("DrawRect"))
-        .collect::<Vec<_>>();
-    assert_eq!(
-        rects.len(),
-        3,
-        "expected background painter, child, foreground painter; commands:\n{}",
-        painted.join("\n"),
-    );
-    assert!(
-        rects[0].contains("#FF0000FF")
-            && rects[1].contains("#00FF00FF")
-            && rects[2].contains("#0000FFFF"),
-        "paint order must be background red -> child green -> foreground blue; commands:\n{}",
-        painted.join("\n"),
-    );
     // CustomPaint sizes to its child (20x10 `RenderColoredBox`), so both
     // painters must be invoked with THAT size, not the Size::ZERO preferred
     // size given at construction (background/foreground painters share the
     // node's one committed `size`).
-    assert!(
-        rects
-            .iter()
-            .all(|line| line.contains("(0.00,0.00 20.00x10.00)")),
-        "background, child, and foreground must all paint at the node's \
-         committed 20x10 size; commands:\n{}",
-        painted.join("\n"),
+    let committed = Rect::from_origin_size(Point::ZERO, Size::new(20.0, 10.0));
+    assert_eq!(
+        run.draw_list().rects(),
+        [
+            (committed, Color::RED),
+            (committed, Color::GREEN),
+            (committed, Color::BLUE),
+        ],
+        "the background painter, the child and the foreground painter, in that order, each \
+         at the node's committed size"
     );
 }
 
@@ -1670,39 +1642,14 @@ fn harness_interactive_paints_the_focus_ring_over_its_child() {
         )
         .with_constraints(loose(200.0))
         .run_frame();
-        run.display_commands()
-            .into_iter()
-            .map(|cmd| cmd.line)
-            .filter(|line| line.contains("Draw"))
-            .collect::<Vec<String>>()
+        run.draw_list().colors()
     };
 
-    let plain = commands(None);
+    assert_eq!(commands(None), [Color::BLUE], "only the child paints");
     assert_eq!(
-        plain.len(),
-        1,
-        "only the child paints:\n{}",
-        plain.join("\n")
-    );
-
-    let ringed = commands(Some(FocusRingStyle::BUILT_IN));
-    assert_eq!(
-        ringed[0],
-        plain[0],
-        "the child paints first:\n{}",
-        ringed.join("\n")
-    );
-    let ring = &ringed[1..];
-    assert_eq!(
-        ring.len(),
-        2,
-        "one command per band:\n{}",
-        ringed.join("\n")
-    );
-    assert!(
-        ring[0].contains("#FFFFFFFF") && ring[1].contains("#000000FF"),
-        "the inner band, then the outer band over its outer part:\n{}",
-        ringed.join("\n"),
+        commands(Some(FocusRingStyle::BUILT_IN)),
+        [Color::BLUE, Color::WHITE, Color::BLACK],
+        "the child paints first, then the inner band and the outer band over its outer part"
     );
 
     let mut interactive =
@@ -1962,11 +1909,11 @@ fn harness_texture_fills_its_box_and_repaints_on_another_texture() {
         .run_frame();
     assert_eq!(run.box_geometry(run.root()), Size::new(120.0, 120.0));
     assert!(
-        run.display_commands()
-            .iter()
-            .any(|command| command.line.contains("Texture")),
+        run.draw_list()
+            .count(|op| matches!(op, DrawOp::Texture { .. }))
+            > 0,
         "{:#?}",
-        run.display_commands()
+        run.draw_list()
     );
     assert!(run.hit(60.0, 60.0).contains(&run.root()));
 
@@ -2066,9 +2013,9 @@ fn harness_image_extreme_scale_preserves_constrained_aspect_and_paint() {
                 .with_size(Size::new(100.0, 100.0))
                 .run_frame();
             assert!(
-                run.display_commands()
-                    .iter()
-                    .any(|command| command.line.contains("ImageRegion")),
+                run.draw_list()
+                    .count(|op| matches!(op, DrawOp::ImageRegion { .. }))
+                    > 0,
                 "accepted image scale must still paint: scale={scale}, fit={fit:?}"
             );
         }
@@ -2090,15 +2037,18 @@ fn harness_image_placement_slices_and_repeats_in_logical_units() {
     let run = RenderTester::mount(box_node(image))
         .with_size(Size::new(20.0, 10.0))
         .run_frame();
-    let regions: Vec<_> = run
-        .display_commands()
-        .into_iter()
-        .filter(|command| command.line.contains("ImageRegion"))
-        .map(|command| command.line)
+    let regions: Vec<Rect> = run
+        .draw_list()
+        .iter()
+        .filter_map(|command| match &command.op {
+            DrawOp::ImageRegion { region, .. } => Some(command.payload(*region).dst),
+            _ => None,
+        })
         .collect();
     assert_eq!(regions.len(), 9, "{regions:#?}");
-    assert!(
-        regions[0].ends_with("dst=(0.00,0.00 0.50x0.50)"),
+    assert_eq!(
+        regions[0],
+        Rect::from_origin_size(Point::ZERO, Size::new(0.5, 0.5)),
         "the top-left corner keeps its logical size: {regions:#?}"
     );
 
@@ -2224,11 +2174,11 @@ fn harness_paragraph_paints_its_selection_behind_the_glyphs() {
         let run = RenderTester::mount(box_node(paragraph))
             .with_constraints(loose(200.0))
             .run_frame();
-        let commands = run.display_commands();
+        let commands = run.draw_list();
         let boxes: Vec<usize> = commands
             .iter()
             .enumerate()
-            .filter(|(_, command)| command.line.contains("DrawRect"))
+            .filter(|(_, command)| matches!(command.op, DrawOp::Rect { .. }))
             .map(|(index, _)| index)
             .collect();
         assert_eq!(
@@ -2237,8 +2187,7 @@ fn harness_paragraph_paints_its_selection_behind_the_glyphs() {
             "{selection:?} in {color:?}; commands: {commands:#?}"
         );
         let glyphs = commands
-            .iter()
-            .position(|command| command.line.contains("Paragraph"))
+            .position(|op| matches!(op, DrawOp::Paragraph { .. }))
             .unwrap_or_else(|| panic!("the text must paint; commands: {commands:#?}"));
         assert!(
             boxes.iter().all(|&index| index < glyphs),
@@ -2302,11 +2251,9 @@ fn harness_icon_resolves_square_and_optional_glyph_together() {
             .run_frame();
 
             assert_eq!(run.box_geometry(run.root()), Size::new(expected, expected));
-            let commands = run.display_commands();
+            let commands = run.draw_list();
             assert_eq!(
-                commands
-                    .iter()
-                    .any(|command| command.line.contains("Paragraph")),
+                !commands.texts().is_empty(),
                 glyph.is_some(),
                 "only a valid glyph shapes and paints text: {commands:#?}",
             );
@@ -2340,9 +2287,7 @@ fn harness_icon_without_a_glyph_retains_its_committed_size_answer() {
     let root = run.root();
     assert_eq!(run.box_geometry(root), Size::new(30.5, 30.5));
     assert!(
-        !run.display_commands()
-            .iter()
-            .any(|command| command.line.contains("Paragraph")),
+        run.draw_list().texts().is_empty(),
         "the live square must retain its answer without a shaped glyph"
     );
     drop(cohort);
@@ -2469,9 +2414,7 @@ fn harness_icon_zero_side_without_a_glyph_remains_empty() {
                 None
             );
             assert!(
-                !run.display_commands()
-                    .iter()
-                    .any(|command| command.line.contains("Paragraph")),
+                run.draw_list().texts().is_empty(),
                 "an empty zero-side icon must not shape a glyph",
             );
         }
@@ -2482,14 +2425,11 @@ fn harness_icon_zero_side_without_a_glyph_remains_empty() {
 /// its box onto itself (`x -> side - x`); an unmirrored one paints it under the
 /// identity. `set_mirrored` reports paint only, since the box is symmetric.
 fn harness_icon_mirrored_paints_its_glyph_flipped_about_its_box() {
-    for (mirrored, expected_transform) in [
-        (false, None),
+    for (mirrored, expected) in [
+        (false, Matrix4::IDENTITY),
         (
             true,
-            Some(
-                " xf=[-1.00,0.00,0.00,0.00,0.00,1.00,0.00,0.00,\
-                 0.00,0.00,1.00,0.00,20.00,0.00,0.00,1.00]",
-            ),
+            Matrix4::translation(20.0, 0.0, 0.0) * Matrix4::scaling(-1.0, 1.0, 1.0),
         ),
     ] {
         let run = RenderTester::mount(box_node(
@@ -2502,25 +2442,13 @@ fn harness_icon_mirrored_paints_its_glyph_flipped_about_its_box() {
         ))
         .with_constraints(loose(80.0))
         .run_frame();
-        let paragraphs: Vec<String> = run
-            .display_commands()
-            .into_iter()
-            .filter(|command| command.line.starts_with("Paragraph"))
-            .map(|command| command.line)
+        let commands = run.draw_list();
+        let glyphs: Vec<Matrix4> = commands
+            .iter()
+            .filter(|command| matches!(command.op, DrawOp::Paragraph { .. }))
+            .map(|command| command.transform)
             .collect();
-        assert_eq!(paragraphs.len(), 1, "one glyph: {paragraphs:#?}");
-        match expected_transform {
-            Some(transform) => assert!(
-                paragraphs[0].ends_with(transform),
-                "mirrored={mirrored}: {}",
-                paragraphs[0]
-            ),
-            None => assert!(
-                !paragraphs[0].contains(" xf="),
-                "mirrored={mirrored}: {}",
-                paragraphs[0]
-            ),
-        }
+        assert_eq!(glyphs, [expected], "mirrored={mirrored}: {commands:#?}");
     }
 
     let mut icon = RenderIcon::new(
@@ -2605,11 +2533,7 @@ fn harness_icon_pending_layout_withdraws_old_glyph_geometry() {
         )
     });
     run.pump();
-    assert!(
-        run.display_commands()
-            .iter()
-            .any(|command| command.line.contains("Paragraph"))
-    );
+    assert!(!run.draw_list().texts().is_empty());
 }
 
 fn harness_editable_lays_out_and_paints_collapsed_caret() {
@@ -2627,17 +2551,14 @@ fn harness_editable_lays_out_and_paints_collapsed_caret() {
     assert_eq!(size.width, 160.0);
     assert!(size.height >= 18.0);
 
-    let commands = run.display_commands();
-    assert!(
-        commands
-            .iter()
-            .any(|command| command.line.contains("Paragraph") && command.line.contains("edit me")),
+    let commands = run.draw_list();
+    assert_eq!(
+        commands.texts(),
+        ["edit me"],
         "RenderEditable must paint its text span; commands: {commands:#?}"
     );
     assert!(
-        commands
-            .iter()
-            .any(|command| command.line.contains("DrawRect")),
+        !commands.rects().is_empty(),
         "RenderEditable must paint the collapsed caret; commands: {commands:#?}"
     );
     assert_descendant_properties(
@@ -2665,14 +2586,12 @@ fn harness_editable_paints_the_selection_behind_the_glyphs() {
     .with_constraints(loose(160.0))
     .run_frame();
 
-    let commands = run.display_commands();
+    let commands = run.draw_list();
     let highlight = commands
-        .iter()
-        .position(|command| command.line.contains("DrawRect"))
+        .position(|op| matches!(op, DrawOp::Rect { .. }))
         .unwrap_or_else(|| panic!("a selection must paint a rect; commands: {commands:#?}"));
     let glyphs = commands
-        .iter()
-        .position(|command| command.line.contains("Paragraph"))
+        .position(|op| matches!(op, DrawOp::Paragraph { .. }))
         .unwrap_or_else(|| panic!("the text must paint; commands: {commands:#?}"));
 
     assert!(
@@ -2803,20 +2722,11 @@ fn harness_editable_composing_underline_is_the_span_underline_of_its_bytes() {
          baseline: {underline:?}, baseline {baseline}"
     );
 
-    let expected = format!(
-        "rect=({:.2},{:.2} {:.2}x{:.2})",
-        underline.left(),
-        underline.top(),
-        underline.width(),
-        underline.height()
-    );
-    let commands = run.display_commands();
+    let commands = run.draw_list();
     assert!(
-        commands
-            .iter()
-            .any(|c| c.line.contains("DrawRect") && c.line.contains(&expected)),
+        commands.rects().iter().any(|(rect, _)| *rect == underline),
         "the composing underline is the span underline of its bytes; expected \
-         {expected:?}; commands: {commands:#?}"
+         {underline:?}; commands: {commands:#?}"
     );
 }
 
@@ -2863,9 +2773,7 @@ fn harness_custom_single_child_layout_positions_child_with_delegate() {
     assert_eq!(run.hit_first(75.0, 55.0), Some(run.id("child")));
     assert_eq!(run.hit(10.0, 10.0), [] as [flui_foundation::RenderId; 0]);
     assert!(
-        run.display_commands()
-            .iter()
-            .any(|cmd| cmd.line.contains("#FF0000FF")),
+        run.draw_list().colors().contains(&Color::RED),
         "delegated child must still paint through the parent",
     );
     assert_descendant_properties(
@@ -2913,9 +2821,7 @@ fn harness_custom_multi_child_layout_positions_children_by_layout_id() {
     assert_eq!(run.hit_first(15.0, 30.0), Some(run.id("body")));
     assert_eq!(run.hit_first(5.0, 5.0), Some(run.id("header")));
     assert!(
-        run.display_commands()
-            .iter()
-            .any(|cmd| cmd.line.contains("#00FF00FF")),
+        run.draw_list().colors().contains(&Color::GREEN),
         "delegated body child must still paint through the parent",
     );
     assert_descendant_properties(
@@ -3974,10 +3880,10 @@ fn harness_container_singular_transform_paints_and_hits_nothing() {
 
     assert_eq!(run.hit_first(5.0, 5.0), None);
     assert!(
-        run.display_commands().is_empty(),
+        run.draw_list().is_empty(),
         "a singular transform must skip paint entirely, child included; \
          commands: {:#?}",
-        run.display_commands()
+        run.draw_list()
     );
 }
 
@@ -5205,10 +5111,7 @@ fn harness_animated_inset_tick_places_the_child_at_the_rect() {
 
 /// Whether the last frame recorded a clip, as a canvas command or a layer.
 fn records_a_clip(run: &FrameRun) -> bool {
-    run.display_commands()
-        .iter()
-        .any(|command| matches!(command.kind, DrawKind::Clip))
-        || run.structure().iter().any(|layer| layer.contains("Clip"))
+    run.draw_list().clips() > 0 || run.structure().iter().any(|layer| layer.contains("Clip"))
 }
 
 /// The node fills its stack slot exactly, so a stack never sees an inset child
@@ -5432,13 +5335,7 @@ fn harness_nested_extreme_alignments_keep_paint_and_semantics_finite() {
     .with_constraints(loose(200.0))
     .with_semantics_enabled()
     .run_frame();
-    for command in run.display_commands() {
-        assert!(
-            !command.line.contains("inf") && !command.line.contains("NaN"),
-            "non-finite paint geometry: {}",
-            command.line
-        );
-    }
+    assert!(placed_finitely(&run), "{:#?}", run.draw_list());
     let owner = run.owner().semantics_owner().expect("semantics enabled");
     let (_, node) = owner
         .tree()
@@ -5450,6 +5347,15 @@ fn harness_nested_extreme_alignments_keep_paint_and_semantics_finite() {
         rect.left().is_finite() && rect.top().is_finite(),
         "finite semantics bounds: {rect:?}"
     );
+}
+
+/// Whether every command of the last frame is placed by a finite transform. A canvas records no
+/// command whose own geometry is not finite (ADR-0306 §4), so where the layers place a command is
+/// what a tree can still leave non-finite.
+fn placed_finitely(run: &FrameRun) -> bool {
+    run.draw_list()
+        .iter()
+        .all(|command| command.transform.m.iter().all(|value| value.is_finite()))
 }
 
 /// A child as wide as `f64::MAX` leaves no room for an offset in the same
@@ -5476,13 +5382,7 @@ fn harness_oversized_child_keeps_paint_and_semantics_finite() {
     .with_constraints(loose(200.0))
     .with_semantics_enabled()
     .run_frame();
-    for command in run.display_commands() {
-        assert!(
-            !command.line.contains("inf") && !command.line.contains("NaN"),
-            "non-finite paint geometry: {}",
-            command.line
-        );
-    }
+    assert!(placed_finitely(&run), "{:#?}", run.draw_list());
     let owner = run.owner().semantics_owner().expect("semantics enabled");
     let (_, node) = owner
         .tree()
@@ -5991,21 +5891,22 @@ fn harness_animated_decorated_box_tick_repaints_without_layout() {
     .with_size(Size::new(40.0, 40.0))
     .run_frame();
     let fill = |run: &FrameRun| {
-        run.display_commands()
-            .into_iter()
-            .map(|command| command.line)
-            .find(|line| line.contains("DrawRect"))
-            .expect("the decoration fills its box")
+        let (_, color) = *run
+            .draw_list()
+            .rects()
+            .first()
+            .expect("the decoration fills its box");
+        color
     };
-    assert!(fill(&run).contains("#FF0000FF"), "{}", fill(&run));
+    assert_eq!(fill(&run), Color::RED);
 
     let (laid_out, painted) = tick_counts(&mut run, &controller, 0.5);
     assert_eq!(laid_out, 0, "a decoration tick is paint-only");
     assert!(painted > 0, "a changed decoration repaints");
     let mid = fill(&run);
     assert!(
-        !mid.contains("#FF0000FF") && !mid.contains("#0000FFFF"),
-        "half way the fill is between red and blue: {mid}"
+        mid != Color::RED && mid != Color::BLUE,
+        "half way the fill is between red and blue: {mid:?}"
     );
     assert_eq!(run.hit_first(20.0, 20.0), Some(run.root()));
 
@@ -7482,25 +7383,10 @@ fn harness_decorated_box_paints_background_before_child() {
     // real work: the decorated box must not claim any size of its own.
     assert_eq!(run.box_geometry(run.root()), Size::new(40.0, 40.0));
 
-    let painted = run
-        .display_commands()
-        .into_iter()
-        .map(|cmd| cmd.line)
-        .collect::<Vec<_>>();
-    let rects = painted
-        .iter()
-        .filter(|line| line.contains("DrawRect"))
-        .collect::<Vec<_>>();
     assert_eq!(
-        rects.len(),
-        2,
-        "expected the decoration's background fill and the child's fill; commands:\n{}",
-        painted.join("\n"),
-    );
-    assert!(
-        rects[0].contains("#FF0000FF") && rects[1].contains("#0000FFFF"),
-        "paint order must be background red -> child blue; commands:\n{}",
-        painted.join("\n"),
+        run.draw_list().colors(),
+        [Color::RED, Color::BLUE],
+        "the decoration's background fill, then the child's fill"
     );
 }
 
@@ -8066,26 +7952,20 @@ fn harness_physical_model_elevation_casts_shadow_before_fill_and_child() {
     .with_constraints(loose(200.0))
     .run_frame();
 
-    let commands = run.display_commands();
+    let commands = run.draw_list();
     assert_eq!(
-        commands
-            .iter()
-            .filter(|c| c.kind == DrawKind::Shadow)
-            .count(),
+        commands.count(|op| matches!(op, DrawOp::Shadow { .. })),
         1,
         "elevation != 0.0 must cast exactly one shadow; commands:\n{commands:#?}",
     );
     let shadow_idx = commands
-        .iter()
-        .position(|c| c.kind == DrawKind::Shadow)
+        .position(|op| matches!(op, DrawOp::Shadow { .. }))
         .expect("shadow must be present");
     let fill_idx = commands
-        .iter()
-        .position(|c| c.kind == DrawKind::RRect)
+        .position(|op| matches!(op, DrawOp::RRect { .. }))
         .expect("fill must be present");
     let child_idx = commands
-        .iter()
-        .position(|c| c.kind == DrawKind::Rect)
+        .position(|op| matches!(op, DrawOp::Rect { .. }))
         .expect("child paint must be present");
     assert!(
         shadow_idx < fill_idx,
@@ -8123,14 +8003,15 @@ fn harness_physical_model_unusable_elevation_casts_no_shadow() {
         );
         run.pump();
 
-        let commands = run.display_commands();
-        assert!(
-            commands.iter().all(|c| c.kind != DrawKind::Shadow),
+        let commands = run.draw_list();
+        assert_eq!(
+            commands.count(|op| matches!(op, DrawOp::Shadow { .. })),
+            0,
             "elevation {requested} must cast no shadow; commands:\n{commands:#?}",
         );
         assert!(
-            commands.iter().any(|c| c.kind == DrawKind::RRect)
-                && commands.iter().any(|c| c.kind == DrawKind::Rect),
+            commands.count(|op| matches!(op, DrawOp::RRect { .. })) > 0
+                && commands.count(|op| matches!(op, DrawOp::Rect { .. })) > 0,
             "elevation {requested} still paints the fill and the child; commands:\n{commands:#?}",
         );
     }
@@ -8726,19 +8607,10 @@ fn harness_indexed_stack_sizes_like_stack_but_only_paints_and_hits_selected_chil
         "hit testing must visit only the selected child, not the later hidden child",
     );
 
-    let painted = run
-        .display_commands()
-        .into_iter()
-        .map(|cmd| cmd.line)
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(
-        painted.contains("#00FF00FF"),
-        "selected green child must paint; commands:\n{painted}",
-    );
-    assert!(
-        !painted.contains("#FF0000FF") && !painted.contains("#0000FFFF"),
-        "hidden red/blue children must not paint; commands:\n{painted}",
+    assert_eq!(
+        run.draw_list().colors(),
+        [Color::GREEN],
+        "the selected green child paints, the hidden red and blue children do not"
     );
     assert_descendant_properties(
         &run.render_snapshot(),
@@ -8786,13 +8658,7 @@ fn harness_toolbar_items_hide_what_does_not_fit_behind_the_button() {
     const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
     const GREEN: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
     const BLUE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
-    let painted = |run: &FrameRun| {
-        run.display_commands()
-            .into_iter()
-            .map(|cmd| cmd.line)
-            .collect::<Vec<String>>()
-            .join("\n")
-    };
+    let painted = |run: &FrameRun| run.draw_list().colors();
     let item = |label: &'static str, inner: &'static str, color: [f32; 4], width: f64| {
         box_node(
             RenderSemanticsAnnotations::from_configuration(labelled(label)).with_container(true),
@@ -8849,8 +8715,8 @@ fn harness_toolbar_items_hide_what_does_not_fit_behind_the_button() {
     assert_eq!(announced(&split, false, 70.0), ["a", "b", "more"]);
     let commands = painted(&run);
     assert!(
-        commands.contains("#FF0000FF") && !commands.contains("#0000FFFF"),
-        "the row paints its items, not the left-over one; commands:\n{commands}"
+        commands.contains(&Color::RED) && !commands.contains(&Color::BLUE),
+        "the row paints its items, not the left-over one; commands:\n{commands:?}"
     );
 
     flui_rendering::testing::update_render_object::<RenderToolbarItems>(
@@ -8873,8 +8739,8 @@ fn harness_toolbar_items_hide_what_does_not_fit_behind_the_button() {
     assert_eq!(announced(&split, true, 70.0), ["c", "more"]);
     let commands = painted(&run);
     assert!(
-        commands.contains("#0000FFFF") && !commands.contains("#FF0000FF"),
-        "the column paints the left-over item, not the row's; commands:\n{commands}"
+        commands.contains(&Color::BLUE) && !commands.contains(&Color::RED),
+        "the column paints the left-over item, not the row's; commands:\n{commands:?}"
     );
 
     let wide = ToolbarItemsSplit::new();
@@ -10111,9 +9977,7 @@ fn harness_lazy_slivers_keep_a_pinned_child_out_of_band() {
                 announced_labels(&run)
             );
             assert!(
-                !run.display_commands()
-                    .iter()
-                    .any(|command| command.line.contains("#0000FFFF")),
+                !run.draw_list().colors().contains(&Color::BLUE),
                 "{case}: the pinned row is not painted"
             );
             assert_eq!(
@@ -12270,10 +12134,7 @@ fn harness_flow_child_opacity_reaches_compositing_and_input() {
                 run.hit_first(5.0, 5.0),
                 (alpha > 0.0).then(|| run.id("child"))
             );
-            let painted = run
-                .display_commands()
-                .iter()
-                .any(|command| command.line.contains("DrawRect"));
+            let painted = !run.draw_list().rects().is_empty();
             assert_eq!(
                 painted,
                 alpha > 0.0,
@@ -12296,27 +12157,10 @@ fn harness_flow_paints_children_in_delegate_order_under_per_child_transform_laye
     .with_size(Size::new(200.0, 50.0))
     .run_frame();
 
-    let painted = run
-        .display_commands()
-        .into_iter()
-        .map(|cmd| cmd.line)
-        .collect::<Vec<_>>();
-    let rects = painted
-        .iter()
-        .filter(|line| line.contains("DrawRect"))
-        .collect::<Vec<_>>();
     assert_eq!(
-        rects.len(),
-        3,
-        "expected exactly 3 child DrawRects; commands:\n{}",
-        painted.join("\n"),
-    );
-    assert!(
-        rects[0].contains("#FF0000FF")
-            && rects[1].contains("#00FF00FF")
-            && rects[2].contains("#0000FFFF"),
-        "paint order must follow the delegate's paint_child call order (red, green, blue); commands:\n{}",
-        painted.join("\n"),
+        run.draw_list().colors(),
+        [Color::RED, Color::GREEN, Color::BLUE],
+        "paint order must follow the delegate's paint_child call order"
     );
 
     // Each child must be wrapped in its OWN Transform layer — proof that
@@ -12427,42 +12271,32 @@ fn harness_table_paints_row_decoration_then_children_then_border_in_order() {
     .with_constraints(loose(200.0))
     .run_frame();
 
-    let commands = run.display_commands();
+    let commands = run.draw_list();
     // No run of the table clips or saves, so none is spliced inside a scope
     // of its own: a scope around a run that changes no replay state changes
-    // nothing.
+    // nothing. The list is the row decoration, cell "a", cell "b", the
+    // `vertical_inside` interior line and the uniform outer border, and nothing else.
+    let ops: Vec<&DrawOp> = commands.iter().map(|command| &command.op).collect();
     assert!(
-        commands
-            .iter()
-            .all(|command| !matches!(command.line.as_str(), "Save" | "Restore")),
-        "runs that only draw are spliced without a scope; commands:\n{}",
-        commands
-            .iter()
-            .map(|c| c.line.as_str())
-            .collect::<Vec<_>>()
-            .join("\n"),
+        matches!(
+            ops[..],
+            [
+                DrawOp::Rect { .. },
+                DrawOp::Rect { .. },
+                DrawOp::Rect { .. },
+                DrawOp::Path { .. },
+                DrawOp::DRRect { .. },
+            ]
+        ),
+        "paint order must be decoration -> children -> border, with no scope around a run \
+         that only draws; commands:\n{commands:#?}"
     );
-    let kinds: Vec<_> = commands.iter().map(|c| c.kind).collect();
+    let colors = commands.colors();
     assert_eq!(
-        kinds,
-        vec![
-            DrawKind::Rect,   // row decoration
-            DrawKind::Rect,   // cell "a"
-            DrawKind::Rect,   // cell "b"
-            DrawKind::Path,   // vertical_inside interior line
-            DrawKind::DRRect, // uniform outer border
-        ],
-        "paint order must be decoration -> children -> border; commands:\n{}",
-        commands
-            .iter()
-            .map(|c| c.line.as_str())
-            .collect::<Vec<_>>()
-            .join("\n"),
+        (&colors[..3], colors[4]),
+        (&[Color::RED, Color::GREEN, Color::GREEN][..], Color::BLUE),
+        "{commands:#?}"
     );
-    assert!(commands[0].line.contains("#FF0000FF"), "{:?}", commands[0]);
-    assert!(commands[1].line.contains("#00FF00FF"), "{:?}", commands[1]);
-    assert!(commands[2].line.contains("#00FF00FF"), "{:?}", commands[2]);
-    assert!(commands[4].line.contains("#0000FFFF"), "{:?}", commands[4]);
 }
 
 fn harness_table_baseline_alignment_lines_up_cells_on_their_shared_baseline() {
@@ -14437,19 +14271,10 @@ fn harness_theater_skips_leading_children_in_layout_paint_and_hit_test() {
         "the skipped child must not be hit-testable",
     );
 
-    let painted = run
-        .display_commands()
-        .into_iter()
-        .map(|cmd| cmd.line)
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(
-        painted.contains("#00FF00FF"),
-        "onstage green child must paint; commands:\n{painted}",
-    );
-    assert!(
-        !painted.contains("#FF0000FF"),
-        "offstage red child must not paint; commands:\n{painted}",
+    assert_eq!(
+        run.draw_list().colors(),
+        [Color::GREEN],
+        "the onstage green child paints, the offstage red child does not"
     );
 }
 
