@@ -18,7 +18,9 @@ use flui_sdk::rendering::HitTestBehavior;
 use flui_sdk::view::environment::MediaQuery;
 use flui_sdk::view::environment::VsyncScope;
 use flui_sdk::view::prelude::*;
-use flui_sdk::widgets::__private::node::{ActionBinding, ControlTap, Description, InteractiveNode};
+use flui_sdk::widgets::__private::node::{
+    ActionBinding, ActionBindings, ControlTap, Description, InteractiveNode,
+};
 use flui_sdk::widgets::{
     Action, ActionOutcome, ActivateIntent, ButtonActivateIntent, CustomPaint, PressHold,
     WidgetState, WidgetStateProperty, WidgetStatesController,
@@ -447,6 +449,9 @@ pub struct InkWellState {
     /// `did_update_view` swaps in; inert once `dispose` has detached it.
     states_listener: Subscription,
     core: Rc<Core>,
+    /// The activation intents bound to `core`, made once, so the node keeps
+    /// the chain it layered them in across builds.
+    bindings: ActionBindings,
     /// The tap and the wave it drives, made once: it reads the handler from
     /// `core` at event time. The node is handed it while the well is enabled
     /// and has a handler.
@@ -535,6 +540,10 @@ impl StatefulView for InkWell {
             this: std::rc::Weak::clone(this),
         });
         let tap = Rc::new(press_feedback(&core));
+        let bindings = ActionBindings::new([
+            ActionBinding::shared::<ActivateIntent, Core>(&core),
+            ActionBinding::shared::<ButtonActivateIntent, Core>(&core),
+        ]);
         // From here on every real change of the states set (hover/focus/
         // press/disabled) moves the state layer.
         let states_listener = listen_to_states(&states, &core.indication);
@@ -542,6 +551,7 @@ impl StatefulView for InkWell {
             states,
             states_listener,
             core,
+            bindings,
             tap,
         }
     }
@@ -664,10 +674,7 @@ impl ViewState<InkWell> for InkWellState {
             .behavior(HitTestBehavior::Opaque)
             .enabled(view.is_enabled())
             .states(self.states.clone())
-            .bindings([
-                ActionBinding::shared::<ActivateIntent, Core>(&self.core),
-                ActionBinding::shared::<ButtonActivateIntent, Core>(&self.core),
-            ]);
+            .bindings(&self.bindings);
         node = match &view.focus_node {
             Some(focus_node) => node.focus_node(Rc::clone(focus_node)),
             None => node.focusable("InkWell"),
