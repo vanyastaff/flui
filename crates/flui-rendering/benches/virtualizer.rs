@@ -17,7 +17,7 @@
 //! - **index → offset** (prefix sum): tree is `O(log n)`, the naive sum is
 //!   `O(n)`.
 //! - **structural growth** (dynamic-list build): the tree grows by `O(log n)`
-//!   front `splice`s (`O(n log n)` total); a Fenwick/BIT cannot insert mid-list at all —
+//!   front `splice`s (`O(n log n)` total); a Fenwick/BIT cannot insert mid-list at all:
 //!   a structural edit shifts indices, forcing an `O(n)` rebuild of the
 //!   cumulative structure (`O(n²)` total). This is the decisive reason the ADR
 //!   rejected a Fenwick/BIT for a *dynamic* list, and what this bench isolates.
@@ -266,7 +266,7 @@ fn bench_seek_index_to_offset(c: &mut Criterion) {
 //
 // - **tree**: each insert is an `O(log n)` `splice` at index 0 followed by an
 //   `O(log n)` `set_measured` of the new item, so building the list is
-//   `O(n log n)` — the backing tree never shifts, it splits and joins.
+//   `O(n log n)`: the backing tree never shifts, it splits and joins.
 // - **Fenwick rebuild**: each insert shifts indices and forces an `O(n)`
 //   arithmetic rebuild of the cumulative structure, so building the list is
 //   `O(n²)` — the structural-edit cost that disqualified a Fenwick/BIT. (A plain

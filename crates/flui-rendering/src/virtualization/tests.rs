@@ -47,11 +47,11 @@ fn anchor_correction_keeps_content_stationary() {
 }
 
 // ============================================================================
-// set_count — append and truncate
+// set_count: append and truncate
 // ============================================================================
 
 // ============================================================================
-// splice — the edit in the middle, and the anchor it moves
+// splice: the edit in the middle, and the anchor it moves
 // ============================================================================
 
 fn measured(extent: f64) -> ItemExtent {

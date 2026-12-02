@@ -1435,7 +1435,7 @@ fn join(left: Piece, right: Piece) -> Piece {
 ///
 /// Owns a single root [`Node`]. Seeks, offsets and point updates are
 /// `O(log n)`, and a splice is `O(log n)` plus the runs it removes (worst case
-/// as well as average — the tree is balanced by construction, so there is no
+/// as well as average: the tree is balanced by construction, so there is no
 /// degenerate-shape worst case the way an unbalanced BST would have). The bulk
 /// reshapes (`resize`, `invalidate_from`, `rehint_unmeasured`) walk every
 /// run, `O(runs)`.

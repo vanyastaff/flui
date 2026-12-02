@@ -36,8 +36,8 @@ Market survey:
 ### 1. A deep, protocol-agnostic `virtualization` module in `flui-rendering`
 
 `flui_rendering::virtualization` owns windowing math only. Its public surface names no render,
-sliver or protocol type — `ScrollWindow`, `VisibleRange`, `AnchorCorrection`, `SplicedAnchor`,
-`SpliceOutOfRange`, `Extent`, `ItemExtent`, `Virtualizer` and plain `f64` extents — so it stays
+sliver or protocol type: `ScrollWindow`, `VisibleRange`, `AnchorCorrection`, `SplicedAnchor`,
+`SpliceOutOfRange`, `Extent`, `ItemExtent`, `Virtualizer` and plain `f64` extents, so it stays
 a general-purpose abstraction.
 The `SliverConstraints → ScrollWindow` adaptation lives in the consumer (`RenderSliverList` and
 `virtualized_band` in `flui-objects`), never inside the module; that also keeps the dependency

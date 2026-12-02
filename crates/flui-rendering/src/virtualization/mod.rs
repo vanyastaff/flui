@@ -5,8 +5,8 @@
 //! visible (plus a cache buffer)?" in `O(log n)`, edits the middle of the list
 //! with [`Virtualizer::splice`] in `O(log n)` plus the runs it removes (a
 //! mid-list insert or delete; [`Virtualizer::set_count`] only appends or
-//! truncates), and corrects the scroll anchor — by **item identity**, not raw
-//! pixel — when a measured extent differs from its estimate or an edit above
+//! truncates), and corrects the scroll anchor, by **item identity**, not raw
+//! pixel, when a measured extent differs from its estimate or an edit above
 //! the anchor moves it.
 //!
 //! # Agnostic by contract (no render or sliver types in the public surface)
@@ -171,7 +171,7 @@ impl VisibleRange {
 /// scroll offset by `delta` to keep the anchored content visually stationary.
 /// The sign is meaningful (a larger-than-estimated item yields a positive delta;
 /// smaller yields negative). The caller *accumulates* corrections and decides
-/// when to apply them — this type carries no policy — except for their order:
+/// when to apply them (this type carries no policy), except for their order:
 /// a re-measure's correction is relative to the scroll offset of the pass
 /// that measured it, a splice's to the offset its anchor was observed at, so
 /// the two are never summed into one value (see [`Virtualizer::splice`]).
@@ -439,7 +439,7 @@ impl Virtualizer {
     /// [`SpliceOutOfRange`] when `at` is past [`len`](Self::len); nothing
     /// changes, in every build.
     ///
-    /// Complexity: `O(log n)` plus the runs removed — the tree is cut at `at`
+    /// Complexity: `O(log n)` plus the runs removed: the tree is cut at `at`
     /// and at the end of the run after the edit, and the head, one leaf of
     /// the inserted run with what that run keeps, and the tail are joined;
     /// the subtrees beside the cuts move whole.
