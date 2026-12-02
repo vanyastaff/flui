@@ -1572,7 +1572,9 @@ pipeline is admitted as a prepared object before creation.
 
 A mask resolves its uniform interior without sampling. `uniform_interior`
 finds, from the tape and mapping the shader reads in their `f32` values, two boxes
-of mask pixels, each of whose squares lies inside every intersected node (a
+of mask pixels each of whose samples (the 8x8 grid at `(k + ½) / 8` of a pixel
+and its centre, so within a sixteenth of the pixel's edges) lies inside every
+intersected node (a
 rectangle's bounds in both, and a rounded rectangle's or superellipse's larger arm
 in the first and its other arm in the second, so one rounded rectangle leaves the
 cross of its arms and only its corners sample) and outside every subtracted
