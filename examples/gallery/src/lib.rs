@@ -12,6 +12,11 @@
 //!
 //! Adding a widget's page: [`docs/extending.md`](../../../docs/extending.md).
 
+#![expect(
+    clippy::module_inception,
+    reason = "a page file is named after its widget, and a family of one widget has the same name (`stack/stack.rs`)"
+)]
+
 mod app;
 mod page;
 mod pages;
