@@ -388,14 +388,16 @@ impl Trackpad {
         self
     }
 
-    /// Pinch by `scale` in all, in `steps` steps of one factor each (one step for zero). More
-    /// steps than a sequence plays ticks ([`MAX_TICKS`]) are built as one past that bound,
-    /// which [`Gesture::try_build`] refuses.
+    /// Pinch by `scale` in all, in `steps` steps of one factor each (one step for zero). Steps
+    /// past the ticks a sequence plays ([`MAX_TICKS`]) are not built: with its begin and its
+    /// end the gesture is already longer than that, and [`Gesture::try_build`] refuses it.
     #[must_use]
     pub fn pinch_in(self, scale: f64, steps: u32) -> Self {
-        let steps = bounded(steps);
+        let steps = steps.max(1);
         let each = scale.powf(1.0 / f64::from(steps));
-        (0..steps).fold(self, |pad, _| pad.pinch(each))
+        (0..steps)
+            .take(MAX_TICKS)
+            .fold(self, |pad, _| pad.pinch(each))
     }
 
     /// Turn the fingers by `degrees` since the step before, clockwise.
@@ -417,9 +419,11 @@ impl Trackpad {
     /// [`pinch_in`](Self::pinch_in)'s are.
     #[must_use]
     pub fn pan_in(self, dx: f64, dy: f64, steps: u32) -> Self {
-        let steps = bounded(steps);
+        let steps = steps.max(1);
         let (each_x, each_y) = (dx / f64::from(steps), dy / f64::from(steps));
-        (0..steps).fold(self, |pad, _| pad.pan(each_x, each_y))
+        (0..steps)
+            .take(MAX_TICKS)
+            .fold(self, |pad, _| pad.pan(each_x, each_y))
     }
 
     /// Rest the fingers for `duration` before the next step.
@@ -636,13 +640,6 @@ pub(super) fn frame_moves(points: &[LogicalPoint]) -> impl Iterator<Item = Point
         duration_ms: frame,
         pressure: None,
     })
-}
-
-/// The steps a split pinch or pan takes: at least one, and at most one past the ticks a
-/// sequence plays, so a count past the bound is refused by the plan and never built in full.
-fn bounded(steps: u32) -> u32 {
-    let most = u32::try_from(MAX_TICKS).map_or(u32::MAX, |ticks| ticks.saturating_add(1));
-    steps.clamp(1, most)
 }
 
 /// `duration` in whole milliseconds, the protocol's unit, saturating.

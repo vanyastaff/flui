@@ -1146,7 +1146,7 @@ carries one of them at a time, since a window keys a device's scroll and pan-zoo
 and every lowered pointer is of `DeviceId::AGENT`: a scroll or a trackpad gesture of one source
 while another source's is under way fails at its tick (`invalid_argument`), and a pointer's
 cancel, which withdraws the device's streams in the window, takes the gesture under way back
-ahead of itself (`Held::take_back_streams`). Its one other player,
+ahead of itself (`Held::take_back_gesture`). Its one other player,
 `input_lowering::host_input`, plays a sequence whole,
 from a fresh held state, into `HostInput` rows (each input at its tick's start plus its offset,
 a `Frame` at each tick's end, the agent's pointer ids and device), and refuses a sequence that

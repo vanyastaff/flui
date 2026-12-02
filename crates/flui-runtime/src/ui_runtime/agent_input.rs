@@ -121,7 +121,7 @@ impl Held {
     fn let_go(mut self, time: EventTime) -> (Vec<PlatformInput>, Released) {
         let mut batch = Vec::new();
         let mut released = Released::default();
-        released.pointers = self.take_back_streams(time, &mut batch);
+        released.pointers = u32::from(self.take_back_gesture(time, &mut batch));
         for contact in self.pointers.iter().rev() {
             if contact.buttons != PointerButtons::NONE {
                 batch.push(PlatformInput::Pointer(PointerEvent::Cancel(
@@ -218,7 +218,7 @@ impl Held {
             // A pointer of the device was cancelled: the gesture the lease holds under way is
             // taken back ahead of it, as a pointer's own cancel does ([`Held::step`]).
             let mut ahead = Vec::new();
-            self.take_back_streams(time, &mut ahead);
+            self.take_back_gesture(time, &mut ahead);
             ahead.append(&mut batch);
             batch = ahead;
         }

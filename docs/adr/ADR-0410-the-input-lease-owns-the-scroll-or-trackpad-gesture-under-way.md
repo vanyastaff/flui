@@ -93,7 +93,7 @@ between sequences, what `input.release` counts, what a host with no lease refuse
 
 | Exit | What happens |
 |------|--------------|
-| `input.release`, or the lease dropped | `Held::take_back_streams`: each stream the window was told of is cancelled (a pan-zoom `Cancelled`, a phased scroll `Cancelled` with no delta), before the contacts are cancelled and the keys lifted; `Released::pointers` counts a gesture as one |
+| `input.release`, or the lease dropped | `Held::take_back_gesture`: each stream the window was told of is cancelled (a pan-zoom `Cancelled`, a phased scroll `Cancelled` with no delta), before the contacts are cancelled and the keys lifted; `Released::pointers` counts a gesture as one |
 | A sequence ends with the gesture under way, through a lease | the lease keeps it, and a later sequence's step of the same source continues or closes it |
 | The same, on a host with no lease (`input_lowering::host_input`) | refused whole, `LoweringError::LeftHeld`, a gesture counted among its pointers |
 | A pointer's `Cancel` in a sequence, or a contact an act cut short cancels | the gesture under way is taken back ahead of the cancel, since the cancel withdraws it in the window |

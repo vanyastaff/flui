@@ -979,15 +979,12 @@ impl Held {
 
     /// Take back the scroll or trackpad gesture under way ([`Contact::take_back`]), stamped
     /// `time`, into `out`: before a pointer of the device is cancelled, and as everything held
-    /// is let go. How many were under way.
-    pub(crate) fn take_back_streams(&mut self, time: EventTime, out: &mut impl Events) -> u32 {
-        let mut taken = 0_u32;
-        for contact in self.pointers.iter_mut().rev() {
-            if contact.take_back(time, out) {
-                taken = taken.saturating_add(1);
-            }
-        }
-        taken
+    /// is let go. Whether one was under way; the device carries one at a time
+    /// ([`Self::one_stream`]).
+    pub(crate) fn take_back_gesture(&mut self, time: EventTime, out: &mut impl Events) -> bool {
+        self.pointers
+            .iter_mut()
+            .any(|contact| contact.take_back(time, out))
     }
 
     /// One input at `time`, of a script with `sources`, as the events it makes, pushed into `out`:
@@ -1094,7 +1091,7 @@ impl Held {
                 // A window withdraws a device's scroll and pan-zoom as one of its pointers is
                 // cancelled, and every lowered pointer is of one device: the gesture under way
                 // is taken back first, so what is held here is what the window holds.
-                self.take_back_streams(time, out);
+                self.take_back_gesture(time, out);
                 cancel
             }
             Input::Scroll {
@@ -1151,9 +1148,7 @@ impl Held {
             }
             Input::Ime(event) => PlatformInput::Ime(event),
             Input::Trackpad { source, step } => {
-                if matches!(step, TrackpadStep::Begin { .. }) {
-                    self.one_stream(&sources[source])?;
-                }
+                self.one_stream(&sources[source])?;
                 let contact = self.contact(pointers, &sources[source])?;
                 return contact.trackpad(step, time, modifiers, out);
             }

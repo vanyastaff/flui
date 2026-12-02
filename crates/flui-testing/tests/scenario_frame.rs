@@ -377,22 +377,19 @@ fn tap_at_refuses_a_point_past_the_plans_range() {
     let past_the_range = flui_protocol::input::MAX_COORDINATE * 2.0;
     let _refused = tap_at(LogicalPoint::new(past_the_range, 0.0));
 }
-
 /// A pen is a device of its own, and `through` reports each of its points a frame after the one
 /// before and leaves the pointer at the last of them, so a move by an offset starts there. A
-/// path through no points stays where it was.
+/// path through no points stays where it was. With no agent the points keep their frame: the
+/// host stamps each at its instant of the sequence, where the agent plays a tick a frame.
 ///
 /// Fails if a pen path plays as another device, if `through` spaces its points otherwise than a
-/// frame apart, or if a move by an offset after it starts where the path began.
+/// frame apart on either depth, or if a move by an offset after it starts where the path began.
 #[test]
 fn a_pen_path_through_points_reports_each_a_frame_apart_and_ends_at_the_last() {
-    let start = LogicalPoint::new(10.0, 10.0);
-    let log = Rc::new(RefCell::new(Vec::<Seen>::new()));
-    let mut t = Tester::mount(pointer_log(&log));
-    t.perform(
-        &Gesture::new()
+    let path = || {
+        Gesture::new()
             .pointer(
-                Pointer::pen(start)
+                Pointer::pen(LogicalPoint::new(10.0, 10.0))
                     .down()
                     .through(&[])
                     .move_by(0.0, 5.0, FRAME)
@@ -400,28 +397,48 @@ fn a_pen_path_through_points_reports_each_a_frame_apart_and_ends_at_the_last() {
                     .move_by(5.0, 0.0, FRAME)
                     .up(),
             )
-            .build(),
-    );
-    let seen = log.borrow_mut().drain(..).collect::<Vec<Seen>>();
-    assert_eq!(
+            .build()
+    };
+    let lines = |seen: &[Seen]| -> Vec<String> {
         seen.iter()
-            .map(|(line, _)| line.as_str())
-            .collect::<Vec<&str>>(),
-        [
-            "down pen (10, 10)",
-            "move pen (10, 15)",
-            "move pen (10, 20)",
-            "move pen (10, 40)",
-            "move pen (15, 40)",
-            "up pen (15, 40)"
-        ]
-    );
-    assert_eq!(
+            .map(|(line, _)| line.clone())
+            .collect::<Vec<String>>()
+    };
+    let gaps = |seen: &[Seen]| -> Vec<Duration> {
         seen.windows(2)
             .map(|pair| Duration::from_nanos(pair[1].1.as_nanos() - pair[0].1.as_nanos()))
-            .collect::<Vec<Duration>>(),
+            .collect::<Vec<Duration>>()
+    };
+    let expected = [
+        "down pen (10, 10)",
+        "move pen (10, 15)",
+        "move pen (10, 20)",
+        "move pen (10, 40)",
+        "move pen (15, 40)",
+        "up pen (15, 40)",
+    ];
+
+    let log = Rc::new(RefCell::new(Vec::<Seen>::new()));
+    let mut t = Tester::mount(pointer_log(&log));
+    t.perform(&path());
+    let seen = log.borrow_mut().drain(..).collect::<Vec<Seen>>();
+    assert_eq!(lines(&seen), expected);
+    assert_eq!(
+        gaps(&seen),
         [FRAME; 5],
         "each point of the path is a frame after the one before"
+    );
+    t.finish();
+
+    let log = Rc::new(RefCell::new(Vec::<Seen>::new()));
+    let mut t = Tester::mount_unobserved(pointer_log(&log), TestWindow::default());
+    t.perform(&path());
+    let seen = log.borrow_mut().drain(..).collect::<Vec<Seen>>();
+    assert_eq!(lines(&seen), expected, "with no agent");
+    assert_eq!(
+        gaps(&seen),
+        [Duration::ZERO, FRAME, FRAME, FRAME, FRAME],
+        "with no agent a move is stamped at the start of its frame, the first with the press"
     );
     t.finish();
 }

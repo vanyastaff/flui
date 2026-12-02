@@ -909,9 +909,12 @@ fn the_agents_device_carries_one_scroll_or_trackpad_gesture_at_a_time() {
         ),
         (
             "a trackpad gesture begun while a wheel's scroll gesture is open",
+            // The wheel's next step comes after the trackpad's end, so only the trackpad's
+            // begin is out of turn.
             vec![
                 wheel(vec![
                     scroll(0.0, Some(ScrollPhase::Began)),
+                    still(),
                     still(),
                     scroll(0.0, Some(ScrollPhase::Ended)),
                 ]),
@@ -919,6 +922,7 @@ fn the_agents_device_carries_one_scroll_or_trackpad_gesture_at_a_time() {
                     TrackpadAction::Pause { duration_ms: 0 },
                     begin(5.0, 5.0),
                     TrackpadAction::End,
+                    TrackpadAction::Pause { duration_ms: 0 },
                 ]),
             ],
             START,
