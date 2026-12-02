@@ -93,6 +93,8 @@ pub struct Tester<C: Target = Headless> {
     ended: bool,
     /// Where the captures of its steps are written (ADR-0406 §2).
     capture: CaptureSite,
+    /// Probe only: recompute at the end of the test.
+    pub(crate) probe: Option<fn(&mut Self)>,
 }
 
 impl<C: Target> std::fmt::Debug for Tester<C> {
@@ -192,7 +194,9 @@ impl Tester<Headless<Observed>> {
     pub fn mount_in(view: impl IntoView, window: TestWindow) -> Self {
         let connection = Headless::mount(view, &window);
         let id = connection.window_id();
-        Self::over(connection, id)
+        let mut tester = Self::over(connection, id);
+        tester.probe = Some(Self::probe_recompute);
+        tester
     }
 }
 
@@ -219,6 +223,7 @@ impl<C: Target> Tester<C> {
             options: None,
             ended: false,
             capture: CaptureSite::of_mount(),
+            probe: None,
         }
     }
 
@@ -900,6 +905,11 @@ impl<C: Target> Tester<C> {
                 soft,
                 skipped: Some(skipped),
             };
+        }
+        if std::env::var_os("FLUI_PROBE_RECOMPUTE").is_some()
+            && let Some(probe) = self.probe.take()
+        {
+            probe(self);
         }
         let unpassed = self.connection.end(&EndChecks::default());
         TestReport {

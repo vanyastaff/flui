@@ -192,3 +192,150 @@ fn held(settled: &FrameCapture, recomputed: &FrameCapture, parted: &Divergences)
         .filter(|seam| recomputed.record(*seam).is_some() && !parted.absent.contains(seam))
         .collect::<Vec<Seam>>()
 }
+
+impl<S> Tester<Headless<S>>
+where
+    Headless<S>: Target,
+{
+    /// Probe only: recompute at the end of the test and append the outcome to the file
+    /// `FLUI_PROBE_RECOMPUTE` names, one line per test.
+    pub(crate) fn probe_recompute(&mut self) {
+        use std::io::Write as _;
+        let Some(path) = std::env::var_os("FLUI_PROBE_RECOMPUTE") else {
+            return;
+        };
+        let test = format!("{}::{}", std::env::args().next().unwrap_or_default().rsplit('/').next().unwrap_or_default(), std::thread::current().name().unwrap_or("?"));
+        drop(self.try_settle());
+        let cross = self
+            .connection_mut()
+            .host_mut()
+            .ok()
+            .and_then(|host| {
+                let pipeline = host
+                    .try_ui_runtime()
+                    .and_then(|runtime| runtime.widgets().pipeline_owner())?;
+                Some(pipeline.with(|owner| probe_cross_checks(owner)))
+            })
+            .unwrap_or_else(|| "nopipeline".to_owned());
+        let started = std::time::Instant::now();
+        let outcome = self.try_recompute();
+        let micros = started.elapsed().as_micros();
+        let line = match outcome {
+            Ok(held) => format!("held\t{}", held.frames),
+            Err(TestError::Stale { divergences, .. }) => {
+                let mut text = String::new();
+                for divergence in &divergences.blamed {
+                    text.push_str(&format!(
+                        "{:?}@{}: ours=[{}] theirs=[{}]; ",
+                        divergence.seam, divergence.line, divergence.ours, divergence.theirs
+                    ));
+                }
+                format!("stale\t{text}")
+            }
+            Err(error) => format!(
+                "refused\t{}",
+                error.to_string().lines().next().unwrap_or_default()
+            ),
+        };
+        let line = line.replace('\n', " ");
+        let line = format!("{test}\t{micros}\t{line}\t{cross}\n");
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let _ = file.write_all(line.as_bytes());
+        }
+    }
+}
+
+/// Probe only: X4's two cross checks over the committed semantics tree. A semantics node's rect
+/// inside its render object's root-space bounds; an actionable node's centre hit-tests to a path
+/// that holds its render object.
+fn probe_cross_checks(owner: &flui_rendering::pipeline::PipelineOwner) -> String {
+    let Some(semantics) = owner.semantics_owner() else {
+        return "nosemantics".to_owned();
+    };
+    let Some(root) = owner.root_id() else {
+        return "noroot".to_owned();
+    };
+    let tree = owner.render_tree();
+    let (mut rects, mut outside, mut hits, mut misses) = (0, 0, 0, 0);
+    let mut first_outside = String::new();
+    let mut first_miss = String::new();
+    for (_, node) in semantics.tree().iter() {
+        let Some(render) = node.source_render_id() else {
+            continue;
+        };
+        let Some(render_node) = tree.get(render) else {
+            continue;
+        };
+        let Some(size) = render_node.geometry_box() else {
+            continue;
+        };
+        let Some(transform) = owner.transform_to(render, root) else {
+            continue;
+        };
+        let corners = [
+            (0.0, 0.0),
+            (size.width, 0.0),
+            (0.0, size.height),
+            (size.width, size.height),
+        ]
+        .map(|(x, y)| transform.transform_point(x, y));
+        let left = corners.iter().map(|c| c.0).fold(f64::INFINITY, f64::min);
+        let top = corners.iter().map(|c| c.1).fold(f64::INFINITY, f64::min);
+        let right = corners.iter().map(|c| c.0).fold(f64::NEG_INFINITY, f64::max);
+        let bottom = corners.iter().map(|c| c.1).fold(f64::NEG_INFINITY, f64::max);
+        let rect = node.rect();
+        rects += 1;
+        if rect.left() < left - 0.5
+            || rect.top() < top - 0.5
+            || rect.right() > right + 0.5
+            || rect.bottom() > bottom + 0.5
+        {
+            outside += 1;
+            if first_outside.is_empty() {
+                first_outside = format!(
+                    "{} label={:?} sem=({:.1},{:.1},{:.1},{:.1}) render=({left:.1},{top:.1},{right:.1},{bottom:.1})",
+                    render_node.kind(),
+                    node.label(),
+                    rect.left(),
+                    rect.top(),
+                    rect.right(),
+                    rect.bottom()
+                );
+            }
+        }
+        if node.config().actions_as_bits() != 0 && rect.width() > 0.0 && rect.height() > 0.0 {
+            hits += 1;
+            let centre = rect.center();
+            let mut result = flui_interaction::pointer::HitTestResult::new();
+            owner.hit_test(
+                flui_foundation::geometry::Offset::new(centre.x, centre.y),
+                flui_interaction::events::PointerKind::Mouse,
+                &mut result,
+            );
+            if !result.path().iter().any(|entry| entry.target == render) {
+                misses += 1;
+                if first_miss.is_empty() {
+                    let path = result
+                        .path()
+                        .iter()
+                        .take(4)
+                        .filter_map(|entry| tree.get(entry.target).map(|n| n.kind()))
+                        .collect::<Vec<&str>>()
+                        .join(">");
+                    first_miss = format!(
+                        "{} label={:?} at ({:.1},{:.1}) path={path}",
+                        render_node.kind(),
+                        node.label(),
+                        centre.x,
+                        centre.y
+                    );
+                }
+            }
+        }
+    }
+    format!("rects={rects} outside={outside} hits={hits} misses={misses}\t{first_outside}\t{first_miss}")
+}
