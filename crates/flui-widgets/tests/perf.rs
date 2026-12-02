@@ -1950,4 +1950,17 @@ fn a_scroll_listener_adds_nothing_to_what_a_scroll_asks_of_the_heap() {
         bare.heap(),
         "{heard} notifications cost the heap nothing"
     );
+    // What the listened steps ask of the heap is held in the scenario's file, with the
+    // notifications they deliver: the equality above says the listener adds nothing, the file
+    // says what a step costs.
+    let heap = listened.heap();
+    let _baseline = baseline::baselines().hold(
+        "scroll_steps_heard_by_a_listener",
+        &[
+            ("allocated_bytes", heap.allocated_bytes),
+            ("allocations", heap.allocations),
+            ("notifications", heard as u64),
+            ("reallocations", heap.reallocations),
+        ],
+    );
 }

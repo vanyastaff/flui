@@ -25,6 +25,7 @@
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
+use flui_foundation::panic::FirstPanic;
 use flui_foundation::{ChangeNotifier, Subscription};
 use flui_rendering::constraints::AxisDirection;
 use flui_rendering::view::ScrollPosition;
@@ -98,18 +99,29 @@ impl ScrollObserver {
         self.changed.listen(listener)
     }
 
-    fn attach(self: &Rc<Self>, scroll: ObservedScroll) -> ObserverSeat {
+    /// Seat `scroll` and tell the listeners. One that panics is told the
+    /// scroll view left again, under `first`, and no seat is made.
+    fn attach(
+        self: &Rc<Self>,
+        scroll: ObservedScroll,
+        first: &mut FirstPanic,
+    ) -> Option<ObserverSeat> {
         let entry = Rc::new(RefCell::new(scroll));
         {
             let mut attached = self.attached.borrow_mut();
             attached.retain(|weak| weak.strong_count() > 0);
             attached.push(Rc::downgrade(&entry));
         }
-        // Listeners run with nothing borrowed.
-        self.changed.notify_listeners();
-        ObserverSeat {
+        let seat = ObserverSeat {
             observer: Rc::downgrade(self),
             entry: Some(entry),
+        };
+        // Listeners run with nothing borrowed.
+        if first.contain(|| self.changed.notify_listeners()).is_some() {
+            Some(seat)
+        } else {
+            first.retire(seat);
+            None
         }
     }
 
@@ -201,30 +213,47 @@ impl ObservedBy {
                 .zip(chain.iter())
                 .all(|(seat, link)| seat.is_for(&link.observer));
         if kept {
+            // Every seat is pointed at `scroll`, though an observer of an
+            // earlier one panics.
+            let mut first = FirstPanic::new();
             for seat in &self.seats {
-                seat.update(scroll.clone());
+                first.contain(|| seat.update(scroll.clone()));
             }
+            first.resume();
             return;
         }
-        // Observers hear an attachment while it is made: the seats are held
-        // here until every one is, so a panic among them detaches them all.
+        // Observers hear an attachment while it is made, and one may panic.
+        // The scroll view then holds no seat at all: those made so far are
+        // given back, each under the same containment, and the first panic
+        // leaves once they are.
         let mut outgoing: Vec<ObserverSeat> = std::mem::take(&mut self.seats).into_vec();
         let mut seats = Vec::with_capacity(chain.len());
+        let mut first = FirstPanic::new();
         for link in chain.iter() {
             let held = outgoing.iter().position(|seat| seat.is_for(&link.observer));
-            seats.push(match held {
+            let seat = match held {
                 Some(index) => {
                     let seat = outgoing.swap_remove(index);
-                    seat.update(scroll.clone());
-                    seat
+                    first.contain(|| seat.update(scroll.clone()));
+                    Some(seat)
                 }
-                None => link.observer.attach(scroll.clone()),
-            });
+                None => link.observer.attach(scroll.clone(), &mut first),
+            };
+            seats.extend(seat);
+            if first.is_held() {
+                break;
+            }
         }
-        self.seats = seats.into_boxed_slice();
+        if first.is_held() {
+            self.under_scrollbar = false;
+            outgoing.append(&mut seats);
+        } else {
+            self.seats = seats.into_boxed_slice();
+        }
         // The observers this scroll view left hear it after the new ones
         // took it.
-        drop(outgoing);
+        detach(outgoing, &mut first);
+        first.resume();
     }
 
     /// Whether an observer this scroll view is attached to paints the bar of
@@ -236,7 +265,18 @@ impl ObservedBy {
     /// Detach from every observer.
     pub(crate) fn clear(&mut self) {
         self.under_scrollbar = false;
-        drop(std::mem::take(&mut self.seats));
+        let mut first = FirstPanic::new();
+        detach(std::mem::take(&mut self.seats).into_vec(), &mut first);
+        first.resume();
+    }
+}
+
+/// Give `seats` back one at a time. An observer's listener runs as its seat
+/// drops and may panic: each seat drops under `first`, so one panic does not
+/// meet another in the list's own drop, which would abort.
+fn detach(seats: Vec<ObserverSeat>, first: &mut FirstPanic) {
+    for seat in seats {
+        first.retire(seat);
     }
 }
 

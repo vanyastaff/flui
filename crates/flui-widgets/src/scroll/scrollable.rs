@@ -425,8 +425,9 @@ pub struct ScrollableState {
     /// `build` to read: the axis direction, the semantic mover (none for an
     /// anchored drag) and the label of the position control.
     applied: Option<Applied>,
-    /// This scroll view's attachment to the scroll observer above it, if
-    /// it is the one at depth zero there.
+    /// This scroll view's seats with the scroll observers over it (every
+    /// scope up to the first that absorbs), held while it is at depth zero
+    /// under them.
     observed_by: ObservedBy,
     /// This scroll view's wheel handling, for a bar over it; its handler
     /// is set on each build.
@@ -1063,8 +1064,11 @@ impl ViewState<Scrollable> for ScrollableState {
     }
 
     fn dispose(&mut self) {
-        // The bar above stops following a scroll view that is gone.
-        self.observed_by.clear();
+        // The observers above stop following a scroll view that is gone. One
+        // of them may run a callback that panics: the rest of the disposal
+        // still runs, and the panic leaves after it.
+        let mut observers_panic = flui_foundation::panic::FirstPanic::new();
+        observers_panic.contain(|| self.observed_by.clear());
         self.wheel_port.set(None);
         self.retire_owner();
         self.reveal.motion.borrow_mut().take();
@@ -1092,6 +1096,7 @@ impl ViewState<Scrollable> for ScrollableState {
         // same controller is later re-attached to a new `Scrollable`.
         self.detach_hooks();
         self.fling_controller.dispose();
+        observers_panic.resume();
     }
 }
 

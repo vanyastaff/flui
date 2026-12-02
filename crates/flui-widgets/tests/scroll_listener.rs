@@ -325,7 +325,7 @@ fn a_listener_hears_the_scroll_view_at_depth_zero_of_a_nested_list() {
     t.finish();
 }
 
-/// Listeners stacked over one scroll view all hear it, a bar among them still follows it,
+/// Listeners stacked over one scroll view all hear it, through a bar that sits among them,
 /// and one that absorbs keeps it from those above. A controller handed over in the frame
 /// that changes who absorbs is the one each listener follows from then on.
 #[test]
@@ -948,6 +948,452 @@ fn a_panic_at_the_end_of_a_scroll_view_taken_mid_scroll_is_not_swallowed() {
         error_views(&mut t),
         1,
         "the panic reached the hook that changed the listeners"
+    );
+    t.finish();
+}
+
+/// A listener unmounted with its scroll view in the middle of a drag hears the scroll end:
+/// the scroll view below it is disposed first.
+#[test]
+fn a_listener_unmounted_with_its_scroll_view_mid_scroll_hears_the_end() {
+    let scroll = ScrollController::new();
+    let log = heard();
+    let mut t = mount(recording(&log, column(&scroll, 1000.0)).boxed());
+    log.borrow_mut().clear();
+    let finger = Contact::touch();
+    finger.press(&mut t, LogicalPoint::new(150.0, 250.0));
+    finger.move_to(&mut t, LogicalPoint::new(150.0, 200.0));
+    finger.move_to(&mut t, LogicalPoint::new(150.0, 100.0));
+    assert_eq!(
+        changes(&log).first(),
+        Some(&ScrollChange::Started),
+        "{log:?}"
+    );
+
+    t.replace_root(root(SizedBox::new(SIDE, SIDE).boxed()));
+    assert_eq!(changes(&log).last(), Some(&ScrollChange::Ended), "{log:?}");
+    assert_scrolls_are_paired(&log);
+    let heard_at_unmount = log.borrow().len();
+    finger.release(&mut t);
+    scroll.jump_to(0.0).expect("no build is running");
+    assert_eq!(log.borrow().len(), heard_at_unmount, "left for good");
+    t.finish();
+}
+
+/// A callback that moves the position while it hears the extents change is heard at once,
+/// and the move the same layout clamped still carries the offset that layout left.
+#[test]
+fn a_callback_that_jumps_on_an_extents_change_keeps_the_pending_move_s_metrics() {
+    let scroll = ScrollController::new();
+    let log = heard();
+    let jumping = |extent: f64| {
+        let (log, scroll) = (Rc::clone(&log), scroll.clone());
+        ScrollListener::new(column(&scroll, extent)).on_scroll(move |_ctx, notification| {
+            log.borrow_mut().push(notification);
+            if notification.change == ScrollChange::ExtentsChanged
+                && notification.metrics.max_scroll_extent == 200.0
+            {
+                scroll.jump_to(0.0).expect("no build is running");
+            }
+        })
+    };
+    let mut t = mount(jumping(2000.0));
+    scroll.jump_to(1700.0).expect("no build is running");
+    log.borrow_mut().clear();
+    t.replace_root(root(jumping(500.0)));
+    t.pump();
+    let heard: Vec<(ScrollChange, f64)> = log
+        .borrow()
+        .iter()
+        .map(|heard| (heard.change, heard.metrics.pixels))
+        .collect();
+    assert_eq!(
+        heard,
+        [
+            (ScrollChange::ExtentsChanged, 200.0),
+            (ScrollChange::Moved { delta: -200.0 }, 0.0),
+            (ScrollChange::Moved { delta: -1500.0 }, 200.0),
+        ]
+    );
+    t.finish();
+}
+
+/// A scroll view rebuilt to scroll the other way is heard with its new direction.
+#[test]
+fn a_scroll_view_rebuilt_reversed_is_heard_with_its_new_direction() {
+    let scroll = ScrollController::new();
+    let log = heard();
+    let mut t = mount(recording(&log, column(&scroll, 1000.0)));
+    t.replace_root(root(recording(&log, column(&scroll, 1000.0).reverse(true))));
+    t.pump();
+    log.borrow_mut().clear();
+    scroll.jump_to(30.0).expect("no build is running");
+    assert_eq!(changes(&log), [ScrollChange::Moved { delta: 30.0 }]);
+    assert_eq!(log.borrow()[0].axis_direction, AxisDirection::BottomToTop);
+    t.finish();
+}
+
+/// A controller seeded with an offset that is not finite is clamped by its first layout, and
+/// no move with a delta that is not finite is heard.
+#[test]
+fn an_offset_that_is_not_finite_is_never_heard_as_a_move() {
+    let scroll = ScrollController::with_initial_scroll_offset(f64::INFINITY);
+    let log = heard();
+    let mut t = mount(recording(&log, column(&scroll, 1000.0)));
+    t.pump();
+    assert!(
+        log.borrow().iter().all(|heard| match heard.change {
+            ScrollChange::Moved { delta } => delta.is_finite(),
+            _ => true,
+        }),
+        "{log:?}"
+    );
+    assert!(
+        changes(&log).contains(&ScrollChange::ExtentsChanged),
+        "the first layout is heard: {log:?}"
+    );
+    t.finish();
+}
+
+/// A scroll view that follows two that share a position is heard too.
+#[test]
+fn a_scroll_view_after_two_that_share_a_position_is_heard() {
+    let (shared, own) = (ScrollController::new(), ScrollController::new());
+    let log = heard();
+    let third = |controller: &ScrollController| {
+        SizedBox::new(SIDE, 100.0)
+            .child(column(controller, 1000.0))
+            .boxed()
+    };
+    let mut t = mount(recording(
+        &log,
+        Column::new(vec![third(&shared), third(&shared), third(&own)]),
+    ));
+    log.borrow_mut().clear();
+    own.jump_to(40.0).expect("no build is running");
+    shared.jump_to(30.0).expect("no build is running");
+    assert_eq!(
+        changes(&log),
+        [
+            ScrollChange::Moved { delta: 40.0 },
+            ScrollChange::Moved { delta: 30.0 }
+        ]
+    );
+    t.pump();
+    t.finish();
+}
+
+/// A callback that moves a scroll view it has just heard end, because a lower listener took
+/// it, hears nothing more of it: the listener let go of it before the end was delivered.
+#[test]
+fn a_scroll_view_heard_to_end_is_let_go_before_the_callback_runs() {
+    let scroll = ScrollController::new();
+    let (upper, lower) = (heard(), heard());
+    let absorb = SharedSignal::new(false);
+    let jumping = {
+        let (upper, scroll) = (Rc::clone(&upper), scroll.clone());
+        ScrollListener::new(Absorbing {
+            absorb: absorb.clone(),
+            log: Rc::clone(&lower),
+            child: column(&scroll, 1000.0).boxed(),
+        })
+        .on_scroll(move |_ctx, notification| {
+            upper.borrow_mut().push(notification);
+            if notification.change == ScrollChange::Ended {
+                // Refused or not, the listener has left this scroll view.
+                let _ = scroll.jump_to(0.0);
+            }
+        })
+    };
+    let mut t = mount(jumping);
+    scroll
+        .animate_to(
+            500.0,
+            Duration::from_secs(1),
+            flui_animation::SharedCurve::new(flui_animation::curves::LINEAR),
+        )
+        .expect("no build is running");
+    t.pump_for(Duration::from_millis(100));
+    t.pump_for(Duration::from_millis(100));
+    assert!(scroll.pixels() > 0.0, "the animation scrolls");
+    absorb.update(|absorb| *absorb = true);
+    t.pump();
+    assert_eq!(
+        changes(&upper).last(),
+        Some(&ScrollChange::Ended),
+        "{upper:?}"
+    );
+    assert_eq!(scroll.pixels(), 0.0, "the callback's jump landed");
+    t.finish();
+}
+
+/// A callback that panics on the start of a scroll view it is handed in the middle of an
+/// animation gives that scroll view back and hears it end: the tree puts the error view in its place, and a
+/// later move of its controller is not heard.
+#[test]
+fn a_panic_at_the_start_of_a_scroll_view_taken_up_mid_scroll_lets_it_go() {
+    let scroll = ScrollController::new();
+    let (upper, lower) = (heard(), heard());
+    let absorb = SharedSignal::new(true);
+    let armed = Rc::new(std::cell::Cell::new(false));
+    let panicking = {
+        let (upper, armed) = (Rc::clone(&upper), Rc::clone(&armed));
+        ScrollListener::new(Absorbing {
+            absorb: absorb.clone(),
+            log: Rc::clone(&lower),
+            child: column(&scroll, 1000.0).boxed(),
+        })
+        .on_scroll(move |_ctx, notification| {
+            upper.borrow_mut().push(notification);
+            assert!(
+                !(armed.get() && notification.change == ScrollChange::Started),
+                "intentional scroll-listener panic"
+            );
+        })
+    };
+    let mut t = mount(panicking);
+    scroll
+        .animate_to(
+            500.0,
+            Duration::from_secs(1),
+            flui_animation::SharedCurve::new(flui_animation::curves::LINEAR),
+        )
+        .expect("no build is running");
+    t.pump_for(Duration::from_millis(100));
+    t.pump_for(Duration::from_millis(100));
+    assert!(upper.borrow().is_empty(), "absorbed below: {upper:?}");
+    assert!(scroll.pixels() > 0.0, "the animation scrolls");
+
+    armed.set(true);
+    absorb.update(|absorb| *absorb = false);
+    t.pump();
+    assert_eq!(
+        changes(&upper),
+        [ScrollChange::Started, ScrollChange::Ended],
+        "the scroll view is given back, so the start is paired"
+    );
+    assert_eq!(
+        t.frame().render_all::<flui_objects::RenderErrorBox>().len(),
+        1,
+        "the panic reached the hook that changed the listeners"
+    );
+    let _ = scroll.jump_to(0.0);
+    assert_eq!(
+        changes(&upper),
+        [ScrollChange::Started, ScrollChange::Ended],
+        "the listener does not follow a scroll view it holds no seat for"
+    );
+    t.finish();
+}
+
+/// A scroll view over which two listeners sit, shown while `shown` says so.
+#[derive(Clone, StatefulView)]
+struct Leaving {
+    shown: SharedSignal<bool>,
+    scroll: ScrollController,
+    logs: [Heard; 2],
+}
+
+struct LeavingState {
+    shown: SharedSignal<bool>,
+}
+
+impl StatefulView for Leaving {
+    type State = LeavingState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        LeavingState {
+            shown: self.shown.clone(),
+        }
+    }
+}
+
+impl ViewState<Leaving> for LeavingState {
+    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+        self.shown.bind(ctx);
+    }
+
+    fn build(&self, view: &Leaving, ctx: &dyn BuildContext) -> impl IntoView {
+        let panicking = |log: &Heard, child: BoxedView| {
+            let log = Rc::clone(log);
+            ScrollListener::new(child).on_scroll(move |_ctx, notification| {
+                log.borrow_mut().push(notification);
+                assert!(
+                    notification.change != ScrollChange::Ended,
+                    "intentional scroll-listener panic"
+                );
+            })
+        };
+        let child = if self.shown.get(ctx) {
+            column(&view.scroll, 1000.0).boxed()
+        } else {
+            SizedBox::new(SIDE, SIDE).boxed()
+        };
+        panicking(&view.logs[0], panicking(&view.logs[1], child).boxed())
+    }
+}
+
+impl std::fmt::Debug for Leaving {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Leaving")
+    }
+}
+
+impl std::fmt::Debug for LeavingState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LeavingState")
+    }
+}
+
+/// Two listeners whose callbacks both panic on the end of a scroll view that is unmounted
+/// in the middle of an animation: both hear the end, the second panic does not meet the first
+/// in a destructor (which would abort), and the scroll view's disposal still ends the scroll on
+/// its position. On the widget harness: the scenario tester raises the panic a disposal
+/// contained and ends there.
+#[test]
+fn two_callbacks_that_panic_as_a_scroll_view_leaves_do_not_stop_its_disposal() {
+    let scroll = ScrollController::new();
+    let logs = [heard(), heard()];
+    let shown = SharedSignal::new(true);
+    let mut app = crate::common::lay_out(
+        Leaving {
+            shown: shown.clone(),
+            scroll: scroll.clone(),
+            logs: logs.clone(),
+        },
+        crate::common::tight(SIDE, SIDE),
+    );
+    app.tick();
+    scroll
+        .animate_to(
+            500.0,
+            Duration::from_secs(1),
+            flui_animation::SharedCurve::new(flui_animation::curves::LINEAR),
+        )
+        .expect("no build is running");
+    app.pump_for(Duration::from_millis(100));
+    app.pump_for(Duration::from_millis(100));
+    for log in &logs {
+        assert!(changes(log).contains(&ScrollChange::Started), "{log:?}");
+    }
+    assert!(scroll.position().is_scrolling());
+
+    shown.update(|shown| *shown = false);
+    // The tree contains the panic the disposal raises; what the frame leaves is what counts.
+    app.tick();
+    for log in &logs {
+        assert_eq!(changes(log).last(), Some(&ScrollChange::Ended), "{log:?}");
+    }
+    assert!(
+        !scroll.position().is_scrolling(),
+        "the disposal went on past the observers"
+    );
+}
+
+/// A scroll view that a global key carries from one place in the tree to another.
+#[derive(Clone, StatefulView)]
+struct Carried {
+    #[view(key)]
+    key: flui_view::GlobalKey<CarriedState>,
+    scroll: ScrollController,
+    mounts: Rc<std::cell::Cell<u32>>,
+}
+
+struct CarriedState;
+
+impl StatefulView for Carried {
+    type State = CarriedState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        self.mounts.set(self.mounts.get() + 1);
+        CarriedState
+    }
+}
+
+impl ViewState<Carried> for CarriedState {
+    fn build(&self, view: &Carried, _ctx: &dyn BuildContext) -> impl IntoView {
+        column(&view.scroll, 1000.0)
+    }
+}
+
+impl std::fmt::Debug for Carried {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Carried")
+    }
+}
+
+impl std::fmt::Debug for CarriedState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CarriedState")
+    }
+}
+
+/// A mounted scroll view carried from under one listener to under another, and then out from
+/// under both, leaves each listener it is no longer below and joins the one it is below.
+#[test]
+fn a_scroll_view_carried_elsewhere_changes_who_hears_it() {
+    let scroll = ScrollController::new();
+    let (first, second) = (heard(), heard());
+    let mounts = Rc::new(std::cell::Cell::new(0));
+    let key = flui_view::GlobalKey::new();
+    let tree = |place: usize| {
+        let slot = |index: usize| {
+            if index == place {
+                Carried {
+                    key: key.clone(),
+                    scroll: scroll.clone(),
+                    mounts: Rc::clone(&mounts),
+                }
+                .boxed()
+            } else {
+                SizedBox::new(SIDE, 100.0).boxed()
+            }
+        };
+        let third = |child: BoxedView| SizedBox::new(SIDE, 100.0).child(child).boxed();
+        Column::new(vec![
+            third(recording(&first, slot(0)).boxed()),
+            third(recording(&second, slot(1)).boxed()),
+            third(slot(2)),
+        ])
+    };
+    let lengths = |first: &Heard, second: &Heard| (first.borrow().len(), second.borrow().len());
+    let mut t = mount(tree(0));
+    first.borrow_mut().clear();
+    scroll.jump_to(10.0).expect("no build is running");
+    assert_eq!(lengths(&first, &second), (1, 0));
+
+    t.replace_root(root(tree(1)));
+    t.pump();
+    first.borrow_mut().clear();
+    second.borrow_mut().clear();
+    scroll.jump_to(20.0).expect("no build is running");
+    assert_eq!(
+        lengths(&first, &second),
+        (0, 1),
+        "under the second listener"
+    );
+
+    t.replace_root(root(tree(2)));
+    t.pump();
+    first.borrow_mut().clear();
+    second.borrow_mut().clear();
+    scroll.jump_to(30.0).expect("no build is running");
+    assert_eq!(lengths(&first, &second), (0, 0), "under no listener");
+
+    t.replace_root(root(tree(0)));
+    t.pump();
+    first.borrow_mut().clear();
+    second.borrow_mut().clear();
+    scroll.jump_to(40.0).expect("no build is running");
+    assert_eq!(
+        lengths(&first, &second),
+        (1, 0),
+        "under the first listener again"
+    );
+    assert_eq!(
+        mounts.get(),
+        1,
+        "the key carried one scroll view throughout"
     );
     t.finish();
 }

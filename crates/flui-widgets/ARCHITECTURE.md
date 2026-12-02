@@ -2377,7 +2377,7 @@ test because the chain and the scroll owner are private; a mounted tree's pointe
 allocates for reasons of its own, so a test through the widgets would not isolate the
 channel.
 
-### A scrollbar observes the scroll view nearest below it
+### A scrollbar observes the latest scroll view attached below it
 
 `Scrollbar` installs a scroll observer scope over its child; the latest `Scrollable` at depth zero
 below it (no other scroll view between them, found by comparing the nearest
@@ -2429,9 +2429,12 @@ One enum is matched where Flutter's `NotificationListener` tests a class with `i
   mounted scroll view gets the flush handle too, so its first layout is heard.
 - **The callback runs in the dispatch that changed the position** (a drag's or a wheel's input
   event, a fling's tick, a jump's call, the post-frame flush) inside a write its `WriterSource`
-  opens. None arises while an element builds: a scroll view attaches to and leaves its observers
-  in `did_change_dependencies` and `dispose`, a controller swap lands in `did_update_view`, and a
-  `ScrollController` refuses a jump or an animation from a build, so the listener keeps no queue.
+  opens. A scroll view attaches to and leaves its observers in `apply_view`, the hook that runs
+  before its own build begins, and in `dispose`, and a controller swap lands in `did_update_view`:
+  no element builds at any of them, so the start or end heard there is delivered in place, its
+  writes are accepted and the listener keeps no queue. A notification of an offset or extents
+  change is built from one reading of the position, so a callback that moves the position while
+  it hears `ExtentsChanged` is heard at once and the `Moved` still pending keeps its metrics.
   Two notifications of one position change are each delivered though the first callback panics,
   and the first panic resumes after both.
 - **A notification allocates nothing.** The listener holds one subscription pair for each

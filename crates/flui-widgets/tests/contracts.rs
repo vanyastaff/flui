@@ -2123,6 +2123,10 @@ fn scrollbar() {
                 crate::scrollbar::a_scroll_behavior_builds_the_bar_of_its_scroll_views,
             ),
             (
+                "scrollbar::a_bar_that_turns_to_another_controller_gives_the_scroll_view_back_its_bar",
+                crate::scrollbar::a_bar_that_turns_to_another_controller_gives_the_scroll_view_back_its_bar,
+            ),
+            (
                 "scrollbar::a_wheel_over_the_bar_keeps_the_scroll_views_line_distance",
                 crate::scrollbar::a_wheel_over_the_bar_keeps_the_scroll_views_line_distance,
             ),

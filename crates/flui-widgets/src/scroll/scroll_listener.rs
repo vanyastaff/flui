@@ -28,9 +28,11 @@
 //! wheel step, the tick of a fling or an animation, the call of a jump, the
 //! end of the frame whose layout changed the extents. The callback receives
 //! an [`EventContext`] and may write signals. A scroll view joins and leaves
-//! its listeners in its lifecycle hooks, between builds, and a
-//! [`ScrollController`](super::ScrollController) refuses to move its
-//! position from a build, so no notification arises while an element builds.
+//! its listeners as its view is applied, before its own build begins, and
+//! when it is disposed, so the start or end a listener hears there is
+//! delivered with no element building and its writes are accepted. A
+//! callback that moves the position it hears of is heard at once, inside
+//! the call, before whatever the change under way still has to deliver.
 
 use std::cell::{Cell, RefCell};
 use std::fmt;
@@ -79,7 +81,8 @@ pub enum ScrollChange {
 pub struct ScrollNotification {
     /// What happened.
     pub change: ScrollChange,
-    /// The scroll view's offset and extents after the change.
+    /// The scroll view's offset and extents after the change. Its
+    /// `device_pixel_ratio` is 1.0 on every display, not the presentation's.
     pub metrics: ScrollMetrics,
     /// The direction the scroll view's offset grows in.
     pub axis_direction: AxisDirection,
@@ -128,8 +131,9 @@ impl ScrollListener {
     }
 
     /// Called with each [`ScrollNotification`] of a scroll view at depth
-    /// zero below. A listener unmounted in the middle of a scroll hears no
-    /// [`Ended`](ScrollChange::Ended) for it.
+    /// zero below. A listener unmounted with its scroll view in the middle
+    /// of a scroll hears the [`Ended`](ScrollChange::Ended) first: the scroll
+    /// view below it is disposed before it.
     #[must_use]
     pub fn on_scroll<F, R>(mut self, callback: F) -> Self
     where
@@ -141,7 +145,9 @@ impl ScrollListener {
     }
 
     /// Keep the scroll views this listener hears from the listeners and
-    /// bars above it (default `false`).
+    /// bars above it (default `false`). A [`Scrollbar`](super::Scrollbar)
+    /// above then has no scroll view to follow, and the scroll view keeps
+    /// the bar its behavior gives it.
     #[must_use]
     pub fn absorb(mut self, absorb: bool) -> Self {
         self.absorb = absorb;
@@ -163,26 +169,34 @@ struct Followed {
 }
 
 impl Followed {
+    /// `change` with the metrics the position has now.
     fn notification(&self, change: ScrollChange) -> ScrollNotification {
+        self.notification_at(
+            change,
+            ScrollMetrics::from(&self.scroll.controller.position()),
+        )
+    }
+
+    /// `change` with the metrics it left the position at.
+    fn notification_at(&self, change: ScrollChange, metrics: ScrollMetrics) -> ScrollNotification {
         ScrollNotification {
             change,
-            metrics: ScrollMetrics::from(&self.scroll.controller.position()),
+            metrics,
             axis_direction: self.scroll.axis_direction,
         }
     }
 }
 
-/// Whether layout changed what `now` scrolls within since `before`. Bits,
-/// so an extent that is not a number compares equal to itself.
+/// Whether layout changed what `now` scrolls within since `before`.
 fn extents_differ(before: &ScrollMetrics, now: &ScrollMetrics) -> bool {
     [
-        before.min_scroll_extent.to_bits(),
-        before.max_scroll_extent.to_bits(),
-        before.viewport_dimension.to_bits(),
+        before.min_scroll_extent,
+        before.max_scroll_extent,
+        before.viewport_dimension,
     ] != [
-        now.min_scroll_extent.to_bits(),
-        now.max_scroll_extent.to_bits(),
-        now.viewport_dimension.to_bits(),
+        now.min_scroll_extent,
+        now.max_scroll_extent,
+        now.viewport_dimension,
     ]
 }
 
@@ -268,11 +282,15 @@ impl Hearing {
         let before = followed.last.replace(now);
         let delta = now.pixels - before.pixels;
         let mut first = FirstPanic::new();
+        // Both are built from the one reading: a callback that moves the
+        // position while it hears the first does not change the second.
         if extents_differ(&before, &now) {
-            first.contain(|| self.deliver(followed.notification(ScrollChange::ExtentsChanged)));
+            let changed = followed.notification_at(ScrollChange::ExtentsChanged, now);
+            first.contain(|| self.deliver(changed));
         }
         if delta.is_finite() && delta != 0.0 {
-            first.contain(|| self.deliver(followed.notification(ScrollChange::Moved { delta })));
+            let moved = followed.notification_at(ScrollChange::Moved { delta }, now);
+            first.contain(|| self.deliver(moved));
         }
         first.resume();
     }

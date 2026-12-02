@@ -2,10 +2,11 @@
 //! scroll view below it.
 //!
 //! The counterpart of Flutter's `RawScrollbar` and its `ScrollbarPainter`.
-//! The bar finds its scroll view through a scroll observer scope: the
-//! nearest [`Scrollable`](super::Scrollable) under it attaches its position
-//! and the direction it scrolls in, and a list nested inside that one stays
-//! out. [`controller`](Scrollbar::controller) names the scroll view instead.
+//! The bar finds its scroll view through a scroll observer scope: each
+//! [`Scrollable`](super::Scrollable) at depth zero under it attaches its
+//! position and the direction it scrolls in, the bar follows the latest
+//! attached, and a list nested inside that one stays out.
+//! [`controller`](Scrollbar::controller) names the scroll view instead.
 //!
 //! The bar is a foreground painter whose repaint source is the position and
 //! the fade, so a scroll frame repaints the bar and rebuilds nothing. Where
