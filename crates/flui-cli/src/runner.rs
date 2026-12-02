@@ -192,6 +192,8 @@ pub(crate) struct CargoCommand {
     args: Vec<String>,
     /// Arguments after `--`, handed to the tool cargo invokes.
     separator_args: Vec<String>,
+    /// Variables set in cargo's environment, and so in every process it starts.
+    envs: Vec<(String, std::ffi::OsString)>,
     output_style: OutputStyle,
     failure_type: Option<CommandFailure>,
 }
@@ -233,9 +235,21 @@ impl CargoCommand {
             subcommand: subcommand.into(),
             args: Vec::new(),
             separator_args: Vec::new(),
+            envs: Vec::new(),
             output_style: OutputStyle::Streaming,
             failure_type: None,
         }
+    }
+
+    /// Set the variable `key` to `value` in cargo's environment.
+    #[must_use]
+    pub(crate) fn env(
+        mut self,
+        key: impl Into<String>,
+        value: impl Into<std::ffi::OsString>,
+    ) -> Self {
+        self.envs.push((key.into(), value.into()));
+        self
     }
 
     /// Add a single argument.
@@ -353,6 +367,7 @@ impl CargoCommand {
     pub(crate) fn run(self) -> CliResult<CommandResult> {
         let mut cmd = Command::new("cargo");
         cmd.arg(&self.subcommand);
+        cmd.envs(self.envs.iter().map(|(key, value)| (key, value)));
         for arg in &self.args {
             cmd.arg(arg);
         }

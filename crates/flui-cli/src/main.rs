@@ -349,6 +349,12 @@ enum Commands {
         #[arg(short, long)]
         release: bool,
 
+        /// Write the frame capture of every step a scenario tester takes, not only of a failed
+        /// one, under the commit's capture root. Needs a filter: a capture of a large tree costs
+        /// tens of milliseconds
+        #[arg(long, requires = "filter")]
+        capture: bool,
+
         /// Extra arguments for the test harness (after `--`)
         #[arg(last = true)]
         harness_args: Vec<String>,
@@ -859,12 +865,14 @@ fn main() {
             unit,
             integration,
             release,
+            capture,
             harness_args,
         } => commands::test::execute(commands::test::TestOptions {
             filter,
             unit,
             integration,
             release,
+            capture,
             harness_args,
         }),
 
