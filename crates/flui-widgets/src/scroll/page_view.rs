@@ -40,9 +40,8 @@
 //! - **Eager children.** `SliverFillViewport` (`flui-widgets`) has no lazy
 //!   child delegate yet — every page attaches up front, with no on-demand
 //!   construction.
-//! - **`on_page_changed` is listener-based and runs after the frame**, not
-//!   inside a scroll-notification listener — there is no scroll-notification
-//!   bubbling yet. The controller's listener records a change when
+//! - **`on_page_changed` is listener-based and runs after the frame.** The
+//!   controller's listener records a change when
 //!   `round(page)` moves; the callback runs on the local post-frame lane with
 //!   the `EventContext` its writes need, one frame after the change, every recorded
 //!   page in order (ADR-0086; `ARCHITECTURE.md`, "`PageView` reports page changes

@@ -227,6 +227,8 @@ mod screen_reader_reach;
 )]
 #[path = "scroll.rs"]
 mod scroll;
+#[path = "scroll_listener.rs"]
+mod scroll_listener;
 #[path = "scrollbar.rs"]
 mod scrollbar;
 #[expect(
@@ -273,6 +275,8 @@ mod shortcuts;
 mod signals;
 #[path = "signals_legal_shapes.rs"]
 mod signals_legal_shapes;
+#[path = "single_child_layout.rs"]
+mod single_child_layout;
 #[path = "sliver_fractional_padding.rs"]
 mod sliver_fractional_padding;
 #[path = "sliver_layout_builder.rs"]

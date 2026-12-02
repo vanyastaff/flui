@@ -8,8 +8,9 @@
 //!
 //! The user-facing views scroll themselves (see [`ScrollView`]): give one a
 //! [`ScrollController`] to read or move its offset, and wrap it in a
-//! [`Scrollbar`] for a visual position indicator. [`Scrollable`] puts the
-//! scroll gestures over a viewport of your own.
+//! [`Scrollbar`] for a visual position indicator, or in a [`ScrollListener`]
+//! to hear it scroll. [`Scrollable`] puts the scroll gestures over a viewport
+//! of your own.
 
 mod anchored_drag;
 mod carousel;
@@ -36,6 +37,7 @@ mod page_view;
 mod refresh_indicator;
 mod scroll_behavior;
 mod scroll_controller;
+mod scroll_listener;
 mod scroll_observer;
 mod scroll_owner;
 mod scroll_physics;
@@ -101,6 +103,7 @@ pub use scroll_behavior::{
     ScrollableDetails,
 };
 pub use scroll_controller::{InvalidExtents, ScrollController};
+pub use scroll_listener::{ScrollChange, ScrollListener, ScrollListenerState, ScrollNotification};
 pub use scroll_owner::SharedSnapPolicy;
 pub use scroll_physics::{
     BouncingScrollPhysics, ClampingScrollPhysics, ScrollMetrics, ScrollPhysics, ScrollPhysicsError,
