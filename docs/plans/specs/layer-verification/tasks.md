@@ -34,7 +34,7 @@
 | LV7. Контракт предсказаний бокса в ките | сделана: функция кита, её `Coverage` и строки каталога; бокс без сухого layout пока не может об этом сказать (`NO_DRY_LAYOUT` в `crates/flui-objects/tests/harness/predictions.rs`) | нет |
 | LV8. Корпус чисел Flutter | частично: 77 случаев, генератор и чтение; сравнение ждёт `layout.json` (X5: SDK Flutter в контейнере треда не запускается, файл порождается на машине владельца) | `every_corpus_case_builds_its_boxes`; `every_corpus_case_lays_out_as_flutter_does` под `#[ignore]` до файла |
 | LV9. Счётчики растра в отчёте и группировка сдвинувшихся ключей | группировка сделана (`a_hold_names_the_section_of_each_moved_key`, файлы базы не тронуты); раздел `raster` не начат | LV5 для раздела `raster` |
-| LV10. `flui test --capture` и документы | не начата | LV1, LV2 |
+| LV10. `flui test --capture` и документы | частично: флаг, корень по коммиту, раздел «Поиск слоя», строка «Current forms», ADR-0406 §2 под фильтр; снятие пункта `docs/gaps.md` и `Implemented` ждут остальных задач | LV1, LV2 |
 | LV11. Цель `perf` движка | не начата | LV5; опыт X6 |
 
 ### LV1. Слепок кадра
@@ -77,8 +77,8 @@
 `Frame`.
 
 **X1, первая половина.** Снята: число и вывод записаны в
-[design.md](design.md#опыты-до-размножения). ADR-0406 §2 переписывается под фильтр тестов в
-задаче, которая строит `flui test --capture` (LV10), со своим чтением решения.
+[design.md](design.md#опыты-до-размножения). По нему ADR-0406 §2 требует у `flui test --capture`
+фильтр тестов (LV10).
 
 **Сделано (часть 2, шов `Semantics`).** `flui_rendering::testing::seam::semantics` печатает
 дерево семантики, которое собрал конвейер, пока семантика включена: узел пишет свою
@@ -309,6 +309,20 @@ more of its row» в `a_planted_change_moves_its_seam_and_its_readers`.
   «Current forms» про слепок; пункт ADR-0406 в `docs/gaps.md` снят, запись `Implemented`.
 - **Проверка:** шаги docs-полосы зелёные; `flui test --capture` на двух коммитах даёт пары
   каталогов, которые читает `diff -r`.
+
+**Сделано.** `flui test` ставит `FLUI_TEST_CAPTURE` в `<target>/flui-captures/<ревизия>`
+(короткий хеш коммита, `-dirty` при изменённых отслеживаемых файлах, `worktree` вне git), если
+вызвавший не поставил свой корень; `flui test --capture <фильтр>` ставит и
+`FLUI_TEST_CAPTURE_EVERY`, без фильтра отказывает (`crates/flui-cli/src/commands/test.rs`).
+Держат `flui_test_names_the_capture_root_and_capture_every_step`,
+`capture_without_a_filter_is_refused` (`crates/flui-cli/tests/cli_test.rs`),
+`each_revision_has_its_own_root` и `a_directory_outside_a_work_tree_has_no_revision`. Раздел
+[«Finding the layer of a failure»](../../../testing.md#finding-the-layer-of-a-failure) и строка
+«Current forms» в `AGENTS.md`. Ручная сверка: `flui test --capture` над
+`frame_capture::a_capture_says_what_it_was_taken_on` на коммите и на том же коммите с отступом
+7 вместо 6 дал два корня; `diff -r` показал шаг 1 равным, а у шага 2 разошлись `configuration`
+(`padding=6` против `padding=7`), `layout`, `paint` и `scene`: первым расходится шов, который
+поменяли.
 
 ### LV11. Цель `perf` движка
 
