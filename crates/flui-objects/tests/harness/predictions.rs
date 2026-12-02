@@ -14,9 +14,9 @@ use flui_rendering::testing::{BoxMisprediction, BoxQueryRun, Misprediction, Rend
 use super::configuration::{ROWS, constraints};
 
 /// The types that cannot predict their dry layout, each with the reason. A box has no way yet
-/// to say so to the parent that asks, so each answers `Size::ZERO` and logs an error (its
-/// bullet is in `docs/gaps.md`, under ADR-0406); the check holds every other prediction of
-/// theirs.
+/// to say so to the parent that asks, so each answers `Size::ZERO`, `RenderLayoutBuilder` with
+/// an error logged and `RenderShrinkWrappingViewport` by the trait's default (its bullet is in
+/// `docs/gaps.md`, under ADR-0406); the check holds every other prediction of theirs.
 const NO_DRY_LAYOUT: &[(&str, &str)] = &[
     (
         "RenderLayoutBuilder",

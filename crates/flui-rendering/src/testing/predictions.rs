@@ -3,8 +3,8 @@
 //! A box answers three questions without laying out: its intrinsic sizes, its dry layout and its
 //! dry baseline. A parent that sizes or aligns a child by them trusts that the layout agrees, so
 //! a box whose prediction drifts from its `perform_layout` lays its parent out wrong while its own
-//! layout looks right. [`check_predictions`] asks every laid-out box of a subtree each question
-//! again at the constraints of its committed layout and compares:
+//! layout looks right. [`check_predictions`] asks every box of a subtree whose layout is current
+//! each question again at the constraints of its committed layout and compares:
 //!
 //! - each intrinsic is finite and not negative, and each minimum is at most its maximum, at an
 //!   unbounded extent and, where the committed constraints bound the other axis, at that bound;
@@ -25,8 +25,13 @@
 //! what a scenario counts. A box that answers a question by its default (a dry layout of
 //! [`Size::ZERO`]) is held to it like any other answer: a parent that asks gets that default.
 //!
+//! A box whose own layout or a layout below it is not current is not asked: one that needs
+//! layout, one that is poisoned and stands in with its last committed size, and every box above
+//! either. Its answers would be computed from a subtree its committed layout did not see.
+//!
 //! The check is not on for every mount. The catalog of render objects
-//! (`render_object_harness`) and the tables of a render object's own tests call it.
+//! (`render_object_harness`) calls it on every row; a render object's own tests may call it on
+//! their trees.
 
 use std::fmt;
 
@@ -35,7 +40,7 @@ use flui_foundation::geometry::Size;
 
 use crate::constraints::BoxConstraints;
 use crate::pipeline::PipelineOwner;
-use crate::storage::IntrinsicDimension;
+use crate::storage::{IntrinsicDimension, RenderNode};
 use crate::traits::TextBaseline;
 
 /// What one prediction of a box said against its layout.
@@ -85,11 +90,42 @@ pub enum Misprediction {
     },
     /// A question the box failed to answer, so its prediction could not be compared.
     Failed {
-        /// The question: `intrinsic`, `dry layout`, `dry baseline` or `actual baseline`.
-        query: &'static str,
-        /// The error it failed with.
+        /// The question.
+        question: Question,
+        /// The error it failed with, as it displays: a `RenderError` travels through `?` and
+        /// is not `Clone`, and a report is a value a test compares.
         error: String,
     },
+}
+
+/// A question the check asks a box.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum Question {
+    /// An intrinsic, at an extent of the other axis.
+    Intrinsic {
+        /// The intrinsic asked.
+        dimension: IntrinsicDimension,
+        /// The extent of the other axis, in logical pixels.
+        extent: f64,
+    },
+    /// The dry layout at the committed constraints.
+    DryLayout,
+    /// The dry baseline of a kind at the committed constraints.
+    DryBaseline(TextBaseline),
+    /// The baseline of a kind the committed layout gives a parent.
+    ActualBaseline(TextBaseline),
+}
+
+impl fmt::Display for Question {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Intrinsic { dimension, extent } => write!(f, "{dimension:?} at {extent}"),
+            Self::DryLayout => f.write_str("the dry layout"),
+            Self::DryBaseline(baseline) => write!(f, "the dry {baseline:?} baseline"),
+            Self::ActualBaseline(baseline) => write!(f, "the laid-out {baseline:?} baseline"),
+        }
+    }
 }
 
 impl fmt::Display for Misprediction {
@@ -127,7 +163,7 @@ impl fmt::Display for Misprediction {
                 "the dry {baseline:?} baseline at {constraints:?} is {predicted:?}, the layout's \
                  {laid_out:?}"
             ),
-            Self::Failed { query, error } => write!(f, "the {query} query failed: {error}"),
+            Self::Failed { question, error } => write!(f, "{question} failed: {error}"),
         }
     }
 }
@@ -176,8 +212,9 @@ impl fmt::Display for Mispredictions {
 
 impl std::error::Error for Mispredictions {}
 
-/// Hold the predictions of every laid-out box of the subtree at `root` to its layout: see the
-/// [module](self). A box that still needs layout, or has never been laid out, is not asked.
+/// Hold the predictions of every box of the subtree at `root` whose layout is current to its
+/// layout: see the [module](self). A box that has never been laid out, needs layout or is
+/// poisoned is not asked, nor is a box above one.
 ///
 /// # Errors
 ///
@@ -202,20 +239,20 @@ pub fn check_predictions(owner: &mut PipelineOwner, root: RenderId) -> Result<()
                 predicted,
                 laid_out: size,
             }),
-            Err(error) => push(failed("dry layout", &error)),
+            Err(error) => push(failed(Question::DryLayout, &error)),
         }
         for baseline in [TextBaseline::Alphabetic, TextBaseline::Ideographic] {
             let predicted = match owner.box_dry_baseline_uncached(node, constraints, baseline) {
                 Ok(predicted) => predicted,
                 Err(error) => {
-                    push(failed("dry baseline", &error));
+                    push(failed(Question::DryBaseline(baseline), &error));
                     continue;
                 }
             };
             let laid_out = match owner.box_actual_baseline(node, baseline) {
                 Ok(laid_out) => laid_out,
                 Err(error) => {
-                    push(failed("actual baseline", &error));
+                    push(failed(Question::ActualBaseline(baseline), &error));
                     continue;
                 }
             };
@@ -236,33 +273,56 @@ pub fn check_predictions(owner: &mut PipelineOwner, root: RenderId) -> Result<()
     }
 }
 
-/// The boxes of the subtree at `root` with a committed layout that is current, depth first: each
-/// with its kind, the constraints it was laid out under and the size it committed.
+/// The boxes of the subtree at `root` whose layout is current, depth first: each with its kind,
+/// the constraints it was laid out under and the size it committed. A node is not current when it
+/// needs layout, when it is poisoned and stands in with its last committed size, or when a node
+/// below it is not current.
 fn laid_out_boxes(
     owner: &PipelineOwner,
     root: RenderId,
 ) -> Vec<(RenderId, &'static str, BoxConstraints, Size)> {
     let tree = owner.render_tree();
-    let mut boxes = Vec::new();
-    let mut pending = vec![root];
-    while let Some(id) = pending.pop() {
+    // Depth first, each node with the index of its parent in `order`, so a child comes after
+    // its parent.
+    let mut order: Vec<(RenderId, Option<usize>)> = Vec::new();
+    let mut pending = vec![(root, None)];
+    while let Some((id, parent)) = pending.pop() {
         let Some(node) = tree.get(id) else {
             continue;
         };
-        pending.extend(node.children().iter().rev());
-        if node.needs_layout() {
-            continue;
-        }
-        let Some(entry) = node.as_box() else {
-            continue;
-        };
-        if let (Some(&constraints), Some(size)) =
-            (entry.state().constraints(), entry.state().geometry())
+        let index = order.len();
+        order.push((id, parent));
+        pending.extend(
+            node.children()
+                .iter()
+                .rev()
+                .map(|&child| (child, Some(index))),
+        );
+    }
+    let mut stale: Vec<bool> = order
+        .iter()
+        .map(|&(id, _)| {
+            tree.get(id).is_some_and(RenderNode::needs_layout) || owner.is_layout_poisoned(id)
+        })
+        .collect();
+    // Backwards, so a child's staleness reaches its parent before the parent passes it on.
+    for index in (0..order.len()).rev() {
+        if stale[index]
+            && let Some(parent) = order[index].1
         {
-            boxes.push((id, node.kind(), constraints, size));
+            stale[parent] = true;
         }
     }
-    boxes
+    order
+        .iter()
+        .zip(stale)
+        .filter(|&(_, stale)| !stale)
+        .filter_map(|(&(id, _), _)| {
+            let node = tree.get(id)?;
+            let state = node.as_box()?.state();
+            Some((id, node.kind(), *state.constraints()?, state.geometry()?))
+        })
+        .collect()
 }
 
 /// The intrinsics of `node` that are not finite, negative, or a minimum above its maximum.
@@ -294,7 +354,7 @@ fn intrinsics(
                     None
                 }
                 Err(error) => {
-                    found.push(failed("intrinsic", &error));
+                    found.push(failed(Question::Intrinsic { dimension, extent }, &error));
                     None
                 }
             };
@@ -313,9 +373,146 @@ fn intrinsics(
     found
 }
 
-fn failed(query: &'static str, error: &crate::error::RenderError) -> Misprediction {
+fn failed(question: Question, error: &crate::error::RenderError) -> Misprediction {
     Misprediction::Failed {
-        query,
+        question,
         error: error.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fmt::{self, Write as _};
+
+    use flui_foundation::RenderId;
+    use flui_foundation::geometry::Size;
+
+    use super::{BoxMisprediction, Misprediction, Mispredictions, Question};
+    use crate::constraints::BoxConstraints;
+    use crate::storage::IntrinsicDimension;
+    use crate::traits::TextBaseline;
+
+    /// Each misprediction says what was asked, at what, and both answers.
+    ///
+    /// Fails if a line leaves out or swaps a field of its misprediction.
+    #[test]
+    fn each_misprediction_says_what_it_compared() {
+        let constraints = BoxConstraints::tight(Size::new(4.0, 3.0));
+        let lines = [
+            (
+                Misprediction::Intrinsic {
+                    dimension: IntrinsicDimension::MaxHeight,
+                    extent: 2.0,
+                    value: f64::INFINITY,
+                },
+                "MaxHeight at 2 is inf".to_owned(),
+            ),
+            (
+                Misprediction::MinimumAboveMaximum {
+                    minimum: IntrinsicDimension::MinWidth,
+                    extent: 2.0,
+                    min: 5.0,
+                    max: 4.0,
+                },
+                "MinWidth at 2 is 5, above its maximum 4".to_owned(),
+            ),
+            (
+                Misprediction::DryLayout {
+                    constraints,
+                    predicted: Size::new(1.0, 2.0),
+                    laid_out: Size::new(4.0, 3.0),
+                },
+                format!(
+                    "the dry layout at {constraints:?} is {:?}, the layout {:?}",
+                    Size::new(1.0, 2.0),
+                    Size::new(4.0, 3.0)
+                ),
+            ),
+            (
+                Misprediction::DryBaseline {
+                    constraints,
+                    baseline: TextBaseline::Ideographic,
+                    predicted: None,
+                    laid_out: Some(2.0),
+                },
+                format!(
+                    "the dry Ideographic baseline at {constraints:?} is None, the layout's Some(2.0)"
+                ),
+            ),
+            (
+                Misprediction::Failed {
+                    question: Question::Intrinsic {
+                        dimension: IntrinsicDimension::MinHeight,
+                        extent: 4.0,
+                    },
+                    error: "refused".to_owned(),
+                },
+                "MinHeight at 4 failed: refused".to_owned(),
+            ),
+            (
+                Misprediction::Failed {
+                    question: Question::DryLayout,
+                    error: "refused".to_owned(),
+                },
+                "the dry layout failed: refused".to_owned(),
+            ),
+            (
+                Misprediction::Failed {
+                    question: Question::ActualBaseline(TextBaseline::Alphabetic),
+                    error: "refused".to_owned(),
+                },
+                "the laid-out Alphabetic baseline failed: refused".to_owned(),
+            ),
+        ];
+        for (misprediction, line) in lines {
+            assert_eq!(misprediction.to_string(), line);
+        }
+    }
+
+    /// A writer that accepts `left` writes and refuses the rest.
+    struct RefusingAfter {
+        left: usize,
+    }
+
+    impl fmt::Write for RefusingAfter {
+        fn write_str(&mut self, _text: &str) -> fmt::Result {
+            self.left = self.left.checked_sub(1).ok_or(fmt::Error)?;
+            Ok(())
+        }
+    }
+
+    /// A report written to a writer that fails at any write returns the failure.
+    ///
+    /// Fails if a write's failure is dropped or panics, the header's or a line's.
+    #[test]
+    fn a_failed_write_is_the_report_error() {
+        let report = Mispredictions(vec![BoxMisprediction {
+            node: RenderId::new(1),
+            kind: "Leaf",
+            misprediction: Misprediction::Failed {
+                question: Question::DryLayout,
+                error: "refused".to_owned(),
+            },
+        }]);
+        let all = {
+            let mut count = 0_usize;
+            /// A writer that counts its writes.
+            struct Counting<'a>(&'a mut usize);
+            impl fmt::Write for Counting<'_> {
+                fn write_str(&mut self, _text: &str) -> fmt::Result {
+                    *self.0 += 1;
+                    Ok(())
+                }
+            }
+            write!(Counting(&mut count), "{report}")
+                .expect("a counting writer accepts every write");
+            count
+        };
+        for left in 0..all {
+            assert!(
+                write!(RefusingAfter { left }, "{report}").is_err(),
+                "a writer that fails after {left} of {all} writes"
+            );
+        }
     }
 }

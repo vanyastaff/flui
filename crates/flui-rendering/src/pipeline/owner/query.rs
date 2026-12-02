@@ -424,8 +424,9 @@ fn intrinsic_query_impl(
     // answer; a miss falls back to 0.0 — the same value the
     // error-swallow path used before the poison mechanism existed. The
     // slot is restored before returning, exactly like the error path
-    // below.
-    if ctx.is_poisoned(id) {
+    // below. A walk that bypasses the caches computes a poisoned node
+    // again too: it answers what the node says now, and records no poison.
+    if ctx.memo == Memo::Cache && ctx.is_poisoned(id) {
         let value = node
             .as_box()
             .and_then(|entry| {

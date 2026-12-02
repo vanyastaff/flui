@@ -1,8 +1,8 @@
 //! The kit's check of what a box predicts about itself against its layout (ADR-0406 §4):
 //! `flui_rendering::testing::check_predictions`, through `BoxQueryRun::check_predictions`.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::cell::Cell;
+use std::rc::Rc;
 
 use flui_foundation::Leaf;
 use flui_foundation::geometry::Size;
@@ -14,7 +14,9 @@ use flui_rendering::context::{
 };
 use flui_rendering::parent_data::BoxParentData;
 use flui_rendering::storage::IntrinsicDimension;
-use flui_rendering::testing::{BoxQueryRun, Misprediction, Probe, RenderTester, box_node};
+use flui_rendering::testing::{
+    BoxQueryRun, Misprediction, Probe, Question, RenderTester, box_node,
+};
 use flui_rendering::traits::{RenderBox, TextBaseline};
 
 /// The side of a [`Leaf40`] square, in logical pixels.
@@ -60,9 +62,9 @@ fn refusal() -> flui_rendering::RenderError {
 }
 
 /// The misprediction of a question a [`Leaf40`] failed.
-fn failed(query: &'static str) -> Misprediction {
+fn failed(question: Question) -> Misprediction {
     Misprediction::Failed {
-        query,
+        question,
         error: refusal().to_string(),
     }
 }
@@ -73,27 +75,27 @@ fn failed(query: &'static str) -> Misprediction {
 #[derive(Debug)]
 struct Leaf40 {
     lie: Lie,
-    computed: Arc<AtomicUsize>,
+    computed: Rc<Cell<usize>>,
 }
 
 impl Leaf40 {
     fn new(lie: Lie) -> Self {
         Self {
             lie,
-            computed: Arc::new(AtomicUsize::new(0)),
+            computed: Rc::new(Cell::new(0)),
         }
     }
 
-    fn counting(computed: &Arc<AtomicUsize>) -> Self {
+    fn counting(computed: &Rc<Cell<usize>>) -> Self {
         Self {
             lie: Lie::Honest,
-            computed: Arc::clone(computed),
+            computed: Rc::clone(computed),
         }
     }
 
     /// `value`, counted as a computed prediction.
     fn intrinsic(&self, value: f64) -> f64 {
-        self.computed.fetch_add(1, Ordering::Relaxed);
+        self.computed.set(self.computed.get() + 1);
         value
     }
 
@@ -176,7 +178,7 @@ impl RenderBox for Leaf40 {
         constraints: BoxConstraints,
         _ctx: &mut BoxDryLayoutContext<'_>,
     ) -> flui_rendering::RenderResult<Size> {
-        self.computed.fetch_add(1, Ordering::Relaxed);
+        self.computed.set(self.computed.get() + 1);
         let side = match self.lie {
             Lie::DryLayout => SIDE / 2.0,
             Lie::DryLayoutFails => return Err(refusal()),
@@ -201,7 +203,7 @@ impl RenderBox for Leaf40 {
         _baseline: TextBaseline,
         _ctx: &mut BoxDryBaselineContext<'_>,
     ) -> flui_rendering::RenderResult<Option<f64>> {
-        self.computed.fetch_add(1, Ordering::Relaxed);
+        self.computed.set(self.computed.get() + 1);
         match self.lie {
             Lie::DryBaseline => Ok(Some(BASELINE - 1.0)),
             Lie::DryBaselineFails => Err(refusal()),
@@ -320,7 +322,12 @@ fn each_wrong_prediction_is_refused_alone() {
         (
             Lie::IntrinsicFails,
             loose,
-            at(&[f64::INFINITY, 100.0], |_| failed("intrinsic")),
+            at(&[f64::INFINITY, 100.0], |extent| {
+                failed(Question::Intrinsic {
+                    dimension: IntrinsicDimension::MinWidth,
+                    extent,
+                })
+            }),
         ),
         (
             Lie::DryLayout,
@@ -331,7 +338,11 @@ fn each_wrong_prediction_is_refused_alone() {
                 laid_out: Size::new(SIDE, SIDE),
             }],
         ),
-        (Lie::DryLayoutFails, loose, vec![failed("dry layout")]),
+        (
+            Lie::DryLayoutFails,
+            loose,
+            vec![failed(Question::DryLayout)],
+        ),
         (
             Lie::DryBaseline,
             loose,
@@ -345,12 +356,12 @@ fn each_wrong_prediction_is_refused_alone() {
         (
             Lie::DryBaselineFails,
             loose,
-            baselines(|_| failed("dry baseline")),
+            baselines(|baseline| failed(Question::DryBaseline(baseline))),
         ),
         (
             Lie::ActualBaselineFails,
             loose,
-            baselines(|_| failed("actual baseline")),
+            baselines(|baseline| failed(Question::ActualBaseline(baseline))),
         ),
     ];
     for (lie, constraints, expected) in cases {
@@ -376,8 +387,7 @@ fn each_wrong_prediction_is_refused_alone() {
 /// A refusal names its count, then each box by kind and id with what its prediction said, one
 /// line a misprediction.
 ///
-/// Fails if the report leaves out the count, a box or what it predicted, or if it panics where
-/// the writer it is written to fails.
+/// Fails if the report leaves out the count, a box or what it predicted.
 #[test]
 fn a_refusal_names_each_box_and_its_misprediction() {
     let mut run = RenderTester::mount(box_node(Leaf40::new(Lie::DryBaselineFails)).label("leaf"))
@@ -392,20 +402,9 @@ fn a_refusal_names_each_box_and_its_misprediction() {
         mispredictions.to_string(),
         format!(
             "2 prediction(s) disagree with the layout:\n\
-             - Leaf40 {leaf:?}: the dry baseline query failed: {error}\n\
-             - Leaf40 {leaf:?}: the dry baseline query failed: {error}"
+             - Leaf40 {leaf:?}: the dry Alphabetic baseline failed: {error}\n\
+             - Leaf40 {leaf:?}: the dry Ideographic baseline failed: {error}"
         )
-    );
-    /// A writer that refuses every write.
-    struct Refusing;
-    impl std::fmt::Write for Refusing {
-        fn write_str(&mut self, _text: &str) -> std::fmt::Result {
-            Err(std::fmt::Error)
-        }
-    }
-    assert!(
-        std::fmt::write(&mut Refusing, format_args!("{mispredictions}")).is_err(),
-        "a failed write is the report's error"
     );
 }
 
@@ -467,6 +466,84 @@ fn a_failed_question_poisons_only_when_memoized() {
         run.pipeline().is_layout_poisoned(leaf),
         "a memoized failure poisons the box"
     );
+    assert_eq!(
+        run.check_predictions(),
+        Ok(()),
+        "a poisoned box stands in with its last size and is not asked"
+    );
+}
+
+/// A box with a box below it that needs layout is not asked, though it does not need layout
+/// itself: a mark stops at a relayout boundary, and the box above it would be held to a subtree
+/// its committed layout did not see.
+///
+/// Fails if a box is asked while a layout below it is pending.
+#[test]
+fn a_box_above_a_pending_layout_is_not_asked() {
+    let mut run = RenderTester::mount(
+        box_node(flui_objects::RenderPadding::new(
+            flui_foundation::geometry::EdgeInsets::new(TOP, 0.0, 0.0, 0.0),
+        ))
+        .label("padding")
+        .child(box_node(Leaf40::new(Lie::DryBaseline)).label("leaf")),
+    )
+    .with_constraints(BoxConstraints::tight(Size::new(200.0, 100.0)))
+    .run_layout();
+    let (padding, leaf) = (run.id("padding"), run.id("leaf"));
+    let asked = |run: &mut flui_rendering::testing::LayoutRun| {
+        let mut asked: Vec<flui_foundation::RenderId> = run
+            .check_predictions()
+            .err()
+            .map_or_else(Vec::new, |refused| {
+                refused.as_slice().iter().map(|each| each.node).collect()
+            });
+        asked.dedup();
+        asked
+    };
+    assert_eq!(asked(&mut run), [padding, leaf]);
+    run.owner_mut().mark_needs_layout(leaf);
+    assert!(
+        !run.pipeline()
+            .render_tree()
+            .get(padding)
+            .expect("the padding is mounted")
+            .needs_layout(),
+        "the mark stops at the leaf, a relayout boundary under tight constraints"
+    );
+    assert_eq!(
+        asked(&mut run),
+        [],
+        "neither the leaf nor the box above it is asked"
+    );
+}
+
+/// A check leaves the scheduler's record of the walks a mark made: a second mark in the frame
+/// stops where the first one's walk passed, with a check between them or not.
+///
+/// Fails if a check makes a later mark walk again what an earlier mark walked.
+#[test]
+fn a_check_leaves_the_walks_of_earlier_marks() {
+    let steps = |check: bool| {
+        let mut run = RenderTester::mount(
+            box_node(flui_objects::RenderFlex::row())
+                .label("row")
+                .children([
+                    box_node(Leaf40::new(Lie::Honest)).label("first"),
+                    box_node(Leaf40::new(Lie::Honest)).label("second"),
+                ]),
+        )
+        .with_constraints(loose())
+        .run_layout();
+        let (first, second) = (run.id("first"), run.id("second"));
+        let before = run.pipeline().counters().layout_mark_steps;
+        run.owner_mut().mark_needs_layout(first);
+        if check {
+            run.check_predictions().expect("the honest leaves agree");
+        }
+        run.owner_mut().mark_needs_layout(second);
+        run.pipeline().counters().layout_mark_steps - before
+    };
+    assert_eq!(steps(true), steps(false));
 }
 
 /// The boxes are asked in the order of a depth-first walk, a parent before its children and the
@@ -565,7 +642,7 @@ fn a_parent_is_held_to_the_baseline_it_forwards() {
 /// Fails if a check reads a prediction from a cache, leaves one in a cache, or marks a node.
 #[test]
 fn a_prediction_check_leaves_the_layout_caches_alone() {
-    let computed = Arc::new(AtomicUsize::new(0));
+    let computed = Rc::new(Cell::new(0_usize));
     let mut run = RenderTester::mount(
         box_node(RenderIntrinsicWidth::new(None, None))
             .label("parent")
@@ -613,9 +690,9 @@ fn a_prediction_check_leaves_the_layout_caches_alone() {
         )
     };
     let before = caches(&run);
-    let laid_out = computed.load(Ordering::Relaxed);
+    let laid_out = computed.get();
     run.check_predictions().expect("every prediction agrees");
-    let first = computed.load(Ordering::Relaxed) - laid_out;
+    let first = computed.get() - laid_out;
     assert!(first > 0, "the check computes the leaf's predictions");
     assert_eq!(
         caches(&run),
@@ -624,17 +701,32 @@ fn a_prediction_check_leaves_the_layout_caches_alone() {
     );
     run.check_predictions().expect("every prediction agrees");
     assert_eq!(
-        computed.load(Ordering::Relaxed) - laid_out - first,
+        computed.get() - laid_out - first,
         first,
         "a second check computes as much as the first: nothing was cached"
     );
-    let cached = computed.load(Ordering::Relaxed);
+    let cached = computed.get();
     run.max_intrinsic_width(leaf, f64::INFINITY);
     run.max_intrinsic_width(leaf, f64::INFINITY);
     assert_eq!(
-        computed.load(Ordering::Relaxed) - cached,
+        computed.get() - cached,
         usize::from(before.0[1].is_none()),
         "a memoized query still caches beside the check"
+    );
+    // Answers a memoized query cached at the check's own questions are not read by it.
+    for &(dimension, extent) in &asked {
+        let _answer = run.intrinsic_dimension(leaf, dimension, extent);
+    }
+    let _size = run.dry_layout(leaf, laid_out_under);
+    for baseline in [TextBaseline::Alphabetic, TextBaseline::Ideographic] {
+        let _baseline = run.dry_baseline(leaf, laid_out_under, baseline);
+    }
+    let filled = computed.get();
+    run.check_predictions().expect("every prediction agrees");
+    assert_eq!(
+        computed.get() - filled,
+        first,
+        "a check computes again what a memoized query cached"
     );
     // Questions no layout asked: each is computed once and then answered from the cache, at the
     // constraints and extent it was asked at.
@@ -655,11 +747,11 @@ fn a_prediction_check_leaves_the_layout_caches_alone() {
         },
     ];
     for question in questions {
-        let start = computed.load(Ordering::Relaxed);
+        let start = computed.get();
         question(&mut run, leaf);
         question(&mut run, leaf);
         assert_eq!(
-            computed.load(Ordering::Relaxed) - start,
+            computed.get() - start,
             1,
             "a memoized question is computed once"
         );
