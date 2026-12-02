@@ -2,7 +2,7 @@
 //! `Gesture` sent as it was built, a host with no agent, and a measured window over the tester's
 //! own steps.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -20,14 +20,17 @@ use flui_testing::FrameReport;
 use flui_testing::heap::{CountingAllocator, HeapCounts};
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
 use flui_testing::perf::measure;
-use flui_testing::scenario::gesture::{Gesture, GestureError, Keys, Pointer, tap_at};
+use flui_testing::scenario::gesture::{
+    Gesture, GestureError, Keys, Pointer, Trackpad, Wheel, tap_at,
+};
 use flui_testing::scenario::{FRAME, TestError, TestWindow, Tester, find};
 use flui_testing::widgets::{SharedSignal, lay_out, tight};
 use flui_view::BoxedView;
 use flui_view::prelude::*;
 use flui_widgets::{
     Align, Center, ColoredBox, Column, CustomPaint, GestureDetector, Opacity, Padding,
-    RepaintBoundary, Row, Semantics, SizedBox, SlideTransition, Text, Transform,
+    RepaintBoundary, Row, ScrollController, ScrollView as _, Semantics, SingleChildScrollView,
+    SizedBox, SlideTransition, Text, Transform, TransformSlot,
 };
 
 /// A group the test finds by `id`, around `child`.
@@ -968,12 +971,13 @@ fn refused_unobserved(sequence: &ActionSequence) -> (ErrorObject, u32) {
 }
 
 /// A tester with no agent has no input lease, so a gesture that ends holding a key is refused
-/// with nothing of it played; a key the window cannot deliver and a trackpad gesture are refused
-/// as the agent refuses them. Each refusal is the window's answer, with its code, its message,
-/// its retry advice and, for what the window does not take, the capability that does not.
+/// with nothing of it played, and so is a trackpad gesture left begun; a key the window cannot
+/// deliver is refused as the agent refuses it. Each refusal is the window's answer, with its
+/// code, its message and its retry advice, and names no capability: the window takes the kind of
+/// input and refuses the sequence.
 ///
-/// Fails if a held key is played with nothing left to release it, if a refused gesture plays
-/// its tap, or if a refusal maps to another code, message, retry or capability.
+/// Fails if a held key or a begun gesture is played with nothing left to end it, if a refused
+/// gesture plays its tap, or if a refusal maps to another code, message, retry or capability.
 #[test]
 fn an_unobserved_gesture_left_holding_a_key_is_refused() {
     use flui_protocol::error::Retry;
@@ -991,7 +995,6 @@ fn an_unobserved_gesture_left_holding_a_key_is_refused() {
         actions: vec![
             TrackpadAction::Begin { at: MIDDLE },
             TrackpadAction::Pinch { scale: 1.5 },
-            TrackpadAction::End,
         ],
     }]);
     let cases = [
@@ -1011,11 +1014,12 @@ fn an_unobserved_gesture_left_holding_a_key_is_refused() {
             None,
         ),
         (
-            "a trackpad gesture",
+            "a trackpad gesture left begun",
             pinch,
-            ErrorCode::NotSupported,
-            "this build does not lower a trackpad gesture into a window's input yet",
-            Some("input.inject"),
+            ErrorCode::InvalidArgument,
+            "the sequence ends holding 1 pointer(s) and 0 key(s), and a host with no input lease \
+             keeps nothing that lets them go",
+            None,
         ),
     ];
     for (case, sequence, code, message, capability) in cases {
@@ -1032,6 +1036,197 @@ fn an_unobserved_gesture_left_holding_a_key_is_refused() {
         );
         assert_eq!(taps, 0, "{case}: nothing of a refused gesture is played");
     }
+}
+
+/// What a trackpad gesture did to the view of [`trackpad_target`]: how far the list scrolled,
+/// and each cumulative scale and rotation its detector was told.
+type TrackpadSeen = (f64, Vec<(f64, f64)>);
+
+/// A list of 3000 px under a strip that reads a pinch: the upper half of the window scrolls
+/// under `list`, and the lower half records each transform update into `zooms`.
+fn trackpad_target(
+    list: &ScrollController,
+    zooms: &Rc<RefCell<Vec<(f64, f64)>>>,
+) -> impl IntoView + use<> {
+    let zooms = Rc::clone(zooms);
+    Column::new((
+        SizedBox::new(800.0, 300.0).child(
+            SingleChildScrollView::new()
+                .controller(list.clone())
+                .child(SizedBox::new(800.0, 3000.0)),
+        ),
+        GestureDetector::new()
+            .transform(TransformSlot::new().on_update(move |_ctx, details| {
+                zooms.borrow_mut().push((details.scale, details.rotation));
+            }))
+            .behavior(HitTestBehavior::Opaque)
+            .child(SizedBox::new(800.0, 300.0)),
+    ))
+}
+
+/// A trackpad gesture of the builder is one source that ends where its steps end, and it plays
+/// alike with the window's agent and without it: a pan over a list scrolls it by the pan, as a
+/// wheel's delta would, and a pinch in two steps and a quarter turn reach a detector as the
+/// cumulative scale and the clockwise rotation in radians.
+///
+/// Fails if the builder leaves the gesture begun, if either depth refuses or drops a trackpad
+/// step, if a pinch is reported as its last factor, or if the pan scrolls against its delta.
+#[test]
+fn a_trackpad_gesture_pans_and_zooms_alike_with_and_without_an_agent() {
+    use flui_protocol::input::{InputSource, TrackpadAction};
+
+    let over_list = LogicalPoint::new(400.0, 150.0);
+    let over_strip = LogicalPoint::new(400.0, 450.0);
+    let pan = || {
+        Gesture::new()
+            .trackpad(Trackpad::at(over_list).pan_in(0.0, 90.0, 3))
+            .build()
+    };
+    let zoom = || {
+        Gesture::new()
+            .trackpad(Trackpad::at(over_strip).pinch_in(4.0, 2).rotate(90.0))
+            .build()
+    };
+    assert_eq!(
+        zoom().sources,
+        [InputSource::Trackpad {
+            id: "gesture-trackpad".to_owned(),
+            actions: vec![
+                TrackpadAction::Begin { at: over_strip },
+                TrackpadAction::Pinch { scale: 2.0 },
+                TrackpadAction::Pinch { scale: 2.0 },
+                TrackpadAction::Rotate { degrees: 90.0 },
+                TrackpadAction::End,
+            ],
+        }],
+        "the gesture ends itself"
+    );
+
+    let play = |observed: bool| -> TrackpadSeen {
+        let list = ScrollController::new();
+        let zooms = Rc::new(RefCell::new(Vec::new()));
+        let view = trackpad_target(&list, &zooms);
+        if observed {
+            let mut t = Tester::mount(view);
+            t.perform(&pan());
+            t.perform(&zoom());
+            t.finish();
+        } else {
+            let mut t = Tester::mount_unobserved(view, TestWindow::default());
+            t.perform(&pan());
+            t.perform(&zoom());
+            t.finish();
+        }
+        let zooms = zooms.borrow().clone();
+        (list.pixels(), zooms)
+    };
+    let quarter = std::f64::consts::FRAC_PI_2;
+    let expected: TrackpadSeen = (90.0, vec![(2.0, 0.0), (4.0, 0.0), (4.0, quarter)]);
+    assert_eq!(play(true), expected, "with the window's agent");
+    assert_eq!(play(false), expected, "with no agent");
+}
+
+/// A wheel of the builder says what its device would, one scroll a tick at its point, and a
+/// scrollable reads it on both depths: a precise scroll moves the content at once, by pixels,
+/// and a notch of a wheel is eased to, so the content is part of the way there when the scroll
+/// has been played and at its end once the frames settle.
+///
+/// Fails if the builder drops a scroll's unit, precision or phase or the pause between two,
+/// if either depth loses the precision on the way to the scrollable, or if the two depths
+/// disagree.
+#[test]
+fn a_wheel_names_its_precision_and_phase_and_scrolls_alike_with_and_without_an_agent() {
+    use flui_protocol::input::{
+        InputSource, ScrollPhase, ScrollPrecision, ScrollUnit, WheelAction,
+    };
+
+    let at = LogicalPoint::new(400.0, 150.0);
+    let scroll = |delta_y, unit, precision, phase| WheelAction::Scroll {
+        at,
+        delta_x: 0.0,
+        delta_y,
+        unit,
+        precision,
+        phase,
+    };
+    assert_eq!(
+        Gesture::new()
+            .wheel(
+                Wheel::at(at)
+                    .scroll(0.0, 5.0)
+                    .notched()
+                    .lines(0.0, 3.0)
+                    .hold(Duration::from_millis(40))
+                    .precise()
+                    .in_phase(ScrollPhase::Began, 0.0, 0.0)
+                    .in_phase(ScrollPhase::Changed, 0.0, 24.0),
+            )
+            .build()
+            .sources,
+        [InputSource::Wheel {
+            id: "gesture-wheel".to_owned(),
+            actions: vec![
+                scroll(5.0, ScrollUnit::Pixel, ScrollPrecision::Unknown, None),
+                scroll(3.0, ScrollUnit::Line, ScrollPrecision::Notched, None),
+                WheelAction::Pause { duration_ms: 40 },
+                scroll(
+                    0.0,
+                    ScrollUnit::Pixel,
+                    ScrollPrecision::Precise,
+                    Some(ScrollPhase::Began)
+                ),
+                scroll(
+                    24.0,
+                    ScrollUnit::Pixel,
+                    ScrollPrecision::Precise,
+                    Some(ScrollPhase::Changed)
+                ),
+            ],
+        }],
+        "each scroll carries what the builder was told before it"
+    );
+
+    let precise = || {
+        Gesture::new()
+            .wheel(Wheel::at(at).precise().scroll(0.0, 60.0))
+            .build()
+    };
+    let notch = || {
+        Gesture::new()
+            .wheel(Wheel::at(at).notched().scroll(0.0, 100.0))
+            .build()
+    };
+    // The offset after the precise scroll, whether the notch was under way when it had been
+    // played, and where the frames settle.
+    let play = |observed: bool| -> (f64, bool, f64) {
+        let list = ScrollController::new();
+        let zooms = Rc::new(RefCell::new(Vec::new()));
+        let view = trackpad_target(&list, &zooms);
+        if observed {
+            let mut t = Tester::mount(view);
+            t.perform(&precise());
+            let moved = list.pixels();
+            t.perform(&notch());
+            t.pump_for(FRAME * 2);
+            let easing = list.pixels() > moved && list.pixels() < moved + 100.0;
+            t.settle();
+            t.finish();
+            (moved, easing, list.pixels())
+        } else {
+            let mut t = Tester::mount_unobserved(view, TestWindow::default());
+            t.perform(&precise());
+            let moved = list.pixels();
+            t.perform(&notch());
+            t.pump_for(FRAME * 2);
+            let easing = list.pixels() > moved && list.pixels() < moved + 100.0;
+            t.settle();
+            t.finish();
+            (moved, easing, list.pixels())
+        }
+    };
+    let expected = (60.0, true, 160.0);
+    assert_eq!(play(true), expected, "with the window's agent");
+    assert_eq!(play(false), expected, "with no agent");
 }
 
 /// A tester with no agent plays a gesture's hold as time on its clock: a press held past the

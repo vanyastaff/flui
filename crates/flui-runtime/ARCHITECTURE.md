@@ -1132,12 +1132,16 @@ without one (ADR-0288 §9). The sequence is planned once with `flui_protocol::in
 one planner the driver's OS lane plays too, whose bounds and refusals are the protocol's, and
 lowered by `input_lowering` into the events a window takes (`input_lowering::lower`, which refuses
 the whole sequence, adding only what the window cannot deliver: a key that is no W3C name nor
-text, a composition caret outside its text, a trackpad gesture). The same module holds the held
+text, a composition caret outside its text). The same module holds the held
 input that steps each lowered input into the `PlatformInput` a platform would deliver
-(`Held::step`), and its one other player: `input_lowering::host_input` plays a sequence whole,
+(`Held::step`): one event for a pointer, wheel or key input, and for a trackpad step the events of
+the two streams a platform reports a trackpad as (ADR-0217 §4), a `PanZoom` of the cumulative
+pinch and rotation and a precise `Scroll` with a phase for a pan, each stream started by the
+first step of its kind and ended with the gesture; a step outside a gesture is refused where it
+plays. Its one other player, `input_lowering::host_input`, plays a sequence whole,
 from a fresh held state, into `HostInput` rows (each input at its tick's start plus its offset,
 a `Frame` at each tick's end, the agent's pointer ids and device), and refuses a sequence that
-ends holding a pointer or a key (`LoweringError::LeftHeld`), since only a lease keeps held input
+ends holding a pointer, a key or a trackpad gesture begun (`LoweringError::LeftHeld`), since only a lease keeps held input
 between sequences (for the same reason a pointer that goes down before a move of its own in the
 sequence is refused, where the lease would press it where an earlier sequence left it);
 `flui-testing`'s tester with no agent plays those rows. `agent_input.rs`

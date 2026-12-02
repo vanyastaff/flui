@@ -38,11 +38,11 @@ use flui_widgets::{
     SingleActivator, SingleChildScrollView, SizedBox,
 };
 
-use crate::common::contact::Contact;
 use crate::common::{LaidOut, tight};
 use crate::nested_scroll::{
     DEVICES, Device, at, framed, line, mounted, remainder_preset, seq, settle, show, slow,
 };
+use flui_testing::scenario::HeldPointer;
 
 const FRAME: Duration = Duration::from_millis(16);
 const LABEL: &str = "Refresh inbox";
@@ -528,7 +528,7 @@ pub(crate) fn pull_to_refresh_ignores_wheel_and_fling_and_resets_on_loss() {
     let inbox = Inbox::new();
     let mut t = inbox.show(Axis::Vertical);
     let most = Cell::new(0.0_f64);
-    let contact = Contact::touch();
+    let contact = HeldPointer::touch();
     contact.press(&mut t, seq::point(at(100.0, 40.0)));
     for to in [at(100.0, 120.0), at(100.0, 220.0)] {
         t.pump();

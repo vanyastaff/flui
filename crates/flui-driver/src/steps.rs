@@ -17,8 +17,8 @@
 use std::time::Duration;
 
 use flui_protocol::input::{
-    ActionSequence, ImeAction, Plan, PlannedInput, PointerButton, PointerDevice, ScrollUnit,
-    SourceKind,
+    ActionSequence, ImeAction, Plan, PlannedInput, PointerButton, PointerDevice, ScrollPrecision,
+    ScrollUnit, SourceKind,
 };
 
 use crate::coordinates::{self, DevicePoint, WindowGeometry};
@@ -132,6 +132,12 @@ pub(crate) fn admit(sequence: &ActionSequence) -> Result<Admitted> {
             PlannedInput::Scroll { unit, .. } if *unit != ScrollUnit::Pixel => {
                 return Err(unsent(&format!("{}_scroll", unit.name())));
             }
+            // The OS names a wheel's precision and phase from the device it drives: an event
+            // sent through it cannot claim another.
+            PlannedInput::Scroll { precision, .. } if *precision != ScrollPrecision::Unknown => {
+                return Err(unsent("scroll_precision"));
+            }
+            PlannedInput::Scroll { phase: Some(_), .. } => return Err(unsent("scroll_phase")),
             _ => {}
         }
     }
@@ -179,9 +185,10 @@ pub(crate) fn events_of(admitted: &Admitted, geometry: &WindowGeometry) -> Resul
                 at,
                 delta_x,
                 delta_y,
-                unit: _,
+                ..
             } => {
-                // `admit` refused a scroll by lines: this one is in logical pixels.
+                // `admit` refused a scroll by lines, of a named precision or in a phase: this one
+                // is a plain scroll in logical pixels.
                 let at = coordinates::to_device(geometry, *at)?;
                 let state = &mut states[planned.source];
                 let (asked_x, asked_y) = &mut state.scrolled;

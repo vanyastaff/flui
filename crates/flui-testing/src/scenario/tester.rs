@@ -4,7 +4,8 @@ use std::collections::VecDeque;
 use std::panic::Location;
 use std::time::Duration;
 
-use flui_protocol::act::{ActionabilityCheck, ActionabilityParams};
+use flui_protocol::act::{ActParams, ActionabilityCheck, ActionabilityParams};
+use flui_protocol::audit::{AuditParams, AuditReport, AuditRule};
 use flui_protocol::client::{CallError, Connection, EndChecks};
 use flui_protocol::error::ErrorCode;
 use flui_protocol::geometry::LogicalRect;
@@ -14,12 +15,14 @@ use flui_protocol::input::{
 };
 use flui_protocol::locator::{LocateParams, Locator, Match, STRICT_CANDIDATES, resolve_strict};
 use flui_protocol::method::{
-    ElementActionability, ElementDragTo, ElementFling, ElementLongPress, ElementPressKeys,
-    ElementScrollIntoView, ElementScrollUntil, ElementTap, ElementTypeText, SemanticsLocate,
-    SemanticsRead, WindowMethod,
+    AuditA11y, ElementActionability, ElementDragTo, ElementFling, ElementLongPress,
+    ElementPressKeys, ElementScrollIntoView, ElementScrollUntil, ElementTap, ElementTypeText,
+    SemanticsAct, SemanticsLocate, SemanticsRead, WindowMethod,
 };
 use flui_protocol::tree::{Node, ReadParams, Tree, WindowId, outline};
+use flui_protocol::verdict::Verdict;
 use flui_protocol::wait::{SettleScope, UnsettledCause, UnsettledReason, WaitEnd};
+use flui_protocol::wire::ActionName;
 use flui_view::IntoView;
 
 use super::capture::{CaptureSite, OpenWindow, StepCapture};
@@ -720,6 +723,125 @@ impl<C: Connection> Tester<C> {
             .map(|()| self.returned(&step, ()))
     }
 
+    /// Ask the one element `find` names to perform `action`, as assistive technology asks: the
+    /// action reaches the handler the element's semantics published for it, with no pointer and
+    /// no key. It is how a test proves that a control works for a screen reader or a switch, and
+    /// the only way to reach an action no gesture carries, such as
+    /// [`ActionName::ShowContextMenu`] where a widget binds it. The counterparts are Compose's
+    /// `performSemanticsAction` and Flutter 3.50.1's `SemanticsOwner.performAction`.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::try_semantics_action`] fails.
+    #[track_caller]
+    pub fn semantics_action(&mut self, find: &Find<One>, action: ActionName) {
+        if let Err(error) = self.try_semantics_action(find, action) {
+            self.raise(error);
+        }
+    }
+
+    /// Ask the one element `find` names to perform `action`.
+    ///
+    /// # Errors
+    ///
+    /// [`TestError::NotFound`] or [`TestError::Ambiguous`] unless exactly one element matches,
+    /// and nothing was asked; [`TestError::Agent`] when the element does not offer the action
+    /// or the window refuses it.
+    #[track_caller]
+    pub fn try_semantics_action(
+        &mut self,
+        find: &Find<One>,
+        action: ActionName,
+    ) -> Result<(), TestError> {
+        let step = self.step("semantics_action", Location::caller());
+        let params = ActParams::new(find.locator().clone(), action);
+        self.act::<SemanticsAct>(&step, find.locator(), params)
+            .map(|()| self.returned(&step, ()))
+    }
+
+    /// Ask the one element `find` names to take `value`, as assistive technology sets a field's
+    /// text or a slider's value: the element's `set_value` action with its argument.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::try_set_value`] fails.
+    #[track_caller]
+    pub fn set_value(&mut self, find: &Find<One>, value: &str) {
+        if let Err(error) = self.try_set_value(find, value) {
+            self.raise(error);
+        }
+    }
+
+    /// Ask the one element `find` names to take `value`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::try_semantics_action`].
+    #[track_caller]
+    pub fn try_set_value(&mut self, find: &Find<One>, value: &str) -> Result<(), TestError> {
+        let step = self.step("set_value", Location::caller());
+        let params = ActParams::set_value(find.locator().clone(), value);
+        self.act::<SemanticsAct>(&step, find.locator(), params)
+            .map(|()| self.returned(&step, ()))
+    }
+
+    /// Audit the frame the window last presented by `rules`, the protocol's `audit.a11y`
+    /// (ADR-0400 §5): an element with no name, a target under the minimum size, text under the
+    /// contrast its size needs, each judged by the rule the window itself runs. The report says
+    /// which rules ran. The counterparts are Flutter 3.50.1's `meetsGuideline` and XCUITest's
+    /// `performAccessibilityAudit`.
+    ///
+    /// The end of every test audits its last frame for unnamed elements; this verb audits a
+    /// frame in the middle of one, and by the rules the test names.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::try_audit`] fails.
+    #[track_caller]
+    pub fn audit(&mut self, rules: &[AuditRule]) -> AuditReport {
+        let result = self.try_audit(rules);
+        self.raised(result)
+    }
+
+    /// Audit the frame the window last presented by `rules`; every rule the window knows when
+    /// `rules` is empty.
+    ///
+    /// # Errors
+    ///
+    /// [`TestError::AuditFailed`] with the report when an element breaks a rule, or when a rule
+    /// asked for did not run: a rule that cannot run is never a pass. [`TestError::Agent`] when
+    /// the window cannot answer.
+    #[track_caller]
+    pub fn try_audit(&mut self, rules: &[AuditRule]) -> Result<AuditReport, TestError> {
+        let step = self.step("audit", Location::caller());
+        let _running = self.report.guard(step.verb, step.caller);
+        let mut params = AuditParams::new(self.window);
+        params.rules = rules.to_vec();
+        let report = self
+            .connection
+            .call::<AuditA11y>(params)
+            .map_err(|error| self.call_error(&step, None, error))?;
+        if report.verdict == Verdict::Pass {
+            return Ok(self.returned(&step, report));
+        }
+        let broken = report
+            .findings
+            .iter()
+            .map(|finding| {
+                format!(
+                    "{} at {}: {}",
+                    finding.rule.name(),
+                    finding.node,
+                    finding.detail
+                )
+            })
+            .collect::<Vec<String>>();
+        Err(TestError::AuditFailed {
+            report: Box::new(report),
+            diagnosis: Box::new(self.diagnosis(&step, broken, Vec::new())),
+        })
+    }
+
     /// Focus the one field `find` names, then commit `text` into it as an input method does.
     ///
     /// # Panics
@@ -1155,7 +1277,7 @@ impl<C: Target + VirtualClock> Tester<C> {
         Settled {
             frame: at.frame,
             running: Vec::new(),
-            _tester: self,
+            tester: self,
         }
     }
 
@@ -1171,7 +1293,7 @@ impl<C: Target + VirtualClock> Tester<C> {
         Ok(Settled {
             frame: at.frame,
             running: Vec::new(),
-            _tester: self,
+            tester: self,
         })
     }
 
@@ -1207,7 +1329,7 @@ impl<C: Target + VirtualClock> Tester<C> {
         Settled {
             frame: self.connection.reading().frame,
             running,
-            _tester: self,
+            tester: self,
         }
     }
 }
@@ -1265,7 +1387,7 @@ pub struct SettledAt {
 pub struct Settled<'t, C: Target> {
     frame: Option<u64>,
     running: Vec<UnsettledCause>,
-    _tester: &'t mut Tester<C>,
+    tester: &'t mut Tester<C>,
 }
 
 impl<C: Target> std::fmt::Debug for Settled<'_, C> {
@@ -1302,6 +1424,29 @@ impl<C: Target> Settled<'_, C> {
         self.running
             .iter()
             .any(|cause| cause.reason == UnsettledReason::Ticker)
+    }
+}
+
+impl<C: Connection> Settled<'_, C> {
+    /// [`Tester::audit`] of the frame held: an audit of a frame that does not move, which a
+    /// screen with a repeating animation gets from [`Tester::freeze_at`] (ADR-0400 §6).
+    ///
+    /// # Panics
+    ///
+    /// As [`Tester::try_audit`] fails.
+    #[track_caller]
+    pub fn audit(&mut self, rules: &[AuditRule]) -> AuditReport {
+        self.tester.audit(rules)
+    }
+
+    /// [`Tester::try_audit`] of the frame held.
+    ///
+    /// # Errors
+    ///
+    /// As [`Tester::try_audit`].
+    #[track_caller]
+    pub fn try_audit(&mut self, rules: &[AuditRule]) -> Result<AuditReport, TestError> {
+        self.tester.try_audit(rules)
     }
 }
 

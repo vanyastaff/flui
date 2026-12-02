@@ -5,7 +5,9 @@
 //! tick, which [`flui_protocol::input::plan`] lays on one timeline for every path that plays it.
 //! It names points, not elements: a verb aimed at an element (`tap`, `long_press`, `drag`) is
 //! the agent's to aim, and a gesture is what those verbs cannot say, such as two contacts at
-//! once, a press held for a stated time, or a stroke of a stated length. The counterpart in
+//! once, a press held for a stated time, a stroke of a stated length, a wheel that names its
+//! precision and phase ([`Wheel`]), or a trackpad's pinch,
+//! rotation and pan ([`Trackpad`]). The counterpart in
 //! Flutter 3.50.1's `flutter_test` is `TestGesture` (`startGesture`, `moveBy`, `up`, `cancel`),
 //! with the test's `pump(duration)` between its steps where a gesture names a
 //! [`hold`](Pointer::hold).
@@ -16,8 +18,8 @@
 //! across steps does. What happens to held input depends on the depth:
 //!
 //! - With an agent ([`Observed`](super::Observed)), the window's input lease keeps it: a chord
-//!   that names a key it holds sends no second press, and a sequence built by hand and sent with
-//!   `perform` may hold a contact across steps, as the protocol's `input.inject` does, until a
+//!   that names a key it holds sends no second press, and a [`HeldPointer`](super::HeldPointer)
+//!   holds a contact across steps, as the protocol's `input.inject` does, until a
 //!   later sequence lifts it or the end of the test releases it, which cancels it.
 //! - With no agent ([`Unobserved`](super::Unobserved)), nothing keeps it between steps: a
 //!   sequence that ends holding a key, a button or a contact is refused when it is performed,
@@ -52,7 +54,7 @@ use std::time::Duration;
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::{
     ActionSequence, InputSource, KeyAction, PlanError, PointerAction, PointerButton, PointerDevice,
-    plan,
+    ScrollPhase, ScrollPrecision, ScrollUnit, TrackpadAction, WheelAction, plan,
 };
 
 /// Input from several devices, aligned by tick: tick `n` of every source plays together, and
@@ -60,6 +62,8 @@ use flui_protocol::input::{
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Gesture {
     pointers: Vec<Pointer>,
+    trackpad: Option<Trackpad>,
+    wheel: Option<Wheel>,
     keys: Option<Keys>,
     text: Option<String>,
 }
@@ -75,6 +79,20 @@ impl Gesture {
     #[must_use]
     pub fn pointer(mut self, pointer: Pointer) -> Self {
         self.pointers.push(pointer);
+        self
+    }
+
+    /// With `trackpad`, the fingers of a trackpad, in place of a trackpad added before.
+    #[must_use]
+    pub fn trackpad(mut self, trackpad: Trackpad) -> Self {
+        self.trackpad = Some(trackpad);
+        self
+    }
+
+    /// With `wheel`, a wheel's scrolls, in place of a wheel added before.
+    #[must_use]
+    pub fn wheel(mut self, wheel: Wheel) -> Self {
+        self.wheel = Some(wheel);
         self
     }
 
@@ -128,6 +146,18 @@ impl Gesture {
                 actions: pointer.actions,
             })
             .collect();
+        if let Some(trackpad) = self.trackpad {
+            sources.push(InputSource::Trackpad {
+                id: "gesture-trackpad".to_owned(),
+                actions: trackpad.into_actions(),
+            });
+        }
+        if let Some(wheel) = self.wheel {
+            sources.push(InputSource::Wheel {
+                id: "gesture-wheel".to_owned(),
+                actions: wheel.actions,
+            });
+        }
         if let Some(keys) = self.keys {
             sources.push(InputSource::Keys {
                 id: "gesture-keys".to_owned(),
@@ -198,6 +228,12 @@ impl Pointer {
         Self::new(PointerDevice::Mouse, at)
     }
 
+    /// A pen at `at`.
+    #[must_use]
+    pub fn pen(at: LogicalPoint) -> Self {
+        Self::new(PointerDevice::Pen, at)
+    }
+
     /// Press the primary button, or put the contact down, where the pointer is.
     #[must_use]
     pub fn down(self) -> Self {
@@ -239,6 +275,15 @@ impl Pointer {
         self
     }
 
+    /// Move to each of `points` in turn, a frame each: samples evenly spaced in time, which a
+    /// release right after them reads a steady speed from.
+    #[must_use]
+    pub fn through(self, points: &[LogicalPoint]) -> Self {
+        points
+            .iter()
+            .fold(self, |path, &to| path.move_to(to, super::FRAME))
+    }
+
     /// Move by `dx`, `dy` logical pixels from where the pointer is, over `over`.
     #[must_use]
     pub fn move_by(self, dx: f64, dy: f64, over: Duration) -> Self {
@@ -261,6 +306,11 @@ impl Pointer {
     pub fn cancel(mut self) -> Self {
         self.actions.push(PointerAction::Cancel);
         self
+    }
+
+    /// The device and the actions of the path, for a pointer that plays them under its own name.
+    pub(super) fn into_parts(self) -> (PointerDevice, Vec<PointerAction>) {
+        (self.device, self.actions)
     }
 
     /// Every press released and no release unpressed, `index` naming the pointer.
@@ -289,6 +339,195 @@ impl Pointer {
             }),
             None => Ok(()),
         }
+    }
+}
+
+/// The fingers of a trackpad in a [`Gesture`]: one gesture at a point, one step a tick, ended
+/// where its steps end. A pinch and a rotation reach the window as a pan-zoom of the cumulative
+/// transform, and a pan as a precise scroll with its phases, the two streams a platform reports
+/// a trackpad as. The counterpart in Flutter 3.50.1's `flutter_test` is `TestGesture`'s
+/// `panZoomStart`, `panZoomUpdate` and `panZoomEnd`.
+///
+/// A tester with its agent plays a tick a frame, so the steps arrive a frame apart; with no
+/// agent they arrive at one instant unless a [`hold`](Self::hold) parts them.
+///
+/// ```
+/// use flui_protocol::geometry::LogicalPoint;
+/// use flui_testing::scenario::gesture::{Gesture, Trackpad};
+///
+/// let zoom = Gesture::new()
+///     .trackpad(Trackpad::at(LogicalPoint::new(100.0, 80.0)).pinch_in(2.0, 4))
+///     .build();
+/// assert_eq!(zoom.sources.len(), 1);
+/// ```
+#[derive(Debug, Clone, PartialEq)]
+pub struct Trackpad {
+    actions: Vec<TrackpadAction>,
+}
+
+impl Trackpad {
+    /// The fingers come to rest with the cursor at `at`: every step of the gesture is reported
+    /// there.
+    #[must_use]
+    pub fn at(at: LogicalPoint) -> Self {
+        Self {
+            actions: vec![TrackpadAction::Begin { at }],
+        }
+    }
+
+    /// Pinch by the factor `scale` since the step before: above 1 the fingers part and what is
+    /// under them grows.
+    #[must_use]
+    pub fn pinch(mut self, scale: f64) -> Self {
+        self.actions.push(TrackpadAction::Pinch { scale });
+        self
+    }
+
+    /// Pinch by `scale` in all, in `steps` steps of one factor each (one step for zero).
+    #[must_use]
+    pub fn pinch_in(self, scale: f64, steps: u32) -> Self {
+        let steps = steps.max(1);
+        let each = scale.powf(1.0 / f64::from(steps));
+        (0..steps).fold(self, |pad, _| pad.pinch(each))
+    }
+
+    /// Turn the fingers by `degrees` since the step before, clockwise.
+    #[must_use]
+    pub fn rotate(mut self, degrees: f64) -> Self {
+        self.actions.push(TrackpadAction::Rotate { degrees });
+        self
+    }
+
+    /// Scroll what is under the fingers by `dx` rightwards and `dy` downwards, in logical pixels,
+    /// as a wheel's delta scrolls it: a scrollable's offset grows by a positive delta.
+    #[must_use]
+    pub fn pan(mut self, dx: f64, dy: f64) -> Self {
+        self.actions.push(TrackpadAction::Pan { dx, dy });
+        self
+    }
+
+    /// Scroll by `dx`, `dy` in all, in `steps` equal steps (one step for zero).
+    #[must_use]
+    pub fn pan_in(self, dx: f64, dy: f64, steps: u32) -> Self {
+        let steps = steps.max(1);
+        let (each_x, each_y) = (dx / f64::from(steps), dy / f64::from(steps));
+        (0..steps).fold(self, |pad, _| pad.pan(each_x, each_y))
+    }
+
+    /// Rest the fingers for `duration` before the next step.
+    #[must_use]
+    pub fn hold(mut self, duration: Duration) -> Self {
+        self.actions.push(TrackpadAction::Pause {
+            duration_ms: millis(duration),
+        });
+        self
+    }
+
+    /// The gesture's actions with the lift that ends it.
+    fn into_actions(mut self) -> Vec<TrackpadAction> {
+        self.actions.push(TrackpadAction::End);
+        self.actions
+    }
+}
+
+/// A wheel in a [`Gesture`]: scrolls with the cursor at one point, one a tick. A scroll says
+/// what its device would: pixels or lines, whether it turns in notches or scrolls continuously
+/// ([`notched`](Self::notched), [`precise`](Self::precise)), and where it sits in a scroll
+/// gesture ([`in_phase`](Self::in_phase)), which is how a platform reports two fingers on a
+/// trackpad or a wheel with momentum. A scrollable reads each: it eases between notches and
+/// applies a precise scroll as it comes. The counterparts are Playwright's `mouse.wheel` and
+/// Flutter 3.50.1's `TestPointer.scroll`, which carry a delta alone.
+///
+/// A phase is passed on as written: the window keeps no gesture for a wheel, so one tester
+/// step may open a phase and a later one close it.
+///
+/// ```
+/// use flui_protocol::geometry::LogicalPoint;
+/// use flui_protocol::input::ScrollPhase;
+/// use flui_testing::scenario::gesture::{Gesture, Wheel};
+///
+/// let two_fingers = Gesture::new()
+///     .wheel(
+///         Wheel::at(LogicalPoint::new(100.0, 80.0))
+///             .precise()
+///             .in_phase(ScrollPhase::Began, 0.0, 0.0)
+///             .in_phase(ScrollPhase::Changed, 0.0, 24.0)
+///             .in_phase(ScrollPhase::Ended, 0.0, 0.0),
+///     )
+///     .build();
+/// assert_eq!(two_fingers.sources.len(), 1);
+/// ```
+#[derive(Debug, Clone, PartialEq)]
+pub struct Wheel {
+    at: LogicalPoint,
+    precision: ScrollPrecision,
+    actions: Vec<WheelAction>,
+}
+
+impl Wheel {
+    /// A wheel with the cursor at `at`, of a device that does not say how precisely it scrolls.
+    #[must_use]
+    pub fn at(at: LogicalPoint) -> Self {
+        Self {
+            at,
+            precision: ScrollPrecision::Unknown,
+            actions: Vec::new(),
+        }
+    }
+
+    /// The scrolls that follow come from a wheel that turns in notches.
+    #[must_use]
+    pub fn notched(mut self) -> Self {
+        self.precision = ScrollPrecision::Notched;
+        self
+    }
+
+    /// The scrolls that follow come from a device that scrolls continuously, such as a
+    /// trackpad or a free-spinning wheel.
+    #[must_use]
+    pub fn precise(mut self) -> Self {
+        self.precision = ScrollPrecision::Precise;
+        self
+    }
+
+    /// Scroll by `dx` rightwards and `dy` downwards, in logical pixels: a scrollable's offset
+    /// grows by a positive delta.
+    #[must_use]
+    pub fn scroll(self, dx: f64, dy: f64) -> Self {
+        self.push(dx, dy, ScrollUnit::Pixel, None)
+    }
+
+    /// Scroll by `dx` and `dy` lines, which the scrollable under the cursor sizes.
+    #[must_use]
+    pub fn lines(self, dx: f64, dy: f64) -> Self {
+        self.push(dx, dy, ScrollUnit::Line, None)
+    }
+
+    /// Scroll by `dx`, `dy` logical pixels as the step `phase` of a scroll gesture.
+    #[must_use]
+    pub fn in_phase(self, phase: ScrollPhase, dx: f64, dy: f64) -> Self {
+        self.push(dx, dy, ScrollUnit::Pixel, Some(phase))
+    }
+
+    /// Leave the wheel still for `duration` before the next scroll.
+    #[must_use]
+    pub fn hold(mut self, duration: Duration) -> Self {
+        self.actions.push(WheelAction::Pause {
+            duration_ms: millis(duration),
+        });
+        self
+    }
+
+    fn push(mut self, dx: f64, dy: f64, unit: ScrollUnit, phase: Option<ScrollPhase>) -> Self {
+        self.actions.push(WheelAction::Scroll {
+            at: self.at,
+            delta_x: dx,
+            delta_y: dy,
+            unit,
+            precision: self.precision,
+            phase,
+        });
+        self
     }
 }
 

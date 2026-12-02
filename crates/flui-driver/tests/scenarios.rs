@@ -36,7 +36,7 @@ use flui_driver::lane::windows::roles::{ROLES, expected_wire_role};
 use flui_driver::protocol::geometry::{LogicalInsets, LogicalPoint};
 use flui_driver::protocol::input::{
     ActionSequence, DeviceClass, ImeAction, InputKind, InputSource, PointerAction, PointerButton,
-    PointerDevice, ScrollUnit, TrackpadAction, WheelAction,
+    PointerDevice, ScrollPrecision, ScrollUnit, TrackpadAction, WheelAction,
 };
 use flui_driver::protocol::report::Check;
 use flui_driver::protocol::report::{Outcome, Report};
@@ -646,6 +646,8 @@ fn input_with(
                     delta_x: 0.0,
                     delta_y: 40.0,
                     unit: ScrollUnit::Pixel,
+                    precision: ScrollPrecision::Unknown,
+                    phase: None,
                 }],
             }]))?;
         let entries = journal_since(driver, since)?;

@@ -18,6 +18,7 @@ pub use planning::{
 
 use crate::act::JournalSpan;
 use crate::geometry::LogicalPoint;
+pub use crate::input_recording::{ScrollPhase, ScrollPrecision};
 use crate::locator::{Locator, Target};
 use crate::snapshot::Snapshot;
 use crate::tree::WindowId;
@@ -246,6 +247,18 @@ pub enum WheelAction {
             serde(default, skip_serializing_if = "crate::skip::is_default")
         )]
         unit: ScrollUnit,
+        /// Whether the device scrolls in notches or continuously.
+        #[cfg_attr(
+            feature = "serde",
+            serde(default, skip_serializing_if = "crate::skip::is_default")
+        )]
+        precision: ScrollPrecision,
+        /// Where the scroll sits in a scroll gesture; absent for a wheel tick outside one.
+        #[cfg_attr(
+            feature = "serde",
+            serde(default, skip_serializing_if = "Option::is_none")
+        )]
+        phase: Option<ScrollPhase>,
     },
     /// Do nothing for this tick, for `duration_ms`.
     Pause {

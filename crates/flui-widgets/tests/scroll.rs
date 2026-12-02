@@ -7,7 +7,7 @@
 //! 5. `ScrollController::animate_to` (ADR-0037) — curve-driven animation,
 //!    grab-to-cancel, and jump_to-cancels-in-flight.
 //!
-//! The tests run on the scenario `Tester` (`show`, `stroke`, `Contact`) except the ones whose
+//! The tests run on the scenario `Tester` (`show`, `stroke`, `HeldPointer`) except the ones whose
 //! read or verb it lacks, which keep the widget harness (`LaidOut`; the `lay_out` entry of
 //! `docs/gaps.md` lists the reads):
 //!
@@ -30,7 +30,7 @@
 //! - the build owner's signal graph: `a_command_queued_before_mount_is_serviced_outside_build`.
 //!
 //! The tester reports a pointer once a frame, so a stroke whose release speed a test reads is
-//! played in one step ([`Contact::sweep`], [`Contact::flick`]) through points a constant
+//! played in one step ([`HeldPointer::sweep`], [`HeldPointer::flick`]) through points a constant
 //! distance apart: moves played a step each are not evenly spaced in time.
 
 use flui_animation::__runtime::VsyncDriver;
@@ -40,7 +40,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::common::contact::Contact;
 use crate::common::{LaidOut, lay_out, tight};
 use crate::nested_scroll::{Device, at, line, seq, show};
 use flui_animation::{SharedCurve, Vsync, curves};
@@ -54,16 +53,13 @@ use flui_protocol::input::{
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::view::ScrollDirection;
 use flui_semantics::SemanticsRole;
-use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
+use flui_testing::scenario::{FRAME, HeldPointer, TestWindow, Tester, WindowSpec, find};
 use flui_view::environment::VsyncScope;
 use flui_view::{IntoView, SignalWriteExt, ViewExt};
 use flui_widgets::{
     BouncingScrollPhysics, ClampingScrollPhysics, ScrollController, ScrollView,
     SharedScrollPhysics, SingleChildScrollView, SizedBox,
 };
-
-/// One frame of the tester's clock.
-const FRAME: Duration = Duration::from_millis(16);
 
 /// The point `(x, y)` of the window.
 fn pt(x: f64, y: f64) -> LogicalPoint {
@@ -73,14 +69,10 @@ fn pt(x: f64, y: f64) -> LogicalPoint {
 /// A finger that goes down at the first of `points`, moves through the rest a frame each, and
 /// lifts at the last while it still moves: a release that flings.
 fn stroke(t: &mut Tester, points: &[(f64, f64)]) {
-    stroke_with(t, &Contact::touch(), points);
-}
-
-/// [`stroke`] with `contact` in place of the finger.
-fn stroke_with(t: &mut Tester, contact: &Contact, points: &[(f64, f64)]) {
     let (first, rest) = points.split_first().expect("a stroke starts somewhere");
-    contact.press(t, pt(first.0, first.1));
-    contact.flick(t, &path(rest));
+    let finger = HeldPointer::touch();
+    finger.press(t, pt(first.0, first.1));
+    finger.flick(t, &path(rest));
 }
 
 /// The points of a stroke.
@@ -108,7 +100,7 @@ fn fast_fling() -> ActionSequence {
 /// [`stroke`] that rests at its last point before it lifts, long enough for the release to
 /// carry no speed: the content stays where the drag left it.
 fn drag_to_rest(t: &mut Tester, points: &[(f64, f64)]) {
-    let finger = Contact::touch();
+    let finger = HeldPointer::touch();
     let (first, rest) = points.split_first().expect("a drag starts somewhere");
     finger.press(t, pt(first.0, first.1));
     finger.sweep(t, &path(rest));
@@ -179,7 +171,7 @@ pub(crate) fn hover_holds_while_a_touch_scroll_is_latched() {
         300.0,
         SingleChildScrollView::new().child(Column::new(rows)),
     );
-    Contact::mouse().move_to(&mut t, pt(150.0, 50.0));
+    HeldPointer::mouse().move_to(&mut t, pt(150.0, 50.0));
     t.pump();
     assert_eq!(*entered.borrow(), [0], "the mouse rests over the first row");
 
@@ -486,7 +478,7 @@ pub(crate) fn terminal_scroll_motion_uses_the_admitted_fling_profile() {
         },
     );
     controller.jump_to(500.0).expect("no build is running");
-    let finger = Contact::touch();
+    let finger = HeldPointer::touch();
     for attempt in 0..4 {
         finger.press(&mut t, pt(150.0, 250.0));
         // A sample a frame: 2500 px/s, and 25 000 px/s on the last attempt.
@@ -507,8 +499,10 @@ pub(crate) fn terminal_scroll_motion_uses_the_admitted_fling_profile() {
             );
             source.replace(profile(50.0, 600.0));
         } else if attempt == 3 {
+            // The run coasts for 31 ms at the capped speed: 465 px at the admitted 15 000 px/s,
+            // 248 at the default cap of 8000 and 775 at the stroke's own 25 000.
             assert!(
-                coast > 200.0 && coast < 500.0,
+                coast > 440.0 && coast < 490.0,
                 "admitted max15000 determines the coasting distance, coast {coast}"
             );
         } else {
@@ -706,6 +700,30 @@ pub(crate) fn scrollable_drag_up_increases_scroll_offset() {
 }
 
 pub(crate) fn a_remaining_touch_continues_scroll_without_an_intermediate_fling() {
+    // The stroke the first touch ends with flings when it is the only touch down, so the
+    // stillness below is the remaining touch's doing and not a stroke too slow to fling.
+    let alone = ScrollController::new();
+    let mut control = show(
+        300.0,
+        300.0,
+        SingleChildScrollView::new()
+            .controller(alone.clone())
+            .child(SizedBox::new(300.0, 5000.0)),
+    );
+    let only = HeldPointer::touch();
+    only.press(&mut control, pt(150.0, 250.0));
+    only.move_to(&mut control, pt(150.0, 200.0));
+    only.move_to(&mut control, pt(150.0, 150.0));
+    only.flick(&mut control, &even(150.0, 150.0, 90.0, 3));
+    control.pump();
+    control.pump();
+    assert!(
+        alone.pixels() > 160.0,
+        "the first touch's last stroke flings when no other touch is down: {}",
+        alone.pixels()
+    );
+    control.finish();
+
     let controller = ScrollController::new();
     let mut t = show(
         300.0,
@@ -714,8 +732,8 @@ pub(crate) fn a_remaining_touch_continues_scroll_without_an_intermediate_fling()
             .controller(controller.clone())
             .child(SizedBox::new(300.0, 5000.0)),
     );
-    let first = Contact::named("first-touch", PointerDevice::Touch);
-    let second = Contact::named("second-touch", PointerDevice::Touch);
+    let first = HeldPointer::named("first-touch", PointerDevice::Touch);
+    let second = HeldPointer::named("second-touch", PointerDevice::Touch);
     first.press(&mut t, pt(150.0, 250.0));
     first.move_to(&mut t, pt(150.0, 200.0));
     first.move_to(&mut t, pt(150.0, 150.0));
@@ -727,29 +745,31 @@ pub(crate) fn a_remaining_touch_continues_scroll_without_an_intermediate_fling()
         100.0,
         "passive touch motion does not move the active drag"
     );
-    first.release(&mut t);
+    // The first touch lifts a frame after the last of three evenly spaced samples: a release
+    // that flings unless another touch remains.
+    first.flick(&mut t, &even(150.0, 150.0, 90.0, 3));
     t.pump();
     t.pump();
     assert_eq!(
         controller.pixels(),
-        100.0,
+        160.0,
         "first touch release must not start a ballistic run while another touch remains"
     );
 
     second.move_to(&mut t, pt(150.0, 90.0));
     assert_eq!(
         controller.pixels(),
-        90.0,
+        150.0,
         "handoff rebases to the successor: only its next 10px delta scrolls"
     );
     // Three more samples a frame apart: the speed the release reads is the successor's own.
     second.sweep(&mut t, &even(150.0, 90.0, 120.0, 3));
-    assert_eq!(controller.pixels(), 60.0);
+    assert_eq!(controller.pixels(), 120.0);
     second.release(&mut t);
     t.pump();
     t.pump();
     assert!(
-        controller.pixels() < 60.0,
+        controller.pixels() < 120.0,
         "final fling uses the successor's downward measured history, not the first touch's upward velocity: {}",
         controller.pixels()
     );
@@ -805,7 +825,7 @@ pub(crate) fn scrollable_fling_advances_offset_past_release() {
     let mut t = show(300.0, 300.0, long_list(&controller));
 
     // An upward drag well past the slop, lifted while it moves: the release starts the fling.
-    let finger = Contact::touch();
+    let finger = HeldPointer::touch();
     finger.press(&mut t, pt(150.0, 250.0));
     finger.sweep(&mut t, &even(150.0, 250.0, 150.0, 4));
     let pixels_at_release = controller.pixels();
@@ -918,7 +938,7 @@ pub(crate) fn bouncing_physics_fling_springs_back_after_overscroll() {
     // `apply_boundary_conditions` and lets pixels exceed max_extent, damped
     // by the overscroll resistance. The release sees pixels past max_extent
     // and returns a spring simulation that springs the position back to it.
-    let finger = Contact::touch();
+    let finger = HeldPointer::touch();
     finger.press(&mut t, pt(150.0, 250.0));
     finger.move_to(&mut t, pt(150.0, 180.0));
     finger.move_to(&mut t, pt(150.0, 120.0));
@@ -1371,7 +1391,7 @@ pub(crate) fn scroll_activity_tracks_the_whole_gesture_lifecycle() {
     assert!(!position.is_scrolling(), "idle before any gesture");
     assert_eq!(position.user_scroll_direction(), ScrollDirection::Idle);
 
-    let finger = Contact::touch();
+    let finger = HeldPointer::touch();
     finger.press(&mut t, pt(150.0, 250.0));
     finger.move_to(&mut t, pt(150.0, 180.0)); // slop-crossing: drag on_start
     assert!(
@@ -1941,7 +1961,7 @@ pub(crate) fn replacing_a_scroll_position_cancels_its_contact_and_recovers() {
                 .push((watched.is_scrolling(), watched.user_scroll_direction()));
         }));
         let mut t = show(300.0, 300.0, long_list(&old));
-        let finger = Contact::touch();
+        let finger = HeldPointer::touch();
         finger.press(&mut t, pt(150.0, 250.0));
         finger.move_to(&mut t, pt(150.0, 200.0));
         finger.move_to(&mut t, pt(150.0, 180.0));
@@ -2758,7 +2778,7 @@ pub(crate) fn a_same_position_scrollable_rebuild_preserves_motion() {
         ]))
     };
     let mut t = show(300.0, 300.0, own_position());
-    let finger = Contact::touch();
+    let finger = HeldPointer::touch();
     finger.press(&mut t, pt(150.0, 250.0));
     finger.move_to(&mut t, pt(150.0, 200.0));
     finger.move_to(&mut t, pt(150.0, 150.0));
@@ -2788,7 +2808,7 @@ pub(crate) fn retiring_one_scrollable_preserves_a_later_owners_jump_hook() {
     let scroll = ScrollController::new();
     let mut first = show(300.0, 300.0, long_list(&scroll));
     let mut second = show(300.0, 300.0, long_list(&scroll));
-    let finger = Contact::touch();
+    let finger = HeldPointer::touch();
     finger.press(&mut second, pt(150.0, 250.0));
     finger.sweep(&mut second, &even(150.0, 250.0, 150.0, 4));
     let released = scroll.pixels();
@@ -2826,7 +2846,7 @@ pub(crate) fn retiring_one_scrollable_preserves_a_later_owners_jump_hook() {
 pub(crate) fn cancelling_an_in_range_scroll_ends_activity_without_coasting() {
     let scroll = ScrollController::new();
     let mut t = show(300.0, 300.0, long_list(&scroll));
-    let finger = Contact::touch();
+    let finger = HeldPointer::touch();
     finger.press(&mut t, pt(150.0, 250.0));
     finger.sweep(&mut t, &even(150.0, 250.0, 150.0, 4));
     let cancelled_at = scroll.pixels();
@@ -2866,7 +2886,7 @@ pub(crate) fn cancelling_bouncing_overscroll_settles_without_release_velocity() 
             .physics(Rc::new(BouncingScrollPhysics::new()))
             .child(SizedBox::new(300.0, 800.0)),
     );
-    let finger = Contact::touch();
+    let finger = HeldPointer::touch();
     finger.press(&mut t, pt(150.0, 40.0));
     finger.move_to(&mut t, pt(150.0, 100.0));
     finger.move_to(&mut t, pt(150.0, 140.0));
@@ -3088,7 +3108,7 @@ fn furthest_of_a_fling_into_the_edge(
     );
     controller.jump_to(300.0).expect("no build is running");
 
-    let finger = Contact::touch();
+    let finger = HeldPointer::touch();
     finger.press(&mut t, pt(150.0, 250.0));
     finger.sweep(&mut t, &even(150.0, 250.0, 150.0, 4));
     assert!(
@@ -3500,7 +3520,7 @@ pub(crate) fn a_fresh_physics_each_build_keeps_the_fling_and_its_bounce() {
     };
     let mut t = Tester::mount(tree());
     controller.jump_to(300.0).expect("no build is running");
-    let finger = Contact::touch();
+    let finger = HeldPointer::touch();
     finger.press(&mut t, pt(150.0, 250.0));
     finger.sweep(&mut t, &even(150.0, 250.0, 150.0, 4));
     assert!(
@@ -3580,7 +3600,11 @@ fn nested_fling_content(
 
 /// A finger that drags the inner scrollable of [`nested_fling_content`] 60 px toward its end
 /// at 1875 px/s, and stays down: the first sample crosses the slop and moves nothing.
-fn drag_inner(t: &mut Tester, axis: flui_foundation::geometry::Axis, reversed: bool) -> Contact {
+fn drag_inner(
+    t: &mut Tester,
+    axis: flui_foundation::geometry::Axis,
+    reversed: bool,
+) -> HeldPointer {
     use flui_foundation::geometry::Axis;
     let samples = if reversed {
         [10.0, 40.0, 70.0, 100.0]
@@ -3591,7 +3615,7 @@ fn drag_inner(t: &mut Tester, axis: flui_foundation::geometry::Axis, reversed: b
         Axis::Vertical => pt(100.0, main),
         Axis::Horizontal => pt(main, 100.0),
     };
-    let finger = Contact::touch();
+    let finger = HeldPointer::touch();
     finger.press(t, at(samples[0]));
     let rest: Vec<LogicalPoint> = samples[1..].iter().map(|&main| at(main)).collect();
     finger.sweep(t, &rest);
@@ -5024,7 +5048,7 @@ fn dragged_offset_with(
 ) -> f64 {
     let controller = ScrollController::new();
     let mut t = show(300.0, 300.0, view(&controller));
-    let pointer = Contact::named("dragging", device);
+    let pointer = HeldPointer::named("dragging", device);
     pointer.press(&mut t, pt(150.0, 200.0));
     pointer.move_to(&mut t, pt(150.0, 150.0));
     // The pointer rests before it lifts, so the release carries no speed.
@@ -5146,7 +5170,7 @@ pub(crate) fn the_default_scroll_behavior_follows_the_platform_convention() {
         );
         let mut t = show(300.0, 300.0, view);
         // A pull down at the top proposes a negative offset.
-        let finger = Contact::touch();
+        let finger = HeldPointer::touch();
         finger.press(&mut t, pt(150.0, 100.0));
         finger.move_to(&mut t, pt(150.0, 150.0));
         assert_eq!(

@@ -2732,7 +2732,9 @@ fn target_size_with_no_minimum_is_not_checked() {
 /// more than a pixel.
 #[test]
 fn an_injected_scroll_by_lines_scrolls_by_lines() {
-    use flui_protocol::input::{ActionSequence, InputParams, InputSource, ScrollUnit, WheelAction};
+    use flui_protocol::input::{
+        ActionSequence, InputParams, InputSource, ScrollPrecision, ScrollUnit, WheelAction,
+    };
     let (mut host, _agent, window, lease, _presses) = shown();
     let before = bounds(&mut host, &window, "Item 1");
     let at = bounds(&mut host, &window, "Items").center();
@@ -2743,6 +2745,8 @@ fn an_injected_scroll_by_lines_scrolls_by_lines() {
             delta_x: 0.0,
             delta_y: 1.0,
             unit: ScrollUnit::Line,
+            precision: ScrollPrecision::Unknown,
+            phase: None,
         }],
     }]);
     let mut scrolled = lease

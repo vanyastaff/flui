@@ -45,12 +45,27 @@ impl DevAgentHook for Windows {
     }
 }
 
+/// A window filled by `view`, with its first frame shown and its agent window handed out.
+fn opened<V>(view: &V) -> (HeadlessHost, HeadlessDevAgent, AgentWindow)
+where
+    V: flui_view::View + Clone + 'static,
+{
+    let windows = Arc::new(Mutex::new(Vec::new()));
+    let mut agent = HeadlessDevAgent::attach(Windows(Arc::clone(&windows)));
+    let host = HeadlessHost::new(HeadlessWindow::new(200, 200)).with_dev_agent(&mut agent);
+    host.attach(view).expect("mount");
+    let mut host = host;
+    let _ = host.pump(Duration::from_millis(16));
+    let window = windows
+        .lock()
+        .pop()
+        .expect("the host handed the agent its window");
+    (host, agent, window)
+}
+
 /// A window filled by a listener that records the pointer events it is handed, with its first
 /// frame shown and its agent window handed out.
 fn shown() -> (HeadlessHost, HeadlessDevAgent, AgentWindow, Seen) {
-    let windows = Arc::new(Mutex::new(Vec::new()));
-    let mut agent = HeadlessDevAgent::attach(Windows(Arc::clone(&windows)));
-    let mut host = HeadlessHost::new(HeadlessWindow::new(200, 200)).with_dev_agent(&mut agent);
     let seen: Seen = Arc::default();
     let log = |name: &'static str| {
         let seen = Arc::clone(&seen);
@@ -59,7 +74,7 @@ fn shown() -> (HeadlessHost, HeadlessDevAgent, AgentWindow, Seen) {
             seen.lock().push(name);
         }
     };
-    host.attach(
+    let (host, agent, window) = opened(
         &Listener::new()
             .behavior(HitTestBehavior::Opaque)
             .on_pointer_down(log("down"))
@@ -67,13 +82,7 @@ fn shown() -> (HeadlessHost, HeadlessDevAgent, AgentWindow, Seen) {
             .on_pointer_up(log("up"))
             .on_pointer_cancel(log("cancel"))
             .child(SizedBox::new(200.0, 200.0)),
-    )
-    .expect("mount");
-    let _ = host.pump(Duration::from_millis(16));
-    let window = windows
-        .lock()
-        .pop()
-        .expect("the host handed the agent its window");
+    );
     (host, agent, window, seen)
 }
 
@@ -236,6 +245,85 @@ fn held_input_stays_down_until_the_lease_releases_it() {
     assert_eq!((again.pointers, again.keys), (0, 0), "{again:?}");
 }
 
+/// A trackpad gesture an injection leaves begun is its lease's, as a contact left down is: the
+/// next injection goes on with it, its pinch reported as the scale so far, and `input.release`
+/// takes it back with a cancel, counts it among the pointers it let go, and leaves nothing for a
+/// second release.
+///
+/// Fails if a lease forgets the gesture between two injections (the second pinch is then refused
+/// as outside a gesture, or starts again from 1), if a release leaves the gesture begun or ends
+/// it as a lift would, or if the gesture is not counted in what was let go.
+#[test]
+fn a_trackpad_gesture_left_begun_is_the_leases_until_it_is_released() {
+    use flui_widgets::{GestureDetector, TransformSlot};
+
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let log = |seen: &Arc<Mutex<Vec<String>>>| Arc::clone(seen);
+    let (started, updated, ended, cancelled) = (log(&seen), log(&seen), log(&seen), log(&seen));
+    let (mut host, _agent, window) = opened(
+        &GestureDetector::new()
+            .transform(
+                TransformSlot::new()
+                    .on_start(move |_ctx, _details| started.lock().push("start".to_owned()))
+                    .on_update(move |_ctx, details| {
+                        updated.lock().push(format!("scale {}", details.scale));
+                    })
+                    .on_end(move |_ctx, _details| ended.lock().push("end".to_owned()))
+                    .on_cancel(move |_ctx| cancelled.lock().push("cancel".to_owned())),
+            )
+            .behavior(HitTestBehavior::Opaque)
+            .child(SizedBox::new(200.0, 200.0)),
+    );
+    let lease = window
+        .input_lease()
+        .expect("an open window leases its input");
+    let pad = |actions: Vec<TrackpadAction>| {
+        vec![InputSource::Trackpad {
+            id: "pad".to_owned(),
+            actions,
+        }]
+    };
+    let mut begun = inject(
+        &lease,
+        pad(vec![
+            TrackpadAction::Begin {
+                at: LogicalPoint::new(100.0, 100.0),
+            },
+            TrackpadAction::Pinch { scale: 2.0 },
+        ]),
+    );
+    answered(&mut host, &mut begun, 10)
+        .0
+        .expect("the gesture begins");
+    let mut more = inject(&lease, pad(vec![TrackpadAction::Pinch { scale: 1.5 }]));
+    answered(&mut host, &mut more, 10)
+        .0
+        .expect("the lease keeps the gesture for the next injection");
+    assert_eq!(
+        *seen.lock(),
+        ["start", "scale 2", "scale 3"],
+        "the second injection goes on from the scale the first reached"
+    );
+
+    let mut released = release(&lease);
+    let released = answered(&mut host, &mut released, 4)
+        .0
+        .expect("the release runs");
+    assert_eq!((released.pointers, released.keys), (1, 0), "{released:?}");
+    assert_eq!(
+        seen.lock().last().map(String::as_str),
+        Some("cancel"),
+        "a gesture left begun is taken back, not ended: {:?}",
+        seen.lock()
+    );
+
+    let mut again = release(&lease);
+    let again = answered(&mut host, &mut again, 4)
+        .0
+        .expect("a release with nothing held");
+    assert_eq!((again.pointers, again.keys), (0, 0), "{again:?}");
+}
+
 /// Dropping the lease lets go what it holds, and answers the work still queued through it that
 /// the lease was released: a holder that goes leaves nothing pressed.
 #[test]
@@ -331,7 +419,7 @@ fn input_the_window_cannot_play_as_asked_is_refused_whole() {
             }],
         }]
     };
-    let cases: [(&str, Vec<InputSource>, ErrorCode); 10] = [
+    let cases: [(&str, Vec<InputSource>, ErrorCode); 9] = [
         (
             "two sources of one name",
             vec![pointer(vec![to(1.0, 1.0)]), pointer(vec![to(2.0, 2.0)])],
@@ -384,29 +472,12 @@ fn input_the_window_cannot_play_as_asked_is_refused_whole() {
             vec![pointer(vec![pause(600_000), pause(1)])],
             ErrorCode::InvalidArgument,
         ),
-        (
-            "a trackpad gesture",
-            vec![InputSource::Trackpad {
-                id: "trackpad".to_owned(),
-                actions: vec![TrackpadAction::Begin {
-                    at: LogicalPoint::new(1.0, 1.0),
-                }],
-            }],
-            ErrorCode::NotSupported,
-        ),
     ];
     for (case, sources, code) in cases {
         let mut refused = inject(&lease, sources);
         let refused = answered(&mut host, &mut refused, 2).0.expect_err(case);
         assert_eq!(refused.code, code, "{case}: {refused:?}");
         assert_eq!(refused.effect, None, "{case} is refused whole: {refused:?}");
-        if case == "a trackpad gesture" {
-            assert_eq!(
-                refused.message,
-                "this build does not lower a trackpad gesture into a window's input yet",
-                "{case}"
-            );
-        }
     }
     assert!(seen.lock().is_empty(), "nothing played: {:?}", seen.lock());
 }

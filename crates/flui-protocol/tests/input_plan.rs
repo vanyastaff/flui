@@ -7,7 +7,8 @@ use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::{
     ActionSequence, ImeAction, InputSource, KeyAction, MAX_COORDINATE, MAX_INPUTS, MAX_SOURCES,
     MAX_SPAN, MAX_STEPS, MAX_TICKS, PlanError, PlannedInput, PointerAction, PointerButton,
-    PointerDevice, STEP, ScrollUnit, SourceKind, TimedInput, TrackpadAction, WheelAction, plan,
+    PointerDevice, STEP, ScrollPrecision, ScrollUnit, SourceKind, TimedInput, TrackpadAction,
+    WheelAction, plan,
 };
 
 fn ms(ms: u64) -> Duration {
@@ -85,7 +86,19 @@ fn line(timed: &TimedInput) -> String {
             delta_x,
             delta_y,
             unit,
-        } => format!("scroll {} {delta_x} {delta_y} {unit:?}", point(Some(*at))),
+            precision,
+            phase,
+        } => {
+            let precision = match precision {
+                ScrollPrecision::Unknown => String::new(),
+                known => format!(" {known:?}"),
+            };
+            let phase = phase.map_or_else(String::new, |phase| format!(" {phase:?}"));
+            format!(
+                "scroll {} {delta_x} {delta_y} {unit:?}{precision}{phase}",
+                point(Some(*at))
+            )
+        }
         PlannedInput::KeyDown(key) => format!("key_down {key}"),
         PlannedInput::KeyUp(key) => format!("key_up {key}"),
         PlannedInput::Text(text) => format!("text {text}"),
@@ -253,6 +266,8 @@ fn each_gesture_kind_plans_to_one_timeline() {
                         delta_x: 0.0,
                         delta_y: 120.0,
                         unit: ScrollUnit::Pixel,
+                        precision: ScrollPrecision::Unknown,
+                        phase: None,
                     }],
                 },
                 InputSource::Keys {
@@ -585,6 +600,8 @@ fn a_sequence_no_path_plays_is_refused_whole() {
                     delta_x: f64::INFINITY,
                     delta_y: 0.0,
                     unit: ScrollUnit::Line,
+                    precision: ScrollPrecision::Unknown,
+                    phase: None,
                 }],
             }]),
             out_of_range(0, "delta"),
@@ -598,6 +615,8 @@ fn a_sequence_no_path_plays_is_refused_whole() {
                     delta_x: 0.0,
                     delta_y: 1.0,
                     unit: ScrollUnit::Pixel,
+                    precision: ScrollPrecision::Unknown,
+                    phase: None,
                 }],
             }]),
             out_of_range(0, "at"),

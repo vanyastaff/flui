@@ -13,10 +13,11 @@
 //! after the last tick, so `ran` means the window has presented what the input did. A window runs
 //! one injection at a time, in the order they came.
 //!
-//! What an injection leaves held (a contact down, a button or a key pressed) is its lease's
-//! ([`flui_view::dev_agent::InputLease`]) and stays held across injections, as the platform's
-//! input would. `input.release`, or the lease going, lets it go: contacts are cancelled, never
-//! lifted (a lift could click), then keys come up, the latest first.
+//! What an injection leaves held (a contact down, a button or a key pressed, a trackpad gesture
+//! begun) is its lease's ([`flui_view::dev_agent::InputLease`]) and stays held across injections,
+//! as the platform's input would. `input.release`, or the lease going, lets it go: contacts are
+//! cancelled, never lifted (a lift could click), a trackpad gesture is cancelled in each stream it
+//! started (its pan-zoom and its phased scroll), then keys come up, the latest first.
 //!
 //! An act's input is a gesture whole, which presses and lets go of what it presses: when it stops
 //! before its last tick (its act's promise ran out, or a tick could not be delivered), what it
@@ -71,7 +72,7 @@ const MAX_QUEUED_INPUTS: usize = 2 * flui_protocol::input::MAX_INPUTS;
 ///
 /// `invalid_argument` for a sequence the plan refuses (its bounds and ranges, named in the
 /// message) or whose keys or composition the window cannot deliver as asked; `not_supported` for
-/// a trackpad source, which this build does not inject.
+/// a source or an input this build does not know.
 pub(super) fn lower(sequence: &ActionSequence) -> Result<Script, AgentError> {
     input_lowering::lower(sequence).map_err(AgentError::from)
 }
@@ -109,12 +110,16 @@ fn is_kept_key(input: &Input, kept: Option<&HeldMark>) -> bool {
 /// What only a lease does with the input it holds: let go of it all, mark it as an act starts,
 /// and let go of what the act pressed since.
 impl Held {
-    /// Let go of everything held, stamped `time`: each contact cancelled, the latest first, then
-    /// each key up, the latest first. The input, and how many contacts and keys it let go.
-    fn let_go(self, time: EventTime) -> (Vec<PlatformInput>, Released) {
+    /// Let go of everything held, stamped `time`: each contact cancelled and each trackpad
+    /// gesture under way taken back, the latest first, then each key up, the latest first. The
+    /// input, and how many contacts (a gesture counted with them) and keys it let go.
+    fn let_go(mut self, time: EventTime) -> (Vec<PlatformInput>, Released) {
         let mut batch = Vec::new();
         let mut released = Released::default();
-        for contact in self.pointers.iter().rev() {
+        for contact in self.pointers.iter_mut().rev() {
+            if contact.cancel_gesture(time, &mut batch) {
+                released.pointers = released.pointers.saturating_add(1);
+            }
             if contact.buttons != PointerButtons::NONE {
                 batch.push(PlatformInput::Pointer(PointerEvent::Cancel(
                     PointerCancel::new(contact.info(), time, CancelReason::Platform),
@@ -134,7 +139,8 @@ impl Held {
     }
 
     /// What it holds now of an act's input with `sources`, taken as that input starts: the
-    /// buttons each contact of those sources holds, and the keys held.
+    /// buttons each contact of those sources holds, and the keys held. An act's input is a
+    /// gesture the agent composes of pointers and keys, so no trackpad gesture is its own.
     fn mark(&self, sources: &[Source]) -> HeldMark {
         HeldMark {
             pressed: self
@@ -555,13 +561,15 @@ impl AgentInput {
                     if is_kept_key(&step.input, injection.held_before.as_ref()) {
                         continue;
                     }
-                    match held.step(pointers, injection.script.sources(), step.input, time) {
-                        Ok(Some(input)) => batch.push(input),
-                        Ok(None) => {}
-                        Err(error) => {
-                            batch.extend(injection.let_go_pressed(held, time));
-                            return Self::failed(jobs, batch, AgentError::from(error));
-                        }
+                    if let Err(error) = held.step(
+                        pointers,
+                        injection.script.sources(),
+                        step.input,
+                        time,
+                        &mut batch,
+                    ) {
+                        batch.extend(injection.let_go_pressed(held, time));
+                        return Self::failed(jobs, batch, AgentError::from(error));
                     }
                 }
                 if !running.steps.is_empty() || elapsed < running.lasts {

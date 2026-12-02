@@ -54,8 +54,8 @@ use flui_widgets::{
     SizedBox, SnapPolicy, Transform, ViewportFraction,
 };
 
-use crate::common::contact::Contact;
 use crate::common::{LaidOut, lay_out_animated, tight};
+use flui_testing::scenario::HeldPointer;
 
 pub(crate) mod caught;
 pub(crate) mod requests;
@@ -399,7 +399,7 @@ pub(crate) mod seq {
     use flui_testing::scenario::Tester;
     use flui_testing::scenario::gesture::{Gesture, Pointer};
 
-    use crate::common::contact::Contact;
+    use flui_testing::scenario::HeldPointer;
 
     use super::{Device, SAMPLE, line};
 
@@ -480,7 +480,7 @@ pub(crate) mod seq {
         mut each: impl FnMut(&mut Tester, usize),
     ) {
         let (first, rest) = points.split_first().expect("a drag has a start");
-        let contact = Contact::named(&format!("held-drag-{device:?}"), device.pointer());
+        let contact = HeldPointer::named(&format!("held-drag-{device:?}"), device.pointer());
         contact.press(t, point(*first));
         each(t, 0);
         for (index, next) in rest.iter().enumerate() {
@@ -2037,7 +2037,7 @@ pub(crate) fn a_fresh_ancestor_physics_mid_drag_keeps_taking_the_remainder() {
     );
     inner.jump_to(800.0).expect("no build is running");
     t.pump();
-    let finger = Contact::touch();
+    let finger = HeldPointer::touch();
     finger.press(&mut t, seq::point(at(150.0, 190.0)));
     for y in [170.0, 150.0, 130.0] {
         finger.move_to(&mut t, seq::point(at(150.0, y)));

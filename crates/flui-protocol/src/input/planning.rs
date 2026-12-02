@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use super::{
     ActionSequence, ImeAction, InputSource, KeyAction, PointerAction, PointerButton, PointerDevice,
-    ScrollUnit, TrackpadAction, WheelAction,
+    ScrollPhase, ScrollPrecision, ScrollUnit, TrackpadAction, WheelAction,
 };
 use crate::geometry::LogicalPoint;
 
@@ -107,6 +107,10 @@ pub enum PlannedInput {
         delta_y: f64,
         /// What the deltas count.
         unit: ScrollUnit,
+        /// Whether the device scrolls in notches or continuously.
+        precision: ScrollPrecision,
+        /// Where the scroll sits in a scroll gesture, when it is part of one.
+        phase: Option<ScrollPhase>,
     },
     /// A key went down, in the platform input vocabulary's spelling.
     KeyDown(String),
@@ -373,6 +377,8 @@ pub fn plan(sequence: &ActionSequence) -> Result<Plan, PlanError> {
                         delta_x,
                         delta_y,
                         unit,
+                        precision,
+                        phase,
                     }) => {
                         if !in_range(*at) {
                             return Err(range("at"));
@@ -385,6 +391,8 @@ pub fn plan(sequence: &ActionSequence) -> Result<Plan, PlanError> {
                             delta_x: *delta_x,
                             delta_y: *delta_y,
                             unit: *unit,
+                            precision: *precision,
+                            phase: *phase,
                         });
                     }
                     Some(WheelAction::Pause { duration_ms }) => wait(*duration_ms),

@@ -57,9 +57,9 @@ use flui_widgets::{
     WidgetsApp,
 };
 
-use crate::common::contact::Contact;
 use crate::common::paragraphs::paragraphs;
 use crate::common::{LaidOut, SignalProbe, lay_out, tight};
+use flui_testing::scenario::HeldPointer;
 
 const WORDS: &str = "alpha beta gamma";
 const EDITING: [&str; 4] = ["Cut", "Copy", "Paste", "Select all"];
@@ -296,7 +296,7 @@ impl Scene {
     }
 
     fn secondary_click(&mut self, at: LogicalPoint) {
-        let mouse = Contact::mouse();
+        let mouse = HeldPointer::mouse();
         mouse.press_button(&mut self.t, at, WireButton::Secondary);
         self.t.pump_for(Duration::from_millis(16));
         mouse.release_button(&mut self.t, WireButton::Secondary);
@@ -417,7 +417,7 @@ pub(crate) fn a_handle_drag_hides_the_toolbar_until_it_lets_go() {
 
     let from = scene.end_handle(width_of("alpha beta"));
     let to = scene.end_handle(width_of("alpha beta ga"));
-    let finger = Contact::touch();
+    let finger = HeldPointer::touch();
     finger.press(&mut scene.t, from);
     for step in 1..=12_u32 {
         let along = f64::from(step) / 12.0;
