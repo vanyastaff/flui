@@ -1,6 +1,6 @@
 # dashboard-scaling: требования
 
-- **Статус:** черновик 2026-12-02, ждёт утверждения владельцем
+- **Статус:** утверждена владельцем 2026-12-02; исполнение
 - **Дизайн:** [design.md](design.md); задачи: [tasks.md](tasks.md)
 - **Соседи:** [render-scaling](../render-scaling/requirements.md) держит цену кадра после paint
   (ворота G1–G7); [layer-verification](../layer-verification/requirements.md) называет слой
