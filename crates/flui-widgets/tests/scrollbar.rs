@@ -3,8 +3,7 @@
 //! scroll observer scope that binds it to the scroll view nearest below.
 //! Rows of the `scrollbar` table in `contracts.rs`.
 //!
-//! The rows run on the scenario `Tester`; a thumb's look is read from `Frame::draw_list`. The case
-//! `direction_flips_under_a_kept_bar` of the first row keeps the widget harness, for the reason its doc names.
+//! The rows run on the scenario `Tester`; a thumb's look is read from `Frame::draw_list`.
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -30,7 +29,6 @@ use flui_widgets::{
 };
 
 use crate::common::contact::Contact;
-use crate::common::{LaidOut, lay_out, tight};
 use crate::nested_scroll::{framed, seq, show};
 
 const THUMB: Color = Color::rgba(200, 10, 10, 255);
@@ -233,9 +231,8 @@ pub(crate) fn the_thumb_follows_the_position_on_both_axes_and_directions() {
         );
         t.finish();
     }
-    /// Runs on the widget harness: on the scenario tester the same flip leaves the thumb on the
-    /// right, since the bar's painter is not told that its text direction changed and so
-    /// repaints nothing.
+    /// A new direction alone repaints the bar: no view of the bar rebuilds,
+    /// so the painter repaints only because the bar tells it to.
     fn direction_flips_under_a_kept_bar() {
         // The bar beside its list, handed back as the very same view while
         // only the direction around it changes: nothing rebuilds the bar's
@@ -250,32 +247,25 @@ pub(crate) fn the_thumb_follows_the_position_on_both_axes_and_directions() {
             .thumb_visibility(true)
             .thumb_color(THUMB)
             .boxed();
-        let mut laid = lay_out(
-            Column::new(vec![
-                SizedBox::new(SIDE, 200.0)
-                    .child(column(&scroll, 3000.0))
-                    .boxed(),
-                Directed {
-                    rtl: rtl.clone(),
-                    child: kept,
-                }
+        let mut t = mount(Column::new(vec![
+            SizedBox::new(SIDE, 200.0)
+                .child(column(&scroll, 3000.0))
                 .boxed(),
-            ]),
-            tight(SIDE, SIDE),
-        );
-        let thumb_left = |laid: &LaidOut| {
-            let thumbs = painted_in(laid.draw_ops().iter(), THUMB);
-            assert_eq!(thumbs.len(), 1, "one thumb is painted: {thumbs:?}");
-            thumbs[0].0.left()
-        };
-        assert_eq!(thumb_left(&laid), 294.0, "trailing on the right");
+            Directed {
+                rtl: rtl.clone(),
+                child: kept,
+            }
+            .boxed(),
+        ]));
+        assert_eq!(thumb(&mut t, THUMB).left(), 294.0, "trailing on the right");
         rtl.update(|rtl| *rtl = true);
-        laid.pump();
+        t.pump();
         assert_eq!(
-            thumb_left(&laid),
+            thumb(&mut t, THUMB).left(),
             0.0,
             "the thumb moves to the left edge with the direction"
         );
+        t.finish();
     }
     crate::common::cases::run_cases(
         "scrollbar geometry",

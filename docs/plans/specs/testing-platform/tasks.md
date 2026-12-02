@@ -1047,10 +1047,10 @@
   `refresh_indicator.rs` (три: пан трекпада с инерцией `a_trackpad_pan_and_its_momentum_never_pull`,
   действие узла по идентификатору вместе с менеджером фокуса в
   `refresh_during_refresh_is_refused` и таблица соответствия, которую строит
-  `flui_testing::gesture_alternatives`), `scrollbar.rs` (один случай:
-  `direction_flips_under_a_kept_bar`; на тестере он красный, потому что `Bar::did_change_dependencies`
-  не сообщает рисовальщику о смене направления текста: дефект продукта, которого старый стенд не
-  показывал). Помощники `nested_scroll.rs` (`Probe`, `Seen`, `Device`, `slow`, `settle`,
+  `flui_testing::gesture_alternatives`). `scrollbar.rs` на тестере целиком. Перенос показал
+  дефект, которого старый стенд не видел: `Bar::did_change_dependencies` не просил рисовальщика
+  перерисоваться при смене направления текста; исправлено, и `direction_flips_under_a_kept_bar`
+  его держит. Помощники `nested_scroll.rs` (`Probe`, `Seen`, `Device`, `slow`, `settle`,
   `remainder_preset`, `mounted`) живут, пока их используют оставшиеся тесты, `anchored_drag.rs`,
   `collapsing_header.rs`, `refresh_indicator.rs` и подмодули; для тестера добавлены `show`,
   `framed` и модуль `seq` (контакты и колёсико как `ActionSequence`, `drag_stepped` и
