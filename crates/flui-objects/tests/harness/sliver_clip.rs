@@ -15,6 +15,7 @@ use std::rc::Rc;
 use flui_foundation::Leaf;
 use flui_foundation::geometry::{Axis, Matrix4, Point, RRect, Radius, Rect, Size};
 use flui_foundation::inspect::{Fields, Inspect};
+use flui_layer::Layer;
 use flui_objects::{
     ClipOverlapBehavior, HeaderFrameRecord, RenderColoredBox, RenderConstrainedOverflowBox,
     RenderIgnorePointer, RenderInputRegion, RenderPinnedHeaderSliver, RenderSemanticsAnnotations,
@@ -208,6 +209,19 @@ fn layer_clip_rrects(run: &FrameRun) -> Vec<RRect> {
     run.layer_tree().map_or_default(inspect::clip_rrects)
 }
 
+/// The behaviour of every rectangular and rounded clip layer, in no set order.
+fn layer_clip_behaviors(run: &FrameRun) -> Vec<Clip> {
+    run.layer_tree().map_or_default(|tree| {
+        tree.iter()
+            .filter_map(|(_, node)| match node.layer() {
+                Layer::ClipRect(clip) => Some(clip.clip_behavior()),
+                Layer::ClipRRect(clip) => Some(clip.clip_behavior()),
+                _ => None,
+            })
+            .collect::<Vec<Clip>>()
+    })
+}
+
 /// Whether the point hits the node labelled `label`.
 fn hits(run: &FrameRun, label: &str, point: Point) -> bool {
     run.try_id(label)
@@ -272,7 +286,8 @@ fn window(axis: AxisDirection) -> Rect {
 /// the whole content, which is hit under the header. `PreserveShape` is `FollowEdge` for a
 /// rectangle. A clipped sliver that pins part of itself keeps that part inside the clip, and
 /// so does a rounded clip that keeps its shape around it. An obstruction longer than the scroll
-/// extent, or a negative overlap, leaves the clip's leading edge at the sliver's own.
+/// extent, or a negative overlap, leaves the clip's leading edge at the sliver's own, and a
+/// moved edge never passes the opposite one.
 pub(super) fn harness_sliver_clip_rect_follows_the_pinned_edge() {
     const CONTENT: f64 = 200.0;
     for axis in AXES {
@@ -435,6 +450,31 @@ pub(super) fn harness_sliver_clip_rect_follows_the_pinned_edge() {
             Some(physical(axis, (20.0, 190.0), (0.0, CROSS))),
             "{axis:?}: a negative overlap"
         );
+        // A maximum paint extent shorter than half the scroll extent (as a fill-remaining sliver
+        // reports, its maximum the paint extent), scrolled past twice that extent: the moved edge
+        // stops at the opposite one, so the walks are told an empty clip, not the inverted
+        // rectangle they would read as the band from -70 to -10.
+        for behavior in [
+            ClipOverlapBehavior::FollowEdge,
+            ClipOverlapBehavior::PreserveShape,
+        ] {
+            let run = frame(
+                axis,
+                viewport(
+                    axis,
+                    80.0,
+                    [
+                        rect_clip(behavior).child(fixed(SliverGeometry::new(100.0, 10.0, 0.0))),
+                        filler(axis, 300.0),
+                    ],
+                ),
+            );
+            assert_eq!(
+                reported::<Rect>(&run),
+                Some(physical(axis, (-70.0, -70.0), (0.0, CROSS))),
+                "{axis:?} {behavior:?}: a moved edge stops at the opposite one"
+            );
+        }
     }
 }
 
@@ -444,8 +484,8 @@ pub(super) fn harness_sliver_clip_rect_follows_the_pinned_edge() {
 /// the clip across count at their fitted length), and then moves with its content under the
 /// header, where the content is hit; with corners of different radii it keeps the longer one at
 /// each end, and it moves no further than minus what lies between them. A clip left empty pushes
-/// no layer and hits nothing. The overlap behaviour and the radii are set on a mounted clip as
-/// well, each a relayout.
+/// no layer and hits nothing, and a negative radius is a square corner. The overlap behaviour
+/// and the radii are set on a mounted clip as well, each a relayout.
 pub(super) fn harness_sliver_clip_rrect_preserves_its_shape_under_an_overlap() {
     const CONTENT: f64 = 60.0;
     for axis in AXES {
@@ -547,6 +587,33 @@ pub(super) fn harness_sliver_clip_rrect_preserves_its_shape_under_an_overlap() {
             );
         }
 
+        // A negative radius is a square corner: the layer is pushed with zero radii, and under
+        // `PreserveShape` the clip moves as a rectangle does.
+        let negative = corners(axis, -10.0, -10.0);
+        for (pixels, main) in [(0.0, (30.0, 90.0)), (55.0, (30.0, 35.0))] {
+            let case = format!("{axis:?} a negative radius at {pixels}");
+            let run = frame(
+                axis,
+                viewport(
+                    axis,
+                    pixels,
+                    [
+                        header(axis),
+                        rrect_clip(negative, ClipOverlapBehavior::PreserveShape)
+                            .child(adapted(axis, CONTENT)),
+                        filler(axis, 300.0),
+                    ],
+                ),
+            );
+            let bounds = physical(axis, main, (0.0, CROSS));
+            assert_eq!(reported::<RRect>(&run), Some(bounds), "{case}: reported");
+            assert_eq!(
+                layer_clip_rrects(&run),
+                vec![RRect::from_rect(bounds)],
+                "{case}: painted with square corners"
+            );
+        }
+
         let radii = corners(axis, 10.0, 10.0);
         let mut run = frame(
             axis,
@@ -618,11 +685,24 @@ pub(super) fn harness_sliver_clip_rrect_preserves_its_shape_under_an_overlap() {
     }
 }
 
-/// A box of `size` that refuses its layout once `fails` is set.
+/// How a [`FailingBox`] lays out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Failure {
+    /// It takes its size.
+    None,
+    /// It returns an error the walk hands back as the pass's error.
+    Recoverable,
+    /// It returns an error the walk turns into a stand-in.
+    Unrecoverable,
+    /// It panics, which the walk contains and turns into a stand-in.
+    Panic,
+}
+
+/// A box of `size` that fails its layout as `failure` says.
 #[derive(Debug)]
 struct FailingBox {
     size: Size,
-    fails: Rc<Cell<bool>>,
+    failure: Rc<Cell<Failure>>,
 }
 
 impl Inspect for FailingBox {
@@ -641,20 +721,24 @@ impl RenderBox for FailingBox {
         &mut self,
         ctx: &mut BoxLayoutContext<'_, Leaf, BoxParentData>,
     ) -> RenderResult<Size> {
-        if self.fails.get() {
-            return Err(RenderError::TextContextBusy);
+        match self.failure.get() {
+            Failure::None => Ok(ctx.constraints().constrain(self.size)),
+            Failure::Recoverable => Err(RenderError::TextContextBusy),
+            Failure::Unrecoverable => Err(RenderError::TextContextUnavailable),
+            Failure::Panic => panic!("FailingBox: a layout that panics"),
         }
-        Ok(ctx.constraints().constrain(self.size))
     }
 }
 
 /// A point outside the clip does not reach the child: outside a rounded clip's corner (inside
 /// its bounding rectangle, where a rectangle takes it) in either growth direction, on the line
-/// an empty clip leaves, and every point after a layout that fails. At `Clip::None` the corner
-/// takes the hit, the child is painted and nothing is reported to the walks. The content's
-/// input region and semantics are bounded by the clip's rectangle. The rectangle clips hard by
-/// default and the rounded one with anti-aliasing; a change of behaviour repaints, and one that
-/// crosses `Clip::None` republishes semantics.
+/// an empty clip leaves and past the end of a clip, whose edges are inclusive. A layout that
+/// fails leaves nothing hit or published; a child replaced by a stand-in is shown as the
+/// pipeline serves it. At `Clip::None` the corner takes the hit, the child is painted and nothing
+/// is reported to the walks. The content's input region and semantics are bounded by the clip's
+/// rectangle. The rectangle clips hard by default and the rounded one with anti-aliasing, and
+/// the clip layer carries the behaviour; a change of behaviour repaints, and one that crosses
+/// `Clip::None` republishes semantics.
 pub(super) fn harness_sliver_clip_rejects_a_hit_outside_the_clip() {
     const CONTENT: f64 = 60.0;
     assert_eq!(RenderSliverClipRect::new().clip_behavior(), Clip::HardEdge);
@@ -683,6 +767,29 @@ pub(super) fn harness_sliver_clip_rejects_a_hit_outside_the_clip() {
             hits(&run, "content", corner),
             "{axis:?}: a rectangle's corner"
         );
+
+        // The layer paint pushes clips with the behaviour the object holds, for each shape.
+        for behavior in [
+            Clip::HardEdge,
+            Clip::AntiAlias,
+            Clip::AntiAliasWithSaveLayer,
+        ] {
+            let mut rect = RenderSliverClipRect::new();
+            let _ = rect.set_clip_behavior(behavior);
+            let mut rrect = RenderSliverClipRRect::new();
+            let _ = rrect.set_clip_behavior(behavior);
+            for clip in [sliver_node(rect), sliver_node(rrect)] {
+                let run = frame(
+                    axis,
+                    viewport(axis, 0.0, [clip.child(adapted(axis, CONTENT))]),
+                );
+                assert_eq!(
+                    layer_clip_behaviors(&run),
+                    vec![behavior],
+                    "{axis:?} {behavior:?}: the layer's behaviour"
+                );
+            }
+        }
 
         let radii = corners(axis, 20.0, 20.0);
         let mut run = frame(
@@ -838,46 +945,110 @@ pub(super) fn harness_sliver_clip_rejects_a_hit_outside_the_clip() {
             );
         }
 
-        let fails = Rc::new(Cell::new(false));
-        let mut run = frame(
+        // Containment is inclusive on every edge until ADR-0098 §3 is built (`docs/gaps.md`):
+        // a hit on the main-axis end of a clip 10 long reaches a child that takes hits past its
+        // paint extent, and one past that end does not. Once §3 is built, the end of a forward
+        // axis refuses it.
+        let run = frame(
             axis,
             viewport(
                 axis,
                 0.0,
-                [rect_clip(ClipOverlapBehavior::FollowEdge).child(
-                    sliver_node(RenderSliverToBoxAdapter::new()).child(
-                        box_node(
-                            RenderSemanticsAnnotations::from_configuration(labelled("failing"))
-                                .with_container(true),
-                        )
-                        .child(
-                            box_node(FailingBox {
-                                size: sized(axis, CONTENT, CROSS),
-                                fails: fails.clone(),
-                            })
-                            .label("failing"),
-                        ),
-                    ),
-                )],
+                [rect_clip(ClipOverlapBehavior::FollowEdge).child(fixed(
+                    SliverGeometry::new(10.0, 10.0, 0.0).with_hit_test_extent(40.0),
+                ))],
             ),
         );
-        assert!(hits(&run, "failing", middle), "{axis:?}: premise");
-        assert!(published(&run, "failing").is_some(), "{axis:?}: premise");
-        fails.set(true);
-        let failing = run.id("failing");
-        run.update::<FailingBox>(failing, |_| {});
-        assert!(run.try_pump().is_err(), "{axis:?}: the layout fails");
         assert!(
-            !hits(&run, "failing", middle),
-            "{axis:?}: after a failed layout"
+            hits(&run, "fixed", at(axis, 10.0, 40.0)),
+            "{axis:?}: the end of the clip"
         );
         assert!(
-            !run.owner()
-                .render_object::<RenderSliverClipRect>(run.id("clip"))
-                .expect("a clip")
-                .visits_child_for_semantics(0, Size::ZERO),
-            "{axis:?}: nothing is published after a failed layout"
+            !hits(&run, "fixed", at(axis, 11.0, 40.0)),
+            "{axis:?}: past the end of the clip"
         );
+
+        // A layout that fails: an error the walk hands back ends the frame and leaves the record
+        // empty, so nothing is hit or published; an error the walk turns into a stand-in, and a
+        // panic, hand the clip a zero stand-in geometry, over which the shape is empty, and a
+        // later pass serves the poisoned child's last committed geometry, which the clip shows
+        // as the pipeline serves it, at every clip behaviour.
+        for (failure, clip) in [
+            (Failure::Recoverable, Clip::HardEdge),
+            (Failure::Unrecoverable, Clip::HardEdge),
+            (Failure::Unrecoverable, Clip::None),
+            (Failure::Panic, Clip::HardEdge),
+            (Failure::Panic, Clip::None),
+        ] {
+            let case = format!("{axis:?} {failure:?} at {clip:?}");
+            let fails = Rc::new(Cell::new(Failure::None));
+            let mut node = RenderSliverClipRect::new();
+            let _ = node.set_clip_behavior(clip);
+            let mut run = frame(
+                axis,
+                viewport(
+                    axis,
+                    0.0,
+                    [sliver_node(node).label("clip").child(
+                        sliver_node(RenderSliverToBoxAdapter::new()).child(
+                            box_node(
+                                RenderSemanticsAnnotations::from_configuration(labelled("failing"))
+                                    .with_container(true),
+                            )
+                            .child(
+                                box_node(FailingBox {
+                                    size: sized(axis, CONTENT, CROSS),
+                                    failure: fails.clone(),
+                                })
+                                .label("failing"),
+                            ),
+                        ),
+                    )],
+                ),
+            );
+            assert!(hits(&run, "failing", middle), "{case}: premise");
+            assert!(published(&run, "failing").is_some(), "{case}: premise");
+            fails.set(failure);
+            let failing = run.id("failing");
+            run.update::<FailingBox>(failing, |_| {});
+            let clip_id = run.id("clip");
+            let visits = |run: &FrameRun| {
+                run.owner()
+                    .render_object::<RenderSliverClipRect>(clip_id)
+                    .expect("a clip")
+                    .visits_child_for_semantics(0, Size::ZERO)
+            };
+            if failure == Failure::Recoverable {
+                assert!(run.try_pump().is_err(), "{case}: the layout fails");
+                assert!(!hits(&run, "failing", middle), "{case}: not hit");
+                assert!(!visits(&run), "{case}: not published");
+                continue;
+            }
+            assert!(run.try_pump().is_ok(), "{case}: the walk hands a stand-in");
+            assert!(!hits(&run, "failing", middle), "{case}: not hit");
+            // The empty shape cuts the child from the semantics walk. At `Clip::None` nothing
+            // cuts it, and the semantics walk publishes the child that failed, as it does beside a
+            // lazy sliver (`docs/gaps.md`, "A lazy sliver whose child's layout fails is hit and
+            // published before it is painted").
+            assert_eq!(
+                published(&run, "failing").is_some(),
+                clip == Clip::None,
+                "{case}: published"
+            );
+            // Any relayout of the clip: the poisoned child is skipped and serves its last size.
+            let _ = run
+                .owner_mut()
+                .update_render_object::<RenderSliverClipRect>(clip_id, |clip| {
+                    clip.set_overlap_behavior(ClipOverlapBehavior::None)
+                });
+            assert!(run.try_pump().is_ok(), "{case}: a later pass");
+            assert!(hits(&run, "failing", middle), "{case}: hit as served");
+            assert_eq!(
+                published(&run, "failing"),
+                Some((bounds, false)),
+                "{case}: published as served"
+            );
+        }
     }
 }
 
@@ -958,7 +1129,8 @@ fn fixed(geometry: SliverGeometry) -> TreeNode {
 /// The clip of a child whose maximum paint extent is infinite is bounded by the cache the
 /// child reports: it starts at minus the scroll offset and runs `scroll_offset + cache_extent +
 /// cache_origin`, never a non-finite rectangle. A radius that is not finite leaves the clip
-/// without a shape: the child is not painted, hit or published, and no clip is reported.
+/// without a shape: no clip is reported, and the child is not painted, hit or published unless
+/// the behaviour is `Clip::None`, which reads no shape and shows it whole.
 pub(super) fn harness_sliver_clip_of_an_unbounded_child_is_finite() {
     for axis in AXES {
         // Under `None` the clip is the maximum paint rectangle, from minus the scroll offset;
@@ -1001,30 +1173,44 @@ pub(super) fn harness_sliver_clip_of_an_unbounded_child_is_finite() {
         }
 
         for radius in [f64::NAN, f64::INFINITY] {
-            let case = format!("{axis:?} radius {radius}");
-            let run = frame(
-                axis,
-                viewport(
+            for clip in [Clip::AntiAlias, Clip::None] {
+                let case = format!("{axis:?} radius {radius} at {clip:?}");
+                let mut node = RenderSliverClipRRect::new();
+                let _ = node.set_border_radius(corners(axis, radius, 10.0));
+                let _ = node.set_clip_behavior(clip);
+                let run = frame(
                     axis,
-                    0.0,
-                    [
-                        rrect_clip(corners(axis, radius, 10.0), ClipOverlapBehavior::FollowEdge)
-                            .child(adapted(axis, 60.0)),
-                    ],
-                ),
-            );
-            assert_eq!(reported::<RRect>(&run), None, "{case}: no clip");
-            assert!(
-                !hits(&run, "content", at(axis, 30.0, 40.0)),
-                "{case}: not hit"
-            );
-            assert_eq!(published(&run, "content"), None, "{case}: not published");
-            assert_eq!(regions(&run), Vec::new(), "{case}: no region");
-            assert_eq!(
-                run.layer_tree().map_or_default(inspect::picture_count),
-                0,
-                "{case}: not painted"
-            );
+                    viewport(
+                        axis,
+                        0.0,
+                        [sliver_node(node).label("clip").child(adapted(axis, 60.0))],
+                    ),
+                );
+                // At `Clip::None` no shape is read, so the child is shown whole.
+                let shown = clip == Clip::None;
+                let whole = physical(axis, (0.0, 60.0), (0.0, CROSS));
+                assert_eq!(reported::<RRect>(&run), None, "{case}: no clip");
+                assert_eq!(
+                    hits(&run, "content", at(axis, 30.0, 40.0)),
+                    shown,
+                    "{case}: hit"
+                );
+                assert_eq!(
+                    published(&run, "content"),
+                    shown.then_some((whole, false)),
+                    "{case}: published"
+                );
+                assert_eq!(
+                    regions(&run),
+                    if shown { vec![whole] } else { Vec::new() },
+                    "{case}: the region"
+                );
+                assert_eq!(
+                    run.layer_tree().map_or_default(inspect::picture_count),
+                    usize::from(shown),
+                    "{case}: painted"
+                );
+            }
         }
     }
 }

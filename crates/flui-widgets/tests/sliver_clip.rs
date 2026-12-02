@@ -259,3 +259,93 @@ fn a_sliver_clip_widget_configures_its_render_object() {
     );
     t.finish();
 }
+
+/// A configuration that replaces the root reaches what the clip draws, not only the render
+/// object's fields: a new overlap behaviour alone and new radii alone each lay the clip out
+/// again, so its edge moves, and a clip behaviour alone repaints it, so a clip at `Clip::None`
+/// pushes no clip layer.
+#[test]
+fn a_sliver_clip_widget_update_reaches_the_shape_it_draws() {
+    let rect = |overlap: ClipOverlapBehavior| {
+        SliverClipRect::new(content())
+            .overlap_behavior(overlap)
+            .into_view()
+            .boxed()
+    };
+    let controller = ScrollController::new();
+    let mut t = Tester::mount(scroll_view(
+        &controller,
+        Header::Persistent,
+        rect(ClipOverlapBehavior::FollowEdge),
+    ));
+    controller.jump_to(25.0).expect("not during a build");
+    t.pump();
+    let clip = window_clip::<RenderSliverClipRect>(&mut t);
+    assert_eq!(
+        clip.top(),
+        HEADER,
+        "premise: the clip follows the header's edge"
+    );
+    t.replace_root(scroll_view(
+        &controller,
+        Header::Persistent,
+        rect(ClipOverlapBehavior::None),
+    ));
+    let clip = window_clip::<RenderSliverClipRect>(&mut t);
+    assert_eq!(
+        clip.top(),
+        HEADER - 25.0,
+        "a new overlap behaviour moves the edge"
+    );
+    t.finish();
+
+    // Under `PreserveShape` at 190, 150 of the 200 lie under the header: square corners stop at
+    // the header's edge, and corners of 30 leave 140 between them, so the edge moves to -10.
+    let rounded = |radius: f64, clip: Clip| {
+        SliverClipRRect::new(BorderRadius::all(Radius::circular(radius)), content())
+            .overlap_behavior(ClipOverlapBehavior::PreserveShape)
+            .clip_behavior(clip)
+            .into_view()
+            .boxed()
+    };
+    let controller = ScrollController::new();
+    let mut t = Tester::mount(scroll_view(
+        &controller,
+        Header::Persistent,
+        rounded(0.0, Clip::AntiAlias),
+    ));
+    controller.jump_to(190.0).expect("not during a build");
+    t.pump();
+    let clip = window_clip::<RenderSliverClipRRect>(&mut t);
+    assert_eq!(
+        clip.top(),
+        HEADER,
+        "premise: square corners stop at the edge"
+    );
+    t.replace_root(scroll_view(
+        &controller,
+        Header::Persistent,
+        rounded(30.0, Clip::AntiAlias),
+    ));
+    let clip = window_clip::<RenderSliverClipRRect>(&mut t);
+    assert_eq!(clip.top(), -10.0, "new radii move the edge");
+    let rrect_layers = |t: &mut Tester| {
+        t.frame()
+            .layers()
+            .kinds()
+            .filter(|kind| *kind == "ClipRRect")
+            .count()
+    };
+    assert_eq!(rrect_layers(&mut t), 1, "premise: the rounded clip's layer");
+    t.replace_root(scroll_view(
+        &controller,
+        Header::Persistent,
+        rounded(30.0, Clip::None),
+    ));
+    assert_eq!(
+        rrect_layers(&mut t),
+        0,
+        "a clip at Clip::None pushes no layer"
+    );
+    t.finish();
+}

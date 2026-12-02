@@ -12,21 +12,34 @@
 //! and `describe_approximate_paint_clip` read it and compute nothing of their own, so a child is
 //! painted, hit, published and reports its input regions inside the same shape:
 //!
-//! - **One writer, on every exit.** A layout empties the record before it lays the child out. A
-//!   child's layout error returns before the record is written, and a panic leaves it empty as
-//!   well, so after a failed layout the child is neither painted, hit nor published until a layout
-//!   succeeds. The geometry handed on is the child's, which the walk has already accepted, so a
-//!   pass that writes the record is one the walk stores.
+//! - **One writer, on every exit.** A layout empties the record before it lays the child out. An
+//!   error the walk hands back from the child returns before the record is written, and a panic
+//!   of the clip's own layout leaves it empty as well: the child is then neither painted, hit nor
+//!   published until a layout of the clip succeeds. A child whose layout panics, or fails with an
+//!   error the walk does not hand back, is replaced by the walk's stand-in and the pass returns
+//!   `Ok`, so the record is built over the stand-in geometry: zero in the pass that fails, over
+//!   which the shape is empty, and the last committed geometry in a later pass that serves the
+//!   poisoned child, which the clip shows as the pipeline serves it, as every pass-through sliver
+//!   does. The layout context answers only `descendant_layout_degraded`, which such a later pass
+//!   sets too, so the clip cannot refuse the failing pass alone; at `Clip::None` the semantics
+//!   walk publishes the failed child in that pass (`docs/gaps.md`, "A lazy sliver whose child's
+//!   layout fails is hit and published before it is painted"). The geometry handed on is the
+//!   child's, which the walk has already accepted, so a pass that writes the record is one the
+//!   walk stores.
 //! - **Finite.** A shape that is not finite (a constraint or a corner radius that is not) is
-//!   refused: the record stays empty and the child is not shown.
+//!   refused: the record keeps the frame and no shape, so while the behaviour clips the child is
+//!   not painted, hit or published, and at `Clip::None`, which reads no shape, it is shown whole.
+//!   A negative corner radius is a square corner.
 //! - **Readers delegate.** While the behaviour clips, `paint` draws nothing when the shape is
 //!   empty and otherwise draws the child inside it; the pipeline paints no sliver whose geometry
 //!   is not visible (`pipeline/owner/paint.rs`), so the record keeps no flag for it. `hit_test`
 //!   maps the hit to paint coordinates and, while the behaviour clips, refuses a point outside the
 //!   shape (the rounded shape's own containment, not its bounding rectangle) and every point of
-//!   an empty one. The reported clip is the shape's bounding rectangle, through which the
-//!   semantics and input-region walks cut the child by the rule every authored clip follows. At
-//!   `Clip::None` the child is painted and hit whole and no clip is reported.
+//!   an empty one. Containment is inclusive on every edge, the form `ClipGeometry::contains`
+//!   gives every clip render object until ADR-0098 §3 is built (`docs/gaps.md`). The reported
+//!   clip is the shape's bounding rectangle, through which the semantics and input-region walks
+//!   cut the child by the rule every authored clip follows. At `Clip::None` the child is painted
+//!   and hit whole and no clip is reported.
 //!
 //! Flutter's `describeApproximatePaintClip` of a sliver clip reports the maximum paint rectangle
 //! before the overlap moves it; here it reports the moved shape, so the semantics of content under
@@ -36,7 +49,7 @@
 use std::fmt;
 
 use flui_foundation::Single;
-use flui_foundation::geometry::{Axis, RRect, Rect, Size};
+use flui_foundation::geometry::{Axis, RRect, Radius, Rect, Size};
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_painting::paint::Clip;
 use flui_painting::styling::BorderRadius;
@@ -72,7 +85,7 @@ pub enum ClipOverlapBehavior {
 }
 
 mod sealed {
-    use super::{Axis, BorderRadius, Clip, ClipGeometry, ClipOverlapBehavior, RRect, Rect};
+    use super::{Axis, BorderRadius, Clip, ClipGeometry, ClipOverlapBehavior, RRect, Radius, Rect};
 
     /// What a sliver clip needs of its shape beyond [`ClipGeometry`]: building it over a
     /// rectangle and moving one of its edges.
@@ -147,13 +160,19 @@ mod sealed {
         const DEFAULT_CLIP: Clip = Clip::AntiAlias;
         const KIND: &'static str = "RenderSliverClipRRect";
 
+        /// A negative radius is a square corner, as in Flutter's `BorderRadius.toRRect`; a radius
+        /// that is not finite is kept, so the shape is refused as not finite.
         fn over(rect: Rect, corners: BorderRadius) -> Self {
+            let square_if_negative = |radius: Radius<f64>| {
+                let length = |value: f64| if value < 0.0 { 0.0 } else { value };
+                Radius::elliptical(length(radius.x), length(radius.y))
+            };
             RRect::from_rect_and_corners(
                 rect,
-                corners.top_left,
-                corners.top_right,
-                corners.bottom_right,
-                corners.bottom_left,
+                square_if_negative(corners.top_left),
+                square_if_negative(corners.top_right),
+                square_if_negative(corners.bottom_right),
+                square_if_negative(corners.bottom_left),
             )
         }
 
@@ -224,8 +243,10 @@ impl SliverClipGeometry for RRect {}
 /// position is read.
 #[derive(Debug, Clone)]
 struct ShownClip<S> {
-    /// In the sliver's paint coordinates.
-    shape: S,
+    /// In the sliver's paint coordinates; `None` when the shape is not finite, which leaves the
+    /// child unshown while the behaviour clips and shown whole at `Clip::None`, where no shape
+    /// is read.
+    shape: Option<S>,
     frame: SliverFrame,
 }
 
@@ -298,8 +319,8 @@ impl<S: SliverClipGeometry> RenderSliverClip<S> {
         RenderUpdateImpact::LAYOUT
     }
 
-    /// The shape of the last committed layout, built and moved by its rule; `None` when the shape
-    /// is not finite.
+    /// The shape of a layout under `constraints` that committed `geometry`, built and moved by
+    /// its rule; `None` when the shape is not finite.
     fn shape_of(&self, constraints: &SliverConstraints, geometry: &SliverGeometry) -> Option<S> {
         let shape = S::over(MaxPaintRect::of(constraints, geometry).rect(), self.corners);
         let shape = if self.overlap_behavior == ClipOverlapBehavior::None {
@@ -319,8 +340,9 @@ impl RenderSliverClip<RRect> {
     }
 
     /// Sets the corner radii. The shape is built in layout, so a change lays the sliver out
-    /// again. A radius that is not finite leaves the clip without a shape, and the child is not
-    /// shown.
+    /// again. A radius that is not finite leaves the clip without a shape: while the behaviour
+    /// clips the child is not shown, and at `Clip::None` it is shown whole. A negative radius is a
+    /// square corner.
     pub fn set_border_radius(&mut self, border_radius: BorderRadius) -> RenderUpdateImpact {
         if self.corners == border_radius {
             return RenderUpdateImpact::NONE;
@@ -335,9 +357,11 @@ impl RenderSliverClip<RRect> {
 /// obstruction) is pushed up by the scroll offset, and the edge stays at or after minus that
 /// part and at or before the end of the overlap. A negative overlap (a preceding sliver that
 /// lays out more than it paints, which the commit only warns about) leaves nothing to keep
-/// clear of, so the edge stays at or before the sliver's own. Where the axis and the growth
-/// direction point up or left, the leading edge is the far one, measured back from the paint
-/// extent.
+/// clear of, so the edge stays at or before the sliver's own. The moved edge never passes the
+/// opposite one: a child whose maximum paint extent is shorter than half its scroll extent,
+/// scrolled past twice that extent, leaves an empty shape at the opposite edge, not an inverted
+/// one the walks would read as a rectangle. Where the axis and the growth direction point up or
+/// left, the leading edge is the far one, measured back from the paint extent.
 fn moved_to_overlap<S: SliverClipGeometry>(
     shape: &S,
     constraints: &SliverConstraints,
@@ -361,10 +385,18 @@ fn moved_to_overlap<S: SliverClipGeometry>(
             .growth_direction
             .apply_to_axis_direction(constraints.axis_direction)
         {
-            AxisDirection::TopToBottom => Rect::from_ltrb(left, top.max(origin), right, bottom),
-            AxisDirection::BottomToTop => Rect::from_ltrb(left, top, right, bottom.min(far)),
-            AxisDirection::LeftToRight => Rect::from_ltrb(left.max(origin), top, right, bottom),
-            AxisDirection::RightToLeft => Rect::from_ltrb(left, top, right.min(far), bottom),
+            AxisDirection::TopToBottom => {
+                Rect::from_ltrb(left, top.max(origin).min(bottom), right, bottom)
+            }
+            AxisDirection::BottomToTop => {
+                Rect::from_ltrb(left, top, right, bottom.min(far).max(top))
+            }
+            AxisDirection::LeftToRight => {
+                Rect::from_ltrb(left.max(origin).min(right), top, right, bottom)
+            }
+            AxisDirection::RightToLeft => {
+                Rect::from_ltrb(left, top, right.min(far).max(left), bottom)
+            }
         },
     )
 }
@@ -404,10 +436,8 @@ impl<S: SliverClipGeometry> RenderSliver for RenderSliverClip<S> {
     type ParentData = SliverPhysicalParentData;
 
     fn inspect_layout(&self, out: &mut Fields<'_>) {
-        out.field(
-            "clip",
-            &self.shown.as_ref().map(|shown| shown.shape.bounds()),
-        );
+        let shape = self.shown.as_ref().and_then(|shown| shown.shape.as_ref());
+        out.field("clip", &shape.map(sealed::SliverClipShape::bounds));
     }
 
     fn perform_layout(
@@ -417,12 +447,10 @@ impl<S: SliverClipGeometry> RenderSliver for RenderSliverClip<S> {
         self.shown = None;
         let constraints = *ctx.constraints();
         let geometry = pass_through::lay_out_child(ctx, constraints)?;
-        self.shown = self
-            .shape_of(&constraints, &geometry)
-            .map(|shape| ShownClip {
-                shape,
-                frame: SliverFrame::new(&constraints, &geometry),
-            });
+        self.shown = Some(ShownClip {
+            shape: self.shape_of(&constraints, &geometry),
+            frame: SliverFrame::new(&constraints, &geometry),
+        });
         Ok(geometry)
     }
 
@@ -434,11 +462,11 @@ impl<S: SliverClipGeometry> RenderSliver for RenderSliverClip<S> {
             ctx.paint_child();
             return;
         }
-        if shown.shape.is_empty() {
+        let Some(shape) = shown.shape.as_ref().filter(|shape| !shape.is_empty()) else {
             return;
-        }
+        };
         ctx.with_clip(
-            S::to_paint_clip(shown.shape.clone(), self.clip_behavior),
+            S::to_paint_clip(shape.clone(), self.clip_behavior),
             PaintContext::<Single>::paint_child,
         );
     }
@@ -454,7 +482,11 @@ impl<S: SliverClipGeometry> RenderSliver for RenderSliverClip<S> {
             let at = shown
                 .frame
                 .paint_position(ctx.main_axis(), ctx.cross_axis());
-            if shown.shape.is_empty() || !shown.shape.contains(at) {
+            let inside = shown
+                .shape
+                .as_ref()
+                .is_some_and(|shape| !shape.is_empty() && shape.contains(at));
+            if !inside {
                 return false;
             }
         }
@@ -462,13 +494,16 @@ impl<S: SliverClipGeometry> RenderSliver for RenderSliverClip<S> {
     }
 
     fn visits_child_for_semantics(&self, _child_slot: usize, _size: Size) -> bool {
-        self.shown.is_some()
+        self.shown
+            .as_ref()
+            .is_some_and(|shown| self.clip_behavior == Clip::None || shown.shape.is_some())
     }
 
     fn describe_approximate_paint_clip(&self, _child_slot: usize, _size: Size) -> Option<Rect> {
         if self.clip_behavior == Clip::None {
             return None;
         }
-        self.shown.as_ref().map(|shown| shown.shape.bounds())
+        let shape = self.shown.as_ref().and_then(|shown| shown.shape.as_ref());
+        shape.map(sealed::SliverClipShape::bounds)
     }
 }
