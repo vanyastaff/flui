@@ -169,7 +169,10 @@ impl PipelineOwner {
             .semantics_owner
             .as_ref()
             .is_some_and(|owner| owner.tree().is_empty());
-        let should_build = pending_count > 0 || moved_count > 0 || tree_is_empty;
+        // A tree with no root render object under it is assembled afresh, and so emptied:
+        // no mark is left to say so once the root's subtree is removed.
+        let assemble_afresh = tree_is_empty || self.root_id.is_none();
+        let should_build = pending_count > 0 || moved_count > 0 || assemble_afresh;
 
         if should_build {
             if let Some(owner) = self.semantics_owner.as_mut() {
@@ -181,7 +184,7 @@ impl PipelineOwner {
                     &self.built_arena,
                     std::mem::take(&mut self.semantics_regions.visited),
                 );
-                if !tree_is_empty {
+                if !assemble_afresh {
                     // A moved subtree re-assembles the semantics nodes inside it,
                     // each in its own slot. One the walk cannot place that way is
                     // an ordinary mark: its anchor above re-assembles it.
@@ -207,8 +210,8 @@ impl PipelineOwner {
                         }
                     }
                 }
-                let nothing_moved = !tree_is_empty && marked.is_empty() && placed.is_empty();
-                let grafts = (!tree_is_empty && !nothing_moved)
+                let nothing_moved = !assemble_afresh && marked.is_empty() && placed.is_empty();
+                let grafts = (!assemble_afresh && !nothing_moved)
                     .then(|| {
                         plan_graft_pass(
                             &self.render_tree,

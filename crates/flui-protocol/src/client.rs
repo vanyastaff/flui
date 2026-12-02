@@ -186,7 +186,8 @@ pub struct EndChecks {
     pub audit: Vec<AuditRule>,
     /// Check that every value the test dropped was dropped.
     pub drop_ledger: bool,
-    /// Check that nothing is left behind: no timer, ticker or background work.
+    /// Check that nothing is left behind: no timer, ticker or background work, and once the root
+    /// is unmounted no node in the window's element, render or semantics tree.
     pub left_behind: bool,
 }
 

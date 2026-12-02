@@ -257,6 +257,38 @@ pub(crate) fn a_failing_semantics_transition_keeps_it() {
     assert!(!owner.semantics_enabled(), "semantics stays disabled");
 }
 
+/// Removing the root render object empties the semantics tree at the next
+/// frame: the removal leaves no node marked, and a tree kept past it would
+/// publish to assistive technology what the window no longer shows.
+pub(crate) fn a_removed_root_empties_the_semantics_tree() {
+    let mut scene = SceneHost::new();
+    let mut owner =
+        flui_rendering::PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+    owner.set_semantics_enabled(true);
+    let root = owner.set_root_render_object(Box::new(SemanticsLeaf {
+        side: 20.0,
+        configuration: Some(labelled("root")),
+        ..Default::default()
+    }));
+    owner.set_root_constraints(Some(constraints()));
+    scene.run_frame(&mut owner).expect("the first frame runs");
+    let nodes = |owner: &flui_rendering::PipelineOwner| {
+        owner
+            .semantics_owner()
+            .expect("semantics is enabled")
+            .tree()
+            .len()
+    };
+    assert!(nodes(&owner) > 0, "the first frame assembles the root");
+
+    owner.remove_render_object(root);
+    scene
+        .run_frame(&mut owner)
+        .expect("the frame after the removal runs");
+    assert_eq!(owner.root_id(), None);
+    assert_eq!(nodes(&owner), 0, "no node outlives the root it described");
+}
+
 /// A fixed-size leaf that reports a configurable `SemanticsConfiguration`.
 ///
 /// Stands in for a `Semantics`/button-like leaf widget — the real

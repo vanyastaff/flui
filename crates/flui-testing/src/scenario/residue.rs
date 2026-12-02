@@ -1,0 +1,61 @@
+//! What a window's trees still hold once its root is unmounted: the nodes the end of a test
+//! finds there were kept alive by something the unmount did not reach.
+
+use crate::host::HeadlessHost;
+
+/// How many nodes the window's element, render and semantics trees hold.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct TreeCounts {
+    /// Elements of the widget tree.
+    pub(crate) elements: usize,
+    /// Render objects of the pipeline.
+    pub(crate) render_objects: usize,
+    /// Nodes of the semantics tree, zero while semantics are off.
+    pub(crate) semantics_nodes: usize,
+}
+
+impl TreeCounts {
+    /// The counts of `host`'s window now; all zero once its runtime retired.
+    pub(crate) fn of(host: &HeadlessHost) -> Self {
+        let Some(runtime) = host.try_ui_runtime() else {
+            return Self::default();
+        };
+        let widgets = runtime.widgets();
+        let elements = widgets.with_element_tree(flui_view::__runtime::ElementTree::len);
+        let (render_objects, semantics_nodes) =
+            widgets.pipeline_owner().map_or((0, 0), |pipeline| {
+                pipeline.with(|owner| {
+                    (
+                        owner.render_tree().len(),
+                        owner
+                            .semantics_owner()
+                            .map_or(0, |semantics| semantics.tree().len()),
+                    )
+                })
+            });
+        Self {
+            elements,
+            render_objects,
+            semantics_nodes,
+        }
+    }
+
+    /// What the counts say was left, `None` when every tree is empty.
+    pub(crate) fn residue(self) -> Option<String> {
+        let left: Vec<String> = [
+            (self.elements, "elements"),
+            (self.render_objects, "render objects"),
+            (self.semantics_nodes, "semantics nodes"),
+        ]
+        .into_iter()
+        .filter(|&(count, _)| count > 0)
+        .map(|(count, tree)| format!("{tree} {count}"))
+        .collect();
+        (!left.is_empty()).then(|| {
+            format!(
+                "the window's trees hold nodes once the root is unmounted: {}",
+                left.join(", ")
+            )
+        })
+    }
+}
