@@ -145,7 +145,7 @@ struct Inbox {
     refresh: RefreshController,
     refreshes: Rc<Refreshes>,
     builds: Rc<Cell<u32>>,
-    /// The horizontal pager of [`mount_on_a_pager`](Self::mount_on_a_pager).
+    /// The horizontal pager of [`show_on_a_pager`](Self::show_on_a_pager).
     pager: ScrollController,
 }
 
