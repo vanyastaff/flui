@@ -229,6 +229,50 @@ fn a_sliver_layout_builder_switched_to_its_constraints_builds_for_its_offset() {
     t.finish();
 }
 
+/// A builder of its dimensions switched to a builder of its whole
+/// constraints at the offset it rests at builds once, though the sliver it
+/// builds lays the builder out again: the build the switch asks for records
+/// the constraints it read, so the layout that follows finds them unchanged.
+#[test]
+fn a_sliver_layout_builder_switched_at_rest_builds_once() {
+    let built = Rc::new(RefCell::new(Vec::<Option<f64>>::new()));
+    let controller = ScrollController::new();
+    let dimensions = {
+        let built = Rc::clone(&built);
+        SliverLayoutBuilder::new(move |_ctx, _dimensions| {
+            built.borrow_mut().push(None);
+            tall_sliver(1_000.0)
+        })
+    };
+    let mut t = Tester::mount(scroll_view(WINDOW, &controller, dimensions.boxed()));
+    controller.jump_to(100.0).expect("not during a build");
+    t.pump();
+    assert_eq!(
+        *built.borrow(),
+        [None],
+        "premise: a scroll does not rebuild it"
+    );
+
+    // A sliver of another extent, so the built child marks the builder for
+    // layout again in the frame of the switch.
+    let constraints = {
+        let built = Rc::clone(&built);
+        SliverLayoutBuilder::of_constraints(move |_ctx, constraints| {
+            built.borrow_mut().push(Some(constraints.scroll_offset));
+            tall_sliver(900.0)
+        })
+    };
+    t.replace_root(scroll_view(WINDOW, &controller, constraints.boxed()));
+    t.pump();
+    assert_eq!(controller.position().extents_snapshot().pixels, 100.0);
+    assert_eq!(
+        *built.borrow(),
+        [None, Some(100.0)],
+        "one build for the switch"
+    );
+    t.finish();
+}
+
 /// The builder's sliver geometry is that of the sliver it built, so the
 /// sliver after it starts where the built one ends.
 #[test]
@@ -455,12 +499,12 @@ fn a_rebuild_requested_during_layout_is_delivered_and_the_next_one_too() {
     }
 }
 
-/// A builder that panics after a successful build is replaced by the error
-/// view, mounted in a box adapter sliver: it is laid out as wide as the
-/// viewport, painted, and the sliver after it starts where it ends. Once the
-/// builder succeeds again its sliver replaces the error view. Both forms,
-/// each rebuilt by what rebuilds it: a resize for the dimensions, a scroll
-/// step for the whole constraints.
+/// A builder that panics, on its first build or after a successful one, is
+/// replaced by the error view, mounted in a box adapter sliver: it is laid
+/// out as wide as the viewport, painted, and the sliver after it starts where
+/// it ends. Once the builder succeeds again its sliver replaces the error
+/// view. Both forms, each rebuilt by what rebuilds it: a resize for the
+/// dimensions, a scroll step for the whole constraints.
 #[test]
 fn a_panicking_sliver_layout_builder_shows_the_error_view_until_it_recovers() {
     const EXTENT: f64 = 150.0;
@@ -480,87 +524,99 @@ fn a_panicking_sliver_layout_builder_shows_the_error_view_until_it_recovers() {
         }),
     ];
     for (form, make) in forms {
-        let fails = Rc::new(Cell::new(false));
-        let builder = make(Rc::clone(&fails));
-        let controller = ScrollController::new();
-        // A long sliver after "After" keeps a range to scroll whatever the
-        // builder shows.
-        let view = |window: Size| {
-            Constrain::tight(window).child(
-                CustomScrollView::new((
-                    builder.clone().boxed(),
-                    SliverToBoxAdapter::new()
-                        .child(SizedBox::new(window.width, 50.0).child(Text::new("After"))),
-                    tall_sliver(1_000.0),
-                ))
-                .controller(controller.clone()),
-            )
-        };
-        let mut t = Tester::mount(view(WINDOW));
-        // Rebuilds the builder the way its form is rebuilt: the window width
-        // and the scroll offset in force after it.
-        let rebuild = |t: &mut Tester, step: u32| -> (f64, f64) {
-            if form == "new" {
-                let width = WINDOW.width - 10.0 * f64::from(step);
-                let window = Size::new(width, WINDOW.height);
-                t.replace_root(view(window));
-                (width, controller.position().extents_snapshot().pixels)
-            } else {
-                let offset = 10.0 * f64::from(step);
-                controller.jump_to(offset).expect("not during a build");
-                t.pump();
-                (
-                    WINDOW.width,
-                    controller.position().extents_snapshot().pixels,
+        for (when, fails_first) in [("on mount", true), ("after a success", false)] {
+            let case = format!("{form}, {when}");
+            let fails = Rc::new(Cell::new(fails_first));
+            let builder = make(Rc::clone(&fails));
+            let controller = ScrollController::new();
+            // A long sliver after "After" keeps a range to scroll whatever
+            // the builder shows.
+            let view = |window: Size| {
+                Constrain::tight(window).child(
+                    CustomScrollView::new((
+                        builder.clone().boxed(),
+                        SliverToBoxAdapter::new()
+                            .child(SizedBox::new(window.width, 50.0).child(Text::new("After"))),
+                        tall_sliver(1_000.0),
+                    ))
+                    .controller(controller.clone()),
                 )
-            }
-        };
-        assert!(
-            t.frame()
-                .render_all::<flui_objects::RenderErrorBox>()
-                .is_empty(),
-            "{form}: premise: the first build succeeds"
-        );
+            };
+            let mut t = Tester::mount(view(WINDOW));
+            // Rebuilds the builder the way its form is rebuilt: the window
+            // width and the scroll offset in force after it.
+            let rebuild = |t: &mut Tester, step: u32| -> (f64, f64) {
+                if form == "new" {
+                    let width = WINDOW.width - 10.0 * f64::from(step);
+                    let window = Size::new(width, WINDOW.height);
+                    t.replace_root(view(window));
+                    (width, controller.position().extents_snapshot().pixels)
+                } else {
+                    let offset = 10.0 * f64::from(step);
+                    controller.jump_to(offset).expect("not during a build");
+                    t.pump();
+                    (
+                        WINDOW.width,
+                        controller.position().extents_snapshot().pixels,
+                    )
+                }
+            };
 
-        fails.set(true);
-        let (width, offset) = rebuild(&mut t, 1);
-        assert!(
-            form == "new" || offset > 0.0,
-            "{form}: premise: the step scrolled"
-        );
-        let error = {
-            let mut frame = t.frame();
-            let mut errors = frame.render_all::<flui_objects::RenderErrorBox>();
-            assert_eq!(errors.len(), 1, "{form}: the error view is mounted");
-            errors.remove(0)
-        };
-        let size = error.size.expect("the error view is laid out");
-        assert_eq!(size.width, width, "{form}");
-        assert!(size.height > offset, "{form}: {size:?}");
-        assert_eq!(
-            t.rect(&find::text("After")).y,
-            size.height - offset,
-            "{form}: the next sliver follows it"
-        );
-        let painted = t.frame().draw_list().iter().any(|command| {
-            matches!(command.op, flui_painting::DrawOp::Rect { rect, .. }
-                if rect.width() == size.width)
-        });
-        assert!(painted, "{form}: the error view paints its box");
+            let (width, offset) = if fails_first {
+                (WINDOW.width, 0.0)
+            } else {
+                assert!(
+                    t.frame()
+                        .render_all::<flui_objects::RenderErrorBox>()
+                        .is_empty(),
+                    "{case}: premise: the first build succeeds"
+                );
+                fails.set(true);
+                let (width, offset) = rebuild(&mut t, 1);
+                assert!(
+                    form == "new" || offset > 0.0,
+                    "{case}: premise: the step scrolled"
+                );
+                (width, offset)
+            };
+            let error = {
+                let mut frame = t.frame();
+                let mut errors = frame.render_all::<flui_objects::RenderErrorBox>();
+                assert_eq!(errors.len(), 1, "{case}: the error view is mounted");
+                errors.remove(0)
+            };
+            let size = error.size.expect("the error view is laid out");
+            assert_eq!(size.width, width, "{case}");
+            assert!(size.height > offset, "{case}: {size:?}");
+            assert_eq!(
+                t.rect(&find::text("After")).y,
+                size.height - offset,
+                "{case}: the next sliver follows it"
+            );
+            let painted = t.frame().draw_list().iter().any(|command| {
+                matches!(command.op, flui_painting::DrawOp::Rect { rect, .. }
+                    if rect.width() == size.width)
+            });
+            assert!(painted, "{case}: the error view paints its box");
 
-        fails.set(false);
-        let (_, offset) = rebuild(&mut t, 2);
-        assert!(
-            t.frame()
-                .render_all::<flui_objects::RenderErrorBox>()
-                .is_empty(),
-            "{form}: the recovered builder's sliver replaces the error view"
-        );
-        assert_eq!(
-            t.rect(&find::text("After")).y,
-            EXTENT - offset,
-            "{form}: and the next sliver follows the built one"
-        );
-        t.finish();
+            fails.set(false);
+            let (_, offset) = rebuild(&mut t, 2);
+            assert!(
+                form == "new" || offset > 0.0,
+                "{case}: premise: the recovering step scrolled"
+            );
+            assert!(
+                t.frame()
+                    .render_all::<flui_objects::RenderErrorBox>()
+                    .is_empty(),
+                "{case}: the recovered builder's sliver replaces the error view"
+            );
+            assert_eq!(
+                t.rect(&find::text("After")).y,
+                EXTENT - offset,
+                "{case}: and the next sliver follows the built one"
+            );
+            t.finish();
+        }
     }
 }

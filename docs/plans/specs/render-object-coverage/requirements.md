@@ -571,15 +571,15 @@ Widgets `SliverLayoutBuilder` and `SliverFractionalPadding`; `PageView::pad_ends
   its first and last page with it when `pad_ends` is set (the default), and leaves no blank
   space when it is not.
 - With `pad_ends` set, every page can become the current page. With it unset, a target past the
-  maximum scroll extent clamps to it, and at the maximum extent, within the rest slop, the
-  current page is the last and a release at rest stays there, so the last page becomes current.
-  Every other page whose offset lies below the maximum extent by more than the rest slop becomes
-  current too. The pages before the last whose offset lies past the maximum extent, at it or
-  within the rest slop of it share the end with the last page: the pager never rests on one, and
-  a turn back from the end skips them so that it moves the pager; a run toward the end reports
-  one in passing before it reaches the end. That takes a viewport fraction of 0.5 or below, or
-  one just above 0.5 where `(2 * fraction - 1)` times the viewport is within the rest slop. A
-  range no longer than the rest slop does not scroll, and its first page stays current.
+  maximum scroll extent clamps to it, and at the maximum extent, within half a logical pixel on
+  every display, the current page is the last and a release at rest stays there, so the last
+  page becomes current. Every other page whose offset lies below the maximum extent by more than
+  half a logical pixel becomes current too. The pages before the last whose offset lies past the
+  maximum extent, at it or within half a logical pixel of it share the end with the last page:
+  the pager never rests on one, and a turn back from the end skips them so that it moves the
+  pager. That takes a viewport fraction of 0.5 or below, or one just above 0.5 where
+  `(2 * fraction - 1)` times the viewport is within half a logical pixel. A range no longer than
+  half a logical pixel has no end, and its first page stays current.
 
 Acceptance: widget tests `a_sliver_layout_builder_rebuilds_only_when_its_dimensions_change`
 (scrolled; the builder runs once), `a_sliver_layout_builder_of_constraints_rebuilds_on_a_scroll`,

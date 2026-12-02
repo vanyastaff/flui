@@ -398,10 +398,10 @@ struct PageAction {
 ///
 /// Unpadded pages narrower than the viewport end their scroll range before
 /// the last page's offset (Flutter #115755). Every page whose offset lies
-/// at that end, or within the rest slop of it, shares the end with the last
-/// page: a jump to it rests there, where the current page is the last. A
-/// range no longer than the rest slop does not scroll, so its first page
-/// stays the current one.
+/// at that end, or within half a logical pixel of it, shares the end with
+/// the last page: a jump to it rests there, where the current page is the
+/// last. A range no longer than half a logical pixel has no end, so its
+/// first page stays the current one.
 fn current_page(metrics: &ScrollMetrics, viewport_fraction: f64, page_count: Option<usize>) -> f64 {
     let page = metrics.page(viewport_fraction);
     match page_count.and_then(|count| count.checked_sub(1)) {
@@ -628,13 +628,11 @@ impl PageView {
     /// offset; [`PageController::page`] reports the last page there, a
     /// release at rest there stays, and a turn or a jump past that extent
     /// stops at it. The pages before the last whose offset lies past that
-    /// extent, at it or within the rest slop of it share the end with the
-    /// last page: the pager never rests on one of them, and a turn back from
-    /// the end skips them, though a run toward the end reports one in passing
-    /// ([`PageController::page`], [`on_page_changed`](Self::on_page_changed))
-    /// before it reaches the end. That takes a viewport fraction of 0.5 or
+    /// extent, at it or within half a logical pixel of it share the end with
+    /// the last page: the pager never rests on one of them, and a turn back
+    /// from the end skips them. That takes a viewport fraction of 0.5 or
     /// below, or one just above 0.5 where twice the fraction less one, times
-    /// the viewport, is within the rest slop.
+    /// the viewport, is within half a logical pixel.
     #[must_use]
     pub fn pad_ends(mut self, pad_ends: bool) -> Self {
         self.pad_ends = pad_ends;

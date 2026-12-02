@@ -3035,15 +3035,29 @@ pub(crate) fn snap_policy_targets() {
     }
     // Four pages of 0.6 of a 300-pixel viewport end their range at 420, short
     // of the last page's offset of 540: the end is where the last page rests.
+    // The end holds within half a logical pixel whatever the ratio, as the
+    // page controller reads it, though the ratio of 2 here rests within a
+    // quarter of one.
     let narrow = PageSnap::new(ViewportFraction::try_new(0.6).expect("a positive share"));
     let short_range =
         |pixels: f64| ScrollMetrics::new(pixels, 0.0, 420.0, 300.0).with_device_pixel_ratio(2.0);
     for (case, pixels, velocity, target) in [
         ("at rest at the end, it stays", 420.0, 0.0, 420.0),
         ("and a hair short of it", 419.8, 0.0, 420.0),
+        (
+            "and past the device slop, within half a pixel",
+            419.6,
+            0.0,
+            420.0,
+        ),
+        ("and at half a pixel", 419.5, 0.0, 420.0),
         ("and past it", 430.0, 0.0, 420.0),
-        ("farther off, the nearest page", 419.0, 0.0, 360.0),
+        ("at the fling tolerance forward", 420.0, 20.0, 420.0),
+        ("and back", 420.0, -20.0, 420.0),
+        ("past half a pixel, the nearest page", 419.4, 0.0, 360.0),
+        ("farther off, too", 419.0, 0.0, 360.0),
         ("a fling back leaves the end", 420.0, -500.0, 360.0),
+        ("and one past the tolerance", 420.0, -20.5, 360.0),
     ] {
         assert_eq!(
             narrow.target(&short_range(pixels), velocity),
@@ -3051,6 +3065,31 @@ pub(crate) fn snap_policy_targets() {
             "page, short range: {case}"
         );
     }
+    // A range of half a logical pixel or less has no end at any ratio, so a
+    // release at rest at its maximum snaps to the first page; a longer one
+    // stays at its end. The ratio of 2 here rests within a quarter of one.
+    for (case, range, target) in [
+        ("inside a quarter pixel", 0.2, 0.0),
+        ("past the device slop, within half a pixel", 0.4, 0.0),
+        ("at half a pixel", 0.5, 0.0),
+        ("past half a pixel, it stays", 0.6, 0.6),
+    ] {
+        let metrics = ScrollMetrics::new(range, 0.0, range, 300.0).with_device_pixel_ratio(2.0);
+        assert_eq!(
+            narrow.target(&metrics, 0.0),
+            target,
+            "page, a range of {range}: {case}"
+        );
+    }
+    // Pages longer than the viewport end their range past the last page's
+    // offset: three pages of 1.5 of a 100-pixel viewport end at 350, and a
+    // release at rest there snaps to the last page, at 300.
+    let wide = PageSnap::new(ViewportFraction::try_new(1.5).expect("a positive share"));
+    assert_eq!(
+        wide.target(&ScrollMetrics::new(350.0, 0.0, 350.0, 100.0), 0.0),
+        300.0,
+        "page, wide pages: the end snaps to a page"
+    );
     assert_eq!(AnchorSnap::try_new([]), Err(AnchorSnapError::Empty));
     assert_eq!(
         AnchorSnap::try_new([0.0, f64::NAN]),

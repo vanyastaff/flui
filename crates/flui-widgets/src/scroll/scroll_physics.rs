@@ -119,16 +119,17 @@ impl ScrollMetrics {
     }
 
     /// Whether `pixels` lies at the maximum extent of a range that scrolls, or
-    /// past it, within the [`rest_slop`](Self::rest_slop). A range no longer
-    /// than the rest slop counts as one that does not scroll.
+    /// past it, within [`END_SLOP`]. A range no longer than that counts as one
+    /// that does not scroll.
     ///
     /// The one rule for where a pager's range ends: `PageController::page`
     /// reports the last page there, a turn back skips the pages whose offset
     /// lies there, and [`PageSnap`](crate::PageSnap) lets a release at rest
-    /// there stay.
+    /// there stay. It reads no device pixel ratio: the controller reads a
+    /// position, which carries none, and the snap must agree with it.
     pub(crate) fn at_the_end(&self, pixels: f64) -> bool {
-        self.max_scroll_extent - self.min_scroll_extent > self.rest_slop()
-            && pixels >= self.max_scroll_extent - self.rest_slop()
+        self.max_scroll_extent - self.min_scroll_extent > END_SLOP
+            && pixels >= self.max_scroll_extent - END_SLOP
     }
 
     /// The scroll range, or `None` when the extents are unordered or not
@@ -165,12 +166,13 @@ impl ScrollMetrics {
     /// formula — distinct from the internal recompute
     /// `ScrollPosition::apply_viewport_dimension` drives. `PageSnap`
     /// (`nested/snap.rs`) rounds it to the page a release settles on, and
-    /// `PageController::page` reports it, except at the end of the range
-    /// ([`at_the_end`](Self::at_the_end)), where an unpadded pager's range
-    /// can stop short of the last page's offset: there the controller reports
-    /// the last page, and `PageSnap` lets a release at rest stay at the end
-    /// rather than round down to the page before it, so the two agree on the
-    /// page a pager rests on.
+    /// `PageController::page` reports it, except within half a logical pixel
+    /// of the maximum extent of a range that scrolls, where an unpadded
+    /// pager's range can stop short of the last page's offset: there the
+    /// controller reports the last page, and `PageSnap` over pages narrower
+    /// than the viewport lets a release at rest stay at the end rather than
+    /// round down to the page before it, so the two agree on the page a pager
+    /// rests on.
     ///
     /// This snapshot alone never special-cases a collapsed
     /// (`viewport_dimension == 0.0`) viewport's cached page
@@ -203,6 +205,12 @@ impl ScrollMetrics {
         page * self.viewport_dimension * viewport_fraction
     }
 }
+
+/// How far short of a scroll range's maximum extent, in logical pixels, still
+/// counts as at it for a pager's end of range ([`ScrollMetrics::at_the_end`]):
+/// half a logical pixel on every display, the [`rest_slop`] at a ratio of 1,
+/// which is what a [`ScrollMetrics`] read from a position carries.
+pub(crate) const END_SLOP: f64 = 0.5;
 
 /// Half a device pixel at `device_pixel_ratio`, in logical pixels: the slop a
 /// ballistic run rests within (ADR-0155), so whatever came to rest a hair off

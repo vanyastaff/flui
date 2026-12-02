@@ -18,13 +18,15 @@
 
 - A `PageView` whose viewport fraction is below 1 now centres its first and last page, and its
   scroll range grows by the two end insets. `pad_ends(false)` restores the old layout.
-- `PageSnap` lets a release at rest at the maximum extent stay there, where a range that stops
-  short of the last page's offset ends, instead of rounding it down to the page before.
+- `PageSnap` over pages narrower than the viewport lets a release at rest within half a logical
+  pixel of the maximum extent stay there, where a range that stops short of the last page's
+  offset ends, instead of rounding it down to the page before. Pages as wide as the viewport or
+  wider still snap to a page.
 
 ### Fixed
 
 - A `PageView` with `pad_ends(false)` whose pages are narrower than the viewport reports its last
   page as the current one at the end of its range, rests there after a slow release, and turns
   back from there with a move of the pager. The pages whose offset shares the end with the last
-  page (at a viewport fraction of 0.5 or below, or just above it within the rest slop) are still
-  never the page the pager rests on, and a run toward the end reports one in passing.
+  page (at a viewport fraction of 0.5 or below, or just above it within half a logical pixel) are
+  still never the page the pager rests on.

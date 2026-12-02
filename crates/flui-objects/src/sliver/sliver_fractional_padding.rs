@@ -9,10 +9,12 @@
 //! do the same with a build-during-layout fixpoint under every page view.
 //!
 //! The layout is [`RenderSliverPadding`]'s for the resolved insets: each
-//! pass resolves them from its constraints and runs that object's layout, and
-//! the child-position hooks ask the same resolved padding, so the two cannot
-//! disagree on the geometry or on where the child lies. A hit reaches the
-//! child at the paint offset that layout placed it at.
+//! pass resolves them from its constraints and runs that object's layout, so
+//! the two cannot disagree on the geometry. A hit reaches the child at the
+//! paint offset that layout placed it at. The child-position hooks
+//! (`child_main_axis_position`, `child_cross_axis_position`,
+//! `child_scroll_offset`) keep the trait's defaults: nothing in the
+//! repository calls them, positions come from the layout and the hit test.
 
 use flui_foundation::Single;
 use flui_foundation::geometry::{Axis, EdgeInsets};
@@ -22,8 +24,7 @@ use flui_rendering::{
     constraints::{SliverConstraints, SliverGeometry},
     context::{SliverHitTestContext, SliverLayoutContext},
     parent_data::SliverPhysicalParentData,
-    protocol::SliverProtocol,
-    traits::{RenderObject, RenderSliver},
+    traits::RenderSliver,
 };
 
 use super::RenderSliverPadding;
@@ -133,33 +134,6 @@ impl RenderSliver for RenderSliverFractionalPadding {
     ) -> flui_rendering::RenderResult<SliverGeometry> {
         let constraints = *ctx.constraints();
         self.padding(&constraints).perform_layout(ctx)
-    }
-
-    fn child_main_axis_position(
-        &self,
-        constraints: &SliverConstraints,
-        child: &dyn RenderObject<SliverProtocol>,
-    ) -> f64 {
-        self.padding(constraints)
-            .child_main_axis_position(constraints, child)
-    }
-
-    fn child_cross_axis_position(
-        &self,
-        constraints: &SliverConstraints,
-        child: &dyn RenderObject<SliverProtocol>,
-    ) -> f64 {
-        self.padding(constraints)
-            .child_cross_axis_position(constraints, child)
-    }
-
-    fn child_scroll_offset(
-        &self,
-        constraints: &SliverConstraints,
-        child: &dyn RenderObject<SliverProtocol>,
-    ) -> Option<f64> {
-        self.padding(constraints)
-            .child_scroll_offset(constraints, child)
     }
 
     fn hit_test(

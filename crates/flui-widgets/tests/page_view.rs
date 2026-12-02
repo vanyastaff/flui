@@ -934,7 +934,7 @@ fn an_unpadded_page_view_leaves_no_blank_space() {
 /// reported, and a release at rest there stays; a turn back leaves it, and a
 /// turn on returns to it. A turn back from the first page stays there. Where
 /// pages share the end's offset a turn back skips them. Pages that fit the
-/// window, or overflow it by less than the rest slop, do not scroll.
+/// window, or overflow it by less than half a logical pixel, have no end.
 #[test]
 fn an_unpadded_page_view_reaches_its_last_page() {
     let fraction = ViewportFraction::try_new(0.6).expect("a positive share");
@@ -1024,12 +1024,12 @@ fn an_unpadded_page_view_reaches_its_last_page() {
     );
     t.finish();
 
-    // Pages that fit the window do not scroll, and neither do pages that
-    // overflow it by less than the rest slop: the first page is current.
+    // Pages that fit the window have no end, and neither do pages that
+    // overflow it by less than half a logical pixel: the first page is current.
     // Each row's range: zero, or above zero and within the half-pixel slop.
     for (fraction, case, has_range) in [
         (0.3, "no range", false),
-        (0.3334, "a range inside the rest slop", true),
+        (0.3334, "a range inside half a logical pixel", true),
     ] {
         let share = ViewportFraction::try_new(fraction).expect("a positive share");
         let controller = PageController::with_params(0, share);
