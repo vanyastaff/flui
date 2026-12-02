@@ -8,7 +8,7 @@
 //! object alone and a scenario of the widget above it are written in one vocabulary.
 //!
 //! ```
-//! use flui_foundation::geometry::Size;
+//! use flui_foundation::geometry::{Offset, Size};
 //! use flui_objects::{RenderColoredBox, RenderPadding};
 //! use flui_rendering::testing::{RenderReads, RenderTester, box_node};
 //!
@@ -19,7 +19,8 @@
 //! .run_frame();
 //!
 //! let swatch = run.only::<RenderColoredBox>().expect("one colored box");
-//! assert_eq!(swatch.size, Some(Size::new(50.0, 40.0)));
+//! assert_eq!(swatch.size, Some(Size::new(180.0, 180.0)));
+//! assert_eq!(swatch.offset, Offset::new(10.0, 10.0));
 //! assert_eq!(run.draw_list().len(), 1);
 //! ```
 //!
