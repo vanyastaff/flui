@@ -13,7 +13,7 @@ use crate::storage::{EnterRefusal, RenderTree};
 use super::{
     PipelineOwner,
     poison::{LayoutFailureKind, LayoutPoison},
-    subtree_arena::{QueryWalk, ensure_stack},
+    subtree_arena::{QueryWalk, distance_to_actual_baseline, ensure_stack},
 };
 
 // ============================================================================
@@ -45,39 +45,9 @@ impl PipelineOwner {
         dimension: crate::storage::IntrinsicDimension,
         extent: f64,
     ) -> crate::error::RenderResult<f64> {
-        // The query fills layout caches and may poison (and unflag) nodes.
-        self.scheduler.forget_layout_walks();
-        let text = self.text_handle();
-        let Self {
-            render_tree,
-            layout_poison,
-            text_measurers,
-            text_sizing,
-            ..
-        } = self;
-        if !render_tree.contains(id) {
-            return Err(crate::error::RenderError::NodeNotFound(id));
-        }
-        let walk = QueryWalk::new(render_tree);
-        let mut ctx = QueryPoisonContext::new(
-            layout_poison,
-            TextLender::new(text.cell(), text_measurers, text_sizing),
-        );
-        let result = intrinsic_query(&walk, &mut ctx, id, dimension, extent);
-        // The walk root's own failure is recorded exactly like a dirty
-        // root's in `run_layout`: the failure closures only see
-        // parent/child pairs, so the root of the query must be counted
-        // here or it would never accrue budget itself.
-        if let Err(e) = &result {
-            ctx.note_failure(id, id, e);
-        }
-        let QueryPoisonContext {
-            failures,
-            successes,
-            ..
-        } = ctx;
-        apply_query_poison_drain(render_tree, layout_poison, failures, successes);
-        result
+        self.run_query(id, Memo::Cache, |walk, ctx| {
+            intrinsic_root(walk, ctx, id, dimension, extent)
+        })
     }
 
     /// The size a box subtree WOULD take under `constraints`, memoized
@@ -91,32 +61,9 @@ impl PipelineOwner {
         id: RenderId,
         constraints: crate::constraints::BoxConstraints,
     ) -> crate::error::RenderResult<flui_foundation::geometry::Size> {
-        // The query fills layout caches and may poison (and unflag) nodes.
-        self.scheduler.forget_layout_walks();
-        let text = self.text_handle();
-        let Self {
-            render_tree,
-            layout_poison,
-            text_measurers,
-            text_sizing,
-            ..
-        } = self;
-        if !render_tree.contains(id) {
-            return Err(crate::error::RenderError::NodeNotFound(id));
-        }
-        let walk = QueryWalk::new(render_tree);
-        let mut ctx = QueryPoisonContext::new(
-            layout_poison,
-            TextLender::new(text.cell(), text_measurers, text_sizing),
-        );
-        let result = dry_layout_query(&walk, &mut ctx, id, constraints);
-        let QueryPoisonContext {
-            failures,
-            successes,
-            ..
-        } = ctx;
-        apply_query_poison_drain(render_tree, layout_poison, failures, successes);
-        result
+        self.run_query(id, Memo::Cache, |walk, ctx| {
+            dry_layout_query(walk, ctx, id, constraints)
+        })
     }
 
     /// The dry baseline of a box node for `constraints`, memoized per
@@ -133,8 +80,88 @@ impl PipelineOwner {
         constraints: crate::constraints::BoxConstraints,
         baseline: crate::traits::TextBaseline,
     ) -> crate::error::RenderResult<Option<f64>> {
-        // The query fills layout caches and may poison (and unflag) nodes.
-        self.scheduler.forget_layout_walks();
+        self.run_query(id, Memo::Cache, |walk, ctx| {
+            dry_baseline_query(walk, ctx, id, constraints, baseline)
+        })
+    }
+
+    /// [`Self::box_intrinsic_dimension`] computed again at every node of the subtree, reading
+    /// and writing no layout cache and recording no layout poison (ADR-0406 §4): the answer
+    /// the subtree gives now, which a test holds to its layout without moving what a later
+    /// query or a mark would find.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn box_intrinsic_dimension_uncached(
+        &mut self,
+        id: RenderId,
+        dimension: crate::storage::IntrinsicDimension,
+        extent: f64,
+    ) -> crate::error::RenderResult<f64> {
+        self.run_query(id, Memo::Bypass, |walk, ctx| {
+            intrinsic_root(walk, ctx, id, dimension, extent)
+        })
+    }
+
+    /// [`Self::box_dry_layout`] computed again at every node of the subtree, as
+    /// [`Self::box_intrinsic_dimension_uncached`] computes an intrinsic.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn box_dry_layout_uncached(
+        &mut self,
+        id: RenderId,
+        constraints: crate::constraints::BoxConstraints,
+    ) -> crate::error::RenderResult<flui_foundation::geometry::Size> {
+        self.run_query(id, Memo::Bypass, |walk, ctx| {
+            dry_layout_query(walk, ctx, id, constraints)
+        })
+    }
+
+    /// [`Self::box_dry_baseline`] computed again at every node of the subtree, as
+    /// [`Self::box_intrinsic_dimension_uncached`] computes an intrinsic.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn box_dry_baseline_uncached(
+        &mut self,
+        id: RenderId,
+        constraints: crate::constraints::BoxConstraints,
+        baseline: crate::traits::TextBaseline,
+    ) -> crate::error::RenderResult<Option<f64>> {
+        self.run_query(id, Memo::Bypass, |walk, ctx| {
+            dry_baseline_query(walk, ctx, id, constraints, baseline)
+        })
+    }
+
+    /// The distance from the top of box `id` to its first baseline of `baseline` kind after
+    /// its layout, as its parent's layout reads it: through every box that forwards its baseline
+    /// to its only child.
+    ///
+    /// # Errors
+    ///
+    /// [`RenderError::NodeNotFound`](crate::error::RenderError::NodeNotFound) for a stale or
+    /// foreign id, and the error the box's own baseline query returns.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn box_actual_baseline(
+        &mut self,
+        id: RenderId,
+        baseline: crate::traits::TextBaseline,
+    ) -> crate::error::RenderResult<Option<f64>> {
+        if !self.render_tree.contains(id) {
+            return Err(crate::error::RenderError::NodeNotFound(id));
+        }
+        let lease = self.render_tree.lease();
+        distance_to_actual_baseline(&lease, id, baseline)
+    }
+
+    /// Run `query` over the subtree at `id` on a lease of the tree. A walk that memoizes
+    /// fills layout caches and may poison (and unflag) nodes, so it forgets the scheduler's
+    /// layout walks and drains what it recorded into the poison table; a walk that bypasses
+    /// the caches changes neither, and drops what it recorded.
+    fn run_query<T>(
+        &mut self,
+        id: RenderId,
+        memo: Memo,
+        query: impl FnOnce(&QueryWalk<'_>, &mut QueryPoisonContext<'_>) -> crate::error::RenderResult<T>,
+    ) -> crate::error::RenderResult<T> {
+        if memo == Memo::Cache {
+            self.scheduler.forget_layout_walks();
+        }
         let text = self.text_handle();
         let Self {
             render_tree,
@@ -150,16 +177,53 @@ impl PipelineOwner {
         let mut ctx = QueryPoisonContext::new(
             layout_poison,
             TextLender::new(text.cell(), text_measurers, text_sizing),
+            memo,
         );
-        let result = dry_baseline_query(&walk, &mut ctx, id, constraints, baseline);
+        let result = query(&walk, &mut ctx);
         let QueryPoisonContext {
             failures,
             successes,
             ..
         } = ctx;
-        apply_query_poison_drain(render_tree, layout_poison, failures, successes);
+        if memo == Memo::Cache {
+            apply_query_poison_drain(render_tree, layout_poison, failures, successes);
+        }
         result
     }
+}
+
+/// Whether a query walk reads and writes the per-node layout caches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Memo {
+    /// Answer from a node's cache, and cache what is computed.
+    Cache,
+    /// Compute every node again and cache nothing: a check that the answers agree with the
+    /// layout, which must leave the caches as a later query or mark finds them.
+    #[cfg_attr(
+        not(any(test, feature = "testing")),
+        expect(
+            dead_code,
+            reason = "only the testing kit's prediction check bypasses the caches"
+        )
+    )]
+    Bypass,
+}
+
+/// The intrinsic query of a walk's root: the root's own failure is recorded exactly like a
+/// dirty root's in `run_layout`. The failure closures only see parent/child pairs, so the
+/// root of the query must be counted here or it would never accrue budget itself.
+fn intrinsic_root(
+    walk: &QueryWalk<'_>,
+    ctx: &mut QueryPoisonContext<'_>,
+    id: RenderId,
+    dimension: crate::storage::IntrinsicDimension,
+    extent: f64,
+) -> crate::error::RenderResult<f64> {
+    let result = intrinsic_query(walk, ctx, id, dimension, extent);
+    if let Err(e) = &result {
+        ctx.note_failure(id, id, e);
+    }
+    result
 }
 
 // ============================================================================
@@ -174,6 +238,8 @@ impl PipelineOwner {
 /// walk's borrows are released.
 pub(super) struct QueryPoisonContext<'a> {
     poison: &'a LayoutPoison,
+    /// Whether the walk reads and writes the per-node layout caches.
+    memo: Memo,
     /// The UI runtime's text context, lent to every node the query measures;
     /// each loan records the node it was made for.
     text: TextLender<'a>,
@@ -187,9 +253,10 @@ pub(super) struct QueryPoisonContext<'a> {
 }
 
 impl<'a> QueryPoisonContext<'a> {
-    fn new(poison: &'a LayoutPoison, text: TextLender<'a>) -> Self {
+    fn new(poison: &'a LayoutPoison, text: TextLender<'a>, memo: Memo) -> Self {
         Self {
             poison,
+            memo,
             text,
             failures: Vec::new(),
             successes: Vec::new(),
@@ -380,10 +447,11 @@ fn intrinsic_query_impl(
                 constraints_protocol: "box",
             });
         };
-        if let Some(hit) = entry
-            .state()
-            .layout_cache()
-            .peek_intrinsic(dimension, extent)
+        if ctx.memo == Memo::Cache
+            && let Some(hit) = entry
+                .state()
+                .layout_cache()
+                .peek_intrinsic(dimension, extent)
         {
             return Ok(hit);
         }
@@ -426,10 +494,12 @@ fn intrinsic_query_impl(
                 .render_object()
                 .intrinsic_raw(dimension, extent, &mut query)
         }?;
-        entry
-            .state_mut()
-            .layout_cache_mut()
-            .insert_intrinsic(dimension, extent, value);
+        if ctx.memo == Memo::Cache {
+            entry
+                .state_mut()
+                .layout_cache_mut()
+                .insert_intrinsic(dimension, extent, value);
+        }
         Ok(value)
     })()
 }
@@ -478,7 +548,9 @@ fn dry_layout_query_impl(
                 constraints_protocol: "box",
             });
         };
-        if let Some(hit) = entry.state().layout_cache().peek_dry_layout(constraints) {
+        if ctx.memo == Memo::Cache
+            && let Some(hit) = entry.state().layout_cache().peek_dry_layout(constraints)
+        {
             return Ok(hit);
         }
 
@@ -524,10 +596,12 @@ fn dry_layout_query_impl(
                 .render_object()
                 .dry_layout_raw(constraints, &mut query)
         }?;
-        entry
-            .state_mut()
-            .layout_cache_mut()
-            .insert_dry_layout(constraints, value);
+        if ctx.memo == Memo::Cache {
+            entry
+                .state_mut()
+                .layout_cache_mut()
+                .insert_dry_layout(constraints, value);
+        }
         Ok(value)
     })()
 }
@@ -576,10 +650,11 @@ fn dry_baseline_query_impl(
                 constraints_protocol: "box",
             });
         };
-        if let Some(hit) = entry
-            .state()
-            .layout_cache()
-            .peek_dry_baseline(constraints, baseline)
+        if ctx.memo == Memo::Cache
+            && let Some(hit) = entry
+                .state()
+                .layout_cache()
+                .peek_dry_baseline(constraints, baseline)
         {
             return Ok(hit);
         }
@@ -628,10 +703,12 @@ fn dry_baseline_query_impl(
                 .render_object()
                 .dry_baseline_raw(constraints, baseline, &mut query)
         }?;
-        entry
-            .state_mut()
-            .layout_cache_mut()
-            .insert_dry_baseline(constraints, baseline, value);
+        if ctx.memo == Memo::Cache {
+            entry
+                .state_mut()
+                .layout_cache_mut()
+                .insert_dry_baseline(constraints, baseline, value);
+        }
         Ok(value)
     })()
 }

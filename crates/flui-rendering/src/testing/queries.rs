@@ -83,6 +83,25 @@ pub trait BoxQueryRun {
             .box_dry_baseline(id, constraints, baseline)
             .unwrap_or_else(|e| panic!("dry baseline query failed for {id:?}: {e}"))
     }
+
+    /// Hold the predictions of every laid-out box of the run's tree to its layout
+    /// ([`check_predictions`](super::check_predictions)), with queries that read and write no
+    /// layout cache.
+    ///
+    /// # Errors
+    ///
+    /// [`Mispredictions`](super::Mispredictions) listing each prediction that disagrees.
+    ///
+    /// # Panics
+    ///
+    /// When the run's tree has no root.
+    fn check_predictions(&mut self) -> Result<(), super::Mispredictions> {
+        let owner = self.pipeline_mut();
+        let root = owner
+            .root_id()
+            .expect("a run's tree has a root to check the predictions of");
+        super::check_predictions(owner, root)
+    }
 }
 
 impl BoxQueryRun for LayoutRun {

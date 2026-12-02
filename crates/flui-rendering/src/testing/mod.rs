@@ -72,6 +72,7 @@ mod frame_paint;
 mod harness;
 pub mod inspect;
 pub mod parent_data;
+pub mod predictions;
 pub mod queries;
 pub mod raw_tree;
 mod report;
@@ -93,6 +94,7 @@ pub use harness::{
 };
 pub use inspect::{Probe, hit_path_with_transforms, localize_hit_point};
 pub use parent_data::ParentDataSeed;
+pub use predictions::{BoxMisprediction, Misprediction, Mispredictions, check_predictions};
 pub use queries::BoxQueryRun;
 pub use report::FrameReport;
 pub use scene::{SceneHost, compose_root};
