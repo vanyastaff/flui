@@ -813,6 +813,47 @@ pub(crate) fn a_scroll_behavior_builds_the_bar_of_its_scroll_views() {
         painted(&mut t, INNER_THUMB).is_empty(),
         "and the behavior adds no second one"
     );
+    // A listener between the explicit bar and its list is one more observer of the list, not
+    // a wall: the bar still paints the list's position and the behavior still adds none.
+    t.replace_root(root(ScrollConfiguration::new(
+        Rc::clone(&behavior),
+        shown(flui_widgets::ScrollListener::new(column(&scroll, 3000.0))),
+    )));
+    assert_eq!(
+        thumb(&mut t, THUMB).top(),
+        135.0,
+        "the explicit bar shows over a listener"
+    );
+    assert!(
+        painted(&mut t, INNER_THUMB).is_empty(),
+        "and the behavior adds no second one under the listener"
+    );
+    // A listener that absorbs keeps its list from the explicit bar above it: that bar has
+    // nothing to paint, and the behavior adds the list's own.
+    t.replace_root(root(ScrollConfiguration::new(
+        Rc::clone(&behavior),
+        Scrollbar::new(flui_widgets::ScrollListener::new(column(&scroll, 3000.0)).absorb(true))
+            .thumb_color(THUMB),
+    )));
+    assert!(
+        painted(&mut t, THUMB).is_empty(),
+        "a bar above an absorbing listener paints no thumb"
+    );
+    assert_eq!(
+        thumb(&mut t, INNER_THUMB).top(),
+        135.0,
+        "and the behavior adds the bar of the scroll view under that listener"
+    );
+    // A listener alone is no bar: the scroll view under it keeps the one its behavior gives.
+    t.replace_root(root(ScrollConfiguration::new(
+        Rc::clone(&behavior),
+        flui_widgets::ScrollListener::new(column(&scroll, 3000.0)),
+    )));
+    assert_eq!(
+        thumb(&mut t, INNER_THUMB).top(),
+        135.0,
+        "the scroll view under a listener keeps its behavior's bar"
+    );
     // A bar that follows another controller is not the bar of the scroll
     // view under it, which keeps the one its behavior gives it.
     let elsewhere = ScrollController::new();
@@ -981,4 +1022,107 @@ impl std::fmt::Debug for DirectedState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("DirectedState")
     }
+}
+
+/// An explicit bar over a scroll view built once, which follows that scroll view or, while
+/// `elsewhere` says so, another controller.
+#[derive(Clone, StatefulView)]
+struct Following {
+    elsewhere: SharedSignal<bool>,
+    other: ScrollController,
+    child: BoxedView,
+}
+
+struct FollowingState {
+    elsewhere: SharedSignal<bool>,
+}
+
+impl StatefulView for Following {
+    type State = FollowingState;
+
+    fn create_state(&self, _ctx: &dyn flui_view::LifecycleContext) -> Self::State {
+        FollowingState {
+            elsewhere: self.elsewhere.clone(),
+        }
+    }
+}
+
+impl flui_view::ViewState<Following> for FollowingState {
+    fn init_state(&mut self, ctx: &dyn flui_view::LifecycleContext) {
+        self.elsewhere.bind(ctx);
+    }
+
+    fn build(&self, view: &Following, ctx: &dyn BuildContext) -> impl IntoView {
+        let bar = shown(view.child.clone());
+        if self.elsewhere.get(ctx) {
+            bar.controller(
+                view.other.clone(),
+                flui_rendering::constraints::AxisDirection::TopToBottom,
+            )
+        } else {
+            bar
+        }
+    }
+}
+
+impl std::fmt::Debug for Following {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Following")
+    }
+}
+
+impl std::fmt::Debug for FollowingState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FollowingState")
+    }
+}
+
+/// A bar that turns to another controller tells the scroll view under it, though nothing
+/// else of that scroll view changed: its behavior gives it a bar of its own, and takes the
+/// bar away again when the explicit one comes back.
+pub(crate) fn a_bar_that_turns_to_another_controller_gives_the_scroll_view_back_its_bar() {
+    #[derive(Debug)]
+    struct Bars;
+    impl ScrollBehavior for Bars {
+        fn build_scrollbar(
+            &self,
+            _ctx: &dyn BuildContext,
+            child: BoxedView,
+            details: &ScrollableDetails,
+        ) -> BoxedView {
+            Scrollbar::for_scrollable(details, child)
+                .thumb_visibility(true)
+                .thumb_color(INNER_THUMB)
+                .boxed()
+        }
+    }
+    let behavior: Rc<dyn ScrollBehavior> = Rc::new(Bars);
+    let scroll = ScrollController::new();
+    let elsewhere = SharedSignal::new(false);
+    let mut t = mount(ScrollConfiguration::new(
+        behavior,
+        Following {
+            elsewhere: elsewhere.clone(),
+            other: ScrollController::new(),
+            child: column(&scroll, 3000.0).boxed(),
+        },
+    ));
+    assert!(
+        painted(&mut t, INNER_THUMB).is_empty(),
+        "the explicit bar is the scroll view's bar"
+    );
+    elsewhere.update(|elsewhere| *elsewhere = true);
+    t.pump();
+    assert_eq!(
+        thumb(&mut t, INNER_THUMB),
+        Rect::from_ltwh(294.0, 0.0, 6.0, 30.0),
+        "the scroll view under a bar that left it has its behavior's bar"
+    );
+    elsewhere.update(|elsewhere| *elsewhere = false);
+    t.pump();
+    assert!(
+        painted(&mut t, INNER_THUMB).is_empty(),
+        "and loses it when the explicit bar follows it again"
+    );
+    t.finish();
 }

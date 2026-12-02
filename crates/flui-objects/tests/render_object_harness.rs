@@ -152,6 +152,8 @@ mod configuration;
 mod flutter_corpus;
 #[path = "harness/image_paint.rs"]
 mod image_paint;
+#[path = "harness/layout_geometry.rs"]
+mod layout_geometry;
 #[path = "harness/overflow_bar.rs"]
 mod overflow_bar;
 #[path = "harness/predictions.rs"]
@@ -13641,6 +13643,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     configuration,
     flutter_corpus,
     image_paint,
+    layout_geometry,
     overflow_bar,
     predictions,
     shown,
@@ -16131,6 +16134,38 @@ fn family_multi_child() {
                 "toolbar_items_keep_every_command_reachable",
                 harness_toolbar_items_keep_every_command_reachable,
             ),
+        ],
+    );
+}
+
+#[test]
+fn family_layout_geometry() {
+    run_family(
+        "layout_geometry",
+        &[
+            ("align_places_its_child_at_each_of_nine_alignments", layout_geometry::harness_align_places_its_child_at_each_of_nine_alignments),
+            ("align_factors_size_the_box_from_its_child", layout_geometry::harness_align_factors_size_the_box_from_its_child),
+            ("flex_main_axis_alignment_distributes_free_space", layout_geometry::harness_flex_main_axis_alignment_distributes_free_space),
+            ("flex_cross_axis_alignment_places_children_across", layout_geometry::harness_flex_cross_axis_alignment_places_children_across),
+            ("flex_main_axis_size_decides_the_main_extent", layout_geometry::harness_flex_main_axis_size_decides_the_main_extent),
+            ("flex_factors_split_the_remaining_space", layout_geometry::harness_flex_factors_split_the_remaining_space),
+            ("stack_aligns_its_non_positioned_children", layout_geometry::harness_stack_aligns_its_non_positioned_children),
+            ("stack_fit_decides_its_non_positioned_constraints", layout_geometry::harness_stack_fit_decides_its_non_positioned_constraints),
+            ("stack_positioned_insets_place_and_size_children", layout_geometry::harness_stack_positioned_insets_place_and_size_children),
+            ("wrap_alignment_distributes_each_run", layout_geometry::harness_wrap_alignment_distributes_each_run),
+            ("wrap_run_alignment_distributes_the_runs", layout_geometry::harness_wrap_run_alignment_distributes_the_runs),
+            ("wrap_cross_alignment_places_children_in_their_run", layout_geometry::harness_wrap_cross_alignment_places_children_in_their_run),
+            ("wrap_spacing_and_directions_place_children", layout_geometry::harness_wrap_spacing_and_directions_place_children),
+            ("fitted_box_maps_its_child_for_each_fit", layout_geometry::harness_fitted_box_maps_its_child_for_each_fit),
+            ("fitted_box_alignment_places_the_fitted_child", layout_geometry::harness_fitted_box_alignment_places_the_fitted_child),
+            ("fractionally_sized_box_sizes_and_aligns_its_child", layout_geometry::harness_fractionally_sized_box_sizes_and_aligns_its_child),
+            ("rotated_box_turns_swap_size_and_rotate_its_child", layout_geometry::harness_rotated_box_turns_swap_size_and_rotate_its_child),
+            ("constraints_transform_box_drops_the_free_axes", layout_geometry::harness_constraints_transform_box_drops_the_free_axes),
+            ("constrained_box_enforces_its_constraints_within_the_parents", layout_geometry::harness_constrained_box_enforces_its_constraints_within_the_parents),
+            ("limited_box_caps_only_its_unbounded_axes", layout_geometry::harness_limited_box_caps_only_its_unbounded_axes),
+            ("aspect_ratio_solves_its_size_from_the_constraints", layout_geometry::harness_aspect_ratio_solves_its_size_from_the_constraints),
+            ("padding_insets_its_child_per_edge", layout_geometry::harness_padding_insets_its_child_per_edge),
+            ("transform_and_fractional_translation_move_only_paint", layout_geometry::harness_transform_and_fractional_translation_move_only_paint),
         ],
     );
 }
