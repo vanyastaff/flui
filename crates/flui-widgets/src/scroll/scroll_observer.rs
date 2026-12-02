@@ -177,7 +177,9 @@ impl Drop for ObserverSeat {
 /// above it.
 #[derive(Debug, Default)]
 pub(crate) struct ObservedBy {
-    seats: Vec<ObserverSeat>,
+    /// A boxed slice: the list is as wide as a pointer and a length in every
+    /// scroll view, and most hold no seat.
+    seats: Box<[ObserverSeat]>,
     /// Whether one of those observers paints this scroll view's bar.
     under_scrollbar: bool,
 }
@@ -206,7 +208,7 @@ impl ObservedBy {
         }
         // Observers hear an attachment while it is made: the seats are held
         // here until every one is, so a panic among them detaches them all.
-        let mut outgoing = std::mem::take(&mut self.seats);
+        let mut outgoing: Vec<ObserverSeat> = std::mem::take(&mut self.seats).into_vec();
         let mut seats = Vec::with_capacity(chain.len());
         for link in chain.iter() {
             let held = outgoing.iter().position(|seat| seat.is_for(&link.observer));
@@ -219,7 +221,7 @@ impl ObservedBy {
                 None => link.observer.attach(scroll.clone()),
             });
         }
-        self.seats = seats;
+        self.seats = seats.into_boxed_slice();
         // The observers this scroll view left hear it after the new ones
         // took it.
         drop(outgoing);
