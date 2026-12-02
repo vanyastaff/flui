@@ -1125,8 +1125,8 @@ fn a_disposal_before_any_listener_reaches_every_clone() {
     assert!(alias.is_disposed(), "a clone made before the disposal");
 }
 
-/// A round on a channel nobody listens to yet, and so without storage, still runs its
-/// observer inside the round's custody: a listener the observer adds waits for the next
+/// A round with an observer on a channel nobody listens to yet runs the observer inside the
+/// round's custody, as on any channel: a listener the observer adds waits for the next
 /// round, and the observer's panic is the round's failure, not an unwind out of the channel.
 #[test]
 fn an_observer_of_a_channel_without_listeners_runs_in_the_rounds_custody() {
@@ -1161,5 +1161,31 @@ fn an_observer_of_a_channel_without_listeners_runs_in_the_rounds_custody() {
         .into_failure()
         .expect("the observer's panic is the round's failure");
     assert_eq!(failure.payload().downcast_ref::<&str>(), Some(&"observer"));
+    drop(failure);
+
+    // A listener the observer adds and withdraws again retires with the round: its capture's
+    // panicking `Drop` runs after the observer has finished, as the round's failure.
+    struct PanicsOnDrop;
+    impl Drop for PanicsOnDrop {
+        fn drop(&mut self) {
+            panic!("capture");
+        }
+    }
+    let fresh = ChangeNotifier::new();
+    let finished = Cell::new(false);
+    let mut recovery = PanicRecovery::new();
+    fresh.notify_listeners_with_recovery_before(&mut recovery.scope(), || {
+        let capture = PanicsOnDrop;
+        let listening = fresh.listen(Rc::new(move || {
+            let _capture = &capture;
+        }));
+        listening.detach();
+        finished.set(true);
+    });
+    assert!(finished.get(), "the withdrawal did not unwind the observer");
+    let failure = recovery
+        .into_failure()
+        .expect("the capture's panic is the round's failure");
+    assert_eq!(failure.payload().downcast_ref::<&str>(), Some(&"capture"));
     drop(failure);
 }

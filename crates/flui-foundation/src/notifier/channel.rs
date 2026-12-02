@@ -717,7 +717,7 @@ impl<Arg> Notifier<Arg> {
         arg: &Arg,
         recovery: &mut RecoveryScope<'_>,
     ) {
-        self.notify_selection(arg, None, recovery, || {});
+        self.notify_selection(arg, None, recovery);
     }
 
     pub(crate) fn notify_unchecked_with_recovery_before(
@@ -726,7 +726,10 @@ impl<Arg> Notifier<Arg> {
         recovery: &mut RecoveryScope<'_>,
         before: impl FnOnce(),
     ) {
-        self.notify_selection(arg, None, recovery, before);
+        // The observer may add, withdraw or dispose listeners, and the round
+        // keeps what it withdraws in its custody until the round ends: that
+        // custody is the storage's, so the observer's round makes it.
+        Self::deliver(self.listeners(), arg, None, recovery, before);
     }
 
     /// Deliver previously admitted membership, skipping removed subscriptions.
@@ -738,22 +741,30 @@ impl<Arg> Notifier<Arg> {
         recovery: &mut RecoveryScope<'_>,
     ) {
         if !self.check_disposed() {
-            self.notify_selection(arg, Some(ids), recovery, || {});
+            self.notify_selection(arg, Some(ids), recovery);
         }
     }
 
+    /// A round without an observer: a channel without storage has no
+    /// listener, so it has nothing to deliver.
     fn notify_selection(
         &self,
         arg: &Arg,
         ids: Option<&[ListenerId]>,
         recovery: &mut RecoveryScope<'_>,
+    ) {
+        if let Some(storage) = self.shared() {
+            Self::deliver(storage, arg, ids, recovery, || {});
+        }
+    }
+
+    fn deliver(
+        storage: &ListenerStorage<Arg>,
+        arg: &Arg,
+        ids: Option<&[ListenerId]>,
+        recovery: &mut RecoveryScope<'_>,
         before: impl FnOnce(),
     ) {
-        let Some(storage) = self.shared() else {
-            // No storage, no listener: only the observer runs.
-            recovery.run(before);
-            return;
-        };
         recovery.with_failure_latch(&storage.failed, |recovery| {
             storage.delivery_depth.set(
                 storage
