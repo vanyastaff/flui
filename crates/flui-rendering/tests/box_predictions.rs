@@ -42,6 +42,8 @@ enum Lie {
     InfiniteMaxHeight,
     /// Its minimum intrinsic height is negative.
     NegativeMinHeight,
+    /// Its minimum intrinsic width is -1 and its minimum intrinsic height -2.
+    NegativeMinimums,
     /// Its minimum intrinsic width fails.
     IntrinsicFails,
     /// Its dry layout fails.
@@ -129,6 +131,7 @@ impl RenderBox for Leaf40 {
     ) -> flui_rendering::RenderResult<f64> {
         match self.lie {
             Lie::MinimumWidth => Ok(self.intrinsic(SIDE + 1.0)),
+            Lie::NegativeMinimums => Ok(self.intrinsic(-1.0)),
             Lie::IntrinsicFails => Err(refusal()),
             _ => Ok(self.intrinsic(self.side())),
         }
@@ -151,6 +154,7 @@ impl RenderBox for Leaf40 {
             Lie::MinimumHeight => SIDE + 1.0,
             Lie::NegativeMinHeight if width.is_finite() => -width,
             Lie::NegativeMinHeight => -1.0,
+            Lie::NegativeMinimums => -2.0,
             _ => self.side(),
         }))
     }
@@ -216,6 +220,11 @@ fn tall() -> BoxConstraints {
     BoxConstraints::new(0.0, 200.0, 0.0, f64::INFINITY)
 }
 
+/// Loose constraints whose width is unbounded, so no intrinsic is asked at a bounded width.
+fn wide() -> BoxConstraints {
+    BoxConstraints::new(0.0, f64::INFINITY, 0.0, 100.0)
+}
+
 /// The mispredictions of `extents` built by `each`.
 fn at(extents: &[f64], each: impl Fn(f64) -> Misprediction) -> Vec<Misprediction> {
     extents.iter().copied().map(each).collect()
@@ -232,8 +241,8 @@ fn baselines(each: impl Fn(TextBaseline) -> Misprediction) -> Vec<Misprediction>
 /// Each planted box gets one prediction wrong, or fails one question, and is refused for that
 /// one alone, by name; an honest box passes, at its side of 40 and at a side of 0. A width is
 /// asked at an unbounded height and at the height the constraints bound, a height at an
-/// unbounded width and at the width they bound, and a failed baseline does not stop the next
-/// baseline from being asked.
+/// unbounded width and at the width they bound, each extent once, widths before heights, and a
+/// failed baseline does not stop the next baseline from being asked.
 ///
 /// Fails if a wrong or failed prediction passes, if an honest one is refused, if a box is refused
 /// for a prediction it got right, or if a question is asked at an extent the constraints do not
@@ -276,6 +285,21 @@ fn each_wrong_prediction_is_refused_alone() {
                 &[f64::INFINITY, 200.0],
                 above(IntrinsicDimension::MinHeight),
             ),
+        ),
+        (
+            Lie::MinimumHeight,
+            wide(),
+            at(&[f64::INFINITY], above(IntrinsicDimension::MinHeight)),
+        ),
+        (
+            Lie::NegativeMinimums,
+            loose,
+            vec![
+                intrinsic(IntrinsicDimension::MinWidth, -1.0)(f64::INFINITY),
+                intrinsic(IntrinsicDimension::MinHeight, -2.0)(f64::INFINITY),
+                intrinsic(IntrinsicDimension::MinWidth, -1.0)(100.0),
+                intrinsic(IntrinsicDimension::MinHeight, -2.0)(200.0),
+            ],
         ),
         (
             Lie::InfiniteMaxHeight,
@@ -352,7 +376,8 @@ fn each_wrong_prediction_is_refused_alone() {
 /// A refusal names its count, then each box by kind and id with what its prediction said, one
 /// line a misprediction.
 ///
-/// Fails if the report leaves out the count, a box or what it predicted.
+/// Fails if the report leaves out the count, a box or what it predicted, or if it panics where
+/// the writer it is written to fails.
 #[test]
 fn a_refusal_names_each_box_and_its_misprediction() {
     let mut run = RenderTester::mount(box_node(Leaf40::new(Lie::DryBaselineFails)).label("leaf"))
@@ -370,6 +395,77 @@ fn a_refusal_names_each_box_and_its_misprediction() {
              - Leaf40 {leaf:?}: the dry baseline query failed: {error}\n\
              - Leaf40 {leaf:?}: the dry baseline query failed: {error}"
         )
+    );
+    /// A writer that refuses every write.
+    struct Refusing;
+    impl std::fmt::Write for Refusing {
+        fn write_str(&mut self, _text: &str) -> std::fmt::Result {
+            Err(std::fmt::Error)
+        }
+    }
+    assert!(
+        std::fmt::write(&mut Refusing, format_args!("{mispredictions}")).is_err(),
+        "a failed write is the report's error"
+    );
+}
+
+/// A box below a node that is not a box, a sliver below a viewport, is asked too.
+///
+/// Fails if the walk stops at the first node that is not a box.
+#[test]
+fn a_box_below_a_sliver_is_asked() {
+    let mut run = RenderTester::mount(
+        box_node(flui_objects::RenderViewport::with_offset(
+            flui_rendering::constraints::AxisDirection::TopToBottom,
+            flui_rendering::constraints::AxisDirection::LeftToRight,
+            flui_rendering::view::ScrollPosition::fixed(0.0),
+        ))
+        .child(
+            flui_rendering::testing::sliver_node(flui_objects::RenderSliverToBoxAdapter::new())
+                .child(box_node(Leaf40::new(Lie::DryLayout)).label("leaf")),
+        ),
+    )
+    .with_constraints(BoxConstraints::tight(Size::new(200.0, 100.0)))
+    .run_layout();
+    let leaf = run.id("leaf");
+    let refused: Vec<flui_foundation::RenderId> = run
+        .check_predictions()
+        .expect_err("the leaf predicts a smaller dry layout")
+        .as_slice()
+        .iter()
+        .filter(|each| each.kind == "Leaf40")
+        .map(|each| each.node)
+        .collect();
+    assert_eq!(refused, [leaf]);
+}
+
+/// A question the check asks that the box fails leaves no layout poison, and the same question
+/// asked memoized poisons the box, as a failed layout would.
+///
+/// Fails if the check poisons a box, or if a memoized query that fails at its root records no
+/// failure.
+#[test]
+fn a_failed_question_poisons_only_when_memoized() {
+    let mut run = RenderTester::mount(box_node(Leaf40::new(Lie::IntrinsicFails)).label("leaf"))
+        .with_constraints(loose())
+        .run_layout();
+    let leaf = run.id("leaf");
+    for _ in 0..3 {
+        let _refused = run
+            .check_predictions()
+            .expect_err("the leaf fails its minimum intrinsic width");
+    }
+    assert!(
+        !run.pipeline().is_layout_poisoned(leaf),
+        "the check records no poison"
+    );
+    let failed =
+        run.owner_mut()
+            .box_intrinsic_dimension(leaf, IntrinsicDimension::MinWidth, f64::INFINITY);
+    assert!(failed.is_err(), "the memoized question fails too");
+    assert!(
+        run.pipeline().is_layout_poisoned(leaf),
+        "a memoized failure poisons the box"
     );
 }
 
@@ -478,12 +574,23 @@ fn a_prediction_check_leaves_the_layout_caches_alone() {
     .with_constraints(loose())
     .run_layout();
     let leaf = run.id("leaf");
+    // The check asks the leaf at the constraints its parent laid it out under.
+    let laid_out_under = *run
+        .pipeline()
+        .render_tree()
+        .get(leaf)
+        .expect("the leaf is mounted")
+        .as_box()
+        .expect("a box")
+        .state()
+        .constraints()
+        .expect("the leaf is laid out");
     let asked = [
         (IntrinsicDimension::MinWidth, f64::INFINITY),
         (IntrinsicDimension::MaxWidth, f64::INFINITY),
-        (IntrinsicDimension::MaxWidth, 100.0),
+        (IntrinsicDimension::MaxWidth, laid_out_under.max_height),
         (IntrinsicDimension::MinHeight, f64::INFINITY),
-        (IntrinsicDimension::MaxHeight, 200.0),
+        (IntrinsicDimension::MaxHeight, laid_out_under.max_width),
     ];
     let caches = |run: &flui_rendering::testing::LayoutRun| {
         let tree = run.pipeline().render_tree();
@@ -499,8 +606,9 @@ fn a_prediction_check_leaves_the_layout_caches_alone() {
             .collect();
         (
             intrinsics,
-            cache.peek_dry_layout(loose()),
-            cache.peek_dry_baseline(loose(), TextBaseline::Alphabetic),
+            cache.peek_dry_layout(laid_out_under),
+            cache.peek_dry_baseline(laid_out_under, TextBaseline::Alphabetic),
+            cache.peek_dry_baseline(laid_out_under, TextBaseline::Ideographic),
             marks,
         )
     };
