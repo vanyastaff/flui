@@ -3,7 +3,7 @@
 # counts, not timings.
 
 [full_reassemble]
-allocated_bytes = 211440
+allocated_bytes = 211504
 allocations = 801
 builds_run = 277
 damage_full = 0

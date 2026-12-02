@@ -1102,3 +1102,58 @@ fn a_listener_added_during_a_round_fires_from_the_next_round() {
     assert_eq!(late_calls.load(Ordering::SeqCst), 1, "the next round does");
     added.borrow_mut().clear();
 }
+
+/// A channel disposed before anything listened to it, and so before it had storage, hands
+/// the disposal to every clone made after; one disposed after a clone shares it as before.
+#[test]
+fn a_disposal_before_any_listener_reaches_every_clone() {
+    let unheard = Notifier::<()>::new();
+    unheard.dispose();
+    let alias = unheard.clone();
+    assert!(alias.is_disposed(), "a clone made after the disposal");
+    assert!(unheard.is_disposed(), "the channel itself");
+
+    let shared = Notifier::<()>::new();
+    let alias = shared.clone();
+    shared.dispose();
+    assert!(alias.is_disposed(), "a clone made before the disposal");
+}
+
+/// A round on a channel nobody listens to yet, and so without storage, still runs its
+/// observer inside the round's custody: a listener the observer adds waits for the next
+/// round, and the observer's panic is the round's failure, not an unwind out of the channel.
+#[test]
+fn an_observer_of_a_channel_without_listeners_runs_in_the_rounds_custody() {
+    use flui_foundation::panic::PanicRecovery;
+    use std::cell::Cell;
+
+    let channel = ChangeNotifier::new();
+    let heard = Rc::new(Cell::new(0_u32));
+    let mut held = None;
+    let mut recovery = PanicRecovery::new();
+    channel.notify_listeners_with_recovery_before(&mut recovery.scope(), || {
+        let heard = Rc::clone(&heard);
+        held = Some(channel.listen(Rc::new(move || heard.set(heard.get() + 1))));
+    });
+    assert!(
+        recovery.into_failure().is_none(),
+        "the observer ran cleanly"
+    );
+    assert!(held.is_some(), "the observer ran");
+    assert_eq!(
+        heard.get(),
+        0,
+        "a listener the observer adds waits for the next round"
+    );
+    channel.notify_listeners();
+    assert_eq!(heard.get(), 1, "the next round delivers it");
+
+    let quiet = ChangeNotifier::new();
+    let mut recovery = PanicRecovery::new();
+    quiet.notify_listeners_with_recovery_before(&mut recovery.scope(), || panic!("observer"));
+    let failure = recovery
+        .into_failure()
+        .expect("the observer's panic is the round's failure");
+    assert_eq!(failure.payload().downcast_ref::<&str>(), Some(&"observer"));
+    drop(failure);
+}
