@@ -414,7 +414,9 @@ app's trees, frames and input, and this crate composes that with what only the O
   pause is whole milliseconds, none under one, and a tick's pauses add up to its length exactly.
   A wheel source carries the part of a device pixel each scroll leaves into the next, and a scroll
   that adds up to no whole pixel yet sends nothing. A scroll by lines is refused: an OS event
-  scrolls by device pixels, and no lane knows the line height the app scrolls a line by. What no
+  scrolls by device pixels, and no lane knows the line height the app scrolls a line by. A scroll
+  that names its precision or its phase is refused too: the OS names both from the device it
+  drives, so an event sent through it cannot claim another. What no
   lane sends and what the plan refuses (`steps::admit`, which needs no window) are refused before
   the desktop is locked, the window located or the run announced.
 - **A hung app costs one timeout.** Reading a UI Automation, AX or AT-SPI element stops at the

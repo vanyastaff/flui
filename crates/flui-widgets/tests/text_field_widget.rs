@@ -14,7 +14,7 @@ use flui_testing::scenario::{Tester, find};
 use flui_view::prelude::*;
 use flui_widgets::{Column, Focus, RawTextField, Semantics, SizedBox, TextEditingController};
 
-use crate::common::contact::Contact;
+use flui_testing::scenario::HeldPointer;
 
 /// `field` heard as `label`.
 fn named(label: &str, field: RawTextField) -> Semantics {
@@ -70,9 +70,9 @@ pub(crate) fn a_press_on_a_field_takes_no_focus_back_once_focus_moves_on() {
     ]);
     let mut t = Tester::mount(view);
     let at = t.rect(&find::id("pressed-field")).center();
-    Contact::mouse().press(&mut t, at);
+    HeldPointer::mouse().press(&mut t, at);
     assert!(field.has_primary_focus(), "the press focused the field");
-    Contact::mouse().release(&mut t);
+    HeldPointer::mouse().release(&mut t);
     let _ = next.request_focus();
     for _ in 0..40 {
         t.pump_for(Duration::from_millis(16));

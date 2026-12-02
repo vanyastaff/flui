@@ -10,7 +10,7 @@ use flui_driver::lane::send_guarded;
 use flui_driver::protocol::geometry::{LogicalPoint, LogicalSize};
 use flui_driver::protocol::input::{
     ActionSequence, ImeAction, InputSource, MAX_SPAN, MAX_STEPS, PointerAction, PointerButton,
-    PointerDevice, STEP, ScrollUnit, TrackpadAction, WheelAction,
+    PointerDevice, STEP, ScrollPhase, ScrollPrecision, ScrollUnit, TrackpadAction, WheelAction,
 };
 use flui_driver::steps::{OsEvent, os_events};
 use flui_driver::testing::ScriptedLane;
@@ -436,7 +436,8 @@ fn a_lane_sent_a_composition_directly_refuses_it() {
 }
 
 /// What no OS lane sends is refused before any event, naming what it lacks: a point outside the
-/// window, a trackpad gesture, a virtual pointer, a pointer's cancel, a scroll by lines.
+/// window, a trackpad gesture, a virtual pointer, a pointer's cancel, a scroll by lines, a scroll
+/// that names its precision or its phase.
 #[test]
 fn input_no_lane_sends_is_refused_before_any_event() {
     let outside = os_events(
@@ -448,7 +449,7 @@ fn input_no_lane_sends_is_refused_before_any_event() {
         "{outside:?}"
     );
 
-    let lined = |unit: ScrollUnit| {
+    let wheel = |unit: ScrollUnit, precision: ScrollPrecision, phase: Option<ScrollPhase>| {
         ActionSequence::new(vec![InputSource::Wheel {
             id: "w".into(),
             actions: vec![WheelAction::Scroll {
@@ -456,9 +457,12 @@ fn input_no_lane_sends_is_refused_before_any_event() {
                 delta_x: 0.0,
                 delta_y: 3.0,
                 unit,
+                precision,
+                phase,
             }],
         }])
     };
+    let lined = |unit: ScrollUnit| wheel(unit, ScrollPrecision::Unknown, None);
     let table: Vec<(&str, ActionSequence, &str)> = vec![
         (
             "a trackpad gesture",
@@ -492,6 +496,20 @@ fn input_no_lane_sends_is_refused_before_any_event() {
             lined(ScrollUnit::Line),
             "os_line_scroll",
         ),
+        (
+            "a scroll that names its precision",
+            wheel(ScrollUnit::Pixel, ScrollPrecision::Notched, None),
+            "os_scroll_precision",
+        ),
+        (
+            "a scroll in a phase",
+            wheel(
+                ScrollUnit::Pixel,
+                ScrollPrecision::Unknown,
+                Some(ScrollPhase::Began),
+            ),
+            "os_scroll_phase",
+        ),
     ];
     for (case, sequence, lacking) in table {
         let refused = os_events(&sequence, &geometry());
@@ -522,6 +540,8 @@ fn small_scrolls_add_up_and_a_part_of_a_pixel_is_carried() {
         delta_x: 0.0,
         delta_y,
         unit: ScrollUnit::Pixel,
+        precision: ScrollPrecision::Unknown,
+        phase: None,
     };
     // At scale 2, a tenth of a logical pixel is a fifth of a device pixel.
     let wheel = ActionSequence::new(vec![InputSource::Wheel {

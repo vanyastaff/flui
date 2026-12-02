@@ -536,9 +536,13 @@ impl AgentWindow {
 /// a key pressed) stays the lease's: `input.release` through the lease lets
 /// it go, and so does dropping the lease, at the owner's next drain, the
 /// latest first: calls asked through it before it was dropped are taken
-/// first, and the ones still queued then are answered `gone`. A connection
+/// first, and the ones still queued then are answered `gone`. A scroll or
+/// trackpad gesture a sequence leaves under way is the agent's device's,
+/// one for the window whichever lease plays: the release of the lease whose
+/// source began it takes it back, cancelled, and so does a contact's cancel
+/// by any lease. A connection
 /// that holds one lease per window it injects into leaves nothing held when
-/// it goes, and two connections never release each other's input. The
+/// it goes, and two connections never release each other's contacts or keys. The
 /// window asks `input.inject`, `input.release` and a gesture that plays
 /// input through a lease only: [`AgentWindow::call`] answers them
 /// `invalid_argument`. A gesture a lease holds out for is answered `gone`

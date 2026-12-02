@@ -1085,7 +1085,7 @@ graph LR
   order; a device without root `uinput` reports `uinput_device` missing and its pen row
   cannot-verify, held on every host against a scripted device; the touchpad row is cannot-verify on
   every device, with or without `uinput`, since no OS lane sends a touchpad gesture
-  (`steps::os_events` refuses it) and the headless windows take none either.
+  (`steps::os_events` refuses it); a headless window plays one, so the row passes there.
 - **Evidence (2026-11-20):**
   - On every host (`driver_it`, against the AOSP-format fixtures in `tests/android/` and a scripted
     device): `android_lane::a_key_name_maps_to_its_key_code_and_a_system_key_is_refused`,
@@ -1139,7 +1139,7 @@ graph LR
     (a run that failed or was interrupted and then left input held answers `ReleaseFailed`, on
     every lane); `socket::an_artifact_without_its_lane_is_named_as_the_capability_missing`.
   - The scenario on the headless target (CI):
-    `scenarios::the_android_input_scenario_passes_on_the_headless_target_but_its_touchpad_row`.
+    `scenarios::the_android_input_scenario_passes_on_the_headless_target`.
     `android_device::the_android_input_scenario_runs_through_the_os_lane` takes no device unless
     `FLUI_ANDROID_SERIAL`, `FLUI_ANDROID_SCENARIO_APK` and `FLUI_ANDROID_SCENARIO_PACKAGE` name one
     and the app, and is `cannot_verify` without them.

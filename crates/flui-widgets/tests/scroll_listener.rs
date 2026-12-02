@@ -9,7 +9,7 @@ use std::time::Duration;
 use flui_foundation::geometry::Axis;
 use flui_protocol::geometry::LogicalPoint;
 use flui_rendering::constraints::AxisDirection;
-use flui_testing::scenario::Tester;
+use flui_testing::scenario::{HeldPointer, Tester};
 use flui_testing::widgets::SharedSignal;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, BuildContext, IntoView, LifecycleContext, ViewExt, ViewState};
@@ -18,7 +18,6 @@ use flui_widgets::{
     Scrollbar, SingleChildScrollView, SizedBox,
 };
 
-use crate::common::contact::Contact;
 use crate::common::{ProbeSignals, SignalProbe};
 use crate::nested_scroll::{Device, at, framed, seq, show};
 
@@ -438,7 +437,7 @@ fn a_scroll_view_whose_controller_is_replaced_mid_scroll_is_heard_to_end() {
     let probe = probe_of(&first);
     let mut t = mount(probe.view());
     log.borrow_mut().clear();
-    let finger = Contact::touch();
+    let finger = HeldPointer::touch();
     finger.press(&mut t, LogicalPoint::new(150.0, 250.0));
     finger.move_to(&mut t, LogicalPoint::new(150.0, 200.0));
     finger.move_to(&mut t, LogicalPoint::new(150.0, 100.0));
@@ -485,7 +484,7 @@ fn a_scroll_view_unmounted_mid_scroll_is_heard_to_end() {
     let log = heard();
     let mut t = mount(recording(&log, column(&scroll, 1000.0).boxed()));
     log.borrow_mut().clear();
-    let finger = Contact::touch();
+    let finger = HeldPointer::touch();
     finger.press(&mut t, LogicalPoint::new(150.0, 250.0));
     finger.move_to(&mut t, LogicalPoint::new(150.0, 200.0));
     finger.move_to(&mut t, LogicalPoint::new(150.0, 100.0));
@@ -536,7 +535,7 @@ fn a_listener_absorbed_mid_scroll_hears_the_end_and_a_start_when_let_back() {
     upper.borrow_mut().clear();
     lower.borrow_mut().clear();
     writes.borrow_mut().clear();
-    let finger = Contact::touch();
+    let finger = HeldPointer::touch();
     finger.press(&mut t, LogicalPoint::new(150.0, 250.0));
     finger.move_to(&mut t, LogicalPoint::new(150.0, 200.0));
     finger.move_to(&mut t, LogicalPoint::new(150.0, 150.0));
@@ -637,7 +636,7 @@ fn a_scroll_view_that_leaves_does_not_interrupt_the_one_beside_it() {
         ]),
     ));
     log.borrow_mut().clear();
-    let finger = Contact::touch();
+    let finger = HeldPointer::touch();
     finger.press(&mut t, LogicalPoint::new(150.0, 140.0));
     finger.move_to(&mut t, LogicalPoint::new(150.0, 100.0));
     finger.move_to(&mut t, LogicalPoint::new(150.0, 60.0));
@@ -959,7 +958,7 @@ fn a_listener_unmounted_with_its_scroll_view_mid_scroll_hears_the_end() {
     let log = heard();
     let mut t = mount(recording(&log, column(&scroll, 1000.0)).boxed());
     log.borrow_mut().clear();
-    let finger = Contact::touch();
+    let finger = HeldPointer::touch();
     finger.press(&mut t, LogicalPoint::new(150.0, 250.0));
     finger.move_to(&mut t, LogicalPoint::new(150.0, 200.0));
     finger.move_to(&mut t, LogicalPoint::new(150.0, 100.0));

@@ -14,16 +14,13 @@ use std::time::Duration;
 use flui_material::{TabBar, TabBarView, TabController, Theme, ThemeData};
 use flui_objects::RenderViewport;
 use flui_protocol::geometry::LogicalPoint;
-use flui_protocol::input::{
-    ActionSequence, InputSource, PointerAction, PointerButton, PointerDevice, ScrollUnit,
-    WheelAction,
-};
 use flui_sdk::animation::{MotionOverride, MotionPolicy, MotionSpec, SharedCurve};
 use flui_sdk::view::BoxedView;
 use flui_sdk::view::environment::{MediaQuery, MediaQueryData};
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{Column, Expanded, SizedBox};
-use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
+use flui_testing::scenario::gesture::{Gesture, Wheel};
+use flui_testing::scenario::{FRAME, HeldPointer, TestWindow, Tester, WindowSpec};
 
 /// A leaf whose `create_state` is counted — proves whether a tab's content
 /// element survived a visibility toggle (`Offstage`) versus being torn down
@@ -137,22 +134,9 @@ fn pagers(t: &mut Tester) -> usize {
     t.frame().render_all::<RenderViewport>().len()
 }
 
-/// The one touch contact's actions, as the window's input lease keeps it across steps.
-fn contact(actions: Vec<PointerAction>) -> ActionSequence {
-    ActionSequence::new(vec![InputSource::Pointer {
-        id: "finger".to_owned(),
-        device: PointerDevice::Touch,
-        actions,
-    }])
-}
-
-/// A move of the contact to `(x, y)` over one frame.
-fn move_to(x: f64, y: f64) -> PointerAction {
-    PointerAction::Move {
-        to: LogicalPoint::new(x, y),
-        duration_ms: 16,
-        pressure: None,
-    }
+/// The one touch contact of the tests.
+fn finger() -> HeldPointer {
+    HeldPointer::touch()
 }
 
 /// Drags at height `y` leftward from x 350 by `distance` px without releasing.
@@ -160,19 +144,14 @@ fn drag_left_at(t: &mut Tester, y: f64, distance: f64) {
     let start = 350.0;
     // Past the touch slop first, then back onto the exact track, so the
     // pages move by exactly the finger's travel from `start`.
-    t.perform(&contact(vec![
-        PointerAction::Move {
-            to: LogicalPoint::new(start, y),
-            duration_ms: 0,
-            pressure: None,
-        },
-        PointerAction::Down {
-            button: PointerButton::Primary,
-            pressure: None,
-        },
-        move_to(start - 40.0, y),
-        move_to(start - distance, y),
-    ]));
+    finger().play(
+        t,
+        finger()
+            .path(LogicalPoint::new(start, y))
+            .down()
+            .move_to(LogicalPoint::new(start - 40.0, y), FRAME)
+            .move_to(LogicalPoint::new(start - distance, y), FRAME),
+    );
     t.pump();
 }
 
@@ -183,9 +162,7 @@ fn drag_left(t: &mut Tester, distance: f64) {
 
 /// The held contact lifts where it is.
 fn release(t: &mut Tester) {
-    t.perform(&contact(vec![PointerAction::Up {
-        button: PointerButton::Primary,
-    }]));
+    finger().release(t);
 }
 
 /// Dragging the view a quarter page moves the position a quarter tab and the
@@ -407,15 +384,11 @@ pub fn a_wheel_pulse_settles_onto_the_committed_page() {
         let controller = TabController::new(4, 0);
         let mut t = mount_tabs_over_pages(&controller);
 
-        t.perform(&ActionSequence::new(vec![InputSource::Wheel {
-            id: "wheel".to_owned(),
-            actions: vec![WheelAction::Scroll {
-                at: LogicalPoint::new(200.0, 200.0),
-                delta_x: pages * WIDTH,
-                delta_y: 0.0,
-                unit: ScrollUnit::Pixel,
-            }],
-        }]));
+        t.perform(
+            &Gesture::new()
+                .wheel(Wheel::at(LogicalPoint::new(200.0, 200.0)).scroll(pages * WIDTH, 0.0))
+                .build(),
+        );
         t.settle();
 
         assert_eq!(

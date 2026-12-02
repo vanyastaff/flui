@@ -37,7 +37,7 @@ use flui_protocol::input::PointerDevice;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
 use flui_widgets::Semantics;
 
-use crate::common::contact::Contact;
+use flui_testing::scenario::HeldPointer;
 
 /// `field`, heard as "Field", as an application's field is.
 fn named_field(field: EditableText) -> Semantics {
@@ -1329,7 +1329,7 @@ pub(crate) fn a_tap_places_the_caret_where_it_landed() {
         "precondition: the caret starts at the end"
     );
 
-    let mouse = Contact::mouse();
+    let mouse = HeldPointer::mouse();
     let at = field_point(&mut t, 1.0, 5.0);
     mouse.press(&mut t, at);
 
@@ -1658,7 +1658,7 @@ pub(crate) fn a_drag_selects_from_its_start_to_the_pointer() {
         Rc::clone(&focus_node),
     )));
 
-    let mouse = Contact::mouse();
+    let mouse = HeldPointer::mouse();
     let start = field_point(&mut t, 1.0, 5.0);
     mouse.press(&mut t, start);
     let from = controller.caret_byte_offset();
@@ -1706,7 +1706,7 @@ pub(crate) fn a_double_tap_selects_the_word_under_it() {
 
     // First tap: places a collapsed caret, same as
     // `a_tap_places_the_caret_where_it_landed`.
-    let mouse = Contact::mouse();
+    let mouse = HeldPointer::mouse();
     let at = field_point(&mut t, 1.0, 5.0);
     mouse.press(&mut t, at);
     mouse.release(&mut t);
@@ -3146,8 +3146,8 @@ fn at(x: f64, y: f64) -> LogicalPoint {
 }
 
 /// The touch contact named `id`: one pointer of the window's input.
-fn selection_contact(id: &str) -> Contact {
-    Contact::named(id, PointerDevice::Touch)
+fn selection_contact(id: &str) -> HeldPointer {
+    HeldPointer::named(id, PointerDevice::Touch)
 }
 
 pub(crate) fn selection_drag_survives_a_same_controller_rebuild() {

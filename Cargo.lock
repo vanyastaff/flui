@@ -2146,6 +2146,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "flui-gallery"
+version = "0.2.0-dev"
+dependencies = [
+ "flui",
+ "toml",
+]
+
+[[package]]
 name = "flui-hot-reload"
 version = "0.2.0-dev"
 dependencies = [

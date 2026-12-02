@@ -16,7 +16,7 @@ use flui_sdk::widgets::Text;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::gesture::{Gesture, Pointer};
 use flui_testing::scenario::tree::children_of;
-use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find, matcher};
+use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec, find, matcher};
 
 /// The window a button fills: 100 points across, the 44-point minimum tall.
 fn button_window() -> TestWindow {
@@ -419,9 +419,6 @@ pub fn the_press_fade_follows_the_held_contact_and_a_cancelled_press_restores_it
     use std::time::Duration;
 
     use flui_protocol::geometry::LogicalPoint;
-    use flui_protocol::input::{
-        ActionSequence, InputSource, PointerAction, PointerButton, PointerDevice,
-    };
 
     let taps = Rc::new(Cell::new(0));
     let counted = Rc::clone(&taps);
@@ -432,33 +429,8 @@ pub fn the_press_fade_follows_the_held_contact_and_a_cancelled_press_restores_it
         ),
         TestWindow::default(),
     );
-    let contact = |actions: Vec<PointerAction>| {
-        ActionSequence::new(vec![InputSource::Pointer {
-            id: "finger".to_owned(),
-            device: PointerDevice::Touch,
-            actions,
-        }])
-    };
-    let move_to = |to: LogicalPoint| PointerAction::Move {
-        to,
-        duration_ms: 0,
-        pressure: None,
-    };
+    let finger = HeldPointer::touch();
     let at = t.rect(&find::role(Role::Button)).center();
-    let down = || {
-        contact(vec![
-            move_to(at),
-            PointerAction::Down {
-                button: PointerButton::Primary,
-                pressure: None,
-            },
-        ])
-    };
-    let up = || {
-        contact(vec![PointerAction::Up {
-            button: PointerButton::Primary,
-        }])
-    };
     let settle = |t: &mut Tester| {
         for _ in 0..3 {
             t.pump_for(Duration::from_millis(200));
@@ -485,29 +457,29 @@ pub fn the_press_fade_follows_the_held_contact_and_a_cancelled_press_restores_it
         assert_eq!(opacity_layers(t), 0, "{case}");
     };
 
-    t.perform(&down());
+    finger.press(&mut t, at);
     settle(&mut t);
     assert_held(&mut t, "held");
     assert_eq!(taps.get(), 0, "a held press has not tapped yet");
-    t.perform(&up());
+    finger.release(&mut t);
     settle(&mut t);
     assert_released(&mut t, "released");
     assert_eq!(taps.get(), 1, "the release taps once");
 
-    t.perform(&down());
+    finger.press(&mut t, at);
     settle(&mut t);
     assert_held(&mut t, "before moving out");
-    t.perform(&contact(vec![move_to(LogicalPoint::new(at.x, 300.0))]));
+    finger.move_to(&mut t, LogicalPoint::new(at.x, 300.0));
     settle(&mut t);
     assert_released(&mut t, "moved out");
-    t.perform(&up());
+    finger.release(&mut t);
     settle(&mut t);
     assert_eq!(taps.get(), 1, "a press moved past the slop does not tap");
 
-    t.perform(&down());
+    finger.press(&mut t, at);
     settle(&mut t);
     assert_held(&mut t, "before the cancel");
-    t.perform(&contact(vec![PointerAction::Cancel]));
+    finger.cancel(&mut t);
     settle(&mut t);
     assert_released(&mut t, "cancelled");
     assert_eq!(taps.get(), 1, "a cancelled press does not tap");
@@ -523,22 +495,13 @@ pub fn a_contactless_activation_runs_the_handler_without_a_fade() {
     use std::rc::Rc;
     use std::time::Duration;
 
-    use flui_protocol::act::ActParams;
-    use flui_protocol::client::Connection as _;
-    use flui_protocol::method::SemanticsAct;
-
     let taps = Rc::new(Cell::new(0));
     let counted = Rc::clone(&taps);
     let mut t = Tester::mount_in(
         CupertinoButton::new(Text::new("Tap")).on_pressed(move |_| counted.set(counted.get() + 1)),
         button_window(),
     );
-    t.connection_mut()
-        .call::<SemanticsAct>(ActParams::new(
-            find::button("Tap").locator().clone(),
-            ActionName::Invoke,
-        ))
-        .unwrap_or_else(|error| panic!("the button takes a click: {error:?}"));
+    t.semantics_action(&find::button("Tap"), ActionName::Invoke);
     assert_eq!(taps.get(), 1, "the click calls the handler once");
     assert!(
         !t.freeze_at(Duration::ZERO).ticking(),
