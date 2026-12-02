@@ -828,6 +828,16 @@ pub(crate) fn a_scroll_behavior_builds_the_bar_of_its_scroll_views() {
         painted(&mut t, INNER_THUMB).is_empty(),
         "and the behavior adds no second one under the listener"
     );
+    // A listener alone is no bar: the scroll view under it keeps the one its behavior gives.
+    t.replace_root(root(ScrollConfiguration::new(
+        Rc::clone(&behavior),
+        flui_widgets::ScrollListener::new(column(&scroll, 3000.0)),
+    )));
+    assert_eq!(
+        thumb(&mut t, INNER_THUMB).top(),
+        135.0,
+        "the scroll view under a listener keeps its behavior's bar"
+    );
     // A bar that follows another controller is not the bar of the scroll
     // view under it, which keeps the one its behavior gives it.
     let elsewhere = ScrollController::new();

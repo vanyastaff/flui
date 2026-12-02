@@ -221,7 +221,7 @@ impl Hearing {
         let mut first = FirstPanic::new();
         for gone in left {
             first.retire(gone.subscriptions.take());
-            if gone.scrolling.replace(false) {
+            if gone.scrolling.get() {
                 first.contain(|| self.deliver(gone.notification(ScrollChange::Ended)));
             }
             // Its controller may be the last handle to a user's listeners.

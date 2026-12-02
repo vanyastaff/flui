@@ -4,6 +4,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use flui_foundation::geometry::Axis;
 use flui_protocol::geometry::LogicalPoint;
@@ -862,4 +863,91 @@ fn a_panicking_callback_does_not_cost_the_notification_beside_it() {
         changes(&log).last(),
         Some(&ScrollChange::Moved { delta: -200.0 })
     );
+}
+
+/// Two scroll views that share one controller share its position, and a listener over both
+/// hears a move of it once.
+#[test]
+fn a_position_two_scroll_views_share_is_heard_once() {
+    let scroll = ScrollController::new();
+    let log = heard();
+    let half = || {
+        SizedBox::new(SIDE, 150.0)
+            .child(column(&scroll, 1000.0))
+            .boxed()
+    };
+    let mut t = mount(recording(&log, Column::new(vec![half(), half()])));
+    log.borrow_mut().clear();
+    scroll.jump_to(30.0).expect("no build is running");
+    assert_eq!(changes(&log), [ScrollChange::Moved { delta: 30.0 }]);
+    t.pump();
+    t.finish();
+}
+
+/// A listener rebuilt with another callback calls that one from then on.
+#[test]
+fn a_rebuilt_listener_calls_its_latest_callback() {
+    let scroll = ScrollController::new();
+    let (before, after) = (heard(), heard());
+    let mut t = mount(recording(&before, column(&scroll, 1000.0)));
+    t.replace_root(root(recording(&after, column(&scroll, 1000.0))));
+    before.borrow_mut().clear();
+    after.borrow_mut().clear();
+    scroll.jump_to(30.0).expect("no build is running");
+    assert!(before.borrow().is_empty(), "{before:?}");
+    assert_eq!(changes(&after), [ScrollChange::Moved { delta: 30.0 }]);
+    t.finish();
+}
+
+/// A callback that panics on the end of a scroll view a lower listener took from it in the
+/// middle of an animation is not swallowed. The end is heard while the scroll view meets its
+/// new listeners, so the tree recovers from the panic there, with the error view in the
+/// scroll view's place.
+#[test]
+fn a_panic_at_the_end_of_a_scroll_view_taken_mid_scroll_is_not_swallowed() {
+    let scroll = ScrollController::new();
+    let (upper, lower) = (heard(), heard());
+    let absorb = SharedSignal::new(false);
+    let panicking = {
+        let upper = Rc::clone(&upper);
+        ScrollListener::new(Absorbing {
+            absorb: absorb.clone(),
+            log: Rc::clone(&lower),
+            child: column(&scroll, 1000.0).boxed(),
+        })
+        .on_scroll(move |_ctx, notification| {
+            upper.borrow_mut().push(notification);
+            assert!(
+                notification.change != ScrollChange::Ended,
+                "intentional scroll-listener panic"
+            );
+        })
+    };
+    let mut t = mount(panicking);
+    scroll
+        .animate_to(
+            500.0,
+            Duration::from_secs(1),
+            flui_animation::SharedCurve::new(flui_animation::curves::LINEAR),
+        )
+        .expect("no build is running");
+    t.pump_for(Duration::from_millis(100));
+    t.pump_for(Duration::from_millis(100));
+    assert!(
+        changes(&upper).contains(&ScrollChange::Started),
+        "the animation is a scroll: {upper:?}"
+    );
+    assert!(!changes(&upper).contains(&ScrollChange::Ended), "{upper:?}");
+    let error_views = |t: &mut Tester| t.frame().render_all::<flui_objects::RenderErrorBox>().len();
+    assert_eq!(error_views(&mut t), 0);
+
+    absorb.update(|absorb| *absorb = true);
+    t.pump();
+    assert_eq!(changes(&upper).last(), Some(&ScrollChange::Ended));
+    assert_eq!(
+        error_views(&mut t),
+        1,
+        "the panic reached the hook that changed the listeners"
+    );
+    t.finish();
 }
