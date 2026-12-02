@@ -28,10 +28,21 @@ fn no_view_panicked(t: &mut Tester, when: &str) -> Result<(), String> {
     }
 }
 
-/// What the stories of a mounted page have to pass (ADR-0409 §4): no view panicked, and each
-/// story a button starts animates once started, stops again, and panics at neither change.
+/// Refuses a page that animates with no story started, `when` saying at which point of the
+/// page's check: a story that animates without end opens stopped (ADR-0409 §4).
+fn nothing_animates(t: &mut Tester, when: &str) -> Result<(), String> {
+    if t.freeze_at(Duration::ZERO).ticking() {
+        return Err(format!("it animates {when}"));
+    }
+    Ok(())
+}
+
+/// What the stories of a mounted page have to pass (ADR-0409 §4): no view panicked, nothing
+/// animates until a story is started, and each story a button starts animates once started,
+/// stops again, and panics at neither change.
 fn check_stories(t: &mut Tester) -> Result<(), String> {
     no_view_panicked(t, "while building")?;
+    nothing_animates(t, "before any story is started")?;
     let on_demand = t
         .try_find_all(&find::button(RUN).all())
         .map_err(text)?
@@ -52,6 +63,7 @@ fn check_stories(t: &mut Tester) -> Result<(), String> {
         t.try_tap(&find::button(STOP)).map_err(text)?;
         t.pump();
         no_view_panicked(t, "once stopped")?;
+        nothing_animates(t, &format!("after story {index} is stopped"))?;
     }
     Ok(())
 }
@@ -152,6 +164,35 @@ impl ViewState<PanicsOnceStopped> for RanBefore {
     }
 }
 
+/// A view that goes on animating once it has run, whatever it is told afterwards.
+#[derive(Clone, StatefulView)]
+struct SpinsOnceRan {
+    running: bool,
+}
+
+impl StatefulView for SpinsOnceRan {
+    type State = RanBefore;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        RanBefore(Cell::new(false))
+    }
+}
+
+impl ViewState<SpinsOnceRan> for RanBefore {
+    fn build(&self, view: &SpinsOnceRan, _ctx: &dyn BuildContext) -> impl IntoView {
+        self.0.set(self.0.get() || view.running);
+        CupertinoActivityIndicator::new().animating(self.0.get())
+    }
+}
+
+fn spins_unasked() -> BoxedView {
+    CupertinoActivityIndicator::new().animating(true).boxed()
+}
+
+fn spins_on_after_stop() -> BoxedView {
+    motion::on_demand(|running| SpinsOnceRan { running }.boxed())
+}
+
 fn still() -> BoxedView {
     Text::new("Still").boxed()
 }
@@ -196,7 +237,7 @@ type BrokenStories = (&'static [fn() -> BoxedView], Option<&'static str>);
 /// started as the first is, and a panic the tree kept to its view is a failure at every point.
 #[test]
 fn the_page_checks_refuse_each_broken_story() {
-    let cases: [BrokenStories; 8] = [
+    let cases: [BrokenStories; 10] = [
         (&[still], None),
         (&[spins], None),
         (&[spins, spins], None),
@@ -211,6 +252,14 @@ fn the_page_checks_refuse_each_broken_story() {
         ),
         (&[spins, panics_once_started], Some("panicked once started")),
         (&[panics_once_stopped], Some("panicked once stopped")),
+        (
+            &[still, spins_unasked],
+            Some("it animates before any story is started"),
+        ),
+        (
+            &[spins, spins_on_after_stop],
+            Some("it animates after story 1 is stopped"),
+        ),
     ];
     for (row, (stories, failure)) in cases.into_iter().enumerate() {
         let stories = stories

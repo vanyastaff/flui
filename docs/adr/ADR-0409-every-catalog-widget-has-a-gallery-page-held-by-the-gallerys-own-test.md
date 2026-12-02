@@ -154,8 +154,8 @@ The gallery's test `every_catalog_export_is_shown_or_classified` reads the `pub 
 the `shows` of one page, `pending` or `support`. A name in none, in two (two pages included),
 or listed but no longer exported fails with the line to change;
 `a_name_is_accounted_for_exactly_once` pins each of those cases. The reader of a root refuses
-a form it does not read (a glob, an item defined in the root, an exported macro, a comment
-after an item, an item that shares its line with an attribute or another item, a `cfg` other
+a form it does not read (a glob, an item defined in the root, a macro an attribute exports,
+a comment after an item, an item that shares its line with an attribute or another item, a `cfg` other
 than one feature) instead of passing over it, and
 `the_root_reader_reads_named_items_and_refuses_the_rest` pins both. A root's `prelude` is not
 read: a catalog's names are those of its root.
@@ -179,7 +179,8 @@ scenario `Tester` and requires, of every page, naming each page that fails:
 - no view of the page panicked in its build or its state. The tree keeps such a panic to the
   view and draws a `RenderErrorBox` in its place, which the end of a test does not raise, so
   the test counts those boxes when the page opens and after each change below;
-- each story a button starts animates once started and stops again;
+- nothing animates when the page opens, each story a button starts animates once started, and
+  nothing animates after it is stopped again;
 - the end of the test, which requires the application settled, its frame clean and nothing
   left running after the unmount.
 

@@ -3,7 +3,7 @@
 //!
 //! The reader of a root takes the forms the three roots are written in: an item at column 0,
 //! `pub use` of a tree of names and `pub mod`, each ending its line. A root written in a form it does not read (a
-//! glob, an item defined in the root, an exported macro) fails the test and does not pass
+//! glob, an item defined in the root, a macro an attribute exports) fails the test and does not pass
 //! unread.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -99,7 +99,6 @@ fn is_name(name: &str) -> bool {
 fn root_exports(source: &str) -> Result<BTreeSet<String>, String> {
     let mut names = BTreeSet::new();
     let mut hidden = false;
-    let mut exported_macro = false;
     let mut pending_use: Option<(String, bool)> = None;
     for line in source.lines() {
         if let Some((mut text, skip)) = pending_use.take() {
@@ -122,6 +121,13 @@ fn root_exports(source: &str) -> Result<BTreeSet<String>, String> {
             }
             continue;
         }
+        // `#[macro_export]`, alone or inside a `cfg_attr` on one line or several.
+        if line.contains("macro_export") && !line.trim_start().starts_with("//") {
+            return Err(format!(
+                "`{}`: the reader does not take an exported macro",
+                line.trim()
+            ));
+        }
         // Only an item at column 0 is the root's own.
         if line.is_empty() || line.starts_with(char::is_whitespace) || line.starts_with("//") {
             continue;
@@ -141,7 +147,6 @@ fn root_exports(source: &str) -> Result<BTreeSet<String>, String> {
                 ));
             }
             hidden |= line.starts_with("#[doc(hidden)]");
-            exported_macro |= line.starts_with("#[macro_export]");
             continue;
         }
         if !line.starts_with(char::is_alphabetic) {
@@ -149,11 +154,6 @@ fn root_exports(source: &str) -> Result<BTreeSet<String>, String> {
             continue;
         }
         let was_hidden = std::mem::take(&mut hidden);
-        if std::mem::take(&mut exported_macro) {
-            return Err(format!(
-                "`{line}`: the reader does not take an exported macro"
-            ));
-        }
         let Some(item) = line.strip_prefix("pub ") else {
             continue;
         };
@@ -472,7 +472,7 @@ fn the_root_reader_reads_named_items_and_refuses_the_rest() {
     let read = |source: &str| {
         root_exports(source).map(|names| names.into_iter().collect::<Vec<String>>().join(" "))
     };
-    let cases: [(&str, Result<&str, ()>); 30] = [
+    let cases: [(&str, Result<&str, ()>); 32] = [
         ("pub use a::B;", Ok("B")),
         ("pub use a::B; ", Ok("B")),
         ("#[cfg_attr(a,\n    b)]\npub use a::B;", Ok("B")),
@@ -493,6 +493,14 @@ fn the_root_reader_reads_named_items_and_refuses_the_rest() {
         ("pub use a::*;", Err(())),
         ("pub fn build() {}", Err(())),
         ("#[macro_export]\nmacro_rules! m { () => {} }", Err(())),
+        (
+            "#[cfg_attr(feature = \"x\", macro_export)]\nmacro_rules! m { () => {} }",
+            Err(()),
+        ),
+        (
+            "#[cfg_attr(\n    feature = \"x\",\n    macro_export\n)]\nmacro_rules! m { () => {} }",
+            Err(()),
+        ),
         ("#[cfg_attr(\n    a,\n    b,\n)]\npub use a::B;", Ok("B")),
         ("#[cfg(target_arch = \"wasm32\")]\npub use a::B;", Err(())),
         ("#[cfg(any(feature = \"x\", unix))]\npub use a::B;", Err(())),
