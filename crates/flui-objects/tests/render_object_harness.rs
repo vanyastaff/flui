@@ -10683,7 +10683,20 @@ fn harness_viewport_predicts_the_size_it_takes() {
             run.box_geometry(root),
             "the dry layout under {constraints:?} is the size the layout took"
         );
+        let unbounded = BoxConstraints::new(0.0, 300.0, 0.0, f64::INFINITY);
+        assert!(
+            run.pipeline_mut().box_dry_layout(root, unbounded).is_err(),
+            "an unbounded axis has no dry size"
+        );
     }
+    let unbounded = BoxConstraints::new(0.0, 300.0, 0.0, f64::INFINITY);
+    assert!(
+        RenderTester::mount(viewport_multi([fixed_extent_list(20.0, Vec::new())]))
+            .with_constraints(unbounded)
+            .try_run_layout()
+            .is_err(),
+        "nor does the layout take one"
+    );
 }
 
 fn harness_shrink_wrapping_viewport_sizes_to_sliver_extent_under_unbounded_main_axis() {

@@ -12,7 +12,7 @@ use flui_foundation::geometry::{Rect, Size};
 use flui_foundation::inspect::{Fields, Inspect, Unit};
 use flui_painting::paint::Clip;
 use flui_rendering::{
-    RenderResult, RenderUpdateImpact,
+    RenderError, RenderResult, RenderUpdateImpact,
     constraints::BoxConstraints,
     constraints::{AxisDirection, AxisDirection::TopToBottom, GrowthDirection, SliverGeometry},
     context::{BoxDryLayoutContext, BoxHitTestContext, BoxLayoutContext, PaintContext},
@@ -676,12 +676,21 @@ impl<O: ViewportOffset + 'static> RenderBox for RenderViewport<O> {
 
     /// The size the layout takes: all the constraints allow, whatever its slivers hold
     /// (Flutter 3.50.1's `RenderViewport.computeDryLayout`, `rendering/viewport.dart:1678`).
+    /// An unbounded axis is refused as the layout refuses it, where Flutter asserts.
     fn compute_dry_layout(
         &self,
         constraints: BoxConstraints,
         _ctx: &mut BoxDryLayoutContext<'_>,
     ) -> RenderResult<Size> {
-        Ok(constraints.biggest())
+        let size = constraints.biggest();
+        if size.width.is_finite() && size.height.is_finite() {
+            Ok(size)
+        } else {
+            Err(RenderError::invalid_geometry(
+                "RenderViewport",
+                "an unbounded axis leaves a viewport no size to take",
+            ))
+        }
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Variable>) {
