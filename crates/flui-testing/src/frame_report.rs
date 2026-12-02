@@ -214,7 +214,68 @@ impl std::ops::AddAssign for SceneReport {
 
 #[cfg(test)]
 mod tests {
-    use super::{COUNTERS, FrameReport, ReportSection};
+    use flui_view::RebuildReason;
+
+    use super::{COUNTERS, FrameReport, ReportSection, SceneReport};
+
+    /// A scene report whose every counter is `value`.
+    fn scene(value: u64) -> SceneReport {
+        SceneReport {
+            damage_rects: value,
+            damage_full: value,
+            scene_nodes_visited: value,
+            scene_depth_updates: value,
+        }
+    }
+
+    /// A sum of two frames adds every counter and merges the per-reason split by reason, a
+    /// reason only one frame has kept with its count.
+    ///
+    /// Fails if a counter of either frame is dropped or not added, or if a reason both frames
+    /// share is listed twice or keeps one frame's count.
+    #[test]
+    fn a_sum_adds_every_counter_and_merges_the_reasons() {
+        let mut first = FrameReport::default();
+        first.build.builds_run = 1;
+        first.build.by_reason = vec![(RebuildReason::StateChange, 2)];
+        first.pipeline.nodes_laid_out = 1;
+        first.scene = scene(1);
+        let mut second = FrameReport::default();
+        second.build.builds_run = 2;
+        second.build.by_reason = vec![
+            (RebuildReason::StateChange, 3),
+            (RebuildReason::ParentUpdate, 1),
+        ];
+        second.pipeline.nodes_laid_out = 2;
+        second.scene = scene(2);
+        first += &second;
+        assert_eq!(first.build.builds_run, 3);
+        assert_eq!(
+            first.build.by_reason,
+            [
+                (RebuildReason::StateChange, 5),
+                (RebuildReason::ParentUpdate, 1)
+            ]
+        );
+        assert_eq!(first.pipeline.nodes_laid_out, 3);
+        assert_eq!(first.scene, scene(3));
+    }
+
+    /// A cleared report is the empty report, its per-reason split empty too, and keeps that
+    /// split's storage.
+    ///
+    /// Fails if a reason of the frame before survives the clear, or if the clear gives up the
+    /// storage a steady frame would allocate again.
+    #[test]
+    fn a_cleared_report_is_empty_and_keeps_its_storage() {
+        let mut report = FrameReport::reserved();
+        report.build.by_reason.push((RebuildReason::StateChange, 1));
+        report.scene = scene(1);
+        let capacity = report.build.by_reason.capacity();
+        report.clear();
+        assert_eq!(report, FrameReport::default());
+        assert_eq!(report.build.by_reason.capacity(), capacity);
+    }
 
     /// Each counter is filed under the section whose field it reads: a report with work in one
     /// section alone has nonzero values only for that section's keys, and every key of the

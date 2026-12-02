@@ -970,18 +970,19 @@ mod tests {
 
     /// A check that fails names each moved key under the section of the frame
     /// report that declares its counter, the sections in the report's order
-    /// and the scenario's own counts and costs after them.
+    /// and the scenario's own counts and costs after them, each group by
+    /// counter name with a key the file lacks in its place.
     ///
     /// Fails if a key is printed under another section than its counter's, if
-    /// a passing finding is dropped from the report, or if the keys no frame
-    /// report declares lead the report.
+    /// a passing finding is dropped from the report, if the keys no frame
+    /// report declares lead the report, or if a group is out of name order.
     #[test]
     fn a_hold_names_the_section_of_each_moved_key() {
         let dir = scratch("sections");
         let held = counts(&[
             ("allocations", 12),
-            ("builds_run", 3),
             ("damage_rects", 1),
+            ("elements_rebuilt", 5),
             ("nodes_laid_out", 40),
             ("rows", 10),
         ]);
@@ -990,6 +991,7 @@ mod tests {
             ("allocations", 11),
             ("builds_run", 4),
             ("damage_rects", 2),
+            ("elements_rebuilt", 6),
             ("nodes_laid_out", 41),
             ("rows", 11),
         ]);
@@ -1012,7 +1014,8 @@ mod tests {
         assert_eq!(
             report,
             "build (FrameBuildReport):\n\
-             \x20 scroll.builds_run: rose 3 -> 4\n\
+             \x20 scroll.builds_run: not in the file\n\
+             \x20 scroll.elements_rebuilt: rose 5 -> 6\n\
              pipeline (PipelineCounters):\n\
              \x20 scroll.nodes_laid_out: rose 40 -> 41\n\
              scene (SceneReport):\n\
