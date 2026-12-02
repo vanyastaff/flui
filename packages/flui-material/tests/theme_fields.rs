@@ -5,12 +5,14 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use crate::common::{lay_out, loose};
 use flui_material::{Theme, ThemeData};
+use flui_sdk::geometry::Size;
 use flui_sdk::view::element::ElementKind;
 use flui_sdk::view::prelude::*;
 use flui_sdk::view::{BoxedView, ProxyView, View};
 use flui_sdk::widgets::{Column, SizedBox};
+use flui_testing::fixture::Constrain;
+use flui_testing::scenario::Tester;
 
 type Count = Rc<Cell<u32>>;
 
@@ -129,7 +131,7 @@ fn total(counts: &[Count]) -> u32 {
 pub fn changing_one_theme_slot_rebuilds_that_slots_readers_and_whole_theme_readers_only() {
     let c = counters();
     let base = ThemeData::light();
-    let mut laid = lay_out(Theme::new(base.clone(), subtree(&c)), loose(4000.0));
+    let mut t = Tester::mount(loose(Theme::new(base.clone(), subtree(&c))));
     assert_eq!(total(&c.color), PER_KIND as u32);
     assert_eq!(total(&c.text), PER_KIND as u32);
     assert_eq!(total(&c.whole), PER_KIND as u32);
@@ -145,7 +147,7 @@ pub fn changing_one_theme_slot_rebuilds_that_slots_readers_and_whole_theme_reade
         recolored.text_theme, base.text_theme,
         "test setup: text theme untouched"
     );
-    laid.pump_widget(Theme::new(recolored, subtree(&c)));
+    t.replace_root(loose(Theme::new(recolored, subtree(&c))));
 
     assert_eq!(
         total(&c.color),
@@ -162,4 +164,10 @@ pub fn changing_one_theme_slot_rebuilds_that_slots_readers_and_whole_theme_reade
         PER_KIND as u32,
         "text-theme readers did NOT rebuild"
     );
+    t.finish();
+}
+
+/// `view` laid out under loose 4000 by 4000 constraints, room for every leaf.
+fn loose(view: impl IntoView) -> Constrain {
+    Constrain::loose(Size::new(4000.0, 4000.0)).child(view)
 }

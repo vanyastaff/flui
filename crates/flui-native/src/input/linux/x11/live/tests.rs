@@ -100,7 +100,7 @@ fn a_handler_dropped_with_its_entry_may_set_a_cursor() {
 /// The windows a pointer press reached, as the text input heard them.
 #[derive(Debug, Default)]
 struct PressesHeard {
-    windows: std::sync::Mutex<Vec<x11rb::protocol::xproto::Window>>,
+    windows: parking_lot::Mutex<Vec<x11rb::protocol::xproto::Window>>,
 }
 
 impl crate::owner::linux::x11::LoopText for PressesHeard {
@@ -121,10 +121,7 @@ impl crate::owner::linux::x11::LoopText for PressesHeard {
     }
 
     fn pointer_pressed(&self, xid: x11rb::protocol::xproto::Window) {
-        self.windows
-            .lock()
-            .expect("BUG: the list is not poisoned")
-            .push(xid);
+        self.windows.lock().push(xid);
     }
 
     fn deliver(&self, _: web_time::Instant) {}
@@ -155,7 +152,7 @@ fn a_button_press_reaches_the_text_input_first() {
     input.event(&x11rb::protocol::Event::XinputButtonPress(press.clone()));
     input.event(&x11rb::protocol::Event::XinputButtonRelease(press));
     assert_eq!(
-        *heard.windows.lock().expect("BUG: the list is not poisoned"),
+        *heard.windows.lock(),
         [xid],
         "the press is told, the release is not"
     );

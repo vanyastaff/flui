@@ -2,9 +2,12 @@
 //! connection, which no test through the public API can see.
 
 use std::any::Any;
+use std::path::Path;
 use std::time::Duration;
 
-use flui_protocol::client::{CallError, ClockReading, Connection, EndChecks, Performed};
+use flui_protocol::client::{
+    CallError, ClockReading, Connection, EndChecks, FrameCaptureWrite, Performed,
+};
 use flui_protocol::input::ActionSequence;
 use flui_protocol::locator::LocateParams;
 use flui_protocol::method::WindowMethod;
@@ -54,5 +57,81 @@ impl<C: Connection> Connection for RecordingConnection<C> {
 
     fn finish(&mut self, checks: &EndChecks) -> Vec<UnpassedCheck> {
         self.inner.finish(checks)
+    }
+
+    fn write_frame_capture(&mut self, step: u64, directory: &std::path::Path) -> FrameCaptureWrite {
+        self.inner.write_frame_capture(step, directory)
+    }
+}
+
+/// A connection that forwards every request to `inner` but reads no frame in process, as a
+/// device's connection does: it keeps the default of [`Connection::write_frame_capture`].
+pub(crate) struct FramelessConnection<C> {
+    inner: C,
+}
+
+impl<C> FramelessConnection<C> {
+    pub(crate) fn new(inner: C) -> Self {
+        Self { inner }
+    }
+}
+
+impl<C: Connection> Connection for FramelessConnection<C> {
+    fn call<M: WindowMethod>(&mut self, params: M::Params) -> Result<M::Output, CallError> {
+        self.inner.call::<M>(params)
+    }
+
+    fn wait(&mut self, condition: &Condition, limit: Duration) -> Result<WaitOutcome, CallError> {
+        self.inner.wait(condition, limit)
+    }
+
+    fn perform(&mut self, actions: &ActionSequence) -> Result<Performed, CallError> {
+        self.inner.perform(actions)
+    }
+
+    fn now(&self) -> ClockReading {
+        self.inner.now()
+    }
+
+    fn finish(&mut self, checks: &EndChecks) -> Vec<UnpassedCheck> {
+        self.inner.finish(checks)
+    }
+}
+
+/// A connection that forwards every request to `inner` and panics when asked to write a capture,
+/// as a connection whose hook fails does.
+pub(crate) struct PanickingCapture<C> {
+    inner: C,
+}
+
+impl<C> PanickingCapture<C> {
+    pub(crate) fn new(inner: C) -> Self {
+        Self { inner }
+    }
+}
+
+impl<C: Connection> Connection for PanickingCapture<C> {
+    fn call<M: WindowMethod>(&mut self, params: M::Params) -> Result<M::Output, CallError> {
+        self.inner.call::<M>(params)
+    }
+
+    fn wait(&mut self, condition: &Condition, limit: Duration) -> Result<WaitOutcome, CallError> {
+        self.inner.wait(condition, limit)
+    }
+
+    fn perform(&mut self, actions: &ActionSequence) -> Result<Performed, CallError> {
+        self.inner.perform(actions)
+    }
+
+    fn now(&self) -> ClockReading {
+        self.inner.now()
+    }
+
+    fn finish(&mut self, checks: &EndChecks) -> Vec<UnpassedCheck> {
+        self.inner.finish(checks)
+    }
+
+    fn write_frame_capture(&mut self, _step: u64, _directory: &Path) -> FrameCaptureWrite {
+        panic!("the capture hook failed")
     }
 }

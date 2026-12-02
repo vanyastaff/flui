@@ -864,8 +864,6 @@ impl VersionInner {
 
 #[cfg(any(test, feature = "testing"))]
 mod flatten {
-    use std::sync::Arc;
-
     use flui_foundation::LayerId;
 
     use super::SceneVersion;
@@ -967,9 +965,9 @@ mod flatten {
                         ),
                         Entry::Chunk { chunk, .. } => tree.push_child(
                             parent,
-                            LayerNode::new(Layer::from(PictureLayer::from_shared(Arc::clone(
-                                chunk.shared_commands(),
-                            ))))
+                            LayerNode::new(Layer::from(PictureLayer::new(
+                                chunk.commands().clone(),
+                            )))
                             .with_render(chunk.owner()),
                         ),
                         Entry::Slot { node: child, .. } => {
@@ -1028,32 +1026,41 @@ mod annotations {
         ) -> Option<Arc<T>> {
             let content = Arc::clone(self.node(node)?.content());
             let entries = content.entries();
-            // Each effect's point in its own space, `None` where the effect,
-            // or one it sits under, does not take `point`.
+            // Only effects and slots can hold a region, so the walk reads the
+            // content's structural entries and never its chunks: a frame that
+            // asks for the system chrome's style costs the content's effects
+            // and slots, however many runs its boundary painted.
+            let structural = content.structural();
+            let layers = content.layers();
+            // Each effect's point in its own space, by its position among the
+            // effects, `None` where the effect, or one it sits under, does not
+            // take `point`. An entry's parent is always an effect.
             let mut local: SmallVec<[Option<Point<f64>>; 32]> = SmallVec::new();
-            for (index, entry) in entries.iter().enumerate() {
-                let under = match entry.parent() {
+            let point_under =
+                |local: &[Option<Point<f64>>], parent: Option<EntryIndex>| match parent {
                     None => Some(point),
-                    Some(parent) => local[parent.get()],
+                    Some(parent) => content.effect_position(parent).and_then(|at| local[at]),
                 };
-                local.push(match (entry, under) {
-                    (Entry::Effect { .. }, Some(under)) => content
-                        .effect_layer(EntryIndex::at(index))
-                        .and_then(|layer| {
-                            self.point_in_effect(node, index, layer, under)
-                                .filter(|at| layer.clip_admits(*at))
-                        }),
-                    _ => None,
-                });
+            for &index in structural {
+                let entry = &entries[index.get()];
+                if let Entry::Effect { .. } = entry {
+                    let layer = layers[local.len()].as_layer();
+                    let at = point_under(&local, entry.parent()).and_then(|under| {
+                        self.point_in_effect(node, index.get(), layer, under)
+                            .filter(|at| layer.clip_admits(*at))
+                    });
+                    local.push(at);
+                }
             }
             // Reversed paint order is the tree's topmost-first order: an
             // effect's descendants and later siblings come before it.
-            for (index, entry) in entries.iter().enumerate().rev() {
-                match entry {
+            let mut effect = local.len();
+            for &index in structural.iter().rev() {
+                match &entries[index.get()] {
                     Entry::Effect { .. } => {
-                        if let Some(Layer::AnnotatedRegion(region)) =
-                            content.effect_layer(EntryIndex::at(index))
-                            && let Some(at) = local[index]
+                        effect -= 1;
+                        if let Layer::AnnotatedRegion(region) = layers[effect].as_layer()
+                            && let Some(at) = local[effect]
                             && (region.is_sized_by_parent() || region.bounds().contains(at))
                             && let Some(value) = region.value().downcast::<T>()
                         {
@@ -1064,11 +1071,7 @@ mod annotations {
                         node: child,
                         parent,
                     } => {
-                        let under = match parent {
-                            None => Some(point),
-                            Some(parent) => local[parent.get()],
-                        };
-                        let Some(under) = under else {
+                        let Some(under) = point_under(&local, *parent) else {
                             continue;
                         };
                         let Some(placed) = self.node(*child) else {
@@ -1082,6 +1085,7 @@ mod annotations {
                             return Some(found);
                         }
                     }
+                    // The structural entries hold no chunk.
                     Entry::Chunk { .. } => {}
                 }
             }

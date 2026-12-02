@@ -2,8 +2,9 @@
 //! predicate, construction guards and root panic paths stay unit tests in
 //! `src/localization/localizations.rs`.
 
+use parking_lot::Mutex;
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use flui_foundation::TextDirection;
 use flui_platform::Locale;
@@ -44,7 +45,7 @@ impl<T: Clone + Send + Sync + 'static> fmt::Debug for Capture<T> {
 
 impl<T: Clone + Send + Sync + 'static> StatelessView for Capture<T> {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
-        *self.captured.lock().expect("test mutex poisoned") = Some((self.read)(ctx));
+        *self.captured.lock() = Some((self.read)(ctx));
         SizedBox::shrink()
     }
 }
@@ -78,8 +79,5 @@ pub(crate) fn the_global_delegate_makes_an_rtl_locale_subtree_rtl() {
         )
         .boxed(),
     );
-    assert_eq!(
-        captured.lock().expect("test mutex poisoned").clone(),
-        Some(TextDirection::Rtl)
-    );
+    assert_eq!(captured.lock().clone(), Some(TextDirection::Rtl));
 }

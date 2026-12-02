@@ -662,11 +662,13 @@ impl FlushHost {
         let mut slots = self.shared.slots.lock();
         slots.settled = slots.changes;
         let settled = slots.settled;
-        let (wake, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut slots.waiters)
-            .into_iter()
-            .partition(|(taken_at, _)| *taken_at < settled);
-        slots.waiters = waiting;
-        wake.into_iter().map(|(_, waker)| waker).collect()
+        // In place: a waiter still pending keeps its slot, so an owner turn
+        // with nothing to wake asks the heap for nothing.
+        slots
+            .waiters
+            .extract_if(.., |(taken_at, _)| *taken_at < settled)
+            .map(|(_, waker)| waker)
+            .collect::<Vec<Waker>>()
     }
 
     /// Write the latest unconfirmed bytes of every value before `deadline`,

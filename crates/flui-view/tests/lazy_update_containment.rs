@@ -19,12 +19,12 @@ use crate::dense_reconcile_containment::first_render_descendant;
 
 const ITEM_COUNT: usize = 3;
 const PANICKING_INDEX: usize = 1;
-const ITEM_EXTENT: f64 = 20.0;
+pub(crate) const ITEM_EXTENT: f64 = 20.0;
 
 /// A box viewport over one sliver.
 #[derive(Clone)]
-struct LazyViewport {
-    sliver: SliverList,
+pub(crate) struct LazyViewport {
+    pub(crate) sliver: SliverList,
 }
 
 impl RenderView for LazyViewport {
@@ -116,7 +116,7 @@ fn lazy_viewport(armed: &Rc<Cell<bool>>) -> LazyViewport {
     }
 }
 
-fn run_frame(
+pub(crate) fn run_frame(
     scene: &mut SceneHost,
     tree: &mut ElementTree,
     owner: &mut BuildOwner,
@@ -130,7 +130,7 @@ fn run_frame(
         .expect("the lazy viewport frame must complete");
 }
 
-fn update_root(
+pub(crate) fn update_root(
     tree: &mut ElementTree,
     owner: &mut BuildOwner,
     root: ElementId,
@@ -142,14 +142,14 @@ fn update_root(
 }
 
 /// The sliver host: the viewport's one dense child.
-fn sliver_host(tree: &ElementTree, root: ElementId) -> ElementId {
+pub(crate) fn sliver_host(tree: &ElementTree, root: ElementId) -> ElementId {
     let children = tree.get(root).expect("live viewport").child_ids();
     assert_eq!(children.len(), 1, "the viewport hosts exactly one sliver");
     children[0]
 }
 
 /// `(logical index, element, view type)` for every element parented on the sliver host.
-fn residents(tree: &ElementTree, host: ElementId) -> Vec<(usize, ElementId, TypeId)> {
+pub(crate) fn residents(tree: &ElementTree, host: ElementId) -> Vec<(usize, ElementId, TypeId)> {
     let mut residents: Vec<_> = tree
         .iter_nodes()
         .filter(|(_, node)| node.parent() == Some(host))

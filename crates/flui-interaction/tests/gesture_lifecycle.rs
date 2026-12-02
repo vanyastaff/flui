@@ -2206,19 +2206,16 @@ fn op_strategy() -> impl Strategy<Value = Op> {
 struct ModelMember {
     index: usize,
     kind: MemberKind,
-    log: Arc<std::sync::Mutex<Vec<(usize, GestureDisposition)>>>,
+    log: Arc<parking_lot::Mutex<Vec<(usize, GestureDisposition)>>>,
     arena: GestureArena,
-    entry: std::sync::Mutex<Option<GestureArenaEntry>>,
+    entry: parking_lot::Mutex<Option<GestureArenaEntry>>,
 }
 
 impl ModelMember {
     fn record(&self, disposition: GestureDisposition) {
-        self.log
-            .lock()
-            .expect("verdict log")
-            .push((self.index, disposition));
+        self.log.lock().push((self.index, disposition));
         if let MemberKind::Reentrant = self.kind {
-            let entry = self.entry.lock().expect("member entry").clone();
+            let entry = self.entry.lock().clone();
             if let Some(entry) = entry {
                 entry.resolve(GestureDisposition::Accepted);
                 entry.release();
@@ -2256,7 +2253,7 @@ struct Sequence {
 
 struct Model {
     arena: GestureArena,
-    log: Arc<std::sync::Mutex<Vec<(usize, GestureDisposition)>>>,
+    log: Arc<parking_lot::Mutex<Vec<(usize, GestureDisposition)>>>,
     members: Vec<Rc<ModelMember>>,
     entries: Vec<GestureArenaEntry>,
     /// Members withdrawn by their own rejection before any verdict.
@@ -2287,7 +2284,6 @@ impl Model {
     fn verdicts(&self, member: usize) -> Vec<GestureDisposition> {
         self.log
             .lock()
-            .expect("verdict log")
             .iter()
             .filter(|(index, _)| *index == member)
             .map(|(_, disposition)| *disposition)
@@ -2318,10 +2314,10 @@ impl Model {
             kind,
             log: Arc::clone(&self.log),
             arena: self.arena.clone(),
-            entry: std::sync::Mutex::new(None),
+            entry: parking_lot::Mutex::new(None),
         });
         let entry = self.arena.add(id(pointer), &member);
-        *member.entry.lock().expect("member entry") = Some(entry.clone());
+        *member.entry.lock() = Some(entry.clone());
         self.members.push(member);
         self.entries.push(entry);
         self.withdrawn.push(false);
@@ -2442,13 +2438,13 @@ impl Model {
     /// After teardown: stale handles change nothing, and each pointer ID
     /// serves a fresh contest.
     fn check_reuse(&mut self) -> Result<(), TestCaseError> {
-        let before = self.log.lock().expect("verdict log").len();
+        let before = self.log.lock().len();
         for entry in &self.entries {
             quietly(|| entry.resolve(GestureDisposition::Accepted));
             quietly(|| entry.sweep());
         }
         prop_assert_eq!(
-            self.log.lock().expect("verdict log").len(),
+            self.log.lock().len(),
             before,
             "a stale handle produced a verdict"
         );

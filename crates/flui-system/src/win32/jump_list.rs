@@ -256,7 +256,7 @@ mod tests {
     /// a commit with the code it was given.
     #[derive(Default)]
     struct KeptLists {
-        committed: std::sync::Mutex<Vec<Vec<TaskLink>>>,
+        committed: parking_lot::Mutex<Vec<Vec<TaskLink>>>,
         fail: Option<i32>,
     }
 
@@ -265,10 +265,7 @@ mod tests {
             if let Some(code) = self.fail {
                 return Err(code);
             }
-            self.committed
-                .lock()
-                .expect("BUG: the test's lock")
-                .push(links.to_vec());
+            self.committed.lock().push(links.to_vec());
             Ok(())
         }
     }
@@ -316,7 +313,7 @@ mod tests {
         );
         assert_eq!(set(&jump_list, Vec::new()), Ok(()));
         assert_eq!(
-            *kept.committed.lock().expect("BUG: the test's lock"),
+            *kept.committed.lock(),
             [
                 vec![TaskLink {
                     title: "New".to_owned(),

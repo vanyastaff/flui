@@ -1,7 +1,7 @@
 //! Public-API tests for [`LayoutBuilder`].
 //!
 //! These drive the widget through the real `flui-widgets` surface and a real
-//! frame of a UI runtime (`lay_out`). The
+//! frame of a UI runtime, mounted by the scenario tester. The
 //! `flui-view` unit tests cover the seam's internals; this file covers what an
 //! app author can actually observe.
 //!
@@ -15,9 +15,12 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use crate::common::{lay_out, loose};
+use crate::common::boxes_under_fixture;
 use flui_foundation::geometry::Size;
+use flui_objects::RenderLayoutBuilder;
 use flui_rendering::constraints::BoxConstraints;
+use flui_testing::fixture::Constrain;
+use flui_testing::scenario::Tester;
 use parking_lot::Mutex;
 
 // Exercise the public prelude import path: if `LayoutBuilder` were not exported
@@ -48,23 +51,22 @@ pub(crate) fn layout_builder_constraint_change_rebuilds_in_the_same_frame() {
 
     let bounds = |w: f64, h: f64| BoxConstraints::new(0.0, w, 0.0, h);
 
-    let mut laid = lay_out(
-        ConstrainedBox::new(bounds(200.0, 100.0))
-            .child(LayoutBuilder::new(recorder(Arc::clone(&log)))),
-        loose(400.0),
-    );
+    let view = |width: f64, height: f64| {
+        Constrain::loose(Size::new(400.0, 400.0)).child(
+            ConstrainedBox::new(bounds(width, height))
+                .child(LayoutBuilder::new(recorder(Arc::clone(&log)))),
+        )
+    };
+    let mut t = Tester::mount(view(200.0, 100.0));
     assert_eq!(log.lock().len(), 1);
     assert_eq!(
-        laid.size(laid.only_child(laid.root())),
+        builder_size(&mut t),
         Size::new(100.0, 50.0),
         "first frame: constrain(biggest/2)"
     );
 
     // A new root imposes different constraints on the same LayoutBuilder.
-    laid.pump_widget(
-        ConstrainedBox::new(bounds(80.0, 60.0))
-            .child(LayoutBuilder::new(recorder(Arc::clone(&log)))),
-    );
+    t.replace_root(view(80.0, 60.0));
 
     let seen = log.lock().clone();
     assert_eq!(
@@ -72,7 +74,7 @@ pub(crate) fn layout_builder_constraint_change_rebuilds_in_the_same_frame() {
         Some(bounds(80.0, 60.0)),
         "the builder must re-run under the NEW constraints"
     );
-    // Documented behavior (ADR-0017): `pump_widget` both rebuilds the widget
+    // Documented behavior (ADR-0017): `replace_root` both rebuilds the widget
     // and changes the constraints, so FLUI invokes the builder twice this frame —
     // once in the leading `build_scope` with the last-published constraints, once
     // in the layout<->build fixpoint with the fresh ones. A design that defers
@@ -85,17 +87,30 @@ pub(crate) fn layout_builder_constraint_change_rebuilds_in_the_same_frame() {
         "one mount build plus one rebuild with fresh constraints"
     );
 
-    let builder_node = laid.only_child(laid.current_root());
     assert_eq!(
-        laid.size(builder_node),
+        builder_size(&mut t),
         Size::new(40.0, 30.0),
         "the builder node follows its rebuilt child, in the same frame"
     );
+    // The boxes under the fixture are the `ConstrainedBox`, then the builder's child.
+    let child = boxes_under_fixture(&mut t)
+        .last()
+        .and_then(|child| child.size);
     assert_eq!(
-        laid.size(laid.only_child(builder_node)),
-        Size::new(40.0, 30.0),
+        child,
+        Some(Size::new(40.0, 30.0)),
         "the rebuilt child (biggest/2) must be laid out in the same frame"
     );
+    t.finish();
+}
+
+/// The size of the one `LayoutBuilder` the view forms.
+fn builder_size(t: &mut Tester) -> Size {
+    t.frame()
+        .only::<RenderLayoutBuilder>()
+        .expect("the view forms one LayoutBuilder")
+        .size
+        .expect("the builder is laid out")
 }
 
 /// `depth` nested `LayoutBuilder`s around a 30×20 leaf; every builder run
@@ -130,30 +145,44 @@ pub(crate) fn inside_layout_builders(nesting: usize, make: Rc<dyn Fn() -> BoxedV
 pub(crate) fn nested_layout_builders_settle_on_their_first_frame() {
     const DEPTH: usize = 16;
     let runs = Rc::new(Cell::new(0));
-    let mut laid = lay_out(nested(DEPTH, Rc::clone(&runs)), loose(400.0));
+    let view = || Constrain::loose(Size::new(400.0, 400.0)).child(nested(DEPTH, Rc::clone(&runs)));
+    let mut t = Tester::mount(view());
     assert_eq!(
         runs.get(),
         DEPTH,
         "each builder ran once, under stable constraints"
     );
-    let leaf = (0..DEPTH).fold(laid.root(), |node, _| laid.only_child(node));
     assert_eq!(
-        laid.size(leaf),
+        leaf_size(&mut t),
         Size::new(30.0, 20.0),
         "the innermost leaf is laid out"
     );
-    assert_eq!(laid.size(laid.root()), Size::new(30.0, 20.0));
+    let builders = t.frame().render_all::<RenderLayoutBuilder>();
+    assert_eq!(builders.len(), DEPTH, "one render object a level");
+    assert_eq!(
+        builders[0].size,
+        Some(Size::new(30.0, 20.0)),
+        "the outermost level"
+    );
 
     // The root's new view rebuilds the outer level in the frame's build; each
     // inner level then waits for its own scope's drain in the next pass.
-    laid.pump_widget(nested(DEPTH, Rc::clone(&runs)));
+    t.replace_root(view());
     assert_eq!(
         runs.get(),
         2 * DEPTH,
         "every level rebuilt once more, in the same frame"
     );
-    let leaf = (0..DEPTH).fold(laid.current_root(), |node, _| laid.only_child(node));
-    assert_eq!(laid.size(leaf), Size::new(30.0, 20.0));
+    assert_eq!(leaf_size(&mut t), Size::new(30.0, 20.0));
+    t.finish();
+}
+
+/// The size of the one sized box the view forms below its builders.
+fn leaf_size(t: &mut Tester) -> Size {
+    let [leaf] = boxes_under_fixture(t)[..] else {
+        panic!("the view forms one leaf");
+    };
+    leaf.size.expect("the leaf is laid out")
 }
 
 /// A resize settles nested builders whose output depends on their
@@ -180,11 +209,12 @@ pub(crate) fn nested_constraint_dependent_layout_builders_settle_after_a_resize(
     // One chain view throughout: the resize, not a new view, drives it.
     let chain = level(0, Rc::clone(&widths));
     let bounds = |w: f64| BoxConstraints::new(0.0, w, 0.0, 100.0);
-    let mut laid = lay_out(
-        ConstrainedBox::new(bounds(300.0)).child(chain.clone()),
-        loose(400.0),
-    );
-    laid.pump_widget(ConstrainedBox::new(bounds(400.0)).child(chain));
+    let view = |width: f64, chain: BoxedView| {
+        Constrain::loose(Size::new(400.0, 400.0))
+            .child(ConstrainedBox::new(bounds(width)).child(chain))
+    };
+    let mut t = Tester::mount(view(300.0, chain.clone()));
+    t.replace_root(view(400.0, chain));
 
     let mut expected = 400.0_f64;
     let seen = widths.borrow().clone();
@@ -195,6 +225,7 @@ pub(crate) fn nested_constraint_dependent_layout_builders_settle_after_a_resize(
         );
         expected -= 2.0 * (expected / 8.0);
     }
+    t.finish();
 }
 
 /// A builder whose output changes its own constraints never settles. The
@@ -234,7 +265,7 @@ pub(crate) fn a_layout_builder_feeding_its_own_constraints_paints_without_panick
 
     let runs = Rc::new(Cell::new(0_usize));
     let builds = Rc::clone(&runs);
-    let laid = lay_out(
+    let mut t = Tester::mount(Constrain::loose(Size::new(400.0, 400.0)).child(
         CustomMultiChildLayout::new(
             Alternating::default(),
             (LayoutId::new(
@@ -245,20 +276,19 @@ pub(crate) fn a_layout_builder_feeding_its_own_constraints_paints_without_panick
                 }),
             ),),
         ),
-        loose(400.0),
-    );
+    ));
     // One first build, then one charged rebuild per pass up to the bound of
-    // ten charged passes.
+    // ten charged passes. The mount's second frame finds no dirty element or
+    // render object and is skipped, so the count is the first frame's.
+    let mounted = runs.get();
     assert!(
-        (2..=11).contains(&runs.get()),
-        "the builder ran {} times: it must keep rebuilding, and stop at the bound",
-        runs.get()
+        (2..=11).contains(&mounted),
+        "the builder ran {mounted} times: it must keep rebuilding, and stop at the bound"
     );
-    let builder = laid.only_child(laid.root());
-    let child = laid.only_child(builder);
+    let child = leaf_size(&mut t);
     assert!(
-        [100.0, 200.0].contains(&laid.size(child).width),
-        "the last laid-out tree is painted: {:?}",
-        laid.size(child)
+        [100.0, 200.0].contains(&child.width),
+        "the last laid-out tree is painted: {child:?}"
     );
+    t.finish();
 }

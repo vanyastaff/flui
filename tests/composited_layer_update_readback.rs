@@ -13,10 +13,6 @@
 //! on both — adding a wgpu dev-dependency to `flui-rendering` just to reach
 //! the renderer would pull the whole GPU stack into that crate's test build.
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "test code catches a panic to assert on it (ADR-0303 §5)"
-)]
 use flui_engine::HeadlessRenderer;
 use flui_foundation::geometry::{Matrix4, Size};
 use flui_objects::{
@@ -681,8 +677,8 @@ fn group_opacity_retains_fractional_alpha_until_composition() {
         let result = scene.run_frame(&mut owner);
         let layers = result.expect("opacity frame").expect("painted layer tree");
         assert_eq!(
-            flui_rendering::testing::inspect::first_opacity_alpha(&layers),
-            Some(alpha),
+            flui_rendering::testing::inspect::opacity_alphas(&layers),
+            [alpha],
             "group opacity must reach the layer without byte quantization"
         );
         let pixels = renderer
@@ -698,7 +694,7 @@ fn group_opacity_retains_fractional_alpha_until_composition() {
 }
 
 fn a_decoration_image_filter_preserves_fractional_alpha_before_modulation() {
-    run_cases(
+    crate::run_rows(
         "decoration image source filters",
         &[
             ("mode", decoration_mode_filter_precision),
@@ -897,32 +893,6 @@ fn decoration_filter_precision(filter: fn(f32) -> flui_painting::paint::ColorFil
     }
 }
 
-/// Runs every row, then panics once naming each row that failed.
-fn run_cases(family: &str, cases: &[(&str, fn())]) {
-    let mut failures = Vec::new();
-    for (name, case) in cases {
-        if let Err(payload) = std::panic::catch_unwind(*case) {
-            let message = payload
-                .downcast_ref::<String>()
-                .map(String::as_str)
-                .or_else(|| payload.downcast_ref::<&str>().copied())
-                .unwrap_or("<non-string panic payload>");
-            failures.push(format!("  {name}: {message}"));
-        }
-    }
-    assert!(
-        failures.is_empty(),
-        "{family}: {} of {} rows failed:
-{}",
-        failures.len(),
-        cases.len(),
-        failures.join(
-            "
-"
-        )
-    );
-}
-
 /// GPU readbacks for the composited-layer update path: opacity, transform and clip
 /// updates rasterize exactly as a repaint does, a canvas clip stays in its run when
 /// `paint_child` splits the picture, and a running slide moves pixels without
@@ -930,7 +900,7 @@ fn run_cases(family: &str, cases: &[(&str, fn())]) {
 #[test]
 #[ignore = "needs a GPU adapter; CI's `test` job runs it with `--run-ignored all`"]
 fn composited_layer_update_readbacks() {
-    run_cases(
+    crate::run_rows(
         "composited_layer_update_readbacks",
         &[
             (

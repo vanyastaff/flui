@@ -2,8 +2,36 @@
 //!
 //! One binary for the package (`facade_it`): each suite is a module of this file, so the
 //! dependency stack links once. `thread_boundary_ui` (trybuild, a member of nextest's `trybuild`
-//! group) and `wasm_consumer` (compiled for wasm32 by CI's `wasm-check` job) are targets of
-//! their own.
+//! group), `wasm_consumer` (compiled for wasm32 by CI's `wasm-check` job) and `perf` (the
+//! acceptance application's perf scenarios, which install a counting global allocator) are
+//! targets of their own.
+
+#![allow(
+    clippy::disallowed_methods,
+    reason = "test code catches a panic to assert on it (ADR-0303 §5)"
+)]
+
+/// Runs every named row of `family`, even after one fails, then panics once
+/// naming each failed row with its message. A failed row's payload is
+/// discarded under containment (ADR-0281).
+pub(crate) fn run_rows(family: &str, rows: &[(&str, fn())]) {
+    let mut failures = Vec::new();
+    for &(name, row) in rows {
+        if let Err(payload) = std::panic::catch_unwind(row) {
+            let message = flui_foundation::panic::payload_text(&*payload)
+                .unwrap_or("<non-string panic payload>");
+            failures.push(format!("  {name}: {message}"));
+            flui_foundation::panic::discard_payload(payload);
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{family}: {} of {} rows failed:\n{}",
+        failures.len(),
+        rows.len(),
+        failures.join("\n")
+    );
+}
 
 // The counter template's tree: `flui::testing` exists only with `testing`, and the tree
 // includes an `ElevatedButton`, which needs `material`.
@@ -14,6 +42,10 @@ mod agent_workflow;
 mod composited_layer_update_readback;
 
 mod facade_consumer;
+
+// The GPU readback of an image's colour, blend mode and opacity; `#[ignore]`d without an
+// adapter.
+mod image_paint_readback;
 
 // `flui/serde` is what gives each owner crate's value types their `Serialize` impls.
 #[cfg(feature = "serde")]

@@ -480,8 +480,13 @@ phase of its element, so its signal reads belong to the build that follows. A ru
 another set of types re-derives the scope of the element's subtree and wakes every descendant
 that read an inherited value.
 
+**Cost.** A replaced value drops and leaves its allocation, empty, to the element's next run, which
+keeps two: a value of a type the element published before takes one, so a rebuild that publishes
+the same one or two types allocates nothing for them.
+
 **Evidence.** `crates/flui-view/tests/provided_values.rs` runs one table over an inherited view, a
-stateless view and a state.
+stateless view and a state; `crates/flui-view/tests/perf.rs`' `published_change_*` scenarios hold
+the cost of a rebuild that publishes.
 
 ### A render view reads inherited data while it is reconfigured
 
@@ -515,9 +520,9 @@ with `LifecycleHook::Update` (ADR-0287); the element is not requeued.
 `flui_foundation::read_scope::ReadGraph` — pure reads, enough for `Signal::peek` — and never
 `ReaderSink`. `BuildContext` has `ReadScope` as a supertrait, so `sig.get(ctx)` resolves through
 the context's scope. The scope pairs the graph with `ElementReads`, a crate-private sink bound
-to one element: `make_build_ctx` mints it for the element about to build (`LiveBuildContext` always
-subscribes), and `ElementBuildContext` captures one for its own element and subscribes only while
-marked as building. `begin_element_build`/`end_element_build` bracket every build in
+to one element: `make_build_ctx` mints it for the element about to build, and `LiveBuildContext`
+subscribes on every read.
+`begin_element_build`/`end_element_build` bracket every build in
 `build_or_recover` and `release_element` runs on every unmount, in every build: there is no
 `signals` feature. Writes are the sealed `SignalWriteExt` trait over a sealed `WriteTarget`
 (next section). The routing test is
@@ -570,9 +575,9 @@ the target widget is mounted: the target clears its stored source when detached.
 This preflight is not rollback of effects a user callback has already performed.
 
 Pinned by the `reactive/writer.rs` unit tests and `static_assertions`,
-`tests/writer_source.rs` (the production context's source rebuilds the reader, the test
-context's writes the owner's graph, a write opened in `build` is refused), the
-`compile_fail` doctests on `WriterSource` and `LifecycleContext::writer_source`, and the
+`tests/writer_source.rs` (the production context's source rebuilds the reader), the `reactive`
+unit test `writes_and_creations_during_build_are_refused` (a write opened in `build` is
+refused), the `compile_fail` doctests on `WriterSource` and `LifecycleContext::writer_source`, and the
 `tests/ui/signal_write_*`, `unit_closure_*`, `let_bound_*` and `writer_escapes_*` snapshots.
 
 ### Signal mutation is commit-on-unwind, not transactional
@@ -790,8 +795,8 @@ and `a_name_two_adopter_entries_state_refuses_its_elements`.
 outside the cfg): `Lent` with the `ImageCode` the reload hook lent for the UI runtime's version,
 which the owner keeps until the next reassemble to a version; `Without` for a version the hook
 lent none for, after which the owner keeps none, since the one it kept is an earlier version's;
-`Kept` for a rebuild without a version. Before it marks the tree, each element whose
-`ElementBase::code_address` the image does not call current is offered to the adopter the image
+`Kept` for a reassemble the UI runtime ran on its own command. Before it marks the tree, each
+element whose `ElementBase::code_address` the image does not call current is offered to the adopter the image
 holds for its view type and put back in its node whatever the adopter answered. Between
 reassembles the tree adopts into the kept image at its seams: `ElementTree::try_update` and both
 `GlobalKey` retakes adopt an element that is behind by the new view when that view's
@@ -816,7 +821,7 @@ is the only seam between a host and a reload tool.
 It sits in this crate, below the runtime, so the host (`flui-app`) and the tool
 (`flui-hot-reload`) each name it without naming each other, and a package reaches it through
 `flui-sdk`'s `view` glob re-export with no new SDK item. The trait is the driver half — `attach`, `detach`,
-`poll` (a `ReloadEvent::Loaded(CodeVersion)` per new build), `reassemble_requested`, `run_entry`, `image_code`,
+`poll` (a `ReloadEvent::Loaded(CodeVersion)` per new build), `run_entry`, `image_code`,
 `applied` (a `ReloadOutcome`, ADR-0393 §3) and `scene_frame`; the per-call seam a code patcher needs arrives with its first
 producer (ADR-0311 §7). Its bound is still `Send + 'static` because the instance travels in the
 application's configuration; it is only ever called on the owner thread. ADR-0311 makes it

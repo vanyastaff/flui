@@ -22,6 +22,7 @@
 //! (ADR-0322 §1). Applications compose the public wrappers.
 
 use std::any::TypeId;
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -48,14 +49,14 @@ use super::actions::{
     Action, ActionChain, EnclosingActions, ErasedAction, FocusRecord, Intent, layered_chain,
     shared_action,
 };
-use super::focus::{FocusChangeHandler, render_box_rect_provider};
+use super::focus::render_box_rect_provider;
 use super::focus_host::{FocusConfig, FocusEdges, FocusHost};
 use super::focus_ring::DefaultFocusRingStyle;
 use super::gesture_detector::{PressCallbacks, PressShape, PressSource, TapSlot};
 use super::listener::{ContactCallbacks, pointer_callback, release_targets};
 use super::raw_gesture_detector::{FactoryEntry, RecognizerHost};
 use crate::support::{event_callback, value_callback};
-use crate::widget_state::{WidgetState, WidgetStates, WidgetStatesController};
+use crate::widget_state::{WidgetStates, WidgetStatesController};
 use crate::{Listener, MouseRegion, Semantics};
 use flui_semantics::{SemanticsAnchor, SemanticsRole, Toggled};
 
@@ -83,24 +84,43 @@ pub struct InteractiveNode {
     child: BoxedView,
 }
 
-/// What a control says of itself to assistive technology: one node of a
-/// role. A view holds this in place of the [`Semantics`] it stands for,
+/// What a control says of itself to assistive technology: a configuration of
+/// a role. A view holds this in place of the [`Semantics`] it stands for,
 /// which the node builds only while its window collects semantics
 /// (ADR-0322 §8), so the view stays small in every copy the tree keeps.
 ///
 /// It holds only what the control declares about itself: its role, name,
-/// toggle and selection state, anchor and whether it merges what is beneath
-/// it. Labels, hints and actions come from its children and from the node's
-/// own parts, never from here.
+/// toggle and selection state, anchor and the node it forms. Labels, hints
+/// and actions come from its children and from the node's own parts, never
+/// from here.
+///
+/// It is an annotation, as Flutter's `Semantics` is by default: it forms a
+/// node only where its parent asks for explicit children, and otherwise joins
+/// the annotation above it, so `Semantics::label` around the control names
+/// the control's own node (ADR-0407). A control whose Flutter counterpart is
+/// a container says [`container`](Self::container).
 #[derive(Clone, Debug)]
 pub struct Description {
     role: SemanticsRole,
     toggled: Option<Toggled>,
     selected: Option<bool>,
-    merges_descendants: bool,
+    form: NodeForm,
     /// What names the node, which few controls set: shared and absent
     /// otherwise, so the view of every other control stays small.
     names: Option<Rc<Names>>,
+}
+
+/// The node a [`Description`] forms, as `Semantics` spells it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NodeForm {
+    /// Joins the annotation above it unless its parent asks for explicit
+    /// children: `Semantics` with `container` off.
+    Annotation,
+    /// A node of its own beside other content: `Semantics::container(true)`.
+    Container,
+    /// A node of its own that folds every node beneath it into itself:
+    /// [`MergeSemantics`](crate::MergeSemantics).
+    Merge,
 }
 
 /// The names a [`Description`] gives its node.
@@ -111,14 +131,39 @@ struct Names {
 }
 
 impl Description {
-    /// One container node of `role`, which says nothing more.
+    /// An annotation of `role`, which says nothing more: it forms a node where
+    /// its parent asks for explicit children and otherwise joins the
+    /// annotation above it, as `Semantics` with `container` off does.
     #[must_use]
     pub fn new(role: SemanticsRole) -> Self {
+        Self::of(role, NodeForm::Annotation)
+    }
+
+    /// A node of `role` of its own beside the content around it, as
+    /// `Semantics::container(true)` is: a control whose Flutter counterpart
+    /// is a container (`ButtonStyleButton`, `RawMaterialButton`, `RawChip`).
+    /// It stays apart from the content beside it, and a `Semantics` that
+    /// holds only the control still names its node (ADR-0407 §2).
+    #[must_use]
+    pub fn container(role: SemanticsRole) -> Self {
+        Self::of(role, NodeForm::Container)
+    }
+
+    /// A node of `role` of its own that folds every node beneath it into
+    /// itself, as a [`MergeSemantics`](crate::MergeSemantics) around the
+    /// control does: a tab or a destination is one node with its icon's and
+    /// label's text.
+    #[must_use]
+    pub fn merging(role: SemanticsRole) -> Self {
+        Self::of(role, NodeForm::Merge)
+    }
+
+    fn of(role: SemanticsRole, form: NodeForm) -> Self {
         Self {
             role,
             toggled: None,
             selected: None,
-            merges_descendants: false,
+            form,
             names: None,
         }
     }
@@ -160,19 +205,10 @@ impl Description {
         self
     }
 
-    /// Fold every node beneath the control into its own, as a
-    /// [`MergeSemantics`](crate::MergeSemantics) around it does: a tab or a
-    /// destination is one node with its icon's and label's text.
-    #[must_use]
-    pub fn merges_descendants(mut self) -> Self {
-        self.merges_descendants = true;
-        self
-    }
-
     fn build(&self) -> Semantics {
         let names = self.names.as_deref();
         let mut semantics = Semantics::new()
-            .container(true)
+            .container(self.form != NodeForm::Annotation)
             .role(self.role)
             .identifier_if(names.and_then(|names| names.identifier.as_ref()));
         if let Some(state) = self.toggled {
@@ -184,7 +220,7 @@ impl Description {
         if let Some(anchor) = names.and_then(|names| names.anchor.as_ref()) {
             semantics = semantics.anchor(anchor.clone());
         }
-        if self.merges_descendants {
+        if self.form == NodeForm::Merge {
             semantics = semantics.merging_descendants();
         }
         semantics
@@ -239,6 +275,34 @@ impl ActionBinding {
 impl std::fmt::Debug for ActionBinding {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_tuple("ActionBinding").field(&self.0.0).finish()
+    }
+}
+
+/// The bindings a control declares on its [`InteractiveNode`], in one list
+/// of exactly their length. A control whose actions live in its state
+/// builds them once and hands a clone to each build, which shares the list.
+#[derive(Clone)]
+pub struct ActionBindings(Rc<Vec<(TypeId, ErasedAction)>>);
+
+impl ActionBindings {
+    /// The list of `bindings`, in their order: a later binding of an intent
+    /// type wins over an earlier one.
+    #[must_use]
+    pub fn new<const N: usize>(bindings: [ActionBinding; N]) -> Self {
+        Self(Rc::new(
+            bindings
+                .into_iter()
+                .map(|binding| binding.0)
+                .collect::<Vec<(TypeId, ErasedAction)>>(),
+        ))
+    }
+}
+
+impl std::fmt::Debug for ActionBindings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list()
+            .entries(self.0.iter().map(|(intent, _)| intent))
+            .finish()
     }
 }
 
@@ -456,19 +520,15 @@ impl InteractiveNode {
     }
 
     /// The focus edges the focus part reports to: the control's own, after
-    /// the states the node writes. They stay out of the configuration, so
-    /// a node that writes states copies no handlers into it.
+    /// the states the node writes, which the focus part writes itself.
     fn focus_edges(&self) -> FocusEdges {
         let own = self
             .focus
             .as_ref()
             .map_or_else(FocusEdges::default, FocusConfig::edges);
-        match &self.states {
-            Some(states) => FocusEdges {
-                focused: Some(writing_focus(states, WidgetState::Focused, own.focused)),
-                shown: Some(writing_focus(states, WidgetState::FocusVisible, own.shown)),
-            },
-            None => own,
+        FocusEdges {
+            states: self.states.clone(),
+            ..own
         }
     }
 
@@ -486,6 +546,17 @@ impl InteractiveNode {
                 .map(|(intent, action)| (*intent, action.switched_off()))
                 .collect::<Vec<(TypeId, ErasedAction)>>(),
         ))
+    }
+
+    /// Whether the node declares what `other` declares: the same list of
+    /// bindings, by identity, switched the same way.
+    fn declares_as(&self, other: &Self) -> bool {
+        let same_list = match (&self.actions, &other.actions) {
+            (Some(own), Some(other)) => Rc::ptr_eq(own, other),
+            (None, None) => true,
+            _ => false,
+        };
+        same_list && self.operable() == other.operable()
     }
 
     /// Answer the tap family `tap` sets, recognized as a
@@ -552,18 +623,12 @@ impl InteractiveNode {
     /// focus node and the subtree, as an [`Actions`](crate::Actions) around
     /// a `Focus` does. The bindings replace the ones the node held.
     ///
-    /// A control names all its bindings at once, so the node keeps a list
-    /// of exactly that length.
+    /// A control that keeps its [`ActionBindings`] across builds hands the
+    /// same ones to each: the node then keeps the chain it layered them in,
+    /// and a rebuild allocates nothing for them.
     #[must_use]
-    pub fn bindings<const N: usize>(mut self, bindings: [ActionBinding; N]) -> Self {
-        self.actions = (N > 0).then(|| {
-            Rc::new(
-                bindings
-                    .into_iter()
-                    .map(|binding| binding.0)
-                    .collect::<Vec<(TypeId, ErasedAction)>>(),
-            )
-        });
+    pub fn bindings(mut self, bindings: &ActionBindings) -> Self {
+        self.actions = (!bindings.0.is_empty()).then(|| Rc::clone(&bindings.0));
         self
     }
 
@@ -597,30 +662,14 @@ const WRITTEN: WidgetStates = WidgetStates::HOVERED
     .union(WidgetStates::FOCUS_VISIBLE)
     .union(WidgetStates::DISABLED);
 
-/// A focus handler that writes `state` to `states`, then calls the
-/// control's own. The value is committed before either listener runs
-/// (ADR-0287).
-fn writing_focus(
-    states: &WidgetStatesController,
-    state: WidgetState,
-    then: Option<FocusChangeHandler>,
-) -> FocusChangeHandler {
-    let states = states.clone();
-    Rc::new(move |ctx: &mut EventContext<'_>, on: bool| {
-        states.update(state, on);
-        if let Some(then) = &then {
-            then(ctx, on);
-        }
-    })
-}
-
 /// The hosts of a mounted [`InteractiveNode`].
 pub struct InteractiveNodeState {
     tap: TapSlot,
     recognizers: RecognizerHost,
     focus: Option<FocusHost>,
     /// The chain in force at the node. While `layered`, it is the node's
-    /// own bindings, as the latest view gave them, hung under the chain
+    /// own bindings (the list a view gave, kept while each later view gives
+    /// the same list), hung under the chain
     /// above the node, and the node publishes it; otherwise the node binds
     /// nothing, this is the chain above it, and the node publishes none.
     /// One field for the three, since a layered link holds the other two.
@@ -641,6 +690,12 @@ pub struct InteractiveNodeState {
     /// Whether the control can be operated: enabled and given a press. A
     /// press and a hover need it; `Disabled` reads `enabled` alone.
     operable: bool,
+    /// The controller the mouse part's registered callbacks write to: the
+    /// update that finds the same one registers nothing again. Set only by
+    /// `update_render_object`, which takes the state shared, and only when
+    /// the lane took the callbacks; it is not cleared at unmount, after
+    /// which no update reads it.
+    mouse_writes_to: Cell<Option<WidgetStatesController>>,
 }
 
 impl std::fmt::Debug for InteractiveNodeState {
@@ -831,6 +886,7 @@ impl StatefulRenderView for InteractiveNode {
             states: self.states.clone(),
             enabled: self.enabled,
             operable: self.operable(),
+            mouse_writes_to: Cell::new(None),
         }
     }
 
@@ -894,15 +950,19 @@ impl RenderViewState<InteractiveNode> for InteractiveNodeState {
     /// The recognizers follow the new view first; a callback of a retired
     /// one that panics does not leave the focus node on the old
     /// configuration.
-    fn did_update_view(&mut self, _old: &InteractiveNode, new: &InteractiveNode) {
+    fn did_update_view(&mut self, old: &InteractiveNode, new: &InteractiveNode) {
         let mut failure = FirstPanic::new();
         failure.contain(|| {
             self.tap.set(new.live_tap(), new.states.as_ref());
             self.recognizers.update(self.tap.factory().as_slice());
         });
-        // The replaced bindings drop here; an action is user code.
-        let ambient = self.ambient_actions();
-        failure.contain(|| drop(self.layer_actions(ambient, new.declared_actions())));
+        // A view that declares what the old one did keeps the chain the
+        // node layered; the dependencies hang it under a new enclosing one.
+        if !new.declares_as(old) {
+            // The replaced bindings drop here; an action is user code.
+            let ambient = self.ambient_actions();
+            failure.contain(|| drop(self.layer_actions(ambient, new.declared_actions())));
+        }
         let record = self.focus_record();
         if let (Some(focus), Some(config)) = (&mut self.focus, &new.focus_config()) {
             failure.contain(|| {
@@ -988,19 +1048,28 @@ impl RenderViewState<InteractiveNode> for InteractiveNodeState {
         // The mouse part exists for a reader of `Hovered`, while the control
         // can be operated: a disabled control, or one with no press, tracks
         // no pointer (ADR-0322 §2).
-        let hover = view
-            .states
-            .as_ref()
-            .filter(|_| view.operable())
-            .map(MouseRegion::hovering);
+        let hover = view.states.as_ref().filter(|_| view.operable());
+        let bound = self.mouse_writes_to.take();
         match (hover, render_object.mouse_mut()) {
-            (Some(hover), Some(part)) => {
-                impact |= RenderView::update_render_object(&hover, ctx, part);
+            // The part's callbacks already write to this controller, through
+            // the owner's writer, which an element keeps while it is mounted:
+            // registering them again would only allocate. A part whose
+            // callbacks the lane did not take is not recorded, so the next
+            // update tries again. A mouse part's update invalidates nothing.
+            (Some(states), Some(_))
+                if bound.as_ref().is_some_and(|bound| bound.is_same(states)) =>
+            {
+                self.mouse_writes_to.set(bound);
             }
-            (Some(hover), None) => {
-                let part = RenderView::create_render_object(&hover, ctx);
+            (Some(states), Some(part)) => {
+                let installed = MouseRegion::hovering(states).update_part(ctx, part);
+                self.mouse_writes_to.set(installed.then(|| states.clone()));
+            }
+            (Some(states), None) => {
+                let (part, installed) = MouseRegion::hovering(states).create_part(ctx);
                 let replaced = render_object.set_mouse(Some(part));
                 debug_assert!(replaced.is_none(), "BUG: the mouse part was absent");
+                self.mouse_writes_to.set(installed.then(|| states.clone()));
             }
             (None, Some(_)) => {
                 if let Some(mut previous) = render_object.set_mouse(None) {
@@ -1084,9 +1153,9 @@ mod switch_tests {
     fn node(enabled: bool) -> InteractiveNode {
         InteractiveNode::new(SizedBox::new(10.0, 10.0))
             .tap(super::ControlTap::new().on_tap(|_ctx| {}))
-            .bindings([super::ActionBinding::shared::<ActivateIntent, Willing>(
-                &Rc::new(Willing),
-            )])
+            .bindings(&super::ActionBindings::new([
+                super::ActionBinding::shared::<ActivateIntent, Willing>(&Rc::new(Willing)),
+            ]))
             .enabled(enabled)
     }
 
@@ -1119,9 +1188,9 @@ mod switch_tests {
     #[test]
     fn an_enabled_node_without_a_press_binds_nothing_live() {
         let pressless = InteractiveNode::new(SizedBox::new(10.0, 10.0))
-            .bindings([super::ActionBinding::shared::<ActivateIntent, Willing>(
-                &Rc::new(Willing),
-            )])
+            .bindings(&super::ActionBindings::new([
+                super::ActionBinding::shared::<ActivateIntent, Willing>(&Rc::new(Willing)),
+            ]))
             .focusable("pressless")
             .enabled(true);
         let declared = pressless

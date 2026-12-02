@@ -28,6 +28,8 @@ use flui_rendering::{
     traits::{PaintEffects, PaintOpacity, RenderSliver},
 };
 
+use super::pass_through;
+
 // ============================================================================
 // RenderSliverOpacity
 // ============================================================================
@@ -268,14 +270,9 @@ impl RenderSliver for RenderSliverOpacity {
         &mut self,
         ctx: &mut SliverLayoutContext<'_, Single, SliverPhysicalParentData>,
     ) -> flui_rendering::RenderResult<SliverGeometry> {
+        // Opacity does not affect layout.
         let constraints = *ctx.constraints();
-
-        if ctx.child_count() > 0 {
-            // Transparent passthrough — opacity does not affect layout.
-            ctx.layout_child(0, constraints)
-        } else {
-            Ok(SliverGeometry::ZERO)
-        }
+        pass_through::lay_out_child(ctx, constraints)
     }
 
     fn hit_test(
@@ -285,7 +282,7 @@ impl RenderSliver for RenderSliverOpacity {
         // Transparent — fully-transparent slivers still hit-test (hit-testing
         // is not gated on alpha, leaving that to `RenderSliverIgnorePointer`).
         // The opacity object adds no extra hit area.
-        ctx.hit_test_child_at_layout_offset(0)
+        pass_through::hit_test_child(ctx)
     }
 
     // Compositing-layer requirement: the pipeline's compositing-bits walk

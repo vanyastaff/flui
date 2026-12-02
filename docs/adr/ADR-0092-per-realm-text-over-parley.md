@@ -28,6 +28,9 @@
   [ADR-0371](ADR-0371-before-the-first-release-no-xtask-gate-holds-a-rule-about-the-sources.md)
   for the `xtask globals` and `xtask reach` gates only (§10, Verification): the rule stands and
   its reader confirms it.
+  [ADR-0408](ADR-0408-a-lock-is-parking-lots-which-does-not-poison.md) for step 6a's
+  "`parking_lot` leaves flui-painting" only: flui-painting's host face cache, off the text path, locks with
+  `parking_lot`.
 - **Revised:** 2026-09-26 (rasterization prototype; see Context); 2026-09-29 (§10 step 3
   split into 3a and 3b; the UI runtime lends its context through a shared handle; Parley
   measurement behind `parley-layout`; a pipeline is built with its context, and the hot-reload
@@ -619,7 +622,7 @@ that wires what it adds.
      on `TextContext`'s layout if one were passed. The plugin image is therefore a UI runtime of its
      own for text, and faces the host app registers do
      not reach it; carrying font bytes across the FFI into the plugin's collection is a
-     follow-up, or goes with the `dlopen` path when a code patcher replaces it (ADR-0311 §7).
+     follow-up; ADR-0394 §7 keeps the scene plugin when images replace the worker path.
    - *Acceptance (3a):* two UI runtimes over two collections measure through their own contexts, and
      a frame on one lends nothing of the other's; every presentation's pipeline holds the
      UI runtime's handle; a painter measures through the context it is given, and a registration on
@@ -788,8 +791,8 @@ that wires what it adds.
 6. **cosmic-text removed; `FONT_SYSTEM` leaves.** Split in three on 2026-09-30: removing the
    crate, moving discovery off the owner thread and moving the editor to ICU4X touch different
    crates and fail in different ways, so each is its own change.
-   - (6a) Landed. cosmic-text and `unicode-script` leave the workspace, and `parking_lot` leaves
-     flui-painting. Host discovery is fontdb's, a direct dependency: `HostFonts::scan` scans once
+   - (6a) Landed. cosmic-text and `unicode-script` leave the workspace, and the text path takes
+     no lock (the host face cache, off it, locks with `parking_lot`, ADR-0408). Host discovery is fontdb's, a direct dependency: `HostFonts::scan` scans once
      and picks the generic families and the fallback lists for the host locale (`sys-locale`),
      and the app's shared engine services feed the collection from it
      (`FontCollection::with_host_fonts`), still synchronously. FLUI owns the per-platform

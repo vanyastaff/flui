@@ -109,7 +109,14 @@ impl flui_foundation::inspect::Inspect for RenderLayoutBuilder {
         "RenderLayoutBuilder"
     }
 
-    fn inspect(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
+    fn inspect(&self, _out: &mut flui_foundation::inspect::Fields<'_>) {}
+}
+
+impl RenderBox for RenderLayoutBuilder {
+    type Arity = Single;
+    type ParentData = BoxParentData;
+
+    fn inspect_layout(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
         let constraints = self.cell.constraints();
         let unit = flui_foundation::inspect::Unit::LogicalPx;
         // Absent before the first layout; an unbounded bound is infinity.
@@ -135,11 +142,6 @@ impl flui_foundation::inspect::Inspect for RenderLayoutBuilder {
         .unit(unit);
         out.field("needs_build", &self.cell.needs_build());
     }
-}
-
-impl RenderBox for RenderLayoutBuilder {
-    type Arity = Single;
-    type ParentData = BoxParentData;
 
     fn forwards_baseline_to_only_child(&self) -> bool {
         true

@@ -10,9 +10,10 @@
 )]
 
 use flui_testing::window_commands::AdmitAndApply as _;
+use parking_lot::Mutex;
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use crate::app::{AppCall, AppLog};
 use flui_native::{AppHandler, OwnerPlatform, Platform as _, WindowsPlatform};
@@ -412,7 +413,7 @@ fn the_block_is_held_while_the_host_saves_for_an_ending_session() {
         move |phase| {
             if phase == SessionEndPhase::Ending {
                 let window = HWND(seen_receiver.load(Ordering::SeqCst) as *mut _);
-                *seen_held.lock().expect("log") = Some(reason_held_for(window).is_some());
+                *seen_held.lock() = Some(reason_held_for(window).is_some());
             }
             SessionEndAnswer::Block
         },
@@ -421,7 +422,7 @@ fn the_block_is_held_while_the_host_saves_for_an_ending_session() {
             assert_eq!(host.send(WM_QUERYENDSESSION, 0, 0), FALSE);
             host.send(WM_ENDSESSION, 1, 0);
             assert_eq!(
-                *held_at_ending.lock().expect("log"),
+                *held_at_ending.lock(),
                 Some(true),
                 "the system waits for the hook; the reason goes after it"
             );

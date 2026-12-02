@@ -196,10 +196,14 @@ pub trait InspectTree {
     /// The children of `id`, in order.
     fn children(&self, id: InspectId) -> impl Iterator<Item = InspectId> + '_;
 
-    /// What the tree knows about `id` that the object does not: lifecycle, dirty flags.
+    /// What the tree knows about `id` beyond the object's configuration: lifecycle, dirty
+    /// flags, geometry, and what a pass of the tree computed and the object keeps (the render
+    /// tree asks a render object for what its layout computed).
     ///
     /// A snapshot keeps these in [`SnapshotNode::facts`](super::SnapshotNode::facts), apart
-    /// from the object's own fields, so a fact may share a name with one of them.
+    /// from the object's own fields, so a fact may share a name with one of them. A panic here
+    /// is recorded as the node's fact [`INSPECT_FAILED`](super::INSPECT_FAILED), and the object
+    /// is still asked for its fields.
     fn facts(&self, id: InspectId, out: &mut Fields<'_>) {
         let _ = (id, out);
     }

@@ -245,7 +245,7 @@ impl flui_foundation::inspect::Inspect for RenderFollowerLayer {
         use flui_foundation::inspect::Unit;
         // A derived current transform matrix has no resolved value to show
         // at this point (module doc) — omitted here rather than fabricated.
-        out.field("link", &self.link.id());
+        out.field("link", &self.link);
         out.field("show_when_unlinked", &self.show_when_unlinked)
             .default(&true);
         out.field("offset", &self.offset).unit(Unit::LogicalPx);

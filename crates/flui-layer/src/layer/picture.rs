@@ -35,11 +35,9 @@ use std::sync::Arc;
 pub struct PictureLayer {
     /// The recorded drawing commands.
     ///
-    /// `Arc` because a `DisplayList` is immutable once recorded and a
-    /// retained boundary subtree is cloned into each frame's fresh
-    /// `LayerTree`. Copying the command `Vec` per clone would cost about what
-    /// regenerating it costs, which is what made cross-frame retention
-    /// pointless before this.
+    /// `Arc` because a `DisplayList` is immutable once recorded: a clone of
+    /// the layer, or of a tree that holds it, shares the recording instead of
+    /// copying its commands.
     picture: Arc<DisplayList>,
 }
 
@@ -68,19 +66,8 @@ impl PictureLayer {
         }
     }
 
-    /// A picture of `picture`, shared with whoever else holds it.
-    #[must_use]
-    pub fn from_shared(picture: Arc<DisplayList>) -> Self {
-        Self { picture }
-    }
-
     /// The recorded commands the backend replays.
     pub fn picture(&self) -> &DisplayList {
-        &self.picture
-    }
-
-    /// The shared commands, for a chunk that holds the same recording.
-    pub(crate) fn shared(&self) -> &Arc<DisplayList> {
         &self.picture
     }
 

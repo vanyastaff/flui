@@ -17,8 +17,10 @@ use crate::layout::SizedBox;
 ///
 /// 1. **Default (`maintain_state = false`):** when `visible` is `true` the
 ///    child is present in the tree; when `false` the child is replaced by
-///    `replacement` (default [`SizedBox::shrink`]). The child's state is
-///    discarded when it transitions from visible to invisible.
+///    `replacement` (default [`SizedBox::shrink`]), which takes the child's
+///    place in the element tree: the child's state survives only where the
+///    two reconcile (a view of the same type at the same place, with no key
+///    or an equal one) and is discarded everywhere else.
 ///
 /// 2. **State-preserving (`maintain_state = true`):** the child is always in
 ///    the tree, wrapped in an [`Offstage`] widget whose `offstage` flag is the
@@ -85,7 +87,8 @@ impl Visibility {
     /// [`Offstage`] to suppress paint and hit-testing (default `false`).
     ///
     /// When `false` (the default), the child is replaced by `replacement`
-    /// while not visible, discarding its state.
+    /// while not visible, which discards its state wherever the two do not
+    /// reconcile (see [`Visibility`]).
     #[must_use]
     pub fn maintain_state(mut self, maintain_state: bool) -> Self {
         self.maintain_state = maintain_state;

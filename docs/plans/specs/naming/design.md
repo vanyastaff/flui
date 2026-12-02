@@ -114,7 +114,7 @@ flui-interaction 13, flui-painting 11, flui-material 10, flui-platform 8, flui-f
 |---|---|---|---|---|
 | `NodeContext` | `FocusNodePayload` | flui-interaction | 15 | не контекст |
 
-Без изменений остаются `BuildContext`, `LifecycleContext`, `ElementBuildContext`,
+Без изменений остаются `BuildContext`, `LifecycleContext`,
 `RenderObjectContext`, `LayoutContext`, `HitTestContext`, `BoxLayoutContext`,
 `SliverLayoutContext`, `BoxHitTestContext`, `SliverHitTestContext`, `MultiChildLayoutContext`,
 `FlowPaintingContext`, `TextContext`, `TaskContext` и `ServiceContext`.

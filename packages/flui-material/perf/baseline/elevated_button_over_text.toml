@@ -1,9 +1,9 @@
-# Written by `FLUI_PERF_BASELINE=bless CARGO_PROFILE_DEV_OPT_LEVEL=0 cargo nextest run --locked --no-fail-fast --workspace --exclude flui-native --features flui/material,flui/cupertino,flui/native --test perf`;
+# Written by `FLUI_PERF_BASELINE=bless CARGO_PROFILE_DEV_OPT_LEVEL=0 cargo nextest run --locked --no-fail-fast --workspace --exclude flui-native --features flui/material,flui/cupertino,flui/native,flui/serde --test perf`;
 # counts, not timings.
 
 [elevated_button_over_text]
-allocations = 102
-bytes = 16325
+allocations = 91
+bytes = 15866
 elements = 11
 reallocations = 1
 render_nodes = 5

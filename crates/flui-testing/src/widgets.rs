@@ -22,11 +22,9 @@ pub mod harness;
 mod host;
 mod shared_signal;
 mod signal_probe;
-mod state_creations;
 
 pub use shared_signal::SharedSignal;
 pub use signal_probe::{ProbeRoot, ProbeRootState, ProbeSignals, SignalProbe};
-pub use state_creations::{StateCreations, StateCreationsState};
 
 use rustc_hash::FxHashSet;
 use std::any::TypeId;
@@ -47,9 +45,10 @@ use flui_interaction::events::{
 };
 use flui_interaction::ids::PointerId;
 use flui_objects::{
-    RenderAnimatedOpacity, RenderClipOval, RenderClipPath, RenderClipRRect, RenderClipRect,
-    RenderConstraintsTransformBox, RenderContainer, RenderFittedBox, RenderImage, RenderOpacity,
-    RenderParagraph, RenderPhysicalModel, RenderPhysicalShape, RenderSliverOpacity,
+    RenderAnimatedInset, RenderAnimatedOpacity, RenderAnimatedSize, RenderClipOval, RenderClipPath,
+    RenderClipRRect, RenderClipRect, RenderConstraintsTransformBox, RenderContainer,
+    RenderFittedBox, RenderImage, RenderIndexedStack, RenderOpacity, RenderParagraph,
+    RenderPhysicalModel, RenderPhysicalShape, RenderSliverOpacity, RenderStack, RenderWrap,
 };
 use flui_painting::Alignment;
 use flui_painting::paint::Clip;
@@ -796,15 +795,6 @@ impl LaidOut {
         })
     }
 
-    /// Number of elements currently in the element tree (mounted + soft-removed
-    /// pending `finalize_tree`). Grows with each `ensure` call, shrinks after
-    /// each `finalize_tree` or eager `remove`. Useful for asserting that
-    /// `SparseChildren::evict` + `finalize_tree` fully drains lazy children from
-    /// both trees, not just the render tree.
-    pub fn element_node_count(&mut self) -> usize {
-        self.host.with_tree(|tree| tree.len())
-    }
-
     /// Count live elements whose concrete view type is `V` in the tree under
     /// test (the UI runtime's root scopes above it are not counted).
     ///
@@ -1337,24 +1327,42 @@ impl LaidOut {
         })
     }
 
-    /// Whether the render node at `id` reported visual overflow at its last
-    /// layout — `RenderFittedBox::has_visual_overflow` or
-    /// `RenderConstraintsTransformBox::has_visual_overflow` (both a plain
-    /// queryable flag; neither render object paints a debug overflow
-    /// indicator — see each type's own module doc). Panics if `id` is neither.
+    /// Whether the render node at `id` must clip its children to its size:
+    /// the `has_visual_overflow()` of the boxes that clip at their overflow
+    /// (`RenderStack`, `RenderIndexedStack`, `RenderWrap`, `RenderFittedBox`,
+    /// `RenderAnimatedSize`, `RenderConstraintsTransformBox`,
+    /// `RenderAnimatedInset`). It is `true` when a child of the last layout
+    /// that committed an answer lies outside the box, and before the first
+    /// layout and after a layout that failed, that a descendant degraded or
+    /// whose size the walk refused. Panics if `id` is none of them.
     pub fn has_visual_overflow(&self, id: RenderId) -> bool {
         self.pipeline_owner.with(|owner| {
             let node = owner
                 .render_tree()
                 .get(id)
                 .expect("render node should exist");
+            if let Some(render) = node.downcast_render_object::<RenderStack>() {
+                return render.has_visual_overflow();
+            }
+            if let Some(render) = node.downcast_render_object::<RenderIndexedStack>() {
+                return render.has_visual_overflow();
+            }
+            if let Some(render) = node.downcast_render_object::<RenderWrap>() {
+                return render.has_visual_overflow();
+            }
             if let Some(render) = node.downcast_render_object::<RenderFittedBox>() {
+                return render.has_visual_overflow();
+            }
+            if let Some(render) = node.downcast_render_object::<RenderAnimatedSize>() {
                 return render.has_visual_overflow();
             }
             if let Some(render) = node.downcast_render_object::<RenderConstraintsTransformBox>() {
                 return render.has_visual_overflow();
             }
-            panic!("render node should be a RenderFittedBox or RenderConstraintsTransformBox");
+            if let Some(render) = node.downcast_render_object::<RenderAnimatedInset>() {
+                return render.has_visual_overflow();
+            }
+            panic!("render node should be a box that clips at its overflow");
         })
     }
 

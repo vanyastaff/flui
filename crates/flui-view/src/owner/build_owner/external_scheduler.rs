@@ -101,8 +101,7 @@ impl BuildOwner {
     ///
     /// The single construction point for the out-of-frame rebuild channel:
     /// [`ElementOwner::external_scheduler`](super::super::ElementOwner::external_scheduler)
-    /// and `testing::ElementBuildContext::rebuild_handle` both route through it,
-    /// so there is exactly one inbox and one frame-request path.
+    /// routes through it, so there is exactly one inbox and one frame-request path.
     pub(crate) fn external_scheduler(&self) -> ExternalBuildScheduler {
         ExternalBuildScheduler::from_parts(
             Arc::clone(&self.external_inbox),

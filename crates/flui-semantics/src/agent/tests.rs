@@ -1,5 +1,6 @@
+use parking_lot::Mutex;
 use std::num::NonZeroU32;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use flui_foundation::geometry::Rect as LogicalRect;
 use flui_foundation::{RenderId, SemanticsId};
@@ -341,6 +342,13 @@ fn every_wire_action_routes_to_a_semantics_action() {
             Ak::ScrollIntoView,
             SemanticsAction::ScrollIntoView,
         ),
+        // No UI Automation pattern offers it, and no adapter of the locked AccessKit releases sends
+        // it: the request is AccessKit's `ShowContextMenu`, which reaches the same action.
+        (
+            ActionName::ShowContextMenu,
+            Ak::ShowContextMenu,
+            SemanticsAction::ShowContextMenu,
+        ),
     ];
 
     let listed: Vec<ActionName> = table.iter().map(|(name, _, _)| *name).collect();
@@ -587,7 +595,7 @@ fn disclosure_case(shape: Disclosure, expanded: bool) {
         c.set_expanded(expanded);
         let handler = || -> crate::SemanticsActionHandler {
             let log = Arc::clone(&log);
-            std::rc::Rc::new(move |call: ActionCall| log.lock().expect("log").push(call.action()))
+            std::rc::Rc::new(move |call: ActionCall| log.lock().push(call.action()))
         };
         c.add_action(SemanticsAction::Click, handler());
         if matches!(shape, Disclosure::Explicit) {
@@ -651,7 +659,7 @@ fn disclosure_case(shape: Disclosure, expanded: bool) {
         .resolve_action(translated)
         .expect("the owner routes the platform request")
         .invoke();
-    assert_eq!(*received.lock().expect("log"), [reaches, reaches]);
+    assert_eq!(*received.lock(), [reaches, reaches]);
 
     let reverse = crate::semantics_action_request_for(&platform(ak_refused))
         .expect("the reverse transition is routable");
@@ -660,7 +668,7 @@ fn disclosure_case(shape: Disclosure, expanded: bool) {
         Err(crate::SemanticsActionError::UnsupportedAction { .. })
     ));
     assert_eq!(
-        *received.lock().expect("log"),
+        *received.lock(),
         [reaches, reaches],
         "a refused transition reaches no handler"
     );
@@ -711,9 +719,7 @@ fn set_value_reaches_the_handler_with_its_payload() {
         c.add_action(
             SemanticsAction::SetValue,
             std::rc::Rc::new(move |call| {
-                sink.lock()
-                    .expect("the test lock is not poisoned")
-                    .push(call);
+                sink.lock().push(call);
             }),
         );
     });
@@ -727,10 +733,7 @@ fn set_value_reaches_the_handler_with_its_payload() {
         .resolve_action(request)
         .expect("the resolved request reaches the node's handler")
         .invoke();
-    assert_eq!(
-        *received.lock().expect("the test lock is not poisoned"),
-        [ActionCall::SetValue("hello".into())]
-    );
+    assert_eq!(*received.lock(), [ActionCall::SetValue("hello".into())]);
 
     let without_value = f
         .owner
@@ -787,7 +790,7 @@ fn value_case(shape: &ValueShape, value: Option<&str>, expected: Option<Semantic
     let log = Arc::clone(&received);
     let handler = move || -> crate::SemanticsActionHandler {
         let log = Arc::clone(&log);
-        std::rc::Rc::new(move |call| log.lock().expect("log").push(call))
+        std::rc::Rc::new(move |call| log.lock().push(call))
     };
     let mut f = Fixture::new();
     let root = f.add(None, 1, |_| {});
@@ -839,11 +842,7 @@ fn value_case(shape: &ValueShape, value: Option<&str>, expected: Option<Semantic
         SemanticsAction::SetNumericValue => ActionCall::SetNumericValue(7.0),
         _ => ActionCall::SetValue("7".into()),
     };
-    assert_eq!(
-        *received.lock().expect("log"),
-        [call],
-        "the handler that ran"
-    );
+    assert_eq!(*received.lock(), [call], "the handler that ran");
 }
 
 fn numeric_handler_without_range() {
@@ -1072,5 +1071,136 @@ fn a_disabled_node_still_takes_focus_and_reveal() {
                 .is_ok(),
             "{action} reaches a disabled node"
         );
+    }
+}
+
+/// A heading reads its one-based level, a node of no selection role reads the selected state
+/// its semantics carry, and a node that offers a context menu lists `show_context_menu`, which
+/// reaches its handler.
+#[test]
+fn a_read_carries_the_heading_level_the_selection_and_the_context_menu() {
+    use crate::properties::HeadingLevel;
+
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&received);
+    let mut f = Fixture::new();
+    let root = f.add(None, 1, |_| {});
+    f.add(Some(root), 2, |c| {
+        c.set_label("Settings");
+        c.set_heading_level(HeadingLevel::H1);
+    });
+    f.add(Some(root), 3, |c| {
+        c.set_label("Home");
+        c.set_selected(true);
+    });
+    f.add(Some(root), 4, |c| {
+        c.set_label("Away");
+        c.set_selected(false);
+    });
+    // A radio button with no toggled state is not offered `SelectionItem`, and ARIA lets it
+    // carry no `aria-selected`, which publication drops (`applicability`): it reads no
+    // selection, as UI Automation reads none, and the normalized outlines agree.
+    f.add(Some(root), 6, |c| {
+        c.set_role(SemanticsRole::RadioButton);
+        c.set_label("Choice");
+        c.set_selected(true);
+    });
+    f.add(Some(root), 5, move |c| {
+        c.set_role(SemanticsRole::Button);
+        c.set_label("Tap");
+        c.add_action(
+            SemanticsAction::ShowContextMenu,
+            std::rc::Rc::new(move |call| {
+                sink.lock().push(call);
+            }),
+        );
+    });
+
+    let heading = f.only(e(2));
+    assert_eq!(
+        (heading.role, heading.level),
+        (Role::Heading, Some(1)),
+        "{heading:?}"
+    );
+    for (element, selected) in [(e(3), true), (e(4), false)] {
+        let item = f.only(element);
+        assert_eq!(
+            (item.role, item.selected, item.actions.as_slice()),
+            (Role::Label, Some(selected), [].as_slice()),
+            "{item:?}"
+        );
+    }
+    let term = f.only(e(6));
+    assert_eq!(
+        (term.role, term.selected),
+        (Role::RadioButton, None),
+        "{term:?}"
+    );
+    let button = f.only(e(5));
+    assert_eq!(button.level, None, "only a heading has a level");
+    assert_eq!(button.actions, [ActionName::ShowContextMenu]);
+
+    let request = f
+        .owner
+        .resolve_wire_action(&ActionRequest::new(e(5), ActionName::ShowContextMenu))
+        .expect("the button advertises show_context_menu");
+    f.owner
+        .resolve_action(request)
+        .expect("the resolved request reaches the node's handler")
+        .invoke();
+    assert_eq!(*received.lock(), [ActionCall::ShowContextMenu]);
+    assert_eq!(
+        f.owner
+            .resolve_wire_action(&ActionRequest::new(e(2), ActionName::ShowContextMenu)),
+        Err(WireActionError::ActionUnsupported {
+            element: e(2),
+            action: ActionName::ShowContextMenu,
+        }),
+        "a node with no context menu refuses it"
+    );
+}
+
+/// A heading whose level changed, and a node of no selection role whose selection changed, are
+/// reported as a change of state.
+#[test]
+fn a_changed_level_or_selection_is_a_change_of_state() {
+    use crate::properties::HeadingLevel;
+    use flui_protocol::snapshot::ChangedField;
+
+    type Configure = fn(&mut SemanticsConfiguration);
+    let rows: [(&str, Configure, Configure); 2] = [
+        (
+            "a heading's level",
+            |c| c.set_heading_level(HeadingLevel::H1),
+            |c| c.set_heading_level(HeadingLevel::H2),
+        ),
+        (
+            "a label's selection",
+            |c| {
+                c.set_label("Home");
+                c.set_selected(false);
+            },
+            |c| {
+                c.set_label("Home");
+                c.set_selected(true);
+            },
+        ),
+    ];
+    for (name, before, after) in rows {
+        let snapshot = |configure: Configure| {
+            let mut f = Fixture::new();
+            let root = f.add(None, 1, |_| {});
+            f.add(Some(root), 2, configure);
+            f.owner
+                .snapshot_wire(placement())
+                .expect("the fixture tree reads")
+        };
+        let delta = snapshot(before).delta_to(&snapshot(after), false, 16);
+        let changed: Vec<(ElementId, Vec<ChangedField>)> = delta
+            .changed
+            .iter()
+            .map(|change| (change.node.id, change.changed.clone()))
+            .collect();
+        assert_eq!(changed, [(e(2), vec![ChangedField::State])], "{name}");
     }
 }

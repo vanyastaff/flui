@@ -131,9 +131,21 @@ pub struct Shared<'a> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SharedKey<'a> {
     /// The object's address, kept only while the borrow of it lasts.
-    Live(usize, PhantomData<&'a ()>),
+    Address(u64, PhantomData<&'a ()>),
+    /// An identity the process minted and never mints again.
+    Minted(u64),
     /// The number a snapshot gave it.
     Numbered(NonZeroU32),
+}
+
+/// What a snapshot numbers a live [`Shared`] by, beside its type: an address and a minted id
+/// never name one object, whatever their values.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Identity {
+    /// The address of an object a borrow keeps alive.
+    Address(u64),
+    /// An id the process minted.
+    Minted(u64),
 }
 
 impl<'a> Shared<'a> {
@@ -142,7 +154,18 @@ impl<'a> Shared<'a> {
     pub fn arc<T: ?Sized>(ty: &'static str, arc: &'a Arc<T>) -> Self {
         Self {
             ty,
-            key: SharedKey::Live(Arc::as_ptr(arc).cast::<()>().addr(), PhantomData),
+            key: SharedKey::Address(address(Arc::as_ptr(arc).cast::<()>()), PhantomData),
+        }
+    }
+
+    /// The object the process minted `id` for, named `ty`: a token copied between nodes, such
+    /// as a layer link or a registered texture, whose number no other live object of that type
+    /// is given. A minted id and an address never name one object, whatever their values.
+    #[must_use]
+    pub const fn minted(ty: &'static str, id: u64) -> Shared<'static> {
+        Shared {
+            ty,
+            key: SharedKey::Minted(id),
         }
     }
 
@@ -164,13 +187,15 @@ impl<'a> Shared<'a> {
     pub const fn number(&self) -> Option<NonZeroU32> {
         match self.key {
             SharedKey::Numbered(number) => Some(number),
-            SharedKey::Live(..) => None,
+            SharedKey::Address(..) | SharedKey::Minted(_) => None,
         }
     }
 
-    pub(super) const fn address(&self) -> Option<usize> {
+    /// What a snapshot numbers the object by, or `None` once a snapshot numbered it.
+    pub(super) const fn identity(&self) -> Option<Identity> {
         match self.key {
-            SharedKey::Live(address, _) => Some(address),
+            SharedKey::Address(address, _) => Some(Identity::Address(address)),
+            SharedKey::Minted(id) => Some(Identity::Minted(id)),
             SharedKey::Numbered(_) => None,
         }
     }
@@ -183,12 +208,18 @@ impl PartialEq for Shared<'_> {
     }
 }
 
+/// `pointer`'s address as the key of a [`Shared`]: an address fits in 64 bits on every target
+/// FLUI builds for.
+fn address(pointer: *const ()) -> u64 {
+    pointer.addr() as u64
+}
+
 /// `BackdropGroup#2` once numbered; the type alone before.
 impl fmt::Display for Shared<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.key {
             SharedKey::Numbered(number) => write!(f, "{}#{number}", self.ty),
-            SharedKey::Live(..) => f.write_str(self.ty),
+            SharedKey::Address(..) | SharedKey::Minted(_) => f.write_str(self.ty),
         }
     }
 }

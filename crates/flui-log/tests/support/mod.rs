@@ -7,7 +7,8 @@
 
 #![expect(dead_code, reason = "each test binary uses a different subset")]
 
-use std::sync::{Arc, Mutex};
+use parking_lot::Mutex;
+use std::sync::Arc;
 
 use tracing::{Event, Subscriber};
 use tracing_log::NormalizeEvent as _;
@@ -60,10 +61,7 @@ impl CaptureLayer {
     /// Everything captured so far.
     #[must_use]
     pub fn events(&self) -> Vec<CapturedEvent> {
-        self.events
-            .lock()
-            .expect("BUG: the capture mutex is only locked by the test's own threads")
-            .clone()
+        self.events.lock().clone()
     }
 }
 
@@ -78,15 +76,12 @@ where
         let metadata = event.metadata();
         let normalized = event.normalized_metadata();
 
-        self.events
-            .lock()
-            .expect("BUG: the capture mutex is only locked by the test's own threads")
-            .push(CapturedEvent {
-                level: metadata.level().to_string(),
-                target: metadata.target().to_owned(),
-                normalized_target: normalized.as_ref().unwrap_or(metadata).target().to_owned(),
-                fields,
-            });
+        self.events.lock().push(CapturedEvent {
+            level: metadata.level().to_string(),
+            target: metadata.target().to_owned(),
+            normalized_target: normalized.as_ref().unwrap_or(metadata).target().to_owned(),
+            fields,
+        });
     }
 }
 
@@ -120,10 +115,7 @@ impl HostSubscriber {
     /// Targets of the events this subscriber saw.
     #[must_use]
     pub fn targets(&self) -> Vec<String> {
-        self.events
-            .lock()
-            .expect("BUG: the host mutex is only locked by the test's own threads")
-            .clone()
+        self.events.lock().clone()
     }
 }
 
@@ -143,7 +135,6 @@ impl Subscriber for HostSubscriber {
     fn event(&self, event: &Event<'_>) {
         self.events
             .lock()
-            .expect("BUG: the host mutex is only locked by the test's own threads")
             .push(event.metadata().target().to_owned());
     }
 

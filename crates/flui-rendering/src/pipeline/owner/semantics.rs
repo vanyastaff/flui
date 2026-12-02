@@ -39,7 +39,7 @@ use flui_foundation::{RenderId, TextDirection};
 use flui_semantics::{
     SemanticsConfiguration, SemanticsNode, SemanticsOwner, SemanticsRegions, SemanticsTree,
 };
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
     error::SemanticsError,
@@ -169,7 +169,11 @@ impl PipelineOwner {
             .semantics_owner
             .as_ref()
             .is_some_and(|owner| owner.tree().is_empty());
-        let should_build = pending_count > 0 || moved_count > 0 || tree_is_empty;
+        // A tree whose root render object left assembles afresh, which empties it.
+        // The flag is cleared once the pass completes; a failed pass leaves it for the next.
+        let root_vacated = self.semantics_root_vacated;
+        let assemble_afresh = tree_is_empty || root_vacated;
+        let should_build = pending_count > 0 || moved_count > 0 || assemble_afresh;
 
         if should_build {
             if let Some(owner) = self.semantics_owner.as_mut() {
@@ -181,7 +185,7 @@ impl PipelineOwner {
                     &self.built_arena,
                     std::mem::take(&mut self.semantics_regions.visited),
                 );
-                if !tree_is_empty {
+                if !assemble_afresh {
                     // A moved subtree re-assembles the semantics nodes inside it,
                     // each in its own slot. One the walk cannot place that way is
                     // an ordinary mark: its anchor above re-assembles it.
@@ -207,8 +211,8 @@ impl PipelineOwner {
                         }
                     }
                 }
-                let nothing_moved = !tree_is_empty && marked.is_empty() && placed.is_empty();
-                let grafts = (!tree_is_empty && !nothing_moved)
+                let nothing_moved = !assemble_afresh && marked.is_empty() && placed.is_empty();
+                let grafts = (!assemble_afresh && !nothing_moved)
                     .then(|| {
                         plan_graft_pass(
                             &self.render_tree,
@@ -249,6 +253,7 @@ impl PipelineOwner {
                         regions.authored.clear();
                         regions.duplicate = None;
                         regions.invalid_sort_key = None;
+                        regions.hit_rects.clear();
                         assemble_semantics_root(&self.render_tree, self.root_id, &mut regions).map(
                             |root| {
                                 SemanticsPlan::Rebuild(
@@ -291,6 +296,7 @@ impl PipelineOwner {
                                 owner,
                                 built.map(|node| *node),
                                 &self.semantics_regions,
+                                &mut regions.hit_rects,
                                 &mut uncontained,
                             );
                         }
@@ -302,6 +308,7 @@ impl PipelineOwner {
                                     anchor,
                                     built,
                                     &self.semantics_regions,
+                                    &mut regions.hit_rects,
                                     &mut uncontained,
                                 );
                             }
@@ -369,6 +376,7 @@ impl PipelineOwner {
         // `clear()` retains the Vec's allocated capacity; next frame's
         // pushes amortise into the existing buffer.
         self.scheduler.clear_semantics_queue();
+        self.semantics_root_vacated = false;
 
         // exit_phase clears debug_doing_semantics AND drains mid-semantics
         // marks so semantics marks made during this iteration's
@@ -896,6 +904,25 @@ fn build_semantics_fragments_impl<'f>(
         });
     }
 
+    if let Some(mut control) =
+        sole_control_it_names(&config, &decisions, clipped.hidden, &mut child_fragments)
+    {
+        // The annotation was the item's root: the position stamped on it is
+        // the control's now.
+        apply_lazy_child_semantic_index(
+            node,
+            tree.parent(id),
+            &mut control.config,
+            &control.children,
+        );
+        let mut nodes = Vec::with_capacity_in(1, arena);
+        nodes.push(SemanticsFragment::Formed(control));
+        return Some(SemanticsFragments {
+            nodes,
+            blocks_previous_siblings,
+        });
+    }
+
     let (children, absorbed_inside) = merge_child_fragments(
         &mut config,
         &rect,
@@ -932,6 +959,43 @@ fn build_semantics_fragments_impl<'f>(
         nodes,
         blocks_previous_siblings,
     })
+}
+
+/// The control node an annotation names when the control is all it holds: a
+/// `Semantics` around a button, a chip or a FAB names the control's own node
+/// instead of forming one above it, as one around a switch does by joining it
+/// (ADR-0407 §2). Flutter forms the node above, so a screen reader stops
+/// twice, once on a name with no action and once on the nameless button.
+///
+/// The annotation is none of a boundary, a merge or a part of one, its only
+/// child fragment is a formed node whose role its content names, and the two
+/// can share a node (`can_absorb`). Anything else is assembled as before.
+fn sole_control_it_names<'f>(
+    config: &SemanticsConfiguration,
+    decisions: &NodeAssemblyDecisions,
+    hidden_by_clip: bool,
+    fragments: &mut FrameVec<'f, SemanticsFragment<'f>>,
+) -> Option<BuiltSemanticsNode<'f>> {
+    let annotation = config.has_been_annotated()
+        && !config.is_semantics_boundary()
+        && !config.is_merge_boundary()
+        && !config.explicit_child_nodes()
+        && !decisions.children_merge_into_ancestor
+        && !hidden_by_clip;
+    if !annotation {
+        return None;
+    }
+    let [SemanticsFragment::Formed(control)] = fragments.as_mut_slice() else {
+        return None;
+    };
+    if !control.config.names_a_control(true, false) || !config.can_absorb(&control.config, true) {
+        return None;
+    }
+    control.config.absorb_enclosing(config);
+    match fragments.pop() {
+        Some(SemanticsFragment::Formed(control)) => Some(control),
+        _ => None,
+    }
 }
 
 /// Checks that the regions holding a text's runs (ADR-0214 §2 as amended)
@@ -998,12 +1062,26 @@ fn append_region_fragments<'f>(
         if !regions.authored.insert(source) {
             regions.duplicate = Some(source);
         }
-        let Some(reveal_rect) = transformed_rect(transform * region.transform, region.rect) else {
+        let to_root = transform * region.transform;
+        let Some(reveal_rect) = transformed_rect(to_root, region.rect) else {
             continue;
         };
         let clipped = clips.apply(reveal_rect, context.has_reveal_ancestor);
         if clipped.dropped {
             continue;
+        }
+        // What the clips leave of each hit rect: a region none of whose hit
+        // rects is left is reached nowhere, not everywhere.
+        if let Some(hit_rects) = &region.hit_rects {
+            let kept = hit_rects
+                .iter()
+                .filter_map(|&hit_rect| {
+                    transformed_rect(to_root, hit_rect)?
+                        .intersect(&clipped.rect)
+                        .filter(|part| !part.is_empty())
+                })
+                .collect::<Vec<Rect<f64>>>();
+            regions.hit_rects.insert(source, kept);
         }
         let mut config = region.config;
         if config.blocks_previous_siblings() {
@@ -1329,6 +1407,7 @@ fn rebuild_semantics_owner(
     owner: &mut SemanticsOwner,
     root: Option<BuiltSemanticsNode<'_>>,
     regions: &RegionIdentities,
+    hit_rects: &mut FxHashMap<RegionSource, Vec<Rect<f64>>>,
     uncontained: &mut FxHashSet<flui_foundation::SemanticsId>,
 ) {
     owner.clear();
@@ -1338,22 +1417,26 @@ fn rebuild_semantics_owner(
         return;
     };
 
-    let root_id = insert_built_semantics_node(owner, root, regions, uncontained);
+    let root_id = insert_built_semantics_node(owner, root, regions, hit_rects, uncontained);
     owner.set_root(Some(root_id));
 }
 
-/// Splits an assembled node into its arena representation and its children.
+/// Splits an assembled node into its arena representation and its children;
+/// a region's node takes its hit rects from `hit_rects`.
 fn semantics_node_parts<'f>(
     built: BuiltSemanticsNode<'f>,
     regions: &RegionIdentities,
+    hit_rects: &mut FxHashMap<RegionSource, Vec<Rect<f64>>>,
 ) -> (SemanticsNode, FrameVec<'f, BuiltSemanticsNode<'f>>) {
     let mut node = match built.source {
         SemanticsSource::Render(id) => SemanticsNode::new().with_source_render_id(id),
-        SemanticsSource::Region(source) => SemanticsNode::new().with_region_id(
+        SemanticsSource::Region(source) => SemanticsNode::new().with_region(
             *regions
                 .retained
                 .get(&source)
                 .expect("BUG: region identities are reserved before tree mutation"),
+            source.host,
+            hit_rects.remove(&source),
         ),
     }
     .with_config(built.config);
@@ -1367,16 +1450,17 @@ fn insert_built_semantics_node(
     owner: &mut SemanticsOwner,
     built: BuiltSemanticsNode<'_>,
     regions: &RegionIdentities,
+    hit_rects: &mut FxHashMap<RegionSource, Vec<Rect<f64>>>,
     uncontained: &mut FxHashSet<flui_foundation::SemanticsId>,
 ) -> flui_foundation::SemanticsId {
     let contained = built.contained;
-    let (node, children) = semantics_node_parts(built, regions);
+    let (node, children) = semantics_node_parts(built, regions, hit_rects);
     let id = owner.insert(node);
     if !contained {
         uncontained.insert(id);
     }
     for child in children {
-        let child_id = insert_built_semantics_node(owner, child, regions, uncontained);
+        let child_id = insert_built_semantics_node(owner, child, regions, hit_rects, uncontained);
         owner.add_child(id, child_id);
     }
     id

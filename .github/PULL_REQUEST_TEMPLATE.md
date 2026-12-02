@@ -10,6 +10,14 @@ Describe the change and why it belongs in FLUI.
 - [ ] A cross-crate contract change is recorded (ADR), or not applicable
 - [ ] A consumer-visible change adds a `changelog.d/<branch-slug>.md` fragment, or not applicable
 
+## Preflight
+
+The report of `tools/preflight.sh` at the head the review reads (AGENTS.md, "Before each push"),
+with the author's answer under each line: why each edited expectation was wrong, what each name
+still named becomes, and whether each surviving or uncovered mutant is a missing test (added) or
+an equivalent mutant. A fix after a review adds the report of `tools/preflight.sh --since <that
+head>`.
+
 ## Review
 
 The head the readers and the judge read and the mutation run beside them (AGENTS.md, "Before

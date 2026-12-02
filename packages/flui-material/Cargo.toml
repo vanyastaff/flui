@@ -32,22 +32,31 @@ tracing = { workspace = true }
 # framework through `flui_sdk::` like any package, and these crates only for
 # what the SDK does not carry.
 [dev-dependencies]
+parking_lot.workspace = true
 # `flui_animation::__runtime::VsyncDriver` ticks a registry the test owns; the
 # SDK surface does not re-export that runtime seam.
 flui-animation = { workspace = true }
 flui-painting = { workspace = true }
-# The headless harness `tests/common/mod.rs` re-exports
-# (`flui_testing::widgets`), a dev edge only, so the normal build never links
-# the test driver.
+# The scenario tester (`flui_testing::scenario`) and the headless harness
+# `tests/common/mod.rs` re-exports (`flui_testing::widgets`), a dev edge only, so
+# the normal build never links the test driver.
 flui-testing = { workspace = true }
+# The render object types a test reads a frame through (`Tester::frame`,
+# `Frame::only::<R>`, `Frame::read::<R, T>`, `Frame::read_all::<R, T>`).
+flui-objects = { workspace = true }
+# The agent protocol's vocabulary the scenario tester's finders, gestures and
+# calls name (`Role`, `Checked`, `ActionName`, `ActParams`, `SemanticsAct`,
+# `GestureOptions`, the tree outline), which `flui_testing::scenario` takes
+# without re-exporting.
+flui-protocol = { workspace = true }
 # Committed scene inspection includes ancestor transform and opacity layers.
 flui-layer = { workspace = true }
 # The scaffold messenger's fault tests mount a probe on a bare build owner and
 # element tree, which only `flui_view::__runtime` names (ADR-0081 §4).
 flui-view = { workspace = true }
-# Key events (`events`, `testing::input::KeyEventBuilder`) and `FocusManager`,
-# which a few tests construct directly (`ink_well.rs`, `text_field.rs`).
-flui-interaction = { workspace = true, features = ["testing"] }
+# The gesture settings source the drawer tests publish inside the tree
+# (`gesture::GestureSettingsSource`), which the SDK does not re-export.
+flui-interaction = { workspace = true }
 # `tests/animated_icon_data.rs` regenerates the animated icon constants: kurbo reads the SVG
 # path data of the key frames, roxmltree the SVG files, and regex Flutter's generated Dart
 # data when `FLUI_FLUTTER_DIR` names a checkout.
@@ -66,13 +75,6 @@ path = "tests/main.rs"
 [[test]]
 name = "perf"
 path = "tests/perf.rs"
-
-# Whole application scenarios timed on the UI thread; installs a counting
-# global allocator.
-[[bench]]
-name = "app_scenarios"
-path = "benches/app_scenarios.rs"
-harness = false
 
 [package.metadata.flui]
 tier = "pkg"

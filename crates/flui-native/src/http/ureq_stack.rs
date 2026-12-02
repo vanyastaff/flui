@@ -13,8 +13,9 @@
 //! lock: an abort that comes after the agent went back to the pool finds the
 //! slot empty and reaches no later request.
 
+use parking_lot::{Mutex, MutexGuard};
 use std::io::Read;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use flui_platform::http::{
@@ -145,9 +146,7 @@ impl Pool {
     }
 
     fn lock(&self) -> MutexGuard<'_, Vec<(String, Agent)>> {
-        // Nothing panics while the lock is held; a poisoned one is still
-        // whole.
-        self.idle.lock().unwrap_or_else(PoisonError::into_inner)
+        self.idle.lock()
     }
 
     /// An idle agent last used for `origin`, else a new one.
@@ -181,7 +180,7 @@ struct Slot(Mutex<Option<Agent>>);
 
 impl Slot {
     fn take(&self) -> Option<Agent> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+        self.0.lock().take()
     }
 }
 

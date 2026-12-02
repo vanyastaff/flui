@@ -27,7 +27,9 @@
 //! - **What an element reads as** ([`describe`]): its native role (`AXRole` or
 //!   `AXRole/AXSubrole`), its label (`AXDescription`, else `AXTitle`, else a static text's
 //!   value, the rule the macOS lane shares, `lane::ax::label`), its value, hint (`AXHelp`),
-//!   identifier, enabled, focused, selected and checked states, and its frame on the window.
+//!   identifier, enabled, focused, selected and checked states, and its frame on the window. A
+//!   selection is `AXSelected` on an element of any role, reported only when it is set; a heading
+//!   reads no level, since UIKit's header trait carries none; no element lists actions.
 //! - **What VoiceOver reads.** `accesskit_ios` makes a node with an action, a value or a toggled
 //!   state an element of its own, folding its descendants into its label, and a node with
 //!   focusable children a container that is no element; the bridge serves the elements VoiceOver

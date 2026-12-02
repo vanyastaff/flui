@@ -6,13 +6,14 @@
 //! The delivery and recovery rows run in the ordinary suite.
 
 use flui_animation::__runtime::VsyncDriver;
+use parking_lot::Mutex;
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind, panic_any};
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
@@ -46,13 +47,13 @@ fn recorder() -> (Log, StatusCallback) {
     let log = Log::default();
     let sink = Arc::clone(&log);
     let callback: StatusCallback = std::rc::Rc::new(move |status| {
-        sink.lock().expect("status log").push(status);
+        sink.lock().push(status);
     });
     (log, callback)
 }
 
 fn seen(log: &Log) -> Vec<AnimationStatus> {
-    log.lock().expect("status log").clone()
+    log.lock().clone()
 }
 
 /// A one-second `[0, 1]` controller advanced only by explicit times.
@@ -176,7 +177,7 @@ fn value_counter(
     let count = Arc::new(Mutex::new(0));
     let sink = Arc::clone(&count);
     let listening = controller.listen(std::rc::Rc::new(move || {
-        *sink.lock().expect("value count") += 1;
+        *sink.lock() += 1;
     }));
     (count, listening)
 }
@@ -191,11 +192,7 @@ fn panicking_value_listener_is_re_raised_after_the_round() {
         controller.tick_at(std::time::Duration::from_secs_f64(0.5));
     }));
 
-    assert_eq!(
-        *later.lock().expect("value count"),
-        1,
-        "a later value listener runs"
-    );
+    assert_eq!(*later.lock(), 1, "a later value listener runs");
     assert_eq!(
         controller.value(),
         0.5,
@@ -216,7 +213,7 @@ fn competing_value_listener_panics_re_raise_the_first() {
         controller.tick_at(std::time::Duration::from_secs_f64(0.5));
     }));
 
-    assert_eq!(*later.lock().expect("value count"), 1, "the round finishes");
+    assert_eq!(*later.lock(), 1, "the round finishes");
     let payload = ticked.expect_err("a panic is re-raised after the round");
     assert_eq!(payload_text(payload.as_ref()), Some("first"));
 }
@@ -230,7 +227,7 @@ fn panicking_continuation_during_dispose_finishes_the_dispose() {
     let outcome = Arc::new(Mutex::new(None));
     let sink = Arc::clone(&outcome);
     run.when_complete_or_cancel(move |end| {
-        *sink.lock().expect("continuation outcome") = Some(end.is_err());
+        *sink.lock() = Some(end.is_err());
     });
 
     let disposed = catch_unwind(AssertUnwindSafe(|| owner.dispose()));
@@ -238,7 +235,7 @@ fn panicking_continuation_during_dispose_finishes_the_dispose() {
     let payload = disposed.expect_err("the continuation's panic is re-raised");
     assert_eq!(payload_text(payload.as_ref()), Some("first"));
     assert_eq!(
-        *outcome.lock().expect("continuation outcome"),
+        *outcome.lock(),
         Some(true),
         "a later continuation still learns the run was canceled"
     );
@@ -376,13 +373,13 @@ fn status_listener_removed_by_an_earlier_listener_is_skipped() {
     let pending = std::rc::Rc::clone(&target);
     controller
         .listen_status(std::rc::Rc::new(move |_| {
-            let removal = pending.lock().expect("removal slot").take();
+            let removal = pending.lock().take();
             drop(removal);
         }))
         .forget();
     let (removed, listener) = recorder();
     let id = controller.listen_status(listener);
-    *target.lock().expect("removal slot") = Some(id);
+    *target.lock() = Some(id);
 
     let _run = controller.forward().expect("run starts");
 
@@ -401,7 +398,7 @@ fn controller_disposed_mid_fan_out_calls_no_further_listener() {
     let pending = std::rc::Rc::clone(&slot);
     controller
         .listen_status(std::rc::Rc::new(move |_| {
-            let owner = pending.lock().expect("dispose slot").take();
+            let owner = pending.lock().take();
             if let Some(mut owner) = owner {
                 owner.dispose();
             }
@@ -409,7 +406,7 @@ fn controller_disposed_mid_fan_out_calls_no_further_listener() {
         .forget();
     let (later, listener) = recorder();
     controller.listen_status(listener).forget();
-    *slot.lock().expect("dispose slot") = Some(owner);
+    *slot.lock() = Some(owner);
 
     let _run = controller.forward().expect("run starts");
 
@@ -437,7 +434,7 @@ fn reversing_on_completed_keeps_commit_order() {
     controller
         .listen_status(std::rc::Rc::new(move |status| {
             if status == ForwardSettled {
-                let owner = pending.lock().expect("reverse slot").take();
+                let owner = pending.lock().take();
                 if let Some(controller) = owner {
                     let _run = controller.reverse().expect("reverse from a listener");
                 }
@@ -446,7 +443,7 @@ fn reversing_on_completed_keeps_commit_order() {
         .forget();
     let (observer, listener) = recorder();
     controller.listen_status(listener).forget();
-    *slot.lock().expect("reverse slot") = Some(controller.clone());
+    *slot.lock() = Some(controller.clone());
 
     let _run = controller.forward().expect("run starts");
     controller.tick_at(std::time::Duration::from_secs_f64(1.0));
@@ -469,7 +466,7 @@ fn reentrant_transitions_keep_the_return_to_the_original_status() {
     controller
         .listen_status(std::rc::Rc::new(move |status| {
             if status == Forward {
-                let owner = pending.lock().expect("reentrant owner").take();
+                let owner = pending.lock().take();
                 if let Some(owner) = owner {
                     owner
                         .listen_status(std::rc::Rc::clone(&late_listener))
@@ -511,7 +508,7 @@ fn reentrant_completion_delivers_its_outcome_before_the_next_status() {
     controller
         .listen_status(std::rc::Rc::new(move |status| {
             if status == ForwardSettled {
-                let owner = slot.lock().expect("reverse owner").take();
+                let owner = slot.lock().take();
                 if let Some(owner) = owner {
                     let _next = owner.reverse().expect("replacement run");
                     panic_any("completion listener");
@@ -522,7 +519,7 @@ fn reentrant_completion_delivers_its_outcome_before_the_next_status() {
     let sink = Arc::clone(&order);
     controller
         .listen_status(std::rc::Rc::new(move |status| {
-            sink.lock().expect("delivery order").push(match status {
+            sink.lock().push(match status {
                 ForwardSettled => "completed status",
                 Reverse => "reverse status",
                 ReverseSettled => "dismissed status",
@@ -533,9 +530,7 @@ fn reentrant_completion_delivers_its_outcome_before_the_next_status() {
     let sink = Arc::clone(&order);
     run.when_complete_or_cancel(move |outcome| {
         assert!(outcome.is_ok(), "replacement cannot cancel a completed run");
-        sink.lock()
-            .expect("delivery order")
-            .push("completed outcome");
+        sink.lock().push("completed outcome");
     });
 
     let failure = catch_unwind(AssertUnwindSafe(|| {
@@ -544,7 +539,7 @@ fn reentrant_completion_delivers_its_outcome_before_the_next_status() {
     .expect_err("first listener failure is resumed after delivery");
     assert_eq!(payload_text(failure.as_ref()), Some("completion listener"));
     assert_eq!(
-        *order.lock().expect("delivery order"),
+        *order.lock(),
         ["completed status", "completed outcome", "reverse status"]
     );
     controller.tick_at(std::time::Duration::from_secs_f64(0.5));
@@ -555,7 +550,7 @@ fn reentrant_completion_delivers_its_outcome_before_the_next_status() {
     );
     controller.tick_at(std::time::Duration::from_secs_f64(1.0));
     assert_eq!(
-        *order.lock().expect("delivery order"),
+        *order.lock(),
         [
             "completed status",
             "completed outcome",
@@ -608,7 +603,7 @@ fn status_failure_drops_removed_captures_and_competing_payloads() {
     let pending = std::rc::Rc::clone(&removal);
     controller
         .listen_status(std::rc::Rc::new(move |_| {
-            let removal = pending.lock().expect("capture removal").take();
+            let removal = pending.lock().take();
             drop(removal);
         }))
         .forget();
@@ -620,7 +615,7 @@ fn status_failure_drops_removed_captures_and_competing_payloads() {
         let _ = &capture;
         panic_any("removed listener must be skipped");
     }));
-    *removal.lock().expect("capture removal") = Some((failed, removed));
+    *removal.lock() = Some((failed, removed));
     let (tail, listener) = recorder();
     controller.listen_status(listener).forget();
 
@@ -1256,7 +1251,7 @@ fn status_failure_drops_a_reentrantly_removed_new_subscription() {
     let captures = Arc::clone(&drops);
     controller
         .listen_status(std::rc::Rc::new(move |_| {
-            let owner = owner.lock().expect("late subscription owner").take();
+            let owner = owner.lock().take();
             if let Some(owner) = owner {
                 let capture = Captures {
                     _first: DropCount(Arc::clone(&captures)),
@@ -1704,7 +1699,7 @@ impl SwitchReader {
         ) {
             return;
         }
-        let switch = self.switch.lock().expect("switch slot").take();
+        let switch = self.switch.lock().take();
         if let Some(switch) = switch {
             assert_eq!(switch.value(), 0.25);
             assert_eq!(switch.status(), Forward);
@@ -1768,7 +1763,7 @@ fn switch_reader(reentry: Reentry) -> AnimationSwitch {
         statuses: std::rc::Rc::new(ChangeNotifier::new()),
     });
     let switch = AnimationSwitch::new(parent.clone(), None);
-    *parent.switch.lock().expect("switch slot") = Some(switch.clone());
+    *parent.switch.lock() = Some(switch.clone());
     switch
 }
 
@@ -1849,13 +1844,13 @@ fn counter(proxy: &ProxyAnimation<f64>) -> (Arc<Mutex<usize>>, flui_foundation::
     let count = Arc::new(Mutex::new(0));
     let sink = Arc::clone(&count);
     let listening = proxy.listen(std::rc::Rc::new(move || {
-        *sink.lock().expect("notification count") += 1;
+        *sink.lock() += 1;
     }));
     (count, listening)
 }
 
 fn count(counter: &Arc<Mutex<usize>>) -> usize {
-    *counter.lock().expect("notification count")
+    *counter.lock()
 }
 
 fn set_parent_moves_every_notification_to_the_new_parent_once() {
@@ -1901,7 +1896,7 @@ fn reentrant_set_parent_last_commit_wins() {
     let slot: std::rc::Rc<Mutex<Option<PendingSwap>>> = std::rc::Rc::default();
     let pending = std::rc::Rc::clone(&slot);
     let _listening = proxy.listen(std::rc::Rc::new(move || {
-        let swap = pending.lock().expect("swap slot").take();
+        let swap = pending.lock().take();
         if let Some((proxy, parent)) = swap {
             proxy.set_parent(std::rc::Rc::new(parent));
         }
@@ -1909,7 +1904,7 @@ fn reentrant_set_parent_last_commit_wins() {
     let (values, _counting) = counter(&proxy);
     let (log, listener) = recorder();
     proxy.listen_status(listener).forget();
-    *slot.lock().expect("swap slot") = Some((proxy.clone(), c.clone()));
+    *slot.lock() = Some((proxy.clone(), c.clone()));
     proxy.set_parent(std::rc::Rc::new(b.clone()));
 
     assert_eq!(

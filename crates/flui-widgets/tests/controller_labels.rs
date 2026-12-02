@@ -1,7 +1,8 @@
 //! Every animation controller a framework widget creates carries a debug
 //! label, so a diagnostic names the widget that owns the controller.
 
-use std::sync::{Arc, Mutex};
+use parking_lot::Mutex;
+use std::sync::Arc;
 use std::time::Duration;
 
 use flui_animation::Vsync;
@@ -52,10 +53,7 @@ impl<S: Subscriber> Layer<S> for Labels {
         if attrs.metadata().name() == "animation_controller" {
             let mut label = Label::default();
             attrs.record(&mut label);
-            self.0
-                .lock()
-                .expect("labels")
-                .push(label.0.unwrap_or_default());
+            self.0.lock().push(label.0.unwrap_or_default());
         }
     }
 }
@@ -71,7 +69,7 @@ fn labels(view: impl FnOnce(Vsync) -> BoxedView, size: f64) -> Vec<String> {
         let mut laid = lay_out_animated(view(vsync.clone()), loose(size), vsync);
         laid.pump_for(Duration::ZERO);
     });
-    captured.lock().expect("labels").clone()
+    captured.lock().clone()
 }
 
 fn assert_labels(view: impl FnOnce(Vsync) -> BoxedView, expected: &[&str]) {

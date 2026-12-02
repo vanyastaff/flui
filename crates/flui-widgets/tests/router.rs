@@ -2659,15 +2659,14 @@ pub(crate) fn a_transition_tick_rebuilds_neither_page() {
         ticks >= 18,
         "the push rebuilt its transitions {ticks} times"
     );
-    // Each route changes state once in a push (the one going out is covered,
-    // the one coming in settles), and the entry hands its scope a new view
-    // then, which builds the page again; Flutter drops its cached page on
-    // `changedExternalState` and `didChangeDependencies`. Thirty ticks build
-    // it no more than one would.
+    // Each route changes state in a push (the one going out is covered, the
+    // one coming in settles), and its entry hands its scope a new view then:
+    // the scope keeps the page it built, as Flutter's keeps `_page` across a
+    // push, and only the transitions are built again.
     assert_eq!(
         pages_built(&calls),
-        [2, 2],
-        "the push built each page once per route state, not once per tick"
+        [1, 1],
+        "the push built the new page once and the covered page not again"
     );
 
     assert_eq!(home.handle().pop(), Ok(true), "the note pops");
@@ -2676,14 +2675,14 @@ pub(crate) fn a_transition_tick_rebuilds_neither_page() {
     assert!(ticks >= 18, "the pop rebuilt its transitions {ticks} times");
     assert_eq!(
         pages_built(&calls),
-        [3, 2],
-        "the pop built the page uncovered once and the page going out not at all"
+        [1, 1],
+        "the pop built neither the page uncovered nor the page going out"
     );
 
     laid.pump_widget(VsyncScope::new(vsync, router()));
     assert_eq!(
         pages_built(&calls),
-        [4, 2],
+        [2, 1],
         "a new router view builds its page again"
     );
 }

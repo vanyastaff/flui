@@ -10,6 +10,7 @@ use flui_protocol::error::ErrorObject;
 use flui_protocol::locator::Locator;
 use flui_protocol::wait::{Condition, Observation, UnsettledCause, WaitEnd};
 
+use super::capture::StepCapture;
 use super::report::Registration;
 
 /// Why a verb failed. Each carries the [`Diagnosis`] of the step that failed.
@@ -114,9 +115,50 @@ pub enum TestError {
         /// The step.
         diagnosis: Box<Diagnosis>,
     },
+    /// The frame a reassemble computed whole parts from the settled frame it was compared with
+    /// ([`Tester::recompute`](super::Tester::recompute), ADR-0406 §3): the incremental path kept
+    /// a result past its input, or did not make a mark, at each blamed seam.
+    #[non_exhaustive]
+    Stale {
+        /// The seams the two captures part at, each with its first line that differs: `ours` is
+        /// the settled frame's, `theirs` the recomputed one's.
+        divergences: Box<crate::seam::Divergences>,
+        /// What became of the recomputed frame's capture, written beside the step's at
+        /// `<step>.recomputed/` (ADR-0406 §2): `None` from
+        /// [`Tester::try_recompute`](super::Tester::try_recompute), which writes none. The
+        /// settled frame's is the diagnosis's.
+        recomputed_capture: Option<StepCapture>,
+        /// The step.
+        diagnosis: Box<Diagnosis>,
+    },
+    /// A recomputation sent no reassemble: the window was hidden, so it would present no frame,
+    /// or its UI runtime refused the request (its command inbox is full). Nothing was
+    /// compared, and the tree is as it was.
+    #[non_exhaustive]
+    NotRecomputed {
+        /// The step.
+        diagnosis: Box<Diagnosis>,
+    },
 }
 
 impl TestError {
+    /// The diagnosis of the step that failed, to fill in before the error is raised.
+    pub(crate) fn diagnosis_mut(&mut self) -> &mut Diagnosis {
+        match self {
+            Self::NotFound { diagnosis, .. }
+            | Self::Ambiguous { diagnosis, .. }
+            | Self::NotActionable { diagnosis, .. }
+            | Self::Unsatisfied { diagnosis, .. }
+            | Self::NotSettled { diagnosis, .. }
+            | Self::Agent { diagnosis, .. }
+            | Self::NoRenderObject { diagnosis, .. }
+            | Self::RenderObjectCount { diagnosis, .. }
+            | Self::Unanswered { diagnosis, .. }
+            | Self::Stale { diagnosis, .. }
+            | Self::NotRecomputed { diagnosis } => diagnosis,
+        }
+    }
+
     /// The diagnosis of the step that failed.
     #[must_use]
     pub fn diagnosis(&self) -> &Diagnosis {
@@ -129,7 +171,9 @@ impl TestError {
             | Self::Agent { diagnosis, .. }
             | Self::NoRenderObject { diagnosis, .. }
             | Self::RenderObjectCount { diagnosis, .. }
-            | Self::Unanswered { diagnosis, .. } => diagnosis,
+            | Self::Unanswered { diagnosis, .. }
+            | Self::Stale { diagnosis, .. }
+            | Self::NotRecomputed { diagnosis } => diagnosis,
         }
     }
 
@@ -221,22 +265,23 @@ impl TestError {
                     "the agent did not answer that it released its input"
                 }
             ),
-        }
-    }
-}
-
-/// A `try_` verb's result, raised at the plain verb's caller.
-pub(crate) trait OrRaise<T> {
-    /// The value, or a panic at the caller with the error.
-    fn or_raise(self) -> T;
-}
-
-impl<T> OrRaise<T> for Result<T, TestError> {
-    #[track_caller]
-    fn or_raise(self) -> T {
-        match self {
-            Ok(value) => value,
-            Err(error) => error.raise(),
+            Self::Stale {
+                divergences,
+                recomputed_capture,
+                ..
+            } => {
+                f.write_str("the frame computed whole parts from the settled frame")?;
+                for parted in &divergences.blamed {
+                    write!(f, "\n{parted}")?;
+                }
+                if let Some(capture) = recomputed_capture {
+                    write!(f, "\nThe recomputed frame's capture: {capture}")?;
+                }
+                Ok(())
+            }
+            Self::NotRecomputed { .. } => f.write_str(
+                "the window presented no frame for the reassemble, so nothing was recomputed",
+            ),
         }
     }
 }
@@ -272,6 +317,9 @@ pub struct Diagnosis {
     pub unsettled: Vec<UnsettledCause>,
     /// The steps before this one, the latest last, each with its caller.
     pub journal: Vec<String>,
+    /// What became of the capture of the step's frame (ADR-0406 §2): `None` until the step
+    /// raises, since a `try_` form's error writes none.
+    pub capture: Option<StepCapture>,
     pub(crate) registration: Option<Registration>,
 }
 
@@ -287,6 +335,7 @@ impl fmt::Debug for Diagnosis {
             .field("outline", &self.outline)
             .field("unsettled", &self.unsettled)
             .field("journal", &self.journal)
+            .field("capture", &self.capture)
             .finish_non_exhaustive()
     }
 }
@@ -330,6 +379,9 @@ impl fmt::Display for Diagnosis {
             for step in &self.journal {
                 write!(f, "\n  {step}")?;
             }
+        }
+        if let Some(capture) = &self.capture {
+            write!(f, "\nThe frame's capture: {capture}")?;
         }
         write!(f, "\nThe window shows:\n{}", self.outline)
     }

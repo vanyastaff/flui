@@ -1,0 +1,2591 @@
+{
+ "flutter": "3.50.1",
+ "cases": [
+  {
+   "name": "flex_row_main_start",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Flex",
+    "direction": "row",
+    "mainAxisAlignment": "start",
+    "crossAxisAlignment": "center",
+    "mainAxisSize": "max",
+    "spacing": 0,
+    "children": [
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 40,
+       "height": 20
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 60,
+       "height": 30
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 30,
+       "height": 10
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "flex_row_main_end",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Flex",
+    "direction": "row",
+    "mainAxisAlignment": "end",
+    "crossAxisAlignment": "center",
+    "mainAxisSize": "max",
+    "spacing": 0,
+    "children": [
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 40,
+       "height": 20
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 60,
+       "height": 30
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 30,
+       "height": 10
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "flex_row_main_center",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Flex",
+    "direction": "row",
+    "mainAxisAlignment": "center",
+    "crossAxisAlignment": "center",
+    "mainAxisSize": "max",
+    "spacing": 0,
+    "children": [
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 40,
+       "height": 20
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 60,
+       "height": 30
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 30,
+       "height": 10
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "flex_row_main_spaceBetween",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Flex",
+    "direction": "row",
+    "mainAxisAlignment": "spaceBetween",
+    "crossAxisAlignment": "center",
+    "mainAxisSize": "max",
+    "spacing": 0,
+    "children": [
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 40,
+       "height": 20
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 60,
+       "height": 30
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 30,
+       "height": 10
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "flex_row_main_spaceAround",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Flex",
+    "direction": "row",
+    "mainAxisAlignment": "spaceAround",
+    "crossAxisAlignment": "center",
+    "mainAxisSize": "max",
+    "spacing": 0,
+    "children": [
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 40,
+       "height": 20
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 60,
+       "height": 30
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 30,
+       "height": 10
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "flex_row_main_spaceEvenly",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Flex",
+    "direction": "row",
+    "mainAxisAlignment": "spaceEvenly",
+    "crossAxisAlignment": "center",
+    "mainAxisSize": "max",
+    "spacing": 0,
+    "children": [
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 40,
+       "height": 20
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 60,
+       "height": 30
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 30,
+       "height": 10
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "flex_column_main_start",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Flex",
+    "direction": "column",
+    "mainAxisAlignment": "start",
+    "crossAxisAlignment": "center",
+    "mainAxisSize": "max",
+    "spacing": 0,
+    "children": [
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 40,
+       "height": 20
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 60,
+       "height": 30
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 30,
+       "height": 10
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "flex_column_main_end",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Flex",
+    "direction": "column",
+    "mainAxisAlignment": "end",
+    "crossAxisAlignment": "center",
+    "mainAxisSize": "max",
+    "spacing": 0,
+    "children": [
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 40,
+       "height": 20
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 60,
+       "height": 30
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 30,
+       "height": 10
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "flex_column_main_center",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Flex",
+    "direction": "column",
+    "mainAxisAlignment": "center",
+    "crossAxisAlignment": "center",
+    "mainAxisSize": "max",
+    "spacing": 0,
+    "children": [
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 40,
+       "height": 20
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 60,
+       "height": 30
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 30,
+       "height": 10
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "flex_column_main_spaceBetween",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Flex",
+    "direction": "column",
+    "mainAxisAlignment": "spaceBetween",
+    "crossAxisAlignment": "center",
+    "mainAxisSize": "max",
+    "spacing": 0,
+    "children": [
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 40,
+       "height": 20
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 60,
+       "height": 30
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 30,
+       "height": 10
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "flex_column_main_spaceAround",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Flex",
+    "direction": "column",
+    "mainAxisAlignment": "spaceAround",
+    "crossAxisAlignment": "center",
+    "mainAxisSize": "max",
+    "spacing": 0,
+    "children": [
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 40,
+       "height": 20
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 60,
+       "height": 30
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 30,
+       "height": 10
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "flex_column_main_spaceEvenly",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Flex",
+    "direction": "column",
+    "mainAxisAlignment": "spaceEvenly",
+    "crossAxisAlignment": "center",
+    "mainAxisSize": "max",
+    "spacing": 0,
+    "children": [
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 40,
+       "height": 20
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 60,
+       "height": 30
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 30,
+       "height": 10
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "flex_row_cross_start",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Flex",
+    "direction": "row",
+    "mainAxisAlignment": "start",
+    "crossAxisAlignment": "start",
+    "mainAxisSize": "max",
+    "spacing": 0,
+    "children": [
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 40,
+       "height": 20
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 60,
+       "height": 30
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 30,
+       "height": 10
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "flex_row_cross_end",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Flex",
+    "direction": "row",
+    "mainAxisAlignment": "start",
+    "crossAxisAlignment": "end",
+    "mainAxisSize": "max",
+    "spacing": 0,
+    "children": [
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 40,
+       "height": 20
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 60,
+       "height": 30
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 30,
+       "height": 10
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "flex_row_cross_center",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Flex",
+    "direction": "row",
+    "mainAxisAlignment": "start",
+    "crossAxisAlignment": "center",
+    "mainAxisSize": "max",
+    "spacing": 0,
+    "children": [
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 40,
+       "height": 20
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 60,
+       "height": 30
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 30,
+       "height": 10
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "flex_row_cross_stretch",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Flex",
+    "direction": "row",
+    "mainAxisAlignment": "start",
+    "crossAxisAlignment": "stretch",
+    "mainAxisSize": "max",
+    "spacing": 0,
+    "children": [
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 40,
+       "height": 20
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 60,
+       "height": 30
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 30,
+       "height": 10
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "flex_row_main_size_min",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Flex",
+    "direction": "row",
+    "mainAxisAlignment": "start",
+    "crossAxisAlignment": "center",
+    "mainAxisSize": "min",
+    "spacing": 0,
+    "children": [
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 40,
+       "height": 20
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 60,
+       "height": 30
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 30,
+       "height": 10
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "flex_column_main_size_min_tight",
+   "constraints": {
+    "minWidth": 300,
+    "maxWidth": 300,
+    "minHeight": 200,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Flex",
+    "direction": "column",
+    "mainAxisAlignment": "start",
+    "crossAxisAlignment": "center",
+    "mainAxisSize": "min",
+    "spacing": 0,
+    "children": [
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 40,
+       "height": 20
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 60,
+       "height": 30
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 30,
+       "height": 10
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "flex_row_tight_one_to_two",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Flex",
+    "direction": "row",
+    "mainAxisAlignment": "start",
+    "crossAxisAlignment": "center",
+    "mainAxisSize": "max",
+    "spacing": 0,
+    "children": [
+     {
+      "flex": 1,
+      "fit": "tight",
+      "child": {
+       "kind": "SizedBox",
+       "width": 10,
+       "height": 20
+      }
+     },
+     {
+      "flex": 2,
+      "fit": "tight",
+      "child": {
+       "kind": "SizedBox",
+       "width": 10,
+       "height": 30
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "flex_row_loose_children_keep_size",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Flex",
+    "direction": "row",
+    "mainAxisAlignment": "start",
+    "crossAxisAlignment": "center",
+    "mainAxisSize": "max",
+    "spacing": 0,
+    "children": [
+     {
+      "flex": 1,
+      "fit": "loose",
+      "child": {
+       "kind": "SizedBox",
+       "width": 40,
+       "height": 20
+      }
+     },
+     {
+      "flex": 1,
+      "fit": "loose",
+      "child": {
+       "kind": "SizedBox",
+       "width": 200,
+       "height": 30
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "flex_row_fixed_beside_flexible",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Flex",
+    "direction": "row",
+    "mainAxisAlignment": "start",
+    "crossAxisAlignment": "center",
+    "mainAxisSize": "max",
+    "spacing": 0,
+    "children": [
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 100,
+       "height": 20
+      }
+     },
+     {
+      "flex": 1,
+      "fit": "tight",
+      "child": {
+       "kind": "SizedBox",
+       "width": 0,
+       "height": 30
+      }
+     },
+     {
+      "flex": 3,
+      "fit": "tight",
+      "child": {
+       "kind": "SizedBox",
+       "width": 0,
+       "height": 10
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "flex_row_spacing_between",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Flex",
+    "direction": "row",
+    "mainAxisAlignment": "spaceBetween",
+    "crossAxisAlignment": "center",
+    "mainAxisSize": "max",
+    "spacing": 12,
+    "children": [
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 40,
+       "height": 20
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 60,
+       "height": 30
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 30,
+       "height": 10
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "flex_row_spacing_start",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Flex",
+    "direction": "row",
+    "mainAxisAlignment": "start",
+    "crossAxisAlignment": "center",
+    "mainAxisSize": "max",
+    "spacing": 12,
+    "children": [
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 40,
+       "height": 20
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 60,
+       "height": 30
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 30,
+       "height": 10
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "flex_column_flex_under_tight",
+   "constraints": {
+    "minWidth": 300,
+    "maxWidth": 300,
+    "minHeight": 200,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Flex",
+    "direction": "column",
+    "mainAxisAlignment": "start",
+    "crossAxisAlignment": "center",
+    "mainAxisSize": "max",
+    "spacing": 0,
+    "children": [
+     {
+      "flex": 1,
+      "fit": "tight",
+      "child": {
+       "kind": "SizedBox",
+       "width": 50
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 80,
+       "height": 40
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "flex_row_unbounded_main_axis",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": null,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Flex",
+    "direction": "row",
+    "mainAxisAlignment": "start",
+    "crossAxisAlignment": "center",
+    "mainAxisSize": "min",
+    "spacing": 0,
+    "children": [
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 40,
+       "height": 20
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 60,
+       "height": 30
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 30,
+       "height": 10
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "flex_column_stretch_in_tight",
+   "constraints": {
+    "minWidth": 300,
+    "maxWidth": 300,
+    "minHeight": 200,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Flex",
+    "direction": "column",
+    "mainAxisAlignment": "start",
+    "crossAxisAlignment": "stretch",
+    "mainAxisSize": "max",
+    "spacing": 0,
+    "children": [
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 40,
+       "height": 20
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 60,
+       "height": 30
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 30,
+       "height": 10
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "stack_top_start",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Stack",
+    "alignmentX": -1,
+    "alignmentY": -1,
+    "fit": "loose",
+    "children": [
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 100,
+       "height": 60
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 40,
+       "height": 20
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "stack_center",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Stack",
+    "alignmentX": 0,
+    "alignmentY": 0,
+    "fit": "loose",
+    "children": [
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 100,
+       "height": 60
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 40,
+       "height": 20
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "stack_bottom_end",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Stack",
+    "alignmentX": 1,
+    "alignmentY": 1,
+    "fit": "loose",
+    "children": [
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 100,
+       "height": 60
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 40,
+       "height": 20
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "stack_fit_expand",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Stack",
+    "alignmentX": -1,
+    "alignmentY": -1,
+    "fit": "expand",
+    "children": [
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 100,
+       "height": 60
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "stack_fit_passthrough_tight",
+   "constraints": {
+    "minWidth": 300,
+    "maxWidth": 300,
+    "minHeight": 200,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Stack",
+    "alignmentX": -1,
+    "alignmentY": -1,
+    "fit": "passthrough",
+    "children": [
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 100,
+       "height": 60
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "stack_positioned_left_top",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Stack",
+    "alignmentX": -1,
+    "alignmentY": -1,
+    "fit": "loose",
+    "children": [
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 100,
+       "height": 60
+      }
+     },
+     {
+      "left": 10,
+      "top": 5,
+      "child": {
+       "kind": "SizedBox",
+       "width": 30,
+       "height": 30
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "stack_positioned_right_bottom",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Stack",
+    "alignmentX": -1,
+    "alignmentY": -1,
+    "fit": "loose",
+    "children": [
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 100,
+       "height": 60
+      }
+     },
+     {
+      "right": 10,
+      "bottom": 5,
+      "child": {
+       "kind": "SizedBox",
+       "width": 30,
+       "height": 30
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "stack_positioned_left_right_stretches",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Stack",
+    "alignmentX": -1,
+    "alignmentY": -1,
+    "fit": "loose",
+    "children": [
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 100,
+       "height": 60
+      }
+     },
+     {
+      "left": 10,
+      "right": 20,
+      "top": 0,
+      "child": {
+       "kind": "SizedBox",
+       "width": 30,
+       "height": 30
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "stack_positioned_width_height",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Stack",
+    "alignmentX": -1,
+    "alignmentY": -1,
+    "fit": "loose",
+    "children": [
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 100,
+       "height": 60
+      }
+     },
+     {
+      "left": 0,
+      "top": 0,
+      "width": 50,
+      "height": 25,
+      "child": {
+       "kind": "SizedBox"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "stack_only_positioned_takes_biggest",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Stack",
+    "alignmentX": -1,
+    "alignmentY": -1,
+    "fit": "loose",
+    "children": [
+     {
+      "left": 10,
+      "top": 10,
+      "child": {
+       "kind": "SizedBox",
+       "width": 30,
+       "height": 30
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "wrap_runs",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Wrap",
+    "direction": "horizontal",
+    "spacing": 0,
+    "runSpacing": 0,
+    "alignment": "start",
+    "runAlignment": "start",
+    "crossAxisAlignment": "start",
+    "children": [
+     {
+      "kind": "SizedBox",
+      "width": 80,
+      "height": 20
+     },
+     {
+      "kind": "SizedBox",
+      "width": 100,
+      "height": 30
+     },
+     {
+      "kind": "SizedBox",
+      "width": 120,
+      "height": 25
+     },
+     {
+      "kind": "SizedBox",
+      "width": 60,
+      "height": 40
+     },
+     {
+      "kind": "SizedBox",
+      "width": 90,
+      "height": 20
+     }
+    ]
+   }
+  },
+  {
+   "name": "wrap_spacing",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Wrap",
+    "direction": "horizontal",
+    "spacing": 10,
+    "runSpacing": 6,
+    "alignment": "start",
+    "runAlignment": "start",
+    "crossAxisAlignment": "start",
+    "children": [
+     {
+      "kind": "SizedBox",
+      "width": 80,
+      "height": 20
+     },
+     {
+      "kind": "SizedBox",
+      "width": 100,
+      "height": 30
+     },
+     {
+      "kind": "SizedBox",
+      "width": 120,
+      "height": 25
+     },
+     {
+      "kind": "SizedBox",
+      "width": 60,
+      "height": 40
+     },
+     {
+      "kind": "SizedBox",
+      "width": 90,
+      "height": 20
+     }
+    ]
+   }
+  },
+  {
+   "name": "wrap_alignment_end",
+   "constraints": {
+    "minWidth": 300,
+    "maxWidth": 300,
+    "minHeight": 200,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Wrap",
+    "direction": "horizontal",
+    "spacing": 0,
+    "runSpacing": 0,
+    "alignment": "end",
+    "runAlignment": "start",
+    "crossAxisAlignment": "start",
+    "children": [
+     {
+      "kind": "SizedBox",
+      "width": 80,
+      "height": 20
+     },
+     {
+      "kind": "SizedBox",
+      "width": 100,
+      "height": 30
+     },
+     {
+      "kind": "SizedBox",
+      "width": 120,
+      "height": 25
+     },
+     {
+      "kind": "SizedBox",
+      "width": 60,
+      "height": 40
+     },
+     {
+      "kind": "SizedBox",
+      "width": 90,
+      "height": 20
+     }
+    ]
+   }
+  },
+  {
+   "name": "wrap_alignment_center",
+   "constraints": {
+    "minWidth": 300,
+    "maxWidth": 300,
+    "minHeight": 200,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Wrap",
+    "direction": "horizontal",
+    "spacing": 0,
+    "runSpacing": 0,
+    "alignment": "center",
+    "runAlignment": "start",
+    "crossAxisAlignment": "start",
+    "children": [
+     {
+      "kind": "SizedBox",
+      "width": 80,
+      "height": 20
+     },
+     {
+      "kind": "SizedBox",
+      "width": 100,
+      "height": 30
+     },
+     {
+      "kind": "SizedBox",
+      "width": 120,
+      "height": 25
+     },
+     {
+      "kind": "SizedBox",
+      "width": 60,
+      "height": 40
+     },
+     {
+      "kind": "SizedBox",
+      "width": 90,
+      "height": 20
+     }
+    ]
+   }
+  },
+  {
+   "name": "wrap_alignment_spaceBetween",
+   "constraints": {
+    "minWidth": 300,
+    "maxWidth": 300,
+    "minHeight": 200,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Wrap",
+    "direction": "horizontal",
+    "spacing": 0,
+    "runSpacing": 0,
+    "alignment": "spaceBetween",
+    "runAlignment": "start",
+    "crossAxisAlignment": "start",
+    "children": [
+     {
+      "kind": "SizedBox",
+      "width": 80,
+      "height": 20
+     },
+     {
+      "kind": "SizedBox",
+      "width": 100,
+      "height": 30
+     },
+     {
+      "kind": "SizedBox",
+      "width": 120,
+      "height": 25
+     },
+     {
+      "kind": "SizedBox",
+      "width": 60,
+      "height": 40
+     },
+     {
+      "kind": "SizedBox",
+      "width": 90,
+      "height": 20
+     }
+    ]
+   }
+  },
+  {
+   "name": "wrap_alignment_spaceAround",
+   "constraints": {
+    "minWidth": 300,
+    "maxWidth": 300,
+    "minHeight": 200,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Wrap",
+    "direction": "horizontal",
+    "spacing": 0,
+    "runSpacing": 0,
+    "alignment": "spaceAround",
+    "runAlignment": "start",
+    "crossAxisAlignment": "start",
+    "children": [
+     {
+      "kind": "SizedBox",
+      "width": 80,
+      "height": 20
+     },
+     {
+      "kind": "SizedBox",
+      "width": 100,
+      "height": 30
+     },
+     {
+      "kind": "SizedBox",
+      "width": 120,
+      "height": 25
+     },
+     {
+      "kind": "SizedBox",
+      "width": 60,
+      "height": 40
+     },
+     {
+      "kind": "SizedBox",
+      "width": 90,
+      "height": 20
+     }
+    ]
+   }
+  },
+  {
+   "name": "wrap_alignment_spaceEvenly",
+   "constraints": {
+    "minWidth": 300,
+    "maxWidth": 300,
+    "minHeight": 200,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Wrap",
+    "direction": "horizontal",
+    "spacing": 0,
+    "runSpacing": 0,
+    "alignment": "spaceEvenly",
+    "runAlignment": "start",
+    "crossAxisAlignment": "start",
+    "children": [
+     {
+      "kind": "SizedBox",
+      "width": 80,
+      "height": 20
+     },
+     {
+      "kind": "SizedBox",
+      "width": 100,
+      "height": 30
+     },
+     {
+      "kind": "SizedBox",
+      "width": 120,
+      "height": 25
+     },
+     {
+      "kind": "SizedBox",
+      "width": 60,
+      "height": 40
+     },
+     {
+      "kind": "SizedBox",
+      "width": 90,
+      "height": 20
+     }
+    ]
+   }
+  },
+  {
+   "name": "wrap_run_alignment_end",
+   "constraints": {
+    "minWidth": 300,
+    "maxWidth": 300,
+    "minHeight": 200,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Wrap",
+    "direction": "horizontal",
+    "spacing": 0,
+    "runSpacing": 0,
+    "alignment": "start",
+    "runAlignment": "end",
+    "crossAxisAlignment": "start",
+    "children": [
+     {
+      "kind": "SizedBox",
+      "width": 80,
+      "height": 20
+     },
+     {
+      "kind": "SizedBox",
+      "width": 100,
+      "height": 30
+     },
+     {
+      "kind": "SizedBox",
+      "width": 120,
+      "height": 25
+     },
+     {
+      "kind": "SizedBox",
+      "width": 60,
+      "height": 40
+     },
+     {
+      "kind": "SizedBox",
+      "width": 90,
+      "height": 20
+     }
+    ]
+   }
+  },
+  {
+   "name": "wrap_run_alignment_center",
+   "constraints": {
+    "minWidth": 300,
+    "maxWidth": 300,
+    "minHeight": 200,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Wrap",
+    "direction": "horizontal",
+    "spacing": 0,
+    "runSpacing": 0,
+    "alignment": "start",
+    "runAlignment": "center",
+    "crossAxisAlignment": "start",
+    "children": [
+     {
+      "kind": "SizedBox",
+      "width": 80,
+      "height": 20
+     },
+     {
+      "kind": "SizedBox",
+      "width": 100,
+      "height": 30
+     },
+     {
+      "kind": "SizedBox",
+      "width": 120,
+      "height": 25
+     },
+     {
+      "kind": "SizedBox",
+      "width": 60,
+      "height": 40
+     },
+     {
+      "kind": "SizedBox",
+      "width": 90,
+      "height": 20
+     }
+    ]
+   }
+  },
+  {
+   "name": "wrap_run_alignment_spaceBetween",
+   "constraints": {
+    "minWidth": 300,
+    "maxWidth": 300,
+    "minHeight": 200,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Wrap",
+    "direction": "horizontal",
+    "spacing": 0,
+    "runSpacing": 0,
+    "alignment": "start",
+    "runAlignment": "spaceBetween",
+    "crossAxisAlignment": "start",
+    "children": [
+     {
+      "kind": "SizedBox",
+      "width": 80,
+      "height": 20
+     },
+     {
+      "kind": "SizedBox",
+      "width": 100,
+      "height": 30
+     },
+     {
+      "kind": "SizedBox",
+      "width": 120,
+      "height": 25
+     },
+     {
+      "kind": "SizedBox",
+      "width": 60,
+      "height": 40
+     },
+     {
+      "kind": "SizedBox",
+      "width": 90,
+      "height": 20
+     }
+    ]
+   }
+  },
+  {
+   "name": "wrap_cross_end",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Wrap",
+    "direction": "horizontal",
+    "spacing": 0,
+    "runSpacing": 0,
+    "alignment": "start",
+    "runAlignment": "start",
+    "crossAxisAlignment": "end",
+    "children": [
+     {
+      "kind": "SizedBox",
+      "width": 80,
+      "height": 20
+     },
+     {
+      "kind": "SizedBox",
+      "width": 100,
+      "height": 30
+     },
+     {
+      "kind": "SizedBox",
+      "width": 120,
+      "height": 25
+     },
+     {
+      "kind": "SizedBox",
+      "width": 60,
+      "height": 40
+     },
+     {
+      "kind": "SizedBox",
+      "width": 90,
+      "height": 20
+     }
+    ]
+   }
+  },
+  {
+   "name": "wrap_cross_center",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Wrap",
+    "direction": "horizontal",
+    "spacing": 0,
+    "runSpacing": 0,
+    "alignment": "start",
+    "runAlignment": "start",
+    "crossAxisAlignment": "center",
+    "children": [
+     {
+      "kind": "SizedBox",
+      "width": 80,
+      "height": 20
+     },
+     {
+      "kind": "SizedBox",
+      "width": 100,
+      "height": 30
+     },
+     {
+      "kind": "SizedBox",
+      "width": 120,
+      "height": 25
+     },
+     {
+      "kind": "SizedBox",
+      "width": 60,
+      "height": 40
+     },
+     {
+      "kind": "SizedBox",
+      "width": 90,
+      "height": 20
+     }
+    ]
+   }
+  },
+  {
+   "name": "wrap_vertical",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 100
+   },
+   "tree": {
+    "kind": "Wrap",
+    "direction": "vertical",
+    "spacing": 0,
+    "runSpacing": 0,
+    "alignment": "start",
+    "runAlignment": "start",
+    "crossAxisAlignment": "start",
+    "children": [
+     {
+      "kind": "SizedBox",
+      "width": 80,
+      "height": 20
+     },
+     {
+      "kind": "SizedBox",
+      "width": 100,
+      "height": 30
+     },
+     {
+      "kind": "SizedBox",
+      "width": 120,
+      "height": 25
+     },
+     {
+      "kind": "SizedBox",
+      "width": 60,
+      "height": 40
+     },
+     {
+      "kind": "SizedBox",
+      "width": 90,
+      "height": 20
+     }
+    ]
+   }
+  },
+  {
+   "name": "align_center_loose",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Align",
+    "x": 0,
+    "y": 0,
+    "child": {
+     "kind": "SizedBox",
+     "width": 40,
+     "height": 20
+    }
+   }
+  },
+  {
+   "name": "align_bottom_end_tight",
+   "constraints": {
+    "minWidth": 300,
+    "maxWidth": 300,
+    "minHeight": 200,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Align",
+    "x": 1,
+    "y": 1,
+    "child": {
+     "kind": "SizedBox",
+     "width": 40,
+     "height": 20
+    }
+   }
+  },
+  {
+   "name": "align_off_center",
+   "constraints": {
+    "minWidth": 300,
+    "maxWidth": 300,
+    "minHeight": 200,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Align",
+    "x": -0.5,
+    "y": 0.25,
+    "child": {
+     "kind": "SizedBox",
+     "width": 40,
+     "height": 20
+    }
+   }
+  },
+  {
+   "name": "align_width_factor",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Align",
+    "x": 0,
+    "y": 0,
+    "widthFactor": 2,
+    "heightFactor": 1.5,
+    "child": {
+     "kind": "SizedBox",
+     "width": 40,
+     "height": 20
+    }
+   }
+  },
+  {
+   "name": "align_unbounded_takes_child",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": null,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Align",
+    "x": 0,
+    "y": 0,
+    "child": {
+     "kind": "SizedBox",
+     "width": 40,
+     "height": 20
+    }
+   }
+  },
+  {
+   "name": "align_childless_under_loose",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Align",
+    "x": 0,
+    "y": 0
+   }
+  },
+  {
+   "name": "padding_around_child",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Padding",
+    "left": 5,
+    "top": 10,
+    "right": 15,
+    "bottom": 20,
+    "child": {
+     "kind": "SizedBox",
+     "width": 40,
+     "height": 20
+    }
+   }
+  },
+  {
+   "name": "padding_tight_squeezes_child",
+   "constraints": {
+    "minWidth": 300,
+    "maxWidth": 300,
+    "minHeight": 200,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Padding",
+    "left": 50,
+    "top": 50,
+    "right": 50,
+    "bottom": 50,
+    "child": {
+     "kind": "SizedBox",
+     "width": 400,
+     "height": 400
+    }
+   }
+  },
+  {
+   "name": "padding_childless",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Padding",
+    "left": 5,
+    "top": 10,
+    "right": 15,
+    "bottom": 20
+   }
+  },
+  {
+   "name": "aspect_ratio_wide_loose",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "AspectRatio",
+    "ratio": 2
+   }
+  },
+  {
+   "name": "aspect_ratio_tall_loose",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "AspectRatio",
+    "ratio": 0.5
+   }
+  },
+  {
+   "name": "aspect_ratio_unbounded_height",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": null
+   },
+   "tree": {
+    "kind": "AspectRatio",
+    "ratio": 1.5
+   }
+  },
+  {
+   "name": "aspect_ratio_unbounded_width",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": null,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "AspectRatio",
+    "ratio": 1.5
+   }
+  },
+  {
+   "name": "aspect_ratio_tight_ignores_ratio",
+   "constraints": {
+    "minWidth": 300,
+    "maxWidth": 300,
+    "minHeight": 200,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "AspectRatio",
+    "ratio": 3
+   }
+  },
+  {
+   "name": "intrinsic_width_over_column",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "IntrinsicWidth",
+    "child": {
+     "kind": "Flex",
+     "direction": "column",
+     "mainAxisAlignment": "start",
+     "crossAxisAlignment": "stretch",
+     "mainAxisSize": "max",
+     "spacing": 0,
+     "children": [
+      {
+       "child": {
+        "kind": "SizedBox",
+        "width": 40,
+        "height": 20
+       }
+      },
+      {
+       "child": {
+        "kind": "SizedBox",
+        "width": 60,
+        "height": 30
+       }
+      },
+      {
+       "child": {
+        "kind": "SizedBox",
+        "width": 30,
+        "height": 10
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "intrinsic_width_step",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "IntrinsicWidth",
+    "stepWidth": 25,
+    "stepHeight": 16,
+    "child": {
+     "kind": "SizedBox",
+     "width": 40,
+     "height": 20
+    }
+   }
+  },
+  {
+   "name": "intrinsic_height_over_row",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "IntrinsicHeight",
+    "child": {
+     "kind": "Flex",
+     "direction": "row",
+     "mainAxisAlignment": "start",
+     "crossAxisAlignment": "stretch",
+     "mainAxisSize": "max",
+     "spacing": 0,
+     "children": [
+      {
+       "child": {
+        "kind": "SizedBox",
+        "width": 40,
+        "height": 20
+       }
+      },
+      {
+       "child": {
+        "kind": "SizedBox",
+        "width": 60,
+        "height": 30
+       }
+      },
+      {
+       "child": {
+        "kind": "SizedBox",
+        "width": 30,
+        "height": 10
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "intrinsic_height_unbounded",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": null
+   },
+   "tree": {
+    "kind": "IntrinsicHeight",
+    "child": {
+     "kind": "SizedBox",
+     "width": 40,
+     "height": 20
+    }
+   }
+  },
+  {
+   "name": "constrained_box_min_size",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "ConstrainedBox",
+    "minWidth": 100,
+    "maxWidth": null,
+    "minHeight": 50,
+    "maxHeight": null,
+    "child": {
+     "kind": "SizedBox",
+     "width": 10,
+     "height": 10
+    }
+   }
+  },
+  {
+   "name": "constrained_box_max_size",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "ConstrainedBox",
+    "minWidth": 0,
+    "maxWidth": 50,
+    "minHeight": 0,
+    "maxHeight": 30,
+    "child": {
+     "kind": "SizedBox",
+     "width": 100,
+     "height": 100
+    }
+   }
+  },
+  {
+   "name": "constrained_box_nested_tightest_wins",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "ConstrainedBox",
+    "minWidth": 0,
+    "maxWidth": 120,
+    "minHeight": 0,
+    "maxHeight": null,
+    "child": {
+     "kind": "ConstrainedBox",
+     "minWidth": 80,
+     "maxWidth": null,
+     "minHeight": 0,
+     "maxHeight": 40,
+     "child": {
+      "kind": "SizedBox",
+      "width": 200,
+      "height": 200
+     }
+    }
+   }
+  },
+  {
+   "name": "constrained_box_childless_takes_min",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "ConstrainedBox",
+    "minWidth": 60,
+    "maxWidth": 90,
+    "minHeight": 20,
+    "maxHeight": 40
+   }
+  },
+  {
+   "name": "sized_box_childless_unsized_takes_smallest",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "SizedBox"
+   }
+  },
+  {
+   "name": "sized_box_under_tight",
+   "constraints": {
+    "minWidth": 300,
+    "maxWidth": 300,
+    "minHeight": 200,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "SizedBox",
+    "width": 40,
+    "height": 20
+   }
+  },
+  {
+   "name": "sized_box_unsized_passes_constraints_on",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": null
+   },
+   "tree": {
+    "kind": "SizedBox",
+    "child": {
+     "kind": "SizedBox",
+     "width": 40,
+     "height": 20
+    }
+   }
+  },
+  {
+   "name": "nested_padding_align_row",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Padding",
+    "left": 8,
+    "top": 8,
+    "right": 8,
+    "bottom": 8,
+    "child": {
+     "kind": "Align",
+     "x": 0,
+     "y": 1,
+     "child": {
+      "kind": "Flex",
+      "direction": "row",
+      "mainAxisAlignment": "center",
+      "crossAxisAlignment": "center",
+      "mainAxisSize": "min",
+      "spacing": 0,
+      "children": [
+       {
+        "child": {
+         "kind": "SizedBox",
+         "width": 40,
+         "height": 20
+        }
+       },
+       {
+        "child": {
+         "kind": "SizedBox",
+         "width": 60,
+         "height": 30
+        }
+       },
+       {
+        "child": {
+         "kind": "SizedBox",
+         "width": 30,
+         "height": 10
+        }
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "name": "column_of_rows",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Flex",
+    "direction": "column",
+    "mainAxisAlignment": "start",
+    "crossAxisAlignment": "start",
+    "mainAxisSize": "max",
+    "spacing": 0,
+    "children": [
+     {
+      "child": {
+       "kind": "Flex",
+       "direction": "row",
+       "mainAxisAlignment": "start",
+       "crossAxisAlignment": "center",
+       "mainAxisSize": "min",
+       "spacing": 0,
+       "children": [
+        {
+         "child": {
+          "kind": "SizedBox",
+          "width": 40,
+          "height": 20
+         }
+        },
+        {
+         "child": {
+          "kind": "SizedBox",
+          "width": 60,
+          "height": 30
+         }
+        },
+        {
+         "child": {
+          "kind": "SizedBox",
+          "width": 30,
+          "height": 10
+         }
+        }
+       ]
+      }
+     },
+     {
+      "flex": 1,
+      "fit": "tight",
+      "child": {
+       "kind": "Flex",
+       "direction": "row",
+       "mainAxisAlignment": "start",
+       "crossAxisAlignment": "end",
+       "mainAxisSize": "max",
+       "spacing": 0,
+       "children": [
+        {
+         "child": {
+          "kind": "SizedBox",
+          "width": 40,
+          "height": 20
+         }
+        },
+        {
+         "child": {
+          "kind": "SizedBox",
+          "width": 60,
+          "height": 30
+         }
+        },
+        {
+         "child": {
+          "kind": "SizedBox",
+          "width": 30,
+          "height": 10
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "stack_in_row_with_flex",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Flex",
+    "direction": "row",
+    "mainAxisAlignment": "start",
+    "crossAxisAlignment": "center",
+    "mainAxisSize": "max",
+    "spacing": 0,
+    "children": [
+     {
+      "flex": 1,
+      "fit": "tight",
+      "child": {
+       "kind": "Stack",
+       "alignmentX": 0,
+       "alignmentY": 0,
+       "fit": "loose",
+       "children": [
+        {
+         "child": {
+          "kind": "SizedBox",
+          "width": 30,
+          "height": 30
+         }
+        }
+       ]
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 50,
+       "height": 50
+      }
+     }
+    ]
+   }
+  }
+ ]
+}

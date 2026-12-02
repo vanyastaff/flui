@@ -1,4 +1,11 @@
 //! End-to-end ordered layer effects: recording, GPU completion and RGBA readback.
+//!
+//! The question: how long a captured layer tree takes from recording to the last readback byte
+//! (nested opacity masks of depth 0, 1, 4 and 8 and two overlapping backdrop filters, each at
+//! 128 and 512 pixels square), and how long a clip takes on its first use through submission
+//! completion (rect, antialiased rect, curve, path and mixed), to compare a change to the engine's
+//! layer effects before and after it.
+//!
 //! Trees and the renderer are reused. Pixel preconditions run outside timing.
 //! Old mask/backdrop implementations omitted work and are not equivalent baselines.
 //! Optional individual capture quantiles: `FLUI_BENCH_LATENCY_SAMPLES=200`.

@@ -30,10 +30,11 @@ mod request;
 mod shortcuts;
 mod user_dirs;
 
+use parking_lot::Mutex;
 use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 
 use flui_platform::capability::{CompletionSource, PortalParent, ProviderContext, WindowRef};
 use flui_platform::launch::Launcher;
@@ -442,10 +443,8 @@ fn is_sandboxed() -> bool {
 
 /// `mutex`'s guard: a panic while one is held leaves only a value that is
 /// whole (a connection, a registration), never one half written.
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+fn lock<T>(mutex: &Mutex<T>) -> parking_lot::MutexGuard<'_, T> {
+    mutex.lock()
 }
 
 /// The executor thread of one portal and the requests still running on it.

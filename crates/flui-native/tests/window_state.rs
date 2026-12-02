@@ -808,14 +808,14 @@ fn opening_options_are_reflected_in_the_first_snapshot() {
 
 /// Record the snapshot read inside every `state_changed` of `window`'s handler
 /// from here on.
-fn listen(window: &Opened) -> Arc<std::sync::Mutex<Vec<WindowState>>> {
-    let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+fn listen(window: &Opened) -> Arc<parking_lot::Mutex<Vec<WindowState>>> {
+    let heard = Arc::new(parking_lot::Mutex::new(Vec::new()));
     let state = Rc::downgrade(&window.window);
     let log = Arc::clone(&heard);
     window.handler.react_to_state_change(move || {
         if let Some(window) = state.upgrade() {
             let snapshot = window.state();
-            log.lock().expect("log").push(snapshot);
+            log.lock().push(snapshot);
         }
     });
     heard
@@ -910,7 +910,7 @@ fn window_facts_arrive_only_in_the_snapshot() {
         report(&mock);
         // What the report itself announced, before any read could sample
         // the window again.
-        let log = heard.lock().expect("log").clone();
+        let log = heard.lock().clone();
         let after = window.state();
         if !holds(&after) || after.revision.get() != before.revision.get() + 1 {
             failures.push(format!("{name}: the snapshot is {after:?}"));
@@ -918,9 +918,9 @@ fn window_facts_arrive_only_in_the_snapshot() {
         if log != [after.clone()] {
             failures.push(format!("{name}: heard {log:?}"));
         }
-        heard.lock().expect("log").clear();
+        heard.lock().clear();
         report(&mock);
-        if window.state() != after || !heard.lock().expect("log").is_empty() {
+        if window.state() != after || !heard.lock().is_empty() {
             failures.push(format!("{name}: the same report published again"));
         }
     }
@@ -933,7 +933,7 @@ fn window_facts_arrive_only_in_the_snapshot() {
     // Nothing drawable: a zero size.
     let heard = listen(&window);
     mock.simulate_scale_factor_change(2.0);
-    heard.lock().expect("log").clear();
+    heard.lock().clear();
     let before_empty = window.state();
     mock.simulate_resize(0.0, 0.0);
     let empty = window.state();

@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use flui_protocol::events::{Event, EventFilter, EventKind, ReloadEvent};
 use flui_protocol::method::{EventsSubscribe, Method as _};
-use flui_protocol::reload::{ProcessOutcome, ReloadTier, RestartFailureKind};
+use flui_protocol::reload::{ProcessOutcome, ReloadTier, Reloaded, RestartFailureKind};
 use flui_protocol::session::ClientRole;
 
 use super::Credentials;
@@ -69,20 +69,27 @@ impl OutcomeWatch {
         thread::Builder::new()
             .name("flui-run-reload-outcomes".into())
             .spawn(move || watch(&credentials, &sender, &stopped))?;
-        Ok(Self {
+        Ok(Self::over(messages, stop))
+    }
+
+    /// A watch of what its thread sends on `messages`, which ends that thread through `stop`.
+    fn over(messages: mpsc::Receiver<Message>, stop: Arc<AtomicBool>) -> Self {
+        Self {
             messages,
             subscribed: false,
             stop,
-        })
+        }
     }
 
     /// Whether the subscription stands, waiting until `deadline` for it: `Ok(false)` when the
-    /// thread is still connecting then, an error once the watch ended.
+    /// thread is still connecting then, an error once the watch ended. It answers as the
+    /// subscription comes, not at the deadline.
     pub(crate) fn subscribed(&mut self, deadline: Instant) -> Result<bool, String> {
         while !self.subscribed {
-            // No outcome comes before the subscription stands.
-            if self.receive(deadline)?.is_none() {
-                return Ok(false);
+            // The thread sends the subscription before any outcome.
+            match self.next(deadline)? {
+                None => return Ok(false),
+                Some(Received::Subscribed | Received::Outcome(_)) => {}
             }
         }
         Ok(true)
@@ -95,24 +102,41 @@ impl OutcomeWatch {
         revision: NonZeroU64,
         deadline: Instant,
     ) -> Result<Option<ReloadEvent>, String> {
-        outcome_of(revision, || self.receive(deadline))
+        outcome_of(revision, || self.next_outcome(deadline))
     }
 
-    /// The next event, waiting until `deadline`, with the subscription noted on the way.
-    fn receive(&mut self, deadline: Instant) -> Result<Option<ReloadEvent>, String> {
+    /// The next event, waiting until `deadline`.
+    fn next_outcome(&mut self, deadline: Instant) -> Result<Option<ReloadEvent>, String> {
         loop {
-            let wait = deadline.saturating_duration_since(Instant::now());
-            match self.messages.recv_timeout(wait) {
-                Ok(Message::Subscribed) => self.subscribed = true,
-                Ok(Message::Outcome(event)) => return Ok(Some(event)),
-                Ok(Message::Ended(why)) => return Err(why),
-                Err(RecvTimeoutError::Timeout) => return Ok(None),
-                Err(RecvTimeoutError::Disconnected) => {
-                    return Err("the watch's thread ended".to_owned());
-                }
+            match self.next(deadline)? {
+                None => return Ok(None),
+                Some(Received::Outcome(event)) => return Ok(Some(event)),
+                Some(Received::Subscribed) => {}
             }
         }
     }
+
+    /// The next message, waiting until `deadline`, with the subscription noted: `None` when none
+    /// came by then, an error once the watch ended.
+    fn next(&mut self, deadline: Instant) -> Result<Option<Received>, String> {
+        let wait = deadline.saturating_duration_since(Instant::now());
+        match self.messages.recv_timeout(wait) {
+            Ok(Message::Subscribed) => {
+                self.subscribed = true;
+                Ok(Some(Received::Subscribed))
+            }
+            Ok(Message::Outcome(event)) => Ok(Some(Received::Outcome(event))),
+            Ok(Message::Ended(why)) => Err(why),
+            Err(RecvTimeoutError::Timeout) => Ok(None),
+            Err(RecvTimeoutError::Disconnected) => Err("the watch's thread ended".to_owned()),
+        }
+    }
+}
+
+/// A message of a watch that has not ended.
+enum Received {
+    Subscribed,
+    Outcome(ReloadEvent),
 }
 
 /// The watch's thread: connect, subscribe, then hand over each `reload` event until the watch is
@@ -182,8 +206,8 @@ fn outcome_of(
 /// What the run does with a build it handed the running app, from the app's answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Settled {
-    /// The app applied the build in its process, at this tier.
-    Applied(ReloadTier),
+    /// The app applied the build in its process: what the reload came to, at its tier.
+    Applied(Reloaded),
     /// The app did not apply the build in its process; the run restarts the process, for the
     /// reason given.
     RestartProcess(String),
@@ -199,10 +223,12 @@ impl Settled {
             ));
         };
         match &event.outcome {
-            ProcessOutcome::Reassembled => Self::Applied(ReloadTier::Reassemble),
+            ProcessOutcome::Reassembled { behind, .. } => {
+                Self::Applied(Reloaded::reassembled(behind.clone()))
+            }
             // A restart that left nothing unapplied runs the build as a new process would.
             ProcessOutcome::Restarted { unapplied } if unapplied.is_empty() => {
-                Self::Applied(ReloadTier::Restart)
+                Self::Applied(Reloaded::applied(ReloadTier::Restart))
             }
             ProcessOutcome::Restarted { .. } => Self::RestartProcess(
                 "the app restarted, but left settings only a new process applies".to_owned(),
@@ -230,13 +256,18 @@ fn describe(reason: &RestartFailureKind) -> String {
 mod tests {
     use std::collections::VecDeque;
     use std::num::NonZeroU64;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
 
     use flui_protocol::events::ReloadEvent;
     use flui_protocol::reload::{
-        CodeVersion, ProcessOutcome, ReloadTier, RestartFailureKind, UnappliedSetting,
+        CodeVersion, ProcessOutcome, ReloadTier, Reloaded, RestartFailureKind, UnappliedSetting,
+        ViewsBehind,
     };
 
-    use super::{Settled, outcome_of};
+    use super::{Message, OutcomeWatch, Settled, outcome_of};
 
     fn reload(revision: u64, outcome: ProcessOutcome) -> ReloadEvent {
         ReloadEvent::new(
@@ -254,6 +285,21 @@ mod tests {
         .expect("a test source does not break")
     }
 
+    /// The view types the app says a reassemble left behind are what the run reports it came to.
+    #[test]
+    fn a_reassemble_is_reported_with_the_views_it_left_behind() {
+        let behind = ["Column<(Text,)>".to_owned()]
+            .into_iter()
+            .collect::<ViewsBehind>();
+        assert_eq!(
+            Settled::of(Some(&reload(
+                1,
+                ProcessOutcome::reassembled(behind.clone())
+            ))),
+            Settled::Applied(Reloaded::reassembled(behind))
+        );
+    }
+
     /// The outcome of the build the run published, or of a later one that replaced it before
     /// the app loaded it, settles the build; an earlier build's outcome does not.
     #[test]
@@ -261,18 +307,24 @@ mod tests {
         let answer = waited(
             3,
             vec![
-                reload(2, ProcessOutcome::Reassembled),
-                reload(4, ProcessOutcome::Reassembled),
+                reload(2, ProcessOutcome::reassembled(ViewsBehind::new())),
+                reload(4, ProcessOutcome::reassembled(ViewsBehind::new())),
             ],
         );
-        assert_eq!(answer, Some(reload(4, ProcessOutcome::Reassembled)));
         assert_eq!(
-            Settled::of(answer.as_ref()),
-            Settled::Applied(ReloadTier::Reassemble)
+            answer,
+            Some(reload(4, ProcessOutcome::reassembled(ViewsBehind::new())))
         );
         assert_eq!(
-            waited(3, vec![reload(3, ProcessOutcome::Reassembled)]),
-            Some(reload(3, ProcessOutcome::Reassembled)),
+            Settled::of(answer.as_ref()),
+            Settled::Applied(Reloaded::reassembled(ViewsBehind::new()))
+        );
+        assert_eq!(
+            waited(
+                3,
+                vec![reload(3, ProcessOutcome::reassembled(ViewsBehind::new()))]
+            ),
+            Some(reload(3, ProcessOutcome::reassembled(ViewsBehind::new()))),
             "the build's own outcome settles it"
         );
     }
@@ -280,7 +332,10 @@ mod tests {
     /// No outcome by the deadline, or only an earlier build's, restarts the process.
     #[test]
     fn a_build_without_an_outcome_restarts_the_process() {
-        let answer = waited(3, vec![reload(2, ProcessOutcome::Reassembled)]);
+        let answer = waited(
+            3,
+            vec![reload(2, ProcessOutcome::reassembled(ViewsBehind::new()))],
+        );
         assert_eq!(answer, None);
         assert!(matches!(
             Settled::of(answer.as_ref()),
@@ -321,7 +376,65 @@ mod tests {
             settled(ProcessOutcome::Restarted {
                 unapplied: Vec::new()
             }),
-            Settled::Applied(ReloadTier::Restart)
+            Settled::Applied(Reloaded::applied(ReloadTier::Restart))
+        );
+    }
+
+    /// The subscription is answered as it comes, not at the deadline: a run that asks before
+    /// publishing its first build hears that the app is watched, and the outcome reported after
+    /// the subscription reaches the wait that follows.
+    #[test]
+    fn a_subscription_is_answered_as_it_comes() {
+        let (sender, messages) = mpsc::channel();
+        let mut watch = OutcomeWatch::over(messages, Arc::new(AtomicBool::new(false)));
+        sender
+            .send(Message::Subscribed)
+            .expect("the watch receives");
+        sender
+            .send(Message::Outcome(reload(
+                2,
+                ProcessOutcome::reassembled(ViewsBehind::new()),
+            )))
+            .expect("the watch receives");
+        let asked = Instant::now();
+        assert_eq!(
+            watch.subscribed(asked + Duration::from_secs(30)),
+            Ok(true),
+            "the subscription that came is answered"
+        );
+        assert!(
+            asked.elapsed() < Duration::from_secs(10),
+            "the answer did not wait for the deadline"
+        );
+        assert_eq!(
+            watch.wait_for(
+                NonZeroU64::new(2).expect("2 is not zero"),
+                Instant::now() + Duration::from_secs(30)
+            ),
+            Ok(Some(reload(
+                2,
+                ProcessOutcome::reassembled(ViewsBehind::new())
+            ))),
+            "the outcome after the subscription is kept for the wait"
+        );
+    }
+
+    /// A watch whose thread has not subscribed by the deadline answers that it is not watched
+    /// yet, and one whose thread ended says why.
+    #[test]
+    fn a_subscription_not_made_by_the_deadline_is_not_watched() {
+        let (sender, messages) = mpsc::channel();
+        let mut watch = OutcomeWatch::over(messages, Arc::new(AtomicBool::new(false)));
+        assert_eq!(
+            watch.subscribed(Instant::now() + Duration::from_millis(20)),
+            Ok(false)
+        );
+        sender
+            .send(Message::Ended("no endpoint".to_owned()))
+            .expect("the watch receives");
+        assert_eq!(
+            watch.subscribed(Instant::now() + Duration::from_secs(30)),
+            Err("no endpoint".to_owned())
         );
     }
 }

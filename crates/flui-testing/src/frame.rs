@@ -1,6 +1,7 @@
 //! A frame's internals, read in process through types (ADR-0400 §4): [`Frame`], what
 //! [`Tester::frame`] lends a test of a [`Headless`] connection, and the owned values its reads
-//! copy out, [`RenderGeometry`], [`DrawList`] and [`LayerOutline`].
+//! copy out, [`RenderGeometry`], [`DrawList`], [`LayerOutline`] and, for the whole frame as the
+//! text of each of its seams, [`FrameCapture`] (ADR-0406 §1).
 //!
 //! A typed read selects render objects by `TypeId` (`downcast_ref::<R>`), in the whole frame or
 //! at and under the element a [`Find`] names, requires exactly one where it reads one, and copies
@@ -12,7 +13,7 @@
 //!
 //! A `Frame` exists only on `Tester<Headless<_>>`, so a scenario over a generic
 //! [`Connection`](flui_protocol::client::Connection) that reads one does not compile: a device
-//! has no frame to lend.
+//! has no frame to lend, so nothing to capture (`scenario_ui`'s `frame_on_a_connection`).
 //!
 //! ```
 //! use flui_objects::RenderParagraph;
@@ -29,9 +30,11 @@
 //! assert_eq!(shown, "Hello");
 //! ```
 
+mod capture;
 mod draw_list;
 mod geometry;
 mod layers;
+mod recompute;
 
 use std::any::{Any, type_name};
 use std::panic::Location;
@@ -40,19 +43,26 @@ use flui_foundation::RenderId;
 use flui_protocol::locator::Match;
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
 
+pub use self::capture::{CaptureHeader, FrameCapture, NotComparable};
+#[cfg(not(target_arch = "wasm32"))]
+pub use self::capture::{CaptureReadError, CaptureWriteError};
 pub use self::draw_list::DrawList;
 pub(crate) use self::draw_list::scene_commands;
 pub use self::geometry::RenderGeometry;
 pub use self::layers::LayerOutline;
+pub use self::recompute::Recomputation;
 use crate::FrameReport;
 use crate::scenario::{Find, Headless, Observed, Target, TestError, Tester};
+pub use crate::seam::{Divergence, Divergences, Seam};
 
 /// One presented frame of a [`Headless`] connection, lent by [`Tester::frame`]: nothing acts or
 /// pumps while it lives, so every read through it reads the same frame.
 ///
 /// The reads of the whole frame ([`only`](Self::only), [`render_all`](Self::render_all),
-/// [`layers`](Self::layers), [`draw_list`](Self::draw_list), [`report`](Self::report)) exist on
-/// both depths; the reads at an element a [`Find`] names ([`geometry`](Self::geometry),
+/// [`read_all`](Self::read_all), [`layers`](Self::layers), [`draw_list`](Self::draw_list),
+/// [`report`](Self::report), [`capture`](Self::capture), [`element_count`](Self::element_count),
+/// [`render_object_count`](Self::render_object_count))
+/// exist on both depths; the reads at an element a [`Find`] names ([`geometry`](Self::geometry),
 /// [`read`](Self::read), [`draw_commands`](Self::draw_commands)) need the window's agent to
 /// resolve the find, and so exist on [`Observed`] alone.
 pub struct Frame<'t, S>
@@ -79,7 +89,8 @@ where
 {
     /// The frame the window presented last, for reads in process (ADR-0400 §4). Lending it is
     /// one owner turn with no frame: the commands queued since the last turn are applied and
-    /// nothing is presented.
+    /// nothing is presented. Since that turn may change the trees, a [`Tester::measure`] window
+    /// lets go of the step it held, as it does for [`Tester::connection_mut`].
     pub fn frame(&mut self) -> Frame<'_, S> {
         if let Ok(host) = self.connection_mut().host_mut() {
             host.owner_turn();
@@ -102,7 +113,7 @@ where
         let (step, _running) = self.tester.begin("frame.only", Location::caller());
         let found = self.with_pipeline(|owner| geometry::of_type::<R>(owner, None));
         match <[RenderGeometry; 1]>::try_from(found) {
-            Ok([one]) => Ok(one),
+            Ok([one]) => Ok(self.tester.returned(&step, one)),
             Err(found) => Err(TestError::RenderObjectCount {
                 render_type: type_name::<R>(),
                 find: None,
@@ -116,8 +127,33 @@ where
     #[track_caller]
     #[must_use]
     pub fn render_all<R: Any>(&mut self) -> Vec<RenderGeometry> {
-        let (_step, _running) = self.tester.begin("frame.render_all", Location::caller());
-        self.with_pipeline(|owner| geometry::of_type::<R>(owner, None))
+        let (step, _running) = self.tester.begin("frame.render_all", Location::caller());
+        let all = self.with_pipeline(|owner| geometry::of_type::<R>(owner, None));
+        self.tester.returned(&step, all)
+    }
+
+    /// Every render object of type `R` in the frame, in tree order, each with its geometry and the
+    /// value `read` copies out of it: how a test with no agent tells apart the render objects of
+    /// one type (the paragraph that shows a label, the one switch that is on) and aims a gesture
+    /// at the one it picks, since nothing resolves a [`Find`] there (ADR-0400 §4).
+    #[track_caller]
+    #[must_use]
+    pub fn read_all<R: Any, T>(&mut self, read: fn(&R) -> T) -> Vec<(RenderGeometry, T)> {
+        let (step, _running) = self.tester.begin("frame.read_all", Location::caller());
+        let all = self.with_pipeline(|owner| {
+            geometry::ids_of_type::<R>(owner, None)
+                .into_iter()
+                .map(|id| {
+                    let render = owner
+                        .render_tree()
+                        .get(id)
+                        .and_then(|node| node.downcast_render_object::<R>())
+                        .expect("BUG: the selection found a render object of this type at this id");
+                    (RenderGeometry::of(owner, id), read(render))
+                })
+                .collect::<Vec<(RenderGeometry, T)>>()
+        });
+        self.tester.returned(&step, all)
     }
 
     /// The layers of the scene the window presented last, depth first.
@@ -154,6 +190,33 @@ where
     #[must_use]
     pub fn report(&self) -> &FrameReport {
         self.tester.connection().advanced()
+    }
+
+    /// How many elements the window's tree holds: every one, the runtime's root scopes above the
+    /// mounted view and the tester's root slot among them, as `tester.allElements` walks from
+    /// the binding's root element in Flutter 3.50.1. Two mounts in windows of one spec hold the
+    /// same elements above the view, so their counts differ by what their views build. Zero
+    /// once the test has ended.
+    #[must_use]
+    pub fn element_count(&self) -> usize {
+        self.tester
+            .connection()
+            .host()
+            .and_then(|host| host.try_ui_runtime())
+            .map_or(0, |runtime| {
+                runtime
+                    .widgets()
+                    .with_element_tree(flui_view::__runtime::ElementTree::len)
+            })
+    }
+
+    /// How many render objects the window's pipeline holds: every one, the presentation's own
+    /// among them, as `tester.allRenderObjects` walks from the root in Flutter 3.50.1. Two mounts
+    /// in windows of one spec hold the same render objects above the view, so their counts
+    /// differ by what their views lay out. Zero once the test has ended.
+    #[must_use]
+    pub fn render_object_count(&self) -> usize {
+        self.with_pipeline(|owner| owner.render_tree().len())
     }
 
     /// `read` over the window's pipeline; nothing when the test has ended.
@@ -225,13 +288,14 @@ impl Frame<'_, Observed> {
         let found = self.tester.resolve(&step, at)?;
         let render = self.render_of(&step, at, &found)?;
         let painters = self.with_pipeline(|owner| geometry::subtree(owner, render));
-        Ok(DrawList::of_scene(
+        let commands = DrawList::of_scene(
             self.tester
                 .connection()
                 .host()
                 .and_then(|host| host.sink().version()),
             |painter| painters.contains(&painter),
-        ))
+        );
+        Ok(self.tester.returned(&step, commands))
     }
 
     /// The one render object of type `R` at or under the element `at` names, as `copy` reads it.
@@ -254,12 +318,14 @@ impl Frame<'_, Observed> {
                 }
             })
         });
-        copied.map_err(|count| TestError::RenderObjectCount {
-            render_type: type_name::<R>(),
-            find: Some(Box::new(at.locator().clone())),
-            found: count,
-            diagnosis: Box::new(self.tester.diagnosis(&step, Vec::new(), Vec::new())),
-        })
+        copied
+            .map_err(|count| TestError::RenderObjectCount {
+                render_type: type_name::<R>(),
+                find: Some(Box::new(at.locator().clone())),
+                found: count,
+                diagnosis: Box::new(self.tester.diagnosis(&step, Vec::new(), Vec::new())),
+            })
+            .map(|copied| self.tester.returned(&step, copied))
     }
 
     /// The render object that forms the element `found` is, which the read starts at.

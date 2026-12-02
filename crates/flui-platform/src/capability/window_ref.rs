@@ -114,9 +114,10 @@ impl fmt::Debug for WindowRef {
 
 #[cfg(test)]
 mod tests {
+    use parking_lot::Mutex;
     use std::num::NonZeroU32;
     use std::rc::Rc;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
 
     use super::WindowRef;
     use crate::PlatformWindow;
@@ -142,13 +143,13 @@ mod tests {
         let posted: Arc<Mutex<Vec<OwnerJob>>> = Arc::default();
         let sink = Arc::clone(&posted);
         let poster = OwnerPoster::new(move |job| {
-            sink.lock().expect("jobs").push(job);
+            sink.lock().push(job);
             Ok(())
         });
         let (mut parent, answer) =
             CompletionSource::new(poster, pending.clone()).pending::<PortalParent>();
         window.portal_parent(answer);
-        let jobs = std::mem::take(&mut *posted.lock().expect("jobs"));
+        let jobs = std::mem::take(&mut *posted.lock());
         for job in jobs {
             job.run(&OwnerScope::new(&pending));
         }

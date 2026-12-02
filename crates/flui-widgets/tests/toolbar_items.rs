@@ -7,20 +7,18 @@ use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
 
-use flui_foundation::geometry::Offset;
 use flui_interaction::focus::FocusNode;
 use flui_interaction::pointer::HitTestBehavior;
 use flui_painting::Alignment;
+use flui_protocol::wire::Role;
 use flui_semantics::SemanticsRole;
-use flui_testing::a11y::{A11yTree, Role};
-use flui_testing::replay::PointerScript;
+use flui_testing::scenario::tree::nodes_below_window;
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 use flui_view::{BoxedView, ViewExt};
 use flui_widgets::GestureDetector;
 use flui_widgets::{
     Align, Focus, Semantics, SizedBox, ToolbarItems, ToolbarItemsController, WidgetsApp,
 };
-
-use crate::common::{LaidOut, lay_out, tight};
 
 /// A button `width` wide, heard as `label`, that runs `tap`.
 fn button(label: &str, width: f64, tap: impl Fn() + 'static) -> BoxedView {
@@ -50,38 +48,18 @@ fn app(toolbar: ToolbarItems) -> WidgetsApp {
     WidgetsApp::new(Align::new(Alignment::TOP_LEFT).child(toolbar))
 }
 
-fn mount(toolbar: ToolbarItems) -> LaidOut {
-    let mut laid = lay_out(app(toolbar), tight(100.0, 200.0));
-    laid.enable_semantics();
-    laid.pump();
-    laid
-}
-
-fn tree(laid: &LaidOut) -> A11yTree {
-    laid.a11y_tree().expect("semantics enabled")
+fn mount(toolbar: ToolbarItems) -> Tester {
+    Tester::mount_in(app(toolbar), TestWindow::new(WindowSpec::new(100, 200)))
 }
 
 /// The buttons that show, in tree order.
-fn shown(laid: &LaidOut) -> Vec<String> {
-    tree(laid)
-        .nodes()
-        .filter(|node| node.role() == Role::Button)
-        .filter_map(|node| node.label().map(str::to_owned))
+fn shown(t: &mut Tester) -> Vec<String> {
+    let tree = t.snapshot();
+    nodes_below_window(&tree)
+        .into_iter()
+        .filter(|node| node.role == Role::Button)
+        .filter_map(|node| node.name.clone())
         .collect::<Vec<String>>()
-}
-
-fn tap(laid: &mut LaidOut, label: &str) {
-    let tree = tree(laid);
-    let node = tree
-        .find_by_role_and_label(Role::Button, label)
-        .unwrap_or_else(|error| panic!("{label} shows: {error}"));
-    let bounds = tree.window_bounds(&node).expect("the button has bounds");
-    let at = Offset::new(
-        f64::midpoint(bounds.x0, bounds.x1),
-        f64::midpoint(bounds.y0, bounds.y1),
-    );
-    laid.replay(&PointerScript::tap(at));
-    laid.pump();
 }
 
 /// A design package's toolbar holds its controller: the controller names
@@ -103,11 +81,11 @@ pub(crate) fn a_toolbar_s_controller_expands_it_and_names_what_it_hides() {
                 noted.borrow_mut().push(controller.hidden());
             })
         });
-    let mut laid = mount(toolbar);
+    let mut t = mount(toolbar);
     assert_eq!(controller.hidden(), 2..3);
-    assert_eq!(shown(&laid), ["a", "b", "Popup"]);
+    assert_eq!(shown(&mut t), ["a", "b", "Popup"]);
 
-    tap(&mut laid, "Popup");
+    t.tap(&find::button("Popup"));
     assert_eq!(offered.borrow().as_slice(), &[Range { start: 2, end: 3 }]);
     assert!(
         !controller.is_expanded(),
@@ -115,11 +93,12 @@ pub(crate) fn a_toolbar_s_controller_expands_it_and_names_what_it_hides() {
     );
 
     controller.set_expanded(true);
-    laid.pump();
-    assert_eq!(shown(&laid), ["c", "Popup"]);
+    t.pump();
+    assert_eq!(shown(&mut t), ["c", "Popup"]);
     controller.toggle();
-    laid.pump();
-    assert_eq!(shown(&laid), ["a", "b", "Popup"]);
+    t.pump();
+    assert_eq!(shown(&mut t), ["a", "b", "Popup"]);
+    t.finish();
 }
 
 /// Without a controller the plain button shows the left-over items and
@@ -129,14 +108,14 @@ pub(crate) fn a_toolbar_s_controller_expands_it_and_names_what_it_hides() {
 /// Red-check: keep the expanded state across the change of items (the
 /// column still shows).
 pub(crate) fn a_toolbar_s_own_controller_starts_from_the_row_when_its_items_change() {
-    let mut laid = mount(ToolbarItems::new(items(3)));
-    let row = shown(&laid);
+    let mut t = mount(ToolbarItems::new(items(3)));
+    let row = shown(&mut t);
     assert_eq!(row.first().map(String::as_str), Some("a"));
     assert_eq!(row.last().map(String::as_str), Some("More"));
     assert!(!row.contains(&"c".to_owned()), "c is behind More: {row:?}");
 
-    tap(&mut laid, "More");
-    let column = shown(&laid);
+    t.tap(&find::button("More"));
+    let column = shown(&mut t);
     assert!(
         column.contains(&"c".to_owned()) && column.contains(&"Back".to_owned()),
         "the column shows c and Back: {column:?}"
@@ -146,15 +125,14 @@ pub(crate) fn a_toolbar_s_own_controller_starts_from_the_row_when_its_items_chan
         "a stays in the row: {column:?}"
     );
 
-    laid.pump_widget(app(ToolbarItems::new(items(4))));
-    laid.pump();
-    let row = shown(&laid);
+    t.replace_root(app(ToolbarItems::new(items(4))));
+    let row = shown(&mut t);
     assert_eq!(row.last().map(String::as_str), Some("More"));
     assert!(row.contains(&"a".to_owned()), "the row is back: {row:?}");
 
-    laid.pump_widget(app(ToolbarItems::new(items(2))));
-    laid.pump();
-    assert_eq!(shown(&laid), ["a", "b"]);
+    t.replace_root(app(ToolbarItems::new(items(2))));
+    assert_eq!(shown(&mut t), ["a", "b"]);
+    t.finish();
 }
 
 /// Nothing in a toolbar takes the focus, so a field under it keeps the
@@ -167,8 +145,9 @@ pub(crate) fn nothing_in_a_toolbar_takes_the_focus() {
     let focusable = Focus::new(SizedBox::new(40.0, 20.0))
         .focus_node(Rc::clone(&node))
         .boxed();
-    let mut laid = mount(ToolbarItems::new(vec![focusable]));
+    let mut t = mount(ToolbarItems::new(vec![focusable]));
     let _outcome = node.request_focus();
-    laid.pump();
+    t.pump();
     assert!(!node.has_focus(), "the toolbar's item takes no focus");
+    t.finish();
 }

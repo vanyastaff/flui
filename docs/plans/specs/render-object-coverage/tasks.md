@@ -59,7 +59,7 @@
   [requirements.md](requirements.md) reads the thread before writing the test and corrects the
   row. A task of R19–R26 checks the pitfalls it relies on against the other framework's source
   or tracker and replaces "recollection" in its requirement with what it found.
-- **The shared row.** A task whose object keeps an `OverflowClip` or a `ShownChildren` adds
+- **The shared row.** A task whose object keeps an `OverflowClip` or a `SliverParts` adds
   its call of `harness_<object>_hits_and_publishes_a_child_only_where_it_paints`, with both
   builders; `every_keeper_of_a_shown_record_runs_the_shared_row` (RC1) fails the crate's
   tests until it does.
@@ -73,14 +73,14 @@
 | Task | Content | Req. | Crates | Depends on | Gated | Status |
 |------|---------|------|--------|------------|:-----:|--------|
 | RC0 | Harness reads family modules; the guard counts `pub` rows, whole names and mounted files; `docs/testing.md` drops the copied count | R1 | `flui-objects` (tests), docs | — | | done |
-| RC1 | The `shown` module with `OverflowClip`, the shared row and its guard; six overflow objects move onto it; the gap entry leaves | R2 | `flui-objects`, docs | RC0 | | not started |
-| RC43 | `ShownChildren` and the sliver frame; the carousel, the list, the fixed-extent list and the grid move onto it; `PinnedChildren` returns its slots and keeps none | R2 | `flui-objects`, docs | RC1 | | not started |
-| RC2 | Sliver pass-through base; six proxies move to it | R3, R4 | `flui-objects` | RC0 | | not started |
+| RC1 | The `shown` module with `OverflowClip`, the shared row and its guard; seven overflow objects move onto it; the gap entry narrows to the toolbar and the pipeline's recovery defect gets one | R2 | `flui-objects`, `flui-widgets`, `flui-testing`, docs | RC0 | | done |
+| RC43 | `SliverParts` and the sliver frame; the carousel, the list, the fixed-extent list and the grid move onto it; `PinnedChildren` announces its slots on the pass and keeps none | R2 | `flui-objects`, docs | RC1 | | done |
+| RC2 | Sliver pass-through base; seven proxies move to it | R3, R4 | `flui-objects` | RC0 | | done |
 | RC3 | `MaxPaintRect`, `RenderSliverClip<S>`, `SliverClipRect`, `SliverClipRRect` | R3 | `flui-objects`, `flui-widgets` | RC43, RC2 | | not started |
 | RC4 | `RenderDecoratedSliver`, `DecoratedSliver` | R4 | `flui-objects`, `flui-widgets` | RC3 | | not started |
-| RC5 | `BlockSemantics`, `SliverVisibility` | R9 | `flui-widgets`, `flui-material` docs | — | | not started |
-| RC6 | `RenderOverflowBar`, `OverflowBar` | R9 | `flui-objects`, `flui-widgets` | RC0 | | not started |
-| RC7 | `RenderImage` colour, blend mode and opacity | R10 | `flui-objects`, `flui-widgets` | RC0 | | not started |
+| RC5 | `BlockSemantics`, `SliverVisibility` | R9 | `flui-widgets`, `flui-material` docs | — | | done |
+| RC6 | `RenderOverflowBar`, `OverflowBar` | R9 | `flui-objects`, `flui-widgets` | RC0 | | done |
+| RC7 | `RenderImage` colour, blend mode and opacity | R10 | `flui-objects`, `flui-widgets` | RC0 | | done |
 | RC8 | The walk takes its extent source; `RenderSliverVariedExtentList` with authored extents, `SliverVariedExtentList`, the `ListView` constructor | R5 | `flui-objects`, `flui-view`, `flui-widgets` | RC0, RC42, RC43 | | not started |
 | RC9 | `RenderTreeSliver` with the reveal map and roster snapshots, `TreeSliver` and its roster | R6 | `flui-objects`, `flui-view`, `flui-widgets` | RC8, RC43, RC42 | | not started |
 | RC10 | `RenderPinnedHeaderSliver`, `RenderSliverResizingHeader`, `HeaderFrame`, their widgets; group rows | R7 | `flui-objects`, `flui-widgets` | RC43 | | not started |
@@ -116,7 +116,7 @@
 | RC39 | `ItemEffect` on the four lazy slivers | R25 | `flui-objects`, `flui-view`, `flui-widgets` | RC31, RC38 | | not started |
 | RC40 | The group layer, the blend mode on `PaintOpacity`, `RenderBlendGroup`, `RenderMask`, `BlendGroup`, `Mask` | R26 | `flui-layer`, `flui-engine`, `flui-rendering`, `flui-objects`, `flui-widgets` | RC16, RC17 | yes | not started |
 | RC41 | `RenderGrid`, `GridParentData`, `Grid`, `GridCell` | R21 | `flui-objects`, `flui-widgets` | RC36, RC1, RC0 | | not started |
-| RC42 | `Virtualizer::splice`, which returns its anchor correction, and `extent_of`; the module documentation states what the code does | R5, R6 | `flui-rendering` | — | defect fix | not started |
+| RC42 | `Virtualizer::splice`, which returns the anchor it moved with its correction, and `extent_of`; the module documentation states what the code does | R5, R6 | `flui-rendering` | none | defect fix | done |
 
 "Defect fix" in the Gated column: the task edits a frozen crate and the freeze admits it as a
 defect fix (AGENTS.md, "Build what is accepted before designing further"); the owner confirms
@@ -150,7 +150,7 @@ ADR for a frozen pipeline, written when that code task may start ("Execution rul
 7. **RC29 waits for the owner.**
 
 Files edited by tasks that do not depend on each other are rebased, not owned twice:
-`crates/flui-widgets/src/navigator/page_route.rs` (a doc sentence in RC5, the popup's group in
+`crates/flui-widgets/src/navigator/page_route.rs` (the popup's group in
 RC15), `crates/flui-widgets/src/popup_menu.rs` (the placement in RC33, passing the opener's
 group in RC15) and `crates/flui-widgets/src/text/selection_menu/toolbar.rs` (the placement in RC33,
 joining the field's group in RC15). Whoever lands second rebases.
@@ -197,40 +197,62 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
 ### RC1. The shown answer: the overflow record
 
 - **What:** W2's first task and the seam of [design.md](design.md), "The shown answer".
-  `crates/flui-objects/src/shown.rs` with `OverflowClip` (`begin`, `commit`, `clip`). It
-  replaces the `has_visual_overflow` field in `RenderStack`, `RenderIndexedStack`,
-  `RenderWrap`, `RenderFittedBox`, `RenderAnimatedSize` and `RenderConstraintsTransformBox`:
-  each one's `perform_layout` is `begin`, its own `lay_out`, `commit`; each reports the clip
-  from `describe_approximate_paint_clip` and keeps its public `has_visual_overflow()` as a
-  read of the record. The generic shared row with its two builders and the guard that every
-  keeper of a record runs it are added to the harness. The gap entry "An overflow clip cuts
-  off paint but not semantics or input regions" leaves `docs/gaps.md`. "Mapping decisions"
-  records the contract and the hit rule of an unclipped overflow.
+  `crates/flui-objects/src/shown.rs` with `OverflowClip` (`begin`, `commit(ctx, ..)`,
+  `leaves`, `clip`). It replaces the `has_visual_overflow` field of `RenderStack`,
+  `RenderIndexedStack`, `RenderWrap`, `RenderFittedBox`, `RenderAnimatedSize` and
+  `RenderConstraintsTransformBox`, and the private flag of `RenderAnimatedInset`: each one's
+  `perform_layout` is `begin`, its own `lay_out`, `commit`; each reports the clip from
+  `describe_approximate_paint_clip` and answers `has_visual_overflow()` from the record.
+  `commit` stores an answer only for a pass the walk accepts: a pass in which a descendant
+  was degraded to a stand-in, or whose size `validate_layout_output` refuses, keeps the clip
+  `begin` wrote until the box lays out again. The pipeline does not lay the box out again
+  when a descendant recovers below a relayout boundary; that defect is recorded in
+  `docs/gaps.md` ("A layout that recovers below a relayout boundary leaves the nodes above it
+  degraded") and left to the pipeline. The generic shared row and the guard that every keeper of
+  a record runs it are added to the harness. The gap entry narrows to the toolbar ("A
+  toolbar's overflow clip cuts off paint but not semantics or input regions"), which still
+  clips from a flag of its own. "Mapping decisions" records the contract and the hit rule of
+  an unclipped overflow.
 - **Owns:** `crates/flui-objects/src/shown.rs` (new), `layout/stack.rs`, `wrap.rs`,
-  `fitted_box.rs`, `animated_size.rs`, `constraints_transform_box.rs`;
-  `crates/flui-objects/tests/harness/shown.rs` (new); that entry of `docs/gaps.md`. Not
-  owned, because the accessors keep their meaning: `crates/flui-testing/src/widgets.rs` and
-  the two documents of `flui-rendering` that name `has_visual_overflow`; the task's last step
-  is `rg has_visual_overflow` and a reading of each hit against the code.
-- **Tests:** R2's rows for the six overflow objects, as named there, the shared row for each,
-  `every_keeper_of_a_shown_record_runs_the_shared_row` and
-  `the_keeper_guard_finds_a_record_field_in_literal_source`.
-- **Checks:** clippy and nextest for `flui-objects`; nextest for `flui-widgets` and
-  `flui-testing` (the objects' widgets and the overflow probe have tests there).
+  `fitted_box.rs`, `animated_size.rs`, `constraints_transform_box.rs`, `animated_inset.rs`;
+  `crates/flui-objects/tests/harness/shown.rs` (new); that entry of `docs/gaps.md` and the
+  new entry for the pipeline's recovery defect; the clip docs of the `Stack`, `IndexedStack`,
+  `Wrap`, `FittedBox`, `AnimatedSize` and `UnconstrainedBox` widgets; the overflow probe of
+  `crates/flui-testing/src/widgets.rs` and its test,
+  `crates/flui-widgets/tests/overflow_probe.rs` (new); in `crates/flui-widgets/tests/`, the
+  doc of the fitted-box case in `semantics.rs` and the stack case of
+  `system_gesture_exclusion.rs`, sized so the stack's clip keeps every region; in
+  `flui-rendering`, the `docs/TESTING.md` section on reading an overflow answer, the
+  overflow-gated clips of `ARCHITECTURE.md` (the paint-scope producers and the deferred
+  producers' row), and two stale comments in `src/testing/harness.rs` and `src/testing/mod.rs`,
+  which change no code there.
+- **Tests:** R2's rows for the seven overflow objects, as named there, among them
+  `harness_overflow_clip_publishes_what_a_clip_rect_publishes`; the shared row and the
+  semantics row for each; `harness_an_overflow_box_clips_after_a_size_the_walk_refuses`,
+  `harness_an_indexed_stack_answers_through_a_hidden_child_that_fails`,
+  `harness_a_child_that_fits_exactly_does_not_clip`,
+  `harness_an_animated_size_serves_the_baseline_of_the_child_it_laid_out`,
+  `every_keeper_of_a_shown_record_runs_the_shared_row`,
+  `the_keeper_guard_finds_a_record_field_in_literal_source` and, in `flui-widgets`,
+  `the_overflow_probe_reads_every_box_that_clips_at_its_overflow`.
+- **Checks:** clippy and nextest for `flui-objects`, `flui-widgets` and `flui-testing` (the
+  objects' widgets and the overflow probe have tests in `flui-widgets`); `flui-rendering`'s
+  for its harness documentation.
 - **Depends:** RC0 **Size:** M
 
 ### RC43. The shown answer: the per-child record and the lazy slivers `main` has
 
-- **What:** W2's second task. `ShownChildren` and `ShownPass` as far as they have callers:
+- **What:** W2's second task. `SliverParts` and `PartsBuilder` as far as they have callers:
   parts with a slot and a clip, the announced slots, the sliver frame and its hit mapping,
-  `begin` and `commit`. `PinnedChildren::lay_out` returns the slots it laid out; its `slots`
-  field, `is_pinned_slot` and `clear_slots` are deleted. `RenderSliverCarousel` moves from
+  `begin` and `commit`. `PinnedChildren::lay_out` announces the slots it lays out on the pass;
+  its `slots` field, `is_pinned_slot` and `clear_slots` are deleted. `RenderSliverCarousel` moves from
   its private `Shown` table, and `RenderSliverList`, `RenderSliverFixedExtentList` and
-  `RenderSliverGrid` from `is_pinned_slot`, onto the record, their pinned slots announced. No
-  behaviour changes. The record "Lazy slivers lay out a pinned child outside the band" of
+  `RenderSliverGrid` from `is_pinned_slot`, onto the record, their pinned slots announced. The
+  three slivers then show only what their last layout showed (design-parity.md, "Shape, second
+  task"). The record "Lazy slivers lay out a pinned child outside the band" of
   `crates/flui-objects/ARCHITECTURE.md` is rewritten for the three states. The last step is
   `rg 'is_pinned_slot|clear_slots' crates/ docs/adr/` with no hit left.
-- **Owns:** the `ShownChildren` half of `crates/flui-objects/src/shown.rs`,
+- **Owns:** the `SliverParts` half of `crates/flui-objects/src/shown.rs`,
   `sliver/pinned.rs`, `sliver/carousel/render.rs`, the readers (`paint`, `hit_test`, the
   semantics visit, the clip hooks) and the `perform_layout` wrapper of `sliver_list.rs`,
   `sliver_fixed_extent_list.rs` and `sliver_grid.rs`; that paragraph of the
@@ -243,17 +265,26 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
 
 ### RC2. The sliver pass-through base
 
-- **What:** W3, the pass-through half: `sliver/pass_through.rs`; the six pass-through slivers
-  call the shared rules, the layout rule taking the child's constraints as a parameter. No
-  behaviour change. `MaxPaintRect` is not built here: it is `pub(crate)` and its first caller
-  is RC3, which brings it.
+- **What:** W3, the pass-through half: `sliver/pass_through.rs`, crate-visible; the seven
+  pass-through slivers (the six of `sliver/` and `RenderSliverSubtreeAnchor` in `proxy/`) call
+  the shared rules, the layout rule taking the child's constraints as a parameter. No
+  behaviour change, so `RenderSliverOffstage` keeps forwarding its own hit position to the
+  child (the walk's override path) instead of the hit rule's layout offset, which in a reversed
+  axis re-derives the position through both paint extents. `MaxPaintRect` is not built here:
+  it is `pub(crate)` and its first caller is RC3, which brings it.
 - **Owns:** the new file, `sliver_semantics.rs`, `sliver_ignore_pointer.rs`,
   `sliver_opacity.rs`, `sliver_offstage.rs`, `sliver_animated_opacity.rs`,
-  `sliver_constrained_cross_axis.rs` under `crates/flui-objects/src/sliver/`.
+  `sliver_constrained_cross_axis.rs` under `crates/flui-objects/src/sliver/`; the
+  `RenderSliver` implementation of `crates/flui-objects/src/proxy/subtree_anchor.rs`;
+  `crates/flui-objects/tests/harness/sliver_pass_through.rs` (new) and the seven types' rows of
+  the harness header's coverage map; W3 of [design-parity.md](design-parity.md).
 - **Tests:** the existing rows of `family_sliver_wrappers` unchanged and green. The change is a
-  refactoring, so its evidence is the mutation run over the two shared rules: each mutant is
-  caught by an existing row, or the task adds the row that catches it
-  (`harness_a_childless_sliver_proxy_has_zero_geometry`, one table over the six objects).
+  refactoring, so its evidence is the mutation run over the two shared rules and their call
+  sites: each mutant is caught by an existing row or by a row of the family file
+  `tests/harness/sliver_pass_through.rs`, each one table over the seven objects:
+  `harness_a_childless_sliver_proxy_has_zero_geometry`,
+  `harness_a_sliver_proxy_reports_its_child_geometry_and_passes_hits_to_it` (the four axis
+  directions) and `harness_a_sliver_proxy_forwards_its_child_correction_unless_hidden`.
 - **Checks:** clippy and nextest for `flui-objects`.
 - **Depends:** RC0 **Size:** S
 
@@ -302,21 +333,34 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
 
 ### RC5. `BlockSemantics` and `SliverVisibility`
 
-- **What:** W6, the two compositions. `rg BlockSemantics` has four hits outside this spec.
-  The three that say FLUI has no `BlockSemantics` are corrected. The fourth,
+- **What:** W6, the two compositions. `rg BlockSemantics` has two hits outside this spec.
+  `packages/flui-material/src/drawer.rs` ("Deferred, and named") says FLUI has no
+  `BlockSemantics` and is corrected. The other,
   `docs/adr/ADR-0020-transition-modal-route-seam.md` ("Not carried: … `BlockSemantics`"),
   lists what the modal route carries, which this task does not change, and stays.
 - **Owns:** `crates/flui-widgets/src/semantics/block_semantics.rs` (new),
   `crates/flui-widgets/src/scroll/sliver_visibility.rs` (new), their test modules; the doc
-  comments in `crates/flui-widgets/src/navigator/page_route.rs`,
-  `crates/flui-widgets/tests/modal_route.rs`, `packages/flui-material/src/drawer.rs`.
+  comment in `packages/flui-material/src/drawer.rs`; the sliver form of `ExcludeFocus` in
+  `crates/flui-widgets/src/interaction/focus.rs` and the replacement docs of
+  `crates/flui-widgets/src/interaction/visibility.rs`.
 - **Tests:** `block_semantics_hides_what_was_painted_before_it`,
-  `removing_block_semantics_restores_earlier_siblings_without_an_announcement`,
+  `removing_block_semantics_restores_earlier_siblings_with_their_ids_and_text`,
   `a_hidden_sliver_takes_no_extent_and_no_hits`,
   `a_hidden_sliver_that_maintains_size_keeps_its_extent`,
-  `a_hidden_sliver_that_maintains_semantics_is_still_published`.
+  `a_hidden_sliver_that_maintains_semantics_is_still_published`,
+  `a_hidden_offstage_sliver_mutes_its_animations_unless_it_maintains_them`,
+  `toggling_visible_keeps_state_only_in_a_retained_sliver`,
+  `a_hidden_sliver_shows_its_replacement`, `a_hidden_retained_sliver_gives_up_focus`,
+  `a_switch_without_the_one_it_requires_does_not_build_in_a_debug_build`.
 - **Checks:** clippy and nextest for `flui-widgets`; clippy for `flui-material` (a doc comment
   changed).
+- **Follow-up:** neither widget has a production caller here. The first callers of
+  `BlockSemantics` are the material `Drawer` and `BottomSheet` wrapping their panels in it, the
+  catalog row "`BottomSheet`, `Drawer` semantics" of [design.md](design.md), "What the catalogs
+  need from the render layer", a catalog task outside this spec. `SliverVisibility` has no
+  caller in `crates/` or `packages/` and no catalog row of design.md needs one: like
+  `Visibility`, which no framework widget calls either, it is for applications, and no
+  follow-up gives it a production caller.
 - **Depends:** — **Size:** S
 
 ### RC6. Overflow bar
@@ -324,12 +368,22 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
 - **What:** W6, `RenderOverflowBar` and `OverflowBar`.
 - **Owns:** `crates/flui-objects/src/layout/overflow_bar.rs` (new),
   `crates/flui-objects/tests/harness/overflow_bar.rs` (new),
-  `crates/flui-widgets/src/layout/overflow_bar.rs` (new) and its test module.
+  `crates/flui-widgets/src/layout/overflow_bar.rs` (new) and its test module
+  `crates/flui-widgets/tests/overflow_bar.rs` (new); W6's sentences on the child constraints,
+  which said they were unconstrained in width, and on the intrinsics, the baseline and the
+  spacing, in design-parity.md; R9's sentence and acceptance list; and the entry "A baseline
+  that moves below a relayout boundary leaves its reader where it was" in `docs/gaps.md`.
 - **Tests:** `harness_overflow_bar_wraps_to_a_column_when_its_row_does_not_fit`,
-  `harness_overflow_bar_intrinsics_match_its_layout`,
+  `harness_overflow_bar_intrinsic_heights_decide_by_intrinsic_widths`,
   `harness_overflow_bar_orders_its_column_by_direction`,
   `harness_overflow_bar_mirrors_its_row_in_rtl`,
-  `an_expanded_child_of_an_overflow_bar_is_refused`.
+  `harness_overflow_bar_reports_its_highest_baseline`,
+  `harness_overflow_bar_reports_no_baseline_after_a_layout_that_fails`,
+  `harness_overflow_bar_relays_out_only_for_a_changed_configuration`,
+  `harness_overflow_bar_describes_its_configuration`,
+  `an_expanded_child_of_an_overflow_bar_is_refused`,
+  `an_overflow_bar_lays_its_row_out_in_the_ambient_direction`,
+  `an_overflow_bar_hands_its_settings_to_its_layout`.
 - **Checks:** clippy and nextest for `flui-objects` and `flui-widgets`.
 - **Depends:** RC0 **Size:** S
 
@@ -354,23 +408,38 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
 ### RC42. The offset index's edit in the middle — a defect fix in a frozen crate
 
 - **What:** [design.md](design.md), "The offset index". `Virtualizer::splice(at, removed,
-  inserted) -> Option<AnchorCorrection>` in O(log n) plus the runs touched, with the anchor
-  moved with its item and the change of that item's offset returned;
-  `Virtualizer::extent_of(index) -> Option<ItemExtent>`; the module documentation of
-  `virtualization/mod.rs` corrected where it says a mid-list insert or delete goes through
-  `set_count`. ADR-0003 decided both the edit and the public `ItemExtent`; the code and the
-  document disagree with it, which is why the freeze admits the change ("Decisions for the
-  owner", 12 and 13). If the owner declines 13, `extent_of` is dropped here and RC8 keeps its
-  resident band's answers itself.
+  inserted, anchor) -> Result<SplicedAnchor, SpliceOutOfRange>` in O(log n) plus the runs
+  removed, with the caller's anchor moved with its item and returned with the change of that
+  item's offset; `Virtualizer::extent_of(index) -> Option<ItemExtent>`; the module
+  documentation of `virtualization/mod.rs` corrected where it says a mid-list insert or delete
+  goes through `set_count`. ADR-0003 decided both the edit and the public `ItemExtent`; the
+  code and the document disagree with it, which is why the freeze admits the change
+  ("Decisions for the owner", 12 and 13). If the owner declines 13, `extent_of` is dropped
+  here and RC8 keeps its resident band's answers itself.
 - **Frozen-crate files:** `crates/flui-rendering/src/virtualization/mod.rs`, `sumtree.rs`.
-- **Owns:** those and their tests.
-- **Tests:** in `flui-rendering`'s tests: `a_splice_keeps_the_extents_on_both_sides`,
-  `a_splice_moves_the_anchor_with_its_item`,
+- **Owns:** those and their tests (`src/virtualization/tests.rs`, and the new
+  `tests/virtualizer.rs` with its line in `tests/main.rs`); the other statements of the rule
+  the splice changes: `crates/flui-rendering/benches/virtualizer.rs`,
+  `crates/flui-rendering/Cargo.toml`'s comments, `crates/flui-rendering/ARCHITECTURE.md`
+  ("Lazy-sliver scroll correction"), ADR-0003 (§1's list of the public surface), ADR-0051 (its
+  summary and decision 1), the ADR-0051 bullet of `docs/gaps.md`, and this spec's
+  `design.md`, `design-parity.md` (W9) and `requirements.md`.
+- **Tests:** through the public API in `crates/flui-rendering/tests/virtualizer.rs`:
+  `a_splice_keeps_the_extents_on_both_sides`, `a_splice_moves_the_anchor_with_its_item`,
   `a_splice_above_the_anchor_returns_its_correction` (and none for one below it),
   `a_splice_of_a_removed_anchor_lands_on_the_edit`,
-  a property test of `splice` against the item-wise model of the test build,
+  `a_splice_that_moves_no_content_returns_no_correction`,
+  `a_splice_correction_is_applied_before_the_next_query`,
+  `a_splice_or_a_measure_past_the_end_changes_nothing`,
+  `an_insert_into_an_endless_feed_drops_no_measurement`,
   `extent_of_returns_what_set_measured_stored` (100.0 after extents that do not sum exactly);
-  the existing virtualization tests and every lazy-list row of the harness unchanged.
+  beside the tree, which they read: `a_splice_leaves_no_equal_runs_side_by_side`,
+  `a_splice_of_an_unbounded_list_keeps_it_endless`,
+  `a_splice_past_the_sentinel_truncates_a_deep_tree`,
+  `a_join_that_overflows_the_root_grows_the_tree`,
+  `a_coalescing_write_borrows_or_merges_its_leaf`,
+  `splice_matches_the_item_wise_model` (against `Vec::splice` on an item-wise model); the
+  existing virtualization tests and every lazy-list row of the harness unchanged.
 - **Checks:** clippy and nextest for `flui-rendering`, `flui-objects`, `flui-widgets`;
   `cargo heli test --doc -p flui-rendering`.
 - **Depends:** — **Size:** M
@@ -381,7 +450,7 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
   `BandExtents`; `MeasuredExtents` is today's rule and `RenderSliverList` passes it;
   `AuthoredExtents` asks, validates, stores and lays the child out tight at the stored
   extent, and re-stores the first visible item each pass so the index holds the walk's
-  anchor. The list keeps `ShownChildren` from its first version, with its pinned slots
+  anchor. The list keeps `SliverParts` from its first version, with its pinned slots
   announced. `ItemExtentDelegate`, `ItemExtentDimensions`, `EAGER_EXTENT_LIMIT` with its perf
   scenario, `RenderSliverVariedExtentList` with `set_placement`; its `LazyMultiBoxRender`
   block, configuration and alias in a new file of `flui-view`; `SliverVariedExtentList` and
@@ -427,8 +496,10 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
   `did_update_view` when the extent rule, the source or the controller changes, rows keyed by
   node id. "Mapping decisions" records the departures from Flutter. Its first step settles
   whether the lazy element re-slots a keyed row whose index moved
-  ([design.md](design.md), "Unverified").
-- **Owns:** `crates/flui-objects/src/sliver/sliver_tree/` (new),
+  ([design.md](design.md), "Unverified"). The pending splice correction, returned before the
+  walk queries (design-parity.md, W9, writer 1), is the first consumer of `splice`, and it
+  removes ADR-0051 decision 1's bullet from `docs/gaps.md`.
+- **Owns:** `crates/flui-objects/src/sliver/sliver_tree/` (new), that bullet of `docs/gaps.md`,
   `crates/flui-objects/tests/harness/tree_sliver.rs` (new),
   `crates/flui-view/src/element/sliver_tree.rs` (new),
   `crates/flui-widgets/src/scroll/tree_sliver/` (new) and its test module; what the walk needs
@@ -701,7 +772,7 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
 
 ### RC21. Paragraph inline children
 
-- **What:** W14 in `flui-objects` and `flui-widgets`: `InlineBoxes` over `ShownChildren`,
+- **What:** W14 in `flui-objects` and `flui-widgets`: `InlineBoxes` over `SliverParts`,
   `RenderParagraph` with `Arity = Variable` and its check of the children against the
   measured placeholders, the span builder, the multi-child element for `RichText`,
   `Text::rich`.
@@ -807,7 +878,7 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
 ### RC27. The wheel sliver
 
 - **What:** W15: `WheelGeometry` and its parameter newtypes, `RenderSliverWheel` on
-  `ShownChildren` and the seam; its `LazyMultiBoxRender` block and configuration in a new
+  `SliverParts` and the seam; its `LazyMultiBoxRender` block and configuration in a new
   file of `flui-view`. The record gains what the wheel is the first to use: a part's
   transform and opacity, `transform_of`, and the two-part rule.
 - **Owns:** `crates/flui-objects/src/sliver/wheel/` (new), `crates/flui-objects/src/shown.rs`
@@ -1085,3 +1156,479 @@ ran with their results, and the pull request.
 `cargo clippy --locked -p flui-objects --all-targets -- -D warnings` and `cargo fmt --all --check`:
 clean. The guard's tests are listed in design-parity.md W1; each was seen failing with its fix
 taken out by hand. The mutation run and typos were not run on the branch. Pull request: #3185.
+
+### RC1
+
+`cargo test --locked -p flui-objects`: 10 unit, 40 harness, 19 and 2 doc tests passed.
+`cargo test --locked --no-fail-fast -p flui-widgets -p flui-testing` and
+`cargo test --locked -p flui-rendering`: passed. `cargo clippy --locked -p flui-objects -p
+flui-widgets -p flui-testing -p flui-rendering --all-targets -- -D warnings` and
+`cargo fmt --all --check`: clean. The shown family's rows are listed under RC1's Tests; each fix
+was seen failing with it taken out by hand. The mutation run and typos were not run on the
+branch. Pull request: #3186.
+
+### RC2
+
+`cargo test --locked -p flui-objects`: 10 unit, 41 harness, 19 and 2 doc tests passed.
+`cargo clippy --locked -p flui-objects --all-targets -- -D warnings` and `cargo fmt --all
+--check`: clean. The three rows of `family_sliver_pass_through` pass over the seven objects as
+`main` has them too. cargo-gamma was not available, so each line of the two rules and each
+changed call site was mutated by hand, one at a time, and the harness run. Caught: the
+childless geometry and the cross axis's childless claim by
+`harness_a_childless_sliver_proxy_has_zero_geometry`; the ignore-pointer and anchor layouts,
+the onstage offstage geometry and the hit tests of the ignore pointer, both opacities and the
+anchor by `harness_a_sliver_proxy_reports_its_child_geometry_and_passes_hits_to_it`; a layout
+rule that drops a correction and a hidden offstage that forwards its child's geometry by
+`harness_a_sliver_proxy_forwards_its_child_correction_unless_hidden`; the rest by existing rows
+of the semantics, sliver-wrapper and sliver-list families. Two mutants survive, each
+equivalent. The layout rule without its childless branch lays out child 0 of a childless node,
+and both sliver layout contexts answer a missing child with `SliverGeometry::ZERO` themselves
+(`DriverSliverLayoutContext::layout_child` and the direct storage of
+`RawSliverLayoutContext::layout_child` in `flui-rendering/src/protocol/sliver_protocol.rs`).
+The cross axis without `|| geometry.scroll_offset_correction.is_some()` puts its claim on a
+correcting geometry and positions its child at the zero offset it already has; no consumer
+reads a correcting geometry past its correction (the viewport returns it at once in
+`sliver/viewport/core.rs` and caches no correcting geometry, the cross-axis group returns it,
+the main-axis group and the padding answer a fresh correction), and the next pass lays the
+sliver out again, so no row can see the guard; the correction row holds that the correction
+reaches the viewport. Typos was not run.
+
+### RC43
+
+These ran on the branch merged with `main` at `6960e795`. `cargo test --locked -p flui-objects`:
+14 unit, 50 harness (1 ignored), 19 and 2 doc tests passed. `cargo test --locked --no-fail-fast
+-p flui-rendering`: 45 unit, the compile-fail case, 5 perf, 130 `rendering_it` (1 ignored, among
+them `seam_records::what_a_layout_computed_is_in_the_layout_record`), the allocation targets and
+88 and 17 doc tests passed. `cargo clippy --locked --all-targets -- -D warnings` for
+`flui-objects` and for `flui-rendering`, one crate at a time, and `cargo fmt --all --check`:
+clean. `flui-view` (39 unit, 108, 24 with 53 ignored, 16, 5 and 1) and `flui-widgets` (35 unit,
+206 `widgets_it`, 22 perf, the image, nested-scroll and routable targets and the doc tests)
+passed at the earlier merge with `main` at `4a59a09` and were not run again here; their perf
+targets were (below). Heli and nextest were not installed, so plain cargo ran. `rg
+'is_pinned_slot|clear_slots|attached_child_count' crates/ docs/adr/` finds nothing. The layout
+fact `attached_child_count` of the list, the fixed-extent list and the grid became `shown`,
+written by `inspect_layout` as `main` asks of a layout's outputs; the rows of `LAYOUT_FACTS` in
+`tests/harness/configuration.rs` read it at the counts the record shows (11 for the
+fixed-extent list and 6 for the grid, where every attached child was counted before), and
+`flui-rendering`'s layout-record row (`seam_records.rs`), its inspection helper
+(`src/testing/inspect.rs`) and `docs/TESTING.md` name `shown`.
+
+The perf targets ran as CI runs them, `FLUI_PERF_BASELINE=check CARGO_PROFILE_DEV_OPT_LEVEL=0
+cargo test --locked --workspace --exclude flui-native --features
+flui/material,flui/cupertino,flui/native,flui/serde --test perf` (the workspace's features
+unify, which moves the application's counts), at this head against the baseline files of
+`main` at `6960e795` (`main` at `496b0ab3` holds the same files): `flui`, `flui-cupertino`,
+`flui-material`, `flui-rendering`, `flui-view` and `flui-widgets` passed, and no count rose.
+`app_start` equals its baseline (1486173 bytes, 5441 allocations, 257 reallocations, 518
+elements, 243 render objects). `list_10k_scroll_one_screen` counts 561088 bytes, 1233
+allocations and 147 reallocations, under its baseline (565696, 1235, 148), and its other counts
+equal it. 26 of the 58 records fall under their files and none rises; the falls include
+scenarios that mount no lazy sliver (`checkbox_alone`, `not_shown_retry`), and `main` was not
+run here, so they are not credited to this change. The record first kept one 48-byte part per shown child in a `Vec`,
+which grew on the frame a band outgrew it: `list_10k_scroll_one_screen` rose to 592168 bytes,
+1505 allocations and 159 reallocations (baseline 586024, 1504, 158). Kept in a one-part
+`SmallVec` with a `Vec` of announced slots, it made each lazy sliver's render object 72 bytes
+larger than the count and the pinned slots it replaced, and `app_start`, which mounts one list,
+rose to 1509373 bytes (baseline 1509301). Now its first part lives inline as a `u32` range while
+it draws its slots whole, the other parts and the announced slots spill into a boxed block the
+record keeps, and the record is 32 bytes (a const assertion holds it); `-p flui` alone counts
+`app_start` 72 bytes lower than before the change (1509165 to 1509093).
+
+A lazy sliver whose own layout panics is poisoned until it or a descendant is marked as needing
+layout. In the frame of the panic the walk hands the viewport a zero stand-in, clears the
+sliver's need for layout and paints it, so the empty record draws nothing. A later pass that
+skips the poisoned sliver serves the viewport the geometry the sliver last committed, and the
+empty record leaves a blank band of that extent, the slivers after it in their places. The
+record keeps no earlier pass for that band, since the failed pass may have moved the children it
+laid out; R2 states the error and the panic apart, and the failed-layout row reads the frame of
+the panic and a later pass.
+
+A pass in which a child's layout fails and is handed a stand-in still commits, and the sliver is
+hit and published before it is painted again: the layout context cannot tell that pass from one
+that serves a poisoned child its stand-in, so the fix waits on `flui-rendering`
+([gaps](../../../gaps.md#a-lazy-sliver-whose-childs-layout-fails-is-hit-and-published-before-it-is-painted)).
+
+The rows, in `tests/harness/shown.rs` and the `family_shown` table: the shared row
+`harness_<object>_hits_and_publishes_a_child_only_where_it_paints` for `sliver_list`,
+`sliver_fixed_extent_list`, `sliver_grid` and `sliver_carousel`, alone and under a scrollable,
+over the `Keeper` trait the seven overflow boxes now run it through too;
+`harness_a_sliver_part_is_hit_where_it_is_painted` (the carousel's masked item, four axis
+directions, both growth directions, and the clip's edges, half-open in paint coordinates);
+`harness_a_carousel_paints_its_largest_mask_last` (six
+items at rest, where slot order would paint the largest mask first); `harness_a_lazy_sliver_shows_nothing_after_a_layout_that_fails`
+(a returned error for each of the four slivers, and a panic for the grid, which then draws no
+child, and a later pass that a sibling sliver asks for, which keeps the grid's band blank and
+the sibling where the good layout put it); `harness_a_lazy_sliver_keeps_showing_past_a_poisoned_child` (a child whose layout
+panics, and the next pass, which serves it its stand-in and shows the others);
+`harness_a_carousel_item_with_an_empty_mask_is_not_shown` (a centred hero layout in 140 px with
+24 px spacing, whose large keyline has no room);
+`harness_overlapping_parts_are_hit_in_reverse_paint_order` (two overlapping grid tiles attached
+in both orders, and a list and a fixed-extent list attached out of order);
+`harness_<sliver>_publishes_its_pinned_child_without_painting_it` for the four slivers;
+`harness_a_pinned_child_under_the_point_is_not_hit` (a list's pinned row grown across the window
+after the band left it, under a point no shown row takes); and the
+keeper guard `every_keeper_of_a_shown_record_runs_the_shared_row` with `SliverParts` among its
+record types. `harness_a_part_with_a_non_finite_clip_is_not_shown`,
+`a_geometry_the_walk_refuses_leaves_the_record_empty`,
+`consecutive_slots_shown_whole_are_one_part` and `a_band_shown_in_slot_order_asks_the_heap_for_nothing`
+are unit tests of `src/shown.rs`: no keeper's
+public API builds a non-finite clip or a geometry the walk refuses, and none shows how many
+parts the record keeps, so the refusal, the commit gate and the runs are read on the record. ADR-0265's `harness_lazy_slivers_keep_a_pinned_child_out_of_band`
+and every other lazy-list row are unchanged and pass.
+
+One expectation is reversed: `harness_render_sliver_grid_hit_test_keeps_pre_panic_band_after_a_poisoned_relayout`
+held that a grid whose delegate panics mid-layout still hits the tiles of its last good layout.
+R2 asks the opposite (no child is hit or published until a layout succeeds), so the row is
+removed and the failed-layout row asserts the reverse with the same delegate (`NoColumns`).
+With `src/` at the base commit and these tests, the failed-layout row fails (the list hits
+`target` after a refused layout), as do the pinned rows of the list, the fixed-extent list and
+the grid (their semantics visit admitted an unpinned child the band left); the shared row, the
+hit-where-painted row and the overlapping row pass there, since they pin behaviour this task
+keeps. A refused layout ends the frame before semantics, so the published tree stays the last
+frame's, as the picture does; the row reads the record's semantics visit there, and the
+published tree after the frame that contains the grid's panic.
+
+cargo-gamma was not available, so each changed line of the record and of the readers was
+mutated by hand, one at a time, and the rows run. Caught: the hit walk run forward and the
+grid's or the fixed-extent list's `order_by_slot` dropped by the overlapping row; the clip test
+of a hit dropped and the carousel's reported clip held `None` by the carousel's shared row and
+the hit-where-painted row; the reversed main axis not inverted, or inverted from a zero paint
+extent, by the hit-where-painted row; the axis swapped by those two and the failed-layout row;
+the commit gate held open by `a_geometry_the_walk_refuses_leaves_the_record_empty`; the finite
+check dropped and `begin` keeping the last pass's parts by
+`harness_a_part_with_a_non_finite_clip_is_not_shown`; the list's semantics visit held `true` by
+the failed-layout row and the list's pinned row; the list's or the grid's pinned slots shown
+instead of announced, or not announced, by their pinned rows and ADR-0265's row. Two survive,
+each equivalent. `begin` without `self.frame = None`: `begin` takes the parts, so a stale frame
+gates no part and the hit test answers `false` either way. The carousel's semantics clip held
+`None`: a part's mask lies inside its item, so the paint clip already cuts the published
+rectangle the same way, and no shown part lies wholly outside its mask. The list shows its
+children in the order the band walk placed them, which is slot order, so it calls no
+`order_by_slot`; its loop over the placed children run in reverse is caught by the overlapping
+row's list leg. The hit walk also reaching the announced slots is caught by
+`harness_a_pinned_child_under_the_point_is_not_hit`. `begin` keeping the last pass while an `Err`
+still empties the record, so that only a panic keeps it, is caught by the failed-layout row's
+later pass with the assertions of the frame of the panic taken out. The runs: a part joined to a slot that does not follow it, and `order_by_slot` without
+joining the sorted parts, are caught by `consecutive_slots_shown_whole_are_one_part`; the slots
+of a part hit forward by the overlapping row; a refused geometry that keeps its pass's parts by
+`a_geometry_the_walk_refuses_leaves_the_record_empty`; the carousel's mask sort dropped or
+reversed by `harness_a_carousel_paints_its_largest_mask_last`; the carousel's `mask_extent > 0.0`
+gate opened by `harness_a_carousel_item_with_an_empty_mask_is_not_shown`; each of the four
+comparisons of `Part::takes` moved onto its edge by the hit-where-painted row; `begin` keeping
+the parts while the pass runs by the failed-layout row. The poisoned-child row holds a
+contract no line of this change implements alone: `commit` storing a pass whatever its
+children's poison. Typos and lychee were not run.
+
+### RC5
+
+`cargo test --locked -p flui-widgets --tests`: 35 unit, 194 `widgets_it`, 22 perf and the
+image, nested-scroll and routable targets passed; `cargo test --locked -p flui-widgets --doc`:
+passed. `cargo clippy --locked -p flui-widgets --all-targets -- -D warnings`,
+`cargo clippy --locked -p flui-material --all-targets -- -D warnings` and `cargo fmt --all
+--check`: clean. Heli and nextest were not installed, so plain cargo ran. The tests are modules
+`block_semantics` and `sliver_visibility` of `widgets_it`, over `flui_testing::scenario::Tester`,
+named under RC5's Tests; the toggle and focus tests rebuild one mounted tree through a
+`SharedSignal`.
+
+cargo-gamma was not available, so each line of the two builds and of the sliver form of
+`ExcludeFocus` was mutated by hand, one at a time, and the two modules run. Caught:
+
+- `BlockSemantics`: the barrier set to `false` by both semantics tests; `default` made
+  non-blocking, and the childless arm built without the barrier, by the default row of
+  `block_semantics_hides_what_was_painted_before_it`.
+- The default mode: the replacement swapped for the sliver by the no-extent test; the
+  replacement ignored by `a_hidden_sliver_shows_its_replacement`.
+- The offstage mode: the offstage flag held `false` by the no-extent test; the arm taken only
+  while hidden (a remount on each toggle) by the toggle test; the ticker mode held enabled, or
+  always added, by the animation test.
+- The size mode: the opacity held at `1.0`, or at `0.0` when shown, the branch skipped, and the
+  ignore-pointer without `hidden` by the size test; `always_include_semantics` held `false`
+  and the ignore-pointer held `false` or `hidden` by the semantics test.
+- Focus: `focusable_sliver()` replaced by the bare sliver in one arm at a time, by that arm's
+  row of `a_hidden_retained_sliver_gives_up_focus` ("offstage", "offstage, animating", "size
+  kept"), each at the key pressed after hiding, which still reaches the hidden button (2 presses
+  against 1); traversal alone skips an offstage sliver, so before that key the offstage rows did
+  not catch it. The exclusion held off in all arms by the same three rows, the exclusion
+  ignoring `maintain_focusability` by its focusable row, and `ExcludeFocus` building the box
+  form around a sliver by five of the module's tests.
+- Each of the five `debug_assert!`s, removed one at a time, by
+  `a_switch_without_the_one_it_requires_does_not_build_in_a_debug_build`, whose rows publish the
+  content in a mode of their own once the check is gone.
+
+Each retained arm, and what pins each wrapper it adds or leaves out (a dash: the arm builds no
+such wrapper, and an offstage sliver neither paints nor takes hits, so none would show):
+
+| Arm | Offstage | Ticker | Ignore-pointer | Opacity | Focus |
+|-----|----------|--------|----------------|---------|-------|
+| offstage | added: no-extent test, "offstage" | added: animation test, `maintain_animation` false | — | — | "offstage" focus row |
+| offstage, animating | added: no-extent test, "offstage, animating" | absent: animation test, `maintain_animation` true | — | — | "offstage, animating" focus row |
+| size kept | absent: size test | absent: toggle test, "size kept" (runs hidden) | size test; semantics test, both `maintain_interactivity` rows | size test; semantics test | "size kept" focus row; focusable row |
+
+The toggle test's replaced row asserts no ticker state while hidden: its probe is unmounted
+then, and the cell it would read holds the last value the shown probe wrote.
+
+None survived. The mutations of the size and offstage arms other than the toggle's were run
+before the focus wrapper went in; the wrapper sits inside each arm around the sliver and
+changes none of what those lines decide. R9's record was read (requirements.md, the corrected rows): a barrier that
+removes nodes cannot keep a platform adapter from announcing a live region added back to its
+tree (AccessKit's `node_added` on Windows and macOS), so the restore test holds that the page's
+nodes return under the ids and with the text they had, and R9, W6 and the test's name say that
+and no more. Typos and lychee were not run.
+
+### RC6
+
+`cargo test --locked -p flui-objects`: 10 unit, 42 harness, 19 and 2 doc tests passed.
+`cargo test --locked --no-fail-fast -p flui-widgets`: passed, the three `overflow_bar` tests
+among them. In the release profile, `cargo test --locked --release -p flui-objects --test
+render_object_harness family_overflow_bar` passed, so a negative or non-finite gap is taken as 0
+without a debug assertion, and `cargo test --locked --release -p flui-widgets --test widgets_it
+overflow_bar` passed its three tests, so the refusal holds there too (#188272). `cargo clippy
+--locked -p flui-objects -p flui-widgets --all-targets -- -D warnings` (one crate at a time) and
+`cargo fmt --all --check`: clean. The rows are the eight of `family_overflow_bar` and the three
+tests of `crates/flui-widgets/tests/overflow_bar.rs` listed under RC6's Tests. Flutter 3.50.1's
+`_RenderOverflowBar` was read for the behaviour; the bar keeps its loosened child constraints,
+its centring of row children and its highest actual baseline, and departs where
+`crates/flui-objects/ARCHITECTURE.md` ("An overflow bar decides its form once…") lists. The
+right-to-left case of PR #82380 (a bar held wider than its row) is a case of
+`harness_overflow_bar_mirrors_its_row_in_rtl`.
+
+The intrinsic heights cannot take the layout's form in every case: `BoxIntrinsicsContext` offers
+a child's intrinsics and no dry layout, so they decide by each child's maximum intrinsic width
+bounded by the width. `harness_overflow_bar_intrinsic_heights_decide_by_intrinsic_widths` pins
+the case where the two part (a line of words that breaks narrower than its maximum intrinsic
+width: layout 20, intrinsics 40). The spread alignments' gaps are qualified rather than clamped:
+a clamp of the free width at zero changed no row past the tolerance. A baseline-aligned parent
+above a bar that is a relayout boundary keeps the old baseline when the bar's moves at an
+unchanged size, a pipeline gap recorded in `docs/gaps.md` ("A baseline that moves below a
+relayout boundary leaves its reader where it was").
+
+cargo-gamma was not available, so mutations were applied by hand, one at a time, and the rows
+run. The first round applied 28 to the render object and 9 to the widget and its update path,
+and switched the render object's parent data to `FlexParentData` to see the refusal test fail.
+The second applied 21 to the gap, the fit tolerance, the configuration comparison and the
+baseline (each compared field made `true`, the update's early return skipped, the highest
+baseline taken as the lowest or the last, the placement offset, the non-finite filter, the
+baseline slots swapped, the reset before layout and the record after it dropped, the dry
+baseline's offsets, child constraints and child baselines), and removed the two gap builders'
+clamp under `--release`. The third applied 6: the update's drop of the recorded baselines
+(caught by the cloned configuration of
+`harness_overflow_bar_relays_out_only_for_a_changed_configuration`), and in the inspector a
+changed default, a removed default, a removed unit, a removed field and an `alignment` that
+always reads `None` (caught by `harness_overflow_bar_describes_its_configuration`). Every
+mutant was caught but these. The non-finite filter and the dry baseline's child constraints
+survived until the baseline row gained a child of infinite and of NaN baseline and a centre as
+tall as its child under tight constraints; both are caught now. Two are equivalent: a
+`SpaceBetween` row of one child without its guard computes a gap after the last child that
+nothing reads (the single-child cases of `harness_overflow_bar_mirrors_its_row_in_rtl` pin its
+offsets), and `create_render_object` handed a fixed direction is reconfigured by the element's
+first build before the first layout (`Directionality::of_render_object`). The hit test's
+reverse order was not mutated: with the gaps taken as at least 0, neither form overlaps two
+children, so the order finds the same child. Typos was not run. Pull request: #3283.
+
+### RC42
+
+`cargo test --locked -p flui-rendering`: 48 unit (9 of them `virtualization`), 123
+`rendering_it` (9 of them `virtualizer`; 1 ignored, as on `main`), the compile-fail, perf and
+allocation targets and 88 and 17 doc tests passed; `cargo test --locked --doc -p
+flui-rendering`: passed, the module's example among them. `cargo test --locked -p flui-objects`:
+10 unit, 46 harness, 19 and 2 doc tests passed, every lazy-list row unchanged. `cargo test
+--locked -p flui-widgets`: 35 unit, 206 `widgets_it`, 22 perf, the image, nested-scroll and
+routable targets and the doc tests passed. `cargo clippy --locked -p flui-rendering -p
+flui-objects -p flui-widgets --all-targets -- -D warnings` (one crate at a time) and `cargo fmt
+--all --check`: clean. The growth bench ran once in test mode (`cargo test -p flui-rendering
+--bench virtualizer -- structural_growth`). Heli and nextest were not installed, so plain cargo
+ran.
+
+**The shape.** `splice(at, removed, inserted, anchor) -> Result<SplicedAnchor,
+SpliceOutOfRange>`, not the `-> Option<AnchorCorrection>` this task first named: the correction
+is measured against an anchor, and a caller that could neither pass the anchor it saw nor read
+back where the splice moved it could not chain two splices or correct against the row on
+screen. The caller passes its anchor as it does to `set_measured` (one past the end leaves the
+stored anchor and returns no correction), and `SplicedAnchor` carries the anchor where it landed
+and the correction. An `at` past the end is `SpliceOutOfRange` in every build and changes
+nothing; `set_measured` past the end, which a debug build asserted on, likewise returns `None`
+in every build. design.md ("The offset index") and design-parity.md (W9) state the shape. The
+owner has not yet accepted the signature change.
+
+**The correction** is the change of the anchored position: after the splice,
+`offset_of(anchor.0) + anchor.1` is the position before it plus `delta`, so the two fields of
+`SplicedAnchor` describe one landing. It is the sum of the extents the edit inserted less those
+it removed above the anchor, read from the runs the tree cut, not the difference of the anchor's
+offset before and after (two prefix sums over differently grouped trees, which differ in the
+last bits for an edit that moves nothing). A removed anchor lands on the leading edge of the
+item at `at`, of the last item when the edit took the tail (its own extent included), or at
+`(0, 0.0)` when the edit took every item, and its correction includes the sub-offset into the
+removed item; one pushed past the end of an endless list lands on the last item with no
+correction, its content gone.
+
+**The order.** A splice's correction is relative to the scroll offset its anchor was observed
+at; the corrections a pass's walk measures are relative to the offset that pass started from.
+Summed into one accumulator, the first pass after a splice would measure its rows against the
+row the old offset now shows. So a sliver returns the sum of its splice corrections as the
+correction of a pass that does nothing else, before its walk queries, and never adds them to the
+accumulator: the splice and `AnchorCorrection` documentation, the module documentation,
+ADR-0051 (decision 1 and its summary), ARCHITECTURE.md, design.md and design-parity.md W9 state
+it. No sliver calls `splice` yet, so ADR-0051 decision 1 has a bullet in `docs/gaps.md`, which
+RC9 removes; RC9's entry says so.
+
+**Seams.** The cut widens to the end of the run after the edit, which is rebuilt with the
+inserted run as one leaf; that leaf holds fewer than `MIN` runs, so the join merges it into the
+head's last leaf and coalesces that seam too. A splice leaves no two equal runs side by side, in
+one leaf or across two. A point update (`set`) can still leave equal runs in neighbouring leaves,
+as it did before; the run count is a cost, not an invariant the tree or the virtualizer reads.
+
+**Tests through the public API**, in `crates/flui-rendering/tests/virtualizer.rs`, a module of
+`tests/main.rs`: `a_splice_keeps_the_extents_on_both_sides` (a replacement, an insert at the top,
+a delete to the end, a removal clamped at the end, a splice into an empty list and one that
+removes every item; it also holds the running mean and that a splice removing every measurement
+leaves no phantom total), `a_splice_moves_the_anchor_with_its_item` (chained through the returned
+anchor, a caller's anchor that overrides a stale stored one, and one past the end that does not),
+`a_splice_above_the_anchor_returns_its_correction`,
+`a_splice_that_moves_no_content_returns_no_correction` (extents `0.1 * (i + 1)`, which do not sum
+exactly: a removal at the anchor's leading edge and an extent-neutral replacement above it return
+`None`, and the test first asserts that the anchor's offset difference is not `0.0`, the residue
+an offset difference would return), `a_splice_of_a_removed_anchor_lands_on_the_edit` (in the
+middle, at the anchor's leading edge, a pixel into it, with the whole tail and with every item,
+each with a sub-offset, and each checked against the one-landing invariant),
+`a_splice_correction_is_applied_before_the_next_query` (the sequence: a splice at item 100 above
+an anchor at 200, its correction applied to the scroll offset, the next query finding the moved
+anchor at the top and a growth below it owing nothing; and the stale order, which queries item
+200 and owes +50 for a row the user is not looking at),
+`a_splice_or_a_measure_past_the_end_changes_nothing`,
+`an_insert_into_an_endless_feed_drops_no_measurement` (item 0 measured, ten estimates pushed off
+the sentinel, the count and mean unchanged) and `extent_of_returns_what_set_measured_stored`
+(12.345, 33.3, then 100.0, where `offset_of(3) - offset_of(2)` is 99.99999999999999, which the
+test asserts first).
+
+**Tests beside the tree**, in `crates/flui-rendering/src/virtualization/tests.rs`, because they
+read its invariants: `a_splice_leaves_no_equal_runs_side_by_side` (100,000 items with every
+fiftieth measured, depth at least 4: no seam, and the run count twice the measured count, after a
+removal and a replacement that join equal runs, an insert and a long delete),
+`a_splice_of_an_unbounded_list_keeps_it_endless`,
+`a_splice_past_the_sentinel_truncates_a_deep_tree` (forty distinct runs around one of nearly
+`usize::MAX` items: ten inserted at the top push the last ten measurements off, and an insert of
+`usize::MAX` itself is clamped to the room left, with the count, the mean and the extents on both
+sides of the cut), `a_join_that_overflows_the_root_grows_the_tree` (144 distinct runs bulk-loaded
+into twelve full leaves under a full root; an insert before the last item overflows the leaf and
+the root, and the depth rises by one), `a_coalescing_write_borrows_or_merges_its_leaf` (57
+distinct runs in leaves of `[6, 6, 6, 6, 6, 6, 6, 6, 9]`; a write at a neighbour's extent
+coalesces in a leaf at `MIN` and merges it, borrows from the left, then borrows from the right,
+each with the leaf shapes, the invariants and every extent asserted) and
+`splice_matches_the_item_wise_model`: against `Vec::splice` on the `Vec` oracle of the existing
+property test (the tree has no item-wise insert or delete), over measured heads of up to 2000
+distinct runs, trees of depth 1 to 4, with caller anchors in and out of range and stored anchors
+moved by `scroll_to_item`, it holds every item's `extent_of` exactly, the offsets, the total and
+its tag, the measured count and mean, the balance and uniform leaf depth, the anchor, a correction
+of `None` wherever nothing moved and the model's change of the anchored position elsewhere, and
+that a splice never adds a seam. `invariants_hold_under_random_ops` is unchanged; the invariant
+check it shares refuses leaves at different depths and an internal root with a single child.
+The tree's module header says what reaches the borrow and merge repairs and the root's growth.
+
+**Mutations.** cargo-gamma was not available, so mutations were applied by hand, one at a time,
+and both test sets run (`--lib virtualization`, `--test rendering_it virtualizer`). Caught, in
+the tree's splice: the tail-side widening dropped (the seam test and the property test), the leaf
+merge in `merge_or_split` left uncoalesced, the removed and prefix bounds of the tally widened,
+the measured count left out of the tally, the `inserted.min(room)` clamp, the trail's far-end
+truncation, its dropped count and its dropped total, the `after.is_measured()` guard of that tally
+(by `an_insert_into_an_endless_feed_drops_no_measurement`), the tail's far-end truncation and the
+inserted extent zeroed. In the tree's repairs: `Piece::grown`'s split given a wrong summary (the
+root-growth test and the property test) and left a level short (the property test only: in the
+root-growth test the last join's height is discarded, so that mutant is equivalent there), the
+borrow from the left and from the right each skipped, the merge given the wrong pair, and each of
+the three summary refreshes after a borrow or a merge left out (all by
+`a_coalescing_write_borrows_or_merges_its_leaf`). In `Virtualizer::splice`: the refusal past the
+end loosened, the caller's anchor bound widened and its adoption inverted, the correction after
+the edit without its removed part, inside the removed range zeroed, for an emptied list zeroed,
+for the tail without the last item's extent, the sub-offset left out of the correction for each
+of the three removed landings, the sub-offset kept when an anchor lands on the edit and when one
+is pushed off the end, every correction returned for an out-of-range anchor and for a zero delta,
+and the phantom-total reset; `set_measured`'s refusal loosened. The head-side widening the first
+version of this fix had survived: it was redundant, since the join coalesces that seam, and it
+was removed. The first round of this task's mutations (35, on the first version) is in git
+history; its equivalents (the two empty-piece returns of `join`, the two no-op guards of the
+splice) still hold.
+
+**Owns, beyond the frozen files.** The splice changes a rule other files stated, so this task
+also corrected them: `crates/flui-rendering/benches/virtualizer.rs` (the growth bench drives
+`splice` at index 0, where it drove `set_count` and called that an O(log n) front insert),
+`crates/flui-rendering/Cargo.toml`'s bench and proptest comments, `ExtentTree`'s cost line, the
+tree's module header and its repair helpers, which named an item-wise insert and remove the tree
+does not have, every production `unreachable!` and `expect` of the tree (each now names its
+invariant with `BUG:`), `crates/flui-rendering/ARCHITECTURE.md`, ADR-0003 (§1's list of the
+module's surface, which now names `SplicedAnchor` and `SpliceOutOfRange`, as the module
+documentation's list does), ADR-0051 (its summary and decision 1), the ADR-0051 bullet of
+`docs/gaps.md`, this spec's design.md, design-parity.md and requirements.md, and RC9's entry
+(the bullet it removes). The public-API tests moved to `tests/virtualizer.rs`, a new module of
+`tests/main.rs`.
+
+Neither new `pub` method has a production caller yet; the follow-ups are named. `extent_of`'s is
+RC8: `AuthoredExtents` lays a child out at the extent it stored, read back with `extent_of`
+(design-parity.md, W8, "Offsets and layout"). `splice`'s is RC9, which depends on RC8: the tree
+sliver's `update` applies each roster edit as a `splice`, passes each the anchor the one before
+returned, and its next layout returns the summed corrections before its walk queries
+(design-parity.md, W9, "Every writer of the index"). Typos and lychee were not run.
+
+### RC7
+
+The first step ran #27827's case. The thread was not read: `gh api` was refused access to
+`flutter/flutter` in the session. Flutter 3.50.1's source has the issue's two regression tests
+(`packages/flutter/test/painting/paint_image_test.dart`, "centerSlice tolerates floating-point
+rounding when scale divides unevenly" and "centerSlice does not throw when the destination rect
+is smaller than the slice borders"), and `paintImage` skips its slice assertion when the borders
+do not fit, so requirements.md's row no longer calls it open. The same
+inputs through a mounted `RenderImage` (a 208x142 image at scale 3, the box forced): the slice
+`(15.5, 15.5)–(16.5, 16.5)` into 100x46 records six regions, the horizontal borders at their
+logical 5.17 and 63.83, the vertical ones (47 logical) shrunk in proportion to 5.06 and 40.94,
+and the middle row, left with no height, not drawn; `(15, 15)–(17, 17)` into 200x100 records
+nine with 5x5 logical corners; the first slice into 20x10 and into 1x1 shrinks the borders on
+both axes. Nothing asserts or panics, and the scale is applied. One residue: a middle column
+shrunk to nothing is recorded with a positive width below a hundredth of a pixel, which draws
+nothing. No defect, so no gaps entry.
+
+Tests: the facade's `image_paint_readbacks` table (`tests/image_paint_readback.rs`), with rows
+`an_image_is_tinted_by_its_colour_and_blend_mode`, `an_image_is_faded_by_its_opacity`,
+`an_image_of_zero_opacity_paints_nothing`,
+`a_tinted_image_keeps_its_transparent_pixels_transparent` and
+`a_fully_transparent_tint_with_src_in_hides_the_image`; each samples the mounted image with the
+property unset, then sets it on the mounted object, holds that the edit marks paint alone, and
+samples the next frame. The facade's two readback tables run through one `run_rows` in
+`tests/main.rs`, which carries the test crate's one `disallowed_methods` allowance (ADR-0303
+§5) and discards each failed row's payload with `discard_payload`. `family_image_paint`
+(`crates/flui-objects/tests/harness/image_paint.rs`) has two rows:
+`harness_image_intrinsics_are_finite_before_the_image_resolves`, and
+`harness_image_paint_properties_mark_paint_only_on_a_change`, which reads the impact each
+setter returns: paint alone on a change, nothing for the value already held, an opacity of 2
+after 1 and NaN after 0 included. `changing_an_images_colour_blend_mode_or_opacity_repaints_it`
+in `flui-widgets`' `image` target mounts an `Image` with all three set over the scenario tester
+and changes one at a time. `RawImage::create_render_object` sets none of the three: a render
+element is born dirty and every build pushes its configuration through `update_render_object`
+after the mount (`RenderBehavior::build_into_views`, `crates/flui-view/src/element/behavior.rs`),
+so the first build is their one source, and the widget test's mount reads it. The readbacks
+live in the facade because no crate below it has both the pipeline and `HeadlessRenderer`; CI's
+two GPU readback steps, the nightly platforms' and the `gpu-readback` group of
+`.config/nextest.toml` take the module by name, and `docs/testing.md` states the filter.
+
+`FLUI_REQUIRE_GPU=1 cargo test --locked -p flui --no-default-features --test facade_it --
+--ignored --test-threads 1` on lavapipe: both readback tables passed with `WGPU_BACKEND=vulkan`
+and with `WGPU_BACKEND=gl`. `cargo test --locked -p flui-objects`: 10 unit, 43 harness, 19 and
+2 doc tests passed. `cargo test --locked --no-fail-fast -p flui-widgets --tests`: 35 unit, 206
+`widgets_it`, 22 perf, 2 `image`, 1 nested-scroll and 1 routable passed (`image_async` and
+`image_network` hold no test without their features); with `--features images,asset-images`
+the `image`, `image_async` and `image_network` targets passed 3, 3 and 4. `cargo clippy
+--locked --all-targets -- -D warnings` for `flui-objects` and `flui-widgets`, `cargo clippy
+--locked -p flui --no-default-features --tests -- -D warnings` and `cargo fmt --all --check`:
+clean. `cargo doc -p flui-widgets --no-deps` with `-D warnings` reports nothing in the image
+module (it fails on four private links under `navigator/`, which this task does not touch).
+Heli and nextest were not installed, so plain cargo ran.
+
+cargo-gamma was not available, so each changed line was mutated by hand, one at a time. Caught
+by the readbacks: the filter or the paint left out of the draw, the opacity's condition
+inverted, the blend mode ignored in the filter, the default mode made source-over, the opacity
+not clamped (the NaN row), `set_color` or `set_opacity` returning no impact, and `set_opacity`
+returning layout. Caught by the setter row: each of the three setters returning layout, each
+with its equality guard taken out, and the opacity compared before it is clamped. Caught by the
+widget test: the widget's default mode source-over, each builder ignored, the blend mode dropped
+between `Image` and its leaf, each setter left out of the update, and `update_paint` left out of
+`update_render_object`. The intrinsics row caught the overflow cap taken out of
+`compute_size`. Typos and lychee were not run, and the change to the GL step, which only main
+runs, still needs `gh workflow run CI --ref` on the branch.

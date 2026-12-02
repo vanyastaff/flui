@@ -169,7 +169,7 @@ impl PipelineOwner {
 
             // Layout-poison backstop: a poisoned node that still
             // landed in the dirty queue (queue pushes do not lift
-            // poison; only the mark_needs_layout walk does) is
+            // poison; the mark_needs_layout walk and a reassemble do) is
             // skipped.  Clearing NEEDS_LAYOUT here too keeps paint
             // from treating the node as perpetually mid-layout.
             if self.layout_poison.is_poisoned(dirty_node.id) {
@@ -333,7 +333,7 @@ impl PipelineOwner {
                                      failed with a structural error (or \
                                      exhausted its retry budget); the node is \
                                      skipped in later layout passes until \
-                                     freshly invalidated (mark_needs_layout).",
+                                     freshly invalidated (mark_needs_layout) or reassembled.",
                                 );
                             }
                             return Err(BatchStop {
@@ -624,8 +624,6 @@ impl PipelineOwner {
             &self.layout_poison,
             &self.layout_buffers,
             crate::pipeline::TextLender::new(text.cell(), &self.text_measurers, &self.text_sizing),
-            #[cfg(any(test, feature = "testing"))]
-            &self.parent_data_seeds,
         ) {
             Ok(arena) => arena,
             Err(error) => return (Err(error), flui_foundation::panic::FirstPanic::new()),
@@ -793,7 +791,8 @@ fn report_layout_poison(
             ?kind,
             "layout poison engaged: node failed layout with a structural \
              error (or exhausted its retry budget); skipping it in layout \
-             until it is freshly invalidated (mark_needs_layout). Its last \
+             until it is freshly invalidated (mark_needs_layout) or \
+             reassembled. Its last \
              committed geometry (or ZERO) stands in.",
         );
     } else {

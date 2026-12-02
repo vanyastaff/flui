@@ -4,8 +4,9 @@
 //! decided on its own: kept when clean, repainted alone when queued. The oracle for "the retained
 //! output is the painted output" is a fresh owner painting the same tree from scratch.
 
+use parking_lot::Mutex;
 use std::sync::{
-    Arc, Mutex,
+    Arc,
     atomic::{AtomicUsize, Ordering},
 };
 
@@ -94,7 +95,7 @@ impl PaintTally {
     }
 
     fn anchor(&self) -> Option<PaintAnchor> {
-        *self.anchor.lock().expect("no panic holds the lock")
+        *self.anchor.lock()
     }
 }
 
@@ -119,7 +120,7 @@ impl RenderBox for PaintTally {
 
     fn paint(&self, ctx: &mut PaintContext<'_, Leaf>) {
         self.paints.fetch_add(1, Ordering::Relaxed);
-        *self.anchor.lock().expect("no panic holds the lock") = ctx.paint_anchor();
+        *self.anchor.lock() = ctx.paint_anchor();
     }
 
     fn hit_test(&self, _ctx: &mut BoxHitTestContext<'_, Leaf, BoxParentData>) -> bool {

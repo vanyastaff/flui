@@ -5,11 +5,12 @@
 //! CI runs the crate's tests under `xvfb-run`, which sets `DISPLAY`; the
 //! live cases skip without it. The model's cases need no server.
 
+use parking_lot::Mutex;
 use std::cell::Cell;
 use std::num::NonZeroU64;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
@@ -393,10 +394,8 @@ static SERVER: Mutex<Option<RustConnection>> = Mutex::new(None);
 
 /// The server for this case alone; a case that finds no server opens no
 /// window and skips.
-fn server() -> std::sync::MutexGuard<'static, Option<RustConnection>> {
-    let mut server = SERVER
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+fn server() -> parking_lot::MutexGuard<'static, Option<RustConnection>> {
+    let mut server = SERVER.lock();
     let present = std::env::var_os("DISPLAY").is_some_and(|display| !display.is_empty());
     if present && server.is_none() {
         *server = RustConnection::connect(None)
@@ -1562,9 +1561,7 @@ fn a_type_unnamed_or_named_past_a_media_type_is_refused_once() {
 /// later movement.
 #[test]
 fn a_failing_drag_handler_still_answers_the_source() {
-    let _server = SERVER
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _server = SERVER.lock();
     let Some(target) = Target::open(1.0) else {
         return;
     };
@@ -1612,9 +1609,7 @@ fn a_failing_drag_handler_still_answers_the_source() {
 /// it is answered: the handler's panic is the one that goes on.
 #[test]
 fn requests_are_answered_though_the_handler_and_a_waker_fail() {
-    let _server = SERVER
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _server = SERVER.lock();
     let Some(target) = Target::open(1.0) else {
         return;
     };
@@ -1698,9 +1693,7 @@ fn requests_are_answered_though_the_handler_and_a_waker_fail() {
 /// stale.
 #[test]
 fn a_drop_whose_handler_fails_finishes_unaccepted() {
-    let _server = SERVER
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _server = SERVER.lock();
     let Some(target) = Target::open(1.0) else {
         return;
     };
@@ -3024,9 +3017,7 @@ fn only_the_dropped_on_client_reads_the_session_data() {
 /// the last one end: the failure goes on once the new drag is set up.
 #[test]
 fn a_drag_entered_over_a_failing_exit_offers_its_types() {
-    let _server = SERVER
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _server = SERVER.lock();
     let Some(target) = Target::open(1.0) else {
         return;
     };
@@ -3103,9 +3094,7 @@ impl tracing::Subscriber for LockedAtDiagnostic {
 /// transfer.
 #[test]
 fn a_diagnostic_is_emitted_with_the_lock_let_go() {
-    let _server = SERVER
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _server = SERVER.lock();
     let Some(target) = Target::open(1.0) else {
         return;
     };
@@ -3285,9 +3274,7 @@ fn an_incr_diagnostic_is_emitted_with_the_session_in_its_cell() {
 /// the events its own feature selected.
 #[test]
 fn a_session_selects_events_only_on_another_clients_window() {
-    let _server = SERVER
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _server = SERVER.lock();
     let Some(target) = Target::open(1.0) else {
         return;
     };

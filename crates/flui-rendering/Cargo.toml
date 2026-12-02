@@ -42,6 +42,14 @@ path = "tests/transform_allocations.rs"
 name = "trace_allocation"
 path = "tests/trace_allocation.rs"
 
+# The counted perf scenarios, which hold `perf/baseline/` when
+# `FLUI_PERF_BASELINE` asks (ADR-0396). A target of its own, not a module of
+# `rendering_it`: it installs a counting global allocator and reads the
+# environment.
+[[test]]
+name = "perf"
+path = "tests/perf.rs"
+
 [dependencies]
 serde = { workspace = true, optional = true }
 flui-painting = { workspace = true }
@@ -85,8 +93,9 @@ harness = false
 name = "paint"
 harness = false
 
-# Virtualization core: O(log n) offset<->index seek both ways and
-# O(log n) mid-list insert/delete vs a naive O(n) flat-array baseline.
+# Virtualization core: O(log n) offset<->index seek both ways against a
+# naive O(n) flat-array baseline, and a list built by O(log n) front
+# splices against an O(n)-per-insert Fenwick rebuild.
 [[bench]]
 name = "virtualizer"
 harness = false
@@ -120,7 +129,7 @@ trybuild = { workspace = true }
 # cross-thread aliasing hazard the newtype exists to close.
 static_assertions.workspace = true
 # Property-based tests for the virtualization B+-tree: random
-# insert/delete/set_measured/set_count sequences checked against a naive
+# splice/set_measured/set_count sequences checked against a naive
 # Vec oracle + structural invariants. Test-only; no production dependency.
 # The workspace-pinned proptest, as flui-painting uses.
 proptest = { workspace = true }
@@ -148,6 +157,12 @@ flui-objects = { path = "../flui-objects", features = ["testing"] }
 # The text-context tests count the loans of a UI runtime's context
 # (`flui_painting::testing::text_context_lends`).
 flui-painting = { workspace = true, features = ["testing"] }
+# `perf::Baselines` and `perf::measure`, which the `perf` target holds its
+# scenarios with. A dev-only cycle: flui-testing depends on this crate
+# normally, which cargo permits for dev-dependencies, and the integration
+# target links the one normally built library.
+# Checkout-only test edge: versionless, so Cargo drops it from the published manifest.
+flui-testing = { path = "../flui-testing" }
 
 [features]
 default = []
@@ -162,8 +177,9 @@ serde = ["dep:serde", "flui-painting/serde"]
 # enabled automatically for this crate's own dev targets via the self
 # dev-dependency above. Downstream crates (e.g. flui-app) opt in explicitly.
 # Forwards to `flui-layer/testing` so the layer-tree walkers (`structure`,
-# `first_picture_bounds`, diagnostics dump) are reused rather than duplicated.
-testing = ["flui-layer/testing", "flui-semantics/testing"]
+# `first_picture_bounds`, diagnostics dump) are reused rather than duplicated,
+# and to `flui-foundation/testing` for the writer `testing::seam` prints with.
+testing = ["flui-foundation/testing", "flui-layer/testing", "flui-semantics/testing"]
 
 [lints]
 workspace = true

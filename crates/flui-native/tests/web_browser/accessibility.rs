@@ -2,8 +2,9 @@
 //! the browser's accessibility tree is built from, and the DOM events an
 //! assistive technology sends back.
 
+use parking_lot::Mutex;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use accesskit::{Action, ActionRequest, Node, NodeId, Rect, Role, TreeId, TreeInfo, TreeUpdate};
 use flui_native::{HostWindow, Platform, WebPlatform};
@@ -351,7 +352,7 @@ fn the_tree_reaches_the_dom_once_the_placeholder_is_activated() {
     let activations = Arc::new(Mutex::new(Vec::new()));
     let heard = Arc::clone(&activations);
     accessibility.set_activation_listener(Arc::new(move |active| {
-        heard.lock().expect("the record").push(active);
+        heard.lock().push(active);
     }));
     accessibility.publish(counter(0));
     assert!(!accessibility.is_active());
@@ -365,7 +366,7 @@ fn the_tree_reaches_the_dom_once_the_placeholder_is_activated() {
 
     activate_placeholder();
     assert!(accessibility.is_active());
-    assert_eq!(*activations.lock().expect("the record"), [true]);
+    assert_eq!(*activations.lock(), [true]);
     assert_eq!(placeholder_label(), None, "the placeholder gave way");
     assert_eq!(
         semantics_slot().as_deref(),
@@ -413,14 +414,14 @@ fn a_click_on_an_element_reaches_the_action_listener() {
     let actions: Arc<Mutex<Vec<ActionRequest>>> = Arc::default();
     let heard = Arc::clone(&actions);
     accessibility.set_action_listener(Arc::new(move |request| {
-        heard.lock().expect("the record").push(request);
+        heard.lock().push(request);
     }));
     accessibility.publish(counter(0));
     activate_placeholder();
 
     click_node("increment");
     click_text("Count 0");
-    let actions = actions.lock().expect("the record");
+    let actions = actions.lock();
     let asked: Vec<_> = actions
         .iter()
         .map(|request| (request.action, request.target_node))
@@ -713,7 +714,7 @@ fn record_actions(
     let actions: Arc<Mutex<Vec<ActionRequest>>> = Arc::default();
     let heard = Arc::clone(&actions);
     accessibility.set_action_listener(Arc::new(move |request| {
-        heard.lock().expect("the record").push(request);
+        heard.lock().push(request);
     }));
     actions
 }
@@ -762,7 +763,6 @@ fn a_link_is_an_anchor_whose_click_is_the_node_s_action() {
     assert_eq!(location_hash(), before, "the click followed no address");
     let asked: Vec<_> = actions
         .lock()
-        .expect("the record")
         .iter()
         .map(|request| (request.action, request.target_node))
         .collect();
@@ -801,7 +801,6 @@ fn moving_a_slider_s_input_asks_the_node_for_its_value() {
     move_slider("volume", "55");
     let asked: Vec<_> = actions
         .lock()
-        .expect("the record")
         .iter()
         .map(|request| (request.action, request.target_node, request.data.clone()))
         .collect();
@@ -891,7 +890,6 @@ async fn scrolling_a_scroller_asks_the_node_for_its_offset() {
     super::wait(50).await;
     let asked: Vec<_> = actions
         .lock()
-        .expect("the record")
         .drain(..)
         .map(|request| (request.action, request.target_node, request.data))
         .collect();
@@ -920,7 +918,7 @@ async fn scrolling_a_scroller_asks_the_node_for_its_offset() {
     );
     assert_eq!(top_of("item"), 220.0);
     assert!(
-        actions.lock().expect("the record").is_empty(),
+        actions.lock().is_empty(),
         "the host's own scroll asks for nothing"
     );
 
@@ -938,7 +936,7 @@ async fn scrolling_a_scroller_asks_the_node_for_its_offset() {
     style_scroller("; display: block");
     super::wait(50).await;
     assert_eq!(scroll_of("list"), 380.0, "scrolled once its ancestor shows");
-    assert!(actions.lock().expect("the record").is_empty());
+    assert!(actions.lock().is_empty());
     window.close_now();
     remove_scroller();
 }
@@ -1411,14 +1409,10 @@ async fn the_page_s_selection_is_the_selection_of_static_text() {
         serde_json::json!([["first", 1], ["second", 2]]),
         "the tree's selection, across both paragraphs"
     );
-    assert!(
-        actions.lock().expect("the record").is_empty(),
-        "shown, not asked"
-    );
+    assert!(actions.lock().is_empty(), "shown, not asked");
     let asked = || -> Vec<_> {
         actions
             .lock()
-            .expect("the record")
             .drain(..)
             .map(|request| (request.action, request.target_node, request.data))
             .collect()

@@ -5,7 +5,8 @@
 //! unit tests stay order-independent and can run in the same process. Scenarios
 //! that genuinely need the global slot live in `tests/`, one per binary.
 
-use std::sync::{Arc, Mutex};
+use parking_lot::Mutex;
+use std::sync::Arc;
 
 use tracing::{Event, Subscriber};
 use tracing_subscriber::layer::{Context, SubscriberExt as _};
@@ -25,10 +26,7 @@ where
     fn on_event(&self, event: &Event<'_>, _context: Context<'_, S>) {
         let mut recorder = FieldRecorder::new();
         event.record(&mut recorder);
-        self.0
-            .lock()
-            .expect("BUG: capture mutex is only locked by this test's own thread")
-            .push(recorder.into_string());
+        self.0.lock().push(recorder.into_string());
     }
 }
 
@@ -39,11 +37,7 @@ pub(crate) fn capture_rendered_events(emit: impl FnOnce()) -> Vec<String> {
 
     tracing::subscriber::with_default(subscriber, emit);
 
-    capture
-        .0
-        .lock()
-        .expect("BUG: capture mutex is only locked by this test's own thread")
-        .clone()
+    capture.0.lock().clone()
 }
 
 /// Runs every `(name, scenario)` row; the first failure names its row.

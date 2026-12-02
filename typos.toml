@@ -50,6 +50,9 @@ extend-ignore-re = [
     "\\bEIS\\b",
     "\\breis::eis\\b",
     "\\beis::[A-Za-z]",
+    # Flutter's German `selectAllButtonLabel`, which flui-material's tests install to check that
+    # a control's name follows the ambient locale. Not the word "Alle" anywhere else.
+    "Alle auswählen",
 ]
 
 [default.extend-words]

@@ -1,22 +1,31 @@
-//! `DataTable` widget-level integration coverage — mounts a real `DataTable`
-//! through the full render pipeline (`tests/common/mod.rs`, the same harness
-//! `tests/card.rs`/`tests/checkbox.rs` use) and proves geometry, selection
-//! dispatch, and the theme cascade actually reach a mounted tree, not just
-//! `data_table.rs`'s own pure-function unit tests (`resolve_style`,
+//! `DataTable` mounted in a window: geometry, selection dispatch and the theme cascade reach a
+//! mounted tree, not just `data_table.rs`'s own pure-function unit tests (`resolve_style`,
 //! `selection_summary`, `row_decoration`) computed in isolation.
-
-use crate::common;
+//!
+//! A cell is read where the window shows it: a heading cell is its column header's node, a text
+//! cell its label's node (the cell's container holds the text), and a checkbox cell the padding
+//! around its centred checkbox (`RenderPadding`, the only padding a data table builds), the
+//! checkbox itself the `RenderCenter` in it. A label's glyphs are the paragraph under its node.
+//!
+//! Flutter 3.50.1's `DataTable` gives its checkboxes no label (`_buildCheckbox`). FLUI's names
+//! them from the ambient localizations, and a test with checkboxes reads each name before its
+//! end, whose audit finds no unnamed control.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use common::{LaidOut, loose};
 use flui_material::{
     DataCell, DataColumn, DataRow, DataTable, DataTableThemeData, Theme, ThemeData,
 };
-use flui_sdk::foundation::RenderId;
+use flui_objects::{RenderCenter, RenderPadding, RenderParagraph};
+use flui_protocol::wire::Role;
+use flui_sdk::geometry::{Rect, Size};
 use flui_sdk::rendering::objects::TableColumnWidth;
 use flui_sdk::widgets::Text;
+use flui_testing::fixture::Constrain;
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
+
+use crate::common;
 
 fn text_column(label: &str) -> DataColumn {
     DataColumn::new(Text::new(label.to_string()))
@@ -26,19 +35,58 @@ fn text_cell(label: &str) -> DataCell {
     DataCell::new(Text::new(label.to_string()))
 }
 
-fn themed(theme: ThemeData, table: DataTable) -> Theme {
-    Theme::new(theme, table)
+/// `table` under `theme`, laid out under loose 400 by 400 constraints.
+fn mount(theme: ThemeData, table: impl flui_sdk::view::IntoView) -> Tester {
+    Tester::mount_in(
+        Constrain::loose(Size::new(400.0, 400.0)).child(Theme::new(theme, table)),
+        TestWindow::new(WindowSpec::new(400, 400)),
+    )
 }
 
-/// The pixel center of a mounted render node, in root-relative coordinates —
-/// a reliable dispatch target regardless of how many proxy layers sit
-/// between the `RenderTable` cell and its interactive leaf.
-fn center_of(laid: &LaidOut, id: RenderId) -> (f64, f64) {
-    let origin = laid.absolute_offset(id);
-    let size = laid.size(id);
-    (origin.dx + size.width / 2.0, origin.dy + size.height / 2.0)
+/// The window rect of the cell whose label or heading is `text`.
+fn cell(t: &mut Tester, text: &str) -> Rect {
+    let rect = t.rect(&find::text(text));
+    Rect::from_ltwh(rect.x, rect.y, rect.width, rect.height)
 }
 
+/// The window rect of the glyphs of the label `text`.
+fn label(t: &mut Tester, text: &str) -> Rect {
+    t.frame()
+        .geometry::<RenderParagraph>(&find::text(text))
+        .expect("one paragraph lays out the label")
+        .rect()
+        .expect("the label is laid out")
+}
+
+/// The checkbox cells, one a row from the heading down.
+fn checkbox_cells(t: &mut Tester) -> Vec<Rect> {
+    let mut cells: Vec<Rect> = t
+        .frame()
+        .render_all::<RenderPadding>()
+        .iter()
+        .map(|cell| cell.rect().expect("the cell is laid out"))
+        .collect();
+    cells.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    cells
+}
+
+/// Ends `t` after reading that its table names each checkbox as the ambient localizations
+/// do: the heading's "Select all", each data row's "Select row N" from the first row down.
+/// The end's audit then finds no unnamed control.
+fn finish_with_its_checkboxes_named(mut t: Tester) {
+    let names: Vec<Option<String>> = t
+        .find_all(&find::role(Role::CheckBox).all())
+        .into_iter()
+        .map(|found| found.node.name)
+        .collect();
+    let expected: Vec<Option<String>> = std::iter::once("Select all".to_owned())
+        .chain((1..names.len()).map(|row| format!("Select row {row}")))
+        .map(Some)
+        .collect();
+    assert!(!names.is_empty(), "the table has checkboxes");
+    assert_eq!(names, expected, "each checkbox is named");
+    t.finish();
+}
 // =============================================================================
 // Mount + geometry
 // =============================================================================
@@ -58,17 +106,14 @@ pub fn widget_override_beats_theme_beats_default_on_a_mounted_tree() {
         vec![DataRow::new(vec![text_cell("Ada")])],
     )
     .heading_row_height(96.0);
-    let laid = common::lay_out(themed(theme, table), loose(400.0));
-    let render_table = laid
-        .try_find_by_render_type("RenderTable")
-        .expect("RenderTable is mounted");
-    let heading_cell = laid.child(render_table, 0);
+    let mut t = mount(theme, table);
 
     assert_eq!(
-        laid.size(heading_cell).height,
+        cell(&mut t, "Name").height(),
         96.0,
         "the widget-level override must win over both the theme and the M3 default"
     );
+    t.finish();
 }
 
 fn table_cell_insets(theme_margin: Option<f64>, widget_margin: Option<f64>) -> [f64; 3] {
@@ -84,17 +129,14 @@ fn table_cell_insets(theme_margin: Option<f64>, widget_margin: Option<f64>) -> [
     if let Some(margin) = widget_margin {
         table = table.checkbox_horizontal_margin(margin);
     }
-    let laid = common::lay_out(themed(theme, table), loose(400.0));
-    let render_table = laid.find_by_render_type("RenderTable");
-    let heading = laid.find_text("Heading").expect("heading is laid out");
-    let entry = laid.find_text("Entry").expect("entry is laid out");
-    let heading_cell = laid.child(render_table, 1);
-    let data_cell = laid.child(render_table, 3);
-    [
-        laid.absolute_offset(heading).dx - laid.absolute_offset(heading_cell).dx,
-        laid.absolute_offset(entry).dx - laid.absolute_offset(data_cell).dx,
-        laid.size(laid.child(render_table, 0)).width,
-    ]
+    let mut t = mount(theme, table);
+    let insets = [
+        label(&mut t, "Heading").left() - cell(&mut t, "Heading").left(),
+        label(&mut t, "Entry").left() - cell(&mut t, "Entry").left(),
+        checkbox_cells(&mut t)[0].width(),
+    ];
+    finish_with_its_checkboxes_named(t);
+    insets
 }
 
 pub fn themed_checkbox_margin_matches_the_same_widget_margin() {
@@ -136,40 +178,37 @@ pub fn a_data_table_lays_out_from_the_reading_start_edge() {
                 DataRow::new(vec![text_cell("Ada"), text_cell("36")]).on_select_changed(|_, _| {}),
             ],
         );
-        let laid = common::lay_out(
-            Directionality::new(direction, themed(ThemeData::light(), table)),
-            loose(400.0),
-        );
-        let left = |id| laid.absolute_offset(id).dx;
-        let right = |id| laid.absolute_offset(id).dx + laid.size(id).width;
-        let top = |id| laid.absolute_offset(id).dy;
-        let start_inset = |outer, inner| match direction {
-            TextDirection::Ltr => left(inner) - left(outer),
-            TextDirection::Rtl => right(outer) - right(inner),
+        let mut t = mount(ThemeData::light(), Directionality::new(direction, table));
+        let start_inset = |outer: Rect, inner: Rect| match direction {
+            TextDirection::Ltr => inner.left() - outer.left(),
+            TextDirection::Rtl => outer.right() - inner.right(),
         };
-        let end_inset = |outer, inner| match direction {
-            TextDirection::Ltr => right(outer) - right(inner),
-            TextDirection::Rtl => left(inner) - left(outer),
+        let end_inset = |outer: Rect, inner: Rect| match direction {
+            TextDirection::Ltr => outer.right() - inner.right(),
+            TextDirection::Rtl => inner.left() - outer.left(),
         };
 
-        let render_table = laid.find_by_render_type("RenderTable");
+        let checkbox_cells = checkbox_cells(&mut t);
         // Each checkbox is centered in its cell's content box, the only `Center`s
         // a data table builds.
-        let mut checkboxes = laid.find_all_by_render_type("RenderCenter");
-        assert_eq!(checkboxes.len(), 2, "a heading and a row checkbox");
-        checkboxes.sort_by(|a, b| top(*a).total_cmp(&top(*b)));
+        let mut centred: Vec<Rect> = t
+            .frame()
+            .render_all::<RenderCenter>()
+            .iter()
+            .map(|center| center.rect().expect("the checkbox is laid out"))
+            .collect();
+        assert_eq!(centred.len(), 2, "a heading and a row checkbox");
+        centred.sort_by(|a, b| a.top().total_cmp(&b.top()));
         let rows = [(0, "Name", "Age"), (1, "Ada", "36")].map(|(row, text, numeric)| {
-            let cell = |column| laid.child(render_table, row * 3 + column);
-            let label = |label| laid.find_text(label).expect("the label is laid out");
             [
-                start_inset(cell(0), checkboxes[row]),
-                start_inset(cell(1), label(text)),
-                end_inset(cell(2), label(numeric)),
+                start_inset(checkbox_cells[row], centred[row]),
+                start_inset(cell(&mut t, text), label(&mut t, text)),
+                end_inset(cell(&mut t, numeric), label(&mut t, numeric)),
             ]
         });
-        let checkbox_column = laid.child(render_table, 0);
-        let text_column = laid.child(render_table, 1);
-        (left(checkbox_column) < left(text_column), rows)
+        let checkbox_column_leads = checkbox_cells[0].left() < cell(&mut t, "Name").left();
+        finish_with_its_checkboxes_named(t);
+        (checkbox_column_leads, rows)
     };
 
     // The checkbox margin is 24 before the checkbox and 12 after it, so a
@@ -215,19 +254,79 @@ pub fn heading_checkbox_tap_selects_all_from_the_indeterminate_state() {
                 }),
         ],
     );
-    let laid = common::lay_out(themed(ThemeData::light(), table), loose(400.0));
-    let render_table = laid
-        .try_find_by_render_type("RenderTable")
-        .expect("RenderTable is mounted");
+    let mut t = mount(ThemeData::light(), table);
 
-    let heading_checkbox = laid.child(render_table, 0);
-    let (x, y) = center_of(&laid, heading_checkbox);
-    laid.dispatch_pointer_down(x, y);
-    laid.dispatch_pointer_up(x, y);
+    t.tap(&find::text("Select all"));
 
-    let calls = log.borrow();
+    let calls = log.borrow().clone();
     assert!(
-        calls.iter().all(|(_, next)| *next),
+        !calls.is_empty() && calls.iter().all(|(_, next)| *next),
         "tapping the indeterminate heading checkbox must select every row, got {calls:?}"
     );
+    finish_with_its_checkboxes_named(t);
+}
+
+/// A table names its checkboxes in the ambient language, where Flutter 3.50.1's `DataTable`
+/// leaves them unnamed (`_buildCheckbox`): the heading's from
+/// `WidgetsLocalizations::select_all_button_label`, each data row's from `select_row_label`
+/// with its 1-based place below the heading. A row without `on_select_changed` shows a
+/// checkbox it does not let the user change, named and counted like the others. The English
+/// rows read the strings with no `Localizations` above the table and under the global
+/// delegate an application installs.
+pub fn the_checkboxes_are_named_in_the_ambient_language() {
+    use flui_sdk::platform::Locale;
+    use flui_sdk::view::ViewExt;
+    use flui_sdk::widgets::{
+        BoxedLocalizationsDelegate, GlobalWidgetsLocalizationsDelegate, Localizations,
+    };
+
+    let table = || {
+        DataTable::new(
+            vec![text_column("Name")],
+            vec![
+                DataRow::new(vec![text_cell("Ada")]).on_select_changed(|_ctx, _next| {}),
+                DataRow::new(vec![text_cell("Grace")]),
+                DataRow::new(vec![text_cell("Linus")]).on_select_changed(|_ctx, _next| {}),
+            ],
+        )
+    };
+    let english = ["Select all", "Select row 1", "Select row 2", "Select row 3"];
+    for (language, view, expected) in [
+        ("English without Localizations", table().boxed(), english),
+        (
+            "English under the global delegate",
+            Localizations::new(
+                Locale::try_new("en", None::<&str>).expect("valid English locale"),
+                vec![BoxedLocalizationsDelegate::new(
+                    GlobalWidgetsLocalizationsDelegate,
+                )],
+                table(),
+            )
+            .boxed(),
+            english,
+        ),
+        (
+            "German",
+            common::in_german(table()),
+            [
+                "Alle auswählen",
+                "Zeile 1 auswählen",
+                "Zeile 2 auswählen",
+                "Zeile 3 auswählen",
+            ],
+        ),
+    ] {
+        let mut t = mount(ThemeData::light(), view);
+        let names: Vec<Option<String>> = t
+            .find_all(&find::role(Role::CheckBox).all())
+            .into_iter()
+            .map(|found| found.node.name)
+            .collect();
+        assert_eq!(
+            names,
+            expected.map(|name| Some(name.to_owned())),
+            "{language}: each checkbox is named"
+        );
+        t.finish();
+    }
 }

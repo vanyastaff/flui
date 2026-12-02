@@ -2,10 +2,11 @@
 //! localization and locale resolution, the routed and builder configurations,
 //! and observer bookkeeping across remounts.
 
+use parking_lot::Mutex;
 use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use flui_view::prelude::*;
 use flui_widgets::__test_access::NavigatorHandle;
@@ -35,7 +36,7 @@ impl<T: Clone + Send + Sync + 'static> fmt::Debug for Capture<T> {
 
 impl<T: Clone + Send + Sync + 'static> StatelessView for Capture<T> {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
-        *self.captured.lock().expect("test mutex poisoned") = Some((self.read)(ctx));
+        *self.captured.lock() = Some((self.read)(ctx));
         SizedBox::shrink()
     }
 }
@@ -54,7 +55,7 @@ fn capture<T: Clone + Send + Sync + 'static>(
 }
 
 fn captured_value<T: Clone>(cell: &Arc<Mutex<Option<T>>>) -> Option<T> {
-    cell.lock().expect("test mutex poisoned").clone()
+    cell.lock().clone()
 }
 
 pub(crate) fn locale_override_removal_uses_the_nearest_current_preferences() {
@@ -170,7 +171,7 @@ pub(crate) fn builder_only_app_receives_no_routing_and_supplies_the_subtree() {
     let received = Arc::clone(&received_none);
     let (probe, captured) = capture(|_ctx| true);
     mount(WidgetsApp::with_builder(move |_ctx, child| {
-        *received.lock().expect("test mutex poisoned") = Some(child.is_none());
+        *received.lock() = Some(child.is_none());
         probe.clone().boxed()
     }));
     assert_eq!(

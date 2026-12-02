@@ -121,7 +121,7 @@ where
 // ElementBase Implementation
 // ============================================================================
 
-// `V: View` is required so `current_key_hash` can forward to
+// `V: View` is required so `current_key` can forward to
 // `View::key()`. Every `Element<V, A, B>` ever boxed as `dyn ElementBase`
 // originates from `View::create_element()`, so its `V` is always a
 // `View` — the bound exiles no real instantiation, it just makes the
@@ -154,17 +154,6 @@ where
 
     fn inspect_view(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
         View::inspect(self.core.view(), out);
-    }
-
-    fn current_key_hash(&self) -> Option<u64> {
-        // The View configuration always lives in `ElementCore`; read its
-        // key and hash it. `View::key()` returns `None` for keyless
-        // views — keyed reconciliation then falls back to positional
-        // matching for this child.
-        self.core
-            .view()
-            .key()
-            .map(flui_foundation::ViewKey::key_hash)
     }
 
     fn current_key(&self) -> Option<&dyn flui_foundation::ViewKey> {

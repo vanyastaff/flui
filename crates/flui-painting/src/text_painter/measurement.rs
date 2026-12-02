@@ -2,6 +2,7 @@
 
 use flui_foundation::geometry::Size;
 use flui_foundation::{TextScaleProfile, TextSize, TextSizeRequest, TextSizingIntent};
+use smallvec::SmallVec;
 
 use super::measure::{LineOverflow, ResolvedText, collect_authored_spans, shaping_widths};
 use super::sizing::Policy;
@@ -166,6 +167,10 @@ impl<'a> TextMeasurement<'a> {
     }
 }
 
+/// The size requests one paragraph makes without a heap list: its default
+/// style and three spans. A paragraph with more spans spills.
+const INLINE_REQUESTS: usize = 4;
+
 fn prepare(
     text: &crate::typography::InlineSpan,
     sizing: &TextSizing,
@@ -178,12 +183,13 @@ fn prepare(
     let mut spans = collect_authored_spans(text);
     let mut default_style = text.style().cloned();
     // Validate/flatten all authored inputs before opening the one coherent read.
-    let mut inputs = Vec::with_capacity(spans.len() + 1);
+    let mut inputs: SmallVec<[(TextSizeRequest, TextSizingIntent); INLINE_REQUESTS]> =
+        SmallVec::with_capacity(spans.len() + 1);
     inputs.push(authored_request(default_style.as_ref())?);
     for (_, style) in &spans {
         inputs.push(authored_request(style.as_ref())?);
     }
-    let requests: Vec<_> = inputs
+    let requests: SmallVec<[TextSizeRequest; INLINE_REQUESTS]> = inputs
         .iter()
         .filter(|(_, intent)| *intent != TextSizingIntent::Fixed)
         .map(|(request, _)| *request)
@@ -191,7 +197,7 @@ fn prepare(
     let answers = sizing.resolve_requests(&requests)?;
     // Resolution returns one ordered answer for every non-fixed request.
     // Fixed spans keep their authored sizes without entering native demand.
-    let mut sizes: Vec<_> = inputs
+    let mut sizes: SmallVec<[f64; INLINE_REQUESTS]> = inputs
         .iter()
         .map(|(request, _)| request.size.value())
         .collect();

@@ -229,6 +229,61 @@ baseline use the same positioned-child calculation.
 axes and RTL, while `vertical_direction_updates_mounted_flex_children` covers
 the widget configuration path and updates without remounting.
 
+### An overflow bar decides its form once, and its intrinsic heights estimate it
+
+`RenderOverflowBar` lays each child out once under its constraints loosened, so no child is
+wider than the bar may be, and takes a row when the children and their spacing fit the maximum
+width, else a column as wide as that maximum. Flutter 3.50.1 keeps its counterpart private;
+FLUI exports it because `flui-widgets` cannot reach a private type of another crate. Its
+children carry `BoxParentData`, so a flex child under it meets the parent-data diagnostic of
+`flui-view` at mount. Like Flutter's, it does not clip: a column taller than a bounded height
+paints below the bar, and hit testing stops at the bar's own size. Where it differs from
+Flutter's `_RenderOverflowBar`, on purpose:
+
+- **The fit has a tolerance.** A row fits when it is no wider than the maximum width within
+  `PRECISION_ERROR_TOLERANCE`, so a sum of widths that rounds a hair over the width it was
+  measured to fill stays a row; Flutter compares with a strict `>`. A fitting row up to that
+  tolerance wider than the bar leaves a negative free width, which `End`, `Center` and the
+  spread alignments share out as given.
+- **The intrinsic heights decide the form by the children's maximum intrinsic widths**, each
+  bounded by the queried width as the loosened constraints bound it; Flutter decides by the
+  minimum intrinsic widths, which answers a row's height for a bar that lays out as a column.
+  An intrinsics query cannot ask a child for its dry layout, so this is an estimate: it is the
+  layout's form wherever each child takes that bounded width, and differs where a child takes
+  another, as a line of words that breaks narrower than its maximum intrinsic width does (the
+  layout's row, the intrinsics' column). The dry layout and the dry baseline measure the
+  children as a layout does and take its form.
+- **The minimum intrinsic width is the widest child's**, as `RenderWrap`'s is, so the bar
+  leaves each child room for its own minimum in either form; Flutter sums the children and
+  their spacing, which is the maximum here.
+- **Spread alignments keep the spacing.** `SpaceBetween`, `SpaceAround` and `SpaceEvenly` share
+  out the width left after the spacing, so no gap is narrower than the spacing, except in a
+  row the tolerance lets be wider than the bar, whose gaps share out that excess; Flutter uses
+  the spacing only to decide the fit.
+- **An aligned row under an unbounded width keeps its own width** rather than an infinite one.
+- **A negative or non-finite gap is taken as 0**, in both forms and every build profile, so no
+  two children overlap and no non-finite offset is published; Flutter uses the value as given.
+- **The baseline is its layout's, dry or not.** Both report the highest child baseline where the
+  child is placed, as Flutter's actual baseline does, and leave a non-finite one out. Flutter's
+  dry baseline takes, in a column, the first child from the top that has one, which differs
+  when a baseline lies outside its child's box, and, in a row, offsets a child shorter than an
+  earlier one by the whole difference instead of the half its layout centres it by. A bar that
+  is a relayout boundary and moves its baseline at an unchanged size does not reach a parent
+  that read the old one ([gaps](../../docs/gaps.md#a-baseline-that-moves-below-a-relayout-boundary-leaves-its-reader-where-it-was)).
+
+The `harness_overflow_bar_*` rows of `family_overflow_bar` pin each of these: the form, the
+tolerance, the clamp and a single child
+(`harness_overflow_bar_wraps_to_a_column_when_its_row_does_not_fit`,
+`harness_overflow_bar_mirrors_its_row_in_rtl`), the intrinsics and the breaking child
+(`harness_overflow_bar_intrinsic_heights_decide_by_intrinsic_widths`), the column's order
+(`harness_overflow_bar_orders_its_column_by_direction`), the baseline
+(`harness_overflow_bar_reports_its_highest_baseline`,
+`harness_overflow_bar_reports_no_baseline_after_a_layout_that_fails`), an update that relays
+out only when the configuration changes and drops the recorded baselines
+(`harness_overflow_bar_relays_out_only_for_a_changed_configuration`) and the inspector's fields
+(`harness_overflow_bar_describes_its_configuration`);
+`an_expanded_child_of_an_overflow_bar_is_refused` pins the refusal.
+
 ### Custom-painted accessibility follows paint traversal order
 
 `RenderCustomPaint` supplies background regions, real child semantics, then
@@ -312,6 +367,91 @@ nonrectangular paths, as with ordinary path clips.
 `harness_physical_shape_clips_accessible_bounds_and_updates_without_layout`
 checks initial clipping and transitions through the mounted pipeline.
 
+### An overflow clip is one answer, written when layout commits
+
+`RenderStack`, `RenderIndexedStack`, `RenderWrap`, `RenderFittedBox`,
+`RenderAnimatedSize`, `RenderConstraintsTransformBox` and `RenderAnimatedInset`
+keep whether they must clip to their size in one `OverflowClip`
+(`src/shown.rs`), and nothing else writes it. `perform_layout` is three statements: `begin`, the object's own
+`lay_out`, which returns its size with the answer, and `commit`. An early
+return (no child, a hidden index, an empty wrap) therefore answers like the last
+line. A layout that returns `Err`, or panics and is caught by the pipeline,
+leaves what `begin` wrote: the box clips to the size it keeps, because the
+failed pass already moved children. `paint` pushes the clip, and
+`describe_approximate_paint_clip` returns the same rectangle, so the semantics
+walk and the input-region walk cut a child where paint does, as they do under a
+`RenderClipRect`. No object overrides the semantics clip: a child wholly outside
+publishes what it would publish under `RenderClipRect` (nothing alone, hidden
+under a scrollable). The public `has_visual_overflow()` reads the record, so it
+is `true` before the first layout and after a pass that commits no answer, and
+`RenderIndexedStack` answers for the displayed child only. The record is a bool,
+not a rectangle: the hook builds the rectangle from the size the walk hands it
+(ADR-0224).
+
+A descendant whose own layout fails hands the box a stand-in size, one this pass
+did not compute: zero in the pass where its layout fails, its last committed size
+in a later pass that skips it as poisoned. The box therefore takes no answer from
+a degraded pass: `commit` reads `descendant_layout_degraded()` and keeps
+`begin`'s answer, so a degraded pass keeps the clip until the box lays out again
+in a pass without a stand-in, as after a layout of its own that failed. An
+indexed stack refuses only a stand-in its displayed child read
+(`OverflowClip::commit_shown`): it lays that child out before the children it
+does not wait on and reads the report right after it, so a hidden child that
+stays poisoned does not keep the shown one clipped. A positioned displayed
+child waits on the non-positioned children that size the stack, so a stand-in
+among them counts for it. A descendant that recovers below a relayout boundary does not lay the box out
+again, so the clip can outlast the failure
+([gaps](../../docs/gaps.md#a-layout-that-recovers-below-a-relayout-boundary-leaves-the-nodes-above-it-degraded)).
+A size the walk refuses once `perform_layout` returns fails the pass as well, and
+the box keeps its old geometry: `commit` stores an answer only when
+`Protocol::validate_layout_output` accepts the size. Of that check's two halves
+the boxes can meet only the non-finite one (a tight infinite constraint): each
+derives its size from `constrain`, `smallest` or `biggest` of its constraints,
+so it never passes them; the other half is the walk's rule, kept so that
+`commit` and the walk agree. A child that fits exactly is no overflow:
+`OverflowClip::leaves` and the fitted box's crop test allow
+`PRECISION_ERROR_TOLERANCE`, since placing a child at the far edge as
+`size - child` and adding the child back can round past the box. The tolerance
+is absolute, 1e-10 px, more than one `f64` ulp of a side shorter than 2^19 px (524,288
+px); past that a child that fits can again read as leaving by an ulp. The answer of a box that
+places its child by offset is the child's rectangle against the box
+(`OverflowClip::leaves`), for every child it shows: the stacks test an aligned
+child as they test a positioned one, since an alignment beyond -1..=1 carries it
+outside. The fitted box does not place its child by offset: it answers whether
+its fit crops the child, and its alignment, a paint property, can still carry
+the fitted child outside the box unclipped. `RenderAnimatedSize` answers from where its aligned
+child lies, not from the size it animates toward, which a refused resize leaves
+behind the child, and its tight fast path aligns the child too, so no offset
+kept from an earlier, larger child draws it outside the box.
+`RenderAnimatedInset` answers from the child's rectangle at its insets, which
+negative insets move outside the box.
+
+At `Clip::None` an overflowing child is painted and published in full, but a
+box hit test rejects a point outside the box's own size, so the child is hit
+only inside the box (Flutter #19445). A parent sized to contain the child is
+the remedy, not a hit test that reaches outside the box.
+
+`RenderToolbarItems` still clips its paint from a flag of its own and reports
+no clip to the walks ([gaps](../../docs/gaps.md#a-toolbars-overflow-clip-cuts-off-paint-but-not-semantics-or-input-regions)).
+
+Tests: the `harness_<object>_hits_and_publishes_a_child_only_where_it_paints`
+and `harness_<object>_cuts_semantics_and_regions_at_its_overflow_clip` rows,
+`harness_overflow_clip_publishes_what_a_clip_rect_publishes`,
+`harness_an_overflow_box_clips_after_a_layout_that_fails` (a returned error, a
+panic in the box's layout, and a child's panic that leaves a stand-in),
+`harness_an_indexed_stack_answers_through_a_hidden_child_that_fails`,
+`harness_an_overflow_box_clips_after_a_size_the_walk_refuses`,
+`harness_an_overflow_box_clips_before_its_first_layout`,
+`harness_an_overflow_answer_is_cleared_by_a_layout_that_returns_early`,
+`harness_no_overflow_reports_no_clip`,
+`harness_an_overflow_by_one_operand_alone_clips`,
+`harness_a_child_that_fits_exactly_does_not_clip`,
+`harness_an_animated_size_answers_from_where_its_child_lies`,
+`harness_an_animated_size_serves_the_baseline_of_the_child_it_laid_out`,
+`harness_an_unclipped_overflow_is_painted_and_published_but_hit_only_inside_the_box`,
+and `every_keeper_of_a_shown_record_runs_the_shared_row`, which fails the
+crate's tests for a type that keeps a record without running the shared row.
+
 ### An animated translation keeps its transform layer
 
 **Rule:** `RenderTransform` paints a pure translation as a plain child offset,
@@ -369,7 +509,9 @@ configuration rather than duplicating its sizing rules. `RenderAnimatedInset`
 admits negative insets, which `RenderPadding` rejects, because a positioned
 stack child may sit partly outside its stack. Filling its stack slot exactly,
 it hides that overflow from the stack's clip, so it clips the child to its own
-bounds itself (`harness_animated_inset_clips_a_child_outside_its_box`).
+bounds itself, from the `OverflowClip` answer of "An overflow clip is one
+answer, written when layout commits"
+(`harness_animated_inset_clips_a_child_outside_its_box`).
 
 **Tests:** `harness_animated_align_tick_moves_the_child`,
 `harness_animated_inset_tick_places_the_child_at_the_rect`,
@@ -615,14 +757,39 @@ indices of its pinned residents outside the retained band
 (`set_pinned_indices`); after the band, the sliver lays every such attached
 child out under the band's child constraints, at the place the band would give
 it: the virtualizer's offset, `index × item_extent`, the tile layout's cell, or
-the carousel item's rest place on the large keyline.
-The child gets a fresh placed-generation stamp, so semantics and focus see it,
-and that same stamp is why paint and hit testing skip it by slot explicitly: a
-viewport clip would hide it only under a clipping viewport, and `Clip::None`
-has none. Its extent feeds none of the geometry, the anchor correction or the
-measured extents, so the sliver reports the same result pinned or not
-(ADR-0265). `harness_lazy_slivers_keep_a_pinned_child_out_of_band` pins all
-four slivers under both clips.
+the carousel item's rest place on the large keyline. `PinnedChildren::lay_out`
+announces the slots it lays out on the sliver's pass and keeps none.
+
+Which of its children a sliver shows is one record, its `SliverParts`
+(`src/shown.rs`), written once by each layout: `perform_layout` begins it, lays
+out and commits. A child the band positions is shown (painted, hit and
+published; under its mask, for the carousel), a pinned child is announced
+(published, neither painted nor hit), and every other attached child is absent.
+Paint, hit testing, the semantics visit and the reported clip read the record
+and compute nothing of their own. The pinned child gets a fresh
+placed-generation stamp, so the pipeline's walks reach it and semantics and
+focus see it; it is the record that keeps it out of paint and hit testing, since
+a viewport clip would hide it only under a clipping viewport, and `Clip::None`
+has none. A layout of the sliver that returns an error or panics leaves the record empty, so
+no child is hit or published until a layout succeeds. A panic poisons the sliver until it or
+a descendant is marked as needing layout, and a later pass that skips it serves its parent
+the last geometry it committed: the sliver paints a blank band of that extent, and the
+slivers after it keep their places. A pass in which a child's layout
+failed and was handed a stand-in still commits ([gaps](../../docs/gaps.md#a-lazy-sliver-whose-childs-layout-fails-is-hit-and-published-before-it-is-painted)).
+A hit is read back into
+the sliver's paint coordinates through the directions and paint extent of the
+committed layout, so a child is hit where it is painted in every axis and growth
+direction. The pinned child's extent feeds none of the geometry, the anchor
+correction or the measured extents, so the sliver reports the same result pinned
+or not (ADR-0265). `harness_lazy_slivers_keep_a_pinned_child_out_of_band` pins
+all four slivers under both clips; in `tests/harness/shown.rs` the four
+`harness_<sliver>_publishes_its_pinned_child_without_painting_it` rows, the
+shared row `harness_<sliver>_hits_and_publishes_a_child_only_where_it_paints`,
+`harness_a_lazy_sliver_shows_nothing_after_a_layout_that_fails`,
+`harness_a_lazy_sliver_keeps_showing_past_a_poisoned_child`,
+`harness_a_sliver_part_is_hit_where_it_is_painted`,
+`harness_overlapping_parts_are_hit_in_reverse_paint_order` and
+`harness_a_pinned_child_under_the_point_is_not_hit` pin the record.
 
 ### A carousel sliver lays items out at the large extent and masks them
 
@@ -631,12 +798,16 @@ keyline) and draws it at the centre the keylines give it, clipped to a mask of t
 keyline has at that offset, so an item shrinks without its content reflowing. Paint clips each
 item to its mask, the largest in front; hit testing and the semantics clip use the same mask, so
 a tap or a touch exploration reaches only the item that shows there, though a neighbour's box
-reaches over it. The masks and parallax progress of the last layout go to `CarouselItemFrames`,
+reaches over it. An item whose mask is empty (a centred hero layout whose spacing leaves its
+large keyline no room) is laid out and not shown. The masks and parallax progress of the last
+layout go to `CarouselItemFrames`,
 which the widget reads in paint. The scroll extent is the strip's range plus the viewport, and a
 controller asking for an item before the first layout opens there through a scroll-offset
 correction. Under an unbounded viewport (a shrink-wrapping one) there is no keyline to measure
 against: the sliver publishes zero geometry and warns once.
-`harness_sliver_carousel_geometry_and_frames` and the widgets row
+`harness_sliver_carousel_geometry_and_frames`, `harness_a_carousel_paints_its_largest_mask_last`,
+`harness_a_carousel_item_with_an_empty_mask_is_not_shown`
+and the widgets row
 `carousel::a_tap_lands_only_where_an_item_shows` pin it.
 
 ### Editable text scrolls its content within the allocated viewport
@@ -694,6 +865,21 @@ The GPU consumers are `render_image_scaled_cover` and
 bounded layout and recorded paint for every fit at tiny scales, and
 `harness_image_placement_slices_and_repeats_in_logical_units` pins a mounted
 2x slice and logical-size repetition.
+
+Its colour reaches every drawn region as a `ColorFilter::Mode` in its colour
+blend mode, source-in by default so that a tint keeps the image's transparent
+pixels transparent, and its opacity as the alpha of the region's paint. The
+engine filters each source texel before it multiplies by the paint's colour,
+so the tint applies first and the fade after it, as Flutter 3.50.1's Impeller
+draws an image whose paint has a colour filter (`Canvas::DrawImageRect` defers
+the texture's opacity to the filter). Both are paint-only: a change marks
+paint alone and the value already held marks nothing, the opacity compared
+after it is clamped
+(`harness_image_paint_properties_mark_paint_only_on_a_change`). The facade's
+`image_paint_readbacks` rows (`tests/image_paint_readback.rs`) hold the
+pixels, and `harness_image_intrinsics_are_finite_before_the_image_resolves`
+holds an image with no pixels yet to finite intrinsics under unbounded
+constraints.
 
 ### Rounded clips hit the shape they paint
 

@@ -51,6 +51,7 @@ use std::fmt;
 use std::rc::Rc;
 
 use flui_foundation::Variable;
+use flui_foundation::geometry::{Rect, Size};
 use flui_foundation::inspect::{Fields, Inspect};
 
 use flui_rendering::{
@@ -65,6 +66,7 @@ use flui_rendering::{
 
 use super::pinned::{PinnedChildren, PinnedPlace};
 use super::placement::{Placed, Placement, PlacementTrack};
+use crate::shown::{PartsBuilder, SliverParts};
 
 // ============================================================================
 // RENDER OBJECT
@@ -175,10 +177,10 @@ pub struct RenderSliverGrid {
     /// Logical-index → dense-slot map rebuilt each pass from parent-data.
     /// Kept as a field to reuse the `BTreeMap` allocation across passes.
     logical_to_slot: BTreeMap<usize, usize>,
-    /// Dense child count committed after the last layout pass.
-    /// Used by the `&self` hit-test reverse walk which cannot re-read
-    /// `ctx.child_count()`.
-    attached_child_count: usize,
+    /// The tiles the last layout positioned in its window, shown, and the
+    /// pinned residents it laid out outside it, announced. Paint, hit testing
+    /// and the semantics visit read it.
+    shown: SliverParts,
     /// The `item_count` the unbounded-window truncation warning has already
     /// been emitted for, if any.
     ///
@@ -200,7 +202,8 @@ pub struct RenderSliverGrid {
 impl RenderSliverGrid {
     /// The logical indices of pinned residents outside the window. Each is
     /// laid out after the window in its own cell, adds nothing to the
-    /// geometry, and is skipped by paint and hit testing; semantics keeps it.
+    /// geometry, and is announced: semantics keeps it, and paint and hit
+    /// testing do not reach it.
     pub fn set_pinned_indices(
         &mut self,
         pinned: &std::collections::BTreeSet<usize>,
@@ -256,7 +259,7 @@ impl RenderSliverGrid {
             collection: None,
             collection_label: None,
             logical_to_slot: BTreeMap::new(),
-            attached_child_count: 0,
+            shown: SliverParts::new(),
             warned_truncation_for: None,
             placement: PlacementTrack::default(),
             placed: Vec::new(),
@@ -317,7 +320,7 @@ impl fmt::Debug for RenderSliverGrid {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RenderSliverGrid")
             .field("item_count", &self.item_count)
-            .field("attached_child_count", &self.attached_child_count)
+            .field("shown", &self.shown.shown_count())
             .field("grid_delegate", &self.grid_delegate)
             .finish_non_exhaustive()
     }
@@ -331,7 +334,7 @@ impl Clone for RenderSliverGrid {
             grid_delegate: self.grid_delegate.clone(),
             item_count: self.item_count,
             logical_to_slot: BTreeMap::new(), // transient — reset each pass
-            attached_child_count: self.attached_child_count,
+            shown: self.shown.clone(),
             // Carried, not reset: it tracks a configuration, so a clone that
             // dropped it would re-report the same misconfiguration.
             warned_truncation_for: self.warned_truncation_for,
@@ -349,7 +352,6 @@ impl Inspect for RenderSliverGrid {
 
     fn inspect(&self, out: &mut Fields<'_>) {
         out.field("item_count", &self.item_count);
-        out.field("attached_child_count", &self.attached_child_count);
     }
 }
 
@@ -357,35 +359,20 @@ impl Inspect for RenderSliverGrid {
 // RenderSliver impl
 // ============================================================================
 
-impl RenderSliver for RenderSliverGrid {
-    type Arity = Variable;
-    type ParentData = SliverMultiBoxAdaptorParentData;
-
-    fn describe_semantics_configuration(
-        &self,
-        config: &mut flui_semantics::SemanticsConfiguration,
-    ) {
-        use flui_semantics::{SemanticsCollection, SemanticsCollectionKind};
-        config.set_lazy_collection(self.collection.unwrap_or_else(|| {
-            SemanticsCollection::new(SemanticsCollectionKind::Grid, Some(self.item_count))
-        }));
-        if let Some(label) = &self.collection_label {
-            config.set_label(label.as_ref());
-        }
-    }
-
-    fn perform_layout(
+impl RenderSliverGrid {
+    /// Lays the window out, shows every tile it positions and announces the
+    /// pinned residents it lays out outside the window.
+    fn lay_out(
         &mut self,
-        ctx: &mut SliverLayoutContext<'_, Variable, Self::ParentData>,
-    ) -> flui_rendering::RenderResult<SliverGeometry> {
+        ctx: &mut SliverLayoutContext<'_, Variable, SliverMultiBoxAdaptorParentData>,
+        mut pass: PartsBuilder,
+    ) -> flui_rendering::RenderResult<(SliverGeometry, PartsBuilder)> {
         let constraints = *ctx.constraints();
 
         // ── 1. Empty grid ─────────────────────────────────────────────────────
         if self.item_count == 0 {
-            self.attached_child_count = 0;
-            self.pinned.clear_slots();
             ctx.emit_retain_band(0, 0);
-            return Ok(SliverGeometry::ZERO);
+            return Ok((SliverGeometry::ZERO, pass));
         }
 
         // ── 2. Grid layout from delegate ──────────────────────────────────────
@@ -405,10 +392,8 @@ impl RenderSliver for RenderSliverGrid {
                     "lazy grid received a NaN or +∞ leading cache/scroll edge; \
                  emitting an empty retain band so index math cannot saturate to usize::MAX"
                 );
-                self.attached_child_count = ctx.child_count();
-                self.pinned.clear_slots();
                 ctx.emit_retain_band(0, 0);
-                return Ok(poison_window_geometry(&tile_layout, self.item_count));
+                return Ok((poison_window_geometry(&tile_layout, self.item_count), pass));
             }
             CacheWindow::PoisonTrailing { .. } => {
                 tracing::error!(
@@ -420,10 +405,8 @@ impl RenderSliver for RenderSliverGrid {
                     "lazy grid received a non-finite trailing cache edge that is not \
                  +∞; emitting an empty retain band so index math cannot saturate to usize::MAX"
                 );
-                self.attached_child_count = ctx.child_count();
-                self.pinned.clear_slots();
                 ctx.emit_retain_band(0, 0);
-                return Ok(poison_window_geometry(&tile_layout, self.item_count));
+                return Ok((poison_window_geometry(&tile_layout, self.item_count), pass));
             }
             CacheWindow::Bounded {
                 cache_start,
@@ -497,13 +480,12 @@ impl RenderSliver for RenderSliverGrid {
         // Guard: window is entirely past the last item (e.g. scrolled to end).
         if first_in_window > last_in_window {
             let scroll_extent = tile_layout.compute_max_scroll_offset(effective_item_count);
-            self.attached_child_count = ctx.child_count();
             // Empty retain band tells the element tree to evict all off-window children.
-            self.pinned.clear_slots();
             ctx.emit_retain_band(first_in_window, first_in_window);
-            return Ok(
-                SliverGeometry::new(scroll_extent, 0.0, 0.0).with_max_paint_extent(scroll_extent)
-            );
+            return Ok((
+                SliverGeometry::new(scroll_extent, 0.0, 0.0).with_max_paint_extent(scroll_extent),
+                pass,
+            ));
         }
 
         // ── 4. Reconcile logical-index → dense-slot from parent data ──────────
@@ -579,18 +561,10 @@ impl RenderSliver for RenderSliverGrid {
                     || constraints.overlap != 0.0,
             );
 
-        // ── 9. Commit attached count and position resident tiles ──────────────
+        // ── 9. Position and show resident tiles ──────────────────────────────
         // Use the `logical_to_slot` map from step 4; no new arena children are
         // added during a request-strategy layout pass (the element tree inserts
         // them between frames).
-        // The hit-test snapshot is committed only for a pass whose geometry
-        // the pipeline will accept: a rejected pass keeps the previous
-        // pass's child offsets, so a resident attached since then has no
-        // committed position and must not be reachable by index.
-        if geometry.validation_error().is_none() {
-            self.attached_child_count = ctx.child_count();
-        }
-
         self.placed.clear();
         for logical_index in first_in_window..=last_in_window {
             if let Some(&slot) = self.logical_to_slot.get(&logical_index) {
@@ -619,8 +593,10 @@ impl RenderSliver for RenderSliverGrid {
                     pd.index = logical_index;
                     pd.layout_offset = tile_scroll_offset;
                 }
+                pass.show(slot, None);
             }
         }
+        pass.order_by_slot();
 
         // ── 10. Emit retain band for element-side eviction ────────────────────
         // [first_in_window, last_in_window+1) is the half-open retained range.
@@ -644,8 +620,11 @@ impl RenderSliver for RenderSliverGrid {
         }
 
         // Pinned tiles go to their own cell, row and column, after the window.
-        self.pinned
-            .lay_out(first_in_window..last_in_window + 1, ctx, |index| {
+        self.pinned.lay_out(
+            first_in_window..last_in_window + 1,
+            ctx,
+            &mut pass,
+            |index| {
                 (index < effective_item_count).then(|| {
                     let layout_offset = tile_layout.scroll_offset_of_child(index);
                     let cross = tile_layout.cross_axis_offset_of_child(index);
@@ -661,9 +640,43 @@ impl RenderSliver for RenderSliverGrid {
                         ),
                     }
                 })
-            })?;
+            },
+        )?;
 
-        Ok(geometry)
+        Ok((geometry, pass))
+    }
+}
+
+impl RenderSliver for RenderSliverGrid {
+    type Arity = Variable;
+    type ParentData = SliverMultiBoxAdaptorParentData;
+
+    /// What the last layout shows: the number of children it shows.
+    fn inspect_layout(&self, out: &mut Fields<'_>) {
+        out.field("shown", &self.shown.shown_count());
+    }
+
+    fn describe_semantics_configuration(
+        &self,
+        config: &mut flui_semantics::SemanticsConfiguration,
+    ) {
+        use flui_semantics::{SemanticsCollection, SemanticsCollectionKind};
+        config.set_lazy_collection(self.collection.unwrap_or_else(|| {
+            SemanticsCollection::new(SemanticsCollectionKind::Grid, Some(self.item_count))
+        }));
+        if let Some(label) = &self.collection_label {
+            config.set_label(label.as_ref());
+        }
+    }
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut SliverLayoutContext<'_, Variable, Self::ParentData>,
+    ) -> flui_rendering::RenderResult<SliverGeometry> {
+        let constraints = *ctx.constraints();
+        let pass = self.shown.begin(&constraints);
+        let laid_out = self.lay_out(ctx, pass);
+        self.shown.commit(laid_out)
     }
 
     fn attach(&mut self, handle: LocalRenderInvalidationHandle) {
@@ -675,22 +688,19 @@ impl RenderSliver for RenderSliverGrid {
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Variable>) {
-        // A pinned tile is placed, so only this skip keeps it off screen.
-        for slot in 0..ctx.child_count() {
-            if !self.pinned.is_pinned_slot(slot) {
-                ctx.paint_child(slot);
-            }
-        }
+        self.shown.paint(ctx);
     }
 
     fn hit_test(&self, ctx: &mut SliverHitTestContext<'_, Variable, Self::ParentData>) -> bool {
-        // Reverse walk: the last-attached slot is at the highest Z-order.
-        for slot in (0..self.attached_child_count).rev() {
-            if !self.pinned.is_pinned_slot(slot) && ctx.hit_test_child_at_layout_offset(slot) {
-                return true;
-            }
-        }
-        false
+        self.shown.hit_test(ctx)
+    }
+
+    fn visits_child_for_semantics(&self, child_slot: usize, _size: Size) -> bool {
+        self.shown.publishes(child_slot)
+    }
+
+    fn describe_approximate_paint_clip(&self, child_slot: usize, _size: Size) -> Option<Rect> {
+        self.shown.clip_of(child_slot)
     }
 }
 

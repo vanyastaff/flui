@@ -227,8 +227,6 @@ fn calc_cache_offset(c: &SliverConstraints, from: f64, to: f64) -> f64 {
 ///   `NoChild` outcome of `on_absent`.
 /// - `pending_correction`: the anchor-correction accumulator (see
 ///   [`super::sliver_list`] module doc).
-/// - `attached_child_count`: written with the post-layout dense child count
-///   so the `&self` hit-test walk can reverse-iterate without re-querying.
 /// - `constraints`: sliver constraints for this layout pass.
 /// - `ctx`: live sliver layout context wired to the pipeline.
 /// - `on_absent(logical_i, dense_count, box_constraints, ctx)`: strategy for
@@ -236,7 +234,8 @@ fn calc_cache_offset(c: &SliverConstraints, from: f64, to: f64) -> f64 {
 ///   pre-loop child count; the request strategy ignores it — the element
 ///   tree decides placement once it services the request.
 /// - `placed`: cleared, then filled with every in-band child this pass
-///   positioned, at its undisplaced content position, for a placement track.
+///   positioned, in slot order and at its undisplaced content position, for
+///   a placement track and for the caller's shown record.
 ///
 /// ## Returns
 ///
@@ -256,7 +255,6 @@ pub(super) fn walk_virtualizer_band<'ctx, G>(
     logical_to_slot: &mut BTreeMap<usize, usize>,
     item_count: &mut usize,
     pending_correction: &mut f64,
-    attached_child_count: &mut usize,
     // Latches the count already warned about, so an unbounded window that
     // re-lays out every frame warns once rather than once per frame — the same
     // discipline as the fixed-extent list's `warned_truncation_for`.
@@ -474,15 +472,11 @@ where
     // in-band check → disposed instead of panicking on `offset_of`.
     let cache_last = cache_last.min(*item_count);
 
-    // ── 5. Snapshot attached count for hit-test (takes &self) ─────────────
+    // ── 5. The attached count this pass positions ─────────────────────────
     // Off-band eviction is not this function's job: the element tree drives
     // it via `SparseChildren::retain_band` using the `cache_first`/
     // `cache_last` band this function returns, which is what avoids an ABA
     // double-remove between the render and element sides.
-    // The attached count this pass positions. The hit-test snapshot is
-    // taken from it only once the geometry below validates: a rejected pass
-    // keeps the previous pass's child offsets, so a resident attached since
-    // then has no committed position and must not be reachable by index.
     let dense_now = ctx.child_count();
 
     // ── 6. Build slot → logical map for positioning ───────────────────────
@@ -550,9 +544,6 @@ where
         Some(correction) => geometry.with_scroll_offset_correction(correction),
         None => geometry,
     };
-    if geometry.validation_error().is_none() {
-        *attached_child_count = dense_now;
-    }
 
     // Return the geometry and the retained band so the caller can forward it
     // to `ctx.emit_retain_band`.

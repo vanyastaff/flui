@@ -8,12 +8,6 @@
   `Rc` (`RenderLayoutBuilder::new`, `set_shrink_cell`), so `perform_layout` publishes without a
   lock; `BuildDuringLayoutCell` no longer requires `Send + Sync`.
 
-### Removed
-
-- **`ElementBuildContext::tree` and `ElementBuildContext::build_owner`** (`flui-view`): build code
-  no longer gets the element tree's or build owner's `Arc<RwLock<…>>`, so it cannot hold one's
-  guard across a call that locks the other.
-
 ### Fixed
 
 - **Headless frame requests ran on the requesting thread** (`flui-native`):

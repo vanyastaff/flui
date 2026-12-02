@@ -28,8 +28,8 @@ use flui_interaction::pointer::HitTestResult;
 // their historical names so the render harness and the migrated tests keep
 // using `inspect::layer_structure` / `inspect::first_picture_bounds`.
 pub use flui_layer::testing::inspect::{
-    clip_paths, clip_rects, clip_rrects, first_opacity_alpha, first_picture_bounds,
-    first_transform_matrix, has_picture_layer, layer_kind, structure as layer_structure,
+    clip_paths, clip_rects, clip_rrects, first_picture_bounds, first_transform_matrix, layer_kind,
+    opacity_alphas, picture_count, structure as layer_structure,
     structure_with_depth as layer_structure_with_depth, transform_matrices,
 };
 
@@ -133,8 +133,9 @@ pub fn localize_hit_point(transform: Matrix4, global_x: f64, global_y: f64) -> O
 // ============================================================================
 
 /// Takes the typed snapshot of the whole render tree ([`PipelineOwner::inspect`]): each node's
-/// own fields (color, padding, direction, ...), the tree's facts (protocol, committed size or
-/// geometry, offset, dirty flags), and the parent/child structure.
+/// own fields (color, padding, direction, ...), the facts of its node (protocol, committed size
+/// or geometry, offset, dirty flags, and what its layout computed beyond them, such as
+/// `shown`), and the parent/child structure.
 ///
 /// Read it by type: `node.get::<f64>("width")`, `node.fact_as::<Size>("size")`.
 pub fn render_snapshot(owner: &PipelineOwner) -> SnapshotNode {

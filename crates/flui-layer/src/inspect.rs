@@ -91,11 +91,11 @@ impl Inspect for Layer {
                 );
             }
             Layer::Leader(layer) => {
-                out.field("link", &layer.link().id());
+                out.field("link", &layer.link());
                 out.field("offset", &layer.offset()).unit(Unit::LogicalPx);
             }
             Layer::Follower(layer) => {
-                out.field("link", &layer.link().id());
+                out.field("link", &layer.link());
                 out.field("target_offset", &layer.target_offset())
                     .unit(Unit::LogicalPx);
                 out.field("show_when_unlinked", &layer.show_when_unlinked());

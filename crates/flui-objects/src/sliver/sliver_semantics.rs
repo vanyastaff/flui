@@ -10,6 +10,8 @@ use flui_rendering::{
 };
 use flui_semantics::SemanticsConfiguration;
 
+use super::pass_through;
+
 /// Describes a sliver subtree to accessibility while preserving its geometry.
 /// Boundary, merge, reading-order and sibling-barrier policies use the same
 /// configuration and assembly rules as box annotations.
@@ -55,7 +57,13 @@ impl flui_foundation::inspect::Inspect for RenderSliverSemanticsAnnotations {
         "RenderSliverSemanticsAnnotations"
     }
 
-    fn inspect(&self, _out: &mut flui_foundation::inspect::Fields<'_>) {}
+    /// What it annotates, as `RenderSemanticsAnnotations` writes it, so the `Configuration`
+    /// seam sees an annotation the update left behind.
+    fn inspect(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
+        out.field("exclude_descendants", &self.exclude_descendants)
+            .default(&false);
+        flui_foundation::inspect::Inspect::inspect(&self.configuration, out);
+    }
 }
 
 impl RenderSliver for RenderSliverSemanticsAnnotations {
@@ -67,14 +75,11 @@ impl RenderSliver for RenderSliverSemanticsAnnotations {
         ctx: &mut SliverLayoutContext<'_, Single, Self::ParentData>,
     ) -> flui_rendering::RenderResult<SliverGeometry> {
         let constraints = *ctx.constraints();
-        if ctx.child_count() == 0 {
-            return Ok(SliverGeometry::ZERO);
-        }
-        ctx.layout_child(0, constraints)
+        pass_through::lay_out_child(ctx, constraints)
     }
 
     fn hit_test(&self, ctx: &mut SliverHitTestContext<'_, Single, Self::ParentData>) -> bool {
-        ctx.hit_test_child_at_layout_offset(0)
+        pass_through::hit_test_child(ctx)
     }
 
     fn describe_semantics_configuration(&self, config: &mut SemanticsConfiguration) {

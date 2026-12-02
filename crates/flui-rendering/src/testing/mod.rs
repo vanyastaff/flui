@@ -14,12 +14,14 @@
 //!    tagging nodes with [`TreeNode::label`], and optionally attaching
 //!    [`ParentDataSeed`] presets (stack positioning, flex factors, …) via
 //!    [`TreeNode::with_parent_data_seed`].
-//! 2. Hand it to [`RenderTester::mount`] and pick a run depth — both apply
+//! 2. Hand it to [`RenderTester::mount`] and pick a run depth — each applies
 //!    equally to Box and Sliver:
+//!    - [`RenderTester::run_mount`] -> [`LayoutRun`] (mounted, not laid out);
 //!    - [`RenderTester::run_layout`] -> [`LayoutRun`] (geometry/offsets,
 //!      no frame);
 //!    - [`RenderTester::run_frame`] -> [`FrameRun`] (full frame: layer
-//!      structure, picture bounds, [`FrameReport`], repeated `pump`).
+//!      structure, picture bounds, what it painted through
+//!      [`FrameRun::paint`], [`FrameReport`], repeated `pump`).
 //! 3. Inspect via the shared [`Probe`] trait (`offset`, `box_geometry`,
 //!    `sliver_geometry`, `hit`, `id`) and, for proxy/leaf query contracts,
 //!    [`BoxQueryRun`] (`min_intrinsic_width`, `dry_layout`, `dry_baseline`, …).
@@ -66,34 +68,35 @@
 //! ```
 
 pub mod assertions;
+mod frame_paint;
 mod harness;
 pub mod inspect;
 pub mod parent_data;
+mod predictions;
 pub mod queries;
 pub mod raw_tree;
 mod report;
 pub mod scene;
+pub mod seam;
 pub mod sliver;
 pub mod snapshot;
+pub mod stale;
 pub mod tree;
 
 pub use assertions::{
     assert_descendant_properties, assert_has_committed_geometry, assert_has_committed_size,
     assert_properties,
 };
+pub use frame_paint::FramePaint;
 pub use harness::{
-    CompositingRun,
-    FrameRun,
-    LayoutRun,
-    PaintRun,
-    RenderTester,
-    SemanticsRun,
-    edit_render_object,
+    CompositingRun, FrameRun, LayoutRun, PaintRun, RenderTester, SemanticsRun, edit_render_object,
     update_render_object,
-    // `has_overflow` moved to `flui-objects/tests/helpers.rs` (downcasts concrete objects).
 };
 pub use inspect::{Probe, hit_path_with_transforms, localize_hit_point};
 pub use parent_data::ParentDataSeed;
+pub use predictions::{
+    BoxMisprediction, Coverage, Misprediction, Mispredictions, Question, check_predictions,
+};
 pub use queries::BoxQueryRun;
 pub use report::FrameReport;
 pub use scene::{SceneHost, compose_root};

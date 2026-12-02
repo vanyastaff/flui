@@ -7,9 +7,8 @@ use std::fmt;
 use std::rc::Rc;
 
 use flui_foundation::Variable;
-use flui_foundation::geometry::{Axis, Offset, Rect, Size};
+use flui_foundation::geometry::{Axis, Rect, Size};
 use flui_foundation::inspect::{Fields, Inspect, Unit};
-use flui_painting::paint::Clip;
 use flui_rendering::{
     constraints::{SliverConstraints, SliverGeometry, child_paint_offset},
     context::{PaintContext, SliverHitTestContext, SliverLayoutContext},
@@ -20,6 +19,7 @@ use flui_rendering::{
 
 use super::geometry::{CarouselGeometry, mask_rect};
 use super::layout::CarouselLayout;
+use crate::shown::{PartsBuilder, SliverParts};
 use crate::sliver::pinned::{PinnedChildren, PinnedPlace};
 
 /// Where each laid-out item of a carousel was last masked, for the item's own content to
@@ -105,30 +105,6 @@ impl CarouselConfig {
     }
 }
 
-/// One laid-out item, as paint and hit testing need it.
-#[derive(Debug, Clone, Copy)]
-struct Shown {
-    slot: usize,
-    /// The child's paint offset in the sliver.
-    offset: Offset,
-    /// Its distance from the viewport's leading edge, along the scroll axis.
-    main: f64,
-    mask: Rect,
-    mask_extent: f64,
-}
-
-impl Shown {
-    /// The mask in the sliver's coordinates.
-    fn clip(&self) -> Rect {
-        Rect::from_ltrb(
-            self.mask.left() + self.offset.dx,
-            self.mask.top() + self.offset.dy,
-            self.mask.right() + self.offset.dx,
-            self.mask.bottom() + self.offset.dy,
-        )
-    }
-}
-
 /// A carousel sliver: items laid out at the layout's large extent along a horizontal or
 /// vertical scroll axis, each clipped to the size of the keyline it passes.
 ///
@@ -149,8 +125,9 @@ pub struct RenderSliverCarousel {
     /// The geometry of the last pass, kept while viewport, configuration and count stay.
     geometry: Option<(f64, CarouselGeometry)>,
     logical_to_slot: BTreeMap<usize, usize>,
-    /// Back to front.
-    shown: Vec<Shown>,
+    /// The items the last layout shows, each masked, the largest last; and its pinned
+    /// residents, announced.
+    shown: SliverParts,
     axis: Axis,
     warned_unbounded: bool,
     /// The accessible set the items announce, when it differs from the item count.
@@ -172,7 +149,7 @@ impl RenderSliverCarousel {
             frames,
             geometry: None,
             logical_to_slot: BTreeMap::new(),
-            shown: Vec::new(),
+            shown: SliverParts::new(),
             axis: Axis::Horizontal,
             warned_unbounded: false,
             collection: None,
@@ -284,12 +261,11 @@ impl RenderSliverCarousel {
         Some(geometry)
     }
 
+    /// The geometry of a pass that shows nothing, its record left empty.
     fn nothing(
-        &mut self,
+        &self,
         ctx: &mut SliverLayoutContext<'_, Variable, SliverMultiBoxAdaptorParentData>,
     ) -> SliverGeometry {
-        self.shown.clear();
-        self.pinned.clear_slots();
         self.frames.replace(std::iter::empty());
         ctx.emit_retain_band(0, 0);
         SliverGeometry::new(0.0, 0.0, 0.0)
@@ -316,31 +292,17 @@ impl Inspect for RenderSliverCarousel {
         out.field("item_count", &self.item_count);
         out.field("spacing", &self.config.spacing)
             .unit(Unit::LogicalPx);
-        out.field("shown", &self.shown.len());
     }
 }
 
-impl RenderSliver for RenderSliverCarousel {
-    type Arity = Variable;
-    type ParentData = SliverMultiBoxAdaptorParentData;
-
-    fn describe_semantics_configuration(
-        &self,
-        config: &mut flui_semantics::SemanticsConfiguration,
-    ) {
-        use flui_semantics::{SemanticsCollection, SemanticsCollectionKind};
-        config.set_lazy_collection(self.collection.unwrap_or_else(|| {
-            SemanticsCollection::new(SemanticsCollectionKind::List, Some(self.item_count))
-        }));
-        if let Some(label) = &self.collection_label {
-            config.set_label(label.as_ref());
-        }
-    }
-
-    fn perform_layout(
+impl RenderSliverCarousel {
+    /// Lays the window out, shows each item it places under its mask, the largest last, and
+    /// announces the pinned residents it lays out.
+    fn lay_out(
         &mut self,
-        ctx: &mut SliverLayoutContext<'_, Variable, Self::ParentData>,
-    ) -> flui_rendering::RenderResult<SliverGeometry> {
+        ctx: &mut SliverLayoutContext<'_, Variable, SliverMultiBoxAdaptorParentData>,
+        mut pass: PartsBuilder,
+    ) -> flui_rendering::RenderResult<(SliverGeometry, PartsBuilder)> {
         let constraints = *ctx.constraints();
         self.axis = constraints.axis_direction.axis();
         let Some(viewport) = bounded_viewport(&constraints) else {
@@ -354,24 +316,24 @@ impl RenderSliver for RenderSliverCarousel {
                      nothing under an unbounded one (a shrink-wrapping viewport)"
                 );
             }
-            return Ok(self.nothing(ctx));
+            return Ok((self.nothing(ctx), pass));
         };
         if self.item_count == 0 {
-            return Ok(self.nothing(ctx));
+            return Ok((self.nothing(ctx), pass));
         }
         let Some(geometry) = self.geometry_for(viewport) else {
-            return Ok(self.nothing(ctx));
+            return Ok((self.nothing(ctx), pass));
         };
         if let Some(index) = self.frames.initial.take() {
             let correction = geometry.rest_offset(index) - constraints.scroll_offset;
             if correction.abs() > flui_foundation::geometry::PRECISION_ERROR_TOLERANCE {
-                return Ok(SliverGeometry::scroll_offset_correction(correction));
+                return Ok((SliverGeometry::scroll_offset_correction(correction), pass));
             }
         }
         let offset = constraints.scroll_offset.max(0.0);
         let keylines = geometry.keylines_at(offset);
         let Some((first, mut last)) = geometry.window(&keylines, offset) else {
-            return Ok(self.nothing(ctx));
+            return Ok((self.nothing(ctx), pass));
         };
 
         self.logical_to_slot.clear();
@@ -416,7 +378,11 @@ impl RenderSliver for RenderSliverCarousel {
 
         let cross = constraints.cross_axis_extent;
         let horizontal = self.axis == Axis::Horizontal;
-        let mut shown = Vec::with_capacity(placed.len());
+        // Each placed item whose mask has extent: its mask's extent, its slot and the mask in
+        // the sliver's coordinates. An item whose mask is empty is laid out and not shown: a
+        // centred hero layout whose spacing leaves its large keyline no room gives the item on
+        // it no extent (`hero` in `keylines.rs`).
+        let mut masked = Vec::with_capacity(placed.len());
         let mut frames = Vec::with_capacity(placed.len());
         for (index, slot, layout_offset, placement) in placed {
             let paint_offset = child_paint_offset(&constraints, &sliver, layout_offset, extent);
@@ -429,89 +395,95 @@ impl RenderSliver for RenderSliverCarousel {
                     progress: placement.progress,
                 },
             ));
-            shown.push(Shown {
-                slot,
-                offset: paint_offset,
-                main: layout_offset - offset,
-                mask,
-                mask_extent: placement.mask_extent,
-            });
+            if placement.mask_extent > 0.0 {
+                masked.push((
+                    placement.mask_extent,
+                    slot,
+                    mask.translate_offset(paint_offset),
+                ));
+            }
         }
-        shown.sort_by(|a, b| a.mask_extent.total_cmp(&b.mask_extent));
-        self.shown = shown;
+        masked.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, slot, clip) in masked {
+            pass.show(slot, Some(clip));
+        }
         self.frames.replace(frames.into_iter());
 
         // A pinned item is placed where it rests on the large keyline: the
         // keylines at the current offset park every item outside them at an
         // edge, which is no place to reveal it from.
         let item_count = self.item_count;
-        self.pinned.lay_out(first..last + 1, ctx, |index| {
-            (index < item_count).then(|| {
-                let rest = geometry.rest_offset(index);
-                let placement = geometry.place(index, rest);
-                let layout_offset = rest + placement.center - extent / 2.0;
-                PinnedPlace {
-                    constraints: child_constraints,
-                    layout_offset,
-                    paint_offset: child_paint_offset(&constraints, &sliver, layout_offset, extent),
-                }
-            })
-        })?;
-        Ok(sliver)
+        self.pinned
+            .lay_out(first..last + 1, ctx, &mut pass, |index| {
+                (index < item_count).then(|| {
+                    let rest = geometry.rest_offset(index);
+                    let placement = geometry.place(index, rest);
+                    let layout_offset = rest + placement.center - extent / 2.0;
+                    PinnedPlace {
+                        constraints: child_constraints,
+                        layout_offset,
+                        paint_offset: child_paint_offset(
+                            &constraints,
+                            &sliver,
+                            layout_offset,
+                            extent,
+                        ),
+                    }
+                })
+            })?;
+        Ok((sliver, pass))
+    }
+}
+
+impl RenderSliver for RenderSliverCarousel {
+    type Arity = Variable;
+    type ParentData = SliverMultiBoxAdaptorParentData;
+
+    /// What the last layout shows: the number of children it shows.
+    fn inspect_layout(&self, out: &mut Fields<'_>) {
+        out.field("shown", &self.shown.shown_count());
+    }
+
+    fn describe_semantics_configuration(
+        &self,
+        config: &mut flui_semantics::SemanticsConfiguration,
+    ) {
+        use flui_semantics::{SemanticsCollection, SemanticsCollectionKind};
+        config.set_lazy_collection(self.collection.unwrap_or_else(|| {
+            SemanticsCollection::new(SemanticsCollectionKind::List, Some(self.item_count))
+        }));
+        if let Some(label) = &self.collection_label {
+            config.set_label(label.as_ref());
+        }
+    }
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut SliverLayoutContext<'_, Variable, Self::ParentData>,
+    ) -> flui_rendering::RenderResult<SliverGeometry> {
+        let constraints = *ctx.constraints();
+        let pass = self.shown.begin(&constraints);
+        let laid_out = self.lay_out(ctx, pass);
+        self.shown.commit(laid_out)
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Variable>) {
-        for item in &self.shown {
-            if item.mask_extent <= 0.0 {
-                continue;
-            }
-            ctx.with_clip_rect(item.clip(), Clip::HardEdge, |ctx| {
-                ctx.paint_child(item.slot);
-            });
-        }
+        self.shown.paint(ctx);
     }
 
     fn hit_test(&self, ctx: &mut SliverHitTestContext<'_, Variable, Self::ParentData>) -> bool {
-        let extent = self
-            .geometry
-            .as_ref()
-            .map_or(0.0, |(_, geometry)| geometry.item_extent());
-        for item in self.shown.iter().rev() {
-            if item.mask_extent <= 0.0 {
-                continue;
-            }
-            let start = item.main + (extent - item.mask_extent) / 2.0;
-            if ctx.is_within_main_axis_range(start, start + item.mask_extent)
-                && ctx.hit_test_child_at_layout_offset(item.slot)
-            {
-                return true;
-            }
-        }
-        false
+        self.shown.hit_test(ctx)
     }
 
-    /// A shown item with a visible mask, or a pinned child: paint and hit
-    /// testing go through the shown items alone, so a pinned child is
-    /// announced without being drawn or reached.
     fn visits_child_for_semantics(&self, child_slot: usize, _size: Size) -> bool {
-        self.pinned.is_pinned_slot(child_slot)
-            || self
-                .shown
-                .iter()
-                .any(|item| item.slot == child_slot && item.mask_extent > 0.0)
+        self.shown.publishes(child_slot)
     }
 
     fn describe_approximate_paint_clip(&self, child_slot: usize, _size: Size) -> Option<Rect> {
-        self.shown
-            .iter()
-            .find(|item| item.slot == child_slot)
-            .map(Shown::clip)
+        self.shown.clip_of(child_slot)
     }
 
     fn describe_semantics_clip(&self, child_slot: usize, _size: Size) -> Option<SemanticsClip> {
-        self.shown
-            .iter()
-            .find(|item| item.slot == child_slot)
-            .map(|item| SemanticsClip::Bounds(item.clip()))
+        self.shown.clip_of(child_slot).map(SemanticsClip::Bounds)
     }
 }

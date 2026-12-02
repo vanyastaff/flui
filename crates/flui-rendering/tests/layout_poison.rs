@@ -10,15 +10,16 @@
 //! - structural failures poison immediately and the node is skipped inside
 //!   later walks until freshly invalidated;
 //! - retriable failures poison only after a budget of consecutive attempts;
-//! - a fresh invalidation (`mark_needs_layout`) lifts the poison, and a
-//!   success fully clears the failure record;
+//! - a fresh invalidation (`mark_needs_layout`) lifts the poison, a reassemble lifts every
+//!   node's, and a success fully clears the failure record;
 //! - a poisoned node's stand-in geometry is its LAST COMMITTED size when it
 //!   once succeeded, and exactly `Size::ZERO` when it never did — never a
 //!   value the node would produce if re-attempted right now. The retention
 //!   half is pinned near the end of this file.
 
+use parking_lot::Mutex;
 use std::sync::{
-    Arc, Mutex,
+    Arc,
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
@@ -57,6 +58,8 @@ struct FlakyLeaf {
     attempts: Arc<AtomicUsize>,
     fail: bool,
     mode: FailMode,
+    /// Whether the reload hook panics once it has replaced the failing code.
+    reload_hook_panics: bool,
 }
 
 impl flui_foundation::inspect::Inspect for FlakyLeaf {
@@ -104,6 +107,15 @@ impl RenderObject<BoxProtocol> for FlakyLeaf {
     ) -> HitTestOutcome {
         HitTestOutcome::miss()
     }
+
+    /// Stands for a reload that replaced the failing code: after it the leaf lays out.
+    fn reassemble(&mut self) {
+        self.fail = false;
+        assert!(
+            !self.reload_hook_panics,
+            "FlakyLeaf: the reload hook failed"
+        );
+    }
 }
 
 /// Mounts `RenderPadding(5) → FlakyLeaf(fail = true)` and runs the first
@@ -113,12 +125,21 @@ impl RenderObject<BoxProtocol> for FlakyLeaf {
 /// must be constraint-valid or its "recovery" layout would fail output
 /// validation instead of committing.
 fn mount_failing(mode: FailMode) -> (FrameRun, RenderId, RenderId, Arc<AtomicUsize>) {
+    mount_failing_with(mode, false)
+}
+
+/// [`mount_failing`], with a leaf whose reload hook panics when `reload_hook_panics`.
+fn mount_failing_with(
+    mode: FailMode,
+    reload_hook_panics: bool,
+) -> (FrameRun, RenderId, RenderId, Arc<AtomicUsize>) {
     let attempts = Arc::new(AtomicUsize::new(0));
     let run = RenderTester::mount(
         box_node(RenderPadding::all(5.0)).child(
             box_node(FlakyLeaf {
                 attempts: Arc::clone(&attempts),
                 fail: true,
+                reload_hook_panics,
                 mode,
             })
             .label("leaf"),
@@ -216,6 +237,90 @@ pub(crate) fn fresh_invalidation_lifts_poison_and_layout_recovers() {
 }
 
 // ============================================================================
+// A reassemble lifts the poison; the reloaded code is tried
+// ============================================================================
+
+/// A hot reload is the usual cure for a layout that fails, and its reassemble sets the layout
+/// flag of every node past the invalidation walk that lifts poison. It lifts the poison itself:
+/// a node left poisoned would be skipped by the pass the reassemble asks for and keep its
+/// stand-in under the code that now lays out.
+pub(crate) fn a_reassemble_lifts_poison_and_layout_recovers() {
+    let (mut run, root, leaf, attempts) = mount_failing(FailMode::Structural);
+    assert_eq!(attempts.load(Ordering::Relaxed), 1);
+
+    run.owner_mut().mark_needs_layout(root);
+    run.pump();
+    assert_eq!(
+        attempts.load(Ordering::Relaxed),
+        1,
+        "precondition: the leaf is poisoned, a relayout of its parent does not try it",
+    );
+
+    // `FlakyLeaf::reassemble` is the reload: the leaf's layout no longer fails.
+    run.owner_mut().reassemble();
+    run.pump();
+    assert_eq!(
+        attempts.load(Ordering::Relaxed),
+        2,
+        "the reassemble lifted the poison and the pass it asked for tried the leaf",
+    );
+    assert_eq!(run.box_geometry(leaf), Size::new(40.0, 40.0));
+    assert_eq!(
+        run.box_geometry(root),
+        Size::new(50.0, 50.0),
+        "the parent is laid out around the recovered child (40 + 2×5 padding)",
+    );
+
+    run.pump_idle_frames(2);
+}
+
+/// What a reassemble runs that the owner does not own is contained, so the reload reaches every
+/// node whichever of it panics: the host's wake, which the first mark of the root delivers
+/// before the leaf is reached, or the leaf's own hook. The poisoned leaf is tried by the next
+/// frame in both cases, and the panic is the one the reassemble raises.
+pub(crate) fn a_reassemble_reaches_every_node_when_a_wake_or_a_hook_panics() {
+    for (case, wake_panics, hook_panics, raised) in [
+        ("wake", true, false, "the host's wake failed"),
+        ("hook", false, true, "FlakyLeaf: the reload hook failed"),
+        ("wake and hook", true, true, "the host's wake failed"),
+    ] {
+        let (mut run, root, leaf, attempts) = mount_failing_with(FailMode::Structural, hook_panics);
+        run.owner_mut().mark_needs_layout(root);
+        run.pump();
+        assert_eq!(
+            attempts.load(Ordering::Relaxed),
+            1,
+            "{case}: precondition, the leaf is poisoned",
+        );
+
+        if wake_panics {
+            run.owner_mut()
+                .set_on_need_visual_update(|| panic!("the host's wake failed"));
+        }
+        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run.owner_mut().reassemble();
+        }))
+        .expect_err("the first panic is raised once everything has run");
+        assert_eq!(
+            flui_foundation::panic::payload_text(&*payload),
+            Some(raised),
+            "{case}: the first of the panics is the one raised",
+        );
+        run.owner_mut().set_on_need_visual_update(|| {});
+
+        run.pump();
+        assert_eq!(
+            attempts.load(Ordering::Relaxed),
+            2,
+            "{case}: the leaf was marked and its poison lifted, so the frame tried it",
+        );
+        assert_eq!(run.box_geometry(leaf), Size::new(40.0, 40.0), "{case}");
+        assert_eq!(run.box_geometry(root), Size::new(50.0, 50.0), "{case}");
+        run.pump_idle_frames(2);
+    }
+}
+
+// ============================================================================
 // (c) A single transient failure does NOT poison
 // ============================================================================
 
@@ -269,6 +374,7 @@ pub(crate) fn a_failed_dirty_root_keeps_the_rest_of_its_batch() {
         let leaf = |attempts: &Arc<AtomicUsize>| FlakyLeaf {
             attempts: Arc::clone(attempts),
             fail: false,
+            reload_hook_panics: false,
             mode,
         };
         // Each leaf sits under a tight 40×40 box, so each is its own relayout
@@ -397,10 +503,7 @@ impl RenderObject<BoxProtocol> for RetainingLeaf {
             !self.panic.load(Ordering::Relaxed),
             "RetainingLeaf: deliberate layout panic",
         );
-        let size = *self
-            .size_on_success
-            .lock()
-            .expect("size_on_success mutex must not be poisoned");
+        let size = *self.size_on_success.lock();
         Ok(ctx.constraints().constrain(size))
     }
 
@@ -497,7 +600,7 @@ pub(crate) fn a_poisoned_leaf_stands_in_with_its_last_committed_size_not_zero() 
     // parent's child-layout callback, which hands the parent `Size::ZERO`
     // and records the failure against the leaf's retry budget.
     panic.store(true, Ordering::Relaxed);
-    *size_on_success.lock().expect("size_on_success mutex") = s2;
+    *size_on_success.lock() = s2;
     run.owner_mut().mark_needs_layout(leaf);
     run.pump();
     assert_eq!(

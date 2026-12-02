@@ -159,9 +159,8 @@ mod gpu_tests {
         painter.draw_rect(layer_bounds, &Paint::fill(source_color));
         painter.restore_layer();
 
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("Multiply Layer Test Encoder"),
-        });
+        let mut encoder =
+            crate::frame::encoder::FrameEncoder::new(&device, Some("Multiply Layer Test Encoder"));
         let target = RenderTarget::sampleable(&surface_view, &surface_texture);
         painter
             .render(target, &mut encoder)
@@ -210,9 +209,8 @@ mod gpu_tests {
         clear_surface_to_color(device, queue, &surface_view, wgpu::Color::GREEN);
         let mut painter = build_painter(Arc::clone(device), Arc::clone(queue));
         scene(&mut painter);
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("Layer Region Test Encoder"),
-        });
+        let mut encoder =
+            crate::frame::encoder::FrameEncoder::new(device, Some("Layer Region Test Encoder"));
         painter
             .render(
                 RenderTarget::sampleable(&surface_view, &surface_texture),

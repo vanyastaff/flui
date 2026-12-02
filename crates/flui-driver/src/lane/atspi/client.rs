@@ -509,6 +509,16 @@ fn describe(
     if state.contains(State::Selectable) {
         node.selected = Some(state.contains(State::Selected));
     }
+    if role == AtspiRole::HEADING {
+        let attributes = keep(&mut reads, proxy.get_attributes());
+        node.level = roles::heading_level(
+            role,
+            attributes
+                .as_ref()
+                .and_then(|attributes| attributes.get("level"))
+                .map(String::as_str),
+        );
+    }
     // The adapter marks a node it does not disable enabled and sensitive, or read-only.
     node.disabled = !state.contains(State::Enabled) && !state.contains(State::ReadOnly);
     node.focused = state.contains(State::Focused);

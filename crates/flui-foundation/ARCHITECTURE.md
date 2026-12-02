@@ -310,6 +310,28 @@ which the workspace has left. Invariants:
   (`8,8 344x32`), `EdgeInsets` (`8` or `top,right,bottom,left`) and every `Value` prints numbers
   in Rust's shortest round-trip form, and `geometry_text_parses_back_to_the_same_values` parses
   them back bit for bit. `Debug` is not an output format.
+- **A seam record is a snapshot printed without what a process mints.** `testing::seam::Record`
+  (the `testing` feature, ADR-0406 §1) prints the snapshot of an `InspectTree` a node a line
+  in the snapshot's order: the kind, then the kept facts and fields as `name=value` in the
+  pinned text form, a colour by its channels since its `Display` rounds them to bytes. It
+  walks nothing itself, so what the snapshot decides holds in a record: a node whose
+  description panics, in its `inspect` or in what its tree says of it, keeps its line with
+  `inspect_failed`, recorded with the part the panic cut short (a field for `inspect`, a fact
+  for the tree) and printed with its message only in a record whose names for that part keep
+  `inspect_failed`, so a
+  record of another part cannot be blamed for it (`a_description_that_panics_keeps_its_line`,
+  `a_tree_that_panics_over_a_node_prints_its_message_with_the_facts`,
+  `a_panic_over_a_node_s_facts_is_recorded_on_that_node_and_the_walk_goes_on`); the name is
+  reserved, so a field a description writes under it is not recorded
+  (`a_field_written_under_the_failure_s_name_is_not_recorded`); and a shared
+  object prints its number, one
+  numbering for everything written into a record, which borrows it all for its lifetime so
+  that no address is taken twice (`a_shared_object_prints_its_number_in_the_record`). A
+  node has no id, a `Value::Link` field prints its name alone, and an identity the process
+  minted is a shared object (`Shared::minted`: a layer link, a texture), numbered as the
+  others are, so two mounts of one tree print one text and two nodes that hold one identity
+  still read as holding one (`an_identity_prints_as_where_it_was_met`). A line break inside a
+  value is escaped, so a line is always a node.
 - **The diff's tolerance is the unit's.** Pixels for geometry and `logical_px`/`device_px`
   fields, and an exact comparison for a field with no unit.
 
@@ -348,7 +370,7 @@ typed protocol tree rather than this diagnostics representation (ADR-0095).
 | Site | Primitive | Where | Why |
 |------|-----------|-------|-----|
 | `GlobalKey` ID counter | `AtomicU64` (static) | `key.rs:140, 462` | Monotonic key allocator. `fetch_add` only, no contention pattern. Off any hot path. |
-| `Notifier::listeners` | `Rc<ListenerStorage>` with `RefCell<Listeners>`: registrations sorted by `ListenerId`, each a `NotificationCallback` held by value (the caller's own closure `Rc`, no envelope around it), the first inline, a withdrawn one an empty slot until the empty outnumber the live | `notifier/channel.rs` | Owner-local membership. Delivery snapshots registration order and releases every borrow before invocation or retirement. `ChangeNotifier` adapts this same storage. |
+| `Notifier::storage` | `OnceCell<Rc<ListenerStorage>>`, made by the first registration, clone, minted id or round with an observer (a channel nobody listens to or observes allocates nothing; a disposal before then is the notifier's own `disposed_unshared` flag, which the storage starts from, so retiring an idle owner allocates nothing), with `RefCell<Listeners>`: registrations sorted by `ListenerId`, each a `NotificationCallback` held by value (the caller's own closure `Rc`, no envelope around it), the first inline, a withdrawn one an empty slot until the empty outnumber the live | `notifier/channel.rs` | Owner-local membership. Delivery snapshots registration order and releases every borrow before invocation or retirement. `ChangeNotifier` adapts this same storage. |
 | `Notifier::next_id` | `IdMint<ListenerId>` | `notifier/channel.rs` | Monotonic owner-local identities. Exhaustion refuses permanently before an identity can be reissued. |
 
 No `RwLock` in `flui-foundation`. No primitive listed here sits inside `perform_layout` / `paint` / `View::build`.

@@ -1,7 +1,8 @@
 //! The session's input policy, the scenario's window rule and the OS-input announcement
 //! (ADR-0238 §5, §11), on the headless target with a scripted OS lane.
 
-use std::sync::{Arc, Mutex};
+use parking_lot::Mutex;
+use std::sync::Arc;
 use std::time::Duration;
 
 use flui_driver::coordinates::DevicePoint;
@@ -547,7 +548,7 @@ fn serving_taps(delay: Duration) -> (ScriptedAgent, Arc<Mutex<Vec<String>>>) {
             method::ElementTap::NAME,
         ],
         Box::new(move |name, _| {
-            log.lock().expect("the log").push(name.to_owned());
+            log.lock().push(name.to_owned());
             match name {
                 "windows.list" => Reply::Result(json!({ "windows": ["w1"] })),
                 "element.tap" => {
@@ -597,7 +598,6 @@ fn a_gesture_the_agent_serves_goes_to_it_except_on_the_os_path() {
     let taps = |asked: &Mutex<Vec<String>>| {
         asked
             .lock()
-            .expect("the log")
             .iter()
             .filter(|name| name.as_str() == method::ElementTap::NAME)
             .count()
@@ -654,7 +654,7 @@ fn a_handles_gesture_on_the_synthetic_path_is_sent_to_the_agent_not_composed() {
         .window(window)
         .tap_at(LogicalPoint::new(4.0, 4.0))
         .expect("the agent answers a tap at a point");
-    let asked = asked.lock().expect("the log");
+    let asked = asked.lock();
     assert_eq!(
         asked
             .iter()
@@ -693,7 +693,7 @@ fn serving_every_gesture() -> (ScriptedAgent, Arc<Mutex<Vec<String>>>) {
             method::ElementPressKeys::NAME,
         ],
         Box::new(move |name, _| {
-            log.lock().expect("the log").push(name.to_owned());
+            log.lock().push(name.to_owned());
             match name {
                 "windows.list" => Reply::Result(json!({ "windows": ["w1"] })),
                 _ => Reply::Result(json!({ "via": "synthetic", "effect": { "kind": "ran" } })),
@@ -737,7 +737,7 @@ fn each_gesture_the_agent_serves_reaches_it_as_its_own_method() {
         (method::ElementTypeText::NAME, target.type_text("a")),
         (method::ElementPressKeys::NAME, target.press_keys(&["a"])),
     ];
-    let asked = asked.lock().expect("the log");
+    let asked = asked.lock();
     let gestures: Vec<&str> = asked
         .iter()
         .map(String::as_str)
@@ -776,7 +776,7 @@ fn a_composed_scroll_into_view_refuses_a_path_it_has_no_form_on() {
             "{path:?}: {refused:?}"
         );
     }
-    let asked = asked.lock().expect("the log");
+    let asked = asked.lock();
     assert!(
         asked
             .iter()
@@ -805,7 +805,7 @@ fn recording_via() -> (ScriptedAgent, Arc<Mutex<Vec<Asked>>>) {
             let via = params
                 .get("via")
                 .map(|via| serde_json::from_value::<InputPolicy>(via.clone()).expect("a policy"));
-            log.lock().expect("the log").push((name.to_owned(), via));
+            log.lock().push((name.to_owned(), via));
             match name {
                 "windows.list" => Reply::Result(json!({ "windows": ["w1"] })),
                 _ => Reply::Result(json!({ "via": "synthetic", "effect": { "kind": "ran" } })),
@@ -831,7 +831,7 @@ fn a_scroll_until() -> flui_driver::protocol::input::ScrollUntilParams {
 
 /// The method the agent was asked last, and its `via`.
 fn last_asked(asked: &Mutex<Vec<Asked>>) -> Option<Asked> {
-    asked.lock().expect("the log").last().cloned()
+    asked.lock().last().cloned()
 }
 
 /// The driver chooses a served gesture's path, and the agent, which knows no session, receives it
@@ -863,13 +863,13 @@ fn a_session_that_requires_a_path_has_it_required_by_the_agent() {
         )),
         "a tap has a semantic form: the session's requirement reaches the agent"
     );
-    let before = asked.lock().expect("the log").len();
+    let before = asked.lock().len();
     let pressed = driver.call::<method::ElementLongPress>(a_long_press());
     assert!(refused_semantic(&pressed), "{pressed:?}");
     let scrolled = driver.call::<method::ElementScrollUntil>(a_scroll_until());
     assert!(refused_semantic(&scrolled), "{scrolled:?}");
     assert_eq!(
-        asked.lock().expect("the log").len(),
+        asked.lock().len(),
         before,
         "a gesture with no semantic form is refused before the agent is asked"
     );

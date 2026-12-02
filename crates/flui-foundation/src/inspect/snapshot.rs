@@ -9,7 +9,7 @@ use crate::geometry::{EdgeInsets, Matrix4, Offset, Rect, Size};
 
 use super::fields::{Field, Fields, Inspect, Level, Meta, Seq, Sink, Unit};
 use super::tree::{InspectId, InspectTree, Link, Links};
-use super::value::{Rgba, Shared, Value};
+use super::value::{Identity, Rgba, Shared, Value};
 
 /// A [`Value`] that owns its data, as a snapshot keeps it.
 #[derive(Clone, Debug, PartialEq)]
@@ -251,9 +251,13 @@ pub enum SnapshotError {
     Busy(&'static str),
 }
 
-/// The fact a snapshot records on a node whose [`Inspect::inspect`] panicked: the panic's
-/// message, or `"opaque panic"` for a payload without one. The fields written before the
-/// panic are kept, and the walk goes on to the next node.
+/// What a snapshot records on a node whose description panicked: a fact when what the tree says
+/// of it ([`InspectTree::facts`]) panicked, a field when its [`Inspect::inspect`] did, each the
+/// panic's message, or `"opaque panic"` for a payload without one. What was written before the
+/// panic is kept, and the walk goes on to the next node.
+///
+/// The name is reserved: a field a description writes under it is not recorded, so a snapshot
+/// that holds it holds a failure.
 pub const INSPECT_FAILED: &str = "inspect_failed";
 
 /// Takes an owned snapshot of `tree` from the query's start node.
@@ -270,16 +274,28 @@ pub fn snapshot<T: InspectTree + ?Sized>(
     tree: &T,
     query: SnapshotQuery,
 ) -> Result<SnapshotNode, SnapshotError> {
+    // One numbering for the whole walk: every node borrowed below stays alive until it ends,
+    // so no two objects numbered here can share an address.
+    snapshot_numbered(tree, query, &mut Numbering::default())
+}
+
+/// [`snapshot`] with its shared objects numbered by `numbering`, so that several walks, and
+/// objects described outside one ([`describe`]), number as one.
+///
+/// Every object a walk numbers has to stay alive for as long as `numbering` is used: an address
+/// freed and taken again would give two objects one number.
+pub(crate) fn snapshot_numbered<T: InspectTree + ?Sized>(
+    tree: &T,
+    query: SnapshotQuery,
+    numbering: &mut Numbering,
+) -> Result<SnapshotNode, SnapshotError> {
     let start = query
         .root
         .or_else(|| tree.root())
         .ok_or(SnapshotError::Empty)?;
     let mut budget = query.max_nodes.map_or(u32::MAX, NonZeroU32::get);
-    // One numbering for the whole walk: every node borrowed below stays alive until it ends,
-    // so no two objects numbered here can share an address.
-    let mut numbering = Numbering::default();
     let mut node =
-        take(tree, start, &query, &mut budget, &mut numbering).ok_or(SnapshotError::Gone(start))?;
+        take(tree, start, &query, &mut budget, numbering).ok_or(SnapshotError::Gone(start))?;
     let mut children = tree.children(start);
     let mut depth = 0_u32;
     // The ancestors of `node` being filled, each with its children still to visit.
@@ -289,7 +305,7 @@ pub fn snapshot<T: InspectTree + ?Sized>(
             let descend = query.max_depth.is_none_or(|max| depth < max);
             if descend
                 && budget > 0
-                && let Some(taken) = take(tree, child, &query, &mut budget, &mut numbering)
+                && let Some(taken) = take(tree, child, &query, &mut budget, numbering)
             {
                 open.push((node, children, depth));
                 (node, children, depth) = (taken, tree.children(child), depth + 1);
@@ -316,66 +332,110 @@ fn take<T: InspectTree + ?Sized>(
 ) -> Option<SnapshotNode> {
     let view = tree.node(id)?;
     *budget = budget.saturating_sub(1);
+    let described = describe(view.object, query.level, numbering, |out| {
+        tree.facts(id, out);
+    });
+    Some(SnapshotNode {
+        id,
+        kind: view.object.kind(),
+        kind_args: described.kind_args,
+        facts: described.facts,
+        fields: described.fields,
+        rect: view.rect,
+        links: view.links,
+        children: Vec::new(),
+        omitted_children: 0,
+        debug_fields: described.debug_fields,
+    })
+}
+
+/// What an object says of itself, owned: the part of a [`SnapshotNode`] that needs no tree.
+pub(crate) struct Described {
+    /// Its kind's type arguments.
+    pub(crate) kind_args: Vec<&'static str>,
+    /// What `facts` wrote, up to its panic when it raised one, and then [`INSPECT_FAILED`] with
+    /// the panic's message.
+    pub(crate) facts: Vec<OwnedField>,
+    /// What the object's `inspect` wrote, up to its panic when it raised one, and then
+    /// [`INSPECT_FAILED`] with the panic's message.
+    pub(crate) fields: Vec<OwnedField>,
+    /// How many of the two are [`Value::Debug`].
+    pub(crate) debug_fields: u32,
+}
+
+/// Describes `object` with the fields at or under `level`, after the facts `facts` writes of
+/// it. A panic of `facts` is recorded as the [`INSPECT_FAILED`] fact and a panic of its
+/// [`Inspect::inspect`] as the [`INSPECT_FAILED`] field, and what each wrote before it is kept.
+/// The two are contained apart, so a description the tree could not finish still leaves the
+/// object's own, and a failure is read with the part it cut short.
+pub(crate) fn describe<N: Inspect + ?Sized>(
+    object: &N,
+    level: Level,
+    numbering: &mut Numbering,
+    facts: impl FnOnce(&mut Fields<'_>),
+) -> Described {
     let mut kind_args = Vec::new();
-    view.object.kind_args(&mut |arg| kind_args.push(arg));
+    object.kind_args(&mut |arg| kind_args.push(arg));
     let mut sink = OwnedSink {
-        level: query.level,
+        level,
         fields: Vec::new(),
         debug_fields: 0,
         numbering,
     };
-    tree.facts(id, &mut Fields::new(&mut sink));
-    let mut facts = core::mem::take(&mut sink.fields);
-    // An object's `inspect` is user code; its panic is this node's, not the snapshot's.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: an object's inspect panic is recorded on its node, not the snapshot"
-    )]
-    let inspected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        view.object.inspect(&mut Fields::new(&mut sink));
-    }));
-    if let Err(payload) = inspected {
-        let message = crate::panic::payload_text(&*payload).unwrap_or("opaque panic");
-        facts.push(OwnedField {
+    // Both run user code: a fact that holds a `Debug` value formats it (a view's key), a render
+    // object writes what its layout computed through the tree, and an object's `inspect` is its
+    // author's. A panic of either is this node's, not the snapshot's, and is recorded in the
+    // part it cut short.
+    let mut facts_failure = crate::panic::FirstPanic::new();
+    facts_failure.contain(|| facts(&mut Fields::new(&mut sink)));
+    let written = sink.fields.len();
+    let mut fields_failure = crate::panic::FirstPanic::new();
+    fields_failure.contain(|| object.inspect(&mut Fields::new(&mut sink)));
+    let mut facts = sink.fields;
+    let mut fields = facts.split_off(written);
+    record_failure(&facts_failure, &mut facts);
+    record_failure(&fields_failure, &mut fields);
+    // Dropping the collectors discards the payloads under containment.
+    drop((facts_failure, fields_failure));
+    Described {
+        kind_args,
+        facts,
+        fields,
+        debug_fields: sink.debug_fields,
+    }
+}
+
+/// Appends [`INSPECT_FAILED`] to `part` when `failure` holds the panic that cut it short.
+fn record_failure(failure: &crate::panic::FirstPanic, part: &mut Vec<OwnedField>) {
+    if let Some(payload) = failure.held() {
+        let message = crate::panic::payload_text(payload).unwrap_or("opaque panic");
+        part.push(OwnedField {
             name: INSPECT_FAILED,
             value: OwnedValue::Str(message.to_owned()),
             level: Level::Summary,
             unit: None,
             default: None,
         });
-        crate::panic::discard_payload(payload);
     }
-    Some(SnapshotNode {
-        id,
-        kind: view.object.kind(),
-        kind_args,
-        facts,
-        fields: sink.fields,
-        rect: view.rect,
-        links: view.links,
-        children: Vec::new(),
-        omitted_children: 0,
-        debug_fields: sink.debug_fields,
-    })
 }
 
 /// Numbers shared objects per type, in the order a walk meets them.
 #[derive(Default)]
-struct Numbering {
-    numbers: HashMap<(&'static str, usize), NonZeroU32>,
+pub(crate) struct Numbering {
+    numbers: HashMap<(&'static str, Identity), NonZeroU32>,
     last: HashMap<&'static str, NonZeroU32>,
 }
 
 impl Numbering {
-    fn number(&mut self, shared: Shared<'_>) -> NonZeroU32 {
-        let Some(address) = shared.address() else {
+    pub(crate) fn number(&mut self, shared: Shared<'_>) -> NonZeroU32 {
+        let Some(identity) = shared.identity() else {
             return shared
                 .number()
                 .expect("BUG: a shared value is either live or numbered");
         };
         *self
             .numbers
-            .entry((shared.ty(), address))
+            .entry((shared.ty(), identity))
             .or_insert_with(|| {
                 let next = self.last.get(shared.ty()).map_or(NonZeroU32::MIN, |last| {
                     last.checked_add(1)
@@ -397,6 +457,10 @@ struct OwnedSink<'n> {
 
 impl OwnedSink<'_> {
     fn push(&mut self, name: &'static str, value: OwnedValue, meta: Meta<'_>) {
+        // The name a failure is recorded under means a failure: a field written under it is not.
+        if name == INSPECT_FAILED {
+            return;
+        }
         if matches!(value, OwnedValue::Debug(_)) {
             self.debug_fields = self.debug_fields.saturating_add(1);
         }

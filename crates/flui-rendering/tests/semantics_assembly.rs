@@ -118,7 +118,7 @@ pub(crate) fn a_panicking_semantics_callback_leaves_the_phase() {
 /// panics: the transition is already committed, so the root's first assembly
 /// is queued and announced, and the panic reaches the caller.
 pub(crate) fn a_failing_semantics_transition_keeps_it() {
-    use std::sync::Mutex;
+    use parking_lot::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     /// Panics as it is destroyed while armed.
@@ -175,9 +175,7 @@ pub(crate) fn a_failing_semantics_transition_keeps_it() {
         let mut owner =
             flui_rendering::PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
         owner.set_semantics_update_callback(Rc::new(move |update: &flui_semantics::TreeUpdate| {
-            sink.lock()
-                .expect("the list is not poisoned")
-                .push(update.nodes.len());
+            sink.lock().push(update.nodes.len());
         }));
         owner.set_root_render_object(Box::new(ActionLeaf(Arc::clone(teardown))));
         owner.set_root_constraints(Some(constraints()));
@@ -236,11 +234,7 @@ pub(crate) fn a_failing_semantics_transition_keeps_it() {
         let frame = scene.run_frame(&mut owner);
         frame.expect("the next frame runs");
         assert!(
-            published
-                .lock()
-                .expect("the list is not poisoned")
-                .last()
-                .is_some_and(|nodes| *nodes > 0),
+            published.lock().last().is_some_and(|nodes| *nodes > 0),
             "the next frame publishes the first semantics tree"
         );
     }
@@ -261,6 +255,123 @@ pub(crate) fn a_failing_semantics_transition_keeps_it() {
         Some("teardown failed")
     );
     assert!(!owner.semantics_enabled(), "semantics stays disabled");
+}
+
+/// A root that leaves the root slot takes the semantics nodes it built with it at the next
+/// frame, whether it is removed or replaced: neither leaves a node marked, and a tree kept past
+/// it would publish to assistive technology what the window no longer shows. The stale tree is
+/// work the next frame owes until that frame removes it.
+pub(crate) fn a_removed_root_empties_the_semantics_tree() {
+    let mut scene = SceneHost::new();
+    let mut owner =
+        flui_rendering::PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+    owner.set_semantics_enabled(true);
+    let leaf = |label: &'static str| {
+        Box::new(SemanticsLeaf {
+            side: 20.0,
+            configuration: Some(labelled(label)),
+            ..Default::default()
+        })
+    };
+    let labels = |owner: &flui_rendering::PipelineOwner| -> Vec<String> {
+        owner
+            .semantics_owner()
+            .expect("semantics is enabled")
+            .tree()
+            .iter()
+            .filter_map(|(_, node)| node.label().map(str::to_owned))
+            .collect()
+    };
+    let root = owner.set_root_render_object(leaf("first"));
+    owner.set_root_constraints(Some(constraints()));
+    scene.run_frame(&mut owner).expect("the first frame runs");
+    assert_eq!(labels(&owner), ["first"]);
+    assert!(!owner.has_stale_semantics());
+
+    owner.remove_render_object(root);
+    assert!(
+        owner.has_stale_semantics(),
+        "the removed root's nodes are owed to the next frame"
+    );
+    scene
+        .run_frame(&mut owner)
+        .expect("the frame after the removal runs");
+    assert_eq!(owner.root_id(), None);
+    assert_eq!(
+        owner
+            .semantics_owner()
+            .expect("semantics is enabled")
+            .tree()
+            .len(),
+        0,
+        "no node outlives the root it described"
+    );
+
+    owner.set_root_render_object(leaf("second"));
+    scene
+        .run_frame(&mut owner)
+        .expect("the new root's frame runs");
+    assert_eq!(labels(&owner), ["second"]);
+    assert!(
+        !owner.has_stale_semantics(),
+        "the frame that removed the old tree settled what the removal owed"
+    );
+
+    owner.set_root_render_object(leaf("third"));
+    assert!(
+        owner.has_stale_semantics(),
+        "a replaced root's nodes are owed to the next frame"
+    );
+    scene
+        .run_frame(&mut owner)
+        .expect("the replacing frame runs");
+    assert_eq!(labels(&owner), ["third"]);
+    assert!(!owner.has_stale_semantics());
+
+    // A detach of the root that the same batch reattaches brings back the root that built
+    // the tree, so nothing is owed.
+    let third = owner.root_id().expect("the third root is in the slot");
+    let token = owner
+        .detach_render_subtrees(&[third])
+        .expect("the root detaches");
+    assert!(
+        owner.has_stale_semantics(),
+        "a detached root's nodes are stale"
+    );
+    owner
+        .attach_render_subtrees(token)
+        .expect("the root reattaches");
+    assert_eq!(owner.root_id(), Some(third));
+    assert!(
+        !owner.has_stale_semantics(),
+        "the reattached root still owns the tree it built"
+    );
+    owner.set_root_id(Some(third));
+    assert!(
+        !owner.has_stale_semantics(),
+        "setting the root the slot already holds owes nothing"
+    );
+
+    // Clearing the slot by id is a root that leaves it too.
+    owner.set_root_id(None);
+    assert!(owner.has_stale_semantics());
+    scene
+        .run_frame(&mut owner)
+        .expect("the frame after the slot is cleared runs");
+    assert_eq!(
+        owner
+            .semantics_owner()
+            .expect("semantics is enabled")
+            .tree()
+            .len(),
+        0
+    );
+
+    // A root that leaves before any frame assembled its nodes leaves an empty tree, which owes
+    // nothing.
+    owner.set_root_id(Some(third));
+    owner.set_root_id(None);
+    assert!(!owner.has_stale_semantics(), "an empty tree is not stale");
 }
 
 /// A fixed-size leaf that reports a configurable `SemanticsConfiguration`.
@@ -758,11 +869,12 @@ fn identified(identifier: &str, label: Option<&str>) -> SemanticsConfiguration {
     }
     config
 }
-/// An identifier names only the node its own configuration forms
-/// (ADR-0240): a boundary keeps it, a contributor absorbed into its
-/// ancestor and a boundary under a merge lose it, and an identifier alone
-/// forms no node.
-pub(crate) fn an_identifier_names_only_the_node_its_configuration_forms() {
+/// An identifier names the node its configuration forms or joins
+/// (ADR-0407): a boundary keeps its own, a contributor absorbed into its
+/// ancestor names that ancestor when it has none, a merged parent keeps its
+/// own over its merged child's, and an identifier alone forms and joins no
+/// node.
+pub(crate) fn an_identifier_names_the_node_its_configuration_forms_or_joins() {
     // The walk root's own children always form nodes, so the cases sit under
     // a plain boundary, where contributors are absorbed.
     let run = RenderTester::mount(
@@ -776,12 +888,13 @@ pub(crate) fn an_identifier_names_only_the_node_its_configuration_forms() {
                     })
                     .label("save"),
                 )
+                // Before the note, so a bare identifier that joined would win.
                 .child(box_node(SemanticsLeaf {
-                    configuration: Some(identified("note-id", Some("Note"))),
+                    configuration: Some(identified("bare-id", None)),
                     ..SemanticsLeaf::new(20.0)
                 }))
                 .child(box_node(SemanticsLeaf {
-                    configuration: Some(identified("bare-id", None)),
+                    configuration: Some(identified("note-id", Some("Note"))),
                     ..SemanticsLeaf::new(20.0)
                 }))
                 .child(
@@ -822,13 +935,14 @@ pub(crate) fn an_identifier_names_only_the_node_its_configuration_forms() {
     assert_eq!(node_of(save).config().identifier(), Some("save-id"));
     assert_eq!(
         node_of(group).config().identifier(),
-        None,
-        "an absorbed contributor's identifier does not cross into its ancestor"
+        Some("note-id"),
+        "an absorbed contributor names the ancestor that has no identifier; \
+         the bare identifier beside it is absorbed by nobody"
     );
     assert_eq!(
         node_of(group).label(),
         Some("Note"),
-        "the absorbed label arrives without its identifier"
+        "the absorbed label arrives without its identifier as text"
     );
     assert_eq!(
         node_of(card).config().identifier(),
@@ -1321,4 +1435,83 @@ pub(crate) fn a_handler_that_panics_in_a_graft_leaves_containment_to_a_rebuild()
         clips_children(&run, holder),
         "every child of the holder is contained now, so it clips them"
     );
+}
+
+/// A configuration with `label` and nothing else.
+fn labelled(label: &str) -> SemanticsConfiguration {
+    let mut config = SemanticsConfiguration::new();
+    config.set_label(label);
+    config
+}
+
+/// An annotation whose only content is a control's node names that node
+/// (ADR-0407 §2): the control's node takes the annotation's label before its
+/// own, and no node forms above it. An annotation over the control and other
+/// content still forms the node above both.
+pub(crate) fn an_annotation_around_a_control_alone_names_the_controls_node() {
+    let run = RenderTester::mount(
+        box_node(SemanticsContainer::default()).label("root").child(
+            box_node(SemanticsContainer::default().with_boundary())
+                .label("group")
+                .child(
+                    box_node(SemanticsContainer::default().with_configuration(labelled("Send")))
+                        .label("label")
+                        .child(
+                            box_node(SemanticsLeaf {
+                                configuration: Some(labelled("Go")),
+                                ..SemanticsLeaf::new(20.0).with_boundary().with_button()
+                            })
+                            .label("button"),
+                        ),
+                )
+                .child(
+                    box_node(SemanticsContainer::default().with_configuration(labelled("Row")))
+                        .label("row")
+                        .child(box_node(SemanticsLeaf {
+                            configuration: Some(labelled("Draft")),
+                            ..SemanticsLeaf::new(20.0)
+                        }))
+                        .child(
+                            box_node(SemanticsLeaf {
+                                configuration: Some(labelled("Open")),
+                                ..SemanticsLeaf::new(20.0).with_boundary().with_button()
+                            })
+                            .label("open"),
+                        ),
+                ),
+        ),
+    )
+    .with_constraints(constraints())
+    .with_semantics_enabled()
+    .run_frame();
+
+    let root = accessibility_id(run.id("root"));
+    let group = accessibility_id(run.id("group"));
+    let button = accessibility_id(run.id("button"));
+    let open = accessibility_id(run.id("open"));
+    assert_snapshot_preorder(&snapshot(&run), &[root, group, button, open]);
+
+    let owner = run
+        .owner()
+        .semantics_owner()
+        .expect("semantics must remain enabled");
+    let node_of = |id: AccessibilityNodeId| {
+        owner
+            .tree()
+            .iter()
+            .find(|(_, node)| node.accessibility_id() == Some(id))
+            .map(|(_, node)| node)
+            .expect("every expected accessibility identity resolves")
+    };
+    assert_eq!(
+        node_of(button).label(),
+        Some("Send Go"),
+        "the annotation's label reads first, on the control's node"
+    );
+    assert_eq!(
+        node_of(group).label(),
+        Some("Row Draft"),
+        "an annotation over more than the control is absorbed above it"
+    );
+    assert_eq!(node_of(open).label(), Some("Open"));
 }

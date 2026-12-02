@@ -762,16 +762,16 @@ fn a_state_read_inside_a_callback_never_sees_a_half_made_change() {
     let platform = platform();
     let window = open(&platform, options());
     let before = window.state().revision;
-    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
     let log = Arc::clone(&seen);
     on_changes(&window, move |window, previous, next| {
         if previous.metrics != next.metrics {
-            log.lock().expect("log").push(window.state().revision);
+            log.lock().push(window.state().revision);
         }
     });
     apply(&window, WindowCommand::SetMode(WindowMode::Fullscreen));
     let after = window.state().revision;
-    let seen = seen.lock().expect("log").clone();
+    let seen = seen.lock().clone();
     assert!(!seen.is_empty(), "entering fullscreen resizes the window");
     assert!(after > before, "entering fullscreen publishes");
     // The resize the change raised waits behind the publication that ends it,
@@ -894,15 +894,15 @@ fn a_fullscreen_window_maximized_again_never_reads_normal() {
     let normal = window.state().outer;
     apply(&window, WindowCommand::SetMode(WindowMode::Maximized));
     settle();
-    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
     let log = Arc::clone(&seen);
     on_changes(&window, move |_, _, next| {
-        log.lock().expect("log").push((next.mode, next.interaction));
+        log.lock().push((next.mode, next.interaction));
     });
     apply(&window, WindowCommand::SetMode(WindowMode::Fullscreen));
     apply(&window, WindowCommand::SetMode(WindowMode::Maximized));
     settle();
-    let seen = seen.lock().expect("log").clone();
+    let seen = seen.lock().clone();
     assert!(
         seen.iter().all(|(mode, _)| *mode != WindowMode::Normal),
         "{seen:?}"
@@ -946,14 +946,14 @@ fn a_minimized_fullscreen_window_leaves_in_one_step() {
         apply(&window, WindowCommand::SetMode(WindowMode::Minimized));
         settle();
         assert_eq!(window.state().mode, WindowMode::Minimized);
-        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
         let log = Arc::clone(&seen);
         on_changes(&window, move |_, _, next| {
-            log.lock().expect("log").push(next.mode);
+            log.lock().push(next.mode);
         });
         apply(&window, WindowCommand::SetMode(target));
         settle();
-        let seen = seen.lock().expect("log").clone();
+        let seen = seen.lock().clone();
         assert!(
             seen.iter().all(|mode| !between.contains(mode)),
             "{target:?}: {seen:?}"
@@ -1230,12 +1230,12 @@ fn on_changes(
 }
 
 /// Whether `window`'s content can be seen, each time the snapshot changes it.
-fn record_visibility(window: &Opened) -> Arc<std::sync::Mutex<Vec<bool>>> {
-    let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+fn record_visibility(window: &Opened) -> Arc<parking_lot::Mutex<Vec<bool>>> {
+    let events = Arc::new(parking_lot::Mutex::new(Vec::new()));
     let log = Arc::clone(&events);
     on_changes(window, move |_, previous, next| {
         if previous.is_seen() != next.is_seen() {
-            log.lock().expect("log").push(next.is_seen());
+            log.lock().push(next.is_seen());
         }
     });
     events
@@ -1246,12 +1246,12 @@ fn a_show_asked_for_while_a_hidden_window_is_restored_is_kept() {
     let window = open(&platform, options());
     apply(&window, WindowCommand::SetMode(WindowMode::Minimized));
     apply(&window, WindowCommand::Hide);
-    let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let events = Arc::new(parking_lot::Mutex::new(Vec::new()));
     let log = Arc::clone(&events);
     // The app answers the restore's resize by showing the window.
     on_changes(&window, move |window, previous, next| {
         if previous.is_seen() != next.is_seen() {
-            log.lock().expect("log").push(next.is_seen());
+            log.lock().push(next.is_seen());
         }
         if previous.metrics != next.metrics || previous.mode != next.mode {
             window
@@ -1264,7 +1264,7 @@ fn a_show_asked_for_while_a_hidden_window_is_restored_is_kept() {
         shown(&window),
         "the newer show request is not undone by the hide"
     );
-    assert_eq!(*events.lock().expect("log"), [true]);
+    assert_eq!(*events.lock(), [true]);
 }
 
 fn a_window_first_shown_minimized_is_never_reported_visible() {
@@ -1275,7 +1275,7 @@ fn a_window_first_shown_minimized_is_never_reported_visible() {
     // SAFETY: a plain query of the live window.
     assert!(unsafe { IsIconic(hwnd_of(&window)) }.as_bool());
     assert_eq!(
-        *events.lock().expect("log"),
+        *events.lock(),
         [false],
         "told visible while it waited for a frame, it is then told it is not"
     );
@@ -1283,7 +1283,7 @@ fn a_window_first_shown_minimized_is_never_reported_visible() {
     let window = open(&platform, hidden().mode(WindowMode::Minimized));
     let events = record_visibility(&window);
     apply(&window, WindowCommand::Show);
-    assert!(events.lock().expect("log").is_empty());
+    assert!(events.lock().is_empty());
 }
 
 fn restoring_a_hidden_minimized_window_reports_nothing_until_it_is_shown() {
@@ -1294,11 +1294,11 @@ fn restoring_a_hidden_minimized_window_reports_nothing_until_it_is_shown() {
     let events = record_visibility(&window);
     apply(&window, WindowCommand::SetMode(WindowMode::Normal));
     assert!(
-        events.lock().expect("log").is_empty(),
+        events.lock().is_empty(),
         "a hidden window did not become visible"
     );
     apply(&window, WindowCommand::Show);
-    assert_eq!(*events.lock().expect("log"), [true]);
+    assert_eq!(*events.lock(), [true]);
 }
 
 fn a_resize_does_not_end_fullscreen() {
@@ -1431,27 +1431,23 @@ fn a_dpi_change_that_keeps_the_client_size_still_delivers_the_scale() {
     let platform = platform();
     let window = open(&platform, options());
     settle();
-    let resizes = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let resizes = Arc::new(parking_lot::Mutex::new(Vec::new()));
     let log = Arc::clone(&resizes);
     on_changes(&window, move |_, previous, next| {
         let scale = |state: &WindowState| state.metrics.map(|metrics| metrics.scale().get());
         if scale(previous) != scale(next)
             && let Some(scale) = scale(next)
         {
-            log.lock().expect("log").push(scale);
+            log.lock().push(scale);
         }
     });
     // The window keeps the rectangle it has, so no `WM_SIZE` follows.
     dpi_changed(&window, 144, rect(&window));
-    assert_eq!(*resizes.lock().expect("log"), [1.5]);
+    assert_eq!(*resizes.lock(), [1.5]);
     let scale = window.state().metrics.expect("drawable").scale().get();
     assert!(near(scale, 1.5));
     dpi_changed(&window, 96, rect(&window));
-    assert_eq!(
-        *resizes.lock().expect("log"),
-        [1.5, 1.0],
-        "delivered once each"
-    );
+    assert_eq!(*resizes.lock(), [1.5, 1.0], "delivered once each");
 }
 
 fn a_fullscreen_window_covers_its_monitor_through_a_dpi_change() {
@@ -1978,7 +1974,7 @@ fn hold_an_idle_move_loop(
     idle: Duration,
     midway: impl FnOnce() + Send + 'static,
     quit: flui_native::PlatformProxy,
-    span: Arc<std::sync::Mutex<Option<IdleSpan>>>,
+    span: Arc<parking_lot::Mutex<Option<IdleSpan>>>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let entered = Instant::now();
@@ -1994,7 +1990,7 @@ fn hold_an_idle_move_loop(
         std::thread::sleep(idle / 2);
         let to = Instant::now();
         let in_loop = started && in_move_size(thread);
-        *span.lock().expect("span") = Some(IdleSpan { from, to, in_loop });
+        *span.lock() = Some(IdleSpan { from, to, in_loop });
         let ending = Instant::now();
         while in_move_size(thread) && ending.elapsed() < Duration::from_secs(3) {
             // SAFETY: a post to a window of this process; one that is gone
@@ -2035,7 +2031,7 @@ fn post_move_loop(window: &Rc<dyn HostWindow>) {
 /// handler is asked every 16 ms of the half second.
 fn an_idle_modal_loop_with_no_deadline_asks_nothing() {
     let asks = Rc::new(std::cell::RefCell::new(Vec::new()));
-    let span = Arc::new(std::sync::Mutex::new(None));
+    let span = Arc::new(parking_lot::Mutex::new(None));
     let kept = Rc::new(std::cell::RefCell::new(None));
     let (heard, measured, holder) = (Rc::clone(&asks), Arc::clone(&span), Rc::clone(&kept));
     Box::new(platform())
@@ -2067,10 +2063,7 @@ fn an_idle_modal_loop_with_no_deadline_asks_nothing() {
         mover.join().expect("the moving thread");
         window.close_for_cleanup();
     }
-    let span = span
-        .lock()
-        .expect("span")
-        .expect("the move loop was held idle");
+    let span = span.lock().expect("the move loop was held idle");
     assert!(span.in_loop, "the move loop ran through the span: {span:?}");
     let idle_asks = asks
         .borrow()
@@ -2089,7 +2082,7 @@ fn an_idle_modal_loop_with_no_deadline_asks_nothing() {
 /// asks the deadlines again. Red-check: leave the owner window's procedure
 /// without telling the modal loops, and the frame comes only after the loop.
 fn a_deadline_a_turn_sets_during_an_idle_modal_loop_is_delivered_in_it() {
-    let span = Arc::new(std::sync::Mutex::new(None));
+    let span = Arc::new(parking_lot::Mutex::new(None));
     let deadline = Rc::new(Cell::new(None::<Instant>));
     let frames = Rc::new(std::cell::RefCell::new(Vec::new()));
     let kept = Rc::new(std::cell::RefCell::new(None));
@@ -2138,10 +2131,7 @@ fn a_deadline_a_turn_sets_during_an_idle_modal_loop_is_delivered_in_it() {
         mover.join().expect("the moving thread");
         window.close_for_cleanup();
     }
-    let span = span
-        .lock()
-        .expect("span")
-        .expect("the move loop was held idle");
+    let span = span.lock().expect("the move loop was held idle");
     assert!(span.in_loop, "the move loop ran through the span: {span:?}");
     let frames = frames.borrow();
     assert!(
@@ -2154,7 +2144,7 @@ fn a_deadline_a_turn_sets_during_an_idle_modal_loop_is_delivered_in_it() {
 /// with no deadline asked for, is painted inside the loop: the system's loop
 /// dispatches the paint itself, and the paint asks the pacing again.
 fn a_redraw_from_another_thread_is_painted_in_an_idle_modal_loop() {
-    let span = Arc::new(std::sync::Mutex::new(None));
+    let span = Arc::new(parking_lot::Mutex::new(None));
     let frames = Rc::new(std::cell::RefCell::new(Vec::new()));
     let kept = Rc::new(std::cell::RefCell::new(None));
     let (measured, holder, drawn) = (Arc::clone(&span), Rc::clone(&kept), Rc::clone(&frames));
@@ -2186,10 +2176,7 @@ fn a_redraw_from_another_thread_is_painted_in_an_idle_modal_loop() {
         mover.join().expect("the moving thread");
         window.close_for_cleanup();
     }
-    let span = span
-        .lock()
-        .expect("span")
-        .expect("the move loop was held idle");
+    let span = span.lock().expect("the move loop was held idle");
     assert!(span.in_loop, "the move loop ran through the span: {span:?}");
     // Nothing else asks this window for a frame while the loop stands idle.
     let frames = frames.borrow();
@@ -2333,8 +2320,8 @@ struct Heard {
 }
 
 /// Record what each of `window`'s `state_changed` reads from here on.
-fn listen_for_snapshots(window: &Opened) -> Arc<std::sync::Mutex<Vec<Heard>>> {
-    let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+fn listen_for_snapshots(window: &Opened) -> Arc<parking_lot::Mutex<Vec<Heard>>> {
+    let heard = Arc::new(parking_lot::Mutex::new(Vec::new()));
     let log = Arc::clone(&heard);
     let weak = Rc::downgrade(window);
     let address = hwnd_of(window).0 as isize;
@@ -2343,7 +2330,7 @@ fn listen_for_snapshots(window: &Opened) -> Arc<std::sync::Mutex<Vec<Heard>>> {
             return;
         };
         let hwnd = HWND(address as *mut std::ffi::c_void);
-        log.lock().expect("log").push(Heard {
+        log.lock().push(Heard {
             published: window.state().metrics,
             reported: win32_readback(hwnd).metrics,
         });
@@ -2381,7 +2368,7 @@ fn a_dpi_change_announces_one_whole_snapshot() {
         ..now
     };
     dpi_changed(&window, 144, larger);
-    let seen = heard.lock().expect("log").clone();
+    let seen = heard.lock().clone();
     assert!(!seen.is_empty(), "the DPI change published");
     assert!(
         seen.iter()
@@ -3182,7 +3169,7 @@ fn a_resize_by_the_frame_is_a_live_resize_until_the_loop_ends() {
     );
     send(&window, WM_SYSCOMMAND, SC_SIZE as usize, 0);
     sizer.join().expect("the key thread");
-    let events = events.lock().expect("log").clone();
+    let events = events.lock().clone();
     assert!(
         events.iter().any(|(placed, _)| *placed),
         "the loop resized the window: {events:?}"
@@ -3375,7 +3362,7 @@ fn a_live_resize_publishes_inside_its_modal_loop() {
     });
     // The keyboard sizing loop, modal until the keys above end it.
     send(&window, WM_SYSCOMMAND, SC_SIZE as usize, 0);
-    let inside = steps.lock().expect("log").clone();
+    let inside = steps.lock().clone();
     done.store(true, Ordering::SeqCst);
     sizer.join().expect("the sizing thread");
     the_snapshots_carry_each_resize(&inside, before);
@@ -3388,12 +3375,12 @@ fn a_live_resize_publishes_inside_its_modal_loop() {
 
 /// Each snapshot `window` publishes from here on: whether it moved or
 /// changed mode from the one before, and the interaction it states.
-fn record_interactions(window: &Opened) -> Arc<std::sync::Mutex<Vec<(bool, WindowInteraction)>>> {
-    let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+fn record_interactions(window: &Opened) -> Arc<parking_lot::Mutex<Vec<(bool, WindowInteraction)>>> {
+    let events = Arc::new(parking_lot::Mutex::new(Vec::new()));
     let log = Arc::clone(&events);
     on_changes(window, move |_, previous, next| {
         let placed = previous.outer != next.outer || previous.mode != next.mode;
-        log.lock().expect("log").push((placed, next.interaction));
+        log.lock().push((placed, next.interaction));
     });
     events
 }
@@ -3434,7 +3421,7 @@ fn the_size_move_loop_states_the_users_placement_and_ends_it() {
     let mover = post_keys(&window, vec![VK_RIGHT, VK_RIGHT, VK_RIGHT, VK_RETURN]);
     send(&window, WM_SYSCOMMAND, SC_MOVE as usize, 0);
     mover.join().expect("the key thread");
-    let events = events.lock().expect("log").clone();
+    let events = events.lock().clone();
     assert!(
         events.iter().any(|(placed, _)| *placed),
         "the loop moved the window: {events:?}"
@@ -3467,7 +3454,7 @@ fn a_system_command_states_the_users_placement_and_ends_it() {
         windows::Win32::UI::WindowsAndMessaging::SC_MAXIMIZE as usize,
         0,
     );
-    let events = events.lock().expect("log").clone();
+    let events = events.lock().clone();
     assert_eq!(window.state().mode, WindowMode::Maximized);
     assert!(
         events
@@ -3491,7 +3478,7 @@ fn the_applications_own_restore_is_not_the_users() {
     settle();
     let events = record_interactions(&window);
     apply(&window, WindowCommand::SetMode(WindowMode::Fullscreen));
-    let events = events.lock().expect("log").clone();
+    let events = events.lock().clone();
     assert_eq!(window.state().mode, WindowMode::Fullscreen);
     assert!(
         events
@@ -3507,7 +3494,7 @@ fn a_locked_session_or_a_cloak_occludes_a_shown_window() {
     settle();
     let events = record_visibility(&window);
     send(&window, WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK as usize, 1);
-    assert_eq!(*events.lock().expect("log"), [false]);
+    assert_eq!(*events.lock(), [false]);
     let locked = window.state();
     assert!(
         locked.visible && locked.occluded && !locked.is_seen(),
@@ -3519,7 +3506,7 @@ fn a_locked_session_or_a_cloak_occludes_a_shown_window() {
         WTS_SESSION_UNLOCK as usize,
         1,
     );
-    assert_eq!(*events.lock().expect("log"), [false, true]);
+    assert_eq!(*events.lock(), [false, true]);
     assert!(window.state().is_seen());
 
     let cloak = |on: bool| {
@@ -3537,13 +3524,13 @@ fn a_locked_session_or_a_cloak_occludes_a_shown_window() {
     };
     cloak(true);
     assert!(pump_until(Duration::from_secs(1), || {
-        events.lock().expect("log").len() == 3
+        events.lock().len() == 3
     }));
     cloak(false);
     assert!(pump_until(Duration::from_secs(1), || {
-        events.lock().expect("log").len() == 4
+        events.lock().len() == 4
     }));
-    assert_eq!(*events.lock().expect("log"), [false, true, false, true]);
+    assert_eq!(*events.lock(), [false, true, false, true]);
 }
 
 /// A session that loses its display (its remote client disconnects, another
@@ -3577,7 +3564,7 @@ fn a_disconnected_session_occludes_a_shown_window_until_it_connects() {
     session(WTS_SESSION_UNLOCK);
     assert!(window.state().is_seen());
     assert_eq!(
-        *events.lock().expect("log"),
+        *events.lock(),
         [false, true, false, true],
         "each change of sight is published once"
     );
@@ -3604,10 +3591,8 @@ fn each_window_hears_its_own_cloak() {
         }
         .expect("the window cloaks");
     };
-    let heard = |events: &Arc<std::sync::Mutex<Vec<bool>>>, count: usize| {
-        pump_until(Duration::from_secs(1), || {
-            events.lock().expect("log").len() == count
-        })
+    let heard = |events: &Arc<parking_lot::Mutex<Vec<bool>>>, count: usize| {
+        pump_until(Duration::from_secs(1), || events.lock().len() == count)
     };
     cloak(&second, true);
     assert!(
@@ -3617,9 +3602,9 @@ fn each_window_hears_its_own_cloak() {
     cloak(&second, false);
     assert!(heard(&second_events, 2));
     settle();
-    assert_eq!(*second_events.lock().expect("log"), [false, true]);
+    assert_eq!(*second_events.lock(), [false, true]);
     assert!(
-        first_events.lock().expect("log").is_empty(),
+        first_events.lock().is_empty(),
         "the first window heard the second's cloak"
     );
 
@@ -3632,7 +3617,7 @@ fn each_window_hears_its_own_cloak() {
     );
     cloak(&first, false);
     assert!(heard(&first_events, 2));
-    assert_eq!(*first_events.lock().expect("log"), [false, true]);
+    assert_eq!(*first_events.lock(), [false, true]);
 }
 
 /// A close command closes the window without asking the should-close veto: a

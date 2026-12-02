@@ -192,6 +192,11 @@ impl flui_foundation::inspect::Inspect for RenderInteractive {
             .default(&false);
         out.field("focus_ring", &self.focus_ring.is_some())
             .default(&false);
+        // The semantics part's own description, so the `Configuration` seam sees what it
+        // annotates.
+        if let Some(semantics) = &self.semantics {
+            flui_foundation::inspect::Inspect::inspect(&**semantics, out);
+        }
     }
 }
 

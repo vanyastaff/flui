@@ -38,8 +38,12 @@ TreeNode spec  →  RenderTester::mount  →  run_layout | run_frame
 4. **Animate** with multi-frame helpers on [`FrameRun`](../src/testing/harness.rs).
 
 Snapshots combine each render object's **own fields** (its [`Inspect`](../../flui-foundation/src/inspect/fields.rs)
-impl) with the **committed runtime** facts (`offset`, `size`, sliver `geometry`) the tree adds.
-Field names use **snake_case**; read them by type (`node.get::<f64>("width")`).
+impl, its configuration, then what a parent-data view set on it as `parent.<name>` fields, such as
+`parent.flex`) with the **facts** of its node: what the tree committed (`offset`, `size`,
+sliver `geometry`, the dirty flags) and what the object's layout computed beyond that (its
+`inspect_layout`, such as `shown` or `shrink_wrap_extent`). Names use **snake_case**;
+read a field by type with `node.get::<f64>("width")` and a fact with
+`node.fact_as::<u64>("shown")`.
 
 ## Core API
 
@@ -62,6 +66,7 @@ Field names use **snake_case**; read them by type (`node.get::<f64>("width")`).
 | `mount(spec)` | `Self` | Configure from a `TreeNode` |
 | `with_constraints(c)` | `Self` | Root box constraints |
 | `with_size(size)` | `Self` | Tight root size |
+| `run_mount()` | `LayoutRun` | Mounted, not laid out (what a render object describes before its first layout) |
 | `run_layout()` | `LayoutRun` | Layout phase only (geometry / offsets) |
 | `run_frame()` | `FrameRun` | Full frame (layout → compositing → paint → semantics) |
 
@@ -96,8 +101,7 @@ Implements [`Probe`](../src/testing/inspect.rs) and [`BoxQueryRun`](../src/testi
 | `advance_layout::<T>(id, edit)` | `update` + `pump` |
 | `advance_paint::<T>(id, edit)` | `update_paint` + `pump` |
 | `simulate(ticks, \|t, run\| …)` | Per-tick callback then auto-`pump` |
-| `opacity_alpha()` | First opacity layer alpha, if any |
-| `has_picture_layer()` | Whether a picture layer exists |
+| `paint()` | `FramePaint` of the last frame: `opacities()` (every opacity layer's alpha, pre-order), `pictures()` (picture layer count) |
 
 Implements [`Probe`](../src/testing/inspect.rs) and [`BoxQueryRun`](../src/testing/queries.rs).
 
@@ -117,10 +121,13 @@ Implements [`Probe`](../src/testing/inspect.rs) and [`BoxQueryRun`](../src/testi
 ### `BoxQueryRun` (intrinsics / dry probes)
 
 Implemented on both [`LayoutRun`](../src/testing/harness.rs) and
-[`FrameRun`](../src/testing/harness.rs). Queries use the production
+[`FrameRun`](../src/testing/harness.rs). The queries use the production
 [`PipelineOwner`](../src/pipeline/owner/mod.rs) memoization path — they do **not**
 require a prior layout pass, but you can call them after `run_layout` or
-`run_frame` to assert proxy forwarding contracts.
+`run_frame` to assert proxy forwarding contracts. `check_predictions` is the
+exception: it bypasses the caches and asks only boxes whose layout is current, so
+on a tree that was never laid out it asks nothing; the `Coverage` it returns lists
+the boxes it asked, those it left stale and those never laid out.
 
 | Method | Purpose |
 |--------|---------|
@@ -131,6 +138,7 @@ require a prior layout pass, but you can call them after `run_layout` or
 | `max_intrinsic_height(id, width)` | Maximum intrinsic height at a width |
 | `dry_layout(id, constraints)` | Size under constraints, without laying out |
 | `dry_baseline(id, constraints, baseline)` | Baseline under constraints, without laying out |
+| `check_predictions()` | The intrinsics, dry layout and dry baseline of every box whose layout is current, held to that layout, with queries that bypass the caches, and the `Coverage` of the boxes asked ([`predictions`](../src/testing/predictions.rs), ADR-0406 §4) |
 
 ```rust
 use flui_objects::{RenderColoredBox, RenderOpacity};
@@ -160,6 +168,20 @@ assert_eq!(
 | `assert_descendant_properties(tree, kind, required)` | Descendant field contract |
 | `assert_has_committed_size(node)` | `size` fact present |
 | `assert_has_committed_geometry(node)` | Sliver `geometry` fact present |
+
+### Seam records ([`seam`](../src/testing/seam.rs))
+
+The text of what a pipeline holds once a frame has run, for comparing two frames (ADR-0406
+§1). A render object or a semantics node is a line, named by its place in the walk; no record
+holds a `RenderId`, a `SemanticsId` or a dirty flag.
+
+| Function | Record |
+|----------|--------|
+| `configuration(&owner)` | Each render object's kind and the fields it describes itself by |
+| `layout(&owner)` | Each render object's protocol, constraints, size or sliver geometry, offset and what its layout computed beyond them (`inspect_layout`): every fact but the owed ones (`OWED_FACTS`) |
+| `paint(&owner)` | The frame's content and each published boundary's: effect layers, paint runs with their commands, child slots |
+| `semantics(&owner)` | Each semantics node the pipeline assembled, by depth: its configuration (role, names, states, live region, set position, scroll position, actions and custom actions), its transform and its rect; `None` while semantics are off |
+| `write_command(&mut record, depth, command)` | One draw command as a line: an image by its size and a digest of its pixels, a paragraph with its spans, a texture by its number among the textures of the record (`Texture#2`) |
 
 ### `FrameReport`
 
@@ -248,7 +270,7 @@ assert_eq!(
 // Opacity — assert via layer tree
 run.advance_paint::<RenderOpacity>(fade, |o| o.set_opacity(0.5));
 assert!(run.structure().contains(&"Opacity"));
-assert!((run.opacity_alpha().unwrap() - 0.5).abs() < 0.01);
+assert_eq!(run.paint().opacities(), [0.5]);
 ```
 
 ### `AnimationController` integration
@@ -268,7 +290,7 @@ fails CI if a new render object lacks harness coverage.
 
 | Crate | Re-use |
 |-------|--------|
-| [`flui_layer::testing`](../../flui-layer/README.md) | Layer-tree walkers (`structure`, `first_picture_bounds`, `first_opacity_alpha`) |
+| [`flui_layer::testing`](../../flui-layer/README.md) | Layer-tree walkers (`structure`, `first_picture_bounds`, `opacity_alphas`, `picture_count`) |
 | [`flui_foundation`](../../flui-foundation/docs/TESTING.md) | `inspect` snapshot query API for structured assertions |
 | [`flui_painting::testing`](../../flui-painting/src/testing/mod.rs) | Display-list recording when testing paint in isolation |
 
@@ -280,7 +302,7 @@ Sub-project A of render-harness 2.0 adds three integrated capabilities:
 
 - **A.1** — Phase-granular run handles (compile-checked, not runtime-gated).
 - **A.2** — Structural layer-tree + display-list snapshot via `insta`.
-- **A.3** — Fallible run entry points + `has_overflow` flag read.
+- **A.3** — Fallible run entry points, and reading an overflow answer from the object.
 
 ### A.1 — Phase-granular run handles
 
@@ -395,15 +417,15 @@ let err = RenderTester::mount(box_node(PanicPaintBox::new()))
 assert!(matches!(err, RenderError::Poisoned { .. }));
 ```
 
-#### `has_overflow`
+#### Reading an overflow answer
 
-`has_overflow(probe, node)` reads the `has_visual_overflow` flag committed by
-`RenderFittedBox`, `RenderStack`, and `RenderViewport` after layout.  Overflow is a flag,
-not an error variant.
+Overflow is a flag on the render object, not an error variant, and `flui_rendering::testing`
+has no reader for it: the boxes that answer it live in `flui-objects`. A test reads the
+object's own `has_visual_overflow()` through the run's owner:
 
 ```rust
 use flui_objects::{RenderColoredBox, RenderFittedBox};
-use flui_rendering::testing::{RenderTester, box_node, has_overflow};
+use flui_rendering::testing::{Probe, RenderTester, box_node};
 use flui_foundation::geometry::Size;
 use flui_painting::{Alignment, BoxFit, paint::Clip};
 
@@ -415,8 +437,18 @@ let run = RenderTester::mount(
 .with_size(Size::new(50.0, 50.0))
 .run_layout();
 
-assert!(has_overflow(&run, run.id("fitted")));   // 100×100 child in 50×50 box
+let fitted = run
+    .owner()
+    .render_object::<RenderFittedBox>(run.id("fitted"))
+    .expect("the labelled node is the fitted box");
+assert!(fitted.has_visual_overflow());   // 100×100 child in 50×50 box
 ```
+
+A box whose clip follows an `OverflowClip` answers `true` before its first layout and after
+a layout that failed, that a descendant degraded or whose size the walk refused: it then
+clips to the size it keeps. The rows of
+[`flui-objects/tests/harness/shown.rs`](../../flui-objects/tests/harness/shown.rs) read the
+answer this way for each such box.
 
 ### Dogfood integration tests
 

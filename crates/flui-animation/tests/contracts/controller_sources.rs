@@ -7,14 +7,12 @@ use flui_animation::{
 };
 use flui_animation::{AnimationRunFuture, RunCanceled};
 use flui_foundation::{IdMint, Listenable, ListenerCallback, ListenerId};
+use parking_lot::Mutex;
 use std::{
     future::Future,
     pin::Pin,
     rc::Rc,
-    sync::{
-        Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-    },
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     task::{Context, Poll, Waker},
     time::Duration,
 };
@@ -57,7 +55,7 @@ impl Hook {
                     .controller
                     .animate_to(0.9, Some(Duration::from_secs(1)))
                     .expect("replacement run");
-                *self.replacement.lock().expect("replacement future") = Some(next);
+                *self.replacement.lock() = Some(next);
             }
             Action::Stop => {
                 self.controller.stop().expect("stop from sample");
@@ -175,11 +173,7 @@ fn exercise(method: Method, action: Action) {
                 "stale sample cannot overwrite replacement start"
             );
             assert!(matches!(poll(&mut original), Poll::Ready(Err(_))));
-            let mut next = replacement
-                .lock()
-                .expect("replacement")
-                .take()
-                .expect("new future installed");
+            let mut next = replacement.lock().take().expect("new future installed");
             assert!(poll(&mut next).is_pending());
             controller.tick_at(std::time::Duration::from_secs_f64(1.0));
             assert_eq!(controller.value(), 0.9);
@@ -665,15 +659,11 @@ fn status_failure_drops_retired_source_and_callback() {
     let second = CountedDrop(drops.clone());
     let id = controller.listen_status(std::rc::Rc::new(move |_| {
         let _opaque = (&first, &second);
-        let id = callback_id_read
-            .lock()
-            .expect("callback id")
-            .take()
-            .expect("registered id");
+        let id = callback_id_read.lock().take().expect("registered id");
         drop(id);
         panic!("authoritative status failure");
     }));
-    *callback_id.lock().expect("install callback id") = Some(id);
+    *callback_id.lock() = Some(id);
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         controller.stop().expect("stop source");
     }));
@@ -789,10 +779,7 @@ struct TerminalProbe {
 }
 impl Drop for TerminalProbe {
     fn drop(&mut self) {
-        self.drops
-            .lock()
-            .expect("terminal observations")
-            .push(self.label);
+        self.drops.lock().push(self.label);
         assert!(!self.panics, "{}", self.label);
     }
 }
@@ -911,7 +898,7 @@ fn terminal_owner_matrix(kind: TerminalOwner) {
             assert!(outcome.is_ok());
         }
         assert_eq!(
-            *drops.lock().expect("terminal observations"),
+            *drops.lock(),
             vec!["terminal first", "terminal second"],
             "a failing destructor does not stop the next one"
         );
@@ -927,10 +914,7 @@ fn terminal_owner_matrix(kind: TerminalOwner) {
             probe("next first"),
             probe("next second"),
         ));
-        assert_eq!(
-            *next.lock().expect("next owner"),
-            vec!["next first", "next second"]
-        );
+        assert_eq!(*next.lock(), vec!["next first", "next second"]);
     }
 }
 
@@ -962,15 +946,12 @@ fn shared_terminal_owners_keep_independent_aliases_live() {
         }))
         .forget();
     drop(controller);
-    assert!(drops.lock().expect("alias observations").is_empty());
+    assert!(drops.lock().is_empty());
     alias.forward().expect("surviving controller");
     alias.tick_at(std::time::Duration::from_secs_f64(1.0));
     assert_eq!(alias.value(), 1.0);
     drop(alias);
-    assert_eq!(
-        *drops.lock().expect("alias observations"),
-        vec!["controller alias"]
-    );
+    assert_eq!(*drops.lock(), vec!["controller alias"]);
 
     let parent = std::rc::Rc::new(AnimationController::builder(Duration::from_secs(1)).build());
     let proxy = ProxyAnimation::new(parent.clone());
@@ -1024,10 +1005,7 @@ fn driven_terminal_cancels_before_retiring_callback() {
         Err(flui_animation::AnimationError::Disposed)
     ));
     assert_eq!(vsync.len(), 0, "cancellation precedes capture retirement");
-    assert_eq!(
-        *drops.lock().expect("driven retirement"),
-        vec!["driven first"]
-    );
+    assert_eq!(*drops.lock(), vec!["driven first"]);
 
     let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&vsync));
     let observer = owner.controller().clone();
@@ -1104,11 +1082,8 @@ impl TerminalParentState {
         );
     }
     fn removed(&self, kind: &'static str) {
-        self.removed
-            .lock()
-            .expect("subscription observations")
-            .push(kind);
-        let callback = self.reenter.lock().expect("removal hook").take();
+        self.removed.lock().push(kind);
+        let callback = self.reenter.lock().take();
         if let Some(callback) = callback {
             callback();
         }
@@ -1119,7 +1094,7 @@ impl TerminalParentState {
     /// The test's own ledger: a registration runs through `register`'s hooks.
     fn admit(&self, callback: ListenerCallback) -> flui_foundation::ListenerId {
         self.register();
-        let mut values = self.values.lock().expect("parent values");
+        let mut values = self.values.lock();
         let id = self.ids.next().expect("the test ledger has ids to issue");
         values.push((id, callback));
         id
@@ -1128,7 +1103,7 @@ impl TerminalParentState {
     /// The test's own withdrawal, with its removal hooks.
     fn withdraw(&self, id: flui_foundation::ListenerId) {
         let removed = {
-            let mut values = self.values.lock().expect("parent values");
+            let mut values = self.values.lock();
             values
                 .iter()
                 .position(|(candidate, _)| *candidate == id)
@@ -1171,14 +1146,14 @@ impl Animation<f64> for TerminalParent {
     ) -> flui_foundation::Subscription {
         self.register();
         let id = {
-            let mut statuses = self.statuses.lock().expect("parent statuses");
+            let mut statuses = self.statuses.lock();
             let id = self.ids.next().expect("the test ledger has ids to issue");
             statuses.push((id, observer));
             id
         };
         flui_foundation::Subscription::for_source(&self.state, id, |source, id, recovery| {
             let removed = {
-                let mut statuses = source.statuses.lock().expect("parent statuses");
+                let mut statuses = source.statuses.lock();
                 statuses
                     .iter()
                     .position(|(candidate, _)| *candidate == id)
@@ -1239,10 +1214,10 @@ fn parent_subscriptions_detach_all_after_failure() {
             })
         );
         flui_foundation::panic::discard_payload(failure);
-        assert!(parent.values.lock().expect("parent values").is_empty());
-        assert!(parent.statuses.lock().expect("parent statuses").is_empty());
+        assert!(parent.values.lock().is_empty());
+        assert!(parent.statuses.lock().is_empty());
         assert_eq!(
-            *parent.removed.lock().expect("subscription observations"),
+            *parent.removed.lock(),
             vec!["value removal", "status removal"]
         );
     }
@@ -1250,10 +1225,10 @@ fn parent_subscriptions_detach_all_after_failure() {
     let curved = CurvedAnimation::new(parent.clone(), flui_animation::Linear);
     let alias = curved.clone();
     drop(curved);
-    assert!(parent.removed.lock().expect("curved aliases").is_empty());
+    assert!(parent.removed.lock().is_empty());
     drop(alias);
     assert_eq!(
-        *parent.removed.lock().expect("curved aliases"),
+        *parent.removed.lock(),
         vec!["value removal", "status removal"]
     );
 }
@@ -1261,19 +1236,19 @@ fn switch_disposal_commits_before_reentrant_parent_removal() {
     let parent = terminal_parent(false);
     let switch = Rc::new(AnimationSwitch::new(parent.clone(), None));
     let weak = Rc::downgrade(&switch);
-    *parent.reenter.lock().expect("removal hook") = Some(std::rc::Rc::new(move || {
+    *parent.reenter.lock() = Some(std::rc::Rc::new(move || {
         let switch = weak.upgrade().expect("independent switch alias");
         switch.dispose();
         assert_eq!(switch.value(), 0.5);
     }));
     switch.dispose();
     assert_eq!(
-        *parent.removed.lock().expect("switch removal"),
+        *parent.removed.lock(),
         vec!["value removal", "status removal"]
     );
     drop(switch);
     assert_eq!(
-        *parent.removed.lock().expect("switch removal"),
+        *parent.removed.lock(),
         vec!["value removal", "status removal"]
     );
 }
@@ -1305,10 +1280,7 @@ fn split_owned_curves_retire_independently() {
         } else {
             assert!(failure.is_ok());
         }
-        assert_eq!(
-            *drops.lock().expect("split observations"),
-            vec!["split first", "split second"]
-        );
+        assert_eq!(*drops.lock(), vec!["split first", "split second"]);
     }
     let next = Rc::new(Mutex::new(Vec::new()));
     let curve = |label| {
@@ -1326,7 +1298,7 @@ fn split_owned_curves_retire_independently() {
     assert_eq!(split.transform(0.25), 0.25);
     drop(split);
     assert_eq!(
-        *next.lock().expect("next split ownership"),
+        *next.lock(),
         vec!["healthy next first", "healthy next second"]
     );
 }
@@ -1375,7 +1347,7 @@ fn split_partial_clone_failure_drops_the_partial_clone() {
     assert_eq!(split.transform(0.25), 0.25, "original remains usable");
     drop(split);
     assert_eq!(
-        *drops.lock().expect("clone observations"),
+        *drops.lock(),
         vec!["cloned first", "cloned first", "cloned second"],
         "the partial clone and the original are each dropped once"
     );
@@ -1401,21 +1373,9 @@ fn constructors_preserve_incoming_sources_and_partial_subscriptions() {
         Some("parent registration failure")
     );
     flui_foundation::panic::discard_payload(failure);
-    assert_eq!(
-        *drops.lock().expect("constructor custody"),
-        vec!["constructor curve"]
-    );
-    assert!(
-        parent
-            .values
-            .lock()
-            .expect("partial subscription")
-            .is_empty()
-    );
-    assert_eq!(
-        *parent.removed.lock().expect("partial subscription"),
-        vec!["value removal"]
-    );
+    assert_eq!(*drops.lock(), vec!["constructor curve"]);
+    assert!(parent.values.lock().is_empty());
+    assert_eq!(*parent.removed.lock(), vec!["value removal"]);
 
     let mut parent = terminal_parent(false);
     std::rc::Rc::get_mut(&mut parent)
@@ -1430,13 +1390,7 @@ fn constructors_preserve_incoming_sources_and_partial_subscriptions() {
         Some("parent registration failure")
     );
     flui_foundation::panic::discard_payload(failure);
-    assert!(
-        parent
-            .values
-            .lock()
-            .expect("proxy partial subscription")
-            .is_empty()
-    );
+    assert!(parent.values.lock().is_empty());
 
     let mut current = terminal_parent(false);
     std::rc::Rc::get_mut(&mut current)
@@ -1456,20 +1410,10 @@ fn constructors_preserve_incoming_sources_and_partial_subscriptions() {
     );
     flui_foundation::panic::discard_payload(failure);
     assert!(
-        current
-            .values
-            .lock()
-            .expect("switch admitted subscription")
-            .is_empty(),
+        current.values.lock().is_empty(),
         "accepted current registration must detach when later next registration fails"
     );
-    assert_eq!(
-        *current
-            .removed
-            .lock()
-            .expect("switch admitted subscription"),
-        vec!["value removal"]
-    );
+    assert_eq!(*current.removed.lock(), vec!["value removal"]);
 
     let mut current = terminal_parent(false);
     let mut next = terminal_parent(false);
@@ -1522,7 +1466,7 @@ fn constructors_preserve_incoming_sources_and_partial_subscriptions() {
     old.fail_status.store(false, Ordering::SeqCst);
     assert_eq!(proxy.value(), 0.5);
     drop(proxy);
-    let mut dropped = drops.lock().expect("constructor custody").clone();
+    let mut dropped = drops.lock().clone();
     dropped.sort_unstable();
     assert_eq!(
         dropped,

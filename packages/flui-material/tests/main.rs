@@ -17,23 +17,11 @@ mod animated_icon_data;
 #[path = "animated_icons.rs"]
 mod animated_icons;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "app_bar.rs"]
 mod app_bar;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "card.rs"]
 mod card;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "carousel_view.rs"]
 mod carousel_view;
 
@@ -43,59 +31,27 @@ mod checkbox;
 #[path = "child_form.rs"]
 mod child_form;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "chip.rs"]
 mod chip;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "data_table.rs"]
 mod data_table;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "dialog.rs"]
 mod dialog;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "divider.rs"]
 mod divider;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "drawer.rs"]
 mod drawer;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "elevated_button.rs"]
 mod elevated_button;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "flexible_space_bar.rs"]
 mod flexible_space_bar;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "floating_action_button.rs"]
 mod floating_action_button;
 
@@ -130,10 +86,6 @@ fn gesture_alternatives() {
     ]);
 }
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "icon_button.rs"]
 mod icon_button;
 
@@ -143,36 +95,23 @@ mod icon_face;
 #[path = "ink_ripple.rs"]
 mod ink_ripple;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "ink_well.rs"]
 mod ink_well;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "input_decorator.rs"]
 mod input_decorator;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "list_tile.rs"]
 mod list_tile;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "material.rs"]
 mod material;
 
 #[path = "material_app.rs"]
 mod material_app;
+
+#[path = "named_by_semantics.rs"]
+mod named_by_semantics;
 
 #[path = "navigation_bar.rs"]
 mod navigation_bar;
@@ -195,31 +134,15 @@ mod radio;
 #[path = "rebuild_exactness.rs"]
 mod rebuild_exactness;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "scaffold.rs"]
 mod scaffold;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "show_dialog.rs"]
 mod show_dialog;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "sliver_app_bar.rs"]
 mod sliver_app_bar;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "snack_bar.rs"]
 mod snack_bar;
 
@@ -229,17 +152,9 @@ mod switch;
 #[path = "tab_bar_view.rs"]
 mod tab_bar_view;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "tabs.rs"]
 mod tabs;
 
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "text_field.rs"]
 mod text_field;
 
@@ -255,6 +170,14 @@ mod theme_fields;
 #[test]
 fn action_component_contracts() {
     common::run_cases(&[
+        (
+            "elevated_button::a button rebuilt under another theme takes its defaults",
+            elevated_button::a_button_rebuilt_under_another_theme_takes_its_defaults,
+        ),
+        (
+            "elevated_button::a filled button turned tonal under one theme takes the tonal defaults",
+            elevated_button::a_filled_button_turned_tonal_under_one_theme_takes_the_tonal_defaults,
+        ),
         (
             "elevated_button::elevated button with text child announces one labelled button node",
             elevated_button::elevated_button_with_text_child_announces_one_labelled_button_node,
@@ -352,6 +275,10 @@ fn action_component_contracts() {
             ink_well::a_rebuilt_well_calls_its_new_handler_and_releases_it_when_unmounted,
         ),
         (
+            "ink_well::a well is hit over its whole box and hides what is behind",
+            ink_well::a_well_is_hit_over_its_whole_box_and_hides_what_is_behind,
+        ),
+        (
             "floating_action_button::fab theme slot reaches the mounted materials color and elevation",
             floating_action_button::fab_theme_slot_reaches_the_mounted_materials_color_and_elevation,
         ),
@@ -386,6 +313,10 @@ fn action_component_contracts() {
         (
             "chip::a right to left chip puts its delete icon on the left",
             chip::a_right_to_left_chip_puts_its_delete_icon_on_the_left,
+        ),
+        (
+            "chip::a chip names its delete button from the localizations",
+            chip::a_chip_names_its_delete_button_from_the_localizations,
         ),
         (
             "list_tile::a selectable tile is an option whether or not selected",
@@ -508,6 +439,22 @@ fn selection_control_contracts() {
             checkbox::toggles_and_chips_are_one_node_with_their_state,
         ),
         (
+            "checkbox::a bare toggle invents no label and the audit names it",
+            checkbox::a_bare_toggle_invents_no_label_and_the_audit_names_it,
+        ),
+        (
+            "named_by_semantics::a label around a control names the controls own node",
+            named_by_semantics::a_label_around_a_control_names_the_controls_own_node,
+        ),
+        (
+            "named_by_semantics::a toggle keeps its identifier whatever names the node above it",
+            named_by_semantics::a_toggle_keeps_its_identifier_whatever_names_the_node_above_it,
+        ),
+        (
+            "named_by_semantics::a disabled toggle does not join a row that taps",
+            named_by_semantics::a_disabled_toggle_does_not_join_a_row_that_taps,
+        ),
+        (
             "radio::a mounted radio announces as a radio button",
             radio::a_mounted_radio_announces_as_a_radio_button,
         ),
@@ -542,6 +489,10 @@ fn selection_control_contracts() {
         (
             "data_table::heading checkbox tap selects all from the indeterminate state",
             data_table::heading_checkbox_tap_selects_all_from_the_indeterminate_state,
+        ),
+        (
+            "data_table::the checkboxes are named in the ambient language",
+            data_table::the_checkboxes_are_named_in_the_ambient_language,
         ),
         (
             "data_table::widget override beats theme beats default on a mounted tree",
@@ -656,6 +607,10 @@ fn overlay_contracts() {
             show_dialog::a_shown_dialog_hides_the_page_beneath_from_assistive_technology,
         ),
         (
+            "show_dialog::a dialog barrier is a dismiss button that closes it",
+            show_dialog::a_dialog_barrier_is_a_dismiss_button_that_closes_it,
+        ),
+        (
             "snack_bar::a snack bar completion cannot write another presentations signal",
             snack_bar::a_snack_bar_completion_cannot_write_another_presentations_signal,
         ),
@@ -733,6 +688,10 @@ fn navigation_and_layout_contracts() {
         (
             "app_bar::tapping the implied back button pops the route",
             app_bar::tapping_the_implied_back_button_pops_the_route,
+        ),
+        (
+            "app_bar::a back button is named in the ambient language",
+            app_bar::a_back_button_is_named_in_the_ambient_language,
         ),
         (
             "app_bar::the title announces as a level one heading",

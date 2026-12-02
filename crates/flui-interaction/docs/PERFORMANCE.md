@@ -97,8 +97,8 @@ cargo bench -p flui-interaction                                 # all six
 cargo bench -p flui-interaction --bench gesture_arena_bench     # one
 ```
 
-The per-bench time targets in each file's module docs are goals; nothing
-checks them.
+Each bench's module docs say what it times; no check reads its numbers
+(ADR-0396 §6).
 
 Velocity estimation fixtures independently check the known linear velocity
 before timing: 1000 px/s for the 20-sample LSQ, Ios and Impulse cases, and

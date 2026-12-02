@@ -54,6 +54,7 @@
 use std::collections::BTreeMap;
 
 use flui_foundation::Variable;
+use flui_foundation::geometry::{Rect, Size};
 use flui_foundation::inspect::{Fields, Inspect, Unit};
 
 use flui_rendering::{
@@ -66,6 +67,7 @@ use flui_rendering::{
 
 use super::pinned::{PinnedChildren, PinnedPlace};
 use super::sliver_grid::{MAX_UNBOUNDED_WINDOW_CHILDREN, UNBOUNDED_SENTINEL_WINDOW};
+use crate::shown::{PartsBuilder, SliverParts};
 
 /// How far a layout offset may miss an exact multiple of the item extent and
 /// still count as that multiple, in pixels.
@@ -88,8 +90,10 @@ pub struct RenderSliverFixedExtentList {
     /// Logical index → dense slot of every attached child, rebuilt each pass
     /// from the children's parent data.
     logical_to_slot: BTreeMap<usize, usize>,
-    /// Attached children at the end of the last layout, for hit-testing.
-    attached_child_count: usize,
+    /// The children the last layout positioned in its window, shown, and the
+    /// pinned residents it laid out outside it, announced. Paint, hit testing
+    /// and the semantics visit read it.
+    shown: SliverParts,
     /// The count the unbounded-window truncation last warned about, so the
     /// warning fires once per count rather than once per frame.
     warned_truncation_for: Option<usize>,
@@ -100,7 +104,8 @@ pub struct RenderSliverFixedExtentList {
 impl RenderSliverFixedExtentList {
     /// The logical indices of pinned residents outside the window. Each is
     /// laid out after the window at `index × item_extent`, adds nothing to the
-    /// geometry, and is skipped by paint and hit testing; semantics keeps it.
+    /// geometry, and is announced: semantics keeps it, and paint and hit
+    /// testing do not reach it.
     pub fn set_pinned_indices(
         &mut self,
         pinned: &std::collections::BTreeSet<usize>,
@@ -154,7 +159,7 @@ impl RenderSliverFixedExtentList {
             collection: None,
             collection_label: None,
             logical_to_slot: BTreeMap::new(),
-            attached_child_count: 0,
+            shown: SliverParts::new(),
             warned_truncation_for: None,
             pinned: PinnedChildren::default(),
         }
@@ -398,38 +403,22 @@ impl Inspect for RenderSliverFixedExtentList {
         out.field("item_extent", &self.item_extent)
             .unit(Unit::LogicalPx);
         out.field("item_count", &self.item_count);
-        out.field("attached_child_count", &self.attached_child_count);
     }
 }
 
-impl RenderSliver for RenderSliverFixedExtentList {
-    type Arity = Variable;
-    type ParentData = SliverMultiBoxAdaptorParentData;
-
-    fn describe_semantics_configuration(
-        &self,
-        config: &mut flui_semantics::SemanticsConfiguration,
-    ) {
-        use flui_semantics::{SemanticsCollection, SemanticsCollectionKind};
-        config.set_lazy_collection(self.collection.unwrap_or_else(|| {
-            SemanticsCollection::new(SemanticsCollectionKind::List, Some(self.item_count))
-        }));
-        if let Some(label) = &self.collection_label {
-            config.set_label(label.as_ref());
-        }
-    }
-
-    fn perform_layout(
+impl RenderSliverFixedExtentList {
+    /// Lays the window out, shows every child it positions and announces the
+    /// pinned residents it lays out outside the window.
+    fn lay_out(
         &mut self,
-        ctx: &mut SliverLayoutContext<'_, Variable, Self::ParentData>,
-    ) -> flui_rendering::RenderResult<SliverGeometry> {
+        ctx: &mut SliverLayoutContext<'_, Variable, SliverMultiBoxAdaptorParentData>,
+        mut pass: PartsBuilder,
+    ) -> flui_rendering::RenderResult<(SliverGeometry, PartsBuilder)> {
         let constraints = *ctx.constraints();
 
         if self.item_count == 0 {
-            self.attached_child_count = 0;
-            self.pinned.clear_slots();
             ctx.emit_retain_band(0, 0);
-            return Ok(SliverGeometry::ZERO);
+            return Ok((SliverGeometry::ZERO, pass));
         }
 
         let Some((first, mut last, effective_count)) = self.window(&constraints) else {
@@ -442,14 +431,13 @@ impl RenderSliver for RenderSliverFixedExtentList {
                 self.item_count,
                 &constraints,
             ));
-            self.attached_child_count = ctx.child_count();
             let first = finite_leading_cache_edge(&constraints)
                 .map_or(0, |start| self.min_child_index_for_scroll_offset(start));
-            self.pinned.clear_slots();
             ctx.emit_retain_band(first, first);
-            return Ok(
-                SliverGeometry::new(scroll_extent, 0.0, 0.0).with_max_paint_extent(scroll_extent)
-            );
+            return Ok((
+                SliverGeometry::new(scroll_extent, 0.0, 0.0).with_max_paint_extent(scroll_extent),
+                pass,
+            ));
         };
 
         self.logical_to_slot.clear();
@@ -493,13 +481,12 @@ impl RenderSliver for RenderSliverFixedExtentList {
             }
         }
         if self.item_count == 0 || first > last {
-            self.attached_child_count = ctx.child_count();
-            self.pinned.clear_slots();
             ctx.emit_retain_band(first, first);
             let scroll_extent = self.compute_max_scroll_offset(effective_count);
-            return Ok(
-                SliverGeometry::new(scroll_extent, 0.0, 0.0).with_max_paint_extent(scroll_extent)
-            );
+            return Ok((
+                SliverGeometry::new(scroll_extent, 0.0, 0.0).with_max_paint_extent(scroll_extent),
+                pass,
+            ));
         }
         ctx.emit_retain_band(first, last + 1);
 
@@ -524,11 +511,6 @@ impl RenderSliver for RenderSliverFixedExtentList {
             .with_cache_extent(cache_extent)
             .with_visual_overflow(overflows_paint_window || constraints.scroll_offset > 0.0);
 
-        // Committed only for a pass the pipeline will accept (see the grid).
-        if geometry.validation_error().is_none() {
-            self.attached_child_count = ctx.child_count();
-        }
-
         for logical_index in first..=last {
             if let Some(&slot) = self.logical_to_slot.get(&logical_index) {
                 let paint_offset = child_paint_offset(
@@ -538,46 +520,80 @@ impl RenderSliver for RenderSliverFixedExtentList {
                     self.item_extent,
                 );
                 ctx.position_child(slot, paint_offset);
+                pass.show(slot, None);
             }
         }
+        pass.order_by_slot();
 
         let item_count = self.item_count;
         let item_extent = self.item_extent;
-        self.pinned.lay_out(first..last + 1, ctx, |index| {
-            (index < item_count).then(|| {
-                let layout_offset = item_extent * index as f64;
-                PinnedPlace {
-                    constraints: child_constraints,
-                    layout_offset,
-                    paint_offset: child_paint_offset(
-                        &constraints,
-                        &geometry,
+        self.pinned
+            .lay_out(first..last + 1, ctx, &mut pass, |index| {
+                (index < item_count).then(|| {
+                    let layout_offset = item_extent * index as f64;
+                    PinnedPlace {
+                        constraints: child_constraints,
                         layout_offset,
-                        item_extent,
-                    ),
-                }
-            })
-        })?;
+                        paint_offset: child_paint_offset(
+                            &constraints,
+                            &geometry,
+                            layout_offset,
+                            item_extent,
+                        ),
+                    }
+                })
+            })?;
 
-        Ok(geometry)
+        Ok((geometry, pass))
+    }
+}
+
+impl RenderSliver for RenderSliverFixedExtentList {
+    type Arity = Variable;
+    type ParentData = SliverMultiBoxAdaptorParentData;
+
+    /// What the last layout shows: the number of children it shows.
+    fn inspect_layout(&self, out: &mut Fields<'_>) {
+        out.field("shown", &self.shown.shown_count());
+    }
+
+    fn describe_semantics_configuration(
+        &self,
+        config: &mut flui_semantics::SemanticsConfiguration,
+    ) {
+        use flui_semantics::{SemanticsCollection, SemanticsCollectionKind};
+        config.set_lazy_collection(self.collection.unwrap_or_else(|| {
+            SemanticsCollection::new(SemanticsCollectionKind::List, Some(self.item_count))
+        }));
+        if let Some(label) = &self.collection_label {
+            config.set_label(label.as_ref());
+        }
+    }
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut SliverLayoutContext<'_, Variable, Self::ParentData>,
+    ) -> flui_rendering::RenderResult<SliverGeometry> {
+        let constraints = *ctx.constraints();
+        let pass = self.shown.begin(&constraints);
+        let laid_out = self.lay_out(ctx, pass);
+        self.shown.commit(laid_out)
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Variable>) {
-        // A pinned child is placed, so only this skip keeps it off screen.
-        for slot in 0..ctx.child_count() {
-            if !self.pinned.is_pinned_slot(slot) {
-                ctx.paint_child(slot);
-            }
-        }
+        self.shown.paint(ctx);
     }
 
     fn hit_test(&self, ctx: &mut SliverHitTestContext<'_, Variable, Self::ParentData>) -> bool {
-        for slot in (0..self.attached_child_count).rev() {
-            if !self.pinned.is_pinned_slot(slot) && ctx.hit_test_child_at_layout_offset(slot) {
-                return true;
-            }
-        }
-        false
+        self.shown.hit_test(ctx)
+    }
+
+    fn visits_child_for_semantics(&self, child_slot: usize, _size: Size) -> bool {
+        self.shown.publishes(child_slot)
+    }
+
+    fn describe_approximate_paint_clip(&self, child_slot: usize, _size: Size) -> Option<Rect> {
+        self.shown.clip_of(child_slot)
     }
 }
 

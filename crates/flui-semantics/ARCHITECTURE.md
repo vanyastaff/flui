@@ -375,7 +375,8 @@ accesskit_windows 0.35.0 as: `invoke`, `toggle` and `select` → `Click`; `set_v
 `SetValue` with its text, or `SetNumericValue` with its number when the request carries
 `ActionData::NumericValue` (a slider through UI Automation's `RangeValue`) or, on the wire,
 when the node publishes a numeric value; `focus` → `Focus`; `scroll_into_view` →
-`ScrollIntoView`; `expand` and `collapse` → `Expand`/`Collapse` (ADR-0124).
+`ScrollIntoView`; `expand` and `collapse` → `Expand`/`Collapse` (ADR-0124). `show_context_menu`,
+which no UI Automation pattern offers, reaches `ShowContextMenu` on the wire alone.
 
 A node that declares an expanded state (`States::expanded` is `Some`, as `Semantics::expanded`
 sets it) advertises `Expand` while collapsed and `Collapse` while
@@ -675,9 +676,14 @@ appear (a hidden node drops its subtree, a `GenericContainer` is lifted into its
 focused node is kept), so an agent reads every built node, a row a scrollable keeps past its
 viewport included, while a screen reader stops at the first row past each edge. A static text is named by its value, and the actions follow UI Automation's pattern predicates
 (`is_invocable`; `Toggle` for a toggled node that is not a selection item; `SelectionItem` as
-`accesskit_windows` 0.35 offers it). `set_value`, `expand`, `collapse`, `scroll_into_view` and
-`focus` are listed only when the node carries the AccessKit action that performs them, and a
-password field's value is never read. `wire_role` folds each AccessKit role to the wire role
+`accesskit_windows` 0.35 offers it). `set_value`, `expand`, `collapse`, `scroll_into_view`,
+`focus` and `show_context_menu` are listed only when the node carries the AccessKit action that
+performs them; `show_context_menu`, which no UI Automation pattern offers, is listed last. A
+password field's value is never read. A selection item reads `selected` as `SelectionItem` does
+(a radio button's is its toggled state), and any other node with a selected state reports it
+too, as Flutter 3.50.1's `SemanticsFlag.isSelected` belongs to no role; the normalized outline
+keeps only the first kind, which UI Automation can read. A heading reads its `level`, one-based
+where AccessKit's is zero-based. `wire_role` folds each AccessKit role to the wire role
 the desktop server reads for it on Windows: the control type `accesskit_windows` 0.35 gives it,
 through the desktop server's control-type table, with its ARIA restorations (cells, rows,
 headers, a switch, a heading) and its `IsPassword`/`IsDialog` refinements. `native_role` keeps the AccessKit
@@ -716,9 +722,11 @@ adapter and desktop sources, and checked to cover every role FLUI publishes),
 `generic_containers_are_lifted_and_hidden_subtrees_dropped`,
 `advertised_actions_follow_the_uia_patterns`, `disclosure_requests_follow_the_expanded_state`,
 `set_value_reaches_the_handler_with_its_payload`, `a_disabled_node_refuses_with_disabled`,
-`read_honours_max_depth_and_max_nodes_and_says_truncated` and
-`a_read_tree_round_trips_through_json`. `every_wire_action_routes_to_a_semantics_action` pins
-`semantics_action_for_wire` to the Windows adapter's route row by row.
+`read_honours_max_depth_and_max_nodes_and_says_truncated`,
+`a_read_tree_round_trips_through_json`, `a_read_carries_the_heading_level_the_selection_and_the_context_menu`
+and `a_changed_level_or_selection_is_a_change_of_state`. `every_wire_action_routes_to_a_semantics_action` pins
+`semantics_action_for_wire` to the Windows adapter's route row by row, and `show_context_menu`, which
+that adapter does not route, to AccessKit's `ShowContextMenu`.
 
 
 ### The coverage matrix reads every attribute back through `accesskit_consumer`
@@ -843,17 +851,26 @@ cross-thread handoff is the AccessKit `TreeUpdate`. `SemanticsAttributes` is the
 consumers read and write a node through `SemanticsConfiguration`'s accessors. A selection-only annotation still reaches the
 platform (`a_selection_only_annotation_reaches_the_platform`).
 
-### The identifier names only the node its own configuration forms
+### The identifier names the node its configuration forms or joins
 
 **Rule.** [ADR-0240](../../docs/adr/ADR-0240-semantics-identifier.md)'s identifier is published as
 AccessKit `author_id` and as the wire `Node.identifier`, and never as text. Setting it neither marks
-the configuration annotated nor makes it a boundary, and `absorb` never takes it: a configuration
-with only an identifier contributes nothing, and one absorbed into an ancestor or a
-`MergeSemantics` loses it while the receiver keeps its own. A widget names its node where the node
-is formed: a container `Semantics`, `MergeSemantics::identifier`, or a control whose own
-configuration is the outermost of its parts. A node AccessKit's filter lifts into its parent (no
-role, label or text, or the `Generic` or `Presentation` role) takes its identifier with it, so no
-agent or OS automation locator selects it (the web mirror still writes `data-flui-id`).
+the configuration annotated nor makes it a boundary, so a configuration with only an identifier
+contributes nothing and names no node. `absorb` carries it, first wins
+([ADR-0407](../../docs/adr/ADR-0407-an-annotation-names-the-control-it-holds.md)): a
+configuration absorbed into an ancestor or a `MergeSemantics` names that node when the node has no
+identifier of its own, and the receiver keeps its own when it has one. So a control that joins the
+`Semantics` above it keeps its identifier on the node it joined, as Flutter's
+`SemanticsConfiguration.absorb` does (flutter/flutter@3.50.1
+`packages/flutter/lib/src/semantics/semantics.dart:6954`). A node publishes one identifier, so
+outside a merge two different ones are two nodes: `can_absorb` and `can_join` refuse a
+configuration whose identifier differs from the node's or a sibling's, and it forms a node of its
+own that keeps its id (Flutter keeps the first and drops the other). A `MergeSemantics` takes
+everything, its own identifier or the first merged one. A control's node that takes the `Semantics`
+holding only it (`absorb_enclosing`) reads that annotation first, so its identifier wins there as
+its label reads first. A node AccessKit's filter lifts into its
+parent (no role, label or text, or the `Generic` or `Presentation` role) takes its identifier with
+it, so no agent or OS automation locator selects it (the web mirror still writes `data-flui-id`).
 `read_wire` lists a `TreeDiagnostic::UnpublishedIdentifier` for each identifier and node it is
 lifted into, at most 4 nodes per identifier (a row template names its first rows) and 256 in all,
 and the deprecated `flui_testing::tester::TestError::UnpublishedIdentifier` (the scenario
@@ -864,10 +881,11 @@ a failure, so `to_be_gone` still passes on a lifted identifier. Past the cap a
 lookup falls back to `NotFound`.
 
 **Why.** An identifier that annotated or split nodes would change the tree, and so what a screen
-reader says, by adding a test id; one carried upward would name a node with another node's id, and
-a merged parent would collect its children's.
+reader says, by adding a test id. One dropped on absorb would lose a control's id whenever the
+control joins the annotation that names it; first wins keeps a node that names itself from taking
+a descendant's id, and keeps a merged parent to one id.
 
-**Test.** `the_identifier_is_exported_unannounced_unmerged_and_no_boundary` in
+**Test.** `the_identifier_is_exported_unannounced_no_boundary_and_joins_first_wins` in
 `tests/identifier.rs`, `an_identifier_on_a_node_that_publishes_nothing_else_is_reported` and
 `unpublished_identifiers_are_reported_once_per_parent_and_bounded`,
 `an_identifier_lifted_under_many_parents_leaves_room_for_the_rest` there; the `identifier` row of
@@ -905,16 +923,23 @@ where one element is needed, the list read with `max_matches` of `STRICT_CANDIDA
 names the first ten as outline lines. Actionability is two calls with the caller's hit-test between them:
 `actionability_point` says where a pointer would land, `actionability_wire` takes the render
 objects the hit-test found there, most specific first. A path maps to the first render object
-whose node the filtered tree shows, because a published node's id is its render object's id.
+that shows a node in the filtered tree: a region it authored that the point reaches (a link of a
+paragraph, on its glyph boxes alone when it wraps, and nowhere for a run with no glyphs:
+`SemanticsRegion::hit_rects`), else its own node, whose id is the render object's id. The regions of
+the path's render objects are read from the tree the published read is translated from, by the
+host each region node names.
 `SemanticsOwner::revision` grows with each publication that delivered something, and matches and
 facts carry it.
 
 **Why.** The hit-test is render-tree code and user code (a render object's hit test), so it must
 not run under a semantics borrow; splitting the check keeps the owner free of callbacks. Naming
-the node by its render object's id means there is no index to go stale, and a handle's generation
+a render object's own node by its id means there is no index to go stale, and the regions are
+found from their hosts in the same tree, so they cannot drift from it either; a handle's generation
 makes an old handle detached after its slot is reused. `visible` leans on the clip the semantics
 assembly already applies and adds only the window region: a second clip computation here would be
-a second place to be wrong.
+a second place to be wrong. A region reached only on its hit rects is visible where one of them
+is shown, and the pointer is aimed at the first shown: `visible` never holds where no pointer
+reaches.
 
 **Test.** `locate.rs` and `actionability.rs` in `tests/`.
 
@@ -923,7 +948,8 @@ a second place to be wrong.
 **Rule.** `SemanticsOwner::audit_unnamed` and `audit_target_size` walk the nodes an agent reads
 (the agent filter, past a scroll view's edge included) and answer the protocol's `AuditFinding`s
 with each element's `ElementRef`. An element is interactive when it advertises `invoke`,
-`toggle`, `set_value`, `select`, `expand` or `collapse`; `unnamed` reports one whose wire name is
+`toggle`, `set_value`, `select`, `expand` or `collapse`, not `show_context_menu`, which a
+`SelectionArea` offers on its text (`a_context_menu_region_is_no_target`); `unnamed` reports one whose wire name is
 empty. `target_size` judges an element's bounds inside the window and every clip that does not
 scroll, against a `MinimumTarget` the caller passes. A scrollable is a node that clips its
 children (`clips_children`) and publishes a scroll position or extent along an axis (`scroll_x`,

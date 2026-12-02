@@ -1,19 +1,21 @@
 //! Integration tests for [`CupertinoButton`]: pointer tap delivery, focus and
-//! keyboard activation, accessibility availability, the press fade and its
-//! ownership across clock replacement and unmount, including the compositing
-//! alpha, and the fill's resolved alpha.
+//! keyboard activation, accessibility availability, the press fade under a
+//! held contact and across a move to another frame registry and unmount,
+//! the opacity layer it composites, and the fill's resolved alpha.
 
 use crate::common;
 
-use common::{lay_out, loose, tight};
 use flui_cupertino::CupertinoButton;
+use flui_objects::RenderAnimatedOpacity;
+use flui_protocol::tree::outline;
+use flui_protocol::wire::{ActionName, Role};
 use flui_sdk::geometry::Size;
 use flui_sdk::view::SignalWriteExt;
 use flui_sdk::widgets::SizedBox;
 use flui_sdk::widgets::Text;
-use flui_testing::a11y::{Action, Role};
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::gesture::{Gesture, Pointer};
+use flui_testing::scenario::tree::children_of;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find, matcher};
 
 /// The window a button fills: 100 points across, the 44-point minimum tall.
@@ -52,122 +54,126 @@ pub fn an_active_button_release_fade_migrates_and_retires() {
     exercise_button_fade_migration(true);
 }
 
-/// The fade of a button moved to another frame registry: the tester has no frame registry of
-/// the test's own to move it to.
-#[expect(
-    deprecated,
-    reason = "ADR-0400: the tester adopts no frame registry of the test's own"
-)]
+/// A tap's fade, pressing or releasing, keeps its opacity when the retained button moves to
+/// another frame registry, and that registry runs it on: under a `GlobalKey`, the button moves
+/// from the first ticker mode to the second, and the first is muted, so a fade left in it would
+/// stop. The fade ends at full opacity, compositing nothing, with no ticker left running; a
+/// second tap starts another, and the unmounted button leaves none running in either registry.
 fn exercise_button_fade_migration(releasing: bool) {
     use std::cell::Cell;
     use std::rc::Rc;
     use std::time::Duration;
 
-    use flui_sdk::animation::Vsync;
     use flui_sdk::painting::DrawOp;
     use flui_sdk::painting::styling::Color;
-    use flui_sdk::view::environment::VsyncScope;
+    use flui_sdk::view::GlobalKey;
     use flui_sdk::widgets::ColoredBox;
 
+    use common::{KeyedSubtree, KeyedSubtreeState, two_empty_registries, two_registries};
+
     let phase = if releasing { "release" } else { "press" };
-    let old = Vsync::new();
-    let next = Vsync::new();
     let taps = Rc::new(Cell::new(0));
-    let tree = |registry| {
+    let key: GlobalKey<KeyedSubtreeState> = GlobalKey::new();
+    let tree = |at_first: bool| {
         let taps = Rc::clone(&taps);
-        VsyncScope::new(
-            registry,
-            CupertinoButton::new(ColoredBox::new(Color::RED).child(SizedBox::new(40.0, 20.0)))
-                .on_pressed(move |_| {
-                    taps.set(taps.get() + 1);
-                }),
+        two_registries(
+            at_first,
+            KeyedSubtree::new(
+                key.clone(),
+                CupertinoButton::new(ColoredBox::new(Color::RED).child(SizedBox::new(40.0, 20.0)))
+                    .on_pressed(move |_| {
+                        taps.set(taps.get() + 1);
+                    }),
+            ),
         )
     };
-    let mut laid = common::lay_out_animated(tree(old.clone()), tight(100.0, 44.0), old.clone());
-    laid.dispatch_pointer_down(50.0, 22.0);
-    laid.dispatch_pointer_up(50.0, 22.0);
-    laid.pump_for(Duration::ZERO);
+    let button = find::role(Role::Button);
+    let mut t = Tester::mount_in(tree(true), TestWindow::default());
+    // The tap's own frames take the press into its fade-out; the release's fade-in follows
+    // once that leg has run its 120 ms, and is under way 40 ms later.
+    t.tap(&button);
     if releasing {
-        laid.pump_for(Duration::from_millis(120));
-        laid.pump_for(Duration::ZERO);
+        t.pump_for(Duration::from_millis(160));
     }
-    laid.pump_for(Duration::from_millis(40));
-    let fade = laid.find_by_render_type("RenderAnimatedOpacity");
-    let before = laid.opacity(fade);
+    let before = fade_opacity(&mut t);
     assert!(
         before > 0.4 && before < 1.0,
         "active {phase} fade: {before}"
     );
-    let painted_before = press_fade_alpha(&laid).expect("the active fade composites opacity");
-    assert_eq!(painted_before, before, "the layer retains accepted opacity");
-    assert!(old.has_running());
+    assert_eq!(opacity_layers(&mut t), 1, "the active fade composites");
+    assert!(t.freeze_at(Duration::ZERO).ticking());
     assert_eq!(taps.get(), 1);
 
-    laid.pump_widget(tree(next.clone()));
-    assert!(old.is_empty(), "the retained button withdraws its old seat");
-    assert_eq!(next.len(), 1);
-    laid.adopt_vsync(next.clone())
-        .expect("replacement clock admission");
-    laid.pump_for(Duration::ZERO);
-    let migrated = laid.opacity(fade);
+    t.replace_root(tree(false));
+    // The fade resumes at the time it last sampled, on the new registry's first tick.
+    t.pump();
+    let migrated = fade_opacity(&mut t);
     assert!((migrated - before).abs() < 1e-9, "{before} -> {migrated}");
-    assert_eq!(press_fade_alpha(&laid), Some(painted_before));
-    laid.pump_for(Duration::from_millis(20));
-    let advanced = laid.opacity(fade);
-    let painted_advanced = press_fade_alpha(&laid).expect("the advancing fade composites opacity");
+    assert_eq!(opacity_layers(&mut t), 1);
+    t.pump_for(Duration::from_millis(20));
+    let advanced = fade_opacity(&mut t);
     assert!(
         if releasing {
-            advanced > migrated && painted_advanced > painted_before
+            advanced > migrated
         } else {
-            advanced < migrated && painted_advanced < painted_before
+            advanced < migrated
         },
-        "the new clock advances the selected fade phase: {migrated} -> {advanced}"
+        "the new registry runs the selected fade phase: {migrated} -> {advanced}"
     );
+    assert_eq!(opacity_layers(&mut t), 1, "the advancing fade composites");
     for _ in 0..3 {
-        laid.pump_for(Duration::from_millis(180));
+        t.pump_for(Duration::from_millis(180));
     }
-    assert!((laid.opacity(fade) - 1.0).abs() < 1e-9);
-    assert_eq!(press_fade_alpha(&laid), None);
+    assert!((fade_opacity(&mut t) - 1.0).abs() < 1e-9);
+    assert_eq!(opacity_layers(&mut t), 0, "full opacity composites nothing");
     assert!(
-        laid.draw_ops().iter().any(|command| {
+        t.frame().draw_list().iter().any(|command| {
             matches!(&command.op, DrawOp::Rect { paint, .. } if paint.color == Color::RED)
         }),
         "the child remains painted after the release"
     );
-    assert!(!next.has_running(), "the release does not retrigger itself");
+    assert!(
+        !t.freeze_at(Duration::ZERO).ticking(),
+        "the release does not retrigger itself"
+    );
     assert_eq!(taps.get(), 1);
 
-    laid.dispatch_pointer_down(50.0, 22.0);
-    laid.dispatch_pointer_up(50.0, 22.0);
-    laid.pump_for(Duration::from_millis(20));
-    assert!(next.has_running(), "a second tap starts another fade");
+    t.tap(&button);
+    t.pump_for(Duration::from_millis(20));
+    assert!(
+        t.freeze_at(Duration::ZERO).ticking(),
+        "a second tap starts another fade"
+    );
     assert_eq!(taps.get(), 2);
-    laid.pump_widget(SizedBox::shrink());
-    assert!(next.is_empty(), "unmount retires the active fade owner");
-    laid.pump_for(Duration::from_secs(1));
-    assert!(!next.has_running());
+    t.replace_root(two_empty_registries());
+    assert!(
+        !t.freeze_at(Duration::ZERO).ticking(),
+        "unmount retires the active fade"
+    );
+    t.pump_for(Duration::from_secs(1));
+    assert!(!t.freeze_at(Duration::ZERO).ticking());
     assert_eq!(taps.get(), 2);
+    t.finish();
 }
 
-/// The alpha the button's fade composites, or `None` while it paints at full
-/// opacity and composites nothing.
-#[expect(
-    deprecated,
-    reason = "ADR-0400: a frame read hands over the render object, not the paint effects of its node"
-)]
-fn press_fade_alpha(laid: &common::LaidOut) -> Option<f64> {
-    let fade = laid.find_by_render_type("RenderAnimatedOpacity");
-    laid.pipeline_owner().with(|owner| {
-        Some(
-            owner
-                .render_tree()
-                .get(fade)
-                .expect("the fade remains mounted")
-                .paint_effects()
-                .opacity?
-                .alpha(),
+/// The opacity the button's fade holds in the frame presented last.
+fn fade_opacity(t: &mut Tester) -> f64 {
+    t.frame()
+        .read::<RenderAnimatedOpacity, f64>(
+            &find::role(Role::Button),
+            RenderAnimatedOpacity::opacity,
         )
-    })
+        .expect("the button fades through one render object")
+}
+
+/// How many opacity layers the scene presented last composites: the button's fade composites
+/// one while it is neither fully opaque nor fully transparent, and none otherwise.
+fn opacity_layers(t: &mut Tester) -> usize {
+    t.frame()
+        .layers()
+        .kinds()
+        .filter(|kind| *kind == "Opacity")
+        .count()
 }
 
 /// The child label merges into one button node, with the same enabled state
@@ -214,41 +220,34 @@ struct Announced {
     context_menu: bool,
 }
 
-/// Stays on the widget harness: the tester's `Node` lists no context-menu action.
 fn assert_button_announcement(button: CupertinoButton, expected: Announced) {
-    let mut laid = lay_out(button, loose(200.0));
-    laid.enable_semantics();
-    laid.pump();
+    let mut t = Tester::mount_in(
+        Constrain::loose(Size::new(200.0, 200.0)).child(button),
+        TestWindow::default(),
+    );
+    let node = t.read(&find::text("Tap"));
+    let tree = t.snapshot();
+    let shown = outline(&tree.roots);
 
-    let tree = laid
-        .a11y_tree()
-        .expect("semantics enabled before the frame");
-    let node = tree
-        .find_by_label("Tap")
-        .unwrap_or_else(|error| panic!("expected one node labelled \"Tap\": {error}"));
-
-    assert_eq!(node.role(), Role::Button);
+    assert_eq!(node.role, Role::Button, "{shown}");
     assert_eq!(
-        node.is_disabled(),
-        expected.disabled,
-        "the accessibility node must report interaction availability. Tree was:\n{}",
-        tree.describe()
+        node.disabled, expected.disabled,
+        "the accessibility node must report interaction availability. Tree was:\n{shown}"
     );
     assert_eq!(
         (
-            node.supports_action(Action::Click),
-            node.supports_action(Action::ShowContextMenu),
+            node.actions.contains(&ActionName::Invoke),
+            node.actions.contains(&ActionName::ShowContextMenu),
         ),
         (expected.click, expected.context_menu),
-        "the node offers the click and the context menu its callbacks give. Tree was:\n{}",
-        tree.describe()
+        "the node offers the click and the context menu its callbacks give. Tree was:\n{shown}"
     );
     assert!(
-        node.child_ids().is_empty(),
+        children_of(&tree, node.id).is_some_and(<[_]>::is_empty),
         "the child paragraph's label must merge into the button's own node, not form a \
-         separate child node. Tree was:\n{}",
-        tree.describe()
+         separate child node. Tree was:\n{shown}"
     );
+    t.finish();
 }
 
 /// The identifier a `CupertinoButton`'s author gives it (ADR-0240) is the
@@ -268,6 +267,31 @@ pub fn button_publishes_its_identifier() {
         node.description.is_none() && node.value.is_none(),
         "{node:?}"
     );
+    t.finish();
+}
+
+/// `CupertinoButton` is `Semantics(button: true)` in Flutter 3.50.1, no container
+/// (`packages/flutter/lib/src/cupertino/button.dart:572`): a label around it names the button's
+/// own node, which keeps the button's identifier and its tap (ADR-0407).
+pub fn a_label_around_a_button_names_the_buttons_own_node() {
+    let taps = std::rc::Rc::new(std::cell::Cell::new(0_u32));
+    let counter = std::rc::Rc::clone(&taps);
+    let mut t = Tester::mount_in(
+        Constrain::loose(Size::new(200.0, 200.0)).child(
+            flui_sdk::widgets::Semantics::new().label("Send").child(
+                CupertinoButton::new(Text::new("Go"))
+                    .on_pressed(move |_ctx| counter.set(counter.get() + 1))
+                    .identifier("send"),
+            ),
+        ),
+        TestWindow::default(),
+    );
+    let named = t.read(&find::text_containing("Send"));
+    assert_eq!(named.role, Role::Button, "{named:?}");
+    assert_eq!(named.identifier.as_deref(), Some("send"), "{named:?}");
+    assert_eq!(t.read(&find::role(Role::Button)).id, named.id, "one node");
+    t.tap(&find::text_containing("Send"));
+    assert_eq!(taps.get(), 1);
     t.finish();
 }
 
@@ -383,146 +407,154 @@ pub fn the_activation_key_presses_a_focused_button_and_a_disabled_one_takes_no_f
     t.finish();
 }
 
-/// pointer is down, past the fade-out time, and returns to full opacity
-/// after the release, which calls the handler once. A press that moves past
-/// the slop, or that the platform cancels, fades back without calling it.
-#[expect(
-    deprecated,
-    reason = "ADR-0400: a performed gesture ends with its contact released, and this reads the fade while the contact is held"
-)]
+/// The press fade follows a held contact: it rests at the pressed opacity while the pointer is
+/// down, past the fade-out time, and returns to full opacity after the release, which calls the
+/// handler once. A press that moves past the slop, or that the platform cancels, fades back
+/// without calling it. Each contact is held across steps through the window's input lease: a
+/// sequence put together by hand leaves it down, and a later one with the same pointer lifts,
+/// moves or cancels it.
 pub fn the_press_fade_follows_the_held_contact_and_a_cancelled_press_restores_it() {
     use std::cell::Cell;
     use std::rc::Rc;
     use std::time::Duration;
 
-    use flui_sdk::animation::Vsync;
-    use flui_sdk::painting::styling::Color;
-    use flui_sdk::view::environment::VsyncScope;
-    use flui_sdk::widgets::ColoredBox;
+    use flui_protocol::geometry::LogicalPoint;
+    use flui_protocol::input::{
+        ActionSequence, InputSource, PointerAction, PointerButton, PointerDevice,
+    };
 
-    let vsync = Vsync::new();
     let taps = Rc::new(Cell::new(0));
     let counted = Rc::clone(&taps);
-    let mut laid = common::lay_out_animated(
-        VsyncScope::new(
-            vsync.clone(),
-            CupertinoButton::new(ColoredBox::new(Color::RED).child(SizedBox::new(40.0, 20.0)))
+    let mut t = Tester::mount_in(
+        Constrain::loose(Size::new(100.0, 44.0)).child(
+            CupertinoButton::new(Text::new("Tap"))
                 .on_pressed(move |_| counted.set(counted.get() + 1)),
         ),
-        tight(100.0, 44.0),
-        vsync,
+        TestWindow::default(),
     );
-    let settle = |laid: &mut common::LaidOut| {
-        laid.pump_for(Duration::ZERO);
+    let contact = |actions: Vec<PointerAction>| {
+        ActionSequence::new(vec![InputSource::Pointer {
+            id: "finger".to_owned(),
+            device: PointerDevice::Touch,
+            actions,
+        }])
+    };
+    let move_to = |to: LogicalPoint| PointerAction::Move {
+        to,
+        duration_ms: 0,
+        pressure: None,
+    };
+    let at = t.rect(&find::role(Role::Button)).center();
+    let down = || {
+        contact(vec![
+            move_to(at),
+            PointerAction::Down {
+                button: PointerButton::Primary,
+                pressure: None,
+            },
+        ])
+    };
+    let up = || {
+        contact(vec![PointerAction::Up {
+            button: PointerButton::Primary,
+        }])
+    };
+    let settle = |t: &mut Tester| {
         for _ in 0..3 {
-            laid.pump_for(Duration::from_millis(200));
+            t.pump_for(Duration::from_millis(200));
         }
     };
-    let assert_held = |laid: &common::LaidOut, case: &str| {
-        let alpha = press_fade_alpha(laid)
-            .unwrap_or_else(|| panic!("{case}: a held press composites its fade"));
+    let assert_held = |t: &mut Tester, case: &str| {
+        let alpha = fade_opacity(t);
         assert!(
             (alpha - 0.4).abs() < 1e-6,
-            "{case}: a held press rests at the pressed opacity, painted {alpha}"
+            "{case}: a held press rests at the pressed opacity, at {alpha}"
+        );
+        assert_eq!(
+            opacity_layers(t),
+            1,
+            "{case}: a held press composites its fade"
         );
     };
-    let assert_released = |laid: &common::LaidOut, case: &str| {
-        let fade = laid.find_by_render_type("RenderAnimatedOpacity");
+    let assert_released = |t: &mut Tester, case: &str| {
+        let alpha = fade_opacity(t);
         assert!(
-            (laid.opacity(fade) - 1.0).abs() < 1e-9,
-            "{case}: the button returns to full opacity, at {}",
-            laid.opacity(fade)
+            (alpha - 1.0).abs() < 1e-9,
+            "{case}: the button returns to full opacity, at {alpha}"
         );
-        assert_eq!(press_fade_alpha(laid), None, "{case}");
+        assert_eq!(opacity_layers(t), 0, "{case}");
     };
 
-    laid.dispatch_pointer_down(50.0, 22.0);
-    settle(&mut laid);
-    assert_held(&laid, "held");
+    t.perform(&down());
+    settle(&mut t);
+    assert_held(&mut t, "held");
     assert_eq!(taps.get(), 0, "a held press has not tapped yet");
-    laid.dispatch_pointer_up(50.0, 22.0);
-    settle(&mut laid);
-    assert_released(&laid, "released");
+    t.perform(&up());
+    settle(&mut t);
+    assert_released(&mut t, "released");
     assert_eq!(taps.get(), 1, "the release taps once");
 
-    laid.dispatch_pointer_down(50.0, 22.0);
-    settle(&mut laid);
-    assert_held(&laid, "before moving out");
-    laid.dispatch_pointer_move(50.0, 300.0);
-    settle(&mut laid);
-    assert_released(&laid, "moved out");
-    laid.dispatch_pointer_up(50.0, 300.0);
-    settle(&mut laid);
+    t.perform(&down());
+    settle(&mut t);
+    assert_held(&mut t, "before moving out");
+    t.perform(&contact(vec![move_to(LogicalPoint::new(at.x, 300.0))]));
+    settle(&mut t);
+    assert_released(&mut t, "moved out");
+    t.perform(&up());
+    settle(&mut t);
     assert_eq!(taps.get(), 1, "a press moved past the slop does not tap");
 
-    laid.dispatch_pointer_down(50.0, 22.0);
-    settle(&mut laid);
-    assert_held(&laid, "before the cancel");
-    laid.dispatch_pointer_cancel();
-    settle(&mut laid);
-    assert_released(&laid, "cancelled");
+    t.perform(&down());
+    settle(&mut t);
+    assert_held(&mut t, "before the cancel");
+    t.perform(&contact(vec![PointerAction::Cancel]));
+    settle(&mut t);
+    assert_released(&mut t, "cancelled");
     assert_eq!(taps.get(), 1, "a cancelled press does not tap");
+    t.finish();
 }
 
 /// An activation with no contact behind it, here a screen reader's click,
 /// calls the handler once and changes no fade, as Flutter's `_handleTap`
-/// does: the path the activation key takes too.
-#[expect(
-    deprecated,
-    reason = "ADR-0400: the tester has no read of whether a frame registry holds a controller"
-)]
+/// does: the path the activation key takes too. No ticker runs, so the
+/// button asks for no frames.
 pub fn a_contactless_activation_runs_the_handler_without_a_fade() {
     use std::cell::Cell;
     use std::rc::Rc;
     use std::time::Duration;
 
-    use flui_sdk::animation::Vsync;
-    use flui_sdk::view::environment::VsyncScope;
-    use flui_testing::a11y::{ActionRequest, TreeId};
+    use flui_protocol::act::ActParams;
+    use flui_protocol::client::Connection as _;
+    use flui_protocol::method::SemanticsAct;
 
-    let vsync = Vsync::new();
     let taps = Rc::new(Cell::new(0));
     let counted = Rc::clone(&taps);
-    let mut laid = common::lay_out_animated(
-        VsyncScope::new(
-            vsync.clone(),
-            CupertinoButton::new(Text::new("Tap"))
-                .on_pressed(move |_| counted.set(counted.get() + 1)),
-        ),
-        tight(100.0, 44.0),
-        vsync.clone(),
+    let mut t = Tester::mount_in(
+        CupertinoButton::new(Text::new("Tap")).on_pressed(move |_| counted.set(counted.get() + 1)),
+        button_window(),
     );
-    laid.enable_semantics();
-    laid.pump();
-    let button = laid
-        .a11y_tree()
-        .expect("semantics enabled before the frame")
-        .find_by_label("Tap")
-        .unwrap_or_else(|error| panic!("expected one node labelled \"Tap\": {error}"))
-        .id();
-
-    laid.invoke_semantics_action(ActionRequest {
-        action: Action::Click,
-        target_tree: TreeId::ROOT,
-        target_node: button,
-        data: None,
-    })
-    .unwrap_or_else(|error| panic!("the button takes a click: {error}"));
+    t.connection_mut()
+        .call::<SemanticsAct>(ActParams::new(
+            find::button("Tap").locator().clone(),
+            ActionName::Invoke,
+        ))
+        .unwrap_or_else(|error| panic!("the button takes a click: {error:?}"));
     assert_eq!(taps.get(), 1, "the click calls the handler once");
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(Duration::from_millis(60));
-    let fade = laid.find_by_render_type("RenderAnimatedOpacity");
     assert!(
-        (laid.opacity(fade) - 1.0).abs() < 1e-9,
-        "a contactless activation leaves full opacity, at {}",
-        laid.opacity(fade)
+        !t.freeze_at(Duration::ZERO).ticking(),
+        "no fade runs, so no frames are requested"
     );
-    assert_eq!(press_fade_alpha(&laid), None, "and composites no fade");
+    t.pump();
+    t.pump_for(Duration::from_millis(60));
+    let alpha = fade_opacity(&mut t);
     assert!(
-        vsync.is_empty() && !vsync.has_running(),
-        "no controller is made, so no frames are requested"
+        (alpha - 1.0).abs() < 1e-9,
+        "a contactless activation leaves full opacity, at {alpha}"
     );
+    assert_eq!(opacity_layers(&mut t), 0, "and composites no fade");
+    assert!(!t.freeze_at(Duration::ZERO).ticking());
     assert_eq!(taps.get(), 1);
+    t.finish();
 }
 
 /// A plain button paints its dynamic colour with the alpha of the variant

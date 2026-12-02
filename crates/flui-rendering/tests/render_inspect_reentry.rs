@@ -117,7 +117,10 @@ fn a_render_snapshot_asked_for_from_a_frame_or_its_own_walk_answers_busy() {
     let root = cell
         .inspect_render(SnapshotQuery::default())
         .expect("asked from outside, the snapshot is taken");
-    assert_eq!(root.fact(INSPECT_FAILED), None);
+    assert_eq!(
+        (root.fact(INSPECT_FAILED), root.field(INSPECT_FAILED)),
+        (None, None)
+    );
     assert_eq!(
         ANSWERS.with_borrow_mut(std::mem::take),
         [Some(SnapshotError::Busy("inspecting"))]
@@ -139,7 +142,7 @@ fn a_description_that_checks_the_owner_out_is_recorded_on_its_node() {
         .inspect_render(SnapshotQuery::default())
         .expect("the snapshot is taken");
     let failure = root
-        .fact_as::<&str>(INSPECT_FAILED)
+        .get::<&str>(INSPECT_FAILED)
         .expect("the refusal is recorded");
     assert!(failure.contains("with_mut called reentrantly"), "{failure}");
 }

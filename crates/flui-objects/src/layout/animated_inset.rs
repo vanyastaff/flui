@@ -15,7 +15,10 @@
 //! its stack slot exactly, so the stack never sees the child overflow. The
 //! node therefore clips the child to its own bounds itself, with its
 //! `clip_behavior` (hard edge by default, a stack's default); `Clip::None`
-//! lets the child paint outside, as under a non-clipping stack.
+//! lets the child paint outside, as under a non-clipping stack. Whether the
+//! child lies outside is the [`OverflowClip`] answer its layout commits, so
+//! paint, semantics and the input regions cut the child at the same edge
+//! (`crate::shown`).
 //!
 //! # Dirty-marking rule
 //!
@@ -27,7 +30,7 @@
 
 use flui_animation::ProxyAnimation;
 use flui_foundation::Single;
-use flui_foundation::geometry::{Offset, Point, Rect, RelativeRect, Size};
+use flui_foundation::geometry::{Offset, Rect, RelativeRect, Size};
 use flui_painting::paint::Clip;
 use flui_rendering::{
     RenderUpdateImpact,
@@ -43,6 +46,7 @@ use flui_rendering::{
 
 use crate::animation_sample::AnimationSample;
 use crate::layout::shifted_box::saturate;
+use crate::shown::OverflowClip;
 
 /// Every inset and both inset totals are finite.
 fn admitted_rect(rect: &RelativeRect) -> bool {
@@ -79,8 +83,9 @@ pub struct RenderAnimatedInset {
     rect: AnimationSample<RelativeRect>,
     clip_behavior: Clip,
     has_child: bool,
-    /// Whether the child's laid-out rectangle leaves this box.
-    overflows: bool,
+    /// Whether the child's laid-out rectangle left this box at the last
+    /// layout, written by `perform_layout` alone (`crate::shown`).
+    overflow: OverflowClip,
     /// The child's alphabetic and ideographic baselines, offset by the top
     /// inset it was laid out at.
     baselines: [Option<f64>; 2],
@@ -94,7 +99,7 @@ impl RenderAnimatedInset {
             rect: AnimationSample::new(rect, RelativeRect::default(), admitted_rect),
             clip_behavior: Clip::HardEdge,
             has_child: false,
-            overflows: false,
+            overflow: OverflowClip::new(),
             baselines: [None; 2],
         }
     }
@@ -147,10 +152,38 @@ impl RenderAnimatedInset {
         ))
     }
 
-    /// Whether paint clips the child to this box: it overflows and clipping
-    /// is on.
-    fn clips(&self) -> bool {
-        self.has_child && self.overflows && self.clip_behavior != Clip::None
+    /// Whether the child's rectangle left this box at the last layout. `true`
+    /// before the first layout and after a layout that failed, that a
+    /// descendant degraded or whose size the walk refused: the node then
+    /// clips to the size it keeps.
+    #[must_use]
+    pub fn has_visual_overflow(&self) -> bool {
+        self.overflow.clips()
+    }
+
+    /// Lays the child out at the rectangle and returns this box's size with
+    /// whether the child leaves it.
+    fn lay_out(
+        &mut self,
+        ctx: &mut BoxLayoutContext<'_, Single, BoxParentData>,
+    ) -> flui_rendering::RenderResult<(Size, bool)> {
+        let constraints = *ctx.constraints();
+        let rect = self.rect();
+        self.has_child = ctx.child_count() > 0;
+        if !self.has_child {
+            self.baselines = [None; 2];
+            return Ok((Self::own_size(&rect, &constraints, Size::ZERO), false));
+        }
+        let child = ctx.layout_child(0, Self::child_constraints(&rect, &constraints))?;
+        let offset = Offset::new(rect.left, rect.top);
+        ctx.position_child(0, offset);
+        let size = Self::own_size(&rect, &constraints, child);
+        for baseline in [TextBaseline::Alphabetic, TextBaseline::Ideographic] {
+            self.baselines[Self::baseline_index(baseline)] = ctx
+                .child_distance_to_actual_baseline(0, baseline)?
+                .map(|child_baseline| saturate(child_baseline + rect.top));
+        }
+        Ok((size, OverflowClip::leaves(size, offset, child)))
     }
 
     fn baseline_index(baseline: TextBaseline) -> usize {
@@ -181,27 +214,9 @@ impl RenderBox for RenderAnimatedInset {
         &mut self,
         ctx: &mut BoxLayoutContext<'_, Single, BoxParentData>,
     ) -> flui_rendering::RenderResult<Size> {
-        let constraints = *ctx.constraints();
-        let rect = self.rect();
-        self.has_child = ctx.child_count() > 0;
-        if !self.has_child {
-            self.overflows = false;
-            self.baselines = [None; 2];
-            return Ok(Self::own_size(&rect, &constraints, Size::ZERO));
-        }
-        let child = ctx.layout_child(0, Self::child_constraints(&rect, &constraints))?;
-        ctx.position_child(0, Offset::new(rect.left, rect.top));
-        let size = Self::own_size(&rect, &constraints, child);
-        self.overflows = rect.left < 0.0
-            || rect.top < 0.0
-            || rect.left + child.width > size.width
-            || rect.top + child.height > size.height;
-        for baseline in [TextBaseline::Alphabetic, TextBaseline::Ideographic] {
-            self.baselines[Self::baseline_index(baseline)] = ctx
-                .child_distance_to_actual_baseline(0, baseline)?
-                .map(|child_baseline| saturate(child_baseline + rect.top));
-        }
-        Ok(size)
+        self.overflow.begin();
+        let laid_out = self.lay_out(ctx);
+        self.overflow.commit(ctx, laid_out)
     }
 
     fn compute_distance_to_actual_baseline(
@@ -306,8 +321,7 @@ impl RenderBox for RenderAnimatedInset {
         if !self.has_child {
             return;
         }
-        if self.clips() {
-            let bounds = Rect::from_origin_size(Point::ZERO, ctx.size());
+        if let Some(bounds) = self.overflow.clip(self.clip_behavior, ctx.size()) {
             ctx.with_clip_rect(bounds, self.clip_behavior, |ctx| ctx.paint_child());
         } else {
             ctx.paint_child();
@@ -315,8 +329,7 @@ impl RenderBox for RenderAnimatedInset {
     }
 
     fn describe_approximate_paint_clip(&self, _child_slot: usize, size: Size) -> Option<Rect<f64>> {
-        self.clips()
-            .then(|| Rect::from_origin_size(Point::ZERO, size))
+        self.overflow.clip(self.clip_behavior, size)
     }
 
     fn hit_test(&self, ctx: &mut BoxHitTestContext<'_, Single, BoxParentData>) -> bool {

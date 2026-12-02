@@ -13,11 +13,12 @@
 //! window itself offers (ADR-0135 §3), into a store of its own.
 
 use flui_testing::window_commands::AdmitAndApply as _;
+use parking_lot::Mutex;
 use std::cell::Cell;
 use std::io::Write as _;
 use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use flui_foundation::geometry::{Bounds, DevicePixelRatio, DevicePoint, Point, Size};
@@ -722,7 +723,7 @@ fn text_services_probe() {
         pk.get(),
         probe.eaten.get()
     );
-    let log = String::from_utf8_lossy(&journal.lock().expect("journal")).into_owned();
+    let log = String::from_utf8_lossy(&journal.lock()).into_owned();
     let nolayout = log
         .lines()
         .filter(|l| l.contains("GetTextExt") && l.contains("0x80040206"))
@@ -923,7 +924,7 @@ struct JournalWriter(Arc<Mutex<Vec<u8>>>);
 impl std::io::Write for JournalWriter {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         print!("{}", String::from_utf8_lossy(buf));
-        self.0.lock().expect("journal").extend_from_slice(buf);
+        self.0.lock().extend_from_slice(buf);
         Ok(buf.len())
     }
     fn flush(&mut self) -> std::io::Result<()> {

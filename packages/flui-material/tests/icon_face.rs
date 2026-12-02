@@ -9,7 +9,9 @@ use flui_sdk::foundation::TextDirection;
 use flui_sdk::view::{BoxedView, ViewExt};
 use flui_sdk::widgets::Text;
 
-use crate::common::{lay_out, loose};
+use flui_sdk::geometry::Size;
+use flui_testing::fixture::Constrain;
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
 
 /// The glyph indexes `text` shapes to in Material Icons on a new collection.
 fn glyphs_of(text: &str) -> Vec<u16> {
@@ -53,7 +55,8 @@ fn an_icon_of_the_family_shapes_to_a_glyph_of_the_embedded_face() {
 /// Each icon a widget of this package draws by itself is the glyph the face
 /// names so: the face's own ligature of the icon's name gives the expected
 /// glyph, so a codepoint taken from another numbering of the icon set (it
-/// then draws `.notdef` or another icon) fails its row.
+/// then draws `.notdef` or another icon) fails its row. Each row ends with the
+/// end's checks, whose audit finds every button named.
 #[test]
 fn a_widget_draws_the_glyph_the_face_names_for_its_icon() {
     let back_button = || -> BoxedView { BackButton::new().on_pressed(|_ctx| {}).boxed() };
@@ -82,11 +85,16 @@ fn a_widget_draws_the_glyph_the_face_names_for_its_icon() {
         );
         assert_ne!(named[0], 0, "`{icon_name}` is a glyph of the face");
 
-        let laid = lay_out(Theme::new(ThemeData::light(), build()), loose(300.0));
-        let single_glyphs: Vec<u16> = laid
-            .draw_ops()
-            .into_iter()
-            .filter_map(|command| match command.op {
+        let mut t = Tester::mount_in(
+            Constrain::loose(Size::new(300.0, 300.0))
+                .child(Theme::new(ThemeData::light(), build())),
+            TestWindow::new(WindowSpec::new(300, 300)),
+        );
+        let single_glyphs: Vec<u16> = t
+            .frame()
+            .draw_list()
+            .iter()
+            .filter_map(|command| match &command.op {
                 DrawOp::Paragraph { paragraph, .. } => {
                     let glyphs: Vec<u16> = paragraph
                         .runs()
@@ -102,5 +110,6 @@ fn a_widget_draws_the_glyph_the_face_names_for_its_icon() {
             [named[0]],
             "{widget} draws the face's `{icon_name}`"
         );
+        t.finish();
     }
 }

@@ -866,10 +866,11 @@ fn numeric_sizing_commits_every_measurement_before_reentrant_wake() {
     use flui_objects::RenderConstrainedBox;
     use flui_painting::TextSizing;
     use flui_rendering::PipelineCell;
+    use parking_lot::Mutex;
     use std::cell::RefCell;
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicUsize, Ordering},
     };
 
@@ -951,7 +952,7 @@ fn numeric_sizing_commits_every_measurement_before_reentrant_wake() {
                     });
                     widths
                 });
-                *seen.lock().expect("observation lock") = Some(widths);
+                *seen.lock() = Some(widths);
                 assert!(!fail_wake, "deferred sizing wake failure");
             });
         });
@@ -968,10 +969,7 @@ fn numeric_sizing_commits_every_measurement_before_reentrant_wake() {
         } else {
             outcome.expect("healthy reentrant wake");
         }
-        let updated = observed
-            .lock()
-            .expect("observations")
-            .expect("wake observed both paragraphs");
+        let updated = observed.lock().expect("wake observed both paragraphs");
         for index in 0..2 {
             assert!(
                 updated[index] > initial[index] * 1.9,

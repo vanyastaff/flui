@@ -1181,7 +1181,8 @@ does not paint still opens the menu. A request becomes a zero-duration,
 barrier-dismissible `PopupRoute` on the nearest navigator, which already owns
 what a menu needs: focus moves into it (the route's first focus lands on the
 first item), Tab cycles inside its scope, Escape is the scope's
-`DismissIntent`, a tap outside hits the barrier, closing restores the focus
+`DismissIntent`, a tap outside hits the barrier (a button named "Dismiss menu" where the
+screen reader dismisses through it), closing restores the focus
 the area's route remembered, and the page below is hidden from assistive
 technology while the menu is up. The area therefore needs a `Navigator`
 above it; without one a request is a `flui.a11y` warning. The panel is a
@@ -1202,7 +1203,8 @@ not inherit the area's `Directionality`, so the panel takes the area's
 direction explicitly. There is no type-ahead and no press-drag-release
 selection after a long press; the design packages style the panel. Pinned by
 the `context_menu_area` family in `tests/contracts.rs`
-(`the_menu_opens_where_its_trigger_points`,
+(`the_menu_opens_where_the_pointer_points`,
+`the_menu_opens_below_the_row_for_assistive_technology`,
 `arrow_keys_home_and_end_move_between_items`,
 `escape_and_an_outside_tap_close_the_menu_and_restore_focus`,
 `the_menu_closes_when_its_area_unmounts`,
@@ -1784,7 +1786,8 @@ before the focused one would move the focused node to another element. **Tests:*
 `a_shadowed_link_takes_no_stop_and_a_textless_label_is_still_read`,
 `select_opens_a_link_and_space_activates_nothing_around_it`,
 `a_link_the_layout_cut_takes_no_focus`,
-`links_keep_their_focus_and_presses_when_links_before_them_change`,
+`links_keep_their_focus_when_links_before_them_change`,
+`a_press_spanning_a_rebuild_opens_the_link_it_began_on`,
 `unmounting_a_linked_paragraph_releases_its_links`.
 
 ## Forms
@@ -2305,7 +2308,7 @@ next by the drag machinery, autoscrolls on its own if the drag is near its edge.
 A step that is not finite is dropped where it enters the dispatcher, the one boundary every
 source crosses, so no participant or leaf is offered one. A jump to NaN moves nothing; a jump
 whose finite target and offset overflow the distance between them lands its target without a
-step (`a_step_that_is_not_finite_is_dropped_at_the_channel`). A scrollable past its extent takes a remainder or a drop autoscroll step only toward its range, never
+step (`a_step_that_is_not_finite_reaches_no_participant`). A scrollable past its extent takes a remainder or a drop autoscroll step only toward its range, never
 farther than the step and never farther out
 (`a_remainder_moves_an_overscrolled_ancestor_only_toward_its_range`,
 `drag_autoscroll_from_past_an_edge_moves_by_its_step`). A run has reached the edge it hands
@@ -2374,9 +2377,9 @@ test because the chain and the scroll owner are private; a mounted tree's pointe
 allocates for reasons of its own, so a test through the widgets would not isolate the
 channel.
 
-### A scrollbar observes the scroll view nearest below it
+### A scrollbar observes the latest scroll view attached below it
 
-`Scrollbar` installs a scroll observer scope over its child; the `Scrollable` at depth zero
+`Scrollbar` installs a scroll observer scope over its child; the latest `Scrollable` at depth zero
 below it (no other scroll view between them, found by comparing the nearest
 `ScrollPositionScope` each side sees) attaches its position and axis direction, re-attaches
 when its controller changes and detaches on unmount. The bar paints as a `CustomPaint`
@@ -2391,6 +2394,56 @@ one over the content. A `ScrollBehavior` adds a bar through
 `scrollbar` contract rows (`tests/scrollbar.rs`) pin geometry on both axes, RTL, reverse and
 overscroll, zero rebuilds per scroll frame, thumb drag by mouse and touch, paging, the fade
 under full and reduced motion, the nesting rule and the behavior's bar.
+
+### A scroll listener subscribes to the positions below it
+
+**Choice:** nothing bubbles. `ScrollListener` installs a scroll observer scope, each
+`Scrollable` at depth zero below it attaches its position, and the listener subscribes to that
+position's offset channel and its activity channel. From those two it derives a
+`ScrollNotification`, a `Copy` value of the change (`ScrollChange::Started`, `Moved { delta }`,
+`Ended`, `ExtentsChanged`), the scroll view's `ScrollMetrics` after it and its axis direction.
+One enum is matched where Flutter's `NotificationListener` tests a class with `is`, and
+`ExtentsChanged` is a variant of it where Flutter's `ScrollMetricsNotification` is no
+`ScrollNotification`.
+
+- **Depth is where the listener stands.** A listener hears the scroll views no other scroll
+  view separates it from, every one of them, so a callback filters by no depth. A list nested
+  inside one of them is heard by a listener placed inside the outer list.
+- **Scopes stack.** A scope carries the observers of the scopes above it that sit in the same
+  scroll view, and a scroll view attaches to each (`ObservedBy`, one seat for each observer). A
+  bar and any number of listeners over one list all follow it, and the behavior adds no second
+  bar under any of them that paints one. `ScrollListener::absorb` ends the chain at that
+  listener: what it hears, nothing above it does. It is a property of the listener, read when a
+  scroll view attaches, not an answer returned for each notification, so no notification is
+  dispatched to a listener that would refuse it.
+- **A scroll is the position's activity.** `Started` and `Ended` are the edges of
+  `ScrollPosition::is_scrolling`, so they pair: a scroll view left in the middle of its scroll
+  (unmounted, its controller replaced, another scroll view put between it and the listener) is
+  heard to end, and one taken up in the middle of its scroll is heard to start. A jump moves the
+  offset outside any activity and is heard as one `Moved`. `Moved`'s delta is the offset's
+  change since that position last notified the listener, so the deltas
+  add up to the offset's travel while the listener follows it.
+- **Extents are heard after the frame that changed them**, from the position's coalesced
+  post-frame flush, the first layout of a scroll view included. An offset the new range clamps
+  is heard as a `Moved` just before the `ExtentsChanged` of the same flush. A controller handed to a
+  mounted scroll view gets the flush handle too, so its first layout is heard.
+- **The callback runs in the dispatch that changed the position** (a drag's or a wheel's input
+  event, a fling's tick, a jump's call, the post-frame flush) inside a write its `WriterSource`
+  opens. A scroll view attaches to and leaves its observers in `apply_view`, the hook that runs
+  before its own build begins, and in `dispose`, and a controller swap lands in `did_update_view`:
+  no element builds at any of them, so the start or end heard there is delivered in place, its
+  writes are accepted and the listener keeps no queue. The `Moved` of a flush carries the reading
+  that produced its delta; the `ExtentsChanged` after it is built from the position as it is when
+  it is delivered. A callback that moves the position while it hears the `Moved` is heard at once,
+  inside the call, and the last notification of the flush still says where the position is.
+  Two notifications of one position change are each delivered though the first callback panics,
+  and the first panic resumes after both.
+- **A notification allocates nothing.** The listener holds one subscription pair for each
+  scroll view it follows, made when the scroll view attaches; a scroll step is two `Rc`
+  upgrades, one metrics read and the callback.
+
+**Tests:** `tests/scroll_listener.rs`; the heap claim is
+`a_scroll_listener_adds_nothing_to_what_a_scroll_asks_of_the_heap` in `tests/perf.rs`.
 
 ### Pull to refresh is a participant of the scroll channel
 
@@ -3056,7 +3109,17 @@ is a provisional focus, which an `autofocus` control in its page replaces until 
 moves the focus; returning to a route restores the focus it had and that is final, so a
 late `autofocus` does not take it back. The route's key actions answer `BackIntent` (pop, declined
 at the bottom of the stack) and, for a dismissible barrier, `DismissIntent`, so Escape never
-pops a page. They sit around the route's scope, not inside it, so they answer with the focus on
+pops a page. Under the Android, iOS and macOS conventions a popup's dismissible barrier is also one
+semantics node, a button named by the localized "Dismiss" ("Dismiss menu" for a menu), read after
+the page (the page carries a sort key, the barrier none), whose click is the barrier's tap. The
+name is resolved where the barrier is built, from the localizations above the navigator, so a route
+holds which string to read and no string. The barrier's tap pops its own route through the route's
+`PageHandle`, which refuses while another route is on top and once the route has popped, so neither
+a covered barrier nor a leaving one pops another route. From its pop on, a dismissible barrier
+publishes no node (`TransitionHandle::is_active`, the edge Flutter's barrier reads as
+`isForwardOrCompleted`), where Flutter 3.50.1 keeps the node with its label and drops only its
+pointer actions; unlike Flutter's, it keeps absorbing pointers until the route is removed. Elsewhere Escape is the screen reader's way
+out and the barrier publishes nothing. The route keys sit around the route's scope, not inside it, so they answer with the focus on
 the scope itself, as it is on a page with nothing focusable (an `ErrorView` in place of a page
 whose build failed). `SimpleRoute` is the instant, scope-less bootstrap route: it has no scope to
 disable or restore, so none of this applies to it, and an app that wants keyboard
@@ -3089,9 +3152,10 @@ with every page, so a parent rebuild reaches the pages already on the stack; a
 transition duration is fixed when a page is placed, because the page's
 animation controller is made with it.
 
-**Pinned by:** `router_of_resolves_the_nearest_router_from_build` and
-`a_mutation_from_build_is_refused`. A parent rebuild reaching the pages already
-on the stack, a handle with no `Router` above it answering `NoRouter`, and a
+**Pinned by:** `router_of_resolves_the_nearest_router_from_build`,
+`a_mutation_from_build_is_refused` and `a_transition_tick_rebuilds_neither_page`
+(a new router view builds the pages already on the stack again; a push, a pop
+and a tick do not). A handle with no `Router` above it answering `NoRouter` and a
 hand-written `Routable` round trip: **Unasserted:** no test pins this.
 
 The outermost Router of a presentation owns its URL (ADR-0330 §5). In
@@ -3581,9 +3645,9 @@ as Flutter's `Text` reads `MediaQuery.textScalerOf` and `boldTextOf`
 paragraph. `RichText` reads the ambient `Directionality` through
 `RenderObjectContext::depend_on` when it names no direction of its own, as Flutter's
 reads it in `createRenderObject` and `updateRenderObject` (`basic.dart:6665` and
-`:6687`): a direction change reconfigures the same render object, and a run that
-names a direction takes no dependency
-(`a_text_run_reads_the_ambient_direction_unless_it_names_one`). A `RichText` built
+`:6687`): a direction change reconfigures the same render object
+(`a_text_run_reads_the_ambient_direction_unless_it_names_one`), and a run that names a
+direction takes no dependency (`a_named_direction_takes_no_dependency_on_the_ambient_one`). A `RichText` built
 directly reads no `MediaQuery` and lays its spans out at their authored sizes unless it
 is given a sizing, as Flutter's defaults to `TextScaler.noScaling` (`basic.dart:6535`),
 so the ambient direction is its only dependency; `Text` gives it the `MediaQuery`'s

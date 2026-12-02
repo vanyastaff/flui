@@ -93,7 +93,7 @@ more than their name suggests:
 
 | Flutter object | What the code shows | Consequence |
 |----------------|---------------------|-------------|
-| `RenderBlockSemantics` | `Semantics::block_previous_siblings` sets the sibling barrier of ADR-0226. No `BlockSemantics` widget exists, and three documents say FLUI has none | A widget by composition (R9), no render object |
+| `RenderBlockSemantics` | `Semantics::block_previous_siblings` sets the sibling barrier of ADR-0226. No `BlockSemantics` widget exists, and one document (`packages/flui-material/src/drawer.rs`) says FLUI has none | A widget by composition (R9), no render object |
 | `RenderPerformanceOverlay` | `crates/flui-runtime/src/performance_overlay.rs` and `UiRuntime::set_performance_overlay` draw the overlay as a runtime-composed scene node | Covered by a different design (R18) |
 | `Magnifier` (`_RenderMagnification`) | `crates/flui-widgets/src/magnifier.rs` has `RawMagnifier`, a composition over `BackdropFilter` and clips | Covered, nothing to build |
 | `RenderSliverClipRect`, `RenderSliverClipRRect` | `rendering/sliver_clip.dart` gives them a `ClipOverlapBehavior` | R3 takes the overlap behaviour too |
@@ -104,8 +104,9 @@ Two tiers. Tier A is Flutter parity, in the order the tasks build it:
 
 1. the harness accepts rows from per-family modules, so parallel tasks stop meeting in one
    16,000-line file (R1);
-2. one owner for what a layout decided to show, starting with the open gap "An overflow clip cuts
-   off paint but not semantics or input regions" ([gaps.md](../../../gaps.md)) (R2). Every object
+2. one owner for what a layout decided to show, starting with the overflow clip, which cut off
+   paint but not semantics or input regions; the toolbar's clip is what is left of that gap
+   ([gaps.md](../../../gaps.md)) (R2). Every object
    below that clips, hides or transforms a child reads the same answer in paint, hit testing,
    semantics and input regions;
 3. the missing sliver objects: clips, decoration, varied-extent list, tree, child-sized headers,
@@ -147,7 +148,7 @@ bullets and ADR-0306 has none, so the four crates are frozen.
 Ungated: R1–R5, R7–R9, R12, R18, R20–R24, the geometry observer of R19 and the first half of
 R10. Gated in part: R11, R13–R17, R25, R26, the visibility observer of R19 (two fields on the
 leader watch) and the second half of R10. R6 waits on one defect fix in `flui-rendering`
-(`Virtualizer::splice`, which ADR-0003 decided and the code lacks); the freeze admits a defect
+(`Virtualizer::splice`, which ADR-0003 decided and the code lacked; RC42); the freeze admits a defect
 fix, and the owner confirms that reading ([design.md](design.md), "Decisions for the owner",
 12). R5 uses one read that lands with the same fix (decision 13) and R3 may need a defect fix
 in `flui-engine`'s clip snapping, only if its readback row shows a seam.
@@ -187,8 +188,9 @@ failing with the matcher as it stands at `fcab477`), `family_files_are_mounted_a
 
 ### R2. What a layout decided to show is one answer, read by paint, hits, semantics and regions
 
-For `RenderStack`, `RenderIndexedStack`, `RenderWrap`, `RenderFittedBox`, `RenderAnimatedSize`
-and `RenderConstraintsTransformBox`, with a clip behaviour other than `Clip::None`:
+For `RenderStack`, `RenderIndexedStack`, `RenderWrap`, `RenderFittedBox`, `RenderAnimatedSize`,
+`RenderConstraintsTransformBox` and `RenderAnimatedInset`, with a clip behaviour other than
+`Clip::None`:
 
 - a child that overflows the box publishes a semantics rectangle cut to the box, and an input
   region cut to the box;
@@ -198,15 +200,21 @@ and `RenderConstraintsTransformBox`, with a clip behaviour other than `Clip::Non
   published and hidden;
 - when nothing overflows, no clip is reported and no clip scope is pushed;
 - the answer that paint, semantics and input regions read is the one written by the last layout
-  that returned `Ok`. Every such layout writes it, one that returns early included (no
-  children, a hidden index). After a layout that fails or panics the box clips to the size it
-  keeps: a failed pass has moved children, so no earlier answer is true of them;
+  that returned `Ok` from a pass the walk accepts. Every such layout writes it, one that
+  returns early included (no children, a hidden index). After a layout that fails or panics,
+  one in which a descendant's layout was degraded to a stand-in (for an indexed stack, one its
+  displayed child read; a hidden child's failure does not count), or one whose size the walk
+  refuses, the box clips to the size it keeps: such a pass has moved children or measured a
+  stand-in, so no earlier answer is true of them. A degraded pass keeps the clip until the box
+  lays out again; a descendant that recovers below a relayout boundary does not lay it out
+  again, an open defect of the pipeline ([gaps.md](../../../gaps.md), "A layout that recovers
+  below a relayout boundary leaves the nodes above it degraded");
 - the objects' public `has_visual_overflow()` reads the same answer.
 
 For every object of this spec that clips, hides or transforms a child (R3, R5, R6, R7, R13, R15,
 R16, R20, R21, R22, R24, R25), and for the four lazy slivers `main` has (the carousel, which
-already works this way, and the list, the fixed-extent list and the grid, which ask
-`PinnedChildren::is_pinned_slot` instead):
+already worked this way, and the list, the fixed-extent list and the grid, which asked
+`PinnedChildren::is_pinned_slot` instead before this spec):
 
 - the clip, the transform and whether the child is shown at all are computed in layout and kept
   in one record ([design.md](design.md), "The shown answer"). Paint, hit testing, the
@@ -220,7 +228,11 @@ already works this way, and the list, the fixed-extent list and the grid, which 
 - an object commits the record once per layout, whatever number of rules decided it, and one
   child is laid out by one of them;
 - after a layout that fails or panics the record is empty: no child is hit or published until
-  a layout succeeds, and the picture stays the last one painted;
+  a layout succeeds. After an error, which ends the frame, the picture stays the last one
+  painted. A panic in the sliver's own layout poisons it, and it shows nothing until it or a
+  descendant is marked as needing layout: at the zero stand-in geometry its parent is handed in
+  the frame of the panic, and as a blank band at the last geometry it committed in a later pass
+  that skips it, with the slivers after it in their places;
 - no lazy sliver answers "is this slot pinned" anywhere but the record: `PinnedChildren`'s
   `slots`, `is_pinned_slot` and `clear_slots` are gone;
 - a type that keeps a record runs the shared row, and a test of the crate fails for one that
@@ -228,25 +240,33 @@ already works this way, and the list, the fixed-extent list and the grid, which 
 
 Acceptance: one row per object for the semantics and region cut-off
 (`harness_<object>_cuts_semantics_and_regions_at_its_overflow_clip`),
-`harness_<object>_overflow_clip_publishes_what_a_clip_rect_publishes` (one table over the six
+`harness_overflow_clip_publishes_what_a_clip_rect_publishes` (one table over the overflow
 objects, alone and under a scrollable, with a child partly outside and one wholly outside),
-`harness_an_overflow_box_clips_after_a_layout_that_fails` (a returned error and a panic),
+`harness_an_overflow_box_clips_after_a_layout_that_fails` (a returned error, a panic, and a
+child's panic that leaves a stand-in),
+`harness_an_indexed_stack_answers_through_a_hidden_child_that_fails` (a hidden child that
+panics, then stays poisoned, leaves the shown child unclipped),
+`harness_an_overflow_box_clips_after_a_size_the_walk_refuses`,
 `harness_an_overflow_answer_is_cleared_by_a_layout_that_returns_early` (an overflowing stack
 loses its children; an indexed stack's index becomes none),
 `harness_no_overflow_reports_no_clip`,
 `harness_an_unclipped_overflow_is_painted_and_published_but_hit_only_inside_the_box`,
 `harness_a_sliver_part_is_hit_where_it_is_painted` (four axis directions, both growth
 directions), `harness_a_lazy_sliver_shows_nothing_after_a_layout_that_fails` (a returned
-error and a panic), `harness_overlapping_parts_are_hit_in_reverse_paint_order`,
+error, a panic, and a later pass that skips the poisoned sliver),
+`harness_overlapping_parts_are_hit_in_reverse_paint_order`,
 `harness_a_part_with_a_non_finite_clip_is_not_shown`,
 `every_keeper_of_a_shown_record_runs_the_shared_row` with its matcher's test on literal text,
 and for every object that keeps a record the shared row
 `harness_<object>_hits_and_publishes_a_child_only_where_it_paints`, run alone and under a
 scrollable, with a layout that shows and one that takes the early exit. The four lazy
 slivers' existing rows stay green over the shared record, with a pinned-slot row for each
-(`harness_<sliver>_publishes_its_pinned_child_without_painting_it`, named or added), and `rg
-is_pinned_slot crates/` finds nothing. The gap entry leaves [gaps.md](../../../gaps.md) with
-the overflow objects' change.
+(`harness_<sliver>_publishes_its_pinned_child_without_painting_it`, named or added) and a
+pinned child under the point that is not hit (`harness_a_pinned_child_under_the_point_is_not_hit`), and `rg
+is_pinned_slot crates/` finds nothing. With the overflow objects' change the gap entry of
+[gaps.md](../../../gaps.md) narrows to `RenderToolbarItems`, which still clips its paint from a
+flag of its own ("A toolbar's overflow clip cuts off paint but not semantics or input
+regions"); it closes when the toolbar keeps an `OverflowClip`.
 
 Flutter edge cases: `Clip::None` reports no clip even when content overflows; `RenderFittedBox`
 with `BoxFit::None` and an empty child reports no overflow.
@@ -438,7 +458,8 @@ hand-over and before layout),
 `harness_tree_sliver_ignores_an_item_count_that_differs_from_its_revision`; in
 `flui-rendering`'s tests the splice's own (`a_splice_keeps_the_extents_on_both_sides`,
 `a_splice_moves_the_anchor_with_its_item`, `a_splice_above_the_anchor_returns_its_correction`,
-`a_splice_of_a_removed_anchor_lands_on_the_edit`);
+`a_splice_of_a_removed_anchor_lands_on_the_edit`,
+`a_splice_that_moves_no_content_returns_no_correction`, `splice_matches_the_item_wise_model`);
 widget tests `a_row_keeps_its_state_when_rows_are_inserted_above_it`,
 `a_changed_extent_rule_starts_a_new_roster`,
 `a_toggle_during_a_layout_builder_pass_keeps_rows_and_extents_in_step`,
@@ -578,33 +599,43 @@ Flutter's record:
 ### R9. Three widgets are reached by composition or one new layout
 
 - `BlockSemantics` hides the semantics of everything painted before it in its parent, through
-  the sibling barrier of ADR-0226. Removing it restores the earlier siblings without announcing
-  them again.
+  the sibling barrier of ADR-0226. Removing it restores the earlier siblings under the ids and
+  with the text they had. Whether a platform adapter announces a live region that returns is the
+  adapter's: the barrier removes nodes, and an adapter sees a returning node as added (#166258
+  below).
 - `SliverVisibility` shows, hides or replaces a sliver, with the same maintain switches as
   `Visibility`.
 - `OverflowBar` lays its children in a row when they fit the available width and in a column
-  when they do not. Its children carry no flex parent data: a `Spacer` or an `Expanded` under it
-  is refused in every build profile.
+  when they do not, reports the highest of its children's baselines, and takes a negative or
+  non-finite gap as 0. Its children carry no flex parent data: a `Spacer` or an `Expanded`
+  under it is refused in every build profile.
 
 Acceptance: `block_semantics_hides_what_was_painted_before_it`,
-`removing_block_semantics_restores_earlier_siblings_without_an_announcement`,
+`removing_block_semantics_restores_earlier_siblings_with_their_ids_and_text`,
 `a_hidden_sliver_takes_no_extent_and_no_hits`,
 `a_hidden_sliver_that_maintains_size_keeps_its_extent`,
 `a_hidden_sliver_that_maintains_semantics_is_still_published`,
 `harness_overflow_bar_wraps_to_a_column_when_its_row_does_not_fit`,
-`harness_overflow_bar_intrinsics_match_its_layout`,
+`harness_overflow_bar_intrinsic_heights_decide_by_intrinsic_widths`,
 `harness_overflow_bar_orders_its_column_by_direction`,
 `harness_overflow_bar_mirrors_its_row_in_rtl`,
-`an_expanded_child_of_an_overflow_bar_is_refused`. The three documents that say FLUI has no
-`BlockSemantics` are corrected in the same change.
+`harness_overflow_bar_reports_its_highest_baseline`,
+`harness_overflow_bar_reports_no_baseline_after_a_layout_that_fails`,
+`harness_overflow_bar_relays_out_only_for_a_changed_configuration`,
+`harness_overflow_bar_describes_its_configuration`,
+`an_expanded_child_of_an_overflow_bar_is_refused`,
+`an_overflow_bar_lays_its_row_out_in_the_ambient_direction`,
+`an_overflow_bar_hands_its_settings_to_its_layout`. The one document that says FLUI has no
+`BlockSemantics`, `packages/flui-material/src/drawer.rs`, is corrected in the same change;
+ADR-0020's "Not carried" line, which lists what the modal route carries, stays.
 
 Flutter's record:
 
 | Issue | Scenario | Answer |
 |-------|----------|--------|
 | #188272, PR #191751 (open) | A `Spacer` in `AlertDialog.actions`: the parent data is the overflow bar's, a cast fails in release and debug shows nothing | **pin**: the refused-child test, run in the release profile too |
-| #166258†, #134297† | A live region announces again when a dialog closes; an expanded menu leaves other nodes focusable | **pin**: the restore test |
-| #44290†, #45182† | `SliverVisibility` was built from sliver opacity, ignore-pointer and offstage | The same composition |
+| #166258 (open), #134297 (open) | #166258: on Android a live region announces its unchanged text each time a dialog over it closes; the thread lays it on the barrier, which removes the page's nodes, and proposes leaving the page beneath published but unfocusable instead (waiting on #165857). #134297: an expanded `DropdownMenu` leaves the page reachable to TalkBack, where `BlockSemantics` is the expected cure | **pin** what a barrier controls: the restore test holds that the page returns as the nodes it was, under the identities it had. A barrier that removes nodes cannot keep an adapter from announcing a live region added back to its tree: AccessKit's Windows (0.35) and macOS (0.27) adapters raise a live-region event for a named live node that is added. `block_semantics_hides_what_was_painted_before_it` pins #134297's cure |
+| #44290, #45182 (closed by PR #45582) | `SliverVisibility` waited on `SliverOpacity` (#44289), `SliverIgnorePointer` (#45127) and `SliverOffstage` (#45128) | The same composition |
 
 ### R10. An image is tinted, faded, inverted and sampled as asked
 
@@ -631,7 +662,7 @@ Flutter's record:
 | #12990 (open) | A tint with most blend modes fills the transparent pixels of the image | **pin**: the transparent-pixels row; the builder method's documentation names the blend modes that fill |
 | #143670 | A fully transparent colour with `srcIn` makes the image invisible; correct blending, surprising | **pin** and document: no colour shows the original |
 | #32116 | Intrinsics return infinity before the image loads under unbounded constraints | **pin**: the intrinsics row |
-| #27827 (open) | A centre slice with a destination smaller than the source asserts: the slice is in image pixels, the output in logical pixels, and the scale is not applied | Outside R10; `Image::center_slice` exists, and the first step of the image task runs this case and records the result |
+| #27827 | A centre slice with a destination smaller than the source asserts: the slice is in image pixels, the output in logical pixels, and the scale is not applied. Flutter 3.50.1 carries two regression tests for it (`paint_image_test.dart`) and skips its slice assertion when the borders do not fit | Outside R10; the issue's inputs through a mounted `RenderImage` assert nothing and apply the scale (tasks.md, "RC7") |
 
 No recorded defect was found for `invertColors` or `filterQuality` alone.
 
@@ -1332,7 +1363,7 @@ Each item is absent for a stated reason, not by omission:
 | `OverlayPortal` (`_RenderDeferredLayoutBox`, `_RenderLayoutSurrogateProxyBox`) | It needs an element whose render parent is not its element parent, a capability of the element tree and of the overlay, not a render object | `PageHandle::push_popup` with a `PopupRoute`, or `OverlayHandle::insert` |
 | `SnapshotWidget` | An optimisation the retained scene and repaint boundaries already give (ADR-0304). Its custom snapshot painter has no FLUI counterpart | A repaint boundary |
 | `SliverPrototypeExtentList` | It needs an element-side prototype slot beside the lazy children | `SliverFixedExtentList` with a measured extent, or `SliverList` |
-| `SizeChangedLayoutNotifier` | It reports through a notification. `flui-view` has the transport (`element/notification.rs`) and no production listener widget or sender ("No scroll notifications", [gaps.md](../../../gaps.md)) | `GeometryObserver` (R19), or `LayoutBuilder` |
+| `SizeChangedLayoutNotifier` | It reports through a notification. `flui-view` has the transport (`element/notification.rs`) and no production listener widget or sender ("The notification transport has no production listener or sender", [gaps.md](../../../gaps.md)) | `GeometryObserver` (R19), or `LayoutBuilder` |
 | `_RenderSliverEnsureSemantics` | Owned by the gap "A list that fills part of its viewport publishes its whole cache to a screen reader" | — |
 | `_RenderScrollSemantics`, `_RenderSemanticsClipper` | The same gap: it closes with the scroll semantics node formed inside the viewport's clip | — |
 | `_RenderExclusiveMouseRegion` | Private to Flutter's tooltip; it belongs to a tooltip spec, with the tooltip widget FLUI does not have | `MouseRegion::opaque` |

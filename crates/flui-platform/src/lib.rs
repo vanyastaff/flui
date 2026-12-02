@@ -52,7 +52,8 @@
 //! # Implementing a capability without a backend
 //!
 //! ```
-//! use std::sync::{Arc, Mutex};
+//! use parking_lot::Mutex;
+//! use std::sync::Arc;
 //!
 //! use flui_platform::{haptics::PlatformHaptics, PlatformTextInput};
 //! use flui_platform::HapticFeedback;
@@ -66,7 +67,7 @@
 //!
 //! impl PlatformTextInput for Recorder {
 //!     fn set_ime_allowed(&self, allowed: bool) {
-//!         self.ime_allowed.lock().expect("unpoisoned").push(allowed);
+//!         self.ime_allowed.lock().push(allowed);
 //!     }
 //!
 //!     fn set_ime_cursor_area(&self, _area: Bounds) {}
@@ -78,7 +79,7 @@
 //!
 //! impl PlatformHaptics for Recorder {
 //!     fn perform(&self, feedback: HapticFeedback) {
-//!         self.feedback.lock().expect("unpoisoned").push(feedback);
+//!         self.feedback.lock().push(feedback);
 //!     }
 //! }
 //!
@@ -93,9 +94,9 @@
 //! ));
 //! haptics.perform(HapticFeedback::LightImpact);
 //!
-//! assert_eq!(*recorder.ime_allowed.lock().expect("unpoisoned"), [true]);
+//! assert_eq!(*recorder.ime_allowed.lock(), [true]);
 //! assert_eq!(
-//!     *recorder.feedback.lock().expect("unpoisoned"),
+//!     *recorder.feedback.lock(),
 //!     [HapticFeedback::LightImpact]
 //! );
 //! ```

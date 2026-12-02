@@ -3,8 +3,9 @@
 
 use crate::resources::external_textures::ExternalAllocationLease;
 
+use parking_lot::{Mutex, MutexGuard};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PreparedCost {
@@ -134,11 +135,9 @@ impl Ledger {
     }
 
     // All operations under this lock are primitive arithmetic, with no user code.
-    // Poison recovery keeps reservation Drop infallible during containment.
+    // The lock does not poison, so a reservation's Drop takes it during containment too.
     fn state(&self) -> MutexGuard<'_, LedgerState> {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.state.lock()
     }
 
     fn reserve(self: &Arc<Self>, cost: PreparedCost) -> Result<PreparedPermit, DomainError> {
@@ -351,10 +350,7 @@ impl CompletionHold {
 
     fn arm(&self) {
         let payload = {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut state = self.state.lock();
             state.0 = false;
             if state.1 { state.2.take() } else { None }
         };
@@ -363,10 +359,7 @@ impl CompletionHold {
 
     fn complete(&self) {
         let payload = {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut state = self.state.lock();
             state.1 = true;
             if state.0 { None } else { state.2.take() }
         };
@@ -376,10 +369,7 @@ impl CompletionHold {
 
 fn quarantine(ledger: &Ledger, holds: &Mutex<Vec<Arc<CompletionHold>>>, hold: Arc<CompletionHold>) {
     ledger.state().lifecycle = Lifecycle::Lost;
-    holds
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .push(hold);
+    holds.lock().push(hold);
 }
 
 // Conservative requested bookkeeping model, not a physical allocator charge.
@@ -481,10 +471,7 @@ impl DeviceDomain {
 
     pub(crate) fn begin_frame_scope(&self) -> Result<FrameSubmissionScope, DomainError> {
         self.poll()?;
-        let _gate = self
-            .submit_gate
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _gate = self.submit_gate.lock();
         self.ledger.begin_frame()
     }
 
@@ -493,10 +480,7 @@ impl DeviceDomain {
     /// must not run on a frame the ledger refuses.
     pub(crate) fn admits_frame(&self) -> Result<(), DomainError> {
         self.poll()?;
-        let _gate = self
-            .submit_gate
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _gate = self.submit_gate.lock();
         self.ledger.admits_frame()
     }
 
@@ -586,10 +570,7 @@ impl DeviceDomain {
             cpu_bytes,
             objects: 1,
         })?;
-        let _gate = self
-            .submit_gate
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _gate = self.submit_gate.lock();
         submit_and_track(
             &self.ledger,
             &self.quarantine,
@@ -628,10 +609,7 @@ impl DeviceDomain {
 
     /// Rejects submission without releasing outstanding completion-owned charges.
     pub(crate) fn mark_lost(&self) {
-        let _gate = self
-            .submit_gate
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _gate = self.submit_gate.lock();
         self.ledger.state().lifecycle = Lifecycle::Lost;
     }
 
@@ -651,10 +629,7 @@ impl DeviceDomain {
         if permits.is_empty() && external_leases.is_empty() {
             return;
         }
-        let _gate = self
-            .submit_gate
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _gate = self.submit_gate.lock();
         let retirement = if let Ok(retirement) = self.ledger.retirement() {
             Some(retirement)
         } else {

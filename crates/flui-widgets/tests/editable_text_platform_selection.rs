@@ -4,6 +4,11 @@
 //! and double taps do nothing in it while it holds the input, a press lands
 //! on it only where nothing is drawn over it, and the platform's edit menu
 //! reaches it through its store as `EditCommand`s.
+//!
+//! Every test here stays on the widget harness: each needs the window's text-store host to
+//! answer `SelectionUi::Platform` (iOS's), and most read the focused field's store, send IME
+//! events or read the platform clipboard; the scenario tester gives none of these, as
+//! ADR-0400 in `docs/gaps.md` lists.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;

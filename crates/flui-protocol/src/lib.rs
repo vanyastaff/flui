@@ -74,6 +74,8 @@
 #[macro_use]
 mod vocabulary;
 #[cfg(feature = "serde")]
+mod bounded;
+#[cfg(feature = "serde")]
 mod skip;
 
 pub mod act;

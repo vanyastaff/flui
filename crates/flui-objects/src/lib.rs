@@ -12,10 +12,10 @@
 //!
 //! Objects are grouped into six domain families:
 //!
-//! - `layout` — sizing, padding, alignment, baseline, aspect ratio, flex, wrap, flow, list body,
-//!   stack, indexed stack, theater, table, transform, fractional translation, fitted box,
-//!   intrinsics, overflow and limits, rotation, custom layout delegates, layout builder,
-//!   container, toolbar items
+//! - `layout` — sizing, padding, alignment, baseline, aspect ratio, flex, wrap, overflow bar,
+//!   flow, list body, stack, indexed stack, theater, table, transform, fractional translation,
+//!   fitted box, intrinsics, overflow and limits, rotation, custom layout delegates, layout
+//!   builder, container, toolbar items
 //! - `proxy` — paint-effect and annotation proxies (opacity, clips, decoration, color, custom
 //!   paint, backdrop filter, shader mask, physical model, repaint boundary, leader/follower,
 //!   paint and subtree anchors including [`RenderSliverSubtreeAnchor`], semantics annotations,
@@ -47,6 +47,7 @@ mod layout;
 mod opacity_sample;
 mod proxy;
 mod shimmer;
+mod shown;
 mod sliver;
 mod subscription;
 mod text;
@@ -54,8 +55,8 @@ mod text;
 // --- flat re-exports (layout) ---
 pub use layout::{
     AlignMotion, AnimatedSizeState, CrossAxisAlignment, FlexDirection, MainAxisAlignment,
-    MainAxisSize, OverflowBoxFit, PositionedSpec, StackFit, TableColumnWidth, TranslationFraction,
-    VerticalDirection, WrapAlignment, WrapCrossAlignment,
+    MainAxisSize, OverflowBarAlignment, OverflowBoxFit, PositionedSpec, StackFit, TableColumnWidth,
+    TranslationFraction, VerticalDirection, WrapAlignment, WrapCrossAlignment,
 };
 pub use layout::{
     AspectRatioFactor, BuildDuringLayoutCell, FractionFactor, HeaderShrink, HeaderShrinkCell,
@@ -65,9 +66,9 @@ pub use layout::{
     RenderCustomMultiChildLayoutBox, RenderCustomSingleChildLayoutBox, RenderFittedBox, RenderFlex,
     RenderFlow, RenderFractionalTranslation, RenderFractionallySizedBox, RenderIndexedStack,
     RenderIntrinsicHeight, RenderIntrinsicWidth, RenderLayoutBuilder, RenderLimitedBox,
-    RenderListBody, RenderPadding, RenderRotatedBox, RenderSizedBox, RenderSizedOverflowBox,
-    RenderStack, RenderTable, RenderTheater, RenderToolbarItems, RenderTransform, RenderWrap,
-    SizeMotion, SizeMotionHandle, ToolbarItemsSplit,
+    RenderListBody, RenderOverflowBar, RenderPadding, RenderRotatedBox, RenderSizedBox,
+    RenderSizedOverflowBox, RenderStack, RenderTable, RenderTheater, RenderToolbarItems,
+    RenderTransform, RenderWrap, SizeMotion, SizeMotionHandle, ToolbarItemsSplit,
 };
 
 // --- flat re-exports (proxy) ---

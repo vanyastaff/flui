@@ -78,8 +78,10 @@ parent can hand a clean boundary new constraints.
    the walk is not possible: structure changes through `&mut RenderTree`, which the lease holds.
 
 4. **`SubtreeArena` becomes a thin walker over the lease.** Its sinks (`laid_out`, failures,
-   poison retries, child requests) stay as they are; `by_id` and the per-walk copy of the parent-data seeds go, and
-   `from_tree` takes the lease. The test-only seed lookup reads the owner's map directly.
+   poison retries, child requests) stay as they are; `by_id` goes, and
+   `from_tree` takes the lease. The walk reads no test-only seed: the render-object harness
+   installs its parent data on the node at mount, as a view writes it
+   (`PipelineOwner::update_parent_data`).
 
 5. **Dead code goes.** `SubtreeArena::new(ids, refs)`, its id map and the per-walk seed copy are
    deleted, and so are `RenderTree::get_subtree_mut` and the query walks' up-front collection: the

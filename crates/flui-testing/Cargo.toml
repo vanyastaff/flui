@@ -85,8 +85,10 @@ flui-objects = { workspace = true }
 # `HeadlessHost` hosts a `UiRuntime` and drives its frame transaction
 # (`UiRuntime::pump`, ADR-0083 §4). The runtime admits this crate as a normal
 # dependent beside the host. `testing` exposes the test-only UI runtime hooks
-# the harness reads (`UiRuntime::active_text_store`).
-flui-runtime = { workspace = true, features = ["testing"] }
+# the harness reads (`UiRuntime::active_text_store`). `hot-reload` gives the reassemble
+# `Tester::recompute` asks for (`UiCommandSender::request_reassemble`, ADR-0406 §3); `flui-app`
+# turns it on in every build, so no application gains code by it.
+flui-runtime = { workspace = true, features = ["testing", "hot-reload"] }
 # The widget harness's recording IME double.
 parking_lot = { workspace = true }
 # The instant a session end's deadlines are named in (`SessionEndHost`), the
@@ -142,9 +144,6 @@ flui-foundation = { workspace = true, features = ["testing"] }
 # The headless host whose windows the conformance checks run against, named
 # through its doubles (`flui_native::testing`, with `scripted`).
 flui-native = { workspace = true, features = ["scripted"] }
-# A hot reload renews a scene's lineage within a pump, which the headless
-# sink's texture tracking is tested against.
-flui-runtime = { workspace = true, features = ["testing", "hot-reload"] }
 # The painting values the integration tests' widgets paint with.
 flui-painting = { workspace = true }
 # `recording_vocabulary_table` reads the recorded enums' sources with `syn` and
@@ -153,6 +152,8 @@ syn = { workspace = true, features = ["full"] }
 cargo_metadata = { workspace = true }
 # `scenario_ui` checks the compiler refuses what the scenario tester forbids.
 trybuild = { workspace = true }
+# `capture_files` writes captures to a directory of its own.
+tempfile = { workspace = true }
 
 [[test]]
 name = "flui_testing_it"
@@ -164,7 +165,9 @@ path = "tests/main.rs"
 name = "scenario_ui"
 path = "tests/scenario_ui.rs"
 
-# Its own process: it installs a global allocator and runs the process's one DHAT profiler.
+# Its own binary: it installs a global allocator. DHAT keeps one profiler per process and
+# each test starts one, so the target runs under nextest (a process per test); `cargo test`
+# runs its tests as threads of one process, where the second profiler panics.
 # CI's `test-features` job runs it.
 [[test]]
 name = "heap_sites"

@@ -381,6 +381,10 @@ fn color_lerp_is_premultiplied_oklab() {
                 color_property::lerp_endpoints_are_exact,
             ),
             (
+                "motion_alpha_floor_sits_on_the_samplers_grid",
+                color_property::motion_alpha_floor_sits_on_the_samplers_grid,
+            ),
+            (
                 "lerp_matches_the_exact_oklab_evaluation",
                 color_property::lerp_matches_the_exact_oklab_evaluation,
             ),
@@ -622,6 +626,10 @@ fn recording_contract() {
             (
                 "a_command_describes_itself_wherever_its_payload_sits",
                 recording::a_command_describes_itself_wherever_its_payload_sits,
+            ),
+            (
+                "a_texture_reads_by_the_order_it_was_met",
+                recording::a_texture_reads_by_the_order_it_was_met,
             ),
             (
                 "a_fingerprint_reads_what_the_commands_draw",
