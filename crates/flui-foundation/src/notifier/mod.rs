@@ -25,7 +25,7 @@
 //!
 //! # Note
 //!
-//! For event bubbling notifications (like `ScrollNotification`), see
+//! For notifications that bubble up the element tree, see
 //! `flui-view` which provides the `Notification` trait that integrates with
 //! `BuildContext`.
 

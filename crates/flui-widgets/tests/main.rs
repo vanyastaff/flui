@@ -227,6 +227,8 @@ mod screen_reader_reach;
 )]
 #[path = "scroll.rs"]
 mod scroll;
+#[path = "scroll_listener.rs"]
+mod scroll_listener;
 #[path = "scrollbar.rs"]
 mod scrollbar;
 #[expect(
