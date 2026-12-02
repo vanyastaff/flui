@@ -316,11 +316,11 @@ fn a_trackpad_gesture_left_begun_stays_under_way_until_its_lease_releases() {
         .0
         .expect("the release runs");
     assert_eq!(counts(&released), (0, 1, 0), "{released:?}");
+    let heard = seen.lock().clone();
     assert_eq!(
-        seen.lock().last().map(String::as_str),
+        heard.last().map(String::as_str),
         Some("cancel"),
-        "a gesture left begun is taken back, not ended: {:?}",
-        seen.lock()
+        "a gesture left begun is taken back, not ended: {heard:?}"
     );
 
     let mut again = release(&lease);
@@ -489,34 +489,58 @@ fn input_the_window_cannot_play_as_asked_is_refused_whole() {
 }
 
 /// A sequence that fails part of the way through stops there: the error says how many of its
-/// ticks went out. A contact that goes down before it has moved fails so, and so does a trackpad
-/// step with no gesture begun, which only the lease knows as the step is played.
+/// ticks went out in full, and says so even when none did but an input of the failing tick had
+/// already reached the window. A contact that goes down before it has moved fails so, and so
+/// does a trackpad step with no gesture begun, which only the held input knows as the step is
+/// played. A failure with nothing of the sequence sent carries no effect.
 ///
-/// Fails if a step the window cannot play is refused before the ticks ahead of it play, or
-/// answers without the count of the ticks that went out.
+/// Fails if a step the window cannot play is refused before the ticks ahead of it play, answers
+/// without the count of the ticks that went out, answers as if nothing had happened after a key
+/// of the same tick went down, or claims an effect when nothing was sent.
 #[test]
 fn an_injection_that_fails_part_of_the_way_says_how_far_it_got() {
     let (mut host, _agent, window, _seen) = shown();
     let lease = window.input_lease().expect("leased");
-    let cases: [(&str, Vec<InputSource>, u32); 2] = [
+    let lone_pinch = |ahead: Vec<TrackpadAction>| {
+        let mut actions = ahead;
+        actions.push(TrackpadAction::Pinch { scale: 2.0 });
+        InputSource::Trackpad {
+            id: "pad".to_owned(),
+            actions,
+        }
+    };
+    // Each case: its sources, and the ticks sent of the ticks it has, or none for no effect.
+    let cases = [
         (
             "a contact that presses before it has moved anywhere, at the second tick",
             vec![pointer(vec![pause(0), down(), up()])],
-            3,
+            Some((1, 3)),
         ),
         (
             "a pinch with no gesture begun, at the second tick",
-            vec![InputSource::Trackpad {
-                id: "pad".to_owned(),
-                actions: vec![
-                    TrackpadAction::Pause { duration_ms: 0 },
-                    TrackpadAction::Pinch { scale: 2.0 },
-                ],
-            }],
-            2,
+            vec![lone_pinch(vec![TrackpadAction::Pause { duration_ms: 0 }])],
+            Some((1, 2)),
+        ),
+        (
+            "a pinch with no gesture begun, at the first tick with nothing ahead of it",
+            vec![lone_pinch(Vec::new())],
+            None,
+        ),
+        (
+            "a pinch with no gesture begun, in the first tick after a key of that tick went down",
+            vec![
+                InputSource::Keys {
+                    id: "keyboard".to_owned(),
+                    actions: vec![KeyAction::Down {
+                        key: "Shift".to_owned(),
+                    }],
+                },
+                lone_pinch(Vec::new()),
+            ],
+            Some((0, 1)),
         ),
     ];
-    for (case, sources, total) in cases {
+    for (case, sources, partial) in cases {
         let mut failing = inject(&lease, sources);
         let failed = answered(&mut host, &mut failing, 10).0.expect_err(case);
         assert_eq!(
@@ -524,14 +548,84 @@ fn an_injection_that_fails_part_of_the_way_says_how_far_it_got() {
             ErrorCode::InvalidArgument,
             "{case}: {failed:?}"
         );
-        let effect = failed.effect.clone().expect("a partial effect");
-        assert_eq!(effect.kind, EffectKind::Partial, "{case}: {failed:?}");
-        assert_eq!(
-            (effect.sent, effect.total, effect.unit),
-            (Some(1), Some(total), Some(EffectUnit::Tick)),
-            "{case}: {failed:?}"
-        );
+        let effect = failed
+            .effect
+            .as_ref()
+            .map(|effect| (effect.kind, effect.sent, effect.total, effect.unit));
+        let expected = partial.map(|(sent, total)| {
+            (
+                EffectKind::Partial,
+                Some(sent),
+                Some(total),
+                Some(EffectUnit::Tick),
+            )
+        });
+        assert_eq!(effect, expected, "{case}: {failed:?}");
     }
+    // The key the last case sent is held, which its partial effect is there to say.
+    let mut released = release(&lease);
+    let released = answered(&mut host, &mut released, 4)
+        .0
+        .expect("the release runs");
+    assert_eq!(counts(&released), (0, 0, 1), "{released:?}");
+}
+
+/// An input the held input refuses leaves it as it was, the name of a source that input named
+/// for the first time included: a pinch with no gesture begun does not make its source a
+/// trackpad's, and a press before any move does not make its source a contact's, so each name
+/// is free for a later sequence to use as another kind of pointer.
+///
+/// Fails if a refused first step keeps its source's name and kind: the later sequence is then
+/// refused, since a source keeps the kind of pointer it was first used as.
+#[test]
+fn an_input_that_is_refused_does_not_keep_the_name_of_its_source() {
+    let (mut host, _agent, window, seen) = shown();
+    let lease = window.input_lease().expect("leased");
+    let trackpad = |id: &str, actions: Vec<TrackpadAction>| InputSource::Trackpad {
+        id: id.to_owned(),
+        actions,
+    };
+    let touch = |id: &str, actions: Vec<PointerAction>| InputSource::Pointer {
+        id: id.to_owned(),
+        device: PointerDevice::Touch,
+        actions,
+    };
+
+    let mut pinch = inject(
+        &lease,
+        vec![trackpad("one", vec![TrackpadAction::Pinch { scale: 2.0 }])],
+    );
+    answered(&mut host, &mut pinch, 10)
+        .0
+        .expect_err("a pinch with no gesture begun");
+    let mut tap = inject(
+        &lease,
+        vec![touch("one", vec![to(50.0, 50.0), down(), up()])],
+    );
+    answered(&mut host, &mut tap, 10)
+        .0
+        .expect("`one` never became a trackpad, so a touch contact may take the name");
+    assert_eq!(*seen.lock(), ["down", "up"]);
+
+    let mut press = inject(&lease, vec![touch("two", vec![down()])]);
+    answered(&mut host, &mut press, 10)
+        .0
+        .expect_err("a contact that presses before it has moved");
+    let mut gesture = inject(
+        &lease,
+        vec![trackpad(
+            "two",
+            vec![
+                TrackpadAction::Begin {
+                    at: LogicalPoint::new(50.0, 50.0),
+                },
+                TrackpadAction::End,
+            ],
+        )],
+    );
+    answered(&mut host, &mut gesture, 10)
+        .0
+        .expect("`two` never became a contact, so a trackpad may take the name");
 }
 
 /// A source keeps the kind of pointer it was first used as, across the injections of a lease:
@@ -581,7 +675,8 @@ fn a_trackpad_source_named_as_a_held_contact_is_refused() {
 /// no gesture step; a gesture that only pinched ends in a cancelled gesture step and no scroll.
 /// A gesture is counted apart from the pointers let go, and a second release finds nothing.
 ///
-/// Fails if a release cancels the contacts in the order they went down, ends a gesture as a
+/// Fails if a release cancels the contacts in the order they went down or in the order their
+/// sources were first named, ends a gesture as a
 /// lift would or with a scroll that moves, cancels a pan-zoom that never started, or leaves a
 /// scroll gesture a wheel opened for the window to time out.
 #[test]
@@ -619,12 +714,24 @@ fn a_release_takes_back_the_gesture_under_way_and_lets_go_the_latest_contact_fir
     let (mut host, _agent, window) = opened(&Row::new((listening("left"), listening("right"))));
     let lease = window.input_lease().expect("leased");
     let take = || -> Vec<String> { seen.lock().drain(..).collect() };
-    let finger = |id: &str, x: f64| InputSource::Pointer {
-        id: id.to_owned(),
-        device: PointerDevice::Touch,
-        actions: vec![to(x, 100.0), down()],
+    let finger = |id: &str, x: f64, then: Vec<PointerAction>| {
+        let mut actions = vec![to(x, 100.0)];
+        actions.extend(then);
+        InputSource::Pointer {
+            id: id.to_owned(),
+            device: PointerDevice::Touch,
+            actions,
+        }
     };
-    let mut press = inject(&lease, vec![finger("first", 50.0), finger("second", 150.0)]);
+    // The left contact is named first and goes down last: a release walks back the presses,
+    // not the names.
+    let mut press = inject(
+        &lease,
+        vec![
+            finger("first", 50.0, vec![pause(0), down()]),
+            finger("second", 150.0, vec![down()]),
+        ],
+    );
     answered(&mut host, &mut press, 10)
         .0
         .expect("both contacts go down");
@@ -635,7 +742,7 @@ fn a_release_takes_back_the_gesture_under_way_and_lets_go_the_latest_contact_fir
     assert_eq!(counts(&released), (2, 0, 0), "{released:?}");
     assert_eq!(
         take(),
-        ["right cancel", "left cancel"],
+        ["left cancel", "right cancel"],
         "the contact that went down last is let go first"
     );
 

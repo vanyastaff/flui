@@ -45,3 +45,11 @@
 - **`flui-driver`**: an OS lane refuses a scroll that names its precision or its phase
   (`os_scroll_precision`, `os_scroll_phase`), since the OS names both from the device it
   drives. The `android-input` scenario's touchpad row passes on the headless target.
+
+### Fixed
+- **`flui-runtime`**: an `input.inject` whose first tick fails after an earlier input of that
+  tick reached the window answers the failure with a `partial` effect of no ticks, where it
+  answered the failure alone, as if nothing had been sent. An input that is refused leaves the
+  held state as it found it, so a source it named for the first time keeps no name and no
+  pointer id. A release lets go the contact that went down last first, where it went by the
+  order the sources were first named.

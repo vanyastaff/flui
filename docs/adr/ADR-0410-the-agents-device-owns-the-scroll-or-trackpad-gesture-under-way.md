@@ -149,8 +149,12 @@ the gesture goes on with it.
 Whether a step fits is the held state's to say, since an earlier sequence may have begun the
 gesture: a pinch, a rotation, a pan or an end with no gesture begun, a trackpad gesture begun
 inside another, a pinch that takes the cumulative scale out of the positive finite numbers, and
-another source's step of §4 fail where they play. The answer is the failure's code with a
-`partial` effect counting the ticks that went out, when any did. What those ticks pressed or
+another source's step of §4 fail where they play. A step that fails leaves the held state as it
+found it, the name of a source it would have registered included. The answer is the failure's
+code with a `partial` effect counting the ticks that went out in full, whenever an event of the
+sequence reached the window: a first tick that sent an input ahead of the one that stopped it
+answers a partial effect of no ticks, and a sequence that sent nothing answers the failure
+alone. What the sequence pressed or
 began stays held after an `input.inject` until a release, and an act lets go of what it pressed
 (`Held::let_go_since`). A sequence the plan refuses (its bounds, a point out of range) is still
 refused whole.

@@ -602,8 +602,8 @@ pub(crate) fn pull_to_refresh_ignores_wheel_and_fling_and_resets_on_loss() {
     }
 }
 
-/// A trackpad pan and its momentum toward the top never pull, though the same pan the other way
-/// scrolls the list.
+/// A trackpad pan and its momentum toward the top never pull, though the same pan and the same
+/// momentum the other way scroll the list.
 pub(crate) fn a_trackpad_pan_and_its_momentum_never_pull() {
     let inbox = Inbox::new();
     let mut t = inbox.show(Axis::Vertical);
@@ -613,42 +613,42 @@ pub(crate) fn a_trackpad_pan_and_its_momentum_never_pull() {
         move || most.set(most.get().max(refresh.pull_distance_px()))
     }));
     let cursor = LogicalPoint::new(100.0, 150.0);
-    // The control: the same pan the other way scrolls the list, so the pan below reaches it
-    // and is taken past the top it starts from.
-    t.perform(
-        &Gesture::new()
-            .trackpad((0..4).fold(Trackpad::at(cursor), |pad, _| {
-                pad.hold(FRAME).pan(0.0, 25.0)
-            }))
-            .build(),
-    );
-    let down = inbox.list.pixels();
+    let pan = |steps: u32, dy: f64| {
+        Gesture::new()
+            .trackpad((0..steps).fold(Trackpad::at(cursor), |pad, _| pad.hold(FRAME).pan(0.0, dy)))
+            .build()
+    };
+    let momentum = |steps: u32, dy: f64| {
+        let wheel = (0..steps).fold(
+            Wheel::at(cursor)
+                .precise()
+                .in_phase(ScrollPhase::MomentumBegan, 0.0, 0.0),
+            |wheel, _| {
+                wheel
+                    .hold(FRAME)
+                    .in_phase(ScrollPhase::MomentumChanged, 0.0, dy)
+            },
+        );
+        Gesture::new()
+            .wheel(wheel.in_phase(ScrollPhase::MomentumEnded, 0.0, 0.0))
+            .build()
+    };
+    // The controls: the same pan and the same momentum the other way scroll the list, so the
+    // ones below reach it and are taken past the top.
+    t.perform(&pan(4, 25.0));
+    let panned = inbox.list.pixels();
     assert!(
-        down > 0.0 && down <= 100.0,
-        "a trackpad pan toward the bottom scrolls the list: {down}"
+        panned > 0.0 && panned <= 100.0,
+        "a trackpad pan toward the bottom scrolls the list: {panned}"
     );
-    t.perform(
-        &Gesture::new()
-            .trackpad((0..8).fold(Trackpad::at(cursor), |pad, _| {
-                pad.hold(FRAME).pan(0.0, -25.0)
-            }))
-            .build(),
+    t.perform(&momentum(3, 16.0));
+    let coasted = inbox.list.pixels();
+    assert!(
+        coasted > panned && coasted <= 150.0,
+        "its momentum scrolls the list further: {panned} to {coasted}"
     );
-    let momentum = (0..12).fold(
-        Wheel::at(cursor)
-            .precise()
-            .in_phase(ScrollPhase::MomentumBegan, 0.0, 0.0),
-        |wheel, _| {
-            wheel
-                .hold(FRAME)
-                .in_phase(ScrollPhase::MomentumChanged, 0.0, -400.0 / 12.0)
-        },
-    );
-    t.perform(
-        &Gesture::new()
-            .wheel(momentum.in_phase(ScrollPhase::MomentumEnded, 0.0, 0.0))
-            .build(),
-    );
+    t.perform(&pan(8, -25.0));
+    t.perform(&momentum(12, -400.0 / 12.0));
     t.settle();
     assert_eq!(
         most.get(),

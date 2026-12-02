@@ -132,21 +132,17 @@ impl Held {
         let mut batch = Vec::new();
         let mut released = Released::default();
         let own = device.gesture_is_of(&self);
-        let cancels = self
-            .pointers
-            .iter()
-            .any(|contact| contact.buttons != PointerButtons::NONE);
-        if own || cancels {
+        let down = self.down_latest_first();
+        if own || !down.is_empty() {
             device.take_back(time, &mut batch);
         }
         released.gestures = u32::from(own);
-        for contact in self.pointers.iter().rev() {
-            if contact.buttons != PointerButtons::NONE {
-                batch.push(PlatformInput::Pointer(PointerEvent::Cancel(
-                    PointerCancel::new(contact.info(), time, CancelReason::Platform),
-                )));
-                released.pointers = released.pointers.saturating_add(1);
-            }
+        for at in down {
+            let contact = &self.pointers[at];
+            batch.push(PlatformInput::Pointer(PointerEvent::Cancel(
+                PointerCancel::new(contact.info(), time, CancelReason::Platform),
+            )));
+            released.pointers = released.pointers.saturating_add(1);
         }
         let mut keys = self.keys;
         while let Some(key) = keys.pop() {
@@ -194,9 +190,10 @@ impl Held {
         let mut batch = Vec::new();
         // Whether a contact was cancelled whole.
         let mut cancelled = false;
-        for contact in self.pointers.iter_mut().rev() {
+        for at in self.down_latest_first() {
+            let contact = &mut self.pointers[at];
             let ours = sources.iter().any(|source| source.name == contact.source);
-            if !ours || contact.buttons == PointerButtons::NONE {
+            if !ours {
                 continue;
             }
             let held = before
@@ -305,6 +302,10 @@ struct Injection {
     /// stops before its last tick ([`Held::let_go_since`]). `None` before it starts, and always
     /// for `input.inject`.
     held_before: Option<HeldMark>,
+    /// Whether an event of it reached the window: a tick that stops part of the way has sent the
+    /// inputs ahead of the one that stopped it, so the ticks that went out in full do not say
+    /// alone whether the window saw anything of it.
+    sent: bool,
 }
 
 impl Injection {
@@ -320,6 +321,22 @@ impl Injection {
             .saturating_sub(usize::from(self.current.is_some()))
     }
 
+    /// The answer it gets when `failure` stops it before its last tick: the failure alone when
+    /// nothing of it went out, and otherwise the failure with how many of its ticks went out in
+    /// full, none included: the tick that stopped may have sent inputs ahead of the one that
+    /// stopped it.
+    fn stopped_by(&self, failure: AgentError) -> AgentError {
+        let played = self.played();
+        if played == 0 && !self.sent {
+            return failure;
+        }
+        AgentError::InputPartial {
+            failure: Box::new(failure),
+            played: u32::try_from(played).unwrap_or(u32::MAX),
+            total: u32::try_from(self.total).unwrap_or(u32::MAX),
+        }
+    }
+
     /// The answer an act's input gets at `now` if its act's promise has run out (ADR-0288 §4):
     /// none of its ticks started by the act's deadline, or, under way by then, it has not ended
     /// within its play time past it. `None` while it may still play, and always for input whose
@@ -333,16 +350,7 @@ impl Injection {
         if now < ends_by {
             return None;
         }
-        let played = self.played();
-        Some(if played == 0 {
-            AgentError::InputTimedOut
-        } else {
-            AgentError::InputPartial {
-                failure: Box::new(AgentError::InputTimedOut),
-                played: u32::try_from(played).unwrap_or(u32::MAX),
-                total: u32::try_from(self.total).unwrap_or(u32::MAX),
-            }
-        })
+        Some(self.stopped_by(AgentError::InputTimedOut))
     }
 
     /// It stops before its last tick: what an act's input pressed through `held` and still holds is
@@ -450,6 +458,7 @@ impl AgentInput {
             observed: None,
             deadline,
             held_before: None,
+            sent: false,
         })));
         Ok(InjectionId(self.injections))
     }
@@ -601,6 +610,7 @@ impl AgentInput {
                     if is_kept_key(&step.input, injection.held_before.as_ref()) {
                         continue;
                     }
+                    let made = batch.len();
                     if let Err(error) = held.step(
                         device,
                         injection.script.sources(),
@@ -611,6 +621,7 @@ impl AgentInput {
                         batch.extend(injection.let_go_pressed(held, &mut self.device, time));
                         return Self::failed(jobs, batch, AgentError::from(error));
                     }
+                    injection.sent |= batch.len() > made;
                 }
                 if !running.steps.is_empty() || elapsed < running.lasts {
                     return Turn::Sent(batch, injection.id);
@@ -649,9 +660,7 @@ impl AgentInput {
         let Some(Job::Inject(injection)) = jobs.pop_front() else {
             unreachable!("BUG: the front job is an injection");
         };
-        let played = injection.played();
-        let total = injection.total;
-        Turn::Failed(batch, error, played, total, injection.reply)
+        Turn::Failed(batch, injection.stopped_by(error), injection.reply)
     }
 
     /// The lease went: what it holds is let go, stamped `time`, and its queued work, a
@@ -714,15 +723,9 @@ enum Turn {
     Released(Vec<PlatformInput>, Released, ReplySender<Released>),
     /// The injection played its last tick: send its input, and answer once a frame has passed.
     Played(Vec<PlatformInput>, Box<Injection>),
-    /// The injection cannot go on: send what it made, answer the failure with how many of how
-    /// many ticks went out, and take the next job.
-    Failed(
-        Vec<PlatformInput>,
-        AgentError,
-        usize,
-        usize,
-        ReplySender<ActOutcome>,
-    ),
+    /// The injection cannot go on: send what it made, answer its failure
+    /// ([`Injection::stopped_by`]), and take the next job.
+    Failed(Vec<PlatformInput>, AgentError, ReplySender<ActOutcome>),
 }
 
 impl UiRuntime {
@@ -870,17 +873,8 @@ impl UiRuntime {
                     sent.resume();
                     return;
                 }
-                Turn::Failed(batch, error, played, total, reply) => {
+                Turn::Failed(batch, error, reply) => {
                     let mut sent = self.send_agent_input(state, batch);
-                    let error = if played == 0 {
-                        error
-                    } else {
-                        AgentError::InputPartial {
-                            failure: Box::new(error),
-                            played: u32::try_from(played).unwrap_or(u32::MAX),
-                            total: u32::try_from(total).unwrap_or(u32::MAX),
-                        }
-                    };
                     sent.panic.contain(|| send_reply(&reply, None, Err(error)));
                     sent.resume();
                 }

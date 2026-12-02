@@ -656,6 +656,8 @@ pub(crate) struct Held {
     pub(crate) pointers: Vec<Contact>,
     /// Pressed, the earliest first.
     pub(crate) keys: Vec<Key>,
+    /// How many times a contact of it has gone down.
+    presses: u64,
 }
 
 /// One lowered pointer.
@@ -667,6 +669,9 @@ pub(crate) struct Contact {
     /// Where it is; `None` until it first moves.
     pub(crate) at: Option<Point<f64>>,
     pub(crate) buttons: PointerButtons,
+    /// Which of its held input's presses put it down, counted from 1: the later a contact went
+    /// down, the sooner a release lets it go. Read only while a button holds it down.
+    pressed: u64,
 }
 
 impl Contact {
@@ -1060,11 +1065,22 @@ impl Held {
             role,
             at: None,
             buttons: PointerButtons::NONE,
+            pressed: 0,
         });
         Ok(self
             .pointers
             .last_mut()
             .expect("BUG: a contact was just pushed"))
+    }
+
+    /// The contacts a button holds down, by their place in [`Self::pointers`], the latest to go
+    /// down first: the order a release lets them go in.
+    pub(crate) fn down_latest_first(&self) -> Vec<usize> {
+        let mut down: Vec<usize> = (0..self.pointers.len())
+            .filter(|&at| self.pointers[at].buttons != PointerButtons::NONE)
+            .collect::<Vec<usize>>();
+        down.sort_by_key(|&at| std::cmp::Reverse(self.pointers[at].pressed));
+        down
     }
 
     /// The pointer of `source`, once the source was used.
@@ -1080,7 +1096,9 @@ impl Held {
     /// none for an input that changes nothing the window sees, two where a trackpad step starts
     /// or ends a stream, and before a pointer's cancel the cancel of each stream of the gesture the
     /// device has
-    /// under way. The held state and the device's move on only when the input makes its events.
+    /// under way. The held state and the device's move on only when the input makes its events: an
+    /// input that is refused leaves both as they were, so a source it named for the first time
+    /// keeps neither its name nor a pointer id.
     ///
     /// # Errors
     ///
@@ -1098,6 +1116,25 @@ impl Held {
         time: EventTime,
         out: &mut impl Events,
     ) -> Result<(), LoweringError> {
+        let (contacts, pointers) = (self.pointers.len(), device.pointers);
+        let taken = self.take(device, sources, input, time, out);
+        if taken.is_err() {
+            self.pointers.truncate(contacts);
+            device.pointers = pointers;
+        }
+        taken
+    }
+
+    /// [`Self::step`], which undoes the contact this makes for a source first named by an input
+    /// it then refuses.
+    fn take(
+        &mut self,
+        device: &mut AgentDevice,
+        sources: &[Source],
+        input: Input,
+        time: EventTime,
+        out: &mut impl Events,
+    ) -> Result<(), LoweringError> {
         let modifiers = modifiers_of(&self.keys);
         let made = match input {
             Input::Down {
@@ -1105,6 +1142,7 @@ impl Held {
                 button,
                 pressure,
             } => {
+                let press_order = self.presses.saturating_add(1);
                 let contact = self.contact(device, &sources[source])?;
                 let at = contact
                     .at
@@ -1119,12 +1157,17 @@ impl Held {
                     sample(time, at, pressure)?,
                 )
                 .with_modifiers(modifiers);
-                let event = if contact.buttons == PointerButtons::NONE {
+                let goes_down = contact.buttons == PointerButtons::NONE;
+                let event = if goes_down {
                     PointerEvent::Down(press)
                 } else {
                     PointerEvent::ButtonChange(ButtonChange::Pressed(press))
                 };
                 contact.buttons = contact.buttons.with(button);
+                if goes_down {
+                    contact.pressed = press_order;
+                    self.presses = press_order;
+                }
                 PlatformInput::Pointer(event)
             }
             Input::Up { source, button } => {

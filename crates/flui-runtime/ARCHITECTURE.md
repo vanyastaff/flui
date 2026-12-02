@@ -1175,19 +1175,27 @@ inputs of one tick and a release follows a move by a frame at least. An input go
 agent's; each event is contained so one handler's panic does not keep the rest out, and the wake
 for the next tick and the parking of the answer run inside the same containment, after the
 input, so the first panic continues once all went in. What a lease holds (contacts down, keys
-pressed, a scroll or trackpad gesture under way) is kept per lease; a release takes the gesture
-back, each stream the window was told of cancelled, then
-cancels the contacts and lifts the keys, the latest first, and counts a gesture taken back among
-its pointers. A lease the agent drops is recorded on
+pressed) is kept per lease, and the scroll or trackpad gesture under way by the window's one
+`AgentDevice`. A release cancels the lease's contacts and lifts its keys, the latest to go down
+first, and ahead of them takes the device's gesture back, each stream the window was told of
+cancelled, in two cases: a source of this lease began it, which the release counts in
+`Released::gestures` (a lease that opened a wheel's gesture and pressed nothing answers
+`pointers: 0, gestures: 1`), or the release cancels a contact, since that cancel withdraws the
+gesture in the window, and then a gesture another lease began is taken back and counted by
+neither. A lease the agent drops is recorded on
 the port (`DevAgentPort::release`, which wakes the owner) and released by the drain, which counts
 the dropped leases before it reads its commands and releases them after: a call asked through a
 lease was enqueued before the lease was dropped, so it is taken first, and work still queued
 through the lease is answered `LeaseReleased` (`gone`). The last tick parks the reply as an act's
 reading (`ReadingOwed`), so it is answered once a frame has passed since that input, with
 `observed`, the window's journal entries its ticks made. A failure part of the way answers
-`InputPartial`, the failure's code with a `partial` effect counting ticks; what the ticks before
-it pressed or began stays held after an `input.inject`, until a release, and an act lets go of
-what it pressed since it started (`Held::let_go_since`). A window that closes
+`InputPartial`, the failure's code with a `partial` effect counting the ticks that went out in
+full, whenever an event of the sequence reached the window: none in full included, since the
+tick that stopped may have sent inputs ahead of the one that stopped it
+(`Injection::stopped_by`). A failure with nothing sent is the failure alone. What the ticks
+before it pressed or began stays held after an `input.inject`, until a release, and an act lets
+go of what it pressed since it started (`Held::let_go_since`). A window that closes
+answers its queued input `gone`. Pinned by `tests/contracts/agent_input.rs`, `agent_service.rs` and
 `input_lowering.rs`.
 
 **Gestures.** The agent answers every `element.*` gesture on the synthetic and semantic paths

@@ -1048,93 +1048,115 @@ fn answer_of(error: &TestError) -> ErrorObject {
     (**answer).clone()
 }
 
-/// The error a tester with no agent answers a sequence it refuses with, and how many taps the
-/// window heard.
-fn refused_unobserved(sequence: &ActionSequence) -> (ErrorObject, u32) {
-    let taps = Rc::new(Cell::new(0_u32));
-    let mut t = Tester::mount_unobserved(tap_counter(&taps), TestWindow::default());
-    let error = t
-        .try_perform(sequence)
-        .expect_err("the sequence is refused");
-    let answer = answer_of(&error);
-    drop(error);
+/// [`tap_counter`] under a listener, both counting into `heard`: a tap, each scroll signal and
+/// each pan-zoom update delivered at the detector.
+fn input_counter(heard: &Rc<Cell<u32>>) -> impl IntoView + use<> {
+    let (signals, zooms) = (Rc::clone(heard), Rc::clone(heard));
+    Listener::new()
+        .behavior(HitTestBehavior::Opaque)
+        .on_pointer_signal(
+            move |_ctx: &mut EventContext<'_>, _dispatch: PointerDispatch<'_>| {
+                signals.set(signals.get() + 1);
+            },
+        )
+        .on_pointer_pan_zoom_update(move |_ctx, _update| zooms.set(zooms.get() + 1))
+        .child(tap_counter(heard))
+}
+
+/// What a tester with no agent answers `sequence` with, and how many inputs of it
+/// [`input_counter`] heard.
+fn played_unobserved(sequence: &ActionSequence) -> (Result<(), ErrorObject>, u32) {
+    let heard = Rc::new(Cell::new(0_u32));
+    let mut t = Tester::mount_unobserved(input_counter(&heard), TestWindow::default());
+    let answer = t.try_perform(sequence).map_err(|error| answer_of(&error));
     t.finish();
-    (answer, taps.get())
+    (answer, heard.get())
 }
 
 /// A tester with no agent has no input lease, so a gesture that ends holding a key is refused
 /// with nothing of it played, and so are a trackpad gesture left begun and a scroll gesture a
 /// wheel's phase left open; a key the window cannot deliver is refused as the agent refuses it.
 /// Each refusal is the window's answer, with its code, its message and its retry advice, and
-/// names no capability: the window takes the kind of input and refuses the sequence.
+/// names no capability: the window takes the kind of input and refuses the sequence. The same
+/// gesture ended in its sequence is played, and the view hears the inputs the refused one would
+/// have reached it with.
 ///
 /// Fails if a held key or a gesture under way is played with nothing left to end it, if a
-/// refused gesture plays its tap, or if a refusal maps to another code, message, retry or
-/// capability.
+/// refused gesture plays its tap, its scroll or its pinch, or if a refusal maps to another code,
+/// message, retry or capability.
 #[test]
 fn an_unobserved_gesture_left_holding_a_key_is_refused() {
     use flui_protocol::error::Retry;
     use flui_protocol::input::{InputSource, ScrollPhase, TrackpadAction};
 
-    let held = Gesture::new()
-        .pointer(Pointer::touch(MIDDLE).down().up())
-        .keys(Keys::new().down("a"))
-        .build();
+    let tap_and_key = |keys: Keys| {
+        Gesture::new()
+            .pointer(Pointer::touch(MIDDLE).down().up())
+            .keys(keys)
+            .build()
+    };
     let unknown_key = Gesture::new()
         .keys(Keys::new().down("NoSuchKey").up("NoSuchKey"))
         .build();
-    let pinch = ActionSequence::new(vec![InputSource::Trackpad {
-        id: "pad".to_owned(),
-        actions: vec![
+    let pinch = |ends: bool| {
+        let mut actions = vec![
             TrackpadAction::Begin { at: MIDDLE },
             TrackpadAction::Pinch { scale: 1.5 },
-        ],
-    }]);
-    let open_scroll = Gesture::new()
-        .wheel(
-            Wheel::at(MIDDLE)
-                .precise()
-                .in_phase(ScrollPhase::Began, 0.0, 0.0)
-                .in_phase(ScrollPhase::Changed, 0.0, 12.0),
-        )
-        .build();
+        ];
+        if ends {
+            actions.push(TrackpadAction::End);
+        }
+        ActionSequence::new(vec![InputSource::Trackpad {
+            id: "pad".to_owned(),
+            actions,
+        }])
+    };
+    let scroll = |ends: bool| {
+        let mut wheel = Wheel::at(MIDDLE)
+            .precise()
+            .in_phase(ScrollPhase::Began, 0.0, 0.0)
+            .in_phase(ScrollPhase::Changed, 0.0, 12.0);
+        if ends {
+            wheel = wheel.in_phase(ScrollPhase::Ended, 0.0, 0.0);
+        }
+        Gesture::new().wheel(wheel).build()
+    };
     let gesture_left = "the sequence ends holding 0 pointer(s), 1 scroll or trackpad gesture(s) \
                         under way and 0 key(s), and a host with no input lease keeps \
                         nothing that lets them go";
+    // Each refused sequence, its message, and the same gesture ended in its sequence with the
+    // inputs the view hears of it.
     let cases = [
         (
             "a key left down",
-            held,
-            ErrorCode::InvalidArgument,
+            tap_and_key(Keys::new().down("a")),
             "the sequence ends holding 0 pointer(s), 0 scroll or trackpad gesture(s) under way \
              and 1 key(s), and a host with no input lease \
              keeps nothing that lets them go",
-            None,
+            Some((tap_and_key(Keys::new().down("a").up("a")), 1)),
         ),
         (
             "a key the window does not know",
             unknown_key,
-            ErrorCode::InvalidArgument,
             "a key is a W3C key name (`Enter`) or the text it types (`a`)",
             None,
         ),
         (
             "a trackpad gesture left begun",
-            pinch,
-            ErrorCode::InvalidArgument,
+            pinch(false),
             gesture_left,
-            None,
+            Some((pinch(true), 1)),
         ),
         (
             "a wheel's scroll gesture left open",
-            open_scroll,
-            ErrorCode::InvalidArgument,
+            scroll(false),
             gesture_left,
-            None,
+            Some((scroll(true), 3)),
         ),
     ];
-    for (case, sequence, code, message, capability) in cases {
-        let (refused, taps) = refused_unobserved(&sequence);
+    for (case, sequence, message, ended) in cases {
+        let (answer, heard) = played_unobserved(&sequence);
+        let refused = answer.expect_err(case);
         assert_eq!(
             (
                 refused.code,
@@ -1142,10 +1164,17 @@ fn an_unobserved_gesture_left_holding_a_key_is_refused() {
                 refused.retry,
                 refused.capability.as_deref()
             ),
-            (code, message, Retry::Never, capability),
+            (ErrorCode::InvalidArgument, message, Retry::Never, None),
             "{case}"
         );
-        assert_eq!(taps, 0, "{case}: nothing of a refused gesture is played");
+        assert_eq!(heard, 0, "{case}: nothing of a refused gesture is played");
+        if let Some((ended, inputs)) = ended {
+            assert_eq!(
+                played_unobserved(&ended),
+                (Ok(()), inputs),
+                "{case}: ended in its sequence, the gesture is played and heard"
+            );
+        }
     }
 }
 
