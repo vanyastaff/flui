@@ -190,6 +190,28 @@ impl Drop for Mcp {
     }
 }
 
+/// A running `flui perf record`. Dropped before its steps finished, on a failed step, it is
+/// killed: closing its input would stop the span and append a record of the failed steps,
+/// which later nights would read as history.
+struct Recorder(Option<std::process::Child>);
+
+impl Recorder {
+    /// The steps finished: the end of input stops the span and the record is appended.
+    fn finish(mut self) -> std::process::ExitStatus {
+        let mut child = self.0.take().expect("BUG: a recorder finishes once");
+        drop(child.stdin.take());
+        child.wait().expect("flui perf record ends")
+    }
+}
+
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
 /// `flui run` and everything it launched: the `cargo run` under it and the
 /// app under that. Dropping it, on success or on a failed assertion, stops
 /// the whole tree: Ctrl-C first, so `flui run` stops the app the way a
@@ -1149,7 +1171,7 @@ impl AcceptanceRun {
         let platform = std::env::var("FLUI_FRAME_TIMES_PLATFORM")
             .unwrap_or_else(|_| std::env::consts::OS.to_owned());
         let commit = std::env::var("GITHUB_SHA").unwrap_or_default();
-        let mut record = flui()
+        let mut child = flui()
             .current_dir(&self.project)
             .env_remove("FLUI_AGENT_ENDPOINT")
             .env_remove("FLUI_AGENT_TOKEN")
@@ -1163,7 +1185,9 @@ impl AcceptanceRun {
             .spawn()
             .expect("start flui perf record");
         let mut said = Vec::new();
-        let mut lines = BufReader::new(record.stderr.take().expect("BUG: stderr is piped")).lines();
+        let stderr = child.stderr.take().expect("BUG: stderr is piped");
+        let record = Recorder(Some(child));
+        let mut lines = BufReader::new(stderr).lines();
         loop {
             match lines.next() {
                 Some(Ok(line)) if line.contains("Measuring") => break,
@@ -1182,8 +1206,7 @@ impl AcceptanceRun {
                 .join("\n")
         });
         steps(&mut self.mcp);
-        drop(record.stdin.take());
-        let status = record.wait().expect("flui perf record ends");
+        let status = record.finish();
         let rest = rest.join().expect("BUG: the reader does not panic");
         assert!(status.success(), "flui perf record failed: {rest}");
     }

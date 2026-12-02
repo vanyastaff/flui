@@ -936,8 +936,9 @@ counter of its work stays put.
 Frame time is a trend, never a gate
 ([ADR-0396](adr/ADR-0396-a-perf-scenario-is-one-workload-every-instrument-measures-and-its-costs-are-a-file-beside-it.md) §4).
 The nightly desktop legs drive the acceptance application through `flui mcp`
-and run each app-level scenario's steps inside a `flui perf record` span, under
-the name of the scenario's baseline file; `flui perf trend` then warns when a
+and run two app-level scenarios, `app_settings_open` and `app_settings_close`,
+inside a `flui perf record` span each, named as its baseline file;
+`flui perf trend` then warns when a
 scenario's 90th-percentile frame time passes the 95th percentile of its last 30
 nightly runs on that platform, read from the runs' `frame-times-<platform>`
 artifacts. To measure a screen by hand, run the app with `flui run --agent`

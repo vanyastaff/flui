@@ -3,7 +3,7 @@ description: >-
   Judges tonight's frame-time records against the same platform's records of the last 30
   scheduled runs on main (ADR-0396 §4) with `flui perf trend`, and keeps tonight's records as
   the artifact the next night reads. A slower scenario is a warning on the run and a row of its
-  summary; nothing here fails the job.
+  summary. The workflow runs it with `continue-on-error`, so nothing here fails the leg.
 
 inputs:
   platform:
@@ -51,7 +51,7 @@ runs:
         fi
         "$FLUI" perf trend "$RECORDS" --history "$RUNNER_TEMP/frame-history" \
           --summary "$GITHUB_STEP_SUMMARY" --github \
-          || echo "::warning title=Frame-time trend::flui perf trend could not read tonight's records"
+          || echo "::warning title=Frame-time trend::flui perf trend failed; its output above says why"
 
     - name: Keep tonight's records
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

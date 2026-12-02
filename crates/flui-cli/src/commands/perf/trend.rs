@@ -14,9 +14,10 @@ use serde::{Deserialize, Serialize};
 /// How many earlier runs of a scenario the limit is taken from.
 pub(crate) const HISTORY_RUNS: usize = 30;
 
-/// Fewer earlier runs than this leave tonight's record unjudged: the 95th percentile of a few
-/// runs is their largest, and one slow night would set the limit.
-pub(crate) const MIN_HISTORY_RUNS: usize = 10;
+/// Fewer earlier runs than this leave tonight's record unjudged. The nearest-rank 95th
+/// percentile of fewer than 20 runs is their largest, so one slow night would set the limit;
+/// from 20 runs on it is at most the second largest.
+pub(crate) const MIN_HISTORY_RUNS: usize = 20;
 
 /// One scenario's frame times on one run.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -38,6 +39,8 @@ pub(crate) struct FrameTimes {
 pub(crate) enum Verdict {
     /// The span presented no frame, so its percentiles are zero and say nothing.
     NoFrames,
+    /// The 90th percentile is not a finite number.
+    NotFinite,
     /// Fewer than [`MIN_HISTORY_RUNS`] earlier runs: the record joins the history unjudged.
     Recorded {
         /// The earlier runs there are.
@@ -64,8 +67,11 @@ pub(crate) enum Verdict {
 /// first of its records; a record with no frame or a non-finite 90th percentile is left out.
 pub(crate) fn judge(tonight: &FrameTimes, history: &[FrameTimes]) -> Verdict {
     let p90 = tonight.report.frame_time.p90;
-    if tonight.report.frames == 0 || !p90.is_finite() {
+    if tonight.report.frames == 0 {
         return Verdict::NoFrames;
+    }
+    if !p90.is_finite() {
+        return Verdict::NotFinite;
     }
     let mut earlier: Vec<&FrameTimes> = history
         .iter()
@@ -119,9 +125,17 @@ mod tests {
         }
     }
 
-    /// Twenty earlier runs whose 90th percentiles are 1..=20 ms, in no order.
-    fn twenty_runs() -> Vec<FrameTimes> {
-        (1..=20_u32)
+    /// Runs `1..=runs` of `app_start`, each with a 90th percentile of 5 ms.
+    fn steady(runs: u64) -> Vec<FrameTimes> {
+        (1..=runs)
+            .map(|run| record(run, "app_start", 60, 5.0))
+            .collect()
+    }
+
+    #[test]
+    fn the_limit_is_the_nearest_rank_95th_percentile_of_the_earlier_runs() {
+        // Twenty earlier runs whose 90th percentiles are 1..=20 ms, in no order.
+        let history: Vec<FrameTimes> = (1..=20_u32)
             .map(|run| {
                 record(
                     u64::from(run),
@@ -130,12 +144,7 @@ mod tests {
                     f64::from((run * 7) % 20 + 1),
                 )
             })
-            .collect()
-    }
-
-    #[test]
-    fn the_limit_is_the_nearest_rank_95th_percentile_of_the_earlier_runs() {
-        let history = twenty_runs();
+            .collect();
         // 95% of 20 runs is 19: the 19th smallest of 1..=20 is 19.
         assert_eq!(
             judge(&record(21, "app_scroll_notes", 60, 19.0), &history),
@@ -154,17 +163,11 @@ mod tests {
     }
 
     #[test]
-    fn only_the_last_thirty_earlier_runs_of_the_platform_and_scenario_count() {
+    fn only_the_last_thirty_earlier_runs_count() {
         // Forty runs: the ten oldest are slow and fall out of the window.
-        let mut history: Vec<FrameTimes> = (1..=40_u64)
+        let history: Vec<FrameTimes> = (1..=40_u64)
             .map(|run| record(run, "app_start", 60, if run <= 10 { 100.0 } else { 5.0 }))
             .collect();
-        // Another platform, another scenario and a later run do not count.
-        let mut other_platform = record(39, "app_start", 60, 100.0);
-        other_platform.platform = "windows".to_owned();
-        history.push(other_platform);
-        history.push(record(39, "app_open_note", 60, 100.0));
-        history.push(record(50, "app_start", 60, 100.0));
         assert_eq!(
             judge(&record(41, "app_start", 60, 6.0), &history),
             Verdict::Slower {
@@ -175,53 +178,62 @@ mod tests {
     }
 
     #[test]
-    fn a_short_history_records_without_judging() {
-        let history: Vec<FrameTimes> = (1..=9_u64)
-            .map(|run| record(run, "app_start", 60, 5.0))
-            .collect();
+    fn records_of_another_platform_scenario_or_run_or_without_a_frame_time_do_not_count() {
+        let mut history = steady(20);
+        let mut other_platform = record(21, "app_start", 60, 100.0);
+        other_platform.platform = "windows".to_owned();
+        history.push(other_platform);
+        history.push(record(22, "app_open_note", 60, 100.0));
+        history.push(record(23, "app_start", 0, 100.0));
+        history.push(record(24, "app_start", 60, f64::NAN));
+        history.push(record(24, "app_start", 60, f64::INFINITY));
+        // Tonight's own run and a later one.
+        history.push(record(30, "app_start", 60, 100.0));
+        history.push(record(31, "app_start", 60, 100.0));
+        // Any of them counted would make the earlier runs 21.
         assert_eq!(
-            judge(&record(10, "app_start", 60, 500.0), &history),
-            Verdict::Recorded { runs: 9 }
-        );
-    }
-
-    #[test]
-    fn a_run_counts_once_and_a_run_without_frames_not_at_all() {
-        let mut history: Vec<FrameTimes> = (1..=9_u64)
-            .map(|run| record(run, "app_start", 60, 5.0))
-            .collect();
-        // A second record of run 9 and a run that presented nothing leave nine runs.
-        history.push(record(9, "app_start", 60, 5.0));
-        history.push(record(8, "app_start", 0, 0.0));
-        history.push(record(7, "app_start", 60, f64::NAN));
-        assert_eq!(
-            judge(&record(10, "app_start", 60, 5.0), &history),
-            Verdict::Recorded { runs: 9 }
-        );
-        // The first record of a run is the one kept.
-        let mut history: Vec<FrameTimes> = (1..=10_u64)
-            .map(|run| record(run, "app_start", 60, 5.0))
-            .collect();
-        history.insert(0, record(10, "app_start", 60, 50.0));
-        assert_eq!(
-            judge(&record(11, "app_start", 60, 40.0), &history),
-            Verdict::Within {
-                limit_ms: 50.0,
-                runs: 10
+            judge(&record(30, "app_start", 60, 6.0), &history),
+            Verdict::Slower {
+                limit_ms: 5.0,
+                runs: 20
             }
         );
     }
 
     #[test]
-    fn tonight_without_frames_is_not_judged() {
-        let history = twenty_runs();
+    fn a_short_history_records_without_judging() {
         assert_eq!(
-            judge(&record(21, "app_scroll_notes", 0, 0.0), &history),
+            judge(&record(20, "app_start", 60, 500.0), &steady(19)),
+            Verdict::Recorded { runs: 19 }
+        );
+    }
+
+    #[test]
+    fn a_run_recorded_twice_counts_once_with_its_first_record() {
+        let mut history = steady(20);
+        history.insert(0, record(20, "app_start", 60, 50.0));
+        history.insert(0, record(19, "app_start", 60, 50.0));
+        // Twenty runs, two of them at 50 ms: the 19th smallest is 50. Their later records at
+        // 5 ms would give 5, and counting both records of each would give 22 runs.
+        assert_eq!(
+            judge(&record(21, "app_start", 60, 40.0), &history),
+            Verdict::Within {
+                limit_ms: 50.0,
+                runs: 20
+            }
+        );
+    }
+
+    #[test]
+    fn tonight_without_a_frame_time_is_not_judged() {
+        let history = steady(20);
+        assert_eq!(
+            judge(&record(21, "app_start", 0, 0.0), &history),
             Verdict::NoFrames
         );
         assert_eq!(
-            judge(&record(21, "app_scroll_notes", 60, f64::INFINITY), &history),
-            Verdict::NoFrames
+            judge(&record(21, "app_start", 60, f64::INFINITY), &history),
+            Verdict::NotFinite
         );
     }
 }

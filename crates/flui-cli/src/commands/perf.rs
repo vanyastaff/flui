@@ -14,7 +14,7 @@ pub(crate) use record::{RecordArgs, execute_record};
 
 use std::fmt::Write as _;
 use std::fs;
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use crate::error::{CliError, CliResult};
@@ -25,8 +25,8 @@ use trend::{FrameTimes, HISTORY_RUNS, MIN_HISTORY_RUNS, Verdict, judge};
 /// kilobytes; anything near this is not a records file.
 const MAX_FILE_BYTES: u64 = 1 << 20;
 
-/// The most history files read: thirty runs of each platform, with room to spare.
-const MAX_HISTORY_FILES: usize = 1024;
+/// The most history files read: a run's artifact holds one file, and the history is thirty runs.
+const MAX_HISTORY_FILES: usize = 64;
 
 /// What `flui perf trend` was asked for.
 #[derive(Debug)]
@@ -96,13 +96,18 @@ pub(crate) fn execute_trend(args: TrendArgs) -> CliResult<()> {
 
 /// The records of one file, one per line; a blank line is skipped.
 fn read_records(path: &Path) -> Result<Vec<FrameTimes>, String> {
-    let bytes = fs::metadata(path).map_err(|error| error.to_string())?.len();
-    if bytes > MAX_FILE_BYTES {
+    // The read itself is bounded, so a file that grows after it is opened, or a pipe, stops at
+    // the limit too.
+    let file = fs::File::open(path).map_err(|error| error.to_string())?;
+    let mut text = String::new();
+    file.take(MAX_FILE_BYTES + 1)
+        .read_to_string(&mut text)
+        .map_err(|error| error.to_string())?;
+    if text.len() as u64 > MAX_FILE_BYTES {
         return Err(format!(
-            "{bytes} bytes, over the {MAX_FILE_BYTES} a records file may have"
+            "over the {MAX_FILE_BYTES} bytes a records file may have"
         ));
     }
-    let text = fs::read_to_string(path).map_err(|error| error.to_string())?;
     text.lines()
         .enumerate()
         .filter(|(_, line)| !line.trim().is_empty())
@@ -163,6 +168,7 @@ fn table(judged: &[(&FrameTimes, Verdict)]) -> String {
         let times = record.report.frame_time;
         let (limit, said) = match *verdict {
             Verdict::NoFrames => (String::from("-"), String::from("no frame presented")),
+            Verdict::NotFinite => (String::from("-"), String::from("no finite frame time")),
             Verdict::Recorded { runs } => (
                 String::from("-"),
                 format!("recorded; {runs} of the {MIN_HISTORY_RUNS} runs a limit needs"),
@@ -179,7 +185,12 @@ fn table(judged: &[(&FrameTimes, Verdict)]) -> String {
         let _ = writeln!(
             table,
             "| {} | {} | {} | {:.2} | {:.2} | {:.2} | {limit} | {said} |",
-            record.platform, record.scenario, record.report.frames, times.p50, times.p90, times.p99
+            table_cell(&record.platform),
+            table_cell(&record.scenario),
+            record.report.frames,
+            times.p50,
+            times.p90,
+            times.p99
         );
     }
     let _ = writeln!(
@@ -202,4 +213,10 @@ fn workflow_data(text: &str) -> String {
 /// `:` and `,`, which end a property.
 fn workflow_property(text: &str) -> String {
     workflow_data(text).replace(':', "%3A").replace(',', "%2C")
+}
+
+/// `text` as one cell of a Markdown table: a `|` would end the cell and a line break the row,
+/// and a line that starts a workflow command would run it.
+fn table_cell(text: &str) -> String {
+    text.replace('|', "\\|").replace(['\r', '\n'], " ")
 }

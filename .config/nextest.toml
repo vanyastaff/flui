@@ -142,6 +142,9 @@ slow-timeout = { period = "600s", terminate-after = 8 }
 # `an_agent_drives_the_acceptance_app_on_the_desktop` compiles only the
 # generated crate and keeps the default budget for driving the app, so a
 # slow app fails as itself and not as a slow build.
+# `the_acceptance_app_records_its_frame_times` reuses the same build and also
+# keeps the default budget; it shares the group because the three would race for
+# one target directory and the desktop.
 [[profile.default.overrides]]
 filter = 'binary_id(flui-cli::cli_it) & test(=cli_live_agent::the_acceptance_app_builds_and_answers_on_the_desktop)'
 slow-timeout = { period = "600s", terminate-after = 6 }

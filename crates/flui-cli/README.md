@@ -357,10 +357,11 @@ frame; raster and present are not in it.
 against the records of the same scenario and platform from earlier runs: every
 `*.jsonl` in `<dir>` and its subdirectories, one file per run. A record whose
 90th-percentile frame time is over the 95th percentile of that history's last
-30 runs is slower; with fewer than 10 earlier runs it is only recorded. The
+30 runs is slower; with fewer than 20 earlier runs it is only recorded. The
 command prints a Markdown table of every record, appends it to `--summary
 <file>`, and warns for each slower scenario, as a GitHub workflow command with
-`--github`. It fails only when `<file>` cannot be read, never on a frame time:
+`--github`. It fails when `<file>` cannot be read or the summary or the terminal
+cannot be written, never on a frame time:
 a shared machine's frame times move from run to run. The nightly workflow runs
 both on the acceptance application (ADR-0396 §4).
 

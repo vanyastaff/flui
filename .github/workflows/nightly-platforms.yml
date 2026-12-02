@@ -138,8 +138,10 @@ jobs:
         include:
           - os: windows-latest
             gpu: dx12
+            platform: windows
           - os: macos-latest
             gpu: metal
+            platform: macos
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -227,14 +229,16 @@ jobs:
         env:
           FLUI_CLI_LIVE_DEVICE: desktop
           FLUI_FRAME_TIMES: ${{ runner.temp }}/frame-times.jsonl
-          FLUI_FRAME_TIMES_PLATFORM: ${{ matrix.os == 'windows-latest' && 'windows' || 'macos' }}
+          FLUI_FRAME_TIMES_PLATFORM: ${{ matrix.platform }}
         run: cargo nextest run -p flui-cli --locked --no-capture --test cli_it -E "$DESKTOP_SCENARIOS"
 
       - name: Frame-time trend
         if: ${{ !cancelled() }}
+        # The trend warns; an artifact upload that fails does not fail the leg either.
+        continue-on-error: true
         uses: ./.github/actions/frame-trend
         with:
-          platform: ${{ matrix.os == 'windows-latest' && 'windows' || 'macos' }}
+          platform: ${{ matrix.platform }}
           records: ${{ runner.temp }}/frame-times.jsonl
 
   # Linux's suites run on every pull request; this leg runs the scenario on
@@ -287,6 +291,8 @@ jobs:
 
       - name: Frame-time trend
         if: ${{ !cancelled() }}
+        # The trend warns; an artifact upload that fails does not fail the leg either.
+        continue-on-error: true
         uses: ./.github/actions/frame-trend
         with:
           platform: linux-x11

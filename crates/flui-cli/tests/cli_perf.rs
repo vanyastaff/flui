@@ -34,7 +34,7 @@ fn write_run(dir: &Path, name: &str, records: &[Value]) {
 fn a_scenario_slower_than_its_history_warns_and_the_command_succeeds() {
     let dir = TempDir::new().expect("temp dir");
     let history = dir.path().join("history");
-    for run in 1..=12_u32 {
+    for run in 1..=20_u32 {
         let p90 = f64::from(run);
         write_run(
             &history,
@@ -45,13 +45,15 @@ fn a_scenario_slower_than_its_history_warns_and_the_command_succeeds() {
             ],
         );
     }
-    // A file that is not records is left out with its reason; the twelve runs still count.
+    // A file that is not records is left out with its reason; the twenty runs still count.
     write_run(&history, "broken", &[json!({ "not": "a record" })]);
     let tonight = dir.path().join("tonight.jsonl");
     let lines = [
-        record(13, "app_scroll_notes", 12.5).to_string(),
-        record(13, "app_start", 29.0).to_string(),
-        record(13, "app_open_note", 8.0).to_string(),
+        record(21, "app_scroll_notes", 19.5).to_string(),
+        record(21, "app_start", 29.0).to_string(),
+        record(21, "app_open_note", 8.0).to_string(),
+        // A name that would break the table, or start a workflow command on a line of its own.
+        record(21, "app|\n::error::x", 8.0).to_string(),
     ];
     fs::write(&tonight, lines.join("\n")).expect("tonight's records");
     let summary = dir.path().join("summary.md");
@@ -67,11 +69,11 @@ fn a_scenario_slower_than_its_history_warns_and_the_command_succeeds() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stdout}\n{stderr}");
-    // The nearest-rank 95th percentile of 1..=12 is the 12th value, 12.
+    // The nearest-rank 95th percentile of 1..=20 is the 19th value, 19.
     assert!(
         stdout.contains(
             "::warning title=Frame time on linux-x11::app_scroll_notes: the 90th-percentile frame \
-             time, 12.50 ms, is over 12.00 ms, the 95th percentile of its last 12 runs"
+             time, 19.50 ms, is over 19.00 ms, the 95th percentile of its last 20 runs"
         ),
         "{stdout}"
     );
@@ -82,14 +84,19 @@ fn a_scenario_slower_than_its_history_warns_and_the_command_succeeds() {
     );
     assert!(
         stdout.contains(
-            "| linux-x11 | app_start | 120 | 14.50 | 29.00 | 43.50 | 30.00 | within, over 12 runs |"
+            "| linux-x11 | app_start | 120 | 14.50 | 29.00 | 43.50 | 30.00 | within, over 20 runs |"
         ),
         "{stdout}"
     );
     assert!(
         stdout.contains("| app_open_note | 120 |")
-            && stdout.contains("recorded; 0 of the 10 runs a limit needs"),
+            && stdout.contains("recorded; 0 of the 20 runs a limit needs"),
         "a scenario with no history is recorded: {stdout}"
+    );
+    assert!(
+        stdout.contains("| linux-x11 | app\\| ::error::x | 120 |")
+            && !stdout.lines().any(|line| line.starts_with("::error")),
+        "a cell's `|` and line break are escaped: {stdout}"
     );
     assert!(
         stderr.contains("broken") && stderr.contains("left out"),
@@ -97,7 +104,7 @@ fn a_scenario_slower_than_its_history_warns_and_the_command_succeeds() {
     );
     let appended = fs::read_to_string(&summary).expect("the summary was written");
     assert!(
-        appended.contains("| linux-x11 | app_scroll_notes | 120 | 6.25 | 12.50 | 18.75 | 12.00 | **slower**, over 12 runs |"),
+        appended.contains("| linux-x11 | app_scroll_notes | 120 | 9.75 | 19.50 | 29.25 | 19.00 | **slower**, over 20 runs |"),
         "{appended}"
     );
 }
@@ -219,7 +226,7 @@ fn a_recorded_span_is_a_records_line_the_trend_reads() {
     assert!(output.status.success(), "{stdout}");
     assert!(
         stdout.contains(
-            "| linux-x11 | app_scroll_notes | 90 | 4.00 | 7.50 | 11.00 | - | recorded; 0 of the 10 runs a limit needs |"
+            "| linux-x11 | app_scroll_notes | 90 | 4.00 | 7.50 | 11.00 | - | recorded; 0 of the 20 runs a limit needs |"
         ),
         "{stdout}"
     );
