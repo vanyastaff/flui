@@ -2858,7 +2858,9 @@ pub(crate) fn anchor_correction_bypasses_the_channel() {
 /// A release on a snapping scrollable settles on the policy's target: the
 /// nearest page or anchor from rest, the next one past half a page or after
 /// a fling, an extent for a target that is not finite or lies past it; a
-/// target a half device pixel off still counts as on it (ADR-0209 §9).
+/// target a half device pixel off still counts as on it, and a release at
+/// rest at the end of a range that stops short of a page stays there
+/// (ADR-0209 §9).
 pub(crate) fn snap_policy_targets() {
     #[derive(Debug)]
     struct Broken(f64);
@@ -3029,6 +3031,24 @@ pub(crate) fn snap_policy_targets() {
             pages.target(&collapsed, velocity),
             100.0,
             "page: a sub-pixel page length at {velocity} px/s"
+        );
+    }
+    // Four pages of 0.6 of a 300-pixel viewport end their range at 420, short
+    // of the last page's offset of 540: the end is where the last page rests.
+    let narrow = PageSnap::new(ViewportFraction::try_new(0.6).expect("a positive share"));
+    let short_range =
+        |pixels: f64| ScrollMetrics::new(pixels, 0.0, 420.0, 300.0).with_device_pixel_ratio(2.0);
+    for (case, pixels, velocity, target) in [
+        ("at rest at the end, it stays", 420.0, 0.0, 420.0),
+        ("and a hair short of it", 419.8, 0.0, 420.0),
+        ("and past it", 430.0, 0.0, 420.0),
+        ("farther off, the nearest page", 419.0, 0.0, 360.0),
+        ("a fling back leaves the end", 420.0, -500.0, 360.0),
+    ] {
+        assert_eq!(
+            narrow.target(&short_range(pixels), velocity),
+            target,
+            "page, short range: {case}"
         );
     }
     assert_eq!(AnchorSnap::try_new([]), Err(AnchorSnapError::Empty));

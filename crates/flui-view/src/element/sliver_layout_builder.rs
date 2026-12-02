@@ -112,6 +112,13 @@ impl SliverWidgetBuilder {
 /// A builder that panics is replaced by the error view, laid out in a box
 /// adapter sliver.
 ///
+/// Before its first build the builder lays out once with no child and zero
+/// geometry, and the viewport publishes that pass's dimensions: a scroll
+/// offset set before the first frame
+/// (`ScrollController::with_initial_scroll_offset`) is clamped to 0 and
+/// stays there. `docs/gaps.md` tracks it under "A layout builder in a scroll
+/// view loses the scroll offset set before the first frame".
+///
 /// ```
 /// use flui_view::BoxedView;
 /// use flui_view::element::SliverLayoutBuilder;
@@ -188,8 +195,8 @@ impl RenderView for SliverLayoutBuilder {
     }
 
     /// A widget rebuilt with the other constructor changes what the cell
-    /// compares. The element rebuilds its child with the new builder in the
-    /// same build, so no layout is requested.
+    /// compares. The element's rebuild with the new builder waits for this
+    /// frame's layout to publish, so no layout is requested.
     fn update_render_object(
         &self,
         _ctx: &crate::RenderObjectContext<'_>,
@@ -314,8 +321,10 @@ impl ElementBehavior<SliverLayoutBuilder, Variable> for SliverLayoutBuilderBehav
     /// Build the child from the constraints the render object published.
     ///
     /// Runs inside `BuildOwner::service_layout_builders`' `build_scope`, between
-    /// layout passes, with no pipeline lock and no arena borrow held, or in a
-    /// frame's build when the widget itself was rebuilt.
+    /// layout passes, with no pipeline lock and no arena borrow held. A frame's
+    /// build defers this element, which is its own layout-builder scope, to that
+    /// pass even when the widget itself was rebuilt, so the builder reads the
+    /// constraints this frame's layout published.
     fn build_into_views(
         &mut self,
         core: &mut ElementCore<SliverLayoutBuilder, Variable>,

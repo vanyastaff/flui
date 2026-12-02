@@ -9,9 +9,10 @@
 //! do the same with a build-during-layout fixpoint under every page view.
 //!
 //! The layout is [`RenderSliverPadding`]'s for the resolved insets: each
-//! pass resolves them from its constraints and runs that object's layout, so
-//! the two cannot disagree on the geometry or on where the child lies. A hit
-//! reaches the child at the paint offset that layout placed it at.
+//! pass resolves them from its constraints and runs that object's layout, and
+//! the child-position hooks ask the same resolved padding, so the two cannot
+//! disagree on the geometry or on where the child lies. A hit reaches the
+//! child at the paint offset that layout placed it at.
 
 use flui_foundation::Single;
 use flui_foundation::geometry::{Axis, EdgeInsets};
@@ -21,7 +22,8 @@ use flui_rendering::{
     constraints::{SliverConstraints, SliverGeometry},
     context::{SliverHitTestContext, SliverLayoutContext},
     parent_data::SliverPhysicalParentData,
-    traits::RenderSliver,
+    protocol::SliverProtocol,
+    traits::{RenderObject, RenderSliver},
 };
 
 use super::RenderSliverPadding;
@@ -44,7 +46,8 @@ fn validate_fraction(fraction: f64) -> Result<f64, InvalidSliverPaddingFraction>
 ///
 /// A viewport whose main-axis extent is not finite (a shrink-wrapping one
 /// under unbounded constraints) has no extent to take a fraction of, and the
-/// child is not padded.
+/// child is not padded. Neither is it under a fraction so large that the two
+/// insets together overflow.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RenderSliverFractionalPadding {
     fraction: f64,
@@ -87,11 +90,17 @@ impl RenderSliverFractionalPadding {
     }
 
     /// The main-axis inset at each end under `constraints`, in logical
-    /// pixels: a viewport's main-axis extent is nonnegative, and one that
-    /// is not finite pads nothing.
+    /// pixels. A viewport's main-axis extent is nonnegative; an inset whose
+    /// two ends together are not finite pads nothing: a viewport extent that
+    /// is not finite, or a fraction so large that the product or the sum of
+    /// the two ends overflows.
     fn inset(&self, constraints: &SliverConstraints) -> f64 {
         let inset = constraints.viewport_main_axis_extent * self.fraction;
-        if inset.is_finite() { inset } else { 0.0 }
+        if (2.0 * inset).is_finite() {
+            inset
+        } else {
+            0.0
+        }
     }
 
     /// The padding these constraints resolve to.
@@ -124,6 +133,33 @@ impl RenderSliver for RenderSliverFractionalPadding {
     ) -> flui_rendering::RenderResult<SliverGeometry> {
         let constraints = *ctx.constraints();
         self.padding(&constraints).perform_layout(ctx)
+    }
+
+    fn child_main_axis_position(
+        &self,
+        constraints: &SliverConstraints,
+        child: &dyn RenderObject<SliverProtocol>,
+    ) -> f64 {
+        self.padding(constraints)
+            .child_main_axis_position(constraints, child)
+    }
+
+    fn child_cross_axis_position(
+        &self,
+        constraints: &SliverConstraints,
+        child: &dyn RenderObject<SliverProtocol>,
+    ) -> f64 {
+        self.padding(constraints)
+            .child_cross_axis_position(constraints, child)
+    }
+
+    fn child_scroll_offset(
+        &self,
+        constraints: &SliverConstraints,
+        child: &dyn RenderObject<SliverProtocol>,
+    ) -> Option<f64> {
+        self.padding(constraints)
+            .child_scroll_offset(constraints, child)
     }
 
     fn hit_test(

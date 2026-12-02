@@ -795,6 +795,15 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - `RenderOverflowBar` (`crates/flui-objects/src/layout/overflow_bar.rs`) is one such child: a new `overflow_direction` or text direction changes which child is on top, and with it the baseline, at the same size.
 - The entry closes when a live baseline read records the dependency so that the child's relayout reaches the reader, with a row in `flui-rendering` for a baseline-aligned parent above a boundary whose baseline moves at an unchanged size.
 
+### A layout builder in a scroll view loses the scroll offset set before the first frame
+
+> **Environments:** all · **Who it hurts:** Apps that open a scroll view at a saved or linked offset (`ScrollController::with_initial_scroll_offset`) whose content starts with a `SliverLayoutBuilder` or with a `LayoutBuilder` in a `SliverToBoxAdapter`: the view opens at the top and stays there · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+
+- A freshly mounted layout builder builds nothing before its first layout: it has no constraints yet (ADR-0017). Its render object lays out once with no child and reports a zero size or a zero sliver geometry, and the builder's child is built in the fixpoint's next pass of the same frame (`BuildOwner::service_layout_builders` in `crates/flui-view/src/owner/layout_builder.rs`).
+- The viewport above publishes the dimensions of that first pass, a scroll range shorter than the offset asked for, so the position clamps the offset to that range and keeps the clamped offset once the built content makes the range long enough. A plain sliver keeps the offset; the persistent headers keep it too, since their extents come from the delegate before anything is built.
+- The viewport withholds its dimensions only for a pass in which a descendant degraded (ADR-0054 §2, `descendant_layout_degraded`, an arena counter in `flui-rendering`), and nothing tells it that a builder's pass is provisional.
+- The entry closes when `flui-rendering` lets a builder's layout with a build still pending count as provisional, through the degradation counter or a counter of its own that the viewport reads the same way, so the viewport publishes no dimensions for that pass, with a row in `flui-widgets` that opens a scroll view of each builder at a non-zero offset.
+
 ### Two rest distances for logical pixels
 
 > **Environments:** all · **Who it hurts:** Apps that mix a scroll fling with an animated offset, size or rect on a dense display, where the two settle at visibly different precision · **Parity:** none (animation has no row)

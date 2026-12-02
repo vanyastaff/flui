@@ -16,8 +16,11 @@ use flui_objects::{
     SliverConstraintsCell, SliverLayoutDimensions,
 };
 use flui_rendering::RenderUpdateImpact;
-use flui_rendering::constraints::{AxisDirection, BoxConstraints, GrowthDirection};
+use flui_rendering::constraints::{
+    AxisDirection, BoxConstraints, GrowthDirection, SliverConstraints,
+};
 use flui_rendering::testing::{Probe, RenderTester, TreeNode, box_node, sliver_node};
+use flui_rendering::traits::RenderSliver;
 use flui_rendering::view::{ScrollDirection, ScrollPosition};
 
 use super::scrolled;
@@ -254,6 +257,61 @@ pub(super) fn harness_sliver_fractional_padding_pads_by_the_viewport_fraction() 
             .scroll_extent,
         CONTENT,
         "an unbounded viewport pads nothing"
+    );
+
+    // A fraction whose inset is finite but whose two insets together are
+    // not pads nothing, rather than publishing an infinite extent.
+    let overflowing = RenderTester::mount(viewport_at(
+        AxisDirection::TopToBottom,
+        ScrollPosition::fixed(0.0),
+        sliver_node(
+            RenderSliverFractionalPadding::try_new(1e306)
+                .expect("a finite nonnegative fraction is valid"),
+        )
+        .label("padding")
+        .child(adapted_box(AxisDirection::TopToBottom, CONTENT)),
+    ))
+    .with_size(viewport_size(AxisDirection::TopToBottom, MAIN, CROSS))
+    .run_layout();
+    assert!((MAIN * 1e306).is_finite(), "premise: one inset is finite");
+    assert_eq!(
+        overflowing
+            .sliver_geometry(overflowing.id("padding"))
+            .scroll_extent,
+        CONTENT,
+        "two insets that overflow pad nothing"
+    );
+
+    // The child-position hooks answer from the same resolved padding as the
+    // layout: the child starts one inset along the main axis.
+    let quarter = RenderSliverFractionalPadding::try_new(FRACTION)
+        .expect("a finite nonnegative fraction is valid");
+    let constraints = SliverConstraints::new(
+        AxisDirection::TopToBottom,
+        GrowthDirection::Forward,
+        ScrollDirection::Idle,
+        0.0,
+        0.0,
+        0.0,
+        MAIN,
+        CROSS,
+        AxisDirection::LeftToRight,
+        MAIN,
+        MAIN,
+        0.0,
+    );
+    let inset = MAIN * FRACTION;
+    assert_eq!(
+        quarter.child_scroll_offset(&constraints, &quarter),
+        Some(inset)
+    );
+    assert_eq!(
+        quarter.child_main_axis_position(&constraints, &quarter),
+        inset
+    );
+    assert_eq!(
+        quarter.child_cross_axis_position(&constraints, &quarter),
+        0.0
     );
 
     for refused in [-0.1, f64::NAN, f64::INFINITY] {

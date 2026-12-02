@@ -828,7 +828,10 @@ fn labelled_pages(
 fn fractional_pager(count: usize, pad_ends: bool, controller: &PageController) -> PageView {
     PageView::new(
         pager_alternatives(),
-        labelled_pages(count, &std::rc::Rc::default()),
+        labelled_pages(
+            count,
+            &std::rc::Rc::<std::cell::RefCell<Vec<usize>>>::default(),
+        ),
     )
     .controller(controller.clone())
     .pad_ends(pad_ends)
@@ -928,10 +931,10 @@ fn an_unpadded_page_view_leaves_no_blank_space() {
 /// Unpadded pages of 0.6 of the window end their scroll range at 2.33 pages,
 /// short of the last page's offset (Flutter #115755): a jump to the last page
 /// stops at the end of the range, which is the last page and the page change
-/// reported; a turn back leaves it, and a turn on returns to it. A turn back
-/// from the first page stays there. Where pages share the end's offset a turn
-/// back skips them. Pages that fit the window, or overflow it by less than
-/// the rest slop, do not scroll.
+/// reported, and a release at rest there stays; a turn back leaves it, and a
+/// turn on returns to it. A turn back from the first page stays there. Where
+/// pages share the end's offset a turn back skips them. Pages that fit the
+/// window, or overflow it by less than the rest slop, do not scroll.
 #[test]
 fn an_unpadded_page_view_reaches_its_last_page() {
     let fraction = ViewportFraction::try_new(0.6).expect("a positive share");
@@ -974,6 +977,22 @@ fn an_unpadded_page_view_reaches_its_last_page() {
         "the end of the range is the last page"
     );
 
+    // A drag toward the end that comes to rest before it lifts leaves the
+    // pager at the end: the release does not round it down to page 2.
+    t.perform(&slow_drag(
+        PointerDevice::Touch,
+        at(250.0, 150.0),
+        at(150.0, 150.0),
+    ));
+    t.settle();
+    assert_eq!(
+        controller.position().extents_snapshot().pixels,
+        extents.max_scroll_extent,
+        "a release at rest at the end stays there"
+    );
+    assert_eq!(controller.page(), Some(3.0), "on the last page");
+    assert_eq!(reported.borrow().last(), Some(&3), "and no page change");
+
     controller.previous_page(Duration::from_millis(100), curve.clone());
     t.settle();
     assert_eq!(
@@ -1007,14 +1026,18 @@ fn an_unpadded_page_view_reaches_its_last_page() {
 
     // Pages that fit the window do not scroll, and neither do pages that
     // overflow it by less than the rest slop: the first page is current.
-    for (fraction, case) in [(0.3, "no range"), (0.3334, "a range inside the rest slop")] {
+    // Each row's range: zero, or above zero and within the half-pixel slop.
+    for (fraction, case, has_range) in [
+        (0.3, "no range", false),
+        (0.3334, "a range inside the rest slop", true),
+    ] {
         let share = ViewportFraction::try_new(fraction).expect("a positive share");
         let controller = PageController::with_params(0, share);
         let t = show(fractional_pager(3, false, &controller));
-        let extents = controller.position().extents_snapshot();
+        let range = controller.position().extents_snapshot().max_scroll_extent;
         assert!(
-            extents.max_scroll_extent < 0.5,
-            "premise of {case}: {extents:?}"
+            range < 0.5 && (range > 0.0) == has_range,
+            "premise of {case}: a range of {range}"
         );
         assert_eq!(controller.page().map(f64::round), Some(0.0), "{case}");
         t.finish();
@@ -1186,6 +1209,94 @@ fn a_page_controller_keeps_the_page_count_of_a_pager_that_takes_it_over() {
         controller.page(),
         Some(3.0),
         "pager B's last page, after pager A was unmounted"
+    );
+    t.finish();
+}
+
+/// One pager of five unpadded pages, driven by `first` until the "Swap"
+/// button is pressed and by `second` after, rebuilt in place.
+#[derive(Clone, flui_view::StatefulView)]
+struct SwappingPager {
+    first: PageController,
+    second: PageController,
+}
+
+struct SwappingPagerState {
+    swapped: flui_view::Signal<bool>,
+}
+
+impl flui_view::StatefulView for SwappingPager {
+    type State = SwappingPagerState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        SwappingPagerState {
+            swapped: ctx.signal(false),
+        }
+    }
+}
+
+impl ViewState<SwappingPager> for SwappingPagerState {
+    fn build(&self, view: &SwappingPager, ctx: &dyn BuildContext) -> impl IntoView {
+        use flui_widgets::{Column, RawButton, SizedBox, Text};
+
+        let swapped = self.swapped;
+        let controller = if swapped.get(ctx) {
+            &view.second
+        } else {
+            &view.first
+        };
+        Column::new(vec![
+            RawButton::new(Text::new("Swap"))
+                .on_pressed(move |ctx| swapped.update(ctx, |swapped| *swapped = true))
+                .boxed(),
+            SizedBox::new(PAGE, PAGE)
+                .child(fractional_pager(5, false, controller))
+                .boxed(),
+        ])
+    }
+}
+
+/// A mounted pager handed another controller lends its page count to the new
+/// one and takes it back from the old: the new controller reports the last
+/// page at the end of the range, and the old one, attached to no pager, the
+/// scroll offset in pages.
+#[test]
+fn a_page_view_given_another_controller_lends_it_its_page_count() {
+    let fraction = ViewportFraction::try_new(0.6).expect("a positive share");
+    let first = PageController::with_params(0, fraction);
+    let second = PageController::with_params(0, fraction);
+    let mut t = Tester::mount(
+        Constrain::tight(Size::new(PAGE, 2.0 * PAGE)).child(SwappingPager {
+            first: first.clone(),
+            second: second.clone(),
+        }),
+    );
+    first.jump_to_page(4);
+    t.pump();
+    assert_eq!(
+        first.page(),
+        Some(4.0),
+        "premise: the first controller's last page"
+    );
+
+    t.tap(&find::button("Swap"));
+    second.jump_to_page(4);
+    t.pump();
+    let end = 5.0 * 0.6 * PAGE - PAGE;
+    assert_eq!(
+        second.position().extents_snapshot().pixels,
+        end,
+        "premise: the second controller rests at the end of the range"
+    );
+    assert_eq!(
+        second.page(),
+        Some(4.0),
+        "the second controller's last page"
+    );
+    let first_page = first.page().expect("laid out");
+    assert!(
+        (first_page - end / (0.6 * PAGE)).abs() < 1e-9,
+        "the first controller, attached to no pager: {first_page}"
     );
     t.finish();
 }

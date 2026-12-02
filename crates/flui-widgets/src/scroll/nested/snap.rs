@@ -103,7 +103,9 @@ impl Default for ViewportFraction {
 ///
 /// A release faster than 20 logical pixels per second
 /// commits to the next page in its direction, from anywhere on the current
-/// one; a slower one settles on the nearest page.
+/// one; a slower one settles on the nearest page, or stays at the maximum
+/// extent when it rests there within the rest slop: a range that ends short
+/// of the last page's offset ends where the last page rests.
 ///
 /// ```
 /// use flui_widgets::{PageSnap, ScrollMetrics, SnapPolicy, ViewportFraction};
@@ -141,6 +143,12 @@ impl SnapPolicy for PageSnap {
         // release would jump back. It rests where it is.
         if extent.is_nan() || extent < 1.0 {
             return metrics.pixels;
+        }
+        // A range that stops short of a page's offset (pages narrower than the
+        // viewport, not padded at the ends) ends on no page; the end is where
+        // the last page rests, so a release at rest there stays.
+        if velocity.abs() <= VELOCITY_TOLERANCE && metrics.at_the_end(metrics.pixels) {
+            return metrics.max_scroll_extent;
         }
         let page = metrics.page(self.viewport_fraction);
         let nearest = page.round();

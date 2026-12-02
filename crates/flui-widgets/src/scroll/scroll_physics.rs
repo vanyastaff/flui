@@ -118,6 +118,19 @@ impl ScrollMetrics {
         rest_slop(self.device_pixel_ratio)
     }
 
+    /// Whether `pixels` lies at the maximum extent of a range that scrolls, or
+    /// past it, within the [`rest_slop`](Self::rest_slop). A range no longer
+    /// than the rest slop counts as one that does not scroll.
+    ///
+    /// The one rule for where a pager's range ends: `PageController::page`
+    /// reports the last page there, a turn back skips the pages whose offset
+    /// lies there, and [`PageSnap`](crate::PageSnap) lets a release at rest
+    /// there stay.
+    pub(crate) fn at_the_end(&self, pixels: f64) -> bool {
+        self.max_scroll_extent - self.min_scroll_extent > self.rest_slop()
+            && pixels >= self.max_scroll_extent - self.rest_slop()
+    }
+
     /// The scroll range, or `None` when the extents are unordered or not
     /// finite.
     pub(crate) fn bounds(&self) -> Option<SimulationBounds> {
@@ -150,9 +163,14 @@ impl ScrollMetrics {
     /// Computed as `max(0.0, clamp(pixels, min, max)) / max(1.0,
     /// viewport_dimension * viewport_fraction)`. This is the *public*, defensively-guarded
     /// formula — distinct from the internal recompute
-    /// `ScrollPosition::apply_viewport_dimension` drives — used by both
-    /// `PageController::page` and `PageSnap` (`nested/snap.rs`) so the
-    /// two agree on exactly what "the current page" means.
+    /// `ScrollPosition::apply_viewport_dimension` drives. `PageSnap`
+    /// (`nested/snap.rs`) rounds it to the page a release settles on, and
+    /// `PageController::page` reports it, except at the end of the range
+    /// ([`at_the_end`](Self::at_the_end)), where an unpadded pager's range
+    /// can stop short of the last page's offset: there the controller reports
+    /// the last page, and `PageSnap` lets a release at rest stay at the end
+    /// rather than round down to the page before it, so the two agree on the
+    /// page a pager rests on.
     ///
     /// This snapshot alone never special-cases a collapsed
     /// (`viewport_dimension == 0.0`) viewport's cached page
