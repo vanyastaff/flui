@@ -1766,16 +1766,28 @@ with the maximum lifted on the chosen axes (`Both` by default); the first whose 
 the incoming maximum is shown at that size and not laid out again. When none fits the last is
 laid out once under the incoming constraints; it is never probed. The alternatives after the
 choice are not laid out. The child sits at the top left and the object takes its size
-constrained by the incoming constraints. A probe in which the walk served a stand-in
-(`descendant_layout_degraded`) ends the probing on the last alternative, since a refused size is
-answered with a zero that would fit; the dry layout ends at a dry size the walk would refuse
-(`validate_layout_output` against the probe constraints). The
+constrained by the incoming constraints. A degraded probe (`descendant_layout_degraded`: its
+layout or a node in it failed, it is poisoned, or it serves a cache a degraded pass built) ends
+the probing on the last alternative, since a refused size is answered with a zero that would
+fit; the dry layout ends at a dry size the walk would refuse (`validate_layout_output` against
+the probe constraints). The
 shown slot and its baselines are one record of the object, cleared when a layout starts and
 written only when `validate_layout_output` accepts the size, so a failed or refused layout shows
 nothing until one succeeds; paint, hit testing, `visits_child_for_semantics` and the actual
 baseline read it. The intrinsic sizes are the first alternative's, and the dry layout and the
-dry baseline make the layout's choice while no probe's own descendants fail: a dry layout cannot
-see such a failure, so then the dry choice may name an alternative the layout passed over.
+dry baseline make the layout's choice while no alternative the layout lays out is degraded: a
+dry layout sees none of that, so then the dry choice may name an alternative the layout passed
+over, or size a last alternative whose layout the walk refused.
+
+Two consequences of the frozen pipeline are recorded in `docs/gaps.md` rather than fixed here,
+since a box layout context answers only whether some layout of the pass was degraded and tells
+no stand-in of this pass from an old degraded cache or a poisoned child's stand-in. An
+alternative that recovers below a relayout boundary keeps serving the degraded cache, so the
+object passes over it until it is marked itself
+([gaps](../../../gaps.md#a-layout-that-recovers-below-a-relayout-boundary-leaves-the-nodes-above-it-degraded)).
+A pass whose probe fails commits the last alternative while the walk keeps the object needing
+layout, so hit testing and semantics reach the last alternative before paint does
+([gaps](../../../gaps.md#a-lazy-sliver-whose-childs-layout-fails-is-hit-and-published-before-it-is-painted)).
 Under tight constraints the object is a relayout boundary of one size whatever it shows, so a
 new choice that moves the baseline does not reach a baseline-aligned parent: the
 [gaps](../../../gaps.md#a-baseline-that-moves-below-a-relayout-boundary-leaves-its-reader-where-it-was)
@@ -1819,8 +1831,8 @@ own size), `harness_first_that_fits_on_one_axis_ignores_the_other`
 (three axes, the probes' constraints, `set_axes` and its impact, a change of axes in place),
 `harness_first_that_fits_dry_layout_makes_the_same_choice` (ten cases, among them an
 alternative whose size follows its maximum, probed and last, a probe whose size lies outside the
-probe constraints, and a baseline that is not finite, each pumped until settled, plus the
-intrinsics). The shared row
+probe constraints, and a baseline that is not finite, each pumped eight frames and
+settled, plus the intrinsics). The shared row
 `harness_first_that_fits_hits_and_publishes_a_child_only_where_it_paints` (in `shown.rs`), a
 row of `configuration.rs` and its `shown` layout fact. Widget tests
 (`crates/flui-widgets/tests/first_that_fits.rs`, over the scenario tester):

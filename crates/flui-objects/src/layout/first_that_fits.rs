@@ -19,11 +19,14 @@
 //!
 //! An alternative that fills the space it is given has no finite size once a maximum is
 //! lifted. The pipeline refuses a non-finite size as a layout failure and hands the parent a
-//! stand-in, so such an alternative belongs last. A probe in which the walk served a stand-in
-//! (the alternative's layout failed, or a poisoned node in it served its last size) ends the
-//! probing, since its size and every later probe's are no longer told apart from a stand-in by
-//! anything the context answers: the last alternative is then shown. The dry layout ends its
-//! probing the same way at a dry size the walk would refuse: one that is not finite or lies
+//! stand-in, so such an alternative belongs last. A degraded probe ends the probing and the
+//! last alternative is then shown: one whose layout or a node in it failed, one poisoned that
+//! served its last size, or one served from a cache that a degraded pass built. The context
+//! answers only whether some layout of the pass was degraded, so such a probe's size is not told
+//! apart from a stand-in. An alternative that recovers below a relayout boundary keeps serving
+//! that cache until it is marked itself, and is passed over until then (`docs/gaps.md`, "A
+//! layout that recovers below a relayout boundary leaves the nodes above it degraded"). The dry
+//! layout ends its probing at a dry size the walk would refuse: one that is not finite or lies
 //! outside the probe constraints.
 //!
 //! # What is shown
@@ -36,10 +39,18 @@
 //! record named. The object does not clip: the child it shows lies inside it, except a last
 //! alternative the walk skips as poisoned, which keeps the size it last committed.
 //!
+//! A pass in which a probe fails returns a size and commits the last alternative, and the walk
+//! keeps the object needing layout until the probe is poisoned or recovers. Paint skips the
+//! object in those frames, so the screen keeps what it showed before, while hit testing and the
+//! semantics walk reach the last alternative: the object cannot refuse that pass, since a pass
+//! that serves a poisoned probe's stand-in answers the same and is one to show (`docs/gaps.md`,
+//! "A lazy sliver whose child's layout fails is hit and published before it is painted").
+//!
 //! Intrinsic sizes are the first alternative's. The dry layout and the dry baseline make the
-//! layout's choice from the children's dry sizes while no probe's own descendants fail: a dry
-//! layout cannot see such a failure, so then it may choose an alternative the layout passed over.
-//! An alternative that builds during layout answers a dry layout with zero
+//! layout's choice from the children's dry sizes while no alternative the layout lays out is
+//! degraded: a dry layout sees no failure, poison or degraded cache, so then it may choose an
+//! alternative the layout passed over, or size the last alternative where the layout took a
+//! stand-in. An alternative that builds during layout answers a dry layout with zero
 //! (`RenderLayoutBuilder`), so a parent that asks for one needs alternatives that can answer.
 //!
 //! A child the layout skips keeps its flag that it needs layout and its last size, and the
@@ -194,8 +205,8 @@ impl RenderFirstThatFits {
 
     /// The choice a dry layout makes. A dry size the walk would refuse (not finite, or outside
     /// the probe constraints) ends the probing, as the stand-in for a refused size ends a
-    /// layout's. A dry layout cannot see a probe whose own descendants fail, so while one does
-    /// the dry choice may name an alternative the layout passed over.
+    /// layout's. A dry layout sees no failure, poison or degraded cache, so where a probe is
+    /// degraded the dry choice may name an alternative the layout passed over.
     fn choose_dry(
         &self,
         incoming: BoxConstraints,

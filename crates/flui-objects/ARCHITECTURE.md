@@ -310,16 +310,24 @@ parent a zero stand-in, which would fit. The context answers only whether some l
 pass was degraded (`descendant_layout_degraded`), so after a probe that degraded it no later
 probe can be told from a stand-in: the layout shows the last alternative, and its dry layout does
 the same at a dry size the walk would refuse (not finite, or outside the probe constraints). A
-dry layout cannot see a probe whose own descendants fail, so only while none does are the dry
-choice and the layout's the same. SwiftUI's `ViewThatFits` compares each alternative's
+probe served from a cache that a degraded pass built counts as degraded too, so an alternative
+that recovers below a relayout boundary is passed over until it is marked itself
+([gaps](../../docs/gaps.md#a-layout-that-recovers-below-a-relayout-boundary-leaves-the-nodes-above-it-degraded)).
+A dry layout sees no failure, poison or degraded cache, so the dry choice and the layout's are
+the same only while no alternative the layout lays out is degraded. SwiftUI's `ViewThatFits` compares each alternative's
 ideal size on the constrained axes with the proposed size, and the ideal size of a flexible view
 is not the size it then takes; here the probe's size is the size shown, so an alternative that
 fills never fits and belongs last.
 
 The shown child and its baselines are one record, cleared when a layout starts and written when
 it returns a size the walk accepts, so a layout that fails or is refused shows nothing until one
-succeeds. Paint, hit testing, `visits_child_for_semantics` and the actual baseline read it. The
-intrinsic sizes are the first alternative's. `harness_first_that_fits_*` in
+succeeds. Paint, hit testing, `visits_child_for_semantics` and the actual baseline read it. A
+pass in which a probe fails commits the last alternative while the walk keeps the object needing
+layout, so until the probe is poisoned or recovers paint skips the object and hit testing and
+semantics reach the last alternative; the object cannot tell that pass from one that serves a
+poisoned probe's stand-in, which it should show
+([gaps](../../docs/gaps.md#a-lazy-sliver-whose-childs-layout-fails-is-hit-and-published-before-it-is-painted)).
+The intrinsic sizes are the first alternative's. `harness_first_that_fits_*` in
 `tests/harness/first_that_fits.rs` and the shared row
 `harness_first_that_fits_hits_and_publishes_a_child_only_where_it_paints` pin each rule, and
 `a_layout_builder_in_an_alternative_builds_once_per_pass_and_settles` in `flui-widgets` the

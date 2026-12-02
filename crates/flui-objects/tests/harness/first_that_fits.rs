@@ -287,18 +287,6 @@ fn painted(run: &FrameRun) -> Vec<String> {
         .collect()
 }
 
-/// Pumps `run` until no work is left, at most eight frames: a refused layout is retried until
-/// its node is poisoned.
-fn settle(run: &mut FrameRun, case: &str) {
-    for _ in 0..8 {
-        if run.is_clean() {
-            return;
-        }
-        run.pump();
-    }
-    assert!(run.is_clean(), "{case}: the layout settles");
-}
-
 /// Lays `tree` out again under `constraints`.
 fn relay_out(run: &mut FrameRun, constraints: BoxConstraints) {
     run.owner_mut().set_root_constraints(Some(constraints));
@@ -512,8 +500,12 @@ pub(super) fn harness_first_that_fits_falls_back_to_its_last_alternative() {
     ))
     .with_constraints(incoming)
     .run_frame();
-    // The filling alternative is refused until it is poisoned, then the layout settles.
-    settle(&mut run, "a filling first alternative");
+    // The filling alternative is refused until it is poisoned; eight frames are past that.
+    run.pump_frames(8);
+    assert!(
+        run.is_clean(),
+        "the layout settles once the filling one is poisoned"
+    );
     assert!(
         fitting_layouts.borrow().is_empty(),
         "no alternative after a refused probe is probed"
@@ -816,7 +808,9 @@ pub(super) fn harness_first_that_fits_dry_layout_makes_the_same_choice() {
         let mut run = RenderTester::mount(tree)
             .with_constraints(constraints)
             .run_frame();
-        settle(&mut run, case);
+        // A refused probe is retried until it is poisoned; eight frames are past that.
+        run.pump_frames(8);
+        assert!(run.is_clean(), "{case}: the layout settles");
         assert_eq!(run.box_geometry(run.id("fits")), laid_out, "{case}: layout");
         assert_eq!(
             dry_baseline,

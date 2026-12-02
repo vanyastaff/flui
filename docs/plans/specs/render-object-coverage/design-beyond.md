@@ -458,9 +458,17 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
 - **A refused probe ends the choice.** The walk refuses a non-finite size and hands the parent
   a zero stand-in, and the context tells only that some layout of the pass was degraded, so
   after such a probe the last alternative is shown; the dry layout does the same at a dry size
-  the walk would refuse (not finite, or outside the probe constraints).
+  the walk would refuse (not finite, or outside the probe constraints). A probe served from a
+  cache that a degraded pass built counts as degraded, so an alternative that recovers below a
+  relayout boundary is passed over until it is marked itself
+  ([gaps](../../../gaps.md#a-layout-that-recovers-below-a-relayout-boundary-leaves-the-nodes-above-it-degraded)).
+  A pass whose probe fails commits the last alternative while the object stays needing layout,
+  so hits and semantics reach it before paint does
+  ([gaps](../../../gaps.md#a-lazy-sliver-whose-childs-layout-fails-is-hit-and-published-before-it-is-painted)).
 - **Intrinsics** are the first alternative's; the dry layout makes the same choice from the
-  children's dry sizes while no probe's own descendants fail, which a dry layout cannot see. With an alternative that builds during layout both inherit
+  children's dry sizes while no alternative the layout lays out is degraded (its layout or a
+  node in it failed, it is poisoned, or it serves a degraded cache), none of which a dry layout
+  sees. With an alternative that builds during layout both inherit
   `RenderLayoutBuilder`'s zero answer and its report, as any parent of one does; the
   documentation says a parent that asks for intrinsics or a dry layout needs alternatives
   that can answer.

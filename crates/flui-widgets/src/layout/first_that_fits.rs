@@ -29,7 +29,8 @@ use crate::support::generic_render_view_element;
 ///
 /// An alternative that fills the space it is given (an expanding box) has no finite size once
 /// the maximum is lifted, and the layout refuses it as a failure, so it belongs last. A probe
-/// that fails ends the search: the last alternative is shown.
+/// whose layout fails, or that is served from an earlier layout that failed, ends the search:
+/// the last alternative is shown.
 ///
 /// The intrinsic sizes are the first alternative's.
 ///
@@ -61,8 +62,8 @@ impl<C> FirstThatFits<C> {
     }
 
     /// The axes on which an alternative must fit ([`FitAxes::Both`] by default). On the other
-    /// axis an alternative is laid out under the maximum it is given, so it fits there whatever
-    /// it would take.
+    /// axis an alternative is laid out under the maximum it is given; one that takes more there
+    /// is a layout the framework refuses, which ends the search on the last alternative.
     #[must_use]
     pub fn axes(mut self, axes: FitAxes) -> Self {
         self.axes = axes;

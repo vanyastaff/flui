@@ -7,7 +7,7 @@
   out at most once per layout, the last is never measured unbounded and the alternatives after
   the one shown are not laid out, so a `LayoutBuilder` in an alternative builds once for the
   constraints it sees. The others stay mounted and are neither painted, hit nor published. An
-  alternative that fills what it is given belongs last: a probe whose layout fails ends the
-  search on the last alternative. The intrinsic sizes are the first alternative's; the dry
-  layout and the dry baseline make the layout's choice while no probe's own descendants
-  fail.
+  alternative that fills what it is given belongs last: a probe whose layout fails, or that is
+  served from a layout that failed, ends the search on the last alternative. The intrinsic sizes
+  are the first alternative's; the dry layout and the dry baseline make the layout's choice
+  while no alternative the layout lays out has failed.
