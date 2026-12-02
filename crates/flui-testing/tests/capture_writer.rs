@@ -16,7 +16,8 @@ use flui_foundation::panic::{FirstPanic, discard_payload};
 use flui_protocol::client::{Connection as _, EndChecks};
 use flui_protocol::input::{ActionSequence, Direction};
 use flui_testing::frame::{FrameCapture, Seam};
-use flui_testing::scenario::{Tester, find, matcher::exists};
+use flui_testing::scenario::gesture::{Gesture, Keys};
+use flui_testing::scenario::{TestWindow, Tester, find, matcher::exists};
 use flui_widgets::{Center, Column, Text};
 
 use crate::recompute::{Planted, another_label};
@@ -359,14 +360,15 @@ fn a_tester_on_an_unnamed_thread_writes_nothing() {
     assert_eq!(capture_line(&message), expected);
 }
 
-/// A step directory the file system refuses is named with the refusal, and the next tester
-/// still writes: the first tester writes, a file then takes the second tester's directory.
+/// A step directory the writer cannot use is named with the refusal, and the next tester still
+/// writes: the first tester writes, a file then takes the second tester's directory, the third
+/// writes, and another file in the fourth tester's step directory has the capture refuse it.
 ///
-/// Fails if the refused capture is reported written, or if the refusal stops the third tester.
+/// Fails if a refused capture is reported written, or if a refusal stops the next tester.
 #[test]
-fn a_step_directory_that_cannot_be_made_is_refused() {
+fn a_step_directory_the_writer_cannot_use_is_refused() {
     let first = raised(|| hello().tap(&find::text("Absent")));
-    let test = "a_step_directory_that_cannot_be_made_is_refused";
+    let test = "a_step_directory_the_writer_cannot_use_is_refused";
     assert_written(&first, test, 1);
     let Some(root) = root() else {
         let second = raised(|| hello().tap(&find::text("Absent")));
@@ -383,6 +385,67 @@ fn a_step_directory_that_cannot_be_made_is_refused() {
     );
     let third = raised(|| hello().tap(&find::text("Absent")));
     assert_written(&third, test, 3);
+    let occupied = test_directory(&root, test).join("4").join("1");
+    fs::create_dir_all(&occupied).expect("the fourth tester's step directory");
+    fs::write(occupied.join("notes.txt"), "not a seam").expect("another file in it");
+    let fourth = raised(|| hello().tap(&find::text("Absent")));
+    let line = capture_line(&fourth);
+    assert!(
+        line.starts_with(&format!("not written to {}: ", occupied.display())),
+        "{line}"
+    );
+    assert_eq!(
+        entries(&occupied),
+        ["notes.txt"],
+        "the refused capture left the directory as it was"
+    );
+}
+
+/// Only the step that raises writes: a `checks` with no soft failure writes nothing, so the
+/// first tester's capture is of its second step, and a tester mounted unobserved writes through
+/// its own connection the capture of the step that raised, here its second too.
+///
+/// Fails if a clean `checks` leaves a capture, or if a capture is another step's.
+#[test]
+fn only_the_step_that_raises_writes() {
+    let observed = raised(|| {
+        let mut t = hello();
+        t.checks(|_| ());
+        t.tap(&find::text("Absent"));
+    });
+    let unobserved = raised(|| {
+        let mut t = Tester::mount_unobserved(
+            Center::new().child(Text::new("Hello")),
+            TestWindow::default(),
+        );
+        t.pump();
+        t.perform(
+            &Gesture::new()
+                .keys(Keys::new().down("NoSuchKey").up("NoSuchKey"))
+                .build(),
+        );
+    });
+    let Some(root) = root() else {
+        assert_eq!(capture_line(&observed), OFF);
+        assert_eq!(capture_line(&unobserved), OFF);
+        return;
+    };
+    let test = test_directory(&root, "only_the_step_that_raises_writes");
+    for (tester, message) in [(1, observed), (2, unobserved)] {
+        let directory = test.join(tester.to_string());
+        assert_eq!(
+            entries(&directory),
+            ["2"],
+            "tester {tester} wrote the step that raised alone"
+        );
+        let path = directory.join("2");
+        assert_eq!(
+            capture_line(&message),
+            format!("written to {}", path.display())
+        );
+        let capture = FrameCapture::try_read(&path).expect("the capture reads back");
+        assert_eq!(capture.taken_on().step, 2, "the header names the step");
+    }
 }
 
 /// A root the run cannot write under is named with the refusal: here the root is a file, so
@@ -441,7 +504,8 @@ fn two_tests_and_two_testers_write_apart() {
         "two_testers_of_a_test_write_apart",
         "a_parted_recomputation_writes_both_captures",
         "a_tester_on_an_unnamed_thread_writes_nothing",
-        "a_step_directory_that_cannot_be_made_is_refused",
+        "a_step_directory_the_writer_cannot_use_is_refused",
+        "only_the_step_that_raises_writes",
     ] {
         run_with_root(test, root.path());
     }
@@ -451,8 +515,9 @@ fn two_tests_and_two_testers_write_apart() {
         entries(&root.path().join(PACKAGE).join(BINARY)),
         [
             "capture_writer.a_parted_recomputation_writes_both_captures",
-            "capture_writer.a_step_directory_that_cannot_be_made_is_refused",
+            "capture_writer.a_step_directory_the_writer_cannot_use_is_refused",
             "capture_writer.every_raising_verb_leaves_a_capture",
+            "capture_writer.only_the_step_that_raises_writes",
             "capture_writer.two_testers_of_a_test_write_apart",
         ],
         "the unnamed thread wrote nothing"

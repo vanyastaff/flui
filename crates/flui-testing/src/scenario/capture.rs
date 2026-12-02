@@ -213,9 +213,7 @@ mod files {
     /// Whether `name` is one plain component of a path: not empty, `.`, `..`, a root or a
     /// prefix, and with no separator.
     fn is_component(name: &str) -> bool {
-        let mut components = Path::new(name).components();
-        matches!(components.next(), Some(Component::Normal(only)) if only == name)
-            && components.next().is_none()
+        matches!(Path::new(name).components().next(), Some(Component::Normal(only)) if only == name)
     }
 
     /// The running test's name, `::` replaced by `.`: the name the harness gave the thread it

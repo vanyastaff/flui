@@ -114,8 +114,8 @@
 `every_raising_verb_leaves_a_capture`, `two_testers_of_a_test_write_apart`,
 `a_parted_recomputation_writes_both_captures` и `two_tests_and_two_testers_write_apart`
 (`tests/capture_writer.rs`: тест-родитель запускает бинарник снова с `FLUI_TEST_CAPTURE`),
-`a_connection_without_a_frame_says_so` (`scenario::tester::tests`). Отказы держат
-`a_tester_on_an_unnamed_thread_writes_nothing`, `a_step_directory_that_cannot_be_made_is_refused`,
+`only_the_step_that_raises_writes` (чистый `checks` не пишет, тестер без агента пишет свой шаг), `a_connection_without_a_frame_says_so` (`scenario::tester::tests`). Отказы держат
+`a_tester_on_an_unnamed_thread_writes_nothing`, `a_step_directory_the_writer_cannot_use_is_refused`,
 `a_root_that_is_a_file_is_refused`, `a_run_with_no_package_writes_nothing` и
 `a_run_with_no_place_writes_nothing`; имена путей `only_a_plain_name_is_a_directory_of_a_capture`.
 
