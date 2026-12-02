@@ -190,6 +190,28 @@ impl Drop for Mcp {
     }
 }
 
+/// A running `flui perf record`. Dropped before its steps finished, on a failed step, it is
+/// killed: closing its input would stop the span and append a record of the failed steps,
+/// which later nights would read as history.
+struct Recorder(Option<std::process::Child>);
+
+impl Recorder {
+    /// The steps finished: the end of input stops the span and the record is appended.
+    fn finish(mut self) -> std::process::ExitStatus {
+        let mut child = self.0.take().expect("BUG: a recorder finishes once");
+        drop(child.stdin.take());
+        child.wait().expect("flui perf record ends")
+    }
+}
+
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
 /// `flui run` and everything it launched: the `cargo run` under it and the
 /// app under that. Dropping it, on success or on a failed assertion, stops
 /// the whole tree: Ctrl-C first, so `flui run` stops the app the way a
@@ -1074,12 +1096,16 @@ static ACCEPTANCE_TARGET: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 /// target directory.
 struct AcceptanceRun {
     mcp: Mcp,
+    /// The generated project, where `flui perf record` finds the run's session.
+    project: PathBuf,
+    /// The target directory the app builds into, which holds the session file.
+    target_dir: PathBuf,
     _run: Session,
     /// Kept open: the thread that forwards `flui run`'s output stops reading
     /// it once nobody receives, and the run's next write to it then fails.
     _received: mpsc::Receiver<Value>,
     _documents: RunDocuments,
-    _workdir: TempDir,
+    workdir: TempDir,
     _target: parking_lot::MutexGuard<'static, ()>,
 }
 
@@ -1126,12 +1152,63 @@ impl AcceptanceRun {
         });
         Self {
             mcp,
+            project,
+            target_dir,
             _run: run,
             _received: received,
             _documents: documents,
-            _workdir: workdir,
+            workdir,
             _target: target,
         }
+    }
+
+    /// Runs `steps` inside a `flui perf record` span named `scenario`, which appends its
+    /// record to `records`. The span starts before the steps (the command says so on stderr)
+    /// and stops when its input is closed after them. The record names the run, platform and
+    /// commit a workflow gives: `GITHUB_RUN_NUMBER`, `FLUI_FRAME_TIMES_PLATFORM`, `GITHUB_SHA`.
+    fn measure(&mut self, records: &Path, scenario: &str, steps: impl FnOnce(&mut Mcp)) {
+        let run = std::env::var("GITHUB_RUN_NUMBER").unwrap_or_else(|_| "0".to_owned());
+        let platform = std::env::var("FLUI_FRAME_TIMES_PLATFORM")
+            .unwrap_or_else(|_| std::env::consts::OS.to_owned());
+        let commit = std::env::var("GITHUB_SHA").unwrap_or_default();
+        let mut child = flui()
+            .current_dir(&self.project)
+            .env_remove("FLUI_AGENT_ENDPOINT")
+            .env_remove("FLUI_AGENT_TOKEN")
+            .env("CARGO_TARGET_DIR", &self.target_dir)
+            .args(["perf", "record", "--scenario", scenario, "--run", &run])
+            .args(["--platform", &platform, "--commit", &commit])
+            .arg(records)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("start flui perf record");
+        let mut said = Vec::new();
+        let stderr = child.stderr.take().expect("BUG: stderr is piped");
+        let record = Recorder(Some(child));
+        let mut lines = BufReader::new(stderr).lines();
+        loop {
+            match lines.next() {
+                Some(Ok(line)) if line.contains("Measuring") => break,
+                Some(Ok(line)) => said.push(line),
+                _ => panic!(
+                    "flui perf record ended before its span started:\n{}",
+                    said.join("\n")
+                ),
+            }
+        }
+        // Read the rest as it comes, so the command never blocks on a full pipe.
+        let rest = std::thread::spawn(move || {
+            lines
+                .map_while(Result::ok)
+                .collect::<Vec<String>>()
+                .join("\n")
+        });
+        steps(&mut self.mcp);
+        let status = record.finish();
+        let rest = rest.join().expect("BUG: the reader does not panic");
+        assert!(status.success(), "flui perf record failed: {rest}");
     }
 }
 
@@ -1193,6 +1270,86 @@ fn an_agent_drives_the_acceptance_app_on_the_desktop() {
     mcp.wait_for("the window to settle", json!("settled"));
 }
 
+/// The acceptance application's frame times on the desktop (ADR-0396 §4): each scenario's steps
+/// run inside a `flui perf record` span, an observer beside the driver, and the span's report
+/// is appended to the records file `FLUI_FRAME_TIMES` names, which the nightly workflow judges
+/// with `flui perf trend`. A scenario keeps the name of its perf baseline file (`tests/perf.rs`),
+/// so one name holds both its counts and its frame times. A span sees the page's transition, so
+/// each record has frames.
+#[test]
+fn the_acceptance_app_records_its_frame_times() {
+    if !on_the_desktop("the_acceptance_app_records_its_frame_times") {
+        return;
+    }
+    let mut app = AcceptanceRun::start("flui_acceptance_frames");
+    // The recorder runs in the project's directory, so a relative path is resolved here first.
+    let records = std::env::var_os("FLUI_FRAME_TIMES").map_or_else(
+        || app.workdir.path().join("frame-times.jsonl"),
+        |path| {
+            std::path::absolute(PathBuf::from(path))
+                .expect("BUG: the test's working directory resolves a records path")
+        },
+    );
+    let before = std::fs::read_to_string(&records).map_or(0, |text| text.lines().count());
+
+    let settings = app.mcp.locate_button("Settings");
+    app.measure(&records, "app_settings_open", |mcp| {
+        mcp.call(
+            "flui_act",
+            json!({ "element": settings, "action": "invoke" }),
+        )
+        .unwrap_or_else(|error| panic!("pressing Settings failed: {error}"));
+        mcp.wait_for(
+            "the Settings page",
+            json!({ "all": [
+                { "appears": button_named("Back") },
+                { "gone": button_named("Settings") },
+            ] }),
+        );
+        mcp.wait_for("the window to settle", json!("settled"));
+    });
+    let back = app.mcp.locate_button("Back");
+    app.measure(&records, "app_settings_close", |mcp| {
+        mcp.call("flui_act", json!({ "element": back, "action": "invoke" }))
+            .unwrap_or_else(|error| panic!("pressing Back failed: {error}"));
+        mcp.wait_for(
+            "the home page again",
+            json!({ "all": [
+                { "appears": button_named("Settings") },
+                { "gone": button_named("Back") },
+            ] }),
+        );
+        mcp.wait_for("the window to settle", json!("settled"));
+    });
+
+    let text = std::fs::read_to_string(&records).expect("the records file");
+    let recorded: Vec<Value> = text
+        .lines()
+        .skip(before)
+        .map(|line| serde_json::from_str(line).expect("a record is JSON"))
+        .collect();
+    let scenarios: Vec<&str> = recorded
+        .iter()
+        .map(|record| {
+            record["scenario"]
+                .as_str()
+                .expect("a record names its scenario")
+        })
+        .collect();
+    assert_eq!(
+        scenarios,
+        ["app_settings_open", "app_settings_close"],
+        "{text}"
+    );
+    for record in &recorded {
+        assert!(
+            record["report"]["frames"]
+                .as_u64()
+                .is_some_and(|frames| frames > 0),
+            "the span saw the transition's frames: {record}"
+        );
+    }
+}
 /// A locator of the button a user sees as `name`.
 fn button_named(name: &str) -> Value {
     json!({ "role": "button", "name": { "match": "exact", "text": name } })

@@ -933,6 +933,18 @@ than 5% over the small one: a frame that clears a table the mount grew or
 walks the whole tree for what a few nodes report is caught there, while every
 counter of its work stays put.
 
+Frame time is a trend, never a gate
+([ADR-0396](adr/ADR-0396-a-perf-scenario-is-one-workload-every-instrument-measures-and-its-costs-are-a-file-beside-it.md) §4).
+The nightly desktop legs drive the acceptance application through `flui mcp`
+and run two app-level scenarios, `app_settings_open` and `app_settings_close`,
+inside a `flui perf record` span each, named as its baseline file;
+`flui perf trend` then warns when a
+scenario's 90th-percentile frame time passes the 95th percentile of its last 30
+nightly runs on that platform, read from the runs' `frame-times-<platform>`
+artifacts. To measure a screen by hand, run the app with `flui run --agent`
+and `flui perf record frame-times.jsonl --scenario <name>` beside it, act, and
+press Enter.
+
 The perf targets of flui-widgets and flui-material also hold the heap level:
 `flui_testing::heap::assert_rounds_plateau`
 runs a round (mount an application, drive it, drop it) again and again and

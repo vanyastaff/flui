@@ -4,10 +4,12 @@
 //! (`KeepAliveHandle::pin` in `flui-view`) while it lies outside the cache
 //! band. The sliver lays it out after the band, at its estimated place, so the
 //! semantics tree keeps it and focus can measure it. It is laid out and placed
-//! like any other child, which is what the semantics walk asks for, so paint
-//! and hit testing skip it explicitly by slot: nothing else would, since a
-//! viewport clip is not there under `Clip::None`. Its extent goes into none of
-//! the sliver's geometry, anchor or measured extents.
+//! like any other child, which is what the semantics walk asks for, so the
+//! sliver announces the slots [`PinnedChildren::lay_out`] lays out on its shown
+//! record (`crate::shown::SliverParts`), which paint and hit testing read:
+//! nothing else would keep it off screen, since a viewport clip is not there
+//! under `Clip::None`. Its extent goes into none of the sliver's geometry,
+//! anchor or measured extents.
 
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -19,6 +21,8 @@ use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::context::SliverLayoutContext;
 use flui_rendering::parent_data::SliverMultiBoxAdaptorParentData;
 
+use crate::shown::PartsBuilder;
+
 /// Where one pinned child goes: the constraints it is laid out under, its
 /// main-axis layout offset and its paint offset.
 pub(super) struct PinnedPlace {
@@ -27,12 +31,10 @@ pub(super) struct PinnedPlace {
     pub(super) paint_offset: Offset,
 }
 
-/// The pinned indices a lazy sliver was told about, and the dense slots it
-/// laid out for them in its last pass.
+/// The pinned indices a lazy sliver was told about.
 #[derive(Clone, Debug, Default)]
 pub(super) struct PinnedChildren {
     indices: BTreeSet<usize>,
-    slots: Vec<usize>,
 }
 
 impl PinnedChildren {
@@ -47,15 +49,16 @@ impl PinnedChildren {
     }
 
     /// Lay out and place every pinned index outside `band` that has an
-    /// attached child, at the place `place` gives for its logical index. An
-    /// index `place` has no place for (past the end of the data) is skipped.
+    /// attached child, at the place `place` gives for its logical index, and
+    /// announce each slot laid out on `pass`. An index `place` has no place
+    /// for (past the end of the data) is skipped.
     pub(super) fn lay_out(
-        &mut self,
+        &self,
         band: Range<usize>,
         ctx: &mut SliverLayoutContext<'_, Variable, SliverMultiBoxAdaptorParentData>,
+        pass: &mut PartsBuilder,
         mut place: impl FnMut(usize) -> Option<PinnedPlace>,
     ) -> flui_rendering::RenderResult<()> {
-        self.slots.clear();
         if self.indices.is_empty() {
             return Ok(());
         }
@@ -74,20 +77,8 @@ impl PinnedChildren {
             if let Some(data) = ctx.child_parent_data_mut(slot) {
                 data.layout_offset = at.layout_offset;
             }
-            self.slots.push(slot);
+            pass.announce(slot);
         }
         Ok(())
-    }
-
-    /// Forget the slots of the last pass: a pass that lays out no pinned
-    /// child (an empty or exhausted sliver) leaves nothing to skip.
-    pub(super) fn clear_slots(&mut self) {
-        self.slots.clear();
-    }
-
-    /// Whether the last pass laid out `slot` as a pinned child, which paint
-    /// and hit testing skip.
-    pub(super) fn is_pinned_slot(&self, slot: usize) -> bool {
-        self.slots.contains(&slot)
     }
 }

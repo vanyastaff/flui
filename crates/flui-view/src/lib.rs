@@ -159,7 +159,7 @@ pub use context::{BuildContext, BuildContextExt, LifecycleContext, LifecycleCont
 // Notification system
 pub use element::notification::{
     DragEndNotification, DragStartNotification, FocusNotification, KeepAliveNotification,
-    LayoutChangedNotification, Notification, ScrollNotification, SizeChangedNotification,
+    LayoutChangedNotification, Notification, SizeChangedNotification,
 };
 // Values a view or a state publishes to its subtree
 pub use element::provided::{Provided, ProvidedValue};

@@ -93,8 +93,9 @@ harness = false
 name = "paint"
 harness = false
 
-# Virtualization core: O(log n) offset<->index seek both ways and
-# O(log n) mid-list insert/delete vs a naive O(n) flat-array baseline.
+# Virtualization core: O(log n) offset<->index seek both ways against a
+# naive O(n) flat-array baseline, and a list built by O(log n) front
+# splices against an O(n)-per-insert Fenwick rebuild.
 [[bench]]
 name = "virtualizer"
 harness = false
@@ -128,7 +129,7 @@ trybuild = { workspace = true }
 # cross-thread aliasing hazard the newtype exists to close.
 static_assertions.workspace = true
 # Property-based tests for the virtualization B+-tree: random
-# insert/delete/set_measured/set_count sequences checked against a naive
+# splice/set_measured/set_count sequences checked against a naive
 # Vec oracle + structural invariants. Test-only; no production dependency.
 # The workspace-pinned proptest, as flui-painting uses.
 proptest = { workspace = true }
