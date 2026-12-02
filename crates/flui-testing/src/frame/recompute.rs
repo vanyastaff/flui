@@ -12,7 +12,7 @@ use std::num::NonZeroU64;
 use std::panic::Location;
 
 use super::{Divergences, FrameCapture, Seam};
-use crate::scenario::{Headless, Target, TestError, Tester};
+use crate::scenario::{Headless, StepCapture, Target, TestError, Tester};
 
 /// What a [`Tester::recompute`] that held compared.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,11 +34,34 @@ where
     ///
     /// It ends any [`Settled`](crate::scenario::Settled) the test held, and the window holds a
     /// frame computed whole after it, whether the comparison held or parted.
+    ///
+    /// A recomputation that parts writes both captures it compared (ADR-0406 §2): the settled
+    /// frame's as the step's, named in the diagnosis, the recomputed one's beside it at
+    /// `<step>.recomputed/`, named in [`TestError::Stale`]. Both headers name the
+    /// recomputation's step, though each is taken after a settle of its own.
     #[track_caller]
     pub fn recompute(&mut self) -> Recomputation {
-        match self.try_recompute() {
+        match self.recompute_step(Location::caller()) {
             Ok(recomputation) => recomputation,
-            Err(error) => error.raise(),
+            Err(Refused::Parted {
+                mut error,
+                settled,
+                recomputed,
+            }) => {
+                let step = error.diagnosis().step;
+                // The settled capture is the step's; the recomputed one is beside it.
+                let written = self.write_taken(step, "", &settled);
+                let beside = self.write_taken(step, ".recomputed", &recomputed);
+                if let TestError::Stale {
+                    recomputed_capture, ..
+                } = &mut error
+                {
+                    *recomputed_capture = Some(beside);
+                }
+                error.diagnosis_mut().capture = Some(written);
+                error.raise()
+            }
+            Err(Refused::Other(error)) => self.raise(error),
         }
     }
 
@@ -52,10 +75,20 @@ where
     /// errors of [`try_settle`](Self::try_settle), which answer a closed window.
     #[track_caller]
     pub fn try_recompute(&mut self) -> Result<Recomputation, TestError> {
-        let caller = Location::caller();
+        self.recompute_step(Location::caller())
+            .map_err(|refused| match refused {
+                Refused::Parted { error, .. } | Refused::Other(error) => error,
+            })
+    }
+
+    /// The step of [`Self::recompute`] and [`Self::try_recompute`].
+    fn recompute_step(
+        &mut self,
+        caller: &'static Location<'static>,
+    ) -> Result<Recomputation, Refused> {
         let (step, _running) = self.begin("recompute", caller);
         drop(self.try_settle()?);
-        let settled = self.frame().capture();
+        let settled = self.frame().capture_of_step(step.number());
         // A window that would present nothing is refused before the reassemble is sent: one
         // applied unseen would make the frame the window presents once shown a frame computed
         // whole, which the next recomputation would take for the settled one.
@@ -66,10 +99,10 @@ where
                 })
         });
         if !reassembled {
-            return Err(self.not_recomputed(&step));
+            return Err(Refused::Other(self.not_recomputed(&step)));
         }
         drop(self.try_settle()?);
-        let recomputed = self.frame().capture();
+        let recomputed = self.frame().capture_of_step(step.number());
         // The frame the reassemble computes is presented in the turn that applies it: a mode the
         // rebuilt tree asks of its window reaches the UI runtime at the next turn, after it.
         let frames = NonZeroU64::new(
@@ -85,9 +118,14 @@ where
             .divergence(&recomputed)
             .expect("BUG: a scenario's window keeps the size and scale it was built to");
         if !parted.blamed.is_empty() {
-            return Err(TestError::Stale {
-                divergences: Box::new(parted),
-                diagnosis: Box::new(self.diagnosis(&step, Vec::new(), Vec::new())),
+            return Err(Refused::Parted {
+                error: TestError::Stale {
+                    divergences: Box::new(parted),
+                    recomputed_capture: None,
+                    diagnosis: Box::new(self.diagnosis(&step, Vec::new(), Vec::new())),
+                },
+                settled: Box::new(settled),
+                recomputed: Box::new(recomputed),
             });
         }
         Ok(Recomputation {
@@ -96,10 +134,52 @@ where
         })
     }
 
+    /// Write `capture`, taken earlier in `step`, to the step's directory, `suffix` appended,
+    /// contained as the step's own capture is.
+    fn write_taken(&self, step: u64, suffix: &str, capture: &FrameCapture) -> StepCapture {
+        let path = match self.capture_directory(step, suffix) {
+            Ok(path) => path,
+            Err(refusal) => return refusal,
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            crate::scenario::capture::contained(path, |path| match capture.write(&path) {
+                Ok(()) => StepCapture::Written { path },
+                Err(error) => StepCapture::Refused {
+                    path,
+                    reason: error.to_string(),
+                },
+            })
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (path, capture);
+            StepCapture::NoFiles
+        }
+    }
+
     fn not_recomputed(&mut self, step: &crate::scenario::Step) -> TestError {
         TestError::NotRecomputed {
             diagnosis: Box::new(self.diagnosis(step, Vec::new(), Vec::new())),
         }
+    }
+}
+
+/// Why a recomputation answered no [`Recomputation`].
+enum Refused {
+    /// The two captures parted: the error, and the captures it compared.
+    Parted {
+        error: TestError,
+        settled: Box<FrameCapture>,
+        recomputed: Box<FrameCapture>,
+    },
+    /// Any other refusal.
+    Other(TestError),
+}
+
+impl From<TestError> for Refused {
+    fn from(error: TestError) -> Self {
+        Self::Other(error)
     }
 }
 
