@@ -150,16 +150,6 @@ enum Commands {
         #[arg(short, long)]
         interactive: bool,
 
-        /// Generate a hot-reload project (three-crate
-        /// host / worker / types layout).
-        ///
-        /// The host binary holds the element-tree state; the reloadable worker
-        /// dylib holds only the `build()` implementations, so a code change to
-        /// the worker preserves `State` across a reload. `flui run` detects the
-        /// `[hot_reload]` section this writes and drives the worker rebuild.
-        #[arg(long)]
-        hot_reload: bool,
-
         /// Skip the `cargo check` that normally runs after scaffolding.
         ///
         /// The check only reports; it never fails the command. Skipping it
@@ -739,14 +729,12 @@ fn main() {
             lib,
             interactive,
             no_check,
-            hot_reload,
             dry_run,
         } => {
             let template = if lib { Template::Widget } else { template };
             let options = commands::create::CreateOptions {
                 local,
                 skip_check: no_check,
-                hot_reload,
                 dry_run,
             };
             if interactive || name.is_none() {

@@ -337,8 +337,6 @@ All templates use the same validated dependency source. Resolve the source to
 an absolute path and validate its required manifests before writing a project.
 TOML serialization handles path escaping; paths that cannot be represented in a
 UTF-8 Cargo manifest are errors rather than silently altered filenames.
-Hot-reload host, worker, and types crates use that same source; their sibling
-dependencies remain relative within the generated workspace.
 
 The paths are absolute Cargo path dependencies, so the generated application
 can sit anywhere; fixed `../../crates` paths coupled its location to the
@@ -362,27 +360,13 @@ dependency points at the checkout root; internal crate directories stay an
 implementation detail. The root package and required source manifests are still
 validated before output creation.
 
-The hot-reload template adds the official package `flui-hot-reload` beside the
-facade in each of its three crates: the facade names no official package
-(ADR-0311 §6). Every crate takes its `app-plugin` feature. The host has two
-features of its own: `linked`, the default, links the logic crate (built as
-`cdylib` and `rlib`) and calls its build function directly, so a release build
-loads no library and installs no hook; `reload` turns on the package's
-`host-hook`, and the host then installs `WorkerReloadHook` with
-`AppConfig::dev_reload`. `flui.toml` names `reload` as `[hot_reload]
-reload_feature`, and `flui run` builds and runs the host with it and with its
-default features off, so the running host never links the logic crate it
-reloads. A local package dependency points at
-`packages/flui-hot-reload` in the checkout, which `--local` validates. Sibling
-app crates retain relative dependencies. The worker deliberately receives the
-full facade dependency graph: this increases its compile graph but keeps
-application authoring consistent with the host and ordinary projects. The
-host/worker split is the reload itself, so the template has no build without
-the package; an ordinary template never names it.
-The generated worker uses the hygienic `hot_reload_worker!` macro.
+No template names the official package `flui-hot-reload`: the facade names no
+official package (ADR-0311 §6), and an application reloads as images that
+`flui run` builds with a development launcher of its own, which names the
+package (ADR-0394).
 
 Template integration tests assert exact framework dependency names, local root
-paths and reload feature selection, then compile every shape outside the
+paths and the facade's features, then compile every shape outside the
 repository.
 
 ### Default counter state and interaction
@@ -605,9 +589,10 @@ builders' own probes run through the same deadline (`PROBE_TIMEOUT`):
 
 ### The dev loop multiplexes four sources
 
-`flui run` drives one `dev_loop` over a `ReloadStrategy` (process restart, a
-browser session, an Android session, or the worker host for the host/worker
-layout). The loop polls, in priority order: the Ctrl-C flag (set by a
+`flui run` drives one `dev_loop` over a `ReloadStrategy` (process restart, an
+image session, a browser session, an Android session, or the worker host of a
+project the former `flui create --hot-reload` wrote). The loop polls, in
+priority order: the Ctrl-C flag (set by a
 `tokio::signal` listener on its own thread), hot-keys from the `KeyReader`
 thread, which reads raw bytes from a Unix terminal (`r`/`R`/`c`/`h`/`q`; there
 are none elsewhere), the child's exit status, and the debounced source watcher.

@@ -10663,6 +10663,42 @@ fn harness_viewport_stacks_two_slivers() {
     assert_eq!(run.sliver_geometry(run.id("body")).scroll_extent, 80.0);
 }
 
+/// A viewport's dry layout is the size its layout takes, all its constraints allow, under a
+/// loose window and a tight one, so a parent that sizes it dry lays it out where it lands.
+fn harness_viewport_predicts_the_size_it_takes() {
+    for constraints in [
+        BoxConstraints::loose(Size::new(300.0, 100.0)),
+        BoxConstraints::tight(Size::new(60.0, 45.0)),
+    ] {
+        let mut run = RenderTester::mount(viewport_multi([fixed_extent_list(
+            20.0,
+            vec![box_node(RenderColoredBox::red(300.0, 10.0))],
+        )]))
+        .with_constraints(constraints)
+        .run_layout();
+        let root = run.root();
+        assert_eq!(run.box_geometry(root), constraints.biggest());
+        assert_eq!(
+            run.dry_layout(root, constraints),
+            run.box_geometry(root),
+            "the dry layout under {constraints:?} is the size the layout took"
+        );
+        let unbounded = BoxConstraints::new(0.0, 300.0, 0.0, f64::INFINITY);
+        assert!(
+            run.pipeline_mut().box_dry_layout(root, unbounded).is_err(),
+            "an unbounded axis has no dry size"
+        );
+    }
+    let unbounded = BoxConstraints::new(0.0, 300.0, 0.0, f64::INFINITY);
+    assert!(
+        RenderTester::mount(viewport_multi([fixed_extent_list(20.0, Vec::new())]))
+            .with_constraints(unbounded)
+            .try_run_layout()
+            .is_err(),
+        "nor does the layout take one"
+    );
+}
+
 fn harness_shrink_wrapping_viewport_sizes_to_sliver_extent_under_unbounded_main_axis() {
     let run = RenderTester::mount(shrink_wrapping_viewport(
         fixed_extent_list(
@@ -16609,6 +16645,10 @@ fn family_viewport() {
             (
                 "viewport_stacks_two_slivers",
                 harness_viewport_stacks_two_slivers,
+            ),
+            (
+                "viewport_predicts_the_size_it_takes",
+                harness_viewport_predicts_the_size_it_takes,
             ),
             (
                 "shrink_wrapping_viewport_sizes_to_sliver_extent_under_unbounded_main_axis",

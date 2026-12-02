@@ -137,7 +137,8 @@ findings like any other: `TIME_DILATION` is configuration, not an identifier.
   beside `APP_RUNTIME` are not trampolines; they fold into it or into a UI runtime.
 - **Everything else** is an allowlist entry with a reason and either an `exit`, the ADR whose
   change removes it (`FONT_SYSTEM` → ADR-0092;
-  `REQUEST_REBUILD` and `REGISTRY_STACK`'s `ManuallyDrop` form → ADR-0311, with the dlopen path;
+  `REQUEST_REBUILD` → ADR-0394 §7, with the worker path; `REGISTRY_STACK`'s `ManuallyDrop` form →
+  ADR-0311, while the package loads code;
   `TIME_DILATION`
   → this ADR, as a property of each presentation's frame clock), or a permanent
   `grant = "ADR-0097"` with a `class` the gate checks:

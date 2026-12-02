@@ -14,7 +14,7 @@
 //! [build]
 //! target_platforms = ["macos", "ios", "web"]
 //!
-//! # Written by `flui create --hot-reload`; makes `flui run` use the worker host.
+//! # A project of the former `flui create --hot-reload`: makes `flui run` use the worker host.
 //! [hot_reload]
 //! host_package = "my_app-host"
 //! worker_package = "my_app-logic"
@@ -61,8 +61,8 @@ pub(crate) struct FluiConfig {
     /// Build configuration.
     #[serde(default)]
     pub(crate) build: BuildConfig,
-    /// Host/worker hot reload layout, when the project was created with
-    /// `--hot-reload`.
+    /// Host/worker hot reload layout, in a project the former
+    /// `flui create --hot-reload` wrote.
     #[serde(default)]
     pub(crate) hot_reload: Option<HotReloadConfig>,
     /// The application's floor per environment (ADR-0244 §10), when it

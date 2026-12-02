@@ -9,8 +9,8 @@
 //! let config = flui::app::AppConfig::new().dev_reload(WorkerReloadHook::new(worker_path));
 //! ```
 //!
-//! - [`WorkerReloadHook`] — the host/worker split `flui create --hot-reload`
-//!   generates: reloads the worker `cdylib` when its artifact changes, and
+//! - [`WorkerReloadHook`]: the host/worker split the former `flui create --hot-reload`
+//!   wrote: reloads the worker `cdylib` when its artifact changes, and
 //!   turns a worker's [`request_rebuild`](crate::request_rebuild) into a
 //!   reassemble of every UI runtime.
 //! - [`ScenePluginHook`] — `flui run --scene`: a scene plugin that draws

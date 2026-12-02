@@ -32,7 +32,6 @@ or WASM targets with their own build step.
 | Example | Run |
 |---|---|
 | **desktop_scene** — hot-reloadable scene plugin for desktop (Windows/macOS/Linux) | two terminals, see below |
-| **hot_reload_counter** — the counter template through `flui run`, which hot-reloads by default (host/logic/types split) | `cd examples/hot_reload_counter && flui run` |
 | **hot_reload_lifecycle_fixture** | Dev-only `app_plugin!` fixture for `flui-hot-reload`'s own integration test — not meant to be run directly. |
 
 **desktop_scene** is a `cdylib` plugin, not a binary — there is no `cargo run -p flui-desktop-scene`. It's built in one terminal and loaded by a separate host process in another (full workflow: [`docs/hot-reload.md`](../docs/hot-reload.md#desktop-plugin-workflow)):
