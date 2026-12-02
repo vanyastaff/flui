@@ -10,7 +10,7 @@ pub(crate) struct TreeCounts {
     pub(crate) elements: usize,
     /// Render objects of the pipeline.
     pub(crate) render_objects: usize,
-    /// Nodes of the semantics tree, zero while semantics are off.
+    /// Nodes of the semantics tree, zero while semantics are off or the runtime runs no frames.
     pub(crate) semantics_nodes: usize,
 }
 

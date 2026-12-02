@@ -172,7 +172,8 @@ impl PipelineOwner {
     /// which the next frame's semantics phase removes though no node is dirty.
     #[must_use]
     pub fn has_stale_semantics(&self) -> bool {
-        self.semantics_root_vacated
+        self.semantics_enabled
+            && self.semantics_root_vacated
             && self
                 .semantics_owner
                 .as_ref()

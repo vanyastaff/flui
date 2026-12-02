@@ -327,6 +327,40 @@ pub(crate) fn a_removed_root_empties_the_semantics_tree() {
         .expect("the replacing frame runs");
     assert_eq!(labels(&owner), ["third"]);
     assert!(!owner.has_stale_semantics());
+
+    // A detach of the root that the same batch reattaches brings back the root that built
+    // the tree, so nothing is owed.
+    let third = owner.root_id().expect("the third root is in the slot");
+    let token = owner
+        .detach_render_subtrees(&[third])
+        .expect("the root detaches");
+    assert!(
+        owner.has_stale_semantics(),
+        "a detached root's nodes are stale"
+    );
+    owner
+        .attach_render_subtrees(token)
+        .expect("the root reattaches");
+    assert_eq!(owner.root_id(), Some(third));
+    assert!(
+        !owner.has_stale_semantics(),
+        "the reattached root still owns the tree it built"
+    );
+
+    // Clearing the slot by id is a root that leaves it too.
+    owner.set_root_id(None);
+    assert!(owner.has_stale_semantics());
+    scene
+        .run_frame(&mut owner)
+        .expect("the frame after the slot is cleared runs");
+    assert_eq!(
+        owner
+            .semantics_owner()
+            .expect("semantics is enabled")
+            .tree()
+            .len(),
+        0
+    );
 }
 
 /// A fixed-size leaf that reports a configurable `SemanticsConfiguration`.
