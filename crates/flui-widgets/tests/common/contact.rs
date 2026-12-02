@@ -97,6 +97,34 @@ impl Contact {
         );
     }
 
+    /// The pointer moves through `points` a frame apart, in one step of the test, still down:
+    /// the samples of a stroke whose speed a release reads, which moves played a step each do
+    /// not space evenly.
+    pub fn sweep(&self, t: &mut Tester, points: &[LogicalPoint]) {
+        self.step(t, Self::moves(points));
+    }
+
+    /// [`Self::sweep`] that lifts at the last point while it still moves: a release that
+    /// flings.
+    pub fn flick(&self, t: &mut Tester, points: &[LogicalPoint]) {
+        let mut actions = Self::moves(points);
+        actions.push(PointerAction::Up {
+            button: PointerButton::Primary,
+        });
+        self.step(t, actions);
+    }
+
+    fn moves(points: &[LogicalPoint]) -> Vec<PointerAction> {
+        points
+            .iter()
+            .map(|&to| PointerAction::Move {
+                to,
+                duration_ms: 16,
+                pressure: None,
+            })
+            .collect()
+    }
+
     /// The pointer lifts.
     pub fn release(&self, t: &mut Tester) {
         self.step(
