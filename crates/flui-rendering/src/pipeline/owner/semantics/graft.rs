@@ -3,9 +3,9 @@
 
 use flui_foundation::RenderId;
 use flui_foundation::arena::FrameVec;
-use flui_foundation::geometry::{Matrix4, Size};
+use flui_foundation::geometry::{Matrix4, Rect, Size};
 use flui_semantics::{AccessibilityNodeId, SemanticsOwner, SemanticsTree};
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::storage::{RenderNode, RenderTree};
 
@@ -18,7 +18,7 @@ use super::{
     clips::{SemanticsClips, child_clips_of, visits_child_for_semantics},
     collections::{declares_collection_scope, has_collection_metadata},
     describe_semantics_configuration, grafts_keep_clipping, insert_built_semantics_node,
-    regions::{AssemblyRegions, RegionIdentities, SemanticsSource},
+    regions::{AssemblyRegions, RegionIdentities, RegionSource, SemanticsSource},
     semantics_node_parts,
 };
 #[cfg(any(test, feature = "testing"))]
@@ -517,18 +517,19 @@ pub(super) fn apply_graft(
     anchor_sid: flui_foundation::SemanticsId,
     built: BuiltSemanticsNode<'_>,
     regions: &RegionIdentities,
+    hit_rects: &mut FxHashMap<RegionSource, Vec<Rect<f64>>>,
     uncontained: &mut FxHashSet<flui_foundation::SemanticsId>,
 ) {
     if !built.contained {
         uncontained.insert(anchor_sid);
     }
-    let (node, children) = semantics_node_parts(built, regions);
+    let (node, children) = semantics_node_parts(built, regions, hit_rects);
     assert!(
         owner.tree_mut().replace_node(anchor_sid, node),
         "BUG: a staged graft retains its anchor slot"
     );
     for child in children {
-        let child_sid = insert_built_semantics_node(owner, child, regions, uncontained);
+        let child_sid = insert_built_semantics_node(owner, child, regions, hit_rects, uncontained);
         owner.add_child(anchor_sid, child_sid);
     }
 }
@@ -586,6 +587,7 @@ pub(super) fn check_placement_against_rebuild(
         &mut rebuilt,
         built.map(|node| *node),
         identities,
+        &mut regions.hit_rects,
         &mut rebuilt_uncontained,
     );
 

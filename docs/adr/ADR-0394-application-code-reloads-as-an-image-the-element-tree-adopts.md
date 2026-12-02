@@ -3,11 +3,11 @@
 - **Status:** Accepted (2026-11-30)
 - **Date:** 2026-11-23
 - **Supersedes:** [ADR-0311](ADR-0311-development-reload-is-a-hook-the-application-installs.md)
-  §7's exit only: the dlopen path goes when images load, not when a code patcher arrives (§7)
+  §7's exit only: images replace the worker path, not a code patcher (§7)
 - **Related:** [ADR-0393](ADR-0393-a-development-reload-applies-one-of-three-tiers-chosen-from-the-shape-of-the-edit.md)
   (the tiers, the version a hook reports and what a restart does);
   [ADR-0311](ADR-0311-development-reload-is-a-hook-the-application-installs.md) (the hook, and §7's
-  exit of the dlopen worker path, which this record is);
+  exit of the worker path, which this record is);
   [ADR-0096](ADR-0096-dev-build-dynamic-linking.md) (the development dylib an image links);
   [ADR-0326](ADR-0326-one-entry-starts-an-application-on-every-platform.md) (the entry, which
   gains a second export in a development build);
@@ -22,9 +22,9 @@
 
 ## Context and problem statement
 
-A reload that keeps `State` exists only in the three-crate project `flui create --hot-reload`
-writes: a host that owns the element tree, a worker `cdylib` that holds the `build` functions and
-a crate of the types both name ([`docs/hot-reload.md`](../hot-reload.md)). ADR-0311 §7 names a code
+Without images, a reload that keeps `State` needs a project of three crates: a host that owns the
+element tree, a worker `cdylib` that holds the `build` functions and a crate of the types both
+name ([`docs/hot-reload.md`](../hot-reload.md)). ADR-0311 §7 names a code
 patcher as the exit of that path and Subsecond as its candidate; ADR-0094 records why Subsecond is
 declined. What bears on a replacement:
 
@@ -82,9 +82,22 @@ Chosen option: 3.
   links to the dylib's units, gathered in the run's staging directory each time the dylib is built,
   since cargo gives a build the directories of its own dependencies alone, and one search path per
   unit passes Windows' limit on a command line. The tool stages the image under a
-  content-addressed name, as it stages a worker today, and writes beside it a manifest that names
+  content-addressed name and writes beside it a manifest that names
   the staged file and the `CodeVersion` the tool gave the build (ADR-0393 §2), in one atomic
   replacement. The staging directory belongs to one process: the next process gets its own.
+- Between two builds of the dylib, an edit of the library's sources builds the image without
+  cargo, which would check the fingerprint of every unit of the image's graph (several hundred on
+  the facade) and find each fresh before rustc starts. The image's build through cargo names
+  `flui` its `RUSTC_WRAPPER`, which runs each compile cargo hands it and records the one that
+  takes `--cfg flui_dev_image`: its program, its arguments (an argument file's in its place, since
+  cargo deletes the file), its working directory and its environment, without cargo's jobserver.
+  The edit runs that command again under the lock cargo takes on the same output directory and
+  stages the file rustc reports. Every other build goes through cargo and records the next: the
+  start, a restart, an edit outside the sources (which builds the dylib again, and the record goes
+  with the dylib it was made against), and an edit whose recorded compile cannot run (the lock
+  held, the program gone). A package with a build script, whose compile cargo gives `OUT_DIR`,
+  and a project whose author names a rustc wrapper (`RUSTC_WRAPPER`, `build.rustc-wrapper`),
+  which this one would replace, build every image through cargo.
 - The process is the launcher of ADR-0096 §3. Its `main` passes the reload package's
   `ImageReloadHook`, reading the manifest its argument names, to `flui::app::__entry::launch`,
   which loads the first image, runs its entry, and starts the event loop with the hook
@@ -194,7 +207,7 @@ memory has (ADR-0393 §3: a reassemble keeps the layout). A reassemble to a vers
 no image for keeps none, since the one kept is an earlier version's, and so adopts nothing and names
 nothing behind; a presentation installed
 later keeps the image the others keep (`ReassembleImage`: `Lent`, `Without`, or `Kept` for a
-rebuild without a version). The answer is a handle of its own rather
+reassemble the UI runtime ran on its own command). The answer is a handle of its own rather
 than a borrow of the hook, so the hook is not lent while the tree runs code it does not own: a
 panic there would disable the hook. `CodeAddress`, `ImageCode` and `Adopter` are types of
 `flui_view::dev_reload`, outside the cfg, so the signatures of the runtime and the host carry
@@ -300,13 +313,16 @@ the tool copies images into the application's container. Android keeps the scene
 process restart for widget code, and the web has no loader. Which hosts do so is
 `crates/flui-native/platform-parity.toml`, a row per host added by the change that builds it.
 
-§7. **This mechanism is the exit ADR-0311 §7 names, in two steps.** The change that brings it to
-the three desktops deletes the worker template and its three-crate project, the
-`hot_reload_counter` and `hot_reload_lifecycle_fixture` examples, and rewrites
-`docs/hot-reload.md`. `WorkerReloadDriver`, the `WORKER_BUILDS` registry and the debt entries
-ADR-0311 §7 lists serve the iOS Simulator until it loads images: that change marks them
-`#[deprecated]` with an entry in `docs/gaps.md`, and the change that brings images to the
-Simulator deletes them. The scene plugin stays.
+§7. **This mechanism is the exit ADR-0311 §7 names: it deletes the worker path.** The worker
+template and its three-crate project, the `hot_reload_counter` example, `WorkerReloadDriver`,
+`WorkerReloadHook`, `hot_reload_worker!` and the `WORKER_BUILDS` registry, `DevReloadHook`'s
+`reassemble_requested`, which only a worker's rebuild request answered, the worker half of the
+`hot_reload_lifecycle_fixture` example, `flui run`'s host/worker projects (`[hot_reload]` in
+`flui.toml`), and the debt entries ADR-0311 §7 lists for them all go, and `docs/hot-reload.md`
+teaches images. Nothing waits on another host for it: no host but the desktops ran the worker
+path under `flui run`, which launches an application on the iOS Simulator once, without reload.
+The scene plugin stays, with `app_plugin!`, the statics it emits and the
+`hot_reload_lifecycle_fixture` example that loads it.
 
 ### Consequences
 
@@ -336,7 +352,7 @@ Simulator deletes them. The scene plugin stays.
 
 Each decision and what holds it. A test of one image builds elements and asks the reassemble to
 adopt them into the image the process already runs. Across two images, the live counter scenario
-of the first row runs on the Linux and macOS legs. It reaches:
+of the first row runs on the Linux, macOS and Windows legs. It reaches:
 - adoption by type of a `build`;
 - a render object of the application's own, adopted with its element;
 - the size guard of §3, through a view a macro declares in a body (an edit placed among the
@@ -350,14 +366,15 @@ retake, or an image `Kept` or `Without`: those are held within one image, by the
 
 | Decision | Held by |
 |---|---|
-| A `flui create` project reloads with `State` kept, end to end | `flui-cli`: `an_edited_counter_keeps_its_count_across_two_images`, on the Linux and macOS legs of `nightly-platforms.yml` (a counter with a render object of its own, Increment pressed, two edits of its label saved: each reported as a reassemble that names no view behind, and the new label shown with the count kept; an edit of the size its render object lays out at, reported as a reassemble that names no view behind, and the node shown at the new size with the count kept; an edit that doubles the state of a view a macro declares in a body, reported as a reassemble that names it behind, and the application restarted with the count at 0; then a field added to its state, reported as a restart, and the new label shown with the count at 0) |
+| A `flui create` project reloads with `State` kept, end to end | `flui-cli`: `an_edited_counter_keeps_its_count_across_two_images`, on the Linux, macOS and Windows legs of `nightly-platforms.yml` (a counter with a render object of its own, Increment pressed, two edits of its label saved: each built by the recorded compile and reported as a reassemble that names no view behind, and the new label shown with the count kept; an edit of the size its render object lays out at, reported as a reassemble that names no view behind, and the node shown at the new size with the count kept; an edit that doubles the state of a view a macro declares in a body, reported as a reassemble that names it behind, and the application restarted with the count at 0; then a field added to its state, reported as a restart, and the new label shown with the count at 0) |
 | §2 a render object, across two images | `flui-cli`: `an_edited_counter_keeps_its_count_across_two_images` (the swatch's render object lays out at the size of the second image's code, with no view behind) |
 | §1 the entry runs at the start and at a restart only, across two images | `flui-cli`: `an_edited_counter_keeps_its_count_across_two_images` (the three reassembles that name no view behind keep the count, so none ran the entry; each of the two restarts composes the application again with the count at 0) |
 | §1 the image's exports, within one image | `flui-app`: `a_restart_runs_the_entry_the_image_exports`, `the_image_exports_its_own_adopter_table`, `an_images_entry_outside_a_hand_over_runs_nothing` |
 | §1 the launcher runs the first image's entry through the hand-over | `flui-app`: `a_launch_composes_the_first_images_application_and_installs_its_hook`, `a_launch_whose_entry_hands_nothing_over_is_refused`; `flui-hot-reload`: `a_launchers_entry_maps_the_first_image_before_the_attach` |
 | §1 the image is a `cdylib` of the reloadable crates that takes every other crate from the dylib | `flui-cli`: `the_image_exports_its_entry_and_imports_what_the_dylib_holds` |
-| §1 `flui run` stages each image and names it in the manifest with the version its edit was placed at | `flui-cli`: `each_edit_stages_an_image_the_manifest_names_with_its_version`, `only_a_file_outside_the_library_sources_is_a_dependency_change`, `a_file_the_image_read_is_a_read_change`, `a_clients_restart_restarts_in_the_process` |
+| §1 `flui run` stages each image and names it in the manifest with the version its edit was placed at | `flui-cli`: `each_edit_stages_an_image_the_manifest_names_with_its_version`, `a_file_outside_the_library_sources_or_one_cargo_reads_is_a_dependency_change`, `a_file_the_image_read_is_a_read_change`, `a_clients_restart_restarts_in_the_process` |
 | §1 an image runs in a process started on the dylib it was built against | `flui-cli`: `a_failed_dylib_build_is_built_again_by_the_next_edit`, `an_image_against_a_dylib_the_process_did_not_start_with_replaces_it` |
+| §1 an edit of the library's sources runs the image's recorded compile, without cargo | `flui-cli`: `an_edited_counter_keeps_its_count_across_two_images` (each label edit's image reported as built without cargo, `run.image`), `an_edit_of_the_sources_runs_the_recorded_compile` (the edit stages what the recorded compile wrote and reads the files it read, its error is the edit's, a held lock builds through cargo, a restart in the process builds through cargo, a dylib built again drops the record), `a_file_outside_the_library_sources_or_one_cargo_reads_is_a_dependency_change` (a manifest in the library's root builds the dylib again, never the recorded compile), `the_rustc_wrapper_records_the_image_compile_alone` (the wrapper records the image's compile alone, and a failed compile fails the build), `the_image_compile_is_recorded_without_the_builds_own_variables`, `a_recorded_compile_runs_again_without_its_argument_file`, `an_edit_of_another_crate_builds_through_cargo` (an edit of a crate below the package, and a restart, build through cargo), `a_record_is_read_once` (written readable by its owner alone), `a_compile_that_is_not_unicode_is_not_recorded`, `the_compiles_messages_reach_the_terminal_and_its_errors_are_kept`, `the_rustc_wrapper_fails_without_a_compiler_to_run`, `an_authored_rustc_wrapper_is_read_as_cargo_reads_it`, `an_image_build_names_the_recorder_unless_the_author_names_a_wrapper` |
 | §1 an image that cannot be mapped | `flui-hot-reload`: `each_manifest_maps_an_image_whose_code_its_build_owner_tells_apart` (a manifest that names a missing file reports `Unchanged` and keeps the version loaded); `flui-cli`: `a_build_without_an_outcome_restarts_the_process` |
 | §2 `adopt` | `flui-view`: `an_adopted_element_keeps_its_state_and_its_allocation`, `an_element_of_another_type_is_handed_back` |
 | §2 the reassemble adopts by type, within one image | `flui-view`: `a_reassemble_adopts_each_element_behind_by_its_type` |
@@ -443,7 +460,10 @@ export names that contain `::` on Windows, the iOS Simulator.
   that every `TypeId` of a new shape differs and the downcast alone refuses. `cargo rustc` passes
   the flag to one crate, not to the workspace members beside it, and a new value starts that
   crate's incremental cache over. The version the tool stamps needs neither.
-- Subsecond's idea of compiling the edited crate without cargo's graph check is independent of
-  this choice and is measured apart.
+- Subsecond's idea of compiling the edited crate without cargo's graph check is §1's second
+  bullet. On the Windows runner, in a build measured with rustc's time passes on, cargo spent 0.7
+  to 0.8 s of an image's 3.0 s build before rustc started, with no unit to compile but the
+  library. Against the static build of the same run, an edit's reload through cargo was 28 to 37%
+  shorter and without it 42 to 52% shorter ([gaps](../gaps.md), the ADR-0096 entry).
 - Revisit §3 when rustc offers a stable hash of a type's layout: the adopt would compare it and
   the unguarded case closes.

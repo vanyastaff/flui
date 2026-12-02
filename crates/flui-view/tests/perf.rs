@@ -52,7 +52,8 @@ use flui_view::element::ElementKind;
 use flui_view::persist::Revision;
 use flui_view::{
     BoxedView, BuildContext, BuildContextExt as _, InheritedView, IntoView, LifecycleContext,
-    RenderObjectContext, RenderView, StatefulView, StatelessView, View, ViewExt as _, ViewState,
+    Provided, ProvidedValue, RenderObjectContext, RenderView, StatefulView, StatelessView, View,
+    ViewExt as _, ViewState,
 };
 
 #[global_allocator]
@@ -67,6 +68,8 @@ const SCENARIOS: &[&str] = &[
     "inherited_change_large",
     "inherited_change_small",
     "mount_1000_rows",
+    "published_change_large",
+    "published_change_small",
     "rebuild_one_large",
     "rebuild_one_small",
 ];
@@ -320,6 +323,101 @@ fn shaded_rows(rows: usize, shade: &SharedSignal<u32>) -> ShadeHost {
     }
 }
 
+/// The value a [`Reader`] row depends on, published by a [`Publisher`].
+struct Tint(u32);
+
+impl ProvidedValue for Tint {
+    fn update_should_notify(&self, old: &Self) -> bool {
+        self.0 != old.0
+    }
+}
+
+/// A second value a [`Publisher`] publishes beside its [`Tint`].
+struct Grain(u32);
+
+impl ProvidedValue for Grain {
+    fn update_should_notify(&self, old: &Self) -> bool {
+        self.0 != old.0
+    }
+}
+
+/// A row that depends on the [`Tint`] above it, so a change of the tint
+/// rebuilds it.
+#[derive(Clone, StatelessView)]
+struct Reader;
+
+impl StatelessView for Reader {
+    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+        assert!(
+            ctx.depend_on::<Tint, _>(|_| ()).is_some(),
+            "a Tint is above every reader row"
+        );
+        Leaf
+    }
+}
+
+/// Publishes a [`Tint`] and a [`Grain`] read from a signal from its own
+/// element, over a child built once: each rebuild publishes new values of the
+/// same two types and hands back the same child, so only the rows that read
+/// the tint rebuild.
+#[derive(Clone, StatefulView)]
+struct Publisher {
+    value: SharedSignal<u32>,
+    child: BoxedView,
+}
+
+struct PublisherState {
+    value: SharedSignal<u32>,
+}
+
+impl StatefulView for Publisher {
+    type State = PublisherState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        PublisherState {
+            value: self.value.clone(),
+        }
+    }
+}
+
+impl ViewState<Publisher> for PublisherState {
+    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+        self.value.bind(ctx);
+    }
+
+    fn build(&self, view: &Publisher, _ctx: &dyn BuildContext) -> impl IntoView {
+        view.child.clone()
+    }
+
+    fn provide(&self, _view: &Publisher, ctx: &dyn BuildContext, values: &mut Provided<'_>) {
+        let value = self.value.get(ctx);
+        values.value(Tint(value));
+        // A second type no row reads, so a rebuild fills both spare slots.
+        values.value(Grain(value));
+    }
+}
+
+/// A [`Publisher`] column of `rows` rows, [`DEPENDENTS`] of them spread
+/// through it reading the tint, as [`shaded_rows`] spreads its dependents.
+fn tinted_rows(rows: usize, tint: &SharedSignal<u32>) -> Publisher {
+    let spacing = rows / DEPENDENTS;
+    Publisher {
+        value: tint.clone(),
+        child: Column {
+            children: (0..rows)
+                .map(|index| {
+                    if index % spacing == 0 {
+                        Reader.boxed()
+                    } else {
+                        Row { value: None }.boxed()
+                    }
+                })
+                .collect::<Vec<BoxedView>>(),
+        }
+        .boxed(),
+    }
+}
+
 /// Writes [`SCALING_FRAMES`] values to `signal`, one per frame, after two warm
 /// frames, and returns what the measured frames cost and what the last one
 /// did.
@@ -415,6 +513,40 @@ fn perf_scaling_an_inherited_change_rebuilds_only_its_dependents() {
     assert_eq!(
         work.pipeline.nodes_painted, 0,
         "leaves left alone paint nothing"
+    );
+}
+
+/// The tint a stateful element publishes changes: the element rebuilds, its
+/// new value takes the slot the value before it left, and the rows that read
+/// it rebuild; the rows that do not, and the column between them, are kept.
+/// The same over 500 rows as over 5 000, and a commit of a value of a type
+/// already published allocates nothing for it.
+#[test]
+fn perf_scaling_a_published_value_change_rebuilds_only_its_readers() {
+    let (_held, work) = hold_on_both_sizes(
+        "published_change_small",
+        "published_change_large",
+        |count| {
+            let tint = SharedSignal::new(0);
+            let mut t = Tester::mount_unobserved(tinted_rows(count, &tint), TestWindow::default());
+            let measured = change_cost(&mut t, &tint);
+            t.finish();
+            measured
+        },
+    );
+    assert_eq!(
+        work.build.elements_built,
+        1 + 2 * DEPENDENTS,
+        "the publisher, and each reader row and its leaf"
+    );
+    assert_eq!(
+        work.build.builds_run,
+        1 + 2 * DEPENDENTS,
+        "each of them, once"
+    );
+    assert_eq!(
+        work.pipeline.nodes_laid_out, 0,
+        "leaves left alone lay nothing out"
     );
 }
 

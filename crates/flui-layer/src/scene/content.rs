@@ -61,7 +61,7 @@ pub struct Chunk {
     owner: RenderId,
     ordinal: u32,
     version: ContentVersion,
-    commands: Arc<DisplayList>,
+    commands: DisplayList,
     bounds: Bounds,
     textures: SmallVec<[TextureId; 1]>,
     reads_destination: bool,
@@ -77,17 +77,6 @@ impl Chunk {
         ordinal: u32,
         version: ContentVersion,
         commands: DisplayList,
-    ) -> Self {
-        Self::of_shared(owner, ordinal, version, Arc::new(commands))
-    }
-
-    /// [`Self::new`] over commands another holder shares: a hand-built
-    /// tree's picture keeps its one recording.
-    pub(crate) fn of_shared(
-        owner: RenderId,
-        ordinal: u32,
-        version: ContentVersion,
-        commands: Arc<DisplayList>,
     ) -> Self {
         let mut chunk = Self {
             owner,
@@ -105,37 +94,29 @@ impl Chunk {
     /// Becomes the `ordinal`th run `owner` painted, recorded as `version`,
     /// holding `commands`, and leaves in `commands` the emptied list it held:
     /// how a chunk the owner reclaimed is written again
-    /// ([`SceneWriter::chunk`](super::SceneWriter::chunk)). `None` when its
-    /// commands are shared, as a reclaimed chunk's never are.
+    /// ([`SceneWriter::chunk`](super::SceneWriter::chunk)).
     pub(crate) fn refill(
         &mut self,
         owner: RenderId,
         ordinal: u32,
         version: ContentVersion,
         commands: &mut DisplayList,
-    ) -> Option<()> {
-        let held = Arc::get_mut(&mut self.commands)?;
-        std::mem::swap(held, commands);
+    ) {
+        std::mem::swap(&mut self.commands, commands);
         self.owner = owner;
         self.ordinal = ordinal;
         self.version = version;
         self.measure();
-        Some(())
     }
 
-    /// Lets go of its commands, keeping their room, when nothing else holds
-    /// them: what a reclaimed chunk is kept as. The commands drop last, after
-    /// the empty state is committed, so a caller runs this with no borrow
-    /// held.
-    pub(crate) fn empty(&mut self) -> bool {
-        let Some(held) = Arc::get_mut(&mut self.commands) else {
-            return false;
-        };
+    /// Lets go of its commands, keeping their room: what a reclaimed chunk is
+    /// kept as. The commands drop last, after the empty state is committed,
+    /// so a caller runs this with no borrow held.
+    pub(crate) fn empty(&mut self) {
         self.bounds = Bounds::Finite(Rect::ZERO);
         self.reads_destination = false;
         self.textures.clear();
-        held.clear();
-        true
+        self.commands.clear();
     }
 
     /// The commands' room: what recording into the chunk again saves.
@@ -146,7 +127,7 @@ impl Chunk {
     /// Reads its bounds, the textures it draws and whether it reads the
     /// destination from its commands.
     fn measure(&mut self) {
-        let commands = &*self.commands;
+        let commands = &self.commands;
         self.bounds = match commands.damage_extent() {
             None => Bounds::Finite(Rect::ZERO),
             Some(extent) => match extent.covering_rect() {
@@ -195,13 +176,6 @@ impl Chunk {
     /// The recorded commands.
     #[must_use]
     pub fn commands(&self) -> &DisplayList {
-        &self.commands
-    }
-
-    /// The recorded commands, shared: a picture built from the chunk holds
-    /// them without copying.
-    #[must_use]
-    pub fn shared_commands(&self) -> &Arc<DisplayList> {
         &self.commands
     }
 
@@ -938,7 +912,7 @@ impl BoundaryContent {
     }
 
     /// Moves into `into`, emptied, the chunks of a stream nothing else holds
-    /// whose commands nothing else holds and hold room for at most
+    /// that nothing else holds either and hold room for at most
     /// `kept_room` commands, while `into` holds fewer than `cap`. It takes the
     /// stream's entries apart, so it runs just before [`Self::scrub`] or the
     /// content's drop, with no borrow held: the commands drop here.
@@ -958,9 +932,10 @@ impl BoundaryContent {
             if into.len() >= cap {
                 continue;
             }
-            let kept = Arc::get_mut(&mut chunk)
-                .is_some_and(|held| held.room() <= kept_room && held.empty());
-            if kept {
+            if let Some(held) = Arc::get_mut(&mut chunk)
+                && held.room() <= kept_room
+            {
+                held.empty();
                 into.push(chunk);
             }
         }
@@ -1113,7 +1088,7 @@ impl ContentBuilder {
     /// into the emptied content the builder was started over
     /// ([`SceneWriter::content_builder`](super::SceneWriter::content_builder))
     /// when there is one: its `Arc` and its layer vector are reused, and so is
-    /// its stream, `Arc` and vectors, when [`BoundaryContent::scrub`] kept
+    /// its stream, `Arc` and vectors, when `BoundaryContent::scrub` kept
     /// one of its own.
     #[must_use]
     pub fn finish_shared(self) -> Arc<BoundaryContent> {

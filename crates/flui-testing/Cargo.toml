@@ -152,6 +152,8 @@ syn = { workspace = true, features = ["full"] }
 cargo_metadata = { workspace = true }
 # `scenario_ui` checks the compiler refuses what the scenario tester forbids.
 trybuild = { workspace = true }
+# `capture_files` writes captures to a directory of its own.
+tempfile = { workspace = true }
 
 [[test]]
 name = "flui_testing_it"

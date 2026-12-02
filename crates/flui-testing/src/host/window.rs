@@ -417,6 +417,12 @@ impl HeadlessWindow {
         self
     }
 
+    /// The platform whose conventions the window follows
+    /// ([`with_platform`](Self::with_platform)).
+    pub(crate) fn platform(&self) -> flui_platform::TargetPlatform {
+        self.platform
+    }
+
     /// The window system the window plays.
     pub(super) fn window_system(&self) -> WindowSystem {
         if self.in_browser {

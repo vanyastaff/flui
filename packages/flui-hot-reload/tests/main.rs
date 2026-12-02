@@ -2,6 +2,9 @@
 //! that writes process-global state keeps its own `[[test]]` target instead (see
 //! `Cargo.toml`).
 
+#[path = "fixture.rs"]
+mod fixture;
+
 #[path = "scene_ownership.rs"]
 mod scene_ownership;
 
@@ -13,19 +16,8 @@ mod plugin_pipeline_text;
 #[path = "plugin_pipeline_layout.rs"]
 mod plugin_pipeline_layout;
 
-#[path = "worker_lifetime.rs"]
-mod worker_lifetime;
-
 #[path = "refused_entries.rs"]
 mod refused_entries;
-
-#[cfg(feature = "app-plugin")]
-#[path = "worker_init.rs"]
-mod worker_init;
-
-#[cfg(feature = "host-hook")]
-#[path = "worker_hook.rs"]
-mod worker_hook;
 
 #[cfg(feature = "host-hook")]
 #[path = "image_hook.rs"]

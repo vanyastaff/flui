@@ -254,6 +254,14 @@ fn capability_seam() {
         ],
     );
 }
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "capture_every.rs"]
+mod capture_every;
+#[path = "capture_files.rs"]
+mod capture_files;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "capture_writer.rs"]
+mod capture_writer;
 #[path = "close_guard.rs"]
 mod close_guard;
 #[path = "controller_restart.rs"]

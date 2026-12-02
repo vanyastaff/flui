@@ -15,13 +15,14 @@ use flui_view::prelude::*;
 use flui_view::testing::stale::{UnheardRead, Unmarked};
 use flui_widgets::{ColoredBox, Column, IntrinsicWidth, SizedBox, Text};
 
-/// The seams a capture of a mounted window holds until the semantics, the engine and the
+/// The seams a capture of a mounted window holds, its semantics on, until the engine and the
 /// renderer have a record.
-const HELD: [Seam; 5] = [
+const HELD: [Seam; 6] = [
     Seam::Build,
     Seam::Configuration,
     Seam::Layout,
     Seam::Paint,
+    Seam::Semantics,
     Seam::Scene,
 ];
 
@@ -74,9 +75,9 @@ struct Row {
 }
 
 /// A planted view, and what turns the knob it reads without a dependency.
-struct Planted {
-    view: BoxedView,
-    turn: Box<dyn Fn()>,
+pub(crate) struct Planted {
+    pub(crate) view: BoxedView,
+    pub(crate) turn: Box<dyn Fn()>,
 }
 
 /// A view that builds another kind of view once its knob turns.
@@ -141,6 +142,16 @@ fn another_color() -> Planted {
     }
 }
 
+/// A render object announced by another label once its knob turns, with no semantics mark.
+pub(crate) fn another_label() -> Planted {
+    let label = Rc::new(Cell::new("first"));
+    let view = Unmarked::new(RenderUnmarked::labeled(Rc::clone(&label)));
+    Planted {
+        view: view.into_view().boxed(),
+        turn: Box::new(move || label.set("second")),
+    }
+}
+
 /// Each defect of ADR-0406 §3's table a kit can plant is named at its seam: the settled frame
 /// keeps the stale result, the frame the reassemble computed whole does not, and the first seam
 /// that differs while what it reads is equal is the one blamed, with its first line that differs
@@ -187,6 +198,13 @@ fn a_planted_stale_result_is_named_at_its_seam() {
             blamed: Seam::Paint,
             ours: "r: 0.003921569",
             theirs: "r: 0.78431374",
+        },
+        Row {
+            name: "a render object that changed what it announces without a semantics mark",
+            plant: another_label,
+            blamed: Seam::Semantics,
+            ours: "first",
+            theirs: "second",
         },
     ];
     for row in &rows {

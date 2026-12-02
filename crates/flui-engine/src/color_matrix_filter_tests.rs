@@ -209,8 +209,7 @@ mod gpu_tests {
         painter.draw_rect(bounds, &Paint::fill(source_color));
         painter.restore_layer();
 
-        let mut encoder =
-            device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
         painter
             .render(
                 RenderTarget::sampleable(&surface_view, &surface_tex),

@@ -14,6 +14,13 @@ about the workspace. The briefing switch needs rust-studio 0.63.0 or later; on a
 those lines still appear and, like any other plugin's process, yield to AGENTS.md ("Working
 here"). A value a contributor saved for those options through `/plugin` wins over this file.
 
+The same file sets a `PreToolUse` hook, [`.claude/hooks/pr-gate.sh`](.claude/hooks/pr-gate.sh),
+that hands two steps back to the agent before CI or a person sees them: a `git push` while
+`cargo fmt --all --check` finds unformatted files, and a pull request created (`gh api`,
+`gh pr create`, GraphQL or a GitHub MCP tool) without a `## Preflight` or a `## Review` heading; a draft
+passes. It runs no model and reads a command by its shell segments, so a push inside `bash -c`
+is not seen. CI runs its cases, with jq and without (`pr-gate.test.sh`).
+
 ## Delegating
 
 The session keeps what needs the whole picture: the decomposition, the design decisions and the
@@ -56,3 +63,11 @@ model: a session running on it hands it to a fork, or to a definition's `inherit
 - **A wrong result is a wrong brief.** Before a fan-out the brief runs on one unit and that
   result is reviewed; then the brief is corrected and rerun, since a hand patch teaches the
   remaining workers nothing.
+
+## Scheduled work
+
+A weekly scheduled task in the owner's account, not in this repository, runs
+[`.claude/routines/weekly-sweep.md`](.claude/routines/weekly-sweep.md): duplicates and
+contradictions on `main`, and what changed in FLUI's libraries, other frameworks and published
+work. It writes a list for the owner and the coordinator to pick from and changes nothing in the
+repository.

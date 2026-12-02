@@ -21,9 +21,9 @@ exclude = ["/ARCHITECTURE.md"]
 
 [features]
 default = []
-# `app_plugin!`, `PluginPipeline` and the worker's rebuild requests.
-app-plugin = ["dep:parking_lot"]
-# `WorkerReloadHook` and `ScenePluginHook`, the `DevReloadHook`s a `flui-app`
+# `app_plugin!` and `PluginPipeline`.
+app-plugin = []
+# `ImageReloadHook` and `ScenePluginHook`, the `DevReloadHook`s a `flui-app`
 # host installs (ADR-0311 §1, §3).
 host-hook = []
 
@@ -33,13 +33,11 @@ host-hook = []
 # `hooks::{PluginPipeline, Scene, LayerTree, TextContextHandle}` for the
 # plugin ABI.
 flui-sdk = { workspace = true }
-parking_lot = { workspace = true, optional = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 
-# `BuildManifest`, the sidecar `flui run` writes beside a worker (ADR-0393 §2), and its
-# JSON form. The `manifest` module is not built on wasm32, where no worker library is
-# loaded from a file.
+# `BuildManifest`, the manifest `flui run` writes for each image (ADR-0394 §1), and its JSON
+# form. The `manifest` module is not built on wasm32, where no image is loaded from a file.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -94,8 +92,8 @@ tier = "pkg"
 tier-kind = "official"
 order = 4
 # ADR-0088 §2 holds: the package's one framework edge is `flui-sdk`
-# (ADR-0311 §6). The reach exceptions and the globals below go with the dlopen
-# reload path (ADR-0311 §7).
+# (ADR-0311 §6). The reach exceptions are the loader's, which the scene plugin
+# and the images load through, and stay with it (ADR-0311 §7).
 reach-exceptions = [
     { to = "windows", exit = "ADR-0311", reason = "the dlopen loader's Win32 LibraryLoader calls" },
     { to = "android_log-sys", exit = "ADR-0311", reason = "the loader's Android logging" },

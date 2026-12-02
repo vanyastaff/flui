@@ -20,17 +20,60 @@ fn session(fixture: &Fixture) -> ImageSession {
         target_directory: app.join("target"),
         host: rust_host_triple(&app).expect("the host"),
     };
-    ImageSession::new(
+    let mut session = ImageSession::new(
         project,
         plan,
-        DesktopBuild::default(),
+        static_build(fixture),
         None,
         false,
         None,
         None,
         Vec::new(),
         false,
+    );
+    assert_eq!(
+        session.recorder,
+        std::env::current_exe().ok(),
+        "a session names the running executable, `flui`, its image builds' recorder"
+    );
+    // This test binary is not `flui`, and cannot be cargo's rustc wrapper: every image builds
+    // through cargo. `image_compile`'s tests run a recorded compile, and `cli_run`'s record one
+    // through the binary.
+    session.recorder = None;
+    session
+}
+
+/// The static build a session falls back to: a package of its own beside the fixture, whose
+/// binary `app` runs for a minute. The fixture's library builds only with the reload `cfg`, so
+/// its own package has no static build, and the build is named by its manifest, so it never
+/// builds the package of the test's working directory.
+fn static_build(fixture: &Fixture) -> DesktopBuild {
+    let package = fixture
+        .app()
+        .parent()
+        .expect("the fixture's root")
+        .join("static");
+    std::fs::create_dir_all(package.join("src")).expect("the static package's directory");
+    std::fs::write(
+        package.join("Cargo.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
     )
+    .expect("the static package's manifest");
+    std::fs::write(
+        package.join("src/main.rs"),
+        "fn main() { std::thread::sleep(std::time::Duration::from_secs(60)); }\n",
+    )
+    .expect("the static package's binary");
+    DesktopBuild {
+        selection: vec![
+            "--manifest-path".to_owned(),
+            package.join("Cargo.toml").to_string_lossy().into_owned(),
+            "--bin".to_owned(),
+            "app".to_owned(),
+        ],
+        binary: "app".to_owned(),
+        ..DesktopBuild::default()
+    }
 }
 
 /// The app the session started, stopped when the test ends, whichever way it ends.
@@ -207,23 +250,54 @@ fn a_failed_dylib_build_is_built_again_by_the_next_edit() {
     assert!(built_at() > first_built, "the dylib was built again");
 }
 
-/// A file outside the library's sources is a dependency change, which replaces the process with
-/// the dylib built again; a Rust source of the library is placed by its shape, and another file
-/// of it only when the last image's build read it.
+/// A file cargo reads for the package (the manifest, the lock file and the build script beside
+/// it, a configuration under `.cargo`) is a dependency change wherever the library's root is,
+/// `src` or the package's own (`path = "lib.rs"`), since the image's recorded compile holds what
+/// it said; so is a file outside the package's directory and the library's sources. Each replaces
+/// the process with the dylib built again. A Rust source of the library is placed by its shape,
+/// and another file only when the last image's build read it.
 #[test]
-fn only_a_file_outside_the_library_sources_is_a_dependency_change() {
+fn a_file_outside_the_library_sources_or_one_cargo_reads_is_a_dependency_change() {
     let fixture = Fixture::new(None);
     let session = session(&fixture);
-    let changes = session.changes(&[
-        fixture.app().join("Cargo.lock"),
+    let at = |file: &str| super::canonical_or_given(&fixture.app().join(file));
+    let read_by_cargo = ["Cargo.toml", "Cargo.lock", "build.rs", ".cargo/config.toml"].map(at);
+    let dependencies = || {
+        read_by_cargo
+            .clone()
+            .into_iter()
+            .chain(
+                [fixture.root.join("dep/src/lib.rs")].map(|path| super::canonical_or_given(&path)),
+            )
+            .map(|path| super::placement::Changed::Dependency { path })
+            .collect::<Vec<super::placement::Changed>>()
+    };
+    let mut paths = read_by_cargo.to_vec();
+    paths.extend([
+        fixture.root.join("dep/src/lib.rs"),
         fixture.app().join("src/lib.rs"),
         fixture.app().join("src/notes.txt"),
+        fixture.app().join("src/Cargo.toml"),
+        fixture.app().join("README.md"),
     ]);
     assert_eq!(
-        changes,
-        [super::placement::Changed::Dependency {
-            path: super::canonical_or_given(&fixture.app().join("Cargo.lock")),
-        }]
+        session.changes(&paths),
+        dependencies(),
+        "the library in `src`"
+    );
+
+    let mut package_root = session;
+    package_root.project.library_root = at("");
+    let mut paths = read_by_cargo.to_vec();
+    paths.extend([
+        fixture.root.join("dep/src/lib.rs"),
+        fixture.app().join("lib.rs"),
+        fixture.app().join("notes.txt"),
+    ]);
+    assert_eq!(
+        package_root.changes(&paths),
+        dependencies(),
+        "the library at the package's root"
     );
 }
 
@@ -459,24 +533,183 @@ fn a_dylib_past_the_export_table_runs_the_static_build_until_the_dependencies_ch
     );
 }
 
+/// The image file the session staged last, read whole.
+fn staged_bytes(session: &ImageSession) -> Vec<u8> {
+    std::fs::read(manifest(session).0).expect("read the staged image")
+}
+
+/// ADR-0394 §1: an edit of the library's sources runs the image's recorded compile, without
+/// cargo, and stages what it wrote, once a build through cargo has taken the record the wrapper
+/// wrote; the files the next edit is read against are the ones that compile read. Its error is
+/// the edit's, and a compile that cannot run builds through cargo. A client's restart in the
+/// process, which names no edit, builds through cargo and keeps the record; an edit outside the
+/// sources builds the dylib again, and the record goes with the dylib it was made against.
 #[test]
-fn a_host_builds_images_once_its_rebuild_is_timed_or_the_run_opts_in() {
-    use std::ffi::OsStr;
-    let measured = cfg!(any(target_os = "linux", target_os = "macos"));
-    let desktop = measured || cfg!(windows);
-    assert_eq!(super::builds_images(None), measured, "without the opt-in");
+fn an_edit_of_the_sources_runs_the_recorded_compile() {
+    let fixture = Fixture::new(None);
+    let mut session = session(&fixture);
+    let mut app = Running(None);
+    session.build_and_spawn(&mut app.0).expect("the start");
+    let elsewhere = tempfile::tempdir().expect("a directory");
+    let (compile, out) =
+        crate::commands::run::dev_dylib::image_compile::tests::recorded_compile(elsewhere.path());
+    // What the wrapper writes during a build through cargo, which the session takes after it.
+    let record = session
+        .staging
+        .as_ref()
+        .expect("the staging directory")
+        .directory()
+        .join(super::COMPILE_RECORD);
+    compile.write(&record).expect("write the record");
+    session
+        .restart_in_process(&mut app.0)
+        .expect("the build through cargo");
     assert_eq!(
-        super::builds_images(Some(OsStr::new("1"))),
-        desktop,
-        "`{}=1` builds images on every desktop",
-        super::UNMEASURED_IMAGES
+        session.compile,
+        Some(compile),
+        "the build through cargo takes the record"
     );
-    for value in ["0", "", "true", "yes"] {
+
+    session
+        .on_change(&[edit_body(&fixture, 1)], &mut app.0)
+        .expect("the edit builds");
+    let replayed = std::fs::read_dir(&out)
+        .expect("the recorded compile's output")
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|file| {
+            file.to_string_lossy()
+                .ends_with(std::env::consts::DLL_SUFFIX)
+        })
+        .expect("the recorded compile wrote its image");
+    assert_eq!(
+        staged_bytes(&session),
+        std::fs::read(&replayed).expect("read the recorded compile's image"),
+        "the edit staged the recorded compile's image"
+    );
+    // What the recorded compile read, its relative names taken from its own directory.
+    let recorded_source = super::canonical_or_given(&elsewhere.path().join("app/src/lib.rs"));
+    assert!(
+        session.read.contains(&recorded_source),
+        "the read files are the recorded compile's: {:?}",
+        session.read
+    );
+
+    // An error of the recorded compile is the edit's, and leaves what the last image read.
+    let source = std::fs::read_to_string(&recorded_source).expect("the recorded library");
+    std::fs::write(
+        &recorded_source,
+        format!("{source}pub fn broken() -> u32 {{\n    \"\"\n}}\n"),
+    )
+    .expect("an edit with an error");
+    let failed = session
+        .on_change(&[edit_body(&fixture, 2)], &mut app.0)
+        .expect("the run goes on");
+    assert!(
+        matches!(failed.outcome, Reloaded::Failed(_)),
+        "{:?}",
+        failed.outcome
+    );
+    assert!(session.read.contains(&recorded_source));
+    std::fs::write(&recorded_source, source).expect("the error fixed");
+
+    // A compile that cannot run, here for cargo's lock on its build directory, builds through
+    // cargo.
+    let lock = std::fs::File::create(
+        out.parent()
+            .expect("the build directory")
+            .join(".cargo-lock"),
+    )
+    .expect("cargo's lock file");
+    lock.lock().expect("hold cargo's lock");
+    session
+        .on_change(&[edit_body(&fixture, 3)], &mut app.0)
+        .expect("the edit builds through cargo");
+    drop(lock);
+    assert_ne!(
+        staged_bytes(&session),
+        std::fs::read(&replayed).expect("read the recorded compile's image"),
+        "the edit built through cargo"
+    );
+    assert!(
+        session.read.contains(&super::canonical_or_given(
+            &fixture.app().join("src/lib.rs")
+        )),
+        "the read files are cargo's build's: {:?}",
+        session.read
+    );
+
+    session
+        .restart_in_process(&mut app.0)
+        .expect("the restart builds");
+    assert_ne!(
+        staged_bytes(&session),
+        std::fs::read(&replayed).expect("read the recorded compile's image"),
+        "a restart builds through cargo"
+    );
+    assert!(session.compile.is_some(), "a restart keeps the record");
+
+    let dep = fixture.root.join("dep/src/lib.rs");
+    let source = std::fs::read_to_string(&dep).expect("read the dependency");
+    std::fs::write(&dep, source.replace("{ 1 }", "{ 2 }")).expect("edit the dependency");
+    session
+        .on_change(std::slice::from_ref(&dep), &mut app.0)
+        .expect("the dependency edit builds");
+    assert!(
+        session.compile.is_none(),
+        "a dylib built again drops the record of the one before"
+    );
+}
+
+/// ADR-0394 §1: the recorded compile answers for an edit of the library's package alone. A
+/// crate whose manifest sits below the package's, such as a workspace member under a library
+/// rooted at the package (`path = "lib.rs"`), is compiled apart, so its edit builds through
+/// cargo; so does a restart, which names no file.
+#[test]
+fn an_edit_of_another_crate_builds_through_cargo() {
+    let fixture = Fixture::new(None);
+    let session = session(&fixture);
+    let app = fixture.app();
+    assert!(session.replays(&[app.join("src/lib.rs")]));
+    assert!(!session.replays(&[]), "a restart");
+    assert!(
+        !session.replays(&[app.join("src/lib.rs"), fixture.root.join("dep/src/lib.rs")]),
+        "a crate beside the package"
+    );
+
+    let member = app.join("member");
+    std::fs::create_dir_all(member.join("src")).expect("a member's sources");
+    std::fs::write(member.join("Cargo.toml"), "[package]\nname = \"inner\"\n")
+        .expect("its manifest");
+    std::fs::write(member.join("src/lib.rs"), "").expect("its library");
+    let mut package_root = session;
+    package_root.project.library_root = super::canonical_or_given(&app);
+    assert!(package_root.replays(&[app.join("lib.rs"), app.join("notes.txt")]));
+    assert!(
+        !package_root.replays(&[member.join("src/lib.rs")]),
+        "a crate below the package"
+    );
+}
+
+#[test]
+fn a_desktop_builds_images_unless_the_run_turns_them_off() {
+    use std::ffi::OsStr;
+    let desktop = cfg!(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "windows"
+    ));
+    for value in [None, Some(""), Some("1"), Some("true")] {
         assert_eq!(
-            super::builds_images(Some(OsStr::new(value))),
-            measured,
-            "`{}={value}` is not the opt-in",
-            super::UNMEASURED_IMAGES
+            super::builds_images(value.map(OsStr::new)),
+            desktop,
+            "`{}` {value:?}",
+            super::IMAGES_VARIABLE
         );
     }
+    assert!(
+        !super::builds_images(Some(OsStr::new("0"))),
+        "`{}=0` runs the static build",
+        super::IMAGES_VARIABLE
+    );
 }

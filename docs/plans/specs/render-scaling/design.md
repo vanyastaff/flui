@@ -76,8 +76,8 @@ readback не меняются.
 ## Счётчики
 
 Каждая задача, которая вводит механизм, вводит и его счётчик, иначе ворота нечем мерить: счётчик
-сцены и конвейера — в `FrameReport` (`crates/flui-testing/src/lib.rs`, `counters()`), счётчик движка —
-в `RasterCounters` (ниже).
+сцены и конвейера входит в `FrameReport` (`crates/flui-testing/src/frame_report.rs`, таблица `COUNTERS`),
+счётчик движка в `RasterCounters` (ниже).
 
 | Счётчик | Кто вводит | Что считает |
 |---|---|---|

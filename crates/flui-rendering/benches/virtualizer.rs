@@ -1,5 +1,11 @@
 //! Virtualization core benchmark (ADR-0003, including the lazy-sliver consumer).
 //!
+//! The question: how long the `Virtualizer` takes to seek an offset to an index, an index to an
+//! offset and a scroll window to its visible band over 1,000, 10,000 and 100,000 items, to grow by
+//! inserts over 256, 1,024 and 4,096 items, and how long the lazy `RenderSliverList` takes to query
+//! its band and to lay out a settled frame over 1,000, 10,000 and 100,000 items, each against a
+//! naive flat-array baseline where one exists, to compare a change to either before and after it.
+//!
 //! ## Virtualizer core
 //!
 //! Demonstrates the asymptotic win of the augmented B+-tree-backed
@@ -11,7 +17,7 @@
 //! - **index → offset** (prefix sum): tree is `O(log n)`, the naive sum is
 //!   `O(n)`.
 //! - **structural growth** (dynamic-list build): the tree grows by `O(log n)`
-//!   inserts (`O(n log n)` total); a Fenwick/BIT cannot insert mid-list at all —
+//!   front `splice`s (`O(n log n)` total); a Fenwick/BIT cannot insert mid-list at all:
 //!   a structural edit shifts indices, forcing an `O(n)` rebuild of the
 //!   cumulative structure (`O(n²)` total). This is the decisive reason the ADR
 //!   rejected a Fenwick/BIT for a *dynamic* list, and what this bench isolates.
@@ -258,9 +264,9 @@ fn bench_seek_index_to_offset(c: &mut Criterion) {
 // reorders, infinite feeds) the ADR rejected a Fenwick/BIT for. We build a list
 // of `n` items by inserting one at a time at the *front*:
 //
-// - **tree**: each insert is `O(log n)`; building the list is `O(n log n)`.
-//   (Driven through the public `set_count`, whose growth path is the same
-//   `O(log n)` tree insert — the backing tree never shifts, it rebalances.)
+// - **tree**: each insert is an `O(log n)` `splice` at index 0 followed by an
+//   `O(log n)` `set_measured` of the new item, so building the list is
+//   `O(n log n)`: the backing tree never shifts, it splits and joins.
 // - **Fenwick rebuild**: each insert shifts indices and forces an `O(n)`
 //   arithmetic rebuild of the cumulative structure, so building the list is
 //   `O(n²)` — the structural-edit cost that disqualified a Fenwick/BIT. (A plain
@@ -273,17 +279,20 @@ fn bench_seek_index_to_offset(c: &mut Criterion) {
 /// Sizes for the `O(n²)` Fenwick-rebuild structural bench (kept modest so the
 /// quadratic baseline stays in a measurable range).
 const GROWTH_SIZES: &[usize] = &[256, 1_024, 4_096];
-
 fn bench_structural_growth(c: &mut Criterion) {
     let mut group = c.benchmark_group("virtualizer/structural_growth");
     for &n in GROWTH_SIZES {
         group.bench_with_input(BenchmarkId::new("tree_n_log_n", n), &n, |b, _| {
             b.iter(|| {
-                // Grow 0 -> n one item at a time; each step is an O(log n) tree
-                // insert (no element shift).
+                // Grow 0 -> n by front insertion; each step is an O(log n)
+                // splice and an O(log n) measurement (no element shift). The
+                // extents vary so neighbouring items stay distinct runs.
                 let mut v = Virtualizer::new(0, 1.0);
-                for k in 1..=n {
-                    v.set_count(black_box(k));
+                for k in 0..n {
+                    let spliced = v
+                        .splice(black_box(0), 0, 1, v.anchor_item())
+                        .expect("a splice at 0 is in range");
+                    let _ = v.set_measured(0, extent_for(k), spliced.anchor);
                 }
                 black_box(v.len())
             });
@@ -294,8 +303,8 @@ fn bench_structural_growth(c: &mut Criterion) {
                 // cumulative array O(n), so the build is O(n^2) — the Fenwick
                 // structural-edit cost.
                 let mut fenwick = FenwickRebuildBaseline::new();
-                for _ in 0..n {
-                    fenwick.insert_and_rebuild(0, black_box(1.0));
+                for k in 0..n {
+                    fenwick.insert_and_rebuild(0, black_box(extent_for(k)));
                 }
                 black_box(fenwick.total())
             });

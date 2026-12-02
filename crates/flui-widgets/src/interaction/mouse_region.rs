@@ -208,8 +208,35 @@ impl MouseRegion {
         self.on_enter.is_some() || self.on_hover.is_some() || self.on_exit.is_some()
     }
 
+    /// The render object of this region, and whether the lane holds its
+    /// callbacks (see [`update_part`](Self::update_part)).
+    pub(crate) fn create_part(
+        &self,
+        ctx: &flui_view::RenderObjectContext<'_>,
+    ) -> (RenderMouseRegion, bool) {
+        let mut render_object = RenderMouseRegion::new();
+        self.configure(&mut render_object);
+        let installed = self.sync_mouse_region_target(ctx, &mut render_object);
+        (render_object, installed)
+    }
+
+    /// Bring `render_object` to this region, and answer whether the lane now
+    /// holds this region's callbacks. `false` when the context has no owner
+    /// graph, the lane refused the registration or the replacement, or the
+    /// region has no callbacks and never registered: a caller that skips an
+    /// unchanged update calls this again until it answers `true`.
+    pub(crate) fn update_part(
+        &self,
+        ctx: &flui_view::RenderObjectContext<'_>,
+        render_object: &mut RenderMouseRegion,
+    ) -> bool {
+        self.configure(render_object);
+        self.sync_mouse_region_target(ctx, render_object)
+    }
+
     /// Keep the render object's one mouse-region target in sync with the
-    /// complete enter/hover/exit callback set.
+    /// complete enter/hover/exit callback set, and answer whether the lane
+    /// holds this set now.
     ///
     /// A target, once registered, stays registered for as long as the render
     /// object stays mounted — including across a rebuild that empties the
@@ -231,7 +258,7 @@ impl MouseRegion {
         &self,
         ctx: &flui_view::RenderObjectContext<'_>,
         render_object: &mut RenderMouseRegion,
-    ) {
+    ) -> bool {
         let Some(writer) = ctx.writer_source() else {
             if self.has_callbacks() {
                 tracing::debug!(
@@ -239,26 +266,33 @@ impl MouseRegion {
                      enter/exit events will not be delivered"
                 );
             }
-            return;
+            return false;
         };
         match render_object.mouse_region_target() {
-            Some(target) => {
-                if let Err(error) = ctx.replace_mouse_region(target, self.mouse_callbacks(&writer))
-                {
+            Some(target) => match ctx.replace_mouse_region(target, self.mouse_callbacks(&writer)) {
+                Ok(()) => true,
+                Err(error) => {
                     tracing::warn!(?error, "MouseRegion callback replacement failed");
+                    false
                 }
-            }
+            },
             None if self.has_callbacks() => {
                 match ctx.register_mouse_region(self.mouse_callbacks(&writer)) {
-                    Ok(target) => render_object.set_mouse_region_target(Some(target)),
-                    Err(error) => tracing::debug!(
-                        ?error,
-                        "MouseRegion mounted without an active interaction lane; \
-                     enter/exit events will not be delivered"
-                    ),
+                    Ok(target) => {
+                        render_object.set_mouse_region_target(Some(target));
+                        true
+                    }
+                    Err(error) => {
+                        tracing::debug!(
+                            ?error,
+                            "MouseRegion mounted without an active interaction lane; \
+                             enter/exit events will not be delivered"
+                        );
+                        false
+                    }
                 }
             }
-            None => {}
+            None => false,
         }
     }
 }
@@ -288,10 +322,8 @@ impl RenderView for MouseRegion {
     type RenderObject = RenderMouseRegion;
 
     fn create_render_object(&self, ctx: &flui_view::RenderObjectContext<'_>) -> Self::RenderObject {
-        let mut render_object = RenderMouseRegion::new();
-        self.configure(&mut render_object);
-        self.sync_mouse_region_target(ctx, &mut render_object);
-        render_object
+        // Whether the lane took the callbacks is logged where it refused them.
+        self.create_part(ctx).0
     }
 
     fn update_render_object(
@@ -299,8 +331,7 @@ impl RenderView for MouseRegion {
         ctx: &flui_view::RenderObjectContext<'_>,
         render_object: &mut Self::RenderObject,
     ) -> flui_rendering::RenderUpdateImpact {
-        self.configure(render_object);
-        self.sync_mouse_region_target(ctx, render_object);
+        let _installed = self.update_part(ctx, render_object);
         flui_rendering::RenderUpdateImpact::NONE
     }
 

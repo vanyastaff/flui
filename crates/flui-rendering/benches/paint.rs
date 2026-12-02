@@ -1,8 +1,13 @@
-//! U1b — paint and compositing pipeline benchmarks.
+//! Paint and compositing pipeline benchmarks.
 //!
-//! Measures `run_paint` and `run_compositing` over flat and
-//! deep tree shapes. Setup runs layout (and layout+compositing for paint
-//! benches) so each timed iteration measures only the phase under test.
+//! The question: how long `run_paint` and `run_compositing` take over flat and deep trees of 10,
+//! 100 and 1,000 nodes, how long a frame takes when one or eight of N repaint boundaries are dirty
+//! or a nested boundary is, and what a property change (opacity alpha, transform matrix, rotated
+//! box turn, clip radius, clip path) costs on the update arm against the repaint arm over 1 to
+//! 10,000 leaves, to compare a change to paint before and after it.
+//!
+//! Setup runs layout (and layout+compositing for paint benches) so each timed iteration measures
+//! only the phase under test.
 //!
 //! Run with:
 //!   cargo bench -p flui-rendering --bench paint

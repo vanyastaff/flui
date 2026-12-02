@@ -114,3 +114,108 @@ pub(crate) fn two_expandeds_split_main_axis_by_flex_factor() {
     );
     t.finish();
 }
+
+/// Each option of `Row` and `Flexible` reaches the `RenderFlex`: two 20×10 and 30×20
+/// children in a 200×100 row move or resize as that option's rule says (the rules are
+/// the `flex_*` tables of `flui-objects`' render-object harness).
+pub(crate) fn flex_options_reach_the_render_flex() {
+    use flui_foundation::TextDirection;
+    use flui_objects::{MainAxisAlignment, MainAxisSize};
+    use flui_rendering::parent_data::FlexFit;
+    use flui_widgets::{Directionality, Flexible};
+
+    let row = || {
+        Row::new((SizedBox::new(20.0, 10.0), SizedBox::new(30.0, 20.0)))
+            .cross_axis_alignment(CrossAxisAlignment::Start)
+    };
+    fn in_row(view: impl IntoView) -> Constrain {
+        Constrain::tight(Size::new(200.0, 100.0)).child(view)
+    }
+    let placed = |x, y, width, height| (Some(Size::new(width, height)), Offset::new(x, y));
+    /// A case: its name, the mounted row, and each child's expected size and offset.
+    type Case = (&'static str, Constrain, [(Option<Size>, Offset); 2]);
+    let rows: Vec<Case> = vec![
+        // free 200 − 50 = 150 leads
+        (
+            "main axis end",
+            in_row(row().main_axis_alignment(MainAxisAlignment::End)),
+            [
+                placed(150.0, 0.0, 20.0, 10.0),
+                placed(170.0, 0.0, 30.0, 20.0),
+            ],
+        ),
+        (
+            "main axis space between",
+            in_row(row().main_axis_alignment(MainAxisAlignment::SpaceBetween)),
+            [placed(0.0, 0.0, 20.0, 10.0), placed(170.0, 0.0, 30.0, 20.0)],
+        ),
+        // 100 − height
+        (
+            "cross axis end",
+            in_row(row().cross_axis_alignment(CrossAxisAlignment::End)),
+            [
+                placed(0.0, 90.0, 20.0, 10.0),
+                placed(20.0, 80.0, 30.0, 20.0),
+            ],
+        ),
+        (
+            "cross axis stretch",
+            in_row(row().cross_axis_alignment(CrossAxisAlignment::Stretch)),
+            [
+                placed(0.0, 0.0, 20.0, 100.0),
+                placed(20.0, 0.0, 30.0, 100.0),
+            ],
+        ),
+        (
+            "spacing",
+            in_row(row().spacing(10.0)),
+            [placed(0.0, 0.0, 20.0, 10.0), placed(30.0, 0.0, 30.0, 20.0)],
+        ),
+        // a min-sized row under loose constraints is 50 wide, so end leads with nothing
+        (
+            "main axis size min",
+            Constrain::loose(Size::new(200.0, 100.0)).child(
+                row()
+                    .main_axis_size(MainAxisSize::Min)
+                    .main_axis_alignment(MainAxisAlignment::End),
+            ),
+            [placed(0.0, 0.0, 20.0, 10.0), placed(20.0, 0.0, 30.0, 20.0)],
+        ),
+        // right to left: the first child takes the rightmost 20
+        (
+            "rtl",
+            in_row(Directionality::new(TextDirection::Rtl, row())),
+            [
+                placed(180.0, 0.0, 20.0, 10.0),
+                placed(150.0, 0.0, 30.0, 20.0),
+            ],
+        ),
+        // shares 200·1/4 and 200·3/4; the loose child keeps 20, the tight one fills 150
+        (
+            "flexible flex and fit",
+            in_row(
+                Row::new((
+                    Flexible::new(SizedBox::new(20.0, 10.0)).flex(1),
+                    Flexible::new(SizedBox::new(30.0, 20.0))
+                        .flex(3)
+                        .fit(FlexFit::Tight),
+                ))
+                .cross_axis_alignment(CrossAxisAlignment::Start),
+            ),
+            [placed(0.0, 0.0, 20.0, 10.0), placed(20.0, 0.0, 150.0, 20.0)],
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (case, fixture, expected) in rows {
+        let mut t = Tester::mount(fixture);
+        let actual: Vec<(Option<Size>, Offset)> = boxes_under_fixture(&mut t)
+            .into_iter()
+            .map(|child| (child.size, child.offset))
+            .collect();
+        if actual != expected {
+            failures.push(format!("{case}: {actual:?}, expected {expected:?}"));
+        }
+        t.finish();
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

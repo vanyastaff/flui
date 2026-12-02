@@ -1,6 +1,12 @@
 //! Static text inside a [`SelectionArea`] publishes runs and is selected by
 //! assistive technology as one document (ADR-0214), read back through
 //! `accesskit_consumer` as an adapter reads it.
+//!
+//! Every test here stays on the widget harness: each reads the AccessKit tree and its text
+//! runs through `accesskit_consumer`, sends a node `SetTextSelection` or another action by
+//! name, or reads the primary selection, none of which `flui_testing::scenario::Tester`
+//! has. The reads and verbs it lacks are the `A11yQuery` and `Harness` entries of ADR-0400 in
+//! `docs/gaps.md`.
 
 use std::cell::RefCell;
 use std::rc::Rc;

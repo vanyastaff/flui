@@ -7,6 +7,7 @@
 //! end addresses it, and a call whose parameters name another window is refused.
 
 use std::fmt;
+use std::path::Path;
 use std::time::Duration;
 
 use crate::act::{ActOutcome, Effect, JournalSpan};
@@ -55,6 +56,27 @@ pub trait Connection {
     /// `checks`, and hands back every check that did not pass, a check it cannot make among
     /// them as cannot-verify. An empty list is a clean end.
     fn finish(&mut self, checks: &EndChecks) -> Vec<UnpassedCheck>;
+
+    /// Write the records of the window's frame to `directory` (ADR-0406 §2), the capture's
+    /// header naming `step` of the asking tester's journal. A connection that reads no frame in
+    /// process, an application it reaches over a wire among them, writes nothing and answers
+    /// [`FrameCaptureWrite::NoFrame`], as this default does.
+    fn write_frame_capture(&mut self, _step: u64, _directory: &Path) -> FrameCaptureWrite {
+        FrameCaptureWrite::NoFrame
+    }
+}
+
+/// What [`Connection::write_frame_capture`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FrameCaptureWrite {
+    /// The capture is in the directory.
+    Written,
+    /// The connection reads no frame in process, so it wrote nothing.
+    NoFrame,
+    /// The capture could not be written; the text says what the directory or the file system
+    /// refused.
+    Refused(String),
 }
 
 /// Why a call has no answer to hand back.
@@ -186,7 +208,10 @@ pub struct EndChecks {
     pub audit: Vec<AuditRule>,
     /// Check that every value the test dropped was dropped.
     pub drop_ledger: bool,
-    /// Check that nothing is left behind: no timer, ticker or background work.
+    /// Check that nothing is left behind: no timer, ticker or background work, and once the root
+    /// is unmounted no node in the window's element, render or semantics tree (a window that
+    /// runs no frame at the end, being hidden, assembles no semantics, so its semantics tree is
+    /// not read).
     pub left_behind: bool,
 }
 

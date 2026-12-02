@@ -384,7 +384,7 @@ fn bounded_reused_targets_preserve_pixels() {
         let candidate = target
             .begin(&domain, size, wgpu::TextureFormat::Rgba8Unorm, false)
             .expect("two-slot quota admits reused candidate");
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
         {
             let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {

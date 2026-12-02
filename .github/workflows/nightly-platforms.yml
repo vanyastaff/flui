@@ -38,9 +38,6 @@ name: Nightly platforms
 # official package and every facade feature that links one, and reads the export count of its
 # development dylib against the budget of ADR-0096 §4.
 #
-# Windows builds images only under `FLUI_RUN_IMAGES=1` until ADR-0096 §2 has timed its rebuild,
-# so the reload and export scenarios set it, and run Windows' loader before a user's run does.
-#
 # The reload timing, `an_image_reload_is_timed_against_the_static_build` in the same file, runs
 # only when the workflow is started by hand with `time-reloads`, which runs it alone on Windows,
 # or on a push to a pull request this workflow takes while the pull request carries the
@@ -54,6 +51,14 @@ name: Nightly platforms
 # for each page with `flui_wait` instead of reading in a loop. Its build is a test of its own,
 # `the_acceptance_app_builds_and_answers_on_the_desktop`, which nextest runs first with a
 # build's budget (.config/nextest.toml), so the scenario's budget covers only driving the app.
+#
+# The frame-time scenario, `the_acceptance_app_records_its_frame_times` in the same file, runs on
+# the desktop legs too: it opens and closes Settings, each inside a `flui perf record` span
+# beside the driver, and appends each span's report to `$FLUI_FRAME_TIMES`. The leg's
+# `frame-trend` action then judges those records with `flui perf trend` against the same
+# platform's records of the last 30 scheduled runs on main, kept as `frame-times-<platform>`
+# artifacts for 90 days, and warns for a scenario whose 90th-percentile frame time is over the
+# 95th percentile of its history (ADR-0396 §4). A frame time never fails a run.
 #
 # Each leg's commands are the ones a developer runs on that host
 # (docs/testing.md). A row of crates/flui-native/platform-parity.toml that
@@ -82,8 +87,13 @@ on:
       - "packages/flui-hot-reload/src/image/code_range.rs"
       - "crates/flui-cli/src/commands/run/image_session.rs"
       - "crates/flui-cli/src/commands/run/dev_dylib.rs"
+      - "crates/flui-cli/src/commands/run/dev_dylib/image_compile.rs"
+      - "crates/flui-cli/src/commands/run/dep_info.rs"
       - "crates/flui-cli/src/commands/run/staged.rs"
       - "crates/flui-cli/src/commands/run/launch.rs"
+      - "crates/flui-cli/src/commands/perf.rs"
+      - "crates/flui-cli/src/commands/perf/**"
+      - ".github/actions/frame-trend/action.yml"
 
 permissions:
   contents: read
@@ -107,14 +117,18 @@ env:
   RUSTUP_HOME: ${{ github.workspace }}/../flui-nightly-rustup
   SCENARIO: cli_live_agent::an_agent_presses_the_counter_on_a_live_device
   # The desktop legs also run the reload scenario and drive the acceptance application
-  # through `flui mcp`.
-  DESKTOP_SCENARIOS: "test(=cli_live_agent::an_agent_presses_the_counter_on_a_live_device) | test(=cli_live_agent::an_edited_counter_keeps_its_count_across_two_images) | test(=cli_live_agent::the_dylib_of_every_official_package_fits_a_windows_dll) | test(=cli_live_agent::the_acceptance_app_builds_and_answers_on_the_desktop) | test(=cli_live_agent::an_agent_drives_the_acceptance_app_on_the_desktop)"
+  # through `flui mcp`, timing its frames.
+  DESKTOP_SCENARIOS: "test(=cli_live_agent::an_agent_presses_the_counter_on_a_live_device) | test(=cli_live_agent::an_edited_counter_keeps_its_count_across_two_images) | test(=cli_live_agent::the_dylib_of_every_official_package_fits_a_windows_dll) | test(=cli_live_agent::the_acceptance_app_builds_and_answers_on_the_desktop) | test(=cli_live_agent::an_agent_drives_the_acceptance_app_on_the_desktop) | test(=cli_live_agent::the_acceptance_app_records_its_frame_times)"
 
 jobs:
   desktop:
     name: ${{ matrix.os }} (flui-native, GPU readback on ${{ matrix.gpu }})
     if: ${{ !inputs.time-reloads }}
     runs-on: ${{ matrix.os }}
+    # `actions: read` lists and downloads the earlier runs' frame-time artifacts.
+    permissions:
+      contents: read
+      actions: read
     # The suites take about 70 minutes on Windows, and each scenario builds a project of its own
     # from cold, about 16 minutes there.
     timeout-minutes: 180
@@ -124,8 +138,10 @@ jobs:
         include:
           - os: windows-latest
             gpu: dx12
+            platform: windows
           - os: macos-latest
             gpu: metal
+            platform: macos
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -212,7 +228,18 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           FLUI_CLI_LIVE_DEVICE: desktop
+          FLUI_FRAME_TIMES: ${{ runner.temp }}/frame-times.jsonl
+          FLUI_FRAME_TIMES_PLATFORM: ${{ matrix.platform }}
         run: cargo nextest run -p flui-cli --locked --no-capture --test cli_it -E "$DESKTOP_SCENARIOS"
+
+      - name: Frame-time trend
+        if: ${{ !cancelled() }}
+        # The trend warns; an artifact upload that fails does not fail the leg either.
+        continue-on-error: true
+        uses: ./.github/actions/frame-trend
+        with:
+          platform: ${{ matrix.platform }}
+          records: ${{ runner.temp }}/frame-times.jsonl
 
   # Linux's suites run on every pull request; this leg runs the scenario on
   # the native X11 host under Xvfb, so a scenario broken everywhere shows as
@@ -221,6 +248,10 @@ jobs:
     name: Linux X11 (counter, reload and acceptance scenarios)
     if: ${{ !inputs.time-reloads }}
     runs-on: ubuntu-26.04
+    # `actions: read` lists and downloads the earlier runs' frame-time artifacts.
+    permissions:
+      contents: read
+      actions: read
     timeout-minutes: 90
     steps:
       - name: Checkout
@@ -252,9 +283,20 @@ jobs:
         env:
           FLUI_CLI_LIVE_DEVICE: desktop
           WAYLAND_DISPLAY: ""
+          FLUI_FRAME_TIMES: ${{ runner.temp }}/frame-times.jsonl
+          FLUI_FRAME_TIMES_PLATFORM: linux-x11
         run: >-
           xvfb-run -a -s "-screen 0 1280x1024x24 -noreset"
           cargo nextest run -p flui-cli --locked --no-capture --test cli_it -E "$DESKTOP_SCENARIOS"
+
+      - name: Frame-time trend
+        if: ${{ !cancelled() }}
+        # The trend warns; an artifact upload that fails does not fail the leg either.
+        continue-on-error: true
+        uses: ./.github/actions/frame-trend
+        with:
+          platform: linux-x11
+          records: ${{ runner.temp }}/frame-times.jsonl
 
   ios:
     name: iOS Simulator (counter scenario)
@@ -358,10 +400,10 @@ jobs:
           # in case the device has gone.
           script: cargo nextest run -p flui-cli --locked --no-capture --test cli_it -E "test(=$SCENARIO)" || { timeout 60 adb logcat -d -b crash; exit 1; }
 
-  # ADR-0096 §2 times a host's image reload against its static build on the same edit before
-  # the host builds images. Run by hand with `time-reloads`, which runs this job alone, or on a
-  # push to a pull request this workflow takes while it carries the `performance` label (adding
-  # the label starts nothing), beside the other legs;
+  # ADR-0096 §2 times a host's image reload against its static build on the same edit, the
+  # evidence that images serve there. Run by hand with `time-reloads`, which runs this job
+  # alone, or on a push to a pull request this workflow takes while it carries the
+  # `performance` label (adding the label starts nothing), beside the other legs;
   # the two sessions' times are in the step's log.
   reload-timing:
     name: Windows (reload timing)

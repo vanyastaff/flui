@@ -2,6 +2,24 @@
 //! keys, the IME session and its cursor-area loop, pointer selection, the
 //! obscured-text mapping as the render object sees it, and composing-region
 //! paint.
+//!
+//! The tests of the pointer, the selection contacts, the painted highlight, the ambient
+//! direction and the obscured text run on the scenario tester. The others stay on the widget
+//! harness, each for a read or a verb the tester does not give; what is missing is listed
+//! under ADR-0400 in `docs/gaps.md`:
+//!
+//! - those that mount an input-method host (`mount_with_ime`, `mount_with_push_ime`) share that
+//!   need: they read the host's text store, its recorded calls or its clients, or send it
+//!   events, or read the platform clipboard;
+//! - `a_field_measures_and_hit_tests_the_current_text_scale` reads the render object's
+//!   intrinsic dimensions (`Frame::read` takes `&R`, `crates/flui-testing/src/frame.rs:255`,
+//!   and an intrinsic needs the owner);
+//! - `text_store::editable_paint_places_long_text_under_the_viewport_clip` reads each
+//!   picture's ancestors in the layer tree with their clip behaviour and width, where
+//!   `Frame::layers` names kinds only (`crates/flui-testing/src/frame/layers.rs:12`);
+//! - `arrow_keys_step_toward_the_side_of_the_line_they_name` asserts that the field consumed
+//!   each key, which `Tester::press_keys` does not answer
+//!   (`crates/flui-testing/src/scenario/tester.rs:612`).
 
 use std::rc::Rc;
 
@@ -12,6 +30,31 @@ use flui_platform::{
     input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState, Modifiers},
 };
 use flui_widgets::{EditableText, TextEditingController};
+use std::time::Duration;
+
+use flui_protocol::geometry::LogicalPoint;
+use flui_protocol::input::PointerDevice;
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
+use flui_widgets::Semantics;
+
+use crate::common::contact::Contact;
+
+/// `field`, heard as "Field", as an application's field is.
+fn named_field(field: EditableText) -> Semantics {
+    Semantics::new().label("Field").child(field)
+}
+
+/// The window point `dx`, `dy` from the top left of the one field the test mounted.
+fn field_point(t: &mut Tester, dx: f64, dy: f64) -> LogicalPoint {
+    let origin = t
+        .frame()
+        .only::<RenderEditable>()
+        .expect("the test mounts one field")
+        .rect()
+        .expect("the field is laid out and placed")
+        .origin();
+    LogicalPoint::new(origin.x + dx, origin.y + dy)
+}
 
 /// Platform requests travel through the real UI runtime inbox and the mounted
 /// EditableText producer; no callback or controller setter stands in for them.
@@ -1239,11 +1282,15 @@ pub(crate) fn inherited_text_sizing_updates_editable_glyphs_and_caret() {
 pub(crate) fn an_obscured_field_never_hands_its_real_text_to_the_render_object() {
     let controller = TextEditingController::with_text("hunter2");
     let focus_node = FocusNode::with_debug_label("obscured field");
-    let harness = crate::common::harness::mount_with_ime(
+    let mut t = Tester::mount(named_field(
         EditableText::new(controller, Rc::clone(&focus_node)).obscure_text(true),
-    );
+    ));
 
-    let painted = with_render_editable(&harness, |editable| editable.plain_text().to_string())
+    let (_, painted) = t
+        .frame()
+        .read_all::<RenderEditable, String>(|editable| editable.plain_text().to_string())
+        .into_iter()
+        .next()
         .expect("a mounted EditableText always has a RenderEditable");
 
     assert_eq!(
@@ -1256,6 +1303,7 @@ pub(crate) fn an_obscured_field_never_hands_its_real_text_to_the_render_object()
         "no fragment of the plaintext may reach the render object, got \
              {painted:?}"
     );
+    t.finish();
 }
 
 /// A tap places the caret where it landed.
@@ -1271,17 +1319,19 @@ pub(crate) fn an_obscured_field_never_hands_its_real_text_to_the_render_object()
 pub(crate) fn a_tap_places_the_caret_where_it_landed() {
     let controller = TextEditingController::with_text("hello world");
     let focus_node = FocusNode::with_debug_label("tapped field");
-    let harness = crate::common::harness::mount_with_ime(EditableText::new(
+    let mut t = Tester::mount(named_field(EditableText::new(
         controller.clone(),
         Rc::clone(&focus_node),
-    ));
+    )));
     assert_eq!(
         controller.caret_byte_offset(),
         11,
         "precondition: the caret starts at the end"
     );
 
-    harness.dispatch_pointer_down(1.0, 5.0);
+    let mouse = Contact::mouse();
+    let at = field_point(&mut t, 1.0, 5.0);
+    mouse.press(&mut t, at);
 
     assert_eq!(
         controller.caret_byte_offset(),
@@ -1289,6 +1339,8 @@ pub(crate) fn a_tap_places_the_caret_where_it_landed() {
         "a tap at the left edge belongs before the first character"
     );
     assert!(!controller.has_selection(), "a tap collapses");
+    mouse.release(&mut t);
+    t.finish();
 }
 
 /// A field measures and hit-tests the glyphs of the current system text scale.
@@ -1601,14 +1653,17 @@ pub(crate) fn a_press_reentered_by_its_commit_is_not_a_second_contact() {
 pub(crate) fn a_drag_selects_from_its_start_to_the_pointer() {
     let controller = TextEditingController::with_text("hello world");
     let focus_node = FocusNode::with_debug_label("dragged field");
-    let harness = crate::common::harness::mount_with_ime(EditableText::new(
+    let mut t = Tester::mount(named_field(EditableText::new(
         controller.clone(),
         Rc::clone(&focus_node),
-    ));
+    )));
 
-    harness.dispatch_pointer_down(1.0, 5.0);
+    let mouse = Contact::mouse();
+    let start = field_point(&mut t, 1.0, 5.0);
+    mouse.press(&mut t, start);
     let from = controller.caret_byte_offset();
-    harness.dispatch_pointer_move(400.0, 5.0);
+    let end = field_point(&mut t, 400.0, 5.0);
+    mouse.move_to(&mut t, end);
 
     let selection = controller.selection();
     assert_eq!(
@@ -1624,6 +1679,8 @@ pub(crate) fn a_drag_selects_from_its_start_to_the_pointer() {
         selection.end,
         "the caret follows the pointer, not the lower end"
     );
+    mouse.release(&mut t);
+    t.finish();
 }
 
 /// A double-tap selects the whole word under it — the composition
@@ -1637,19 +1694,22 @@ pub(crate) fn a_drag_selects_from_its_start_to_the_pointer() {
 /// in `wrap_double_tap_word_select` — the selection stays collapsed
 /// after the second tap, same as the first.
 pub(crate) fn a_double_tap_selects_the_word_under_it() {
-    use std::time::Duration;
-
     let controller = TextEditingController::with_text("hello world");
     let focus_node = FocusNode::with_debug_label("double-tapped field");
-    let mut harness = crate::common::lay_out(
-        EditableText::new(controller.clone(), Rc::clone(&focus_node)),
-        crate::common::tight(200.0, 40.0),
+    let mut t = Tester::mount_in(
+        named_field(EditableText::new(
+            controller.clone(),
+            Rc::clone(&focus_node),
+        )),
+        TestWindow::new(WindowSpec::new(200, 40)),
     );
 
     // First tap: places a collapsed caret, same as
     // `a_tap_places_the_caret_where_it_landed`.
-    harness.dispatch_pointer_down(1.0, 5.0);
-    harness.dispatch_pointer_up(1.0, 5.0);
+    let mouse = Contact::mouse();
+    let at = field_point(&mut t, 1.0, 5.0);
+    mouse.press(&mut t, at);
+    mouse.release(&mut t);
     assert!(
         !controller.has_selection(),
         "the first tap alone only collapses"
@@ -1657,15 +1717,17 @@ pub(crate) fn a_double_tap_selects_the_word_under_it() {
 
     // Advance the presentation-owned arena clock past the debounce interval,
     // while remaining inside the double-tap window.
-    harness.pump_for(Duration::from_millis(40));
+    t.pump_for(Duration::from_millis(40));
     // Second tap, same spot: `on_double_tap_down` widens it to the word.
-    harness.dispatch_pointer_down(1.0, 5.0);
+    mouse.press(&mut t, at);
 
     assert_eq!(
         controller.selection(),
         0..5,
         "a double-tap at the start of \"hello\" selects the whole word"
     );
+    mouse.release(&mut t);
+    t.finish();
 }
 
 /// The arrow keys stop on the grapheme boundaries the painter clusters text
@@ -3068,118 +3130,85 @@ pub(crate) fn deleting_a_separator_keeps_the_caret_after_the_joined_flag() {
     assert_eq!(controller.caret_byte_offset(), 1);
 }
 
-fn selection_contact(id: u64) -> flui_interaction::ids::PointerId {
-    flui_interaction::ids::PointerId::new(
-        std::num::NonZeroU64::new(id).expect("nonzero fixture contact"),
-    )
-}
-
-fn selection_field() -> (crate::common::LaidOut, TextEditingController, Rc<FocusNode>) {
-    use flui_foundation::geometry::Size;
-    use flui_rendering::constraints::BoxConstraints;
+fn selection_field() -> (Tester, TextEditingController, Rc<FocusNode>) {
     let controller = TextEditingController::with_text("hello world");
     let focus = FocusNode::with_debug_label("persistent selection contact");
-    let tree = crate::common::lay_out(
-        EditableText::new(controller.clone(), Rc::clone(&focus)),
-        BoxConstraints::tight(Size::new(500.0, 40.0)),
+    let t = Tester::mount_in(
+        named_field(EditableText::new(controller.clone(), Rc::clone(&focus))),
+        TestWindow::new(WindowSpec::new(500, 40)),
     );
-    (tree, controller, focus)
+    (t, controller, focus)
+}
+
+/// The point `x`, `y` of the window the selection field fills.
+fn at(x: f64, y: f64) -> LogicalPoint {
+    LogicalPoint::new(x, y)
+}
+
+/// The touch contact named `id`: one pointer of the window's input.
+fn selection_contact(id: &str) -> Contact {
+    Contact::named(id, PointerDevice::Touch)
 }
 
 pub(crate) fn selection_drag_survives_a_same_controller_rebuild() {
-    use flui_foundation::geometry::Offset;
-    use flui_interaction::events::{
-        PointerKind, make_cancel_event_for_id, make_down_event_for_id, make_move_event_for_id,
-    };
-    let (mut tree, controller, focus) = selection_field();
-    let contact = selection_contact(41);
-    tree.dispatch_pointer_event(
-        &make_down_event_for_id(contact, Offset::new(1.0, 5.0), PointerKind::Touch)
-            .expect("finite selection fixture"),
-    );
+    let (mut t, controller, focus) = selection_field();
+    let contact = selection_contact("contact-41");
+    contact.press(&mut t, at(1.0, 5.0));
     let anchor = controller.caret_byte_offset();
     assert_eq!(anchor, 0);
-    tree.pump_widget(EditableText::new(controller.clone(), Rc::clone(&focus)).caret_height(19.0));
-    tree.dispatch_pointer_event(
-        &make_move_event_for_id(contact, Offset::new(400.0, 5.0), PointerKind::Touch)
-            .expect("finite selection fixture"),
-    );
+    t.replace_root(named_field(
+        EditableText::new(controller.clone(), Rc::clone(&focus)).caret_height(19.0),
+    ));
+    contact.move_to(&mut t, at(400.0, 5.0));
     assert_eq!(controller.selection().start, anchor);
     assert!(controller.selection().end > anchor);
-    tree.dispatch_pointer_event(&make_cancel_event_for_id(contact, PointerKind::Touch));
-    let next = selection_contact(42);
-    tree.dispatch_pointer_event(
-        &make_down_event_for_id(next, Offset::new(400.0, 5.0), PointerKind::Touch)
-            .expect("finite selection fixture"),
-    );
+    contact.cancel(&mut t);
+    let next = selection_contact("contact-42");
+    next.press(&mut t, at(400.0, 5.0));
     let next_anchor = controller.caret_byte_offset();
-    tree.dispatch_pointer_event(
-        &make_move_event_for_id(next, Offset::new(1.0, 5.0), PointerKind::Touch)
-            .expect("finite selection fixture"),
-    );
+    next.move_to(&mut t, at(1.0, 5.0));
     assert!(controller.caret_byte_offset() < next_anchor);
+    next.release(&mut t);
+    t.finish();
 }
 
 fn foreign_selection_terminal(cancel: bool) {
-    use flui_foundation::geometry::Offset;
-    use flui_interaction::events::{
-        PointerKind, make_cancel_event_for_id, make_down_event_for_id, make_move_event_for_id,
-        make_up_event_for_id,
-    };
-    let (tree, controller, _focus) = selection_field();
-    let own = selection_contact(51);
-    let foreign = selection_contact(52);
-    tree.dispatch_pointer_event(
-        &make_down_event_for_id(own, Offset::new(1.0, 5.0), PointerKind::Touch)
-            .expect("finite selection fixture"),
-    );
+    let (mut t, controller, _focus) = selection_field();
+    let own = selection_contact("contact-51");
+    let foreign = selection_contact("contact-52");
+    own.press(&mut t, at(1.0, 5.0));
     let anchor = controller.caret_byte_offset();
-    tree.dispatch_pointer_event(
-        &make_down_event_for_id(foreign, Offset::new(150.0, 5.0), PointerKind::Touch)
-            .expect("finite selection fixture"),
-    );
+    foreign.press(&mut t, at(150.0, 5.0));
     assert_eq!(
         controller.caret_byte_offset(),
         anchor,
         "first contact owns selection"
     );
-    tree.dispatch_pointer_event(
-        &make_move_event_for_id(foreign, Offset::new(400.0, 5.0), PointerKind::Touch)
-            .expect("finite selection fixture"),
-    );
+    foreign.move_to(&mut t, at(400.0, 5.0));
     assert_eq!(
         controller.caret_byte_offset(),
         anchor,
         "foreign move cannot select"
     );
-    let terminal = if cancel {
-        make_cancel_event_for_id(foreign, PointerKind::Touch)
+    if cancel {
+        foreign.cancel(&mut t);
     } else {
-        make_up_event_for_id(foreign, Offset::new(400.0, 5.0), PointerKind::Touch)
-            .expect("finite selection fixture")
-    };
-    tree.dispatch_pointer_event(&terminal);
-    tree.dispatch_pointer_event(
-        &make_move_event_for_id(own, Offset::new(400.0, 5.0), PointerKind::Touch)
-            .expect("finite selection fixture"),
-    );
+        foreign.release(&mut t);
+    }
+    own.move_to(&mut t, at(400.0, 5.0));
     assert_eq!(controller.selection().start, anchor);
     assert!(
         controller.selection().end > anchor,
         "foreign terminal preserves own drag"
     );
-    tree.dispatch_pointer_event(&make_cancel_event_for_id(own, PointerKind::Touch));
-    let next = selection_contact(53);
-    tree.dispatch_pointer_event(
-        &make_down_event_for_id(next, Offset::new(400.0, 5.0), PointerKind::Touch)
-            .expect("finite selection fixture"),
-    );
+    own.cancel(&mut t);
+    let next = selection_contact("contact-53");
+    next.press(&mut t, at(400.0, 5.0));
     let next_anchor = controller.caret_byte_offset();
-    tree.dispatch_pointer_event(
-        &make_move_event_for_id(next, Offset::new(1.0, 5.0), PointerKind::Touch)
-            .expect("finite selection fixture"),
-    );
+    next.move_to(&mut t, at(1.0, 5.0));
     assert!(controller.caret_byte_offset() < next_anchor);
+    next.release(&mut t);
+    t.finish();
 }
 
 pub(crate) fn foreign_release_preserves_the_selection_contact() {
@@ -3190,54 +3219,43 @@ pub(crate) fn foreign_cancel_preserves_the_selection_contact() {
 }
 
 fn selection_retarget(replace: bool) {
-    use flui_foundation::geometry::Offset;
-    use flui_interaction::events::{
-        PointerKind, make_cancel_event_for_id, make_down_event_for_id, make_move_event_for_id,
-    };
-    let (mut tree, old, focus) = selection_field();
-    let own = selection_contact(61);
-    tree.dispatch_pointer_event(
-        &make_down_event_for_id(own, Offset::new(1.0, 5.0), PointerKind::Touch)
-            .expect("finite selection fixture"),
-    );
+    let (mut t, old, focus) = selection_field();
+    let own = selection_contact("contact-61");
+    own.press(&mut t, at(1.0, 5.0));
     let current = if replace {
         TextEditingController::with_text("replacement")
     } else {
         old
     };
-    tree.pump_widget(EditableText::new(current.clone(), Rc::clone(&focus)).enabled(replace));
+    t.replace_root(named_field(
+        EditableText::new(current.clone(), Rc::clone(&focus)).enabled(replace),
+    ));
     if !replace {
-        tree.pump_widget(EditableText::new(current.clone(), Rc::clone(&focus)));
+        t.replace_root(named_field(EditableText::new(
+            current.clone(),
+            Rc::clone(&focus),
+        )));
     }
     let before = current.caret_byte_offset();
-    tree.dispatch_pointer_event(
-        &make_move_event_for_id(
-            own,
-            Offset::new(if replace { 1.0 } else { 400.0 }, 5.0),
-            PointerKind::Touch,
-        )
-        .expect("finite selection fixture"),
-    );
+    // A point away from the press: a contact that has not moved from where it went down
+    // edits nothing here, retired or not, so the assertion would hold either way.
+    own.move_to(&mut t, at(if replace { 40.0 } else { 400.0 }, 5.0));
     assert_eq!(
         current.caret_byte_offset(),
         before,
         "retired contact cannot edit the current document"
     );
-    tree.dispatch_pointer_event(&make_cancel_event_for_id(own, PointerKind::Touch));
-    let next = selection_contact(62);
-    tree.dispatch_pointer_event(
-        &make_down_event_for_id(next, Offset::new(400.0, 5.0), PointerKind::Touch)
-            .expect("finite selection fixture"),
-    );
+    own.cancel(&mut t);
+    let next = selection_contact("contact-62");
+    next.press(&mut t, at(400.0, 5.0));
     let anchor = current.caret_byte_offset();
-    tree.dispatch_pointer_event(
-        &make_move_event_for_id(next, Offset::new(1.0, 5.0), PointerKind::Touch)
-            .expect("finite selection fixture"),
-    );
+    next.move_to(&mut t, at(1.0, 5.0));
     assert!(
         current.caret_byte_offset() < anchor,
         "new contact edits after retirement"
     );
+    next.release(&mut t);
+    t.finish();
 }
 
 pub(crate) fn disabling_the_field_retires_its_selection_contact() {
@@ -3519,23 +3537,13 @@ pub(crate) fn enter_moves_the_focus_as_the_fields_enter_key_says() {
 }
 
 /// The colours of the rectangles the frame paints, in layer order.
-fn painted_rect_colors(laid: &crate::common::LaidOut) -> Vec<flui_painting::styling::Color> {
-    use flui_layer::Layer;
+fn painted_rect_colors(t: &mut Tester) -> Vec<flui_painting::styling::Color> {
     use flui_painting::DrawOp;
-    let tree = laid.layer_tree().expect("a painted frame");
-    tree.iter()
-        .filter_map(|(_, node)| match node.layer() {
-            Layer::Picture(picture) => Some(
-                picture
-                    .picture()
-                    .iter()
-                    .map(|command| command.op.clone())
-                    .collect::<Vec<_>>(),
-            ),
-            _ => None,
-        })
-        .flatten()
-        .filter_map(|op| match op {
+    t.frame()
+        .draw_list()
+        .commands()
+        .iter()
+        .filter_map(|command| match &command.op {
             DrawOp::Rect { paint, .. } => Some(paint.color),
             _ => None,
         })
@@ -3557,26 +3565,30 @@ pub(crate) fn a_field_highlights_its_selection_with_the_inherited_style() {
         if let Some(style) = field_style {
             field = field.selection_style(style);
         }
-        let mut laid = crate::common::lay_out(
-            DefaultSelectionStyle::new(inherited, SizedBox::new(300.0, 40.0).child(field)),
-            crate::common::tight(300.0, 40.0),
+        let mut t = Tester::mount_in(
+            DefaultSelectionStyle::new(
+                inherited,
+                SizedBox::new(300.0, 40.0).child(Semantics::new().label("Field").child(field)),
+            ),
+            TestWindow::new(WindowSpec::new(300, 40)),
         );
         let _ = focus.request_focus();
         controller.set_selection(0, 5);
-        laid.tick();
-        let focused = painted_rect_colors(&laid);
+        t.pump();
+        let focused = painted_rect_colors(&mut t);
         assert!(
             focused.contains(&expected.active),
             "a focused field paints the active highlight, painted {focused:?}"
         );
         focus.unfocus();
-        laid.tick();
-        let blurred = painted_rect_colors(&laid);
+        t.pump();
+        let blurred = painted_rect_colors(&mut t);
         assert_eq!(controller.selection(), 0..5, "a blur keeps the selection");
         assert!(
             blurred.contains(&expected.inactive) && !blurred.contains(&expected.active),
             "a blurred field paints the inactive highlight, painted {blurred:?}"
         );
+        t.finish();
     }
 }
 
@@ -3595,34 +3607,37 @@ pub(crate) fn a_field_lays_its_line_out_in_the_ambient_direction() {
     use flui_widgets::Directionality;
 
     let field = || StaticChild {
-        inner: EditableText::new(
+        inner: named_field(EditableText::new(
             TextEditingController::new(),
             FocusNode::with_debug_label("directional field"),
-        )
+        ))
         .boxed(),
     };
-    let laid_out = |harness: &crate::common::harness::Harness| {
-        with_render_editable(harness, |editable| {
-            (
-                editable.painter().text_direction(),
-                editable.caret_offset().dx,
-            )
-        })
-        .expect("a mounted EditableText always has a RenderEditable")
+    let laid_out = |t: &mut Tester| {
+        let (_, laid_out) = t
+            .frame()
+            .read_all::<RenderEditable, (Option<TextDirection>, f64)>(|editable| {
+                (
+                    editable.painter().text_direction(),
+                    editable.caret_offset().dx,
+                )
+            })
+            .into_iter()
+            .next()
+            .expect("a mounted EditableText always has a RenderEditable");
+        laid_out
     };
 
-    let mut harness =
-        crate::common::harness::mount(Directionality::new(TextDirection::Rtl, field()));
-    let (direction, caret_x) = laid_out(&harness);
+    let mut t = Tester::mount(Directionality::new(TextDirection::Rtl, field()));
+    let (direction, caret_x) = laid_out(&mut t);
     assert_eq!(direction, Some(TextDirection::Rtl));
     assert!(
         caret_x > 700.0,
         "a right-to-left field's empty line starts at its right edge, the caret at {caret_x}"
     );
 
-    harness.swap_root(Directionality::new(TextDirection::Ltr, field()));
-    harness.tick();
-    let (direction, caret_x) = laid_out(&harness);
+    t.replace_root(Directionality::new(TextDirection::Ltr, field()));
+    let (direction, caret_x) = laid_out(&mut t);
     assert_eq!(
         direction,
         Some(TextDirection::Ltr),
@@ -3632,6 +3647,7 @@ pub(crate) fn a_field_lays_its_line_out_in_the_ambient_direction() {
         caret_x < 10.0,
         "a left-to-right field's empty line starts at its left edge, the caret at {caret_x}"
     );
+    t.finish();
 }
 
 /// Left and Right step the caret toward the side of the line they name: in a

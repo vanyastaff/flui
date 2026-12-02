@@ -58,6 +58,7 @@ use flui_painting::DrawOp;
 use flui_painting::paint::{Image as PixelImage, TextureId};
 use flui_painting::styling::Color;
 use flui_protocol::geometry::LogicalPoint;
+use flui_protocol::input::{ActionSequence, InputSource, ScrollUnit, WheelAction};
 use flui_rendering::pipeline::PipelineOwner;
 use flui_rendering::view::{OffsetWriteCause, ScrollOffsetWriter, ScrollPosition};
 use flui_testing::FrameReport;
@@ -71,8 +72,9 @@ use flui_testing::widgets::SharedSignal;
 use flui_testing::widgets::{LaidOut, lay_out, tight};
 use flui_widgets::prelude::*;
 use flui_widgets::{
-    ColoredBox, Column, Expanded, MouseRegion, RawButton, RepaintBoundary, SingleChildScrollView,
-    SizedBox, SliverList, Text, Texture, Viewport,
+    ColoredBox, Column, Expanded, MouseRegion, RawButton, RepaintBoundary, ScrollController,
+    ScrollListener, ScrollView, SingleChildScrollView, SizedBox, SliverList, Text, Texture,
+    Viewport,
 };
 
 #[path = "perf/baseline.rs"]
@@ -567,6 +569,89 @@ fn perf_a_label_toggling_between_kept_strings_shares_their_layouts() {
     let [buttons, _] = SCALING_ROWS;
     let cost = label_change_cost(buttons, true);
     let _baseline = baseline::baselines().hold_measured("label_change_kept", &[], &cost);
+}
+
+/// The buttons [`RebuiltButtons`] rebuilds on each frame of its scenario.
+const REBUILT_BUTTONS: usize = 100;
+
+/// A column of [`REBUILT_BUTTONS`] pressable rows that a signal rebuilds
+/// whole: every button gets a new view and the states controller it had.
+#[derive(Clone, StatefulView)]
+struct RebuiltButtons {
+    generation: SharedSignal<u32>,
+}
+
+struct RebuiltButtonsState {
+    generation: SharedSignal<u32>,
+    /// One controller per button, kept across rebuilds.
+    controllers: Vec<flui_widgets::WidgetStatesController>,
+}
+
+impl StatefulView for RebuiltButtons {
+    type State = RebuiltButtonsState;
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        RebuiltButtonsState {
+            generation: self.generation.clone(),
+            controllers: (0..REBUILT_BUTTONS)
+                .map(|_| flui_widgets::WidgetStatesController::default())
+                .collect(),
+        }
+    }
+}
+
+impl ViewState<RebuiltButtons> for RebuiltButtonsState {
+    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+        self.generation.bind(ctx);
+    }
+    fn build(&self, _view: &RebuiltButtons, ctx: &dyn BuildContext) -> impl IntoView {
+        let _generation = self.generation.get(ctx);
+        let rows: Vec<_> = self
+            .controllers
+            .iter()
+            .enumerate()
+            .map(|(row, controller)| {
+                RawButton::new(Text::new(format!("Row {row}")))
+                    .states_controller(controller.clone())
+                    .on_pressed(|_ctx| {})
+                    .boxed()
+            })
+            .collect();
+        Column::new(rows)
+    }
+}
+
+/// What rebuilding [`REBUILT_BUTTONS`] buttons costs, over
+/// [`SCALING_FRAMES`] frames. A button rebuilt with the controller it already
+/// writes to keeps the hover callbacks the interaction lane holds: building
+/// and registering them again on each rebuild raises the allocations here by
+/// four for each button and frame.
+#[test]
+fn perf_rebuilt_buttons_keep_their_hover_callbacks() {
+    let generation = SharedSignal::new(0_u32);
+    let mut host = HeadlessHost::new(HeadlessWindow::new(WIDTH as u32, HEIGHT as u32));
+    host.attach(&RebuiltButtons {
+        generation: generation.clone(),
+    })
+    .expect("a fresh host takes a root");
+    for _ in 0..3 {
+        let _ = host.pump(FRAME);
+    }
+    let frames = u32::try_from(SCALING_FRAMES).expect("a handful of frames");
+    let ((), cost) = measure(|| {
+        for frame in 1..=frames {
+            generation.set(frame);
+            let _ = host.pump(FRAME);
+        }
+    });
+    let heap = cost.heap();
+    let _baseline = baseline::baselines().hold(
+        "buttons_rebuilt",
+        &[
+            ("allocations", heap.allocations),
+            ("reallocations", heap.reallocations),
+            ("allocated_bytes", heap.allocated_bytes),
+        ],
+    );
 }
 
 /// The rows a filter scenario mounts, all eager, so every one is an element,
@@ -1594,5 +1679,288 @@ fn perf_scaling_hovering_down_a_list_rebuilds_the_two_rows_it_crosses() {
         (short_shown, long_shown),
         (1, 1),
         "the row under the mouse is the one row shown hovered"
+    );
+}
+
+/// Labelled rows below the spinner in [`SpinnerScreen`]: a small screen and
+/// one ten times larger.
+const SPINNER_ROWS: [usize; 2] = [100, 1_000];
+/// Spinner frames each window of [`spinner_cost`] measures.
+const SPINNER_FRAMES: usize = 30;
+
+/// A spinner: a square that a repeating controller, bound to the window's
+/// frame registry, turns once a second, as a loading indicator does.
+#[derive(Clone, StatefulView)]
+struct Spinner;
+
+struct SpinnerState {
+    /// Owns the controller's seat on the frame registry; dropping it stops
+    /// the spin.
+    turns: flui_animation::DrivenController,
+}
+
+impl StatefulView for Spinner {
+    type State = SpinnerState;
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        use flui_animation::{AnimationController, RepeatMode, RepeatSpec};
+        let turns = AnimationController::builder(Duration::from_secs(1))
+            .debug_label("perf.spinner")
+            .build_on(flui_view::environment::VsyncScope::maybe_of(ctx).as_ref());
+        // An infinite repeat's future resolves only when the run is replaced
+        // or the controller retires; the spin needs nothing from it.
+        let _spin = turns
+            .controller()
+            .repeat(RepeatSpec::new(RepeatMode::Restart))
+            .expect("BUG: a fresh controller with a 1 s period repeats");
+        SpinnerState { turns }
+    }
+}
+
+impl ViewState<Spinner> for SpinnerState {
+    fn build(&self, _view: &Spinner, _ctx: &dyn BuildContext) -> impl IntoView {
+        let turns: std::rc::Rc<dyn flui_animation::Animation<f64>> =
+            std::rc::Rc::new(self.turns.controller().clone());
+        flui_widgets::RotationTransition::new(turns).child(
+            SizedBox::new(LABEL_HEIGHT, LABEL_HEIGHT)
+                .child(ColoredBox::new(Color::rgb(220, 120, 40))),
+        )
+    }
+}
+
+/// The spinner while `loading` holds, an empty slot of its size once the load
+/// is done: a test ends after the load, so nothing repeats at its settle.
+#[derive(Clone, StatefulView)]
+struct LoadingSlot {
+    loading: SharedSignal<bool>,
+}
+
+struct LoadingSlotState {
+    loading: SharedSignal<bool>,
+}
+
+impl StatefulView for LoadingSlot {
+    type State = LoadingSlotState;
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        LoadingSlotState {
+            loading: self.loading.clone(),
+        }
+    }
+}
+
+impl ViewState<LoadingSlot> for LoadingSlotState {
+    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+        self.loading.bind(ctx);
+    }
+    fn build(&self, _view: &LoadingSlot, ctx: &dyn BuildContext) -> impl IntoView {
+        if self.loading.get(ctx) {
+            Spinner.boxed()
+        } else {
+            SizedBox::new(LABEL_HEIGHT, LABEL_HEIGHT).boxed()
+        }
+    }
+}
+
+/// A spinner over `rows` labelled rows in one eager column, none of them
+/// under a boundary of its own: the screen an application shows while one
+/// part of it loads.
+#[derive(Clone, StatelessView)]
+struct SpinnerScreen {
+    loading: SharedSignal<bool>,
+    rows: usize,
+}
+
+impl StatelessView for SpinnerScreen {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        let rows: Vec<BoxedView> = (0..self.rows)
+            .map(|row| {
+                let shade = (row % 200) as u8;
+                SizedBox::new(WIDTH, ROW_HEIGHT)
+                    .child(
+                        ColoredBox::new(Color::rgb(shade, 80, 120))
+                            .child(Text::new(format!("row {row}"))),
+                    )
+                    .boxed()
+            })
+            .collect();
+        Column::new(vec![
+            LoadingSlot {
+                loading: self.loading.clone(),
+            }
+            .boxed(),
+            Expanded::new(SingleChildScrollView::new().child(Column::new(rows))).boxed(),
+        ])
+    }
+}
+
+/// What [`SPINNER_FRAMES`] frames of the spinner over `rows` rows did, summed,
+/// and the cost of their window. The frames before the window let the mount's
+/// work and the first ticks' buffers settle.
+fn spinner_cost(rows: usize) -> (FrameReport, Cost) {
+    let loading = SharedSignal::new(true);
+    let mut t = Tester::mount_unobserved(
+        SpinnerScreen {
+            loading: loading.clone(),
+            rows,
+        },
+        TestWindow::default(),
+    );
+    for _ in 0..3 {
+        t.pump();
+    }
+    let mut total = FrameReport::default();
+    let cost = t.measure(|t| {
+        for _ in 0..SPINNER_FRAMES {
+            t.pump();
+            total += t.frame().report();
+        }
+    });
+    // The load ends, so the end's settle finds nothing repeating.
+    loading.set(false);
+    t.finish();
+    (total, cost)
+}
+
+/// A spinner turning over a screen of labelled rows costs the same over
+/// 1 000 rows as over 100: its controller's tick patches the transform layer
+/// of `RenderAnimatedTransform` (`RotationTransition`), so a frame builds,
+/// lays out and paints nothing else, and the scene it publishes and the
+/// damage it reports are the spinner's alone. Rune shipped a spinner whose
+/// tick ran a full frame at display rate (anomalyco/rune#3016).
+#[test]
+fn perf_scaling_a_spinner_costs_the_same_on_any_screen_size() {
+    let [small_rows, large_rows] = SPINNER_ROWS;
+    let (small, small_cost) = spinner_cost(small_rows);
+    let (large, large_cost) = spinner_cost(large_rows);
+    let _baseline = baseline::baselines().hold_scaling(
+        ("spinner_over_100_rows", &small_cost),
+        ("spinner_over_1000_rows", &large_cost),
+    );
+
+    for name in [
+        "elements_rebuilt",
+        "nodes_laid_out",
+        "nodes_painted",
+        "scene_ops",
+        "scene_nodes_visited",
+        "damage_rects",
+        "damage_full",
+    ] {
+        assert_eq!(
+            counter(&small, name),
+            counter(&large, name),
+            "{name}: {small:#?} over {small_rows} rows, {large:#?} over {large_rows}"
+        );
+    }
+    assert_eq!(counter(&large, "elements_rebuilt"), 0, "{large:#?}");
+    assert_eq!(counter(&large, "nodes_laid_out"), 0, "{large:#?}");
+    assert_eq!(counter(&large, "damage_full"), 0, "{large:#?}");
+    // The spinner turned on every measured frame: one patch of its transform
+    // layer and one damage rect each, so the counts above are not those of
+    // frames that did nothing.
+    let frames = SPINNER_FRAMES as u64;
+    assert_eq!(
+        (
+            counter(&large, "scene_ops"),
+            counter(&large, "damage_rects")
+        ),
+        (frames, frames),
+        "{large:#?}"
+    );
+    assert_eq!(
+        large_cost.heap(),
+        HeapCounts::default(),
+        "a steady spinner frame allocates nothing"
+    );
+}
+
+/// Scroll steps each window of [`scroll_cost`] measures.
+const LISTENED_STEPS: u32 = 30;
+
+/// Mounts a scroll view of ten screens of content, under a [`ScrollListener`] when
+/// `listened`, and returns what [`LISTENED_STEPS`] steps cost: a jump and the frame that
+/// shows it, then a wheel notch and the frames its scroll runs for. With them, how many
+/// notifications the listener heard inside the window.
+fn scroll_cost(listened: bool) -> (u32, Cost) {
+    let scroll = ScrollController::new();
+    let heard = std::rc::Rc::new(std::cell::Cell::new(0_u32));
+    let list = SingleChildScrollView::new()
+        .controller(scroll.clone())
+        .child(SizedBox::new(WIDTH, HEIGHT * 10.0));
+    let view = if listened {
+        let heard = std::rc::Rc::clone(&heard);
+        ScrollListener::new(list)
+            .on_scroll(move |_ctx, _notification| heard.set(heard.get() + 1))
+            .boxed()
+    } else {
+        list.boxed()
+    };
+    let mut t = Tester::mount_unobserved(view, TestWindow::default());
+    let notch = |t: &mut Tester<Headless<Unobserved>>| {
+        t.perform(&ActionSequence::new(vec![InputSource::Wheel {
+            id: "wheel".into(),
+            actions: vec![WheelAction::Scroll {
+                at: LogicalPoint::new(WIDTH / 2.0, HEIGHT / 2.0),
+                delta_x: 0.0,
+                delta_y: 1.0,
+                unit: ScrollUnit::Line,
+            }],
+        }]));
+        t.pump_for(Duration::from_millis(300));
+    };
+    // Warm: the first steps size what the later ones reuse.
+    for step in 1..=3 {
+        scroll
+            .jump_to(f64::from(step))
+            .expect("no build is running");
+        t.pump();
+        notch(&mut t);
+    }
+    let before = heard.get();
+    let cost = t.measure(|t| {
+        for step in 1..=LISTENED_STEPS {
+            scroll
+                .jump_to(f64::from(step) * 7.0)
+                .expect("no build is running");
+            t.pump();
+            notch(t);
+        }
+    });
+    let during = heard.get() - before;
+    t.finish();
+    (during, cost)
+}
+
+/// A scroll step with a listener attached asks the heap for what the same step asks without
+/// one: delivering a notification allocates nothing. Flutter 3.50.1 allocates a notification
+/// object for each start, update and end and walks the notification tree with it
+/// (`flutter/flutter@3.50.1` `packages/flutter/lib/src/widgets/scroll_activity.dart:99-132`,
+/// `framework.dart:3512-3517`).
+#[test]
+fn a_scroll_listener_adds_nothing_to_what_a_scroll_asks_of_the_heap() {
+    let (unheard, bare) = scroll_cost(false);
+    let (heard, listened) = scroll_cost(true);
+    assert_eq!(unheard, 0);
+    // Each step is a jump's move and a notch's start, moves and end.
+    assert!(
+        heard >= LISTENED_STEPS * 4,
+        "the listener heard every step: {heard} notifications over {LISTENED_STEPS} steps"
+    );
+    assert_eq!(
+        listened.heap(),
+        bare.heap(),
+        "{heard} notifications cost the heap nothing"
+    );
+    // What the listened steps ask of the heap is held in the scenario's file, with the
+    // notifications they deliver: the equality above says the listener adds nothing, the file
+    // says what a step costs.
+    let heap = listened.heap();
+    let _baseline = baseline::baselines().hold(
+        "scroll_steps_heard_by_a_listener",
+        &[
+            ("allocated_bytes", heap.allocated_bytes),
+            ("allocations", heap.allocations),
+            ("notifications", heard as u64),
+            ("reallocations", heap.reallocations),
+        ],
     );
 }

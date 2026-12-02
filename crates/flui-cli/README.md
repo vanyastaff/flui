@@ -91,6 +91,8 @@ it. Inside the FLUI checkout, generate against the local source instead:
 | `flui run` | Build and run with hot reload; hot-keys while running. |
 | `flui mcp` | MCP server over stdio that lets an AI agent read and drive an app started with `flui run --agent`. See [Driving an app from an agent](#driving-an-app-from-an-agent). |
 | `flui record <file>` | Write the input of an app started with `flui run --agent` to a recording file until Ctrl-C; `--native <dir>` writes its backend streams too. See [Driving an app from an agent](#driving-an-app-from-an-agent). |
+| `flui perf record <file>` | Measure the frame times of an app started with `flui run --agent` until Enter or the end of input, and append them to a records file. See [Frame times across runs](#frame-times-across-runs). |
+| `flui perf trend <file>` | Judge a records file against the records of earlier runs and warn for a scenario slower than its history. See [Frame times across runs](#frame-times-across-runs). |
 | `flui build <platform>` | Build for `desktop`, `macos`, `windows`, `linux`, `ios`, `android` or `web`; prints every artifact with its size. |
 | `flui test` | `cargo test` with `--unit`, `--integration`, `--release`, and harness args after `--`. |
 | `flui analyze` | `cargo clippy --workspace --all-targets -D warnings` (`--pedantic`, `--fix`). |
@@ -124,7 +126,6 @@ flui create my_app                          # counter (default)
 flui create my_app --template basic         # Hello, FLUI! stateless app
 flui create my_app --template empty         # smallest runnable app
 flui create my_widgets --lib                # widget library with a widget test
-flui create my_app --hot-reload             # host / worker / types workspace
 flui create my_app --org com.example --platforms macos,ios,web
 flui create my_app --dry-run                # list the files, write nothing
 flui create my_app --no-check               # skip the post-scaffold cargo check
@@ -181,14 +182,14 @@ While the app runs and stdin is a terminal:
 
 | Key | Action |
 |-----|--------|
-| `r` | Rebuild and reload (worker hot reload keeps state in a `--hot-reload` project) |
+| `r` | Rebuild and reload |
 | `R` | Rebuild everything, then start the app again from that build |
 | `c` | Clear the screen |
 | `h` | Show the key legend |
 | `q` or Ctrl-C | Stop the app and exit |
 
-Hot reload works in three modes, chosen by the project (and, on Windows, by
-`FLUI_RUN_IMAGES`):
+Hot reload works in two modes, chosen by the project (and by
+`FLUI_RUN_IMAGES=0`, which runs the process restart in place of images):
 
 - **Process restart**: `src/` and `Cargo.toml` are watched; on change, and on
   `R`, the app is rebuilt while it keeps running and replaced only by a build
@@ -207,22 +208,17 @@ Hot reload works in three modes, chosen by the project (and, on Windows, by
   the library's dependencies and a launcher once, then each edit of the library
   as an image the running process maps, and the element tree keeps each `State`
   whose layout the edit left alone (ADR-0394). An edit to a manifest, the lock
-  file or another crate replaces the process. Linux and macOS run it; Windows
-  runs it under `FLUI_RUN_IMAGES=1` until its rebuild has been timed against
-  the static build (ADR-0096 §2). A dylib that fails to build, or on Windows
-  holds more than 55,000 exports, runs the process restart instead until the
-  dependencies change, since no edit of the application fixes it.
-- **Worker host** (projects created with `--hot-reload`): the host keeps
-  running and only the worker `cdylib` is rebuilt, so widget state survives a
-  reload. A change to the shared types crate, or to the worker's shape (a
-  field, a signature), replaces the host once the build succeeds; the host runs
-  from a staged copy of its executable, started as a process restart's app is
-  (the library path `cargo run` sets, not its other variables or runner), so a
-  build error leaves it running, on `R` too. The run waits up to 10 s for the
-  host's agent to report what it did with the build; a worker it did not load in that
-  time, or failed to, restarts the host, and the run says why.
+  file, the build script, a `.cargo` configuration or another crate replaces the
+  process. Between two builds of the dylib, an edit of the library's sources runs
+  its last compile again without cargo, which would check every unit of the
+  graph first. A package with a build script, a project that names a rustc
+  wrapper of its own, a crate below the package, a restart and a compile that
+  cannot run build the image through cargo. Linux, macOS and Windows run it. A dylib
+  that fails to build, or on Windows holds more than 55,000 exports, runs the
+  process restart instead until the dependencies change, since no edit of the
+  application fixes it.
 
-A debug process restart, and a worker project's hot reload, show each rebuild
+A debug process restart, and an image session, show each rebuild
 over the app's windows, as Vite's and Next.js's dev servers do over a page
 (Flutter's tool writes it to the console only): a chip while the build runs, and
 while the last build failed a panel of its errors with their `file:line:column`, until the next build. Nothing of it
@@ -334,6 +330,30 @@ recording, the JSON Lines `flui-native` replays, its header naming every device
 its rows read; `<dir>/index.json` names each file's stream, backend, rows and
 lost rows. A stream that lost rows keeps a `gap` line where it lost them, and a
 replay refuses the file there.
+
+## Frame times across runs
+
+`flui perf record <file> --scenario <name>` measures the frames a running app
+presents, from its start until its standard input gives a line or ends: press
+Enter, or close the pipe once a script's steps are done. It finds the session
+as `flui mcp` does and connects as an observer, so it measures beside a
+`flui mcp` that drives the app; `--window w3` names the window (left out when
+the app has one). The window's `perf.stop` report is appended to `<file>` as
+one line of JSON with the scenario, `--run`, `--platform` and `--commit`. A
+frame time there is the work of the thread that builds, lays out and paints the
+frame; raster and present are not in it.
+
+`flui perf trend <file> --history <dir>` judges each of `<file>`'s records
+against the records of the same scenario and platform from earlier runs: every
+`*.jsonl` in `<dir>` and its subdirectories, one file per run. A record whose
+90th-percentile frame time is over the 95th percentile of that history's last
+30 runs is slower; with fewer than 20 earlier runs it is only recorded. The
+command prints a Markdown table of every record, appends it to `--summary
+<file>`, and warns for each slower scenario, as a GitHub workflow command with
+`--github`. It fails when `<file>` cannot be read or the summary or the terminal
+cannot be written, never on a frame time:
+a shared machine's frame times move from run to run. The nightly workflow runs
+both on the acceptance application (ADR-0396 §4).
 
 ## Building
 
@@ -459,7 +479,7 @@ object with an `event` field; human text, if any, goes to stderr.
 | `device`, `devices.summary` | `devices` |
 | `emulator`, `emulators.summary`, `emulator.launch` | `emulators` |
 | `create.start`, `create.file`, `create.done` | `create` (also with `--dry-run`) |
-| `run.start`, `run.build.start`, `run.build.done`, `run.dylib {exports}` (on Windows, the symbols the development dylib of an image session exports), `run.app.start`, `run.app.log`, `run.app.exit`, `run.watch {paths}`, `run.change`, `run.reload {outcome, elapsed_ms, reason}` (the report `flui_reload` answers with: `{"applied": {"tier": …, "behind"?: {"named": […], "omitted": n}, "kept"?: [{"file", "body"}]}}`, `"unchanged"` or `{"failed": {"diagnostics": […], "omitted": n}}`), `run.app.stop`, `run.stop` | `run` |
+| `run.start`, `run.build.start`, `run.build.done`, `run.dylib {exports}` (on Windows, the symbols the development dylib of an image session exports), `run.image {cargo}` (an image an image session built, `false` when its recorded compile built it without cargo), `run.app.start`, `run.app.log`, `run.app.exit`, `run.watch {paths}`, `run.change`, `run.reload {outcome, elapsed_ms, reason}` (the report `flui_reload` answers with: `{"applied": {"tier": …, "behind"?: {"named": […], "omitted": n}, "kept"?: [{"file", "body"}]}}`, `"unchanged"` or `{"failed": {"diagnostics": […], "omitted": n}}`), `run.app.stop`, `run.stop` | `run` |
 | `run.web.serve {url, dir}`, `run.web.open {browser, url, agent?}` | `run --device browser:…` |
 | `run.agent.ready {endpoint, session, forwarded?, relayed?, run?}` | `run --agent` (`forwarded` on Android, `relayed` in a browser, `run` where it serves reloads) |
 | `build.start`, `build.phase`, `build.done` | `build` |
@@ -506,16 +526,6 @@ id = "com.example.my_app"
 
 [build]
 target_platforms = ["macos", "ios", "web"]
-
-# Written by `flui create --hot-reload`; makes `flui run` use the worker host.
-[hot_reload]
-host_package = "my_app-host"
-worker_package = "my_app-logic"
-worker_lib = "my_app_logic"
-logic_watch = "logic/src"
-types_watch = "types/src"
-# The host feature `flui run` builds with, default features off.
-reload_feature = "reload"
 
 # Optional: the lowest release the app runs on, above FLUI's floor.
 [platforms.ios]

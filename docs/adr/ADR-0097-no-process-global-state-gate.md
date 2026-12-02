@@ -50,7 +50,6 @@ re-checked:
 | `AssetRegistry::global` | `crates/flui-assets/src/registry/mod.rs:83-90` | `static LazyLock<AssetRegistry>` behind a `pub fn` |
 | `APP_RUNTIME` | `crates/flui-app/src/app/runner/host.rs:25-47` | `thread_local!` host of every UI runtime |
 | `POLLING_PENDING_WINDOWS`, `PENDING_SECONDARY_WINDOW_OPENS`, `PENDING_SECONDARY_WINDOW_COMPLETIONS` | `crates/flui-app/src/app/runner/secondary_window.rs:453-471` | `thread_local!` queues beside the host cell |
-| `REQUEST_REBUILD` | `packages/flui-hot-reload/src/dispatch.rs:24` | `static LazyLock<Mutex<…>>` hook slot |
 | `REGISTRY_STACK` | `crates/flui-view/src/key/registry.rs` | `thread_local!`, `ManuallyDrop` for a hot-reload cdylib |
 | `LOCAL_LANES`, `ACTIVE_LANES` | `crates/flui-interaction/src/pointer/interaction_lane.rs` | `thread_local!` lane registries |
 
@@ -69,8 +68,8 @@ is whatever the scan below produces.
 This state costs three things. It breaks isolation: two UI runtimes share one font system and one
 time dilation, and `TIME_DILATION` contradicts ADR-0027 §8 ("Tickers and animation controllers
 belong to their UI runtime's scheduler"). It breaks code patching: a copy of a static in a second
-image, or a reset thread-local, splits whatever lives there — the dlopen worker already needed
-a fix for its own `FONT_SYSTEM` (`docs/hot-reload.md:213`), and the Subsecond spike broke on
+image, or a reset thread-local, splits whatever lives there: the dlopen worker ADR-0394 replaced
+needed a fix for its own `FONT_SYSTEM`, and the Subsecond spike broke on
 app-crate statics and thread-locals (ADR-0094), so a code patcher that returns (ADR-0311 §7) needs
 globals reduced first. It breaks determinism of tests that run in one process.
 
@@ -137,7 +136,7 @@ findings like any other: `TIME_DILATION` is configuration, not an identifier.
   beside `APP_RUNTIME` are not trampolines; they fold into it or into a UI runtime.
 - **Everything else** is an allowlist entry with a reason and either an `exit`, the ADR whose
   change removes it (`FONT_SYSTEM` → ADR-0092;
-  `REQUEST_REBUILD` and `REGISTRY_STACK`'s `ManuallyDrop` form → ADR-0311, with the dlopen path;
+  `REGISTRY_STACK`'s `ManuallyDrop` form → ADR-0311, while the package loads code;
   `TIME_DILATION`
   → this ADR, as a property of each presentation's frame clock), or a permanent
   `grant = "ADR-0097"` with a `class` the gate checks:

@@ -1,5 +1,9 @@
 //! Layout-builder scoped drains scale with dirty work rather than the number
 //! of foreign scope/heap combinations.
+//!
+//! The question: how long a build drain takes with 256 dirty elements and no scopes, how long
+//! servicing layout builders takes over 32 or 256 sibling scopes and over 13 nested published
+//! scopes, to compare a change to the scoped drain before and after it.
 
 // Bench harness, not public API; Criterion generates the entry function.
 

@@ -17,6 +17,16 @@ pub mod cases;
     reason = "each integration-test binary includes this module and uses a different subset of it"
 )]
 pub mod child_process;
+#[allow(
+    dead_code,
+    reason = "each integration-test binary includes this module and uses a different subset of it"
+)]
+pub mod contact;
+#[allow(
+    dead_code,
+    reason = "each integration-test binary includes this module and uses a different subset of it"
+)]
+pub mod paragraphs;
 
 /// Alternatives for a `Dismissible` under test whose alternatives are not
 /// what the test is about: a context menu nobody opens, so the card keeps
