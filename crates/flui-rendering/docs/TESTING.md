@@ -375,7 +375,7 @@ insta::assert_snapshot!("my_widget", run.snapshot());    // pinned to tests/snap
 Committed `.snap` files are reviewed like code — never auto-accept blindly.  Snapshot files
 live in `crates/flui-objects/tests/snapshots/`.
 
-### A.2.1 — Typed reads of a frame
+### A.2.1: typed reads of a frame
 
 A test that asks one question of a frame reads it through types, not through the snapshot's
 text. `RenderReads` is implemented for every run, and `flui_testing`'s `Frame` makes the same

@@ -1181,6 +1181,18 @@ the catalog and this crate's `pub use` exports diverge. Add a harness test
 when landing a new render object so layout, hit-test, and config/runtime
 diagnostics stay pinned without visual inspection.
 
+What holds of every type is asked once, of each row of the table in
+`tests/harness/configuration.rs` (one tree per type, which
+`a_layout_leaves_the_configuration_as_it_was` holds to `RENDER_OBJECT_TYPES`), not in a row per
+type. `tests/harness/predictions.rs` holds each box to its intrinsics, dry layout and dry
+baseline. `tests/harness/frame_contracts.rs` holds each type's frame under two constraints: the
+geometry and the draw commands are finite and the frame after it is idle
+(`every_frame_is_finite_and_the_next_one_is_idle`), a layout depends on its constraints alone
+(`a_layout_depends_on_its_constraints_and_not_on_the_layouts_before_it`), and a hit names only
+boxes under the point (`a_hit_names_only_boxes_under_the_point`). A type a contract cannot hold of
+is listed beside it with the reason. A new type's row in the table gives it all of them, and its
+hand-written rows hold what the type alone does.
+
 Parent metadata that widgets normally write before layout (stack
 positioning, flex factors, future animation parent slots) can be expressed
 in harness trees via [`ParentDataSeed`](../crates/flui-rendering/src/testing/parent_data.rs)
