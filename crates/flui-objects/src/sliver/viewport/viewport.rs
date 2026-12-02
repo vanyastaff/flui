@@ -13,8 +13,9 @@ use flui_foundation::inspect::{Fields, Inspect, Unit};
 use flui_painting::paint::Clip;
 use flui_rendering::{
     RenderResult, RenderUpdateImpact,
+    constraints::BoxConstraints,
     constraints::{AxisDirection, AxisDirection::TopToBottom, GrowthDirection, SliverGeometry},
-    context::{BoxHitTestContext, BoxLayoutContext, PaintContext},
+    context::{BoxDryLayoutContext, BoxHitTestContext, BoxLayoutContext, PaintContext},
     parent_data::BoxParentData,
     pipeline::LocalRenderInvalidationHandle,
     traits::{RenderBox, SemanticsClip},
@@ -671,6 +672,16 @@ impl<O: ViewportOffset + 'static> RenderBox for RenderViewport<O> {
             self.core.discard_pass();
         }
         result
+    }
+
+    /// The size the layout takes: all the constraints allow, whatever its slivers hold
+    /// (Flutter 3.50.1's `RenderViewport.computeDryLayout`, `rendering/viewport.dart:1678`).
+    fn compute_dry_layout(
+        &self,
+        constraints: BoxConstraints,
+        _ctx: &mut BoxDryLayoutContext<'_>,
+    ) -> RenderResult<Size> {
+        Ok(constraints.biggest())
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Variable>) {
