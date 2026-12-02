@@ -521,6 +521,23 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
             sliver_node(RenderSliverSubtreeAnchor::new(SubtreeAnchor::new())).child(adapter()),
         )
     }),
+    ("RenderSliverLayoutBuilder", || {
+        in_viewport(
+            sliver_node(RenderSliverLayoutBuilder::new(Rc::new(
+                SliverConstraintsCell::new(SliverBuildInput::Dimensions),
+            )))
+            .child(adapter()),
+        )
+    }),
+    ("RenderSliverFractionalPadding", || {
+        in_viewport(
+            sliver_node(
+                RenderSliverFractionalPadding::try_new(0.1)
+                    .expect("a finite nonnegative fraction is valid"),
+            )
+            .child(adapter()),
+        )
+    }),
     ("RenderSliverList", || {
         with_items(sliver_node(RenderSliverList::new(12, 50.0)))
     }),
@@ -662,6 +679,16 @@ const LAYOUT_FACTS: &[(&str, &str, &str)] = &[
     ("RenderLayoutBuilder", "published_min_height", "0"),
     ("RenderLayoutBuilder", "published_max_width", "400"),
     ("RenderLayoutBuilder", "published_max_height", "300"),
+    (
+        "RenderSliverLayoutBuilder",
+        "published_cross_axis_extent",
+        "400",
+    ),
+    (
+        "RenderSliverLayoutBuilder",
+        "published_viewport_main_axis_extent",
+        "300",
+    ),
     ("RenderToolbarItems", "row_len", "2"),
     ("RenderListener", "has_child", "true"),
     ("RenderSliverCarousel", "shown", "5"),

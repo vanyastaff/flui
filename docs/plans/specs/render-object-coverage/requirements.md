@@ -574,7 +574,7 @@ Widgets `SliverLayoutBuilder` and `SliverFractionalPadding`; `PageView::pad_ends
 
 Acceptance: widget tests `a_sliver_layout_builder_rebuilds_only_when_its_dimensions_change`
 (scrolled; the builder runs once), `a_sliver_layout_builder_of_constraints_rebuilds_on_a_scroll`,
-`a_sliver_layout_builder_adopts_its_childs_geometry`,
+`a_sliver_layout_builder_adopts_its_child_geometry`,
 `a_rebuild_requested_during_layout_is_delivered_and_the_next_one_too` (one table over
 `LayoutBuilder` and `SliverLayoutBuilder`), `a_padded_page_view_centres_its_first_and_last_page`,
 `an_unpadded_page_view_leaves_no_blank_space`, `an_unpadded_page_view_reaches_its_last_page`,

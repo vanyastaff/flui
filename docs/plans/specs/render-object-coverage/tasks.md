@@ -85,7 +85,7 @@
 | RC9 | `RenderTreeSliver` with the reveal map and roster snapshots, `TreeSliver` and its roster | R6 | `flui-objects`, `flui-view`, `flui-widgets` | RC8, RC43, RC42 | | not started |
 | RC10 | `RenderPinnedHeaderSliver`, `RenderSliverResizingHeader`, `HeaderFrame`, their widgets; group rows | R7 | `flui-objects`, `flui-widgets` | RC43 | | not started |
 | RC11 | `RenderSliverFloatingHeader`, `SliverFloatingHeader`; the floating state leaves `sliver_persistent_header.rs` | R7 | `flui-objects`, `flui-widgets` | RC10 | | not started |
-| RC12 | `RenderSliverLayoutBuilder` and its element, `RenderSliverFractionalPadding`, `PageView::pad_ends` | R8 | `flui-objects`, `flui-view`, `flui-widgets` | RC2 | | not started |
+| RC12 | `RenderSliverLayoutBuilder` and its element, `RenderSliverFractionalPadding`, `PageView::pad_ends` | R8 | `flui-objects`, `flui-view`, `flui-widgets` | RC2 | | in review |
 | RC13 | "Mapping decisions" entries for what stays covered by a different design; the nested-scroll behaviours against ADR-0209 | R18 | docs, `flui-widgets` (tests) | — | | not started |
 | RC14 | ADR: a tap is classified against the regions on the path of its down, by the binding; it supersedes ADR-0208 §2 rule 4 in part | R12 | `docs/adr`, `docs/gaps.md` | — | | not started |
 | RC15 | Tap regions, the pointer route: event, registry, snapshot, every end of a contact, hold, capability, group liveness, `RenderTapRegion`, `TapRegion`, the popup's group, the field's overlays, the `flui-sdk` re-exports | R12 | `flui-interaction`, `flui-objects`, `flui-view`, `flui-runtime`, `flui-widgets`, `flui-sdk`, `flui-testing` | RC14, RC0 | | not started |
@@ -541,7 +541,7 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
   (new), `page_view.rs`, `crates/flui-objects/tests/harness/sliver_layout_builder.rs` (new).
 - **Tests:** `a_sliver_layout_builder_rebuilds_only_when_its_dimensions_change`,
   `a_sliver_layout_builder_of_constraints_rebuilds_on_a_scroll`,
-  `a_sliver_layout_builder_adopts_its_childs_geometry`,
+  `a_sliver_layout_builder_adopts_its_child_geometry`,
   `a_rebuild_requested_during_layout_is_delivered_and_the_next_one_too` (one table over both
   builders), `a_padded_page_view_centres_its_first_and_last_page`,
   `an_unpadded_page_view_leaves_no_blank_space`, `an_unpadded_page_view_reaches_its_last_page`,
@@ -1472,3 +1472,84 @@ between `Image` and its leaf, each setter left out of the update, and `update_pa
 `update_render_object`. The intrinsics row caught the overflow cap taken out of
 `compute_size`. Typos and lychee were not run, and the change to the GL step, which only main
 runs, still needs `gh workflow run CI --ref` on the branch.
+
+### RC12
+
+Built: `SliverConstraintsCell` (`crates/flui-objects/src/layout/sliver_constraints_cell.rs`)
+with `SliverLayoutDimensions` and `SliverBuildInput`, the sliver half of ADR-0017's seam. It
+keeps the box cell's mailbox shape and is serviced by the same registry through
+`BuildDuringLayoutCell`, so the delivered-rebuild rule stays in one place for both builders.
+Its edge trigger compares what the builder is built from: the dimensions, which a scroll does
+not change, or the whole constraints. `RenderSliverLayoutBuilder` publishes its constraints
+and lays its child out through `sliver/pass_through.rs`. `SliverLayoutBuilder`
+(`crates/flui-view/src/element/sliver_layout_builder.rs`, re-exported by `flui-widgets`) has
+`new` (dimensions) and `of_constraints`; a widget rebuilt with the other constructor sets the
+cell's input in `update_render_object`. `RenderSliverFractionalPadding` resolves a
+`RenderSliverPadding` of `fraction` times the viewport's main-axis extent on each layout and
+hit test, pads nothing when that product is not finite, and `try_new` refuses a negative or
+non-finite fraction with `InvalidSliverPaddingFraction`. `SliverFractionalPadding` is its
+widget. `PageView::pad_ends` (default on) wraps the pages in a padding of half what a page
+leaves of the viewport, and adds nothing at a fraction of 1. The page count moved from the
+page view's state to the controller, written by `build` alone, so `PageController::page`, the
+page listener and the turns read one source. At the end of a range that scrolls the current
+page is at least the last one, and a turn back from there skips the pages whose offset is that
+end.
+
+Left open by the spec and decided here: R8 says every page can become current with
+`pad_ends(false)`. That holds for a fraction above 0.5. At 0.5 or below, two or more pages
+share the maximum offset, and the earlier ones never become current (page 2 of 4 at 0.5): they
+show, but the pager cannot rest on them. The design's clamp was built as written, and the turn
+back skips those pages so that it moves the pager. The fraction of `SliverFractionalPadding` is
+not capped at 0.5: above it, the two insets together are longer than the viewport.
+
+Tests. Harness (`crates/flui-objects/tests/harness/sliver_layout_builder.rs`, the family
+`family_sliver_layout_builder`): `harness_sliver_layout_builder_passes_its_dimensions_to_its_cell`
+(four axes, both inputs, a scroll and a resize),
+`harness_sliver_constraints_report_the_logical_scroll_direction` (four axes, idle, forward and
+reverse), `harness_sliver_fractional_padding_pads_by_the_viewport_fraction` (four axes, hits at
+both insets, a resize, an unbounded shrink-wrapping viewport, refused fractions, the setter's
+impact). `RenderSliverLayoutBuilder` also joins the rows of `sliver_pass_through.rs`
+(`harness_a_sliver_proxy_reports_its_child_geometry_and_passes_hits_to_it`,
+`harness_a_sliver_proxy_forwards_its_child_correction_unless_hidden`,
+`harness_a_childless_sliver_proxy_has_zero_geometry`), both new types have rows in
+`configuration.rs`, and `SliverConstraintsCell` is held `!Sync`. Widget tests
+(`crates/flui-widgets/tests/sliver_layout_builder.rs`, over the scenario tester):
+`a_sliver_layout_builder_rebuilds_only_when_its_dimensions_change`,
+`a_sliver_layout_builder_of_constraints_rebuilds_on_a_scroll`,
+`a_sliver_layout_builder_adopts_its_child_geometry`,
+`a_rebuild_requested_during_layout_is_delivered_and_the_next_one_too` (a table over
+`LayoutBuilder`, `SliverLayoutBuilder::new` and `SliverLayoutBuilder::of_constraints`). In
+`crates/flui-widgets/tests/page_view.rs`: `a_padded_page_view_centres_its_first_and_last_page`,
+`an_unpadded_page_view_leaves_no_blank_space`, `an_unpadded_page_view_reaches_its_last_page`,
+`a_page_overlapping_the_viewport_edge_is_hit_where_it_is_painted`.
+
+`cargo fmt --all --check` and `cargo clippy --locked -p <crate> --all-targets -- -D warnings`
+for `flui-objects`, `flui-view` and `flui-widgets`: clean. `cargo test --locked --no-fail-fast
+-p flui-objects`: 14 unit, 51 harness (1 ignored), 19 and 2 doc tests passed. `-p flui-view`:
+39 unit, 1 error-view, 8 perf, 108 `main` and 25 and 16 doc tests passed. `-p flui-widgets`:
+35 unit, 2 `image`, 1 nested-scroll, 25 perf, 1 routable, 214 `widgets_it` and 73 and 3 doc
+tests passed. `tools/prose-check.sh origin/main` prints nothing. No `app_start` or `list_10k_`
+scenario mounts what this task changes (the acceptance app has no pager and `ListView` is
+untouched), so the workspace perf command was not run; the `flui-widgets` perf target, which
+holds the `list_10k_` scenarios, passed. Heli and nextest were not installed, so
+plain cargo ran.
+
+cargo-gamma was not installed, so each changed line was mutated by hand, one at a time, and
+the tests rerun. Caught: in the cell, the first publish not raising the flag, the dimensions
+compared as whole constraints and the whole constraints compared as dimensions, the cross-axis
+extent read from the main axis, `commit` leaving the flag raised, `set_input` a no-op; in the
+render object, no publish, a zero geometry in place of the child's, hits not passed on; in the
+element, no registration in `on_mount`, `update_render_object` not setting the input,
+`should_skip_rebuild` always true and always false (the second survived until the dimensions
+test handed the same builder down again); in the padding, the inset taken from the cross-axis
+extent, the non-finite guard removed, the axis swapped, a negative and an infinite fraction
+accepted, `set_fraction` without its equality check, hits not passed on; in `PageView`, no end
+padding, the padding not halved, the zero-padding filter removed, the last-page clamp removed,
+the guard for a range that does not scroll removed, the rest slop removed, the skip of the turn
+back removed, the page count not written in `build`, `previous_page` from the first page
+turning to page 1 (survived until the last-page test turned back from the first page), the
+page listener reading the raw page (caught once that test read the reported page). Equivalent,
+so kept: the padding's `child_main_axis_position` and `child_scroll_offset` overrides (a mutant
+of the first did not compile, one of the second survived), which no code in the repository
+calls, and `child_cross_axis_position`, whose inset is 0. Two `.max(0.0)` calls, on the inset
+and on the validated fraction, could not be shown by any mutation and were removed.

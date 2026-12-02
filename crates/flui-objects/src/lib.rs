@@ -68,7 +68,8 @@ pub use layout::{
     RenderIntrinsicHeight, RenderIntrinsicWidth, RenderLayoutBuilder, RenderLimitedBox,
     RenderListBody, RenderOverflowBar, RenderPadding, RenderRotatedBox, RenderSizedBox,
     RenderSizedOverflowBox, RenderStack, RenderTable, RenderTheater, RenderToolbarItems,
-    RenderTransform, RenderWrap, SizeMotion, SizeMotionHandle, ToolbarItemsSplit,
+    RenderTransform, RenderWrap, SizeMotion, SizeMotionHandle, SliverBuildInput,
+    SliverConstraintsCell, SliverLayoutDimensions, ToolbarItemsSplit,
 };
 
 // --- flat re-exports (proxy) ---
@@ -117,16 +118,16 @@ pub use sliver::{
     FloatingHeaderMode, FloatingMode, FloatingPinnedMode, RenderSliverFloatingHeaderBase,
 };
 pub use sliver::{
-    FloatingHeaderSnapConfiguration, InvalidSliverCrossAxisExtent,
+    FloatingHeaderSnapConfiguration, InvalidSliverCrossAxisExtent, InvalidSliverPaddingFraction,
     OverScrollHeaderStretchConfiguration, RenderShrinkWrappingViewport,
     RenderSliverAnimatedOpacity, RenderSliverConstrainedCrossAxis, RenderSliverCrossAxisGroup,
     RenderSliverFillRemaining, RenderSliverFillRemainingAndOverscroll,
     RenderSliverFillRemainingWithScrollable, RenderSliverFillViewport, RenderSliverFixedExtentList,
     RenderSliverFloatingPersistentHeader, RenderSliverFloatingPinnedPersistentHeader,
-    RenderSliverGrid, RenderSliverIgnorePointer, RenderSliverList, RenderSliverMainAxisGroup,
-    RenderSliverOffstage, RenderSliverOpacity, RenderSliverPadding,
-    RenderSliverPinnedPersistentHeader, RenderSliverScrollingPersistentHeader,
-    RenderSliverSemanticsAnnotations, RenderSliverToBoxAdapter, RenderViewport, SnapAction,
-    SnapCommand, StretchTrigger,
+    RenderSliverFractionalPadding, RenderSliverGrid, RenderSliverIgnorePointer,
+    RenderSliverLayoutBuilder, RenderSliverList, RenderSliverMainAxisGroup, RenderSliverOffstage,
+    RenderSliverOpacity, RenderSliverPadding, RenderSliverPinnedPersistentHeader,
+    RenderSliverScrollingPersistentHeader, RenderSliverSemanticsAnnotations,
+    RenderSliverToBoxAdapter, RenderViewport, SnapAction, SnapCommand, StretchTrigger,
 };
 pub use sliver::{Placement, PlacementSlot};

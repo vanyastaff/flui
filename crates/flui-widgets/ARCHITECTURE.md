@@ -2342,7 +2342,12 @@ drag slot (`DragSlot::allowed_devices`) and the hold on Down; wheel, keys, assis
 scrolls and the controller are not contacts. A `PageController` and a `PageSnap` take their
 page length from one `ViewportFraction` (finite and positive, refused with a `Result` where it
 is made), and a page shorter than a logical pixel names no page, so a release rests where it
-is. The policy `Arc` lives in `PageViewState` for the
+is. Pages narrower than the viewport are centred at both ends by a `SliverFractionalPadding` of
+half what a page leaves (`pad_ends`, on by default), computed in layout, so a resize rebuilds
+nothing; with `pad_ends(false)` the range ends before the last page's offset (Flutter #115755),
+and at its end the current page is the last, so a turn back from there skips the pages that
+share that offset. The page count `PageView::build` writes is the controller's, the one source
+both the page listener and `PageController::page` read. The policy `Arc` lives in `PageViewState` for the
 life of the controller. The scroll view's label is `WidgetsLocalizations::page_label` ("Page N of M" in `DefaultWidgetsLocalizations`); the
 page listener rebuilds the page view on every page change to keep it current.
 

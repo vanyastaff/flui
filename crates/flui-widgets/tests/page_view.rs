@@ -797,3 +797,246 @@ fn a_turn_withdrawn_from_the_offer_is_refused_to_an_agent_too() {
     );
     assert_eq!(controller.page(), Some(2.0));
 }
+
+/// Pages labelled `Page 0` to `Page {count - 1}`, each a button over its whole
+/// page that counts its presses into `presses`.
+fn labelled_pages(
+    count: usize,
+    presses: &std::rc::Rc<std::cell::RefCell<Vec<usize>>>,
+) -> Vec<BoxedView> {
+    (0..count)
+        .map(|index| {
+            let presses = std::rc::Rc::clone(presses);
+            flui_widgets::SizedBox::expand()
+                .child(
+                    flui_widgets::RawButton::new(
+                        flui_widgets::SizedBox::expand().child(
+                            flui_widgets::Center::new()
+                                .child(flui_widgets::Text::new(format!("Page {index}"))),
+                        ),
+                    )
+                    .on_pressed(move |_ctx| presses.borrow_mut().push(index)),
+                )
+                .into_view()
+                .boxed()
+        })
+        .collect()
+}
+
+/// A pager of `count` labelled pages, each the fraction `controller` names of the window,
+/// under `controller`, padded at its ends or not.
+fn fractional_pager(count: usize, pad_ends: bool, controller: &PageController) -> PageView {
+    PageView::new(
+        pager_alternatives(),
+        labelled_pages(count, &std::rc::Rc::default()),
+    )
+    .controller(controller.clone())
+    .pad_ends(pad_ends)
+}
+
+/// Where page `index`'s label is centred along the horizontal axis.
+fn page_centre(t: &mut Tester, index: usize) -> f64 {
+    let rect = t.rect(&find::text(format!("Page {index}")));
+    rect.x + rect.width / 2.0
+}
+
+/// Pages half as wide as the window rest centred at either end, padded by a
+/// quarter of the window: the first page at the start, the last once the
+/// pager has turned to it, and the last page sits at the end of the scroll
+/// range.
+#[test]
+fn a_padded_page_view_centres_its_first_and_last_page() {
+    let half = ViewportFraction::try_new(0.5).expect("a positive share");
+    let controller = PageController::with_params(0, half);
+    let mut t = show(fractional_pager(3, true, &controller));
+    assert_eq!(page_centre(&mut t, 0), PAGE / 2.0, "the first page");
+    assert_eq!(controller.page(), Some(0.0));
+
+    controller.jump_to_page(2);
+    t.pump();
+    let extents = controller.position().extents_snapshot();
+    assert_eq!(extents.max_scroll_extent, 2.0 * PAGE / 2.0, "two pages on");
+    assert_eq!(extents.pixels, extents.max_scroll_extent);
+    assert_eq!(page_centre(&mut t, 2), PAGE / 2.0, "the last page");
+    assert_eq!(controller.page(), Some(2.0));
+    t.finish();
+}
+
+/// Without the padding a pager adds no space of its own: its first page
+/// starts at the leading edge, its scroll range ends where its last page meets
+/// the trailing edge (Flutter #48252), and pages as long as the window are not
+/// padded either way.
+#[test]
+fn an_unpadded_page_view_leaves_no_blank_space() {
+    let half = ViewportFraction::try_new(0.5).expect("a positive share");
+    let controller = PageController::with_params(0, half);
+    let mut t = show(fractional_pager(3, false, &controller));
+    assert_eq!(
+        page_centre(&mut t, 0),
+        PAGE / 4.0,
+        "the first page at the edge"
+    );
+    controller.jump_to_page(2);
+    t.pump();
+    let extents = controller.position().extents_snapshot();
+    assert_eq!(
+        extents.max_scroll_extent,
+        3.0 * PAGE / 2.0 - PAGE,
+        "the pages and nothing else"
+    );
+    assert_eq!(
+        page_centre(&mut t, 2),
+        3.0 * PAGE / 4.0,
+        "the last page at the edge"
+    );
+    {
+        let mut frame = t.frame();
+        assert!(
+            frame
+                .render_all::<flui_objects::RenderSliverFractionalPadding>()
+                .is_empty(),
+            "nothing pads the pages"
+        );
+    }
+    t.finish();
+
+    let controller = PageController::new();
+    let mut t = show(fractional_pager(3, true, &controller));
+    {
+        let mut frame = t.frame();
+        assert!(
+            frame
+                .render_all::<flui_objects::RenderSliverFractionalPadding>()
+                .is_empty(),
+            "full pages are not padded"
+        );
+    }
+    controller.jump_to_page(2);
+    t.pump();
+    assert_eq!(
+        controller.position().extents_snapshot().max_scroll_extent,
+        2.0 * PAGE
+    );
+    t.finish();
+}
+
+/// Unpadded pages of 0.6 of the window end their scroll range at 2.33 pages,
+/// short of the last page's offset (Flutter #115755): a jump to the last page
+/// stops at the end of the range, which is the last page and the page change
+/// reported; a turn back leaves it, and a turn on returns to it. A turn back
+/// from the first page stays there. Where pages share the end's offset a turn
+/// back skips them, and pages that fit the window do not scroll.
+#[test]
+fn an_unpadded_page_view_reaches_its_last_page() {
+    let fraction = ViewportFraction::try_new(0.6).expect("a positive share");
+    let controller = PageController::with_params(0, fraction);
+    let reported = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let pager = {
+        let reported = std::rc::Rc::clone(&reported);
+        fractional_pager(4, false, &controller)
+            .on_page_changed(move |_ctx, page| reported.borrow_mut().push(page))
+    };
+    let mut t = show(pager);
+    let curve = SharedCurve::new(curves::LINEAR);
+    controller.previous_page(Duration::from_millis(100), curve.clone());
+    t.settle();
+    assert_eq!(
+        controller.page(),
+        Some(0.0),
+        "a turn back from the first page stays there"
+    );
+
+    controller.jump_to_page(3);
+    t.pump();
+    assert_eq!(
+        reported.borrow().last(),
+        Some(&3),
+        "the page change reported is to the last page"
+    );
+    let extents = controller.position().extents_snapshot();
+    assert!(
+        (extents.max_scroll_extent - (4.0 * 0.6 * PAGE - PAGE)).abs() < 1e-9,
+        "premise: the range ends short of the last page's offset"
+    );
+    assert_eq!(
+        extents.pixels, extents.max_scroll_extent,
+        "clamped to the range"
+    );
+    assert_eq!(
+        controller.page(),
+        Some(3.0),
+        "the end of the range is the last page"
+    );
+
+    controller.previous_page(Duration::from_millis(100), curve.clone());
+    t.settle();
+    assert_eq!(
+        controller.page().map(f64::round),
+        Some(2.0),
+        "a turn back leaves it"
+    );
+
+    controller.next_page(Duration::from_millis(100), curve);
+    t.settle();
+    assert_eq!(controller.page(), Some(3.0), "a turn on reaches it again");
+    t.finish();
+
+    // Pages of half the window end the range at page 2's own offset, which
+    // page 2 then shares with the last page: a turn back from the end skips
+    // it, so the pager moves.
+    let half = ViewportFraction::try_new(0.5).expect("a positive share");
+    let controller = PageController::with_params(0, half);
+    let mut t = show(fractional_pager(4, false, &controller));
+    controller.jump_to_page(3);
+    t.pump();
+    assert_eq!(controller.page(), Some(3.0), "the end is the last page");
+    controller.previous_page(Duration::from_millis(100), SharedCurve::new(curves::LINEAR));
+    t.settle();
+    assert_eq!(
+        controller.page(),
+        Some(1.0),
+        "a turn back from the end moves the pager"
+    );
+    t.finish();
+
+    // Pages that fit the window do not scroll: the first page is current.
+    let fraction = ViewportFraction::try_new(0.3).expect("a positive share");
+    let controller = PageController::with_params(0, fraction);
+    let t = show(fractional_pager(3, false, &controller));
+    assert_eq!(controller.page(), Some(0.0), "a range that does not scroll");
+    t.finish();
+}
+
+/// A page that overlaps the window's edge is hit where it is painted: the
+/// sliver of the next page showing past a centred page takes a tap there, and
+/// so does the sliver of the previous one once the pager has turned (Flutter
+/// PR #34608).
+#[test]
+fn a_page_overlapping_the_viewport_edge_is_hit_where_it_is_painted() {
+    let fraction = ViewportFraction::try_new(0.8).expect("a positive share");
+    let controller = PageController::with_params(0, fraction);
+    let presses = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let pager = PageView::new(pager_alternatives(), labelled_pages(3, &presses))
+        .controller(controller.clone());
+    let mut t = show(pager);
+    let tap = |t: &mut Tester, x: f64| {
+        let contact = Contact::named("tap", PointerDevice::Touch);
+        contact.press(t, point(at(x, PAGE / 2.0)));
+        contact.release(t);
+        t.pump();
+    };
+    // Page 0 spans 30..270; page 1 shows from 270.
+    tap(&mut t, 285.0);
+    tap(&mut t, 255.0);
+    assert_eq!(*presses.borrow(), [1, 0], "at page 0");
+
+    controller.jump_to_page(1);
+    t.pump();
+    presses.borrow_mut().clear();
+    // Page 1 spans 30..270; page 0 shows up to 30, page 2 from 270.
+    tap(&mut t, 15.0);
+    tap(&mut t, 45.0);
+    tap(&mut t, 285.0);
+    assert_eq!(*presses.borrow(), [0, 1, 2], "at page 1");
+    t.finish();
+}

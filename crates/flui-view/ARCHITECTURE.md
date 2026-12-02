@@ -491,8 +491,9 @@ the cost of a rebuild that publishes.
 ### A render view reads inherited data while it is reconfigured
 
 **Rule.** `RenderView::update_render_object` runs from the render element's build half, once per
-rebuild (`LayoutBuilder` and the persistent headers, which build their child themselves, push from
-their update instead and read no inherited data). A view swap only marks the element dirty; every
+rebuild (`LayoutBuilder`, `SliverLayoutBuilder` and the persistent headers, which build their
+child themselves, push from their update instead and read no inherited data). A view swap only
+marks the element dirty; every
 caller of an element update schedules a dirty child, so the push follows in the same drain, and a
 dependency notification reaches the same push. There the context carries the borrowed tree:
 `RenderObjectContext::depend_on::<I>` resolves the nearest `I` and records a whole-provider
