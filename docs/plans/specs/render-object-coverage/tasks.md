@@ -2130,7 +2130,10 @@ module documentation of `sliver/pass_through.rs`, `tests/harness/sliver_pass_thr
 parity renderer (`crates/flui-native/src/testing/parity.rs`), the readback filters of
 `.github/workflows/ci.yml` and `.config/nextest.toml` and their copy in `docs/testing.md`, and
 the W4 record of [design-parity.md](design-parity.md), rewritten to the trait and the origin
-rule built.
+rule built, and the gallery page of both widgets
+(`examples/gallery/src/pages/widgets/scroll/sliver_clip.rs`), which ADR-0409 §3 asks of a new
+view: `cargo clippy --locked -p flui-gallery --all-targets -- -D warnings` is clean and `cargo test
+--locked -p flui-gallery` passed, its coverage test failing with the page taken out.
 
 `cargo fmt --all` and `cargo clippy --locked -p flui-objects -p flui-widgets --all-targets -- -D
 warnings`, and `cargo clippy --locked -p flui --no-default-features --test facade_it -- -D
