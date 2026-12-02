@@ -94,6 +94,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The merge commit and its first parent: the prose check reads the lines the
+          # change adds, `git diff HEAD^1 HEAD`.
+          fetch-depth: 2
 
       - name: Install pinned Rust + rustfmt
         uses: ./.github/actions/rust-toolchain
@@ -337,6 +340,15 @@ jobs:
             git ls-files 'docs/adr/ADR-*.md' | grep -F -f <(sed 's/^/ADR-/; s/$/-/' <<< "$dups")
             exit 1
           fi
+
+      # The prose stop-list of AGENTS.md ("Code for the next reader") over the
+      # lines a pull request adds to Markdown and to whole-line Rust comments.
+      # HEAD is the merge commit GitHub builds, so its first parent is the base
+      # and the diff is the pull request; a push to main or a merge-queue run can
+      # hold several commits, and the pull request has already been read.
+      - name: Added prose passes the stop-list
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        run: tools/prose-check.sh HEAD^1
 
       # A fragment (changelog.d/README.md) is named <branch-slug>.md and holds
       # only `###` sections of Keep a Changelog's six, each once, each one `-`
