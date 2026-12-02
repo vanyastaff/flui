@@ -98,6 +98,8 @@
 //! | `RenderSliverOffstage` | `harness_sliver_offstage_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | — | yes | pass-through, dropped correction |
 //! | `RenderSliverOpacity` | `harness_sliver_opacity_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | yes | yes | compositing, pass-through |
 //! | `RenderSliverAnimatedOpacity` | `harness_sliver_animated_opacity_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | yes | yes | tick dirty-marking, pass-through |
+//! | `RenderSliverLayoutBuilder` | `harness_sliver_layout_builder_*`, `harness_sliver_constraints_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | no | yes | published constraints, pass-through |
+//! | `RenderSliverFractionalPadding` | `harness_sliver_fractional_padding_*` | yes | yes | no | yes | viewport fraction, refused fraction |
 //! | `RenderViewport` | `harness_viewport_*` | yes | — | — | yes | — |
 //! | `RenderShrinkWrappingViewport` | `harness_shrink_wrapping_viewport_*` | yes | — | — | yes | — |
 //! | `RenderWrap` | `harness_render_wrap_*`, `harness_wrap_*` | yes | yes | yes | yes | shown clip |
@@ -162,6 +164,8 @@ mod predictions;
 mod shown;
 #[path = "harness/sliver_geometry.rs"]
 mod sliver_geometry;
+#[path = "harness/sliver_layout_builder.rs"]
+mod sliver_layout_builder;
 #[path = "harness/sliver_pass_through.rs"]
 mod sliver_pass_through;
 
@@ -320,6 +324,8 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderSliverOffstage",
     "RenderSliverOpacity",
     "RenderSliverAnimatedOpacity",
+    "RenderSliverLayoutBuilder",
+    "RenderSliverFractionalPadding",
     "RenderViewport",
     "RenderShrinkWrappingViewport",
     "RenderWrap",
@@ -13533,6 +13539,7 @@ fn harness_sliver_persistent_header_floating_pinned_shares_reveal_sequence_but_c
 // `perform_layout` takes no lock, which only a `!Sync` cell can promise.
 static_assertions::assert_not_impl_any!(LayoutConstraintsCell: Sync);
 static_assertions::assert_not_impl_any!(flui_objects::HeaderShrinkCell: Sync);
+static_assertions::assert_not_impl_any!(flui_objects::SliverConstraintsCell: Sync);
 
 /// A layout pass must publish the **real** incoming constraints — not a
 /// placeholder, and not a default. This is the regression that catches a
@@ -13650,6 +13657,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     predictions,
     shown,
     sliver_geometry,
+    sliver_layout_builder,
     sliver_pass_through
 ];
 
@@ -16433,6 +16441,27 @@ fn family_shown() {
             (
                 "an_unclipped_overflow_is_painted_and_published_but_hit_only_inside_the_box",
                 shown::harness_an_unclipped_overflow_is_painted_and_published_but_hit_only_inside_the_box,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn family_sliver_layout_builder() {
+    run_family(
+        "sliver_layout_builder",
+        &[
+            (
+                "sliver_layout_builder_passes_its_dimensions_to_its_cell",
+                sliver_layout_builder::harness_sliver_layout_builder_passes_its_dimensions_to_its_cell,
+            ),
+            (
+                "sliver_constraints_report_the_logical_scroll_direction",
+                sliver_layout_builder::harness_sliver_constraints_report_the_logical_scroll_direction,
+            ),
+            (
+                "sliver_fractional_padding_pads_by_the_viewport_fraction",
+                sliver_layout_builder::harness_sliver_fractional_padding_pads_by_the_viewport_fraction,
             ),
         ],
     );

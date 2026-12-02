@@ -26,8 +26,9 @@
 //!
 //! # Not a public feature
 //!
-//! This is seam infrastructure. `LayoutBuilder` is public,
-//! but only its element registers here; app code never touches the registry.
+//! This is seam infrastructure. Every element that builds its child during
+//! layout registers here: `LayoutBuilder`, `SliverLayoutBuilder` and the
+//! sliver persistent headers. App code never touches the registry.
 
 use rustc_hash::FxHashMap;
 use std::{
@@ -187,7 +188,7 @@ pub(crate) struct LayoutBuilderEntry {
     /// not only `LayoutBuilder`. Servicing needs `needs_build`/`has_published`/
     /// `commit` and never the payload — reading that is the owning element's
     /// job, and only it knows the concrete cell type.
-    pub(crate) cell: Rc<dyn BuildDuringLayoutCell>, // the registry services heterogeneous build-during-layout nodes (LayoutBuilder's constraints cell, and a sliver persistent header's shrink cell next) and needs only needs_build/has_published/commit; a generic would monomorphise the registry per payload type, so one map could not hold both
+    pub(crate) cell: Rc<dyn BuildDuringLayoutCell>, // the registry services heterogeneous build-during-layout nodes (the `owner::layout_builder` module docs list them) and needs only needs_build/has_published/commit; a generic would monomorphise the registry per payload type, so one map could not hold them all
 }
 
 /// Registry of live build-during-layout nodes, keyed by render id.
@@ -248,7 +249,7 @@ impl LayoutBuilderRegistry {
 impl BuildOwner {
     fn unchanged_layout_builder_registrations(
         &self,
-        scheduled: &FxHashMap<ElementId, (RenderId, Rc<dyn BuildDuringLayoutCell>)>, // the registry services heterogeneous build-during-layout nodes (LayoutBuilder's constraints cell, and a sliver persistent header's shrink cell next) and needs only needs_build/has_published/commit; a generic would monomorphise the registry per payload type, so one map could not hold both
+        scheduled: &FxHashMap<ElementId, (RenderId, Rc<dyn BuildDuringLayoutCell>)>, // the registry services heterogeneous build-during-layout nodes (the `owner::layout_builder` module docs list them) and needs only needs_build/has_published/commit; a generic would monomorphise the registry per payload type, so one map could not hold them all
     ) -> SlotSet<ElementId> {
         self.layout_builder_registry.with_entries(|registry| {
             let mut unchanged = SlotSet::new();
@@ -362,9 +363,9 @@ impl BuildOwner {
         // Prune stale entries and collect the ones that need a build, in one
         // pass over the registry. Both the registry borrow and the pipeline
         // borrow are released before `build_scope` runs.
-        let mut scheduled: FxHashMap<ElementId, (RenderId, Rc<dyn BuildDuringLayoutCell>)> = // the registry services heterogeneous build-during-layout nodes (LayoutBuilder's constraints cell, and a sliver persistent header's shrink cell next) and needs only needs_build/has_published/commit; a generic would monomorphise the registry per payload type, so one map could not hold both
+        let mut scheduled: FxHashMap<ElementId, (RenderId, Rc<dyn BuildDuringLayoutCell>)> = // the registry services heterogeneous build-during-layout nodes (the `owner::layout_builder` module docs list them) and needs only needs_build/has_published/commit; a generic would monomorphise the registry per payload type, so one map could not hold them all
             FxHashMap::default();
-        let mut live_entries: FxHashMap<ElementId, (RenderId, Rc<dyn BuildDuringLayoutCell>)> = // the registry services heterogeneous build-during-layout nodes (LayoutBuilder's constraints cell, and a sliver persistent header's shrink cell next) and needs only needs_build/has_published/commit; a generic would monomorphise the registry per payload type, so one map could not hold both
+        let mut live_entries: FxHashMap<ElementId, (RenderId, Rc<dyn BuildDuringLayoutCell>)> = // the registry services heterogeneous build-during-layout nodes (the `owner::layout_builder` module docs list them) and needs only needs_build/has_published/commit; a generic would monomorphise the registry per payload type, so one map could not hold them all
             FxHashMap::default();
         let mut live_scopes = SlotSet::new();
         pipeline.with(|pipeline_owner| {
@@ -675,9 +676,9 @@ fn drive_fixpoint<E>(mut pass: impl FnMut() -> Result<PassOutcome, E>) -> Result
 
 /// Test-only access to the otherwise crate-private registry.
 ///
-/// Exists because the seam ships **inert** — no widget registers
-/// into it until `LayoutBuilder` lands — so the only way for `flui-testing` / `flui-app` to prove
-/// their frame paths actually run the seam is to plant an entry by hand.
+/// Lets `flui-testing` and `flui-app` prove their frame paths run the seam
+/// by planting an entry by hand, with no builder widget mounted, and lets a
+/// test read how many entries are live.
 #[cfg(any(test, feature = "testing"))]
 impl BuildOwner {
     /// Override the per-frame lazy-band pass budget (default six passes).

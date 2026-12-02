@@ -1,0 +1,442 @@
+//! `SliverLayoutBuilder`: what rebuilds it, the geometry it takes from the
+//! sliver it builds, and, over both layout builders, a rebuild requested from
+//! inside the layout a builder caused.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use flui_foundation::Leaf;
+use flui_foundation::geometry::Size;
+use flui_objects::{RenderSliverLayoutBuilder, RenderSliverToBoxAdapter};
+use flui_rendering::constraints::{BoxConstraints, SliverConstraints};
+use flui_rendering::context::BoxLayoutContext;
+use flui_rendering::parent_data::BoxParentData;
+use flui_rendering::traits::RenderBox;
+use flui_testing::fixture::Constrain;
+use flui_testing::scenario::{Tester, find};
+use flui_view::prelude::*;
+use flui_view::{BoxedView, RebuildHandle, RebuildReason, ViewExt};
+use flui_widgets::{
+    CustomScrollView, LayoutBuilder, ScrollController, ScrollView, SizedBox, SliverLayoutBuilder,
+    SliverLayoutDimensions, SliverToBoxAdapter, Text,
+};
+
+/// The window the scroll views fill.
+const WINDOW: Size = Size::new(300.0, 400.0);
+
+/// A scroll view of `sliver` and, after it, a 50-pixel sliver of the text
+/// `After`, driven by `controller`, in a window of `size`.
+fn scroll_view(size: Size, controller: &ScrollController, sliver: BoxedView) -> impl IntoView {
+    Constrain::tight(size).child(
+        CustomScrollView::new((
+            sliver,
+            SliverToBoxAdapter::new()
+                .child(SizedBox::new(size.width, 50.0).child(Text::new("After"))),
+        ))
+        .controller(controller.clone()),
+    )
+}
+
+/// A sliver of a box `extent` long.
+fn tall_sliver(extent: f64) -> SliverToBoxAdapter {
+    SliverToBoxAdapter::new().child(SizedBox::new(WINDOW.width, extent))
+}
+
+/// A builder built from its dimensions runs once while its scroll view
+/// scrolls and while its parent hands the same builder down again, and again,
+/// with the new cross-axis extent, when the window is resized: a scroll
+/// changes its constraints and not its dimensions (Flutter #168064). A
+/// parent that hands down another closure has it build the sliver.
+#[test]
+fn a_sliver_layout_builder_rebuilds_only_when_its_dimensions_change() {
+    let seen = Rc::new(RefCell::new(Vec::<SliverLayoutDimensions>::new()));
+    let builder = {
+        let seen = Rc::clone(&seen);
+        SliverLayoutBuilder::new(move |_ctx, dimensions| {
+            seen.borrow_mut().push(dimensions);
+            tall_sliver(1_000.0)
+        })
+    };
+    let controller = ScrollController::new();
+    let mut t = Tester::mount(scroll_view(WINDOW, &controller, builder.clone().boxed()));
+    assert_eq!(seen.borrow().len(), 1, "built on the first frame");
+    assert_eq!(seen.borrow()[0].cross_axis_extent, WINDOW.width);
+    assert_eq!(seen.borrow()[0].viewport_main_axis_extent, WINDOW.height);
+
+    controller.jump_to(120.0).expect("not during a build");
+    t.pump();
+    controller.jump_to(240.0).expect("not during a build");
+    t.pump();
+    assert_eq!(
+        controller.position().extents_snapshot().pixels,
+        240.0,
+        "premise: the view scrolled"
+    );
+    assert_eq!(seen.borrow().len(), 1, "a scroll does not rebuild it");
+
+    // The same builder handed down again in the same window: nothing changed.
+    t.replace_root(scroll_view(WINDOW, &controller, builder.clone().boxed()));
+    assert_eq!(
+        seen.borrow().len(),
+        1,
+        "a parent rebuild with the same builder does not rebuild it"
+    );
+
+    // The same builder in a narrower window: only the dimensions changed.
+    let narrower = Size::new(200.0, WINDOW.height);
+    t.replace_root(scroll_view(narrower, &controller, builder.boxed()));
+    let runs = seen.borrow().clone();
+    assert_eq!(runs.len(), 2, "a resize rebuilds it once");
+    assert_eq!(runs[1].cross_axis_extent, narrower.width);
+
+    // Another closure of the same constructor, with the dimensions unchanged.
+    let replacement = Rc::new(Cell::new(0));
+    let builder = {
+        let replacement = Rc::clone(&replacement);
+        SliverLayoutBuilder::new(move |_ctx, _dimensions| {
+            replacement.set(replacement.get() + 1);
+            tall_sliver(1_000.0)
+        })
+    };
+    t.replace_root(scroll_view(narrower, &controller, builder.boxed()));
+    assert_eq!(replacement.get(), 1, "a new builder builds the sliver");
+    assert_eq!(seen.borrow().len(), 2, "and the old one is not run");
+    t.finish();
+}
+
+/// A builder built from its whole constraints runs again on each scroll step,
+/// with the scroll offset the step reached, and so does one rebuilt into this
+/// form from the other. A parent that hands down another closure of this form
+/// has it build the sliver.
+#[test]
+fn a_sliver_layout_builder_of_constraints_rebuilds_on_a_scroll() {
+    let seen = Rc::new(RefCell::new(Vec::<SliverConstraints>::new()));
+    let builder = {
+        let seen = Rc::clone(&seen);
+        SliverLayoutBuilder::of_constraints(move |_ctx, constraints| {
+            seen.borrow_mut().push(constraints);
+            tall_sliver(1_000.0)
+        })
+    };
+    let controller = ScrollController::new();
+    let mut t = Tester::mount(scroll_view(WINDOW, &controller, builder.boxed()));
+    assert_eq!(seen.borrow().len(), 1);
+    assert_eq!(seen.borrow()[0].scroll_offset, 0.0);
+
+    for (step, offset) in [120.0, 240.0].into_iter().enumerate() {
+        controller.jump_to(offset).expect("not during a build");
+        t.pump();
+        let runs = seen.borrow().clone();
+        assert_eq!(runs.len(), step + 2, "rebuilt on scroll step {step}");
+        assert_eq!(
+            runs.last().map(|constraints| constraints.scroll_offset),
+            Some(offset)
+        );
+    }
+    t.finish();
+
+    // A builder rebuilt from `new` into `of_constraints` compares its whole
+    // constraints from then on.
+    let runs = Rc::new(Cell::new(0));
+    let counting = |runs: &Rc<Cell<u32>>| {
+        let runs = Rc::clone(runs);
+        move || runs.set(runs.get() + 1)
+    };
+    let controller = ScrollController::new();
+    let count = counting(&runs);
+    let mut t = Tester::mount(scroll_view(
+        WINDOW,
+        &controller,
+        SliverLayoutBuilder::new(move |_ctx, _dimensions| {
+            count();
+            tall_sliver(1_000.0)
+        })
+        .boxed(),
+    ));
+    let count = counting(&runs);
+    t.replace_root(scroll_view(
+        WINDOW,
+        &controller,
+        SliverLayoutBuilder::of_constraints(move |_ctx, _constraints| {
+            count();
+            tall_sliver(1_000.0)
+        })
+        .boxed(),
+    ));
+    assert_eq!(runs.get(), 2, "built for the mount and for the new builder");
+    controller.jump_to(120.0).expect("not during a build");
+    t.pump();
+    assert_eq!(runs.get(), 3, "the switched builder rebuilds on a scroll");
+
+    // Another closure of the same constructor, with the constraints unchanged.
+    let count = counting(&runs);
+    t.replace_root(scroll_view(
+        WINDOW,
+        &controller,
+        SliverLayoutBuilder::of_constraints(move |_ctx, _constraints| {
+            count();
+            tall_sliver(1_000.0)
+        })
+        .boxed(),
+    ));
+    assert_eq!(runs.get(), 4, "a new builder builds the sliver");
+    t.finish();
+}
+
+/// The builder's sliver geometry is that of the sliver it built, so the
+/// sliver after it starts where the built one ends.
+#[test]
+fn a_sliver_layout_builder_adopts_its_child_geometry() {
+    const EXTENT: f64 = 150.0;
+    let controller = ScrollController::new();
+    let builder = SliverLayoutBuilder::new(|_ctx, _dimensions| tall_sliver(EXTENT));
+    let mut t = Tester::mount(scroll_view(WINDOW, &controller, builder.boxed()));
+    let (built, adapters) = {
+        let mut frame = t.frame();
+        let built = frame
+            .only::<RenderSliverLayoutBuilder>()
+            .expect("one sliver layout builder")
+            .sliver
+            .expect("the builder is laid out");
+        let adapters = frame
+            .render_all::<RenderSliverToBoxAdapter>()
+            .into_iter()
+            .map(|adapter| adapter.sliver.expect("each adapter is laid out"))
+            .collect::<Vec<_>>();
+        (built, adapters)
+    };
+    assert_eq!(built.scroll_extent, EXTENT);
+    assert_eq!(
+        adapters.first(),
+        Some(&built),
+        "the built sliver's geometry"
+    );
+    assert_eq!(t.rect(&find::text("After")).y, EXTENT);
+    t.finish();
+}
+
+/// How many rebuilds a [`RequestingView`] asks for from inside its layout.
+const REQUESTS: u32 = 2;
+
+/// A stateful view whose leaf asks, from inside its layout, for the view to
+/// be rebuilt, once for each of its first [`REQUESTS`] builds.
+#[derive(Clone, StatefulView)]
+struct RequestingView {
+    builds: Rc<Cell<u32>>,
+    laid_out: Rc<Cell<u32>>,
+}
+
+struct RequestingState {
+    rebuild: RebuildHandle,
+}
+
+impl StatefulView for RequestingView {
+    type State = RequestingState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        RequestingState {
+            rebuild: ctx.rebuild_handle(),
+        }
+    }
+}
+
+impl ViewState<RequestingView> for RequestingState {
+    fn build(&self, view: &RequestingView, _ctx: &dyn BuildContext) -> impl IntoView {
+        let generation = view.builds.get() + 1;
+        view.builds.set(generation);
+        RebuildOnLayout {
+            generation,
+            rebuild: self.rebuild.clone(),
+            laid_out: Rc::clone(&view.laid_out),
+        }
+    }
+}
+
+/// A 20-pixel leaf that, laid out for a build of [`RequestingView`] below
+/// [`REQUESTS`], asks for the next build.
+#[derive(Clone)]
+struct RebuildOnLayout {
+    generation: u32,
+    rebuild: RebuildHandle,
+    laid_out: Rc<Cell<u32>>,
+}
+
+struct RebuildOnLayoutBox {
+    config: RebuildOnLayout,
+    /// The build this leaf last asked a rebuild for, so a second layout of
+    /// one build asks nothing.
+    requested_for: Option<u32>,
+}
+
+impl std::fmt::Debug for RebuildOnLayoutBox {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RebuildOnLayoutBox")
+            .field("generation", &self.config.generation)
+            .finish_non_exhaustive()
+    }
+}
+
+impl flui_foundation::inspect::Inspect for RebuildOnLayoutBox {
+    fn kind(&self) -> &'static str {
+        "RebuildOnLayoutBox"
+    }
+
+    fn inspect(&self, _out: &mut flui_foundation::inspect::Fields<'_>) {}
+}
+
+impl RenderBox for RebuildOnLayoutBox {
+    type Arity = Leaf;
+    type ParentData = BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut BoxLayoutContext<'_, Leaf, BoxParentData>,
+    ) -> flui_rendering::RenderResult<Size> {
+        let generation = self.config.generation;
+        self.config.laid_out.set(generation);
+        if generation <= REQUESTS && self.requested_for != Some(generation) {
+            self.requested_for = Some(generation);
+            self.config.rebuild.schedule(RebuildReason::StateChange);
+        }
+        Ok(ctx.constraints().constrain(Size::new(20.0, 20.0)))
+    }
+}
+
+impl RenderView for RebuildOnLayout {
+    type Protocol = flui_rendering::protocol::BoxProtocol;
+    type RenderObject = RebuildOnLayoutBox;
+
+    fn create_render_object(
+        &self,
+        _ctx: &flui_view::RenderObjectContext<'_>,
+    ) -> Self::RenderObject {
+        RebuildOnLayoutBox {
+            config: self.clone(),
+            requested_for: None,
+        }
+    }
+
+    fn update_render_object(
+        &self,
+        _ctx: &flui_view::RenderObjectContext<'_>,
+        render_object: &mut Self::RenderObject,
+    ) -> flui_rendering::RenderUpdateImpact {
+        if render_object.config.generation == self.generation {
+            return flui_rendering::RenderUpdateImpact::NONE;
+        }
+        render_object.config = self.clone();
+        flui_rendering::RenderUpdateImpact::LAYOUT
+    }
+}
+
+impl View for RebuildOnLayout {
+    fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+        flui_view::element::ElementKind::render_variable(self)
+    }
+}
+
+/// A rebuild that a builder's child asks for from inside the layout the
+/// builder caused is delivered, in that frame or the next, and the one the
+/// rebuilt child asks for in its own layout is delivered too (Flutter PR
+/// #193331 loses it): the box builder, both forms of the sliver builder, and
+/// a sliver builder nested in a box one.
+#[test]
+fn a_rebuild_requested_during_layout_is_delivered_and_the_next_one_too() {
+    type Wrap = fn(RequestingView) -> BoxedView;
+    let builders: [(&str, Wrap); 4] = [
+        ("LayoutBuilder", |requesting| {
+            Constrain::tight(WINDOW)
+                .child(LayoutBuilder::new(
+                    move |_ctx, _constraints: BoxConstraints| requesting.clone(),
+                ))
+                .boxed()
+        }),
+        ("SliverLayoutBuilder::new", |requesting| {
+            Constrain::tight(WINDOW)
+                .child(CustomScrollView::new((SliverLayoutBuilder::new(
+                    move |_ctx, _dimensions| SliverToBoxAdapter::new().child(requesting.clone()),
+                ),)))
+                .boxed()
+        }),
+        ("SliverLayoutBuilder::of_constraints", |requesting| {
+            Constrain::tight(WINDOW)
+                .child(CustomScrollView::new((
+                    SliverLayoutBuilder::of_constraints(move |_ctx, _constraints| {
+                        SliverToBoxAdapter::new().child(requesting.clone())
+                    }),
+                )))
+                .boxed()
+        }),
+        (
+            "SliverLayoutBuilder::new under a LayoutBuilder",
+            |requesting| {
+                Constrain::tight(WINDOW)
+                    .child(LayoutBuilder::new(
+                        move |_ctx, _constraints: BoxConstraints| {
+                            let requesting = requesting.clone();
+                            CustomScrollView::new((SliverLayoutBuilder::new(
+                                move |_ctx, _dimensions| {
+                                    SliverToBoxAdapter::new().child(requesting.clone())
+                                },
+                            ),))
+                        },
+                    ))
+                    .boxed()
+            },
+        ),
+    ];
+    for (name, wrap) in builders {
+        let builds = Rc::new(Cell::new(0));
+        let laid_out = Rc::new(Cell::new(0));
+        let mut t = Tester::mount(wrap(RequestingView {
+            builds: Rc::clone(&builds),
+            laid_out: Rc::clone(&laid_out),
+        }));
+        t.pump();
+        assert_eq!(
+            builds.get(),
+            REQUESTS + 1,
+            "{name}: the first build and one for each request"
+        );
+        assert_eq!(
+            laid_out.get(),
+            REQUESTS + 1,
+            "{name}: the last build is laid out"
+        );
+        t.pump();
+        assert_eq!(builds.get(), REQUESTS + 1, "{name}: and nothing more");
+        t.finish();
+    }
+}
+
+/// A builder that panics is replaced by the error view, mounted in a box
+/// adapter sliver: it is laid out as wide as the viewport, painted, and the
+/// sliver after it starts where it ends.
+#[test]
+fn a_panicking_sliver_layout_builder_shows_the_error_view() {
+    let controller = ScrollController::new();
+    let builder = SliverLayoutBuilder::new(|_ctx, _dimensions| -> SliverToBoxAdapter {
+        panic!("a sliver layout builder that fails")
+    });
+    let mut t = Tester::mount(scroll_view(WINDOW, &controller, builder.boxed()));
+    let error = {
+        let mut frame = t.frame();
+        let mut errors = frame.render_all::<flui_objects::RenderErrorBox>();
+        assert_eq!(errors.len(), 1, "the error view is mounted");
+        errors.remove(0)
+    };
+    let size = error.size.expect("the error view is laid out");
+    assert_eq!(size.width, WINDOW.width);
+    assert!(size.height > 0.0, "{size:?}");
+    assert_eq!(
+        t.rect(&find::text("After")).y,
+        size.height,
+        "the next sliver follows it"
+    );
+    let painted = t.frame().draw_list().iter().any(|command| {
+        matches!(command.op, flui_painting::DrawOp::Rect { rect, .. }
+            if rect.width() == size.width && rect.height() == size.height)
+    });
+    assert!(painted, "the error view paints its box");
+    t.finish();
+}

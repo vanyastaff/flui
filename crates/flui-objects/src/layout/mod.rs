@@ -29,6 +29,7 @@ mod padding;
 mod rotated_box;
 pub(crate) mod shifted_box;
 mod sized_box;
+mod sliver_constraints_cell;
 mod stack;
 mod stack_fit;
 mod table;
@@ -73,6 +74,9 @@ pub use overflow_box::*;
 pub use padding::*;
 pub use rotated_box::*;
 pub use sized_box::*;
+pub use sliver_constraints_cell::{
+    SliverBuildInput, SliverConstraintsCell, SliverLayoutDimensions,
+};
 pub use stack::*;
 pub use table::*;
 pub use table_column::TableColumnWidth;

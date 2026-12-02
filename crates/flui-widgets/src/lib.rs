@@ -285,9 +285,10 @@ pub use scroll::{
     SingleChildScrollView, SliverAnimatedList, SliverAnimatedListState, SliverChildBuilderDelegate,
     SliverConstrainedCrossAxis, SliverCrossAxisGroup, SliverCrossAxisItem, SliverFillRemaining,
     SliverFillRemainingAndOverscroll, SliverFillRemainingWithScrollable, SliverFillViewport,
-    SliverFixedExtentList, SliverGrid, SliverIgnorePointer, SliverList, SliverMainAxisGroup,
-    SliverOffstage, SliverOpacity, SliverPadding, SliverPersistentHeader, SliverToBoxAdapter,
-    SliverVisibility, SnapPolicy, Viewport, ViewportFraction, WheelScrollDistances,
+    SliverFixedExtentList, SliverFractionalPadding, SliverGrid, SliverIgnorePointer,
+    SliverLayoutBuilder, SliverLayoutDimensions, SliverList, SliverMainAxisGroup, SliverOffstage,
+    SliverOpacity, SliverPadding, SliverPersistentHeader, SliverToBoxAdapter, SliverVisibility,
+    SnapPolicy, Viewport, ViewportFraction, WheelScrollDistances,
 };
 pub use scroll::{
     Carousel, CarouselAutoplay, CarouselAutoplayError, CarouselController, CarouselItemScope,
