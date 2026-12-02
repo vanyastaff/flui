@@ -1,6 +1,6 @@
 # ADR-0409: Every catalog widget has a gallery page, held by the gallery's own test
 
-- **Status:** Proposed (2026-12-02)
+- **Status:** Accepted (2026-12-02)
 - **Date:** 2026-12-02
 - **Related:** [ADR-0303](ADR-0303-a-rule-takes-the-first-rung-that-states-it-and-an-xtask-gate-is-the-last.md)
   §2 (the ladder a rule climbs; this one takes rungs 1 and 4),

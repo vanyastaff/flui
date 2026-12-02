@@ -1,6 +1,6 @@
 # widget-gallery: задачи
 
-- **Статус:** черновик на утверждение владельцу; WG1 сделана в запросе, который вносит спеку
+- **Статус:** исполнение; требования и дизайн утверждены 2026-12-02
 - **Дата:** 2026-12-02
 - **Требования:** [requirements.md](requirements.md); дизайн: [design.md](design.md)
 
@@ -10,8 +10,8 @@
 
 | # | Задача | Владеет | Статус |
 |---|---|---|---|
-| WG1 | Пакет, оболочка, тест покрытия, сценарии, первые 10 страниц из трёх каталогов | `examples/gallery/`, ADR-0409, эта спека | сделана |
-| WG2 | `flui::widgets`: вёрстка одного ребёнка и нескольких детей (семьи layout, flex, stack, wrap, table) | `src/pages/widgets/{layout,flex,stack,wrap}/` | не начата |
+| WG1 | Пакет, оболочка, тест покрытия, сценарии, страницы семей layout, flex, stack, wrap и первые страницы Material и Cupertino | `examples/gallery/`, ADR-0409, эта спека | сделана |
+| WG2 | `flui::widgets`: остаток вёрстки (Baseline, IgnoreBaseline, Flex, Flow, ListBody, OverflowBar, OverflowBox, SizedOverflowBox, PreferredSize, Table, LayoutBuilder, пользовательские раскладки, DirectionalPositioned) | `src/pages/widgets/{layout,flex,stack}/` | не начата |
 | WG3 | `flui::widgets`: отрисовка и обрезка (paint, clip, physical_model, transform, opacity) | `src/pages/widgets/{paint,clip}/` | не начата |
 | WG4 | `flui::widgets`: текст, иконки, изображения | `src/pages/widgets/{text,icon,image}/` | не начата |
 | WG5 | `flui::widgets`: неявные анимации, переходы, motion | `src/pages/widgets/{animated,transitions,motion}/` | не начата |
