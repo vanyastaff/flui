@@ -452,8 +452,8 @@ impl ProvidedValues {
     /// Compare `staged` with the published values, then publish it.
     ///
     /// Every `update_should_notify` runs before anything is replaced: a panic
-    /// in one leaves the published values as they were. Returns the values
-    /// it replaced, for the caller to drop.
+    /// in one leaves the published values as they were. Returns the slots it
+    /// replaced, whose values the caller drops before it keeps the slots.
     fn commit(&mut self, staged: SmallVec<[Slot; 2]>) -> (ProvideOutcome, SmallVec<[Slot; 2]>) {
         for slot in &staged {
             // Mint the bit of a type seen for the first time.
