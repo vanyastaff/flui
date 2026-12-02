@@ -51,6 +51,11 @@
 //!   fails.
 //!
 //! A counter on one side only fails either way.
+//!
+//! A check that fails lists each difference under the section of the frame
+//! report that declares its counter (build, pipeline, scene), and the
+//! scenario's own counts and its window's costs after them, so the list starts
+//! at the phase whose work moved.
 
 use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
@@ -58,6 +63,7 @@ use std::path::{Path, PathBuf};
 
 use super::instructions;
 use super::window::Cost;
+use crate::{FrameReport, ReportSection};
 use flui_foundation::testing::heap::HeapCounts;
 
 /// The environment variable that names the mode.
@@ -345,10 +351,7 @@ impl Baselines {
             Mode::Check => {
                 let file = file.unwrap_or_else(|error| panic!("{error}"));
                 let findings = compare(&kind.owned(&file), run);
-                let mut report = String::new();
-                for finding in &findings {
-                    writeln!(report, "{scenario}.{finding}").expect("BUG: writing to a String");
-                }
+                let report = by_section(scenario, &findings);
                 let bless = match kind {
                     Kind::Counts => format!("`{BLESS_COMMAND}`"),
                     Kind::Instructions => {
@@ -582,6 +585,18 @@ enum Finding {
 }
 
 impl Finding {
+    /// The counter that differs.
+    fn counter(&self) -> &str {
+        match self {
+            Self::Rose { counter, .. }
+            | Self::Within { counter, .. }
+            | Self::Fell { counter, .. }
+            | Self::Cheaper { counter, .. }
+            | Self::Missing { counter }
+            | Self::New { counter } => counter,
+        }
+    }
+
     /// Whether the check fails on it: everything but a cost that fell or
     /// rose within its allowance.
     fn fails(&self) -> bool {
@@ -626,6 +641,33 @@ impl fmt::Display for Finding {
             Self::New { counter } => write!(f, "{counter}: not in the file"),
         }
     }
+}
+
+/// The lines of `findings` grouped by the section of a frame's report whose
+/// counter moved (build, pipeline, scene), so a reader starts at the phase
+/// that changed; the scenario's own counts and its window's costs follow
+/// under their own heading. Each group keeps counter order.
+fn by_section(scenario: &str, findings: &[Finding]) -> String {
+    let mut groups: BTreeMap<Option<ReportSection>, Vec<&Finding>> = BTreeMap::new();
+    for finding in findings {
+        groups
+            .entry(FrameReport::section_of(finding.counter()))
+            .or_default()
+            .push(finding);
+    }
+    let mut report = String::new();
+    // `None` sorts first; the frame's sections lead.
+    let (own, sections): (Vec<_>, Vec<_>) = groups
+        .into_iter()
+        .partition(|(section, _)| section.is_none());
+    for (section, findings) in sections.into_iter().chain(own) {
+        let title = section.map_or("the scenario's own counts and costs", ReportSection::title);
+        writeln!(report, "{title}:").expect("BUG: writing to a String");
+        for finding in findings {
+            writeln!(report, "  {scenario}.{finding}").expect("BUG: writing to a String");
+        }
+    }
+    report
 }
 
 /// Every difference between `baseline` and `current`, in counter order.
@@ -919,6 +961,62 @@ mod tests {
                 &BTreeMap::new()
             ))),
             "no mode reads no file"
+        );
+        std::fs::remove_dir_all(&dir).expect("remove the scratch directory");
+    }
+
+    /// A check that fails names each moved key under the section of the frame
+    /// report that declares its counter, the sections in the report's order
+    /// and the scenario's own counts and costs after them.
+    ///
+    /// Fails if a key is printed under another section than its counter's, if
+    /// a passing finding is dropped from the report, or if the keys no frame
+    /// report declares lead the report.
+    #[test]
+    fn a_hold_names_the_section_of_each_moved_key() {
+        let dir = scratch("sections");
+        let held = counts(&[
+            ("allocations", 12),
+            ("builds_run", 3),
+            ("damage_rects", 1),
+            ("nodes_laid_out", 40),
+            ("rows", 10),
+        ]);
+        std::fs::write(dir.join("scroll.toml"), render("scroll", &held)).expect("plant a file");
+        let current = counts(&[
+            ("allocations", 11),
+            ("builds_run", 4),
+            ("damage_rects", 2),
+            ("nodes_laid_out", 41),
+            ("rows", 11),
+        ]);
+        let files = baselines(&dir);
+        let message = std::thread::spawn(move || {
+            drop(files.hold_in(Some(Mode::Check), Kind::Counts, None, "scroll", &current));
+        })
+        .join()
+        .expect_err("a check of moved work fails");
+        let message = message
+            .downcast_ref::<String>()
+            .expect("the check panics with a formatted message");
+        let report = message
+            .split_once(":\n")
+            .map(|(_, report)| report)
+            .expect("the message lists its findings after its first line");
+        let report = report
+            .rsplit_once("a change that was meant")
+            .map_or(report, |(report, _)| report);
+        assert_eq!(
+            report,
+            "build (FrameBuildReport):\n\
+             \x20 scroll.builds_run: rose 3 -> 4\n\
+             pipeline (PipelineCounters):\n\
+             \x20 scroll.nodes_laid_out: rose 40 -> 41\n\
+             scene (SceneReport):\n\
+             \x20 scroll.damage_rects: rose 1 -> 2\n\
+             the scenario's own counts and costs:\n\
+             \x20 scroll.allocations: fell 12 -> 11 (passes; a bless on main lowers the file)\n\
+             \x20 scroll.rows: rose 10 -> 11\n"
         );
         std::fs::remove_dir_all(&dir).expect("remove the scratch directory");
     }

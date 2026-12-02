@@ -146,24 +146,17 @@ impl FrameReport {
     /// change.
     #[must_use]
     pub fn counters(&self) -> [(&'static str, u64); 15] {
-        let p = &self.pipeline;
-        [
-            ("elements_rebuilt", self.build.elements_built as u64),
-            ("builds_run", self.build.builds_run as u64),
-            ("layout_passes", p.layout_passes),
-            ("layout_roots", p.layout_roots),
-            ("nodes_laid_out", p.nodes_laid_out),
-            ("nodes_painted", p.nodes_painted),
-            ("layers_produced", p.layers_produced),
-            ("layers_reused", p.layers_reused),
-            ("semantics_nodes_updated", p.semantics_nodes_updated),
-            ("frames_produced", p.frames_produced),
-            ("scene_ops", p.scene_ops),
-            ("damage_rects", self.scene.damage_rects),
-            ("damage_full", self.scene.damage_full),
-            ("scene_nodes_visited", self.scene.scene_nodes_visited),
-            ("scene_depth_updates", self.scene.scene_depth_updates),
-        ]
+        COUNTERS.map(|counter| (counter.key, (counter.read)(self)))
+    }
+
+    /// The section of the report that declares the baseline key `counter`:
+    /// the phase whose work it counts. `None` for a key no frame report
+    /// declares, a scenario's own count or a cost of its window.
+    pub(crate) fn section_of(counter: &str) -> Option<ReportSection> {
+        COUNTERS
+            .iter()
+            .find(|candidate| candidate.key == counter)
+            .map(|candidate| candidate.section)
     }
 
     /// An empty report with room for every [`RebuildReason`](flui_view::RebuildReason) in its
@@ -186,6 +179,73 @@ impl FrameReport {
         self.build.by_reason = by_reason;
     }
 }
+
+/// The section of a [`FrameReport`] a baseline key belongs to: the type that
+/// declares its counter, which is the phase whose work it counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum ReportSection {
+    /// The build owner's report (`FrameBuildReport`).
+    Build,
+    /// The pipeline's counters (`PipelineCounters`).
+    Pipeline,
+    /// The retained scene's work (`SceneReport`).
+    Scene,
+}
+
+impl ReportSection {
+    /// The section's name and the type that declares its counters.
+    pub(crate) fn title(self) -> &'static str {
+        match self {
+            Self::Build => "build (FrameBuildReport)",
+            Self::Pipeline => "pipeline (PipelineCounters)",
+            Self::Scene => "scene (SceneReport)",
+        }
+    }
+}
+
+/// One counter of a [`FrameReport`]: its baseline key, the section that
+/// declares it and how it is read.
+#[derive(Clone, Copy)]
+struct Counter {
+    key: &'static str,
+    section: ReportSection,
+    read: fn(&FrameReport) -> u64,
+}
+
+impl Counter {
+    const fn new(key: &'static str, section: ReportSection, read: fn(&FrameReport) -> u64) -> Self {
+        Self { key, section, read }
+    }
+}
+
+/// Each counter of a [`FrameReport`]: its baseline key, its section and how
+/// it is read, in the order [`FrameReport::counters`] lists them.
+const COUNTERS: [Counter; 15] = {
+    use ReportSection::{Build, Pipeline, Scene};
+    [
+        Counter::new("elements_rebuilt", Build, |r| r.build.elements_built as u64),
+        Counter::new("builds_run", Build, |r| r.build.builds_run as u64),
+        Counter::new("layout_passes", Pipeline, |r| r.pipeline.layout_passes),
+        Counter::new("layout_roots", Pipeline, |r| r.pipeline.layout_roots),
+        Counter::new("nodes_laid_out", Pipeline, |r| r.pipeline.nodes_laid_out),
+        Counter::new("nodes_painted", Pipeline, |r| r.pipeline.nodes_painted),
+        Counter::new("layers_produced", Pipeline, |r| r.pipeline.layers_produced),
+        Counter::new("layers_reused", Pipeline, |r| r.pipeline.layers_reused),
+        Counter::new("semantics_nodes_updated", Pipeline, |r| {
+            r.pipeline.semantics_nodes_updated
+        }),
+        Counter::new("frames_produced", Pipeline, |r| r.pipeline.frames_produced),
+        Counter::new("scene_ops", Pipeline, |r| r.pipeline.scene_ops),
+        Counter::new("damage_rects", Scene, |r| r.scene.damage_rects),
+        Counter::new("damage_full", Scene, |r| r.scene.damage_full),
+        Counter::new("scene_nodes_visited", Scene, |r| {
+            r.scene.scene_nodes_visited
+        }),
+        Counter::new("scene_depth_updates", Scene, |r| {
+            r.scene.scene_depth_updates
+        }),
+    ]
+};
 
 impl std::ops::AddAssign<&FrameReport> for FrameReport {
     /// Sums two frames: every counter adds, and the per-reason split merges
