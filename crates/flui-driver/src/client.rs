@@ -95,7 +95,7 @@ impl Connection for Driver {
             (
                 checks.left_behind,
                 "nothing left behind",
-                "a device reads no timer, ticker or background work",
+                "a device reads no timer, ticker, background work or tree of the window",
             ),
         ];
         unpassed.extend(

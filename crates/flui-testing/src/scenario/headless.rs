@@ -704,4 +704,29 @@ mod tests {
             "{report:?}"
         );
     }
+
+    /// The counts read each of the window's three trees: a mounted window holds nodes in all.
+    #[test]
+    fn a_mounted_window_counts_nodes_in_each_tree() {
+        let connection = Headless::mount(Text::new("Shown"), &TestWindow::default());
+        let host = connection
+            .host
+            .as_ref()
+            .expect("a mounted window has a host");
+        let counts = crate::scenario::residue::TreeCounts::of(host);
+        assert!(
+            counts.elements > 0 && counts.render_objects > 0 && counts.semantics_nodes > 0,
+            "{counts:?}"
+        );
+    }
+
+    /// A window hidden at the end runs no frame to assemble its semantics, and its end passes:
+    /// the semantics tree of a runtime that runs no frames is not counted.
+    #[test]
+    fn a_window_hidden_at_the_end_passes_it() {
+        let mut t = Tester::mount(Text::new("Shown"));
+        t.platform().set_window_visible(false);
+        t.pump();
+        t.finish();
+    }
 }

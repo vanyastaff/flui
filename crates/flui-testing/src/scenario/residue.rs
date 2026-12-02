@@ -15,22 +15,28 @@ pub(crate) struct TreeCounts {
 }
 
 impl TreeCounts {
-    /// The counts of `host`'s window now; all zero once its runtime retired.
+    /// The counts of `host`'s primary window now, the window the end unmounts; all zero once
+    /// the window closed or its runtime retired. A runtime that runs no frames (no window is
+    /// seen) assembles no semantics until one shows, so its semantics tree is not counted.
     pub(crate) fn of(host: &HeadlessHost) -> Self {
         let Some(runtime) = host.try_ui_runtime() else {
             return Self::default();
         };
-        let widgets = runtime.widgets();
+        let window = host.primary_window();
+        if host.is_closed(window) {
+            return Self::default();
+        }
+        let assembles_semantics = runtime.runs_frames();
+        let widgets = runtime.presentation_widgets_for_test(window.presentation_id());
         let elements = widgets.with_element_tree(flui_view::__runtime::ElementTree::len);
         let (render_objects, semantics_nodes) =
             widgets.pipeline_owner().map_or((0, 0), |pipeline| {
                 pipeline.with(|owner| {
-                    (
-                        owner.render_tree().len(),
-                        owner
-                            .semantics_owner()
-                            .map_or(0, |semantics| semantics.tree().len()),
-                    )
+                    let semantics_nodes = owner
+                        .semantics_owner()
+                        .filter(|_| assembles_semantics)
+                        .map_or(0, |semantics| semantics.tree().len());
+                    (owner.render_tree().len(), semantics_nodes)
                 })
             });
         Self {
