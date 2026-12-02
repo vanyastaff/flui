@@ -369,8 +369,8 @@ fn each_wrong_prediction_is_refused_alone() {
             .with_constraints(constraints)
             .run_layout();
         let leaf = run.id("leaf");
-        let found = match run.check_predictions() {
-            Ok(()) => Vec::new(),
+        let found: Vec<Misprediction> = match run.check_predictions() {
+            Ok(_) => Vec::new(),
             Err(mispredictions) => mispredictions
                 .as_slice()
                 .iter()
@@ -466,10 +466,12 @@ fn a_failed_question_poisons_only_when_memoized() {
         run.pipeline().is_layout_poisoned(leaf),
         "a memoized failure poisons the box"
     );
-    assert_eq!(
-        run.check_predictions(),
-        Ok(()),
-        "a poisoned box stands in with its last size and is not asked"
+    let coverage = run
+        .check_predictions()
+        .expect("a poisoned box stands in with its last size and is not asked");
+    assert!(
+        coverage.stale.iter().any(|&(id, _)| id == leaf),
+        "the poisoned box is listed as stale: {coverage:?}"
     );
 }
 
@@ -515,6 +517,63 @@ fn a_box_above_a_pending_layout_is_not_asked() {
         [],
         "neither the leaf nor the box above it is asked"
     );
+    let coverage = run
+        .check_predictions()
+        .expect("no box is asked, so none disagrees");
+    let stale: Vec<flui_foundation::RenderId> = coverage.stale.iter().map(|&(id, _)| id).collect();
+    assert_eq!(stale, [padding, leaf], "both are listed as stale");
+    assert!(coverage.asked.is_empty(), "none is asked: {coverage:?}");
+}
+
+/// A child its parent never laid out (an offstage entry of a theater) is not asked, and its
+/// parent is: the parent's layout did not read it, so it does not make the parent stale.
+///
+/// Fails if the theater goes unasked because of its offstage child, or the offstage child is
+/// asked or listed as stale.
+#[test]
+fn a_child_never_laid_out_leaves_its_parent_asked() {
+    let mut run = RenderTester::mount(
+        box_node(flui_objects::RenderTheater::new().with_skip_count(1))
+            .label("theater")
+            .child(box_node(Leaf40::new(Lie::Honest)).label("offstage"))
+            .child(box_node(Leaf40::new(Lie::Honest)).label("onstage")),
+    )
+    .with_constraints(BoxConstraints::tight(Size::new(200.0, 100.0)))
+    .run_layout();
+    let ids = |list: &[(flui_foundation::RenderId, &'static str)]| {
+        list.iter()
+            .map(|&(id, _)| id)
+            .collect::<Vec<flui_foundation::RenderId>>()
+    };
+    let coverage = run.check_predictions().expect("every asked box agrees");
+    assert_eq!(
+        ids(&coverage.asked),
+        [run.id("theater"), run.id("onstage")],
+        "{coverage:?}"
+    );
+    assert_eq!(ids(&coverage.never_laid_out), [run.id("offstage")]);
+    assert!(coverage.stale.is_empty(), "{coverage:?}");
+}
+
+/// A child its parent lists twice is visited once: the check asks it once and lists it once.
+///
+/// Fails if the walk visits a node again for each edge that reaches it.
+#[test]
+fn a_child_listed_twice_is_asked_once() {
+    let mut run = RenderTester::mount(
+        box_node(flui_objects::RenderPadding::new(
+            flui_foundation::geometry::EdgeInsets::new(TOP, 0.0, 0.0, 0.0),
+        ))
+        .label("padding")
+        .child(box_node(Leaf40::new(Lie::Honest)).label("leaf")),
+    )
+    .with_constraints(BoxConstraints::tight(Size::new(200.0, 100.0)))
+    .run_layout();
+    let (padding, leaf) = (run.id("padding"), run.id("leaf"));
+    flui_rendering::testing::raw_tree::append_unlinked_child(run.owner_mut(), padding, leaf);
+    let coverage = run.check_predictions().expect("every asked box agrees");
+    let asked: Vec<flui_foundation::RenderId> = coverage.asked.iter().map(|&(id, _)| id).collect();
+    assert_eq!(asked, [padding, leaf]);
 }
 
 /// A check leaves the scheduler's record of the walks a mark made: a second mark in the frame

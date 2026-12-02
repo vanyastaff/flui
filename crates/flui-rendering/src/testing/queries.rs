@@ -95,7 +95,7 @@ pub trait BoxQueryRun {
     /// # Panics
     ///
     /// When the run's tree has no root.
-    fn check_predictions(&mut self) -> Result<(), super::Mispredictions> {
+    fn check_predictions(&mut self) -> Result<super::Coverage, super::Mispredictions> {
         let owner = self.pipeline_mut();
         let root = owner
             .root_id()

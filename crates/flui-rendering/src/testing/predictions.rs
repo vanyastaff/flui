@@ -25,9 +25,12 @@
 //! what a scenario counts. A box that answers a question by its default (a dry layout of
 //! [`Size::ZERO`]) is held to it like any other answer: a parent that asks gets that default.
 //!
-//! A box whose own layout or a layout below it is not current is not asked: one that needs
-//! layout, one that is poisoned and stands in with its last committed size, and every box above
-//! either. Its answers would be computed from a subtree its committed layout did not see.
+//! A box whose own layout or a layout below it is not current is not asked: one laid out before
+//! and marked since, one that is poisoned and stands in with its last committed size, and every
+//! box above either. Its answers would be computed from a subtree its committed layout did not
+//! see. A box never laid out (a child its parent leaves out, as an offstage entry of a theater or
+//! a child past a lazy list's window) is not asked either, and its parent is: the parent's layout
+//! did not read it. [`Coverage`] lists each box of the subtree under one of the three.
 //!
 //! The check is not on for every mount. The catalog of render objects
 //! (`render_object_harness`) calls it on every row; a render object's own tests may call it on
@@ -37,6 +40,7 @@ use std::fmt;
 
 use flui_foundation::RenderId;
 use flui_foundation::geometry::Size;
+use rustc_hash::FxHashSet;
 
 use crate::constraints::BoxConstraints;
 use crate::pipeline::PipelineOwner;
@@ -180,15 +184,39 @@ pub struct BoxMisprediction {
     pub misprediction: Misprediction,
 }
 
-/// Every [`BoxMisprediction`] of a subtree, in the order of a depth-first walk from its root.
+/// The boxes of a subtree a [`check_predictions`] walked, each with its kind, under whether it
+/// was asked, in the order of a depth-first walk from the subtree's root.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct Coverage {
+    /// The boxes asked: laid out, with every box below them current or never laid out.
+    pub asked: Vec<(RenderId, &'static str)>,
+    /// The boxes not asked because their layout is not current (marked since it was laid out,
+    /// or poisoned) or a box below theirs is not.
+    pub stale: Vec<(RenderId, &'static str)>,
+    /// The boxes not asked because they were never laid out.
+    pub never_laid_out: Vec<(RenderId, &'static str)>,
+}
+
+/// Every [`BoxMisprediction`] of a subtree, in the order of a depth-first walk from its root,
+/// and the [`Coverage`] of the check that found them.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct Mispredictions(Vec<BoxMisprediction>);
+pub struct Mispredictions {
+    found: Vec<BoxMisprediction>,
+    coverage: Coverage,
+}
 
 impl Mispredictions {
     /// The mispredictions, in the order of a depth-first walk.
     #[must_use]
     pub fn as_slice(&self) -> &[BoxMisprediction] {
-        &self.0
+        &self.found
+    }
+
+    /// The boxes the check asked and those it did not.
+    #[must_use]
+    pub fn coverage(&self) -> &Coverage {
+        &self.coverage
     }
 }
 
@@ -197,9 +225,9 @@ impl fmt::Display for Mispredictions {
         write!(
             f,
             "{} prediction(s) disagree with the layout:",
-            self.0.len()
+            self.found.len()
         )?;
-        for each in &self.0 {
+        for each in &self.found {
             write!(
                 f,
                 "\n- {} {:?}: {}",
@@ -213,15 +241,20 @@ impl fmt::Display for Mispredictions {
 impl std::error::Error for Mispredictions {}
 
 /// Hold the predictions of every box of the subtree at `root` whose layout is current to its
-/// layout: see the [module](self). A box that has never been laid out, needs layout or is
-/// poisoned is not asked, nor is a box above one.
+/// layout: see the [module](self). A box never laid out is not asked; a box whose layout is not
+/// current is not asked, nor is a box above one. The [`Coverage`] says which boxes were asked.
 ///
 /// # Errors
 ///
-/// [`Mispredictions`] listing each prediction that disagrees, or that the box failed to give.
-pub fn check_predictions(owner: &mut PipelineOwner, root: RenderId) -> Result<(), Mispredictions> {
+/// [`Mispredictions`] listing each prediction that disagrees, or that the box failed to give,
+/// with the coverage.
+pub fn check_predictions(
+    owner: &mut PipelineOwner,
+    root: RenderId,
+) -> Result<Coverage, Mispredictions> {
     let mut found = Vec::new();
-    for (node, kind, constraints, size) in laid_out_boxes(owner, root) {
+    let (current, coverage) = laid_out_boxes(owner, root);
+    for (node, kind, constraints, size) in current {
         let mut push = |misprediction| {
             found.push(BoxMisprediction {
                 node,
@@ -267,29 +300,41 @@ pub fn check_predictions(owner: &mut PipelineOwner, root: RenderId) -> Result<()
         }
     }
     if found.is_empty() {
-        Ok(())
+        Ok(coverage)
     } else {
-        Err(Mispredictions(found))
+        Err(Mispredictions { found, coverage })
     }
 }
 
 /// The boxes of the subtree at `root` whose layout is current, depth first: each with its kind,
-/// the constraints it was laid out under and the size it committed. A node is not current when it
-/// needs layout, when it is poisoned and stands in with its last committed size, or when a node
-/// below it is not current.
+/// the constraints it was laid out under and the size it committed; and the [`Coverage`] of the
+/// subtree's boxes. A node is not current when it was laid out and needs layout since, when it is
+/// poisoned and stands in with its last committed size, or when a node below it is not current. A
+/// node never laid out is no reason for its parent not to be current: the parent did not lay it
+/// out, so its layout did not read it.
+///
+/// Each node is visited once, so a child listed twice or a link back to an ancestor ends the walk
+/// there instead of repeating it.
 fn laid_out_boxes(
     owner: &PipelineOwner,
     root: RenderId,
-) -> Vec<(RenderId, &'static str, BoxConstraints, Size)> {
+) -> (
+    Vec<(RenderId, &'static str, BoxConstraints, Size)>,
+    Coverage,
+) {
     let tree = owner.render_tree();
     // Depth first, each node with the index of its parent in `order`, so a child comes after
     // its parent.
     let mut order: Vec<(RenderId, Option<usize>)> = Vec::new();
+    let mut visited: FxHashSet<RenderId> = FxHashSet::default();
     let mut pending = vec![(root, None)];
     while let Some((id, parent)) = pending.pop() {
         let Some(node) = tree.get(id) else {
             continue;
         };
+        if !visited.insert(id) {
+            continue;
+        }
         let index = order.len();
         order.push((id, parent));
         pending.extend(
@@ -299,10 +344,18 @@ fn laid_out_boxes(
                 .map(|&child| (child, Some(index))),
         );
     }
+    let laid_out = |node: &RenderNode| match (node.as_box(), node.as_sliver()) {
+        (Some(entry), _) => entry.state().constraints().is_some(),
+        (None, Some(entry)) => entry.state().constraints().is_some(),
+        (None, None) => false,
+    };
     let mut stale: Vec<bool> = order
         .iter()
         .map(|&(id, _)| {
-            tree.get(id).is_some_and(RenderNode::needs_layout) || owner.is_layout_poisoned(id)
+            owner.is_layout_poisoned(id)
+                || tree
+                    .get(id)
+                    .is_some_and(|node| node.needs_layout() && laid_out(node))
         })
         .collect();
     // Backwards, so a child's staleness reaches its parent before the parent passes it on.
@@ -313,16 +366,27 @@ fn laid_out_boxes(
             stale[parent] = true;
         }
     }
-    order
-        .iter()
-        .zip(stale)
-        .filter(|&(_, stale)| !stale)
-        .filter_map(|(&(id, _), _)| {
-            let node = tree.get(id)?;
-            let state = node.as_box()?.state();
-            Some((id, node.kind(), *state.constraints()?, state.geometry()?))
-        })
-        .collect()
+    let mut current = Vec::new();
+    let mut coverage = Coverage::default();
+    for (&(id, _), stale) in order.iter().zip(stale) {
+        let Some(node) = tree.get(id) else {
+            continue;
+        };
+        let Some(entry) = node.as_box() else {
+            continue;
+        };
+        let state = entry.state();
+        let named = (id, node.kind());
+        match (stale, state.constraints(), state.geometry()) {
+            (true, _, _) => coverage.stale.push(named),
+            (false, Some(constraints), Some(size)) => {
+                coverage.asked.push(named);
+                current.push((id, node.kind(), *constraints, size));
+            }
+            (false, _, _) => coverage.never_laid_out.push(named),
+        }
+    }
+    (current, coverage)
 }
 
 /// The intrinsics of `node` that are not finite, negative, or a minimum above its maximum.
@@ -486,14 +550,17 @@ mod tests {
     /// Fails if a write's failure is dropped or panics, the header's or a line's.
     #[test]
     fn a_failed_write_is_the_report_error() {
-        let report = Mispredictions(vec![BoxMisprediction {
-            node: RenderId::new(1),
-            kind: "Leaf",
-            misprediction: Misprediction::Failed {
-                question: Question::DryLayout,
-                error: "refused".to_owned(),
-            },
-        }]);
+        let report = Mispredictions {
+            found: vec![BoxMisprediction {
+                node: RenderId::new(1),
+                kind: "Leaf",
+                misprediction: Misprediction::Failed {
+                    question: Question::DryLayout,
+                    error: "refused".to_owned(),
+                },
+            }],
+            coverage: super::Coverage::default(),
+        };
         let all = {
             let mut count = 0_usize;
             /// A writer that counts its writes.
