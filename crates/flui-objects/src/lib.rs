@@ -130,4 +130,8 @@ pub use sliver::{
     RenderSliverScrollingPersistentHeader, RenderSliverSemanticsAnnotations,
     RenderSliverToBoxAdapter, RenderViewport, SnapAction, SnapCommand, StretchTrigger,
 };
+pub use sliver::{
+    HeaderFrameRecord, HeaderLayout, HeaderPrototypes, RenderPinnedHeaderSliver,
+    RenderSliverResizingHeader,
+};
 pub use sliver::{Placement, PlacementSlot};

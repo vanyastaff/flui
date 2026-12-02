@@ -116,6 +116,8 @@
 //! | `RenderSliverPinnedPersistentHeader` | `harness_sliver_persistent_header_pinned_*` | yes | — | — | — | viewport wiring |
 //! | `RenderSliverFloatingPersistentHeader` | `harness_sliver_persistent_header_floating_*` | yes | — | — | — | state machine |
 //! | `RenderSliverFloatingPinnedPersistentHeader` | `harness_sliver_persistent_header_floating_pinned_*` | yes | — | — | — | state machine |
+//! | `RenderPinnedHeaderSliver` | `harness_pinned_header_*`, `harness_child_sized_header_*`, `harness_a_header_frame_*`, group rows | yes | yes | yes | no | header frame, groups |
+//! | `RenderSliverResizingHeader` | `harness_resizing_header_*`, `harness_child_sized_header_*`, `harness_pinned_header_taller_than_the_viewport_stays_finite`, group rows | yes | yes | yes | yes | prototypes, header frame, shown record, groups |
 //!
 //! [`catalog_covers_every_render_object_name`] guards the catalog: every type
 //! of `RENDER_OBJECT_TYPES` must appear, as a whole identifier in code (not in
@@ -149,6 +151,8 @@
 mod harness_snapshot;
 
 // The modules of `harness/`, listed in `FAMILY_FILES`.
+#[path = "harness/child_sized_header.rs"]
+mod child_sized_header;
 #[path = "harness/configuration.rs"]
 mod configuration;
 #[path = "harness/first_that_fits.rs"]
@@ -345,6 +349,8 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderSliverPinnedPersistentHeader",
     "RenderSliverFloatingPersistentHeader",
     "RenderSliverFloatingPinnedPersistentHeader",
+    "RenderPinnedHeaderSliver",
+    "RenderSliverResizingHeader",
 ];
 
 fn loose(max: f64) -> BoxConstraints {
@@ -13653,6 +13659,7 @@ macro_rules! family_files {
 /// toward the catalog only when it is listed here and mounted
 /// (`family_files_are_mounted_and_listed`).
 const FAMILY_FILES: &[(&str, &str)] = family_files![
+    child_sized_header,
     configuration,
     first_that_fits,
     flutter_corpus,
@@ -16332,6 +16339,10 @@ fn family_shown() {
                 shown::harness_sliver_carousel_hits_and_publishes_a_child_only_where_it_paints,
             ),
             (
+                "resizing_header_hits_and_publishes_a_child_only_where_it_paints",
+                shown::harness_resizing_header_hits_and_publishes_a_child_only_where_it_paints,
+            ),
+            (
                 "a_sliver_part_is_hit_where_it_is_painted",
                 shown::harness_a_sliver_part_is_hit_where_it_is_painted,
             ),
@@ -16450,6 +16461,67 @@ fn family_shown() {
             (
                 "an_unclipped_overflow_is_painted_and_published_but_hit_only_inside_the_box",
                 shown::harness_an_unclipped_overflow_is_painted_and_published_but_hit_only_inside_the_box,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn family_child_sized_header() {
+    run_family(
+        "child_sized_header",
+        &[
+            (
+                "pinned_header_takes_its_extent_from_its_child",
+                child_sized_header::harness_pinned_header_takes_its_extent_from_its_child,
+            ),
+            (
+                "pinned_header_taller_than_the_viewport_stays_finite",
+                child_sized_header::harness_pinned_header_taller_than_the_viewport_stays_finite,
+            ),
+            (
+                "resizing_header_never_paints_hits_or_publishes_its_prototypes",
+                child_sized_header::harness_resizing_header_never_paints_hits_or_publishes_its_prototypes,
+            ),
+            (
+                "resizing_header_reports_its_minimum_as_obstruction",
+                child_sized_header::harness_resizing_header_reports_its_minimum_as_obstruction,
+            ),
+            (
+                "resizing_header_without_a_maximum_prototype_takes_its_child_intrinsic_extent",
+                child_sized_header::harness_resizing_header_without_a_maximum_prototype_takes_its_child_intrinsic_extent,
+            ),
+            (
+                "child_sized_header_keeps_its_measured_extents_over_a_stand_in",
+                child_sized_header::harness_child_sized_header_keeps_its_measured_extents_over_a_stand_in,
+            ),
+            (
+                "child_sized_header_reports_whether_its_last_layout_measured",
+                child_sized_header::harness_child_sized_header_reports_whether_its_last_layout_measured,
+            ),
+            (
+                "child_sized_header_publishes_its_extents_and_overlap",
+                child_sized_header::harness_child_sized_header_publishes_its_extents_and_overlap,
+            ),
+            (
+                "a_header_frame_is_delivered_until_a_wake_returns",
+                child_sized_header::harness_a_header_frame_is_delivered_until_a_wake_returns,
+            ),
+            (
+                "resizing_header_refuses_children_that_differ_from_its_prototype_flags",
+                child_sized_header::harness_resizing_header_refuses_children_that_differ_from_its_prototype_flags,
+            ),
+            (
+                "a_pinned_header_in_a_group_leaves_with_its_group",
+                child_sized_header::harness_a_pinned_header_in_a_group_leaves_with_its_group,
+            ),
+            (
+                "two_pinned_headers_in_one_group_stack",
+                child_sized_header::harness_two_pinned_headers_in_one_group_stack,
+            ),
+            (
+                "a_pinned_header_in_a_cross_axis_group_sits_below_a_preceding_pinned_sliver",
+                child_sized_header::harness_a_pinned_header_in_a_cross_axis_group_sits_below_a_preceding_pinned_sliver,
             ),
         ],
     );
