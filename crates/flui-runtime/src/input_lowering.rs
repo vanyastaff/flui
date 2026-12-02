@@ -653,11 +653,11 @@ fn ime_event(action: &ImeAction) -> Result<ImeEvent, LoweringError> {
 /// sequence it plays.
 #[derive(Default)]
 pub(crate) struct Held {
+    /// Its contacts, by name. The one that went down latest is the last, so a release lets them
+    /// go from the end.
     pub(crate) pointers: Vec<Contact>,
     /// Pressed, the earliest first.
     pub(crate) keys: Vec<Key>,
-    /// How many times a contact of it has gone down.
-    presses: u64,
 }
 
 /// One lowered pointer.
@@ -669,9 +669,6 @@ pub(crate) struct Contact {
     /// Where it is; `None` until it first moves.
     pub(crate) at: Option<Point<f64>>,
     pub(crate) buttons: PointerButtons,
-    /// Which of its held input's presses put it down, counted from 1: the later a contact went
-    /// down, the sooner a release lets it go. Read only while a button holds it down.
-    pressed: u64,
 }
 
 impl Contact {
@@ -1065,7 +1062,6 @@ impl Held {
             role,
             at: None,
             buttons: PointerButtons::NONE,
-            pressed: 0,
         });
         Ok(self
             .pointers
@@ -1073,14 +1069,16 @@ impl Held {
             .expect("BUG: a contact was just pushed"))
     }
 
-    /// The contacts a button holds down, by their place in [`Self::pointers`], the latest to go
-    /// down first: the order a release lets them go in.
-    pub(crate) fn down_latest_first(&self) -> Vec<usize> {
-        let mut down: Vec<usize> = (0..self.pointers.len())
-            .filter(|&at| self.pointers[at].buttons != PointerButtons::NONE)
-            .collect::<Vec<usize>>();
-        down.sort_by_key(|&at| std::cmp::Reverse(self.pointers[at].pressed));
-        down
+    /// The contact of `source` went down: it is the latest, so it goes last in
+    /// [`Self::pointers`], and the contacts behind it keep their order.
+    fn went_down(&mut self, source: &Source) {
+        if let Some(at) = self
+            .pointers
+            .iter()
+            .position(|contact| contact.source == source.name)
+        {
+            self.pointers[at..].rotate_left(1);
+        }
     }
 
     /// The pointer of `source`, once the source was used.
@@ -1142,7 +1140,6 @@ impl Held {
                 button,
                 pressure,
             } => {
-                let press_order = self.presses.saturating_add(1);
                 let contact = self.contact(device, &sources[source])?;
                 let at = contact
                     .at
@@ -1165,8 +1162,7 @@ impl Held {
                 };
                 contact.buttons = contact.buttons.with(button);
                 if goes_down {
-                    contact.pressed = press_order;
-                    self.presses = press_order;
+                    self.went_down(&sources[source]);
                 }
                 PlatformInput::Pointer(event)
             }

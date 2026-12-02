@@ -132,17 +132,21 @@ impl Held {
         let mut batch = Vec::new();
         let mut released = Released::default();
         let own = device.gesture_is_of(&self);
-        let down = self.down_latest_first();
-        if own || !down.is_empty() {
+        let cancels = self
+            .pointers
+            .iter()
+            .any(|contact| contact.buttons != PointerButtons::NONE);
+        if own || cancels {
             device.take_back(time, &mut batch);
         }
         released.gestures = u32::from(own);
-        for at in down {
-            let contact = &self.pointers[at];
-            batch.push(PlatformInput::Pointer(PointerEvent::Cancel(
-                PointerCancel::new(contact.info(), time, CancelReason::Platform),
-            )));
-            released.pointers = released.pointers.saturating_add(1);
+        for contact in self.pointers.iter().rev() {
+            if contact.buttons != PointerButtons::NONE {
+                batch.push(PlatformInput::Pointer(PointerEvent::Cancel(
+                    PointerCancel::new(contact.info(), time, CancelReason::Platform),
+                )));
+                released.pointers = released.pointers.saturating_add(1);
+            }
         }
         let mut keys = self.keys;
         while let Some(key) = keys.pop() {
@@ -190,10 +194,9 @@ impl Held {
         let mut batch = Vec::new();
         // Whether a contact was cancelled whole.
         let mut cancelled = false;
-        for at in self.down_latest_first() {
-            let contact = &mut self.pointers[at];
+        for contact in self.pointers.iter_mut().rev() {
             let ours = sources.iter().any(|source| source.name == contact.source);
-            if !ours {
+            if !ours || contact.buttons == PointerButtons::NONE {
                 continue;
             }
             let held = before
