@@ -2,7 +2,7 @@
 //! minted for it (ADR-0393 §2).
 //!
 //! `flui run` writes it in the process's staging directory after it stages an image of the
-//! application (ADR-0394 §1, [`ImageReloadHook`](crate::ImageReloadHook)), in one atomic
+//! application (ADR-0394 §1, `ImageReloadHook` under the `host-hook` feature), in one atomic
 //! replacement, and the loader reads it before each load. The CLI is published without this
 //! package, so it writes the same JSON with a private struct of its own, and its test
 //! `the_image_manifest_is_the_one_flui_hot_reload_reads` reads what it wrote through
