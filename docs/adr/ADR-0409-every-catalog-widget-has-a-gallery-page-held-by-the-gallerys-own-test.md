@@ -155,8 +155,8 @@ the `shows` of one page, `pending` or `support`. A name in none, in two (two pag
 or listed but no longer exported fails with the line to change;
 `a_name_is_accounted_for_exactly_once` pins each of those cases. The reader of a root refuses
 a form it does not read (a glob, an item defined in the root, a macro an attribute exports,
-a comment after an item, an item that shares its line with an attribute or another item, a `cfg` other
-than one feature) instead of passing over it, and
+a comment after an item, an item that shares its line with an attribute or another item,
+a `cfg` other than one feature) instead of passing over it, and
 `the_root_reader_reads_named_items_and_refuses_the_rest` pins both. A root's `prelude` is not
 read: a catalog's names are those of its root.
 
