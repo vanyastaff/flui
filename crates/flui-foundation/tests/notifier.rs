@@ -1103,11 +1103,17 @@ fn a_listener_added_during_a_round_fires_from_the_next_round() {
     added.borrow_mut().clear();
 }
 
-/// A channel disposed before anything listened to it, and so before it had storage, hands
+/// A channel nobody listened to has no storage and counts no listener; disposed then, it hands
 /// the disposal to every clone made after; one disposed after a clone shares it as before.
 #[test]
 fn a_disposal_before_any_listener_reaches_every_clone() {
     let unheard = Notifier::<()>::new();
+    assert_eq!(
+        unheard.len(),
+        0,
+        "a channel without storage counts no listener"
+    );
+    assert!(unheard.is_empty(), "and is empty");
     unheard.dispose();
     let alias = unheard.clone();
     assert!(alias.is_disposed(), "a clone made after the disposal");
