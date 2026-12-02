@@ -350,7 +350,7 @@
   `render_all`, `geometry`) и `LaidOut::pump_report` (`Frame::report` после `Tester::pump`,
   `Tester::measure`); внутри крейта их тела идут через закрытый `render_ids_named`. Их
   пользователи несут `#[expect(deprecated, reason = "ADR-0400: …")]` на строке `mod` или на
-  элементе: 26 модулей `widgets_it` и цель `perf` `flui-widgets`, три теста `material_it` (`scaffold`, `ink_well`, `text_field`) и помощник модуля `drawer`
+  элементе: 25 модулей `widgets_it` и цель `perf` `flui-widgets`, три теста `material_it` (`scaffold`, `ink_well`, `text_field`) и помощник модуля `drawer`
   `flui-material`, `lifecycle_panic_containment`,
   `runtime_driver` и `harness_report` в `scenario_frame` `flui-testing`, `not_shown_retry`
   `flui-runtime`. Остальные формы списка не помечены, потому что их замены нет: `lay_out` и
@@ -1009,15 +1009,22 @@
   (`docs/gaps.md`); 42 теста `editable_text.rs` — то же, чтение внутренних размеров
   (`a_field_measures…`) и предков картинки в дереве слоёв. `selection_area_controller.rs` на
   тестере целиком; на тестере частично: `selection_area_input.rs` (остались пять тестов: буфер
-  обмена, снятие фокуса у окна, окончание перетаскивания без движения, две паники слушателей),
-  `selection_area_handles.rs` (остались девять: лупа, паника слушателя, тактильная отдача),
-  `selection_area_menu.rs` (остались пять: действия узла и дерево доступности),
-  `selection_menu.rs` (остались девять: буфер обмена, действия узла, паника, чтение
-  `SignalProbe`), `context_menu_area.rs` (остались восемь: действия узла `ShowContextMenu` и
-  `Click`, фокус по пользовательским действиям узла, цвета команд отрисовки, паника шага,
-  таблица соответствия); `selection_area.rs` (29 тестов) целиком на старой форме: чтение дерева
-  AccessKit и действие `SetTextSelection` у узла (`docs/gaps.md`). Счётчик по
-  `crates/flui-widgets`: 2114 → 1989 в 102 файлах. Дальше: остаток `editable_text*.rs`.
+  обмена, снятие фокуса у сфокусированного элемента окна, отпускание указателя в точке, которую не
+  назвало ни одно движение, и паника приложения, которую шаг не принимает),
+  `selection_area_handles.rs` (остались девять: хуки сбоя запроса кадра и отпускания первичного
+  выделения, паника приложения через касание, отпускание касания в точке без движения,
+  преобразования слоёв, чтение того, запрошен ли кадр у планировщика, и чтение полей
+  инспекции объекта отрисовки),
+  `selection_area_menu.rs` (остались пять: буфер обмена, действие узла `ShowContextMenu`,
+  перестройка `SignalProbe`, границы подложки лупы через преобразования слоёв, тактильные
+  щелчки), `selection_menu.rs` (остались девять: буфер обмена, действия узла `Click` и
+  `ShowContextMenu`, перестройки `SignalProbe` и паника), `context_menu_area.rs` (остались
+  семь: действия узла `ShowContextMenu` и `Click`, фокус по пользовательским действиям узла,
+  паника шага, таблица соответствия, которую строит `flui_testing::gesture_alternatives` на
+  старой форме); `selection_area.rs` (29 тестов) целиком на старой форме: чтение дерева
+  AccessKit и текста узла, действие `SetTextSelection` у узла и чтение первичного выделения
+  (`docs/gaps.md`). Счётчик по
+  `crates/flui-widgets`: 2114 → 1988 в 102 файлах. Дальше: остаток `editable_text*.rs`.
 
 ### TP15. Цель `perf` в `flui-widgets`
 
