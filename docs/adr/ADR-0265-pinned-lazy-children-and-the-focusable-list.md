@@ -37,7 +37,7 @@ sliver paints, hits or reports as its extent?
 ## Considered options
 
 1. A pin lease in the keep-alive table; the sliver lays out pinned residents outside the band and
-   skips them explicitly in paint and hit testing.
+   announces them on the record of what its layout shows, without showing them.
 2. A held child stays unlaid (ADR-0056 unchanged); focus keeps its last rect, and semantics keeps
    the node from the last pass that placed it.
 3. Grow the band to include the focused row.
@@ -141,11 +141,13 @@ The focus state lives in the row markers and a controller the list provides; it 
 
 ## Pros and cons of the options
 
-### 1. Pin lease, laid out outside the band, skipped explicitly
+### 1. Pin lease, laid out outside the band, announced and not shown
 
 - Good, because semantics and focus read a rect from the current pass.
 - Good, because the band and the geometry stay a function of the scroll position alone.
-- Bad, because paint and hit testing need an explicit skip the stamp gave for free before.
+- Bad, because the record of what the layout shows carries a third state, announced, beside shown
+  and absent: a laid-out child with a fresh stamp is published, and only the record keeps it out
+  of paint and hit testing.
 
 ### 2. Keep the held child unlaid
 

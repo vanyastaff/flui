@@ -135,8 +135,9 @@ left stale. `RenderToolbarItems` still clips its paint from such a flag (its gap
   `RenderSliverFixedExtentList` and `RenderSliverGrid` stop asking
   `PinnedChildren::is_pinned_slot` in `paint` and `hit_test`. Each announces the slots
   `PinnedChildren::lay_out` lays out on its pass; `slots`, `is_pinned_slot` and `clear_slots` are
-  deleted. Two behaviours change: the three slivers paint, hit and publish only the children
-  their last layout showed or announced, where they painted and hit every attached child but
+  deleted. Two behaviours change: the three slivers paint and hit only the children their last
+  layout showed and publish those and the ones it announced, where they painted and hit every
+  attached child but
   the pinned and let the semantics walk publish every child it saw placed, and after their own
   failed layout they show nothing until one succeeds. Their rows and ADR-0265's tests are the
   check. The carousel's `describe_semantics_clip` keeps returning `SemanticsClip::Bounds` for

@@ -771,7 +771,10 @@ placed-generation stamp, so the pipeline's walks reach it and semantics and
 focus see it; it is the record that keeps it out of paint and hit testing, since
 a viewport clip would hide it only under a clipping viewport, and `Clip::None`
 has none. A layout of the sliver that returns an error or panics leaves the record empty, so
-no child is hit or published until a layout succeeds. A pass in which a child's layout
+no child is hit or published until a layout succeeds. A panic poisons the sliver until it or
+a descendant is marked as needing layout, and a later pass that skips it serves its parent
+the last geometry it committed: the sliver paints a blank band of that extent, and the
+slivers after it keep their places. A pass in which a child's layout
 failed and was handed a stand-in still commits ([gaps](../../docs/gaps.md#a-lazy-sliver-whose-childs-layout-fails-is-hit-and-published-before-it-is-painted)).
 A hit is read back into
 the sliver's paint coordinates through the directions and paint extent of the
@@ -784,8 +787,9 @@ all four slivers under both clips; in `tests/harness/shown.rs` the four
 shared row `harness_<sliver>_hits_and_publishes_a_child_only_where_it_paints`,
 `harness_a_lazy_sliver_shows_nothing_after_a_layout_that_fails`,
 `harness_a_lazy_sliver_keeps_showing_past_a_poisoned_child`,
-`harness_a_sliver_part_is_hit_where_it_is_painted` and
-`harness_overlapping_parts_are_hit_in_reverse_paint_order` pin the record.
+`harness_a_sliver_part_is_hit_where_it_is_painted`,
+`harness_overlapping_parts_are_hit_in_reverse_paint_order` and
+`harness_a_pinned_child_under_the_point_is_not_hit` pin the record.
 
 ### A carousel sliver lays items out at the large extent and masks them
 

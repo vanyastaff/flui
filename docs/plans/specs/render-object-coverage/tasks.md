@@ -1178,31 +1178,36 @@ reaches the viewport. Typos was not run.
 
 ### RC43
 
-`cargo test --locked -p flui-objects`: 14 unit, 46 harness, 19 and 2 doc tests passed.
-`cargo test --locked -p flui-view`: 39 unit, 108, 24 (53 ignored), 16, 5 and 1 passed.
-`cargo test --locked --no-fail-fast -p flui-widgets`: 35 unit, 206 `widgets_it`, 22 perf, the image,
-nested-scroll and routable targets and the doc tests passed. `cargo test --locked -p
-flui-rendering`: all passed but `seam_records::what_a_layout_computed_is_in_the_layout_record`
-(below). These ran on the branch merged with
-`main` at `4a59a09`, and the key hand mutations below were run again there.
-`cargo clippy --locked -p flui-objects --all-targets -- -D warnings`, the same for `flui-view`,
-`flui-widgets` and `flui-rendering` (one crate at a time) and `cargo fmt --all --check`: clean. Heli
-and nextest were
-not installed, so plain cargo ran. `rg 'is_pinned_slot|clear_slots' crates/ docs/adr/` finds
-nothing. The layout fact `attached_child_count` of the list, the fixed-extent list and the grid
-became `shown`, written by `inspect_layout` as `main` now asks of a layout's outputs; the rows of
-`LAYOUT_FACTS` in `tests/harness/configuration.rs` read it at the counts the record shows (11 for
-the fixed-extent list and 6 for the grid, where every attached child was counted before). It is
-still named by `crates/flui-rendering/tests/seam_records.rs` (the fixed-extent list's
-`attached_child_count=3`, which now fails), `crates/flui-rendering/src/testing/inspect.rs` and
-`crates/flui-rendering/docs/TESTING.md`, a crate this task does not change.
+These ran on the branch merged with `main` at `6960e795`. `cargo test --locked -p flui-objects`:
+14 unit, 50 harness (1 ignored), 19 and 2 doc tests passed. `cargo test --locked --no-fail-fast
+-p flui-rendering`: 45 unit, the compile-fail case, 5 perf, 130 `rendering_it` (1 ignored, among
+them `seam_records::what_a_layout_computed_is_in_the_layout_record`), the allocation targets and
+88 and 17 doc tests passed. `cargo clippy --locked --all-targets -- -D warnings` for
+`flui-objects` and for `flui-rendering`, one crate at a time, and `cargo fmt --all --check`:
+clean. `flui-view` (39 unit, 108, 24 with 53 ignored, 16, 5 and 1) and `flui-widgets` (35 unit,
+206 `widgets_it`, 22 perf, the image, nested-scroll and routable targets and the doc tests)
+passed at the earlier merge with `main` at `4a59a09` and were not run again here; their perf
+targets were (below). Heli and nextest were not installed, so plain cargo ran. `rg
+'is_pinned_slot|clear_slots|attached_child_count' crates/ docs/adr/` finds nothing. The layout
+fact `attached_child_count` of the list, the fixed-extent list and the grid became `shown`,
+written by `inspect_layout` as `main` asks of a layout's outputs; the rows of `LAYOUT_FACTS` in
+`tests/harness/configuration.rs` read it at the counts the record shows (11 for the
+fixed-extent list and 6 for the grid, where every attached child was counted before), and
+`flui-rendering`'s layout-record row (`seam_records.rs`), its inspection helper
+(`src/testing/inspect.rs`) and `docs/TESTING.md` name `shown`.
 
 The perf targets ran as CI runs them, `FLUI_PERF_BASELINE=check CARGO_PROFILE_DEV_OPT_LEVEL=0
 cargo test --locked --workspace --exclude flui-native --features
 flui/material,flui/cupertino,flui/native,flui/serde --test perf` (the workspace's features
-unify, which moves the application's counts): `flui`, `flui-cupertino`, `flui-material`,
-`flui-rendering`, `flui-view` and `flui-widgets` passed, and every record equals its baseline
-file on `main` at `ab9e5ba`. The record first kept one 48-byte part per shown child in a `Vec`,
+unify, which moves the application's counts), at this head against the baseline files of
+`main` at `6960e795` (`main` at `496b0ab3` holds the same files): `flui`, `flui-cupertino`,
+`flui-material`, `flui-rendering`, `flui-view` and `flui-widgets` passed, and no count rose.
+`app_start` equals its baseline (1486173 bytes, 5441 allocations, 257 reallocations, 518
+elements, 243 render objects). `list_10k_scroll_one_screen` counts 561088 bytes, 1233
+allocations and 147 reallocations, under its baseline (565696, 1235, 148), and its other counts
+equal it. 26 of the 58 records fall under their files and none rises; the falls include
+scenarios that mount no lazy sliver (`checkbox_alone`, `not_shown_retry`), and `main` was not
+run here, so they are not credited to this change. The record first kept one 48-byte part per shown child in a `Vec`,
 which grew on the frame a band outgrew it: `list_10k_scroll_one_screen` rose to 592168 bytes,
 1505 allocations and 159 reallocations (baseline 586024, 1504, 158). Kept in a one-part
 `SmallVec` with a `Vec` of announced slots, it made each lazy sliver's render object 72 bytes
@@ -1212,10 +1217,14 @@ it draws its slots whole, the other parts and the announced slots spill into a b
 record keeps, and the record is 32 bytes (a const assertion holds it); `-p flui` alone counts
 `app_start` 72 bytes lower than before the change (1509165 to 1509093).
 
-A lazy sliver whose own layout panics is poisoned: the walk hands the viewport a zero stand-in,
-clears the sliver's need for layout and paints it, so the empty record draws nothing. R2's "the
-picture stays the last one painted" holds for an error, which ends the frame, and not for that
-panic; the failed-layout row reads both.
+A lazy sliver whose own layout panics is poisoned until it or a descendant is marked as needing
+layout. In the frame of the panic the walk hands the viewport a zero stand-in, clears the
+sliver's need for layout and paints it, so the empty record draws nothing. A later pass that
+skips the poisoned sliver serves the viewport the geometry the sliver last committed, and the
+empty record leaves a blank band of that extent, the slivers after it in their places. The
+record keeps no earlier pass for that band, since the failed pass may have moved the children it
+laid out; R2 states the error and the panic apart, and the failed-layout row reads the frame of
+the panic and a later pass.
 
 A pass in which a child's layout fails and is handed a stand-in still commits, and the sliver is
 hit and published before it is painted again: the layout context cannot tell that pass from one
@@ -1231,13 +1240,16 @@ directions, both growth directions, and the clip's edges, half-open in paint coo
 `harness_a_carousel_paints_its_largest_mask_last` (six
 items at rest, where slot order would paint the largest mask first); `harness_a_lazy_sliver_shows_nothing_after_a_layout_that_fails`
 (a returned error for each of the four slivers, and a panic for the grid, which then draws no
-child); `harness_a_lazy_sliver_keeps_showing_past_a_poisoned_child` (a child whose layout
+child, and a later pass that a sibling sliver asks for, which keeps the grid's band blank and
+the sibling where the good layout put it); `harness_a_lazy_sliver_keeps_showing_past_a_poisoned_child` (a child whose layout
 panics, and the next pass, which serves it its stand-in and shows the others);
 `harness_a_carousel_item_with_an_empty_mask_is_not_shown` (a centred hero layout in 140 px with
 24 px spacing, whose large keyline has no room);
 `harness_overlapping_parts_are_hit_in_reverse_paint_order` (two overlapping grid tiles attached
-in both orders, and a fixed-extent list attached out of order);
-`harness_<sliver>_publishes_its_pinned_child_without_painting_it` for the four slivers; and the
+in both orders, and a list and a fixed-extent list attached out of order);
+`harness_<sliver>_publishes_its_pinned_child_without_painting_it` for the four slivers;
+`harness_a_pinned_child_under_the_point_is_not_hit` (a list's pinned row grown across the window
+after the band left it, under a point no shown row takes); and the
 keeper guard `every_keeper_of_a_shown_record_runs_the_shared_row` with `SliverParts` among its
 record types. `harness_a_part_with_a_non_finite_clip_is_not_shown`,
 `a_geometry_the_walk_refuses_leaves_the_record_empty`,
@@ -1273,9 +1285,13 @@ instead of announced, or not announced, by their pinned rows and ADR-0265's row.
 each equivalent. `begin` without `self.frame = None`: `begin` takes the parts, so a stale frame
 gates no part and the hit test answers `false` either way. The carousel's semantics clip held
 `None`: a part's mask lies inside its item, so the paint clip already cuts the published
-rectangle the same way, and no shown part lies wholly outside its mask. The list showed its
-children in the walk's slot order already, so its `order_by_slot` was removed rather than left
-unpinned. The runs: a part joined to a slot that does not follow it, and `order_by_slot` without
+rectangle the same way, and no shown part lies wholly outside its mask. The list shows its
+children in the order the band walk placed them, which is slot order, so it calls no
+`order_by_slot`; its loop over the placed children run in reverse is caught by the overlapping
+row's list leg. The hit walk also reaching the announced slots is caught by
+`harness_a_pinned_child_under_the_point_is_not_hit`. `begin` keeping the last pass while an `Err`
+still empties the record, so that only a panic keeps it, is caught by the failed-layout row's
+later pass with the assertions of the frame of the panic taken out. The runs: a part joined to a slot that does not follow it, and `order_by_slot` without
 joining the sorted parts, are caught by `consecutive_slots_shown_whole_are_one_part`; the slots
 of a part hit forward by the overlapping row; a refused geometry that keeps its pass's parts by
 `a_geometry_the_walk_refuses_leaves_the_record_empty`; the carousel's mask sort dropped or

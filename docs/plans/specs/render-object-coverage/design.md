@@ -271,9 +271,13 @@ names the cure: one owner, written when layout commits.
      recovers below a relayout boundary leaves the nodes above it degraded"). After an error,
      which ends the frame, the picture stays the last one painted, since paint skips a node that
      still needs layout (`crates/flui-rendering/src/pipeline/owner/paint.rs`). A panic in a
-     lazy sliver's own layout poisons it: the walk hands its parent a zero stand-in geometry,
-     clears its need for layout and paints it, and the empty record draws nothing. Either way
-     no part is hit or published until a layout succeeds. The per-child record still commits a
+     lazy sliver's own layout poisons it until it or a descendant is marked as needing layout:
+     the walk hands its parent a zero stand-in geometry, clears its need for layout and paints
+     it, and the empty record draws nothing; a later pass that skips the poisoned sliver serves
+     its parent the last geometry it committed, and the sliver paints a blank band of that
+     extent, the slivers after it in their places. The record keeps no earlier pass for that
+     band, since the failed pass may have moved the children it laid out. Either way no part is
+     hit or published until a layout succeeds. The per-child record still commits a
      pass in which a child's layout failed and was handed a stand-in, which paint skips
      ([gaps.md](../../../gaps.md), "A lazy sliver whose child's layout fails is hit and
      published before it is painted").
