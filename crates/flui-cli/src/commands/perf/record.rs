@@ -81,8 +81,9 @@ pub(crate) fn execute_record(args: RecordArgs) -> CliResult<()> {
         "Measuring {} on {window}; Enter or the end of input stops",
         args.scenario
     ))?;
-    let mut line = String::new();
-    io::stdin().lock().read_line(&mut line)?;
+    // Any input stops the span, text or not: the line is not read as UTF-8.
+    let mut line = Vec::new();
+    io::stdin().lock().read_until(b'\n', &mut line)?;
     let stop = serde_json::to_value(WindowParams::new(window))
         .expect("BUG: the window's parameters serialize");
     let answer = connection

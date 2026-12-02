@@ -186,6 +186,8 @@ mod tests {
     #[test]
     fn records_of_another_platform_scenario_or_run_or_without_frames_do_not_count() {
         let mut history = steady(20);
+        // One frame is a frame: the run counts.
+        history[0].report.frames = 1;
         let mut other_platform = record(21, "app_start", 60, 100.0);
         other_platform.platform = "windows".to_owned();
         history.push(other_platform);

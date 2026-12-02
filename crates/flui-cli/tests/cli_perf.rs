@@ -154,11 +154,14 @@ fn tonight_records_that_cannot_be_read_fail_the_command() {
     over_limit.push(b'\n');
     let mut not_utf8 = line.into_bytes();
     not_utf8.extend_from_slice(&[0xff, b'\n']);
-    let cases: [(&str, Option<Vec<u8>>, &str); 4] = [
+    // A directory opens on Unix and fails at its read.
+    fs::create_dir(dir.path().join("a directory.jsonl")).expect("directory");
+    let cases: [(&str, Option<Vec<u8>>, &str); 5] = [
         ("not a record", Some(b"{\"run\": 1}\n".to_vec()), "line 1"),
         ("missing", None, "missing.jsonl"),
         ("too large", Some(over_limit), "over the 1048576 bytes"),
         ("not UTF-8", Some(not_utf8), "UTF-8"),
+        ("a directory", None, "a directory.jsonl"),
     ];
     for (case, content, said) in cases {
         let tonight = dir.path().join(format!("{case}.jsonl"));
@@ -306,8 +309,14 @@ fn a_recorded_span_is_a_records_line_the_trend_reads() {
         ("perf.start", &json!("w1"))
     );
     peer.answer(&id, &json!({}));
-    // The steps are done: the end of input stops the span.
-    drop(child.stdin.take());
+    // The steps are done: a line stops the span, whatever its bytes.
+    {
+        use std::io::Write as _;
+        let mut stdin = child.stdin.take().expect("BUG: stdin is piped");
+        stdin
+            .write_all(&[0xff, b'\n'])
+            .expect("write the stop line");
+    }
     let (id, method, params) = peer.request();
     assert_eq!(
         (method.as_str(), params),
