@@ -60,9 +60,10 @@ impl Leaf40 {
         }
     }
 
-    fn intrinsic(&self, value: f64) -> flui_rendering::RenderResult<f64> {
+    /// `value`, counted as a computed prediction.
+    fn intrinsic(&self, value: f64) -> f64 {
         self.computed.fetch_add(1, Ordering::Relaxed);
-        Ok(value)
+        value
     }
 }
 
@@ -90,11 +91,11 @@ impl RenderBox for Leaf40 {
         _height: f64,
         _ctx: &mut BoxIntrinsicsContext<'_>,
     ) -> flui_rendering::RenderResult<f64> {
-        self.intrinsic(if self.lie == Lie::MinimumWidth {
+        Ok(self.intrinsic(if self.lie == Lie::MinimumWidth {
             SIDE + 1.0
         } else {
             SIDE
-        })
+        }))
     }
 
     fn compute_max_intrinsic_width(
@@ -102,7 +103,7 @@ impl RenderBox for Leaf40 {
         _height: f64,
         _ctx: &mut BoxIntrinsicsContext<'_>,
     ) -> flui_rendering::RenderResult<f64> {
-        self.intrinsic(SIDE)
+        Ok(self.intrinsic(SIDE))
     }
 
     fn compute_min_intrinsic_height(
@@ -110,7 +111,7 @@ impl RenderBox for Leaf40 {
         _width: f64,
         _ctx: &mut BoxIntrinsicsContext<'_>,
     ) -> flui_rendering::RenderResult<f64> {
-        self.intrinsic(SIDE)
+        Ok(self.intrinsic(SIDE))
     }
 
     fn compute_max_intrinsic_height(
@@ -118,7 +119,7 @@ impl RenderBox for Leaf40 {
         _width: f64,
         _ctx: &mut BoxIntrinsicsContext<'_>,
     ) -> flui_rendering::RenderResult<f64> {
-        self.intrinsic(SIDE)
+        Ok(self.intrinsic(SIDE))
     }
 
     fn compute_dry_layout(

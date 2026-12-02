@@ -7,14 +7,16 @@
 //! under each of that table's two constraints, a loose window and a small tight one, and every
 //! laid-out box of the tree is asked, its type's and the boxes around it.
 
+use std::fmt::Write as _;
+
 use flui_rendering::testing::{BoxMisprediction, BoxQueryRun, Misprediction, RenderTester};
 
 use super::configuration::{ROWS, constraints};
 
 /// The types that cannot predict their dry layout, each with the reason. A box has no way yet
-/// to say so to the parent that asks, so each answers `Size::ZERO` and logs an error
-/// ([gaps](../../../../docs/gaps.md#accepted-adr-sections-not-built-yet)); the check holds
-/// every other prediction of theirs.
+/// to say so to the parent that asks, so each answers `Size::ZERO` and logs an error (its
+/// bullet is in `docs/gaps.md`, under ADR-0406); the check holds every other prediction of
+/// theirs.
 const NO_DRY_LAYOUT: &[(&str, &str)] = &[
     (
         "RenderLayoutBuilder",
@@ -58,13 +60,15 @@ fn every_box_predicts_its_own_layout() {
                 .partition(|each| cannot_predict(each));
             unable.extend(excused.iter().map(|each| each.kind));
             (!held.is_empty()).then(|| {
-                let lines = held
-                    .iter()
-                    .map(|each| {
-                        format!("\n- {} {:?}: {}", each.kind, each.node, each.misprediction)
+                held.iter()
+                    .fold(format!("{name} under {constraints:?}:"), |mut out, each| {
+                        let _ = write!(
+                            out,
+                            "\n- {} {:?}: {}",
+                            each.kind, each.node, each.misprediction
+                        );
+                        out
                     })
-                    .collect::<String>();
-                format!("{name} under {constraints:?}:{lines}")
             })
         })
         .collect::<Vec<String>>();

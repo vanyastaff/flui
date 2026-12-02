@@ -13,7 +13,7 @@ use crate::storage::{EnterRefusal, RenderTree};
 use super::{
     PipelineOwner,
     poison::{LayoutFailureKind, LayoutPoison},
-    subtree_arena::{QueryWalk, distance_to_actual_baseline, ensure_stack},
+    subtree_arena::{QueryWalk, ensure_stack},
 };
 
 // ============================================================================
@@ -146,7 +146,7 @@ impl PipelineOwner {
             return Err(crate::error::RenderError::NodeNotFound(id));
         }
         let lease = self.render_tree.lease();
-        distance_to_actual_baseline(&lease, id, baseline)
+        super::subtree_arena::distance_to_actual_baseline(&lease, id, baseline)
     }
 
     /// Run `query` over the subtree at `id` on a lease of the tree. A walk that memoizes
