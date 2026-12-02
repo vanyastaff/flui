@@ -1251,8 +1251,9 @@ changed), `a_wrap_whose_label_widens_settles` (9 hidden becoming 10),
 `a_wrap_whose_count_did_not_change_rebuilds_nothing`,
 `a_wrap_without_an_indicator_schedules_nothing`; the rows of `RenderToolbarItems` unchanged.
 
-Pitfalls elsewhere (recollection): the indicator's label depends on the hidden count and the
-count depends on the indicator's width, which oscillates unless one side is fixed first.
+Pitfalls elsewhere: the indicator's label depends on the hidden count and the count depends on
+the indicator's width, which oscillates unless one side is fixed first. Compose's `FlowRowOverflow`
+fixes the room first, from its indicators' maximum intrinsic size before layout (W22).
 
 ### R23. One policy places a floating child against its anchor
 

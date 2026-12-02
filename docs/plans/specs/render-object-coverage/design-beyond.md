@@ -273,25 +273,30 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
   children from paint, hits and semantics, and writes the count to a `ToolbarItemsSplit` the
   widget reads after the frame. Its documentation says a `RenderWrap` cannot do this.
 - **Shape.**
-  - The run rule moves to `layout/leading_run.rs` *(proposed, private)*: given the children's
+  - The run rule moves to `layout/leading_run.rs` *(private)*: given the children's
     main-axis sizes, the spacing, the available extent and a reserve, the number that fit.
     `RenderToolbarItems` calls it and its rows stay green.
   - `RenderWrap` gains `max_runs: Option<NonZeroUsize>` and `indicator: bool` (the last child
     is the indicator, the toolbar's convention). With both set and children left over, the
-    last allowed run is split by the rule with the indicator's main-axis size as the reserve,
-    and the indicator is placed after it.
-  - The hidden children and, when everything fits, the indicator have no part in the wrap's
-    `SliverParts`.
-  - Each layout writes a `WrapSplit` *(proposed: shown, hidden)*, the form of
-    `ToolbarItemsSplit`.
+    last allowed run is split by the rule with the reserve held for the indicator, and the
+    indicator is placed after it.
+  - What a layout shows (the leading children and the indicator) is the wrap's own record,
+    cleared when a layout starts and written once the walk accepts its size, which paint, hit
+    testing and the semantics visit read; `SliverParts` is a sliver's record. The hidden
+    children and, when everything fits, the indicator are not in it.
+  - Each layout in which no child read a stand-in writes a `WrapSplit` (the shown count and
+    the hidden count), the form of `ToolbarItemsSplit`.
 - **Who relabels the indicator.** A value written in layout wakes nobody:
   `ToolbarItemsSplit` is an `Rc<Cell<..>>` with no notifier, and the toolbar's widget
   rebuilds only when its controller does. `Wrap` with an indicator is therefore stateful. Its
-  state owns the `WrapSplit` and installs a wake on it; the wrap calls the wake when the
-  hidden count a layout commits differs from the last
+  state owns the `WrapSplit` and installs a wake on it; the split runs the wake when either
+  count a layout commits differs from the last
   ([design.md](design.md), "A value a frame decided reaches a widget on a change"), and the
-  next frame builds the indicator with the new count. A layout that changes nothing wakes
-  nobody, and a `Wrap` without an indicator stays stateless and has no wake.
+  next frame builds the indicator with the new count. The shown count is in the change because
+  the rebuild also keeps each hidden child out of focus and stops its tickers, which follows
+  the shown count where the hidden count stays (a child removed among the shown ones). A
+  layout that changes nothing wakes nobody, and a `Wrap` without an indicator stays stateless
+  and has no wake.
 - **The loop, and the rule that ends it.** The indicator's label depends on the hidden count,
   and the count depends on the indicator's size. `RenderWrap` holds a reserve and the key it
   was taken under: the constraints, the wrap's configuration, and the main-axis sizes of the
@@ -316,8 +321,12 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
   answer, not a type.
 - **Widgets.** `Wrap` gains `.max_runs(..)` and `.overflow_indicator(|hidden| ..)`.
 - **Crates.** `flui-objects`, `flui-widgets`.
-- **Pitfalls elsewhere (recollection).** Compose's `FlowRow` overflow lays the indicator out
-  once with a count and accepts a one-step lie.
+- **Pitfalls elsewhere.** Compose's `FlowRowOverflow` (Foundation 1.7.0, deprecated in 1.8.0
+  as "no longer maintained",
+  [reference](https://developer.android.com/reference/kotlin/androidx/compose/foundation/layout/FlowRowOverflow))
+  hands its indicator the shown and the total item count through its scope, and for
+  `expandOrCollapseIndicator` evaluates both indicators before layout and takes their maximum
+  intrinsic size, so the room is taken before the count it labels is known.
 - **Alternative: build the indicator during layout** (ADR-0017), so its label is exact in the
   frame. A build-during-layout fixpoint under every chip group; the post-frame label is one
   frame late on a change of the count and never wrong in the split. Rejected.

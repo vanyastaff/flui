@@ -175,6 +175,8 @@ mod sliver_geometry;
 mod sliver_layout_builder;
 #[path = "harness/sliver_pass_through.rs"]
 mod sliver_pass_through;
+#[path = "harness/wrap_overflow.rs"]
+mod wrap_overflow;
 
 use std::{any::Any, cell::Cell, collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 
@@ -13670,7 +13672,8 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     shown,
     sliver_geometry,
     sliver_layout_builder,
-    sliver_pass_through
+    sliver_pass_through,
+    wrap_overflow
 ];
 
 /// The directory of the family files. The run's `CARGO_MANIFEST_DIR` comes
@@ -16303,6 +16306,10 @@ fn family_shown() {
                 shown::harness_wrap_hits_and_publishes_a_child_only_where_it_paints,
             ),
             (
+                "wrap_that_stops_hits_and_publishes_a_child_only_where_it_paints",
+                shown::harness_wrap_that_stops_hits_and_publishes_a_child_only_where_it_paints,
+            ),
+            (
                 "fitted_box_hits_and_publishes_a_child_only_where_it_paints",
                 shown::harness_fitted_box_hits_and_publishes_a_child_only_where_it_paints,
             ),
@@ -16638,6 +16645,59 @@ fn family_first_that_fits() {
             (
                 "first_that_fits_dry_layout_makes_the_same_choice",
                 first_that_fits::harness_first_that_fits_dry_layout_makes_the_same_choice,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn family_wrap_overflow() {
+    run_family(
+        "wrap_overflow",
+        &[
+            (
+                "wrap_stops_after_its_maximum_runs",
+                wrap_overflow::harness_wrap_stops_after_its_maximum_runs,
+            ),
+            (
+                "wrap_places_its_indicator_at_the_end_of_the_last_run",
+                wrap_overflow::harness_wrap_places_its_indicator_at_the_end_of_the_last_run,
+            ),
+            (
+                "wrap_hides_its_indicator_when_everything_fits",
+                wrap_overflow::harness_wrap_hides_its_indicator_when_everything_fits,
+            ),
+            (
+                "wrap_reports_the_number_of_hidden_children",
+                wrap_overflow::harness_wrap_reports_the_number_of_hidden_children,
+            ),
+            (
+                "wrap_split_is_stable_when_the_indicator_changes_width",
+                wrap_overflow::harness_wrap_split_is_stable_when_the_indicator_changes_width,
+            ),
+            (
+                "wrap_hidden_children_are_not_hit_or_published",
+                wrap_overflow::harness_wrap_hidden_children_are_not_hit_or_published,
+            ),
+            (
+                "wrap_without_a_maximum_lays_out_as_before",
+                wrap_overflow::harness_wrap_without_a_maximum_lays_out_as_before,
+            ),
+            (
+                "wrap_keeps_its_reserve_when_the_indicator_shrinks",
+                wrap_overflow::harness_wrap_keeps_its_reserve_when_the_indicator_shrinks,
+            ),
+            (
+                "wrap_drops_its_reserve_when_a_child_changes_size",
+                wrap_overflow::harness_wrap_drops_its_reserve_when_a_child_changes_size,
+            ),
+            (
+                "wrap_keeps_its_split_over_a_stand_in",
+                wrap_overflow::harness_wrap_keeps_its_split_over_a_stand_in,
+            ),
+            (
+                "wrap_shows_nothing_after_a_layout_that_fails",
+                wrap_overflow::harness_wrap_shows_nothing_after_a_layout_that_fails,
             ),
         ],
     );

@@ -17,6 +17,42 @@
 //! keeps its top-to-bottom main axis and instead lays its runs out
 //! right-to-left. Both default to unflipped (`Ltr`, `Down`), which is the
 //! behaviour every caller predating this had.
+//!
+//! # A wrap that stops
+//!
+//! With `max_runs` the wrap lays out at most that many runs, and the children
+//! after the last are hidden: laid out, and neither painted, hit nor visited
+//! for semantics. With an indicator the last child is the overflow
+//! indicator, which takes no part in the runs. When children are left over
+//! the last run is split again by the leading-run rule (`leading_run`, the
+//! rule of `RenderToolbarItems`' collapsed row) with room held for the
+//! indicator, which is placed at the end of that run; when nothing is left
+//! over the indicator is hidden. Without `max_runs` nothing is left over.
+//!
+//! The room held for the indicator is a reserve kept with the key it was
+//! taken under: the constraints, the direction, the spacing, `max_runs` and
+//! the main-axis extents of the children before the indicator, in order. The
+//! indicator's own extent is not in the key. While the key holds, the reserve
+//! is the wider of the indicator now and the reserve kept, so an indicator
+//! relabelled with a count can only widen it, the hidden count only grows,
+//! and the relabelling ends within as many rebuilds as there are children;
+//! a key that changes starts the reserve again from the indicator's extent.
+//!
+//! # The split and its wake
+//!
+//! What a layout shows (the leading children and the indicator) is one
+//! answer, cleared when a layout starts and written when the walk accepts the
+//! size it returns, which paint, hit testing and the semantics visit read.
+//! The split (how many children are shown and hidden) and the reserve are
+//! measures: a layout writes them only when no child read a stand-in for its
+//! size (`descendant_layout_degraded`), and otherwise keeps the last measured
+//! ones. A measured layout writes the split to its [`WrapSplit`], whose wake
+//! the widget installs; the record runs it when the split changed. A dry
+//! layout and a dry baseline take the same reserve from the one kept, so
+//! they make the layout's choice, except in a pass where a child of the
+//! layout reads a stand-in, which no dry query sees.
+
+use std::num::NonZeroUsize;
 
 use crate::VerticalDirection;
 use crate::shown::OverflowClip;
@@ -27,6 +63,7 @@ use flui_foundation::geometry::{Offset, Rect, Size};
 use flui_painting::paint::Clip;
 
 use flui_rendering::{
+    BoxProtocol, Protocol,
     constraints::BoxConstraints,
     context::{
         BoxDryBaselineContext, BoxDryLayoutContext, BoxHitTestContext, BoxIntrinsicsContext,
@@ -35,6 +72,9 @@ use flui_rendering::{
     parent_data::BoxParentData,
     traits::{RenderBox, TextBaseline},
 };
+
+use super::leading_run::leading_run;
+use super::wrap_split::WrapSplit;
 
 // Re-export the alignment types so `layout::*` / `crate::*` exposes them.
 // This `pub use` also serves as the module-level import for the code below.
@@ -121,13 +161,59 @@ fn cross_axis_child_offset(alignment: WrapCrossAlignment, run_cross: f64, child_
 struct RunMetrics {
     /// Index of the first child in this run.
     first_child_index: usize,
-    /// Number of children in this run.
+    /// Number of consecutive children in this run from the first, the
+    /// indicator not counted.
     child_count: usize,
+    /// The indicator's index when the run ends with it.
+    indicator: Option<usize>,
     /// Total main-axis extent of this run: sum of child main extents plus the
     /// spacing gaps between them.
     main_axis_extent: f64,
     /// Maximum cross-axis extent among all children in this run.
     cross_axis_extent: f64,
+}
+
+impl RunMetrics {
+    /// How many children the run places, the indicator included.
+    fn placed(&self) -> usize {
+        self.child_count + usize::from(self.indicator.is_some())
+    }
+
+    /// The index of the child at `position` in the run, in child order.
+    fn index_at(&self, position: usize) -> usize {
+        match self.indicator {
+            Some(indicator) if position == self.child_count => indicator,
+            _ => self.first_child_index + position,
+        }
+    }
+}
+
+/// What a layout shows of its children: the first `leading`, and the
+/// indicator at its index when it is shown. Paint, hit testing and the
+/// semantics visit read it and nothing else.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Shown {
+    leading: usize,
+    indicator: Option<usize>,
+}
+
+impl Shown {
+    fn contains(self, slot: usize) -> bool {
+        slot < self.leading || self.indicator == Some(slot)
+    }
+}
+
+/// The room a wrap holds for its indicator and the key it was taken under.
+#[derive(Debug, Clone, PartialEq)]
+struct IndicatorReserve {
+    constraints: BoxConstraints,
+    direction: Axis,
+    spacing: f64,
+    max_runs: NonZeroUsize,
+    /// The main-axis extents of the children before the indicator, in order.
+    extents: Vec<f64>,
+    /// The room held: the widest indicator measured under this key.
+    extent: f64,
 }
 
 /// Intermediate result of the wrap sizing pass (Phases 1-2), shared between
@@ -141,6 +227,20 @@ struct WrapSizes {
     /// Per-child sizes in child order, parallel to the child index; used by
     /// Phase 3 to compute each child's main/cross extent and offset.
     child_sizes: Vec<Size>,
+    /// The children the runs place.
+    shown: Shown,
+    /// The children before the indicator that the runs do not place.
+    hidden: usize,
+    /// The room held for the indicator, when the wrap has one and a
+    /// maximum number of runs.
+    reserve: Option<f64>,
+}
+
+/// What a layout decided beyond its geometry, committed with its size.
+struct Decided {
+    shown: Shown,
+    hidden: usize,
+    reserve: Option<IndicatorReserve>,
 }
 
 // ── RenderWrap ────────────────────────────────────────────────────────────────
@@ -177,9 +277,20 @@ pub struct RenderWrap {
     text_direction: Option<TextDirection>,
     /// Whether the VERTICAL axis is flipped. `Down` is the default.
     vertical_direction: VerticalDirection,
-    /// Cached child count from the most recent `perform_layout` call; used by
-    /// `hit_test` which executes after layout.
-    child_count: usize,
+    /// The most runs the wrap lays out; the children after the last are
+    /// hidden. `None` by default: as many runs as the children take.
+    max_runs: Option<NonZeroUsize>,
+    /// Whether the last child is the overflow indicator, placed at the end
+    /// of the last run while children are left over and hidden otherwise.
+    indicator: bool,
+    /// What the last committed layout shows; nothing before the first and
+    /// after a layout that failed or whose size the walk refused.
+    shown: Shown,
+    /// The room held for the indicator and its key, as the last measured
+    /// layout left them.
+    reserve: Option<IndicatorReserve>,
+    /// The record each measured layout writes its split to.
+    split: WrapSplit,
     /// How content that overflows this wrap is clipped: paint, semantics and
     /// the input regions are cut alike.
     ///
@@ -203,7 +314,11 @@ impl Default for RenderWrap {
             run_alignment: WrapAlignment::Start,
             run_spacing: 0.0,
             cross_axis_alignment: WrapCrossAlignment::Start,
-            child_count: 0,
+            max_runs: None,
+            indicator: false,
+            shown: Shown::default(),
+            reserve: None,
+            split: WrapSplit::new(),
             clip_behavior: Clip::None,
             overflow: OverflowClip::new(),
             reported_baselines: [None; 2],
@@ -222,8 +337,8 @@ impl RenderWrap {
         Self::default()
     }
 
-    /// Updates widget-owned layout configuration while preserving the child
-    /// count committed by layout.
+    /// Updates widget-owned layout configuration while preserving what layout
+    /// committed.
     pub fn update_configuration(
         &mut self,
         direction: Axis,
@@ -331,6 +446,43 @@ impl RenderWrap {
         }
         self.vertical_direction = vertical_direction;
         flui_rendering::RenderUpdateImpact::LAYOUT
+    }
+
+    /// Builder: lays out at most `max_runs` runs and hides the children
+    /// after the last; `None` lays out every child.
+    #[must_use]
+    pub fn with_max_runs(mut self, max_runs: Option<NonZeroUsize>) -> Self {
+        self.max_runs = max_runs;
+        self
+    }
+
+    /// Sets the most runs the wrap lays out; a change lays it out again.
+    pub fn set_max_runs(
+        &mut self,
+        max_runs: Option<NonZeroUsize>,
+    ) -> flui_rendering::RenderUpdateImpact {
+        if self.max_runs == max_runs {
+            return flui_rendering::RenderUpdateImpact::NONE;
+        }
+        self.max_runs = max_runs;
+        flui_rendering::RenderUpdateImpact::LAYOUT
+    }
+
+    /// Builder: whether the last child is the overflow indicator, shown at
+    /// the end of the last run while children are left over.
+    #[must_use]
+    pub fn with_indicator(mut self, indicator: bool) -> Self {
+        self.indicator = indicator;
+        self
+    }
+
+    /// Builder: the record each layout in which no child read a stand-in
+    /// writes its split to. A wrap built without one writes to a record of
+    /// its own.
+    #[must_use]
+    pub fn with_split(mut self, split: WrapSplit) -> Self {
+        self.split = split;
+        self
     }
 
     /// `(flip_main, flip_cross)` for this wrap's own axes.
@@ -442,17 +594,156 @@ impl RenderWrap {
 
     // ── Shared sizing core ────────────────────────────────────────────────────
 
-    /// Phases 1-2 of wrap layout, shared between `perform_layout` and
-    /// `compute_dry_layout`.
+    /// The indicator's index among `child_count` children: the last child,
+    /// when the wrap has an indicator and a child.
+    fn indicator_index(&self, child_count: usize) -> Option<usize> {
+        (self.indicator && child_count > 0).then(|| child_count - 1)
+    }
+
+    /// The runs of children whose `(main, cross)` extents are `extents`,
+    /// under `main_limit`, with what they show and how many children before
+    /// the indicator they leave out.
     ///
-    /// **Phase 1 — run building**: iterates children, calling `measure` for
-    /// each, and accumulates [`RunMetrics`] descriptors. A new run starts
-    /// when the current run's main extent plus `spacing` plus the next
-    /// child's main extent exceeds the main-axis limit by more than
-    /// [`PRECISION_TOLERANCE`].
+    /// The children before the indicator form runs, a new one starting when
+    /// the current run's main extent plus the next child's plus `spacing`
+    /// passes `main_limit` by more than [`PRECISION_TOLERANCE`]. Past
+    /// `max_runs` the runs are dropped; with an indicator the last run kept
+    /// is split again by the leading-run rule with `reserve` held for the
+    /// indicator, which ends that run. `reserve` is read only then.
+    fn arrange_runs(
+        &self,
+        extents: &[(f64, f64)],
+        main_limit: f64,
+        reserve: Option<f64>,
+    ) -> (Vec<RunMetrics>, Shown, usize) {
+        let indicator = self.indicator_index(extents.len());
+        let items = indicator.unwrap_or(extents.len());
+        let mut runs: Vec<RunMetrics> = Vec::new();
+        let mut first = 0_usize;
+        while first < items {
+            let mut count = 1_usize;
+            let mut main = extents[first].0;
+            while first + count < items {
+                let grown = main + extents[first + count].0 + self.spacing;
+                if grown - main_limit > PRECISION_TOLERANCE {
+                    break;
+                }
+                main = grown;
+                count += 1;
+            }
+            runs.push(self.run_of(extents, first, count, None));
+            first += count;
+        }
+
+        let mut shown = Shown {
+            leading: items,
+            indicator: None,
+        };
+        if let Some(max_runs) = self.max_runs
+            && runs.len() > max_runs.get()
+        {
+            runs.truncate(max_runs.get());
+            let last = runs.last_mut().expect("BUG: max_runs is at least one");
+            if let (Some(index), Some(reserve)) = (indicator, reserve) {
+                let competing = extents[last.first_child_index..items]
+                    .iter()
+                    .map(|&(main, _)| main)
+                    .collect::<Vec<f64>>();
+                let kept = leading_run(&competing, self.spacing, main_limit, reserve);
+                *last = self.run_of(extents, last.first_child_index, kept, Some(index));
+            }
+            shown = Shown {
+                leading: last.first_child_index + last.child_count,
+                indicator: last.indicator,
+            };
+        }
+        (runs, shown, items - shown.leading)
+    }
+
+    /// The metrics of a run of the `count` children from `first`, ended by
+    /// the child at `indicator` when one is given.
+    fn run_of(
+        &self,
+        extents: &[(f64, f64)],
+        first: usize,
+        count: usize,
+        indicator: Option<usize>,
+    ) -> RunMetrics {
+        let mut main = 0.0_f64;
+        let mut cross = 0.0_f64;
+        let placed = (first..first + count).chain(indicator);
+        for (position, index) in placed.enumerate() {
+            let (child_main, child_cross) = extents[index];
+            main = if position == 0 {
+                child_main
+            } else {
+                main + child_main + self.spacing
+            };
+            cross = cross.max(child_cross);
+        }
+        RunMetrics {
+            first_child_index: first,
+            child_count: count,
+            indicator,
+            main_axis_extent: main,
+            cross_axis_extent: cross,
+        }
+    }
+
+    /// The room to hold for the indicator among children of `extents` laid
+    /// out under `constraints`, when the wrap has an indicator and a maximum
+    /// number of runs: the wider of the indicator's main extent and the
+    /// reserve kept while its key holds, else the indicator's extent.
+    fn reserve_for(&self, constraints: &BoxConstraints, extents: &[(f64, f64)]) -> Option<f64> {
+        let index = self.indicator_index(extents.len())?;
+        let max_runs = self.max_runs?;
+        let indicator = extents[index].0;
+        let kept = self.reserve.as_ref().filter(|reserve| {
+            reserve.constraints == *constraints
+                && reserve.direction == self.direction
+                && reserve.spacing == self.spacing
+                && reserve.max_runs == max_runs
+                && reserve
+                    .extents
+                    .iter()
+                    .copied()
+                    .eq(extents[..index].iter().map(|&(main, _)| main))
+        });
+        Some(kept.map_or(indicator, |reserve| reserve.extent.max(indicator)))
+    }
+
+    /// The reserve `sized` held, with its key, to keep when the layout
+    /// under `constraints` commits as a measure.
+    fn reserve_record(
+        &self,
+        constraints: BoxConstraints,
+        sized: &WrapSizes,
+    ) -> Option<IndicatorReserve> {
+        let extent = sized.reserve?;
+        let max_runs = self.max_runs?;
+        let items = self.indicator_index(sized.child_sizes.len())?;
+        Some(IndicatorReserve {
+            constraints,
+            direction: self.direction,
+            spacing: self.spacing,
+            max_runs,
+            extents: sized.child_sizes[..items]
+                .iter()
+                .map(|&size| self.main_extent(size))
+                .collect::<Vec<f64>>(),
+            extent,
+        })
+    }
+
+    /// Phases 1-2 of wrap layout, shared between `perform_layout`,
+    /// `compute_dry_layout` and `compute_dry_baseline`.
     ///
-    /// **Phase 2 — container sizing**: constrains the union of run extents
-    /// against `constraints` to produce the final [`Size`].
+    /// **Phase 1, run building**: lays each child out through `measure`
+    /// under the main-axis maximum and builds the runs ([`Self::arrange_runs`]),
+    /// holding the room [`Self::reserve_for`] gives for the indicator.
+    ///
+    /// **Phase 2, container sizing**: constrains the union of the runs
+    /// kept against `constraints` to produce the final [`Size`].
     ///
     /// `measure(i, constraints)` is either `ctx.layout_child` (real layout)
     /// or `ctx.child_dry_layout` (dry layout).
@@ -467,6 +758,9 @@ impl RenderWrap {
                 container: constraints.smallest(),
                 runs: vec![],
                 child_sizes: vec![],
+                shown: Shown::default(),
+                hidden: 0,
+                reserve: None,
             });
         }
 
@@ -475,53 +769,15 @@ impl RenderWrap {
 
         // Phase 1 — lay out children + build run descriptors.
         let mut child_sizes: Vec<Size> = Vec::with_capacity(child_count);
-        let mut runs: Vec<RunMetrics> = Vec::new();
-
-        let mut run_first_child = 0_usize;
-        let mut run_child_count = 0_usize;
-        let mut run_main = 0.0_f64;
-        let mut run_cross = 0.0_f64;
-
         for i in 0..child_count {
-            let child_size = measure(i, child_constraints)?;
-            child_sizes.push(child_size);
-
-            let child_main = self.main_extent(child_size);
-            let child_cross = self.cross_extent(child_size);
-
-            // The shared core applies PRECISION_TOLERANCE in both the real
-            // and dry layout paths, so a sub-tolerance overflow cannot make
-            // dry and real sizing diverge: dry == real.
-            let needs_new_run = run_child_count > 0
-                && run_main + child_main + self.spacing - main_limit > PRECISION_TOLERANCE;
-
-            if needs_new_run {
-                runs.push(RunMetrics {
-                    first_child_index: run_first_child,
-                    child_count: run_child_count,
-                    main_axis_extent: run_main,
-                    cross_axis_extent: run_cross,
-                });
-                run_first_child = i;
-                run_child_count = 1;
-                run_main = child_main;
-                run_cross = child_cross;
-            } else {
-                if run_child_count > 0 {
-                    run_main += self.spacing;
-                }
-                run_main += child_main;
-                run_cross = run_cross.max(child_cross);
-                run_child_count += 1;
-            }
+            child_sizes.push(measure(i, child_constraints)?);
         }
-        // Flush the last run (always non-empty because child_count > 0).
-        runs.push(RunMetrics {
-            first_child_index: run_first_child,
-            child_count: run_child_count,
-            main_axis_extent: run_main,
-            cross_axis_extent: run_cross,
-        });
+        let extents = child_sizes
+            .iter()
+            .map(|&size| (self.main_extent(size), self.cross_extent(size)))
+            .collect::<Vec<(f64, f64)>>();
+        let reserve = self.reserve_for(&constraints, &extents);
+        let (runs, shown, hidden) = self.arrange_runs(&extents, main_limit, reserve);
 
         // Phase 2 — compute container size.
         let num_runs = runs.len();
@@ -539,6 +795,9 @@ impl RenderWrap {
             container,
             runs,
             child_sizes,
+            shown,
+            hidden,
+            reserve,
         })
     }
 
@@ -576,20 +835,20 @@ impl RenderWrap {
             } else {
                 run_position
             }];
+            let placed = run.placed();
             let (mut main_cursor, child_gap) = distribute_space(
                 self.alignment,
                 (container_main - run.main_axis_extent).max(0.0),
                 self.spacing,
-                run.child_count,
+                placed,
                 flip_main,
             );
-            let run_end = run.first_child_index + run.child_count;
-            for position_in_run in 0..run.child_count {
-                let index = if flip_main {
-                    run_end - 1 - position_in_run
+            for position_in_run in 0..placed {
+                let index = run.index_at(if flip_main {
+                    placed - 1 - position_in_run
                 } else {
-                    run.first_child_index + position_in_run
-                };
+                    position_in_run
+                });
                 let child_size = sized.child_sizes[index];
                 let cross_offset = cross_axis_child_offset(
                     cross_alignment,
@@ -609,9 +868,11 @@ impl RenderWrap {
 
     // ── Intrinsics simulation helper ──────────────────────────────────────────
 
-    /// Simulate the run-building loop at `max_main` using each child's
-    /// max-intrinsic main extent as a proxy size and return the resulting
-    /// total cross-axis extent.
+    /// Simulate the run-building of [`Self::arrange_runs`] at `max_main`,
+    /// using each child's max-intrinsic main extent as a proxy size, and
+    /// return the total cross-axis extent of the runs kept. The indicator's
+    /// room is its own max-intrinsic main extent: an intrinsic query has no
+    /// constraints to key a kept reserve by.
     ///
     /// This is an approximation (a dry layout would be exact), but it
     /// gives reasonable intrinsic values.
@@ -621,18 +882,9 @@ impl RenderWrap {
         ctx: &mut BoxIntrinsicsContext<'_>,
     ) -> flui_rendering::RenderResult<f64> {
         let child_count = ctx.child_count();
-        if child_count == 0 {
-            return Ok(0.0);
-        }
-
-        let mut total_cross = 0.0_f64;
-        let mut run_main = 0.0_f64;
-        let mut run_cross = 0.0_f64;
-        let mut run_child_count = 0_usize;
-        let mut num_runs = 0_usize;
-
+        let mut extents = Vec::with_capacity(child_count);
         for i in 0..child_count {
-            let (child_main, child_cross) = match self.direction {
+            extents.push(match self.direction {
                 Axis::Horizontal => {
                     let w = ctx.child_max_intrinsic_width(i, f64::INFINITY)?;
                     let h = ctx.child_min_intrinsic_height(i, w)?;
@@ -643,39 +895,14 @@ impl RenderWrap {
                     let w = ctx.child_min_intrinsic_width(i, h)?;
                     (h, w)
                 }
-            };
-
-            let needs_new_run = run_child_count > 0
-                && run_main + child_main + self.spacing - max_main > PRECISION_TOLERANCE;
-
-            if needs_new_run {
-                if num_runs > 0 {
-                    total_cross += self.run_spacing;
-                }
-                total_cross += run_cross;
-                num_runs += 1;
-                run_main = child_main;
-                run_cross = child_cross;
-                run_child_count = 1;
-            } else {
-                if run_child_count > 0 {
-                    run_main += self.spacing;
-                }
-                run_main += child_main;
-                run_cross = run_cross.max(child_cross);
-                run_child_count += 1;
-            }
+            });
         }
-
-        // Flush the last run.
-        if run_child_count > 0 {
-            if num_runs > 0 {
-                total_cross += self.run_spacing;
-            }
-            total_cross += run_cross;
-        }
-
-        Ok(total_cross)
+        let reserve = self
+            .indicator_index(child_count)
+            .map(|index| extents[index].0);
+        let (runs, _, _) = self.arrange_runs(&extents, max_main, reserve);
+        Ok(runs.iter().map(|run| run.cross_axis_extent).sum::<f64>()
+            + self.run_spacing * runs.len().saturating_sub(1) as f64)
     }
 }
 
@@ -700,6 +927,9 @@ impl flui_foundation::inspect::Inspect for RenderWrap {
         out.field("text_direction", &self.text_direction);
         out.field("vertical_direction", &self.vertical_direction)
             .default(&VerticalDirection::Down);
+        out.field("max_runs", &self.max_runs.map(NonZeroUsize::get))
+            .default(&None::<usize>);
+        out.field("indicator", &self.indicator).default(&false);
         out.field("clip_behavior", &self.clip_behavior);
     }
 }
@@ -714,23 +944,29 @@ impl RenderWrap {
     /// **Phase 3 — child positioning**: distribute
     /// free cross-axis space among runs via `run_alignment`, then distribute
     /// free main-axis space within each run via `alignment`, then place each
-    /// child with its `cross_axis_alignment` offset within the run.
+    /// child with its `cross_axis_alignment` offset within the run. Only the
+    /// children the runs place are positioned; a hidden child keeps the
+    /// offset it had.
     fn lay_out(
         &mut self,
         ctx: &mut BoxLayoutContext<'_, Variable, BoxParentData>,
-    ) -> flui_rendering::RenderResult<(Size, bool)> {
+    ) -> flui_rendering::RenderResult<(Size, bool, Decided)> {
         let constraints = *ctx.constraints();
         let child_count = ctx.child_count();
-        self.child_count = child_count;
 
         let sized = self.compute_runs(constraints, child_count, |i, c| ctx.layout_child(i, c))?;
+        let decided = Decided {
+            shown: sized.shown,
+            hidden: sized.hidden,
+            reserve: self.reserve_record(constraints, &sized),
+        };
 
         // Zero-child fast path: compute_runs already returns
         // constraints.smallest(), and nothing can overflow a wrap with no
         // children.
         if child_count == 0 {
             self.reported_baselines = [None; 2];
-            return Ok((sized.container, false));
+            return Ok((sized.container, false, decided));
         }
 
         let container = sized.container;
@@ -775,7 +1011,29 @@ impl RenderWrap {
         })?;
         self.reported_baselines = baselines;
 
-        Ok((container, overflows))
+        Ok((container, overflows, decided))
+    }
+
+    /// Commits what a layout that returned `size` decided: what it shows,
+    /// once the walk accepts `size`, and the reserve and the split, once no
+    /// child of the pass read a stand-in. The split's wake runs last.
+    fn commit_decided(
+        &mut self,
+        ctx: &BoxLayoutContext<'_, Variable, BoxParentData>,
+        size: Size,
+        decided: Decided,
+    ) {
+        if <BoxProtocol as Protocol>::validate_layout_output("RenderWrap", ctx.constraints(), &size)
+            .is_err()
+        {
+            return;
+        }
+        self.shown = decided.shown;
+        if ctx.descendant_layout_degraded() {
+            return;
+        }
+        self.reserve = decided.reserve;
+        self.split.commit(decided.shown.leading, decided.hidden);
     }
 }
 
@@ -787,6 +1045,14 @@ impl RenderBox for RenderWrap {
 
     fn inspect_layout(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
         out.field("has_visual_overflow", &self.overflow.clips());
+        out.field("shown", &self.shown.leading);
+        if self.indicator {
+            out.field("indicator_shown", &self.shown.indicator.is_some());
+        }
+        if let Some(reserve) = &self.reserve {
+            out.field("reserve", &reserve.extent)
+                .unit(flui_foundation::inspect::Unit::LogicalPx);
+        }
     }
 
     fn perform_layout(
@@ -794,8 +1060,12 @@ impl RenderBox for RenderWrap {
         ctx: &mut BoxLayoutContext<'_, Variable, BoxParentData>,
     ) -> flui_rendering::RenderResult<Size> {
         self.overflow.begin();
-        let laid_out = self.lay_out(ctx);
-        self.overflow.commit(ctx, laid_out)
+        self.shown = Shown::default();
+        // An error leaves what `begin` and the line above wrote.
+        let (size, overflows, decided) = self.lay_out(ctx)?;
+        let size = self.overflow.commit(ctx, Ok((size, overflows)))?;
+        self.commit_decided(ctx, size, decided);
+        Ok(size)
     }
 
     fn compute_dry_layout(
@@ -857,12 +1127,9 @@ impl RenderBox for RenderWrap {
     ) -> flui_rendering::RenderResult<f64> {
         match self.direction {
             // Worst case: every child on its own row → max of child min widths.
-            Axis::Horizontal => {
-                let n = ctx.child_count();
-                (0..n)
-                    .map(|i| ctx.child_min_intrinsic_width(i, f64::INFINITY))
-                    .try_fold(0.0_f64, |max, value| Ok(max.max(value?)))
-            }
+            Axis::Horizontal => self.widest_child(ctx, |ctx, i| {
+                ctx.child_min_intrinsic_width(i, f64::INFINITY)
+            }),
             // Vertical: simulate column wrapping at the given height.
             Axis::Vertical => self.simulate_wrap_cross(height, ctx),
         }
@@ -874,10 +1141,8 @@ impl RenderBox for RenderWrap {
         ctx: &mut BoxIntrinsicsContext<'_>,
     ) -> flui_rendering::RenderResult<f64> {
         match self.direction {
-            // The width that admits every child in one run includes its gaps.
-            Axis::Horizontal => (0..ctx.child_count()).try_fold(0.0, |extent, i| {
-                let child = ctx.child_max_intrinsic_width(i, f64::INFINITY)?;
-                Ok(extent + if i == 0 { 0.0 } else { self.spacing } + child)
+            Axis::Horizontal => self.one_run_extent(ctx, |ctx, i| {
+                ctx.child_max_intrinsic_width(i, f64::INFINITY)
             }),
             // Vertical: simulate column wrapping at the given height.
             Axis::Vertical => self.simulate_wrap_cross(height, ctx),
@@ -893,12 +1158,9 @@ impl RenderBox for RenderWrap {
             // Horizontal: simulate row wrapping at the given width.
             Axis::Horizontal => self.simulate_wrap_cross(width, ctx),
             // Worst case: every child in its own column → max of child min heights.
-            Axis::Vertical => {
-                let n = ctx.child_count();
-                (0..n)
-                    .map(|i| ctx.child_min_intrinsic_height(i, f64::INFINITY))
-                    .try_fold(0.0_f64, |max, value| Ok(max.max(value?)))
-            }
+            Axis::Vertical => self.widest_child(ctx, |ctx, i| {
+                ctx.child_min_intrinsic_height(i, f64::INFINITY)
+            }),
         }
     }
 
@@ -910,14 +1172,13 @@ impl RenderBox for RenderWrap {
         match self.direction {
             // Horizontal: simulate row wrapping at the given width.
             Axis::Horizontal => self.simulate_wrap_cross(width, ctx),
-            Axis::Vertical => (0..ctx.child_count()).try_fold(0.0, |extent, i| {
-                let child = ctx.child_max_intrinsic_height(i, f64::INFINITY)?;
-                Ok(extent + if i == 0 { 0.0 } else { self.spacing } + child)
+            Axis::Vertical => self.one_run_extent(ctx, |ctx, i| {
+                ctx.child_max_intrinsic_height(i, f64::INFINITY)
             }),
         }
     }
 
-    // ── Hit testing ───────────────────────────────────────────────────────────
+    // ── Paint, hit testing and semantics ──────────────────────────────────────
 
     fn paint(&self, ctx: &mut PaintContext<'_, Variable>) {
         // A `Wrap` clips only when it
@@ -926,10 +1187,19 @@ impl RenderBox for RenderWrap {
         // opposite default from a viewport, and deliberately so: a viewport
         // exists to show a window onto larger content, while a wrap overflows
         // only when its constraints could not hold what it was given.
+        let shown = self.shown;
+        let paint_shown = |ctx: &mut PaintContext<'_, Variable>| {
+            for i in 0..shown.leading {
+                ctx.paint_child(i);
+            }
+            if let Some(indicator) = shown.indicator {
+                ctx.paint_child(indicator);
+            }
+        };
         if let Some(clip_rect) = self.overflow.clip(self.clip_behavior, ctx.size()) {
-            ctx.with_clip_rect(clip_rect, self.clip_behavior, PaintContext::paint_children);
+            ctx.with_clip_rect(clip_rect, self.clip_behavior, paint_shown);
         } else {
-            ctx.paint_children();
+            paint_shown(ctx);
         }
     }
 
@@ -937,19 +1207,62 @@ impl RenderBox for RenderWrap {
         self.overflow.clip(self.clip_behavior, size)
     }
 
+    /// Only the children the last committed layout shows are in the
+    /// semantics tree.
+    fn visits_child_for_semantics(&self, child_slot: usize, _size: Size) -> bool {
+        self.shown.contains(child_slot)
+    }
+
     fn hit_test(&self, ctx: &mut BoxHitTestContext<'_, Variable, BoxParentData>) -> bool {
         if !ctx.is_within_own_size() {
             return false;
         }
 
-        // Reverse paint order: the last child is painted on top.
-        for i in (0..self.child_count).rev() {
-            if ctx.hit_test_child_at_layout_offset(i) {
-                return true;
-            }
-        }
+        // Reverse paint order: the indicator is painted last, on top.
+        let shown = self.shown;
+        shown
+            .indicator
+            .into_iter()
+            .chain((0..shown.leading).rev())
+            .any(|i| ctx.hit_test_child_at_layout_offset(i))
+    }
+}
 
-        false
+impl RenderWrap {
+    /// The main extent that admits in one run every child before the
+    /// indicator, each `extent_of` long, with the spacing between them: the
+    /// indicator is hidden when everything fits.
+    fn one_run_extent(
+        &self,
+        ctx: &mut BoxIntrinsicsContext<'_>,
+        mut extent_of: impl FnMut(
+            &mut BoxIntrinsicsContext<'_>,
+            usize,
+        ) -> flui_rendering::RenderResult<f64>,
+    ) -> flui_rendering::RenderResult<f64> {
+        let child_count = ctx.child_count();
+        let items = self.indicator_index(child_count).unwrap_or(child_count);
+        (0..items).try_fold(0.0, |extent, i| {
+            let child = extent_of(ctx, i)?;
+            Ok(extent + if i == 0 { 0.0 } else { self.spacing } + child)
+        })
+    }
+
+    /// The largest main extent, by `extent_of`, among the children before the
+    /// indicator. The indicator is left out as in [`Self::one_run_extent`],
+    /// so the minimum is never above the maximum: a run that keeps no child
+    /// lays the indicator out within the main-axis limit, whatever it is.
+    fn widest_child(
+        &self,
+        ctx: &mut BoxIntrinsicsContext<'_>,
+        mut extent_of: impl FnMut(
+            &mut BoxIntrinsicsContext<'_>,
+            usize,
+        ) -> flui_rendering::RenderResult<f64>,
+    ) -> flui_rendering::RenderResult<f64> {
+        let child_count = ctx.child_count();
+        let items = self.indicator_index(child_count).unwrap_or(child_count);
+        (0..items).try_fold(0.0_f64, |widest, i| Ok(widest.max(extent_of(ctx, i)?)))
     }
 }
 

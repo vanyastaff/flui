@@ -26,11 +26,14 @@ recorded so far.
 ### A toolbar row hides by the outcome of its layout
 
 `RenderToolbarItems` measures every item and its overflow button each layout,
-then shows the leading items that fit, with the button when some are left over.
-Its expanded column holds the button and the left-over items. Children it
-leaves out are laid out but not painted, not hit-tested and not visited for
-semantics (`visits_child_for_semantics`). An offstage child, a `RenderWrap` or
-a layout delegate cannot hide a child by what layout decides. The row keeps its
+then shows the leading items that fit, with the button when some are left over:
+the row's length is `leading_run`'s (`src/layout/leading_run.rs`), the rule a
+`RenderWrap` with an indicator splits its last run by. Its expanded column holds
+the button and the left-over items. Children it leaves out are laid out but not
+painted, not hit-tested and not visited for semantics
+(`visits_child_for_semantics`). An offstage child or a layout delegate cannot
+hide a child by what layout decides; a `RenderWrap` with `max_runs` hides the
+children after its last run the same way (next section). The row keeps its
 first item even when that item and the button do not fit, laying it out again in
 what the button leaves. A short room spreads the expanded column into more
 columns, or into runs across the room when those are too wide, and the expanded
@@ -41,6 +44,42 @@ another way after the frame. Harness row
 `harness_toolbar_items_hide_what_does_not_fit_behind_the_button` checks the
 split, both layouts, dry layout, intrinsics, paint, hits and semantics, and
 `harness_toolbar_items_keep_every_command_reachable` the three cases above.
+
+### A wrap stops after a number of runs
+
+`RenderWrap` with `max_runs` lays every child out and keeps at most that many
+runs. The children after the last run are hidden: not painted, not hit-tested,
+not visited for semantics, and they keep the offset they had. With an indicator
+(`with_indicator`, its last child) the last run kept is split again by
+`leading_run`: the longest leading run that leaves room for the indicator and
+the spacing before it, which may be empty. The indicator ends that run; with
+nothing left over it is hidden and takes no part in the runs, and the main-axis
+intrinsic sizes leave it out.
+
+The room held for the indicator is a reserve kept with its key: the
+constraints, the direction, the spacing, `max_runs` and the main-axis sizes of
+the children before the indicator. The indicator's own size is not in the key.
+Under one key the reserve is the wider of the indicator now and the reserve
+kept, so an indicator labelled with the hidden count settles: the count only
+grows, and at most to the number of children. A change of the key starts the
+reserve again from the indicator's size.
+
+What a layout shows is cleared when it starts and written once the walk accepts
+its size, so a layout that fails or whose size is refused shows nothing. The
+reserve and the split (`WrapSplit`: the shown and the hidden count) are written
+only by a layout in which no child read a stand-in. The split runs its wake when
+either count changed, with no borrow of the split held; a change written while
+no wake is installed, or whose wake panicked, is delivered by the next measured
+layout. `Wrap::overflow_indicator` makes the widget stateful: its state installs
+the wake in `create_state`, the wake schedules a post-frame callback that
+rebuilds the wrap, and the rebuild labels the indicator with the new count, one
+frame after the layout, and builds the hidden children under `ExcludeFocus` and
+a disabled `TickerMode`. A dry layout and a dry baseline read the reserve kept,
+so they make the layout's choice, except in a pass where a child of the layout
+reads a stand-in, which no dry query sees. The rows of
+`tests/harness/wrap_overflow.rs`, the shared row
+`harness_wrap_that_stops_hits_and_publishes_a_child_only_where_it_paints` and
+the widget tests of `crates/flui-widgets/tests/wrap_overflow.rs` hold this.
 
 ### Cross-axis sliver tracks preserve the scrolling protocol
 

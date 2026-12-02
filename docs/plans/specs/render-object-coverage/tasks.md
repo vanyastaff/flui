@@ -108,7 +108,7 @@
 | RC32 | Tap regions, accessibility activations: one production door, a class for every action, classification by ancestry, the consuming stop and its typed outcome | R12 | `flui-protocol`, `flui-view`, `flui-runtime`, `flui-testing`, `flui-widgets` (tests) | RC15 | | not started |
 | RC33 | `AnchoredPlacement`; the popup menu and the selection toolbar move onto it | R23 | `flui-widgets` | — | | not started |
 | RC34 | `RenderFirstThatFits`, `FirstThatFits` | R24 | `flui-objects`, `flui-widgets` | RC43 | | done |
-| RC35 | The leading-run rule; `RenderWrap` with `max_runs`, an indicator and a keyed reserve; a stateful `Wrap` that relabels it on the split's wake | R22 | `flui-objects`, `flui-widgets` | RC43 | | not started |
+| RC35 | The leading-run rule; `RenderWrap` with `max_runs`, an indicator and a keyed reserve; a stateful `Wrap` that relabels it on the split's wake | R22 | `flui-objects`, `flui-widgets` | RC43 | | in review |
 | RC36 | The `tracks` module; `TableColumnWidth` becomes `TrackSize` in every crate and package; `RenderTable` moves onto it | R21 | `flui-objects`, `flui-widgets`, `flui-sdk`, `flui-material` | — | | not started |
 | RC37 | `GeometryObserver`, a leader watch around its child | R19 | `flui-widgets` | — | | not started |
 | RC44 | `LeaderGeometry` reports the leader chain's transform and clip; `VisibilityObserver` with thresholds and a margin | R19 | `flui-rendering`, `flui-layer`, `flui-widgets` | RC37 | yes | not started |
@@ -2027,3 +2027,115 @@ runs `update_render_object` after it on the first build too. A clamp of the shri
 the layout extent at the child's extent could not be shown by any mutation and were removed,
 as was the guard on positioning the pinned header's child, since positioning a missing child does
 nothing.
+
+### RC35
+
+Built: `crates/flui-objects/src/layout/leading_run.rs` holds the leading-run rule, by which
+`RenderToolbarItems` takes its collapsed row (`row_len`) and `RenderWrap` splits its last run.
+`RenderWrap` gains `max_runs`, the indicator (`with_indicator`, its last child), the room held
+for it with its key (the constraints, the direction, the spacing, `max_runs` and the main-axis
+sizes of the children before the indicator) and `WrapSplit`
+(`crates/flui-objects/src/layout/wrap_split.rs`) with its wake. What a layout shows (the leading
+children and the indicator) is the wrap's own record, cleared when a layout starts and written
+once the walk accepts its size; paint, hit testing and `visits_child_for_semantics` read it. The
+split and the room are written only when `descendant_layout_degraded` is false, and the split
+runs its wake through `Obligation` with no borrow held, so a change written with no wake, or
+whose wake panicked, is delivered by the next measured layout. The intrinsic main-axis sizes
+leave the indicator out; the intrinsic cross-axis sizes split the last run by the indicator's
+own size, and the dry layout and the dry baseline by the room kept. `Wrap`
+(`crates/flui-widgets/src/wrap/`) gains `.max_runs(..)` and `.overflow_indicator(|hidden| ..)`;
+the second turns it into `Wrap<C, OverflowIndicator>`, a stateful view whose `WrapSplitState`
+installs the wake in `create_state` (a post-frame callback that requests the rebuild) and
+builds each child, the indicator included, under `ExcludeFocus` and `TickerMode`, off while the
+last measured layout hid it, matched by the child's own key when that key is not global. The
+two records are rewritten: the module documentation of `toolbar_items.rs` and the mapping
+decision "A toolbar row hides…" in `crates/flui-objects/ARCHITECTURE.md`, beside a new decision
+"A wrap stops after a number of runs".
+
+No frozen crate changed. Recorded in `docs/gaps.md`: a `Wrap` with `max_runs` and no indicator
+stays stateless and never reads the split, so its hidden children stay in the focus order and
+their tickers run (a Tab reached a hidden button, which keeps the offset (0, 0) and sorts first)
+([gaps](../../../gaps.md#a-wrap-that-stops-without-an-indicator-leaves-its-hidden-children-in-the-focus-order));
+a dry answer cached between a wrap's mark and its layout, or under an earlier layout's
+constraints, keeps the room it was computed from, since `flui-rendering` clears a node's layout
+cache only when the node is marked
+([gaps](../../../gaps.md#a-wraps-dry-query-answered-before-its-layout-keeps-the-room-that-layout-replaced));
+a wrap whose child recovers below a relayout boundary keeps the split of the pass before the
+failure
+([gaps](../../../gaps.md#a-layout-that-recovers-below-a-relayout-boundary-leaves-the-nodes-above-it-degraded));
+and a wrap commits what it shows from a pass whose child failed, which the hit and semantics
+walks reach before paint
+([gaps](../../../gaps.md#a-lazy-sliver-whose-childs-layout-fails-is-hit-and-published-before-it-is-painted)).
+
+Decisions the spec left open: the wake runs on a change of either count, not the hidden count
+alone, since the rebuild also decides each child's focus and ticker exclusion, which follows the
+shown count where the hidden count stays (a shown child removed); the shown record is the
+wrap's own `Shown`, since `SliverParts` is a sliver's record; what a layout shows is written from
+a degraded pass too (its children are where that pass put them), while the split and the room
+are not; a run with no room for a child beside the indicator holds the indicator alone, as the
+leading-run rule allows a run of zero, which the toolbar then raises to one; a layout that fails
+shows nothing until one succeeds, where the wrap painted every child before; the minimum
+intrinsic main-axis size leaves the indicator out as the maximum does, so the minimum is never
+above the maximum; `set_indicator` was not added, since no production path changes the flag; the
+R22 pitfalls and W22 cite Compose's `FlowRowOverflow` documentation.
+
+Tests. `flui-objects` unit: `a_run_holds_what_fits_beside_the_reserve` (`leading_run.rs`); the
+toolbar's `the_row_holds_what_fits_beside_the_button` and its harness rows are unchanged and
+pass. Harness rows (`crates/flui-objects/tests/harness/wrap_overflow.rs`, the family
+`family_wrap_overflow`): `harness_wrap_stops_after_its_maximum_runs`,
+`harness_wrap_places_its_indicator_at_the_end_of_the_last_run`,
+`harness_wrap_hides_its_indicator_when_everything_fits`,
+`harness_wrap_reports_the_number_of_hidden_children`,
+`harness_wrap_split_is_stable_when_the_indicator_changes_width`,
+`harness_wrap_hidden_children_are_not_hit_or_published`,
+`harness_wrap_without_a_maximum_lays_out_as_before`,
+`harness_wrap_keeps_its_reserve_when_the_indicator_shrinks`,
+`harness_wrap_drops_its_reserve_when_a_child_changes_size`,
+`harness_wrap_keeps_its_split_over_a_stand_in`,
+`harness_wrap_shows_nothing_after_a_layout_that_fails`; the shared row
+`harness_wrap_that_stops_hits_and_publishes_a_child_only_where_it_paints` (`family_shown`); and
+the layout fact `shown` in `what_a_layout_computes_is_a_fact_of_the_node`. Widget tests
+(`crates/flui-widgets/tests/wrap_overflow.rs`, over the scenario tester):
+`a_wrap_relabels_its_indicator_in_the_frame_after_the_count_changed`,
+`a_wrap_whose_label_widens_settles`, `a_wrap_whose_label_narrows_when_more_is_hidden_settles`,
+`a_wrap_whose_count_did_not_change_rebuilds_nothing`,
+`a_wrap_without_an_indicator_schedules_nothing`,
+`a_wrap_keeps_its_hidden_children_out_of_focus`,
+`a_wrap_keeps_an_indicator_out_of_focus_only_while_it_hides_it`,
+`a_wrap_keeps_a_keyed_childs_state_when_it_moves`, `a_wrap_hands_its_maximum_to_its_layout`.
+
+`cargo fmt --all` and `cargo clippy --locked -p flui-objects -p flui-widgets --all-targets -- -D
+warnings`: clean. `cargo test --locked --no-fail-fast -p flui-objects -p flui-widgets`:
+`flui-objects` 16 unit, 57 harness (1 ignored), 19 and 2 doc tests passed; `flui-widgets` 35
+unit, 2 `image`, 1 nested-scroll, 26 perf, 1 routable, 273 `widgets_it` and 73 and 3 doc tests
+passed. `tools/prose-check.sh origin/main` prints nothing. Heli, nextest and cargo-gamma were
+not installed, so plain cargo ran and the changed lines were mutated by hand.
+
+Each changed line that carries behaviour was mutated by hand, one at a time, and the tests
+rerun. Caught in the leading-run rule: the whole-fit shortcut dropped, a run grown without its
+spacing, no spacing before the room, the room ignored, the whole fit summed without spacing; in
+the toolbar: no minimum of one, no cap at the item count, the button not held back. Caught in
+`RenderWrap`: `Shown::contains` never taking the indicator or taking one leading slot more,
+`placed` or `index_at` leaving the indicator out, `set_max_runs` not storing, no indicator index, the indicator counted
+as an item, the runs never truncated or truncated to one run more, the last run not split, split
+without spacing or competing from the first child, the indicator not placed, the shown count
+taken from the start of the last run, the indicator not shown, the hidden count including the
+indicator, `run_of` leaving the indicator out, adding no spacing or not maxing the cross extent;
+each part of the room's key left out (the constraints, the direction, the spacing, the maximum,
+the sizes before the indicator), the kept room not widened by the indicator or ignored, the room
+recorded from the cross-axis sizes, no room in the layout or in the intrinsic cross-axis size; the
+inspected `max_runs`, `shown`, `indicator_shown` and `reserve` left out; a refused size accepted,
+the shown record not written or not cleared when a layout starts, a degraded pass taken as
+measured, the room or the split not written, the split's counts swapped; paint skipping a shown
+child or the indicator, semantics visiting every child, hit testing reaching no leading child,
+the indicator counted in the intrinsic main-axis maximum or minimum. In `WrapSplit`: the wake
+not stored, a change never owed or every write owed, the delivery not discharged. Caught in the
+widgets: no wake installed, the hidden count read as zero, every child shown, one hidden child
+shown, children excluded before the first layout, the indicator always shown, excluded while
+shown or excluded before the first layout, a hidden child's tickers running, a hidden child taking
+focus, a child's key not forwarded or a global key forwarded, the indicator flag not set, the
+split not handed down, `max_runs` not set on update. Equivalent: `>` as `>=` in the leading-run
+break and in the whole-fit check, which differ only at an overshoot exactly equal to the
+tolerance; `max_runs` left out of `create_render_object`, since the element runs
+`update_render_object` after it on the first build too (a wrap mounted with two runs hides its
+sixth button in `a_wrap_keeps_its_hidden_children_out_of_focus` under that mutant).
