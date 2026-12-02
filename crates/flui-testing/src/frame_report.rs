@@ -236,11 +236,13 @@ mod tests {
     #[test]
     fn a_sum_adds_every_counter_and_merges_the_reasons() {
         let mut first = FrameReport::default();
+        first.build.elements_built = 4;
         first.build.builds_run = 1;
         first.build.by_reason = vec![(RebuildReason::StateChange, 2)];
         first.pipeline.nodes_laid_out = 1;
         first.scene = scene(1);
         let mut second = FrameReport::default();
+        second.build.elements_built = 5;
         second.build.builds_run = 2;
         second.build.by_reason = vec![
             (RebuildReason::StateChange, 3),
@@ -249,6 +251,7 @@ mod tests {
         second.pipeline.nodes_laid_out = 2;
         second.scene = scene(2);
         first += &second;
+        assert_eq!(first.build.elements_built, 9);
         assert_eq!(first.build.builds_run, 3);
         assert_eq!(
             first.build.by_reason,
@@ -275,6 +278,53 @@ mod tests {
         report.clear();
         assert_eq!(report, FrameReport::default());
         assert_eq!(report.build.by_reason.capacity(), capacity);
+    }
+
+    /// Each baseline key reads its own field: a report whose every field holds a different
+    /// value lists each key with the value of the field it names.
+    ///
+    /// Fails if a key is misspelled, or reads another field than the one it names.
+    #[test]
+    fn each_key_reads_the_field_it_names() {
+        let mut report = FrameReport::default();
+        report.build.elements_built = 1;
+        report.build.builds_run = 2;
+        let p = &mut report.pipeline;
+        p.layout_passes = 3;
+        p.layout_roots = 4;
+        p.nodes_laid_out = 5;
+        p.nodes_painted = 6;
+        p.layers_produced = 7;
+        p.layers_reused = 8;
+        p.semantics_nodes_updated = 9;
+        p.frames_produced = 10;
+        p.scene_ops = 11;
+        report.scene = SceneReport {
+            damage_rects: 12,
+            damage_full: 13,
+            scene_nodes_visited: 14,
+            scene_depth_updates: 15,
+        };
+        assert_eq!(
+            report.counters(),
+            [
+                ("elements_rebuilt", 1),
+                ("builds_run", 2),
+                ("layout_passes", 3),
+                ("layout_roots", 4),
+                ("nodes_laid_out", 5),
+                ("nodes_painted", 6),
+                ("layers_produced", 7),
+                ("layers_reused", 8),
+                ("semantics_nodes_updated", 9),
+                ("frames_produced", 10),
+                ("scene_ops", 11),
+                ("damage_rects", 12),
+                ("damage_full", 13),
+                ("scene_nodes_visited", 14),
+                ("scene_depth_updates", 15),
+            ]
+        );
     }
 
     /// Each counter is filed under the section whose field it reads: a report with work in one
@@ -323,10 +373,13 @@ mod tests {
                 );
             }
         }
-        assert_eq!(
-            FrameReport::section_of("layout_mark_steps"),
-            Some(ReportSection::Pipeline)
-        );
+        for key in ["layout_mark_steps", "nodes_acquired"] {
+            assert_eq!(
+                FrameReport::section_of(key),
+                Some(ReportSection::Pipeline),
+                "{key}"
+            );
+        }
         assert_eq!(FrameReport::section_of("allocations"), None);
     }
 }
