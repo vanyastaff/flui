@@ -263,6 +263,20 @@ fn the_history_reads_each_runs_records_files_and_no_others() {
         1,
         "{stderr}"
     );
+
+    // A history that exists but cannot be listed is named, not taken for an empty one.
+    let output = cargo_bin_cmd!("flui")
+        .args(["perf", "trend", "--history"])
+        .arg(&tonight)
+        .arg(&tonight)
+        .output()
+        .expect("flui runs");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains(&format!("history file {} left out", tonight.display())),
+        "{stderr}"
+    );
 }
 
 /// `flui perf record` against a stand-in agent: it connects as an observer, measures the app's

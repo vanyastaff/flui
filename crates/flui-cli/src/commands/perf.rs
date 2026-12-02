@@ -86,11 +86,12 @@ pub(crate) fn execute_trend(args: TrendArgs) -> CliResult<()> {
         );
         ui::warning(format!("{} on {}", message, record.platform))?;
         if args.github {
-            println!(
+            writeln!(
+                std::io::stdout(),
                 "::warning title=Frame time on {}::{}",
                 workflow_property(&record.platform),
                 workflow_data(&message)
-            );
+            )?;
         }
     }
     Ok(())
@@ -123,17 +124,29 @@ fn read_records(path: &Path) -> Result<Vec<FrameTimes>, String> {
 
 /// Every `*.jsonl` file in `dir` and its subdirectories, each one run's records. A file that
 /// cannot be read is left out whole, with its reason, and the others still count: a run's
-/// records are judged together or not at all. A missing directory is an empty history.
+/// records are judged together or not at all. A missing history directory is an empty history;
+/// a directory or entry that cannot be listed is left out with its reason.
 fn read_history(dir: &Path) -> (Vec<FrameTimes>, Vec<(PathBuf, String)>) {
     let mut files = Vec::new();
     let mut skipped = Vec::new();
     let mut dirs = vec![(dir.to_path_buf(), 0_u8)];
     while let Some((dir, depth)) = dirs.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if depth == 0 && error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                skipped.push((dir, error.to_string()));
+                continue;
+            }
         };
-        for entry in entries.flatten() {
-            let path = entry.path();
+        for entry in entries {
+            let path = match entry {
+                Ok(entry) => entry.path(),
+                Err(error) => {
+                    skipped.push((dir.clone(), error.to_string()));
+                    continue;
+                }
+            };
             if path.is_dir() {
                 if depth < 1 {
                     dirs.push((path, depth + 1));

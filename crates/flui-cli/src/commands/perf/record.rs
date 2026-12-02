@@ -7,8 +7,8 @@
 //! appended, which `flui perf trend` reads.
 
 use std::fs::OpenOptions;
-use std::io::{self, BufRead as _, Write as _};
-use std::path::PathBuf;
+use std::io::{self, BufRead, Write as _};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use flui_protocol::perf::{PerfReport, PerfStartParams};
@@ -81,9 +81,9 @@ pub(crate) fn execute_record(args: RecordArgs) -> CliResult<()> {
         "Measuring {} on {window}; Enter or the end of input stops",
         args.scenario
     ))?;
-    // Any input stops the span, text or not: the line is not read as UTF-8.
-    let mut line = Vec::new();
-    io::stdin().lock().read_until(b'\n', &mut line)?;
+    // Any input stops the span, text or not; the bytes before the line's end are dropped as
+    // they arrive, so a stream with no line break holds no memory.
+    wait_for_a_line(&mut io::stdin().lock())?;
     let stop = serde_json::to_value(WindowParams::new(window))
         .expect("BUG: the window's parameters serialize");
     let answer = connection
@@ -105,20 +105,47 @@ pub(crate) fn execute_record(args: RecordArgs) -> CliResult<()> {
     };
     let mut line = serde_json::to_string(&record).expect("BUG: a record serializes");
     line.push('\n');
-    OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&args.output)
-        .and_then(|mut file| file.write_all(line.as_bytes()))
-        .map_err(|error| {
-            CliError::context(error, format!("could not write {}", args.output.display()))
-        })?;
+    append_line(&args.output, &line).map_err(|error| {
+        CliError::context(error, format!("could not write {}", args.output.display()))
+    })?;
     ui::success(format!(
         "{} frames, 90th percentile {p90:.2} ms, appended to {}",
         frames,
         args.output.display()
     ))?;
     Ok(())
+}
+
+/// Read `input` up to its first line break or its end, keeping none of it.
+fn wait_for_a_line(input: &mut impl BufRead) -> io::Result<()> {
+    loop {
+        let buffer = match input.fill_buf() {
+            Ok(buffer) => buffer,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        if buffer.is_empty() {
+            return Ok(());
+        }
+        if let Some(end) = buffer.iter().position(|&byte| byte == b'\n') {
+            input.consume(end + 1);
+            return Ok(());
+        }
+        let read = buffer.len();
+        input.consume(read);
+    }
+}
+
+/// Append `line` to the records file at `path`. A write that fails part way is cut back to
+/// the file's length before it, so the next record does not join a partial line, which the
+/// trend would refuse along with the whole file. One recorder writes a file at a time.
+fn append_line(path: &Path, line: &str) -> io::Result<()> {
+    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    let before = file.metadata()?.len();
+    file.write_all(line.as_bytes()).inspect_err(|_| {
+        // The write's own error is the one to report; a failed cut leaves the partial line.
+        let _: io::Result<()> = file.set_len(before);
+    })
 }
 
 /// The app's one window; an app with none or several needs `--window`.

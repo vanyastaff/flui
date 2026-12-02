@@ -523,7 +523,8 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   `flui perf trend` (`commands::perf::trend`) reads such files and judges each
   record's 90th-percentile frame time against the 95th percentile of the same
   scenario's and platform's last 30 earlier runs (ADR-0396 §4). It reads no
-  connection, bounds each file at 1 MiB and the history at 1 024 files, and
+  connection, bounds each file and the number of history files (`MAX_FILE_BYTES`,
+  `MAX_HISTORY_FILES` in `commands::perf`), and
   leaves out a history file it cannot read whole, naming it, while the others
   still count.
 - **Tests.** `agent::mcp::tests` pin the tool-to-method mapping;

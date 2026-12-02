@@ -1282,9 +1282,13 @@ fn the_acceptance_app_records_its_frame_times() {
         return;
     }
     let mut app = AcceptanceRun::start("flui_acceptance_frames");
+    // The recorder runs in the project's directory, so a relative path is resolved here first.
     let records = std::env::var_os("FLUI_FRAME_TIMES").map_or_else(
         || app.workdir.path().join("frame-times.jsonl"),
-        PathBuf::from,
+        |path| {
+            std::path::absolute(PathBuf::from(path))
+                .expect("BUG: the test's working directory resolves a records path")
+        },
     );
     let before = std::fs::read_to_string(&records).map_or(0, |text| text.lines().count());
 
