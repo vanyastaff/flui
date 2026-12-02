@@ -795,13 +795,13 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - No record chooses one source for rest in logical pixels or says why the two differ. A candidate ADR after the render-scaling gates.
 - The entry closes when one rule decides rest in logical pixels for both, or an accepted record states why they differ, with a test of each.
 
-### No scroll notifications
+### The notification transport has no production listener or sender
 
-> **Environments:** all · **Who it hurts:** Widgets that react to a scroll view below them (a pull-down header, an infinite-scroll loader, a scroll-linked fade) · **Parity:** none yet (scrolling widgets have no row)
+> **Environments:** all · **Who it hurts:** Widgets that would report a change of their own layout or size to an ancestor (Flutter's `SizeChangedLayoutNotifier`, `LayoutChangedNotification`) · **Parity:** none yet
 
-- Flutter's `ScrollNotification`, `ScrollMetricsNotification` and `NotificationListener` have no FLUI counterpart. An ancestor reaches the scroll view nearest below it only through the crate-private scroll observer scope (`crates/flui-widgets/src/scroll/scroll_observer.rs`), whose one user is `Scrollbar`; other code shares a `ScrollController` by hand.
-- The likely shape is a public listener that installs the observer scope and reads the attached position, so a scroll frame costs one listener call and nothing bubbles through the tree.
-- The entry closes when a public listener reports a scroll start, update, end and a change of extents for the scroll view at depth zero below it, with headless tests over a nested list.
+- `flui-view` carries a notification up the element tree (`BuildContext::dispatch_notification`, `element/notification.rs`) and defines six notification types, but no widget listens and no production code sends one. Its one test builds a listener element of its own (`crates/flui-view/tests/notifications.rs`).
+- Scrolling does not use it: an ancestor hears the scroll views below it through `ScrollListener`, which subscribes to their positions (`crates/flui-widgets/ARCHITECTURE.md`, "A scroll listener subscribes to the positions below it").
+- The entry closes when a production widget listens and another sends through the transport, or when the transport and its six types are deleted.
 
 ### No widget filters its subtree's colours or pixels
 

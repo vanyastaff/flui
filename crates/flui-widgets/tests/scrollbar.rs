@@ -813,6 +813,21 @@ pub(crate) fn a_scroll_behavior_builds_the_bar_of_its_scroll_views() {
         painted(&mut t, INNER_THUMB).is_empty(),
         "and the behavior adds no second one"
     );
+    // A listener between the explicit bar and its list is one more observer of the list, not
+    // a wall: the bar still paints the list's position and the behavior still adds none.
+    t.replace_root(root(ScrollConfiguration::new(
+        Rc::clone(&behavior),
+        shown(flui_widgets::ScrollListener::new(column(&scroll, 3000.0))),
+    )));
+    assert_eq!(
+        thumb(&mut t, THUMB).top(),
+        135.0,
+        "the explicit bar shows over a listener"
+    );
+    assert!(
+        painted(&mut t, INNER_THUMB).is_empty(),
+        "and the behavior adds no second one under the listener"
+    );
     // A bar that follows another controller is not the bar of the scroll
     // view under it, which keeps the one its behavior gives it.
     let elsewhere = ScrollController::new();

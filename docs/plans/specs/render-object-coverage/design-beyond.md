@@ -122,8 +122,9 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
   `LayoutConstraintsCell`. Cheap for size; it cannot see a position that changes without its
   own layout (a scroll). Rejected.
 - **Alternative: build the notification layer** (`NotificationListener`, senders). It is the
-  gap "No scroll notifications", which is to build on `ScrollObserverScope`
-  (`scroll/scroll_observer.rs`, module documentation); geometry does not bubble. Rejected here.
+  gap "The notification transport has no production listener or sender"; scrolling is heard
+  through `ScrollListener` over `ScrollObserverScope` (`scroll/scroll_observer.rs`, module
+  documentation), and geometry does not bubble. Rejected here.
 
 ## W20. Sticky rows in a lazy list
 

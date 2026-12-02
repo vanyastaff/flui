@@ -21,14 +21,14 @@ use std::any::Any;
 /// use flui_view::Notification;
 ///
 /// // Define a notification type
-/// struct ScrollNotification {
-///     offset: f64,
+/// struct RowDismissed {
+///     index: usize,
 /// }
 ///
-/// impl Notification for ScrollNotification {}
+/// impl Notification for RowDismissed {}
 ///
 /// // Dispatch from a BuildContext
-/// let notification = ScrollNotification { offset: 100.0 };
+/// let notification = RowDismissed { index: 3 };
 /// notification.dispatch(ctx);
 /// ```
 ///
@@ -111,22 +111,6 @@ pub struct SizeChangedNotification {
 impl Notification for SizeChangedNotification {
     fn debug_fill_description(&self, description: &mut Vec<String>) {
         description.push(format!("size: {:?}", self.size));
-    }
-}
-
-/// Notification sent during scrolling.
-#[derive(Debug, Clone)]
-pub struct ScrollNotification {
-    /// The scroll offset.
-    pub offset: f64,
-    /// The scroll axis.
-    pub axis: flui_foundation::geometry::Axis,
-}
-
-impl Notification for ScrollNotification {
-    fn debug_fill_description(&self, description: &mut Vec<String>) {
-        description.push(format!("offset: {}", self.offset));
-        description.push(format!("axis: {:?}", self.axis));
     }
 }
 

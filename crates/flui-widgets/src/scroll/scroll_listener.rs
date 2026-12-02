@@ -62,8 +62,9 @@ pub enum ScrollChange {
     /// need not sit between a `Started` and an `Ended`.
     Moved {
         /// How far the offset moved, in logical pixels along the
-        /// [axis direction](ScrollNotification::axis_direction), since this
-        /// listener last heard this scroll view move.
+        /// [axis direction](ScrollNotification::axis_direction), since the
+        /// position last notified this listener. The deltas of a scroll
+        /// view add up to its travel while the listener follows it.
         delta: f64,
     },
     /// The scroll that began with [`Started`](Self::Started) is over.
@@ -153,9 +154,8 @@ impl ScrollListener {
 /// One scroll view a listener follows.
 struct Followed {
     scroll: ObservedScroll,
-    /// The metrics of the last [`ScrollChange::Moved`] or
-    /// [`ScrollChange::ExtentsChanged`] this scroll view was heard to make,
-    /// or those it had when the listener began to follow it.
+    /// The metrics at the position's last notification, or those it had
+    /// when the listener began to follow it.
     last: Cell<ScrollMetrics>,
     /// Whether a [`ScrollChange::Started`] is out with no
     /// [`ScrollChange::Ended`] yet.
@@ -219,13 +219,12 @@ impl Hearing {
             if next.iter().any(|held| held.scroll.same_as(&scroll)) {
                 continue;
             }
-            match left.iter().position(|held| held.scroll.same_as(&scroll)) {
-                Some(index) => next.push(left.swap_remove(index)),
-                None => {
-                    let followed = self.follow(scroll);
-                    taken_up.push(Rc::clone(&followed));
-                    next.push(followed);
-                }
+            if let Some(index) = left.iter().position(|held| held.scroll.same_as(&scroll)) {
+                next.push(left.swap_remove(index));
+            } else {
+                let followed = self.follow(scroll);
+                taken_up.push(Rc::clone(&followed));
+                next.push(followed);
             }
         }
         *self.followed.borrow_mut() = next;
