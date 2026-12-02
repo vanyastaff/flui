@@ -546,6 +546,31 @@ impl FrameRun {
         super::FramePaint::of(self.layer_tree.as_ref())
     }
 
+    /// Every draw command of the most recent frame, in paint order, each placed in the root's
+    /// space; empty when the frame painted nothing.
+    #[must_use]
+    pub fn draw_list(&self) -> super::DrawList {
+        self.draws(|_| true)
+    }
+
+    /// The draw commands `at` and every render object below it painted in the most recent
+    /// frame, in paint order. A painter that draws outside its own bounds is read whole, and a
+    /// sibling's drawing is left out, even where it overlaps.
+    #[must_use]
+    pub fn draw_commands(&self, at: RenderId) -> super::DrawList {
+        let painters = super::frame::subtree(&self.owner, at);
+        self.draws(|painter| painters.contains(&painter))
+    }
+
+    /// The commands of the most recent frame whose painter `selects`: none after a frame that
+    /// painted nothing, whatever an earlier frame left in the scene.
+    fn draws(&self, selects: impl Fn(RenderId) -> bool) -> super::DrawList {
+        super::DrawList::of_scene(
+            self.layer_tree.as_ref().map(|_| self.scene.version()),
+            selects,
+        )
+    }
+
     /// The underlying pipeline owner (escape hatch for advanced inspection).
     #[must_use]
     pub fn owner(&self) -> &PipelineOwner {

@@ -5,8 +5,8 @@ use flui_layer::SceneVersion;
 use flui_painting::DrawCommandBuf;
 
 /// Draw commands of a presented scene, in paint order, each placed in the window: what
-/// [`Frame::draw_list`](super::Frame::draw_list) and
-/// [`Frame::draw_commands`](super::Frame::draw_commands) copy out.
+/// [`FrameRun::draw_list`](crate::testing::FrameRun::draw_list) copies out of a frame of a render
+/// tree, and `flui_testing`'s `Frame::draw_list` and `Frame::draw_commands` out of a window's.
 ///
 /// An owned list a test asserts over in Rust, where `flutter_test`'s `paints` matcher
 /// (`mock_canvas.dart:54`) is a pattern language (ADR-0400 §5).
@@ -18,10 +18,7 @@ pub struct DrawList {
 impl DrawList {
     /// The commands of `version`'s frame whose painter `selects`; empty when no scene was
     /// presented. The frame is the first slot of the version's root, as the host's sink reads it.
-    pub(super) fn of_scene(
-        version: Option<&SceneVersion>,
-        selects: impl Fn(RenderId) -> bool,
-    ) -> Self {
+    pub fn of_scene(version: Option<&SceneVersion>, selects: impl Fn(RenderId) -> bool) -> Self {
         let commands = version
             .and_then(|version| {
                 let frame = version.node(version.root())?.content().slots().next()?;
@@ -75,7 +72,7 @@ impl<'a> IntoIterator for &'a DrawList {
 
 /// The draw commands of the chunks under `node` in `version` whose painter
 /// `selects`, in paint order, each placed in the space `node` sits in; what
-/// [`DrawList::of_scene`] and the deprecated [`Tester::draw_commands`](crate::tester::Tester::draw_commands) read.
+/// [`DrawList::of_scene`] reads.
 ///
 /// A content's entries are in paint order and a slot paints where it
 /// stands, so the walk opens the child's content there and resumes the
@@ -85,7 +82,7 @@ impl<'a> IntoIterator for &'a DrawList {
 /// its leader does not place is skipped with everything under it.
 ///
 /// [`SceneVersion::follower_transform`]: flui_layer::SceneVersion::follower_transform
-pub(crate) fn scene_commands(
+pub fn scene_commands(
     version: &flui_layer::SceneVersion,
     node: flui_layer::SceneNodeId,
     selects: impl Fn(flui_foundation::RenderId) -> bool,

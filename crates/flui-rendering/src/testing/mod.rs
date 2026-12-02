@@ -68,6 +68,7 @@
 //! ```
 
 pub mod assertions;
+pub mod frame;
 mod frame_paint;
 mod harness;
 pub mod inspect;
@@ -87,6 +88,7 @@ pub use assertions::{
     assert_descendant_properties, assert_has_committed_geometry, assert_has_committed_size,
     assert_properties,
 };
+pub use frame::{DrawList, RenderGeometry, RenderObjectCount, RenderReads};
 pub use frame_paint::FramePaint;
 pub use harness::{
     CompositingRun, FrameRun, LayoutRun, PaintRun, RenderTester, SemanticsRun, edit_render_object,
