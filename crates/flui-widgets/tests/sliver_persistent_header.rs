@@ -17,21 +17,33 @@
 //!
 //! Floating snap tests exercise gesture release, registry migration and
 //! withdrawal during an active run through the mounted widget.
+//!
+//! `an_active_floating_snap_migrates_and_unmounts` stays on the widget harness: it replaces the
+//! window's `Vsync` with a registry of its own and reads whether that registry holds a seat
+//! (`Vsync::has_running`, `is_empty`), which the Tester does not expose (the `Harness` entry
+//! of `docs/gaps.md`).
 
 use flui_widgets::ScrollView;
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Duration;
 
+use crate::common::contact::Contact;
 use crate::common::{lay_out, tight};
 use flui_view::BoxedView;
 use flui_view::IntoView;
 use flui_view::ViewExt;
 use flui_view::element::SliverPersistentHeaderDelegate;
 use flui_widgets::{
-    ColoredBox, CustomScrollView, SizedBox, SliverPersistentHeader, SliverToBoxAdapter,
+    ColoredBox, CustomScrollView, ScrollController, Scrollable, SizedBox, SliverPersistentHeader,
+    SliverToBoxAdapter, Viewport,
 };
 
+use flui_foundation::geometry::Size;
 use flui_painting::styling::Color;
+use flui_protocol::geometry::LogicalPoint;
+use flui_testing::fixture::Constrain;
+use flui_testing::scenario::Tester;
 
 /// A delegate that records every `(shrink_offset, overlaps_content)` pair its
 /// `build` was called with.
@@ -81,6 +93,11 @@ fn scroll_view_at(offset: f64, header: SliverPersistentHeader) -> CustomScrollVi
     )
 }
 
+/// `view` in a window of exactly 300 × 300.
+fn show(view: impl IntoView) -> Tester {
+    Tester::mount(Constrain::tight(Size::new(300.0, 300.0)).child(view))
+}
+
 /// A delegate swap that SHRINKS `max_extent` while scrolled beyond it. The
 /// retained published pair (120) exceeds the new delegate's maximum (60),
 /// so a naive swap-time rebuild would hand the new delegate an out-of-range
@@ -99,10 +116,7 @@ pub(crate) fn a_swap_that_shrinks_max_extent_never_hands_the_delegate_an_out_of_
         .pinned(true)
     };
 
-    let mut laid = lay_out(
-        scroll_view_at(250.0, header(120.0, &builds)),
-        tight(300.0, 300.0),
-    );
+    let mut t = show(scroll_view_at(250.0, header(120.0, &builds)));
     let swap_point = builds.borrow().len();
     assert_eq!(
         builds.borrow().last().map(|(shrink, _)| *shrink),
@@ -110,7 +124,7 @@ pub(crate) fn a_swap_that_shrinks_max_extent_never_hands_the_delegate_an_out_of_
         "premise: scrolled far past the original maximum"
     );
 
-    laid.pump_widget(scroll_view_at(250.0, header(60.0, &builds)));
+    t.replace_root(scroll_view_at(250.0, header(60.0, &builds)));
 
     let seen = builds.borrow().clone();
     assert_eq!(
@@ -128,6 +142,7 @@ pub(crate) fn a_swap_that_shrinks_max_extent_never_hands_the_delegate_an_out_of_
         Some(60.0),
         "the pair that sticks is the freshly published one, clamped by          layout itself; saw {seen:?}"
     );
+    t.finish();
 }
 
 // ============================================================================
@@ -180,21 +195,105 @@ impl SliverPersistentHeaderDelegate for SnappingDelegate {
 /// (`shrink_offset == 0`) even though the scroll offset itself stays deep.
 /// Snapping is reveal animation, not scroll-to-top.
 pub(crate) fn a_floating_snap_header_snaps_fully_open_when_a_startward_scroll_ends() {
-    exercise_floating_snap(false, false);
+    let builds = Rc::new(RefCell::new(Vec::new()));
+    let builds_for_delegate = Rc::clone(&builds);
+    let controller = ScrollController::new();
+    let mut t = show(
+        Scrollable::new(move |position| {
+            Viewport::new(
+                position,
+                (
+                    SliverPersistentHeader::new(SnappingDelegate {
+                        builds: Rc::clone(&builds_for_delegate),
+                    })
+                    .floating(true),
+                    trailing_content(),
+                ),
+            )
+            .boxed()
+        })
+        .controller(controller.clone()),
+    );
+    let shrink = || builds.borrow().last().map(|(shrink, _)| *shrink);
+
+    // Scroll deep: the floating header scrolls away entirely.
+    controller.jump_to(200.0).expect("no build is running");
+    t.pump();
+    assert_eq!(
+        shrink(),
+        Some(120.0),
+        "premise: the header is fully collapsed after the deep scroll"
+    );
+
+    // A small START-WARD drag (finger moving down = revealing earlier
+    // content = Forward), released without fling velocity: the release is
+    // what must trigger the snap.
+    let finger = Contact::touch();
+    let at = |y: f64| LogicalPoint::new(150.0, y);
+    finger.press(&mut t, at(100.0));
+    // The sole pan member wins the closed arena at Down. Both moves are
+    // accepted updates, so their full displacement reaches the scroll offset.
+    finger.move_to(&mut t, at(170.0));
+    t.pump();
+    assert_eq!(
+        controller.pixels(),
+        130.0,
+        "premise: the sole accepted pan delivers the first 70px update"
+    );
+    finger.move_to(&mut t, at(175.0)); // small further drag
+    t.pump();
+    assert_eq!(
+        controller.pixels(),
+        125.0,
+        "premise: the accepted drag moves toward the start"
+    );
+    assert!(
+        controller.position().is_scrolling(),
+        "premise: the drag is active"
+    );
+    assert_eq!(
+        controller.position().user_scroll_direction(),
+        flui_rendering::view::ScrollDirection::Forward,
+        "premise: the snap listener has a startward user direction"
+    );
+    // A stationary gap makes this a release without a fling, rather than two
+    // rapid samples at Up.
+    t.pump_for(Duration::from_millis(100));
+    finger.release(&mut t);
+    assert!(
+        !controller.position().is_scrolling(),
+        "premise: the stationary release ends scrolling"
+    );
+
+    // The snap after the idle release reveals the header fully while the
+    // offset stays deep.
+    t.settle();
+    assert_eq!(
+        shrink(),
+        Some(0.0),
+        "the snap must animate the header to fully revealed; builds: {:?}",
+        builds.borrow()
+    );
+    assert!(
+        controller.pixels() > 100.0,
+        "snap is reveal animation, not scroll-to-top: the offset must stay \
+         deep; got {}",
+        controller.pixels()
+    );
+    t.finish();
 }
 
 pub(crate) fn an_active_floating_snap_migrates_and_unmounts() {
     for pinned in [false, true] {
-        exercise_floating_snap(pinned, true);
+        exercise_floating_snap_migration(pinned);
     }
 }
 
-fn exercise_floating_snap(pinned: bool, migrate_and_unmount: bool) {
+fn exercise_floating_snap_migration(pinned: bool) {
     use std::time::Duration;
 
     use flui_animation::Vsync;
     use flui_view::environment::VsyncScope;
-    use flui_widgets::{ScrollController, ScrollView, Scrollable, Viewport};
 
     let builds = Rc::new(RefCell::new(Vec::new()));
     let builds_for_delegate = Rc::clone(&builds);
@@ -270,71 +369,47 @@ fn exercise_floating_snap(pinned: bool, migrate_and_unmount: bool) {
         "premise: the stationary release ends scrolling"
     );
 
-    if migrate_and_unmount {
-        laid.pump_for(Duration::from_millis(16));
-        laid.pump_for(Duration::from_millis(16));
-        let before = builds.borrow().last().expect("header built").0;
-        assert!(
-            before > 0.0 && before < 120.0,
-            "snap is in flight: {before}"
-        );
-        assert!(vsync.has_running(), "a real snap owns frame delivery");
-
-        let next = Vsync::new();
-        laid.pump_widget(VsyncScope::new(next.clone(), scrollable));
-        assert!(vsync.is_empty(), "migration withdraws the preceding seats");
-        laid.adopt_vsync(next.clone())
-            .expect("replacement clock admission");
-        laid.pump_for(Duration::ZERO);
-        let migrated = builds.borrow().last().expect("header built").0;
-        assert!(
-            (migrated - before).abs() < 1e-8,
-            "migration preserves the displayed header: {before} -> {migrated}"
-        );
-        laid.pump_for(Duration::from_millis(16));
-        let advanced = builds.borrow().last().expect("header built").0;
-        assert!(
-            advanced < migrated && advanced > 0.0,
-            "new registry advances the same unfinished snap: {migrated} -> {advanced}"
-        );
-        assert!(next.has_running());
-
-        laid.pump_widget(SizedBox::shrink());
-        assert!(
-            next.is_empty(),
-            "unmount withdraws the active header and scroll owner"
-        );
-        let retired_builds = builds.borrow().len();
-        laid.pump_for(Duration::from_secs(1));
-        assert_eq!(
-            builds.borrow().len(),
-            retired_builds,
-            "retired snap cannot rebuild its delegate"
-        );
-        assert!(!next.has_running());
-        return;
-    }
-
-    // Drive the snap after the idle release until the header is fully
-    // revealed. Bounded so a never-snapping regression fails loudly.
-    let mut frames = 0;
-    while builds.borrow().last().map(|(shrink, _)| *shrink) != Some(0.0) && frames < 2_000 {
-        laid.pump_for(Duration::from_millis(16));
-        frames += 1;
-    }
-    assert_eq!(
-        builds.borrow().last().map(|(shrink, _)| *shrink),
-        Some(0.0),
-        "the snap must animate the header to fully revealed (still not after \
-         {frames} frames); builds: {:?}",
-        builds.borrow()
-    );
+    laid.pump_for(Duration::from_millis(16));
+    laid.pump_for(Duration::from_millis(16));
+    let before = builds.borrow().last().expect("header built").0;
     assert!(
-        controller.pixels() > 100.0,
-        "snap is reveal animation, not scroll-to-top — the offset must stay \
-         deep; got {}",
-        controller.pixels()
+        before > 0.0 && before < 120.0,
+        "snap is in flight: {before}"
     );
+    assert!(vsync.has_running(), "a real snap owns frame delivery");
+
+    let next = Vsync::new();
+    laid.pump_widget(VsyncScope::new(next.clone(), scrollable));
+    assert!(vsync.is_empty(), "migration withdraws the preceding seats");
+    laid.adopt_vsync(next.clone())
+        .expect("replacement clock admission");
+    laid.pump_for(Duration::ZERO);
+    let migrated = builds.borrow().last().expect("header built").0;
+    assert!(
+        (migrated - before).abs() < 1e-8,
+        "migration preserves the displayed header: {before} -> {migrated}"
+    );
+    laid.pump_for(Duration::from_millis(16));
+    let advanced = builds.borrow().last().expect("header built").0;
+    assert!(
+        advanced < migrated && advanced > 0.0,
+        "new registry advances the same unfinished snap: {migrated} -> {advanced}"
+    );
+    assert!(next.has_running());
+
+    laid.pump_widget(SizedBox::shrink());
+    assert!(
+        next.is_empty(),
+        "unmount withdraws the active header and scroll owner"
+    );
+    let retired_builds = builds.borrow().len();
+    laid.pump_for(Duration::from_secs(1));
+    assert_eq!(
+        builds.borrow().len(),
+        retired_builds,
+        "retired snap cannot rebuild its delegate"
+    );
+    assert!(!next.has_running());
 }
 
 // ============================================================================
@@ -385,15 +460,12 @@ impl SliverPersistentHeaderDelegate for StretchingDelegate {
 /// offset, not again while it stays past it, and once more only after the
 /// stretch fell back below the offset and crossed it again.
 pub(crate) fn a_stretching_header_runs_its_trigger_once_per_crossing_of_the_offset() {
-    use flui_animation::Vsync;
-    use flui_view::environment::VsyncScope;
-    use flui_widgets::{BouncingScrollPhysics, ScrollController};
+    use flui_widgets::BouncingScrollPhysics;
 
     for (pinned, floating) in [(false, false), (true, false), (false, true), (true, true)] {
         let variant = format!("pinned {pinned}, floating {floating}");
         let calls = Rc::new(std::cell::Cell::new(0_u32));
         let controller = ScrollController::new();
-        let vsync = Vsync::new();
         let view = CustomScrollView::new((
             SliverPersistentHeader::new(StretchingDelegate {
                 calls: Rc::clone(&calls),
@@ -404,16 +476,13 @@ pub(crate) fn a_stretching_header_runs_its_trigger_once_per_crossing_of_the_offs
         ))
         .controller(controller.clone())
         .physics(Rc::new(BouncingScrollPhysics::new()));
-        let mut laid = crate::common::lay_out_animated(
-            VsyncScope::new(vsync.clone(), view),
-            tight(300.0, 300.0),
-            vsync,
-        );
+        let mut t = show(view);
 
-        laid.dispatch_pointer_down(150.0, 50.0);
+        let finger = Contact::touch();
+        finger.press(&mut t, LogicalPoint::new(150.0, 50.0));
         let mut pull_to = |y: f64| {
-            laid.dispatch_pointer_move(150.0, y);
-            laid.tick();
+            finger.move_to(&mut t, LogicalPoint::new(150.0, y));
+            t.pump();
             -controller.pixels()
         };
 
@@ -455,5 +524,7 @@ pub(crate) fn a_stretching_header_runs_its_trigger_once_per_crossing_of_the_offs
             2,
             "{variant}: the second crossing calls once more"
         );
+        finger.release(&mut t);
+        t.finish();
     }
 }
