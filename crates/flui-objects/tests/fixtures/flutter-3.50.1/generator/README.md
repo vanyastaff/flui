@@ -3,7 +3,8 @@
 `test/layout_corpus_test.dart` lays out each case of `../cases.json` in Flutter and writes
 `../layout.json`: the cases as they are, each with Flutter's answer, the offset from the case's
 root and the size of every node in the order the case lists them (a node, then its children).
-`flui-objects`' harness reads that file and holds FLUI's layout of each case to it.
+Once the file is committed, `flui-objects`' harness holds FLUI's layout of each case to it
+(`every_corpus_case_lays_out_as_flutter_does`, ignored until then).
 
 Run it on a machine with Flutter 3.50.1, from this directory, in PowerShell:
 

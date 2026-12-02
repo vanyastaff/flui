@@ -1,7 +1,11 @@
 //! Flutter's layout numbers, ADR-0406's independent source for layout geometry: each case of
-//! `tests/fixtures/flutter-3.50.1/cases.json` is a tree of boxes under constraints, and
-//! `layout.json` beside it holds Flutter 3.50.1's answer, the offset from the case's root and the
-//! size of every node, written by the Dart test in `generator/` on a machine with that Flutter.
+//! `tests/fixtures/flutter-3.50.1/cases.json` is a tree of boxes under constraints, and the Dart
+//! test in `generator/` writes `layout.json` beside it on a machine with that Flutter: Flutter
+//! 3.50.1's answer, the offset from the case's root and the size of every node.
+//!
+//! Until `layout.json` is written, only the reader is held: every case builds its boxes and lays
+//! them out (`every_corpus_case_builds_its_boxes`); the comparison with Flutter
+//! (`every_corpus_case_lays_out_as_flutter_does`) is ignored and holds no number yet.
 //!
 //! A node is one render box: `SizedBox`, `ConstrainedBox`, `Padding`, `Align`, `AspectRatio`,
 //! `IntrinsicWidth`, `IntrinsicHeight`, `Flex`, `Stack` or `Wrap`, named as the widget whose
@@ -26,13 +30,22 @@ use serde_json::{Map, Value};
 /// The cases, as the generator reads them.
 const CASES: &str = include_str!("../fixtures/flutter-3.50.1/cases.json");
 
-/// Where the generator writes Flutter's answers.
-const ANSWERS: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/fixtures/flutter-3.50.1/layout.json"
-);
+/// Where the generator writes Flutter's answers, below the crate's directory.
+const ANSWERS: &str = "tests/fixtures/flutter-3.50.1/layout.json";
 
-/// The fewest cases the corpus holds: one case for each behaviour of each kind it names.
+/// The path of [`ANSWERS`]: the run's `CARGO_MANIFEST_DIR` first, which a nextest archive run
+/// on another machine sets to where the sources are, the compiled-in path as the fallback.
+fn answers_path() -> std::path::PathBuf {
+    std::env::var_os("CARGO_MANIFEST_DIR")
+        .map_or_else(
+            || std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+            std::path::PathBuf::from,
+        )
+        .join(ANSWERS)
+}
+
+/// The fewest cases the corpus holds. A floor on the count, not a claim about what the cases
+/// cover: which values of each kind have a case is read in `cases.json`.
 const FEWEST: usize = 60;
 
 /// How far FLUI's number may be from Flutter's, in logical pixels: both lay out in `f64`, so
@@ -375,8 +388,9 @@ fn every_corpus_case_builds_its_boxes() {
 #[ignore = "layout.json is written by the Dart test in generator/ on a machine with Flutter \
             3.50.1, a run the owner's device list holds; this test runs once the file lands"]
 fn every_corpus_case_lays_out_as_flutter_does() {
-    let answers = std::fs::read_to_string(ANSWERS)
-        .unwrap_or_else(|error| panic!("{ANSWERS}: {error}; run generator/ (its README)"));
+    let path = answers_path();
+    let answers = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("{}: {error}; run generator/ (its README)", path.display()));
     let answers: Value = serde_json::from_str(&answers).expect("layout.json is JSON");
     let asked: Value = serde_json::from_str(CASES).expect("cases.json is JSON");
     let strip = |case: &Value| {
