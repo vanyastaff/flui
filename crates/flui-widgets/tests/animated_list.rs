@@ -2,6 +2,14 @@
 //! through mounted trees — what an exit paints, which element a returning
 //! key gets, where moved items are mid-slide — read back from the laid-out
 //! opacity and offsets of each row.
+//!
+//! `swapped_items_slide_between_their_places`, `an_item_entering_the_band_takes_its_place_without_sliding`,
+//! `a_resized_item_moves_its_followers_at_once` and `grid_tiles_slide_between_cells` run on the
+//! scenario `Tester`, which reads where each row's text sits. The other tests read the opacity an
+//! item is painted with, the product of the animated opacities above its render object, and the
+//! Tester reads no render object above an element, so they keep the widget harness (the `Harness`
+//! entry of `docs/gaps.md`); `reduced_motion_lands_every_change_on_the_next_frame` also sets the
+//! motion override and `a_panicking_item_drop_leaves_the_list_working` takes a panic out of a step.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -12,7 +20,10 @@ use std::time::Duration;
 use crate::common::{LaidOut, lay_out_animated, tight};
 use flui_animation::{MotionOverride, MotionSpec, Stagger, StaggerOrigin, Vsync, curves};
 use flui_foundation::RenderId;
+use flui_foundation::geometry::Size;
 use flui_rendering::delegates::SliverGridDelegateWithFixedCrossAxisCount;
+use flui_testing::fixture::Constrain;
+use flui_testing::scenario::{Tester, find};
 use flui_view::environment::VsyncScope;
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView};
 use flui_view::{IntoView, ViewState};
@@ -112,23 +123,35 @@ impl Fixture {
         }
     }
 
-    fn list(&self, ids: &[u32]) -> VsyncScope {
+    /// The list of `ids`, under the window's own `Vsync`.
+    fn bare_list(&self, ids: &[u32]) -> impl IntoView {
         let lives = Rc::clone(&self.lives);
-        VsyncScope::new(
-            self.registry.clone(),
-            AnimatedList::new(
-                ids.to_vec(),
-                |id| *id,
-                move |id| Row {
-                    id: *id,
-                    extent: ROW,
-                    lives: Rc::clone(&lives),
-                },
-            )
-            .item_extent_estimate(ROW)
-            .transition(fade())
-            .placement(self.placement.clone()),
+        AnimatedList::new(
+            ids.to_vec(),
+            |id| *id,
+            move |id| Row {
+                id: *id,
+                extent: ROW,
+                lives: Rc::clone(&lives),
+            },
         )
+        .item_extent_estimate(ROW)
+        .transition(fade())
+        .placement(self.placement.clone())
+    }
+
+    fn list(&self, ids: &[u32]) -> VsyncScope {
+        VsyncScope::new(self.registry.clone(), self.bare_list(ids))
+    }
+
+    /// The list of `ids` in a window of the fixture's height.
+    fn show(&self, ids: &[u32]) -> Tester {
+        Tester::mount(Constrain::tight(Size::new(100.0, self.height)).child(self.bare_list(ids)))
+    }
+
+    /// Replace the list a window of the fixture's height shows with the one of `ids`.
+    fn replace(&self, t: &mut Tester, ids: &[u32]) {
+        t.replace_root(Constrain::tight(Size::new(100.0, self.height)).child(self.bare_list(ids)));
     }
 
     fn mount(&self, ids: &[u32]) -> LaidOut {
@@ -138,6 +161,16 @@ impl Fixture {
             self.registry.clone(),
         )
     }
+}
+
+/// Where row `id` is painted, from the top of the window.
+fn top(t: &mut Tester, id: u32) -> f64 {
+    t.rect(&find::text(format!("row{id}"))).y
+}
+
+/// Whether row `id` is mounted.
+fn mounted(t: &mut Tester, id: u32) -> bool {
+    !t.find_all(&find::text(format!("row{id}")).all()).is_empty()
 }
 
 fn row(laid: &LaidOut, id: u32) -> Option<RenderId> {
@@ -257,25 +290,25 @@ pub(crate) fn swapped_items_slide_between_their_places() {
     for (placement, sliding) in [(Some(slide()), true), (None, false)] {
         let mut fixture = Fixture::new(400.0);
         fixture.placement = placement;
-        let mut laid = fixture.mount(&[1, 2]);
-        laid.pump_widget(fixture.list(&[2, 1]));
-        laid.pump_for(Duration::ZERO);
-        laid.pump_for(ms(50));
+        let mut t = fixture.show(&[1, 2]);
+        fixture.replace(&mut t, &[2, 1]);
+        t.pump_for(ms(50));
         if sliding {
-            within(dy(&laid, 1), 0.0, ROW, "row1 slides down");
-            within(dy(&laid, 2), 0.0, ROW, "row2 slides up");
+            within(top(&mut t, 1), 0.0, ROW, "row1 slides down");
+            within(top(&mut t, 2), 0.0, ROW, "row2 slides up");
         } else {
-            close(dy(&laid, 1), ROW, 1e-9, "row1 jumps");
-            close(dy(&laid, 2), 0.0, 1e-9, "row2 jumps");
+            close(top(&mut t, 1), ROW, 1e-9, "row1 jumps");
+            close(top(&mut t, 2), 0.0, 1e-9, "row2 jumps");
         }
-        laid.pump_for(ms(100));
-        close(dy(&laid, 1), ROW, 1e-9, "row1 lands");
-        close(dy(&laid, 2), 0.0, 1e-9, "row2 lands");
+        t.pump_for(ms(100));
+        close(top(&mut t, 1), ROW, 1e-9, "row1 lands");
+        close(top(&mut t, 2), 0.0, 1e-9, "row2 lands");
         assert_eq!(
             (fixture.lives.inits(1), fixture.lives.inits(2)),
             (1, 1),
             "moved rows keep their state"
         );
+        t.finish();
     }
 }
 
@@ -304,35 +337,32 @@ pub(crate) fn an_item_entering_the_band_takes_its_place_without_sliding() {
         ids
     };
     // Row 59 starts on screen, then leaves the band for the far end.
-    let mut laid = fixture.mount(&order(&[59], &[]));
-    close(dy(&laid, 59), 0.0, 1e-9, "row59 starts first");
-    laid.pump_widget(fixture.list(&order(&[], &[59])));
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(ms(200));
-    assert!(row(&laid, 59).is_none(), "row59 is far beyond the band");
+    let mut t = fixture.show(&order(&[59], &[]));
+    close(top(&mut t, 59), 0.0, 1e-9, "row59 starts first");
+    fixture.replace(&mut t, &order(&[], &[59]));
+    t.pump_for(ms(200));
+    assert!(!mounted(&mut t, 59), "row59 is far beyond the band");
 
     // It comes back second, from where nothing on screen saw it.
-    laid.pump_widget(fixture.list(&order(&[0, 59], &[])));
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(ms(50));
-    close(dy(&laid, 59), ROW, 1e-9, "row59 appears at its place");
+    fixture.replace(&mut t, &order(&[0, 59], &[]));
+    t.pump_for(ms(50));
+    close(top(&mut t, 59), ROW, 1e-9, "row59 appears at its place");
     within(
-        dy(&laid, 1),
+        top(&mut t, 1),
         ROW,
         2.0 * ROW,
         "row1, laid out before, slides",
     );
+    t.finish();
 }
 
 /// Placement follows the roster, not every layout: an item that grows moves
 /// the items after it at once.
 pub(crate) fn a_resized_item_moves_its_followers_at_once() {
-    let registry = Vsync::new();
     let lives = Rc::new(Lives::default());
     let list = |first: f64| {
         let lives = Rc::clone(&lives);
-        VsyncScope::new(
-            registry.clone(),
+        Constrain::tight(Size::new(100.0, 400.0)).child(
             AnimatedList::new(
                 [(1_u32, first), (2, ROW)],
                 |row| row.0,
@@ -347,16 +377,16 @@ pub(crate) fn a_resized_item_moves_its_followers_at_once() {
             .placement(Some(slide())),
         )
     };
-    let mut laid = lay_out_animated(list(ROW), tight(100.0, 400.0), registry.clone());
-    laid.pump_widget(list(1.5 * ROW));
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(ms(10));
+    let mut t = Tester::mount(list(ROW));
+    t.replace_root(list(1.5 * ROW));
+    t.pump_for(ms(10));
     close(
-        dy(&laid, 2),
+        top(&mut t, 2),
         1.5 * ROW,
         1e-9,
         "row2 follows the resize at once",
     );
+    t.finish();
 }
 
 /// Under reduced motion an insertion shows, a removal drops and a move lands
@@ -397,12 +427,11 @@ pub(crate) fn reduced_motion_lands_every_change_on_the_next_frame() {
 
 /// A grid's tiles slide between cells across both axes.
 pub(crate) fn grid_tiles_slide_between_cells() {
-    let registry = Vsync::new();
     let lives = Rc::new(Lives::default());
+    // Two 40 px columns: tiles are 40 × 40.
     let grid = |ids: &[u32]| {
         let lives = Rc::clone(&lives);
-        VsyncScope::new(
-            registry.clone(),
+        Constrain::tight(Size::new(2.0 * ROW, 400.0)).child(
             AnimatedGrid::new(
                 SliverGridDelegateWithFixedCrossAxisCount::new(2),
                 ids.to_vec(),
@@ -417,31 +446,25 @@ pub(crate) fn grid_tiles_slide_between_cells() {
             .placement(Some(slide())),
         )
     };
-    // Two 40 px columns: tiles are 40 × 40.
-    let mut laid = lay_out_animated(grid(&[1, 2, 3]), tight(2.0 * ROW, 400.0), registry.clone());
-    let at = |laid: &LaidOut, id: u32| {
-        let node = row(laid, id).unwrap_or_else(|| panic!("tile {id} is mounted"));
-        laid.absolute_offset(node)
+    let mut t = Tester::mount(grid(&[1, 2, 3]));
+    let at = |t: &mut Tester, id: u32| {
+        let tile = t.rect(&find::text(format!("row{id}")));
+        (tile.x, tile.y)
     };
-    assert_eq!(
-        (at(&laid, 3).dx, at(&laid, 3).dy),
-        (0.0, ROW),
-        "tile 3 starts below tile 1"
-    );
+    assert_eq!(at(&mut t, 3), (0.0, ROW), "tile 3 starts below tile 1");
 
     // Tile 3 moves to the first cell; 1 and 2 shift one cell along.
-    laid.pump_widget(grid(&[3, 1, 2]));
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(ms(50));
-    let three = at(&laid, 3);
-    within(three.dy, 0.0, ROW, "tile 3 rises");
-    close(three.dx, 0.0, 1e-9, "in its column");
-    let two = at(&laid, 2);
-    within(two.dx, 0.0, ROW, "tile 2 crosses columns");
-    within(two.dy, 0.0, ROW, "and drops a row");
-    laid.pump_for(ms(100));
-    let two = at(&laid, 2);
-    assert_eq!((two.dx, two.dy), (0.0, ROW), "tile 2 lands in its new cell");
+    t.replace_root(grid(&[3, 1, 2]));
+    t.pump_for(ms(50));
+    let three = at(&mut t, 3);
+    within(three.1, 0.0, ROW, "tile 3 rises");
+    close(three.0, 0.0, 1e-9, "in its column");
+    let two = at(&mut t, 2);
+    within(two.0, 0.0, ROW, "tile 2 crosses columns");
+    within(two.1, 0.0, ROW, "and drops a row");
+    t.pump_for(ms(100));
+    assert_eq!(at(&mut t, 2), (0.0, ROW), "tile 2 lands in its new cell");
+    t.finish();
 }
 
 /// The items a staggered list mounts with arrive one stagger step apart.

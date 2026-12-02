@@ -93,9 +93,14 @@ fn scroll_view_at(offset: f64, header: SliverPersistentHeader) -> CustomScrollVi
     )
 }
 
+/// `view` under the 300 × 300 fixture every test here lays out in.
+fn constrained(view: impl IntoView) -> Constrain {
+    Constrain::tight(Size::new(300.0, 300.0)).child(view)
+}
+
 /// `view` in a window of exactly 300 × 300.
 fn show(view: impl IntoView) -> Tester {
-    Tester::mount(Constrain::tight(Size::new(300.0, 300.0)).child(view))
+    Tester::mount(constrained(view))
 }
 
 /// A delegate swap that SHRINKS `max_extent` while scrolled beyond it. The
@@ -116,7 +121,7 @@ pub(crate) fn a_swap_that_shrinks_max_extent_never_hands_the_delegate_an_out_of_
         .pinned(true)
     };
 
-    let mut t = show(scroll_view_at(250.0, header(120.0, &builds)));
+    let mut t = Tester::mount(constrained(scroll_view_at(250.0, header(120.0, &builds))));
     let swap_point = builds.borrow().len();
     assert_eq!(
         builds.borrow().last().map(|(shrink, _)| *shrink),
@@ -124,7 +129,7 @@ pub(crate) fn a_swap_that_shrinks_max_extent_never_hands_the_delegate_an_out_of_
         "premise: scrolled far past the original maximum"
     );
 
-    t.replace_root(scroll_view_at(250.0, header(60.0, &builds)));
+    t.replace_root(constrained(scroll_view_at(250.0, header(60.0, &builds))));
 
     let seen = builds.borrow().clone();
     assert_eq!(
