@@ -1,7 +1,15 @@
 //! Pull to refresh as a participant of the nested scroll channel
 //! (ADR-0209): rows of the `nested_scroll_channel` table in
-//! `contracts.rs`, each driven by touch and mouse scripts where a contact
+//! `contracts.rs`, each driven by touch and pen contacts where a contact
 //! pulls, and its input-path matrix row in `gesture_alternatives`.
+//!
+//! The rows run on the scenario `Tester` except the ones whose read or verb it lacks, which keep
+//! the widget harness (`LaidOut`; the `lay_out` entry of `docs/gaps.md` lists the reads):
+//! - `a_trackpad_pan_and_its_momentum_never_pull`: `Tester::perform` refuses a trackpad source;
+//! - `refresh_during_refresh_is_refused`: a node's custom action by id and the focus manager's
+//!   answer to a key;
+//! - `refresh_indicator_with_a_visible_control`: `assert_gesture_alternatives` builds its rows on
+//!   the harness.
 
 use std::cell::{Cell, RefCell};
 use std::future::Future;
@@ -13,13 +21,15 @@ use std::time::Duration;
 use flui_animation::Vsync;
 use flui_foundation::geometry::{Axis, Offset};
 use flui_interaction::gesture::{GestureSettingsSource, RemainderHandoff};
+use flui_objects::RenderCustomPaint;
 use flui_platform::EventTime;
 use flui_platform::input::keyboard::{Code, KeyEvent, KeyPress, KeyState, NamedKey};
 use flui_testing::a11y::{Action, ActionData, ActionRequest, TreeId};
 use flui_testing::gesture_alternatives::{
     AlternativesSubject, GestureAlternativesCheck, assert_gesture_alternatives,
 };
-use flui_testing::replay::{MouseScript, PointerScript, TouchScript, TrackpadScript};
+use flui_testing::replay::{PointerScript, TouchScript, TrackpadScript};
+use flui_testing::scenario::Tester;
 use flui_view::environment::VsyncScope;
 use flui_view::prelude::*;
 use flui_widgets::{
@@ -28,9 +38,10 @@ use flui_widgets::{
     SingleActivator, SingleChildScrollView, SizedBox,
 };
 
+use crate::common::contact::Contact;
 use crate::common::{LaidOut, tight};
 use crate::nested_scroll::{
-    DEVICES, Device, at, drag, fling, line, mounted, remainder_preset, settle, slow,
+    DEVICES, Device, at, framed, line, mounted, remainder_preset, seq, settle, show, slow,
 };
 
 const FRAME: Duration = Duration::from_millis(16);
@@ -180,31 +191,39 @@ impl Inbox {
         )
     }
 
+    /// Mounted in a window of the content's size.
+    fn show(&self, axis: Axis) -> Tester {
+        show(300.0, 300.0, self.view(axis))
+    }
+
     /// Mounted under a [`RefreshIndicatorStyle`] whose builder is `style`.
-    fn mount_styled(
+    fn show_styled(
         &self,
         style: impl Fn(RefreshIndicatorPhase) -> Option<BoxedView> + 'static,
-    ) -> LaidOut {
-        let vsync = Vsync::new();
-        let styled = RefreshIndicatorStyle::new(style, self.view(Axis::Vertical));
-        mounted(VsyncScope::new(vsync.clone(), styled).boxed(), vsync)
+    ) -> Tester {
+        show(
+            300.0,
+            300.0,
+            RefreshIndicatorStyle::new(style, self.view(Axis::Vertical)),
+        )
     }
 
     /// Mounted under a preset that hands a latched leaf's remainder on at
     /// its edge within the sequence.
-    fn mount_handing_off_at_the_edge(&self) -> LaidOut {
-        let vsync = Vsync::new();
+    fn show_handing_off_at_the_edge(&self) -> Tester {
         let presets = remainder_preset(RemainderHandoff::AtEdgeWithinSequence);
-        let tree = crate::scroll::FlingProfile {
-            provider: GestureSettingsSource::new(presets).provider(),
-            child: self.view(Axis::Vertical).boxed(),
-        };
-        mounted(VsyncScope::new(vsync.clone(), tree).boxed(), vsync)
+        show(
+            300.0,
+            300.0,
+            crate::scroll::FlingProfile {
+                provider: GestureSettingsSource::new(presets).provider(),
+                child: self.view(Axis::Vertical).boxed(),
+            },
+        )
     }
 
     /// Mounted on the first of three pages of a horizontal pager.
-    fn mount_on_a_pager(&self) -> LaidOut {
-        let vsync = Vsync::new();
+    fn show_on_a_pager(&self) -> Tester {
         let pages = Row::new(vec![
             SizedBox::new(300.0, 300.0)
                 .child(self.view(Axis::Vertical))
@@ -212,11 +231,14 @@ impl Inbox {
             SizedBox::new(300.0, 300.0).boxed(),
             SizedBox::new(300.0, 300.0).boxed(),
         ]);
-        let pager = SingleChildScrollView::new()
-            .controller(self.pager.clone())
-            .scroll_direction(Axis::Horizontal)
-            .child(pages);
-        mounted(VsyncScope::new(vsync.clone(), pager).boxed(), vsync)
+        show(
+            300.0,
+            300.0,
+            SingleChildScrollView::new()
+                .controller(self.pager.clone())
+                .scroll_direction(Axis::Horizontal)
+                .child(pages),
+        )
     }
 
     fn started(&self) -> u32 {
@@ -238,6 +260,48 @@ fn pull(device: Device, distance: f64) -> PointerScript {
     slow(device, at(100.0, 40.0), at(100.0, 40.0 + distance))
 }
 
+/// A contact through `points`, `sample` between moves and held still for `hold` before it
+/// lifts, with the largest pull seen after any of its points.
+fn drag_watching(
+    t: &mut Tester,
+    inbox: &Inbox,
+    device: Device,
+    points: &[Offset<f64>],
+    sample: Duration,
+    hold: Duration,
+) -> f64 {
+    let most = Cell::new(0.0_f64);
+    seq::drag_stepped(t, device, points, sample, hold, |_| {
+        most.set(most.get().max(inbox.refresh.pull_distance_px()));
+    });
+    most.get()
+}
+
+/// [`pull`] on the scenario tester, with the largest pull seen.
+fn pull_watching(t: &mut Tester, inbox: &Inbox, device: Device, distance: f64) -> f64 {
+    let points = line(at(100.0, 40.0), at(100.0, 40.0 + distance), 10);
+    drag_watching(t, inbox, device, &points, FRAME, Duration::from_millis(300))
+}
+
+/// A fast drag down from near the top that lifts while moving, with the largest pull seen.
+fn fling_watching(t: &mut Tester, inbox: &Inbox, device: Device) -> f64 {
+    let points = line(at(100.0, 40.0), at(100.0, 200.0), 6);
+    drag_watching(
+        t,
+        inbox,
+        device,
+        &points,
+        Duration::from_millis(8),
+        Duration::ZERO,
+    )
+}
+
+/// The window running for as long as the old suites' 120 frames: a refresh that has not
+/// completed keeps its spinner turning, so the tester has no still frame to wait for.
+fn rest(t: &mut Tester) {
+    t.pump_for(Duration::from_millis(1920));
+}
+
 // ---------------------------------------------------------------------------
 // Rows
 // ---------------------------------------------------------------------------
@@ -248,11 +312,11 @@ fn pull(device: Device, distance: f64) -> PointerScript {
 pub(crate) fn pull_past_threshold_refreshes_once() {
     for device in DEVICES {
         let inbox = Inbox::new();
-        let mut laid = inbox.mount(Axis::Vertical);
+        let mut t = inbox.show(Axis::Vertical);
         // A first, short pull: dragging the list gives it the focus, which
         // rebuilds it once.
-        laid.replay(&pull(device, 40.0));
-        settle(&mut laid);
+        pull_watching(&mut t, &inbox, device, 40.0);
+        t.settle();
         assert_eq!(
             inbox.started(),
             0,
@@ -260,7 +324,7 @@ pub(crate) fn pull_past_threshold_refreshes_once() {
         );
         let builds = inbox.builds.get();
 
-        let most = replay_watching(&mut laid, &inbox, &pull(device, 180.0));
+        let most = pull_watching(&mut t, &inbox, device, 180.0);
         assert!(
             most >= 80.0,
             "{device:?}: the drag pulled past the threshold, {most}"
@@ -275,10 +339,10 @@ pub(crate) fn pull_past_threshold_refreshes_once() {
             builds,
             "{device:?}: a pull rebuilds the overlay, not the content"
         );
-        laid.pump_for(FRAME);
+        t.pump();
         assert_eq!(inbox.started(), 1, "{device:?}: the release refreshes");
         assert!(inbox.refresh.is_refreshing(), "{device:?}");
-        settle(&mut laid);
+        rest(&mut t);
         assert_eq!(inbox.started(), 1, "{device:?}: once");
         assert_eq!(
             inbox.refresh.pull_distance_px(),
@@ -289,6 +353,8 @@ pub(crate) fn pull_past_threshold_refreshes_once() {
             inbox.refresh.is_refreshing(),
             "{device:?}: until the future completes"
         );
+        inbox.refreshes.complete();
+        t.finish();
     }
 }
 
@@ -300,20 +366,20 @@ pub(crate) fn a_refresh_style_rebuilds_its_indicator_as_the_pull_grows() {
     let phases = Rc::new(RefCell::new(Vec::new()));
     let seen = Rc::clone(&phases);
     let inbox = Inbox::new();
-    let mut laid = inbox.mount_styled(move |phase| {
+    let mut t = inbox.show_styled(move |phase| {
         seen.borrow_mut().push(phase);
         None
     });
     // A first, short pull: dragging the list gives it the focus, which
     // rebuilds it once.
-    laid.replay(&pull(Device::Touch, 40.0));
-    settle(&mut laid);
+    pull_watching(&mut t, &inbox, Device::Touch, 40.0);
+    t.settle();
     phases.borrow_mut().clear();
     let builds = inbox.builds.get();
-    replay_watching(&mut laid, &inbox, &pull(Device::Touch, 180.0));
-    laid.pump_for(FRAME);
+    pull_watching(&mut t, &inbox, Device::Touch, 180.0);
+    t.pump();
     assert!(inbox.refresh.is_refreshing(), "the release refreshes");
-    laid.pump_for(FRAME);
+    t.pump();
     let progress: Vec<f64> = phases
         .borrow()
         .iter()
@@ -337,6 +403,8 @@ pub(crate) fn a_refresh_style_rebuilds_its_indicator_as_the_pull_grows() {
         "the release refreshes"
     );
     assert_eq!(inbox.builds.get(), builds, "the content never rebuilds");
+    inbox.refreshes.complete();
+    t.finish();
 }
 
 /// A drag released short of the threshold refreshes nothing and settles
@@ -345,20 +413,20 @@ pub(crate) fn a_refresh_style_rebuilds_its_indicator_as_the_pull_grows() {
 pub(crate) fn pull_released_short_settles_back() {
     for device in DEVICES {
         let inbox = Inbox::new();
-        let mut laid = inbox.mount(Axis::Vertical);
+        let mut t = inbox.show(Axis::Vertical);
 
-        let most = replay_watching(&mut laid, &inbox, &pull(device, 60.0));
+        let most = pull_watching(&mut t, &inbox, device, 60.0);
         assert!(most > 0.0, "{device:?}: the drag pulled");
         assert!(most < 80.0, "{device:?}: short of the threshold, {most}");
         // The first frame anchors the settling run; the next one moves it.
-        laid.pump_for(FRAME);
-        laid.pump_for(FRAME);
+        t.pump();
+        t.pump();
         let settling = inbox.refresh.pull_distance_px();
         assert!(
             settling > 0.0 && settling < most,
             "{device:?}: the pull settles back over frames, {settling} of {most}"
         );
-        settle(&mut laid);
+        t.settle();
         assert_eq!(
             inbox.refresh.pull_distance_px(),
             0.0,
@@ -373,10 +441,16 @@ pub(crate) fn pull_released_short_settles_back() {
                 .into_iter()
                 .skip(1),
         );
-        let script = drag(device, &points, FRAME, Duration::from_millis(300));
-        let most = replay_watching(&mut laid, &inbox, &script);
+        let most = drag_watching(
+            &mut t,
+            &inbox,
+            device,
+            &points,
+            FRAME,
+            Duration::from_millis(300),
+        );
         assert!(most >= 80.0, "{device:?}: it was past the threshold");
-        settle(&mut laid);
+        t.settle();
         assert_eq!(
             inbox.started(),
             0,
@@ -387,56 +461,39 @@ pub(crate) fn pull_released_short_settles_back() {
             0.0,
             "{device:?}: the contact stays the pull's"
         );
+        t.finish();
     }
 }
 
-/// A wheel, a trackpad pan and its momentum, and a fling into the top
-/// never pull; a cancelled contact past the threshold settles back without
-/// refreshing, and a press the arena gives to a pager pulls nothing and
-/// leaves the next pull its refresh.
-pub(crate) fn pull_to_refresh_ignores_wheel_and_momentum_and_resets_on_loss() {
+/// A wheel and a fling into the top never pull; a cancelled contact past
+/// the threshold settles back without refreshing, and a press the arena
+/// gives to a pager pulls nothing and leaves the next pull its refresh. A
+/// trackpad pan and its momentum are `a_trackpad_pan_and_its_momentum_never_pull`.
+pub(crate) fn pull_to_refresh_ignores_wheel_and_fling_and_resets_on_loss() {
     let inbox = Inbox::new();
-    let mut laid = inbox.mount(Axis::Vertical);
-
-    let wheel = MouseScript::new("wheel up at the top")
-        .move_to(at(100.0, 150.0))
-        .wheel(-3.0)
-        .wait(FRAME)
-        .wheel(-3.0)
-        .build()
-        .expect("a hovering mouse");
-    assert_eq!(
-        replay_watching(&mut laid, &inbox, &wheel),
-        0.0,
-        "a wheel never pulls"
-    );
-    let trackpad = TrackpadScript::new("pan and momentum toward the top", at(100.0, 150.0))
-        .pan(Offset::new(0.0, 200.0), 8, FRAME)
-        .momentum(Offset::new(0.0, 400.0), 12, FRAME)
-        .build()
-        .expect("a whole pan");
-    assert_eq!(
-        replay_watching(&mut laid, &inbox, &trackpad),
-        0.0,
-        "a trackpad pan and its momentum never pull"
-    );
-    settle(&mut laid);
+    let mut t = inbox.show(Axis::Vertical);
+    for _ in 0..2 {
+        t.perform(&seq::notch(at(100.0, 150.0), -3.0));
+        assert_eq!(inbox.refresh.pull_distance_px(), 0.0, "a wheel never pulls");
+    }
+    t.settle();
+    assert_eq!(inbox.started(), 0, "a wheel refreshes nothing");
+    t.finish();
 
     for device in DEVICES {
+        let inbox = Inbox::new();
+        let mut t = inbox.show(Axis::Vertical);
         inbox.list.jump_to(300.0).expect("no build is running");
-        laid.tick();
-        let most = replay_watching(
-            &mut laid,
-            &inbox,
-            &fling(device, at(100.0, 40.0), at(100.0, 200.0)),
-        );
-        settle(&mut laid);
+        t.pump();
+        let most = fling_watching(&mut t, &inbox, device);
+        t.settle();
         assert_eq!(
             inbox.list.pixels(),
             0.0,
             "{device:?}: the fling reached the top"
         );
         assert_eq!(most, 0.0, "{device:?}: and pulled nothing");
+        t.finish();
     }
 
     // A preset that hands the remainder on at the edge within the contact
@@ -444,11 +501,11 @@ pub(crate) fn pull_to_refresh_ignores_wheel_and_momentum_and_resets_on_loss() {
     // the top pulls on, its fling does not.
     for device in DEVICES {
         let inbox = Inbox::new();
-        let mut laid = inbox.mount_handing_off_at_the_edge();
+        let mut t = inbox.show_handing_off_at_the_edge();
         inbox.list.jump_to(60.0).expect("no build is running");
-        laid.tick();
-        let most = replay_watching(&mut laid, &inbox, &pull(device, 110.0));
-        settle(&mut laid);
+        t.pump();
+        let most = pull_watching(&mut t, &inbox, device, 110.0);
+        t.settle();
         assert!(
             most > 0.0,
             "{device:?}: the drag past the top pulls on, {most}"
@@ -456,64 +513,70 @@ pub(crate) fn pull_to_refresh_ignores_wheel_and_momentum_and_resets_on_loss() {
         assert_eq!(inbox.started(), 0, "{device:?}: short of the threshold");
 
         inbox.list.jump_to(300.0).expect("no build is running");
-        laid.tick();
-        let most = replay_watching(
-            &mut laid,
-            &inbox,
-            &fling(device, at(100.0, 40.0), at(100.0, 200.0)),
-        );
-        settle(&mut laid);
+        t.pump();
+        let most = fling_watching(&mut t, &inbox, device);
+        t.settle();
         assert_eq!(
             inbox.list.pixels(),
             0.0,
             "{device:?}: the fling reached the top"
         );
         assert_eq!(most, 0.0, "{device:?}: its run past the top pulls nothing");
+        t.finish();
     }
 
-    let cancelled = TouchScript::new("pull, then cancel")
-        .down(1, at(100.0, 40.0))
-        .wait(FRAME)
-        .move_to(1, at(100.0, 120.0))
-        .wait(FRAME)
-        .move_to(1, at(100.0, 220.0))
-        .wait(FRAME)
-        .cancel(1)
-        .build()
-        .expect("one cancelled contact");
-    let most = replay_watching(&mut laid, &inbox, &cancelled);
+    let inbox = Inbox::new();
+    let mut t = inbox.show(Axis::Vertical);
+    let most = Cell::new(0.0_f64);
+    let contact = Contact::touch();
+    contact.press(&mut t, seq::point(at(100.0, 40.0)));
+    for to in [at(100.0, 120.0), at(100.0, 220.0)] {
+        t.pump();
+        contact.move_to(&mut t, seq::point(to));
+        most.set(most.get().max(inbox.refresh.pull_distance_px()));
+    }
+    t.pump();
+    contact.cancel(&mut t);
+    let most = most.get();
     assert!(
         most >= 80.0,
         "the cancelled contact was past the threshold, {most}"
     );
-    settle(&mut laid);
+    t.settle();
     assert_eq!(
         inbox.refresh.pull_distance_px(),
         0.0,
         "a cancelled pull settles back"
     );
     assert_eq!(inbox.started(), 0, "nothing refreshed");
+    t.finish();
 
     // Lost to another gesture: a press that stops the list flinging toward
     // its top, whose contact a pager's drag then takes, pulls nothing and
     // refreshes nothing, and the next pull refreshes as usual.
     for device in DEVICES {
         let inbox = Inbox::new();
-        let mut laid = inbox.mount_on_a_pager();
+        let mut t = inbox.show_on_a_pager();
         inbox.list.jump_to(400.0).expect("no build is running");
-        laid.tick();
-        laid.replay(&fling(device, at(100.0, 40.0), at(100.0, 200.0)));
-        laid.pump_for(FRAME);
-        laid.pump_for(FRAME);
+        t.pump();
+        t.perform(&seq::fling(device, at(100.0, 40.0), at(100.0, 200.0)));
+        t.pump();
+        t.pump();
         let moving = inbox.list.pixels();
-        laid.pump_for(FRAME);
+        t.pump();
         assert!(
             inbox.list.pixels() < moving,
             "{device:?}: the list flings toward its top"
         );
-        let swipe = slow(device, at(250.0, 150.0), at(60.0, 150.0));
-        let most = replay_watching(&mut laid, &inbox, &swipe);
-        settle(&mut laid);
+        let most = drag_watching(
+            &mut t,
+            &inbox,
+            device,
+            &line(at(250.0, 150.0), at(60.0, 150.0), 10),
+            FRAME,
+            Duration::from_millis(300),
+        );
+        t.settle();
         assert!(
             inbox.pager.pixels() > 100.0,
             "{device:?}: the pager took the contact, at {}",
@@ -524,15 +587,36 @@ pub(crate) fn pull_to_refresh_ignores_wheel_and_momentum_and_resets_on_loss() {
 
         inbox.pager.jump_to(0.0).expect("no build is running");
         inbox.list.jump_to(0.0).expect("no build is running");
-        laid.tick();
-        replay_watching(&mut laid, &inbox, &pull(device, 180.0));
-        laid.pump_for(FRAME);
+        t.pump();
+        pull_watching(&mut t, &inbox, device, 180.0);
+        t.pump();
         assert_eq!(
             inbox.started(),
             1,
             "{device:?}: the next pull past the threshold refreshes"
         );
+        inbox.refreshes.complete();
+        t.finish();
     }
+}
+
+/// A trackpad pan and its momentum toward the top never pull. The scenario
+/// tester refuses a trackpad source, so this row keeps the widget harness.
+pub(crate) fn a_trackpad_pan_and_its_momentum_never_pull() {
+    let inbox = Inbox::new();
+    let mut laid = inbox.mount(Axis::Vertical);
+    let trackpad = TrackpadScript::new("pan and momentum toward the top", at(100.0, 150.0))
+        .pan(Offset::new(0.0, -200.0), 8, FRAME)
+        .momentum(Offset::new(0.0, -400.0), 12, FRAME)
+        .build()
+        .expect("a whole pan");
+    assert_eq!(
+        replay_watching(&mut laid, &inbox, &trackpad),
+        0.0,
+        "a trackpad pan and its momentum never pull"
+    );
+    settle(&mut laid);
+    assert_eq!(inbox.started(), 0, "and refresh nothing");
 }
 
 /// While a refresh runs, a pull reveals nothing and refreshes nothing, and
@@ -560,9 +644,9 @@ pub(crate) fn refresh_during_refresh_is_refused() {
 /// it, and the next pull refreshes again.
 pub(crate) fn refresh_completion_arrives_on_the_next_frame() {
     let inbox = Inbox::new();
-    let mut laid = inbox.mount(Axis::Vertical);
-    laid.replay(&pull(Device::Touch, 180.0));
-    settle(&mut laid);
+    let mut t = inbox.show(Axis::Vertical);
+    pull_watching(&mut t, &inbox, Device::Touch, 180.0);
+    rest(&mut t);
     assert!(inbox.refresh.is_refreshing());
 
     inbox.refreshes.complete();
@@ -570,25 +654,27 @@ pub(crate) fn refresh_completion_arrives_on_the_next_frame() {
         inbox.refresh.is_refreshing(),
         "the completion waits for the frame"
     );
-    laid.pump_for(FRAME);
+    t.pump();
     assert!(!inbox.refresh.is_refreshing(), "the next frame delivers it");
     assert_eq!(inbox.refreshes.dropped.get(), 0);
 
-    laid.replay(&pull(Device::Pen, 180.0));
-    laid.pump_for(FRAME);
+    pull_watching(&mut t, &inbox, Device::Pen, 180.0);
+    t.pump();
     assert_eq!(inbox.started(), 2, "the next pull refreshes");
+    inbox.refreshes.complete();
+    t.finish();
 }
 
 /// Unmounting the indicator mid-refresh drops its future unfinished and
 /// leaves its controller idle; a later completion reaches nothing.
 pub(crate) fn unmount_mid_refresh_cancels_it() {
     let inbox = Inbox::new();
-    let mut laid = inbox.mount(Axis::Vertical);
-    laid.replay(&pull(Device::Touch, 180.0));
-    laid.pump_for(FRAME);
+    let mut t = inbox.show(Axis::Vertical);
+    pull_watching(&mut t, &inbox, Device::Touch, 180.0);
+    t.pump();
     assert!(inbox.refresh.is_refreshing());
 
-    laid.pump_widget(SizedBox::new(300.0, 300.0));
+    t.replace_root(framed(300.0, 300.0, SizedBox::new(300.0, 300.0)));
     assert_eq!(
         inbox.refreshes.dropped.get(),
         1,
@@ -599,9 +685,10 @@ pub(crate) fn unmount_mid_refresh_cancels_it() {
         "the controller shows it idle"
     );
     inbox.refreshes.complete();
-    settle(&mut laid);
+    t.settle();
     assert!(!inbox.refresh.is_refreshing());
     assert_eq!(inbox.started(), 1);
+    t.finish();
 }
 
 /// A horizontal indicator pulls right from the left edge of a horizontal
@@ -609,20 +696,25 @@ pub(crate) fn unmount_mid_refresh_cancels_it() {
 pub(crate) fn horizontal_pull_refreshes_from_the_left_edge() {
     for device in DEVICES {
         let inbox = Inbox::new();
-        let mut laid = inbox.mount(Axis::Horizontal);
-        let most = replay_watching(&mut laid, &inbox, &pull(device, 180.0));
-        settle(&mut laid);
+        let mut t = inbox.show(Axis::Horizontal);
+        let most = pull_watching(&mut t, &inbox, device, 180.0);
+        t.settle();
         assert_eq!(most, 0.0, "{device:?}: a vertical drag pulls nothing");
         assert_eq!(inbox.started(), 0);
 
-        let most = replay_watching(
-            &mut laid,
+        let most = drag_watching(
+            &mut t,
             &inbox,
-            &slow(device, at(20.0, 100.0), at(200.0, 100.0)),
+            device,
+            &line(at(20.0, 100.0), at(200.0, 100.0), 10),
+            FRAME,
+            Duration::from_millis(300),
         );
         assert!(most >= 80.0, "{device:?}: a drag right pulls, {most}");
-        laid.pump_for(FRAME);
+        t.pump();
         assert_eq!(inbox.started(), 1, "{device:?}: and refreshes");
+        inbox.refreshes.complete();
+        t.finish();
     }
 }
 
@@ -635,27 +727,26 @@ pub(crate) fn horizontal_pull_refreshes_from_the_reading_start_under_rtl() {
 
     for device in DEVICES {
         let inbox = Inbox::new();
-        let vsync = Vsync::new();
-        let mut laid = mounted(
-            VsyncScope::new(
-                vsync.clone(),
-                Directionality::new(TextDirection::Rtl, inbox.view(Axis::Horizontal)),
-            )
-            .boxed(),
-            vsync,
+        let mut t = show(
+            300.0,
+            300.0,
+            Directionality::new(TextDirection::Rtl, inbox.view(Axis::Horizontal)),
         );
-        laid.tick();
+        t.pump();
 
         // At the end, on the left: a finger moving right overscrolls there.
         let end = inbox.list.max_scroll_extent();
         inbox.list.jump_to(end).expect("no build is running");
-        laid.tick();
-        let most = replay_watching(
-            &mut laid,
+        t.pump();
+        let most = drag_watching(
+            &mut t,
             &inbox,
-            &slow(device, at(100.0, 100.0), at(280.0, 100.0)),
+            device,
+            &line(at(100.0, 100.0), at(280.0, 100.0), 10),
+            FRAME,
+            Duration::from_millis(300),
         );
-        settle(&mut laid);
+        t.settle();
         assert_eq!(
             inbox.list.pixels(),
             end,
@@ -663,21 +754,33 @@ pub(crate) fn horizontal_pull_refreshes_from_the_reading_start_under_rtl() {
         );
         assert_eq!(most, 0.0, "{device:?}: the list's end pulls nothing");
         assert_eq!(inbox.started(), 0);
+        t.finish();
+    }
+
+    for device in DEVICES {
+        let inbox = Inbox::new();
+        let mut t = show(
+            300.0,
+            300.0,
+            Directionality::new(TextDirection::Rtl, inbox.view(Axis::Horizontal)),
+        );
+        t.pump();
 
         // At the start, on the right: a finger moving left pulls.
-        inbox.list.jump_to(0.0).expect("no build is running");
-        laid.tick();
         let spinner_left = Cell::new(f64::NAN);
         let most = Cell::new(0.0_f64);
-        laid.replay_with(
-            &slow(device, at(280.0, 100.0), at(100.0, 100.0)),
-            |laid, _| {
+        seq::drag_stepped_with(
+            &mut t,
+            device,
+            &line(at(280.0, 100.0), at(100.0, 100.0), 10),
+            FRAME,
+            Duration::from_millis(300),
+            |t, _| {
                 let pull = inbox.refresh.pull_distance_px();
                 if pull > most.get() {
                     most.set(pull);
-                    if let Some(spinner) = laid.find_all_by_render_type("RenderCustomPaint").last()
-                    {
-                        spinner_left.set(laid.absolute_offset(*spinner).dx);
+                    if let Some(spinner) = t.frame().render_all::<RenderCustomPaint>().last() {
+                        spinner_left.set(spinner.rect().expect("a laid out spinner").left());
                     }
                 }
             },
@@ -692,8 +795,10 @@ pub(crate) fn horizontal_pull_refreshes_from_the_reading_start_under_rtl() {
             "{device:?}: the indicator shows on the right, at {}",
             spinner_left.get()
         );
-        laid.pump_for(FRAME);
+        t.pump();
         assert_eq!(inbox.started(), 1, "{device:?}: and refreshes");
+        inbox.refreshes.complete();
+        t.finish();
     }
 }
 
@@ -709,18 +814,18 @@ pub(crate) fn a_replaced_configuration_takes_over_the_refresh() {
         builds: Rc::clone(&first.builds),
         pager: first.pager.clone(),
     };
-    let vsync = Vsync::new();
-    let mut laid = mounted(
-        VsyncScope::new(vsync.clone(), first.view(Axis::Vertical)).boxed(),
-        vsync.clone(),
-    );
-    laid.replay(&pull(Device::Touch, 180.0));
-    settle(&mut laid);
+    let mut t = first.show(Axis::Vertical);
+    pull_watching(&mut t, &first, Device::Touch, 180.0);
+    rest(&mut t);
     assert!(first.refresh.is_refreshing());
 
-    laid.pump_widget(
-        VsyncScope::new(vsync, second.view(Axis::Vertical).threshold_px(140.0)).boxed(),
-    );
+    // The same root shape as the mount: the indicator's state stays and takes the new
+    // configuration, where another root type would replace the whole tree.
+    t.replace_root(framed(
+        300.0,
+        300.0,
+        second.view(Axis::Vertical).threshold_px(140.0),
+    ));
     assert!(
         !first.refresh.is_refreshing(),
         "the old controller is left idle"
@@ -730,19 +835,21 @@ pub(crate) fn a_replaced_configuration_takes_over_the_refresh() {
         "the new one shows the running refresh"
     );
     first.refreshes.complete();
-    laid.pump_for(FRAME);
+    t.pump();
     assert!(
         !second.refresh.is_refreshing(),
         "its completion reaches the new one"
     );
 
-    laid.replay(&pull(Device::Touch, 130.0));
-    settle(&mut laid);
+    pull_watching(&mut t, &second, Device::Touch, 130.0);
+    t.settle();
     assert_eq!(second.started(), 0, "the new threshold holds");
-    laid.replay(&pull(Device::Touch, 200.0));
-    settle(&mut laid);
+    pull_watching(&mut t, &second, Device::Touch, 200.0);
+    rest(&mut t);
     assert_eq!(first.started(), 1, "the old callback is not called again");
     assert_eq!(second.started(), 1, "the next refresh calls the new one");
+    second.refreshes.complete();
+    t.finish();
 }
 
 /// Alternatives whose first command does not perform `RefreshIntent` are
@@ -758,13 +865,15 @@ pub(crate) fn a_first_command_without_the_refresh_intent_is_reported() {
     )))
     .expect("one labelled command");
     let ((), log) = flui_testing::log_capture::capture(|| {
-        let _laid = crate::common::lay_out(
+        let t = show(
+            300.0,
+            300.0,
             RefreshIndicator::new(
                 alternatives,
                 SingleChildScrollView::new().child(SizedBox::new(200.0, 1000.0)),
             ),
-            tight(300.0, 300.0),
         );
+        t.finish();
     });
     assert!(
         log.records()
