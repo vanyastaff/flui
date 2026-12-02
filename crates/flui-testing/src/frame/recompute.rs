@@ -92,7 +92,7 @@ where
         // A window that would present nothing is refused before the reassemble is sent: one
         // applied unseen would make the frame the window presents once shown a frame computed
         // whole, which the next recomputation would take for the settled one.
-        let reassembled = self.connection_mut().host_mut().is_ok_and(|host| {
+        let reassembled = self.connection_of_step().host_mut().is_ok_and(|host| {
             host.primary_presents()
                 && host.try_ui_runtime().is_some_and(|ui_runtime| {
                     ui_runtime.command_sender().request_reassemble().is_ok()
@@ -128,10 +128,11 @@ where
                 recomputed: Box::new(recomputed),
             });
         }
-        Ok(Recomputation {
+        let recomputation = Recomputation {
             held: held(&settled, &recomputed, &parted),
             frames,
-        })
+        };
+        Ok(self.returned(&step, recomputation))
     }
 
     /// Write `capture`, taken earlier in `step`, to the step's directory, `suffix` appended,
