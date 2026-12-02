@@ -119,7 +119,7 @@ pub(crate) fn warning(
         .collect::<Vec<String>>()
         .join(", ");
     Some(format!(
-        "Each reload starts these statics of the worker crate over: {named}"
+        "Each reload starts these statics of the reloaded library over: {named}"
     ))
 }
 
@@ -175,7 +175,7 @@ mod tests {
         let found = warned.new_in(&sources);
         assert_eq!(
             warning(&found, |path| path.display().to_string()).as_deref(),
-            Some("Each reload starts these statics of the worker crate over: `B` (home.rs)"),
+            Some("Each reload starts these statics of the reloaded library over: `B` (home.rs)"),
             "only the new one, once its source parses"
         );
         assert_eq!(warning(&[], |_| String::new()), None);

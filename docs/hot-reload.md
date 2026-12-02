@@ -72,11 +72,10 @@ the process loads the copy, so the next build can overwrite the original.
 
 ### Projects of the former worker template
 
-A project `flui create --hot-reload` wrote before that template was removed (host, worker and types
-crates, and a `[hot_reload]` section in `flui.toml`) still runs under `flui run`, which reloads its
-worker `cdylib` through `WorkerReloadHook`. That path is being removed
-([gaps](gaps.md#accepted-adr-sections-not-built-yet), ADR-0394); move such a project to one crate
-whose library holds `#[flui::main]`.
+A project the removed `flui create --hot-reload` wrote (host, worker and types crates, and a
+`[hot_reload]` section in `flui.toml`) no longer reloads: `flui run` reads no `[hot_reload]` and
+`flui-hot-reload` has no worker hook for its host to install (ADR-0394 §7). Move such a project to
+one crate whose library holds `#[flui::main]`, which `flui run` reloads as images.
 
 ## Two-Layer Model (build orchestration)
 
@@ -153,10 +152,10 @@ Runs Build → Layout → Paint inside the `.so` via `PluginPipeline`. A reload 
 
 | Crate | Responsibility |
 |-------|----------------|
-| **`flui-hot-reload`** | Runtime half, linked by the app: `DynLib`, `ScenePlugin`, `HotReloadDriver`, and the `DevReloadHook`s a host installs with `AppConfig::dev_reload`: `ImageReloadHook`, which the development launcher installs, `ScenePluginHook`, and `WorkerReloadHook` with its worker/host ABI for a project of the former worker template |
+| **`flui-hot-reload`** | Runtime half, linked by the app: `DynLib`, `ScenePlugin`, `HotReloadDriver`, and the `DevReloadHook`s a host installs with `AppConfig::dev_reload`: `ImageReloadHook`, which the development launcher installs, and `ScenePluginHook` |
 | **`flui-cli`** | Dev-machine half: the `SourceWatcher` (`src/watch.rs`), the build pipeline (`src/build/`, once `flui-build`), `flui run`, `flui run --scene` |
 
-Do **not** add a second file-watcher implementation. Extend `flui-cli`'s `watch::SourceWatcher`. The env-var names the CLI sets (`FLUI_HOT_RELOAD`, `FLUI_WORKER_PLUGIN`) are duplicated from `flui_hot_reload::env` and pinned by a test in `commands/run.rs`.
+Do **not** add a second file-watcher implementation. Extend `flui-cli`'s `watch::SourceWatcher`. The env-var name the CLI sets (`FLUI_HOT_RELOAD`) is duplicated from `flui_hot_reload::env` and pinned by a test in `commands/run.rs`.
 
 ## Desktop Plugin Workflow
 

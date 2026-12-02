@@ -140,59 +140,6 @@ fn a_native_byte_library_path_can_be_loaded() {
     drop(cleanup);
 }
 
-#[test]
-fn same_path_subsecond_revisions_and_recreation_are_detected() {
-    use std::fs::FileTimes;
-    use std::time::{Duration, SystemTime};
-
-    let directory = std::env::temp_dir().join(format!(
-        "flui-artifact-stamp-{}-{}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .expect("current time follows the epoch")
-            .as_nanos(),
-    ));
-    std::fs::create_dir(&directory).expect("create artifact directory");
-    let path = directory.join("artifact.bin");
-    let file = std::fs::File::create(&path).expect("create artifact");
-    let second = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-    file.set_times(FileTimes::new().set_modified(second + Duration::from_millis(100)))
-        .expect("set initial native timestamp");
-    let first = flui_hot_reload::worker_artifact_stamp(&path);
-    let seconds_only = first
-        .1
-        .expect("metadata available")
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .expect("timestamp follows epoch")
-        .as_secs();
-    file.set_times(FileTimes::new().set_modified(second + Duration::from_millis(900)))
-        .expect("set replacement native timestamp");
-    let second_revision = flui_hot_reload::worker_artifact_stamp(&path);
-    assert_eq!(
-        second_revision
-            .1
-            .expect("metadata available")
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .expect("timestamp follows epoch")
-            .as_secs(),
-        seconds_only
-    );
-    assert_ne!(
-        first, second_revision,
-        "same-second rebuild must change native stamp"
-    );
-    drop(file);
-    std::fs::remove_file(&path).expect("remove artifact");
-    let unavailable = flui_hot_reload::worker_artifact_stamp(&path);
-    assert!(unavailable.1.is_none());
-    assert_ne!(second_revision, unavailable);
-    std::fs::write(&path, b"recreated").expect("recreate artifact");
-    assert_ne!(flui_hot_reload::worker_artifact_stamp(&path), unavailable);
-    std::fs::remove_dir_all(path.parent().expect("scratch directory"))
-        .expect("remove scratch directory");
-}
-
 /// A panic in the scene function cannot unwind out of the `extern "C"`
 /// entry: it aborts the host's process. Fails, by aborting the test binary,
 /// when the entry runs the scene function outside containment.
