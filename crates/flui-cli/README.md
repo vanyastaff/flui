@@ -124,7 +124,6 @@ flui create my_app                          # counter (default)
 flui create my_app --template basic         # Hello, FLUI! stateless app
 flui create my_app --template empty         # smallest runnable app
 flui create my_widgets --lib                # widget library with a widget test
-flui create my_app --hot-reload             # host / worker / types workspace
 flui create my_app --org com.example --platforms macos,ios,web
 flui create my_app --dry-run                # list the files, write nothing
 flui create my_app --no-check               # skip the post-scaffold cargo check
@@ -181,7 +180,7 @@ While the app runs and stdin is a terminal:
 
 | Key | Action |
 |-----|--------|
-| `r` | Rebuild and reload (worker hot reload keeps state in a `--hot-reload` project) |
+| `r` | Rebuild and reload |
 | `R` | Rebuild everything, then start the app again from that build |
 | `c` | Clear the screen |
 | `h` | Show the key legend |
@@ -216,7 +215,8 @@ Hot reload works in three modes, chosen by the project (and by
   that fails to build, or on Windows holds more than 55,000 exports, runs the
   process restart instead until the dependencies change, since no edit of the
   application fixes it.
-- **Worker host** (projects created with `--hot-reload`): the host keeps
+- **Worker host** (a project the former `flui create --hot-reload` wrote, with a
+  `[hot_reload]` section in `flui.toml`; this mode is being removed): the host keeps
   running and only the worker `cdylib` is rebuilt, so widget state survives a
   reload. A change to the shared types crate, or to the worker's shape (a
   field, a signature), replaces the host once the build succeeds; the host runs
@@ -511,7 +511,7 @@ id = "com.example.my_app"
 [build]
 target_platforms = ["macos", "ios", "web"]
 
-# Written by `flui create --hot-reload`; makes `flui run` use the worker host.
+# A project of the former `flui create --hot-reload`: makes `flui run` use the worker host.
 [hot_reload]
 host_package = "my_app-host"
 worker_package = "my_app-logic"

@@ -3,11 +3,11 @@
 - **Status:** Accepted (2026-11-30)
 - **Date:** 2026-11-23
 - **Supersedes:** [ADR-0311](ADR-0311-development-reload-is-a-hook-the-application-installs.md)
-  §7's exit only: the dlopen path goes when images load, not when a code patcher arrives (§7)
+  §7's exit only: images replace the worker path, not a code patcher (§7)
 - **Related:** [ADR-0393](ADR-0393-a-development-reload-applies-one-of-three-tiers-chosen-from-the-shape-of-the-edit.md)
   (the tiers, the version a hook reports and what a restart does);
   [ADR-0311](ADR-0311-development-reload-is-a-hook-the-application-installs.md) (the hook, and §7's
-  exit of the dlopen worker path, which this record is);
+  exit of the worker path, which this record is);
   [ADR-0096](ADR-0096-dev-build-dynamic-linking.md) (the development dylib an image links);
   [ADR-0326](ADR-0326-one-entry-starts-an-application-on-every-platform.md) (the entry, which
   gains a second export in a development build);
@@ -22,9 +22,9 @@
 
 ## Context and problem statement
 
-A reload that keeps `State` exists only in the three-crate project `flui create --hot-reload`
-writes: a host that owns the element tree, a worker `cdylib` that holds the `build` functions and
-a crate of the types both name ([`docs/hot-reload.md`](../hot-reload.md)). ADR-0311 §7 names a code
+Without images, a reload that keeps `State` needs a project of three crates: a host that owns the
+element tree, a worker `cdylib` that holds the `build` functions and a crate of the types both
+name ([`docs/hot-reload.md`](../hot-reload.md)). ADR-0311 §7 names a code
 patcher as the exit of that path and Subsecond as its candidate; ADR-0094 records why Subsecond is
 declined. What bears on a replacement:
 
@@ -313,13 +313,15 @@ the tool copies images into the application's container. Android keeps the scene
 process restart for widget code, and the web has no loader. Which hosts do so is
 `crates/flui-native/platform-parity.toml`, a row per host added by the change that builds it.
 
-§7. **This mechanism is the exit ADR-0311 §7 names, in two steps.** The change that brings it to
-the three desktops deletes the worker template and its three-crate project, the
-`hot_reload_counter` and `hot_reload_lifecycle_fixture` examples, and rewrites
-`docs/hot-reload.md`. `WorkerReloadDriver`, the `WORKER_BUILDS` registry and the debt entries
-ADR-0311 §7 lists serve the iOS Simulator until it loads images: that change marks them
-`#[deprecated]` with an entry in `docs/gaps.md`, and the change that brings images to the
-Simulator deletes them. The scene plugin stays.
+§7. **This mechanism is the exit ADR-0311 §7 names: it deletes the worker path.** The worker
+template and its three-crate project, the `hot_reload_counter` example, `WorkerReloadDriver`,
+`WorkerReloadHook`, `hot_reload_worker!` and the `WORKER_BUILDS` registry, the worker half of the
+`hot_reload_lifecycle_fixture` example, `flui run`'s host/worker projects (`[hot_reload]` in
+`flui.toml`), and the debt entries ADR-0311 §7 lists for them all go, and `docs/hot-reload.md`
+teaches images. Nothing waits on another host for it: no host but the desktops ran the worker
+path under `flui run`, which launches an application on the iOS Simulator once, without reload.
+The scene plugin stays, with `app_plugin!`, the statics it emits and the
+`hot_reload_lifecycle_fixture` example that loads it.
 
 ### Consequences
 

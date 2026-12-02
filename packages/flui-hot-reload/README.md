@@ -6,8 +6,9 @@ without restarting the process.
 `flui-hot-reload` loads scene plugins (cdylibs) at runtime via a
 `HotReloadDriver`, watches for rebuilds, and swaps the plugin in place while
 the host window and GPU context stay alive. See `examples/scene_render.rs` (the
-desktop host) with the workspace's `examples/desktop_scene/` plugin, and
-`examples/hot_reload_counter/` for the host/worker layout.
+desktop host) with the workspace's `examples/desktop_scene/` plugin. `flui run`
+builds a development launcher that installs `ImageReloadHook` and reloads an
+application's library as images (ADR-0394).
 
 Part of the [FLUI](https://github.com/vanyastaff/flui) workspace — pre-release,
 consumed by path (not published to crates.io).
@@ -31,11 +32,11 @@ with `cargo ndk` and pushes it to the device ([`docs/hot-reload.md`](../../docs/
 
 `flui-app` does not depend on this crate. A host installs one of its
 `DevReloadHook`s (ADR-0311) on its configuration, and the runner drives it.
-The hooks sit behind the `host-hook` feature, which only the host crate's
-development build turns on (an application adds this package itself, ADR-0311
-§6; the host `flui create --hot-reload` writes turns it on through its own
-`reload` feature, which `flui run` builds with); a scene plugin or worker crate
-leaves it off. The desktop and iOS runners drive `WorkerReloadHook`; every
+The hooks sit behind the `host-hook` feature, which only a host's development
+build turns on (an application adds this package itself, ADR-0311 §6, or runs
+under the launcher `flui run` builds); a scene plugin or worker crate leaves it
+off. The desktop and iOS runners drive `WorkerReloadHook`, which only a project
+of the former `flui create --hot-reload` installs; every
 native runner (Windows, macOS, Linux, iOS and Android) asks `ScenePluginHook`
 for each window's frame, and the Android runner drives only that hook
 (ADR-0391):
@@ -43,7 +44,7 @@ for each window's frame, and the Android runner drives only that hook
 ```rust,ignore
 use flui_hot_reload::{ScenePluginHook, WorkerReloadHook};
 
-// Desktop host/worker split (`flui create --hot-reload`):
+// A host/worker project of the former `flui create --hot-reload`:
 let config = AppConfig::new().dev_reload(WorkerReloadHook::new(worker_path));
 
 // A scene plugin on the desktop or iOS:
