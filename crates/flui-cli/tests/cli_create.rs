@@ -655,3 +655,64 @@ fn every_application_template_optimizes_its_dependencies_in_debug() {
         );
     }
 }
+
+/// Until the framework is on crates.io, a project created without `--local`
+/// depends on the git tag of this CLI's release, in its dependencies and in
+/// the testing features of its dev-dependencies.
+#[test]
+fn a_project_without_a_local_checkout_depends_on_the_release_tag() {
+    let tmp = TempDir::new().expect("temp dir");
+    flui()
+        .args([
+            "create",
+            "tagged",
+            "--template",
+            "widget",
+            "--no-check",
+            "--path",
+        ])
+        .arg(tmp.path())
+        .assert()
+        .success();
+    let manifest: toml::Table = std::fs::read_to_string(tmp.path().join("tagged/Cargo.toml"))
+        .expect("manifest")
+        .parse()
+        .expect("TOML");
+    let tag = format!("v{}", env!("CARGO_PKG_VERSION"));
+    for table in ["dependencies", "dev-dependencies"] {
+        let flui = &manifest[table]["flui"];
+        assert_eq!(
+            flui.get("git").and_then(toml::Value::as_str),
+            Some(env!("CARGO_PKG_REPOSITORY")),
+            "{table}: {flui}"
+        );
+        assert_eq!(
+            flui.get("tag").and_then(toml::Value::as_str),
+            Some(tag.as_str()),
+            "{table}: {flui}"
+        );
+    }
+}
+
+/// A `--local` path that is not a FLUI checkout is refused with its reason
+/// before anything is written, as an error rather than a panic.
+#[test]
+fn a_local_path_outside_a_flui_checkout_is_refused_before_anything_is_written() {
+    let tmp = TempDir::new().expect("temp dir");
+    let not_flui = tmp.path().join("elsewhere");
+    std::fs::create_dir_all(&not_flui).expect("directory");
+    std::fs::write(
+        not_flui.join("Cargo.toml"),
+        "[package]\nname = \"elsewhere\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("manifest");
+    flui()
+        .args(["create", "refused", "--no-check"])
+        .arg(format!("--local={}", not_flui.display()))
+        .arg("--path")
+        .arg(tmp.path())
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("is not a FLUI workspace root"));
+    assert!(!tmp.path().join("refused").exists());
+}
