@@ -222,3 +222,22 @@ fn workflow_property(text: &str) -> String {
 fn table_cell(text: &str) -> String {
     text.replace('|', "\\|").replace(['\r', '\n'], " ")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{table_cell, workflow_data, workflow_property};
+
+    #[test]
+    fn a_workflow_message_escapes_what_ends_a_command() {
+        assert_eq!(workflow_data("50%\r\n::x: a, b"), "50%25%0D%0A::x: a, b");
+        assert_eq!(
+            workflow_property("50%\r\n::x: a, b"),
+            "50%25%0D%0A%3A%3Ax%3A a%2C b"
+        );
+    }
+
+    #[test]
+    fn a_table_cell_escapes_bars_and_line_breaks() {
+        assert_eq!(table_cell("a|b\r\nc\rd"), "a\\|b  c d");
+    }
+}

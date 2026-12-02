@@ -48,10 +48,15 @@ fn a_scenario_slower_than_its_history_warns_and_the_command_succeeds() {
     // A file that is not records is left out with its reason; the twenty runs still count.
     write_run(&history, "broken", &[json!({ "not": "a record" })]);
     let tonight = dir.path().join("tonight.jsonl");
+    let mut no_frames = record(21, "app_toggle_compact", 0.0);
+    no_frames["report"]["frames"] = json!(0);
+    // The slower scenario comes after one within its limit: every record is judged, not only
+    // the records before the first that is within.
     let lines = [
-        record(21, "app_scroll_notes", 19.5).to_string(),
         record(21, "app_start", 29.0).to_string(),
+        record(21, "app_scroll_notes", 19.5).to_string(),
         record(21, "app_open_note", 8.0).to_string(),
+        no_frames.to_string(),
         // A name that would break the table, or start a workflow command on a line of its own.
         record(21, "app|\n::error::x", 8.0).to_string(),
     ];
@@ -99,6 +104,19 @@ fn a_scenario_slower_than_its_history_warns_and_the_command_succeeds() {
         "a cell's `|` and line break are escaped: {stdout}"
     );
     assert!(
+        stdout.starts_with(
+            "| Platform | Scenario | Frames | p50 ms | p90 ms | p99 ms | Limit ms | Verdict |\n\
+             |---|---|---:|---:|---:|---:|---:|---|\n"
+        ),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(
+            "| linux-x11 | app_toggle_compact | 0 | 0.00 | 0.00 | 0.00 | - | no frame presented |"
+        ),
+        "{stdout}"
+    );
+    assert!(
         stderr.contains("broken") && stderr.contains("left out"),
         "the unreadable history file is named: {stderr}"
     );
@@ -109,21 +127,137 @@ fn a_scenario_slower_than_its_history_warns_and_the_command_succeeds() {
     );
 }
 
+/// The largest records file `flui perf trend` reads, in bytes.
+const MAX_FILE_BYTES: usize = 1 << 20;
+
+/// `flui perf trend` over `tonight` with an empty history, its summary appended to `summary`.
+fn trend(dir: &Path, tonight: &Path, summary: &Path) -> std::process::Output {
+    cargo_bin_cmd!("flui")
+        .args(["perf", "trend", "--history"])
+        .arg(dir.join("no-history"))
+        .arg("--summary")
+        .arg(summary)
+        .arg(tonight)
+        .output()
+        .expect("flui runs")
+}
+
 #[test]
 fn tonight_records_that_cannot_be_read_fail_the_command() {
     let dir = TempDir::new().expect("temp dir");
+    let summary = dir.path().join("summary.md");
+    let line = format!("{}\n", record(1, "app_start", 5.0));
+    // A file of exactly the limit is read; one byte more is refused before it is decoded.
+    let mut at_limit = line.clone().into_bytes();
+    at_limit.resize(MAX_FILE_BYTES, b'\n');
+    let mut over_limit = at_limit.clone();
+    over_limit.push(b'\n');
+    let mut not_utf8 = line.into_bytes();
+    not_utf8.extend_from_slice(&[0xff, b'\n']);
+    let cases: [(&str, Option<Vec<u8>>, &str); 4] = [
+        ("not a record", Some(b"{\"run\": 1}\n".to_vec()), "line 1"),
+        ("missing", None, "missing.jsonl"),
+        ("too large", Some(over_limit), "over the 1048576 bytes"),
+        ("not UTF-8", Some(not_utf8), "UTF-8"),
+    ];
+    for (case, content, said) in cases {
+        let tonight = dir.path().join(format!("{case}.jsonl"));
+        if let Some(content) = content {
+            fs::write(&tonight, content).expect("tonight's records");
+        }
+        let output = trend(dir.path(), &tonight, &summary);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{case}: {stderr}");
+        assert!(
+            stderr.contains("cannot read tonight's records")
+                && stderr.contains(said)
+                && !stderr.contains("panicked"),
+            "{case}: {stderr}"
+        );
+    }
+
+    let tonight = dir.path().join("at-limit.jsonl");
+    fs::write(&tonight, at_limit).expect("tonight's records");
+    let output = trend(dir.path(), &tonight, &summary);
+    assert!(
+        output.status.success()
+            && String::from_utf8_lossy(&output.stdout).contains("| app_start |"),
+        "a file of exactly the limit is read: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    // A summary that cannot be written fails the command with the reason, after the table.
+    let output = trend(dir.path(), &tonight, &dir.path().join("missing/summary.md"));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success() && !stderr.contains("panicked"),
+        "{stderr}"
+    );
+}
+
+/// The history is the `*.jsonl` files of a run's directory, at most 64: a file deeper than a run's
+/// directory or of another kind is not read, and files past the bound are named.
+#[test]
+fn the_history_reads_each_runs_records_files_and_no_others() {
+    let dir = TempDir::new().expect("temp dir");
+    let history = dir.path().join("history");
+    for run in 1..=20_u64 {
+        write_run(
+            &history,
+            &format!("run-{run}"),
+            &[record(run, "app_start", 5.0)],
+        );
+    }
+    // Either one read would make the earlier runs 21.
+    write_run(
+        &history.join("run-21"),
+        "nested",
+        &[record(21, "app_start", 100.0)],
+    );
+    fs::create_dir_all(history.join("run-22")).expect("run directory");
+    fs::write(
+        history.join("run-22/notes.txt"),
+        record(22, "app_start", 100.0).to_string(),
+    )
+    .expect("notes");
     let tonight = dir.path().join("tonight.jsonl");
-    fs::write(&tonight, "{\"run\": 1}\n").expect("tonight's records");
+    fs::write(&tonight, record(30, "app_start", 6.0).to_string()).expect("tonight's records");
     let output = cargo_bin_cmd!("flui")
         .args(["perf", "trend", "--history"])
-        .arg(dir.path().join("no-history"))
+        .arg(&history)
         .arg(&tonight)
         .output()
         .expect("flui runs");
-    assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{stdout}");
     assert!(
-        stderr.contains("cannot read tonight's records") && stderr.contains("line 1"),
+        stdout.contains("| 5.00 | **slower**, over 20 runs |"),
+        "{stdout}"
+    );
+    assert!(
+        !stdout.contains("::warning"),
+        "no workflow command without --github: {stdout}"
+    );
+
+    for run in 23..=67_u64 {
+        write_run(
+            &history,
+            &format!("run-{run}"),
+            &[record(run, "app_start", 5.0)],
+        );
+    }
+    let output = cargo_bin_cmd!("flui")
+        .args(["perf", "trend", "--history"])
+        .arg(&history)
+        .arg(&tonight)
+        .output()
+        .expect("flui runs");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    // 65 records files: the 65th is named and left out.
+    assert_eq!(
+        stderr.matches("past the first 64 files").count(),
+        1,
         "{stderr}"
     );
 }
@@ -195,6 +329,7 @@ fn a_recorded_span_is_a_records_line_the_trend_reads() {
     );
     let text = fs::read_to_string(&records).expect("the records file");
     let lines: Vec<&str> = text.lines().collect();
+    assert!(text.ends_with('\n'), "a record is a whole line: {text:?}");
     assert_eq!(lines.len(), 1, "{text}");
     let record: Value = serde_json::from_str(lines[0]).expect("a record");
     assert_eq!(
@@ -229,5 +364,166 @@ fn a_recorded_span_is_a_records_line_the_trend_reads() {
             "| linux-x11 | app_scroll_notes | 90 | 4.00 | 7.50 | 11.00 | - | recorded; 0 of the 20 runs a limit needs |"
         ),
         "{stdout}"
+    );
+}
+
+/// `flui perf record` in `dir` against the stand-in agent there, appending to `records`.
+#[cfg(unix)]
+fn record_command(dir: &Path, records: &Path) -> std::process::Command {
+    use std::process::Stdio;
+
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_flui"));
+    command
+        .current_dir(dir)
+        .env("FLUI_AGENT_ENDPOINT", dir.join("agent.sock"))
+        .env("FLUI_AGENT_TOKEN", super::cli_record::TOKEN)
+        .args(["perf", "record", "--scenario", "app_start"])
+        .arg(records)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    command
+}
+
+/// The app refusing, or answering what is not an answer, at each request the recorder sends:
+/// the command fails with the app's reason and appends nothing.
+#[cfg(unix)]
+#[test]
+fn a_refusal_at_each_request_fails_the_recorder_with_its_reason() {
+    use std::os::unix::net::UnixListener;
+
+    use super::cli_record::Peer;
+
+    let report = json!({
+        "frames": 90,
+        "frame_time": { "p50": 4.0, "p90": 7.5, "p95": 8.0, "p99": 11.0, "max": 16.0 }
+    });
+    // The request that fails, the app's answer (a refusal's message, or a result), what the
+    // command says.
+    let cases: [(&str, Result<Value, &str>, &str); 5] = [
+        (
+            "windows.list",
+            Err("no window yet"),
+            "the app did not list its windows: no window yet",
+        ),
+        (
+            "windows.list",
+            Ok(json!({ "nope": 1 })),
+            "the app's window list did not parse",
+        ),
+        (
+            "perf.start",
+            Err("a span is running"),
+            "the app did not start the span: a span is running",
+        ),
+        (
+            "perf.stop",
+            Err("no span"),
+            "the app did not stop the span: no span",
+        ),
+        (
+            "perf.stop",
+            Ok(json!({ "frames": "many" })),
+            "the app's perf.stop answer is not a report",
+        ),
+    ];
+    for (failing, answer, said) in cases {
+        let dir = TempDir::new().expect("temp dir");
+        let listener = UnixListener::bind(dir.path().join("agent.sock")).expect("bind");
+        let records = dir.path().join("frame-times.jsonl");
+        let mut child = record_command(dir.path(), &records)
+            .spawn()
+            .expect("spawn flui perf record");
+        let mut peer = Peer::accept(&listener);
+        for (method, normal) in [
+            ("windows.list", json!({ "windows": ["w1"] })),
+            ("perf.start", json!({})),
+            ("perf.stop", report.clone()),
+        ] {
+            if method == "perf.stop" {
+                drop(child.stdin.take());
+            }
+            let (id, asked, _) = peer.request();
+            assert_eq!(asked, method);
+            if method == failing {
+                match &answer {
+                    Ok(result) => peer.answer(&id, result),
+                    Err(message) => peer.refuse(&id, message),
+                }
+                break;
+            }
+            peer.answer(&id, &normal);
+        }
+        let output = child.wait_with_output().expect("flui perf record ends");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{failing}: {stderr}");
+        assert!(
+            stderr.contains(said) && !stderr.contains("panicked"),
+            "{failing}: {stderr}"
+        );
+        assert!(!records.exists(), "{failing}: nothing is appended");
+    }
+}
+
+/// What the recorder refuses before it measures, or cannot keep after: a window handle that does
+/// not parse, no app to connect to, a records file that cannot be written.
+#[cfg(unix)]
+#[test]
+fn the_recorder_refuses_what_it_cannot_measure_or_keep() {
+    use std::os::unix::net::UnixListener;
+
+    use super::cli_record::Peer;
+
+    let dir = TempDir::new().expect("temp dir");
+    let records = dir.path().join("frame-times.jsonl");
+    let output = record_command(dir.path(), &records)
+        .args(["--window", "seven"])
+        .output()
+        .expect("flui runs");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success()
+            && stderr.contains("`seven` is not a window handle")
+            && !stderr.contains("panicked"),
+        "{stderr}"
+    );
+
+    let output = record_command(dir.path(), &records)
+        .env_remove("FLUI_AGENT_ENDPOINT")
+        .env_remove("FLUI_AGENT_TOKEN")
+        .output()
+        .expect("flui runs");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success() && !stderr.contains("panicked"),
+        "no session: {stderr}"
+    );
+
+    let listener = UnixListener::bind(dir.path().join("agent.sock")).expect("bind");
+    let unwritable = dir.path().join("missing/frame-times.jsonl");
+    let mut child = record_command(dir.path(), &unwritable)
+        .args(["--window", "w1"])
+        .spawn()
+        .expect("spawn flui perf record");
+    let mut peer = Peer::accept(&listener);
+    let (id, method, _) = peer.request();
+    assert_eq!(method, "perf.start");
+    peer.answer(&id, &json!({}));
+    drop(child.stdin.take());
+    let (id, _, _) = peer.request();
+    peer.answer(
+        &id,
+        &json!({
+            "frames": 90,
+            "frame_time": { "p50": 4.0, "p90": 7.5, "p95": 8.0, "p99": 11.0, "max": 16.0 }
+        }),
+    );
+    let output = child.wait_with_output().expect("flui perf record ends");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success()
+            && stderr.contains("could not write")
+            && !stderr.contains("panicked"),
+        "{stderr}"
     );
 }

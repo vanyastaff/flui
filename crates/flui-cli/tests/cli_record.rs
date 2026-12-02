@@ -74,6 +74,14 @@ impl Peer {
     pub(crate) fn answer(&mut self, id: &Value, result: &Value) {
         self.send(&json!({ "id": id, "result": result }).to_string());
     }
+
+    /// Refuses request `id` with `message`, as the agent answers a request it cannot serve.
+    pub(crate) fn refuse(&mut self, id: &Value, message: &str) {
+        self.send(
+            &json!({ "id": id, "error": { "code": "busy", "message": message, "retry": "soon" } })
+                .to_string(),
+        );
+    }
 }
 
 /// A recording started as `flui record` asks for one: `record.start` answered with number 7.
