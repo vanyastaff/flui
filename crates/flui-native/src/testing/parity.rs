@@ -74,7 +74,7 @@ impl Mark {
             Self::Yes => "✅",
             Self::Partial => "🟡",
             Self::Missing => "❌",
-            Self::Na => "—",
+            Self::Na => "–",
             Self::Unaudited => "❔",
         }
     }
@@ -229,7 +229,7 @@ impl Tally {
         self.0.iter().sum()
     }
 
-    /// ✅ counted as 2 and 🟡 as 1, with the scored cells: neither — nor ❔.
+    /// ✅ counted as 2 and 🟡 as 1, with the scored cells: neither – nor ❔.
     fn halves_and_applicable(self) -> (usize, usize) {
         let halves = 2 * self.get(Mark::Yes) + self.get(Mark::Partial);
         let scored = self.total() - self.get(Mark::Na) - self.get(Mark::Unaudited);
@@ -422,14 +422,14 @@ impl Parity {
             out,
             format_args!("## Summary\n\n{}\n", self.summary.trim_end()),
         );
-        out.push_str("| Environment | Host | ✅ | 🟡 | ❌ | — | ❔ | Score | Ready | Nightly runner | Nightly ✅ |\n");
+        out.push_str("| Environment | Host | ✅ | 🟡 | ❌ | – | ❔ | Score | Ready | Nightly runner | Nightly ✅ |\n");
         out.push_str("|:--|:--|--:|--:|--:|--:|--:|--:|:-:|:--|--:|\n");
         for host in &self.host {
             let tally = self.tally(host, false);
             let (halves, applicable) = tally.halves_and_applicable();
             let needed = self.tally(host, true);
             let ready = if host.test_double {
-                "—"
+                "–"
             } else if needed.get(Mark::Yes) + needed.get(Mark::Na) == needed.total() {
                 "yes"
             } else {
@@ -447,7 +447,7 @@ impl Parity {
                     tally.get(Mark::Na),
                     tally.get(Mark::Unaudited),
                     percent(halves, applicable),
-                    host.nightly.as_deref().unwrap_or("—"),
+                    host.nightly.as_deref().unwrap_or("–"),
                     self.nightly_rows(host),
                 ),
             );
@@ -512,7 +512,7 @@ impl Parity {
             if !evidence.is_empty() {
                 out.push_str("<details>\n<summary>Run evidence</summary>\n\n");
                 for (feature, text) in evidence {
-                    line(out, format_args!("- **{feature}** — {text}"));
+                    line(out, format_args!("- **{feature}**: {text}"));
                 }
                 out.push_str("\n</details>\n\n");
             }

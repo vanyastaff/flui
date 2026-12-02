@@ -2107,7 +2107,8 @@ left as it was.
 Files outside the task's list: `crates/flui-objects/src/shown.rs` (`SliverFrame::new`), the
 module documentation of `sliver/pass_through.rs`, `tests/harness/sliver_pass_through.rs`,
 `tests/harness/configuration.rs`, `tests/render_object_harness.rs`, the crate's
-`ARCHITECTURE.md`, the facade's `tests/main.rs`, `docs/gaps.md` and the parity files.
+`ARCHITECTURE.md`, the facade's `tests/main.rs`, `docs/gaps.md`, the parity files and the
+parity renderer (`crates/flui-native/src/testing/parity.rs`).
 
 `cargo fmt --all` and `cargo clippy --locked -p flui-objects -p flui-widgets --all-targets -- -D
 warnings`, and `cargo clippy --locked -p flui --no-default-features --test facade_it -- -D
@@ -2115,13 +2116,11 @@ warnings` for the readback: clean. `cargo test --locked --no-fail-fast -p flui-o
 flui-widgets`: `flui-objects` 15 unit, 57 harness (1 ignored), 19 and 2 doc tests passed; `flui-widgets` 35
 unit, 2 `image`, 1 nested-scroll, 26 perf, 1 routable, 266 `widgets_it` and 73 and 3 doc tests
 passed. `cargo test --locked -p flui-native parity` passed (`parity_document_matches_its_source`,
-`absent_positions_claim_no_support`). `tools/prose-check.sh origin/main` fails on six lines of
-`docs/platform-parity.md`, the summary rows and the new row and its evidence, each for the long
-dash the parity renderer writes as its mark for a position with nothing to claim and as its
-evidence separator; it finds nothing on any other added line. No pull request had changed that
-document since the script landed, so a change that adds a parity row fails CI's prose step until
-the script or the renderer treats the rendered document otherwise. Heli, nextest and
-cargo-gamma were not installed, so plain cargo ran.
+`absent_positions_claim_no_support`), and `cargo clippy --locked -p flui-native --all-targets --
+-D warnings` is clean. `tools/prose-check.sh origin/main` prints nothing: the parity renderer
+(`crates/flui-native/src/testing/parity.rs`) writes the en dash for a position with nothing to
+claim and a colon after a row's feature in its run evidence, so the rendered document holds no
+long dash. Heli, nextest and cargo-gamma were not installed, so plain cargo ran.
 
 Each changed line was mutated by hand, one at a time, 73 mutants and the harness or the widget
 tests rerun. Twelve survived the first run: for eight the cases above with the test double,
