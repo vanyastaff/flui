@@ -259,11 +259,18 @@ impl<C: Target> Tester<C> {
     }
 
     /// Write the capture of `step`, which returned; a refusal or a panicked write is logged, since
-    /// no diagnosis prints it.
+    /// no diagnosis prints it. The log runs contained, as the write does: a subscriber is user
+    /// code, and a step that returned does not unwind for its capture.
     pub(crate) fn write_returned(&mut self, step: u64) {
         let capture = self.write_capture(step);
         if let StepCapture::Refused { .. } | StepCapture::Panicked { .. } = capture {
-            tracing::warn!(step, %capture, "the capture of a step that returned");
+            let mut logged = flui_foundation::panic::FirstPanic::new();
+            logged.contain(|| {
+                tracing::warn!(step, %capture, "the capture of a step that returned");
+            });
+            if let Some(payload) = logged.into_payload() {
+                flui_foundation::panic::discard_payload(payload);
+            }
         }
     }
 
@@ -319,7 +326,10 @@ impl<C: Target> Tester<C> {
         self.window
     }
 
+    /// Begin a step of the journal; an open [`measure`](Tester::measure) window lets go of the
+    /// step it held, whose frame this step may move on.
     fn step(&mut self, verb: &'static str, caller: &'static Location<'static>) -> Step {
+        self.capture.began();
         self.journal.begin(verb, caller)
     }
 
@@ -564,6 +574,7 @@ impl<C: Connection> Tester<C> {
         params.button = PointerButton::Secondary;
         params.options = self.take_options();
         self.act::<ElementTap>(&step, find.locator(), params)
+            .map(|()| self.returned(&step, ()))
     }
 
     /// Press the one element `find` names for the platform's long-press delay, then release.
@@ -1424,6 +1435,23 @@ mod tests {
             0,
             "nothing was written"
         );
+        t.finish();
+    }
+
+    /// With every step's capture on, a returning step whose write panics still returns, and the
+    /// tester's end runs clean: the write and its log run contained.
+    ///
+    /// Fails if a returning step's capture write unwinds the step or poisons the tester.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_returning_step_whose_write_panics_still_returns() {
+        let root = tempfile::tempdir().expect("a scratch directory");
+        let connection = Headless::mount(Text::new("Hello"), &TestWindow::default());
+        let window = connection.window_id();
+        let mut t = Tester::over(PanickingCapture::new(connection), window);
+        t.capture = CaptureSite::under(root.path(), true);
+        let _node = t.read(&find::text("Hello"));
+        t.tap(&find::text("Hello"));
         t.finish();
     }
 

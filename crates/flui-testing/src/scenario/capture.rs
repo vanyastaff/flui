@@ -136,6 +136,9 @@ mod wasm {
             false
         }
 
+        /// No window holds a step to let go of.
+        pub(crate) fn began(&self) {}
+
         /// No window holds a step.
         pub(crate) fn hold(&self, _step: u64) -> bool {
             false
@@ -262,6 +265,14 @@ mod files {
         /// Whether a step that returns writes its capture too.
         pub(crate) fn every(&self) -> bool {
             self.every
+        }
+
+        /// A step began: an open measure window lets go of the step it held, since the frame at
+        /// its close may be this step's, which may not return.
+        pub(crate) fn began(&self) {
+            if let Window::Open { .. } = self.window.get() {
+                self.window.set(Window::Open { last: None });
+            }
         }
 
         /// Whether an open measure window holds the capture of `step`, which returned: the

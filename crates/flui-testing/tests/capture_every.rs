@@ -64,6 +64,12 @@ fn steps(tester: &Path) -> Vec<u64> {
 /// Run this binary's test `test` alone, with `root` as the captures' root and
 /// `FLUI_TEST_CAPTURE_EVERY` set when `every` is: what the test printed.
 fn run_child(test: &str, root: &Path, every: bool) -> String {
+    run_child_with(test, root, every.then_some("1"))
+}
+
+/// Run this binary's test `test` alone, with `root` as the captures' root and
+/// `FLUI_TEST_CAPTURE_EVERY` set to `every` when it is `Some`: what the test printed.
+fn run_child_with(test: &str, root: &Path, every: Option<&str>) -> String {
     let mut child = Command::new(std::env::current_exe().expect("the test binary has a path"));
     child
         .args([
@@ -75,8 +81,8 @@ fn run_child(test: &str, root: &Path, every: bool) -> String {
         .env("FLUI_TEST_CAPTURE", root)
         .env(CHILD, "1")
         .env_remove("FLUI_TEST_CAPTURE_EVERY");
-    if every {
-        child.env("FLUI_TEST_CAPTURE_EVERY", "1");
+    if let Some(every) = every {
+        child.env("FLUI_TEST_CAPTURE_EVERY", every);
     }
     let output = child.output().expect("the test binary runs");
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -165,6 +171,11 @@ fn every_returning_verb_leaves_a_capture() {
         Returning {
             verb: "tap",
             steps: |t| t.tap(&find::text("Pad")),
+            count: 1,
+        },
+        Returning {
+            verb: "secondary_tap",
+            steps: |t| t.secondary_tap(&find::text("Pad")),
             count: 1,
         },
         Returning {
@@ -345,7 +356,79 @@ fn every_returning_verb_leaves_a_capture() {
             "{verb}: the journal names the verb: {:?}",
             failed.diagnosis().journal
         );
+        drop(failed);
+        assert_eq!(
+            steps(&directory),
+            (1..=count).collect::<Vec<u64>>(),
+            "{verb}: a try_ form's error writes no capture"
+        );
     }
+}
+
+/// A `measure` inside another leaves its steps to the outer window, and a window writes its last
+/// step only when that step returned: a step that began after it and failed lets it go, since the
+/// frame at the window's close may be the failed step's.
+///
+/// Fails if an inner window writes inside the outer one, or a window writes a step whose frame a
+/// later step moved on.
+#[test]
+fn a_window_writes_only_its_last_returned_step() {
+    let test = "a_window_writes_only_its_last_returned_step";
+    let written = |tester: &Path| {
+        if tester.exists() {
+            steps(tester)
+        } else {
+            Vec::new()
+        }
+    };
+    if root().is_none() {
+        let root = tempfile::tempdir().expect("a scratch directory");
+        run_child(test, root.path(), true);
+        let directory = test_directory(root.path(), test);
+        assert_eq!(
+            written(&directory.join("1")),
+            [2],
+            "the outer window's last step"
+        );
+        assert_eq!(
+            written(&directory.join("2")),
+            [1],
+            "the pump before the window writes; the try_ error lets the window's pump go"
+        );
+        return;
+    }
+    let mut unobserved = Tester::mount_unobserved(Text::new("Hello"), TestWindow::default());
+    unobserved.measure(|t| {
+        t.measure(Tester::pump);
+        t.pump();
+    });
+    drop(unobserved);
+    let mut observed = Tester::mount(Text::new("Hello"));
+    observed.pump();
+    observed.measure(|t| {
+        t.pump();
+        drop(t.try_read(&find::text("Absent")));
+    });
+}
+
+/// `FLUI_TEST_CAPTURE_EVERY` set to the empty string is off: a step that returns writes nothing.
+///
+/// Fails if an empty value turns every step's capture on.
+#[test]
+fn an_empty_every_writes_no_returning_step() {
+    let test = "an_empty_every_writes_no_returning_step";
+    if root().is_none() {
+        let root = tempfile::tempdir().expect("a scratch directory");
+        run_child_with(test, root.path(), Some(""));
+        assert!(
+            !test_directory(root.path(), test).join("1").exists(),
+            "no step that returns writes with an empty value"
+        );
+        return;
+    }
+    let mut t = Tester::mount(Text::new("Hello"));
+    t.pump();
+    drop(t.read(&find::text("Hello")));
 }
 
 /// A `measure` whose steps unwind closes its window as it unwinds, so the steps after it write
