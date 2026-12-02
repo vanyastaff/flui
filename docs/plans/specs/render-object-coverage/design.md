@@ -926,9 +926,6 @@ What is still unknown, and what would settle each. Nothing below is built on unr
   `position_child` stores the offset, so `GridParentData` should be definable in
   `flui-objects`; every such type on `main` is in `flui-rendering`. The grid task's first step
   defines it and mounts one child. If it fails, the type is a one-file gated addition.
-- **A mounted child that a layout skips (W24).** Whether a child that is not laid out in a pass
-  leaves the pipeline consistent (its dirty flag, its stale size). Reading how the layout walk
-  treats a dirty child its parent did not visit settles it; the fallback is to lay it out.
 - **The engine cost of an isolated group (W26).** What an offscreen group costs in the
   retained scene, and whether damage tracking can patch a blend-mode change without redrawing
   the group. The ADR measures it with the perf scenarios of ADR-0396.

@@ -54,7 +54,7 @@ mod text;
 
 // --- flat re-exports (layout) ---
 pub use layout::{
-    AlignMotion, AnimatedSizeState, CrossAxisAlignment, FlexDirection, MainAxisAlignment,
+    AlignMotion, AnimatedSizeState, CrossAxisAlignment, FitAxes, FlexDirection, MainAxisAlignment,
     MainAxisSize, OverflowBarAlignment, OverflowBoxFit, PositionedSpec, StackFit, TableColumnWidth,
     TranslationFraction, VerticalDirection, WrapAlignment, WrapCrossAlignment,
 };
@@ -63,13 +63,13 @@ pub use layout::{
     LayoutConstraintsCell, RenderAlign, RenderAnimatedAlign, RenderAnimatedInset,
     RenderAnimatedSize, RenderAspectRatio, RenderBaseline, RenderCenter, RenderConstrainedBox,
     RenderConstrainedOverflowBox, RenderConstraintsTransformBox, RenderContainer,
-    RenderCustomMultiChildLayoutBox, RenderCustomSingleChildLayoutBox, RenderFittedBox, RenderFlex,
-    RenderFlow, RenderFractionalTranslation, RenderFractionallySizedBox, RenderIndexedStack,
-    RenderIntrinsicHeight, RenderIntrinsicWidth, RenderLayoutBuilder, RenderLimitedBox,
-    RenderListBody, RenderOverflowBar, RenderPadding, RenderRotatedBox, RenderSizedBox,
-    RenderSizedOverflowBox, RenderStack, RenderTable, RenderTheater, RenderToolbarItems,
-    RenderTransform, RenderWrap, SizeMotion, SizeMotionHandle, SliverBuildInput,
-    SliverConstraintsCell, SliverLayoutDimensions, ToolbarItemsSplit,
+    RenderCustomMultiChildLayoutBox, RenderCustomSingleChildLayoutBox, RenderFirstThatFits,
+    RenderFittedBox, RenderFlex, RenderFlow, RenderFractionalTranslation,
+    RenderFractionallySizedBox, RenderIndexedStack, RenderIntrinsicHeight, RenderIntrinsicWidth,
+    RenderLayoutBuilder, RenderLimitedBox, RenderListBody, RenderOverflowBar, RenderPadding,
+    RenderRotatedBox, RenderSizedBox, RenderSizedOverflowBox, RenderStack, RenderTable,
+    RenderTheater, RenderToolbarItems, RenderTransform, RenderWrap, SizeMotion, SizeMotionHandle,
+    SliverBuildInput, SliverConstraintsCell, SliverLayoutDimensions, ToolbarItemsSplit,
 };
 
 // --- flat re-exports (proxy) ---

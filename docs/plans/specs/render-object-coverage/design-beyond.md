@@ -423,14 +423,14 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
 
 ## W24. First that fits
 
-- **Shape.** `RenderFirstThatFits` *(proposed, `layout/first_that_fits.rs`)*, `Arity =
-  Variable`, with `FitAxes { Horizontal, Vertical, Both }` *(proposed)*.
+- **Shape.** `RenderFirstThatFits` (`layout/first_that_fits.rs`), `Arity =
+  Variable`, with `FitAxes { Horizontal, Vertical, Both }`, `Both` by default.
 - **Layout: each child once per pass, under one set of constraints.** Every alternative but
   the last is laid out, in order, under the *probe constraints*: the incoming ones loosened,
   with the maximum lifted on the chosen axes. The first whose size is finite and within the
   incoming maximum is the choice, and it is shown at that size; it is not laid out again. The
-  object's size is that size constrained by the incoming constraints, with the child at the
-  start. The last alternative is never probed: when no earlier one fits it is laid out under
+  object's size is that size constrained by the incoming constraints, with the child at its
+  top left. The last alternative is never probed: when no earlier one fits it is laid out under
   the incoming constraints, once.
 - **Why not probe and then lay out again.** A child that builds during layout
   (`LayoutBuilder`) is rebuilt for each distinct set of constraints it is laid out under.
@@ -443,12 +443,22 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
 - **A probe is a real layout.** A dry layout would be cheaper and cannot answer for a child
   that builds during layout: `RenderLayoutBuilder::compute_dry_layout` returns zero and
   reports through `tracing::error!`.
-- **Shown.** Only the choice is in `SliverParts`. The others stay mounted, so their state
-  survives a switch; they are not painted, not hit and not published.
-- **Alternatives after the choice** are not laid out in that pass
-  ([design.md](design.md), "Unverified"); if the pipeline does not accept a mounted child that
-  a layout skips, they are laid out under the incoming constraints, which costs a layout each
-  and changes nothing visible.
+- **Shown.** The choice and its baselines are one record of the object, cleared when a layout
+  starts and written when the walk accepts the size it returns (`SliverParts` is a sliver's
+  record and has no box form). The others stay mounted, so their state survives a switch; they
+  are not painted, not hit and not published.
+- **Alternatives after the choice** are not laid out in that pass. The pipeline accepts a
+  mounted child that a layout skips: a dirty one marks its parent, which skips it again, and
+  keeps its flag; `flush_layout` drops a queued entry that has no cached constraints
+  (`crates/flui-rendering/src/pipeline/owner/layout.rs`); a relayout boundary is laid out alone
+  under the constraints it last had; and paint, hit testing and semantics pass over a child
+  whose placement stamp is not its parent's current layout (`RenderState::was_placed_by`).
+  A child never laid out has no stamp and reads as placed, so the object's paint, hit test and
+  semantics visit read the shown record, as `RenderTheater` does for its offstage entries.
+- **A refused probe ends the choice.** The walk refuses a non-finite size and hands the parent
+  a zero stand-in, and the context tells only that some layout of the pass was degraded, so
+  after such a probe the last alternative is shown; the dry layout does the same at a dry size
+  that is not finite.
 - **Intrinsics** are the first alternative's; the dry layout makes the same choice from the
   children's dry sizes. With an alternative that builds during layout both inherit
   `RenderLayoutBuilder`'s zero answer and its report, as any parent of one does; the
@@ -460,8 +470,10 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
 - **Crates.** `flui-objects`, `flui-widgets`.
 - **Replaced forms.** None. `OverflowBar` is the special case "a row, else a column of the same
   children"; this object chooses between different children.
-- **Pitfalls elsewhere (recollection).** SwiftUI's `ViewThatFits` instantiates every
-  alternative and tests the ideal size, so a flexible one always fits.
+- **Pitfalls elsewhere.** SwiftUI's `ViewThatFits`, by Apple's documentation, selects the first
+  child whose ideal size on the constrained axes fits the proposed size, both axes by default;
+  the ideal size of a flexible view is not the size it then takes. The documentation does not
+  say which child is shown when none fits, nor whether every alternative is instantiated.
 - **Alternative: `LayoutBuilder` and a comparison in the application.** The application must
   know each alternative's size without building it. That is the case the object exists for.
 - **Alternative: build only the choice.** State is lost on every switch, and the choice needs a

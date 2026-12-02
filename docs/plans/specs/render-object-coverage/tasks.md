@@ -107,7 +107,7 @@
 | RC31 | The sliver per-child transform seam: the hook, the hit-test transform, a twice-painted child walked once | R15, R25 | `flui-rendering` | RC26 | yes | not started |
 | RC32 | Tap regions, accessibility activations: one production door, a class for every action, classification by ancestry, the consuming stop and its typed outcome | R12 | `flui-protocol`, `flui-view`, `flui-runtime`, `flui-testing`, `flui-widgets` (tests) | RC15 | | not started |
 | RC33 | `AnchoredPlacement`; the popup menu and the selection toolbar move onto it | R23 | `flui-widgets` | — | | not started |
-| RC34 | `RenderFirstThatFits`, `FirstThatFits` | R24 | `flui-objects`, `flui-widgets` | RC43 | | not started |
+| RC34 | `RenderFirstThatFits`, `FirstThatFits` | R24 | `flui-objects`, `flui-widgets` | RC43 | | in review |
 | RC35 | The leading-run rule; `RenderWrap` with `max_runs`, an indicator and a keyed reserve; a stateful `Wrap` that relabels it on the split's wake | R22 | `flui-objects`, `flui-widgets` | RC43 | | not started |
 | RC36 | The `tracks` module; `TableColumnWidth` becomes `TrackSize` in every crate and package; `RenderTable` moves onto it | R21 | `flui-objects`, `flui-widgets`, `flui-sdk`, `flui-material` | — | | not started |
 | RC37 | `GeometryObserver`, a leader watch around its child | R19 | `flui-widgets` | — | | not started |
@@ -961,8 +961,8 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
 
 - **What:** W24. `RenderFirstThatFits`, `FitAxes`, `FirstThatFits`: each alternative laid out
   once per pass, the probe's size the shown size, the last alternative never probed. The
-  first step settles whether a mounted child may be skipped by a layout
-  ([design.md](design.md), "Unverified").
+  pipeline accepts a mounted child that a layout skips
+  ([design-beyond.md](design-beyond.md#w24-first-that-fits), "Alternatives after the choice").
 - **Owns:** `crates/flui-objects/src/layout/first_that_fits.rs` (new),
   `crates/flui-objects/tests/harness/first_that_fits.rs` (new),
   `crates/flui-widgets/src/layout/first_that_fits.rs` (new) and its test module.
@@ -1756,3 +1756,99 @@ test mounted the new pager shallower than the old, so that it attaches first), `
 from the first page turning to page 1, the page listener reading the raw page. Two
 `.max(0.0)` calls, on the inset and on the validated fraction, could not be shown by any
 mutation and were removed.
+
+### RC34
+
+Built: `RenderFirstThatFits` with `FitAxes` (`crates/flui-objects/src/layout/first_that_fits.rs`)
+and its widget `FirstThatFits` (`crates/flui-widgets/src/layout/first_that_fits.rs`). Every
+alternative but the last is laid out once, in order, under the incoming constraints loosened
+with the maximum lifted on the chosen axes (`Both` by default); the first whose size is within
+the incoming maximum is shown at that size and not laid out again. When none fits the last is
+laid out once under the incoming constraints; it is never probed. The alternatives after the
+choice are not laid out. The child sits at the top left and the object takes its size
+constrained by the incoming constraints. A probe in which the walk served a stand-in
+(`descendant_layout_degraded`) ends the probing on the last alternative, since a refused size is
+answered with a zero that would fit; the dry layout ends at a dry size that is not finite. The
+shown slot and its baselines are one record of the object, cleared when a layout starts and
+written only when `validate_layout_output` accepts the size, so a failed or refused layout shows
+nothing until one succeeds; paint, hit testing, `visits_child_for_semantics` and the actual
+baseline read it. The intrinsic sizes are the first alternative's, and the dry layout and the
+dry baseline make the layout's choice.
+
+The pipeline accepts a mounted child that a layout skips, so no frozen crate changed. A dirty
+child marks its parent, which skips it again, and keeps its flag; `flush_layout` drops a queued
+entry with no cached constraints and keeps its flag
+(`crates/flui-rendering/src/pipeline/owner/layout.rs:206-254`); a skipped relayout boundary is
+queued by the mark walk (`crates/flui-rendering/src/pipeline/scheduler.rs:306-317`) and laid out
+alone under its cached constraints; and paint
+(`crates/flui-rendering/src/pipeline/owner/paint.rs:1006-1017`), hit testing
+(`crates/flui-rendering/src/pipeline/owner/hit_test.rs:192-197`) and semantics
+(`crates/flui-rendering/src/pipeline/owner/semantics.rs:813-818`) pass over a child whose
+placement stamp is not its parent's current layout
+(`crates/flui-rendering/src/storage/state/offset.rs:150-154`; stamps are written only for the
+children a pass laid out, `crates/flui-rendering/src/pipeline/owner/subtree_arena.rs:164-176`).
+A child never laid out has no stamp and reads as placed, so the object's own paint, hit test
+and semantics visit read its record. `RenderTheater` relies on the same for its offstage entries
+(`crates/flui-objects/src/layout/theater.rs:29-42`).
+
+Decisions the spec left open: the record is the object's own `Option<Shown>`, since
+`SliverParts` is a sliver's record; the shared row
+`harness_first_that_fits_hits_and_publishes_a_child_only_where_it_paints` runs, though
+`every_keeper_of_a_shown_record_runs_the_shared_row` detects only `OverflowClip` and
+`SliverParts` fields and was not extended; the hit test does not check the object's own size,
+since the child lies inside it and paint does not clip; an actual baseline is taken from the
+walk, which answers only finite distances, and a dry baseline that is not finite is left out.
+
+Tests. Harness (`crates/flui-objects/tests/harness/first_that_fits.rs`, the family
+`family_first_that_fits`): `harness_first_that_fits_shows_the_first_alternative_that_fits` (the
+probes' constraints, a size exactly the maximum, a minimum, a baseline that is not finite, no
+alternative), `harness_first_that_fits_lays_each_alternative_out_once_per_pass` (passes on one
+axis, a tight pass that makes the last a relayout boundary, a skipped boundary and a skipped
+child marked dirty, then idle frames),
+`harness_first_that_fits_falls_back_to_its_last_alternative` (a filling first alternative,
+poisoned until the layout settles), `harness_first_that_fits_hides_the_others_from_hits_and_semantics`
+(the published labels, hits at a switch, a failed layout, and a size the walk refuses under an
+overflow box that keeps its own size), `harness_first_that_fits_on_one_axis_ignores_the_other`
+(three axes, the probes' constraints, `set_axes` and its impact, a change of axes in place),
+`harness_first_that_fits_dry_layout_makes_the_same_choice` (nine cases, among them an
+alternative whose size follows its maximum, probed and last, and a baseline that is not finite,
+plus the intrinsics). The shared row
+`harness_first_that_fits_hits_and_publishes_a_child_only_where_it_paints` (in `shown.rs`), a
+row of `configuration.rs` and its `shown` layout fact. Widget tests
+(`crates/flui-widgets/tests/first_that_fits.rs`, over the scenario tester):
+`a_layout_builder_in_an_alternative_builds_once_per_pass_and_settles` and
+`a_first_that_fits_hands_its_axes_to_its_layout`.
+
+`cargo fmt --all --check` and `cargo clippy --locked -p flui-objects -p flui-widgets
+--all-targets -- -D warnings`: clean. `cargo test --locked --no-fail-fast -p flui-objects -p
+flui-widgets`: `flui-objects` 14 unit, 55 harness (1 ignored), 19 and 2 doc tests passed;
+`flui-widgets` 35 unit, 2 `image`, 1 nested-scroll, 26 perf, 1 routable, 256 `widgets_it` and
+73 and 3 doc tests passed. `tools/prose-check.sh origin/main` prints nothing. Heli, nextest and
+cargo-gamma were not installed, so plain cargo ran and each changed line was mutated by hand.
+
+Mutations caught: `fits` with `<` on either axis or either axis left out; `lifts_width` or
+`lifts_height` true only for `Both`, `lifts_width` true for `Vertical`; the probe never lifting
+and always lifting; the last alternative probed; the fit check dropped; an alternative that does
+not fit ending the probing; a degraded probe not ending it, and degradation ignored; the dry
+probe's finiteness check dropped; the probe constraints of a probed choice replaced by the
+incoming ones in the dry baseline; no alternative taking the biggest size, in the layout and the
+dry layout; the last laid out under the probe constraints, in the layout and the dry layout; a
+probed choice laid out again under the incoming constraints, and measured again in the dry
+layout; the child placed off the origin; the size left unconstrained; the record not cleared;
+the record written for a size the walk refuses; the dry baseline's finiteness filter dropped;
+the baseline slots swapped and the ideographic read as alphabetic; each intrinsic answering 1 with
+no children or reading the last child; paint dropped and painting the first child; every child
+published; the first child hit; `set_axes` with its equality inverted and with no impact; the
+`shown` layout fact not written; the widget not setting the axes on an update. Equivalent:
+`position_child(slot, Offset::ZERO)` dropped, since a child's offset is seeded from the one it
+last committed, which this object only ever sets to zero (kept for a child adopted with
+another parent's offset); `FitAxes::Both` as the inspector's default replaced, which changes only
+whether the field prints at its default and which no row of any render object reads; the
+widget's `create_render_object` not setting the axes, since the first build pushes the
+configuration through `update_render_object`
+(`crates/flui-view/src/element/behavior.rs:1412-1415`).
+Two lines survived and were removed: the finiteness filter on the actual baseline, which the
+walk applies, and the hit test's check of the object's own size, which holds its child within it. Two
+were removed on reading, before the run: the loosening of the incoming constraints, of which
+the probe reads only the maximum, and the check of only the lifted axes in `fits`, since on the
+other axis the walk holds the size within the maximum.

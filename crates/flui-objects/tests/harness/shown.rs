@@ -20,6 +20,11 @@
 //! `RenderSliverGrid`, `RenderSliverCarousel`) are each a
 //! [`LazySliverKeeper`], mounted by the same hosts in a 300×300 viewport whose
 //! item at index 0 is such a child.
+//!
+//! `RenderFirstThatFits` keeps the shown answer of a box that shows one of its
+//! children: its paint, hit testing, semantics visit and actual baseline read
+//! it. Its shared row is driven by a [`FirstThatFitsKeeper`] over three such
+//! children, `target` in the one it shows.
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
@@ -35,8 +40,8 @@ use flui_foundation::{Leaf, RenderId};
 use flui_objects::{
     AnimatedSizeState, CarouselConfig, CarouselGeometry, CarouselItemFrames, CarouselLayout,
     RenderAlign, RenderAnimatedInset, RenderAnimatedSize, RenderClipRect, RenderColoredBox,
-    RenderConstrainedBox, RenderConstraintsTransformBox, RenderFittedBox, RenderIndexedStack,
-    RenderInputRegion, RenderSemanticsAnnotations, RenderSliverCarousel,
+    RenderConstrainedBox, RenderConstraintsTransformBox, RenderFirstThatFits, RenderFittedBox,
+    RenderIndexedStack, RenderInputRegion, RenderSemanticsAnnotations, RenderSliverCarousel,
     RenderSliverFixedExtentList, RenderSliverGrid, RenderSliverList, RenderSliverToBoxAdapter,
     RenderStack, RenderViewport, RenderWrap, SizeMotion, SizeMotionHandle,
 };
@@ -678,6 +683,70 @@ pub(super) fn harness_animated_inset_hits_and_publishes_a_child_only_where_it_pa
     hits_and_publishes_a_child_only_where_it_paints::<RenderAnimatedInset>(ANIMATED_INSET, || {
         animated_inset(Clip::HardEdge, content(leaf_of(TARGET)))
     });
+}
+
+// ============================================================================
+// The first-that-fits layout
+// ============================================================================
+
+/// The labels of the first-that-fits layout's three alternatives, in order: one wider than
+/// either host, which its probe finds, the one holding `target`, which fits and is shown, and
+/// one after it, which is not laid out.
+const ALTERNATIVES: [&str; 3] = ["too wide", "fitting", "after"];
+
+/// `RenderFirstThatFits` as the shared row drives it. It does not clip, so `target` is shown
+/// whole; its early exit is a layout with no alternative left.
+#[derive(Clone, Copy)]
+struct FirstThatFitsKeeper;
+
+impl Keeper for FirstThatFitsKeeper {
+    fn name(self) -> &'static str {
+        "first_that_fits"
+    }
+
+    fn label(self) -> &'static str {
+        "box"
+    }
+
+    fn mount(self, host: Host, subject: TreeNode) -> FrameRun {
+        mount(host, subject)
+    }
+
+    fn reported_clip(self, run: &FrameRun) -> Option<Rect> {
+        let id = run.id("box");
+        run.owner()
+            .render_object::<RenderFirstThatFits>(id)
+            .expect("the keeper is a first-that-fits layout")
+            .describe_approximate_paint_clip(1, run.box_geometry(id))
+    }
+
+    fn shown_clip(self, _run: &FrameRun, _target: Rect) -> Option<Rect> {
+        None
+    }
+
+    fn empty(self, run: &mut FrameRun) {
+        for label in ALTERNATIVES {
+            let id = run.id(label);
+            assert!(run.owner_mut().remove_render_object(id) > 0);
+        }
+    }
+}
+
+/// The layout over its three alternatives, `target` a 40×40 leaf in the second.
+fn first_that_fits() -> TreeNode {
+    let [too_wide, fitting, after] = ALTERNATIVES;
+    box_node(RenderFirstThatFits::new())
+        .label("box")
+        .child(seen_child("wide", leaf_of(Rect::from_ltrb(0.0, 0.0, 400.0, 40.0))).label(too_wide))
+        .child(seen_child("target", leaf_of(Rect::from_ltrb(0.0, 0.0, 40.0, 40.0))).label(fitting))
+        .child(seen_child("last", leaf_of(Rect::from_ltrb(0.0, 0.0, 20.0, 20.0))).label(after))
+}
+
+pub(super) fn harness_first_that_fits_hits_and_publishes_a_child_only_where_it_paints() {
+    hits_and_publishes_a_child_only_where_it_paints::<RenderFirstThatFits>(
+        FirstThatFitsKeeper,
+        first_that_fits,
+    );
 }
 
 // ============================================================================

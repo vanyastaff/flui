@@ -104,6 +104,7 @@
 //! | `RenderShrinkWrappingViewport` | `harness_shrink_wrapping_viewport_*` | yes | — | — | yes | — |
 //! | `RenderWrap` | `harness_render_wrap_*`, `harness_wrap_*` | yes | yes | yes | yes | shown clip |
 //! | `RenderOverflowBar` | `harness_overflow_bar_*` | yes | yes | — | yes | dry layout, intrinsics, baseline, rtl, updates |
+//! | `RenderFirstThatFits` | `harness_first_that_fits_*` | yes | yes | yes | yes | dry layout, baseline, shown record |
 //! | `RenderIntrinsicWidth` | `harness_intrinsic_width_*` | yes | — | — | yes | queries |
 //! | `RenderIntrinsicHeight` | `harness_intrinsic_height_*` | yes | — | — | yes | queries |
 //! | `RenderConstrainedOverflowBox` | `harness_constrained_overflow_box_*` | yes | — | — | yes | — |
@@ -150,6 +151,8 @@ mod harness_snapshot;
 // The modules of `harness/`, listed in `FAMILY_FILES`.
 #[path = "harness/configuration.rs"]
 mod configuration;
+#[path = "harness/first_that_fits.rs"]
+mod first_that_fits;
 #[path = "harness/flutter_corpus.rs"]
 mod flutter_corpus;
 #[path = "harness/image_paint.rs"]
@@ -330,6 +333,7 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderShrinkWrappingViewport",
     "RenderWrap",
     "RenderOverflowBar",
+    "RenderFirstThatFits",
     "RenderIntrinsicWidth",
     "RenderIntrinsicHeight",
     "RenderConstrainedOverflowBox",
@@ -13650,6 +13654,7 @@ macro_rules! family_files {
 /// (`family_files_are_mounted_and_listed`).
 const FAMILY_FILES: &[(&str, &str)] = family_files![
     configuration,
+    first_that_fits,
     flutter_corpus,
     image_paint,
     layout_geometry,
@@ -16307,6 +16312,10 @@ fn family_shown() {
                 shown::harness_animated_inset_hits_and_publishes_a_child_only_where_it_paints,
             ),
             (
+                "first_that_fits_hits_and_publishes_a_child_only_where_it_paints",
+                shown::harness_first_that_fits_hits_and_publishes_a_child_only_where_it_paints,
+            ),
+            (
                 "sliver_list_hits_and_publishes_a_child_only_where_it_paints",
                 shown::harness_sliver_list_hits_and_publishes_a_child_only_where_it_paints,
             ),
@@ -16524,6 +16533,39 @@ fn family_overflow_bar() {
             (
                 "overflow_bar_describes_its_configuration",
                 overflow_bar::harness_overflow_bar_describes_its_configuration,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn family_first_that_fits() {
+    run_family(
+        "first_that_fits",
+        &[
+            (
+                "first_that_fits_shows_the_first_alternative_that_fits",
+                first_that_fits::harness_first_that_fits_shows_the_first_alternative_that_fits,
+            ),
+            (
+                "first_that_fits_lays_each_alternative_out_once_per_pass",
+                first_that_fits::harness_first_that_fits_lays_each_alternative_out_once_per_pass,
+            ),
+            (
+                "first_that_fits_falls_back_to_its_last_alternative",
+                first_that_fits::harness_first_that_fits_falls_back_to_its_last_alternative,
+            ),
+            (
+                "first_that_fits_hides_the_others_from_hits_and_semantics",
+                first_that_fits::harness_first_that_fits_hides_the_others_from_hits_and_semantics,
+            ),
+            (
+                "first_that_fits_on_one_axis_ignores_the_other",
+                first_that_fits::harness_first_that_fits_on_one_axis_ignores_the_other,
+            ),
+            (
+                "first_that_fits_dry_layout_makes_the_same_choice",
+                first_that_fits::harness_first_that_fits_dry_layout_makes_the_same_choice,
             ),
         ],
     );

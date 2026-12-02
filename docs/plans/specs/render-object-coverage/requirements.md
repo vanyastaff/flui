@@ -1307,8 +1307,10 @@ Acceptance: `harness_first_that_fits_shows_the_first_alternative_that_fits`,
 `harness_first_that_fits_dry_layout_makes_the_same_choice`; widget test
 `a_layout_builder_in_an_alternative_builds_once_per_pass_and_settles`.
 
-Pitfalls elsewhere (recollection): every alternative is instantiated, with its side effects; an
-alternative that expands always "fits".
+Pitfalls elsewhere: SwiftUI's `ViewThatFits` selects by the ideal size on the constrained axes
+(Apple's documentation), which for a flexible view is not the size it takes. That every
+alternative is instantiated, with its side effects, is a recollection the documentation does not
+state.
 
 ### R25. A lazy list transforms each item by its place in the viewport
 
