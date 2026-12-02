@@ -102,8 +102,8 @@
 - **`flui-protocol`**: protocol 0.35 adds `ReloadReason` and `ReloadReport::reason`, why the tool
   applied a reload at its tier (ADR-0393 §5): only function bodies changed, the shape of an item
   changed, a source was added or removed, a file the tool does not place by its shape, a
-  dependency, an edit of a project whose every edit replaces its process or of no Rust source, or a
-  request. A reason a newer schema adds
+  dependency, an edit of a project whose every edit replaces its process or of no Rust source, an
+  edit no running app was there to reload, or a request. A reason a newer schema adds
   reads as `Unknown`.
 - **`flui-cli`**: `flui run` prints each reload's outcome, reason and time from the save
   (`Reassembled in 0.9s: only function bodies changed (logic/src/lib.rs)`), and `run.reload` and
@@ -138,7 +138,8 @@
   application, a shape edit restarts it in the process, and an edit to a manifest, the lock file
   or a crate outside the library replaces the process, as the edit after the 200th image does. A
   client's `run.reload {at_least: "restart"}` restarts it in the process. A library without the
-  entry, and macOS and Windows, go on by process restart.
+  entry goes on by process restart. Images run on Linux, macOS and Windows; `FLUI_RUN_IMAGES=0`
+  turns them off.
 
 - **`flui-view`**, **`flui-rendering`**: the adopt of a render view's element (`impl_render_view!`,
   `impl_stateful_render_view!`) moves its render object behind the adopting image's vtable too,
@@ -214,9 +215,9 @@
   `ReloadEvent::Loaded(CodeVersion)` with a `LayoutEpoch` and a `Revision`, in place of
   `ReloadEvent::Patched` (ADR-0393 §3). `DevReloadHook` gains `applied`, which the host calls
   with a `ReloadOutcome` once per UI runtime that reassembled and once per restart,
-  and `run_entry`. The loop keeps one record of versions: a version is applied once to each UI
-  runtime, an idle window reassembles to the latest one, and a version reported twice changes
-  nothing.
+  and `run_entry`. The loop keeps one record of versions: a UI runtime reassembles at most once
+  to each version, an idle window reassembles once to the latest one, and a version reported
+  twice changes nothing.
 - **`flui-cli`**, **`flui-hot-reload`**: `flui run` writes an image's manifest as JSON,
   `{"path", "layout", "revision"}`, with a new revision for each staged build
   (`flui_hot_reload::BuildManifest`).

@@ -53,8 +53,10 @@ pub(super) struct ProcessRestart {
 
 /// A build that succeeded, with its executable staged.
 struct Built {
-    built: BuiltExecutable,
+    executable: BuiltExecutable,
     staged: StagedExecutable,
+    /// The project's platform floors the build compiled against, which the app starts with.
+    floors: Vec<(&'static str, String)>,
 }
 
 impl ReloadStrategy for ProcessRestart {
@@ -141,18 +143,23 @@ impl ProcessRestart {
 
     /// `cargo build` of the application, reported as `run.build.*` once its executable is staged;
     /// a build that failed answers its compiler errors, and one whose executable could not be
-    /// staged answers none, having said why.
+    /// staged, or whose `flui.toml` names a floor FLUI cannot honour, answers none, having said
+    /// why. The floors are read before each build, so an edit of `flui.toml` the run cannot honour
+    /// leaves the running app in place.
     fn build(&mut self) -> Result<Built, Diagnostics> {
         let staging = &mut self.staging;
         let mut outcome = Err(Diagnostics::new());
         timed_build(|| {
-            outcome = run_cargo_build(
-                &self.build,
-                self.profile.as_deref(),
-                self.verbose,
-                self.agent.as_ref(),
-            )
-            .and_then(|built| stage(staging, built));
+            outcome = project_floors().and_then(|floors| {
+                run_cargo_build(
+                    &self.build,
+                    &floors,
+                    self.profile.as_deref(),
+                    self.verbose,
+                    self.agent.as_ref(),
+                )
+                .and_then(|built| stage(staging, built, floors))
+            });
             outcome.is_ok()
         });
         outcome
@@ -175,8 +182,8 @@ impl ProcessRestart {
             .toolchain_libraries
             .get_or_init(launch::toolchain_libraries)
             .as_deref();
-        let mut cmd = launch::command(&built.staged.path, &built.built, toolchain);
-        cmd.envs(crate::config::project_floors(&root)?.host_cargo_env());
+        let mut cmd = launch::command(&built.staged.path, &built.executable, toolchain);
+        cmd.envs(built.floors.iter().map(|(name, value)| (*name, value)));
         if let Some(session) = &self.agent {
             session.apply(&mut cmd);
         }
@@ -195,9 +202,23 @@ impl ProcessRestart {
     }
 }
 
-/// Runs `cargo build` of the application.
+/// The host floors of the project in the current directory, as the environment the build and the
+/// app take; a `flui.toml` FLUI cannot honour is reported and answers no diagnostics.
+fn project_floors() -> Result<Vec<(&'static str, String)>, Diagnostics> {
+    std::env::current_dir()
+        .map_err(CliError::from)
+        .and_then(|root| crate::config::project_floors(&root))
+        .map(|floors| floors.host_cargo_env())
+        .map_err(|error| {
+            let _ = ui::error(error.to_string());
+            Diagnostics::new()
+        })
+}
+
+/// Runs `cargo build` of the application against the project's host `floors`.
 fn run_cargo_build(
     build: &DesktopBuild,
+    floors: &[(&'static str, String)],
     profile: Option<&str>,
     verbose: bool,
     agent: Option<&Session>,
@@ -213,14 +234,7 @@ fn run_cargo_build(
         cmd.arg("--verbose");
     }
 
-    // The project's platform floors, which the build compiles against: a
-    // refused `flui.toml` is reported as the app starts.
-    if let Ok(floors) = std::env::current_dir()
-        .map_err(CliError::from)
-        .and_then(|root| crate::config::project_floors(&root))
-    {
-        cmd.envs(floors.host_cargo_env());
-    }
+    cmd.envs(floors.iter().map(|(name, value)| (*name, value)));
     with_build(&mut cmd, build, agent);
     launch::build(cmd)?.ok_or_else(|| {
         let _ = ui::error("cargo build reported no executable to start");
@@ -230,7 +244,11 @@ fn run_cargo_build(
 
 /// Stages `built` in `staging`, which the first build opens under the profile's output; the run
 /// keeps it, so the copy the app runs is never removed while the run lives.
-fn stage(staging: &mut Option<Staging>, built: BuiltExecutable) -> Result<Built, Diagnostics> {
+fn stage(
+    staging: &mut Option<Staging>,
+    built: BuiltExecutable,
+    floors: Vec<(&'static str, String)>,
+) -> Result<Built, Diagnostics> {
     let refused = |what: &str, error: std::io::Error| {
         let _ = ui::error(format!(
             "failed to stage {what} for the app to run: {error}"
@@ -245,7 +263,11 @@ fn stage(staging: &mut Option<Staging>, built: BuiltExecutable) -> Result<Built,
         .as_ref()
         .expect("BUG: the staging directory is opened above");
     match staging.stage(&built.path) {
-        Ok(staged) => Ok(Built { built, staged }),
+        Ok(staged) => Ok(Built {
+            executable: built,
+            staged,
+            floors,
+        }),
         Err(error) => Err(refused(&built.path.display().to_string(), error)),
     }
 }
