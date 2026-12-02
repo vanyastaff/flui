@@ -194,6 +194,7 @@ struct Chips {
     sizes: Vec<Rc<Cell<Size>>>,
     armed: Vec<Rc<Cell<Option<Failure>>>>,
     indicator: Option<Rc<Cell<Size>>>,
+    indicator_armed: Rc<Cell<Option<Failure>>>,
 }
 
 impl Chips {
@@ -203,6 +204,7 @@ impl Chips {
             sizes: sizes.iter().map(|&size| Rc::new(Cell::new(size))).collect(),
             armed: sizes.iter().map(|_| Rc::new(Cell::new(None))).collect(),
             indicator: indicator.map(|size| Rc::new(Cell::new(size))),
+            indicator_armed: Rc::new(Cell::new(None)),
         }
     }
 
@@ -230,7 +232,7 @@ impl Chips {
                 INDICATOR,
                 box_node(Chip {
                     size: Rc::clone(size),
-                    armed: Rc::new(Cell::new(None)),
+                    armed: Rc::clone(&self.indicator_armed),
                     color: INDICATOR_COLOR,
                 })
                 .label(INDICATOR_LEAF),
@@ -354,6 +356,17 @@ fn facts(run: &FrameRun) -> Facts {
         indicator_shown: wrap.fact_as::<bool>("indicator_shown").ok(),
         reserve: wrap.fact_as::<f64>("reserve").ok(),
     }
+}
+
+/// Whether the wrap's last committed layout left it clipping to its size.
+fn clips(run: &FrameRun) -> bool {
+    let snapshot = run.render_snapshot();
+    let wrap = snapshot
+        .find_by_kind("RenderWrap")
+        .unique()
+        .expect("one wrap");
+    wrap.fact_as::<bool>("has_visual_overflow")
+        .expect("the wrap reports whether it clips")
 }
 
 /// The labels of the children whose color the frame paints, in child order, the indicator
@@ -1060,7 +1073,8 @@ pub(super) fn harness_wrap_keeps_its_reserve_when_the_indicator_shrinks() {
 /// The room kept is dropped when a part of its key changes: a child before the indicator
 /// changes its main-axis size (a hidden one too), or the constraints, the spacing, the
 /// direction or the maximum change. The room starts again from the indicator's width. A
-/// change of a child's cross-axis size keeps it.
+/// change of a child's cross-axis size keeps it. An indicator told the count it was built with
+/// drops it when it measures another width for that count.
 pub(super) fn harness_wrap_drops_its_reserve_when_a_child_changes_size() {
     /// A wrap whose room of 50 is kept for an indicator of 10.
     fn kept(wrap: RenderWrap) -> (Chips, FrameRun) {
@@ -1195,11 +1209,59 @@ pub(super) fn harness_wrap_drops_its_reserve_when_a_child_changes_size() {
     limit_to(&mut run, up_to(100.0));
     run.pump();
     assert_eq!(facts(&run).shown, 6, "the indicator's own width");
+
+    // An indicator told the count it was built with: one relabelled with a new count keeps the
+    // room, and one measured at another width for the count it was measured with before, as a
+    // replaced indicator is, starts the room again from its own width.
+    for (case, count, room) in [("a new count", 5, 50.0), ("the same count", 4, 10.0)] {
+        let chips = Chips::uniform(8, Some(Size::new(50.0, 20.0)));
+        let mut run = mount(
+            up_to(100.0),
+            chips.tree(
+                RenderWrap::new()
+                    .with_max_runs(max_runs(2))
+                    .with_indicator_count(4),
+            ),
+        );
+        assert_eq!(facts(&run).reserve, Some(50.0), "{case}: premise");
+        let id = run.id("wrap");
+        update_render_object::<RenderWrap>(run.owner_mut(), id, |wrap| {
+            wrap.set_indicator_count(count)
+        });
+        chips.resize_indicator(&mut run, Size::new(10.0, 20.0));
+        run.pump();
+        assert_eq!(facts(&run).reserve, Some(room), "{case}");
+        assert_predicts(&mut run, case);
+    }
+
+    // The width measured for each count is kept, not only the last: relabelled to 5 at the same
+    // width, then built for 4 again at another width, the indicator starts the room again.
+    let chips = Chips::uniform(8, Some(Size::new(50.0, 20.0)));
+    let mut run = mount(
+        up_to(100.0),
+        chips.tree(
+            RenderWrap::new()
+                .with_max_runs(max_runs(2))
+                .with_indicator_count(4),
+        ),
+    );
+    edit_wrap(&mut run, |wrap| wrap.set_indicator_count(5));
+    assert_eq!(facts(&run).reserve, Some(50.0), "premise: a new count");
+    let id = run.id("wrap");
+    update_render_object::<RenderWrap>(run.owner_mut(), id, |wrap| wrap.set_indicator_count(4));
+    chips.resize_indicator(&mut run, Size::new(10.0, 20.0));
+    run.pump();
+    assert_eq!(
+        facts(&run).reserve,
+        Some(10.0),
+        "a count measured before the last"
+    );
 }
 
-/// A layout in which a child reads a stand-in for its size keeps the last measured split and
-/// room and runs no wake, though it writes what it shows; the measured layout after it writes
-/// again, and wakes only for a change.
+/// A layout in which a child the runs read reads a stand-in for its size keeps the last measured
+/// split and room and runs no wake, though it writes what it shows; the measured layout after it
+/// writes again, and wakes only for a change. A stand-in among the hidden children the runs do
+/// not read holds nothing back.
 pub(super) fn harness_wrap_keeps_its_split_over_a_stand_in() {
     let split = WrapSplit::new();
     let chips = Chips::uniform(8, Some(Size::new(50.0, 20.0)));
@@ -1236,6 +1298,7 @@ pub(super) fn harness_wrap_keeps_its_split_over_a_stand_in() {
             "{case}: the split is kept"
         );
         assert_eq!(facts(&run).reserve, Some(50.0), "{case}: the room is kept");
+        assert!(clips(&run), "{case}: the clip is as the layout began it");
         assert_eq!(wakes.get(), 1, "{case}: no wake");
         relayout(&mut run);
     }
@@ -1248,11 +1311,89 @@ pub(super) fn harness_wrap_keeps_its_split_over_a_stand_in() {
     assert_eq!(facts(&run).reserve, Some(50.0));
     assert_eq!(wakes.get(), 1);
     assert_predicts(&mut run, "measured again");
+
+    // Ten chips in one run with an indicator 20 wide: three chips fill the run and two fit
+    // beside the indicator. One child is poisoned, and then the first chip narrows to 10, so
+    // that four chips fill the run, three fit beside the indicator and the fifth chip is the
+    // first the runs leave out. The runs read the chips up to that one and the indicator; a
+    // stand-in among them keeps the split, and one among the hidden chips after them does not.
+    // Without an indicator the run keeps all four.
+    #[derive(Clone, Copy, Debug)]
+    enum Poisoned {
+        Chip(usize),
+        Indicator,
+    }
+    let cases = [
+        (
+            "the chip after the first left out",
+            true,
+            Poisoned::Chip(5),
+            (3, 7),
+        ),
+        ("the last chip", true, Poisoned::Chip(9), (3, 7)),
+        ("a chip the runs read", true, Poisoned::Chip(3), (2, 8)),
+        ("the indicator", true, Poisoned::Indicator, (2, 8)),
+        (
+            "the first chip left out, no indicator",
+            false,
+            Poisoned::Chip(4),
+            (3, 7),
+        ),
+        (
+            "the chip after it, no indicator",
+            false,
+            Poisoned::Chip(5),
+            (4, 6),
+        ),
+    ];
+    for (case, with_indicator, poisoned, (shown, hidden)) in cases {
+        let split = WrapSplit::new();
+        let chips = Chips::uniform(10, with_indicator.then_some(Size::new(20.0, 20.0)));
+        let mut run = mount(
+            up_to(100.0),
+            chips.tree(
+                RenderWrap::new()
+                    .with_max_runs(max_runs(1))
+                    .with_split(split.clone()),
+            ),
+        );
+        let before = if with_indicator { (2, 8) } else { (3, 7) };
+        assert_eq!(
+            (split.shown(), split.hidden()),
+            (Some(before.0), Some(before.1)),
+            "{case}: premise"
+        );
+        let (armed, leaf) = match poisoned {
+            Poisoned::Chip(index) => (&chips.armed[index], LEAVES[index]),
+            Poisoned::Indicator => (&chips.indicator_armed, INDICATOR_LEAF),
+        };
+        armed.set(Some(Failure::Panics));
+        let id = run.id(leaf);
+        run.owner_mut().mark_needs_layout(id);
+        run.pump();
+        assert_eq!(armed.get(), None, "{case}: premise: the layout ran");
+        chips.resize(&mut run, 0, Size::new(10.0, 20.0));
+        run.pump();
+        assert!(
+            run.owner().is_layout_poisoned(id),
+            "{case}: premise: served its stand-in"
+        );
+        assert_eq!(
+            (split.shown(), split.hidden()),
+            (Some(shown), Some(hidden)),
+            "{case}"
+        );
+        assert_eq!(
+            !clips(&run),
+            (shown, hidden) != before,
+            "{case}: the overflow answer is written with the split"
+        );
+    }
 }
 
-/// A layout that fails, by an error or by a size the walk refuses, shows nothing and keeps the
-/// split, the room and the wake as the last measured layout left them; the next good layout
-/// shows again. The walk refuses the infinite height an expanding parent in a scrollable
+/// A layout that fails, by an error, by a size the walk refuses or by a wake that panics, shows
+/// nothing and keeps the room and the wake as the last measured layout left them; the next good
+/// layout shows again. The walk refuses the infinite height an expanding parent in a scrollable
 /// hands the wrap.
 pub(super) fn harness_wrap_shows_nothing_after_a_layout_that_fails() {
     let shown = ["c0", "c1", "c2", "c3", INDICATOR];
@@ -1332,4 +1473,57 @@ pub(super) fn harness_wrap_shows_nothing_after_a_layout_that_fails() {
         assert_shows(&run, &chips, &shown, case);
         assert_eq!(wakes.get(), 1, "{case}: the same split wakes nobody");
     }
+
+    // A wake that panics fails its layout before the layout writes what it shows, the overflow
+    // answer or the room: the wrap shows nothing and clips, the split holds the counts the wake
+    // was handed, and the change stays owed to the next measured layout, which the wrap, poisoned
+    // by the panic, gets once it is marked.
+    let split = WrapSplit::new();
+    let chips = Chips::uniform(8, Some(Size::new(50.0, 20.0)));
+    let mut run = mount(
+        up_to(100.0),
+        chips.tree(
+            RenderWrap::new()
+                .with_max_runs(max_runs(2))
+                .with_split(split.clone()),
+        ),
+    );
+    let armed = Rc::new(Cell::new(true));
+    let wakes = Rc::new(Cell::new(0_u32));
+    split.set_wake(Some(Rc::new({
+        let armed = Rc::clone(&armed);
+        let wakes = Rc::clone(&wakes);
+        move || {
+            assert!(
+                !armed.replace(false),
+                "deliberate test failure in a split's wake"
+            );
+            wakes.set(wakes.get() + 1);
+        }
+    })));
+    let id = run.id("wrap");
+    update_render_object::<RenderWrap>(run.owner_mut(), id, |wrap| wrap.set_max_runs(max_runs(3)));
+    let _contained = run.try_pump();
+    assert!(!armed.get(), "premise: the wake ran");
+    assert_eq!((split.shown(), split.hidden()), (Some(8), Some(0)));
+    assert_eq!(
+        facts(&run),
+        Facts {
+            shown: 0,
+            indicator_shown: Some(false),
+            reserve: Some(50.0)
+        },
+        "a wake that panics: nothing is shown and the room is kept"
+    );
+    assert!(clips(&run), "a wake that panics: the wrap clips");
+    assert_eq!(
+        visited_for_semantics(&run, 9),
+        Vec::<usize>::new(),
+        "a wake that panics"
+    );
+    assert_eq!(wakes.get(), 0);
+
+    relayout(&mut run);
+    assert_eq!(wakes.get(), 1, "the owed change is delivered");
+    assert_shows(&run, &chips, &LABELS[..8], "after the panicking wake");
 }

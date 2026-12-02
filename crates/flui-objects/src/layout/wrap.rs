@@ -37,18 +37,26 @@
 //! relabelled with a count can only widen it, the hidden count only grows,
 //! and the relabelling ends within as many rebuilds as there are children;
 //! a key that changes starts the reserve again from the indicator's extent.
+//! A wrap told the hidden count its indicator was built with
+//! (`set_indicator_count`) also keeps the indicator's extent for each count,
+//! and an indicator that measures another extent for a count it measured
+//! before (one replaced, not relabelled) starts the reserve again.
 //!
 //! # The split and its wake
 //!
 //! What a layout shows (the leading children and the indicator) is one
 //! answer, cleared when a layout starts and written when the walk accepts the
 //! size it returns, which paint, hit testing and the semantics visit read.
-//! The split (how many children are shown and hidden) and the reserve are
-//! measures: a layout writes them only when no child read a stand-in for its
-//! size (`descendant_layout_degraded`), and otherwise keeps the last measured
-//! ones. A measured layout writes the split to its [`WrapSplit`], whose wake
-//! the widget installs; the record runs it when the split changed. A dry
-//! layout and a dry baseline take the same reserve from the one kept, so
+//! The overflow answer, the split (how many children are shown and hidden)
+//! and the reserve are measures: a layout writes them only when none of the
+//! measures its runs read is a stand-in (`descendant_layout_degraded`, read
+//! after each child), and otherwise keeps the last measured ones. The runs
+//! read the children up to the first one past the last run kept and the
+//! indicator, which is laid out right after that child, so a stand-in among
+//! the hidden children after it holds back nothing. A measured layout writes
+//! the split to its [`WrapSplit`], whose wake the widget installs, before it
+//! writes anything else; the record runs the wake when the split changed. A
+//! dry layout and a dry baseline take the same reserve from the one kept, so
 //! they make the layout's choice, except in a pass where a child of the
 //! layout reads a stand-in, which no dry query sees.
 
@@ -212,6 +220,10 @@ struct IndicatorReserve {
     max_runs: NonZeroUsize,
     /// The main-axis extents of the children before the indicator, in order.
     extents: Vec<f64>,
+    /// The indicator's main-axis extent measured for each hidden count it was
+    /// built with under this key, one entry per count: at most one more than
+    /// the children before the indicator.
+    labels: Vec<(usize, f64)>,
     /// The room held: the widest indicator measured under this key.
     extent: f64,
 }
@@ -234,6 +246,11 @@ struct WrapSizes {
     /// The room held for the indicator, when the wrap has one and a
     /// maximum number of runs.
     reserve: Option<f64>,
+    /// How many of the first measures, in the order `compute_runs` takes
+    /// them, the runs read: the children up to the first one past the runs
+    /// kept and the indicator after it, or every child before the indicator
+    /// when the runs keep them all.
+    read_by_runs: usize,
 }
 
 /// What a layout decided beyond its geometry, committed with its size.
@@ -241,6 +258,9 @@ struct Decided {
     shown: Shown,
     hidden: usize,
     reserve: Option<IndicatorReserve>,
+    /// Whether no measure the runs read was a stand-in, so that the overflow
+    /// answer, the split and the reserve are true of the children.
+    measured: bool,
 }
 
 // ── RenderWrap ────────────────────────────────────────────────────────────────
@@ -283,6 +303,12 @@ pub struct RenderWrap {
     /// Whether the last child is the overflow indicator, placed at the end
     /// of the last run while children are left over and hidden otherwise.
     indicator: bool,
+    /// The hidden count the indicator was built with, which tells an
+    /// indicator relabelled with a new count from one built otherwise: an
+    /// indicator measured at another extent for a count it was measured with
+    /// before starts the reserve again. `None` takes every indicator extent
+    /// as one for a new count.
+    indicator_count: Option<usize>,
     /// What the last committed layout shows; nothing before the first and
     /// after a layout that failed or whose size the walk refused.
     shown: Shown,
@@ -316,6 +342,7 @@ impl Default for RenderWrap {
             cross_axis_alignment: WrapCrossAlignment::Start,
             max_runs: None,
             indicator: false,
+            indicator_count: None,
             shown: Shown::default(),
             reserve: None,
             split: WrapSplit::new(),
@@ -476,9 +503,31 @@ impl RenderWrap {
         self
     }
 
-    /// Builder: the record each layout in which no child read a stand-in
-    /// writes its split to. A wrap built without one writes to a record of
-    /// its own.
+    /// Builder: the hidden count the indicator was built with (see
+    /// [`Self::set_indicator_count`]).
+    #[must_use]
+    pub fn with_indicator_count(mut self, count: usize) -> Self {
+        self.indicator_count = Some(count);
+        self
+    }
+
+    /// Sets the hidden count the indicator was built with. The room held for
+    /// the indicator widens for an indicator relabelled with a new count and
+    /// starts again from the indicator's extent when the indicator measures
+    /// otherwise for a count it was measured with before, as a replaced
+    /// indicator does. A new count lays the wrap out again, so the extent of
+    /// an indicator whose size the relabel kept is measured for the count
+    /// too.
+    pub fn set_indicator_count(&mut self, count: usize) -> flui_rendering::RenderUpdateImpact {
+        if self.indicator_count.replace(count) == Some(count) {
+            flui_rendering::RenderUpdateImpact::NONE
+        } else {
+            flui_rendering::RenderUpdateImpact::LAYOUT
+        }
+    }
+
+    /// Builder: the record each measured layout writes its split to. A wrap
+    /// built without one writes to a record of its own.
     #[must_use]
     pub fn with_split(mut self, split: WrapSplit) -> Self {
         self.split = split;
@@ -600,6 +649,15 @@ impl RenderWrap {
         (self.indicator && child_count > 0).then(|| child_count - 1)
     }
 
+    /// The main extent of a run of extent `main` grown by a child of extent
+    /// `next` and the spacing before it, or `None` when that passes
+    /// `main_limit` by more than [`PRECISION_TOLERANCE`] and the child starts
+    /// a new run.
+    fn grown(&self, main: f64, next: f64, main_limit: f64) -> Option<f64> {
+        let grown = main + next + self.spacing;
+        (grown - main_limit <= PRECISION_TOLERANCE).then_some(grown)
+    }
+
     /// The runs of children whose `(main, cross)` extents are `extents`,
     /// under `main_limit`, with what they show and how many children before
     /// the indicator they leave out.
@@ -624,10 +682,9 @@ impl RenderWrap {
             let mut count = 1_usize;
             let mut main = extents[first].0;
             while first + count < items {
-                let grown = main + extents[first + count].0 + self.spacing;
-                if grown - main_limit > PRECISION_TOLERANCE {
+                let Some(grown) = self.grown(main, extents[first + count].0, main_limit) else {
                     break;
-                }
+                };
                 main = grown;
                 count += 1;
             }
@@ -690,15 +747,19 @@ impl RenderWrap {
         }
     }
 
-    /// The room to hold for the indicator among children of `extents` laid
-    /// out under `constraints`, when the wrap has an indicator and a maximum
-    /// number of runs: the wider of the indicator's main extent and the
-    /// reserve kept while its key holds, else the indicator's extent.
-    fn reserve_for(&self, constraints: &BoxConstraints, extents: &[(f64, f64)]) -> Option<f64> {
-        let index = self.indicator_index(extents.len())?;
-        let max_runs = self.max_runs?;
+    /// The reserve kept for the indicator of extent `indicator` among
+    /// children of `extents` laid out under `constraints`: the one the last
+    /// measured layout left, while its key holds and it measured no other
+    /// extent for the count the indicator was built with.
+    fn kept_reserve(
+        &self,
+        constraints: &BoxConstraints,
+        extents: &[(f64, f64)],
+        index: usize,
+        max_runs: NonZeroUsize,
+    ) -> Option<&IndicatorReserve> {
         let indicator = extents[index].0;
-        let kept = self.reserve.as_ref().filter(|reserve| {
+        self.reserve.as_ref().filter(|reserve| {
             reserve.constraints == *constraints
                 && reserve.direction == self.direction
                 && reserve.spacing == self.spacing
@@ -708,7 +769,24 @@ impl RenderWrap {
                     .iter()
                     .copied()
                     .eq(extents[..index].iter().map(|&(main, _)| main))
-        });
+                && self.indicator_count.is_none_or(|count| {
+                    reserve
+                        .labels
+                        .iter()
+                        .all(|&(labelled, extent)| labelled != count || extent == indicator)
+                })
+        })
+    }
+
+    /// The room to hold for the indicator among children of `extents` laid
+    /// out under `constraints`, when the wrap has an indicator and a maximum
+    /// number of runs: the wider of the indicator's main extent and the
+    /// reserve kept ([`Self::kept_reserve`]), else the indicator's extent.
+    fn reserve_for(&self, constraints: &BoxConstraints, extents: &[(f64, f64)]) -> Option<f64> {
+        let index = self.indicator_index(extents.len())?;
+        let max_runs = self.max_runs?;
+        let indicator = extents[index].0;
+        let kept = self.kept_reserve(constraints, extents, index, max_runs);
         Some(kept.map_or(indicator, |reserve| reserve.extent.max(indicator)))
     }
 
@@ -721,16 +799,30 @@ impl RenderWrap {
     ) -> Option<IndicatorReserve> {
         let extent = sized.reserve?;
         let max_runs = self.max_runs?;
-        let items = self.indicator_index(sized.child_sizes.len())?;
+        let index = self.indicator_index(sized.child_sizes.len())?;
+        let extents = sized
+            .child_sizes
+            .iter()
+            .map(|&size| (self.main_extent(size), self.cross_extent(size)))
+            .collect::<Vec<(f64, f64)>>();
+        let mut labels = self
+            .kept_reserve(&constraints, &extents, index, max_runs)
+            .map_or_else(Vec::new, |reserve| reserve.labels.clone());
+        if let Some(count) = self.indicator_count
+            && !labels.iter().any(|&(labelled, _)| labelled == count)
+        {
+            labels.push((count, extents[index].0));
+        }
         Some(IndicatorReserve {
             constraints,
             direction: self.direction,
             spacing: self.spacing,
             max_runs,
-            extents: sized.child_sizes[..items]
+            extents: extents[..index]
                 .iter()
-                .map(|&size| self.main_extent(size))
+                .map(|&(main, _)| main)
                 .collect::<Vec<f64>>(),
+            labels,
             extent,
         })
     }
@@ -761,17 +853,53 @@ impl RenderWrap {
                 shown: Shown::default(),
                 hidden: 0,
                 reserve: None,
+                read_by_runs: 0,
             });
         }
 
         let child_constraints = self.child_constraints(&constraints);
         let main_limit = self.main_limit(&constraints);
 
-        // Phase 1 — lay out children + build run descriptors.
-        let mut child_sizes: Vec<Size> = Vec::with_capacity(child_count);
-        for i in 0..child_count {
-            child_sizes.push(measure(i, child_constraints)?);
+        // Phase 1: lay the children out. The children before the indicator
+        // go in order, and the indicator right after the first child past
+        // the runs kept, or after them all, so that the measures the runs
+        // read come first and a stand-in among the ones after them, the
+        // hidden children's, holds back no answer (`read_by_runs`).
+        let indicator = self.indicator_index(child_count);
+        let items = indicator.unwrap_or(child_count);
+        let mut child_sizes = vec![Size::ZERO; child_count];
+        let mut read_by_runs = None;
+        let mut run_count = 0_usize;
+        let mut run_main = 0.0_f64;
+        for i in 0..items {
+            let size = measure(i, child_constraints)?;
+            child_sizes[i] = size;
+            let main = self.main_extent(size);
+            if let Some(grown) = self
+                .grown(run_main, main, main_limit)
+                .filter(|_| run_count > 0)
+            {
+                run_main = grown;
+            } else {
+                run_count += 1;
+                run_main = main;
+            }
+            if read_by_runs.is_none() && self.max_runs.is_some_and(|max| run_count > max.get()) {
+                read_by_runs = Some(i + 1);
+                if let Some(index) = indicator {
+                    child_sizes[index] = measure(index, child_constraints)?;
+                    read_by_runs = Some(i + 2);
+                }
+            }
         }
+        let read_by_runs = if let Some(read) = read_by_runs {
+            read
+        } else {
+            if let Some(index) = indicator {
+                child_sizes[index] = measure(index, child_constraints)?;
+            }
+            items
+        };
         let extents = child_sizes
             .iter()
             .map(|&size| (self.main_extent(size), self.cross_extent(size)))
@@ -798,6 +926,7 @@ impl RenderWrap {
             shown,
             hidden,
             reserve,
+            read_by_runs,
         })
     }
 
@@ -954,11 +1083,24 @@ impl RenderWrap {
         let constraints = *ctx.constraints();
         let child_count = ctx.child_count();
 
-        let sized = self.compute_runs(constraints, child_count, |i, c| ctx.layout_child(i, c))?;
+        // The walk reports a stand-in for the pass so far, so the report is
+        // read after each measure: the runs read no stand-in when the first
+        // measure that finds one comes after those they read.
+        let mut measures = 0_usize;
+        let mut first_stand_in: Option<usize> = None;
+        let sized = self.compute_runs(constraints, child_count, |i, c| {
+            let size = ctx.layout_child(i, c)?;
+            if first_stand_in.is_none() && ctx.descendant_layout_degraded() {
+                first_stand_in = Some(measures);
+            }
+            measures += 1;
+            Ok(size)
+        })?;
         let decided = Decided {
             shown: sized.shown,
             hidden: sized.hidden,
             reserve: self.reserve_record(constraints, &sized),
+            measured: first_stand_in.is_none_or(|first| first >= sized.read_by_runs),
         };
 
         // Zero-child fast path: compute_runs already returns
@@ -980,9 +1122,11 @@ impl RenderWrap {
         // constraint clamped the content. Only the cross axis reaches that
         // today: each child is laid out within the main-axis maximum
         // (`child_constraints`, and the walk refuses a size past its
-        // constraints), and a run breaks before it passes that maximum by more
-        // than the tolerance (`compute_runs`), so the main operand stands for
-        // the rule, not for a layout a test can build.
+        // constraints), a run breaks before it passes that maximum by more
+        // than the tolerance (`arrange_runs`), and the last run that ends with
+        // the indicator holds only the children `leading_run` leaves room for
+        // beside a reserve at least the indicator's extent, so the main
+        // operand stands for the rule, not for a layout a test can build.
         let content_main: f64 = runs
             .iter()
             .map(|run| run.main_axis_extent)
@@ -1014,26 +1158,39 @@ impl RenderWrap {
         Ok((container, overflows, decided))
     }
 
-    /// Commits what a layout that returned `size` decided: what it shows,
-    /// once the walk accepts `size`, and the reserve and the split, once no
-    /// child of the pass read a stand-in. The split's wake runs last.
-    fn commit_decided(
+    /// Commits a layout that returned `size`. The split, written when the
+    /// walk accepts `size` and the runs read no stand-in, goes first: its wake
+    /// is user code, and a wake that panics fails the pass with every record
+    /// of the wrap as `perform_layout` began it. Then the overflow answer,
+    /// read from no stand-in ([`OverflowClip::commit_shown`]); what the
+    /// layout shows, once the walk accepts `size`; and the reserve, when the
+    /// runs also read no stand-in.
+    fn commit_pass(
         &mut self,
         ctx: &BoxLayoutContext<'_, Variable, BoxParentData>,
         size: Size,
+        overflows: bool,
         decided: Decided,
-    ) {
-        if <BoxProtocol as Protocol>::validate_layout_output("RenderWrap", ctx.constraints(), &size)
-            .is_err()
-        {
-            return;
+    ) -> flui_rendering::RenderResult<Size> {
+        let accepted = <BoxProtocol as Protocol>::validate_layout_output(
+            "RenderWrap",
+            ctx.constraints(),
+            &size,
+        )
+        .is_ok();
+        if accepted && decided.measured {
+            self.split.commit(decided.shown.leading, decided.hidden);
         }
-        self.shown = decided.shown;
-        if ctx.descendant_layout_degraded() {
-            return;
+        let size = self
+            .overflow
+            .commit_shown(ctx, Ok((size, decided.measured.then_some(overflows))))?;
+        if accepted {
+            self.shown = decided.shown;
+            if decided.measured {
+                self.reserve = decided.reserve;
+            }
         }
-        self.reserve = decided.reserve;
-        self.split.commit(decided.shown.leading, decided.hidden);
+        Ok(size)
     }
 }
 
@@ -1061,11 +1218,10 @@ impl RenderBox for RenderWrap {
     ) -> flui_rendering::RenderResult<Size> {
         self.overflow.begin();
         self.shown = Shown::default();
-        // An error leaves what `begin` and the line above wrote.
+        // An error, or a panic in a child's layout or in the split's wake,
+        // leaves what `begin` and the line above wrote.
         let (size, overflows, decided) = self.lay_out(ctx)?;
-        let size = self.overflow.commit(ctx, Ok((size, overflows)))?;
-        self.commit_decided(ctx, size, decided);
-        Ok(size)
+        self.commit_pass(ctx, size, overflows, decided)
     }
 
     fn compute_dry_layout(

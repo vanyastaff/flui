@@ -1,7 +1,7 @@
 //! A [`Wrap`] with an overflow indicator: the state that owns the wrap's
 //! [`WrapSplit`] and rebuilds the indicator with the hidden count.
 //!
-//! The render object writes the split when a layout in which no child read a
+//! The render object writes the split when a layout whose runs read no
 //! stand-in commits, and runs the wake this state installs when the split
 //! differs from the last one. The wake schedules one post-frame callback,
 //! which asks for no frame of its own and requests the wrap's rebuild; the
@@ -77,8 +77,8 @@ where
 /// render object writes and the wake that rebuilds the wrap when the split
 /// changes. `pub` because `StatefulView::State` requires it.
 ///
-/// The render object is the split's only writer, at each layout commit in
-/// which no child read a stand-in; the state reads it in build. The wake
+/// The render object is the split's only writer, at each layout commit whose
+/// runs read no stand-in; the state reads it in build. The wake
 /// holds the wrap's rebuild handle, which does nothing once the wrap's
 /// element is gone, so a wake or a callback that outlives the wrap requests
 /// nothing.
@@ -138,17 +138,20 @@ where
         IndicatedWrap {
             layout: view.layout,
             split: self.split.clone(),
+            indicator_count: hidden,
             children,
         }
     }
 }
 
 /// The render view of a [`Wrap`] with an overflow indicator: its children,
-/// the indicator last, and the split its render object writes.
+/// the indicator last, the split its render object writes and the hidden
+/// count the indicator was built with.
 #[derive(Clone)]
 struct IndicatedWrap {
     layout: WrapLayout,
     split: WrapSplit,
+    indicator_count: usize,
     children: Vec<BoxedView>,
 }
 
@@ -160,11 +163,13 @@ impl RenderView for IndicatedWrap {
         self.layout
             .render_object(Directionality::of_render_object(ctx))
             .with_indicator(true)
+            .with_indicator_count(self.indicator_count)
             .with_split(self.split.clone())
     }
 
     /// The split is the state's for its whole life, so a rebuild carries
-    /// only the configuration.
+    /// the configuration and the count the indicator was built with, which
+    /// tells the render object a relabelled indicator from a replaced one.
     fn update_render_object(
         &self,
         ctx: &RenderObjectContext<'_>,
@@ -172,6 +177,7 @@ impl RenderView for IndicatedWrap {
     ) -> RenderUpdateImpact {
         self.layout
             .update(Directionality::of_render_object(ctx), render_object)
+            | render_object.set_indicator_count(self.indicator_count)
     }
 
     fn has_children(&self) -> bool {

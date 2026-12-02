@@ -1226,10 +1226,11 @@ width stretching every column.
   widget rebuilds it in the frame after a layout changed the count, with nothing else
   triggering the rebuild, and a layout that leaves the count as it was rebuilds nothing.
   Relabelling ends: room held for a wider indicator is kept while the constraints, the
-  wrap's configuration and the sizes of the children before the indicator are the same, so
-  the hidden count can only grow while a label settles, and it is bounded by the number of
-  children. The indicator's own size is not part of that key; a change of any part of it
-  starts the room again from the indicator's size.
+  direction, the spacing, `max_runs` and the sizes of the children before the indicator are the
+  same, so the hidden count can only grow while a label settles, and it is bounded by the
+  number of children. The indicator's own size is not part of that key; a change of any part of
+  it starts the room again from the indicator's size, and so does an indicator that measures
+  another size for the count it was built with, as a replaced one does.
 - A hidden child is not painted, not hit and not published (R2). With nothing left over the
   indicator is hidden.
 - The rule that splits a run and holds room for an indicator is the one `RenderToolbarItems`

@@ -284,8 +284,11 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
     cleared when a layout starts and written once the walk accepts its size, which paint, hit
     testing and the semantics visit read; `SliverParts` is a sliver's record. The hidden
     children and, when everything fits, the indicator are not in it.
-  - Each layout in which no child read a stand-in writes a `WrapSplit` (the shown count and
-    the hidden count), the form of `ToolbarItemsSplit`.
+  - Each layout whose runs read no stand-in writes a `WrapSplit` (the shown count and the
+    hidden count), the form of `ToolbarItemsSplit`, before it writes any other record, so a
+    wake that panics leaves the wrap as the layout began it. The runs read the children up to
+    the first one past the last run kept and the indicator, laid out right after that child,
+    so a hidden child after them that stays poisoned holds nothing back.
 - **Who relabels the indicator.** A value written in layout wakes nobody:
   `ToolbarItemsSplit` is an `Rc<Cell<..>>` with no notifier, and the toolbar's widget
   rebuilds only when its controller does. `Wrap` with an indicator is therefore stateful. Its
@@ -299,7 +302,7 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
   and has no wake.
 - **The loop, and the rule that ends it.** The indicator's label depends on the hidden count,
   and the count depends on the indicator's size. `RenderWrap` holds a reserve and the key it
-  was taken under: the constraints, the wrap's configuration, and the main-axis sizes of the
+  was taken under: the constraints, the direction, the spacing, `max_runs` and the main-axis sizes of the
   children before the indicator, in order. The indicator's own size is not in the key. While
   the key is unchanged the reserve is the wider of the indicator now and the stored reserve,
   so a relabel can only widen it; when the key changes the reserve starts again from the
@@ -311,6 +314,10 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
   while it settles and never wrong about a split that has settled. The split is stable at
   the price of a little room, as the toolbar's is, which holds back "the wider of the button
   now and the button of the last collapsed layout".
+  An indicator replaced rather than relabelled breaks the premise that its size follows the
+  count, so the widget tells the wrap the count it built the indicator with and the reserve
+  keeps the indicator's size for each count: another size for a count measured before starts
+  the reserve again.
 - **Documents.** The module documentation of `toolbar_items.rs` ("That is what a `RenderWrap`,
   an offstage child or a layout delegate cannot do") and the mapping decision "A toolbar row
   hides…" in `crates/flui-objects/ARCHITECTURE.md` ("An offstage child, a `RenderWrap` or a

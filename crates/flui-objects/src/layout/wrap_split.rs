@@ -12,14 +12,16 @@ use flui_foundation::panic::Obligation;
 /// it shows and how many after them it hides. The overflow indicator, when the wrap has one, is
 /// in neither count. A clone shares the same record.
 ///
-/// A layout of the wrap is its only writer, and only a layout in which no child read a stand-in
-/// for its size writes it. The widget that labels the indicator installs a wake with
+/// A layout of the wrap is its only writer, and only a layout whose runs read no stand-in for a
+/// child's size writes it. The widget that labels the indicator installs a wake with
 /// [`set_wake`](Self::set_wake) when it is created. The wake runs inside layout, after the record
-/// holds the new split and with no borrow of the record held, so it records state and schedules
-/// work and does not change the tree. It runs when the split a layout writes differs from the
-/// one written before it, in either number, and a layout that writes the same split runs it only
-/// to deliver a change still owed: a change written while no wake is installed, or one whose
-/// wake panicked, is delivered by the next write.
+/// holds the new split and before the wrap writes any record of its own, with no borrow of the
+/// record held, so it records state and schedules work and does not change the tree; a wake
+/// that panics fails the layout, which leaves the wrap showing nothing. It runs when the split a
+/// layout writes differs from the one written before it, in either number, and a layout that
+/// writes the same split runs it only to deliver a change still owed: a change written while no
+/// wake is installed, or one whose wake panicked, is delivered by the next measured layout. A
+/// wrap the panic poisoned is laid out again once it or a node below it is marked.
 #[derive(Clone, Default)]
 pub struct WrapSplit {
     inner: Rc<SplitState>,

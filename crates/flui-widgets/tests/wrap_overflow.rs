@@ -131,9 +131,16 @@ fn a_wrap_relabels_its_indicator_in_the_frame_after_the_count_changed() {
     // Ten wide, the first chip leaves room for four in the first run, so
     // two are hidden.
     first.resize(&mut t, 10.0);
-    assert_eq!(built.borrow().len(), 2, "one frame late");
+    assert_eq!(*built.borrow(), [0, 3], "one frame late");
     t.pump();
+    assert_eq!(*built.borrow(), [0, 3, 2], "relabelled in the next frame");
     let by_reason = t.frame().report().build.by_reason.clone();
+    assert!(
+        by_reason
+            .iter()
+            .any(|(reason, _)| matches!(reason, RebuildReason::StateChange)),
+        "a state asked for the rebuild: {by_reason:?}"
+    );
     assert!(
         by_reason.iter().all(|(reason, _)| matches!(
             reason,
@@ -167,11 +174,12 @@ fn a_wrap_whose_label_widens_settles() {
         label,
         &built,
     ));
-    for _ in 0..5 {
-        t.pump();
-    }
+    assert_eq!(*built.borrow(), [0, 9], "the frame after the first layout");
+    t.pump();
     assert_eq!(*built.borrow(), [0, 9, 10], "the count settles at 10");
+    t.pump();
     assert_eq!(elements_built(&mut t), 0, "and asks for nothing more");
+    assert_eq!(built.borrow().len(), 3);
     t.finish();
 }
 
@@ -192,11 +200,70 @@ fn a_wrap_whose_label_narrows_when_more_is_hidden_settles() {
         label,
         &built,
     ));
-    for _ in 0..5 {
-        t.pump();
-    }
     assert_eq!(*built.borrow(), [0, 100], "the count settles at 100");
+    t.pump();
     assert_eq!(elements_built(&mut t), 0, "and asks for nothing more");
+    assert_eq!(built.borrow().len(), 2);
+    t.finish();
+}
+
+/// A replaced indicator gets the room of its own width: 8 chips 30 wide
+/// hide 7 beside a 50 wide label, and a 10 wide badge built in its place
+/// for the same count leaves room for three chips, which a room kept for
+/// the label would not.
+#[test]
+fn a_wrap_whose_indicator_is_replaced_holds_the_room_of_the_new_one() {
+    let built = Built::default();
+    let mut t = Tester::mount(wrap(
+        chips(SizedBox::new(30.0, 20.0).boxed(), 8, 30.0),
+        1,
+        WINDOW.width,
+        |_| 50.0,
+        &built,
+    ));
+    assert_eq!(
+        *built.borrow(),
+        [0, 7],
+        "premise: one chip beside the label"
+    );
+    t.replace_root(wrap(
+        chips(SizedBox::new(30.0, 20.0).boxed(), 8, 30.0),
+        1,
+        WINDOW.width,
+        |_| 10.0,
+        &built,
+    ));
+    t.pump();
+    t.pump();
+    assert_eq!(
+        built.borrow().last(),
+        Some(&5),
+        "three chips beside the badge: {:?}",
+        built.borrow()
+    );
+    t.finish();
+}
+
+/// A wrap rebuilt by its parent with the same children and the same count
+/// lays nothing out: the count the indicator was built with asks for a
+/// layout only when it changes.
+#[test]
+fn a_wrap_rebuilt_with_the_same_count_lays_nothing_out() {
+    let built = Built::default();
+    let children = || chips(SizedBox::new(30.0, 20.0).boxed(), 8, 30.0);
+    let mut t = Tester::mount(wrap(children(), 2, WINDOW.width, |_| 20.0, &built));
+    assert_eq!(*built.borrow(), [0, 3], "premise");
+    t.replace_root(wrap(children(), 2, WINDOW.width, |_| 20.0, &built));
+    assert_eq!(
+        *built.borrow(),
+        [0, 3, 3],
+        "premise: the indicator is built again"
+    );
+    assert_eq!(
+        t.frame().report().pipeline.nodes_laid_out,
+        0,
+        "the frame of the rebuild"
+    );
     t.finish();
 }
 
