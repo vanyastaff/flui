@@ -22,8 +22,9 @@
 //!   `an_end_inside_a_new_cluster_sits_where_the_highlight_ends`,
 //!   `a_long_press_extends_by_words_as_the_touch_moves`: a release carries no position
 //!   of its own, so a move before it is an event the harness's release does not send)
-//!   and the last two also read the layers' own transforms (`Frame::layers` names the
-//!   kinds only) or the paragraph's handle links;
+//!   and the second also reads the layers' own transforms (`Frame::layers` names the
+//!   kinds only), the third the paragraph's inspected `start_handle` and `end_handle`
+//!   fields;
 //! - `shown_handles_follow_a_relayout_without_a_build` reads whether the scheduler has
 //!   a frame requested after a steady layout, which `Settled` does not read.
 

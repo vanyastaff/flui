@@ -7,15 +7,14 @@
 //! in `gesture_alternatives`.
 //!
 //! The placement from a pointer, the keys inside the menu, the unmounting of
-//! the area, the reading direction of the labels and the hand-off to a drag run
+//! the area, the reading direction and colour of the labels and the hand-off to a drag run
 //! on the scenario `Tester`. The rest keep the widget harness for a read or
 //! verb the tester lacks, which the `Harness` entry of `docs/gaps.md` lists:
 //! `the_menu_opens_below_the_row_for_assistive_technology`,
 //! `assistive_technology_reads_a_menu_of_menu_items` and
 //! `a_missing_navigator_is_reported` send a node an action; `escape_and_an_outside_tap_close_the_menu_and_restore_focus`
 //! reads the focus through a node's custom actions;
-//! `the_menu_labels_contrast_with_its_surface_under_any_text_colour` reads draw-op
-//! colours; `a_panicking_item_leaves_no_menu_open` takes a panic out of a step;
+//! `a_panicking_item_leaves_no_menu_open` takes a panic out of a step;
 //! the matrix rows are built on the harness by `flui_testing::gesture_alternatives`.
 
 use std::cell::RefCell;
@@ -25,7 +24,6 @@ use std::time::Duration;
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::Offset;
 use flui_interaction::drag::{DragItem, DragTrigger};
-use flui_objects::RenderParagraph;
 use flui_painting::styling::Color;
 use flui_platform::EventTime;
 use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState, NamedKey};
@@ -52,6 +50,7 @@ use flui_widgets::{
 };
 
 use crate::common::contact::Contact;
+use crate::common::paragraphs::paragraph_with;
 use crate::common::{LaidOut, lay_out, tight};
 
 /// Delete the message.
@@ -418,28 +417,6 @@ impl Live {
             Locator::role(WireRole::MenuItem).name(label),
         ))
     }
-
-    /// The left and right window edges of the paragraph showing `label`, and
-    /// the direction it is laid out in.
-    fn text(&mut self, label: &str) -> (f64, f64, Option<TextDirection>) {
-        let shown = self.t.frame().read_all::<RenderParagraph, _>(|paragraph| {
-            (
-                paragraph
-                    .painter()
-                    .text()
-                    .map_or_default(flui_painting::typography::InlineSpan::to_plain_text),
-                paragraph.painter().text_direction(),
-            )
-        });
-        let matching: Vec<_> = shown
-            .into_iter()
-            .filter(|(_, (text, _))| text == label)
-            .collect();
-        assert_eq!(matching.len(), 1, "one paragraph shows {label:?}");
-        let (geometry, (_, direction)) = &matching[0];
-        let rect = geometry.rect().expect("a laid-out paragraph is placed");
-        (rect.left(), rect.right(), *direction)
-    }
 }
 
 impl Scene {
@@ -770,7 +747,9 @@ pub(crate) fn items_read_in_the_area_direction() {
         let mut live = scene.live();
         live.secondary_click(LogicalPoint::new(150.0, 25.0));
         let item = live.item(DELETE);
-        let (left, right, laid_out_in) = live.text(DELETE);
+        let label = paragraph_with(&mut live.t, DELETE);
+        let (left, right, laid_out_in) =
+            (label.rect.left(), label.rect.right(), label.text_direction);
         assert_eq!(
             laid_out_in,
             Some(direction),
@@ -800,23 +779,25 @@ pub(crate) fn the_menu_labels_contrast_with_its_surface_under_any_text_colour() 
 
     let shown = SharedSignal::new(true);
     let (view, log) = Scene::new().view(&shown);
-    let mut laid = lay_out(
+    let mut live = Live::over(
         DefaultTextStyle::new(TextStyle::default().with_color(Color::WHITE), view),
-        tight(400.0, 300.0),
+        log,
+        shown,
     );
-    laid.pump();
-    let mut mounted = Mounted { laid, log };
-    mounted.secondary_click(Offset::new(150.0, 25.0));
-    mounted.laid.pump();
-    let label_colours: Vec<Color> = mounted
-        .laid
-        .draw_ops()
-        .into_iter()
-        .filter_map(|command| match command.op {
-            DrawOp::Paragraph { color, .. } => Some(color),
+    live.settle();
+    live.secondary_click(LogicalPoint::new(150.0, 25.0));
+    let label_colours: Vec<Color> = live
+        .t
+        .frame()
+        .draw_list()
+        .commands()
+        .iter()
+        .filter_map(|command| match &command.op {
+            DrawOp::Paragraph { color, .. } => Some(*color),
             _ => None,
         })
         .collect();
+    live.t.finish();
     assert_eq!(label_colours.len(), 3, "the three items are painted");
     assert!(
         label_colours.iter().all(|colour| *colour != Color::WHITE),

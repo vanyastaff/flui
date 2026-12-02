@@ -4,7 +4,7 @@
 //!
 //! Every test here stays on the widget harness: each reads the AccessKit tree and its text
 //! runs through `accesskit_consumer`, sends a node `SetTextSelection` or another action by
-//! name, or reads a render node's selection, none of which `flui_testing::scenario::Tester`
+//! name, or reads the primary selection, none of which `flui_testing::scenario::Tester`
 //! has. The reads and verbs it lacks are the `A11yQuery` and `Harness` entries of ADR-0400 in
 //! `docs/gaps.md`.
 

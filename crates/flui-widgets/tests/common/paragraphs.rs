@@ -4,6 +4,7 @@
 
 use std::ops::Range;
 
+use flui_foundation::TextDirection;
 use flui_foundation::geometry::Rect;
 use flui_objects::RenderParagraph;
 use flui_painting::styling::Color;
@@ -19,6 +20,8 @@ pub struct Shown {
     pub selection: Option<Range<usize>>,
     /// The colour of that highlight.
     pub selection_color: Color,
+    /// The direction the paragraph is laid out in, when one is set.
+    pub text_direction: Option<TextDirection>,
     /// The paragraph's box in the window.
     pub rect: Rect<f64>,
 }
@@ -55,17 +58,21 @@ where
                     .map_or_default(flui_painting::typography::InlineSpan::to_plain_text),
                 paragraph.selection(),
                 paragraph.selection_color(),
+                paragraph.painter().text_direction(),
             )
         })
         .into_iter()
-        .map(|(geometry, (text, selection, selection_color))| Shown {
-            text,
-            selection,
-            selection_color,
-            rect: geometry
-                .rect()
-                .expect("a paragraph of the frame is laid out and placed"),
-        })
+        .map(
+            |(geometry, (text, selection, selection_color, text_direction))| Shown {
+                text,
+                selection,
+                selection_color,
+                text_direction,
+                rect: geometry
+                    .rect()
+                    .expect("a paragraph of the frame is laid out and placed"),
+            },
+        )
         .collect::<Vec<Shown>>()
 }
 

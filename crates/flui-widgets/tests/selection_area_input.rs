@@ -588,7 +588,7 @@ pub(crate) fn the_nearest_text_is_nearest_on_screen() {
     );
     let (tiny, plain) = (scene.index_of("Tiny"), scene.index_of("Plain"));
     let all = scene.paragraphs();
-    let tiny_bottom = all[tiny].rect.top() + all[tiny].rect.height() * 0.1;
+    let tiny_bottom = all[tiny].rect.bottom();
     let plain_top = all[plain].rect.top();
     let gap = plain_top - tiny_bottom;
     assert!(gap > 0.0, "the gap lies between the painted texts");
