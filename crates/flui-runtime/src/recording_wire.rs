@@ -945,11 +945,7 @@ impl TryConvert<rec::PointerEvent> for PointerEvent {
                     position(scroll.x, scroll.y)?,
                     ScrollDelta::try_new(unit, scroll.dx, scroll.dy).map_err(invalid)?,
                 )
-                .with_precision(match scroll.precision {
-                    rec::ScrollPrecision::Unknown => ScrollPrecision::Unknown,
-                    rec::ScrollPrecision::Notched => ScrollPrecision::Notched,
-                    rec::ScrollPrecision::Precise => ScrollPrecision::Precise,
-                })
+                .with_precision(scroll_precision(scroll.precision))
                 .with_inversion(match scroll.inversion {
                     None => ScrollInversion::Unknown,
                     Some(rec::ScrollInversion::FromDevice) => ScrollInversion::FromDevice,
@@ -959,15 +955,7 @@ impl TryConvert<rec::PointerEvent> for PointerEvent {
                 })
                 .with_modifiers(modifiers(&scroll.modifiers)?);
                 if let Some(phase) = scroll.phase {
-                    event = event.with_phase(match phase {
-                        rec::ScrollPhase::Began => ScrollPhase::Began,
-                        rec::ScrollPhase::Changed => ScrollPhase::Changed,
-                        rec::ScrollPhase::Ended => ScrollPhase::Ended,
-                        rec::ScrollPhase::Cancelled => ScrollPhase::Cancelled,
-                        rec::ScrollPhase::MomentumBegan => ScrollPhase::MomentumBegan,
-                        rec::ScrollPhase::MomentumChanged => ScrollPhase::MomentumChanged,
-                        rec::ScrollPhase::MomentumEnded => ScrollPhase::MomentumEnded,
-                    });
+                    event = event.with_phase(scroll_phase(phase));
                 }
                 Self::Scroll(event)
             }
@@ -1163,6 +1151,28 @@ impl TryConvert<rec::TransferId> for DataTransferId {
             NonZeroU32::new(id.generation).ok_or_else(|| invalid("transfer generation 0"))?;
         let generation = Generation::try_from(generation).map_err(invalid)?;
         Ok(Self::new_gen(id.index, generation))
+    }
+}
+
+/// A scroll's precision as the runtime names it, from the wire's pinned mirror.
+pub(crate) fn scroll_precision(precision: rec::ScrollPrecision) -> ScrollPrecision {
+    match precision {
+        rec::ScrollPrecision::Unknown => ScrollPrecision::Unknown,
+        rec::ScrollPrecision::Notched => ScrollPrecision::Notched,
+        rec::ScrollPrecision::Precise => ScrollPrecision::Precise,
+    }
+}
+
+/// A scroll's phase as the runtime names it, from the wire's pinned mirror.
+pub(crate) fn scroll_phase(phase: rec::ScrollPhase) -> ScrollPhase {
+    match phase {
+        rec::ScrollPhase::Began => ScrollPhase::Began,
+        rec::ScrollPhase::Changed => ScrollPhase::Changed,
+        rec::ScrollPhase::Ended => ScrollPhase::Ended,
+        rec::ScrollPhase::Cancelled => ScrollPhase::Cancelled,
+        rec::ScrollPhase::MomentumBegan => ScrollPhase::MomentumBegan,
+        rec::ScrollPhase::MomentumChanged => ScrollPhase::MomentumChanged,
+        rec::ScrollPhase::MomentumEnded => ScrollPhase::MomentumEnded,
     }
 }
 

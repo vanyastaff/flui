@@ -110,9 +110,6 @@ pub fn indeterminate_tristate_exports_mixed_semantics() {
 /// radio reports its state as `selected`, the selection item UI Automation reads it through.
 pub fn toggles_and_chips_are_one_node_with_their_state() {
     use flui_material::{Chip, FilterChip, Radio, Switch};
-    use flui_protocol::act::ActParams;
-    use flui_protocol::client::Connection as _;
-    use flui_protocol::method::SemanticsAct;
     use flui_protocol::tree::outline;
     use flui_sdk::view::prelude::*;
     use flui_sdk::widgets::Text;
@@ -353,10 +350,7 @@ pub fn toggles_and_chips_are_one_node_with_their_state() {
             failed.push(format!("{}: {formed:?}, not {wanted:?}", row.name));
         }
         if row.enabled {
-            let clicked = t.connection_mut().call::<SemanticsAct>(ActParams::new(
-                find::text(row.label).locator().clone(),
-                row.click,
-            ));
+            let clicked = t.try_semantics_action(&find::text(row.label), row.click);
             if let Err(error) = clicked {
                 failed.push(format!("{}: the click is refused: {error:?}", row.name));
             } else if calls.get() != row.clicks {

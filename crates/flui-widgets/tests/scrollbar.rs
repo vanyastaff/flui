@@ -28,8 +28,8 @@ use flui_widgets::{
     ScrollableDetails, Scrollbar, SingleChildScrollView, SizedBox,
 };
 
-use crate::common::contact::Contact;
 use crate::nested_scroll::{framed, seq, show};
+use flui_testing::scenario::HeldPointer;
 
 const THUMB: Color = Color::rgba(200, 10, 10, 255);
 const INNER_THUMB: Color = Color::rgba(10, 200, 10, 255);
@@ -311,7 +311,7 @@ pub(crate) fn the_thumb_stays_inside_short_tracks_and_shrinks_with_overscroll() 
             "thumb ends at the track",
         );
         // A full-track thumb has no travel to drag.
-        let finger = Contact::touch();
+        let finger = HeldPointer::touch();
         finger.press(&mut t, at(97.0, 5.0));
         finger.move_to(&mut t, at(97.0, 25.0));
         finger.move_to(&mut t, at(97.0, 205.0));
@@ -390,7 +390,7 @@ pub(crate) fn dragging_the_thumb_moves_the_position_with_any_device() {
     fn drag(device: PointerDevice) {
         let scroll = ScrollController::new();
         let mut t = mount(shown(column(&scroll, 3000.0)));
-        let finger = Contact::named("thumb", device);
+        let finger = HeldPointer::named("thumb", device);
         finger.press(&mut t, at(297.0, 10.0));
         finger.move_to(&mut t, at(297.0, 60.0));
         let started = scroll.pixels();
@@ -434,7 +434,7 @@ pub(crate) fn dragging_the_thumb_moves_the_position_with_any_device() {
         }
         assert!(scroll.pixels() > 0.0 && scroll.pixels() < 1000.0);
         let top = thumb(&mut t, THUMB).top();
-        let mouse = Contact::mouse();
+        let mouse = HeldPointer::mouse();
         mouse.press(&mut t, at(297.0, top + 5.0));
         mouse.move_to(&mut t, at(297.0, top + 25.0));
         mouse.move_to(&mut t, at(297.0, top + 45.0));
@@ -520,7 +520,7 @@ pub(crate) fn a_track_tap_jumps_to_the_spot_where_the_system_asks() {
         ScrollBarPreferences::default().with_track_click(ScrollTrackClick::JumpToSpot),
     ));
     t.pump();
-    let finger = Contact::touch();
+    let finger = HeldPointer::touch();
     finger.press(&mut t, at(297.0, 150.0));
     t.pump();
     assert_close(scroll.pixels(), 1350.0, "the press jumps");
@@ -622,7 +622,7 @@ pub(crate) fn the_bar_fades_in_while_scrolling_and_out_after_it_stops() {
             "hidden before any scroll"
         );
         // A finger drags the content.
-        let finger = Contact::touch();
+        let finger = HeldPointer::touch();
         finger.press(&mut t, at(150.0, 200.0));
         finger.move_to(&mut t, at(150.0, 150.0));
         finger.move_to(&mut t, at(150.0, 100.0));
@@ -958,8 +958,8 @@ pub(crate) fn a_second_finger_leaves_the_thumb_drag_to_the_first() {
     for (name, second) in [("content", at(150.0, 150.0)), ("track", at(297.0, 250.0))] {
         let scroll = ScrollController::new();
         let mut t = mount(shown(column(&scroll, 3000.0)));
-        let first_finger = Contact::named("first", PointerDevice::Touch);
-        let second_finger = Contact::named("second", PointerDevice::Touch);
+        let first_finger = HeldPointer::named("first", PointerDevice::Touch);
+        let second_finger = HeldPointer::named("second", PointerDevice::Touch);
         first_finger.press(&mut t, at(297.0, 10.0));
         second_finger.press(&mut t, second);
         first_finger.move_to(&mut t, at(297.0, 60.0));

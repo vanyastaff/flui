@@ -58,9 +58,9 @@ use flui_widgets::{
     SelectionInput, SizedBox, Text, WidgetsApp,
 };
 
-use crate::common::contact::Contact;
 use crate::common::paragraphs::{Shown, paragraphs};
 use crate::common::{LaidOut, lay_out_on, tight};
+use flui_testing::scenario::HeldPointer;
 
 const WORDS: &str = "alpha beta gamma";
 
@@ -210,12 +210,12 @@ impl Scene {
     }
 
     /// A primary mouse click at `at` with Shift held. The mouse is the
-    /// [`Contact`] one: a pointer source keeps its kind, and the touch
+    /// [`HeldPointer`] one: a pointer source keeps its kind, and the touch
     /// gestures above used `gesture-pointer-0`.
     fn shift_click(&mut self, at: LogicalPoint) {
         self.t
             .perform(&Gesture::new().keys(Keys::new().down("Shift")).build());
-        let mouse = Contact::mouse();
+        let mouse = HeldPointer::mouse();
         mouse.press(&mut self.t, at);
         mouse.release(&mut self.t);
         self.t
@@ -332,7 +332,7 @@ pub(crate) fn a_tap_esc_or_the_mouse_hides_the_handles() {
     scene.long_press(beta);
     assert_eq!(scene.handles(), 2);
     let (from, to) = (scene.along(1.0), scene.along(width_of("alpha")));
-    let mouse = Contact::mouse();
+    let mouse = HeldPointer::mouse();
     mouse.press(&mut scene.t, from);
     mouse.move_to(&mut scene.t, to);
     mouse.release(&mut scene.t);
@@ -429,7 +429,7 @@ pub(crate) fn a_listener_selecting_elsewhere_leaves_no_handles() {
     let at = scene.along(width_of("alpha be"));
     // The touch is held down: lifting it would select the word again and
     // hide the handles whichever way the press ended.
-    let finger = Contact::touch();
+    let finger = HeldPointer::touch();
     finger.press(&mut scene.t, at);
     scene.t.pump_for(Duration::from_millis(800));
     scene.settle();
@@ -695,8 +695,8 @@ pub(crate) fn letting_go_of_one_handle_keeps_the_other_dragging() {
     let start = scene.handle_at(width_of("alpha "));
     let end = scene.handle_at(width_of("alpha beta"));
     let (first, second) = (
-        Contact::named("finger-1", PointerDevice::Touch),
-        Contact::named("finger-2", PointerDevice::Touch),
+        HeldPointer::named("finger-1", PointerDevice::Touch),
+        HeldPointer::named("finger-2", PointerDevice::Touch),
     );
     first.press(&mut scene.t, start);
     first.move_to(&mut scene.t, shifted(start, 0.0, 30.0));
@@ -852,7 +852,7 @@ pub(crate) fn losing_the_focus_ends_a_long_press_extension() {
     )));
     let mut scene = Scene::mounted(app, heard);
 
-    let finger = Contact::touch();
+    let finger = HeldPointer::touch();
     let at = scene.along(width_of("alpha be"));
     finger.press(&mut scene.t, at);
     scene.t.pump_for(Duration::from_millis(800));

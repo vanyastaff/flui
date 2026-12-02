@@ -178,8 +178,9 @@ where
     /// # Errors
     ///
     /// [`TestError::Agent`] when the window refuses the sequence: a plan it cannot play, input
-    /// held by another lease, and on [`Unobserved`], which has no lease to keep it, a sequence
-    /// that ends holding a key or a pointer, or whose pointer goes down before a move of its own.
+    /// held by another lease, and on [`Unobserved`], which keeps nothing between sequences, one
+    /// that ends holding a key, a pointer or a scroll or trackpad gesture under way, or whose
+    /// pointer goes down before a move of its own.
     /// [`TestError::Unanswered`] when the agent never answered.
     #[track_caller]
     pub fn try_perform(&mut self, actions: &ActionSequence) -> Result<(), TestError> {

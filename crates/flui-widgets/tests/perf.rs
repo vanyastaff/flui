@@ -58,7 +58,6 @@ use flui_painting::DrawOp;
 use flui_painting::paint::{Image as PixelImage, TextureId};
 use flui_painting::styling::Color;
 use flui_protocol::geometry::LogicalPoint;
-use flui_protocol::input::{ActionSequence, InputSource, ScrollUnit, WheelAction};
 use flui_rendering::pipeline::PipelineOwner;
 use flui_rendering::view::{OffsetWriteCause, ScrollOffsetWriter, ScrollPosition};
 use flui_testing::FrameReport;
@@ -66,7 +65,7 @@ use flui_testing::control_cost::control_over_text;
 use flui_testing::heap::{CountingAllocator, HeapCounts, assert_rounds_plateau};
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
 use flui_testing::perf::{Cost, Held, measure};
-use flui_testing::scenario::gesture::{Gesture, Pointer};
+use flui_testing::scenario::gesture::{Gesture, Pointer, Wheel};
 use flui_testing::scenario::{Headless, TestWindow, Tester, Unobserved};
 use flui_testing::widgets::SharedSignal;
 use flui_testing::widgets::{LaidOut, lay_out, tight};
@@ -1895,16 +1894,13 @@ fn scroll_cost(listened: bool) -> (u32, Cost) {
         list.boxed()
     };
     let mut t = Tester::mount_unobserved(view, TestWindow::default());
+    // Built once, outside the measured window: the window holds what a scroll step asks of the
+    // heap, not what the test's own builder does.
+    let one_line = Gesture::new()
+        .wheel(Wheel::at(LogicalPoint::new(WIDTH / 2.0, HEIGHT / 2.0)).lines(0.0, 1.0))
+        .build();
     let notch = |t: &mut Tester<Headless<Unobserved>>| {
-        t.perform(&ActionSequence::new(vec![InputSource::Wheel {
-            id: "wheel".into(),
-            actions: vec![WheelAction::Scroll {
-                at: LogicalPoint::new(WIDTH / 2.0, HEIGHT / 2.0),
-                delta_x: 0.0,
-                delta_y: 1.0,
-                unit: ScrollUnit::Line,
-            }],
-        }]));
+        t.perform(&one_line);
         t.pump_for(Duration::from_millis(300));
     };
     // Warm: the first steps size what the later ones reuse.

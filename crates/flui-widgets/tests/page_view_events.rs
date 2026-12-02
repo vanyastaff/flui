@@ -22,8 +22,8 @@ use flui_view::BoxedView;
 use flui_view::prelude::*;
 use flui_widgets::{ColoredBox, ListView, PageController, PageView, SizedBox};
 
-use crate::common::contact::Contact;
 use crate::common::{ProbeSignals, SignalProbe, pager_alternatives};
+use flui_testing::scenario::HeldPointer;
 
 const PAGE: f64 = 300.0;
 
@@ -309,7 +309,7 @@ fn a_page_change_mid_drag_keeps_the_drag() {
     let mut t = mounted(&probe);
     let pixels = || controller.position().pixels();
 
-    let touch = Contact::touch();
+    let touch = HeldPointer::touch();
     let at = |x: f64| LogicalPoint::new(x, 150.0);
     touch.press(&mut t, at(280.0));
     for x in [250.0, 200.0, 100.0] {
