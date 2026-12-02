@@ -235,6 +235,8 @@ impl Hearing {
             if gone.scrolling.replace(false) {
                 first.contain(|| self.deliver(gone.notification(ScrollChange::Ended)));
             }
+            // Its controller may be the last handle to a user's listeners.
+            first.retire(gone);
         }
         for followed in taken_up {
             if followed.scroll.controller.position().is_scrolling()
