@@ -3,6 +3,29 @@
 //! selection hides them. The handles live in the app's overlay and follow
 //! their ends through layer links, so every touch below lands where the
 //! handle is painted.
+//!
+//! The tests run on the scenario tester, except nine that stay on the widget
+//! harness (`HarnessScene`), each for a read or a verb the tester does not give;
+//! what is missing is listed under ADR-0400 in `docs/gaps.md`:
+//!
+//! - the five that fail a frame request or the primary selection's release, or
+//!   take a panic of the application through a touch
+//!   (`a_panicking_listener_still_shows_the_handles`,
+//!   `a_failing_wake_while_the_handles_follow_still_commits`,
+//!   `a_failing_primary_release_still_takes_the_handles_away`,
+//!   `a_failing_wake_as_the_handles_appear_still_shows_them`,
+//!   `failing_wakes_as_the_focus_leaves_are_reported_not_raised`) install a hook on
+//!   the build owner or the primary selection, which a `TestWindow` does not give,
+//!   and take the panic a step raises;
+//! - the three that release a touch at a point no move reported
+//!   (`a_handle_released_past_its_last_move_ends_there`,
+//!   `an_end_inside_a_new_cluster_sits_where_the_highlight_ends`,
+//!   `a_long_press_extends_by_words_as_the_touch_moves`: a release carries no position
+//!   of its own, so a move before it is an event the harness's release does not send)
+//!   and the last two also read the layers' own transforms (`Frame::layers` names the
+//!   kinds only) or the paragraph's handle links;
+//! - `shown_handles_follow_a_relayout_without_a_build` reads whether the scheduler has
+//!   a frame requested after a steady layout, which `Settled` does not read.
 
 use flui_view::LifecycleContext;
 use std::cell::{Cell, RefCell};
@@ -14,14 +37,19 @@ use flui_foundation::geometry::{Offset, Point};
 use flui_interaction::events::{Code, Key, KeyEvent, KeyPress, KeyState, Modifiers, NamedKey};
 use flui_interaction::focus::FocusNode;
 use flui_interaction::testing::input::KeyEventBuilder;
+use flui_objects::RenderFollowerLayer;
 use flui_painting::typography::TextStyle;
 use flui_platform::EventTime;
+use flui_platform::TargetPlatform;
 use flui_platform::input::pointer::{
     PointerButton, PointerButtons, PointerEvent, PointerId, PointerKind, PointerMove,
     PointerPosition, PointerPress, PointerRelease, PointerSample, PointerSource,
 };
+use flui_protocol::geometry::LogicalPoint;
 use flui_semantics::{DocumentPosition, DocumentSelection};
-use flui_testing::replay::{MouseScript, PointerScript};
+use flui_testing::replay::PointerScript;
+use flui_testing::scenario::gesture::{Gesture, Keys, Pointer, tap_at};
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
 use flui_view::{BoxedView, BuildContext, ViewExt};
 use flui_widgets::{
     Column, DefaultSelectionControls, DefaultTextStyle, Directionality, Focus, HandleInfo,
@@ -29,9 +57,14 @@ use flui_widgets::{
     SelectionInput, SizedBox, Text, WidgetsApp,
 };
 
+use crate::common::contact::Contact;
+use crate::common::paragraphs::{Shown, paragraphs};
 use crate::common::{LaidOut, lay_out_on, tight};
 
 const WORDS: &str = "alpha beta gamma";
+
+/// The side of the square handles, as wide as the default dots.
+const HANDLE: f64 = 22.0;
 
 /// What `on_selection_changed` heard, in order.
 type Heard = Rc<RefCell<Vec<Option<String>>>>;
@@ -43,19 +76,803 @@ struct Marked(Rc<RefCell<Vec<HandleInfo>>>);
 impl SelectionHandles for Marked {
     fn build(&self, info: &HandleInfo, _ctx: &dyn BuildContext) -> BoxedView {
         self.0.borrow_mut().push(*info);
-        SizedBox::new(Scene::HANDLE, Scene::HANDLE).boxed()
+        SizedBox::new(HANDLE, HANDLE).boxed()
+    }
+}
+
+/// A 400 by 300 window that follows Linux's conventions.
+fn window() -> TestWindow {
+    TestWindow::new(WindowSpec::new(400, 300).platform(TargetPlatform::Linux))
+}
+
+/// An area over [`WORDS`] with no menu, its handles built by `handles`, that
+/// records what it heard into `heard`.
+fn area(heard: &Heard, handles: Option<Marked>) -> SelectionArea {
+    let recorded = Rc::clone(heard);
+    let area =
+        menuless(Column::new((Text::new(WORDS),))).on_selection_changed(move |_ctx, change| {
+            recorded.borrow_mut().push(
+                change
+                    .selected
+                    .as_ref()
+                    .map(|selected| selected.text.clone()),
+            );
+        });
+    match handles {
+        Some(handles) => area.handles(handles),
+        None => area,
     }
 }
 
 struct Scene {
-    laid: LaidOut,
+    t: Tester,
     heard: Heard,
 }
 
 impl Scene {
-    /// The side of the square handles, as wide as the default dots.
-    const HANDLE: f64 = 22.0;
+    /// An area over [`WORDS`] in an app with an overlay, its handles
+    /// built by `handles`.
+    fn over(handles: Option<Marked>) -> Self {
+        let heard: Heard = Rc::default();
+        let app = WidgetsApp::new(area(&heard, handles));
+        Self::mounted(app, heard)
+    }
 
+    fn mounted(app: WidgetsApp, heard: Heard) -> Self {
+        Self {
+            t: Tester::mount_in(app, window()),
+            heard,
+        }
+    }
+
+    /// The text's paragraph, the first of the window.
+    fn paragraph(&mut self) -> Shown {
+        paragraphs(&mut self.t).remove(0)
+    }
+
+    /// The point `width` along the text's line, at the line's middle.
+    fn along(&mut self, width: f64) -> LogicalPoint {
+        self.paragraph().along(width)
+    }
+
+    /// The middle of the handle under the end `width` along the line: its
+    /// top centre is at the bottom of the line.
+    fn handle_at(&mut self, width: f64) -> LogicalPoint {
+        let paragraph = self.paragraph();
+        LogicalPoint::new(
+            paragraph.rect.left() + width,
+            paragraph.rect.top() + paragraph.rect.height() + HANDLE / 2.0,
+        )
+    }
+
+    /// The handles in the overlay.
+    fn handles(&mut self) -> usize {
+        self.t.frame().render_all::<RenderFollowerLayer>().len()
+    }
+
+    /// The leader layers the paragraph pushes at its selection's ends.
+    fn leaders(&mut self) -> usize {
+        self.t
+            .frame()
+            .layers()
+            .kinds()
+            .filter(|kind| *kind == "Leader")
+            .count()
+    }
+
+    fn selected(&self) -> Option<String> {
+        self.heard.borrow().last().cloned().flatten()
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..4 {
+            self.t.pump_for(Duration::from_millis(16));
+        }
+    }
+
+    fn long_press(&mut self, at: LogicalPoint) {
+        self.t.perform(
+            &Gesture::new()
+                .pointer(
+                    Pointer::touch(at)
+                        .down()
+                        .hold(Duration::from_millis(800))
+                        .up(),
+                )
+                .build(),
+        );
+        self.settle();
+    }
+
+    fn touch_drag(&mut self, from: LogicalPoint, to: LogicalPoint) {
+        self.t.perform(
+            &Gesture::new()
+                .pointer(
+                    Pointer::touch(from)
+                        .down()
+                        .move_to(to, Duration::from_millis(192))
+                        .up(),
+                )
+                .build(),
+        );
+        self.settle();
+    }
+
+    fn tap(&mut self, at: LogicalPoint) {
+        self.t.perform(&tap_at(at));
+        self.settle();
+    }
+
+    fn escape(&mut self) {
+        self.t.press_keys(&["Escape"]);
+        self.settle();
+    }
+
+    /// A primary mouse click at `at` with Shift held. The mouse is the
+    /// [`Contact`] one: a pointer source keeps its kind, and the touch
+    /// gestures above used `gesture-pointer-0`.
+    fn shift_click(&mut self, at: LogicalPoint) {
+        self.t
+            .perform(&Gesture::new().keys(Keys::new().down("Shift")).build());
+        let mouse = Contact::mouse();
+        mouse.press(&mut self.t, at);
+        mouse.release(&mut self.t);
+        self.t
+            .perform(&Gesture::new().keys(Keys::new().up("Shift")).build());
+        self.settle();
+    }
+}
+
+/// `at` moved by `dx` along the line and `dy` down.
+fn shifted(at: LogicalPoint, dx: f64, dy: f64) -> LogicalPoint {
+    LogicalPoint::new(at.x + dx, at.y + dy)
+}
+
+/// The laid-out width of `words` in the default style, the x of the caret
+/// after them in [`WORDS`].
+fn width_of(words: &str) -> f64 {
+    let mut measured =
+        Tester::mount_in(WidgetsApp::new(Column::new((Text::new(words),))), window());
+    let width = paragraphs(&mut measured)[0].rect.width();
+    measured.finish();
+    width
+}
+
+/// A touch long press selects the word under it and shows a handle under
+/// each end, built for its side, in the area's direction and its line's
+/// height; the paragraph publishes both ends.
+///
+/// Red-check: never show the handles after a long press (no handle is in
+/// the overlay).
+pub(crate) fn a_long_press_selects_a_word_and_shows_a_handle_under_each_end() {
+    let marked = Marked::default();
+    let mut scene = Scene::over(Some(marked.clone()));
+    assert_eq!(scene.leaders(), 0, "no end is published before a selection");
+    let beta = width_of("alpha be");
+    let at = scene.along(beta);
+    scene.long_press(at);
+    assert_eq!(scene.selected().as_deref(), Some("beta"));
+    assert_eq!(scene.handles(), 2);
+    let built = marked.0.borrow().clone();
+    let last = &built[built.len() - 2..];
+    assert_eq!(
+        last.iter().map(|info| info.side).collect::<Vec<_>>(),
+        [HandleSide::Start, HandleSide::End]
+    );
+    let line = scene.paragraph().rect.height();
+    for info in last {
+        assert_eq!(info.text_direction, TextDirection::Ltr);
+        assert!((info.line_height - line).abs() < 0.5, "{info:?} on {line}");
+    }
+    assert_eq!(scene.leaders(), 2, "the paragraph reports its handles");
+    scene.t.finish();
+}
+
+/// Dragging a handle moves its end and leaves the other; an end never
+/// passes the other.
+///
+/// Red-check: leave the handle's box deferring to its child (the square
+/// paints nothing that takes a touch, so the drag reaches nothing); move
+/// both ends with either handle (the end leaves no "beta").
+pub(crate) fn dragging_a_handle_moves_its_end() {
+    let mut scene = Scene::over(Some(Marked::default()));
+    let at = scene.along(width_of("alpha be"));
+    scene.long_press(at);
+    assert_eq!(scene.selected().as_deref(), Some("beta"));
+
+    let end = width_of("alpha beta");
+    let past = width_of(WORDS) + 10.0;
+    let from = scene.handle_at(end);
+    scene.touch_drag(from, shifted(from, past - end, 0.0));
+    assert_eq!(scene.selected().as_deref(), Some("beta gamma"));
+
+    let start = width_of("alpha ");
+    let from = scene.handle_at(start);
+    scene.touch_drag(from, shifted(from, -(start + 10.0), 0.0));
+    assert_eq!(scene.selected().as_deref(), Some(WORDS));
+
+    // The start dragged past the end stops short of it.
+    let from = scene.handle_at(0.0);
+    scene.touch_drag(from, shifted(from, past, 0.0));
+    let kept = scene.selected().expect("still selected");
+    assert!(!kept.is_empty() && WORDS.ends_with(&kept), "{kept:?}");
+    assert_eq!(scene.handles(), 2);
+    scene.t.finish();
+}
+
+/// A tap, Esc or a mouse selection hides the handles, a Shift+click too,
+/// though it keeps a selection.
+///
+/// Red-check: keep the handles when the selection clears (Esc leaves them
+/// in the overlay); keep them for a tap that selects (the Shift+click); keep
+/// them for a mouse drag.
+pub(crate) fn a_tap_esc_or_the_mouse_hides_the_handles() {
+    let mut scene = Scene::over(None);
+    let beta = scene.along(width_of("alpha be"));
+
+    scene.long_press(beta);
+    assert_eq!(scene.handles(), 2);
+    scene.tap(beta);
+    assert_eq!((scene.selected(), scene.handles()), (None, 0), "a tap");
+
+    scene.long_press(beta);
+    assert_eq!(scene.handles(), 2);
+    let end = scene.along(width_of(WORDS) - 1.0);
+    scene.shift_click(end);
+    assert_eq!(
+        (scene.selected().as_deref(), scene.handles()),
+        (Some("beta gamma"), 0),
+        "a Shift+click extends without handles"
+    );
+
+    scene.long_press(beta);
+    assert_eq!(scene.handles(), 2);
+    scene.escape();
+    assert_eq!((scene.selected(), scene.handles()), (None, 0), "Esc");
+
+    scene.long_press(beta);
+    assert_eq!(scene.handles(), 2);
+    let (from, to) = (scene.along(1.0), scene.along(width_of("alpha")));
+    let mouse = Contact::mouse();
+    mouse.press(&mut scene.t, from);
+    mouse.move_to(&mut scene.t, to);
+    mouse.release(&mut scene.t);
+    scene.settle();
+    assert!(scene.selected().is_some(), "the mouse selected");
+    assert_eq!(scene.handles(), 0, "a mouse selection");
+    scene.t.finish();
+}
+
+/// A long press is reported as touch; a controller's selection, even of the
+/// range a touch selected, is under no
+/// finger, so it hides the handles.
+pub(crate) fn a_controller_selection_hides_the_handles() {
+    let controller = SelectionController::new();
+    let heard: Heard = Rc::default();
+    let causes = Rc::new(RefCell::new(Vec::new()));
+    let (recorded, noted) = (Rc::clone(&heard), Rc::clone(&causes));
+    let area = menuless(Column::new((Text::new(WORDS),)))
+        .controller(controller.clone())
+        .on_selection_changed(move |_ctx, change| {
+            recorded.borrow_mut().push(
+                change
+                    .selected
+                    .as_ref()
+                    .map(|selected| selected.text.clone()),
+            );
+            noted.borrow_mut().push(change.cause);
+        });
+    let mut scene = Scene::mounted(WidgetsApp::new(area), heard);
+    let at = scene.along(width_of("alpha be"));
+    scene.long_press(at);
+    assert_eq!(scene.handles(), 2);
+    assert_eq!(
+        causes.borrow().last(),
+        Some(&SelectionChangeCause::User(SelectionInput::Touch))
+    );
+    // The same range from a controller is no change, yet it hides them.
+    let reports = causes.borrow().len();
+    controller
+        .select(controller.selection().expect("the word is selected"))
+        .expect("the same range");
+    scene.settle();
+    assert_eq!((scene.handles(), causes.borrow().len()), (0, reports));
+
+    scene.long_press(at);
+    assert_eq!(scene.handles(), 2);
+    let text = controller.texts()[0].clone();
+    controller
+        .select(DocumentSelection::new(
+            DocumentPosition::new(text.clone(), 0),
+            DocumentPosition::new(text, 5),
+        ))
+        .expect("a range of the text");
+    scene.settle();
+    assert_eq!(
+        (scene.selected().as_deref(), scene.handles()),
+        (Some("alpha"), 0)
+    );
+    scene.t.finish();
+}
+
+/// A listener that answers a long press by selecting another range through
+/// a controller leaves no handles: the word they were for is gone.
+pub(crate) fn a_listener_selecting_elsewhere_leaves_no_handles() {
+    let controller = SelectionController::new();
+    let heard: Heard = Rc::default();
+    let (recorded, redirect) = (Rc::clone(&heard), controller.clone());
+    let area = menuless(Column::new((Text::new(WORDS),)))
+        .controller(controller)
+        .on_selection_changed(move |_ctx, change| {
+            recorded.borrow_mut().push(
+                change
+                    .selected
+                    .as_ref()
+                    .map(|selected| selected.text.clone()),
+            );
+            if change.cause == SelectionChangeCause::User(SelectionInput::Touch) {
+                let text = redirect.texts()[0].clone();
+                redirect
+                    .select(DocumentSelection::new(
+                        DocumentPosition::new(text.clone(), 0),
+                        DocumentPosition::new(text, 5),
+                    ))
+                    .expect("a range of the text");
+            }
+        });
+    let mut scene = Scene::mounted(WidgetsApp::new(area), heard);
+    let at = scene.along(width_of("alpha be"));
+    scene.long_press(at);
+    assert_eq!(
+        (scene.selected().as_deref(), scene.handles()),
+        (Some("alpha"), 0)
+    );
+    scene.t.finish();
+}
+
+/// The handles are the area's own, else the nearest default's, else dots;
+/// without an overlay there are none, and the long press still selects.
+///
+/// Red-check: skip the default (the area without handles of its own builds
+/// dots); take the default over the area's own.
+pub(crate) fn handles_come_from_the_area_then_the_default_and_need_an_overlay() {
+    let (own, default) = (Marked::default(), Marked::default());
+    let app = |own: Option<Marked>, heard: &Heard| {
+        let area = area(heard, own);
+        let default = default.clone();
+        WidgetsApp::new(DefaultSelectionControls::new(area).handles(default))
+    };
+    let at = width_of("alpha be");
+
+    let heard: Heard = Rc::default();
+    let mut scene = Scene::mounted(app(Some(own.clone()), &heard), heard);
+    let point = scene.along(at);
+    scene.long_press(point);
+    assert_eq!(scene.handles(), 2);
+    assert!(!own.0.borrow().is_empty() && default.0.borrow().is_empty());
+    scene.t.finish();
+
+    let heard: Heard = Rc::default();
+    let mut scene = Scene::mounted(app(None, &heard), heard);
+    let point = scene.along(at);
+    scene.long_press(point);
+    assert_eq!(scene.handles(), 2);
+    assert!(!default.0.borrow().is_empty(), "the default builds them");
+    scene.t.finish();
+
+    let heard: Heard = Rc::default();
+    let area = area(&heard, None);
+    let mut scene = Scene::mounted(
+        WidgetsApp::with_builder(move |_ctx, _routes| area.clone().boxed()),
+        heard,
+    );
+    let point = scene.along(at);
+    scene.long_press(point);
+    assert_eq!(scene.selected().as_deref(), Some("beta"));
+    assert_eq!(scene.handles(), 0, "no overlay, no handles");
+    scene.t.finish();
+}
+
+/// Shown handles rebuild when the area is given other handles.
+///
+/// Red-check: store the new look without rebuilding the shown handles (the
+/// second handles never build).
+pub(crate) fn shown_handles_rebuild_with_new_handles() {
+    let (first, second) = (Marked::default(), Marked::default());
+    let heard: Heard = Rc::default();
+    let mut scene = Scene::mounted(
+        WidgetsApp::new(area(&heard, Some(first))),
+        Rc::clone(&heard),
+    );
+    let at = scene.along(width_of("alpha be"));
+    scene.long_press(at);
+    assert_eq!(scene.handles(), 2);
+    assert!(second.0.borrow().is_empty());
+
+    scene
+        .t
+        .replace_root(WidgetsApp::new(area(&heard, Some(second.clone()))));
+    scene.settle();
+    assert_eq!(scene.handles(), 2);
+    assert_eq!(second.0.borrow().len(), 2, "both handles rebuilt");
+    scene.t.finish();
+}
+
+/// A start dragged to the end of the text before it selects nothing
+/// there: its handle is published at the next text's start, and a drag
+/// from that handle moves the end from there.
+///
+/// Red-check: resolve the dragged end where the selection keeps it (the
+/// second drag, gripped against the first text's end, lands past "beta").
+pub(crate) fn an_end_at_a_text_edge_drags_from_where_its_handle_is() {
+    const NEXT: &str = "delta epsilon";
+    let heard: Heard = Rc::default();
+    let recorded = Rc::clone(&heard);
+    let area = menuless(Column::new((Text::new(WORDS), Text::new(NEXT))))
+        .on_selection_changed(move |_ctx, change| {
+            recorded.borrow_mut().push(
+                change
+                    .selected
+                    .as_ref()
+                    .map(|selected| selected.text.clone()),
+            );
+        })
+        .handles(Marked::default());
+    let mut scene = Scene::mounted(WidgetsApp::new(area), heard);
+    // Each text's line origin and height, which no drag below changes.
+    let lines = paragraphs(&mut scene.t);
+    let middle = |index: usize, width: f64| lines[index].along(width);
+    // The middle of the handle under the second text's start.
+    let second_start = LogicalPoint::new(
+        lines[1].rect.left(),
+        lines[1].rect.top() + lines[1].rect.height() + HANDLE / 2.0,
+    );
+
+    scene.long_press(middle(1, width_of("del")));
+    assert_eq!(scene.selected().as_deref(), Some("delta"));
+
+    // Past the first text's end, on its line: the start selects nothing
+    // of it.
+    scene.touch_drag(second_start, middle(0, width_of(WORDS) + 4.0));
+    let selected = scene.selected().expect("still selected");
+    assert!(selected.trim_start().starts_with("delta"), "{selected:?}");
+
+    // The handle is painted at the second text's start; dragged from
+    // there by as much as "alpha beta"'s start lies from it, it lands
+    // before "beta".
+    let (to, line) = (middle(0, width_of("alpha ")), middle(1, 0.0));
+    let to = shifted(second_start, to.x - line.x, to.y - line.y);
+    scene.touch_drag(second_start, to);
+    let selected = scene.selected().expect("still selected");
+    assert!(
+        selected.trim_start().starts_with("beta gamma"),
+        "{selected:?}"
+    );
+    scene.t.finish();
+}
+
+/// Shown handles rebuild when the direction the area reads in changes,
+/// though the handles stay the same.
+///
+/// Red-check: store the new direction without rebuilding the shown
+/// handles (the handles keep the left-to-right direction).
+pub(crate) fn shown_handles_rebuild_with_a_new_direction() {
+    let marked = Marked::default();
+    let heard: Heard = Rc::default();
+    let area = area(&heard, Some(marked.clone()));
+    let mut scene = Scene::mounted(
+        WidgetsApp::new(Directionality::new(TextDirection::Ltr, area.clone())),
+        heard,
+    );
+    let at = scene.along(width_of("alpha be"));
+    scene.long_press(at);
+    assert_eq!(scene.handles(), 2);
+
+    scene.t.replace_root(WidgetsApp::new(Directionality::new(
+        TextDirection::Rtl,
+        area,
+    )));
+    scene.settle();
+    let built = marked.0.borrow().clone();
+    let last = &built[built.len() - 2..];
+    assert!(
+        last.iter()
+            .all(|info| info.text_direction == TextDirection::Rtl),
+        "{last:?}"
+    );
+    scene.t.finish();
+}
+
+/// Handles built in the frame that lays their text out anew read the old
+/// line, since a build runs before layout; after the frame they are sized
+/// to the new one.
+///
+/// Red-check: skip the rebuild after the frame (the handles keep the old
+/// line).
+pub(crate) fn shown_handles_follow_their_text_laid_out_anew() {
+    let area = |handles: Marked, size: f64| {
+        menuless(Column::new((
+            Text::new(WORDS).style(TextStyle::new().with_font_size(size)),
+        )))
+        .handles(handles)
+    };
+    let (first, second) = (Marked::default(), Marked::default());
+    let mut scene = Scene::mounted(WidgetsApp::new(area(first.clone(), 14.0)), Rc::default());
+    let at = scene.along(width_of("al"));
+    scene.long_press(at);
+    assert_eq!(scene.handles(), 2);
+    let before = first.0.borrow().last().expect("built").line_height;
+
+    scene
+        .t
+        .replace_root(WidgetsApp::new(area(second.clone(), 28.0)));
+    scene.settle();
+    assert_eq!(scene.handles(), 2);
+    let built = second.0.borrow().clone();
+    assert!(
+        built.len() >= 2
+            && built
+                .iter()
+                .rev()
+                .take(2)
+                .all(|info| info.line_height > before * 1.5),
+        "{built:?} after {before}"
+    );
+
+    // The same handles over text laid out anew.
+    scene
+        .t
+        .replace_root(WidgetsApp::new(area(second.clone(), 14.0)));
+    scene.settle();
+    let last = second.0.borrow().last().expect("built").line_height;
+    assert!((last - before).abs() < 0.5, "{last} after {before}");
+    scene.t.finish();
+}
+
+/// Shown handles follow a text laid out anew by a style it inherits,
+/// with the same handles.
+///
+/// Red-check: leave the check after the frame to the handles' own builds
+/// (the handles keep the old line).
+pub(crate) fn shown_handles_follow_an_inherited_style() {
+    let marked = Marked::default();
+    let area = menuless(Column::new((Text::new(WORDS),))).handles(marked.clone());
+    let styled = |size: f64| {
+        WidgetsApp::new(DefaultTextStyle::new(
+            TextStyle::new().with_font_size(size),
+            area.clone(),
+        ))
+    };
+    let mut scene = Scene::mounted(styled(14.0), Rc::default());
+    let at = scene.along(width_of("al"));
+    scene.long_press(at);
+    assert_eq!(scene.handles(), 2);
+    let before = marked.0.borrow().last().expect("built").line_height;
+    let builds = marked.0.borrow().len();
+
+    scene.t.replace_root(styled(28.0));
+    scene.settle();
+    let built = marked.0.borrow().clone();
+    let last = built.last().expect("built").line_height;
+    assert!(
+        last > before * 1.5,
+        "{last} after {before}, {} builds after {builds}",
+        built.len()
+    );
+    scene.t.finish();
+}
+
+/// A handle let go after the other handle's drag began leaves that drag
+/// holding its end.
+///
+/// Red-check: clear the grip on any handle's release (the second drag
+/// stops moving its end).
+pub(crate) fn letting_go_of_one_handle_keeps_the_other_dragging() {
+    use flui_protocol::input::PointerDevice;
+
+    let mut scene = Scene::over(Some(Marked::default()));
+    let at = scene.along(width_of("alpha be"));
+    scene.long_press(at);
+    assert_eq!(scene.selected().as_deref(), Some("beta"));
+
+    let start = scene.handle_at(width_of("alpha "));
+    let end = scene.handle_at(width_of("alpha beta"));
+    let (first, second) = (
+        Contact::named("finger-1", PointerDevice::Touch),
+        Contact::named("finger-2", PointerDevice::Touch),
+    );
+    first.press(&mut scene.t, start);
+    first.move_to(&mut scene.t, shifted(start, 0.0, 30.0));
+    second.press(&mut scene.t, end);
+    second.move_to(&mut scene.t, shifted(end, 0.0, 30.0));
+    first.release(&mut scene.t);
+    let past = scene.handle_at(width_of(WORDS) + 10.0);
+    second.move_to(&mut scene.t, past);
+    second.release(&mut scene.t);
+    scene.settle();
+    assert_eq!(scene.selected().as_deref(), Some("beta gamma"));
+    scene.t.finish();
+}
+
+/// The focus moving elsewhere, as to a route pushed over the area, takes
+/// the handles away and keeps the selection.
+///
+/// Red-check: leave the handles shown when the area loses the focus.
+pub(crate) fn losing_the_focus_hides_the_handles() {
+    let heard: Heard = Rc::default();
+    let elsewhere = FocusNode::with_debug_label("elsewhere");
+    let app = WidgetsApp::new(Column::new((
+        area(&heard, Some(Marked::default())),
+        Focus::new(SizedBox::new(10.0, 10.0)).focus_node(Rc::clone(&elsewhere)),
+    )));
+    let mut scene = Scene::mounted(app, heard);
+    let at = scene.along(width_of("alpha be"));
+    scene.long_press(at);
+    assert_eq!(scene.handles(), 2);
+
+    let _ = elsewhere.request_focus();
+    scene.settle();
+    assert_eq!(scene.handles(), 0);
+    assert_eq!(scene.selected().as_deref(), Some("beta"));
+    scene.t.finish();
+}
+
+/// A listener that moves the focus away as a long press selects leaves
+/// the selection without handles.
+///
+/// Red-check: show the handles whether or not the area kept the focus.
+pub(crate) fn a_listener_taking_the_focus_away_leaves_no_handles() {
+    let heard: Heard = Rc::default();
+    let elsewhere = FocusNode::with_debug_label("elsewhere");
+    let (recorded, moved) = (Rc::clone(&heard), Rc::clone(&elsewhere));
+    let area = menuless(Column::new((Text::new(WORDS),)))
+        .on_selection_changed(move |_ctx, change| {
+            recorded.borrow_mut().push(
+                change
+                    .selected
+                    .as_ref()
+                    .map(|selected| selected.text.clone()),
+            );
+            let _ = moved.request_focus();
+        })
+        .handles(Marked::default());
+    let app = WidgetsApp::new(Column::new((
+        area,
+        Focus::new(SizedBox::new(10.0, 10.0)).focus_node(Rc::clone(&elsewhere)),
+    )));
+    let mut scene = Scene::mounted(app, heard);
+    let at = scene.along(width_of("alpha be"));
+    scene.long_press(at);
+    assert_eq!(scene.selected().as_deref(), Some("beta"));
+    assert!(elsewhere.has_primary_focus());
+    assert_eq!(scene.handles(), 0);
+    scene.t.finish();
+}
+
+/// A handle whose end scrolls out of its viewport takes no touch where it
+/// would paint, and takes them again once the end scrolls back.
+///
+/// Red-check: let the handles escape their ends' clips (the drag above the
+/// viewport moves the end).
+pub(crate) fn a_handle_scrolled_out_of_view_takes_no_touch() {
+    use flui_widgets::{ScrollController, ScrollView, SingleChildScrollView};
+
+    const ABOVE: f64 = 150.0;
+    const SCROLLED: f64 = 100.0;
+    let heard: Heard = Rc::default();
+    let controller = ScrollController::new();
+    let area = menuless(Column::new((Text::new(WORDS), SizedBox::new(400.0, 300.0))))
+        .handles(Marked::default())
+        .on_selection_changed({
+            let recorded = Rc::clone(&heard);
+            move |_ctx, change| {
+                recorded.borrow_mut().push(
+                    change
+                        .selected
+                        .as_ref()
+                        .map(|selected| selected.text.clone()),
+                );
+            }
+        });
+    let app = WidgetsApp::new(Column::new((
+        SizedBox::new(400.0, ABOVE),
+        SizedBox::new(400.0, 60.0).child(
+            SingleChildScrollView::new()
+                .controller(controller.clone())
+                .child(area),
+        ),
+    )));
+    let mut scene = Scene::mounted(app, heard);
+    let at = scene.along(width_of("alpha be"));
+    scene.long_press(at);
+    assert_eq!(scene.selected().as_deref(), Some("beta"));
+
+    let end = width_of("alpha beta");
+    let past = width_of(WORDS) + 10.0 - end;
+    let shown = scene.handle_at(end);
+    let scrolled = shifted(shown, 0.0, -SCROLLED);
+    assert!(
+        scrolled.y < ABOVE,
+        "the handle would paint above the viewport"
+    );
+    controller.jump_to(SCROLLED).expect("no build is running");
+    scene.settle();
+    scene.touch_drag(scrolled, shifted(scrolled, past, 0.0));
+    assert_eq!(scene.selected().as_deref(), Some("beta"));
+
+    controller.jump_to(0.0).expect("no build is running");
+    scene.settle();
+    scene.touch_drag(shown, shifted(shown, past, 0.0));
+    assert_eq!(scene.selected().as_deref(), Some("beta gamma"));
+    scene.t.finish();
+}
+
+/// A listener that moves the focus away during a long press's extension
+/// ends it: the same touch moving on or releasing selects nothing more and
+/// leaves the focus where the listener put it.
+///
+/// Red-check: keep the extension when the focus leaves (the release takes
+/// the focus back and selects "alpha beta").
+pub(crate) fn losing_the_focus_ends_a_long_press_extension() {
+    let heard: Heard = Rc::default();
+    let elsewhere = FocusNode::with_debug_label("elsewhere");
+    let (recorded, moved) = (Rc::clone(&heard), Rc::clone(&elsewhere));
+    let area = menuless(Column::new((Text::new(WORDS),)))
+        .on_selection_changed(move |_ctx, change| {
+            let selected = change
+                .selected
+                .as_ref()
+                .map(|selected| selected.text.clone());
+            if selected.as_deref() == Some("beta gamma") {
+                let _ = moved.request_focus();
+            }
+            recorded.borrow_mut().push(selected);
+        })
+        .handles(Marked::default());
+    let app = WidgetsApp::new(Column::new((
+        area,
+        Focus::new(SizedBox::new(10.0, 10.0)).focus_node(Rc::clone(&elsewhere)),
+    )));
+    let mut scene = Scene::mounted(app, heard);
+
+    let finger = Contact::touch();
+    let at = scene.along(width_of("alpha be"));
+    finger.press(&mut scene.t, at);
+    scene.t.pump_for(Duration::from_millis(800));
+    scene.settle();
+    assert_eq!(scene.selected().as_deref(), Some("beta"));
+    let to = scene.along(width_of("alpha beta ga"));
+    finger.move_to(&mut scene.t, to);
+    scene.settle();
+    assert_eq!(scene.selected().as_deref(), Some("beta gamma"));
+    assert!(elsewhere.has_primary_focus());
+
+    let back = scene.along(width_of("al"));
+    finger.move_to(&mut scene.t, back);
+    finger.release(&mut scene.t);
+    scene.settle();
+    assert_eq!(scene.selected().as_deref(), Some("beta gamma"));
+    assert!(elsewhere.has_primary_focus());
+    assert_eq!(scene.handles(), 0);
+    scene.t.finish();
+}
+
+/// An area over `child` with no selection menu, so the overlay holds only
+/// its handles (the menu's toolbar is the `selection_menu` table's).
+fn menuless(child: impl flui_view::IntoView) -> SelectionArea {
+    SelectionArea::new(child).no_menu()
+}
+
+// ============================================================================
+// Tests that stay on the widget harness
+// ============================================================================
+
+struct HarnessScene {
+    laid: LaidOut,
+    heard: Heard,
+}
+
+impl HarnessScene {
     /// An area over [`WORDS`] in an app with an overlay, its handles
     /// built by `handles`.
     fn over(handles: Option<Marked>) -> Self {
@@ -108,7 +925,7 @@ impl Scene {
     fn handle_at(&self, width: f64) -> Offset<f64> {
         let paragraph = self.paragraph();
         let height = self.laid.size(paragraph).height;
-        self.laid.absolute_offset(paragraph) + Offset::new(width, height + Self::HANDLE / 2.0)
+        self.laid.absolute_offset(paragraph) + Offset::new(width, height + HANDLE / 2.0)
     }
 
     /// The handles in the overlay.
@@ -154,31 +971,6 @@ impl Scene {
         self.settle();
     }
 
-    /// A primary mouse click at `at` with Shift held.
-    fn shift_click(&mut self, at: Offset<f64>) {
-        let mouse = PointerSource::new(
-            PointerId::try_from(77_u64).expect("a nonzero id"),
-            PointerKind::Mouse,
-        );
-        let sample = PointerSample::new(
-            EventTime::from_nanos(0),
-            PointerPosition::try_new(Point::new(at.dx, at.dy)).expect("finite"),
-        );
-        let down = PointerEvent::Down(
-            PointerPress::new(mouse, PointerButton::PRIMARY, PointerButtons::NONE, sample)
-                .with_modifiers(Modifiers::SHIFT),
-        );
-        let up = PointerEvent::Up(PointerRelease::new(
-            mouse,
-            PointerButton::PRIMARY,
-            PointerButtons::NONE,
-            sample,
-        ));
-        self.laid.dispatch_pointer_event(&down);
-        self.laid.dispatch_pointer_event(&up);
-        self.settle();
-    }
-
     /// One step of touch contact `finger` by hand, `millis` into it, for a test
     /// whose release lands where no move reported.
     fn touch(&mut self, finger: u64, step: Touch, millis: u64, at: Offset<f64>) {
@@ -220,252 +1012,6 @@ fn publishes_both_handles(laid: &LaidOut, paragraph: flui_foundation::RenderId) 
     })
 }
 
-/// The laid-out width of `words` in the default style, the x of the caret
-/// after them in [`WORDS`].
-fn width_of(words: &str) -> f64 {
-    let measured = Scene::laid_out(
-        WidgetsApp::new(Column::new((Text::new(words),))),
-        Rc::default(),
-    );
-    measured
-        .laid
-        .size(measured.laid.find_all_by_render_type("RenderParagraph")[0])
-        .width
-}
-
-/// A touch long press selects the word under it and shows a handle under
-/// each end, built for its side, in the area's direction and its line's
-/// height; the paragraph publishes both ends.
-///
-/// Red-check: never show the handles after a long press (no handle is in
-/// the overlay).
-pub(crate) fn a_long_press_selects_a_word_and_shows_a_handle_under_each_end() {
-    let marked = Marked::default();
-    let mut scene = Scene::over(Some(marked.clone()));
-    let beta = width_of("alpha be");
-    scene.long_press(scene.along(beta));
-    assert_eq!(scene.selected().as_deref(), Some("beta"));
-    assert_eq!(scene.handles(), 2);
-    let built = marked.0.borrow().clone();
-    let last = &built[built.len() - 2..];
-    assert_eq!(
-        last.iter().map(|info| info.side).collect::<Vec<_>>(),
-        [HandleSide::Start, HandleSide::End]
-    );
-    let line = scene.laid.size(scene.paragraph()).height;
-    for info in last {
-        assert_eq!(info.text_direction, TextDirection::Ltr);
-        assert!((info.line_height - line).abs() < 0.5, "{info:?} on {line}");
-    }
-    assert!(
-        publishes_both_handles(&scene.laid, scene.paragraph()),
-        "the paragraph reports its handles"
-    );
-}
-
-/// Dragging a handle moves its end and leaves the other; an end never
-/// passes the other.
-///
-/// Red-check: leave the handle's box deferring to its child (the square
-/// paints nothing that takes a touch, so the drag reaches nothing); move
-/// both ends with either handle (the end leaves no "beta").
-pub(crate) fn dragging_a_handle_moves_its_end() {
-    let mut scene = Scene::over(Some(Marked::default()));
-    scene.long_press(scene.along(width_of("alpha be")));
-    assert_eq!(scene.selected().as_deref(), Some("beta"));
-
-    let end = width_of("alpha beta");
-    let past = width_of(WORDS) + 10.0;
-    scene.touch_drag(
-        scene.handle_at(end),
-        scene.handle_at(end) + Offset::new(past - end, 0.0),
-    );
-    assert_eq!(scene.selected().as_deref(), Some("beta gamma"));
-
-    let start = width_of("alpha ");
-    scene.touch_drag(
-        scene.handle_at(start),
-        scene.handle_at(start) - Offset::new(start + 10.0, 0.0),
-    );
-    assert_eq!(scene.selected().as_deref(), Some(WORDS));
-
-    // The start dragged past the end stops short of it.
-    let start = 0.0;
-    scene.touch_drag(
-        scene.handle_at(start),
-        scene.handle_at(start) + Offset::new(past, 0.0),
-    );
-    let kept = scene.selected().expect("still selected");
-    assert!(!kept.is_empty() && WORDS.ends_with(&kept), "{kept:?}");
-    assert_eq!(scene.handles(), 2);
-}
-
-/// A tap, Esc or a mouse selection hides the handles, a Shift+click too,
-/// though it keeps a selection.
-///
-/// Red-check: keep the handles when the selection clears (Esc leaves them
-/// in the overlay); keep them for a tap that selects (the Shift+click); keep
-/// them for a mouse drag.
-pub(crate) fn a_tap_esc_or_the_mouse_hides_the_handles() {
-    let mut scene = Scene::over(None);
-    let beta = scene.along(width_of("alpha be"));
-
-    scene.long_press(beta);
-    assert_eq!(scene.handles(), 2);
-    scene.laid.replay(&PointerScript::tap(beta));
-    scene.settle();
-    assert_eq!((scene.selected(), scene.handles()), (None, 0), "a tap");
-
-    scene.long_press(beta);
-    assert_eq!(scene.handles(), 2);
-    scene.shift_click(scene.along(width_of(WORDS) - 1.0));
-    assert_eq!(
-        (scene.selected().as_deref(), scene.handles()),
-        (Some("beta gamma"), 0),
-        "a Shift+click extends without handles"
-    );
-
-    scene.long_press(beta);
-    assert_eq!(scene.handles(), 2);
-    scene.escape();
-    assert_eq!((scene.selected(), scene.handles()), (None, 0), "Esc");
-
-    scene.long_press(beta);
-    assert_eq!(scene.handles(), 2);
-    let script = MouseScript::new("drag")
-        .press(scene.along(1.0))
-        .wait(Duration::from_millis(16))
-        .move_to(scene.along(width_of("alpha")))
-        .wait(Duration::from_millis(16))
-        .release()
-        .build()
-        .expect("the drag releases");
-    scene.laid.replay(&script);
-    scene.settle();
-    assert!(scene.selected().is_some(), "the mouse selected");
-    assert_eq!(scene.handles(), 0, "a mouse selection");
-}
-
-/// A long press is reported as touch; a controller's selection, even of the
-/// range a touch selected, is under no
-/// finger, so it hides the handles.
-pub(crate) fn a_controller_selection_hides_the_handles() {
-    let controller = SelectionController::new();
-    let heard: Heard = Rc::default();
-    let causes = Rc::new(RefCell::new(Vec::new()));
-    let (recorded, noted) = (Rc::clone(&heard), Rc::clone(&causes));
-    let area = menuless(Column::new((Text::new(WORDS),)))
-        .controller(controller.clone())
-        .on_selection_changed(move |_ctx, change| {
-            recorded.borrow_mut().push(
-                change
-                    .selected
-                    .as_ref()
-                    .map(|selected| selected.text.clone()),
-            );
-            noted.borrow_mut().push(change.cause);
-        });
-    let mut scene = Scene::laid_out(WidgetsApp::new(area), heard);
-    scene.long_press(scene.along(width_of("alpha be")));
-    assert_eq!(scene.handles(), 2);
-    assert_eq!(
-        causes.borrow().last(),
-        Some(&SelectionChangeCause::User(SelectionInput::Touch))
-    );
-    // The same range from a controller is no change, yet it hides them.
-    let reports = causes.borrow().len();
-    controller
-        .select(controller.selection().expect("the word is selected"))
-        .expect("the same range");
-    scene.settle();
-    assert_eq!((scene.handles(), causes.borrow().len()), (0, reports));
-
-    scene.long_press(scene.along(width_of("alpha be")));
-    assert_eq!(scene.handles(), 2);
-    let text = controller.texts()[0].clone();
-    controller
-        .select(DocumentSelection::new(
-            DocumentPosition::new(text.clone(), 0),
-            DocumentPosition::new(text, 5),
-        ))
-        .expect("a range of the text");
-    scene.settle();
-    assert_eq!(
-        (scene.selected().as_deref(), scene.handles()),
-        (Some("alpha"), 0)
-    );
-}
-
-/// A listener that answers a long press by selecting another range through
-/// a controller leaves no handles: the word they were for is gone.
-pub(crate) fn a_listener_selecting_elsewhere_leaves_no_handles() {
-    let controller = SelectionController::new();
-    let heard: Heard = Rc::default();
-    let (recorded, redirect) = (Rc::clone(&heard), controller.clone());
-    let area = menuless(Column::new((Text::new(WORDS),)))
-        .controller(controller)
-        .on_selection_changed(move |_ctx, change| {
-            recorded.borrow_mut().push(
-                change
-                    .selected
-                    .as_ref()
-                    .map(|selected| selected.text.clone()),
-            );
-            if change.cause == SelectionChangeCause::User(SelectionInput::Touch) {
-                let text = redirect.texts()[0].clone();
-                redirect
-                    .select(DocumentSelection::new(
-                        DocumentPosition::new(text.clone(), 0),
-                        DocumentPosition::new(text, 5),
-                    ))
-                    .expect("a range of the text");
-            }
-        });
-    let mut scene = Scene::laid_out(WidgetsApp::new(area), heard);
-    scene.long_press(scene.along(width_of("alpha be")));
-    assert_eq!(
-        (scene.selected().as_deref(), scene.handles()),
-        (Some("alpha"), 0)
-    );
-}
-
-/// The handles are the area's own, else the nearest default's, else dots;
-/// without an overlay there are none, and the long press still selects.
-///
-/// Red-check: skip the default (the area without handles of its own builds
-/// dots); take the default over the area's own.
-pub(crate) fn handles_come_from_the_area_then_the_default_and_need_an_overlay() {
-    let (own, default) = (Marked::default(), Marked::default());
-    let app = |own: Option<Marked>, heard: &Heard| {
-        let area = Scene::area(heard, own);
-        let default = default.clone();
-        WidgetsApp::new(DefaultSelectionControls::new(area).handles(default))
-    };
-    let at = width_of("alpha be");
-
-    let heard: Heard = Rc::default();
-    let mut scene = Scene::laid_out(app(Some(own.clone()), &heard), heard);
-    scene.long_press(scene.along(at));
-    assert_eq!(scene.handles(), 2);
-    assert!(!own.0.borrow().is_empty() && default.0.borrow().is_empty());
-
-    let heard: Heard = Rc::default();
-    let mut scene = Scene::laid_out(app(None, &heard), heard);
-    scene.long_press(scene.along(at));
-    assert_eq!(scene.handles(), 2);
-    assert!(!default.0.borrow().is_empty(), "the default builds them");
-
-    let heard: Heard = Rc::default();
-    let area = Scene::area(&heard, None);
-    let mut scene = Scene::laid_out(
-        WidgetsApp::with_builder(move |_ctx, _routes| area.clone().boxed()),
-        heard,
-    );
-    scene.long_press(scene.along(at));
-    assert_eq!(scene.selected().as_deref(), Some("beta"));
-    assert_eq!(scene.handles(), 0, "no overlay, no handles");
-}
-
 /// A listener that panics while a long press selects still leaves the word
 /// selected with its handles shown.
 ///
@@ -485,7 +1031,7 @@ pub(crate) fn a_panicking_listener_still_shows_the_handles() {
             assert!(recorded.borrow().is_empty(), "the listener fails");
         })
         .handles(Marked::default());
-    let mut scene = Scene::laid_out(WidgetsApp::new(area), heard);
+    let mut scene = HarnessScene::laid_out(WidgetsApp::new(area), heard);
     let at = scene.along(width_of("alpha be"));
     // Wherever the gesture layer contains the panic, the area has done its
     // own work first.
@@ -496,95 +1042,10 @@ pub(crate) fn a_panicking_listener_still_shows_the_handles() {
     assert_eq!(scene.handles(), 2);
 }
 
-/// Shown handles rebuild when the area is given other handles.
-///
-/// Red-check: store the new look without rebuilding the shown handles (the
-/// second handles never build).
-pub(crate) fn shown_handles_rebuild_with_new_handles() {
-    let (first, second) = (Marked::default(), Marked::default());
-    let heard: Heard = Rc::default();
-    let mut scene = Scene::laid_out(
-        WidgetsApp::new(Scene::area(&heard, Some(first))),
-        Rc::clone(&heard),
-    );
-    scene.long_press(scene.along(width_of("alpha be")));
-    assert_eq!(scene.handles(), 2);
-    assert!(second.0.borrow().is_empty());
-
-    scene
-        .laid
-        .pump_widget(WidgetsApp::new(Scene::area(&heard, Some(second.clone()))));
-    scene.settle();
-    assert_eq!(scene.handles(), 2);
-    assert_eq!(second.0.borrow().len(), 2, "both handles rebuilt");
-}
-
-/// A start dragged to the end of the text before it selects nothing
-/// there: its handle is published at the next text's start, and a drag
-/// from that handle moves the end from there.
-///
-/// Red-check: resolve the dragged end where the selection keeps it (the
-/// second drag, gripped against the first text's end, lands past "beta").
-pub(crate) fn an_end_at_a_text_edge_drags_from_where_its_handle_is() {
-    const NEXT: &str = "delta epsilon";
-    let heard: Heard = Rc::default();
-    let recorded = Rc::clone(&heard);
-    let area = menuless(Column::new((Text::new(WORDS), Text::new(NEXT))))
-        .on_selection_changed(move |_ctx, change| {
-            recorded.borrow_mut().push(
-                change
-                    .selected
-                    .as_ref()
-                    .map(|selected| selected.text.clone()),
-            );
-        })
-        .handles(Marked::default());
-    let mut scene = Scene::laid_out(WidgetsApp::new(area), heard);
-    // Each text's line origin and height, which no drag below changes.
-    let lines: Vec<(Offset<f64>, f64)> = scene
-        .laid
-        .find_all_by_render_type("RenderParagraph")
-        .into_iter()
-        .map(|paragraph| {
-            (
-                scene.laid.absolute_offset(paragraph),
-                scene.laid.size(paragraph).height,
-            )
-        })
-        .collect();
-    let middle = |index: usize, width: f64| {
-        let (origin, height) = lines[index];
-        origin + Offset::new(width, height / 2.0)
-    };
-    // The middle of the handle under the second text's start.
-    let (origin, height) = lines[1];
-    let second_start = origin + Offset::new(0.0, height + Scene::HANDLE / 2.0);
-
-    scene.long_press(middle(1, width_of("del")));
-    assert_eq!(scene.selected().as_deref(), Some("delta"));
-
-    // Past the first text's end, on its line: the start selects nothing
-    // of it.
-    scene.touch_drag(second_start, middle(0, width_of(WORDS) + 4.0));
-    let selected = scene.selected().expect("still selected");
-    assert!(selected.trim_start().starts_with("delta"), "{selected:?}");
-
-    // The handle is painted at the second text's start; dragged from
-    // there by as much as "alpha beta"'s start lies from it, it lands
-    // before "beta".
-    let to = second_start + (middle(0, width_of("alpha ")) - middle(1, 0.0));
-    scene.touch_drag(second_start, to);
-    let selected = scene.selected().expect("still selected");
-    assert!(
-        selected.trim_start().starts_with("beta gamma"),
-        "{selected:?}"
-    );
-}
-
 /// An area in an app whose frame request fails while `armed` is set. An
 /// element keeps the hook of its mount, so the hook is installed before
 /// the app mounts.
-fn with_failing_wake() -> (Scene, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+fn with_failing_wake() -> (HarnessScene, std::sync::Arc<std::sync::atomic::AtomicBool>) {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -601,12 +1062,12 @@ fn with_failing_wake() -> (Scene, std::sync::Arc<std::sync::atomic::AtomicBool>)
         });
     });
     let heard: Heard = Rc::default();
-    laid.pump_widget(WidgetsApp::new(Scene::area(
+    laid.pump_widget(WidgetsApp::new(HarnessScene::area(
         &heard,
         Some(Marked::default()),
     )));
     laid.pump();
-    (Scene { laid, heard }, armed)
+    (HarnessScene { laid, heard }, armed)
 }
 
 /// A frame request that fails while the handles follow a change still
@@ -653,7 +1114,7 @@ pub(crate) fn a_failing_wake_while_the_handles_follow_still_commits() {
 /// Red-check: release the primary selection outside the containment (the
 /// handles stay in the overlay).
 pub(crate) fn a_failing_primary_release_still_takes_the_handles_away() {
-    let mut scene = Scene::over(Some(Marked::default()));
+    let mut scene = HarnessScene::over(Some(Marked::default()));
     scene.long_press(scene.along(width_of("alpha be")));
     assert_eq!(scene.handles(), 2);
     let primary = scene.laid.primary_selection();
@@ -680,7 +1141,7 @@ enum Touch {
 /// Red-check: clear the grip on the release without applying its
 /// position (the end stays where the last move left it).
 pub(crate) fn a_handle_released_past_its_last_move_ends_there() {
-    let mut scene = Scene::over(Some(Marked::default()));
+    let mut scene = HarnessScene::over(Some(Marked::default()));
     scene.long_press(scene.along(width_of("alpha be")));
     assert_eq!(scene.selected().as_deref(), Some("beta"));
 
@@ -692,80 +1153,6 @@ pub(crate) fn a_handle_released_past_its_last_move_ends_there() {
     scene.touch(1, Touch::Up, 48, released);
     scene.settle();
     assert_eq!(scene.selected().as_deref(), Some("beta gamma"));
-}
-
-/// Shown handles rebuild when the direction the area reads in changes,
-/// though the handles stay the same.
-///
-/// Red-check: store the new direction without rebuilding the shown
-/// handles (the handles keep the left-to-right direction).
-pub(crate) fn shown_handles_rebuild_with_a_new_direction() {
-    let marked = Marked::default();
-    let heard: Heard = Rc::default();
-    let area = Scene::area(&heard, Some(marked.clone()));
-    let mut scene = Scene::laid_out(
-        WidgetsApp::new(Directionality::new(TextDirection::Ltr, area.clone())),
-        heard,
-    );
-    scene.long_press(scene.along(width_of("alpha be")));
-    assert_eq!(scene.handles(), 2);
-
-    scene.laid.pump_widget(WidgetsApp::new(Directionality::new(
-        TextDirection::Rtl,
-        area,
-    )));
-    scene.settle();
-    let built = marked.0.borrow().clone();
-    let last = &built[built.len() - 2..];
-    assert!(
-        last.iter()
-            .all(|info| info.text_direction == TextDirection::Rtl),
-        "{last:?}"
-    );
-}
-
-/// Handles built in the frame that lays their text out anew read the old
-/// line, since a build runs before layout; after the frame they are sized
-/// to the new one.
-///
-/// Red-check: skip the rebuild after the frame (the handles keep the old
-/// line).
-pub(crate) fn shown_handles_follow_their_text_laid_out_anew() {
-    let area = |handles: Marked, size: f64| {
-        menuless(Column::new((
-            Text::new(WORDS).style(TextStyle::new().with_font_size(size)),
-        )))
-        .handles(handles)
-    };
-    let (first, second) = (Marked::default(), Marked::default());
-    let mut scene = Scene::laid_out(WidgetsApp::new(area(first.clone(), 14.0)), Rc::default());
-    scene.long_press(scene.along(width_of("al")));
-    assert_eq!(scene.handles(), 2);
-    let before = first.0.borrow().last().expect("built").line_height;
-
-    scene
-        .laid
-        .pump_widget(WidgetsApp::new(area(second.clone(), 28.0)));
-    scene.settle();
-    assert_eq!(scene.handles(), 2);
-    let built = second.0.borrow().clone();
-    assert!(
-        built.len() >= 2
-            && built
-                .iter()
-                .rev()
-                .take(2)
-                .all(|info| info.line_height > before * 1.5),
-        "{built:?} after {before}"
-    );
-
-    // The same handles over text laid out anew.
-    scene
-        .laid
-        .pump_widget(WidgetsApp::new(area(second.clone(), 14.0)));
-    scene.settle();
-    let last = second.0.borrow().last().expect("built").line_height;
-    assert!((last - before).abs() < 0.5, "{last} after {before}");
 }
 
 /// An end kept from an older text sits on the current text's grapheme
@@ -790,7 +1177,8 @@ pub(crate) fn an_end_inside_a_new_cluster_sits_where_the_highlight_ends() {
             })
             .handles(Marked::default())
     };
-    let mut scene = Scene::laid_out(WidgetsApp::new(area("ab cd", &heard)), Rc::clone(&heard));
+    let mut scene =
+        HarnessScene::laid_out(WidgetsApp::new(area("ab cd", &heard)), Rc::clone(&heard));
     scene.long_press(scene.along(width_of("a")));
     assert_eq!(scene.selected().as_deref(), Some("ab"));
 
@@ -822,82 +1210,6 @@ pub(crate) fn an_end_inside_a_new_cluster_sits_where_the_highlight_ends() {
     assert_eq!(scene.selected().as_deref(), Some("ae\u{301} c"));
 }
 
-/// Shown handles follow a text laid out anew by a style it inherits,
-/// with the same handles.
-///
-/// Red-check: leave the check after the frame to the handles' own builds
-/// (the handles keep the old line).
-pub(crate) fn shown_handles_follow_an_inherited_style() {
-    let marked = Marked::default();
-    let area = menuless(Column::new((Text::new(WORDS),))).handles(marked.clone());
-    let styled = |size: f64| {
-        WidgetsApp::new(DefaultTextStyle::new(
-            TextStyle::new().with_font_size(size),
-            area.clone(),
-        ))
-    };
-    let mut scene = Scene::laid_out(styled(14.0), Rc::default());
-    scene.long_press(scene.along(width_of("al")));
-    assert_eq!(scene.handles(), 2);
-    let before = marked.0.borrow().last().expect("built").line_height;
-    let builds = marked.0.borrow().len();
-
-    scene.laid.pump_widget(styled(28.0));
-    scene.settle();
-    let built = marked.0.borrow().clone();
-    let last = built.last().expect("built").line_height;
-    assert!(
-        last > before * 1.5,
-        "{last} after {before}, {} builds after {builds}",
-        built.len()
-    );
-}
-
-/// A handle let go after the other handle's drag began leaves that drag
-/// holding its end.
-///
-/// Red-check: clear the grip on any handle's release (the second drag
-/// stops moving its end).
-pub(crate) fn letting_go_of_one_handle_keeps_the_other_dragging() {
-    let mut scene = Scene::over(Some(Marked::default()));
-    scene.long_press(scene.along(width_of("alpha be")));
-    assert_eq!(scene.selected().as_deref(), Some("beta"));
-
-    let start = scene.handle_at(width_of("alpha "));
-    let end = scene.handle_at(width_of("alpha beta"));
-    scene.touch(1, Touch::Down, 0, start);
-    scene.touch(1, Touch::Move, 16, start + Offset::new(0.0, 30.0));
-    scene.touch(2, Touch::Down, 20, end);
-    scene.touch(2, Touch::Move, 32, end + Offset::new(0.0, 30.0));
-    scene.touch(1, Touch::Up, 40, start + Offset::new(0.0, 30.0));
-    let past = scene.handle_at(width_of(WORDS) + 10.0);
-    scene.touch(2, Touch::Move, 48, past);
-    scene.touch(2, Touch::Up, 64, past);
-    scene.settle();
-    assert_eq!(scene.selected().as_deref(), Some("beta gamma"));
-}
-
-/// The focus moving elsewhere, as to a route pushed over the area, takes
-/// the handles away and keeps the selection.
-///
-/// Red-check: leave the handles shown when the area loses the focus.
-pub(crate) fn losing_the_focus_hides_the_handles() {
-    let heard: Heard = Rc::default();
-    let elsewhere = FocusNode::with_debug_label("elsewhere");
-    let app = WidgetsApp::new(Column::new((
-        Scene::area(&heard, Some(Marked::default())),
-        Focus::new(SizedBox::new(10.0, 10.0)).focus_node(Rc::clone(&elsewhere)),
-    )));
-    let mut scene = Scene::laid_out(app, heard);
-    scene.long_press(scene.along(width_of("alpha be")));
-    assert_eq!(scene.handles(), 2);
-
-    let _ = elsewhere.request_focus();
-    scene.settle();
-    assert_eq!(scene.handles(), 0);
-    assert_eq!(scene.selected().as_deref(), Some("beta"));
-}
-
 /// A frame request that fails as a long press shows the handles leaves
 /// them shown and owned by the area: Esc takes them away.
 ///
@@ -918,36 +1230,6 @@ pub(crate) fn a_failing_wake_as_the_handles_appear_still_shows_them() {
 
     scene.escape();
     assert_eq!((scene.selected(), scene.handles()), (None, 0));
-}
-
-/// A listener that moves the focus away as a long press selects leaves
-/// the selection without handles.
-///
-/// Red-check: show the handles whether or not the area kept the focus.
-pub(crate) fn a_listener_taking_the_focus_away_leaves_no_handles() {
-    let heard: Heard = Rc::default();
-    let elsewhere = FocusNode::with_debug_label("elsewhere");
-    let (recorded, moved) = (Rc::clone(&heard), Rc::clone(&elsewhere));
-    let area = menuless(Column::new((Text::new(WORDS),)))
-        .on_selection_changed(move |_ctx, change| {
-            recorded.borrow_mut().push(
-                change
-                    .selected
-                    .as_ref()
-                    .map(|selected| selected.text.clone()),
-            );
-            let _ = moved.request_focus();
-        })
-        .handles(Marked::default());
-    let app = WidgetsApp::new(Column::new((
-        area,
-        Focus::new(SizedBox::new(10.0, 10.0)).focus_node(Rc::clone(&elsewhere)),
-    )));
-    let mut scene = Scene::laid_out(app, heard);
-    scene.long_press(scene.along(width_of("alpha be")));
-    assert_eq!(scene.selected().as_deref(), Some("beta"));
-    assert!(elsewhere.has_primary_focus());
-    assert_eq!(scene.handles(), 0);
 }
 
 /// Every frame request failing as the focus leaves the area (the focus
@@ -982,11 +1264,11 @@ pub(crate) fn failing_wakes_as_the_focus_leaves_are_reported_not_raised() {
     let heard: Heard = Rc::default();
     let elsewhere = FocusNode::with_debug_label("elsewhere");
     laid.pump_widget(WidgetsApp::new(Column::new((
-        Scene::area(&heard, Some(Marked::default())),
+        HarnessScene::area(&heard, Some(Marked::default())),
         Focus::new(SizedBox::new(10.0, 10.0)).focus_node(Rc::clone(&elsewhere)),
     ))));
     laid.pump();
-    let mut scene = Scene { laid, heard };
+    let mut scene = HarnessScene { laid, heard };
     scene.long_press(scene.along(width_of("alpha be")));
     assert_eq!(scene.handles(), 2);
 
@@ -1000,62 +1282,6 @@ pub(crate) fn failing_wakes_as_the_focus_leaves_are_reported_not_raised() {
     scene.settle();
     assert_eq!(scene.handles(), 0);
     assert!(elsewhere.has_primary_focus());
-}
-
-/// A handle whose end scrolls out of its viewport takes no touch where it
-/// would paint, and takes them again once the end scrolls back.
-///
-/// Red-check: let the handles escape their ends' clips (the drag above the
-/// viewport moves the end).
-pub(crate) fn a_handle_scrolled_out_of_view_takes_no_touch() {
-    use flui_widgets::{ScrollController, ScrollView, SingleChildScrollView};
-
-    const ABOVE: f64 = 150.0;
-    const SCROLLED: f64 = 100.0;
-    let heard: Heard = Rc::default();
-    let controller = ScrollController::new();
-    let area = menuless(Column::new((Text::new(WORDS), SizedBox::new(400.0, 300.0))))
-        .handles(Marked::default())
-        .on_selection_changed({
-            let recorded = Rc::clone(&heard);
-            move |_ctx, change| {
-                recorded.borrow_mut().push(
-                    change
-                        .selected
-                        .as_ref()
-                        .map(|selected| selected.text.clone()),
-                );
-            }
-        });
-    let app = WidgetsApp::new(Column::new((
-        SizedBox::new(400.0, ABOVE),
-        SizedBox::new(400.0, 60.0).child(
-            SingleChildScrollView::new()
-                .controller(controller.clone())
-                .child(area),
-        ),
-    )));
-    let mut scene = Scene::laid_out(app, heard);
-    scene.long_press(scene.along(width_of("alpha be")));
-    assert_eq!(scene.selected().as_deref(), Some("beta"));
-
-    let end = width_of("alpha beta");
-    let past = Offset::new(width_of(WORDS) + 10.0 - end, 0.0);
-    let shown = scene.handle_at(end);
-    let scrolled = shown - Offset::new(0.0, SCROLLED);
-    assert!(
-        scrolled.dy < ABOVE,
-        "the handle would paint above the viewport"
-    );
-    controller.jump_to(SCROLLED).expect("no build is running");
-    scene.settle();
-    scene.touch_drag(scrolled, scrolled + past);
-    assert_eq!(scene.selected().as_deref(), Some("beta"));
-
-    controller.jump_to(0.0).expect("no build is running");
-    scene.settle();
-    scene.touch_drag(shown, shown + past);
-    assert_eq!(scene.selected().as_deref(), Some("beta gamma"));
 }
 
 /// A box `width` wide that rebuilds alone, so its row lays the rest out
@@ -1114,7 +1340,7 @@ pub(crate) fn shown_handles_follow_a_relayout_without_a_build() {
         },
         Expanded::new(menuless(Column::new((text,))).handles(marked.clone())),
     )));
-    let mut scene = Scene::laid_out(app, Rc::default());
+    let mut scene = HarnessScene::laid_out(app, Rc::default());
     let paragraph = scene.paragraph();
     let line = scene.laid.size(paragraph).height;
     scene.long_press(
@@ -1171,7 +1397,7 @@ pub(crate) fn a_long_press_extends_by_words_as_the_touch_moves() {
             );
             noted.borrow_mut().push(change.cause);
         });
-    let mut scene = Scene::laid_out(WidgetsApp::new(area), heard);
+    let mut scene = HarnessScene::laid_out(WidgetsApp::new(area), heard);
 
     scene.touch(1, Touch::Down, 0, scene.along(width_of("alpha be")));
     scene.laid.pump_for(Duration::from_millis(800));
@@ -1199,55 +1425,4 @@ pub(crate) fn a_long_press_extends_by_words_as_the_touch_moves() {
         publishes_both_handles(&scene.laid, scene.paragraph()),
         "the paragraph reports its handles"
     );
-}
-
-/// A listener that moves the focus away during a long press's extension
-/// ends it: the same touch moving on or releasing selects nothing more and
-/// leaves the focus where the listener put it.
-///
-/// Red-check: keep the extension when the focus leaves (the release takes
-/// the focus back and selects "alpha beta").
-pub(crate) fn losing_the_focus_ends_a_long_press_extension() {
-    let heard: Heard = Rc::default();
-    let elsewhere = FocusNode::with_debug_label("elsewhere");
-    let (recorded, moved) = (Rc::clone(&heard), Rc::clone(&elsewhere));
-    let area = menuless(Column::new((Text::new(WORDS),)))
-        .on_selection_changed(move |_ctx, change| {
-            let selected = change
-                .selected
-                .as_ref()
-                .map(|selected| selected.text.clone());
-            if selected.as_deref() == Some("beta gamma") {
-                let _ = moved.request_focus();
-            }
-            recorded.borrow_mut().push(selected);
-        })
-        .handles(Marked::default());
-    let app = WidgetsApp::new(Column::new((
-        area,
-        Focus::new(SizedBox::new(10.0, 10.0)).focus_node(Rc::clone(&elsewhere)),
-    )));
-    let mut scene = Scene::laid_out(app, heard);
-
-    scene.touch(1, Touch::Down, 0, scene.along(width_of("alpha be")));
-    scene.laid.pump_for(Duration::from_millis(800));
-    scene.settle();
-    assert_eq!(scene.selected().as_deref(), Some("beta"));
-    scene.touch(1, Touch::Move, 900, scene.along(width_of("alpha beta ga")));
-    scene.settle();
-    assert_eq!(scene.selected().as_deref(), Some("beta gamma"));
-    assert!(elsewhere.has_primary_focus());
-
-    scene.touch(1, Touch::Move, 950, scene.along(width_of("al")));
-    scene.touch(1, Touch::Up, 1000, scene.along(width_of("al")));
-    scene.settle();
-    assert_eq!(scene.selected().as_deref(), Some("beta gamma"));
-    assert!(elsewhere.has_primary_focus());
-    assert_eq!(scene.handles(), 0);
-}
-
-/// An area over `child` with no selection menu, so the overlay holds only
-/// its handles (the menu's toolbar is the `selection_menu` table's).
-fn menuless(child: impl flui_view::IntoView) -> SelectionArea {
-    SelectionArea::new(child).no_menu()
 }
