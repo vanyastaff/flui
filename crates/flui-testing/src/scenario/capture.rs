@@ -241,8 +241,7 @@ mod files {
                 Some(root) if !root.is_empty() => place(Path::new(&root)),
                 _ => Err(StepCapture::Off),
             };
-            let every =
-                place.is_ok() && std::env::var_os(EVERY).is_some_and(|every| !every.is_empty());
+            let every = std::env::var_os(EVERY).is_some_and(|every| !every.is_empty());
             Self::at(place, every)
         }
 
@@ -254,10 +253,12 @@ mod files {
             Self::at(place(root), every)
         }
 
+        /// A place with no directory writes no step that returns: each would answer the place's
+        /// refusal again.
         fn at(place: Result<PathBuf, StepCapture>, every: bool) -> Self {
             Self {
+                every: every && place.is_ok(),
                 place,
-                every,
                 window: Rc::new(Cell::new(Window::Closed)),
             }
         }

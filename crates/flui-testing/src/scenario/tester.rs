@@ -1464,6 +1464,29 @@ mod tests {
         t.finish();
     }
 
+    /// With every step's capture on under a root the test's directory cannot be made in, a step
+    /// that returns writes and logs nothing: the refusal is the first tester's, said once.
+    ///
+    /// Fails if each returning step logs the root's refusal again.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_refused_root_logs_no_returning_step() {
+        let scratch = tempfile::tempdir().expect("a scratch directory");
+        let root = scratch.path().join("a-file");
+        std::fs::write(&root, "").expect("a file where the root would be");
+        let mut t = Tester::mount(Text::new("Hello"));
+        t.capture = CaptureSite::under(&root, true);
+        let ((), log) = crate::log_capture::capture(|| {
+            let _node = t.read(&find::text("Hello"));
+        });
+        assert_eq!(
+            log.count_containing("the capture of a step that returned"),
+            0,
+            "{}",
+            log.render_at_least(tracing::Level::TRACE)
+        );
+    }
+
     /// A capture whose write panics is the outcome `Panicked`, named in the diagnosis, and the
     /// step raises its own failure: the write runs contained after the failure is built.
     ///
