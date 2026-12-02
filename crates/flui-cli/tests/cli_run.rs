@@ -614,7 +614,8 @@ fn serve_agent() {
 /// An application of a workspace builds and starts under the floors of the
 /// `flui.toml` at the workspace root, so a `[platforms]` table FLUI cannot
 /// honour stops `flui run` in the package below it before anything is built,
-/// with hot reload and without (ADR-0244 §10).
+/// with hot reload and without (ADR-0244 §10). The `[hot_reload]` table a
+/// host/worker project wrote is read past: the refusal is the floor's.
 #[test]
 fn a_workspace_application_refuses_a_floor_flui_cannot_honour() {
     let tmp = TempDir::new().expect("fixture");
@@ -635,7 +636,8 @@ fn a_workspace_application_refuses_a_floor_flui_cannot_honour() {
     std::fs::write(
         root.join("flui.toml"),
         "[app]\nname = \"host\"\nversion = \"0.1.0\"\nid = \"com.example.host\"\n\n\
-         [platforms.ios]\nmin = \"12.0\"\n",
+         [platforms.ios]\nmin = \"12.0\"\n\n\
+         [hot_reload]\nhost_package = \"host\"\nworker_package = \"logic\"\n",
     )
     .expect("application config");
     // From the package below `flui.toml`, with hot reload and without: both

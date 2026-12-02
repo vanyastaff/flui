@@ -55,8 +55,7 @@ fn an_artifact_change_wakes_the_host() {
     assert!(wakes.try_recv().is_err(), "no change, no wake");
     assert!(!changed.load(Ordering::Acquire), "no change is recorded");
 
-    // Written as soon as `spawn` returned: the baseline was read before it did, so this change
-    // differs from it and is not taken as the thread's starting stamp.
+    // The artifact appears after the watcher read its baseline, when no file was there.
     std::fs::write(&path, b"a rebuilt artifact").expect("write the artifact");
     // Timing-bounded: the watcher polls every 10 ms, the bound is generous.
     wakes
@@ -64,7 +63,7 @@ fn an_artifact_change_wakes_the_host() {
         .expect("the watcher woke the host after the artifact appeared");
     assert!(
         changed.load(Ordering::Acquire),
-        "the change is recorded before the wake"
+        "the change is recorded by the time the host wakes"
     );
 
     drop(watcher);

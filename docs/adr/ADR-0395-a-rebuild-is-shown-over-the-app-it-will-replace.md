@@ -76,7 +76,7 @@ errors while the last build failed, nothing after a success. The banner takes no
 pointer event reaches the app as it would without it.
 
 §3. **`flui run` reports as an observer.** A debug `flui run` on the desktop, of an application
-with a process restart or of a worker project's host, opens an agent session (unlisted, writing
+with a process restart or images, opens an agent session (unlisted, writing
 no session file, when the run has no `--agent`), connects to it as an observer and calls
 `build.report` in every window `windows.list` names: `building` when a rebuild starts, `succeeded` before the new build replaces
 the app, `failed` with cargo's errors, read from its JSON messages while each message still

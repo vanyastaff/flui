@@ -186,7 +186,7 @@ While the app runs and stdin is a terminal:
 | `h` | Show the key legend |
 | `q` or Ctrl-C | Stop the app and exit |
 
-Hot reload works in three modes, chosen by the project (and by
+Hot reload works in two modes, chosen by the project (and by
 `FLUI_RUN_IMAGES=0`, which runs the process restart in place of images):
 
 - **Process restart**: `src/` and `Cargo.toml` are watched; on change, and on

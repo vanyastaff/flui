@@ -1,6 +1,6 @@
 //! The development-reload seam (ADR-0094 §1).
 //!
-//! A reload tool — `flui-hot-reload`'s dlopen worker and scene plugin today —
+//! A reload tool (`flui-hot-reload`'s image hook and scene plugin today)
 //! implements [`DevReloadHook`]; the application installs the instance on its
 //! configuration (`flui_app::AppConfig::dev_reload`), and the host drives
 //! it. The trait lives here, below the runtime, so the host never names the
@@ -18,7 +18,7 @@
 //! | Android | no | no | yes, every frame |
 //! | web | no | no | no |
 //!
-//! So a worker hook ([`DevReloadHook::poll`]-driven) does nothing on Android,
+//! So an image hook ([`DevReloadHook::poll`]-driven) does nothing on Android,
 //! and a scene plugin ([`DevReloadHook::scene_frame`]) draws on every native
 //! host; the Android host logs which calls it makes when a hook is installed.
 //! Where a host calls them:

@@ -36,9 +36,8 @@ flui-sdk = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 
-# `BuildManifest`, the sidecar `flui run` writes beside a worker (ADR-0393 §2), and its
-# JSON form. The `manifest` module is not built on wasm32, where no worker library is
-# loaded from a file.
+# `BuildManifest`, the manifest `flui run` writes for each image (ADR-0394 §1), and its JSON
+# form. The `manifest` module is not built on wasm32, where no image is loaded from a file.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }

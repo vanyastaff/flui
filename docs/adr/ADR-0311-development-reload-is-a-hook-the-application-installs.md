@@ -20,7 +20,7 @@
   stays; no code patcher arrives.
 - **Related:** [ADR-0094](ADR-0094-hot-reload-through-subsecond.md) (the rejected Subsecond
   record this one takes the seam from); [ADR-0108](ADR-0108-plugin-scene-render-callback-safety.md)
-  (the scene callback's lifetime contract); [ADR-0111](ADR-0111-worker-image-lifetime.md) (worker
+  (the scene callback's lifetime contract); [ADR-0111](ADR-0111-worker-image-lifetime.md) (admitted
   images stay mapped); [ADR-0088](ADR-0088-official-packages-sdk-and-facade.md) (official packages
   build on `flui-sdk`; its `hooks` module and surface ceiling);
   [ADR-0081](ADR-0081-workspace-tiers-and-reach-facts.md) (the exceptions this record is the exit
