@@ -164,8 +164,9 @@ A slug is the page's stable address, unique in the gallery
   `every_catalog_export_is_shown_or_classified`,
   `the_root_reader_reads_named_items_and_refuses_the_rest`,
   `every_page_has_a_unique_slug_and_something_to_show`,
-  `every_page_opens_at_its_route_and_settles`, `the_home_opens_a_page_and_back_returns_to_it`
-  and `the_home_builds_only_the_rows_it_shows`.
+  `every_page_opens_at_its_route_and_settles`, `the_home_opens_a_page_and_back_returns_to_it`,
+  `a_page_builds_what_its_stories_return`, `the_home_names_each_catalog_and_family` and
+  `the_home_builds_only_the_rows_it_shows`.
 
 ## Pros and cons of the options
 

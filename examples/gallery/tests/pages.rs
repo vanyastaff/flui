@@ -70,3 +70,32 @@ fn the_home_builds_only_the_rows_it_shows() {
     t.expect(&row(last), exists());
     t.finish();
 }
+
+/// The home names every catalog and every family above its pages, in the order of `SECTIONS`.
+#[test]
+fn the_home_names_each_catalog_and_family() {
+    let mut t = Tester::mount(Gallery::new());
+    for section in flui_gallery::SECTIONS {
+        let catalog = find::text(section.catalog.title());
+        t.scroll_until_visible(&find::text("Pages"), &catalog);
+        t.expect(&catalog, exists());
+        for family in section.families {
+            let family = find::text(family.title);
+            t.scroll_until_visible(&find::text("Pages"), &family);
+            t.expect(&family, exists());
+        }
+    }
+    t.finish();
+}
+
+/// A page builds what its stories return, not only their headings: the button of the
+/// `ElevatedButton` page's first story is in the tree.
+#[test]
+fn a_page_builds_what_its_stories_return() {
+    let mut t = Tester::mount(Gallery::at(GalleryRoute::Page {
+        slug: "elevated-button".to_owned(),
+    }));
+    t.expect(&find::text("Enabled"), exists());
+    t.expect(&find::button("Open"), exists());
+    t.finish();
+}
