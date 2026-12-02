@@ -3,14 +3,14 @@
 //! `CustomSingleChildLayout`): each option a widget takes reaches its render object and
 //! places the leaves where that render object's rule puts them. The rules themselves are
 //! pinned by the render objects' tables in `flui-objects`
-//! (`tests/harness/layout_geometry_more.rs`); a row here sets one option to a value that
+//! (`tests/harness/layout_geometry.rs`); a row here sets one option to a value that
 //! differs from its default and reads where the leaves land.
 
 use std::any::Any;
 
 use crate::common::boxes_under_fixture;
 use flui_foundation::geometry::{Axis, Matrix4, Offset, Size};
-use flui_objects::{OverflowBoxFit, RenderFlow};
+use flui_objects::{OverflowBoxFit, RenderBaseline, RenderFlow};
 use flui_painting::Alignment;
 use flui_painting::paint::Clip;
 use flui_painting::typography::TextBaseline;
@@ -28,7 +28,7 @@ use flui_widgets::{
 /// layout offset and paint transform above it.
 fn leaf_rects(fixture: Constrain) -> Vec<(f64, f64, f64, f64)> {
     let mut t = Tester::mount(fixture);
-    let rects = boxes_under_fixture(&mut t)
+    let rects: Vec<(f64, f64, f64, f64)> = boxes_under_fixture(&mut t)
         .into_iter()
         .map(|leaf| {
             let size = leaf.size.expect("the leaf is laid out");
@@ -292,8 +292,9 @@ pub(crate) fn overflow_box_options_reach_the_render_object() {
     ]);
 }
 
-/// `Baseline`'s distance and baseline kind reach the `RenderBaseline`: a 40×20 leaf has
-/// no baseline, so its height stands for one and it moves to `distance − 20`.
+/// `Baseline`'s distance and baseline kind reach the `RenderBaseline`. A 40×20 leaf has
+/// no baseline of either kind, so its height stands for one and it moves to
+/// `distance − 20`; the kind cannot move it, so it is read off the render object.
 pub(crate) fn baseline_options_reach_the_render_baseline() {
     let leaf = || SizedBox::new(40.0, 20.0);
     assert_rows(vec![
@@ -308,6 +309,21 @@ pub(crate) fn baseline_options_reach_the_render_baseline() {
             vec![(0.0, 15.0, 40.0, 20.0)],
         ),
     ]);
+    let mut failures = Vec::new();
+    for kind in [TextBaseline::Alphabetic, TextBaseline::Ideographic] {
+        let mut t = Tester::mount(loose(Baseline::new(50.0, kind).child(leaf())));
+        let read: Vec<TextBaseline> = t
+            .frame()
+            .read_all::<RenderBaseline, TextBaseline>(RenderBaseline::baseline)
+            .into_iter()
+            .map(|(_, kind)| kind)
+            .collect();
+        if read != [kind] {
+            failures.push(format!("kind {kind:?}: the render baseline has {read:?}"));
+        }
+        t.finish();
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 /// Asks for 80×60, holds the child to 20×10 and puts it at the bottom right.

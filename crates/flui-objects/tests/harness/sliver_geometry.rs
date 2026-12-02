@@ -1,7 +1,8 @@
 //! Rows of sliver geometry: each table mounts one sliver in a viewport and
 //! asserts its `SliverGeometry` (scroll, paint, layout, max paint and cache
 //! extents) and its children's positions at several scroll offsets, in both
-//! axis directions of both axes and with the cross axis reversed.
+//! axis directions of both axes; every table but the padding one also runs with
+//! the cross axis reversed.
 //!
 //! The expected numbers follow Flutter 3.50.1's algorithm for the same render
 //! object, and each case's comment gives the formula it comes from. A table
@@ -131,9 +132,6 @@ struct Child {
     cross: f64,
     main_extent: f64,
     cross_extent: f64,
-    /// The extent a sliver positions the child by on a reversed axis, when it is
-    /// not the child's own `main_extent`.
-    anchored_extent: Option<f64>,
 }
 
 /// A child at the cross axis's start edge and as wide as the viewport.
@@ -144,17 +142,10 @@ const fn full(label: &'static str, main: f64, main_extent: f64) -> Child {
         cross: 0.0,
         main_extent,
         cross_extent: VIEWPORT_CROSS,
-        anchored_extent: None,
     }
 }
 
 impl Child {
-    /// The same child, positioned on a reversed axis as if it were `extent` long.
-    const fn anchored(mut self, extent: f64) -> Self {
-        self.anchored_extent = Some(extent);
-        self
-    }
-
     /// The child's top-left corner and size in the viewport, as
     /// `((x, y), (width, height))`.
     fn physical(
@@ -164,7 +155,7 @@ impl Child {
         viewport_main: f64,
     ) -> ((f64, f64), (f64, f64)) {
         let main = if axis.is_reversed() {
-            viewport_main - self.main - self.anchored_extent.unwrap_or(self.main_extent)
+            viewport_main - self.main - self.main_extent
         } else {
             self.main
         };
@@ -556,7 +547,6 @@ const fn tile(label: &'static str, main: f64, column: u8) -> Child {
         cross: 55.0 * column as f64,
         main_extent: 30.0,
         cross_extent: 45.0,
-        anchored_extent: None,
     }
 }
 
@@ -688,7 +678,6 @@ pub(super) fn harness_sliver_padding_geometry_by_scroll_offset() {
             cross: 10.0,
             main_extent: 150.0,
             cross_extent: 75.0,
-            anchored_extent: None,
         }
     }
     const CASES: &[Case] = &[
@@ -878,7 +867,7 @@ pub(super) fn harness_sliver_fill_remaining_with_scrollable_geometry_by_scroll_o
             name: "after 30 px, at the start",
             scroll: 0.0,
             sliver: extents(100.0, 70.0, 70.0, 70.0, 100.0),
-            children: &[full("c0", 30.0, 70.0).anchored(100.0)],
+            children: &[full("c0", 30.0, 70.0)],
         },
         // s = 30: remaining 100, scroll 0: paint 100; cache = min(100, 350) =
         // 100; the child is 100 long, at 0.
@@ -904,7 +893,7 @@ pub(super) fn harness_sliver_fill_remaining_with_scrollable_geometry_by_scroll_o
             name: "after a full viewport, 10 px in view",
             scroll: 90.0,
             sliver: extents(100.0, 10.0, 10.0, 10.0, 100.0),
-            children: &[full("c0", 90.0, 10.0).anchored(100.0)],
+            children: &[full("c0", 90.0, 10.0)],
         },
         // s = 180: remaining 100, scroll 0: paint 100; the child is 100 long,
         // at 0.
@@ -977,7 +966,7 @@ pub(super) fn harness_sliver_fill_remaining_and_overscroll_geometry_by_scroll_of
     const SHORT_CHILD_AFTER_180: &[Case] = &[
         // remaining 0: extent = max(100 - 180, 10) = 10, max_extent = max(10,
         // 0 + 0) = 10; paint = min(10, 0) = 0, max paint 10, cache 10; child
-        // at 100.
+        // at 180, past the viewport.
         Case {
             name: "short child after a full viewport",
             scroll: 0.0,
@@ -1249,7 +1238,6 @@ const fn track(label: &'static str, main: f64, cross: f64, main_extent: f64) -> 
         cross,
         main_extent,
         cross_extent: 50.0,
-        anchored_extent: None,
     }
 }
 
@@ -1346,7 +1334,7 @@ fn run_header_table(table: &str, cases: &[Case], header: impl Fn() -> TreeNode) 
 /// `paint = clamp(120 - s, 0, 200)`, `layout = paint`, `scroll = max paint =
 /// 120`, `cache = calcCache(0, 120)`, and the content after it starts at the
 /// header's layout extent less its own scroll offset `max(0, s - 120)`.
-pub(super) fn harness_sliver_scrolling_persistent_header_geometry_by_scroll_offset() {
+pub(super) fn harness_sliver_persistent_header_scrolling_geometry_by_scroll_offset() {
     const CASES: &[Case] = &[
         // s = 0: paint 120, child 120 at 0; cache = min(120, 450) = 120;
         // content at 120.
@@ -1401,7 +1389,7 @@ pub(super) fn harness_sliver_scrolling_persistent_header_geometry_by_scroll_offs
 /// `layout = clamp(120 - s, 0, 200)`, `paint = child extent`, `scroll = max
 /// paint = 120` and, with a layout extent left, `cache = -cache_origin +
 /// layout`, otherwise the layout extent, 0.
-pub(super) fn harness_sliver_pinned_persistent_header_geometry_by_scroll_offset() {
+pub(super) fn harness_sliver_persistent_header_pinned_geometry_by_scroll_offset() {
     const CASES: &[Case] = &[
         // s = 0: layout 120, paint 120; cache = 0 + 120.
         Case {
@@ -1453,7 +1441,8 @@ pub(super) fn harness_sliver_pinned_persistent_header_geometry_by_scroll_offset(
 /// layout`, child at `min(0, paint - child_extent)`. Floating pinned: the
 /// paint is held to at least the 40 px minimum, the layout is `clamp(120 - s,
 /// 0, paint)` and the child stays at 0.
-pub(super) fn harness_sliver_floating_persistent_headers_geometry_by_scroll_offset() {
+pub(super) fn harness_sliver_persistent_header_floating_and_floating_pinned_geometry_by_scroll_offset()
+ {
     const FLOATING: &[Case] = &[
         // s = 0: paint 120, child 120 at 0.
         Case {
