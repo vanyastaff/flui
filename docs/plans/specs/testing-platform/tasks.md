@@ -705,8 +705,8 @@
   пользователями и свои удержанные контакты в пяти файлах `flui-material` и одном
   `flui-cupertino`, теперь на `HeldPointer` и `Gesture`; вызовы
   `connection_mut().call::<SemanticsAct>` вне контракта самого метода в `flui-runtime`, 10 в
-  8 файлах → 0, теперь `Tester::semantics_action`. Счётчик использований из правил: 2491 в
-  203 файлах → 2329 в 203. Прогоны (`cargo nextest run --locked`): `-p flui-driver -p
+  8 файлах → 0, теперь `Tester::semantics_action`. Счётчик использований из правил: 2492 в
+  204 файлах на `main` (`d13674b`) → 2330 в 204. Прогоны (`cargo nextest run --locked`): `-p flui-driver -p
   flui-runtime -p flui-protocol -p flui-testing -p flui-material -p flui-cupertino -p
   flui-widgets` 1750 прошли; clippy `--workspace --all-targets -D warnings` чист.
 

@@ -1057,7 +1057,7 @@ fn a_page_overlapping_the_viewport_edge_is_hit_where_it_is_painted() {
         .controller(controller.clone());
     let mut t = show(pager);
     let tap = |t: &mut Tester, x: f64| {
-        let contact = Contact::named("tap", PointerDevice::Touch);
+        let contact = HeldPointer::named("tap", PointerDevice::Touch);
         contact.press(t, point(at(x, PAGE / 2.0)));
         contact.release(t);
         t.pump();
