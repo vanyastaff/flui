@@ -44,6 +44,8 @@ use flui_protocol::locator::Match;
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
 
 pub use self::capture::{CaptureHeader, FrameCapture, NotComparable};
+#[cfg(not(target_arch = "wasm32"))]
+pub use self::capture::{CaptureReadError, CaptureWriteError};
 pub use self::draw_list::DrawList;
 pub(crate) use self::draw_list::scene_commands;
 pub use self::geometry::RenderGeometry;

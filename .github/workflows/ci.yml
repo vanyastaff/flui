@@ -94,6 +94,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The merge commit and its first parent: the prose check reads the lines the
+          # change adds, `git diff HEAD^1 HEAD`.
+          fetch-depth: 2
 
       - name: Install pinned Rust + rustfmt
         uses: ./.github/actions/rust-toolchain
@@ -338,6 +341,15 @@ jobs:
             exit 1
           fi
 
+      # The prose stop-list of AGENTS.md ("Code for the next reader") over the
+      # lines a pull request adds to Markdown and to whole-line Rust comments.
+      # HEAD is the merge commit GitHub builds, so its first parent is the base
+      # and the diff is the pull request; a push to main or a merge-queue run can
+      # hold several commits, and the pull request has already been read.
+      - name: Added prose passes the stop-list
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        run: tools/prose-check.sh HEAD^1
+
       # A fragment (changelog.d/README.md) is named <branch-slug>.md and holds
       # only `###` sections of Keep a Changelog's six, each once, each one `-`
       # list; CHANGELOG.md has one `## [Unreleased]`, where the fragments are
@@ -403,6 +415,13 @@ jobs:
       - name: zizmor (workflow security audit)
         if: ${{ !cancelled() }}
         run: zizmor .
+
+      # The cases of the Claude Code hook that refuses a push failing
+      # `cargo fmt --check` and a pull request without its `## Preflight` and
+      # `## Review` sections (CLAUDE.md).
+      - name: The pull request gate hook
+        if: ${{ !cancelled() }}
+        run: .claude/hooks/pr-gate.test.sh
 
   # ─────────────────────────────────────────────────────────────────────────
   # plan — what this run has to build: one `lane` output.

@@ -45,13 +45,14 @@ __pycache__/
 /.worktrees/
 # Claude Code, the runtime CLAUDE.md is written for, keeps per-user settings
 # and whole worktree checkouts under .claude/. What is shared there: the
-# settings.json that enables the project's plugin, the subagent definitions the
+# settings.json that enables the project's plugin, its hook (hooks/), the subagent definitions the
 # delegation table in CLAUDE.md names, the workflows a session runs by name (the
 # read before a merge, the architecture tournament), the skills that order the
 # steps of a process AGENTS.md states (the preflight); and the prompt of the weekly
 # scheduled task (routines/).
 /.claude/*
 !/.claude/settings.json
+!/.claude/hooks/
 !/.claude/agents/
 !/.claude/workflows/
 !/.claude/skills/

@@ -49,14 +49,14 @@ use super::actions::{
     Action, ActionChain, EnclosingActions, ErasedAction, FocusRecord, Intent, layered_chain,
     shared_action,
 };
-use super::focus::{FocusChangeHandler, render_box_rect_provider};
+use super::focus::render_box_rect_provider;
 use super::focus_host::{FocusConfig, FocusEdges, FocusHost};
 use super::focus_ring::DefaultFocusRingStyle;
 use super::gesture_detector::{PressCallbacks, PressShape, PressSource, TapSlot};
 use super::listener::{ContactCallbacks, pointer_callback, release_targets};
 use super::raw_gesture_detector::{FactoryEntry, RecognizerHost};
 use crate::support::{event_callback, value_callback};
-use crate::widget_state::{WidgetState, WidgetStates, WidgetStatesController};
+use crate::widget_state::{WidgetStates, WidgetStatesController};
 use crate::{Listener, MouseRegion, Semantics};
 use flui_semantics::{SemanticsAnchor, SemanticsRole, Toggled};
 
@@ -492,19 +492,15 @@ impl InteractiveNode {
     }
 
     /// The focus edges the focus part reports to: the control's own, after
-    /// the states the node writes. They stay out of the configuration, so
-    /// a node that writes states copies no handlers into it.
+    /// the states the node writes, which the focus part writes itself.
     fn focus_edges(&self) -> FocusEdges {
         let own = self
             .focus
             .as_ref()
             .map_or_else(FocusEdges::default, FocusConfig::edges);
-        match &self.states {
-            Some(states) => FocusEdges {
-                focused: Some(writing_focus(states, WidgetState::Focused, own.focused)),
-                shown: Some(writing_focus(states, WidgetState::FocusVisible, own.shown)),
-            },
-            None => own,
+        FocusEdges {
+            states: self.states.clone(),
+            ..own
         }
     }
 
@@ -632,23 +628,6 @@ const WRITTEN: WidgetStates = WidgetStates::HOVERED
     .union(WidgetStates::FOCUSED)
     .union(WidgetStates::FOCUS_VISIBLE)
     .union(WidgetStates::DISABLED);
-
-/// A focus handler that writes `state` to `states`, then calls the
-/// control's own. The value is committed before either listener runs
-/// (ADR-0287).
-fn writing_focus(
-    states: &WidgetStatesController,
-    state: WidgetState,
-    then: Option<FocusChangeHandler>,
-) -> FocusChangeHandler {
-    let states = states.clone();
-    Rc::new(move |ctx: &mut EventContext<'_>, on: bool| {
-        states.update(state, on);
-        if let Some(then) = &then {
-            then(ctx, on);
-        }
-    })
-}
 
 /// The hosts of a mounted [`InteractiveNode`].
 pub struct InteractiveNodeState {
