@@ -19,7 +19,7 @@ beside it; the plugin boundary's invariants are in
 |------------|------------|-------------|
 | Reload with `State` kept | On Linux, macOS and Windows: `flui run` reloads the library of an application whose `#[flui::main]` sits in it as images | The same on the iOS Simulator (ADR-0394 §6); on Android and the web, see [gaps](gaps.md#no-widget-hot-reload-on-android-and-the-web) |
 | Restart (state lost, window kept) | On Linux, macOS and Windows: an edit that changes the library's shape restarts the application in the process | The loop retires the application and runs the entry again in the same window (ADR-0393) |
-| Process restart | Every other edit, every other desktop application, and `flui run` on Android | — |
+| Process restart | Every other edit, every other desktop application, and `flui run` on Android | none |
 | Scene plugin reload | Yes | Keep for GPU demos |
 
 **Critical insight:** state must live in the process that keeps running (the element tree), not in
@@ -108,7 +108,7 @@ Changes reach the running app in one of these ways:
 | Strategy | Command / setup | Layer 1 | Layer 2 | Host process |
 |----------|-----------------|---------|---------|--------------|
 | `Image` | `flui run` on a desktop, the library holding `#[flui::main]` | watch the package → the image's compile → stage it, name it in the manifest | the launcher maps the image, reassembles or restarts in the process | kept alive |
-| `ProcessRestart` | `flui run` otherwise, and an edit no image carries | watch `src/` → `cargo build` beside the running app → kill + respawn once it succeeds | — | restarted |
+| `ProcessRestart` | `flui run` otherwise, and an edit no image carries | watch `src/` → `cargo build` beside the running app → kill + respawn once it succeeds | none | restarted |
 | `PluginDylib` | `FLUI_SCENE_PLUGIN=…` + host loop | manual / `cargo watch` | `HotReloadDriver::poll()` | kept alive |
 | `BuildAndDeploy` | `flui run --scene` (Android) | watch scene `src/` → ndk build → `adb push` | host polls mtime on device | kept alive |
 | `None` | `flui run --release`, WASM | — | — | — |
