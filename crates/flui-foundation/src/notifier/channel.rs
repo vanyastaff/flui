@@ -10,7 +10,7 @@
 use crate::panic::RecoveryScope;
 use std::{
     any::Any,
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     fmt,
     panic::{AssertUnwindSafe, catch_unwind},
     rc::Rc,
@@ -299,20 +299,27 @@ impl<Arg: 'static> SubscribedChannel for ListenerStorage<Arg> {
 ///
 /// Cloning shares the same underlying listener set, id counter, and disposed
 /// flag (`Rc`-backed), so a callback holding its own clone observes disposal
-/// performed elsewhere — matching `ChangeNotifier`'s semantics.
+/// performed elsewhere, matching `ChangeNotifier`'s semantics. The shared
+/// storage is allocated by the first registration, clone or id a channel
+/// hands out: a channel nobody listens to costs no allocation, and its
+/// disposal is a flag of its own until then.
 ///
 /// Removal, clearing, disposal and final-owner destruction drop callbacks
 /// outside the borrow, in registration order. If a destructor panics, the
 /// rest are still dropped and the first panic propagates; one that panics
 /// while the thread is already unwinding aborts, as in std (ADR-0281).
 pub struct Notifier<Arg> {
-    listeners: Rc<ListenerStorage<Arg>>,
+    storage: OnceCell<Rc<ListenerStorage<Arg>>>,
+    /// Whether the channel was disposed before it had storage; the storage
+    /// made after that starts disposed.
+    disposed_unshared: Cell<bool>,
 }
 
 impl<Arg> Clone for Notifier<Arg> {
     fn clone(&self) -> Self {
         Self {
-            listeners: Rc::clone(&self.listeners),
+            storage: OnceCell::from(Rc::clone(self.listeners())),
+            disposed_unshared: Cell::new(false),
         }
     }
 }
@@ -326,33 +333,48 @@ impl<Arg> Default for Notifier<Arg> {
 impl<Arg> fmt::Debug for Notifier<Arg> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Notifier")
-            .field("listeners", &self.listeners.entries.borrow_mut().len())
+            .field("listeners", &self.len())
             .field("is_disposed", &self.is_disposed())
             .finish_non_exhaustive()
     }
 }
 
 impl<Arg> Notifier<Arg> {
-    /// Create an empty notifier.
+    /// Create an empty notifier. It allocates nothing until it is listened
+    /// to or cloned.
     #[must_use]
-    pub fn new() -> Self {
+    pub const fn new() -> Self {
         Self {
-            listeners: Rc::new(ListenerStorage {
+            storage: OnceCell::new(),
+            disposed_unshared: Cell::new(false),
+        }
+    }
+
+    /// The shared storage, made now if the channel has none.
+    fn listeners(&self) -> &Rc<ListenerStorage<Arg>> {
+        self.storage.get_or_init(|| {
+            Rc::new(ListenerStorage {
                 entries: RefCell::new(Listeners::default()),
                 delivery_depth: Cell::new(0),
                 failed: Cell::new(false),
                 retiring: RefCell::new(None),
                 next_id: IdMint::new(),
-                is_disposed: Cell::new(false),
-            }),
-        }
+                is_disposed: Cell::new(self.disposed_unshared.get()),
+            })
+        })
+    }
+
+    /// The shared storage, if the channel has any: a channel without it has
+    /// no listener, no delivery in progress and no failure.
+    fn shared(&self) -> Option<&Rc<ListenerStorage<Arg>>> {
+        self.storage.get()
     }
 
     /// `pub(crate)` so [`crate::notifier::ChangeNotifier`]'s release-mode
     /// use-after-dispose path can hand out an unregistered id without
     /// tripping this notifier's own (differently-worded) disposed check.
     pub(crate) fn mint_id(&self) -> ListenerId {
-        self.listeners
+        self.listeners()
             .next_id
             .next()
             .expect("BUG: listener identities exhausted")
@@ -362,14 +384,17 @@ impl<Arg> Notifier<Arg> {
     #[must_use]
     #[inline]
     pub fn is_disposed(&self) -> bool {
-        self.listeners.is_disposed.get()
+        self.shared().map_or_else(
+            || self.disposed_unshared.get(),
+            |storage| storage.is_disposed.get(),
+        )
     }
 
     /// Debug-panics if disposed; release degrades to `tracing::warn!` + no-op.
     /// Returns `true` if the caller should early-return (disposed in release).
     #[inline]
     fn check_disposed(&self) -> bool {
-        if self.listeners.is_disposed.get() {
+        if self.is_disposed() {
             #[cfg(debug_assertions)]
             panic!("Notifier used after dispose: once dispose() is called the channel is unusable");
             // Unreachable in debug (the panic above diverges); reached only in
@@ -410,7 +435,7 @@ impl<Arg> Notifier<Arg> {
         } else {
             self.add_plain_unchecked(listener)
         };
-        let channel: Rc<dyn SubscribedChannel> = self.listeners.clone();
+        let channel: Rc<dyn SubscribedChannel> = self.listeners().clone();
         crate::notifier::Subscription::for_channel(Rc::downgrade(&channel), id)
     }
 
@@ -428,7 +453,7 @@ impl<Arg> Notifier<Arg> {
         } else {
             self.add_unchecked(listener)
         };
-        let channel: Rc<dyn SubscribedChannel> = self.listeners.clone();
+        let channel: Rc<dyn SubscribedChannel> = self.listeners().clone();
         crate::notifier::Subscription::for_channel(Rc::downgrade(&channel), id)
     }
 
@@ -445,7 +470,7 @@ impl<Arg> Notifier<Arg> {
         Arg: 'static,
     {
         let id = self.add_with_recovery(relay);
-        let channel: Rc<dyn SubscribedChannel> = self.listeners.clone();
+        let channel: Rc<dyn SubscribedChannel> = self.listeners().clone();
         crate::notifier::Subscription::for_channel(Rc::downgrade(&channel), id)
     }
 
@@ -481,7 +506,7 @@ impl<Arg> Notifier<Arg> {
 
     fn admit_callback(&self, listener: NotificationCallback<Arg>) -> ListenerId {
         let id = self.mint_id();
-        self.listeners.entries.borrow_mut().admit(id, listener);
+        self.listeners().entries.borrow_mut().admit(id, listener);
         id
     }
 
@@ -498,7 +523,12 @@ impl<Arg> Notifier<Arg> {
     /// (a temporary scoped to this function body) releases before the
     /// caller ever receives, and can drop, the extracted value.
     fn extract_locked<T>(&self, mutate: impl FnOnce(&mut Listeners<Arg>) -> T) -> T {
-        mutate(&mut self.listeners.entries.borrow_mut())
+        match self.shared() {
+            Some(storage) => mutate(&mut storage.entries.borrow_mut()),
+            // A channel without storage holds no listener: withdraw from an
+            // empty list rather than make storage to empty.
+            None => mutate(&mut Listeners::default()),
+        }
     }
 
     /// Withdraw a registration without destroying its callback: the caller
@@ -523,7 +553,7 @@ impl<Arg> Notifier<Arg> {
     #[doc(hidden)]
     #[must_use]
     pub fn dispose_and_take_callbacks(&self) -> Vec<NotificationCallback<Arg>> {
-        self.listeners.is_disposed.set(true);
+        self.mark_disposed();
         self.take_all_callbacks()
     }
 
@@ -546,26 +576,30 @@ impl<Arg> Notifier<Arg> {
     #[must_use]
     #[inline]
     pub fn len(&self) -> usize {
-        self.listeners.entries.borrow_mut().len()
+        self.shared()
+            .map_or(0, |storage| storage.entries.borrow().len())
     }
 
     /// Whether there are no listeners.
     #[must_use]
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.listeners.entries.borrow_mut().is_empty()
+        self.shared()
+            .is_none_or(|storage| storage.entries.borrow().is_empty())
     }
 
     /// Capture membership when a framework owner commits a queued notification.
     #[doc(hidden)]
     #[must_use]
     pub fn listener_ids(&self) -> Vec<ListenerId> {
-        self.listeners
-            .entries
-            .borrow()
-            .iter()
-            .map(|(id, _)| id)
-            .collect::<Vec<ListenerId>>()
+        self.shared().map_or_else(Vec::new, |storage| {
+            storage
+                .entries
+                .borrow()
+                .iter()
+                .map(|(id, _)| id)
+                .collect::<Vec<ListenerId>>()
+        })
     }
 
     /// Hand `capture` to this channel's delivery in progress: it retires with
@@ -576,10 +610,10 @@ impl<Arg> Notifier<Arg> {
     /// An owner of several channels uses this to keep a capture withdrawn
     /// from one channel alive across another channel's round.
     pub fn retire_after_delivery<T: 'static>(&self, capture: T) -> Option<T> {
-        if self.listeners.delivery_depth.get() == 0 {
+        let Some(storage) = self.delivering() else {
             return Some(capture);
-        }
-        self.listeners.retiring().deferred.push(Box::new(capture));
+        };
+        storage.retiring().deferred.push(Box::new(capture));
         None
     }
 
@@ -587,22 +621,40 @@ impl<Arg> Notifier<Arg> {
     /// `recovery`, so a withdrawal made during that delivery retires its
     /// captures under containment and that failure stays the first.
     pub fn inherit_failure(&self, recovery: &mut RecoveryScope<'_>) {
-        if self.listeners.delivery_depth.get() != 0 && self.listeners.failed.get() {
+        if self
+            .delivering()
+            .is_some_and(|storage| storage.failed.get())
+        {
             recovery.inherit_failure();
         }
     }
 
     /// Discard listeners and mark disposed. Idempotent (second call is a no-op).
     pub fn dispose(&self) {
-        if self.listeners.is_disposed.replace(true) {
+        if self.mark_disposed() {
             return;
         }
         self.retire_removed_map(self.extract_locked(std::mem::take));
     }
 
+    /// Mark the channel disposed, in its storage or, before it has any, in
+    /// its own flag. Returns whether it already was.
+    fn mark_disposed(&self) -> bool {
+        match self.shared() {
+            Some(storage) => storage.is_disposed.replace(true),
+            None => self.disposed_unshared.replace(true),
+        }
+    }
+
+    /// The storage while a delivery is in progress on it.
+    fn delivering(&self) -> Option<&Rc<ListenerStorage<Arg>>> {
+        self.shared()
+            .filter(|storage| storage.delivery_depth.get() != 0)
+    }
+
     fn retire_removed_map(&self, callbacks: Listeners<Arg>) {
-        if self.listeners.delivery_depth.get() != 0 {
-            self.listeners
+        if let Some(storage) = self.delivering() {
+            storage
                 .retiring()
                 .removed
                 .extend(callbacks.into_callbacks());
@@ -643,7 +695,7 @@ impl<Arg> Notifier<Arg> {
     /// snapshot entries, and a disposed listener list yields an empty snapshot.
     pub(crate) fn notify_unchecked(&self, arg: &Arg) {
         let mut recovery = PanicRecovery::new();
-        if self.listeners.failed.get() {
+        if self.shared().is_some_and(|storage| storage.failed.get()) {
             recovery.inherit_failure();
         }
         self.notify_unchecked_with_recovery(arg, &mut recovery.scope());
@@ -695,9 +747,14 @@ impl<Arg> Notifier<Arg> {
         recovery: &mut RecoveryScope<'_>,
         before: impl FnOnce(),
     ) {
-        recovery.with_failure_latch(&self.listeners.failed, |recovery| {
-            self.listeners.delivery_depth.set(
-                self.listeners
+        let Some(storage) = self.shared() else {
+            // No storage, no listener: only the observer runs.
+            recovery.run(before);
+            return;
+        };
+        recovery.with_failure_latch(&storage.failed, |recovery| {
+            storage.delivery_depth.set(
+                storage
                     .delivery_depth
                     .get()
                     .checked_add(1)
@@ -708,7 +765,7 @@ impl<Arg> Notifier<Arg> {
             // deliberately: the callbacks are `Rc<dyn Fn(..)>`, which does not
             // implement `Default`, and `tinyvec` requires `T: Default`.
             let mut snapshot: smallvec::SmallVec<[(ListenerId, NotificationCallback<Arg>); 4]> =
-                self.listeners
+                storage
                     .entries
                     .borrow()
                     .iter()
@@ -721,9 +778,7 @@ impl<Arg> Notifier<Arg> {
             for (id, callback) in &snapshot {
                 // Skip a listener individually removed mid-notify (by an earlier
                 // callback), and skip the tail once the channel is disposed.
-                if self.listeners.is_disposed.get()
-                    || !self.listeners.entries.borrow().contains(*id)
-                {
+                if storage.is_disposed.get() || !storage.entries.borrow().contains(*id) {
                     continue;
                 }
                 #[expect(
@@ -755,9 +810,9 @@ impl<Arg> Notifier<Arg> {
                 recovery.retire_callout_capture(callback);
             }
             drop(snapshot);
-            if self.listeners.delivery_depth.get() == 1 {
+            if storage.delivery_depth.get() == 1 {
                 loop {
-                    let Some((mut retired, deferred)) = self.listeners.take_retiring() else {
+                    let Some((mut retired, deferred)) = storage.take_retiring() else {
                         break;
                     };
                     retired.sort_unstable_by_key(|(id, _)| *id);
@@ -768,11 +823,9 @@ impl<Arg> Notifier<Arg> {
                         recovery.retire_callout_capture(capture);
                     }
                 }
-                self.listeners.failed.set(false);
+                storage.failed.set(false);
             }
-            self.listeners
-                .delivery_depth
-                .set(self.listeners.delivery_depth.get() - 1);
+            storage.delivery_depth.set(storage.delivery_depth.get() - 1);
         });
     }
 }

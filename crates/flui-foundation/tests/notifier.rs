@@ -1102,3 +1102,19 @@ fn a_listener_added_during_a_round_fires_from_the_next_round() {
     assert_eq!(late_calls.load(Ordering::SeqCst), 1, "the next round does");
     added.borrow_mut().clear();
 }
+
+/// A channel disposed before anything listened to it, and so before it had storage, hands
+/// the disposal to every clone made after; one disposed after a clone shares it as before.
+#[test]
+fn a_disposal_before_any_listener_reaches_every_clone() {
+    let unheard = Notifier::<()>::new();
+    unheard.dispose();
+    let alias = unheard.clone();
+    assert!(alias.is_disposed(), "a clone made after the disposal");
+    assert!(unheard.is_disposed(), "the channel itself");
+
+    let shared = Notifier::<()>::new();
+    let alias = shared.clone();
+    shared.dispose();
+    assert!(alias.is_disposed(), "a clone made before the disposal");
+}
