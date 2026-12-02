@@ -5,7 +5,8 @@
 //! run, as a workflow downloads them: it prints a Markdown table of every record with its
 //! verdict, appends it to `--summary` when given, and warns for each scenario slower than its
 //! limit, as a workflow command with `--github`. A frame time never fails the command: it fails
-//! only when tonight's file cannot be read.
+//! only when tonight's file cannot be read or its output (the terminal, the summary) cannot be
+//! written.
 
 mod record;
 mod trend;
@@ -45,7 +46,8 @@ pub(crate) struct TrendArgs {
 ///
 /// # Errors
 ///
-/// Tonight's file is missing, too large or not records; the summary cannot be written.
+/// Tonight's file is missing, too large or not records; the table, a warning or the summary
+/// cannot be written.
 pub(crate) fn execute_trend(args: TrendArgs) -> CliResult<()> {
     let tonight = read_records(&args.tonight).map_err(|reason| {
         CliError::Usage(format!(
@@ -99,15 +101,16 @@ fn read_records(path: &Path) -> Result<Vec<FrameTimes>, String> {
     // The read itself is bounded, so a file that grows after it is opened, or a pipe, stops at
     // the limit too.
     let file = fs::File::open(path).map_err(|error| error.to_string())?;
-    let mut text = String::new();
+    let mut bytes = Vec::new();
     file.take(MAX_FILE_BYTES + 1)
-        .read_to_string(&mut text)
+        .read_to_end(&mut bytes)
         .map_err(|error| error.to_string())?;
-    if text.len() as u64 > MAX_FILE_BYTES {
+    if bytes.len() as u64 > MAX_FILE_BYTES {
         return Err(format!(
             "over the {MAX_FILE_BYTES} bytes a records file may have"
         ));
     }
+    let text = String::from_utf8(bytes).map_err(|error| error.to_string())?;
     text.lines()
         .enumerate()
         .filter(|(_, line)| !line.trim().is_empty())
@@ -168,7 +171,6 @@ fn table(judged: &[(&FrameTimes, Verdict)]) -> String {
         let times = record.report.frame_time;
         let (limit, said) = match *verdict {
             Verdict::NoFrames => (String::from("-"), String::from("no frame presented")),
-            Verdict::NotFinite => (String::from("-"), String::from("no finite frame time")),
             Verdict::Recorded { runs } => (
                 String::from("-"),
                 format!("recorded; {runs} of the {MIN_HISTORY_RUNS} runs a limit needs"),

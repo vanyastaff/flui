@@ -39,8 +39,6 @@ pub(crate) struct FrameTimes {
 pub(crate) enum Verdict {
     /// The span presented no frame, so its percentiles are zero and say nothing.
     NoFrames,
-    /// The 90th percentile is not a finite number.
-    NotFinite,
     /// Fewer than [`MIN_HISTORY_RUNS`] earlier runs: the record joins the history unjudged.
     Recorded {
         /// The earlier runs there are.
@@ -64,14 +62,12 @@ pub(crate) enum Verdict {
 
 /// Judges `tonight` against the records of `history` that share its platform and scenario
 /// and come from an earlier run. A run that recorded the scenario twice counts once, with the
-/// first of its records; a record with no frame or a non-finite 90th percentile is left out.
+/// first of its records; a record with no frame is left out. Every time a record holds is finite:
+/// JSON has no non-finite number, so a records file that held one does not parse.
 pub(crate) fn judge(tonight: &FrameTimes, history: &[FrameTimes]) -> Verdict {
     let p90 = tonight.report.frame_time.p90;
     if tonight.report.frames == 0 {
         return Verdict::NoFrames;
-    }
-    if !p90.is_finite() {
-        return Verdict::NotFinite;
     }
     let mut earlier: Vec<&FrameTimes> = history
         .iter()
@@ -80,7 +76,6 @@ pub(crate) fn judge(tonight: &FrameTimes, history: &[FrameTimes]) -> Verdict {
                 && record.scenario == tonight.scenario
                 && record.run < tonight.run
                 && record.report.frames > 0
-                && record.report.frame_time.p90.is_finite()
         })
         .collect();
     // Newest first; the sort is stable, so a run's first record stays first for the dedup.
@@ -160,6 +155,17 @@ mod tests {
                 runs: 20
             }
         );
+        // 95% of 30 runs is 28.5, rounded up to the 29th smallest of 1..=30.
+        let history: Vec<FrameTimes> = (1..=30_u32)
+            .map(|run| record(u64::from(run), "app_scroll_notes", 60, f64::from(run)))
+            .collect();
+        assert_eq!(
+            judge(&record(31, "app_scroll_notes", 60, 28.5), &history),
+            Verdict::Within {
+                limit_ms: 29.0,
+                runs: 30
+            }
+        );
     }
 
     #[test]
@@ -178,15 +184,13 @@ mod tests {
     }
 
     #[test]
-    fn records_of_another_platform_scenario_or_run_or_without_a_frame_time_do_not_count() {
+    fn records_of_another_platform_scenario_or_run_or_without_frames_do_not_count() {
         let mut history = steady(20);
         let mut other_platform = record(21, "app_start", 60, 100.0);
         other_platform.platform = "windows".to_owned();
         history.push(other_platform);
         history.push(record(22, "app_open_note", 60, 100.0));
         history.push(record(23, "app_start", 0, 100.0));
-        history.push(record(24, "app_start", 60, f64::NAN));
-        history.push(record(24, "app_start", 60, f64::INFINITY));
         // Tonight's own run and a later one.
         history.push(record(30, "app_start", 60, 100.0));
         history.push(record(31, "app_start", 60, 100.0));
@@ -225,15 +229,11 @@ mod tests {
     }
 
     #[test]
-    fn tonight_without_a_frame_time_is_not_judged() {
+    fn tonight_without_frames_is_not_judged() {
         let history = steady(20);
         assert_eq!(
             judge(&record(21, "app_start", 0, 0.0), &history),
             Verdict::NoFrames
-        );
-        assert_eq!(
-            judge(&record(21, "app_start", 60, f64::INFINITY), &history),
-            Verdict::NotFinite
         );
     }
 }
