@@ -41,7 +41,7 @@ fn bump(count: &mut u64) {
     *count = count.saturating_add(1);
 }
 
-/// A `wgpu::CommandEncoder` that tallies the [`GpuWork`] recorded into it.
+/// A `wgpu::CommandEncoder` that tallies the `GpuWork` recorded into it.
 #[cfg_attr(
     not(feature = "testing"),
     expect(
