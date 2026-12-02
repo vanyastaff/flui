@@ -121,10 +121,13 @@ Implements [`Probe`](../src/testing/inspect.rs) and [`BoxQueryRun`](../src/testi
 ### `BoxQueryRun` (intrinsics / dry probes)
 
 Implemented on both [`LayoutRun`](../src/testing/harness.rs) and
-[`FrameRun`](../src/testing/harness.rs). Queries use the production
+[`FrameRun`](../src/testing/harness.rs). The queries use the production
 [`PipelineOwner`](../src/pipeline/owner/mod.rs) memoization path — they do **not**
 require a prior layout pass, but you can call them after `run_layout` or
-`run_frame` to assert proxy forwarding contracts.
+`run_frame` to assert proxy forwarding contracts. `check_predictions` is the
+exception: it bypasses the caches and asks only boxes whose layout is current, so
+on a tree that was never laid out it asks nothing; the `Coverage` it returns lists
+the boxes it asked, those it left stale and those never laid out.
 
 | Method | Purpose |
 |--------|---------|
@@ -135,6 +138,7 @@ require a prior layout pass, but you can call them after `run_layout` or
 | `max_intrinsic_height(id, width)` | Maximum intrinsic height at a width |
 | `dry_layout(id, constraints)` | Size under constraints, without laying out |
 | `dry_baseline(id, constraints, baseline)` | Baseline under constraints, without laying out |
+| `check_predictions()` | The intrinsics, dry layout and dry baseline of every box whose layout is current, held to that layout, with queries that bypass the caches, and the `Coverage` of the boxes asked ([`predictions`](../src/testing/predictions.rs), ADR-0406 §4) |
 
 ```rust
 use flui_objects::{RenderColoredBox, RenderOpacity};

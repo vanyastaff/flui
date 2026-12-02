@@ -145,13 +145,17 @@
 #[path = "harness_snapshot.rs"]
 mod harness_snapshot;
 
-// Family files of rows, listed in `FAMILY_FILES`.
+// The modules of `harness/`, listed in `FAMILY_FILES`.
 #[path = "harness/configuration.rs"]
 mod configuration;
+#[path = "harness/flutter_corpus.rs"]
+mod flutter_corpus;
 #[path = "harness/image_paint.rs"]
 mod image_paint;
 #[path = "harness/overflow_bar.rs"]
 mod overflow_bar;
+#[path = "harness/predictions.rs"]
+mod predictions;
 #[path = "harness/shown.rs"]
 mod shown;
 #[path = "harness/sliver_pass_through.rs"]
@@ -13771,14 +13775,18 @@ macro_rules! family_files {
     };
 }
 
-/// Family modules of rows, each mounted from this root with
+/// The modules of `harness/`, each mounted from this root with
 /// `#[path = "harness/<name>.rs"]` and `mod <name>;` (`is_mounted` says where
-/// the two lines may stand). A file counts toward the catalog only when it is
-/// listed here and mounted (`family_files_are_mounted_and_listed`).
+/// the two lines may stand): family modules of rows, and modules of tests with
+/// no rows of their own (`configuration`, `flutter_corpus`). A file counts
+/// toward the catalog only when it is listed here and mounted
+/// (`family_files_are_mounted_and_listed`).
 const FAMILY_FILES: &[(&str, &str)] = family_files![
     configuration,
+    flutter_corpus,
     image_paint,
     overflow_bar,
+    predictions,
     shown,
     sliver_pass_through
 ];

@@ -402,9 +402,9 @@ renamed dependencies and workspace inheritance; a normal declaration of `flui`
 identifies an application. Legacy `flui-app` and `flui-widgets` declarations
 remain accepted. Comments, similarly named packages, dev/build dependencies and
 unrelated workspace members cannot admit a project. A virtual workspace root
-needs an application package directory, except for the existing configured
-worker hot-reload path. Metadata is declaration evidence; Cargo's subsequent
-run still determines whether the selected application builds and executes.
+needs an application package directory. Metadata is declaration evidence;
+Cargo's subsequent run still determines whether the selected application builds
+and executes.
 
 Integration fixtures use real Cargo metadata and marker-printing binaries with
 minimal local dependency identities. They verify admission and execution without
@@ -600,8 +600,7 @@ builders' own probes run through the same deadline (`PROBE_TIMEOUT`):
 ### The dev loop multiplexes four sources
 
 `flui run` drives one `dev_loop` over a `ReloadStrategy` (process restart, an
-image session, a browser session, an Android session, or the worker host of a
-project the former `flui create --hot-reload` wrote). The loop polls, in
+image session, a browser session or an Android session). The loop polls, in
 priority order: the Ctrl-C flag (set by a
 `tokio::signal` listener on its own thread), hot-keys from the `KeyReader`
 thread, which reads raw bytes from a Unix terminal (`r`/`R`/`c`/`h`/`q`; there
@@ -735,29 +734,3 @@ Project names become bare crate identifiers in generated application source,
 so validation refuses `gen` and `try` along with the other reserved keywords.
 `create_with_an_invalid_project_name_is_rejected` includes public CLI rows for both names;
 accepting either would create source that the selected Rust edition rejects.
-
-### Worker staging uses durable content identity
-
-Staged worker paths include the full SHA-256 digest of the exact bytes read for
-that build. The host can retain a dynamic-loader mapping after a staged file is
-pruned, so a later path reuse is valid only for identical content. SHA-256's
-cryptographic collision resistance is the deliberate content-identity assumption;
-the old 32-bit FNV address space admitted practical collisions and silently
-served an earlier image. An existing path is also checked against the built bytes.
-Differing or interrupted staging is refused without overwriting a potentially
-loaded image. Removing the corrupt staged copy permits the next admission.
-
-`commands::run::tests::run_contract` includes
-`staged_worker_content_identity_survives_reuse_and_pruning` with two distinct
-images that collide under the previous hash, unchanged-file reuse and a pruned
-image's return. `corrupt_staged_worker_is_refused_without_overwriting_a_loaded_path`
-pins refusal, preservation of both files and the next staging operation. These
-private orchestration seams exercise the actual writer the host consumes without
-requiring a compiled plugin or platform loader; they do not certify dyld unloading.
-
-Staging publishes a fully written same-directory temporary file with no-clobber
-persistence. Concurrent identical admissions verify and reuse the first complete
-snapshot instead of truncating it. The published bytes preserve cargo's source
-signature and are never re-signed. `concurrent_identical_workers_publish_one_complete_immutable_snapshot`
-coordinates three actual staging calls at the private pre-publication seam and
-checks unpublished completeness, shared final identity and next-operation reuse.
