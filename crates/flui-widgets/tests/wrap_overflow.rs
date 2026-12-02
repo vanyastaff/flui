@@ -395,7 +395,7 @@ impl ViewState<GlobalChip> for KeyedChipState {
 /// focus is matched by the child's key, and a child with a global key keeps
 /// that key to itself.
 #[test]
-fn a_wrap_keeps_a_keyed_childs_state_when_it_moves() {
+fn a_wrap_keeps_the_state_of_a_keyed_child_when_it_moves() {
     let states = Rc::new(Cell::new(0));
     let global = GlobalKey::new();
     let children = |keys: [&'static str; 3], global_first: bool| {

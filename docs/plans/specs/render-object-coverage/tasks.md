@@ -2102,7 +2102,7 @@ the layout fact `shown` in `what_a_layout_computes_is_a_fact_of_the_node`. Widge
 `a_wrap_without_an_indicator_schedules_nothing`,
 `a_wrap_keeps_its_hidden_children_out_of_focus`,
 `a_wrap_keeps_an_indicator_out_of_focus_only_while_it_hides_it`,
-`a_wrap_keeps_a_keyed_childs_state_when_it_moves`, `a_wrap_hands_its_maximum_to_its_layout`.
+`a_wrap_keeps_the_state_of_a_keyed_child_when_it_moves`, `a_wrap_hands_its_maximum_to_its_layout`.
 
 `cargo fmt --all` and `cargo clippy --locked -p flui-objects -p flui-widgets --all-targets -- -D
 warnings`: clean. `cargo test --locked --no-fail-fast -p flui-objects -p flui-widgets`:
