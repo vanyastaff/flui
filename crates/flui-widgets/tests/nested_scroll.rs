@@ -467,14 +467,26 @@ pub(crate) mod seq {
         hold: Duration,
         mut each: impl FnMut(usize),
     ) {
+        drag_stepped_with(t, device, points, sample, hold, |_, index| each(index));
+    }
+
+    /// [`drag_stepped`] with the tester lent to `each`, for a read of the frame at each point.
+    pub(crate) fn drag_stepped_with(
+        t: &mut Tester,
+        device: Device,
+        points: &[Offset<f64>],
+        sample: Duration,
+        hold: Duration,
+        mut each: impl FnMut(&mut Tester, usize),
+    ) {
         let (first, rest) = points.split_first().expect("a drag has a start");
-        let contact = Contact::named("held-drag", device.pointer());
+        let contact = Contact::named(&format!("held-drag-{device:?}"), device.pointer());
         contact.press(t, point(*first));
-        each(0);
+        each(t, 0);
         for (index, next) in rest.iter().enumerate() {
             t.pump_for(sample);
             contact.move_to(t, point(*next));
-            each(index + 1);
+            each(t, index + 1);
         }
         t.pump_for(hold);
         contact.release(t);
