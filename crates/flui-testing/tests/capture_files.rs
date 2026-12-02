@@ -5,8 +5,9 @@
 use std::fs;
 use std::path::Path;
 
+use flui_platform::TargetPlatform;
 use flui_testing::frame::{CaptureReadError, CaptureWriteError, FrameCapture, Seam};
-use flui_testing::scenario::{TestWindow, Tester};
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
 use flui_view::BoxedView;
 use flui_view::prelude::*;
 use flui_widgets::{Column, Semantics, SizedBox, Text};
@@ -23,9 +24,15 @@ fn view() -> BoxedView {
     .boxed()
 }
 
-/// A capture of [`view`] in a window whose semantics are on.
+/// A capture of [`view`] in a window whose semantics are on, which follows macOS's conventions,
+/// so that no field of its header is the one a header without a window holds.
 fn observed() -> FrameCapture {
-    Tester::mount(view()).frame().capture()
+    Tester::mount_in(
+        view(),
+        TestWindow::new(WindowSpec::new(800, 600).platform(TargetPlatform::MacOS)),
+    )
+    .frame()
+    .capture()
 }
 
 /// A capture of [`view`] in a window whose semantics are off: it holds no `Semantics` record.
@@ -83,8 +90,9 @@ fn a_capture_survives_its_text() {
     assert_eq!(
         header,
         format!(
-            "size=800x600\nscale=1\nframe={}\nseams=build configuration layout paint semantics \
-             scene\n",
+            "size=800x600\nscale=1\nplatform=macos\nsettled=true\nstep={}\nframe={}\n\
+             seams=build configuration layout paint semantics scene\n",
+            capture.taken_on().step,
             capture.taken_on().frame
         )
     );
@@ -232,6 +240,31 @@ fn entries_named_like_a_capture_are_not_taken_for_one() {
         fs::remove_file(&scene).expect("the link is removed");
     }
 
+    // A header that is not a file is no capture's: read through, a link could name another
+    // directory's header, and a pipe would wait for a writer.
+    let header = root.path().join("header.txt");
+    let written = fs::read_to_string(&header).expect("the second capture's header");
+    fs::remove_file(&header).expect("the header is removed");
+    fs::create_dir(&header).expect("a directory with the header's name");
+    assert!(matches!(
+        FrameCapture::try_read(root.path()),
+        Err(CaptureReadError::HeaderNotFile { path }) if path == header
+    ));
+    fs::remove_dir(&header).expect("the directory is removed");
+    #[cfg(unix)]
+    {
+        let elsewhere = tempfile::tempdir().expect("a scratch directory");
+        let target = elsewhere.path().join("header.txt");
+        fs::write(&target, &written).expect("a header elsewhere");
+        std::os::unix::fs::symlink(&target, &header).expect("a link with the header's name");
+        assert!(matches!(
+            FrameCapture::try_read(root.path()),
+            Err(CaptureReadError::HeaderNotFile { path }) if path == header
+        ));
+        fs::remove_file(&header).expect("the link is removed");
+    }
+    drop(written);
+
     let missing = root.path().join("missing");
     assert!(matches!(
         FrameCapture::try_read(&missing),
@@ -240,37 +273,59 @@ fn entries_named_like_a_capture_are_not_taken_for_one() {
 }
 
 /// A header this build does not write is refused at its line: a field out of order, a number
-/// that is not one or is out of its range, a number written in another form, a seam that is
-/// none, repeated or out of the frame's order, a line after the seams.
+/// that is not one or is out of its range, a number written in another form, a platform or a
+/// state this build does not name, a seam that is none, repeated or out of the frame's order, a
+/// line after the seams.
 ///
 /// Fails if a reader takes a header in another form for this one, which would compare a capture
 /// with a misread one.
 #[test]
 fn a_header_in_another_form_is_refused_at_its_line() {
+    const READ: &str = "size=800x600\nscale=1\nplatform=linux\nsettled=false\nstep=2\nframe=1\n\
+                        seams=build\n";
+    let root = tempfile::tempdir().expect("a scratch directory");
+    fs::write(root.path().join("header.txt"), READ).expect("a header");
+    fs::write(root.path().join("build.txt"), "").expect("a seam file");
+    let read = FrameCapture::try_read(root.path()).expect("the unchanged header is read");
+    assert_eq!(read.taken_on().platform, TargetPlatform::Linux);
+    assert!(!read.taken_on().settled);
+    assert_eq!(read.taken_on().step, 2);
+    // Each row changes one text of the header the test reads above, and names the line refused.
     let rows = [
-        ("scale=1\nsize=800x600\nframe=1\nseams=build\n", 1),
-        ("size=800x600\nscale=wide\nframe=1\nseams=build\n", 2),
-        ("size=800x600\nscale=1\nframe=-1\nseams=build\n", 3),
-        ("size=800x600\nscale=1\nframe=1\nseams=layout build\n", 4),
-        ("size=800x600\nscale=1\nframe=1\nseams=build\nstep=2\n", 5),
-        ("size=800x600\nscale=1\nframe=1\n", 4),
-        ("size=800\nscale=1\nframe=1\nseams=build\n", 1),
-        ("size=infx600\nscale=1\nframe=1\nseams=build\n", 1),
-        ("size=-5x600\nscale=1\nframe=1\nseams=build\n", 1),
-        ("size=800.0x600\nscale=1\nframe=1\nseams=build\n", 1),
-        ("size=800x600\nscale=0\nframe=1\nseams=build\n", 2),
-        ("size=800x600\nscale=1e0\nframe=1\nseams=build\n", 2),
-        ("size=800x600\nscale=1\nframe=+1\nseams=build\n", 3),
-        ("size=800x600\nscale=1\nframe=1\nseams=build build\n", 4),
-        ("size=800x600\nscale=1\nframe=1\nseams=glyphs\n", 4),
-        ("size=800x600\nscale=1\nframe=1\nseams=build \n", 4),
-        ("size=800x600\nscale=1\nframe=1\nseams=build", 4),
+        ("size=800x600\nscale=1", "scale=1\nsize=800x600", 1),
+        ("scale=1\n", "scale=wide\n", 2),
+        ("frame=1", "frame=-1", 6),
+        ("seams=build", "seams=layout build", 7),
+        ("seams=build\n", "seams=build\nextra=2\n", 8),
+        ("seams=build\n", "", 7),
+        ("size=800x600", "size=800", 1),
+        ("size=800x600", "size=infx600", 1),
+        ("size=800x600", "size=-5x600", 1),
+        ("size=800x600", "size=800.0x600", 1),
+        ("scale=1\n", "scale=0\n", 2),
+        ("scale=1\n", "scale=1e0\n", 2),
+        ("linux", "Linux", 3),
+        ("settled=false", "settled=no", 4),
+        ("step=2", "step=-2", 5),
+        ("step=2", "step=+2", 5),
+        ("frame=1", "frame=+1", 6),
+        ("seams=build", "seams=build build", 7),
+        ("seams=build", "seams=glyphs", 7),
+        ("seams=build", "seams=build ", 7),
+        ("seams=build\n", "seams=build", 7),
+        ("platform=linux\n", "", 3),
+        ("settled=false\n", "", 4),
+        ("step=2\n", "", 5),
     ];
-    let crlf = "size=800x600\r\nscale=1\r\nframe=1\r\nseams=build\r\n";
-    for (header, refused_at) in rows.into_iter().chain([(crlf, 1)]) {
+    let crlf = READ.replace('\n', "\r\n");
+    let rows = rows
+        .into_iter()
+        .map(|(from, to, refused_at)| (READ.replacen(from, to, 1), refused_at))
+        .chain([(crlf, 1)]);
+    for (header, refused_at) in rows {
         let root = tempfile::tempdir().expect("a scratch directory");
         let header_path = root.path().join("header.txt");
-        fs::write(&header_path, header).expect("a header");
+        fs::write(&header_path, &header).expect("a header");
         fs::write(root.path().join("build.txt"), "").expect("a seam file");
         let read = FrameCapture::try_read(root.path());
         assert!(

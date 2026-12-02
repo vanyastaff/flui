@@ -75,9 +75,9 @@ struct Row {
 }
 
 /// A planted view, and what turns the knob it reads without a dependency.
-struct Planted {
-    view: BoxedView,
-    turn: Box<dyn Fn()>,
+pub(crate) struct Planted {
+    pub(crate) view: BoxedView,
+    pub(crate) turn: Box<dyn Fn()>,
 }
 
 /// A view that builds another kind of view once its knob turns.
@@ -143,7 +143,7 @@ fn another_color() -> Planted {
 }
 
 /// A render object announced by another label once its knob turns, with no semantics mark.
-fn another_label() -> Planted {
+pub(crate) fn another_label() -> Planted {
     let label = Rc::new(Cell::new("first"));
     let view = Unmarked::new(RenderUnmarked::labeled(Rc::clone(&label)));
     Planted {

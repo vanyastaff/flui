@@ -1,6 +1,6 @@
 # testing-platform: задачи
 
-- **Статус:** утверждено владельцем 2026-11-24. Сделано: ADR-0400, эта спека, TP1, TP2, TP5; TP3 — ядро (на `main`, #3189), шаблоны `flui-cli` и часть перехода (`facade_smoke`, `dialogs`, `self_rescheduling_local_post_frame`, книга, `agent_workflow` без чтений дерева рендера, раунды плато `perf.rs` у `flui-widgets` и `flui-material`); TP4 — первый срез (`Frame` и типизированные чтения, `Gesture` и `perform`, `Headless<Unobserved>` и `measure`, понижение плана в строки `HostInput` и `perform` у `Unobserved`, `WindowSpec` и `fixture::Constrain`, `scenarios!` с `each`, `Tester::replace_root`, `Tester::platform`, уровень заголовка, `selected` у узла любой роли и действие `show_context_menu` у `Node` (протокол 0.37), пометка устаревшими четырёх методов `LaidOut`, у которых замена построена; на них перешли модуль `render_tree` в `agent_workflow` и фикстура `facade_extensions`, кроме одного теста, число элементов и объектов рендера окна у `Frame`, на котором `control_cost` считает их вместо `lay_out`) и пилот на `flui-cupertino` (60 из 60 тестов и цель `perf`; E1 — 1,02×; E2, E3 и E7 сняты); TP6 — кнопки и элементы выбора `flui-material`; TP7 — поверхности и чернила, списки, поля ввода, тема, прогресс и значки `flui-material` (кроме тестов, названных в его состоянии); TP8 — навигация, диалоги, приложение и каркас `flui-material` (кроме тестов, названных в его состоянии); TP9 — раскладка `flui-widgets` (кроме тестов, названных в его состоянии); TP10 — начато (`text.rs`, `toolbar_items.rs`, `text_field_widget.rs`; частично `editable_text_handles.rs` и `editable_text.rs`). Следующая: остаток TP10 (редактирование и выделение `flui-widgets`), затем остаток TP4 (пометка остальных старых форм по мере постройки их замены; кучу `control_cost` мерит на голом `HeadlessHost`, а перенос на тестер поднимает `text_bytes` у `raw_button_over_text` и ждёт решения владельца), затем остаток перехода TP3 (`acceptance_app/testing.rs`, `tests/tester.rs`).
+- **Статус:** утверждено владельцем 2026-11-24. Сделано: ADR-0400, эта спека, TP1, TP2, TP5; TP3: ядро (на `main`, #3189), шаблоны `flui-cli` и часть перехода (`facade_smoke`, `dialogs`, `self_rescheduling_local_post_frame`, книга, `agent_workflow` без чтений дерева рендера, раунды плато `perf.rs` у `flui-widgets` и `flui-material`); TP4: первый срез (`Frame` и типизированные чтения, `Gesture` и `perform`, `Headless<Unobserved>` и `measure`, понижение плана в строки `HostInput` и `perform` у `Unobserved`, `WindowSpec` и `fixture::Constrain`, `scenarios!` с `each`, `Tester::replace_root`, `Tester::platform`, уровень заголовка, `selected` у узла любой роли и действие `show_context_menu` у `Node` (протокол 0.37), пометка устаревшими четырёх методов `LaidOut`, у которых замена построена; на них перешли модуль `render_tree` в `agent_workflow` и фикстура `facade_extensions`, кроме одного теста, число элементов и объектов рендера окна у `Frame`, на котором `control_cost` считает их вместо `lay_out`) и пилот на `flui-cupertino` (60 из 60 тестов и цель `perf`; E1: 1,02×; E2, E3 и E7 сняты); TP6: кнопки и элементы выбора `flui-material`; TP7: поверхности и чернила, списки, поля ввода, тема, прогресс и значки `flui-material` (кроме тестов, названных в его состоянии); TP8: навигация, диалоги, приложение и каркас `flui-material` (кроме тестов, названных в его состоянии); TP9: раскладка `flui-widgets` (кроме тестов, названных в его состоянии); TP10: начато (`text.rs`, `toolbar_items.rs`, `text_field_widget.rs`, `selection_area_controller.rs`; частично `editable_text_handles.rs`, `editable_text.rs`, `selection_area_input.rs`, `selection_area_handles.rs`, `selection_area_menu.rs`, `selection_menu.rs`, `context_menu_area.rs`; `selection_area.rs` остаётся на старой форме). TP11: начато (`lazy_grid.rs`; частично `page_view.rs`, `page_view_events.rs`, `sliver_persistent_header.rs`, `animated_list.rs`, `lazy_list.rs`, `carousel.rs`; `refresh_indicator.rs`, `nested_scroll.rs`, `scrollbar.rs`, `scroll.rs` на старой форме). Следующая: остаток TP10 (редактирование `flui-widgets`) и остаток TP11, затем остаток TP4 (пометка остальных старых форм по мере постройки их замены; кучу `control_cost` мерит на голом `HeadlessHost`, а перенос на тестер поднимает `text_bytes` у `raw_button_over_text` и ждёт решения владельца), затем остаток перехода TP3 (`acceptance_app/testing.rs`, `tests/tester.rs`).
 - **Дизайн:** [design.md](design.md); требования: [requirements.md](requirements.md); решение:
   [ADR-0400](../../../adr/ADR-0400-a-test-is-one-tester-over-a-connection-and-every-claim-has-one-instrument.md)
 - **База:** `main` @ `aa45aa8`. Числа сняты поиском по именам; перед правкой сверить.
@@ -350,7 +350,7 @@
   `render_all`, `geometry`) и `LaidOut::pump_report` (`Frame::report` после `Tester::pump`,
   `Tester::measure`); внутри крейта их тела идут через закрытый `render_ids_named`. Их
   пользователи несут `#[expect(deprecated, reason = "ADR-0400: …")]` на строке `mod` или на
-  элементе: 26 модулей `widgets_it` и цель `perf` `flui-widgets`, три теста `material_it` (`scaffold`, `ink_well`, `text_field`) и помощник модуля `drawer`
+  элементе: 25 модулей `widgets_it` и цель `perf` `flui-widgets`, три теста `material_it` (`scaffold`, `ink_well`, `text_field`) и помощник модуля `drawer`
   `flui-material`, `lifecycle_panic_containment`,
   `runtime_driver` и `harness_report` в `scenario_frame` `flui-testing`, `not_shown_retry`
   `flui-runtime`. Остальные формы списка не помечены, потому что их замены нет: `lay_out` и
@@ -1007,8 +1007,42 @@
   нет хоста ввода/текстового хранилища в `TestWindow`, нет чтения хранилища и событий IME,
   нет буфера обмена и первичного выделения, нет ответа «клавиша поглощена» у `press_keys`
   (`docs/gaps.md`); 42 теста `editable_text.rs` — то же, чтение внутренних размеров
-  (`a_field_measures…`) и предков картинки в дереве слоёв. Счётчик по `crates/flui-widgets`:
-  2114 → 2008 в 103 файлах. Дальше: `selection_area*.rs`, `selection_menu`, `context_menu_area`.
+  (`a_field_measures…`) и предков картинки в дереве слоёв. `selection_area_controller.rs` на
+  тестере целиком; на тестере частично: `selection_area_input.rs` (остались пять тестов: буфер
+  обмена, снятие фокуса у сфокусированного элемента окна, отпускание указателя в точке, которую не
+  назвало ни одно движение, и паника приложения, которую шаг не принимает),
+  `selection_area_handles.rs` (остались девять: хуки сбоя запроса кадра и отпускания первичного
+  выделения, паника приложения через касание, отпускание касания в точке без движения,
+  преобразования слоёв, чтение того, запрошен ли кадр у планировщика, и чтение полей
+  инспекции объекта отрисовки),
+  `selection_area_menu.rs` (остались пять: буфер обмена, действие узла `ShowContextMenu`,
+  перестройка `SignalProbe`, границы подложки лупы через преобразования слоёв, тактильные
+  щелчки), `selection_menu.rs` (остались девять: буфер обмена, действия узла `Click` и
+  `ShowContextMenu`, перестройки `SignalProbe` и паника), `context_menu_area.rs` (остались
+  семь: действия узла `ShowContextMenu` и `Click`, фокус по пользовательским действиям узла,
+  паника шага, таблица соответствия, которую строит `flui_testing::gesture_alternatives` на
+  старой форме); `selection_area.rs` (29 тестов) целиком на старой форме: чтение дерева
+  AccessKit и текста узла, действие `SetTextSelection` у узла и чтение первичного выделения
+  (`docs/gaps.md`). Счётчик по
+  `crates/flui-widgets`: 2114 → 1988 в 102 файлах. Дальше: остаток `editable_text*.rs`.
+- **Состояние TP11:** начато. На тестере целиком `lazy_grid.rs`; частично `page_view.rs`,
+  `page_view_events.rs`, `sliver_persistent_header.rs`, `animated_list.rs`, `lazy_list.rs` и
+  `carousel.rs`. Остаются на старой форме, каждый с пояснением в документации модуля:
+  `page_view.rs` (три теста: ответ менеджера фокуса «клавиша обработана», пользовательские
+  действия узла и их отправка), `page_view_events.rs` (два: паника в обратном вызове, которую
+  шаг не принимает, и семантическое действие прокрутки), `sliver_persistent_header.rs` (один:
+  замена `Vsync` окна и чтение, держит ли реестр место), `animated_list.rs` (остальные тесты, кроме
+  `a_duplicate_key_panics_naming_it`, который ничего не монтирует:
+  прозрачность строки как произведение прозрачностей над объектом рендера, переопределение
+  движения и паника при сбросе элемента), `lazy_list.rs` (один: бюджет проходов полосы и размер
+  не размещённого элемента), `carousel.rs` (три: номер элемента в наборе, порядок узлов дерева
+  и действие узла, перенос фокуса вспомогательной технологии). `refresh_indicator.rs`,
+  `nested_scroll.rs`, `scrollbar.rs` и `scroll.rs` не тронуты: `refresh_indicator.rs` держится
+  на помощниках `nested_scroll.rs` (`Probe`, `Seen`, `Device`, `slow`, `settle`,
+  `remainder_preset`, воспроизведение скриптов на `LaidOut`, 3880 строк), которые переносятся
+  первыми. Недостающие чтения названы в записи `lay_out` файла `docs/gaps.md`. Счётчик по
+  `crates/flui-widgets`: 1988 в 102 файлах → 1944 в 101. Дальше: помощники `nested_scroll.rs`,
+  затем `refresh_indicator.rs`, `nested_scroll.rs`, `scrollbar.rs`, `scroll.rs`.
 
 ### TP15. Цель `perf` в `flui-widgets`
 

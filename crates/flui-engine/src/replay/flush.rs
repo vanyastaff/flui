@@ -59,7 +59,7 @@ impl GradientMesh {
         })
     }
 
-    fn bind(&self, pass: &mut wgpu::RenderPass<'_>) {
+    fn bind(&self, pass: &mut crate::frame::encoder::CountedPass<'_>) {
         pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
         pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
     }
@@ -119,7 +119,7 @@ pub(super) fn clamp_scissor_to_attachment(
 /// Texture and tessellation replay use this helper directly; ordered quad
 /// replay caches the same normalized rectangle within its render pass.
 fn set_clamped_scissor(
-    render_pass: &mut wgpu::RenderPass<'_>,
+    render_pass: &mut crate::frame::encoder::CountedPass<'_>,
     scissor: ScissorRect,
     full_w: u32,
     full_h: u32,
@@ -221,7 +221,7 @@ impl GpuReplay {
         viewport_size: (u32, u32),
         device: &Arc<wgpu::Device>,
         pipelines: &mut PipelineSet,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
         view: &wgpu::TextureView,
         load: wgpu::LoadOp<wgpu::Color>,
     ) {
@@ -265,7 +265,7 @@ impl GpuReplay {
         viewport_size: (u32, u32),
         device: &Arc<wgpu::Device>,
         pipelines: &mut PipelineSet,
-        render_pass: &mut wgpu::RenderPass<'_>,
+        render_pass: &mut crate::frame::encoder::CountedPass<'_>,
     ) {
         render_pass.set_vertex_buffer(0, prepared.vertex_buffer.slice(..));
         render_pass.set_index_buffer(prepared.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
@@ -334,7 +334,7 @@ impl GpuReplay {
         queue: &Arc<wgpu::Queue>,
         pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
         view: &wgpu::TextureView,
     ) -> crate::error::EngineResult<()> {
         let pending_images = &segment.cached_images[range];
@@ -442,7 +442,7 @@ impl GpuReplay {
         queue: &Arc<wgpu::Queue>,
         pipelines: &PipelineSet,
         resources: &mut GpuResources,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
         view: &wgpu::TextureView,
     ) -> crate::error::EngineResult<()> {
         for (lease, instance, scissor, sampling) in &segment.external_images[range] {
@@ -554,7 +554,7 @@ impl GpuReplay {
         pipelines: &PipelineSet,
         resources: &mut GpuResources,
         viewport_size: (u32, u32),
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
         view: &wgpu::TextureView,
         texture_view: &wgpu::TextureView,
         scissor: ScissorRect,
@@ -586,7 +586,7 @@ impl GpuReplay {
         pipelines: &PipelineSet,
         resources: &mut GpuResources,
         viewport_size: (u32, u32),
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
         view: &wgpu::TextureView,
         texture_view: &wgpu::TextureView,
         scissor: ScissorRect,
@@ -698,7 +698,7 @@ impl GpuReplay {
         pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
         viewport_size: (u32, u32),
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
         view: &wgpu::TextureView,
         texture_view: &wgpu::TextureView,
         sampling: wgpu::FilterMode,
@@ -729,7 +729,7 @@ impl GpuReplay {
         pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
         viewport_size: (u32, u32),
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
         view: &wgpu::TextureView,
         texture_view: &wgpu::TextureView,
         scissor: ScissorRect,
@@ -772,7 +772,7 @@ impl GpuReplay {
         pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
         viewport_size: (u32, u32),
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
         view: &wgpu::TextureView,
         texture_view: &wgpu::TextureView,
         sampling: wgpu::FilterMode,

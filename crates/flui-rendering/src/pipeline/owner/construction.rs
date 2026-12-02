@@ -65,6 +65,7 @@ impl PipelineOwner {
             layout_poison: super::poison::LayoutPoison::default(),
             layout_buffers: super::subtree_arena::LayoutBuffers::default(),
             root_constraints: None,
+            semantics_root_vacated: false,
             semantics_enabled: false,
             semantics_owner: None,
             semantics_regions: super::semantics::RegionIdentities::default(),

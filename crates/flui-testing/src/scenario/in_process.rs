@@ -10,7 +10,7 @@ use std::panic::Location;
 use flui_protocol::input::ActionSequence;
 use flui_view::{IntoView, ViewExt as _};
 
-use super::error::{OrRaise as _, TestError};
+use super::error::TestError;
 use super::headless::{Headless, Unobserved};
 use super::target::Target;
 use super::target::sealed::Ends;
@@ -27,7 +27,8 @@ impl Tester<Headless<Unobserved>> {
     /// [`Tester::measure`] and plays a gesture as it was built through [`Tester::perform`], as
     /// host input on its clock; it finds, aims and expects nothing, since nothing resolves a
     /// locator. Its end settles, unmounts, releases and reads the [ledger](Self::ledger) and what
-    /// is left behind; it audits nothing, as no agent reads the window's semantics.
+    /// is left behind (causes still running, nodes left in the window's trees); it audits
+    /// nothing, as no agent reads the window's semantics.
     ///
     /// # Panics
     ///
@@ -83,7 +84,8 @@ where
         let (step, _running) = self.begin("replace_root", Location::caller());
         let view = view.into_view().boxed();
         if let Err(error) = self.connection_mut().replace_root(view) {
-            self.failed(&step, error).raise();
+            let error = self.failed(&step, error);
+            self.raise(error);
         }
     }
 
@@ -103,7 +105,8 @@ where
     /// As [`Self::try_perform`] fails.
     #[track_caller]
     pub fn perform(&mut self, actions: &ActionSequence) {
-        self.try_perform(actions).or_raise();
+        let result = self.try_perform(actions);
+        self.raised(result);
     }
 
     /// Play `actions` on the window's own input path.

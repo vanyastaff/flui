@@ -31,14 +31,14 @@ impl WgpuPainter {
     /// the consumed encoder is discarded; work already submitted still retires.
     pub(crate) fn submit_encoder(
         &mut self,
-        encoder: wgpu::CommandEncoder,
+        encoder: crate::frame::encoder::FrameEncoder,
     ) -> EngineResult<wgpu::SubmissionIndex> {
         self.submit_frame_encoder(encoder, Vec::new())
     }
 
     pub(crate) fn submit_frame_encoder(
         &mut self,
-        encoder: wgpu::CommandEncoder,
+        encoder: crate::frame::encoder::FrameEncoder,
         mut permits: Vec<Arc<PreparedPermit>>,
     ) -> EngineResult<wgpu::SubmissionIndex> {
         self.domain.poll()?;

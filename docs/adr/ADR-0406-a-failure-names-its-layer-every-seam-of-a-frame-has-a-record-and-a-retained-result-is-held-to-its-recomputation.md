@@ -179,7 +179,8 @@ pub struct Divergence { pub seam: Seam, pub line: usize, pub ours: String, pub t
 A capture exists where a `Frame` does, on `Tester<Headless<_>>`, and holds the seams that depth
 reads: `Semantics` only while the window's semantics are on, `Raster` and `Pixels` only at a window
 mounted with the renderer (§5). Lending a `Frame` is one owner turn that presents no frame
-(ADR-0400 §4); every capture is taken after it, the capture of a failure included.
+(ADR-0400 §4); a capture a test asks of the frame is taken after it. The capture a failure
+writes is taken with no turn, as below.
 
 `divergence` blames a seam when its record differs and the records of the seams it reads do not.
 `Seam::reads` is the table above, and one test holds it to the code in both directions
@@ -193,26 +194,43 @@ capture the directory held (its header and the seam files that header lists) and
 directory that holds anything else, which it leaves as it was; `FrameCapture::try_read` reads
 the seams the header lists and refuses a directory that holds an entry the header does not.
 With the variable `FLUI_TEST_CAPTURE` naming a root, the tester writes to
-`<root>/<binary>/<test>/<tester>/<step>/`:
+`<root>/<package>/<binary>/<test>/<tester>/<step>/`:
 
-- `<binary>` is the running test binary's name without the hash cargo appends, so two crates'
-  tests of one name write apart;
+- `<package>` is the package whose test runs, as cargo names it to the run (`CARGO_PKG_NAME`),
+  and `<binary>` the running test binary's name without the hash cargo appends, so two crates'
+  tests of one name write apart, their binaries' names alike or not;
 - `<test>` is the running test's name with `::` replaced by `.`, which no test name holds;
-- `<tester>` counts the testers that test mounted, from 1, and the first of them to write empties
-  `<root>/<binary>/<test>/`, so that directory holds one run of the test;
+- `<tester>` counts the testers that test mounted, from 1, and the first of them empties
+  `<root>/<package>/<binary>/<test>/` when it is mounted, so that directory holds one run of the
+  test, a run that writes nothing included;
 - `<step>` is the step of the tester's journal the capture was taken at, so the same step of two
   runs is the same path under two roots and `diff -r` sets like against like.
 
-One function of the tester writes every capture: the one that closes a step of the journal and
-builds a failed step's `Diagnosis`. It asks the connection through one hook, whose answer is
-typed and printed in the diagnosis: written at a path, no frame on this connection (`AppRun`,
-`Device`), no name for the running test, or capture off.
+A name is taken only when it is one plain component of a path; otherwise, as with no package,
+no binary name or no test name, the tester writes nothing and says which name it lacks, so the
+directory a first tester empties is always its test's, under the root. The process's main
+thread is no test's: libtest runs each test on a thread named for it, and a doctest or a
+`harness = false` target runs on `main`, which names nothing. When the first tester cannot empty
+the test's directory, every tester of that test is refused with the same reason, so no capture
+lands beside an earlier run's.
+
+The tester writes a capture in one of two ways, each answered in the step's `Diagnosis` with a
+typed outcome: written at a path, refused at a path with the file system's reason, no frame on
+this connection (`AppRun`, `Device`, a window whose test has ended), a name the run lacks,
+capture off, no files on this target, or a write that panicked. The frame a step raises at is
+written through the connection's one hook, which reads the trees as they stand with no owner
+turn; a parted recomputation writes the two captures it already took and compared. Writing runs
+no code of the application's, and it runs contained after the failure is built: a write that
+panics is the outcome `panicked`, so a raise records the same failure with the variable set as
+without it.
 
 - The panicking form of a verb writes before it raises, so the thread is not unwinding. The
   frame is the one presented when the verb raised: the frame the verb refused, or for `checks`
-  the frame at the end of its body, and the header's step says which.
+  the frame at the end of its body, which is later than a soft failure the body acted after, and
+  the header's step says which.
 - A `recompute` that parts writes both captures it compared: the settled frame at `<step>/` and
-  the recomputed one at `<step>.recomputed/`.
+  the recomputed one at `<step>.recomputed/`, both headers naming the recomputation's step. The
+  diagnosis names the first, and `TestError::Stale` the second.
 - A `try_` error writes nothing, since the test may expect it; the test can ask
   `t.frame().capture()` itself.
 - With `FLUI_TEST_CAPTURE_EVERY` set as well, a step that returns writes its capture too: the run
@@ -310,7 +328,8 @@ committed size against its constraints and for finiteness, in every build, as
   its layer's typed error naming the node. It is production code of its crate, so in a pipeline
   crate it waits for the rule of "Working here" to open that crate.
 - More than that: it is a function of the layer's kit that a test of a render object calls,
-  behind `testing`. The first holds what a box predicts about itself to what it lays out: its
+  behind `testing`. The first, `flui_rendering::testing::check_predictions`, holds what a box
+  predicts about itself to what it lays out: its
   intrinsic sizes, its dry layout and its dry baseline, under the constraints of the layout. Its
   queries bypass the layout caches, so that turning the check on changes neither which marks
   escalate nor what a scenario counts. Flutter's `debugCheckIntrinsicSizes` holds the same three
@@ -519,12 +538,20 @@ without the fix, and a reader checks that the test is the fixed crate's own.
   `a_second_run_leaves_nothing_of_the_first`, a run that holds fewer seams after one that held
   more; and `a_directory_with_an_unlisted_seam_is_refused`.
 - `every_raising_verb_leaves_a_capture` (`flui-testing`), one row a panicking verb, `checks`
-  and `recompute` among them, and `a_connection_without_a_frame_says_so`.
+  and `recompute` among them; `a_parted_recomputation_writes_both_captures`, its refused second
+  capture included; `a_failure_writes_the_frame_as_it_stands`, `a_try_form_writes_no_capture`,
+  `a_refused_emptying_refuses_every_tester_of_the_test` and
+  `a_connection_without_a_frame_says_so`.
 - `PipelineOwner::reassemble` clears each node's layout cache and lifts its layout poison:
   `a_reassemble_forgets_a_memoized_intrinsic` and
   `a_reassemble_lifts_poison_and_layout_recovers` (`flui-rendering`).
 - §5's host table adds no code and no test: the instruments it orders are held by ADR-0215's
   own (`native_recording_contracts`, the replay rows of `flui-testing`'s `recording`).
+- `check_predictions` refuses each wrong prediction alone and computes every answer again,
+  caching none: `each_wrong_prediction_is_refused_alone`,
+  `a_parent_is_held_to_the_baseline_it_forwards` and
+  `a_prediction_check_leaves_the_layout_caches_alone` (`flui-rendering`); the catalog holds
+  every row's boxes to it, `every_box_predicts_its_own_layout` (`flui-objects`).
 - `measure_counts_no_capture` (`flui-testing`): a window that `Tester::measure` counts, with
   `FLUI_TEST_CAPTURE` set, costs what it costs with the variable unset.
 

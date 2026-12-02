@@ -162,16 +162,8 @@ mod implicit_animations;
 mod layer_inspection;
 #[path = "layout_builder.rs"]
 mod layout_builder;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "lazy_grid.rs"]
 mod lazy_grid;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "lazy_list.rs"]
 mod lazy_list;
 #[path = "listenable_relays.rs"]
@@ -247,10 +239,6 @@ mod scrollbar;
 )]
 #[path = "selection_area.rs"]
 mod selection_area;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "selection_area_controller.rs"]
 mod selection_area_controller;
 #[expect(

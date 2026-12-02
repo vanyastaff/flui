@@ -160,29 +160,42 @@ fn the_snapshot_sink_is_where_allocation_happens() {
     let _ = Value::None;
 }
 
-/// A channel is one shared allocation, and a listener that takes no argument is registered
-/// as it was given: the channel holds the caller's closure itself, with no envelope around
-/// it, so a subscription allocates nothing of its own. The channel holds one registration
-/// inline, so its list reaches the heap with the second. A delivery to a few listeners
-/// shares their closures and allocates nothing.
+/// A channel allocates its shared storage with its first listener, so one nobody listens to,
+/// notifies without an observer or disposes costs nothing; and a listener that takes no
+/// argument is registered as it was given: the channel holds the caller's closure itself, with
+/// no envelope around it.
+/// The channel holds one registration inline, so its list reaches the heap with the second. A
+/// delivery to a few listeners shares their closures and allocates nothing.
 #[test]
-fn a_notifier_is_one_allocation_and_a_plain_listener_none() {
+fn a_notifier_allocates_with_its_first_listener_and_a_plain_listener_none() {
     use flui_foundation::ListenerCallback;
     use flui_foundation::Notifier;
     use std::rc::Rc;
 
     let before = allocations();
-    let notifier = black_box(Notifier::<()>::new());
-    assert_eq!(allocations() - before, 1, "a notifier is one allocation");
+    let unheard = black_box(Notifier::<()>::new());
+    unheard.notify(&());
+    unheard.dispose();
+    assert!(
+        unheard.is_disposed(),
+        "the disposal is kept without storage"
+    );
+    assert_eq!(
+        allocations() - before,
+        0,
+        "a notifier nobody listens to allocates nothing"
+    );
+    drop(unheard);
 
+    let notifier = black_box(Notifier::<()>::new());
     let first: ListenerCallback = Rc::new(|| {});
     let second: ListenerCallback = Rc::new(|| {});
     let before = allocations();
     let first = black_box(notifier.listen(first));
     assert_eq!(
         allocations() - before,
-        0,
-        "the first listener is held inline, as it was given"
+        1,
+        "the first listener makes the storage and is held inline, as it was given"
     );
     let before = allocations();
     let second = black_box(notifier.listen(second));

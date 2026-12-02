@@ -11,9 +11,9 @@ impl PipelineOwner {
     /// Reassemble every render object in the tree and mark layout, compositing
     /// bits, paint, and semantics dirty.
     ///
-    /// Called during hot reload after the worker dylib is swapped. Preserves
-    /// render object identity (same `RenderId`, same in-tree state) while
-    /// forcing a full rebuild pass on the next frame.
+    /// Called when a UI runtime reassembles: to a reloaded image's version, or on its
+    /// own reassemble command. Preserves render object identity (same `RenderId`,
+    /// same in-tree state) while forcing a full rebuild pass on the next frame.
     ///
     /// The layout flag is set here directly, not by the invalidation walk, so what that walk
     /// does to each node it visits besides is done here too. A node's layout cache is
