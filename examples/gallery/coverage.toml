@@ -3,14 +3,13 @@
 # exactly one list of its catalog here.
 #
 # `support`: not a view, so it has no page of its own: a state, a controller, an error, a
-#            callback type, a value a view is configured with. A view never goes here, which
-#            the readers of a pull request hold.
+#            callback type, a value a view is configured with. A view never goes here: the
+#            test refuses one the sources declare as a view, and a reader holds the rest.
 # `pending`: a view, or a namespace that holds one, with no page yet, under the module its
-#            catalog root exports it from; the grouping only keeps two changes apart. A page
-#            that shows the name takes it out, and a list
-#            that empties is deleted; a blank line between the lists lets two changes merge.
-#            Nothing is added: a new widget comes with its page, and
-#            the test refuses a name `tests/pending_ceiling.txt` does not hold.
+#            catalog root exports it from; the grouping only keeps two changes apart, as the
+#            blank line between the lists does. A page that shows the name takes it out, and
+#            a list that empties is deleted. Nothing is added: a new widget comes with its
+#            page, which a reader holds.
 
 [widgets]
 support = [

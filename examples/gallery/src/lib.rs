@@ -26,9 +26,9 @@ mod page;
 mod pages;
 
 pub use app::{Gallery, GalleryRoute};
-pub use page::{Catalog, Family, Page, Section, Story};
+pub use page::{Catalog, Family, Page, Section, Shows, Story};
 pub use pages::SECTIONS;
-pub use pages::motion::{RUN, STOP};
+pub use pages::motion;
 
 /// Every page, in the order the home lists them.
 pub fn pages() -> impl Iterator<Item = &'static Page> {

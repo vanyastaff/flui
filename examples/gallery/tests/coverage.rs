@@ -7,34 +7,37 @@
 //! unread.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use flui_gallery::{Catalog, SECTIONS};
 
-/// A catalog, its key in `coverage.toml`, its path in the facade and its root's source.
-const ROOTS: [(Catalog, &str, &str, &str); 3] = [
+/// A catalog, its key in `coverage.toml`, its path in the facade, its root's source and the
+/// directory of its sources from the gallery's manifest.
+const ROOTS: [(Catalog, &str, &str, &str, &str); 3] = [
     (
         Catalog::Widgets,
         "widgets",
         "flui::widgets",
         include_str!("../../../crates/flui-widgets/src/lib.rs"),
+        "../../crates/flui-widgets/src",
     ),
     (
         Catalog::Material,
         "material",
         "flui::material",
         include_str!("../../../packages/flui-material/src/lib.rs"),
+        "../../packages/flui-material/src",
     ),
     (
         Catalog::Cupertino,
         "cupertino",
         "flui::cupertino",
         include_str!("../../../packages/flui-cupertino/src/lib.rs"),
+        "../../packages/flui-cupertino/src",
     ),
 ];
 
 const COVERAGE: &str = include_str!("../coverage.toml");
-
-const PENDING_CEILING: &str = include_str!("pending_ceiling.txt");
 
 /// The names a `pub use` tree brings into scope: `a::{B, c::D as E}` gives `B` and `E`.
 fn use_tree_names(tree: &str, names: &mut BTreeSet<String>) -> Result<(), String> {
@@ -87,8 +90,8 @@ fn is_name(name: &str) -> bool {
 }
 
 /// The public names of a catalog root: what its column-0 `pub use` and `pub mod` items bring,
-/// without the items under `#[doc(hidden)]` and without the prelude, which names again what
-/// the root already exports.
+/// without the items under `#[doc(hidden)]` and without the prelude: a catalog's names are those
+/// of its root, and the prelude names some of them again beside names of other crates.
 ///
 /// An attribute has its line to itself and an item ends its line: a comment after an item, a
 /// second item on its line or an item after an attribute is refused, since the reader would
@@ -125,10 +128,16 @@ fn root_exports(source: &str) -> Result<BTreeSet<String>, String> {
         }
         let line = line.trim_end();
         if line.starts_with('#') {
-            // An attribute closes on its line or goes on to the next: `#[cfg(any(`.
+            // An attribute closes on its line or goes on to the next: `#[cfg_attr(`.
             if !line.ends_with([']', '(', ',']) {
                 return Err(format!(
                     "`{line}`: an attribute has its line to itself, and its item the next"
+                ));
+            }
+            // A name is counted on every target, so only a feature may gate it (ADR-0409 §1).
+            if line.starts_with("#[cfg(") && !line.starts_with("#[cfg(feature = ") {
+                return Err(format!(
+                    "`{line}`: a root item may be gated by one feature, and by nothing else"
                 ));
             }
             hidden |= line.starts_with("#[doc(hidden)]");
@@ -243,14 +252,54 @@ fn pending(table: &toml::Table, catalog: &str) -> Result<BTreeSet<String>, Strin
     Ok(names)
 }
 
-/// The names of a catalog that had no page when the rule was accepted: `pending` only loses
-/// names, so a name outside this set is a new view listed in place of its page.
-fn pending_ceiling(catalog: &str) -> BTreeSet<String> {
-    PENDING_CEILING
-        .lines()
-        .filter_map(|line| line.strip_prefix(catalog)?.strip_prefix("::"))
-        .map(str::to_owned)
-        .collect::<BTreeSet<String>>()
+/// The views one source file declares, as [`declared_views`] reads them.
+fn views_in(source: &str, views: &mut BTreeSet<String>) {
+    let mut derived = false;
+    for line in source.lines() {
+        let line = line.trim();
+        let name_at = |rest: &str| {
+            rest.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .next()
+                .filter(|name| is_name(name))
+                .map(str::to_owned)
+        };
+        if let Some((head, rest)) = line.split_once(" for ")
+            && head.starts_with("impl")
+            && head.ends_with("View")
+        {
+            views.extend(name_at(rest));
+        }
+        if line.starts_with("#[derive(") {
+            derived = line.contains("View");
+        } else if let Some(rest) = line
+            .strip_prefix("pub struct ")
+            .or_else(|| line.strip_prefix("struct "))
+        {
+            if std::mem::take(&mut derived) {
+                views.extend(name_at(rest));
+            }
+        } else if !line.starts_with('#') && !line.starts_with("//") {
+            derived = false;
+        }
+    }
+}
+
+/// The names the sources under `dir` declare as views, as far as their text says: the type of
+/// an `impl … View for Name` and the struct under a derive of a view trait. The text misses
+/// views (a generic impl over a parameter, an alias), so the set only ever refuses a name.
+fn declared_views(dir: &Path, views: &mut BTreeSet<String>) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            declared_views(&path, views)?;
+            continue;
+        }
+        if path.extension().is_none_or(|extension| extension != "rs") {
+            continue;
+        }
+        views_in(&std::fs::read_to_string(&path)?, views);
+    }
+    Ok(())
 }
 
 /// The names a catalog's pages show, with every page that shows each.
@@ -261,7 +310,7 @@ fn shown(catalog: Catalog) -> BTreeMap<&'static str, Vec<&'static str>> {
         .flat_map(|section| section.families)
         .flat_map(|family| family.pages)
     {
-        for &name in page.shows {
+        for &name in page.shows.names() {
             names.entry(name).or_default().push(page.slug);
         }
     }
@@ -278,8 +327,6 @@ struct Accounts<'a> {
     pages: &'a BTreeMap<&'a str, Vec<&'a str>>,
     pending: &'a BTreeSet<String>,
     support: &'a BTreeSet<String>,
-    /// The names `pending` may hold.
-    ceiling: &'a BTreeSet<String>,
 }
 
 impl Accounts<'_> {
@@ -293,7 +340,6 @@ impl Accounts<'_> {
             pages,
             pending,
             support,
-            ceiling,
         } = self;
         let mut failures = Vec::new();
         for name in *exports {
@@ -319,12 +365,6 @@ impl Accounts<'_> {
                     several.join(", ")
                 )),
             }
-        }
-        for name in pending.difference(ceiling) {
-            failures.push(format!(
-                "[{key}.pending] of coverage.toml gained {name}: nothing is added to `pending`. \
-                 A new view comes with its page under examples/gallery/src/pages/{key}/."
-            ));
         }
         for name in pending.iter().chain(*support) {
             if !exports.contains(name) {
@@ -354,7 +394,7 @@ fn every_catalog_export_is_shown_or_classified() {
         .parse::<toml::Table>()
         .expect("coverage.toml is a TOML table");
     let mut failures = Vec::new();
-    for (catalog, key, path, source) in ROOTS {
+    for (catalog, key, path, source, sources) in ROOTS {
         let exports = root_exports(source).unwrap_or_else(|why| panic!("{path}: {why}"));
         let pending = pending(&table, key).unwrap_or_else(|why| panic!("{why}"));
         let support = support(&table, key).unwrap_or_else(|why| panic!("{why}"));
@@ -365,34 +405,40 @@ fn every_catalog_export_is_shown_or_classified() {
             pages: &shown(catalog),
             pending: &pending,
             support: &support,
-            ceiling: &pending_ceiling(key),
         };
         failures.extend(accounts.failures());
+        let mut views = BTreeSet::new();
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(sources);
+        declared_views(&dir, &mut views).unwrap_or_else(|why| panic!("{}: {why}", dir.display()));
+        for name in support.intersection(&views) {
+            failures.push(format!(
+                "[{key}] support of coverage.toml lists {name}, which the sources of {path} \
+                 declare as a view: a view has a page."
+            ));
+        }
     }
     assert!(failures.is_empty(), "\n{}\n", failures.join("\n"));
 }
 
 /// A row of `a_name_is_accounted_for_exactly_once`.
-type Case = (&'static [&'static str], bool, bool, bool, bool, usize);
+type Case = (&'static [&'static str], bool, bool, bool, usize);
 
 /// A name passes in exactly one place. Each row is the pages that show `A`, whether `pending`
-/// and `support` list it, whether the root exports it, whether the ceiling of `pending` holds
-/// it, and how many failures that gives.
+/// and `support` list it, whether the root exports it, and how many failures that gives.
 #[test]
 fn a_name_is_accounted_for_exactly_once() {
-    let cases: [Case; 10] = [
-        (&["a"], false, false, true, true, 0),
-        (&[], true, false, true, true, 0),
-        (&[], false, true, true, true, 0),
-        (&[], false, false, true, true, 1),
-        (&["a", "b"], false, false, true, true, 1),
-        (&["a"], true, false, true, true, 1),
-        (&[], true, true, true, true, 1),
-        (&[], true, false, false, true, 1),
-        (&["a"], false, false, false, true, 1),
-        (&[], true, false, true, false, 1),
+    let cases: [Case; 9] = [
+        (&["a"], false, false, true, 0),
+        (&[], true, false, true, 0),
+        (&[], false, true, true, 0),
+        (&[], false, false, true, 1),
+        (&["a", "b"], false, false, true, 1),
+        (&["a"], true, false, true, 1),
+        (&[], true, true, true, 1),
+        (&[], true, false, false, 1),
+        (&["a"], false, false, false, 1),
     ];
-    for (slugs, pending, support, exported, may_pend, expected) in cases {
+    for (slugs, pending, support, exported, expected) in cases {
         let names = |listed: bool| {
             listed
                 .then(|| "A".to_owned())
@@ -410,13 +456,12 @@ fn a_name_is_accounted_for_exactly_once() {
             pages: &pages,
             pending: &names(pending),
             support: &names(support),
-            ceiling: &names(may_pend),
         };
         let failures = accounts.failures();
         assert_eq!(
             failures.len(),
             expected,
-            "pages {slugs:?}, pending {pending}, support {support}, exported {exported}, may pend {may_pend}: {failures:?}"
+            "pages {slugs:?}, pending {pending}, support {support}, exported {exported}: {failures:?}"
         );
     }
 }
@@ -427,14 +472,17 @@ fn the_root_reader_reads_named_items_and_refuses_the_rest() {
     let read = |source: &str| {
         root_exports(source).map(|names| names.into_iter().collect::<Vec<String>>().join(" "))
     };
-    let cases: [(&str, Result<&str, ()>); 26] = [
+    let cases: [(&str, Result<&str, ()>); 28] = [
         ("pub use a::B;", Ok("B")),
         ("pub use a::{B, c::D, E as F};", Ok("B D F")),
         ("pub use a::{\n    B, C,\n};\npub use d::E;", Ok("B C E")),
         ("pub use a::{B, c::{D, E}};", Ok("B D E")),
         ("#[cfg(feature = \"x\")]\npub use a::B;", Ok("B")),
         ("#[doc(hidden)]\npub use a::B;\npub use a::C;", Ok("C")),
-        ("#[cfg(x)]\n#[doc(hidden)]\npub mod a;\npub mod b;", Ok("b")),
+        (
+            "#[cfg(feature = \"x\")]\n#[doc(hidden)]\npub mod a;\npub mod b;",
+            Ok("b"),
+        ),
         (
             "pub mod prelude {\n    pub use a::B;\n}\nmod c;\nuse d::E;",
             Ok(""),
@@ -443,9 +491,11 @@ fn the_root_reader_reads_named_items_and_refuses_the_rest() {
         ("pub use a::*;", Err(())),
         ("pub fn build() {}", Err(())),
         ("#[macro_export]\nmacro_rules! m { () => {} }", Err(())),
-        ("#[cfg(any(\n    a,\n    b,\n))]\npub use a::B;", Ok("B")),
+        ("#[cfg_attr(\n    a,\n    b,\n)]\npub use a::B;", Ok("B")),
+        ("#[cfg(target_arch = \"wasm32\")]\npub use a::B;", Err(())),
+        ("#[cfg(any(feature = \"x\", unix))]\npub use a::B;", Err(())),
         (
-            "#[doc(hidden)]\n#[cfg(any(\n    a,\n))]\npub use a::B;\npub use a::C;",
+            "#[doc(hidden)]\n#[cfg_attr(\n    a,\n)]\npub use a::B;\npub use a::C;",
             Ok("C"),
         ),
         ("pub use a::B; // why\npub use c::D;", Err(())),
@@ -491,7 +541,7 @@ fn every_page_has_a_unique_slug_and_something_to_show() {
             page.slug
         );
         assert!(
-            !page.shows.is_empty(),
+            !page.shows.names().is_empty(),
             "page `{}` shows no catalog name",
             page.slug
         );
@@ -508,4 +558,32 @@ fn every_page_has_a_unique_slug_and_something_to_show() {
     }
     assert!(count > 0, "the gallery has no page");
     assert!(flui_gallery::page("no-such-page").is_none());
+}
+
+/// The text forms a view is declared in, and the forms that declare none.
+#[test]
+fn the_view_reader_finds_impls_and_derives() {
+    let cases = [
+        ("impl View for Opacity {", "Opacity"),
+        ("impl<C: Children> StatelessView for Row<C> {", "Row"),
+        ("    impl RenderView for Inner {", "Inner"),
+        (
+            "#[derive(Clone, StatelessView)]\n#[must_use]\npub struct Card {",
+            "Card",
+        ),
+        ("#[derive(Debug, StatefulView)]\nstruct Menu;", "Menu"),
+        ("#[derive(Clone, Debug)]\npub struct MenuController {", ""),
+        ("impl From<BoxedView> for Slot {", ""),
+        ("impl ViewState<Menu> for MenuState {", ""),
+        (
+            "#[derive(Clone, StatelessView)]\nconst A: u8 = 0;\npub struct B;",
+            "",
+        ),
+    ];
+    for (source, expected) in cases {
+        let mut views = BTreeSet::new();
+        views_in(source, &mut views);
+        let found = views.into_iter().collect::<Vec<String>>().join(" ");
+        assert_eq!(found, expected, "{source}");
+    }
 }

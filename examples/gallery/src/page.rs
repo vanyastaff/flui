@@ -46,6 +46,25 @@ pub struct Family {
     pub pages: &'static [&'static Page],
 }
 
+/// The names of a catalog root a page shows.
+///
+/// A catalog's `shows!` builds it in the page's file beside an import of each name, which is
+/// what ties the name to the page's code; nothing else builds one.
+#[derive(Debug, Clone, Copy)]
+pub struct Shows(&'static [&'static str]);
+
+impl Shows {
+    /// The value `shows!` declares after importing each of `names`.
+    pub(crate) const fn imported(names: &'static [&'static str]) -> Self {
+        Self(names)
+    }
+
+    /// The names, as the catalog root exports them.
+    pub fn names(self) -> &'static [&'static str] {
+        self.0
+    }
+}
+
 /// One widget's page.
 #[derive(Debug)]
 pub struct Page {
@@ -58,7 +77,7 @@ pub struct Page {
     pub summary: &'static str,
     /// The names of the catalog root this page builds: the `SHOWS` its catalog's
     /// `shows!` declares in the page's file, importing each name there.
-    pub shows: &'static [&'static str],
+    pub shows: Shows,
     /// The states and variants the page shows, top to bottom.
     pub stories: &'static [Story],
 }

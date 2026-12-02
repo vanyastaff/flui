@@ -13,7 +13,7 @@ pub const STOP: &str = "Stop";
 
 /// A story `build` draws stopped (`false`) or running (`true`), under the button that switches
 /// between the two.
-pub(crate) fn on_demand(build: fn(bool) -> BoxedView) -> BoxedView {
+pub fn on_demand(build: fn(bool) -> BoxedView) -> BoxedView {
     OnDemand { build }.boxed()
 }
 

@@ -15,7 +15,8 @@
 - **Sources:** `storybookjs/storybook@74aae49` (stories are files a glob finds);
   Widgetbook's `@UseCase` annotations, <https://docs.widgetbook.io/guides/annotations>;
   `airbnb/Showkase@b722d73`; Zed's `component` crate, zed-industries/zed#24456 and #30705;
-  `flutter/gallery@d12640d` and `flutter/flutter` `dev/integration_tests/new_gallery`
+  `flutter/gallery@d12640d` `README.md` and `flutter/flutter` `dev/integration_tests/new_gallery`;
+  `dtolnay/inventory` `README.md`, "WebAssembly and constructors"
 
 ## Context and problem statement
 
@@ -31,7 +32,7 @@ against the API.
 |---|---|---|
 | Names the three catalog roots export | 533, 128 and 25 | the `pub use` lists of each `src/lib.rs`, as `every_catalog_export_is_shown_or_classified` reads them |
 | Views among them | 205, 52 and 10, and the `particles` namespace, which holds one more | a file of one `fn v<T: View>() {}` and a line `v::<flui::widgets::Name>();` for each name, compiled once: the lines that compile are views; a generic name is read by hand |
-| Demo applications deleted for going stale | about 70 examples and probes | the "Removed" entry of the changelog that names `widgets_gallery` |
+| Demo applications deleted for going stale | 13 demo examples and the interaction gallery, `widgets_gallery` among them | the "Removed" entry of the changelog that names `widgets_gallery` |
 
 How does every widget get a caller a reader can find and a person can look at, in a form that
 cannot go stale the way the deleted demos did?
@@ -84,7 +85,9 @@ and `cupertino` for the two catalogs, and the feature that gates a view (`images
 `Image::asset`) in the change that adds the view's page.
 
 The test of §3 reads a catalog root without evaluating `cfg`: a name exported under a feature
-is a name of the root, and its page turns the feature on.
+is a name of the root, and its page turns the feature on. A root item is exported on every
+target: the reader refuses a `cfg` that names anything but one feature, since a name a target
+gates could be neither shown nor left out on the host the test runs on.
 
 ### §2. A page is a constant, and its names are imports
 
@@ -93,7 +96,7 @@ pub struct Page {
     pub slug: &'static str,
     pub title: &'static str,
     pub summary: &'static str,
-    pub shows: &'static [&'static str],
+    pub shows: Shows,
     pub stories: &'static [Story],
 }
 
@@ -105,7 +108,7 @@ pub struct Story {
 
 A page is a `const PAGE: Page` in a file of its own under `src/pages/<catalog>/<family>/`. A
 family's `mod.rs` holds its `const FAMILY: Family`, the heading and the list of its pages, and
-the catalog's `mod.rs` lists its families, one line each. The registry is `SECTIONS`,
+the catalog's `mod.rs` lists its families by name, one line each. The registry is `SECTIONS`,
 immutable data; there is no registration at run time.
 
 Each catalog's module defines `shows!`. A page file calls it once at module scope with the
@@ -115,13 +118,18 @@ names it shows:
 shows!(Padding);
 // expands to
 use flui::widgets::{Padding};
-const SHOWS: &[&str] = &["Padding"];
+const SHOWS: Shows = Shows::imported(&["Padding"]);
 ```
 
 The import is the page's own import of the name, and the crate denies `unused_imports`. So a
 name the catalog root does not export does not compile, and neither does a page whose code
-never uses a name it shows. The catalog a page belongs to is said once, by the module its file
-is under.
+never uses a name it shows. `Page::shows` is a `Shows`, which `shows!` alone builds, so a page
+cannot name what it shows without importing it. The catalog a page belongs to is said once, by
+the module its file is under.
+
+A view the guide tells an application not to build itself (`RichText`, which `Text` builds)
+has its page like any other: the page is the one application that builds it, and its summary
+names the view an application writes in its place.
 
 A story builds one state or variant of the widget from its public constructors. A widget that
 is removed or whose constructor changes stops the gallery from compiling, which is what makes
@@ -137,9 +145,8 @@ is read by the pull request's readers.
 - `pending`: the views, and a namespace that holds one, with no page yet, in one sorted list
   for each module the catalog root exports them from, with a blank line between the lists so
   that changes to two of them merge. A page takes its name out and a list that empties is
-  deleted. Nothing is added, since a new widget comes with its page:
-  `tests/pending_ceiling.txt` holds the names that were pending when this record was accepted,
-  and a pending name outside it fails.
+  deleted. Nothing is added, since a new widget comes with its page; a test of one tree cannot
+  see what a change added, so a reader holds that.
 
 The gallery's test `every_catalog_export_is_shown_or_classified` reads the `pub use` and
 `pub mod` items of each catalog root and requires each public name to be in exactly one place:
@@ -147,8 +154,15 @@ the `shows` of one page, `pending` or `support`. A name in none, in two (two pag
 or listed but no longer exported fails with the line to change;
 `a_name_is_accounted_for_exactly_once` pins each of those cases. The reader of a root refuses
 a form it does not read (a glob, an item defined in the root, an exported macro, a comment
-after an item, an item that shares its line with an attribute or another item) instead of
-passing over it, and `the_root_reader_reads_named_items_and_refuses_the_rest` pins both.
+after an item, an item that shares its line with an attribute or another item, a `cfg` other
+than one feature) instead of passing over it, and
+`the_root_reader_reads_named_items_and_refuses_the_rest` pins both. A root's `prelude` is not
+read: a catalog's names are those of its root.
+
+The test also refuses a `support` name the catalog's sources declare as a view, by an
+`impl … View for Name` or a derive of a view trait
+(`the_view_reader_finds_impls_and_derives`). The text does not find every view, so this
+refuses and never clears.
 
 The rule belongs to the gallery, so the test is the gallery's (ADR-0303 §2 rung 4); the
 catalogs do not know the gallery exists. Whether a name put under `support` is in fact not a
@@ -163,15 +177,22 @@ scenario `Tester` and requires, of every page, naming each page that fails:
 - the title, the summary and every story's heading are found;
 - no view of the page panicked in its build or its state. The tree keeps such a panic to the
   view and draws a `RenderErrorBox` in its place, which the end of a test does not raise, so
-  the test counts those boxes (`a_view_that_panics_in_build_is_counted`);
+  the test counts those boxes when the page opens and after each change below;
+- each story a button starts animates once started and stops again;
 - the end of the test, which requires the application settled, its frame clean and nothing
   left running after the unmount.
 
 A view that animates for as long as it is mounted would never settle. Its story is built with
 `motion::on_demand`: stopped when the page opens, under a button that starts and stops it. The
-test presses each such button, requires the page to be animating half a second later, stops it
-and then ends as above, so the running state is mounted, runs frames and is disposed under
-test.
+test presses the button of each such story in turn, requires the page to be animating half a
+second later and stops it, so the running state is mounted, runs frames and is disposed under
+test. `the_page_checks_refuse_each_broken_story` runs the same checks over stories made to
+break each one.
+
+A page is mounted under the gallery's shell in the test's default window. A view that needs
+its own application root, a window without the system's frame or a capability the test has
+to script is shown by a story form the change that adds its page brings to this record; the
+names of such views stay in `pending` until then.
 
 ### §5. One typed route per page
 
@@ -188,13 +209,16 @@ stories top to bottom. A slug is the page's stable address, unique in the galler
 - Good, because a pull request that adds a catalog name fails until the name has a page or a
   classification, with a message that says which.
 - Good, because a page is one new file, two lines in its family's `mod.rs` (`mod x;` and
-  `&x::PAGE`) and one name out of its module's `pending` list: two changes to different
-  families share only the catalog's family list, where a new family adds a line.
+  `&x::PAGE`) and one name out of its module's `pending` list. A new family adds its `mod`
+  line and its line of the catalog's family list, both kept by name, so two changes that each
+  add a family touch the same lines only when their names are neighbours.
 - Bad, because a pull request that adds a non-view name to a catalog root edits
   `coverage.toml`: the cost ADR-0371 names for an allowlist, accepted here for one file whose
   failure message names the line.
 - Bad, because `support` can hide a view from the check; a reader has to catch it.
 - Bad, because the test reads source text and is held to the forms the roots are written in.
+  A parser (`syn` over the same three files) would read every form for one more development
+  dependency of the gallery; it is taken when a root needs a form the line reader refuses.
 - Neutral, because a page shows that a widget builds, runs and settles under one environment
   (one platform convention, left to right, text scale 1), not that it is correct: the widget's
   own tests hold its behaviour.
@@ -205,15 +229,16 @@ stories top to bottom. A slug is the page's stable address, unique in the galler
   and `#![deny(unused_imports)]` refuses a page that does not use one.
 - `flui-gallery`'s tests, run by the `test` job on every pull request:
   `every_catalog_export_is_shown_or_classified` and `a_name_is_accounted_for_exactly_once`
-  (§3), `the_root_reader_reads_named_items_and_refuses_the_rest` (§3),
-  `every_page_opens_at_its_route_and_settles`, `a_view_that_panics_in_build_is_counted`,
+  (§3), `the_root_reader_reads_named_items_and_refuses_the_rest` and
+  `the_view_reader_finds_impls_and_derives` (§3),
+  `every_page_opens_at_its_route_and_settles`, `the_page_checks_refuse_each_broken_story`,
   `an_on_demand_story_starts_and_stops` and
   `a_page_builds_what_its_stories_return` (§4),
   `every_page_has_a_unique_slug_and_something_to_show`, `a_route_with_no_page_says_so`,
   `the_home_opens_a_page_and_back_returns_to_it`, `the_home_names_each_catalog_and_family` and
   `the_home_builds_only_the_rows_it_shows` (§5).
-- The readers of a pull request: a name under `support` is not a view, and a page's stories
-  mount every name it shows.
+- The readers of a pull request (AGENTS.md, "Rules a reader holds"): a name under `support`
+  is not a view, `pending` gains no name, and a page's stories mount every name it shows.
 
 ## Pros and cons of the options
 
@@ -252,6 +277,8 @@ stories top to bottom. A slug is the page's stable address, unique in the galler
   types, traits, functions, constants, modules), so each needs its kind and its type arguments
   beside it for the probe to name it, and the list becomes a second, hand-kept description of
   the catalogs. Not taken; "More information" says when it is revisited.
+- The text search is taken one way, where being incomplete costs nothing: §3 refuses a
+  `support` name the sources declare as a view.
 
 ### 5. Imported names and a test over every exported name (chosen)
 
@@ -273,9 +300,9 @@ stories top to bottom. A slug is the page's stable address, unique in the galler
 ## More information
 
 Flutter's gallery shows what happens to a gallery that is a separate application: its
-published build was taken down and its repository points to an archive, and the copy that
-stays alive is `dev/integration_tests/new_gallery` in the framework's repository, which the
-framework's own tests build. §4 takes that form from the start.
+repository is marked deprecated, and the copy that stays alive is
+`dev/integration_tests/new_gallery` in the framework's repository, which the framework's own
+tests build. §4 takes that form from the start.
 
 The gallery is not the `interaction_gallery` fixture the `flui-driver` spec asks for: that one
 is a fixture of interactive widgets with stable identifiers for a driver to act on, and this

@@ -7,7 +7,8 @@
 Одна задача есть одна ветка и один запрос. Задача WG2 и дальше названа списками
 `[<каталог>.pending]` в `examples/gallery/coverage.toml`, которые она опустошает: имена и их
 число живут там. Две такие задачи не правят общих строк, кроме `mod.rs` каталога, куда новая
-семья добавляет одну строку, поэтому они идут параллельно.
+семья добавляет по алфавиту строку `mod` и строку списка семей, поэтому они идут параллельно.
+Виды, названные в «Вне рамок» требований, ждут формы истории и в эти задачи не входят.
 
 | # | Задача | Списки `pending` | Владеет | Статус |
 |---|---|---|---|---|
@@ -22,7 +23,7 @@
 | WG9 | `flui::widgets`: навигация, оверлеи, приложение, локализация, семантика | `navigator`, `router`, `overlay`, `app`, `localization`, `semantics` | `src/pages/widgets/{navigation,app,semantics}/` | не начата |
 | WG10 | `flui::material` | все списки `[material.pending]` | `src/pages/material/` | не начата |
 | WG11 | `flui::cupertino` | все списки `[cupertino.pending]` | `src/pages/cupertino/` | не начата |
-| WG12 | `pending` пуст: удалить таблицы `pending`, `tests/pending_ceiling.txt` и их чтение, записать `Implemented` в ADR-0409 и убрать из его §3, из `examples/README.md`, из строки журнала изменений, из `docs/gaps.md` и из `docs/extending.md` то, что говорит о `pending`, удалить спеку | | `coverage.toml`, `tests/coverage.rs`, названные документы | не начата |
+| WG12 | `pending` пуст: удалить таблицы `pending` и их чтение, записать `Implemented` в ADR-0409. Слово `pending` найти поиском по `AGENTS.md`, ADR-0409, `examples/README.md`, `docs/gaps.md`, строке журнала изменений и шапке `coverage.toml` и убрать правило там, где оно названо. Запуск в окне, если он ещё не сделан, записать строкой в `crates/flui-native/platform-parity.toml`. Удалить спеку | | `coverage.toml`, `tests/coverage.rs`, названные документы | не начата |
 
 ## Проверка WG1
 

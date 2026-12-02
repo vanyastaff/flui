@@ -11,14 +11,19 @@ macro_rules! shows {
         use flui::material::{$($name),+};
 
         /// The catalog names this page shows.
-        const SHOWS: &[&str] = &[$(stringify!($name)),+];
+        const SHOWS: $crate::page::Shows =
+            $crate::page::Shows::imported(&[$(stringify!($name)),+]);
     };
 }
 
 mod buttons;
 
-/// The catalog's families, in the order the home lists them: one line a family.
+/// The catalog's families, in the order the home lists them: by name, one line a family, so that
+/// two changes that each add a family merge.
+#[rustfmt::skip]
 pub(super) const SECTION: Section = Section {
     catalog: Catalog::Material,
-    families: &[buttons::FAMILY],
+    families: &[
+        buttons::FAMILY,
+    ],
 };

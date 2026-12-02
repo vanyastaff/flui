@@ -1,23 +1,62 @@
 //! The gallery as an application: every page opens, builds its stories and settles, and the
 //! home reaches a page and comes back.
 
+use std::cell::Cell;
 use std::time::Duration;
 
+use flui::cupertino::CupertinoActivityIndicator;
 use flui::prelude::*;
 use flui::rendering::objects::RenderErrorBox;
 use flui::testing::scenario::find::{Find, One};
 use flui::testing::scenario::matcher::{exists, gone};
-use flui::testing::scenario::{TestWindow, Tester, WindowSpec, find};
-use flui_gallery::{Gallery, GalleryRoute, Page, RUN, STOP};
+use flui::testing::scenario::{TestError, TestWindow, Tester, WindowSpec, find};
+use flui_gallery::motion::{self, RUN, STOP};
+use flui_gallery::{Gallery, GalleryRoute, Page};
 
-/// The views of the frame whose build or state panicked. The tree keeps such a panic to the
-/// view and draws an error box in its place, and the end of a test does not raise it, so a
-/// page is asked for it.
-fn failed_views(t: &mut Tester) -> usize {
-    t.frame().render_all::<RenderErrorBox>().len()
+/// A verb's failure as the line of a page's failure.
+fn text(error: TestError) -> String {
+    error.to_string()
 }
 
-/// Says which page a failure belongs to when one of the tester's verbs raises it.
+/// Refuses a frame that holds a view whose build or state panicked, `when` saying at which
+/// point of the page's check. The tree keeps such a panic to the view and draws an error box
+/// in its place, and the end of a test does not raise it, so a page is asked for it.
+fn no_view_panicked(t: &mut Tester, when: &str) -> Result<(), String> {
+    match t.frame().render_all::<RenderErrorBox>().len() {
+        0 => Ok(()),
+        failed => Err(format!("{failed} of its views panicked {when}")),
+    }
+}
+
+/// What the stories of a mounted page have to pass (ADR-0409 §4): no view panicked, and each
+/// story a button starts animates once started, stops again, and panics at neither change.
+fn check_stories(t: &mut Tester) -> Result<(), String> {
+    no_view_panicked(t, "while building")?;
+    let on_demand = t
+        .try_find_all(&find::button(RUN).all())
+        .map_err(text)?
+        .len();
+    let on_demand = u32::try_from(on_demand).map_err(|_| "too many stories".to_owned())?;
+    for index in 0..on_demand {
+        // The stories above this one are stopped again, so it is the `index`-th `Run`.
+        let run = find::button(RUN).all().nth(index);
+        t.try_scroll_into_view(&run).map_err(text)?;
+        t.try_tap(&run).map_err(text)?;
+        let animates = t.freeze_at(Duration::from_millis(500)).ticking();
+        no_view_panicked(t, "once started")?;
+        if !animates {
+            return Err(format!(
+                "story {index} under `{RUN}` does not animate once started"
+            ));
+        }
+        t.try_tap(&find::button(STOP)).map_err(text)?;
+        t.pump();
+        no_view_panicked(t, "once stopped")?;
+    }
+    Ok(())
+}
+
+/// Says which page a failure belongs to when mounting it raises.
 struct Opening(&'static str);
 
 impl Drop for Opening {
@@ -34,33 +73,30 @@ fn open(page: &'static Page) -> Result<(), String> {
     let mut t = Tester::mount(Gallery::at(GalleryRoute::Page {
         slug: page.slug.to_owned(),
     }));
-    t.expect(&find::text(page.title), exists());
-    t.expect(&find::text(page.summary), exists());
-    for story in page.stories {
-        t.expect(&find::text(story.name), exists());
-    }
-    let failed = failed_views(&mut t);
-    if failed > 0 {
-        return Err(format!("{failed} of its views panicked while building"));
-    }
-    // Each story a button starts is started, seen to animate, and stopped again.
-    let on_demand = t.find_all(&find::button(RUN).all()).len();
-    for _ in 0..on_demand {
-        let run = find::button(RUN).all().first();
-        t.scroll_into_view(&run);
-        t.tap(&run);
-        if !t.freeze_at(Duration::from_millis(500)).ticking() {
-            return Err(format!(
-                "a story under `{RUN}` does not animate once started"
-            ));
+    let checked = (|| {
+        t.try_expect(&find::text(page.title), exists())
+            .map_err(text)?;
+        t.try_expect(&find::text(page.summary), exists())
+            .map_err(text)?;
+        for story in page.stories {
+            t.try_expect(&find::text(story.name), exists())
+                .map_err(text)?;
         }
-        let failed = failed_views(&mut t);
-        if failed > 0 {
-            return Err(format!("{failed} of its views panicked while animating"));
+        check_stories(&mut t)
+    })();
+    ended(t, checked)
+}
+
+/// End the test of a page: its end checks after checks that passed, and no second report
+/// after ones that did not.
+fn ended(t: Tester, checked: Result<(), String>) -> Result<(), String> {
+    match checked {
+        Ok(()) => t.try_finish().map_err(|report| report.to_string()),
+        Err(why) => {
+            t.finish_unchecked("the page's checks already failed");
+            Err(why)
         }
-        t.tap(&find::button(STOP));
     }
-    t.try_finish().map_err(|report| report.to_string())
 }
 
 /// Every page, opened at its own route: its title, its summary and each story's heading are
@@ -89,21 +125,112 @@ impl StatelessView for PanicsInBuild {
     }
 }
 
-/// What the page test asks each page: a view that panicked in build is counted, and a tree
-/// with none counts none. The end of the test passes over it, which is why a page is asked.
-#[test]
-fn a_view_that_panics_in_build_is_counted() {
-    let mut t = Tester::mount(MaterialApp::new(Column::new(vec![
-        Text::new("Heading").boxed(),
-        PanicsInBuild.boxed(),
-    ])));
-    t.expect(&find::text("Heading"), exists());
-    assert_eq!(failed_views(&mut t), 1);
-    t.finish();
+/// A view that panics when it is built stopped after it was built running.
+#[derive(Clone, StatefulView)]
+struct PanicsOnceStopped {
+    running: bool,
+}
 
-    let mut t = Tester::mount(MaterialApp::new(Text::new("Heading")));
-    assert_eq!(failed_views(&mut t), 0);
-    t.finish();
+struct RanBefore(Cell<bool>);
+
+impl StatefulView for PanicsOnceStopped {
+    type State = RanBefore;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        RanBefore(Cell::new(false))
+    }
+}
+
+impl ViewState<PanicsOnceStopped> for RanBefore {
+    fn build(&self, view: &PanicsOnceStopped, _ctx: &dyn BuildContext) -> impl IntoView {
+        assert!(
+            view.running || !self.0.get(),
+            "the view of this test panics once stopped"
+        );
+        self.0.set(view.running);
+        SizedBox::shrink()
+    }
+}
+
+fn still() -> BoxedView {
+    Text::new("Still").boxed()
+}
+
+fn panics_in_build() -> BoxedView {
+    PanicsInBuild.boxed()
+}
+
+fn spins() -> BoxedView {
+    motion::on_demand(|running| CupertinoActivityIndicator::new().animating(running).boxed())
+}
+
+fn never_animates() -> BoxedView {
+    motion::on_demand(|_running| Text::new("Never animates").boxed())
+}
+
+fn panics_once_started() -> BoxedView {
+    motion::on_demand(|running| {
+        if running {
+            PanicsInBuild.boxed()
+        } else {
+            Text::new("Stopped").boxed()
+        }
+    })
+}
+
+fn panics_once_stopped() -> BoxedView {
+    motion::on_demand(|running| {
+        Column::new((
+            CupertinoActivityIndicator::new().animating(running),
+            PanicsOnceStopped { running },
+        ))
+        .boxed()
+    })
+}
+
+/// A row of `the_page_checks_refuse_each_broken_story`.
+type BrokenStories = (&'static [fn() -> BoxedView], Option<&'static str>);
+
+/// The checks of a page over stories made to break each one: what the stories are, and the
+/// words of the failure, or none where the stories pass. The second story of a page is
+/// started as the first is, and a panic the tree kept to its view is a failure at every point.
+#[test]
+fn the_page_checks_refuse_each_broken_story() {
+    let cases: [BrokenStories; 8] = [
+        (&[still], None),
+        (&[spins], None),
+        (&[spins, spins], None),
+        (&[still, panics_in_build], Some("panicked while building")),
+        (
+            &[never_animates],
+            Some("story 0 under `Run` does not animate"),
+        ),
+        (
+            &[spins, never_animates],
+            Some("story 1 under `Run` does not animate"),
+        ),
+        (&[spins, panics_once_started], Some("panicked once started")),
+        (&[panics_once_stopped], Some("panicked once stopped")),
+    ];
+    for (row, (stories, failure)) in cases.into_iter().enumerate() {
+        let stories = stories
+            .iter()
+            .map(|build| build())
+            .collect::<Vec<BoxedView>>();
+        let mut t = Tester::mount(MaterialApp::new(
+            SingleChildScrollView::new()
+                .child(Column::new(stories).cross_axis_alignment(CrossAxisAlignment::Start)),
+        ));
+        let checked = check_stories(&mut t);
+        let result = ended(t, checked);
+        match failure {
+            None => assert_eq!(result, Ok(()), "row {row}"),
+            Some(words) => assert!(
+                result.as_ref().is_err_and(|why| why.contains(words)),
+                "row {row}: {result:?} does not say `{words}`"
+            ),
+        }
+    }
 }
 
 #[test]
