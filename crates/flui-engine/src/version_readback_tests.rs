@@ -1580,6 +1580,7 @@ fn a_frame_counts_the_gpu_work_it_encodes() {
         bind_group_binds: 2,
         draws: 1,
         texture_copies: 0,
+        clip_masks: 0,
     };
     let mut capture = renderer.retained_capture((SIDE, SIDE)).expect("capture");
     let mut row = Row::new([Color::RED, Color::RED, Color::RED, Color::RED]);
@@ -1712,6 +1713,92 @@ fn a_backdrop_filter_counts_its_snapshot_and_a_draw_per_pass() {
         filtered.draws - plain.draws >= passes,
         "each pass of the filter draws: {plain:?} then {filtered:?}"
     );
+}
+
+/// A rounded clip whose interior holds every pixel its draws can write
+/// resolves no mask, and the frame is the frame of the inner clip alone; one
+/// whose draws reach a corner still resolves its mask and cuts the corner.
+#[test]
+fn a_clip_that_contains_its_draws_resolves_no_mask() {
+    use crate::frame::encoder::GpuWork;
+    use flui_foundation::geometry::RRect;
+
+    let Some(renderer) = crate::test_support::renderer_or_skip() else {
+        return;
+    };
+    let rounded = RRect::from_rect_circular(Rect::from_ltrb(8.0, 8.0, 120.0, 120.0), 24.0);
+    let frame = |rounded: Option<RRect>, inner: Rect<f64>| -> (GpuWork, Vec<u8>) {
+        let mut owner = SceneOwner::new();
+        {
+            let mut writer = owner.writer();
+            let root = writer.current().root();
+            let version = writer.next_content_version().expect("a content version");
+            let mut canvas = Canvas::new();
+            canvas.save();
+            if let Some(rounded) = rounded {
+                canvas.clip_rrect(rounded);
+            }
+            canvas.clip_rect(inner);
+            canvas.draw_rect(
+                Rect::from_xywh(0.0, 0.0, f64::from(SIDE), f64::from(SIDE)),
+                &Paint::fill(Color::RED),
+            );
+            canvas.restore();
+            let mut content = BoundaryContent::builder();
+            content.chunk(Arc::new(Chunk::new(
+                RenderId::new(2),
+                0,
+                version,
+                canvas.finish(),
+            )));
+            writer.push(SceneOp::Publish {
+                node: root,
+                content: Arc::new(content.finish()),
+            });
+        }
+        owner.apply(SURFACE).expect("the scene applies");
+        let mut capture = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+        apply(
+            &mut capture,
+            DamageRegion::Full(flui_layer::FullReason::FirstFrame),
+        );
+        capture
+            .render_scene(&Scene::of_version(owner.current().clone()))
+            .expect("the frame renders");
+        (
+            capture.counters().gpu,
+            capture.read_rgba().expect("readback"),
+        )
+    };
+
+    // The rounded rectangle's arms span 32..96 across its full width and
+    // height, so this square lies clear of every corner.
+    let inside = Rect::from_ltrb(40.0, 40.0, 88.0, 88.0);
+    let (contained, contained_pixels) = frame(Some(rounded), inside);
+    let (_, alone_pixels) = frame(None, inside);
+    assert_eq!(
+        contained.clip_masks, 0,
+        "draws inside the rounded clip's interior need no mask: {contained:?}"
+    );
+    assert_eq!(px(&contained_pixels, 64, 64), [255, 0, 0, 255]);
+    assert_eq!(px(&contained_pixels, 39, 39), [255, 255, 255, 255]);
+    assert!(
+        contained_pixels == alone_pixels,
+        "the rounded clip changes no pixel of draws it contains"
+    );
+
+    // This square reaches into the top-left corner's curve.
+    let (corner, corner_pixels) = frame(Some(rounded), Rect::from_ltrb(8.0, 8.0, 60.0, 60.0));
+    assert_eq!(
+        corner.clip_masks, 1,
+        "draws that reach a corner resolve the rounded clip's mask: {corner:?}"
+    );
+    assert_eq!(
+        px(&corner_pixels, 9, 9),
+        [255, 255, 255, 255],
+        "the corner outside the curve stays clear"
+    );
+    assert_eq!(px(&corner_pixels, 40, 40), [255, 0, 0, 255]);
 }
 
 /// A caret boundary over a list boundary of `rows` row boundaries, as
@@ -1927,6 +2014,7 @@ fn rows_of_background_and_label_bind_a_pipeline_per_run() {
             bind_group_binds: 10,
             draws: 6,
             texture_copies: 0,
+            clip_masks: 0,
         },
         "a clear and one content pass of six runs, two a row"
     );

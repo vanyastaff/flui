@@ -162,6 +162,8 @@ mod overflow_bar;
 mod predictions;
 #[path = "harness/shown.rs"]
 mod shown;
+#[path = "harness/sliver_geometry.rs"]
+mod sliver_geometry;
 #[path = "harness/sliver_layout_builder.rs"]
 mod sliver_layout_builder;
 #[path = "harness/sliver_pass_through.rs"]
@@ -13654,6 +13656,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     overflow_bar,
     predictions,
     shown,
+    sliver_geometry,
     sliver_layout_builder,
     sliver_pass_through
 ];
@@ -16147,6 +16150,67 @@ fn family_multi_child() {
 }
 
 #[test]
+fn family_sliver_geometry() {
+    run_family(
+        "sliver_geometry",
+        &[
+            (
+                "sliver_fixed_extent_list_geometry_by_scroll_offset",
+                sliver_geometry::harness_sliver_fixed_extent_list_geometry_by_scroll_offset,
+            ),
+            (
+                "sliver_list_geometry_by_scroll_offset",
+                sliver_geometry::harness_sliver_list_geometry_by_scroll_offset,
+            ),
+            (
+                "sliver_grid_geometry_by_scroll_offset",
+                sliver_geometry::harness_sliver_grid_geometry_by_scroll_offset,
+            ),
+            (
+                "sliver_padding_geometry_by_scroll_offset",
+                sliver_geometry::harness_sliver_padding_geometry_by_scroll_offset,
+            ),
+            (
+                "sliver_fill_remaining_geometry_by_scroll_offset",
+                sliver_geometry::harness_sliver_fill_remaining_geometry_by_scroll_offset,
+            ),
+            (
+                "sliver_fill_remaining_with_scrollable_geometry_by_scroll_offset",
+                sliver_geometry::harness_sliver_fill_remaining_with_scrollable_geometry_by_scroll_offset,
+            ),
+            (
+                "sliver_fill_remaining_and_overscroll_geometry_by_scroll_offset",
+                sliver_geometry::harness_sliver_fill_remaining_and_overscroll_geometry_by_scroll_offset,
+            ),
+            (
+                "sliver_fill_viewport_geometry_by_scroll_offset",
+                sliver_geometry::harness_sliver_fill_viewport_geometry_by_scroll_offset,
+            ),
+            (
+                "sliver_main_axis_group_geometry_by_scroll_offset",
+                sliver_geometry::harness_sliver_main_axis_group_geometry_by_scroll_offset,
+            ),
+            (
+                "sliver_cross_axis_group_geometry_by_scroll_offset",
+                sliver_geometry::harness_sliver_cross_axis_group_geometry_by_scroll_offset,
+            ),
+            (
+                "sliver_persistent_header_scrolling_geometry_by_scroll_offset",
+                sliver_geometry::harness_sliver_persistent_header_scrolling_geometry_by_scroll_offset,
+            ),
+            (
+                "sliver_persistent_header_pinned_geometry_by_scroll_offset",
+                sliver_geometry::harness_sliver_persistent_header_pinned_geometry_by_scroll_offset,
+            ),
+            (
+                "sliver_persistent_header_floating_and_floating_pinned_geometry_by_scroll_offset",
+                sliver_geometry::harness_sliver_persistent_header_floating_and_floating_pinned_geometry_by_scroll_offset,
+            ),
+        ],
+    );
+}
+
+#[test]
 fn family_layout_geometry() {
     run_family(
         "layout_geometry",
@@ -16174,6 +16238,20 @@ fn family_layout_geometry() {
             ("aspect_ratio_solves_its_size_from_the_constraints", layout_geometry::harness_aspect_ratio_solves_its_size_from_the_constraints),
             ("padding_insets_its_child_per_edge", layout_geometry::harness_padding_insets_its_child_per_edge),
             ("transform_and_fractional_translation_move_only_paint", layout_geometry::harness_transform_and_fractional_translation_move_only_paint),
+            ("list_body_stacks_its_children_along_each_direction", layout_geometry::harness_list_body_stacks_its_children_along_each_direction),
+            ("flow_sizes_constrains_and_paints_by_its_delegate", layout_geometry::harness_flow_sizes_constrains_and_paints_by_its_delegate),
+            ("table_resolves_each_column_width_kind", layout_geometry::harness_table_resolves_each_column_width_kind),
+            ("table_shrinks_columns_to_their_minimums_and_stacks_rows", layout_geometry::harness_table_shrinks_columns_to_their_minimums_and_stacks_rows),
+            ("table_aligns_cells_vertically_in_their_row", layout_geometry::harness_table_aligns_cells_vertically_in_their_row),
+            ("table_lines_baseline_cells_up_and_grows_the_row_below", layout_geometry::harness_table_lines_baseline_cells_up_and_grows_the_row_below),
+            ("overflow_bar_places_its_column_for_each_alignment_and_direction", layout_geometry::harness_overflow_bar_places_its_column_for_each_alignment_and_direction),
+            ("intrinsic_width_steps_its_child_to_whole_steps", layout_geometry::harness_intrinsic_width_steps_its_child_to_whole_steps),
+            ("intrinsic_height_forces_its_child_to_its_intrinsic_height", layout_geometry::harness_intrinsic_height_forces_its_child_to_its_intrinsic_height),
+            ("sized_overflow_box_claims_its_size_and_aligns_an_overflowing_child", layout_geometry::harness_sized_overflow_box_claims_its_size_and_aligns_an_overflowing_child),
+            ("constrained_overflow_box_fits_and_aligns_for_each_fit", layout_geometry::harness_constrained_overflow_box_fits_and_aligns_for_each_fit),
+            ("baseline_moves_its_child_baseline_to_the_offset", layout_geometry::harness_baseline_moves_its_child_baseline_to_the_offset),
+            ("custom_single_child_layout_feeds_its_delegate_what_it_measured", layout_geometry::harness_custom_single_child_layout_feeds_its_delegate_what_it_measured),
+            ("custom_multi_child_layout_reaches_children_by_id_in_any_order", layout_geometry::harness_custom_multi_child_layout_reaches_children_by_id_in_any_order),
         ],
     );
 }
