@@ -4,19 +4,17 @@
 //! The rows run on the scenario `Tester` (`show`, `seq`) except the ones whose read or verb it
 //! lacks, which keep the widget harness (`LaidOut`, `mounted`; the `lay_out` entry of
 //! `docs/gaps.md` lists the reads):
-//! - a trackpad phase, which `Tester::perform` refuses as `NotSupported`:
-//!   `an_idle_wheel_sequence_ends_at_its_latch_deadline` (its phased pans) and
-//!   `momentum_never_offers_post_fling`;
-//! - a wheel notch together with a node's action by name:
-//!   `new_wheel_or_assistive_scroll_preempts_handed_off_fling`;
+//! - a node's scroll action by direction, addressed by its node id, which `ActionName` has no
+//!   name for: `new_wheel_or_assistive_scroll_preempts_handed_off_fling` and
+//!   `reveal_and_assistive_scroll_go_through_the_chain`;
 //! - the focus manager's answer to a key a participant sends from inside a step:
 //!   `a_participant_cannot_dispatch_input_into_its_own_chain` and its assistive twin,
 //!   `shared_connection_hears_a_sequence_once`, `dragging_a_scrollable_gives_it_the_scroll_keys`
 //!   and the `keyboard_*` rows;
-//! - a node's actions by name: `reveal_and_assistive_scroll_go_through_the_chain` and
-//!   `a_nested_reveal_moves_each_ancestor_in_a_sequence_of_its_own`;
-//! - a step that panics, caught one at a time by `replay_contained`, which `perform` does not
-//!   offer: `participant_panic_consumes_all_and_next_sequence_recovers` and
+//! - a step that panics, caught one at a time (`replay_contained`, or `catch_unwind` around a
+//!   pump), which `perform` and `pump_for` do not offer:
+//!   `an_idle_wheel_sequence_ends_at_its_latch_deadline`,
+//!   `participant_panic_consumes_all_and_next_sequence_recovers` and
 //!   `a_panic_in_post_scroll_consumes_the_remainder`;
 //! - the platform drag's owner scope and a hit test at a point: the `drag_autoscroll_*` rows.
 //!
@@ -37,13 +35,15 @@ use flui_interaction::gesture::{
     GestureProfiles, GestureSettings, GestureSettingsSource, GestureValues, RemainderHandoff,
 };
 use flui_platform::{EventTime, TargetPlatform};
-use flui_protocol::input::ActionSequence;
+use flui_protocol::geometry::LogicalPoint;
+use flui_protocol::input::{ActionSequence, ScrollPhase};
+use flui_protocol::wire::ActionName;
 use flui_testing::fixture::Constrain;
 use flui_testing::replay::{
     MouseScript, PenScript, PointerScript, ScriptStep, TouchScript, TrackpadScript,
 };
-use flui_testing::scenario::gesture::{Gesture, Pointer};
-use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
+use flui_testing::scenario::gesture::{Gesture, Pointer, Wheel};
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 use flui_view::environment::VsyncScope;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, ViewExt};
@@ -393,11 +393,9 @@ pub(crate) mod seq {
 
     use flui_foundation::geometry::Offset;
     use flui_protocol::geometry::LogicalPoint;
-    use flui_protocol::input::{
-        ActionSequence, InputSource, PointerDevice, ScrollUnit, WheelAction,
-    };
+    use flui_protocol::input::{ActionSequence, PointerDevice};
     use flui_testing::scenario::Tester;
-    use flui_testing::scenario::gesture::{Gesture, Pointer};
+    use flui_testing::scenario::gesture::{Gesture, Pointer, Wheel};
 
     use flui_testing::scenario::HeldPointer;
 
@@ -480,7 +478,7 @@ pub(crate) mod seq {
         mut each: impl FnMut(&mut Tester, usize),
     ) {
         let (first, rest) = points.split_first().expect("a drag has a start");
-        let contact = HeldPointer::named(&format!("held-drag-{device:?}"), device.pointer());
+        let contact = HeldPointer::named(format!("held-drag-{device:?}"), device.pointer());
         contact.press(t, point(*first));
         each(t, 0);
         for (index, next) in rest.iter().enumerate() {
@@ -495,24 +493,17 @@ pub(crate) mod seq {
     /// Wheel notches with the pointer at `at`: each of `lines` lines (positive scrolls down),
     /// followed by a pause of the given length.
     pub(crate) fn notches(at: Offset<f64>, notches: &[(f64, Duration)]) -> ActionSequence {
-        let mut actions = Vec::new();
-        for &(lines, pause) in notches {
-            actions.push(WheelAction::Scroll {
-                at: point(at),
-                delta_x: 0.0,
-                delta_y: lines,
-                unit: ScrollUnit::Line,
+        let wheel = notches
+            .iter()
+            .fold(Wheel::at(point(at)), |wheel, &(lines, pause)| {
+                let wheel = wheel.lines(0.0, lines);
+                if pause.is_zero() {
+                    wheel
+                } else {
+                    wheel.hold(pause)
+                }
             });
-            if !pause.is_zero() {
-                actions.push(WheelAction::Pause {
-                    duration_ms: u64::try_from(pause.as_millis()).expect("a short pause"),
-                });
-            }
-        }
-        ActionSequence::new(vec![InputSource::Wheel {
-            id: "wheel".into(),
-            actions,
-        }])
+        Gesture::new().wheel(wheel).build()
     }
 
     /// One wheel notch of `lines` lines with the pointer at `at`.
@@ -1470,27 +1461,27 @@ pub(crate) fn fling_handoff_inherits_sequence_across_three_levels() {
     }
 }
 
-/// Platform inertia is the platform's fling: a trackpad's momentum steps
-/// reach participants as `Momentum` and never offer `post_fling`, where a
-/// touch or mouse fling to the same edge does (ADR-0209 §4).
+/// Platform inertia is the platform's fling: the momentum phases of a scroll gesture reach
+/// participants as `Momentum` and never offer `post_fling`, where a touch or mouse fling to the
+/// same edge does (ADR-0209 §4).
 pub(crate) fn momentum_never_offers_post_fling() {
     for device in DEVICES {
-        let (outer, inner, top, middle, vsync) = (
+        let (outer, inner, top, middle) = (
             ScrollController::new(),
             ScrollController::new(),
             Probe::new(),
             Probe::new(),
-            Vsync::new(),
         );
-        let mut laid = mounted(
-            scoped(list_in_list(&outer, &inner, &top, &middle, None), &vsync),
-            vsync,
+        let mut t = show(
+            300.0,
+            300.0,
+            list_in_list(&outer, &inner, &top, &middle, None),
         );
         outer.jump_to(600.0).expect("no build is running");
         inner.jump_to(650.0).expect("no build is running");
-        laid.tick();
-        laid.replay(&fling(device, at(150.0, 150.0), at(150.0, 60.0)));
-        settle(&mut laid);
+        t.pump();
+        t.perform(&seq::fling(device, at(150.0, 150.0), at(150.0, 60.0)));
+        t.settle();
         assert!(
             middle.flings() > 0,
             "{device:?}: a fling to the inner end offers its residual"
@@ -1498,14 +1489,29 @@ pub(crate) fn momentum_never_offers_post_fling() {
 
         outer.jump_to(600.0).expect("no build is running");
         inner.jump_to(650.0).expect("no build is running");
-        laid.tick();
+        t.pump();
         top.take();
         middle.take();
-        let trackpad = TrackpadScript::new("pan with momentum", at(150.0, 100.0))
-            .pan(Offset::new(0.0, 40.0), 4, SAMPLE)
-            .momentum(Offset::new(0.0, 600.0), 12, SAMPLE)
-            .build()
-            .expect("a whole pan");
+        // A pan of 40 px in four steps, then the inertia that follows it: 600 px in twelve, a
+        // sample apart.
+        let pan = (0..4).fold(
+            Wheel::at(LogicalPoint::new(150.0, 100.0))
+                .precise()
+                .in_phase(ScrollPhase::Began, 0.0, 0.0),
+            |wheel, _| wheel.hold(SAMPLE).in_phase(ScrollPhase::Changed, 0.0, 10.0),
+        );
+        let gesture = (0..12).fold(
+            pan.in_phase(ScrollPhase::Ended, 0.0, 0.0).in_phase(
+                ScrollPhase::MomentumBegan,
+                0.0,
+                0.0,
+            ),
+            |wheel, _| {
+                wheel
+                    .hold(SAMPLE)
+                    .in_phase(ScrollPhase::MomentumChanged, 0.0, 50.0)
+            },
+        );
         // Momentum offers split by where the inner list was when the
         // participant above it was asked: with room left, or at its end.
         let offered = Rc::new(Cell::new((0.0, 0_u32)));
@@ -1524,8 +1530,12 @@ pub(crate) fn momentum_never_offers_post_fling() {
                 }
             });
         }
-        laid.replay(&trackpad);
-        settle(&mut laid);
+        t.perform(
+            &Gesture::new()
+                .wheel(gesture.in_phase(ScrollPhase::MomentumEnded, 0.0, 0.0))
+                .build(),
+        );
+        t.settle();
         assert_eq!(
             inner.pixels(),
             800.0,
@@ -1559,6 +1569,7 @@ pub(crate) fn momentum_never_offers_post_fling() {
             "the momentum phases reach participants as Momentum: {:?}",
             middle.seen()
         );
+        t.finish();
     }
 }
 
@@ -3284,13 +3295,11 @@ pub(crate) fn reveal_and_assistive_scroll_go_through_the_chain() {
 /// inner list's move, the one above both hears each move once, and neither
 /// is offered the other's remainder (ADR-0209 §3, C8).
 pub(crate) fn a_nested_reveal_moves_each_ancestor_in_a_sequence_of_its_own() {
-    use flui_testing::a11y::{Action, ActionRequest, TreeId};
-    let (outer, inner, top, middle, vsync) = (
+    let (outer, inner, top, middle) = (
         ScrollController::new(),
         ScrollController::new(),
         Probe::new(),
         Probe::new(),
-        Vsync::new(),
     );
     let target = flui_widgets::Semantics::new()
         .container(true)
@@ -3311,35 +3320,21 @@ pub(crate) fn a_nested_reveal_moves_each_ancestor_in_a_sequence_of_its_own() {
             .boxed(),
         SizedBox::new(300.0, 600.0).boxed(),
     ]);
-    let tree = VsyncScope::new(
-        vsync.clone(),
+    let mut t = show(
+        300.0,
+        300.0,
         NestedScroll::new(
             top.connection(),
             SingleChildScrollView::new()
                 .controller(outer.clone())
                 .child(content),
         ),
-    )
-    .boxed();
-    let mut laid = mounted(tree, vsync);
-    laid.enable_semantics();
-    laid.tick();
+    );
+    t.pump();
     top.take();
     middle.take();
-    let target = laid
-        .a11y_tree()
-        .expect("published semantics")
-        .find_by_label("nested target")
-        .expect("the offscreen target is addressable")
-        .id();
-    laid.invoke_semantics_action(ActionRequest {
-        action: Action::ScrollIntoView,
-        target_tree: TreeId::ROOT,
-        target_node: target,
-        data: None,
-    })
-    .expect("the request resolves");
-    settle(&mut laid);
+    t.semantics_action(&find::button("nested target"), ActionName::ScrollIntoView);
+    t.settle();
     assert_eq!(inner.pixels(), 240.0, "the inner list shows the target");
     assert_eq!(outer.pixels(), 500.0, "the outer list shows the inner list");
 
@@ -3389,6 +3384,7 @@ pub(crate) fn a_nested_reveal_moves_each_ancestor_in_a_sequence_of_its_own() {
             .all(|seen| !matches!(seen, Seen::Post(_))),
         "a reveal hands no remainder up"
     );
+    t.finish();
 }
 
 /// A connection takes nothing it did not opt into: every default answer is

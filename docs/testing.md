@@ -19,12 +19,19 @@ nothing was left behind, unless a failure is already on its way to the caller. I
 `Tester::frame` reads the frame through types (`flui::testing::frame`: a render object's geometry
 or a field it copies out at an element, the element's draw commands, the layer outline), which a
 scenario over another connection does not compile with; `Tester::perform` plays a
-`scenario::gesture::Gesture` (several pointers, keys, a press held for a stated time;
+`scenario::gesture::Gesture` (several pointers, keys, a press held for a stated time, a `Wheel`
+that names each scroll's precision and phase, a `Trackpad`'s pinch, rotation and pan;
 `gesture::tap_at` is a tap at a point no element names) on the window's own input path,
-through the agent, whose input lease keeps what the gesture leaves held for the next step; and
+through the agent, whose input lease keeps what the gesture leaves held for the next step, and a
+`scenario::HeldPointer` holds one contact across steps (`press`, `move_to`, `sweep`, `flick`,
+`release`, `cancel`) for an assertion between a press and its release; and
 `Tester::mount_unobserved` mounts with no agent, for a perf scenario that `Tester::measure`s its
 frames, where `perform` plays the gesture as host input and refuses one
-that ends holding a key or a pointer, since no lease keeps it. `Tester::mount_in` takes a
+that ends holding a key or a pointer, since no lease keeps it. `Tester::semantics_action` and
+`Tester::set_value` ask an element for an action by name, as assistive technology does, with no
+pointer and no key, and `Tester::audit` (`Settled::audit` on a settled frame) judges the frame
+shown by the accessibility rules it names: a finding, or a rule that did not run, fails it.
+`Tester::mount_in` takes a
 `TestWindow` built to a `scenario::WindowSpec` (size, scale, platform convention, safe area;
 `WindowSpec::phone()` and `desktop()` are documented screens), and a view laid out under other
 constraints than the window's is written inside a `flui::testing::fixture::Constrain`. A

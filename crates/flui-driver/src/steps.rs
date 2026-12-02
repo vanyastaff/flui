@@ -95,7 +95,7 @@ impl OsEvent {
 ///
 /// [`Error::InvalidArgument`] for a sequence the plan refuses (its bounds and ranges);
 /// [`Error::NotSupported`] for input no OS lane sends (a trackpad gesture, a pointer's cancel, a
-/// virtual pointer, a scroll by lines), naming it; as
+/// virtual pointer, a scroll by lines or one that names its precision or phase), naming it; as
 /// [`coordinates::to_device`] for a point outside the window. Each is answered before any event is
 /// handed over. An input-method composition becomes its steps ([`OsEvent::Composition`]), one
 /// per tick, which only a lane that composes takes.
@@ -113,7 +113,7 @@ pub(crate) struct Admitted(Plan);
 ///
 /// [`Error::InvalidArgument`] for a sequence the plan refuses (its bounds and ranges);
 /// [`Error::NotSupported`] for input no OS lane sends (a trackpad gesture, a pointer's cancel, a
-/// virtual pointer, a scroll by lines), naming it.
+/// virtual pointer, a scroll by lines or one that names its precision or phase), naming it.
 pub(crate) fn admit(sequence: &ActionSequence) -> Result<Admitted> {
     let plan = flui_protocol::input::plan(sequence)
         .map_err(|error| Error::invalid_argument(error.to_string()))?;

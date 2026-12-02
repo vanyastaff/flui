@@ -1,0 +1,39 @@
+### Added
+
+- **`flui-testing`**: `scenario::HeldPointer` holds one pointer across the steps of a test
+  (`press`, `press_button`, `move_to`, `sweep`, `flick`, `release`, `release_button`, `cancel`,
+  and `play` for a `Pointer` path), so a test reads what a press shows before it lifts. A stroke
+  whose release speed a test reads is one step, `sweep` or `flick`, its points a frame apart.
+  `Pointer::pen` and `Pointer::through` build a pen's path and a path through points.
+- **`flui-testing`**: `Gesture::trackpad` plays a `gesture::Trackpad`: a pinch, a rotation and a
+  pan (`pinch`, `pinch_in`, `rotate`, `pan`, `pan_in`, `hold`), on a tester with its agent and
+  on one without.
+- **`flui-testing`**: `Gesture::wheel` plays a `gesture::Wheel`, whose scrolls say what a device
+  would: pixels or lines (`scroll`, `lines`), a wheel that turns in notches or scrolls
+  continuously (`notched`, `precise`) and the phase of a scroll gesture, momentum included
+  (`in_phase`).
+- **`flui-testing`**: `Tester::semantics_action` and `Tester::set_value` (with their `try_`
+  forms) ask an element for an action by name, as assistive technology does, with no pointer
+  and no key.
+- **`flui-testing`**: `Tester::audit` and `Settled::audit` judge the frame shown by the
+  accessibility rules a test names and return the window's report. A finding, or a rule that
+  did not run, is `TestError::AuditFailed` with the report.
+- **`flui-protocol`**: protocol 0.40. A wheel's scroll action (`WheelAction::Scroll`) gains
+  `precision` (`unknown` when absent) and `phase` (absent outside a scroll gesture), in the
+  input recording's `ScrollPrecision` and `ScrollPhase`, which `flui_protocol::input`
+  re-exports. The version is additive: an app that speaks 0.40 serves an older client, whose
+  scrolls name neither field.
+
+### Changed
+
+- **`flui-runtime`**: `input.inject` plays a trackpad source, which it refused as
+  `not_supported`: a pinch and a rotation reach the window as a pan-zoom of the cumulative
+  scale and rotation, and a pan as a precise scroll with its phases, in a wheel's terms (a
+  scrollable's offset grows by a positive delta). A gesture a sequence leaves begun is held by
+  the input lease, counted with its pointers, and cancelled when the lease releases. A trackpad
+  step outside a gesture is `invalid_argument`.
+- **`flui-protocol`**: `WheelAction::Scroll` and `PlannedInput::Scroll` have the fields
+  `precision` and `phase`, which a struct literal now names.
+- **`flui-driver`**: an OS lane refuses a scroll that names its precision or its phase
+  (`os_scroll_precision`, `os_scroll_phase`), since the OS names both from the device it
+  drives. The `android-input` scenario's touchpad row passes on the headless target.

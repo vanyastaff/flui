@@ -791,7 +791,7 @@ fn a_trackpad_gesture_lowers_into_a_pan_zoom_and_a_phased_scroll() {
             ])],
             START,
             Err(LoweringError::InvalidArgument {
-                reason: "a trackpad gesture's cumulative scale is positive and finite",
+                reason: "a trackpad gesture's cumulative scale is positive and finite, and its rotation finite",
             }),
         ),
         (

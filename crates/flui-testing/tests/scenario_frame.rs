@@ -8,9 +8,10 @@ use std::time::Duration;
 
 use flui_animation::{Animatable as _, Animation, AnimationController, Tween};
 use flui_foundation::geometry::{Offset, Point, Rect, Size};
-use flui_interaction::pointer::HitTestBehavior;
+use flui_interaction::pointer::{HitTestBehavior, PointerDispatch};
 use flui_objects::{RenderConstrainedBox, RenderPadding, RenderParagraph, TranslationFraction};
 use flui_painting::{Alignment, DrawOp, paint::Paint, styling::Color};
+use flui_platform::EventTime;
 use flui_protocol::error::{ErrorCode, ErrorObject};
 use flui_protocol::geometry::{LogicalPoint, LogicalRect};
 use flui_protocol::input::ActionSequence;
@@ -23,12 +24,12 @@ use flui_testing::perf::measure;
 use flui_testing::scenario::gesture::{
     Gesture, GestureError, Keys, Pointer, Trackpad, Wheel, tap_at,
 };
-use flui_testing::scenario::{FRAME, TestError, TestWindow, Tester, find};
+use flui_testing::scenario::{FRAME, HeldPointer, TestError, TestWindow, Tester, find};
 use flui_testing::widgets::{SharedSignal, lay_out, tight};
-use flui_view::BoxedView;
 use flui_view::prelude::*;
+use flui_view::{BoxedView, EventContext};
 use flui_widgets::{
-    Align, Center, ColoredBox, Column, CustomPaint, GestureDetector, Opacity, Padding,
+    Align, Center, ColoredBox, Column, CustomPaint, GestureDetector, Listener, Opacity, Padding,
     RepaintBoundary, Row, ScrollController, ScrollView as _, Semantics, SingleChildScrollView,
     SizedBox, SlideTransition, Text, Transform, TransformSlot,
 };
@@ -1124,6 +1125,192 @@ fn a_trackpad_gesture_pans_and_zooms_alike_with_and_without_an_agent() {
     let expected: TrackpadSeen = (90.0, vec![(2.0, 0.0), (4.0, 0.0), (4.0, quarter)]);
     assert_eq!(play(true), expected, "with the window's agent");
     assert_eq!(play(false), expected, "with no agent");
+}
+
+/// One pointer event as [`pointer_log`] keeps it: what happened, the pointer's kind, where, the
+/// button of a press when it is not the primary one, and the event's time.
+type Seen = (String, EventTime);
+
+/// A window-sized target that records every pointer event it is delivered into `log`.
+fn pointer_log(log: &Rc<RefCell<Vec<Seen>>>) -> impl IntoView + use<> {
+    use flui_platform::input::pointer::{
+        PointerButton, PointerEvent, PointerKind, PointerSample, PointerSource,
+    };
+
+    fn kind(pointer: &PointerSource) -> &'static str {
+        match pointer.kind {
+            PointerKind::Mouse => "mouse",
+            PointerKind::Touch => "touch",
+            PointerKind::Pen { .. } => "pen",
+            _ => "other",
+        }
+    }
+    fn at(sample: &PointerSample) -> String {
+        let point = sample.position.get();
+        format!("({}, {})", point.x, point.y)
+    }
+    let record = |log: &Rc<RefCell<Vec<Seen>>>| {
+        let log = Rc::clone(log);
+        move |_ctx: &mut EventContext<'_>, dispatch: PointerDispatch<'_>| {
+            let seen = match dispatch.global {
+                PointerEvent::Down(press) => {
+                    let button = if press.button() == PointerButton::PRIMARY {
+                        ""
+                    } else {
+                        " secondary"
+                    };
+                    (
+                        format!(
+                            "down {}{button} {}",
+                            kind(&press.pointer),
+                            at(&press.sample)
+                        ),
+                        press.sample.time,
+                    )
+                }
+                PointerEvent::Up(release) => (
+                    format!("up {} {}", kind(&release.pointer), at(&release.sample)),
+                    release.sample.time,
+                ),
+                PointerEvent::Move(motion) => (
+                    format!("move {} {}", kind(&motion.pointer), at(motion.current())),
+                    motion.current().time,
+                ),
+                PointerEvent::Cancel(cancel) => {
+                    (format!("cancel {}", kind(&cancel.pointer)), cancel.time)
+                }
+                other => (format!("{other:?}"), EventTime::from_nanos(0)),
+            };
+            log.borrow_mut().push(seen);
+        }
+    };
+    Listener::new()
+        .behavior(HitTestBehavior::Opaque)
+        .on_pointer_down(record(log))
+        .on_pointer_move(record(log))
+        .on_pointer_up(record(log))
+        .on_pointer_cancel(record(log))
+        .child(SizedBox::new(800.0, 600.0))
+}
+
+/// A held pointer's verbs are each one step, and the window keeps what a step leaves: the press
+/// is down between two steps, a move after it is a move of the pressed pointer, a sweep reports
+/// its points a frame apart in one step, a flick lifts a frame after its last point, and a
+/// cancel takes the pointer away with no release. A pointer is of its device and keeps its
+/// button, two pointers of two names are held at once, and a path of another device is refused
+/// before anything is played.
+///
+/// Fails if a verb lifts what it pressed, plays a sweep's points at one instant or a step each,
+/// drops the button or the device, shares one contact between two names, or plays a path of a
+/// device the pointer is not.
+#[test]
+fn a_held_pointer_keeps_its_press_between_steps_and_reports_a_sweep_a_frame_apart() {
+    use flui_protocol::input::PointerButton;
+
+    let point = |x: f64, y: f64| LogicalPoint::new(x, y);
+    let log = Rc::new(RefCell::new(Vec::<Seen>::new()));
+    let mut t = Tester::mount(pointer_log(&log));
+    let take = |log: &Rc<RefCell<Vec<Seen>>>| -> Vec<Seen> { log.borrow_mut().drain(..).collect() };
+    let lines = |seen: &[Seen]| -> Vec<String> {
+        seen.iter()
+            .map(|(line, _)| line.clone())
+            .collect::<Vec<String>>()
+    };
+    // The times between consecutive events of one step.
+    let gaps = |seen: &[Seen]| -> Vec<Duration> {
+        seen.windows(2)
+            .map(|pair| Duration::from_nanos(pair[1].1.as_nanos() - pair[0].1.as_nanos()))
+            .collect::<Vec<Duration>>()
+    };
+
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, point(100.0, 150.0));
+    assert_eq!(lines(&take(&log)), ["down touch (100, 150)"], "a press");
+    t.pump();
+    assert_eq!(take(&log), [], "the press is held: nothing lifts it");
+    finger.move_to(&mut t, point(100.0, 140.0));
+    assert_eq!(lines(&take(&log)), ["move touch (100, 140)"], "one report");
+
+    finger.sweep(
+        &mut t,
+        &[point(100.0, 120.0), point(100.0, 100.0), point(100.0, 80.0)],
+    );
+    let swept = take(&log);
+    assert_eq!(
+        lines(&swept),
+        [
+            "move touch (100, 120)",
+            "move touch (100, 100)",
+            "move touch (100, 80)"
+        ]
+    );
+    assert_eq!(
+        gaps(&swept),
+        [FRAME, FRAME],
+        "a sweep's points are a frame apart"
+    );
+
+    finger.flick(&mut t, &[point(100.0, 60.0), point(100.0, 40.0)]);
+    let flicked = take(&log);
+    assert_eq!(
+        lines(&flicked),
+        [
+            "move touch (100, 60)",
+            "move touch (100, 40)",
+            "up touch (100, 40)"
+        ]
+    );
+    assert_eq!(
+        gaps(&flicked),
+        [FRAME, FRAME],
+        "the lift comes a frame after the last point"
+    );
+
+    let mouse = HeldPointer::mouse();
+    mouse.press_button(&mut t, point(300.0, 200.0), PointerButton::Secondary);
+    finger.press(&mut t, point(100.0, 150.0));
+    mouse.release_button(&mut t, PointerButton::Secondary);
+    finger.cancel(&mut t);
+    assert_eq!(
+        lines(&take(&log)),
+        [
+            "down mouse secondary (300, 200)",
+            "down touch (100, 150)",
+            "up mouse (300, 200)",
+            "cancel touch"
+        ],
+        "two pointers of two names are held at once, each of its device"
+    );
+
+    let pen = HeldPointer::pen();
+    pen.play(
+        &mut t,
+        pen.path(point(400.0, 300.0))
+            .down()
+            .move_to(point(400.0, 280.0), FRAME),
+    );
+    pen.release(&mut t);
+    assert_eq!(
+        lines(&take(&log)),
+        [
+            "down pen (400, 300)",
+            "move pen (400, 280)",
+            "up pen (400, 280)"
+        ],
+        "a path is one step, and what it leaves pressed is held"
+    );
+
+    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        pen.play(&mut t, finger.path(point(10.0, 10.0)).down().up());
+    }))
+    .expect_err("a pen plays no touch path");
+    assert!(
+        flui_foundation::panic::payload_text(&*refused)
+            .is_some_and(|text| text.contains("cannot play a Touch path")),
+        "the refusal names both devices"
+    );
+    assert_eq!(take(&log), [], "nothing of a refused path is played");
+    t.finish();
 }
 
 /// A wheel of the builder says what its device would, one scroll a tick at its point, and a

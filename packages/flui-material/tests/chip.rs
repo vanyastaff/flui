@@ -326,9 +326,6 @@ pub fn a_chip_that_gains_or_loses_its_handler_keeps_its_subtree() {
 /// enabled chip with `on_deleted` and no `on_pressed` offers a click and
 /// focus, and the click deletes it.
 pub fn a_chip_is_its_own_node_and_disabled_only_when_it_says_so() {
-    use flui_protocol::act::ActParams;
-    use flui_protocol::client::Connection as _;
-    use flui_protocol::method::SemanticsAct;
     use flui_sdk::semantics::SemanticsRole;
     use flui_sdk::widgets::Semantics;
 
@@ -420,14 +417,8 @@ pub fn a_chip_is_its_own_node_and_disabled_only_when_it_says_so() {
                     "{case}: the toolbar takes no label\n{shown}"
                 );
                 if operable {
-                    t.connection_mut()
-                        .call::<SemanticsAct>(ActParams::new(
-                            chip.locator().clone(),
-                            ActionName::Invoke,
-                        ))
-                        .unwrap_or_else(|error| {
-                            panic!("{case}: the chip takes a click: {error:?}")
-                        });
+                    t.try_semantics_action(&chip, ActionName::Invoke)
+                        .unwrap_or_else(|error| panic!("{case}: the chip takes a click: {error}"));
                     t.pump();
                 }
                 t.perform(&tap_at(LogicalPoint::new(4.0, 4.0)));
@@ -440,13 +431,9 @@ pub fn a_chip_is_its_own_node_and_disabled_only_when_it_says_so() {
                 // The delete button deletes through its own node, and only
                 // while the chip is on.
                 if deletable && enabled {
-                    t.connection_mut()
-                        .call::<SemanticsAct>(ActParams::new(
-                            find::button(DELETE).locator().clone(),
-                            ActionName::Invoke,
-                        ))
+                    t.try_semantics_action(&find::button(DELETE), ActionName::Invoke)
                         .unwrap_or_else(|error| {
-                            panic!("{case}: the delete button takes a click: {error:?}")
+                            panic!("{case}: the delete button takes a click: {error}")
                         });
                     t.pump();
                     assert_eq!(
@@ -475,9 +462,6 @@ pub fn a_chip_names_its_delete_button_from_the_localizations() {
     use std::cell::Cell;
 
     use flui_material::FilterChip;
-    use flui_protocol::act::ActParams;
-    use flui_protocol::client::Connection as _;
-    use flui_protocol::method::SemanticsAct;
     use flui_sdk::view::{BoxedView, ViewExt};
 
     type Deletions = Rc<Cell<u32>>;
@@ -514,14 +498,10 @@ pub fn a_chip_names_its_delete_button_from_the_localizations() {
                 t.try_read(&find::button(other)).is_err(),
                 "{case}: no delete button is named {other:?}\n{shown}"
             );
-            t.connection_mut()
-                .call::<SemanticsAct>(ActParams::new(
-                    find::button(name).locator().clone(),
-                    ActionName::Invoke,
-                ))
+            t.try_semantics_action(&find::button(name), ActionName::Invoke)
                 .unwrap_or_else(|error| {
                     panic!(
-                        "{case}: the delete button named {name:?} takes a click: {error:?}\n{shown}"
+                        "{case}: the delete button named {name:?} takes a click: {error}\n{shown}"
                     )
                 });
             t.pump();

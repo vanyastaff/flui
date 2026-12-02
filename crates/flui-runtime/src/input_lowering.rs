@@ -700,8 +700,9 @@ impl Contact {
     /// # Errors
     ///
     /// [`LoweringError::InvalidArgument`] for a gesture begun inside another, a step with no
-    /// gesture begun, a point that is not finite, and a pinch that takes the cumulative scale out
-    /// of the positive finite numbers; nothing is made and the gesture is as it was.
+    /// gesture begun, a point that is not finite, and a pinch or a rotation that takes the
+    /// cumulative scale out of the positive finite numbers or the cumulative rotation out of the
+    /// finite ones; nothing is made and the gesture is as it was.
     fn trackpad(
         &mut self,
         step: TrackpadStep,
@@ -726,7 +727,7 @@ impl Contact {
                 let to =
                     PanZoomTransform::try_new(from.scale() * scale, from.rotation() + rotation)
                         .map_err(|_| {
-                            invalid("a trackpad gesture's cumulative scale is positive and finite")
+                            invalid("a trackpad gesture's cumulative scale is positive and finite, and its rotation finite")
                         })?;
                 if gesture.zoom.is_none() {
                     out.push(pan_zoom(

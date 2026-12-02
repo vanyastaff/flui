@@ -14,12 +14,12 @@ use std::time::Duration;
 use flui_material::{TabBar, TabBarView, TabController, Theme, ThemeData};
 use flui_objects::RenderViewport;
 use flui_protocol::geometry::LogicalPoint;
-use flui_protocol::input::{ActionSequence, InputSource, ScrollUnit, WheelAction};
 use flui_sdk::animation::{MotionOverride, MotionPolicy, MotionSpec, SharedCurve};
 use flui_sdk::view::BoxedView;
 use flui_sdk::view::environment::{MediaQuery, MediaQueryData};
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{Column, Expanded, SizedBox};
+use flui_testing::scenario::gesture::{Gesture, Wheel};
 use flui_testing::scenario::{FRAME, HeldPointer, TestWindow, Tester, WindowSpec};
 
 /// A leaf whose `create_state` is counted — proves whether a tab's content
@@ -384,15 +384,11 @@ pub fn a_wheel_pulse_settles_onto_the_committed_page() {
         let controller = TabController::new(4, 0);
         let mut t = mount_tabs_over_pages(&controller);
 
-        t.perform(&ActionSequence::new(vec![InputSource::Wheel {
-            id: "wheel".to_owned(),
-            actions: vec![WheelAction::Scroll {
-                at: LogicalPoint::new(200.0, 200.0),
-                delta_x: pages * WIDTH,
-                delta_y: 0.0,
-                unit: ScrollUnit::Pixel,
-            }],
-        }]));
+        t.perform(
+            &Gesture::new()
+                .wheel(Wheel::at(LogicalPoint::new(200.0, 200.0)).scroll(pages * WIDTH, 0.0))
+                .build(),
+        );
         t.settle();
 
         assert_eq!(

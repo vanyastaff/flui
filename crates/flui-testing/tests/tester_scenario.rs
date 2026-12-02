@@ -1449,7 +1449,7 @@ fn counting_button(
     let clicks = Rc::clone(clicks);
     Semantics::new()
         .role(SemanticsRole::Button)
-        .label(label.to_owned())
+        .label(label)
         .on_click(move |_ctx| clicks.set(clicks.get() + 1))
         .child(SizedBox::new(width, height))
 }

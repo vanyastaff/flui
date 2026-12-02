@@ -18,15 +18,15 @@
 //!   `content_painted_in_view_from_a_row_past_the_edge_stays_in_reach`;
 //! - a `Vsync` the test replaces or reads, and a frame at the time of the one before it:
 //!   `an_active_fling_migrates_between_registries`,
-//!   `replacing_vsync_releases_old_seats_and_drives_fresh_contacts` and
+//!   `replacing_vsync_releases_old_seats_and_drives_fresh_contacts`,
+//!   `a_notched_wheel_run_migrates_with_its_accepted_destination` and
 //!   `a_repeated_frame_does_not_cancel_viewer_inertia`;
-//! - a wheel sequence with phases, and a device taken away:
-//!   `nested_scroll_sequence_keeps_its_first_consumptive_target` and the three `*scroll_latch*`;
-//! - a wheel of notched or precise precision, or one that counts detents or pages (the tester's
-//!   wheel is of unknown precision, in pixels or lines): the two `wheel_*`, the four
-//!   `*notched*`, `a_click_during_wheel_easing_taps_and_a_press_on_a_fling_catches_it`,
-//!   `resting_fingers_catch_a_fling_and_leave_wheel_easing` and
-//!   `precise_and_unknown_wheels_interrupt_synthetic_motion_once`;
+//! - a second input device, and the removal of one (every source the tester plays is one
+//!   device): `scroll_latches_are_source_local_and_device_removal_releases`;
+//! - a wheel that counts detents or pages (the tester's wheel scrolls in pixels or lines): the two
+//!   `wheel_*`;
+//! - fingers that rest on a trackpad and lift without moving, which the tester cannot play:
+//!   `resting_fingers_catch_a_fling_and_leave_wheel_easing`;
 //! - the build owner's signal graph: `a_command_queued_before_mount_is_serviced_outside_build`.
 //!
 //! The tester reports a pointer once a frame, so a stroke whose release speed a test reads is
@@ -48,11 +48,12 @@ use flui_objects::{
 };
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::{
-    ActionSequence, InputSource, KeyAction, PointerDevice, ScrollUnit, WheelAction,
+    ActionSequence, InputSource, KeyAction, PointerDevice, ScrollPhase, ScrollPrecision,
 };
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::view::ScrollDirection;
 use flui_semantics::SemanticsRole;
+use flui_testing::scenario::gesture::{Gesture, Wheel, tap_at};
 use flui_testing::scenario::{FRAME, HeldPointer, TestWindow, Tester, WindowSpec, find};
 use flui_view::environment::VsyncScope;
 use flui_view::{IntoView, SignalWriteExt, ViewExt};
@@ -110,15 +111,9 @@ fn drag_to_rest(t: &mut Tester, points: &[(f64, f64)]) {
 
 /// One wheel packet of `(dx, dy)` logical pixels with the pointer at `(x, y)`.
 fn wheel(x: f64, y: f64, dx: f64, dy: f64) -> ActionSequence {
-    ActionSequence::new(vec![InputSource::Wheel {
-        id: "wheel".into(),
-        actions: vec![WheelAction::Scroll {
-            at: pt(x, y),
-            delta_x: dx,
-            delta_y: dy,
-            unit: ScrollUnit::Pixel,
-        }],
-    }])
+    Gesture::new()
+        .wheel(Wheel::at(pt(x, y)).scroll(dx, dy))
+        .build()
 }
 
 /// The key named `key` going down (`true`) or up, held by the window's input between steps.
@@ -1518,93 +1513,110 @@ fn phased_scroll(
     PointerEvent::Scroll(event)
 }
 
+/// One step of a scroll gesture, the pointer at `(150, y)`: `dy` logical pixels in `phase`.
+fn phased(y: f64, dy: f64, phase: ScrollPhase) -> ActionSequence {
+    Gesture::new()
+        .wheel(Wheel::at(pt(150.0, y)).in_phase(phase, 0.0, dy))
+        .build()
+}
+
 /// The same native gesture cannot jump into an ancestor at the child's edge.
 pub(crate) fn nested_scroll_sequence_keeps_its_first_consumptive_target() {
-    use flui_interaction::events::pointer::ScrollPhase;
     let outer = ScrollController::new();
     let inner = ScrollController::new();
-    let scoped = nested_scrollables(&outer, &inner, Vsync::new());
+    let mut t = show(300.0, 300.0, nested_scroll_views(&outer, &inner));
     inner
         .jump_to(inner.max_scroll_extent() - 20.0)
         .expect("no build is running");
-    scoped.dispatch_pointer_event(&phased_scroll(100.0, 20.0, Some(ScrollPhase::Began), 1));
+    t.perform(&phased(100.0, 20.0, ScrollPhase::Began));
     assert_eq!(inner.pixels(), inner.max_scroll_extent());
-    scoped.dispatch_pointer_event(&phased_scroll(100.0, 30.0, Some(ScrollPhase::Changed), 1));
+    t.perform(&phased(100.0, 30.0, ScrollPhase::Changed));
     assert_eq!(
         outer.pixels(),
         0.0,
         "reaching the edge does not chain the same gesture into the ancestor"
     );
-    scoped.dispatch_pointer_event(&phased_scroll(100.0, 0.0, Some(ScrollPhase::Ended), 1));
-    scoped.dispatch_pointer_event(&phased_scroll(100.0, 30.0, Some(ScrollPhase::Began), 1));
+    t.perform(&phased(100.0, 0.0, ScrollPhase::Ended));
+    t.perform(&phased(100.0, 30.0, ScrollPhase::Began));
     assert_eq!(
         outer.pixels(),
         30.0,
         "the next gesture selects the first target that can actually move"
     );
     inner.jump_to(0.0).expect("no build is running");
-    scoped.dispatch_pointer_event(&phased_scroll(100.0, 30.0, Some(ScrollPhase::Changed), 1));
+    t.perform(&phased(100.0, 30.0, ScrollPhase::Changed));
     assert_eq!(
         inner.pixels(),
         0.0,
         "a newly eligible descendant cannot steal an already claimed stream"
     );
     assert_eq!(outer.pixels(), 60.0);
+    t.finish();
 }
 
 pub(crate) fn scroll_latch_survives_focal_motion_and_releases_on_cancel() {
-    use flui_interaction::events::pointer::ScrollPhase;
     let outer = ScrollController::new();
     let inner = ScrollController::new();
-    let scoped = nested_scrollables(&outer, &inner, Vsync::new());
-    scoped.dispatch_pointer_event(&phased_scroll(100.0, 53.0, Some(ScrollPhase::Began), 1));
-    scoped.dispatch_pointer_event(&phased_scroll(250.0, 30.0, Some(ScrollPhase::Changed), 1));
+    let mut t = show(300.0, 300.0, nested_scroll_views(&outer, &inner));
+    t.perform(&phased(100.0, 53.0, ScrollPhase::Began));
+    t.perform(&phased(250.0, 30.0, ScrollPhase::Changed));
     assert_eq!(
         inner.pixels(),
         83.0,
         "the exact first claimant receives later focal motion outside its viewport"
     );
     assert_eq!(outer.pixels(), 0.0);
-    scoped.dispatch_pointer_event(&phased_scroll(250.0, 0.0, Some(ScrollPhase::Cancelled), 1));
-    scoped.dispatch_pointer_event(&phased_scroll(250.0, 30.0, Some(ScrollPhase::Began), 1));
+    t.perform(&phased(250.0, 0.0, ScrollPhase::Cancelled));
+    t.perform(&phased(250.0, 30.0, ScrollPhase::Began));
     assert_eq!(
         outer.pixels(),
         30.0,
         "cancellation releases the next fresh claim"
     );
+    t.finish();
 }
 
 /// A wheel burst ends after the preset's contactless idle time on the owner
 /// clock; a phased source that began and never ended (Wayland) after the
 /// longer phased time (ADR-0209 §5).
 pub(crate) fn phase_less_scroll_latch_expires_on_owner_clock_inactivity() {
-    use flui_interaction::events::pointer::ScrollPhase;
     let settings = flui_interaction::gesture::GestureSettings::default();
     let millisecond = Duration::from_millis(1);
+    let packet = |y: f64, dy: f64, phase: Option<ScrollPhase>| {
+        let wheel = Wheel::at(pt(150.0, y));
+        let wheel = match phase {
+            Some(phase) => wheel.in_phase(phase, 0.0, dy),
+            None => wheel.scroll(0.0, dy),
+        };
+        Gesture::new().wheel(wheel).build()
+    };
     for (phase, idle) in [
         (None, settings.contactless_latch_idle()),
         (Some(ScrollPhase::Changed), settings.phased_latch_idle()),
     ] {
         let outer = ScrollController::new();
         let inner = ScrollController::new();
-        let mut scoped = nested_scrollables(&outer, &inner, Vsync::new());
+        let mut t = show(300.0, 300.0, nested_scroll_views(&outer, &inner));
         let first = phase.map(|_| ScrollPhase::Began);
-        scoped.dispatch_pointer_event(&phased_scroll(100.0, 53.0, first, 1));
-        scoped.pump_for(idle.saturating_sub(millisecond));
-        scoped.dispatch_pointer_event(&phased_scroll(250.0, 30.0, phase, 1));
+        // A packet plays one frame after the call that sends it, so a pause of `idle - FRAME`
+        // puts two packets exactly `idle` apart.
+        t.perform(&packet(100.0, 53.0, first));
+        t.pump_for(idle.saturating_sub(FRAME + millisecond));
+        t.perform(&packet(250.0, 30.0, phase));
         assert_eq!(
             inner.pixels(),
             83.0,
             "{phase:?}: a burst remains latched just before the inactivity boundary"
         );
         assert_eq!(outer.pixels(), 0.0);
-        scoped.pump_for(idle);
-        scoped.dispatch_pointer_event(&phased_scroll(250.0, 30.0, phase, 1));
+        t.pump_for(idle.saturating_sub(FRAME));
+        t.perform(&packet(250.0, 30.0, phase));
         assert_eq!(
             outer.pixels(),
             30.0,
             "{phase:?}: {idle:?} of owner-clock inactivity releases the burst without sleeping"
         );
+        t.finish();
     }
 }
 
@@ -2018,6 +2030,18 @@ pub(crate) fn replacing_a_scroll_position_cancels_its_contact_and_recovers() {
     assert!(failures.is_empty(), "{}", failures.join("; "));
 }
 
+/// One scroll of `dy` logical pixels from a wheel of `precision`, with the pointer at
+/// `(150, 100)`.
+fn typed_wheel(precision: ScrollPrecision, dy: f64) -> ActionSequence {
+    let wheel = Wheel::at(pt(150.0, 100.0));
+    let wheel = match precision {
+        ScrollPrecision::Notched => wheel.notched(),
+        ScrollPrecision::Precise => wheel.precise(),
+        ScrollPrecision::Unknown => wheel,
+    };
+    Gesture::new().wheel(wheel.scroll(0.0, dy)).build()
+}
+
 fn dispatch_typed_wheel(
     laid: &LaidOut,
     precision: flui_platform::input::pointer::ScrollPrecision,
@@ -2349,32 +2373,24 @@ pub(crate) fn wheel_distances_refuse_overflow_and_the_next_packet_recovers() {
 }
 
 pub(crate) fn notched_wheel_accumulates_distance_and_eases_out_in_150ms() {
-    use flui_platform::input::pointer::ScrollPrecision::Notched;
     let scroll = ScrollController::new();
-    let vsync = Vsync::new();
-    let mut laid = crate::common::lay_out_animated(
-        animated_scroll_content(&scroll, &vsync),
-        tight(300.0, 300.0),
-        vsync,
-    );
-    dispatch_typed_wheel(&laid, Notched, 50.0);
-    dispatch_typed_wheel(&laid, Notched, 50.0);
+    let mut t = show(300.0, 300.0, long_list(&scroll));
+    t.perform(&typed_wheel(ScrollPrecision::Notched, 50.0));
+    t.perform(&typed_wheel(ScrollPrecision::Notched, 50.0));
     assert_eq!(
         scroll.pixels(),
         0.0,
         "notches start a trajectory without jumping"
     );
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(Duration::from_millis(75));
+    t.pump_for(Duration::from_millis(75));
     assert!(
         scroll.pixels() > 50.0 && scroll.pixels() < 100.0,
         "ease-out covers more than half the accepted distance halfway through: {}",
         scroll.pixels()
     );
-    dispatch_typed_wheel(&laid, Notched, 50.0);
-    dispatch_typed_wheel(&laid, Notched, -25.0);
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(Duration::from_millis(150));
+    t.perform(&typed_wheel(ScrollPrecision::Notched, 50.0));
+    t.perform(&typed_wheel(ScrollPrecision::Notched, -25.0));
+    t.pump_for(Duration::from_millis(150));
     assert_eq!(
         scroll.pixels(),
         125.0,
@@ -2384,14 +2400,14 @@ pub(crate) fn notched_wheel_accumulates_distance_and_eases_out_in_150ms() {
         !scroll.position().is_scrolling(),
         "the settled wheel activity ends"
     );
-    dispatch_typed_wheel(&laid, Notched, -25.0);
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(Duration::from_millis(150));
+    t.perform(&typed_wheel(ScrollPrecision::Notched, -25.0));
+    t.pump_for(Duration::from_millis(150));
     assert_eq!(
         scroll.pixels(),
         100.0,
         "a healthy next wheel trajectory completes"
     );
+    t.finish();
 }
 
 /// A click while a notched wheel's easing runs reaches the content as a tap
@@ -2399,60 +2415,49 @@ pub(crate) fn notched_wheel_accumulates_distance_and_eases_out_in_150ms() {
 /// fling coasts catches it instead: the fling stops and the content sees no
 /// tap (ADR-0208 rule 4).
 pub(crate) fn a_click_during_wheel_easing_taps_and_a_press_on_a_fling_catches_it() {
-    use flui_platform::input::pointer::ScrollPrecision::Notched;
     use flui_widgets::GestureDetector;
     let scroll = ScrollController::new();
-    let vsync = Vsync::new();
     let taps = Rc::new(Cell::new(0_u32));
     let tapped = Rc::clone(&taps);
-    let mut laid = crate::common::lay_out_animated(
-        VsyncScope::new(
-            vsync.clone(),
-            SingleChildScrollView::new()
-                .controller(scroll.clone())
-                .child(
-                    GestureDetector::new()
-                        .behavior(flui_interaction::pointer::HitTestBehavior::Opaque)
-                        .on_tap(move |_| tapped.set(tapped.get() + 1))
-                        .child(SizedBox::new(300.0, 5000.0)),
-                ),
-        ),
-        tight(300.0, 300.0),
-        vsync,
+    let mut t = show(
+        300.0,
+        300.0,
+        SingleChildScrollView::new()
+            .controller(scroll.clone())
+            .child(
+                GestureDetector::new()
+                    .behavior(flui_interaction::pointer::HitTestBehavior::Opaque)
+                    .on_tap(move |_| tapped.set(tapped.get() + 1))
+                    .child(SizedBox::new(300.0, 5000.0)),
+            ),
     );
-    dispatch_typed_wheel(&laid, Notched, 100.0);
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(Duration::from_millis(50));
+    t.perform(&typed_wheel(ScrollPrecision::Notched, 100.0));
+    t.pump_for(Duration::from_millis(50));
     let easing = scroll.pixels();
     assert!(easing > 0.0 && easing < 100.0, "the easing runs: {easing}");
-    laid.dispatch_pointer_down(150.0, 150.0);
-    laid.dispatch_pointer_up(150.0, 150.0);
-    laid.pump_for(Duration::from_millis(16));
+    t.perform(&tap_at(pt(150.0, 150.0)));
+    t.pump();
     assert_eq!(taps.get(), 1, "the click reaches the content");
-    laid.pump_for(Duration::from_millis(200));
+    t.pump_for(Duration::from_millis(200));
     assert_eq!(
         scroll.pixels(),
         100.0,
         "the easing goes on to its destination"
     );
 
-    laid.dispatch_pointer_down(150.0, 250.0);
-    laid.dispatch_pointer_move(150.0, 180.0);
-    laid.dispatch_pointer_move(150.0, 150.0);
-    laid.dispatch_pointer_up(150.0, 150.0);
-    laid.pump_for(Duration::from_millis(16));
-    laid.pump_for(Duration::from_millis(16));
+    stroke(&mut t, &[(150.0, 250.0), (150.0, 180.0), (150.0, 150.0)]);
+    t.pump();
     let coasting = scroll.pixels();
-    laid.pump_for(Duration::from_millis(16));
+    t.pump();
     assert!(scroll.pixels() > coasting, "the fling coasts");
-    laid.dispatch_pointer_down(150.0, 150.0);
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, pt(150.0, 150.0));
     let caught = scroll.pixels();
-    laid.dispatch_pointer_up(150.0, 150.0);
-    for _ in 0..10 {
-        laid.pump_for(Duration::from_millis(16));
-    }
+    finger.release(&mut t);
+    t.pump_for(FRAME * 10);
     assert_eq!(taps.get(), 1, "the press that catches the fling is no tap");
     assert_eq!(scroll.pixels(), caught, "the press stops the fling");
+    t.finish();
 }
 
 /// Fingers that come to rest on a trackpad catch a released fling as a
@@ -2546,72 +2551,58 @@ pub(crate) fn a_notched_wheel_run_migrates_with_its_accepted_destination() {
 }
 
 pub(crate) fn precise_and_unknown_wheels_interrupt_synthetic_motion_once() {
-    use flui_platform::input::pointer::ScrollPrecision::{Notched, Precise, Unknown};
-    for precision in [Precise, Unknown] {
+    for precision in [ScrollPrecision::Precise, ScrollPrecision::Unknown] {
         let scroll = ScrollController::new();
-        let vsync = Vsync::new();
-        let mut laid = crate::common::lay_out_animated(
-            animated_scroll_content(&scroll, &vsync),
-            tight(300.0, 300.0),
-            vsync,
-        );
-        dispatch_typed_wheel(&laid, precision, 20.0);
+        let mut t = show(300.0, 300.0, long_list(&scroll));
+        t.perform(&typed_wheel(precision, 20.0));
         assert_eq!(scroll.pixels(), 20.0, "{precision:?}: immediate control");
-        laid.pump_for(Duration::from_millis(200));
+        t.pump_for(Duration::from_millis(200));
         assert_eq!(scroll.pixels(), 20.0, "{precision:?}: no duplicated motion");
-        dispatch_typed_wheel(&laid, Notched, 100.0);
-        laid.pump_for(Duration::ZERO);
-        laid.pump_for(Duration::from_millis(60));
+        t.perform(&typed_wheel(ScrollPrecision::Notched, 100.0));
+        t.pump_for(Duration::from_millis(60));
         let before = scroll.pixels();
         assert!(
             before > 20.0 && before < 120.0,
             "notched motion is still live"
         );
-        dispatch_typed_wheel(&laid, precision, 10.0);
+        t.perform(&typed_wheel(precision, 10.0));
         assert_eq!(
             scroll.pixels(),
             before + 10.0,
             "immediate input starts at current pixels"
         );
-        laid.pump_for(Duration::from_millis(200));
+        t.pump_for(Duration::from_millis(200));
         assert_eq!(
             scroll.pixels(),
             before + 10.0,
             "interrupted target cannot overwrite input"
         );
-        dispatch_typed_wheel(&laid, Notched, 30.0);
-        laid.pump_for(Duration::ZERO);
-        laid.pump_for(Duration::from_millis(150));
+        t.perform(&typed_wheel(ScrollPrecision::Notched, 30.0));
+        t.pump_for(Duration::from_millis(150));
         assert_eq!(
             scroll.pixels(),
             before + 40.0,
             "old accepted target was retired"
         );
+        t.finish();
     }
 }
 
 pub(crate) fn replacing_or_unmounting_a_scrollable_retires_its_notched_motion() {
-    use flui_platform::input::pointer::ScrollPrecision::Notched;
+    use crate::nested_scroll::framed;
     let old = ScrollController::new();
     let new = ScrollController::new();
-    let vsync = Vsync::new();
-    let mut laid = crate::common::lay_out_animated(
-        animated_scroll_content(&old, &vsync),
-        tight(300.0, 300.0),
-        vsync.clone(),
-    );
-    dispatch_typed_wheel(&laid, Notched, 100.0);
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(Duration::from_millis(60));
+    let mut t = show(300.0, 300.0, long_list(&old));
+    t.perform(&typed_wheel(ScrollPrecision::Notched, 100.0));
+    t.pump_for(Duration::from_millis(60));
     let retired = old.pixels();
     assert!(
         retired > 0.0 && retired < 100.0,
         "the old owner's motion is live"
     );
-    laid.pump_widget(animated_scroll_content(&new, &vsync));
-    dispatch_typed_wheel(&laid, Notched, 50.0);
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(Duration::from_millis(150));
+    t.replace_root(framed(300.0, 300.0, long_list(&new)));
+    t.perform(&typed_wheel(ScrollPrecision::Notched, 50.0));
+    t.pump_for(Duration::from_millis(150));
     assert_eq!(
         old.pixels(),
         retired,
@@ -2622,40 +2613,27 @@ pub(crate) fn replacing_or_unmounting_a_scrollable_retires_its_notched_motion() 
         50.0,
         "replacement starts with its own accepted target"
     );
-    dispatch_typed_wheel(&laid, Notched, 100.0);
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(Duration::from_millis(60));
+    t.perform(&typed_wheel(ScrollPrecision::Notched, 100.0));
+    t.pump_for(Duration::from_millis(60));
     let unmounted = new.pixels();
-    laid.pump_widget(SizedBox::new(300.0, 300.0));
-    laid.pump_for(Duration::from_millis(200));
+    t.replace_root(framed(300.0, 300.0, SizedBox::new(300.0, 300.0)));
+    t.pump_for(Duration::from_millis(200));
     assert_eq!(
         new.pixels(),
         unmounted,
         "unmount retires motion before future frames"
     );
+    t.finish();
 }
 
 pub(crate) fn dragging_interrupts_notched_motion_and_windows_progress_independently() {
-    use flui_platform::input::pointer::ScrollPrecision::Notched;
     let scroll = ScrollController::new();
     let other = ScrollController::new();
-    let vsync = Vsync::new();
-    let mut laid = crate::common::lay_out_animated(
-        animated_scroll_content(&scroll, &vsync),
-        tight(300.0, 300.0),
-        vsync,
-    );
-    let other_vsync = Vsync::new();
-    let mut independent = crate::common::lay_out_animated(
-        animated_scroll_content(&other, &other_vsync),
-        tight(300.0, 300.0),
-        other_vsync,
-    );
-    dispatch_typed_wheel(&laid, Notched, 100.0);
-    dispatch_typed_wheel(&independent, Notched, 200.0);
-    laid.pump_for(Duration::ZERO);
-    independent.pump_for(Duration::ZERO);
-    laid.pump_for(Duration::from_millis(60));
+    let mut t = show(300.0, 300.0, long_list(&scroll));
+    let mut independent = show(300.0, 300.0, long_list(&other));
+    t.perform(&typed_wheel(ScrollPrecision::Notched, 100.0));
+    independent.perform(&typed_wheel(ScrollPrecision::Notched, 200.0));
+    t.pump_for(Duration::from_millis(60));
     assert_eq!(
         other.pixels(),
         0.0,
@@ -2669,18 +2647,19 @@ pub(crate) fn dragging_interrupts_notched_motion_and_windows_progress_independen
     // A wheel's easing is no motion a press catches: the press does not
     // hold it, and the drag that takes the contact past its slop stops the
     // easing where it shows and moves the content from there.
-    laid.dispatch_pointer_down(150.0, 200.0);
-    laid.dispatch_pointer_move(150.0, 180.0);
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, pt(150.0, 200.0));
+    finger.move_to(&mut t, pt(150.0, 180.0));
     let started = scroll.pixels();
     assert!(
         started >= grabbed,
         "the drag starts from the displayed position: {started} from {grabbed}"
     );
-    laid.dispatch_pointer_move(150.0, 170.0);
+    finger.move_to(&mut t, pt(150.0, 170.0));
     let dragged = scroll.pixels();
     assert!(dragged > started, "and moves the content");
-    laid.dispatch_pointer_cancel();
-    laid.pump_for(Duration::from_millis(200));
+    finger.cancel(&mut t);
+    t.pump_for(Duration::from_millis(200));
     assert_eq!(
         scroll.pixels(),
         dragged,
@@ -2692,14 +2671,15 @@ pub(crate) fn dragging_interrupts_notched_motion_and_windows_progress_independen
         200.0,
         "the independent owner's trajectory survives"
     );
-    dispatch_typed_wheel(&laid, Notched, 25.0);
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(Duration::from_millis(150));
+    t.perform(&typed_wheel(ScrollPrecision::Notched, 25.0));
+    t.pump_for(Duration::from_millis(150));
     assert_eq!(
         scroll.pixels(),
         dragged + 25.0,
         "next wheel uses the new drag position"
     );
+    t.finish();
+    independent.finish();
 }
 
 pub(crate) fn a_scrollable_swap_stops_old_motion_and_retires_its_jump_hook() {

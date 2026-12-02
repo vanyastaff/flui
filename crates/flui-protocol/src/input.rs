@@ -368,7 +368,8 @@ pub enum TrackpadAction {
         /// Degrees.
         degrees: f64,
     },
-    /// Pan by this much since the last step.
+    /// Pan by this much since the last step, as the scroll the fingers ask for: what is under
+    /// them scrolls by the delta as a wheel's delta scrolls it, in logical pixels.
     Pan {
         /// Rightwards.
         dx: f64,
