@@ -1048,6 +1048,13 @@ impl ViewState<Scrollable> for ScrollableState {
         self.remove_command_listener();
         self.detach_hooks();
         self.scroll_controller = incoming;
+        // The incoming position reports the extents its first layout gives
+        // it, as the one this state was mounted with does.
+        if let Some(handle) = &self.post_frame {
+            self.scroll_controller
+                .position()
+                .set_flush_handle(handle.clone());
+        }
         self.recognizer_owner = Rc::new(());
         self.install_fling_listener();
         self.install_fling_status_listener();
