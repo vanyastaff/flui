@@ -46,9 +46,9 @@ pub(crate) struct MaskMapping {
 /// The membership shader returns full coverage there without walking the
 /// tape, so an antialiased clip pays its samples only along its curves. It is
 /// derived from the tape and mapping the shader reads, in their `f32`
-/// values, and is conservative: a pixel is in it only when its whole square
-/// lies inside the node by more than the rounding of the shader's `f32`
-/// arithmetic, so the early answer is the answer the samples would give.
+/// values, and is conservative: a pixel is in it only when every sample the
+/// shader takes in it lies inside the node by more than the rounding of its
+/// `f32` arithmetic, so the early answer is the answer the samples would give.
 ///
 /// It is the union of two boxes, so a rounded rectangle's interior is the
 /// cross of its two arms and only its corners are sampled. The second box
@@ -83,6 +83,10 @@ impl MaskInterior {
 /// adds: a test rounds a handful of times in `f32` (`2^-24` each), so
 /// sixteen units bound it several times over.
 const MEMBERSHIP_SLACK: f64 = 1.0 / 1_048_576.0;
+
+/// How far the samples nearest a pixel's edges lie inside it: the shader
+/// samples at `(k + ½) / 8` of a pixel, `k` in `0..8`, and at its centre.
+const SAMPLE_INSET: f64 = 1.0 / 16.0;
 
 /// Mask pixels as a half-open box, signed so a node's interval can lie off
 /// the mask before it is clamped.
@@ -183,15 +187,21 @@ impl NodeAxis {
         (clamp(a.min(b)), clamp(a.max(b)))
     }
 
-    /// Pixels whose whole square maps into `[lo, hi]` with the slack to
-    /// spare on both sides.
+    /// Pixels every sample of which maps into `[lo, hi]` with the slack to
+    /// spare on both sides. The shader samples pixel `p` at `p + (k + ½) / 8`
+    /// on each axis and at its centre, all within
+    /// `[p + SAMPLE_INSET, p + 1 - SAMPLE_INSET]`, so a pixel whose square
+    /// only touches an edge of the interval at a whole pixel is inside.
     fn inside(self, lo: f64, hi: f64) -> (i64, i64) {
         let (lo, hi) = (lo + self.slack, hi - self.slack);
         if lo.is_nan() || hi.is_nan() || lo >= hi {
             return (0, 0);
         }
         let (s0, s1) = self.pixels(lo, hi);
-        (s0.ceil() as i64, s1.floor() as i64)
+        (
+            (s0 - SAMPLE_INSET).ceil() as i64,
+            (s1 + SAMPLE_INSET).floor() as i64,
+        )
     }
 
     /// Pixels some point of whose square maps within the slack of `[lo, hi]`.
@@ -788,7 +798,7 @@ impl ClipMaskPipeline {
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_clip_mask_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Clip Boolean Membership Resolve"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &view,
@@ -1003,7 +1013,7 @@ mod tests {
                 "a window-sized rounded rectangle keeps the cross of its arms",
                 vec![window; 16],
                 identity((1024, 1024)),
-                Some(interior(1, 33, 1023, 991).and(33, 1, 991, 1023)),
+                Some(interior(0, 32, 1024, 992).and(32, 0, 992, 1024)),
             ),
             (
                 "a hard rectangle at fractional edges",
@@ -1021,13 +1031,13 @@ mod tests {
                 "a scaled root and a mask origin off the attachment's corner",
                 vec![node(RECT, [60.0, 30.0, 40.0, 20.0], r(0.0), r(0.0))],
                 mapped([0.5, 0.0, 0.0, 0.5], [0.0, 0.0, 100.0, 40.0], (128, 64)),
-                Some(interior(21, 21, 99, 59)),
+                Some(interior(20, 20, 100, 60)),
             ),
             (
                 "a flipped node",
                 vec![flipped],
                 identity(small),
-                Some(interior(33, 1, 63, 63)),
+                Some(interior(32, 0, 64, 64)),
             ),
             (
                 "a tall corner keeps the vertical arm",
@@ -1038,13 +1048,13 @@ mod tests {
                     [24.0, 2.0, 2.0, 2.0],
                 )],
                 identity(small),
-                Some(interior(5, 1, 59, 63).and(1, 25, 63, 61)),
+                Some(interior(4, 0, 60, 64).and(0, 24, 64, 62)),
             ),
             (
                 "a superellipse",
                 vec![node(SUPERELLIPSE, [0.0, 0.0, 64.0, 64.0], r(16.0), r(16.0))],
                 identity(small),
-                Some(interior(1, 17, 63, 47).and(17, 1, 47, 63)),
+                Some(interior(0, 16, 64, 48).and(16, 0, 48, 64)),
             ),
             (
                 "nested leaves intersect",
@@ -1053,7 +1063,7 @@ mod tests {
                     node(RRECT, [8.0, 8.0, 48.0, 48.0], r(8.0), r(8.0)),
                 ],
                 identity(small),
-                Some(interior(9, 17, 55, 47).and(17, 9, 47, 55)),
+                Some(interior(8, 16, 56, 48).and(16, 8, 48, 56)),
             ),
             (
                 "a subtracted rectangle keeps the largest slab beside it",
@@ -1067,7 +1077,7 @@ mod tests {
                     ))),
                 ],
                 identity(small),
-                Some(interior(1, 1, 63, 39)),
+                Some(interior(0, 0, 64, 39)),
             ),
             (
                 "a subtracted node over the whole interior leaves none",
@@ -1153,13 +1163,13 @@ mod tests {
         let nodes = vec![window; 16];
         let mapping = identity((1024, 1024));
         // The cross of the two arms: only the four 32 × 32 corners sample.
-        let interior_area = 2 * 1022 * 958 - 958 * 958;
+        let interior_area = 2 * 1024 * 960 - 960 * 960;
         let sampled = 1024 * 1024 - interior_area;
         assert_eq!(
             membership_work(&nodes, &mapping).expect("in range"),
             (
                 sampled * 64 * 16 + interior_area,
-                Some(interior(1, 33, 1023, 991).and(33, 1, 991, 1023))
+                Some(interior(0, 32, 1024, 992).and(32, 0, 992, 1024))
             ),
         );
         assert_eq!(
@@ -1185,8 +1195,8 @@ mod tests {
         assert_eq!(
             membership_work(&[window], &mapping).expect("in range"),
             (
-                21_578_580,
-                Some(interior(13, 1, 6003, 3383).and(1, 13, 6015, 3371))
+                20_394_432,
+                Some(interior(12, 0, 6004, 3384).and(0, 12, 6016, 3372))
             ),
         );
     }
