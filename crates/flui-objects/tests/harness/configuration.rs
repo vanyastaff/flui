@@ -39,7 +39,7 @@ use super::RENDER_OBJECT_TYPES;
 
 /// The two constraints a row's tree is laid out under: a loose window and a small tight one,
 /// so a size, a count of children shown and an overflow can each come out otherwise.
-fn constraints() -> [BoxConstraints; 2] {
+pub(super) fn constraints() -> [BoxConstraints; 2] {
     [
         BoxConstraints::loose(Size::new(400.0, 300.0)),
         BoxConstraints::tight(Size::new(60.0, 45.0)),
@@ -112,10 +112,10 @@ fn leader_and_follower() -> TreeNode {
 }
 
 /// What builds a row's tree, each time the row mounts it.
-type BuildTree = fn() -> TreeNode;
+pub(super) type BuildTree = fn() -> TreeNode;
 
 /// Each type of `RENDER_OBJECT_TYPES`, with the tree that holds it.
-const ROWS: &[(&str, BuildTree)] = &[
+pub(super) const ROWS: &[(&str, BuildTree)] = &[
     ("RenderAlign", || {
         box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(leaf())
     }),

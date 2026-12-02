@@ -152,6 +152,8 @@ mod configuration;
 mod image_paint;
 #[path = "harness/overflow_bar.rs"]
 mod overflow_bar;
+#[path = "harness/predictions.rs"]
+mod predictions;
 #[path = "harness/shown.rs"]
 mod shown;
 #[path = "harness/sliver_pass_through.rs"]
@@ -13743,6 +13745,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     configuration,
     image_paint,
     overflow_bar,
+    predictions,
     shown,
     sliver_pass_through
 ];
