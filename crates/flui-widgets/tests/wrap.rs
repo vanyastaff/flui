@@ -204,7 +204,9 @@ pub(crate) fn wrap_options_reach_the_render_wrap() {
             SizedBox::new(40.0, 40.0).boxed(),
         ])
     };
-    let rows: Vec<(&str, Wrap, [(f64, f64); 3])> = vec![
+    /// A case: its name, the wrap, and each child's expected (x, y).
+    type Case = (&'static str, Wrap, [(f64, f64); 3]);
+    let rows: Vec<Case> = vec![
         // each run's free space leads: 100 − 80 and 100 − 40
         (
             "alignment end",

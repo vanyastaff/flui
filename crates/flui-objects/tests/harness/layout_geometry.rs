@@ -8,6 +8,11 @@
 //! formula it comes from. A table collects every mismatching case before it
 //! fails, so one broken option does not hide the others.
 
+#![expect(
+    clippy::type_complexity,
+    reason = "a table's row type is its columns, written once over the array it types"
+)]
+
 use std::fmt::Debug;
 
 use super::SizedBaselineProbe;
@@ -1328,10 +1333,9 @@ pub(super) fn harness_fitted_box_maps_its_child_for_each_fit() {
             // scale-down shrinks 400 wide to 200 and keeps the aspect
             BoxFit::Contain | BoxFit::FitWidth | BoxFit::ScaleDown => [(0.0, 25.0), (200.0, 75.0)],
             // output narrower: source (100·200/100, 100) = 200×100 at x 100,
-            // unscaled onto the box: x = 0 − 100
-            BoxFit::Cover | BoxFit::FitHeight => [(-100.0, 0.0), (300.0, 100.0)],
-            // source = destination = 200×100, the child's middle
-            BoxFit::None => [(-100.0, 0.0), (300.0, 100.0)],
+            // unscaled onto the box: x = 0 − 100; none takes the same
+            // source = destination = min(child, box) = 200×100, the middle
+            BoxFit::Cover | BoxFit::FitHeight | BoxFit::None => [(-100.0, 0.0), (300.0, 100.0)],
         };
         for (child, (width, height), expected) in [
             ("small", (40.0, 40.0), small),

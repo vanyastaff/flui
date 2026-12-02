@@ -132,7 +132,9 @@ pub(crate) fn flex_options_reach_the_render_flex() {
         Constrain::tight(Size::new(200.0, 100.0)).child(view)
     }
     let placed = |x, y, width, height| (Some(Size::new(width, height)), Offset::new(x, y));
-    let rows: Vec<(&str, Constrain, [(Option<Size>, Offset); 2])> = vec![
+    /// A case: its name, the mounted row, and each child's expected size and offset.
+    type Case = (&'static str, Constrain, [(Option<Size>, Offset); 2]);
+    let rows: Vec<Case> = vec![
         // free 200 − 50 = 150 leads
         (
             "main axis end",

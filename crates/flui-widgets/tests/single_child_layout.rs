@@ -48,7 +48,10 @@ fn leaf_corners(fixture: Constrain) -> [(f64, f64); 2] {
     ]
 }
 
-fn assert_rows(rows: Vec<(&str, Constrain, [(f64, f64); 2])>) {
+/// A case: its name, the mounted view, and where the leaf's two corners are painted.
+type Case = (&'static str, Constrain, [(f64, f64); 2]);
+
+fn assert_rows(rows: Vec<Case>) {
     let mut failures = Vec::new();
     for (case, fixture, expected) in rows {
         let actual = leaf_corners(fixture);

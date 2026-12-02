@@ -81,7 +81,9 @@ pub(crate) fn stack_options_reach_the_render_stack() {
         Constrain::new(BoxConstraints::new(50.0, 200.0, 40.0, 150.0)).child(view)
     }
     let leaf = || SizedBox::new(40.0, 20.0);
-    let rows: Vec<(&str, Constrain, (Option<Size>, Offset))> = vec![
+    /// A case: its name, the mounted stack, and the child's expected size and offset.
+    type Case = (&'static str, Constrain, (Option<Size>, Offset));
+    let rows: Vec<Case> = vec![
         // (200 − 40, 200 − 20)
         (
             "stack alignment",
