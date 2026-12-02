@@ -477,6 +477,14 @@ fn each_kind_of_input_lowers_into_the_rows_a_platform_delivers() {
                         precision: ScrollPrecision::Precise,
                         phase: Some(ScrollPhase::MomentumChanged),
                     },
+                    WheelAction::Scroll {
+                        at: LogicalPoint::new(30.0, 40.0),
+                        delta_x: 0.0,
+                        delta_y: 0.0,
+                        unit: ScrollUnit::Pixel,
+                        precision: ScrollPrecision::Precise,
+                        phase: Some(ScrollPhase::MomentumEnded),
+                    },
                 ],
             }],
             EventTime::from_nanos(0),
@@ -488,6 +496,8 @@ fn each_kind_of_input_lowers_into_the_rows_a_platform_delivers() {
                 "0 scroll mouse (30, 40) by (0, 24) Pixels Precise Changed",
                 "0 frame",
                 "0 scroll mouse (30, 40) by (0, 8) Pixels Precise MomentumChanged",
+                "0 frame",
+                "0 scroll mouse (30, 40) by (0, 0) Pixels Precise MomentumEnded",
                 "0 frame",
             ]),
         ),
@@ -825,6 +835,159 @@ fn a_trackpad_gesture_lowers_into_a_pan_zoom_and_a_phased_scroll() {
                 pointers: 1,
                 keys: 0,
             }),
+        ),
+    ];
+    for (case, sources, start, expected) in cases {
+        let lowered = host_input(&ActionSequence::new(sources), start)
+            .map(|rows| rows.iter().map(row_line).collect::<Vec<String>>());
+        let expected = expected.map(|lines| {
+            lines
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Vec<String>>()
+        });
+        assert_eq!(lowered, expected, "{case}");
+    }
+}
+
+/// The agent's device carries one scroll or trackpad gesture at a time, and what a wheel's
+/// phase opens is held as a trackpad gesture is: a sequence that leaves a scroll gesture open
+/// is refused as one that leaves a contact down, a second source's scroll or gesture is refused
+/// while the first's is under way, and a pointer's cancel takes the open gesture back ahead of
+/// itself, as a window withdraws a device's scroll when one of its pointers is cancelled.
+///
+/// Fails if an open phase is nobody's when its sequence ends, if two sources' gestures play
+/// into the one scroll a window keeps for the device, or if a cancel leaves a gesture held here
+/// that the window has withdrawn.
+#[test]
+fn the_agents_device_carries_one_scroll_or_trackpad_gesture_at_a_time() {
+    use flui_protocol::input::{ScrollPhase, ScrollPrecision, ScrollUnit, WheelAction};
+
+    let wheel = |actions: Vec<WheelAction>| InputSource::Wheel {
+        id: "wheel".to_owned(),
+        actions,
+    };
+    let scroll = |delta_y: f64, phase: Option<ScrollPhase>| WheelAction::Scroll {
+        at: LogicalPoint::new(30.0, 40.0),
+        delta_x: 0.0,
+        delta_y,
+        unit: ScrollUnit::Pixel,
+        precision: ScrollPrecision::Precise,
+        phase,
+    };
+    let still = || WheelAction::Pause { duration_ms: 0 };
+    let one_at_a_time = || {
+        Err(LoweringError::InvalidArgument {
+            reason: "the agent's device carries one scroll or trackpad gesture at a time",
+        })
+    };
+    let cases: Vec<Case> = vec![
+        (
+            "a scroll gesture left open",
+            vec![wheel(vec![
+                scroll(0.0, Some(ScrollPhase::Began)),
+                scroll(24.0, Some(ScrollPhase::Changed)),
+            ])],
+            START,
+            Err(LoweringError::LeftHeld {
+                pointers: 1,
+                keys: 0,
+            }),
+        ),
+        (
+            "momentum left open after its gesture ended",
+            vec![wheel(vec![
+                scroll(0.0, Some(ScrollPhase::Began)),
+                scroll(0.0, Some(ScrollPhase::Ended)),
+                scroll(8.0, Some(ScrollPhase::MomentumBegan)),
+            ])],
+            START,
+            Err(LoweringError::LeftHeld {
+                pointers: 1,
+                keys: 0,
+            }),
+        ),
+        (
+            "a trackpad gesture begun while a wheel's scroll gesture is open",
+            vec![
+                wheel(vec![
+                    scroll(0.0, Some(ScrollPhase::Began)),
+                    still(),
+                    scroll(0.0, Some(ScrollPhase::Ended)),
+                ]),
+                trackpad(vec![
+                    TrackpadAction::Pause { duration_ms: 0 },
+                    begin(5.0, 5.0),
+                    TrackpadAction::End,
+                ]),
+            ],
+            START,
+            one_at_a_time(),
+        ),
+        (
+            "a wheel's scroll while a trackpad gesture is under way",
+            vec![
+                trackpad(vec![
+                    begin(5.0, 5.0),
+                    TrackpadAction::Pinch { scale: 2.0 },
+                    TrackpadAction::End,
+                ]),
+                wheel(vec![still(), scroll(24.0, None), still()]),
+            ],
+            START,
+            one_at_a_time(),
+        ),
+        (
+            "a trackpad gesture after a wheel's scroll gesture closed",
+            vec![
+                wheel(vec![
+                    scroll(0.0, Some(ScrollPhase::Began)),
+                    scroll(0.0, Some(ScrollPhase::Ended)),
+                    still(),
+                    still(),
+                ]),
+                trackpad(vec![
+                    TrackpadAction::Pause { duration_ms: 0 },
+                    TrackpadAction::Pause { duration_ms: 0 },
+                    begin(5.0, 5.0),
+                    TrackpadAction::End,
+                ]),
+            ],
+            EventTime::from_nanos(0),
+            Ok(vec![
+                "0 scroll mouse (30, 40) by (0, 0) Pixels Precise Began",
+                "0 frame",
+                "0 scroll mouse (30, 40) by (0, 0) Pixels Precise Ended",
+                "0 frame",
+                "0 frame",
+                "0 frame",
+            ]),
+        ),
+        (
+            "a contact's cancel while a wheel's scroll gesture is open",
+            vec![
+                source(
+                    "finger",
+                    PointerDevice::Touch,
+                    vec![to(10.0, 10.0, 0), down(), PointerAction::Cancel],
+                ),
+                wheel(vec![
+                    scroll(0.0, Some(ScrollPhase::Began)),
+                    scroll(24.0, Some(ScrollPhase::Changed)),
+                    still(),
+                ]),
+            ],
+            EventTime::from_nanos(0),
+            Ok(vec![
+                "0 scroll mouse (30, 40) by (0, 0) Pixels Precise Began",
+                "16 frame",
+                "16 down touch Primary (10, 10)",
+                "16 scroll mouse (30, 40) by (0, 24) Pixels Precise Changed",
+                "16 frame",
+                "16 scroll mouse (30, 40) by (0, 0) Pixels Precise Cancelled",
+                "16 cancel touch",
+                "16 frame",
+            ]),
         ),
     ];
     for (case, sources, start, expected) in cases {

@@ -417,18 +417,28 @@ Its frame driver is `HeadlessHost`, which pumps a
   pointer press it does not release and a release it did not press, and lets
   keys stay down (`a_gesture_refuses_an_unpaired_press_or_release`). On
   `Observed`, `Tester::perform` sends it through the window's input lease as
-  one `input.inject`, and the lease keeps what it leaves held, a key or a
-  pointer's position, for the next step. On `Unobserved` the host plays it as
+  one `input.inject`, and the lease keeps what it leaves held, a key, a
+  pointer's position or a gesture under way, for the next step. On `Unobserved` the host plays it as
   host input (below), and a sequence that ends holding input is refused. On
   both a `hold` is a pause on the test's clock
   (`a_gesture_held_past_the_long_press_delay_is_a_long_press_and_one_held_short_is_not`,
   `an_unobserved_gesture_held_past_the_long_press_delay_is_a_long_press`).
   A `Trackpad` is one gesture that ends where its steps end, lowered into the
   pan-zoom and the phased precise scroll a platform reports for one, and a
-  `Wheel` names each scroll's unit, precision and phase; both play alike on
-  the two depths
+  `Wheel` names each scroll's unit, precision and phase; both reach the same
+  offsets and the same transform on the two depths
   (`a_trackpad_gesture_pans_and_zooms_alike_with_and_without_an_agent`,
   `a_wheel_names_its_precision_and_phase_and_scrolls_alike_with_and_without_an_agent`).
+  Their timing differs: through the agent each step is a frame after the one
+  before, and with no agent the steps of a tick that lasts no time carry one
+  timestamp, so a scenario whose recognizer reads a speed spaces its steps
+  with `hold`. The window's input lease owns a scroll or trackpad gesture
+  under way (ADR-0410): a wheel phase a sequence opens and does not close
+  stays the lease's until a later step closes it or the test ends, an
+  `Unobserved` tester refuses the sequence, and the agent's device carries one
+  such gesture at a time
+  (`the_agents_device_carries_one_scroll_or_trackpad_gesture_at_a_time` in
+  `flui-runtime`).
 - **A contact held between steps is the lease's, not the test's.**
   `scenario::HeldPointer` (`src/scenario/held_pointer.rs`) is a pointer's name
   and device and nothing else: each verb is one `Tester::perform` of a
@@ -447,6 +457,9 @@ Its frame driver is `HeadlessHost`, which pumps a
   (a finding, or a rule that did not run) is `TestError::AuditFailed` with
   the report
   (`an_audit_passes_only_a_frame_every_named_rule_ran_on_and_found_nothing_in`).
+  An empty list asks every rule the protocol names, so it fails on a window
+  that does not run them all. `Tester::audit` judges the frame last
+  presented and `Settled::audit` the frame its settle holds still.
 - **A tester with no agent is not a connection.** `Headless<Unobserved>`
   (`Tester::mount_unobserved`) attaches no agent and takes no lease, so it
   implements the sealed `scenario::Target`, which the tester's end and

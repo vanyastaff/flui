@@ -791,6 +791,10 @@ impl<C: Connection> Tester<C> {
     /// which rules ran. The counterparts are Flutter 3.50.1's `meetsGuideline` and XCUITest's
     /// `performAccessibilityAudit`.
     ///
+    /// The frame is the one the window last presented, whatever still moves in it: a screen
+    /// with an animation running is audited at a frame that holds still, through
+    /// [`Settled::audit`] after [`settle`](Self::settle) or [`freeze_at`](Self::freeze_at).
+    ///
     /// The end of every test audits its last frame for unnamed elements; this verb audits a
     /// frame in the middle of one, and by the rules the test names.
     ///
@@ -803,8 +807,10 @@ impl<C: Connection> Tester<C> {
         self.raised(result)
     }
 
-    /// Audit the frame the window last presented by `rules`; every rule the window knows when
-    /// `rules` is empty.
+    /// Audit the frame the window last presented by `rules`. An empty list asks every rule the
+    /// protocol names ([`AuditRule::ALL`]), so it passes only on a window that runs them all:
+    /// the failure lists each rule that did not run, with its reason. A test names the rules
+    /// it holds its screen to.
     ///
     /// # Errors
     ///

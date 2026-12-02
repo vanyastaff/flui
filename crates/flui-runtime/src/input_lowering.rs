@@ -10,13 +10,21 @@
 //!
 //! The plan's bounds and refusals are the protocol's. Lowering refuses only what a window
 //! cannot deliver: a key that is neither a W3C key name nor the text of one, a composition caret
-//! outside its text, a trackpad step outside a gesture it began.
+//! outside its text, a trackpad step outside a gesture it began, a second scroll or trackpad
+//! gesture while one is under way.
 //!
 //! A trackpad source lowers into the two streams a platform reports a trackpad's fingers as
 //! (ADR-0217 §4): a pinch or a rotation is a [`PanZoomEvent`] of the cumulative transform, and a
 //! pan is a precise [`ScrollEvent`] with a phase, in pixels. Each stream starts at the first step
 //! of its kind, so a gesture that only pans reports no pan-zoom, and both end where the gesture
 //! does.
+//!
+//! The held input is the one owner of a scroll or trackpad gesture under way (ADR-0410): a
+//! trackpad gesture begun, and the scroll gesture a wheel opened with a phase and has not closed.
+//! A window keys a device's scroll and pan-zoom by the device, and every lowered pointer is of
+//! [`DeviceId::AGENT`], so the held input carries one such gesture at a time, and a pointer's
+//! cancel, which withdraws the device's streams in the window, takes the gesture back ahead of
+//! itself.
 
 use std::collections::VecDeque;
 use std::time::Duration;
@@ -68,7 +76,7 @@ pub enum LoweringError {
         reason: &'static str,
     },
     /// The sequence ends holding input: a pointer with a button pressed or its contact down, a
-    /// trackpad gesture begun and not ended (counted with the pointers),
+    /// scroll or trackpad gesture under way (counted with the pointers),
     /// or a key pressed. Only [`host_input`] refuses it, since only an input lease keeps held
     /// input between two sequences.
     #[error(
@@ -76,7 +84,7 @@ pub enum LoweringError {
          input lease keeps nothing that lets them go"
     )]
     LeftHeld {
-        /// The pointers with a button pressed, their contact down or a gesture begun.
+        /// The pointers with a button pressed, their contact down or a gesture under way.
         pointers: usize,
         /// The keys pressed.
         keys: usize,
@@ -119,7 +127,8 @@ pub struct TimedHostInput {
 ///
 /// Held input has one owner on each path (ADR-0400 §2): on the agent's, the input lease keeps
 /// what a sequence leaves held for the next one. A host with no agent has no lease, so a sequence
-/// that ends holding a pointer's button, a contact or a key is refused here rather than played
+/// that ends holding a pointer's button, a contact, a key or a scroll or trackpad gesture under
+/// way is refused here rather than played
 /// with nothing to let it go later. For the same reason each sequence starts from nothing held,
 /// a pointer's position included: a pointer goes down where the sequence itself moved it, and one
 /// that goes down before any move of its own is refused, where the lease plays it at the
@@ -163,7 +172,6 @@ pub fn host_input(
             .checked_add(at)
             .ok_or_else(|| invalid("a sequence ends within the event timeline"))
     };
-    let mut made = Vec::new();
     for Tick { steps, lasts } in script.ticks {
         for Step { after, input } in steps {
             let at = tick_start.saturating_add(after);
@@ -172,12 +180,11 @@ pub fn host_input(
                 &script.sources,
                 input,
                 event_time(at)?,
-                &mut made,
+                &mut Rows {
+                    at,
+                    rows: &mut rows,
+                },
             )?;
-            rows.extend(made.drain(..).map(|input| TimedHostInput {
-                at,
-                input: HostInput::Platform(input),
-            }));
         }
         tick_start = tick_start.saturating_add(lasts);
         rows.push(TimedHostInput {
@@ -201,6 +208,34 @@ pub fn host_input(
         });
     }
     Ok(rows)
+}
+
+/// Where a lowering puts the events it makes: the agent's batch as it is, a host's rows each
+/// stamped with its offset. A sink of its own saves the host a buffer per sequence.
+pub(crate) trait Events {
+    /// `input` joins what was made, after everything made before it.
+    fn push(&mut self, input: PlatformInput);
+}
+
+impl Events for Vec<PlatformInput> {
+    fn push(&mut self, input: PlatformInput) {
+        Vec::push(self, input);
+    }
+}
+
+/// The rows of [`host_input`], taking each event at the offset of the step that makes it.
+struct Rows<'a> {
+    at: Duration,
+    rows: &'a mut Vec<TimedHostInput>,
+}
+
+impl Events for Rows<'_> {
+    fn push(&mut self, input: PlatformInput) {
+        self.rows.push(TimedHostInput {
+            at: self.at,
+            input: HostInput::Platform(input),
+        });
+    }
 }
 
 /// Input lowered for a window from one or more plans played in turn: their ticks, each with its
@@ -624,6 +659,9 @@ pub(crate) struct Contact {
     pub(crate) buttons: PointerButtons,
     /// The gesture a trackpad source began and has not ended.
     pub(crate) gesture: Option<TrackpadGesture>,
+    /// The precision of the scroll gesture a wheel source opened with a phase and has not
+    /// closed.
+    pub(crate) scrolling: Option<ScrollPrecision>,
 }
 
 /// A trackpad gesture under way: which of its two streams the window was told of.
@@ -644,21 +682,31 @@ impl Contact {
     }
 
     /// Whether something of it is left for a later input to let go: a button pressed, its
-    /// contact down, a trackpad gesture begun.
+    /// contact down, a trackpad gesture begun, a scroll gesture a wheel's phase opened.
     pub(crate) fn holds(&self) -> bool {
-        self.buttons != PointerButtons::NONE || self.gesture.is_some()
+        self.buttons != PointerButtons::NONE || self.streams()
     }
 
-    /// The platform takes the trackpad gesture under way back, stamped `time`: each stream the
-    /// window was told of is cancelled, into `out`. Whether a gesture was under way.
-    pub(crate) fn cancel_gesture(&mut self, time: EventTime, out: &mut Vec<PlatformInput>) -> bool {
-        let (Some(gesture), Some(at)) = (self.gesture.take(), self.at) else {
+    /// Whether a scroll or trackpad gesture of its own is under way: the one stream the agent's
+    /// device carries at a time, since a window keys a device's scroll and pan-zoom by the
+    /// device, and every lowered pointer is of [`DeviceId::AGENT`].
+    pub(crate) fn streams(&self) -> bool {
+        self.gesture.is_some() || self.scrolling.is_some()
+    }
+
+    /// The platform takes back the gesture under way, stamped `time`: each stream the window
+    /// was told of is cancelled, into `out`, a trackpad gesture's pan-zoom and phased scroll and
+    /// the scroll gesture a wheel's phase opened. Whether one was under way.
+    pub(crate) fn take_back(&mut self, time: EventTime, out: &mut impl Events) -> bool {
+        let (gesture, scrolling) = (self.gesture.take(), self.scrolling.take());
+        let (true, Some(at)) = (gesture.is_some() || scrolling.is_some(), self.at) else {
             return false;
         };
         let info = self.info();
         let position = PointerPosition::try_new(at)
-            .expect("BUG: a trackpad gesture began at a point the window takes");
-        if gesture.zoom.is_some() {
+            .expect("BUG: a gesture is under way at a point the window takes");
+        let still = ScrollDelta::zero(ScrollUnit::Pixels);
+        if gesture.is_some_and(|gesture| gesture.zoom.is_some()) {
             out.push(pan_zoom(
                 info,
                 time,
@@ -667,15 +715,22 @@ impl Contact {
                 Modifiers::NONE,
             ));
         }
-        if gesture.panning {
+        if gesture.is_some_and(|gesture| gesture.panning) {
             out.push(phased_scroll(
                 info,
                 time,
                 position,
                 ScrollPhase::Cancelled,
-                ScrollDelta::zero(ScrollUnit::Pixels),
+                still,
                 Modifiers::NONE,
             ));
+        }
+        if let Some(precision) = scrolling {
+            out.push(PlatformInput::Pointer(PointerEvent::Scroll(
+                ScrollEvent::new(info, time, position, still)
+                    .with_precision(precision)
+                    .with_phase(ScrollPhase::Cancelled),
+            )));
         }
         true
     }
@@ -708,7 +763,7 @@ impl Contact {
         step: TrackpadStep,
         time: EventTime,
         modifiers: Modifiers,
-        out: &mut Vec<PlatformInput>,
+        out: &mut impl Events,
     ) -> Result<(), LoweringError> {
         let info = self.info();
         let still = ScrollDelta::zero(ScrollUnit::Pixels);
@@ -898,6 +953,7 @@ impl Held {
             at: None,
             buttons: PointerButtons::NONE,
             gesture: None,
+            scrolling: None,
         });
         Ok(self
             .pointers
@@ -905,9 +961,39 @@ impl Held {
             .expect("BUG: a contact was just pushed"))
     }
 
+    /// Refuses a scroll or a trackpad gesture of `source` while another source's is under way:
+    /// the agent's device is one device, and a window keeps one scroll and one pan-zoom a
+    /// device, so a second source's would replace the first's with nothing said.
+    fn one_stream(&self, source: &Source) -> Result<(), LoweringError> {
+        let taken = self
+            .pointers
+            .iter()
+            .any(|contact| contact.source != source.name && contact.streams());
+        if taken {
+            return Err(invalid(
+                "the agent's device carries one scroll or trackpad gesture at a time",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Take back the scroll or trackpad gesture under way ([`Contact::take_back`]), stamped
+    /// `time`, into `out`: before a pointer of the device is cancelled, and as everything held
+    /// is let go. How many were under way.
+    pub(crate) fn take_back_streams(&mut self, time: EventTime, out: &mut impl Events) -> u32 {
+        let mut taken = 0_u32;
+        for contact in self.pointers.iter_mut().rev() {
+            if contact.take_back(time, out) {
+                taken = taken.saturating_add(1);
+            }
+        }
+        taken
+    }
+
     /// One input at `time`, of a script with `sources`, as the events it makes, pushed into `out`:
     /// none for an input that changes nothing the window sees, two where a trackpad step starts
-    /// or ends a stream. The held state moves on only when the input makes its events.
+    /// or ends a stream, and before a pointer's cancel the cancel of each stream of the gesture
+    /// under way. The held state moves on only when the input makes its events.
     ///
     /// # Errors
     ///
@@ -915,14 +1001,14 @@ impl Held {
     /// state is: a pointer that goes down before it has moved, a source that changes its kind of
     /// pointer, a point that is not finite, no pointer id left, a trackpad step outside a gesture
     /// or a gesture begun inside another, a cumulative pinch that leaves the positive finite
-    /// scales.
+    /// scales, a scroll or a trackpad gesture of one source while another source's is under way.
     pub(crate) fn step(
         &mut self,
         pointers: &mut u64,
         sources: &[Source],
         input: Input,
         time: EventTime,
-        out: &mut Vec<PlatformInput>,
+        out: &mut impl Events,
     ) -> Result<(), LoweringError> {
         let modifiers = modifiers_of(&self.keys);
         let made = match input {
@@ -1000,11 +1086,16 @@ impl Held {
                     return Ok(());
                 }
                 contact.buttons = PointerButtons::NONE;
-                PlatformInput::Pointer(PointerEvent::Cancel(PointerCancel::new(
+                let cancel = PlatformInput::Pointer(PointerEvent::Cancel(PointerCancel::new(
                     contact.info(),
                     time,
                     CancelReason::Platform,
-                )))
+                )));
+                // A window withdraws a device's scroll and pan-zoom as one of its pointers is
+                // cancelled, and every lowered pointer is of one device: the gesture under way
+                // is taken back first, so what is held here is what the window holds.
+                self.take_back_streams(time, out);
+                cancel
             }
             Input::Scroll {
                 source,
@@ -1013,6 +1104,7 @@ impl Held {
                 precision,
                 phase,
             } => {
+                self.one_stream(&sources[source])?;
                 let contact = self.contact(pointers, &sources[source])?;
                 let position =
                     PointerPosition::try_new(at).map_err(|_| invalid("a point is finite"))?;
@@ -1020,10 +1112,16 @@ impl Held {
                 let mut scroll = ScrollEvent::new(contact.info(), time, position, delta)
                     .with_precision(precision)
                     .with_modifiers(modifiers);
-                // A wheel's phase is what its device reports and is passed on as written: the
-                // window keeps no gesture for it, so a phase may open in one sequence and close
-                // in a later one.
+                // A wheel's phase is what its device reports and is passed on as written. One
+                // that opens a scroll gesture leaves it this contact's until a phase closes
+                // it, in this sequence or a later one.
                 if let Some(phase) = phase {
+                    contact.scrolling = match phase {
+                        ScrollPhase::Ended
+                        | ScrollPhase::Cancelled
+                        | ScrollPhase::MomentumEnded => None,
+                        _ => Some(precision),
+                    };
                     scroll = scroll.with_phase(phase);
                 }
                 PlatformInput::Pointer(PointerEvent::Scroll(scroll))
@@ -1053,6 +1151,9 @@ impl Held {
             }
             Input::Ime(event) => PlatformInput::Ime(event),
             Input::Trackpad { source, step } => {
+                if matches!(step, TrackpadStep::Begin { .. }) {
+                    self.one_stream(&sources[source])?;
+                }
                 let contact = self.contact(pointers, &sources[source])?;
                 return contact.trackpad(step, time, modifiers, out);
             }

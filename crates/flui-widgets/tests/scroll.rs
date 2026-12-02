@@ -47,13 +47,11 @@ use flui_objects::{
     RenderSliverConstrainedCrossAxis, RenderSliverCrossAxisGroup, RenderSliverToBoxAdapter,
 };
 use flui_protocol::geometry::LogicalPoint;
-use flui_protocol::input::{
-    ActionSequence, InputSource, KeyAction, PointerDevice, ScrollPhase, ScrollPrecision,
-};
+use flui_protocol::input::{ActionSequence, PointerDevice, ScrollPhase, ScrollPrecision};
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::view::ScrollDirection;
 use flui_semantics::SemanticsRole;
-use flui_testing::scenario::gesture::{Gesture, Wheel, tap_at};
+use flui_testing::scenario::gesture::{Gesture, Keys, Wheel, tap_at};
 use flui_testing::scenario::{FRAME, HeldPointer, TestWindow, Tester, WindowSpec, find};
 use flui_view::environment::VsyncScope;
 use flui_view::{IntoView, SignalWriteExt, ViewExt};
@@ -118,15 +116,12 @@ fn wheel(x: f64, y: f64, dx: f64, dy: f64) -> ActionSequence {
 
 /// The key named `key` going down (`true`) or up, held by the window's input between steps.
 fn key(key: &str, down: bool) -> ActionSequence {
-    let key = key.to_owned();
-    ActionSequence::new(vec![InputSource::Keys {
-        id: "keys".into(),
-        actions: vec![if down {
-            KeyAction::Down { key }
-        } else {
-            KeyAction::Up { key }
-        }],
-    }])
+    let keys = if down {
+        Keys::new().down(key)
+    } else {
+        Keys::new().up(key)
+    };
+    Gesture::new().keys(keys).build()
 }
 
 #[derive(Clone, flui_view::prelude::StatelessView)]

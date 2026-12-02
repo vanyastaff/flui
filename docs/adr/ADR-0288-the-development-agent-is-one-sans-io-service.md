@@ -20,7 +20,11 @@
   for §1's last sentence only: an app that installs no hook links none of the agent's owner
   side; and [ADR-0403](ADR-0403-a-protocol-method-is-named-for-its-subject-or-its-instrument.md)
   for the names `input.release`, `record.start` and `record.stop` and the event names `input`,
-  `record` and `record_native` in §9, §10 and §11 only: what the methods do is unchanged.
+  `record` and `record_native` in §9, §10 and §11 only: what the methods do is unchanged; and
+  [ADR-0410](ADR-0410-the-input-lease-owns-the-scroll-or-trackpad-gesture-under-way.md) for
+  §9's refusal of a trackpad gesture, its list of what a sequence leaves held and a release
+  lets go, and its list of what is refused whole only: a trackpad gesture plays, the lease owns
+  the scroll or trackpad gesture under way, and a step it cannot take fails at its tick.
 - **Related:** [ADR-0238](ADR-0238-flui-driver-protocol.md) (the protocol);
   [ADR-0287](ADR-0287-owner-state-is-committed-before-user-code-runs.md) (user code runs after
   the state is committed); [ADR-0083](ADR-0083-one-frame-transaction-in-flui-runtime.md) (what
@@ -214,12 +218,13 @@ tick per frame boundary, after the frame's commit anchor: a tick lasts as long a
 pause or move, on the frame clock, and a move is spread over the frames of its span. Its device
 is `DeviceId::AGENT`, reserved but not contactless: its pointers touch down and lift as a
 finger's do, each with an id of its own. Its keys go where the platform's do, to the active
-window, whichever window the call names. What a sequence leaves held (a contact down, a trackpad
-gesture begun, a key pressed) belongs to the lease it was asked through: an `InputLease` from
+window, whichever window the call names. What a sequence leaves held (a contact down, a scroll or
+trackpad gesture under way, a key pressed) belongs to the lease it was asked through: an `InputLease` from
 `AgentWindow::input_lease`, `Send`, not `Clone`, released when it is dropped. The window takes
 `input.inject` and `input.release` through a lease only, and answers them `invalid_argument`
-through `AgentWindow::call`. A release cancels the contacts held down and the gesture begun (counted
-with the pointers) and lifts the keys held,
+through `AgentWindow::call`. A release takes back the gesture under way (cancelled in each stream the
+window was told of, counted
+with the pointers), cancels the contacts held down and lifts the keys held,
 the latest first, and says how many of each. A dropped lease is recorded on the window's port
 and released at the owner's next drain, counted before the drain reads its commands: every call
 asked through it was enqueued before it was dropped, so the call is taken first, and the work
@@ -231,11 +236,18 @@ asks for; a sequence that fails part of the way answers the failure with a `part
 counting the ticks that went out. The reply's deadline adds the sequence's span
 (`InputParams::holds_for`). A sequence the window cannot play as asked is refused whole before
 anything plays: more than 32 sources, 4096 ticks or ten minutes, two sources of one name, a key
-that is neither a W3C key name nor the text of one, a point or pressure out of range, or a
-trackpad step outside a gesture (`invalid_argument`). A trackpad gesture plays as the two streams
+that is neither a W3C key name nor the text of one, a point or pressure out of range
+(`invalid_argument`). A trackpad gesture plays as the two streams
 a platform reports one as: a pan-zoom of the cumulative scale and rotation, and a precise scroll
 with its phases for a pan. A wheel's scroll carries the precision and the phase the sequence
-names, passed on as written. A window keeps at most 64 queued
+names, and a phase that opens a scroll gesture leaves it the lease's until a phase closes it.
+Whether a step fits is the lease's to say, since an earlier injection may have begun a gesture
+(ADR-0410): a pinch, a rotation, a pan or an end with no gesture begun, a gesture begun inside
+another, a pinch that takes the cumulative scale out of the positive finite numbers, and a scroll
+or a trackpad gesture of one source while another source's is under way (the agent's device
+carries one at a time) fail at their tick (`invalid_argument`, with the `partial` effect above),
+as a contact that goes down before it has moved does; what the earlier ticks pressed or began
+stays with the lease. A window keeps at most 64 queued
 injections and releases, and answers one past that `busy`, retry `soon`.
 
 §10. **A window journals the input it is delivered.** Once an agent has been handed a window,

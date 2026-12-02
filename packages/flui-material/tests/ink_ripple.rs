@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use flui_material::{InkWell, RippleConfiguration, RippleScope, StateLayerAlpha, Theme, ThemeData};
 use flui_protocol::geometry::LogicalPoint;
-use flui_protocol::input::{PointerAction, PointerButton, PointerDevice, STEP};
+use flui_protocol::input::{PointerButton, PointerDevice, STEP};
 use flui_sdk::animation::MotionOverride;
 use flui_sdk::geometry::{Point, Rect};
 use flui_sdk::painting::styling::Color;
@@ -532,18 +532,11 @@ fn buttons() -> HeldPointer {
 pub fn releasing_another_button_leaves_the_primary_pressing() {
     let mut t = mount(tinted(well()));
     let mouse = buttons();
-    mouse.press(&mut t, LogicalPoint::new(50.0, 20.0));
+    let at = LogicalPoint::new(50.0, 20.0);
+    mouse.press(&mut t, at);
     t.pump_for(ms(30));
-    // Both changes are one step: a path would begin with a move.
-    t.perform(&mouse.sequence(vec![
-        PointerAction::Down {
-            button: PointerButton::Secondary,
-            pressure: None,
-        },
-        PointerAction::Up {
-            button: PointerButton::Secondary,
-        },
-    ]));
+    mouse.press_button(&mut t, at, PointerButton::Secondary);
+    mouse.release_button(&mut t, PointerButton::Secondary);
     t.pump_for(ms(100));
     let held = waves(&mut t);
     assert_eq!(held.len(), 1, "the press keeps its wave");
@@ -559,16 +552,12 @@ pub fn a_primary_release_under_another_button_ends_the_press() {
     let mouse = buttons();
     mouse.press(&mut t, LogicalPoint::new(50.0, 20.0));
     t.pump_for(ms(100));
-    // Both changes are one step: a path would begin with a move.
-    t.perform(&mouse.sequence(vec![
-        PointerAction::Down {
-            button: PointerButton::Secondary,
-            pressure: None,
-        },
-        PointerAction::Up {
-            button: PointerButton::Primary,
-        },
-    ]));
+    mouse.press_button(
+        &mut t,
+        LogicalPoint::new(50.0, 20.0),
+        PointerButton::Secondary,
+    );
+    mouse.release(&mut t);
     t.pump_for(ms(75));
     let fading = waves(&mut t);
     assert_eq!(fading.len(), 1, "the wave is fading");

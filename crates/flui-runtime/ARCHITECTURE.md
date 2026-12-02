@@ -1137,13 +1137,23 @@ input that steps each lowered input into the `PlatformInput` a platform would de
 (`Held::step`): one event for a pointer, wheel or key input, and for a trackpad step the events of
 the two streams a platform reports a trackpad as (ADR-0217 §4), a `PanZoom` of the cumulative
 pinch and rotation and a precise `Scroll` with a phase for a pan, each stream started by the
-first step of its kind and ended with the gesture; a step outside a gesture is refused where it
-plays. Its one other player, `input_lowering::host_input`, plays a sequence whole,
+first step of its kind and ended with the gesture; a step outside a gesture, a gesture begun
+inside another and a pinch that takes the cumulative scale out of the positive finite numbers
+fail where they play, at their tick. The held input is the one owner of a scroll or trackpad
+gesture under way (ADR-0410): a trackpad gesture begun, and the scroll gesture a wheel opens with
+a phase and has not closed with `Ended`, `Cancelled` or `MomentumEnded`. The agent's device
+carries one of them at a time, since a window keys a device's scroll and pan-zoom by the device
+and every lowered pointer is of `DeviceId::AGENT`: a scroll or a trackpad gesture of one source
+while another source's is under way fails at its tick (`invalid_argument`), and a pointer's
+cancel, which withdraws the device's streams in the window, takes the gesture under way back
+ahead of itself (`Held::take_back_streams`). Its one other player,
+`input_lowering::host_input`, plays a sequence whole,
 from a fresh held state, into `HostInput` rows (each input at its tick's start plus its offset,
 a `Frame` at each tick's end, the agent's pointer ids and device), and refuses a sequence that
-ends holding a pointer, a key or a trackpad gesture begun (`LoweringError::LeftHeld`), since only a lease keeps held input
-between sequences (for the same reason a pointer that goes down before a move of its own in the
-sequence is refused, where the lease would press it where an earlier sequence left it);
+ends holding a pointer, a key or a scroll or trackpad gesture under way
+(`LoweringError::LeftHeld`, a gesture counted among its pointers), since only a lease keeps held
+input between sequences (for the same reason a pointer that goes down before a move of its own in
+the sequence is refused, where the lease would press it where an earlier sequence left it);
 `flui-testing`'s tester with no agent plays those rows. `agent_input.rs`
 keeps what only a lease does with held input (its release, the mark an act takes as it starts,
 the let-go of what the act pressed since) and the queue; it queues the lowered script
@@ -1159,15 +1169,19 @@ inputs of one tick and a release follows a move by a frame at least. An input go
 `handle_input_from`, the path the platform's input takes (`handle_input_on`), marked as the
 agent's; each event is contained so one handler's panic does not keep the rest out, and the wake
 for the next tick and the parking of the answer run inside the same containment, after the
-input, so the first panic continues once all went in. What a lease holds (contacts down, keys pressed) is kept per lease; a release
-cancels the contacts and lifts the keys, the latest first. A lease the agent drops is recorded on
+input, so the first panic continues once all went in. What a lease holds (contacts down, keys
+pressed, a scroll or trackpad gesture under way) is kept per lease; a release takes the gesture
+back, each stream the window was told of cancelled, then
+cancels the contacts and lifts the keys, the latest first, and counts a gesture taken back among
+its pointers. A lease the agent drops is recorded on
 the port (`DevAgentPort::release`, which wakes the owner) and released by the drain, which counts
 the dropped leases before it reads its commands and releases them after: a call asked through a
 lease was enqueued before the lease was dropped, so it is taken first, and work still queued
 through the lease is answered `LeaseReleased` (`gone`). The last tick parks the reply as an act's
 reading (`ReadingOwed`), so it is answered once a frame has passed since that input, with
 `observed`, the window's journal entries its ticks made. A failure part of the way answers
-`InputPartial`, the failure's code with a `partial` effect counting ticks. A window that closes
+`InputPartial`, the failure's code with a `partial` effect counting ticks; what the ticks before
+it pressed or began stays with the lease, until its release. A window that closes
 answers its queued input `gone`. Pinned by `tests/contracts/agent_input.rs`, `agent_service.rs` and
 `input_lowering.rs`.
 
@@ -1212,7 +1226,9 @@ answers `timeout` with the ticks played. An act's input is a gesture whole: when
 last tick, its deadline passed or a tick failed, what it pressed and still holds is let go at once
 as `input.release` lets go (the contacts it put down cancelled, its keys up, the latest first), a
 button it pressed on a contact the lease already held down released with the contact left down,
-and what the lease held before it started stays held, button by button (`Held::let_go_since`), so
+and what the lease held before it started stays held, button by button (`Held::let_go_since`),
+but for the scroll or trackpad gesture under way when a contact is cancelled, taken back ahead of
+the cancel, so
 the lease's next gesture
 through the same source presses again. Until then the input's deadline is a wake of the agent
 (`next_act_deadline`), so a window that draws nothing answers its acts on time and nothing plays

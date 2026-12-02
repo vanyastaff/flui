@@ -1517,10 +1517,12 @@ fn a_semantics_action_reaches_the_handler_an_element_published() {
 /// An audit in the middle of a test judges the frame shown by the rules it names: a named
 /// button of the minimum size passes and the report lists the rules that ran; a target under
 /// the minimum size is a finding of its rule, carried by the error with the whole report; a
-/// rule the window does not run keeps the audit from passing; and a settled frame audits alike.
+/// rule the window does not run keeps the audit from passing, as an empty list does, which asks
+/// every rule the protocol names; and a settled frame audits alike, by both of its forms.
 ///
 /// Fails if the verb passes an audit with a finding or with a rule that did not run, drops the
-/// report from its error, or audits by other rules than the ones named.
+/// report from its error, audits by other rules than the ones named, or takes an empty list for
+/// the rules the window runs.
 #[test]
 fn an_audit_passes_only_a_frame_every_named_rule_ran_on_and_found_nothing_in() {
     use flui_protocol::audit::AuditRule;
@@ -1541,6 +1543,35 @@ fn an_audit_passes_only_a_frame_every_named_rule_ran_on_and_found_nothing_in() {
         Verdict::Pass,
         "the settled frame audits as the tester does"
     );
+
+    let held = t
+        .settle()
+        .try_audit(&[AuditRule::Unnamed, AuditRule::FocusOrder])
+        .expect_err("a rule that does not run fails the settled frame's audit too");
+    assert!(
+        matches!(held, TestError::AuditFailed { .. }),
+        "the settled frame's audit fails as the tester's does: {held}"
+    );
+    drop(held);
+
+    let every = t
+        .try_audit(&[])
+        .expect_err("an empty list asks every rule, and the window does not run them all");
+    let TestError::AuditFailed { report, .. } = &every else {
+        panic!("rules that did not run fail the audit: {every}");
+    };
+    assert_eq!(
+        (report.verdict, report.findings.len()),
+        (Verdict::CannotVerify, 0),
+        "{report:?}"
+    );
+    assert!(!report.not_checked.is_empty(), "{report:?}");
+    assert_eq!(
+        report.checked.len() + report.not_checked.len(),
+        AuditRule::ALL.len(),
+        "every rule the protocol names is asked: {report:?}"
+    );
+    drop(every);
 
     let unverified = t
         .try_audit(&[AuditRule::Unnamed, AuditRule::FocusOrder])

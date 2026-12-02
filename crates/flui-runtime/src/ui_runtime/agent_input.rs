@@ -14,16 +14,21 @@
 //! one injection at a time, in the order they came.
 //!
 //! What an injection leaves held (a contact down, a button or a key pressed, a trackpad gesture
-//! begun) is its lease's ([`flui_view::dev_agent::InputLease`]) and stays held across injections,
-//! as the platform's input would. `input.release`, or the lease going, lets it go: contacts are
-//! cancelled, never lifted (a lift could click), a trackpad gesture is cancelled in each stream it
-//! started (its pan-zoom and its phased scroll), then keys come up, the latest first.
+//! begun, the scroll gesture a wheel opened with a phase and has not closed) is its lease's
+//! ([`flui_view::dev_agent::InputLease`]) and stays held across injections, as the platform's
+//! input would. `input.release`, or the lease going, lets it go: the scroll or trackpad gesture
+//! under way is taken back, cancelled in each stream the window was told of (a trackpad's
+//! pan-zoom and its phased scroll, a wheel's scroll gesture), then contacts are cancelled, never
+//! lifted (a lift could click), then keys come up, the latest first. The lease is the one owner
+//! of such a gesture, and the agent's device carries one at a time (ADR-0410).
 //!
 //! An act's input is a gesture whole, which presses and lets go of what it presses: when it stops
 //! before its last tick (its act's promise ran out, or a tick could not be delivered), what it
 //! pressed and still holds is let go at once: a contact it put down is cancelled as above, a button
 //! it pressed on a contact the lease already held down is released with the contact left down, and
-//! its keys come up. What the lease held before it started stays held, button by button. So the
+//! its keys come up. What the lease held before it started stays held, button by button, but for
+//! the scroll or trackpad gesture under way when a contact is cancelled: a pointer's cancel
+//! withdraws the device's streams in the window, so the gesture is taken back ahead of it. So the
 //! lease's next gesture through the same source presses again, as it would on a fresh lease. A
 //! key the lease held as an act's input started is the earlier step's: the act neither presses
 //! nor releases it, so a chord naming a key an earlier injection left down sends no second press
@@ -110,16 +115,14 @@ fn is_kept_key(input: &Input, kept: Option<&HeldMark>) -> bool {
 /// What only a lease does with the input it holds: let go of it all, mark it as an act starts,
 /// and let go of what the act pressed since.
 impl Held {
-    /// Let go of everything held, stamped `time`: each contact cancelled and each trackpad
-    /// gesture under way taken back, the latest first, then each key up, the latest first. The
-    /// input, and how many contacts (a gesture counted with them) and keys it let go.
+    /// Let go of everything held, stamped `time`: the scroll or trackpad gesture under way
+    /// taken back, then each contact cancelled, the latest first, then each key up, the latest
+    /// first. The input, and how many contacts (a gesture counted with them) and keys it let go.
     fn let_go(mut self, time: EventTime) -> (Vec<PlatformInput>, Released) {
         let mut batch = Vec::new();
         let mut released = Released::default();
-        for contact in self.pointers.iter_mut().rev() {
-            if contact.cancel_gesture(time, &mut batch) {
-                released.pointers = released.pointers.saturating_add(1);
-            }
+        released.pointers = self.take_back_streams(time, &mut batch);
+        for contact in self.pointers.iter().rev() {
             if contact.buttons != PointerButtons::NONE {
                 batch.push(PlatformInput::Pointer(PointerEvent::Cancel(
                     PointerCancel::new(contact.info(), time, CancelReason::Platform),
@@ -160,7 +163,9 @@ impl Held {
     /// does, the latest first: each contact of `sources` that went down since is cancelled, and a
     /// contact `before` held down keeps the buttons it held, each button pressed on it since
     /// released by a button change (the contact stays down, so nothing lifts it); then each key
-    /// pressed since goes up. What `before` held stays held.
+    /// pressed since goes up. What `before` held stays held, but for the scroll or trackpad
+    /// gesture under way when a contact is cancelled whole, which is taken back ahead of the
+    /// cancel that withdraws it in the window.
     fn let_go_since(
         &mut self,
         before: &HeldMark,
@@ -168,6 +173,8 @@ impl Held {
         time: EventTime,
     ) -> Vec<PlatformInput> {
         let mut batch = Vec::new();
+        // Whether a contact was cancelled whole.
+        let mut cancelled = false;
         for contact in self.pointers.iter_mut().rev() {
             let ours = sources.iter().any(|source| source.name == contact.source);
             if !ours || contact.buttons == PointerButtons::NONE {
@@ -199,12 +206,21 @@ impl Held {
                 // Down since, or (never, for a contact a button holds down) at no point the
                 // window takes: cancelled whole.
                 _ => {
+                    cancelled = true;
                     contact.buttons = PointerButtons::NONE;
                     batch.push(PlatformInput::Pointer(PointerEvent::Cancel(
                         PointerCancel::new(contact.info(), time, CancelReason::Platform),
                     )));
                 }
             }
+        }
+        if cancelled {
+            // A pointer of the device was cancelled: the gesture the lease holds under way is
+            // taken back ahead of it, as a pointer's own cancel does ([`Held::step`]).
+            let mut ahead = Vec::new();
+            self.take_back_streams(time, &mut ahead);
+            ahead.append(&mut batch);
+            batch = ahead;
         }
         let mut at = self.keys.len();
         while at > 0 {

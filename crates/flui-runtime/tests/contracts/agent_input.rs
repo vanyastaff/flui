@@ -483,25 +483,49 @@ fn input_the_window_cannot_play_as_asked_is_refused_whole() {
 }
 
 /// A sequence that fails part of the way through stops there: the error says how many of its
-/// ticks went out.
+/// ticks went out. A contact that goes down before it has moved fails so, and so does a trackpad
+/// step with no gesture begun, which only the lease knows as the step is played.
+///
+/// Fails if a step the window cannot play is refused before the ticks ahead of it play, or
+/// answers without the count of the ticks that went out.
 #[test]
 fn an_injection_that_fails_part_of_the_way_says_how_far_it_got() {
     let (mut host, _agent, window, _seen) = shown();
     let lease = window.input_lease().expect("leased");
-    // The contact presses before it has moved anywhere: the second tick cannot play.
-    let mut press = inject(&lease, vec![pointer(vec![pause(0), down(), up()])]);
-
-    let failed = answered(&mut host, &mut press, 10)
-        .0
-        .expect_err("a contact goes down where it is");
-    assert_eq!(failed.code, ErrorCode::InvalidArgument, "{failed:?}");
-    let effect = failed.effect.clone().expect("a partial effect");
-    assert_eq!(effect.kind, EffectKind::Partial, "{failed:?}");
-    assert_eq!(
-        (effect.sent, effect.total, effect.unit),
-        (Some(1), Some(3), Some(EffectUnit::Tick)),
-        "{failed:?}"
-    );
+    let cases: [(&str, Vec<InputSource>, u32); 2] = [
+        (
+            "a contact that presses before it has moved anywhere, at the second tick",
+            vec![pointer(vec![pause(0), down(), up()])],
+            3,
+        ),
+        (
+            "a pinch with no gesture begun, at the second tick",
+            vec![InputSource::Trackpad {
+                id: "pad".to_owned(),
+                actions: vec![
+                    TrackpadAction::Pause { duration_ms: 0 },
+                    TrackpadAction::Pinch { scale: 2.0 },
+                ],
+            }],
+            2,
+        ),
+    ];
+    for (case, sources, total) in cases {
+        let mut failing = inject(&lease, sources);
+        let failed = answered(&mut host, &mut failing, 10).0.expect_err(case);
+        assert_eq!(
+            failed.code,
+            ErrorCode::InvalidArgument,
+            "{case}: {failed:?}"
+        );
+        let effect = failed.effect.clone().expect("a partial effect");
+        assert_eq!(effect.kind, EffectKind::Partial, "{case}: {failed:?}");
+        assert_eq!(
+            (effect.sent, effect.total, effect.unit),
+            (Some(1), Some(total), Some(EffectUnit::Tick)),
+            "{case}: {failed:?}"
+        );
+    }
 }
 
 /// A source keeps the kind of pointer it was first used as, across the injections of a lease:
@@ -544,31 +568,51 @@ fn a_trackpad_source_named_as_a_held_contact_is_refused() {
     assert_eq!((released.pointers, released.keys), (1, 0), "{released:?}");
 }
 
-/// A release lets go the latest contact first, and takes back of a trackpad gesture only the
-/// streams it began: a gesture that only panned ends in a cancelled scroll and no gesture step,
-/// one that only pinched in a cancelled gesture step and no scroll.
+/// A release takes back the scroll or trackpad gesture under way, then lets go the latest
+/// contact first. Of a gesture it takes back only the streams that began, each with a cancel:
+/// a trackpad gesture that only panned, and a scroll gesture a wheel's phase left open, end in a
+/// scroll of the `cancelled` phase that scrolls nothing, at the precision the gesture had, and
+/// no gesture step; a gesture that only pinched ends in a cancelled gesture step and no scroll.
+/// Each is counted with the pointers let go, and a second release finds nothing.
 ///
-/// Fails if a release cancels the contacts in the order they went down, cancels a pan-zoom
-/// that never started, or leaves a scroll gesture begun.
+/// Fails if a release cancels the contacts in the order they went down, ends a gesture as a
+/// lift would or with a scroll that moves, cancels a pan-zoom that never started, or leaves a
+/// scroll gesture a wheel opened for the window to time out.
 #[test]
-fn a_release_lets_go_the_latest_first_and_only_the_streams_a_gesture_began() {
+fn a_release_takes_back_the_gesture_under_way_and_lets_go_the_latest_contact_first() {
+    use flui_protocol::input::{ScrollPhase, ScrollPrecision, ScrollUnit, WheelAction};
     use flui_widgets::Row;
 
-    let seen: Seen = Arc::default();
-    let cancelled = |name: &'static str| {
-        let seen = Arc::clone(&seen);
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let listening = |name: &'static str| {
+        let (cancelled, scrolled) = (Arc::clone(&seen), Arc::clone(&seen));
         Listener::new()
             .behavior(HitTestBehavior::Opaque)
             .on_pointer_cancel(
                 move |_: &mut flui_view::EventContext<'_>,
                       _: flui_interaction::pointer::PointerDispatch<'_>| {
-                    seen.lock().push(name);
+                    cancelled.lock().push(format!("{name} cancel"));
+                },
+            )
+            .on_pointer_signal(
+                move |_: &mut flui_view::EventContext<'_>,
+                      dispatch: flui_interaction::pointer::PointerDispatch<'_>| {
+                    if let PointerEvent::Scroll(scroll) = dispatch.global {
+                        scrolled.lock().push(format!(
+                            "{name} scroll {:?} {:?} by ({}, {})",
+                            scroll.phase,
+                            scroll.precision,
+                            scroll.delta.x(),
+                            scroll.delta.y()
+                        ));
+                    }
                 },
             )
             .child(SizedBox::new(100.0, 200.0))
     };
-    let (mut host, _agent, window) = opened(&Row::new((cancelled("left"), cancelled("right"))));
+    let (mut host, _agent, window) = opened(&Row::new((listening("left"), listening("right"))));
     let lease = window.input_lease().expect("leased");
+    let take = || -> Vec<String> { seen.lock().drain(..).collect() };
     let finger = |id: &str, x: f64| InputSource::Pointer {
         id: id.to_owned(),
         device: PointerDevice::Touch,
@@ -584,40 +628,66 @@ fn a_release_lets_go_the_latest_first_and_only_the_streams_a_gesture_began() {
         .expect("the release runs");
     assert_eq!((released.pointers, released.keys), (2, 0), "{released:?}");
     assert_eq!(
-        *seen.lock(),
-        ["right", "left"],
+        take(),
+        ["right cancel", "left cancel"],
         "the contact that went down last is let go first"
     );
 
-    let begin = TrackpadAction::Begin {
-        at: LogicalPoint::new(50.0, 100.0),
+    let over_left = LogicalPoint::new(50.0, 100.0);
+    let pad = |step: TrackpadAction| InputSource::Trackpad {
+        id: "pad".to_owned(),
+        actions: vec![TrackpadAction::Begin { at: over_left }, step],
+    };
+    let wheel = |delta_y: f64, phase: ScrollPhase| WheelAction::Scroll {
+        at: over_left,
+        delta_x: 0.0,
+        delta_y,
+        unit: ScrollUnit::Pixel,
+        precision: ScrollPrecision::Notched,
+        phase: Some(phase),
     };
     let rows = [
         (
-            "a gesture that only panned",
-            TrackpadAction::Pan { dx: 0.0, dy: 8.0 },
+            "a trackpad gesture that only panned",
+            pad(TrackpadAction::Pan { dx: 0.0, dy: 8.0 }),
             vec![InputKind::Scroll, InputKind::Scroll, InputKind::Scroll],
+            vec![
+                "left scroll Some(Began) Precise by (0, 0)",
+                "left scroll Some(Changed) Precise by (0, 8)",
+                "left scroll Some(Cancelled) Precise by (0, 0)",
+            ],
         ),
         (
-            "a gesture that only pinched",
-            TrackpadAction::Pinch { scale: 2.0 },
+            "a trackpad gesture that only pinched",
+            pad(TrackpadAction::Pinch { scale: 2.0 }),
             vec![InputKind::Gesture, InputKind::Gesture, InputKind::Gesture],
+            vec![],
+        ),
+        (
+            "a scroll gesture a wheel's phase left open",
+            InputSource::Wheel {
+                id: "wheel".to_owned(),
+                actions: vec![
+                    wheel(0.0, ScrollPhase::Began),
+                    wheel(8.0, ScrollPhase::Changed),
+                ],
+            },
+            vec![InputKind::Scroll, InputKind::Scroll, InputKind::Scroll],
+            vec![
+                "left scroll Some(Began) Notched by (0, 0)",
+                "left scroll Some(Changed) Notched by (0, 8)",
+                "left scroll Some(Cancelled) Notched by (0, 0)",
+            ],
         ),
     ];
-    for (case, step, expected) in rows {
+    for (case, source, kinds, scrolls) in rows {
         let from = read_journal(&mut host, &window, None, None)
             .span
             .map(|span| span.to);
-        let mut begun = inject(
-            &lease,
-            vec![InputSource::Trackpad {
-                id: "pad".to_owned(),
-                actions: vec![begin.clone(), step],
-            }],
-        );
+        let mut begun = inject(&lease, vec![source]);
         answered(&mut host, &mut begun, 10)
             .0
-            .expect("the gesture begins");
+            .expect("the gesture is left under way");
         let mut released = release(&lease);
         let released = answered(&mut host, &mut released, 4)
             .0
@@ -630,9 +700,15 @@ fn a_release_lets_go_the_latest_first_and_only_the_streams_a_gesture_began() {
                 .iter()
                 .map(|entry| entry.kind)
                 .collect::<Vec<InputKind>>(),
-            expected,
+            kinds,
             "{case}: the stream's start, its step and its cancel: {journal:?}"
         );
+        assert_eq!(take(), scrolls, "{case}: what the scroll stream was told");
+        let mut again = release(&lease);
+        let again = answered(&mut host, &mut again, 4)
+            .0
+            .expect("a release with nothing held");
+        assert_eq!((again.pointers, again.keys), (0, 0), "{case}: {again:?}");
     }
 }
 

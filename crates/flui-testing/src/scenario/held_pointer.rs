@@ -4,10 +4,10 @@
 //! A [`Gesture`](super::gesture::Gesture) is one whole stroke and refuses a press it does not
 //! lift. A held pointer is the other shape: each of its verbs is one sequence played through
 //! [`Tester::perform`], and the window's input lease keeps the press, the position and the
-//! buttons between them, so the test holds nothing but the pointer's name. The counterpart in
-//! Flutter 3.50.1's `flutter_test` is `TestGesture` (`startGesture`, `moveTo`, `up`, `cancel`),
-//! in Compose `performTouchInput { down(); moveTo(); up() }`, in Playwright `page.mouse.down`,
-//! `move` and `up`.
+//! buttons between them, so the test holds nothing but the pointer's name and device. The
+//! counterpart in Flutter 3.50.1's `flutter_test` is `TestGesture` (`startGesture`, `moveTo`,
+//! `up`, `cancel`), in Compose `performTouchInput { down(); moveTo(); up() }`, in Playwright
+//! `page.mouse.down`, `move` and `up`.
 //!
 //! Only a tester with its agent ([`Observed`]) has a lease, so only it holds a pointer; a cost
 //! scenario ([`Unobserved`](super::Unobserved)) plays whole gestures.
@@ -42,8 +42,8 @@ use flui_protocol::input::{
     ActionSequence, InputSource, PointerAction, PointerButton, PointerDevice,
 };
 
-use super::gesture::Pointer;
-use super::headless::{FRAME, Headless, Observed};
+use super::gesture::{Pointer, frame_moves};
+use super::headless::{Headless, Observed};
 use super::tester::Tester;
 
 /// One pointer of a device, which keeps its name across the steps of a test: two named alike
@@ -94,7 +94,9 @@ impl HeldPointer {
         self.press_button(t, at, PointerButton::Primary);
     }
 
-    /// `button` goes down at `at` and stays down.
+    /// `button` goes down at `at` and stays down. The lease takes a press as a platform's
+    /// pointer does: on a pointer whose `button` is already down it is a move to `at` and no
+    /// second press.
     #[track_caller]
     pub fn press_button(
         &self,
@@ -124,14 +126,14 @@ impl HeldPointer {
     /// evenly spaced samples of a stroke whose speed a later release reads.
     #[track_caller]
     pub fn sweep(&self, t: &mut Tester<Headless<Observed>>, points: &[LogicalPoint]) {
-        self.step(t, through(points));
+        self.step(t, frame_moves(points).collect::<Vec<PointerAction>>());
     }
 
     /// [`sweep`](Self::sweep) that lifts the primary button at the last point a frame after it
     /// arrives, while the stroke still moves: a release that flings.
     #[track_caller]
     pub fn flick(&self, t: &mut Tester<Headless<Observed>>, points: &[LogicalPoint]) {
-        let mut actions = through(points);
+        let mut actions = frame_moves(points).collect::<Vec<PointerAction>>();
         actions.push(PointerAction::Up {
             button: PointerButton::Primary,
         });
@@ -144,7 +146,8 @@ impl HeldPointer {
         self.release_button(t, PointerButton::Primary);
     }
 
-    /// `button` lifts where the pointer is.
+    /// `button` lifts where the pointer is. A button that is up lifts nothing: no event is
+    /// sent.
     #[track_caller]
     pub fn release_button(&self, t: &mut Tester<Headless<Observed>>, button: PointerButton) {
         self.step(t, vec![PointerAction::Up { button }]);
@@ -180,20 +183,14 @@ impl HeldPointer {
         self.step(t, actions);
     }
 
-    /// The sequence of `actions` for this pointer alone, as each verb sends it: what a test
-    /// plays through [`Tester::try_perform`] to read the refusal of a step.
-    #[must_use]
-    pub fn sequence(&self, actions: Vec<PointerAction>) -> ActionSequence {
-        ActionSequence::new(vec![InputSource::Pointer {
+    /// `actions` of this pointer alone, played as one step.
+    #[track_caller]
+    fn step(&self, t: &mut Tester<Headless<Observed>>, actions: Vec<PointerAction>) {
+        t.perform(&ActionSequence::new(vec![InputSource::Pointer {
             id: self.id.clone(),
             device: self.device,
             actions,
-        }])
-    }
-
-    #[track_caller]
-    fn step(&self, t: &mut Tester<Headless<Observed>>, actions: Vec<PointerAction>) {
-        t.perform(&self.sequence(actions));
+        }]));
     }
 }
 
@@ -204,17 +201,4 @@ fn jump(to: LogicalPoint) -> PointerAction {
         duration_ms: 0,
         pressure: None,
     }
-}
-
-/// A move to each of `points`, a [`FRAME`] each.
-fn through(points: &[LogicalPoint]) -> Vec<PointerAction> {
-    let frame = u64::try_from(FRAME.as_millis()).expect("BUG: a frame lasts a few milliseconds");
-    points
-        .iter()
-        .map(|&to| PointerAction::Move {
-            to,
-            duration_ms: frame,
-            pressure: None,
-        })
-        .collect()
 }

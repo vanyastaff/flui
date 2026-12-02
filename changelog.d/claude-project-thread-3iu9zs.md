@@ -32,6 +32,12 @@
   scrollable's offset grows by a positive delta). A gesture a sequence leaves begun is held by
   the input lease, counted with its pointers, and cancelled when the lease releases. A trackpad
   step outside a gesture is `invalid_argument`.
+  The lease owns the scroll gesture a wheel opens with a phase the same way (ADR-0410):
+  `input.release` and the lease's end take it back as cancelled, counted in
+  `Released::pointers`, and a host with no lease refuses a sequence that leaves one open
+  (`LeftHeld`). The agent's device carries one scroll or trackpad gesture at a time: a second
+  source's is `invalid_argument`, and a pointer's cancel takes the gesture under way back ahead
+  of itself.
 - **`flui-protocol`**: `WheelAction::Scroll` and `PlannedInput::Scroll` have the fields
   `precision` and `phase`, which a struct literal now names.
 - **`flui-driver`**: an OS lane refuses a scroll that names its precision or its phase

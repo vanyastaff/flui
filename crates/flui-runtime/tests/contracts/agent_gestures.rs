@@ -1612,6 +1612,75 @@ fn an_act_cut_short_keeps_what_its_lease_held_before_it() {
     );
 }
 
+/// An act cut after its press cancels its contact, and a window withdraws a device's scroll as
+/// one of its pointers is cancelled: the scroll gesture the lease holds open, left by an earlier
+/// `input.inject`, is taken back ahead of the contact's cancel, so `input.release` then finds
+/// nothing of it.
+///
+/// Fails if the lease goes on holding a scroll gesture the window has withdrawn: the release
+/// would count it, and its next phase would join a scroll that is not there.
+#[test]
+fn an_act_cut_short_takes_back_the_scroll_gesture_its_lease_held_open() {
+    use flui_protocol::input::{
+        ActionSequence, InputParams, InputSource, ScrollPhase, ScrollPrecision, ScrollUnit,
+        WheelAction,
+    };
+    let (mut host, _agent, window, lease, _presses) = shown();
+    let phase = |delta_y: f64, phase: ScrollPhase| WheelAction::Scroll {
+        at: LogicalPoint::new(190.0, 390.0),
+        delta_x: 0.0,
+        delta_y,
+        unit: ScrollUnit::Pixel,
+        precision: ScrollPrecision::Precise,
+        phase: Some(phase),
+    };
+    let open = ActionSequence::new(vec![InputSource::Wheel {
+        id: "wheel".to_owned(),
+        actions: vec![
+            phase(0.0, ScrollPhase::Began),
+            phase(4.0, ScrollPhase::Changed),
+        ],
+    }]);
+    let mut open = lease
+        .call::<method::InputInject>(InputParams::new(lease.window(), open))
+        .expect("the inbox has room");
+    answered(&mut host, &mut open, 10)
+        .0
+        .expect("the scroll gesture is left open");
+    let journaled = journal(&mut host, &window).entries.len();
+    let mut drag: DragParams = serde_json::from_value(json!({
+        "target": { "locator": { "name": { "match": "exact", "text": "Go" } } },
+        "to": { "locator": { "name": { "match": "exact", "text": "Enable" } } },
+    }))
+    .expect("a drag reads");
+    drag.options = timeout(drag.options, 50);
+    let mut drag = ask::<method::ElementDragTo>(&lease, drag);
+    let cut = refused_slowly(&mut host, &mut drag);
+    assert_eq!(cut.code, ErrorCode::Timeout, "{cut:?}");
+    let entries = journal(&mut host, &window).entries.split_off(journaled);
+    let ends = entries
+        .iter()
+        .map(|entry| entry.kind)
+        .filter(|kind| matches!(kind, InputKind::Scroll | InputKind::PointerCancel))
+        .collect::<Vec<InputKind>>();
+    assert_eq!(
+        ends,
+        [InputKind::Scroll, InputKind::PointerCancel],
+        "the open scroll is cancelled ahead of the contact: {entries:?}"
+    );
+    let mut released = lease
+        .call::<method::InputRelease>(flui_protocol::session::WindowParams::new(lease.window()))
+        .expect("the inbox has room");
+    let released = answered(&mut host, &mut released, 10)
+        .0
+        .expect("the lease lets go");
+    assert_eq!(
+        (released.pointers, released.keys),
+        (0, 0),
+        "nothing of the scroll gesture is left to let go"
+    );
+}
+
 /// How many of `kinds` are `kind`.
 fn count_of_kinds(kinds: &[InputKind], kind: InputKind) -> usize {
     kinds.iter().filter(|made| **made == kind).count()

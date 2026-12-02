@@ -53,8 +53,8 @@ use std::time::Duration;
 
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::{
-    ActionSequence, InputSource, KeyAction, PlanError, PointerAction, PointerButton, PointerDevice,
-    ScrollPhase, ScrollPrecision, ScrollUnit, TrackpadAction, WheelAction, plan,
+    ActionSequence, InputSource, KeyAction, MAX_TICKS, PlanError, PointerAction, PointerButton,
+    PointerDevice, ScrollPhase, ScrollPrecision, ScrollUnit, TrackpadAction, WheelAction, plan,
 };
 
 /// Input from several devices, aligned by tick: tick `n` of every source plays together, and
@@ -278,10 +278,12 @@ impl Pointer {
     /// Move to each of `points` in turn, a frame each: samples evenly spaced in time, which a
     /// release right after them reads a steady speed from.
     #[must_use]
-    pub fn through(self, points: &[LogicalPoint]) -> Self {
-        points
-            .iter()
-            .fold(self, |path, &to| path.move_to(to, super::FRAME))
+    pub fn through(mut self, points: &[LogicalPoint]) -> Self {
+        if let Some(&last) = points.last() {
+            self.at = last;
+        }
+        self.actions.extend(frame_moves(points));
+        self
     }
 
     /// Move by `dx`, `dy` logical pixels from where the pointer is, over `over`.
@@ -351,6 +353,9 @@ impl Pointer {
 /// A tester with its agent plays a tick a frame, so the steps arrive a frame apart; with no
 /// agent they arrive at one instant unless a [`hold`](Self::hold) parts them.
 ///
+/// The window keeps one scroll and one pan-zoom for the tester's device, so a gesture that
+/// also plays a [`Wheel`] while the trackpad's is under way is refused when it is played.
+///
 /// ```
 /// use flui_protocol::geometry::LogicalPoint;
 /// use flui_testing::scenario::gesture::{Gesture, Trackpad};
@@ -383,10 +388,12 @@ impl Trackpad {
         self
     }
 
-    /// Pinch by `scale` in all, in `steps` steps of one factor each (one step for zero).
+    /// Pinch by `scale` in all, in `steps` steps of one factor each (one step for zero). More
+    /// steps than a sequence plays ticks ([`MAX_TICKS`]) are built as one past that bound,
+    /// which [`Gesture::try_build`] refuses.
     #[must_use]
     pub fn pinch_in(self, scale: f64, steps: u32) -> Self {
-        let steps = steps.max(1);
+        let steps = bounded(steps);
         let each = scale.powf(1.0 / f64::from(steps));
         (0..steps).fold(self, |pad, _| pad.pinch(each))
     }
@@ -406,10 +413,11 @@ impl Trackpad {
         self
     }
 
-    /// Scroll by `dx`, `dy` in all, in `steps` equal steps (one step for zero).
+    /// Scroll by `dx`, `dy` in all, in `steps` equal steps (one step for zero), bounded as
+    /// [`pinch_in`](Self::pinch_in)'s are.
     #[must_use]
     pub fn pan_in(self, dx: f64, dy: f64, steps: u32) -> Self {
-        let steps = steps.max(1);
+        let steps = bounded(steps);
         let (each_x, each_y) = (dx / f64::from(steps), dy / f64::from(steps));
         (0..steps).fold(self, |pad, _| pad.pan(each_x, each_y))
     }
@@ -438,8 +446,14 @@ impl Trackpad {
 /// applies a precise scroll as it comes. The counterparts are Playwright's `mouse.wheel` and
 /// Flutter 3.50.1's `TestPointer.scroll`, which carry a delta alone.
 ///
-/// A phase is passed on as written: the window keeps no gesture for a wheel, so one tester
-/// step may open a phase and a later one close it.
+/// A phase is passed on as written. One that opens a scroll gesture (`began`, `changed` and
+/// the momentum phases before `momentum_ended`) leaves it the input lease's until a phase
+/// closes it, so one tester step may open a gesture and a later one close it, and the end of
+/// the test takes back one left open, with a `cancelled` scroll. A tester with no agent has no
+/// lease, so a gesture there closes in the sequence that opens it, or the sequence is refused
+/// as one that leaves a contact down. The window keeps one scroll for the tester's device:
+/// while a wheel's gesture is open, another source's scroll and a [`Trackpad`] gesture are
+/// refused, and a pointer's cancel takes the open gesture back with it.
 ///
 /// ```
 /// use flui_protocol::geometry::LogicalPoint;
@@ -612,6 +626,24 @@ impl fmt::Display for GestureError {
 }
 
 impl std::error::Error for GestureError {}
+
+/// A move to each of `points`, a [`FRAME`](super::FRAME) each: the one frame-spaced path, of
+/// [`Pointer::through`] and of a held pointer's sweep.
+pub(super) fn frame_moves(points: &[LogicalPoint]) -> impl Iterator<Item = PointerAction> + '_ {
+    let frame = millis(super::FRAME);
+    points.iter().map(move |&to| PointerAction::Move {
+        to,
+        duration_ms: frame,
+        pressure: None,
+    })
+}
+
+/// The steps a split pinch or pan takes: at least one, and at most one past the ticks a
+/// sequence plays, so a count past the bound is refused by the plan and never built in full.
+fn bounded(steps: u32) -> u32 {
+    let most = u32::try_from(MAX_TICKS).map_or(u32::MAX, |ticks| ticks.saturating_add(1));
+    steps.clamp(1, most)
+}
 
 /// `duration` in whole milliseconds, the protocol's unit, saturating.
 fn millis(duration: Duration) -> u64 {

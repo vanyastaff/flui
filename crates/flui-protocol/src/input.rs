@@ -253,7 +253,10 @@ pub enum WheelAction {
             serde(default, skip_serializing_if = "crate::skip::is_default")
         )]
         precision: ScrollPrecision,
-        /// Where the scroll sits in a scroll gesture; absent for a wheel tick outside one.
+        /// Where the scroll sits in a scroll gesture; absent for a wheel tick outside one. A
+        /// phase that opens a gesture leaves it held by the input lease, as a contact down is,
+        /// until [`ScrollPhase::Ended`], [`ScrollPhase::Cancelled`] or
+        /// [`ScrollPhase::MomentumEnded`] closes it.
         #[cfg_attr(
             feature = "serde",
             serde(default, skip_serializing_if = "Option::is_none")
@@ -1153,13 +1156,13 @@ impl Journal {
     }
 }
 
-/// What `input.release` answers: the contacts and keys the agent had held and let go.
+/// What `input.release` answers: the contacts, gestures and keys the agent had held and let go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub struct Released {
-    /// Pointer contacts and buttons released or cancelled.
+    /// Pointer contacts cancelled, a scroll or trackpad gesture taken back counted as one.
     pub pointers: u32,
     /// Keys released.
     pub keys: u32,

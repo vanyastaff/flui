@@ -680,16 +680,28 @@
   `a_wheel_names_its_precision_and_phase_and_scrolls_alike_with_and_without_an_agent`,
   `a_held_pointer_keeps_its_press_between_steps_and_reports_a_sweep_a_frame_apart`,
   `a_semantics_action_reaches_the_handler_an_element_published`,
-  `an_audit_passes_only_a_frame_every_named_rule_ran_on_and_found_nothing_in`. Дубли, которые
+  `an_audit_passes_only_a_frame_every_named_rule_ran_on_and_found_nothing_in`,
+  `an_audit_failure_counts_the_findings_its_report_does_not_list`,
+  `a_pen_path_through_points_reports_each_a_frame_apart_and_ends_at_the_last`. Владелец жеста
+  (ADR-0410), `flui-runtime`: `the_agents_device_carries_one_scroll_or_trackpad_gesture_at_a_time`
+  (открытая фаза колёсика без аренды даёт `LeftHeld`, второй жест устройства `invalid_argument`,
+  отмена указателя забирает жест перед собой),
+  `a_release_takes_back_the_gesture_under_way_and_lets_go_the_latest_contact_first`,
+  `an_act_cut_short_takes_back_the_scroll_gesture_its_lease_held_open`,
+  `an_injection_that_fails_part_of_the_way_says_how_far_it_got`. Сценарий
+  `scroll_steps_heard_by_a_listener` (`flui-widgets`, `perf`) строит жест вне окна замера, а
+  `host_input` кладёт события прямо в строки, без буфера на каждую последовательность:
+  выделений 1230 → 1140, байт 441480 → 443010 (контакт удержанного ввода несёт жест трекпада и
+  открытую фазу, его буфер на четыре контакта вырос на 160 байт за шаг). Дубли, которые
   глаголы заменили: источники ввода, собранные в тесте руками (`InputSource::Pointer` и
-  `Wheel`), 9 в 8 файлах → 0, среди них `tests/common/contact.rs` у `flui-widgets` с его 17
+  `Wheel`), 10 в 9 файлах → 0, среди них `tests/common/contact.rs` у `flui-widgets` с его 17
   пользователями и свои удержанные контакты в пяти файлах `flui-material` и одном
   `flui-cupertino`, теперь на `HeldPointer` и `Gesture`; вызовы
   `connection_mut().call::<SemanticsAct>` вне контракта самого метода в `flui-runtime`, 10 в
   8 файлах → 0, теперь `Tester::semantics_action`. Счётчик использований из правил: 2491 в
   203 файлах → 2329 в 203. Прогоны (`cargo nextest run --locked`): `-p flui-driver -p
   flui-runtime -p flui-protocol -p flui-testing -p flui-material -p flui-cupertino -p
-  flui-widgets` 1741 прошли; clippy `--all-targets -D warnings` чист у этих семи крейтов.
+  flui-widgets` 1748 прошли; clippy `--all-targets -D warnings` чист у этих семи крейтов.
 
 ## Перенос
 
@@ -1101,7 +1113,9 @@
   названы в записи `lay_out` файла `docs/gaps.md`, среди них инерция после пана трекпада. Строка
   `a_step_that_is_not_finite_reaches_no_participant` держит лишь «шаг не доходит до участника и не
   двигает позицию»: охранники контроллера, владельца и цепочки перекрывают друг друга. Счётчик по
-  `crates/flui-widgets`: 1896 в 101 файле → 1734 в 101. Дальше: остальные файлы прокрутки и
+  `crates/flui-widgets`: 1896 в 101 файле → 1734 в 101 («до» снято на базе ветки, `c18189e`: пересчёт
+  на коммите прошлой записи даёт 1892 в 100, и `ScrollListener` добавил четыре места на старой
+  форме в новом файле). Дальше: остальные файлы прокрутки и
   жестов на старой форме (`dismissible.rs`, `reorderable.rs`, `interactive_viewer.rs`).
 
 ### TP15. Цель `perf` в `flui-widgets`

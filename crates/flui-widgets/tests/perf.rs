@@ -1894,12 +1894,13 @@ fn scroll_cost(listened: bool) -> (u32, Cost) {
         list.boxed()
     };
     let mut t = Tester::mount_unobserved(view, TestWindow::default());
+    // Built once, outside the measured window: the window holds what a scroll step asks of the
+    // heap, not what the test's own builder does.
+    let one_line = Gesture::new()
+        .wheel(Wheel::at(LogicalPoint::new(WIDTH / 2.0, HEIGHT / 2.0)).lines(0.0, 1.0))
+        .build();
     let notch = |t: &mut Tester<Headless<Unobserved>>| {
-        t.perform(
-            &Gesture::new()
-                .wheel(Wheel::at(LogicalPoint::new(WIDTH / 2.0, HEIGHT / 2.0)).lines(0.0, 1.0))
-                .build(),
-        );
+        t.perform(&one_line);
         t.pump_for(Duration::from_millis(300));
     };
     // Warm: the first steps size what the later ones reuse.

@@ -602,7 +602,8 @@ pub(crate) fn pull_to_refresh_ignores_wheel_and_fling_and_resets_on_loss() {
     }
 }
 
-/// A trackpad pan and its momentum toward the top never pull.
+/// A trackpad pan and its momentum toward the top never pull, though the same pan the other way
+/// scrolls the list.
 pub(crate) fn a_trackpad_pan_and_its_momentum_never_pull() {
     let inbox = Inbox::new();
     let mut t = inbox.show(Axis::Vertical);
@@ -612,6 +613,20 @@ pub(crate) fn a_trackpad_pan_and_its_momentum_never_pull() {
         move || most.set(most.get().max(refresh.pull_distance_px()))
     }));
     let cursor = LogicalPoint::new(100.0, 150.0);
+    // The control: the same pan the other way scrolls the list, so the pan below reaches it
+    // and is taken past the top it starts from.
+    t.perform(
+        &Gesture::new()
+            .trackpad((0..4).fold(Trackpad::at(cursor), |pad, _| {
+                pad.hold(FRAME).pan(0.0, 25.0)
+            }))
+            .build(),
+    );
+    let down = inbox.list.pixels();
+    assert!(
+        down > 0.0 && down <= 100.0,
+        "a trackpad pan toward the bottom scrolls the list: {down}"
+    );
     t.perform(
         &Gesture::new()
             .trackpad((0..8).fold(Trackpad::at(cursor), |pad, _| {
@@ -641,6 +656,7 @@ pub(crate) fn a_trackpad_pan_and_its_momentum_never_pull() {
         "a trackpad pan and its momentum never pull"
     );
     assert_eq!(inbox.started(), 0, "and refresh nothing");
+    assert_eq!(inbox.list.pixels(), 0.0, "the list is back at its top");
     t.finish();
 }
 

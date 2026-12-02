@@ -436,7 +436,8 @@ fn a_lane_sent_a_composition_directly_refuses_it() {
 }
 
 /// What no OS lane sends is refused before any event, naming what it lacks: a point outside the
-/// window, a trackpad gesture, a virtual pointer, a pointer's cancel, a scroll by lines.
+/// window, a trackpad gesture, a virtual pointer, a pointer's cancel, a scroll by lines, a scroll
+/// that names its precision or its phase.
 #[test]
 fn input_no_lane_sends_is_refused_before_any_event() {
     let outside = os_events(

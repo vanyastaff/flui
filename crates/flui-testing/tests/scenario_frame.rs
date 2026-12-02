@@ -263,7 +263,8 @@ fn a_gesture_held_past_the_long_press_delay_is_a_long_press_and_one_held_short_i
 /// contact stays with the window's input lease past the step. A key may stay down: the lease
 /// keeps it on a tester with an agent, and a tester without one refuses the gesture when it is
 /// performed. A sequence the protocol's plan refuses is refused by the builder, before any path
-/// plays it.
+/// plays it, a pinch or a pan split into more steps than a sequence plays among them, and one
+/// split into no steps is one step.
 #[test]
 fn a_gesture_refuses_an_unpaired_press_or_release() {
     let at = LogicalPoint::new(10.0, 10.0);
@@ -300,6 +301,31 @@ fn a_gesture_refuses_an_unpaired_press_or_release() {
         matches!(too_many, Err(GestureError::Plan(_))),
         "a sequence the protocol's plan refuses is refused when it is built: {too_many:?}"
     );
+    for (name, split) in [
+        ("pinch", Trackpad::at(at).pinch_in(2.0, u32::MAX)),
+        ("pan", Trackpad::at(at).pan_in(0.0, 10.0, u32::MAX)),
+    ] {
+        let refused = Gesture::new().trackpad(split).try_build();
+        assert!(
+            matches!(refused, Err(GestureError::Plan(_))),
+            "a {name} split into more steps than a sequence plays is refused, not built: \
+             {refused:?}"
+        );
+    }
+    for (name, split, one) in [
+        (
+            "pinch",
+            Trackpad::at(at).pinch_in(2.0, 0),
+            Trackpad::at(at).pinch(2.0),
+        ),
+        (
+            "pan",
+            Trackpad::at(at).pan_in(0.0, 10.0, 0),
+            Trackpad::at(at).pan(0.0, 10.0),
+        ),
+    ] {
+        assert_eq!(split, one, "a {name} split into no steps is one step");
+    }
 }
 
 /// `tap_at` is one touch contact, not a mouse, that moves to the point, goes down there and
@@ -350,6 +376,54 @@ fn tap_at_is_one_touch_contact_down_and_up_at_its_point() {
 fn tap_at_refuses_a_point_past_the_plans_range() {
     let past_the_range = flui_protocol::input::MAX_COORDINATE * 2.0;
     let _refused = tap_at(LogicalPoint::new(past_the_range, 0.0));
+}
+
+/// A pen is a device of its own, and `through` reports each of its points a frame after the one
+/// before and leaves the pointer at the last of them, so a move by an offset starts there. A
+/// path through no points stays where it was.
+///
+/// Fails if a pen path plays as another device, if `through` spaces its points otherwise than a
+/// frame apart, or if a move by an offset after it starts where the path began.
+#[test]
+fn a_pen_path_through_points_reports_each_a_frame_apart_and_ends_at_the_last() {
+    let start = LogicalPoint::new(10.0, 10.0);
+    let log = Rc::new(RefCell::new(Vec::<Seen>::new()));
+    let mut t = Tester::mount(pointer_log(&log));
+    t.perform(
+        &Gesture::new()
+            .pointer(
+                Pointer::pen(start)
+                    .down()
+                    .through(&[])
+                    .move_by(0.0, 5.0, FRAME)
+                    .through(&[LogicalPoint::new(10.0, 20.0), LogicalPoint::new(10.0, 40.0)])
+                    .move_by(5.0, 0.0, FRAME)
+                    .up(),
+            )
+            .build(),
+    );
+    let seen = log.borrow_mut().drain(..).collect::<Vec<Seen>>();
+    assert_eq!(
+        seen.iter()
+            .map(|(line, _)| line.as_str())
+            .collect::<Vec<&str>>(),
+        [
+            "down pen (10, 10)",
+            "move pen (10, 15)",
+            "move pen (10, 20)",
+            "move pen (10, 40)",
+            "move pen (15, 40)",
+            "up pen (15, 40)"
+        ]
+    );
+    assert_eq!(
+        seen.windows(2)
+            .map(|pair| Duration::from_nanos(pair[1].1.as_nanos() - pair[0].1.as_nanos()))
+            .collect::<Vec<Duration>>(),
+        [FRAME; 5],
+        "each point of the path is a frame after the one before"
+    );
+    t.finish();
 }
 
 /// Shows the number a test sets, as text.
@@ -1256,7 +1330,8 @@ fn pointer_log(log: &Rc<RefCell<Vec<Seen>>>) -> impl IntoView + use<> {
 /// its points a frame apart in one step, a flick lifts a frame after its last point, and a
 /// cancel takes the pointer away with no release. A pointer is of its device, under the name its
 /// constructor documents, and keeps its button, two pointers of two names are held at once, and
-/// a path of another device is refused before anything is played.
+/// a path of another device is refused before anything is played. A press of a button already
+/// down is a move with no second press, and a release of a button that is up sends nothing.
 ///
 /// Fails if a verb lifts what it pressed, plays a sweep's points at one instant or a step each,
 /// drops the button or the device, renames a device's pointer, shares one contact between two
@@ -1351,6 +1426,19 @@ fn a_held_pointer_keeps_its_press_between_steps_and_reports_a_sweep_a_frame_apar
         ],
         "two pointers of two names are held at once, each of its device"
     );
+
+    mouse.press(&mut t, point(300.0, 200.0));
+    take(&log);
+    mouse.press(&mut t, point(310.0, 200.0));
+    assert_eq!(
+        lines(&take(&log)),
+        ["move mouse (310, 200)"],
+        "a press of a button already down is a move to its point and no second press"
+    );
+    mouse.release(&mut t);
+    assert_eq!(lines(&take(&log)), ["up mouse (310, 200)"]);
+    mouse.release(&mut t);
+    assert_eq!(take(&log), [], "a button that is up lifts nothing");
 
     let pen = HeldPointer::pen();
     pen.play(
