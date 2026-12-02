@@ -48,3 +48,39 @@ pub(crate) fn table_mounts_render_table_and_lays_out_a_grid_row_major() {
     );
     t.finish();
 }
+
+/// `Table`'s default column width and default vertical alignment reach the `RenderTable`,
+/// and a `TableCell`'s own alignment overrides the default. One row of three cells 10,
+/// 40 and 10 tall: every column is the default `Fixed(30)`, the row is 40 tall, the first
+/// cell takes the default `Bottom` (40 − 10) and the third its own `Middle`
+/// ((40 − 10)/2).
+pub(crate) fn table_defaults_reach_the_render_table() {
+    use flui_rendering::parent_data::TableCellVerticalAlignment;
+    use flui_widgets::TableCell;
+
+    let mut t = Tester::mount(
+        Constrain::loose(Size::new(200.0, 200.0)).child(
+            Table::new(vec![TableRow::new(vec![
+                SizedBox::new(1.0, 10.0).boxed(),
+                SizedBox::new(1.0, 40.0).boxed(),
+                TableCell::new(TableCellVerticalAlignment::Middle, SizedBox::new(1.0, 10.0))
+                    .boxed(),
+            ])])
+            .default_column_width(TableColumnWidth::Fixed(30.0))
+            .default_vertical_alignment(TableCellVerticalAlignment::Bottom),
+        ),
+    );
+    let cells: Vec<(Option<Size>, Offset)> = boxes_under_fixture(&mut t)
+        .into_iter()
+        .map(|cell| (cell.size, cell.offset))
+        .collect();
+    assert_eq!(
+        cells,
+        [
+            (Some(Size::new(30.0, 10.0)), Offset::new(0.0, 30.0)),
+            (Some(Size::new(30.0, 40.0)), Offset::new(30.0, 0.0)),
+            (Some(Size::new(30.0, 10.0)), Offset::new(60.0, 15.0)),
+        ],
+    );
+    t.finish();
+}
