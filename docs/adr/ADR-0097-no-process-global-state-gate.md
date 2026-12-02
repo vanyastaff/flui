@@ -68,8 +68,8 @@ is whatever the scan below produces.
 This state costs three things. It breaks isolation: two UI runtimes share one font system and one
 time dilation, and `TIME_DILATION` contradicts ADR-0027 §8 ("Tickers and animation controllers
 belong to their UI runtime's scheduler"). It breaks code patching: a copy of a static in a second
-image, or a reset thread-local, splits whatever lives there — the dlopen worker already needed
-a fix for its own `FONT_SYSTEM` (`docs/hot-reload.md:213`), and the Subsecond spike broke on
+image, or a reset thread-local, splits whatever lives there: the dlopen worker ADR-0394 replaced
+needed a fix for its own `FONT_SYSTEM`, and the Subsecond spike broke on
 app-crate statics and thread-locals (ADR-0094), so a code patcher that returns (ADR-0311 §7) needs
 globals reduced first. It breaks determinism of tests that run in one process.
 

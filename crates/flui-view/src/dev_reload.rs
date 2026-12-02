@@ -1,4 +1,4 @@
-//! The development-reload seam (ADR-0094 §1).
+//! The development-reload seam (ADR-0311 §1).
 //!
 //! A reload tool (`flui-hot-reload`'s image hook and scene plugin today)
 //! implements [`DevReloadHook`]; the application installs the instance on its

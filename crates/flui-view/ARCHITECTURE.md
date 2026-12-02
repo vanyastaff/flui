@@ -795,8 +795,8 @@ and `a_name_two_adopter_entries_state_refuses_its_elements`.
 outside the cfg): `Lent` with the `ImageCode` the reload hook lent for the UI runtime's version,
 which the owner keeps until the next reassemble to a version; `Without` for a version the hook
 lent none for, after which the owner keeps none, since the one it kept is an earlier version's;
-`Kept` for a rebuild without a version. Before it marks the tree, each element whose
-`ElementBase::code_address` the image does not call current is offered to the adopter the image
+`Kept` for a reassemble the UI runtime ran on its own command. Before it marks the tree, each
+element whose `ElementBase::code_address` the image does not call current is offered to the adopter the image
 holds for its view type and put back in its node whatever the adopter answered. Between
 reassembles the tree adopts into the kept image at its seams: `ElementTree::try_update` and both
 `GlobalKey` retakes adopt an element that is behind by the new view when that view's

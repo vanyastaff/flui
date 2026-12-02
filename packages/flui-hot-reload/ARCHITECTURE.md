@@ -68,8 +68,8 @@ the feature:
   payload; a borrowed scene alone cannot ensure this.
 
 The host applies each version once to every UI runtime, not to whichever UI runtime
-polled first. Pinned by `hook/tests.rs` here and by `app/hot_reload/tests.rs` in
-`flui-app`.
+polled first. Pinned by `app/hot_reload/tests.rs` in `flui-app`, which drives the
+version record this package reports into.
 
 ### The plugin image is a UI runtime of its own for text
 

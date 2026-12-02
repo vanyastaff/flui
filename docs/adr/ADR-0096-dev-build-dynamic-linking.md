@@ -225,8 +225,8 @@ framework, of each official package and of each dependency serves the launcher a
 - **A third-party-only dylib for test targets** (wgpu, naga, `windows`, the font crates). Not
   measured. Worth a `cargo build --timings` run before it is considered; it is outside this
   decision.
-- **Reject outright.** Not chosen: an image that links the framework statically is the 27 MB
-  worker of today (ADR-0394, Context).
+- **Reject outright.** Not chosen: an image that links the framework statically is as large as
+  the 27 MB worker ADR-0394 replaced (ADR-0394, Context).
 
 ## Not decided here
 

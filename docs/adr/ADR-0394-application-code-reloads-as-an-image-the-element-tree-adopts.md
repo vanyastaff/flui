@@ -82,7 +82,7 @@ Chosen option: 3.
   links to the dylib's units, gathered in the run's staging directory each time the dylib is built,
   since cargo gives a build the directories of its own dependencies alone, and one search path per
   unit passes Windows' limit on a command line. The tool stages the image under a
-  content-addressed name, as it stages a worker today, and writes beside it a manifest that names
+  content-addressed name and writes beside it a manifest that names
   the staged file and the `CodeVersion` the tool gave the build (ADR-0393 §2), in one atomic
   replacement. The staging directory belongs to one process: the next process gets its own.
 - Between two builds of the dylib, an edit of the library's sources builds the image without
@@ -207,7 +207,7 @@ memory has (ADR-0393 §3: a reassemble keeps the layout). A reassemble to a vers
 no image for keeps none, since the one kept is an earlier version's, and so adopts nothing and names
 nothing behind; a presentation installed
 later keeps the image the others keep (`ReassembleImage`: `Lent`, `Without`, or `Kept` for a
-rebuild without a version). The answer is a handle of its own rather
+reassemble the UI runtime ran on its own command). The answer is a handle of its own rather
 than a borrow of the hook, so the hook is not lent while the tree runs code it does not own: a
 panic there would disable the hook. `CodeAddress`, `ImageCode` and `Adopter` are types of
 `flui_view::dev_reload`, outside the cfg, so the signatures of the runtime and the host carry

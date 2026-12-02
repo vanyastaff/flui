@@ -251,9 +251,9 @@ user code:
   form; the three statics `app_plugin!` emits; its `reach-exceptions` for `windows` and
   `android_log-sys`, which the loader needs and which stay with it, since ADR-0394's images load
   through it too.
-- ADR-0394 §7 deletes the worker path: the worker template, the worker driver and hook,
+- ADR-0394 §7 deleted the worker path: the worker template, the worker driver and hook,
   `hot_reload_worker!`, the `hot_reload_counter` example, the `dispatch::REQUEST_REBUILD` and
-  `worker::WORKER_BUILDS` statics and `flui run`'s host/worker projects. The scene plugin stays,
+  `worker::WORKER_BUILDS` statics and `flui run`'s host/worker projects. The scene plugin stayed,
   with `app_plugin!`, the `hot_reload_lifecycle_fixture` example that loads it and the entries
   above it needs.
 - A code patcher would arrive as its own `Proposed` record, with the per-call seam it needs;
@@ -263,7 +263,7 @@ user code:
 
 - Good, because "called only on the owner thread" is a type fact: an instance cannot leave the
   thread that built it, and a hook keeps owner-local state without locks.
-- Good, because each hook has one set of calls on every host that accepts it, so a worker hook no
+- Good, because each hook has one set of calls on every host that accepts it, so a polled hook no
   longer sits silently on Android and a scene hook no longer sits silently on the desktop.
 - Good, because the fifteen exceptions name an accepted record with a stated exit.
 - Good, because a second owner thread gets an instance of its own from the same configuration.
@@ -321,7 +321,7 @@ user code:
 - Good, because nothing changes and the tests already pass.
 - Bad, because `Send` stays on a value that never leaves the owner thread, and the host keeps it
   behind `Arc<Mutex<_>>`, both in the "Not" column.
-- Bad, because one trait holds two roles that a host may not call together: a worker hook does
+- Bad, because one trait holds two roles that a host may not call together: a polled hook does
   nothing on Android, and the trait's docs carry the table that says which host calls which.
 - Bad, because one instance cannot serve two owner threads.
 
