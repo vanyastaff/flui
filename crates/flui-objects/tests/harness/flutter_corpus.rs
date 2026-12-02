@@ -147,11 +147,12 @@ fn tree(node: &Value) -> TreeNode {
             number(node, "minHeight"),
             bound(node, "maxHeight"),
         )))),
+        // `EdgeInsets::new` takes the edges clockwise from the top, as CSS does.
         "Padding" => with_child(box_node(RenderPadding::new(EdgeInsets::new(
-            number(node, "left"),
             number(node, "top"),
             number(node, "right"),
             number(node, "bottom"),
+            number(node, "left"),
         )))),
         "Align" => {
             let mut align = RenderAlign::new(alignment(node, "x", "y"));
@@ -269,18 +270,24 @@ fn layout(run: &LayoutRun) -> Vec<[f64; 4]> {
     out
 }
 
-/// The number of nodes of a case's tree.
-fn nodes(node: &Value) -> usize {
-    1 + node.get("child").map_or(0, nodes)
-        + node
-            .get("children")
-            .and_then(Value::as_array)
-            .map_or(0, |children| {
-                children
-                    .iter()
-                    .map(|slot| slot.get("child").map_or_else(|| nodes(slot), nodes))
-                    .sum()
-            })
+/// The nodes of a case's tree, a node before its children: the order its answers list them in.
+fn preorder(node: &Value) -> Vec<&Value> {
+    let mut out = Vec::new();
+    let mut pending = vec![node];
+    while let Some(node) = pending.pop() {
+        out.push(node);
+        let children = node.get("child").into_iter().chain(
+            node.get("children")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .map(|slot| slot.get("child").unwrap_or(slot)),
+        );
+        let mut children = children.collect::<Vec<&Value>>();
+        children.reverse();
+        pending.extend(children);
+    }
+    out
 }
 
 /// FLUI's layout of `case`.
@@ -315,7 +322,21 @@ fn every_corpus_case_builds_its_boxes() {
     assert_eq!(names.len(), count, "each case is named once");
     for case in cases {
         let layout = lay_out(case);
-        assert_eq!(layout.len(), nodes(&case["tree"]), "{}", text(case, "name"));
+        let tree = preorder(&case["tree"]);
+        assert_eq!(layout.len(), tree.len(), "{}", text(case, "name"));
+        // The reader's own check, whatever Flutter answers: a padding's child sits at its
+        // left and top insets, so an edge read into another field fails here.
+        for (index, node) in tree.iter().enumerate() {
+            if text(node, "kind") == "Padding" && node.get("child").is_some() {
+                let ([x, y, ..], [child_x, child_y, ..]) = (layout[index], layout[index + 1]);
+                assert_eq!(
+                    (child_x - x, child_y - y),
+                    (number(node, "left"), number(node, "top")),
+                    "{}: node {index}",
+                    text(case, "name")
+                );
+            }
+        }
         assert!(
             layout.iter().flatten().all(|value| value.is_finite()),
             "{}: {layout:?}",
