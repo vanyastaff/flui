@@ -247,10 +247,6 @@ mod scrollbar;
 )]
 #[path = "selection_area.rs"]
 mod selection_area;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "selection_area_controller.rs"]
 mod selection_area_controller;
 #[expect(

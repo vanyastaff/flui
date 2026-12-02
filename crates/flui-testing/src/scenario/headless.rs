@@ -551,6 +551,15 @@ impl Connection for Headless<Observed> {
         let agent = self.attached.agent.take();
         self.conclude(first, agent, unpassed)
     }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn write_frame_capture(
+        &mut self,
+        step: u64,
+        directory: &std::path::Path,
+    ) -> flui_protocol::client::FrameCaptureWrite {
+        self.write_capture(step, directory)
+    }
 }
 
 impl Ends for Headless<Unobserved> {
@@ -632,6 +641,15 @@ impl Ends for Headless<Unobserved> {
         "(no agent is attached to the window, so its semantics are not read: read its frame with \
          `Tester::frame`)"
             .to_owned()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn write_capture(
+        &mut self,
+        step: u64,
+        directory: &std::path::Path,
+    ) -> flui_protocol::client::FrameCaptureWrite {
+        Headless::write_capture(self, step, directory)
     }
 }
 

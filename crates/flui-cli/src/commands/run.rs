@@ -947,7 +947,7 @@ fn run_once(
 mod env {
     /// Set to `1` when the app is launched by `flui run` with hot reload on.
     pub(crate) const HOT_RELOAD: &str = "FLUI_HOT_RELOAD";
-    /// Path of the worker `cdylib` a `--hot-reload` host should load.
+    /// Path of the worker `cdylib` a worker host loads.
     pub(crate) const WORKER_PLUGIN: &str = "FLUI_WORKER_PLUGIN";
     /// Set to `1` by `flui run --register-associations`: a development build
     /// registers its URL schemes and file types with Windows. The application

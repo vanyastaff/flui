@@ -107,8 +107,8 @@ installs a hook names neither, and the linker drops the agent's owner side.
 
 ### Confirmation
 
-- The `size` job fails a binary more than 2% over `counter_release_bytes`,
-  `counter_wasm_bytes` or `hot_reload_host_release_bytes` in `perf/size.toml`, which a change
+- The `size` job fails a binary more than 2% over `counter_release_bytes` or
+  `counter_wasm_bytes` in `perf/size.toml`, which a change
   that links most of the agent again passes.
 - A reader of a change to `flui-runtime`'s `ui_runtime` checks that a call into an agent module
   goes through `AgentSide` (§1; AGENTS.md, "Rules a reader holds"): this is what holds a call

@@ -31,6 +31,8 @@ const SCENARIOS: &[&str] = &[
     "raw_button_over_text",
     "semantics_action_over_text",
     "slide_transition_tick",
+    "spinner_over_1000_rows",
+    "spinner_over_100_rows",
     "texture_frame",
 ];
 

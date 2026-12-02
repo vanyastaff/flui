@@ -47,17 +47,6 @@ impl ProjectPlan {
         self
     }
 
-    /// Append another plan's files, keeping this plan's
-    /// entries first.
-    ///
-    /// Used to compose the hot-reload workspace from its three member
-    /// crates' sub-plans.
-    #[must_use]
-    pub fn merge(mut self, other: Self) -> Self {
-        self.files.extend(other.files);
-        self
-    }
-
     /// The planned files, in generation order.
     #[must_use]
     pub fn files(&self) -> &[PlannedFile] {

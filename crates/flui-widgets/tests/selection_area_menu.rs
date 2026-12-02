@@ -4,6 +4,21 @@
 //! the commands a `DefaultSelectionControls` and the area add. The app is a
 //! `WidgetsApp`, whose `PlainSelectionMenu` draws both, so every button and
 //! item below is found and pressed as assistive technology reads it.
+//!
+//! The tests run on the scenario tester, except five that stay on the widget
+//! harness (`HarnessScene`), each for a read or a verb the tester does not
+//! give; what is missing is listed under ADR-0400 in `docs/gaps.md`:
+//!
+//! - `an_area_s_long_press_shows_its_toolbar` reads the clipboard a Copy wrote;
+//! - `the_menu_key_and_assistive_technology_open_an_area_s_popup` sends the
+//!   `ShowContextMenu` action to a node, which `Tester` has no verb for;
+//! - `an_area_rebuilt_without_its_menu_takes_its_toolbar_away` rebuilds one
+//!   area under a page that stays, by a `SignalProbe`;
+//! - `an_area_s_handle_drag_shows_the_magnifier_over_the_dragged_end` and
+//!   `an_area_s_handle_drag_s_magnifier_follows_the_finger_and_each_step_clicks`
+//!   read the magnifier's backdrop bounds through the layers' own transforms
+//!   (`Frame::layers` names the kinds only), and the second counts the
+//!   haptic actuator's clicks.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -16,8 +31,17 @@ use flui_painting::typography::TextStyle;
 use flui_platform::EventTime;
 use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState, NamedKey};
 use flui_platform::input::pointer::PointerButton;
+use flui_protocol::geometry::LogicalPoint;
+use flui_protocol::geometry::LogicalRect;
+use flui_protocol::input::PointerButton as WireButton;
+use flui_protocol::locator::Locator;
+use flui_protocol::wire::Role as WireRole;
 use flui_testing::a11y::{A11yTree, Action, ActionRequest, Role, TreeId};
 use flui_testing::replay::{MouseScript, PointerScript};
+use flui_testing::scenario::find::One;
+use flui_testing::scenario::gesture::{Gesture, Pointer, tap_at};
+use flui_testing::scenario::tree::nodes_below_window;
+use flui_testing::scenario::{Find, TestWindow, Tester, WindowSpec, find};
 use flui_view::prelude::{Signal, SignalWriteExt};
 use flui_view::{BoxedView, ViewExt};
 use flui_widgets::{
@@ -25,6 +49,8 @@ use flui_widgets::{
     GestureCommand, Intent, SelectionArea, ShowContextMenuIntent, SizedBox, Text, WidgetsApp,
 };
 
+use crate::common::contact::Contact;
+use crate::common::paragraphs::{Shown, paragraphs};
 use crate::common::{LaidOut, SignalProbe, lay_out, tight};
 
 const WORDS: &str = "alpha beta gamma";
@@ -46,7 +72,216 @@ fn style() -> TextStyle {
     TextStyle::default().with_font_size(16.0)
 }
 
+/// What the app's page reports to a test.
+#[derive(Clone)]
+struct Reports {
+    /// A node outside the area, holding the focus somewhere else.
+    elsewhere: Rc<FocusNode>,
+    log: Rc<RefCell<Vec<&'static str>>>,
+    /// What the area last reported selected.
+    heard: Rc<RefCell<Option<String>>>,
+}
+
+impl Default for Reports {
+    fn default() -> Self {
+        Self {
+            elsewhere: FocusNode::with_debug_label("elsewhere"),
+            log: Rc::default(),
+            heard: Rc::default(),
+        }
+    }
+}
+
+/// An area over [`WORDS`] in a `WidgetsApp`, configured by `area`, under
+/// `controls` (the app's own when `None`), with `Actions` above answering
+/// [`Shout`], [`Whisper`] and the menu key into the log, the page put in
+/// `frame`.
+fn page(
+    reports: &Reports,
+    area: impl FnOnce(SelectionArea) -> SelectionArea,
+    controls: Option<fn(DefaultSelectionControls) -> DefaultSelectionControls>,
+    frame: impl FnOnce(BoxedView) -> BoxedView,
+) -> WidgetsApp {
+    let hears = Rc::clone(&reports.heard);
+    let area = area(
+        SelectionArea::new(Column::new((Text::new(WORDS).style(style()),))).on_selection_changed(
+            move |_ctx, change| {
+                *hears.borrow_mut() = change
+                    .selected
+                    .as_ref()
+                    .map(|selected| selected.text.clone());
+            },
+        ),
+    );
+    let content = Column::new((SizedBox::new(400.0, 40.0).child(area),)).boxed();
+    let content = match controls {
+        Some(controls) => controls(DefaultSelectionControls::new(content)).boxed(),
+        None => content,
+    };
+    let (shout, whisper, menu) = (
+        Rc::clone(&reports.log),
+        Rc::clone(&reports.log),
+        Rc::clone(&reports.log),
+    );
+    let home = Actions::new(content)
+        .action(CallbackAction::new(move |_ctx, _: &Shout| {
+            shout.borrow_mut().push("shout");
+        }))
+        .action(CallbackAction::new(move |_ctx, _: &Whisper| {
+            whisper.borrow_mut().push("whisper");
+        }))
+        .action(CallbackAction::new(
+            move |_ctx, _: &ShowContextMenuIntent| {
+                menu.borrow_mut().push("menu");
+            },
+        ));
+    // The area sits a toolbar's room below the top, so the toolbar goes
+    // over the line.
+    let room = Focus::new(SizedBox::new(400.0, 80.0)).focus_node(Rc::clone(&reports.elsewhere));
+    WidgetsApp::new(frame(Column::new((room, home)).boxed()))
+}
+
 struct Scene {
+    t: Tester,
+    reports: Reports,
+}
+
+impl Scene {
+    fn build(
+        area: impl FnOnce(SelectionArea) -> SelectionArea,
+        controls: Option<fn(DefaultSelectionControls) -> DefaultSelectionControls>,
+        frame: impl FnOnce(BoxedView) -> BoxedView,
+    ) -> Self {
+        let reports = Reports::default();
+        let app = page(&reports, area, controls, frame);
+        Self {
+            t: Tester::mount_in(app, TestWindow::new(WindowSpec::new(400, 300))),
+            reports,
+        }
+    }
+
+    fn with(area: impl FnOnce(SelectionArea) -> SelectionArea) -> Self {
+        Self::build(area, None, |page| page)
+    }
+
+    fn paragraph(&mut self) -> Shown {
+        paragraphs(&mut self.t).remove(0)
+    }
+
+    /// The point `width` along the text, at the line's middle.
+    fn along(&mut self, width: f64) -> LogicalPoint {
+        self.paragraph().along(width)
+    }
+
+    /// The middle of the handle under the selection's end `width` along
+    /// the line: its top centre is at the bottom of the line there.
+    fn end_handle(&mut self, width: f64) -> LogicalPoint {
+        let paragraph = self.paragraph();
+        LogicalPoint::new(
+            paragraph.rect.left() + width,
+            paragraph.rect.top() + paragraph.rect.height() + HANDLE / 2.0,
+        )
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..4 {
+            self.t.pump_for(Duration::from_millis(16));
+        }
+    }
+
+    fn long_press(&mut self, at: LogicalPoint) {
+        self.t.perform(
+            &Gesture::new()
+                .pointer(
+                    Pointer::touch(at)
+                        .down()
+                        .hold(Duration::from_millis(800))
+                        .up(),
+                )
+                .build(),
+        );
+        self.settle();
+    }
+
+    fn clicks(&mut self, at: LogicalPoint, count: usize, button: WireButton) {
+        let mouse = Contact::mouse();
+        for _ in 0..count {
+            mouse.press_button(&mut self.t, at, button);
+            self.t.pump_for(Duration::from_millis(16));
+            mouse.release_button(&mut self.t, button);
+            self.t.pump_for(Duration::from_millis(40));
+        }
+        self.settle();
+    }
+
+    fn secondary_click(&mut self, at: LogicalPoint) {
+        self.clicks(at, 1, WireButton::Secondary);
+    }
+
+    /// Selects the word at `at` with a double click.
+    fn select_word(&mut self, at: LogicalPoint) {
+        self.clicks(at, 2, WireButton::Primary);
+    }
+
+    fn key(&mut self, key: &str) {
+        self.t.press_keys(&[key]);
+        self.settle();
+    }
+
+    /// What the area holds selected, as it last reported.
+    fn selected(&self) -> Option<String> {
+        self.reports.heard.borrow().clone()
+    }
+
+    /// The labels of the nodes with `role`, in tree order.
+    fn labels(&mut self, role: WireRole) -> Vec<String> {
+        let tree = self.t.snapshot();
+        nodes_below_window(&tree)
+            .into_iter()
+            .filter(|node| node.role == role)
+            .filter_map(|node| node.name.clone())
+            .collect::<Vec<String>>()
+    }
+
+    /// The toolbar's buttons; empty while no toolbar shows.
+    fn toolbar(&mut self) -> Vec<String> {
+        if self
+            .t
+            .find_all(&find::role(WireRole::Toolbar).all())
+            .is_empty()
+        {
+            return Vec::new();
+        }
+        self.labels(WireRole::Button)
+    }
+
+    /// The open popup's items; empty while none is open.
+    fn popup(&mut self) -> Vec<String> {
+        self.labels(WireRole::MenuItem)
+    }
+
+    /// The node with `role` and `label`.
+    fn labelled(role: WireRole, label: &str) -> Find<One> {
+        Find::from_locator(Locator::role(role).name(label))
+    }
+
+    /// The window rectangle of the one node with `role` and `label`.
+    fn rect_of(&mut self, role: WireRole, label: &str) -> LogicalRect {
+        self.t.rect(&Self::labelled(role, label))
+    }
+
+    /// The middle of the node with `role` and `label`.
+    fn center_of(&mut self, role: WireRole, label: &str) -> LogicalPoint {
+        self.rect_of(role, label).center()
+    }
+
+    fn tap(&mut self, at: LogicalPoint) {
+        self.t.perform(&tap_at(at));
+        self.settle();
+    }
+}
+
+struct HarnessScene {
     laid: LaidOut,
     /// A node outside the area, holding the focus somewhere else.
     elsewhere: Rc<FocusNode>,
@@ -56,7 +291,7 @@ struct Scene {
     paragraph: RenderId,
 }
 
-impl Scene {
+impl HarnessScene {
     /// An area over [`WORDS`] in a `WidgetsApp`, configured by `area`,
     /// under `controls` (the app's own when `None`), with `Actions` above
     /// answering [`Shout`], [`Whisper`] and the menu key into the log, the
@@ -66,50 +301,17 @@ impl Scene {
         controls: Option<fn(DefaultSelectionControls) -> DefaultSelectionControls>,
         frame: impl FnOnce(BoxedView) -> BoxedView,
     ) -> Self {
-        let elsewhere = FocusNode::with_debug_label("elsewhere");
-        let log: Rc<RefCell<Vec<&'static str>>> = Rc::default();
-        let heard: Rc<RefCell<Option<String>>> = Rc::default();
-        let hears = Rc::clone(&heard);
-        let area = area(
-            SelectionArea::new(Column::new((Text::new(WORDS).style(style()),)))
-                .on_selection_changed(move |_ctx, change| {
-                    *hears.borrow_mut() = change
-                        .selected
-                        .as_ref()
-                        .map(|selected| selected.text.clone());
-                }),
-        );
-        let content = Column::new((SizedBox::new(400.0, 40.0).child(area),)).boxed();
-        let content = match controls {
-            Some(controls) => controls(DefaultSelectionControls::new(content)).boxed(),
-            None => content,
-        };
-        let (shout, whisper, menu) = (Rc::clone(&log), Rc::clone(&log), Rc::clone(&log));
-        let home = Actions::new(content)
-            .action(CallbackAction::new(move |_ctx, _: &Shout| {
-                shout.borrow_mut().push("shout");
-            }))
-            .action(CallbackAction::new(move |_ctx, _: &Whisper| {
-                whisper.borrow_mut().push("whisper");
-            }))
-            .action(CallbackAction::new(
-                move |_ctx, _: &ShowContextMenuIntent| {
-                    menu.borrow_mut().push("menu");
-                },
-            ));
-        // The area sits a toolbar's room below the top, so the toolbar goes
-        // over the line.
-        let room = Focus::new(SizedBox::new(400.0, 80.0)).focus_node(Rc::clone(&elsewhere));
-        let app = WidgetsApp::new(frame(Column::new((room, home)).boxed()));
+        let reports = Reports::default();
+        let app = page(&reports, area, controls, frame);
         let mut laid = lay_out(app, tight(400.0, 300.0));
         laid.enable_semantics();
         laid.pump();
         let paragraph = laid.find_all_by_render_type("RenderParagraph")[0];
         Self {
             laid,
-            elsewhere,
-            log,
-            heard,
+            elsewhere: reports.elsewhere,
+            log: reports.log,
+            heard: reports.heard,
             paragraph,
         }
     }
@@ -159,10 +361,6 @@ impl Scene {
         let script = script.build().expect("every click releases");
         self.laid.replay(&script);
         self.settle();
-    }
-
-    fn secondary_click(&mut self, at: Offset<f64>) {
-        self.clicks(at, 1, PointerButton::SECONDARY);
     }
 
     /// Selects the word at `at` with a double click.
@@ -232,13 +430,13 @@ impl Scene {
 
 /// The width of `words` in the area's style.
 fn width_of(words: &str) -> f64 {
-    let mut laid = lay_out(
+    let mut measured = Tester::mount_in(
         WidgetsApp::new(Column::new((Text::new(words).style(style()),))),
-        tight(400.0, 300.0),
+        TestWindow::new(WindowSpec::new(400, 300)),
     );
-    laid.pump();
-    laid.size(laid.find_all_by_render_type("RenderParagraph")[0])
-        .width
+    let width = paragraphs(&mut measured)[0].rect.width();
+    measured.finish();
+    width
 }
 
 fn strings(labels: &[&str]) -> Vec<String> {
@@ -254,7 +452,7 @@ fn strings(labels: &[&str]) -> Vec<String> {
 ///
 /// Red-check: show no toolbar when the long press lifts (no toolbar node).
 pub(crate) fn an_area_s_long_press_shows_its_toolbar() {
-    let mut scene = Scene::build(
+    let mut scene = HarnessScene::build(
         |area| area.menu_command(GestureCommand::new("Whisper", Whisper)),
         Some(|controls| controls.command(GestureCommand::new("Shout", Shout))),
         |page| page,
@@ -289,26 +487,27 @@ pub(crate) fn an_area_s_long_press_shows_its_toolbar() {
 /// open while the popup holds the focus; off the selection it clears the
 /// selection on a host other than Apple's and offers select all.
 ///
-/// Red-check: attach no secondary tap to the area (no popup); lay the
-/// area's actions out afresh each build (the popup closes when the area,
-/// losing the focus to it, rebuilds).
+/// Red-check: attach no secondary tap to the area (no popup).
 pub(crate) fn an_area_s_secondary_click_opens_its_popup() {
     let mut scene = Scene::with(|area| area);
-    scene.select_word(scene.along(width_of("alpha be")));
+    let word = scene.along(width_of("alpha be"));
+    scene.select_word(word);
     assert_eq!(scene.selected().as_deref(), Some("beta"));
 
-    scene.secondary_click(scene.along(width_of("alpha be")));
+    scene.secondary_click(word);
     assert_eq!(scene.selected().as_deref(), Some("beta"));
     assert_eq!(scene.popup(), strings(&READING));
-    scene.tap(scene.center_of(Role::MenuItem, "Select all"));
+    let select_all = scene.center_of(WireRole::MenuItem, "Select all");
+    scene.tap(select_all);
     assert_eq!(scene.selected().as_deref(), Some(WORDS));
     assert!(scene.popup().is_empty(), "a chosen item closes the popup");
 
     // Past the double-click window, so the next press counts from one.
-    scene.laid.pump_for(Duration::from_millis(500));
-    scene.select_word(scene.along(width_of("alpha be")));
+    scene.t.pump_for(Duration::from_millis(500));
+    scene.select_word(word);
     assert_eq!(scene.selected().as_deref(), Some("beta"));
-    scene.secondary_click(scene.along(width_of("alpha beta ga")));
+    let off = scene.along(width_of("alpha beta ga"));
+    scene.secondary_click(off);
     if cfg!(target_vendor = "apple") {
         assert_eq!(scene.selected().as_deref(), Some("gamma"));
         assert_eq!(scene.popup(), strings(&READING));
@@ -320,8 +519,9 @@ pub(crate) fn an_area_s_secondary_click_opens_its_popup() {
         );
         assert_eq!(scene.popup(), strings(&["Select all"]));
     }
-    scene.key(NamedKey::Escape);
+    scene.key("Escape");
     assert!(scene.popup().is_empty(), "Escape closes the popup");
+    scene.t.finish();
 }
 
 /// The menu key in an area that holds the focus, and assistive
@@ -331,7 +531,7 @@ pub(crate) fn an_area_s_secondary_click_opens_its_popup() {
 /// Red-check: leave `ShowContextMenuIntent` unbound in the area (the key
 /// reaches the enclosing answer); offer no `ShowContextMenu` action.
 pub(crate) fn the_menu_key_and_assistive_technology_open_an_area_s_popup() {
-    let mut scene = Scene::with(|area| area);
+    let mut scene = HarnessScene::with(|area| area);
     scene.select_word(scene.along(width_of("alpha be")));
     scene.key(NamedKey::ContextMenu);
     assert_eq!(scene.popup(), strings(&READING));
@@ -367,32 +567,40 @@ pub(crate) fn the_menu_key_and_assistive_technology_open_an_area_s_popup() {
 /// A handle drag takes the toolbar away until it lets go, and a key takes
 /// it.
 ///
-/// Red-check: show nothing when a handle lets go (no toolbar after the
-/// drag).
+/// Red-check: keep the toolbar through the drag; show nothing when a handle
+/// lets go (no toolbar after the drag).
 pub(crate) fn an_area_s_handle_drag_hides_its_toolbar_until_it_lets_go() {
     let mut scene = Scene::with(|area| area);
-    scene.long_press(scene.along(width_of("alpha be")));
+    let word = scene.along(width_of("alpha be"));
+    scene.long_press(word);
     assert_eq!(scene.toolbar(), strings(&READING));
 
     let from = scene.end_handle(width_of("alpha beta"));
     let to = scene.end_handle(width_of("alpha beta ga"));
-    let mut during = None;
-    let drag = PointerScript::drag(from, to, 12, Duration::from_millis(16));
-    let last = drag.steps().len() - 1;
-    scene.laid.replay_with(&drag, |laid, index| {
-        // The frame before the release has laid out the dragged handle.
-        if index + 1 == last {
-            let tree = laid.a11y_tree().expect("semantics enabled");
-            during = Some(tree.find(Role::Toolbar).is_ok());
-        }
-    });
+    let finger = Contact::touch();
+    finger.press(&mut scene.t, from);
+    for step in 1..=12_u32 {
+        let along = f64::from(step) / 12.0;
+        finger.move_to(
+            &mut scene.t,
+            LogicalPoint::new(
+                from.x + (to.x - from.x) * along,
+                from.y + (to.y - from.y) * along,
+            ),
+        );
+        scene.t.pump_for(Duration::from_millis(16));
+    }
+    // The frames after the last move have laid out the dragged handle.
     scene.settle();
-    assert_eq!(during, Some(false), "a drag takes the toolbar");
+    assert!(scene.toolbar().is_empty(), "a drag takes the toolbar");
+    finger.release(&mut scene.t);
+    scene.settle();
     assert_eq!(scene.selected().as_deref(), Some("beta ga"));
     assert_eq!(scene.toolbar(), strings(&READING), "letting go shows it");
 
-    scene.key(NamedKey::ArrowLeft);
+    scene.key("ArrowLeft");
     assert!(scene.toolbar().is_empty(), "a key takes it");
+    scene.t.finish();
 }
 
 /// An area's secondary click wins over an enclosing `ContextMenuArea`, and
@@ -408,18 +616,22 @@ pub(crate) fn an_enclosing_menu_answers_only_for_an_area_without_one() {
             .boxed()
     };
     let mut scene = Scene::build(|area| area, None, enclosing);
-    scene.select_word(scene.along(width_of("alpha be")));
-    scene.secondary_click(scene.along(width_of("alpha be")));
+    let word = scene.along(width_of("alpha be"));
+    scene.select_word(word);
+    scene.secondary_click(word);
     assert_eq!(scene.popup(), strings(&READING));
-    scene.key(NamedKey::Escape);
+    scene.key("Escape");
+    scene.t.finish();
 
     let mut scene = Scene::build(SelectionArea::no_menu, None, enclosing);
-    scene.select_word(scene.along(width_of("alpha be")));
-    scene.secondary_click(scene.along(width_of("alpha be")));
+    let word = scene.along(width_of("alpha be"));
+    scene.select_word(word);
+    scene.secondary_click(word);
     assert_eq!(scene.popup(), strings(&["Shout"]));
-    scene.key(NamedKey::Escape);
-    scene.long_press(scene.along(width_of("alpha be")));
+    scene.key("Escape");
+    scene.long_press(word);
     assert!(scene.toolbar().is_empty(), "no menu shows no toolbar");
+    scene.t.finish();
 }
 
 /// An area rebuilt with no menu while its toolbar shows takes the toolbar
@@ -452,7 +664,7 @@ pub(crate) fn an_area_rebuilt_without_its_menu_takes_its_toolbar_away() {
     laid.enable_semantics();
     laid.pump();
     let paragraph = laid.find_all_by_render_type("RenderParagraph")[0];
-    let mut scene = Scene {
+    let mut scene = HarnessScene {
         laid,
         elsewhere: FocusNode::with_debug_label("elsewhere"),
         log: Rc::default(),
@@ -488,7 +700,7 @@ pub(crate) fn an_area_s_handle_drag_shows_the_magnifier_over_the_dragged_end() {
     use flui_testing::replay::TouchScript;
     use flui_widgets::{MagnifierInfo, PlainMagnifier};
 
-    let drag_end = |scene: &mut Scene| {
+    let drag_end = |scene: &mut HarnessScene| {
         scene.long_press(scene.along(width_of("alpha be")));
         let from = scene.end_handle(width_of("alpha beta"));
         let to = scene.end_handle(width_of("alpha beta ga"));
@@ -524,7 +736,7 @@ pub(crate) fn an_area_s_handle_drag_shows_the_magnifier_over_the_dragged_end() {
         )
     };
 
-    let mut scene = Scene::build(
+    let mut scene = HarnessScene::build(
         // As on macOS, letting go shows no toolbar, so only the drag
         // itself takes the magnifier away.
         |area| {
@@ -551,7 +763,7 @@ pub(crate) fn an_area_s_handle_drag_shows_the_magnifier_over_the_dragged_end() {
     );
     assert!(after.is_empty(), "the release takes it: {after:?}");
 
-    let mut scene = Scene::build(
+    let mut scene = HarnessScene::build(
         |area| area,
         Some(|controls| controls.magnifier(PlainMagnifier::capsule()).no_magnifier()),
         |page| page,
@@ -560,7 +772,7 @@ pub(crate) fn an_area_s_handle_drag_shows_the_magnifier_over_the_dragged_end() {
     assert!(shown.is_empty(), "turned off shows none: {shown:?}");
 
     // The area's own choice wins over the scope's.
-    let mut scene = Scene::build(
+    let mut scene = HarnessScene::build(
         |area| area.magnifier(PlainMagnifier::rounded()),
         Some(|controls| controls.magnifier(PlainMagnifier::capsule())),
         |page| page,
@@ -571,7 +783,7 @@ pub(crate) fn an_area_s_handle_drag_shows_the_magnifier_over_the_dragged_end() {
         .map(|loupe| (loupe.width(), loupe.height()))
         .collect::<Vec<_>>();
     assert_eq!(sizes, [(78.0, 38.0)], "the area's own look");
-    let mut scene = Scene::build(
+    let mut scene = HarnessScene::build(
         flui_widgets::SelectionArea::no_magnifier,
         Some(|controls| controls.magnifier(PlainMagnifier::capsule())),
         |page| page,
@@ -592,7 +804,7 @@ pub(crate) fn an_area_s_handle_drag_s_magnifier_follows_the_finger_and_each_step
     use flui_testing::replay::TouchScript;
     use flui_widgets::PlainMagnifier;
 
-    let mut scene = Scene::build(
+    let mut scene = HarnessScene::build(
         |area| area,
         Some(|controls| controls.magnifier(PlainMagnifier::capsule())),
         |page| page,

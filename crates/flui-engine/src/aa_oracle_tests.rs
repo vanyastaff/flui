@@ -210,9 +210,8 @@ mod gpu_tests {
         painter.rotate(angle);
         painter.draw_rect(local_rect, &Paint::fill(Color::WHITE));
 
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("O3 Rotated Rect Encoder"),
-        });
+        let mut encoder =
+            crate::frame::encoder::FrameEncoder::new(&device, Some("O3 Rotated Rect Encoder"));
         painter
             .render(
                 RenderTarget::sampleable(&surface_view, &surface_texture),
@@ -352,9 +351,8 @@ mod gpu_tests {
                 &Paint::fill(Color::WHITE),
             );
         }
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("Pixel-aligned rect encoder"),
-        });
+        let mut encoder =
+            crate::frame::encoder::FrameEncoder::new(&device, Some("Pixel-aligned rect encoder"));
         painter
             .render(
                 RenderTarget::sampleable(&surface_view, &surface_texture),

@@ -4,6 +4,7 @@
 //! protocol that turns a frame plan into GPU work.
 
 pub(crate) mod damage;
+pub(crate) mod encoder;
 pub(crate) mod protocol;
 mod region_cost;
 pub(crate) mod render_target;

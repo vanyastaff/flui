@@ -1195,7 +1195,7 @@ fn excessive_gradient_work_refuses_then_next_frame_renders() {
             _ => unreachable!("gradient fixture always supplies a gradient"),
         }
         painter.draw_rect(full_surface(), &shader_paint(shader, BlendMode::SrcOver));
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
         assert!(
             matches!(
                 painter.render_to_view(&view, &mut encoder),
@@ -1226,7 +1226,7 @@ fn excessive_gradient_work_refuses_then_next_frame_renders() {
             BlendMode::SrcOver,
         ),
     );
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
     painter
         .render_to_view(&view, &mut encoder)
         .expect("next valid gradient encodes");

@@ -8,6 +8,9 @@
 //! ```text
 //! size=800x600
 //! scale=1
+//! platform=unknown
+//! settled=true
+//! step=4
 //! frame=3
 //! seams=build configuration layout paint semantics scene
 //! ```
@@ -21,8 +24,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use flui_foundation::geometry::{DevicePixelRatio, Size};
+use flui_platform::TargetPlatform;
+
+use flui_protocol::client::FrameCaptureWrite;
 
 use super::{CaptureHeader, FrameCapture};
+use crate::scenario::Headless;
 use crate::seam::Seam;
 
 /// The name of the file that holds a capture's header.
@@ -74,6 +81,13 @@ pub enum CaptureReadError {
         directory: PathBuf,
         /// The entry the header does not list.
         entry: PathBuf,
+    },
+    /// The header is not a regular file: a link, a directory or a pipe, which no capture's
+    /// header is, and whose reading could follow it elsewhere or wait for a writer.
+    #[error("{} is not a file", .path.display())]
+    HeaderNotFile {
+        /// The header's path.
+        path: PathBuf,
     },
     /// The file system refused an operation on `path`: the directory could not be listed, or
     /// the header or a seam file it lists could not be read, a file missing among them.
@@ -139,7 +153,8 @@ impl FrameCapture {
     ///
     /// # Errors
     ///
-    /// [`CaptureReadError::Header`] when the header is not one this build writes,
+    /// [`CaptureReadError::HeaderNotFile`] when the header is not a regular file,
+    /// [`CaptureReadError::Header`] when it is not one this build writes,
     /// [`CaptureReadError::Unlisted`] when the directory holds an entry the header does not
     /// list, and [`CaptureReadError::Io`] when the directory cannot be listed or a file cannot
     /// be read: the header, or a seam file the header lists.
@@ -149,6 +164,12 @@ impl FrameCapture {
             move |source| CaptureReadError::Io { path, source }
         };
         let header_path = directory.join(HEADER);
+        if !fs::symlink_metadata(&header_path)
+            .map_err(io(&header_path))?
+            .is_file()
+        {
+            return Err(CaptureReadError::HeaderNotFile { path: header_path });
+        }
         let text = fs::read_to_string(&header_path).map_err(io(&header_path))?;
         let (header, seams) =
             parse_header(&text).map_err(|(line, reason)| CaptureReadError::Header {
@@ -177,9 +198,35 @@ impl FrameCapture {
     }
 }
 
+impl<S> Headless<S> {
+    /// Write the window's capture to `directory`, its header naming `step` of the tester's
+    /// journal: the connection's answer to [`Connection::write_frame_capture`]. The capture is
+    /// of the frame the window presented last, read as it stands: no turn runs the application
+    /// first, so writing it runs no code of the application's. A window whose host is gone
+    /// has no frame.
+    ///
+    /// [`Connection::write_frame_capture`]: flui_protocol::client::Connection::write_frame_capture
+    pub(crate) fn write_capture(&mut self, step: u64, directory: &Path) -> FrameCaptureWrite {
+        if self.host().is_none() {
+            return FrameCaptureWrite::NoFrame;
+        }
+        match self.capture(step).write(directory) {
+            Ok(()) => FrameCaptureWrite::Written,
+            Err(error) => FrameCaptureWrite::Refused(error.to_string()),
+        }
+    }
+}
+
 /// The header as [`FrameCapture::write`] prints it, for a capture that holds `seams`.
 fn header_text(header: &CaptureHeader, seams: &[Seam]) -> String {
-    let CaptureHeader { size, scale, frame } = header;
+    let CaptureHeader {
+        size,
+        scale,
+        platform,
+        settled,
+        step,
+        frame,
+    } = header;
     let scale = scale.map_or_else(|| "none".to_owned(), |scale| scale.get().to_string());
     let seams = seams
         .iter()
@@ -187,14 +234,15 @@ fn header_text(header: &CaptureHeader, seams: &[Seam]) -> String {
         .collect::<Vec<&str>>()
         .join(" ");
     format!(
-        "size={}x{}\nscale={scale}\nframe={frame}\nseams={seams}\n",
+        "size={}x{}\nscale={scale}\nplatform={platform}\nsettled={settled}\nstep={step}\n\
+         frame={frame}\nseams={seams}\n",
         size.width, size.height
     )
 }
 
 /// Write `contents` to `file` whole: to `.<name>.partial` beside it, then renamed to `file`,
 /// so that `file` holds the earlier contents or these, never a part. The partial file is
-/// removed when either step fails.
+/// removed when the write or the rename fails.
 fn write_whole(file: &Path, contents: &str) -> io::Result<()> {
     let name = file
         .file_name()
@@ -326,6 +374,17 @@ fn parse_header(text: &str) -> Result<(CaptureHeader, Vec<Seam>), (usize, String
                 .ok_or_else(|| (line, format!("`{ratio}` is not a device pixel ratio")))?,
         ),
     };
+    let (line, platform) = field("platform")?;
+    let platform = TargetPlatform::from_name(platform)
+        .ok_or_else(|| (line, format!("`{platform}` is no platform")))?;
+    let (line, settled) = field("settled")?;
+    let settled = settled
+        .parse::<bool>()
+        .map_err(|_| (line, format!("`{settled}` is neither `true` nor `false`")))?;
+    let (line, step) = field("step")?;
+    let step = step
+        .parse::<u64>()
+        .map_err(|_| (line, format!("`{step}` is not a step of a journal")))?;
     let (line, frame) = field("frame")?;
     let frame = frame
         .parse::<u64>()
@@ -351,7 +410,14 @@ fn parse_header(text: &str) -> Result<(CaptureHeader, Vec<Seam>), (usize, String
     if let Some((line, extra)) = lines.next() {
         return Err((line, format!("`{extra}` follows the seams")));
     }
-    let header = CaptureHeader { size, scale, frame };
+    let header = CaptureHeader {
+        size,
+        scale,
+        platform,
+        settled,
+        step,
+        frame,
+    };
     // A number has more than one text that reads as it (`+3`, `1e0`, `800.0`), and `write`
     // prints one: a header in another is not one this build wrote.
     let written = header_text(&header, &seams);
@@ -385,6 +451,8 @@ fn parse_header(text: &str) -> Result<(CaptureHeader, Vec<Seam>), (usize, String
 mod tests {
     use flui_foundation::geometry::{DevicePixelRatio, Size};
 
+    use flui_platform::TargetPlatform;
+
     use super::{CaptureHeader, FrameCapture};
 
     /// A capture of no seam on a window of `size`, at `scale`.
@@ -393,6 +461,9 @@ mod tests {
             header: CaptureHeader {
                 size,
                 scale,
+                platform: TargetPlatform::Unknown,
+                settled: false,
+                step: 0,
                 frame: 0,
             },
             seams: Vec::new(),
@@ -421,11 +492,29 @@ mod tests {
             capture.write(root.path()).expect("the capture is written");
             assert_eq!(
                 std::fs::read_to_string(root.path().join("header.txt")).expect("a header"),
-                format!("{printed}\nframe=0\nseams=\n")
+                format!("{printed}\nplatform=unknown\nsettled=false\nstep=0\nframe=0\nseams=\n")
             );
             assert_eq!(
                 FrameCapture::try_read(root.path()).expect("the capture is read back"),
                 capture
+            );
+        }
+    }
+
+    /// A capture taken on any platform reads back as taken on that platform.
+    ///
+    /// Fails if a platform the writer prints is refused, or read back as another.
+    #[test]
+    fn every_platform_survives_its_header() {
+        for platform in TargetPlatform::ALL {
+            let root = tempfile::tempdir().expect("a scratch directory");
+            let mut capture = capture(Size::new(800.0, 600.0), None);
+            capture.header.platform = platform;
+            capture.write(root.path()).expect("the capture is written");
+            assert_eq!(
+                FrameCapture::try_read(root.path()).expect("the capture is read back"),
+                capture,
+                "{platform}"
             );
         }
     }

@@ -503,7 +503,7 @@ impl WgpuPainter {
     pub(crate) fn render(
         &mut self,
         target: crate::frame::render_target::RenderTarget<'_>,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> crate::error::EngineResult<()> {
         self.current_segment.recording_result()?;
         // Advance batcher cache frame counters and evict stale entries.
@@ -576,7 +576,7 @@ impl WgpuPainter {
     pub fn render_to_view(
         &mut self,
         view: &wgpu::TextureView,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> crate::error::EngineResult<()> {
         self.render(
             crate::frame::render_target::RenderTarget::view_only(view),
@@ -595,7 +595,7 @@ impl WgpuPainter {
     pub fn render_to_texture(
         &mut self,
         texture: &wgpu::Texture,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> crate::error::EngineResult<()> {
         let reason = if texture.dimension() != wgpu::TextureDimension::D2
             || texture.depth_or_array_layers() != 1

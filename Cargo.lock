@@ -3135,35 +3135,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
-name = "hot-reload-counter-host"
-version = "0.2.0-dev"
-dependencies = [
- "flui-app",
- "flui-hot-reload",
- "hot-reload-counter-types",
- "tracing",
-]
-
-[[package]]
-name = "hot-reload-counter-logic"
-version = "0.2.0-dev"
-dependencies = [
- "flui-hot-reload",
- "flui-painting",
- "flui-view",
- "flui-widgets",
- "hot-reload-counter-types",
-]
-
-[[package]]
-name = "hot-reload-counter-types"
-version = "0.2.0-dev"
-dependencies = [
- "flui-hot-reload",
- "flui-view",
-]
-
-[[package]]
 name = "http"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
