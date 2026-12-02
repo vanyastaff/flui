@@ -2021,8 +2021,12 @@ fn context_menu_area() {
         "context_menu_area",
         &[
             (
-                "context_menu_area::the_menu_opens_where_its_trigger_points",
-                crate::context_menu_area::the_menu_opens_where_its_trigger_points as fn(),
+                "context_menu_area::the_menu_opens_where_the_pointer_points",
+                crate::context_menu_area::the_menu_opens_where_the_pointer_points as fn(),
+            ),
+            (
+                "context_menu_area::the_menu_opens_below_the_row_for_assistive_technology",
+                crate::context_menu_area::the_menu_opens_below_the_row_for_assistive_technology,
             ),
             (
                 "context_menu_area::arrow_keys_home_and_end_move_between_items",
