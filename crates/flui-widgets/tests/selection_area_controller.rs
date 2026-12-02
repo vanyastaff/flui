@@ -106,7 +106,7 @@ impl Scene {
     }
 
     fn drag(&mut self, from: LogicalPoint, to: LogicalPoint) {
-        let middle = LogicalPoint::new((from.x + to.x) / 2.0, (from.y + to.y) / 2.0);
+        let middle = LogicalPoint::new(f64::midpoint(from.x, to.x), f64::midpoint(from.y, to.y));
         self.t.perform(
             &Gesture::new()
                 .pointer(

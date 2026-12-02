@@ -8,7 +8,7 @@ use flui_foundation::geometry::Rect;
 use flui_objects::RenderParagraph;
 use flui_painting::styling::Color;
 use flui_protocol::geometry::LogicalPoint;
-use flui_testing::scenario::Tester;
+use flui_testing::scenario::{Headless, Target, Tester};
 
 /// One `RenderParagraph` of the window, as it was laid out and painted last.
 #[derive(Clone, Debug)]
@@ -42,15 +42,17 @@ impl Shown {
 }
 
 /// Every paragraph of the window, in tree order.
-pub fn paragraphs(t: &mut Tester) -> Vec<Shown> {
+pub fn paragraphs<S>(t: &mut Tester<Headless<S>>) -> Vec<Shown>
+where
+    Headless<S>: Target,
+{
     t.frame()
         .read_all::<RenderParagraph, _>(|paragraph: &RenderParagraph| {
             (
                 paragraph
                     .painter()
                     .text()
-                    .map(flui_painting::typography::InlineSpan::to_plain_text)
-                    .unwrap_or_default(),
+                    .map_or_default(flui_painting::typography::InlineSpan::to_plain_text),
                 paragraph.selection(),
                 paragraph.selection_color(),
             )
@@ -72,7 +74,10 @@ pub fn paragraphs(t: &mut Tester) -> Vec<Shown> {
 /// # Panics
 ///
 /// When no paragraph, or more than one, shows `words`.
-pub fn paragraph_with(t: &mut Tester, words: &str) -> Shown {
+pub fn paragraph_with<S>(t: &mut Tester<Headless<S>>, words: &str) -> Shown
+where
+    Headless<S>: Target,
+{
     let all = paragraphs(t);
     let mut shown = all
         .iter()
