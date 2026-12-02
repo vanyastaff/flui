@@ -432,11 +432,12 @@ Its frame driver is `HeadlessHost`, which pumps a
   Their timing differs: through the agent each step is a frame after the one
   before, and with no agent the steps of a tick that lasts no time carry one
   timestamp, so a scenario whose recognizer reads a speed spaces its steps
-  with `hold`. The window's input lease owns a scroll or trackpad gesture
-  under way (ADR-0410): a wheel phase a sequence opens and does not close
-  stays the lease's until a later step closes it or the test ends, an
-  `Unobserved` tester refuses the sequence, and the agent's device carries one
-  such gesture at a time
+  with `hold`. The agent's device in the window owns a scroll or trackpad
+  gesture under way (ADR-0410): a wheel phase a sequence opens and does not
+  close stays under way until a later step closes it or the end of the test
+  takes it back (once the root is unmounted, so no widget of the test hears
+  that cancel), an `Unobserved` tester refuses the sequence, and the device
+  carries one such gesture at a time
   (`the_agents_device_carries_one_scroll_or_trackpad_gesture_at_a_time` in
   `flui-runtime`).
 - **A contact held between steps is the lease's, not the test's.**
@@ -481,8 +482,9 @@ Its frame driver is `HeadlessHost`, which pumps a
   host route the events the agent's injection and the driver's OS lowering
   route for each gesture kind (`flui-driver`'s `gesture_conformance`). The host has no lease and
   the tester keeps no record of held input, so a sequence that ends holding a
-  key or a pointer is refused, with the error object the agent answers a
-  refusal with (`an_unobserved_gesture_left_holding_a_key_is_refused`). Each
+  key, a pointer or a scroll or trackpad gesture under way is refused, with the
+  error object the agent answers a refusal with
+  (`an_unobserved_gesture_left_holding_a_key_is_refused`). Each
   sequence also starts with nothing held, a pointer's position included: a
   pointer that goes down before a move of its own is refused, where the lease
   plays it at the position an earlier step left it. A `Gesture` always moves a

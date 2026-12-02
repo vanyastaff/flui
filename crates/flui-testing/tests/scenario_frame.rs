@@ -1063,17 +1063,18 @@ fn refused_unobserved(sequence: &ActionSequence) -> (ErrorObject, u32) {
 }
 
 /// A tester with no agent has no input lease, so a gesture that ends holding a key is refused
-/// with nothing of it played, and so is a trackpad gesture left begun; a key the window cannot
-/// deliver is refused as the agent refuses it. Each refusal is the window's answer, with its
-/// code, its message and its retry advice, and names no capability: the window takes the kind of
-/// input and refuses the sequence.
+/// with nothing of it played, and so are a trackpad gesture left begun and a scroll gesture a
+/// wheel's phase left open; a key the window cannot deliver is refused as the agent refuses it.
+/// Each refusal is the window's answer, with its code, its message and its retry advice, and
+/// names no capability: the window takes the kind of input and refuses the sequence.
 ///
-/// Fails if a held key or a begun gesture is played with nothing left to end it, if a refused
-/// gesture plays its tap, or if a refusal maps to another code, message, retry or capability.
+/// Fails if a held key or a gesture under way is played with nothing left to end it, if a
+/// refused gesture plays its tap, or if a refusal maps to another code, message, retry or
+/// capability.
 #[test]
 fn an_unobserved_gesture_left_holding_a_key_is_refused() {
     use flui_protocol::error::Retry;
-    use flui_protocol::input::{InputSource, TrackpadAction};
+    use flui_protocol::input::{InputSource, ScrollPhase, TrackpadAction};
 
     let held = Gesture::new()
         .pointer(Pointer::touch(MIDDLE).down().up())
@@ -1089,12 +1090,24 @@ fn an_unobserved_gesture_left_holding_a_key_is_refused() {
             TrackpadAction::Pinch { scale: 1.5 },
         ],
     }]);
+    let open_scroll = Gesture::new()
+        .wheel(
+            Wheel::at(MIDDLE)
+                .precise()
+                .in_phase(ScrollPhase::Began, 0.0, 0.0)
+                .in_phase(ScrollPhase::Changed, 0.0, 12.0),
+        )
+        .build();
+    let gesture_left = "the sequence ends holding 0 pointer(s), 1 scroll or trackpad gesture(s) \
+                        under way and 0 key(s), and a host with no input lease keeps \
+                        nothing that lets them go";
     let cases = [
         (
             "a key left down",
             held,
             ErrorCode::InvalidArgument,
-            "the sequence ends holding 0 pointer(s) and 1 key(s), and a host with no input lease \
+            "the sequence ends holding 0 pointer(s), 0 scroll or trackpad gesture(s) under way \
+             and 1 key(s), and a host with no input lease \
              keeps nothing that lets them go",
             None,
         ),
@@ -1109,8 +1122,14 @@ fn an_unobserved_gesture_left_holding_a_key_is_refused() {
             "a trackpad gesture left begun",
             pinch,
             ErrorCode::InvalidArgument,
-            "the sequence ends holding 1 pointer(s) and 0 key(s), and a host with no input lease \
-             keeps nothing that lets them go",
+            gesture_left,
+            None,
+        ),
+        (
+            "a wheel's scroll gesture left open",
+            open_scroll,
+            ErrorCode::InvalidArgument,
+            gesture_left,
             None,
         ),
     ];

@@ -22,7 +22,8 @@
 //!   holds a contact across steps, as the protocol's `input.inject` does, until a
 //!   later sequence lifts it or the end of the test releases it, which cancels it.
 //! - With no agent ([`Unobserved`](super::Unobserved)), nothing keeps it between steps: a
-//!   sequence that ends holding a key, a button or a contact is refused when it is performed,
+//!   sequence that ends holding a key, a button, a contact or a scroll or trackpad gesture under
+//!   way ([`Wheel::in_phase`] can leave one open) is refused when it is performed,
 //!   with nothing of it played, and each sequence starts with nothing held, so a pointer that goes
 //!   down before a move of its own is refused too. Every [`Pointer`] moves to its point first.
 //!
@@ -453,9 +454,10 @@ impl Trackpad {
 /// A phase is passed on as written. One that opens a scroll gesture (`began`, `changed` and
 /// the momentum phases before `momentum_ended`) leaves it the input lease's until a phase
 /// closes it, so one tester step may open a gesture and a later one close it, and the end of
-/// the test takes back one left open, with a `cancelled` scroll. A tester with no agent has no
+/// the test takes back one left open, with a `cancelled` scroll the window is told once the root
+/// is unmounted, so no widget of the test hears it. A tester with no agent has no
 /// lease, so a gesture there closes in the sequence that opens it, or the sequence is refused
-/// as one that leaves a contact down. The window keeps one scroll for the tester's device:
+/// as one that leaves a contact down is. The window keeps one scroll for the tester's device:
 /// while a wheel's gesture is open, another source's scroll and a [`Trackpad`] gesture are
 /// refused, and a pointer's cancel takes the open gesture back with it.
 ///

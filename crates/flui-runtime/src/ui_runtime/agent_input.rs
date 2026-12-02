@@ -13,14 +13,17 @@
 //! after the last tick, so `ran` means the window has presented what the input did. A window runs
 //! one injection at a time, in the order they came.
 //!
-//! What an injection leaves held (a contact down, a button or a key pressed, a trackpad gesture
-//! begun, the scroll gesture a wheel opened with a phase and has not closed) is its lease's
+//! What an injection leaves held (a contact down, a button or a key pressed) is its lease's
 //! ([`flui_view::dev_agent::InputLease`]) and stays held across injections, as the platform's
-//! input would. `input.release`, or the lease going, lets it go: the scroll or trackpad gesture
-//! under way is taken back, cancelled in each stream the window was told of (a trackpad's
-//! pan-zoom and its phased scroll, a wheel's scroll gesture), then contacts are cancelled, never
-//! lifted (a lift could click), then keys come up, the latest first. The lease is the one owner
-//! of such a gesture, and the agent's device carries one at a time (ADR-0410).
+//! input would. The scroll or trackpad gesture it leaves under way (a trackpad gesture begun, the
+//! scroll gesture a wheel opened with a phase and has not closed) is the agent's device's, one
+//! for the window and shared by its leases, which carries one at a time
+//! ([`AgentDevice`], ADR-0410). `input.release`, or the lease going, lets go: the gesture under
+//! way is taken back when a source of this lease began it or when the release cancels a contact
+//! (a pointer's cancel withdraws the device's streams in the window), cancelled in each stream
+//! the window was told of (a trackpad's pan-zoom and its phased scroll, a wheel's scroll
+//! gesture); then contacts are cancelled, never lifted (a lift could click), then keys come up,
+//! the latest first.
 //!
 //! An act's input is a gesture whole, which presses and lets go of what it presses: when it stops
 //! before its last tick (its act's promise ran out, or a tick could not be delivered), what it
@@ -59,7 +62,9 @@ use super::UiRuntime;
 use super::agent::{AgentError, ReadingOwed, ReplySender, send_reply};
 use super::agent_held::Pass;
 use super::input::InputOrigin;
-use crate::input_lowering::{self, Held, Input, Script, Source, Step, Tick, modifiers_of, sample};
+use crate::input_lowering::{
+    self, AgentDevice, Held, Input, Script, Source, Step, Tick, modifiers_of, sample,
+};
 use crate::presentation::PresentationState;
 
 /// The most injections and releases a window keeps queued; past it, a new one answers `busy`.
@@ -98,8 +103,9 @@ pub(crate) struct AgentInput {
     leases: BTreeMap<LeaseId, Held>,
     /// Run in order, the front one at each frame boundary.
     jobs: VecDeque<Job>,
-    /// How many injected pointer ids the window has handed out.
-    pointers: u64,
+    /// The agent's one device in the window, which its leases share: the pointer ids it has
+    /// handed out, and the scroll or trackpad gesture it has under way.
+    device: AgentDevice,
     /// How many injections the window has queued: the next one's id.
     injections: u64,
     /// How many frame boundaries the window's work has seen, the current one included.
@@ -115,13 +121,25 @@ fn is_kept_key(input: &Input, kept: Option<&HeldMark>) -> bool {
 /// What only a lease does with the input it holds: let go of it all, mark it as an act starts,
 /// and let go of what the act pressed since.
 impl Held {
-    /// Let go of everything held, stamped `time`: the scroll or trackpad gesture under way
-    /// taken back, then each contact cancelled, the latest first, then each key up, the latest
-    /// first. The input, and how many contacts (a gesture counted with them) and keys it let go.
-    fn let_go(mut self, time: EventTime) -> (Vec<PlatformInput>, Released) {
+    /// Let go of everything held, stamped `time`: the scroll or trackpad gesture `device` has
+    /// under way taken back, then each contact cancelled, the latest first, then each key up,
+    /// the latest first. The input, and how many contacts, gestures and keys it let go.
+    ///
+    /// The gesture is taken back when a source of this lease began it, and whoever began it
+    /// when a contact is cancelled here, since that cancel withdraws it in the window; only one
+    /// this lease began is counted.
+    fn let_go(self, device: &mut AgentDevice, time: EventTime) -> (Vec<PlatformInput>, Released) {
         let mut batch = Vec::new();
         let mut released = Released::default();
-        released.pointers = u32::from(self.take_back_gesture(time, &mut batch));
+        let own = device.gesture_is_of(&self);
+        let cancels = self
+            .pointers
+            .iter()
+            .any(|contact| contact.buttons != PointerButtons::NONE);
+        if own || cancels {
+            device.take_back(time, &mut batch);
+        }
+        released.gestures = u32::from(own);
         for contact in self.pointers.iter().rev() {
             if contact.buttons != PointerButtons::NONE {
                 batch.push(PlatformInput::Pointer(PointerEvent::Cancel(
@@ -164,10 +182,11 @@ impl Held {
     /// contact `before` held down keeps the buttons it held, each button pressed on it since
     /// released by a button change (the contact stays down, so nothing lifts it); then each key
     /// pressed since goes up. What `before` held stays held, but for the scroll or trackpad
-    /// gesture under way when a contact is cancelled whole, which is taken back ahead of the
-    /// cancel that withdraws it in the window.
+    /// gesture `device` has under way when a contact is cancelled whole, which is taken back
+    /// ahead of the cancel that withdraws it in the window.
     fn let_go_since(
         &mut self,
+        device: &mut AgentDevice,
         before: &HeldMark,
         sources: &[Source],
         time: EventTime,
@@ -215,10 +234,10 @@ impl Held {
             }
         }
         if cancelled {
-            // A pointer of the device was cancelled: the gesture the lease holds under way is
+            // A pointer of the device was cancelled: the gesture the device has under way is
             // taken back ahead of it, as a pointer's own cancel does ([`Held::step`]).
             let mut ahead = Vec::new();
-            self.take_back_gesture(time, &mut ahead);
+            device.take_back(time, &mut ahead);
             ahead.append(&mut batch);
             batch = ahead;
         }
@@ -328,10 +347,15 @@ impl Injection {
 
     /// It stops before its last tick: what an act's input pressed through `held` and still holds is
     /// let go, stamped `time`; nothing for `input.inject`, whose held input stays with its lease.
-    fn let_go_pressed(&self, held: &mut Held, time: EventTime) -> Vec<PlatformInput> {
+    fn let_go_pressed(
+        &self,
+        held: &mut Held,
+        device: &mut AgentDevice,
+        time: EventTime,
+    ) -> Vec<PlatformInput> {
         self.held_before
             .as_ref()
-            .map_or_default(|before| held.let_go_since(before, self.script.sources(), time))
+            .map_or_default(|before| held.let_go_since(device, before, self.script.sources(), time))
     }
 
     /// The instant [`Self::expiry`] next answers it at.
@@ -458,7 +482,7 @@ impl AgentInput {
                 unreachable!("BUG: the job just read is an injection");
             };
             if let Some(held) = self.leases.get_mut(&injection.lease) {
-                batch.extend(injection.let_go_pressed(held, time));
+                batch.extend(injection.let_go_pressed(held, &mut self.device, time));
             }
             expired.push((injection.reply, answer));
         }
@@ -535,7 +559,7 @@ impl AgentInput {
         let Self {
             leases,
             jobs,
-            pointers,
+            device,
             ..
         } = self;
         let Some(front) = jobs.front_mut() else {
@@ -550,7 +574,7 @@ impl AgentInput {
                 };
                 let (batch, released) = leases
                     .remove(&lease)
-                    .map_or_else(Default::default, |held| held.let_go(stamp(now)));
+                    .map_or_else(Default::default, |held| held.let_go(device, stamp(now)));
                 return Turn::Released(batch, released, reply);
             }
         };
@@ -578,13 +602,13 @@ impl AgentInput {
                         continue;
                     }
                     if let Err(error) = held.step(
-                        pointers,
+                        device,
                         injection.script.sources(),
                         step.input,
                         time,
                         &mut batch,
                     ) {
-                        batch.extend(injection.let_go_pressed(held, time));
+                        batch.extend(injection.let_go_pressed(held, &mut self.device, time));
                         return Self::failed(jobs, batch, AgentError::from(error));
                     }
                 }
@@ -641,7 +665,7 @@ impl AgentInput {
         let batch = self
             .leases
             .remove(&lease)
-            .map_or_default(|held| held.let_go(time).0);
+            .map_or_default(|held| held.let_go(&mut self.device, time).0);
         (batch, dropped.into_iter().map(Abandoned::from).collect())
     }
 }

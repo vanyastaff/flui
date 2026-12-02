@@ -55,11 +55,11 @@ const JOURNAL_KEPT: usize = 32;
 /// application's runtime, on every connection. Every verb has a `try_` twin returning
 /// [`TestError`]; the plain form panics at its caller. The tester keeps no copy of the
 /// application's state: what is settled is the host's, the input held between steps is the
-/// agent's lease, and the wait loop is the connection's. A tester over
+/// agent's (ADR-0400 §2), and the wait loop is the connection's. A tester over
 /// [`Headless<Unobserved>`](super::Unobserved), which has no agent, pumps, settles and freezes on
 /// its host's own list of causes, reads its frame, measures, and performs a gesture as it was
 /// built ([`Tester::perform`]) as host input, refusing one that ends holding input, since no
-/// lease keeps it.
+/// agent keeps it.
 ///
 /// ```
 /// use flui_testing::scenario::{Tester, find, matcher::exists};

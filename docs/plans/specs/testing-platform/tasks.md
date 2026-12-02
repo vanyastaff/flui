@@ -671,7 +671,7 @@
   свойства, `precision` и `phase`), `every_published_schema_is_additive_to_the_next`;
   `flui-runtime`: `a_trackpad_gesture_lowers_into_a_pan_zoom_and_a_phased_scroll`,
   `a_trackpad_gesture_is_one_trackpad_pointer_of_the_agents_device`,
-  `a_trackpad_gesture_left_begun_is_the_leases_until_it_is_released`, строка «a wheel that names
+  `a_trackpad_gesture_left_begun_stays_under_way_until_its_lease_releases`, строка «a wheel that names
   its precision, and a scroll gesture's phases» таблицы
   `each_kind_of_input_lowers_into_the_rows_a_platform_delivers`; `flui-driver`: строки
   `os_scroll_precision` и `os_scroll_phase` таблицы отказов линий ОС,
@@ -683,16 +683,23 @@
   `an_audit_passes_only_a_frame_every_named_rule_ran_on_and_found_nothing_in`,
   `an_audit_failure_counts_the_findings_its_report_does_not_list`,
   `a_pen_path_through_points_reports_each_a_frame_apart_and_ends_at_the_last`. Владелец жеста
-  (ADR-0410), `flui-runtime`: `the_agents_device_carries_one_scroll_or_trackpad_gesture_at_a_time`
-  (открытая фаза колёсика без аренды даёт `LeftHeld`, второй жест устройства `invalid_argument`,
-  отмена указателя забирает жест перед собой),
+  (ADR-0410: устройство агента в окне, одно на все аренды окна), `flui-runtime`:
+  `the_agents_device_carries_one_scroll_or_trackpad_gesture_at_a_time` (открытая фаза колёсика
+  без аренды даёт `LeftHeld` со счётом `gestures`, шаг другого источника `invalid_argument`,
+  `Ended` и `Cancelled` закрывают жест, отмена указателя забирает жест перед собой),
+  `the_agents_device_carries_one_gesture_across_the_leases_of_a_window` (две аренды одного
+  окна: отказ второй, отмена контакта второй забирает жест первой, что считает каждый выпуск),
+  `a_gesture_under_way_outlasts_the_windows_idle_latch`,
   `a_release_takes_back_the_gesture_under_way_and_lets_go_the_latest_contact_first`,
-  `an_act_cut_short_takes_back_the_scroll_gesture_its_lease_held_open`,
+  `an_act_cut_short_keeps_what_its_lease_held_before_it`,
+  `an_act_cut_short_takes_back_the_scroll_gesture_left_under_way`,
   `an_injection_that_fails_part_of_the_way_says_how_far_it_got`. Сценарий
-  `scroll_steps_heard_by_a_listener` (`flui-widgets`, `perf`) строит жест вне окна замера, а
-  `host_input` кладёт события прямо в строки, без буфера на каждую последовательность:
-  выделений 1230 → 1140, байт 441480 → 443010 (контакт удержанного ввода несёт жест трекпада и
-  открытую фазу, его буфер на четыре контакта вырос на 160 байт за шаг). Дубли, которые
+  `scroll_steps_heard_by_a_listener` (`flui-widgets`, `perf`) строит последовательность один раз
+  до окна замера, где раньше собирал её руками на каждом из 30 шагов (три выделения и 77 байт:
+  список источников, имя и список действий): выделений 1230 → 1140, байт 441480 → 439170,
+  ровно эти 90 и 2310. Сам шаг прокрутки просит у кучи столько же, сколько на `main`: с ручной
+  сборкой `main`, возвращённой в окно замера, этот код даёт прежние 441480 и 1230. Дубли,
+  которые
   глаголы заменили: источники ввода, собранные в тесте руками (`InputSource::Pointer` и
   `Wheel`), 10 в 9 файлах → 0, среди них `tests/common/contact.rs` у `flui-widgets` с его 17
   пользователями и свои удержанные контакты в пяти файлах `flui-material` и одном
@@ -701,7 +708,7 @@
   8 файлах → 0, теперь `Tester::semantics_action`. Счётчик использований из правил: 2491 в
   203 файлах → 2329 в 203. Прогоны (`cargo nextest run --locked`): `-p flui-driver -p
   flui-runtime -p flui-protocol -p flui-testing -p flui-material -p flui-cupertino -p
-  flui-widgets` 1748 прошли; clippy `--all-targets -D warnings` чист у этих семи крейтов.
+  flui-widgets` 1750 прошли; clippy `--workspace --all-targets -D warnings` чист.
 
 ## Перенос
 
@@ -1098,7 +1105,7 @@
   `collapsing_header.rs`, `refresh_indicator.rs` и подмодули; для тестера добавлены `show`,
   `framed` и модуль `seq` (контакты и колёсико как `ActionSequence`, `drag_stepped` и
   `drag_stepped_with` для проверок между шагами). В `scroll.rs` на старой форме 18 тестов из
-  83: узел, каким его читает платформа (диапазон прокрутки, флаг скрытого, предлагаемые
+  84: узел, каким его читает платформа (диапазон прокрутки, флаг скрытого, предлагаемые
   действия: два теста диапазонов, пять `show_on_screen_*` и два теста чтеца экрана), замена и
   чтение `Vsync` и кадр в момент предыдущего (четыре), второе устройство ввода и его снятие
   (один), колёсико в щелчках и страницах (два), пальцы, лежащие на трекпаде без движения

@@ -261,12 +261,12 @@ the event reach the element. `scroll_until(&scrollable,
 boundaries until the locator resolves or the scroll extent ends (`scrollUntilVisible`,
 `controller.dart:2416`).
 
-The input held between steps (keys down, pointers down, a scroll or trackpad gesture under way,
-ADR-0410) has one owner on each path: the window's
-input lease in the agent for synthetic and semantic input, and the lane's own record for `os`
+The input held between steps has one owner on each path: for synthetic and semantic input the
+window's input lease in the agent (keys down, pointers down) and the agent's device in that
+window (a scroll or trackpad gesture under way, ADR-0410), and the lane's own record for `os`
 input. The `Tester` keeps no copy: a chord's keys that the path's owner already holds are not
 pressed again, whichever step pressed them, and `Device::release_input` and the teardown release
-both owners.
+every owner.
 
 A recording stays ADR-0215's `HostInput` stream, replayed by `Tester<Headless<_>>::replay`. The
 `Tester`'s journal (each step, its caller, its outcome) is the diagnosis written to the report,
@@ -443,10 +443,9 @@ window's close retires the runtime the tester runs, which the end of the test do
 
 `Tester<Headless<S>>::perform` plans a sequence with `input::plan` and plays it on the window's own
 input path, lowered by the one function the agent's injection uses
-(`flui_runtime::input_lowering`). On `Observed` the sequence goes to the agent through the
-connection, and the window's input lease keeps what it leaves held (a key, a contact, a scroll or
-trackpad gesture under way (ADR-0410), a pointer's
-position) for the next step. On `Unobserved` nothing resolves a locator, so a sequence there aims
+connection, and the window's input lease keeps what it leaves held (a key, a contact, a pointer's
+position) for the next step, as the agent's device in the window keeps a scroll or trackpad
+gesture under way (ADR-0410). On `Unobserved` nothing resolves a locator, so a sequence there aims
 at points taken from a typed read (`Frame::read_all` tells the render objects of one type apart by
 a value read off each, as a label picks one paragraph of many), and the host delivers the
 `HostInput` rows it is lowered into on its virtual clock, then runs an owner turn. No lease holds

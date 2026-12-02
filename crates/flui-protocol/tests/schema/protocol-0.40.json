@@ -8899,6 +8899,11 @@
     },
     "Released": {
       "properties": {
+        "gestures": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
         "keys": {
           "format": "uint32",
           "minimum": 0,

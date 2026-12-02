@@ -1515,8 +1515,12 @@ fn an_act_stopped_mid_play_lets_go_of_what_it_pressed() {
 /// held through `input.inject`, a drag cut after its press releases the primary button it
 /// pressed on that contact, which stays down, and lets go of nothing else: no contact is
 /// cancelled, so the scroll gesture is not taken back. `input.release` then finds the contact,
-/// the gesture and the key still held, and the lease's next tap presses and lifts the primary
-/// button again.
+/// the gesture and the key still held and lets them go in that order of ownership: the gesture
+/// taken back, then the contact cancelled, then the key up; the lease's next tap, before it,
+/// presses and lifts the primary button again.
+///
+/// Fails if a cut act lets go of what it did not press, or a release cancels a contact ahead
+/// of the gesture the cancel withdraws in the window.
 #[test]
 fn an_act_cut_short_keeps_what_its_lease_held_before_it() {
     use flui_protocol::input::{
@@ -1605,7 +1609,7 @@ fn an_act_cut_short_keeps_what_its_lease_held_before_it() {
     assert_eq!(
         count_of(&entries, InputKind::Scroll),
         0,
-        "the scroll gesture the lease held open is not taken back: {entries:?}"
+        "the scroll gesture under way is not taken back: {entries:?}"
     );
     let mut tap = ask::<method::ElementTap>(&lease, TapParams::new(named("Go")));
     let outcome = answered(&mut host, &mut tap, 30).0.expect("the tap runs");
@@ -1618,6 +1622,7 @@ fn an_act_cut_short_keeps_what_its_lease_held_before_it() {
         (1, 1),
         "the next tap through the lease presses and lifts again: {made:?}"
     );
+    let before_release = journal(&mut host, &window).entries.len();
     let mut released = lease
         .call::<method::InputRelease>(flui_protocol::session::WindowParams::new(lease.window()))
         .expect("the inbox has room");
@@ -1625,21 +1630,37 @@ fn an_act_cut_short_keeps_what_its_lease_held_before_it() {
         .0
         .expect("the lease lets go");
     assert_eq!(
-        (released.pointers, released.keys),
-        (2, 1),
+        (released.pointers, released.gestures, released.keys),
+        (1, 1, 1),
         "the contact, the scroll gesture and the key the lease held before the drag were still held"
+    );
+    let let_go = journal(&mut host, &window)
+        .entries
+        .split_off(before_release);
+    assert_eq!(
+        let_go
+            .iter()
+            .map(|entry| entry.kind)
+            .collect::<Vec<InputKind>>(),
+        [
+            InputKind::Scroll,
+            InputKind::PointerCancel,
+            InputKind::KeyUp
+        ],
+        "the gesture is taken back ahead of the contact's cancel, which would withdraw it in \
+         the window, and the key comes up last: {let_go:?}"
     );
 }
 
 /// An act cut after its press cancels its contact, and a window withdraws a device's scroll as
-/// one of its pointers is cancelled: the scroll gesture the lease holds open, left by an earlier
+/// one of its pointers is cancelled: the scroll gesture under way, left open by an earlier
 /// `input.inject`, is taken back ahead of the contact's cancel, so `input.release` then finds
 /// nothing of it.
 ///
-/// Fails if the lease goes on holding a scroll gesture the window has withdrawn: the release
+/// Fails if the device goes on carrying a scroll gesture the window has withdrawn: the release
 /// would count it, and its next phase would join a scroll that is not there.
 #[test]
-fn an_act_cut_short_takes_back_the_scroll_gesture_its_lease_held_open() {
+fn an_act_cut_short_takes_back_the_scroll_gesture_left_under_way() {
     use flui_protocol::input::{
         ActionSequence, InputParams, InputSource, ScrollPhase, ScrollPrecision, ScrollUnit,
         WheelAction,
@@ -1694,8 +1715,8 @@ fn an_act_cut_short_takes_back_the_scroll_gesture_its_lease_held_open() {
         .0
         .expect("the lease lets go");
     assert_eq!(
-        (released.pointers, released.keys),
-        (0, 0),
+        (released.pointers, released.gestures, released.keys),
+        (0, 0, 0),
         "nothing of the scroll gesture is left to let go"
     );
 }

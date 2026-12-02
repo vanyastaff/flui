@@ -179,6 +179,7 @@ fn a_sequence_that_ends_holding_input_is_refused() {
         host_input(&key_left_down, START).map(|rows| rows.len()),
         Err(LoweringError::LeftHeld {
             pointers: 0,
+            gestures: 0,
             keys: 1
         })
     );
@@ -187,6 +188,7 @@ fn a_sequence_that_ends_holding_input_is_refused() {
         host_input(&pressed, START).map(|rows| rows.len()),
         Err(LoweringError::LeftHeld {
             pointers: 1,
+            gestures: 0,
             keys: 0
         })
     );
@@ -832,7 +834,8 @@ fn a_trackpad_gesture_lowers_into_a_pan_zoom_and_a_phased_scroll() {
             ])],
             START,
             Err(LoweringError::LeftHeld {
-                pointers: 1,
+                pointers: 0,
+                gestures: 1,
                 keys: 0,
             }),
         ),
@@ -890,7 +893,8 @@ fn the_agents_device_carries_one_scroll_or_trackpad_gesture_at_a_time() {
             ])],
             START,
             Err(LoweringError::LeftHeld {
-                pointers: 1,
+                pointers: 0,
+                gestures: 1,
                 keys: 0,
             }),
         ),
@@ -903,7 +907,8 @@ fn the_agents_device_carries_one_scroll_or_trackpad_gesture_at_a_time() {
             ])],
             START,
             Err(LoweringError::LeftHeld {
-                pointers: 1,
+                pointers: 0,
+                gestures: 1,
                 keys: 0,
             }),
         ),
@@ -964,6 +969,68 @@ fn the_agents_device_carries_one_scroll_or_trackpad_gesture_at_a_time() {
                 "0 scroll mouse (30, 40) by (0, 0) Pixels Precise Ended",
                 "0 frame",
                 "0 frame",
+                "0 frame",
+            ]),
+        ),
+        (
+            "a trackpad gesture after a wheel's scroll gesture was cancelled",
+            vec![
+                wheel(vec![
+                    scroll(0.0, Some(ScrollPhase::Began)),
+                    scroll(0.0, Some(ScrollPhase::Cancelled)),
+                    still(),
+                    still(),
+                ]),
+                trackpad(vec![
+                    TrackpadAction::Pause { duration_ms: 0 },
+                    TrackpadAction::Pause { duration_ms: 0 },
+                    begin(5.0, 5.0),
+                    TrackpadAction::End,
+                ]),
+            ],
+            EventTime::from_nanos(0),
+            Ok(vec![
+                "0 scroll mouse (30, 40) by (0, 0) Pixels Precise Began",
+                "0 frame",
+                "0 scroll mouse (30, 40) by (0, 0) Pixels Precise Cancelled",
+                "0 frame",
+                "0 frame",
+                "0 frame",
+            ]),
+        ),
+        (
+            "another source's pinch, with no gesture of its own, while a wheel's is open",
+            // The device's reason, not the step's: the gesture under way is another source's.
+            vec![
+                wheel(vec![
+                    scroll(0.0, Some(ScrollPhase::Began)),
+                    still(),
+                    scroll(0.0, Some(ScrollPhase::Ended)),
+                ]),
+                trackpad(vec![
+                    TrackpadAction::Pause { duration_ms: 0 },
+                    TrackpadAction::Pinch { scale: 2.0 },
+                    TrackpadAction::Pause { duration_ms: 0 },
+                ]),
+            ],
+            START,
+            one_at_a_time(),
+        ),
+        (
+            "a wheel's began inside its own scroll gesture",
+            // A wheel's phases are its device's report, passed on as written.
+            vec![wheel(vec![
+                scroll(0.0, Some(ScrollPhase::Began)),
+                scroll(0.0, Some(ScrollPhase::Began)),
+                scroll(0.0, Some(ScrollPhase::Ended)),
+            ])],
+            EventTime::from_nanos(0),
+            Ok(vec![
+                "0 scroll mouse (30, 40) by (0, 0) Pixels Precise Began",
+                "0 frame",
+                "0 scroll mouse (30, 40) by (0, 0) Pixels Precise Began",
+                "0 frame",
+                "0 scroll mouse (30, 40) by (0, 0) Pixels Precise Ended",
                 "0 frame",
             ]),
         ),

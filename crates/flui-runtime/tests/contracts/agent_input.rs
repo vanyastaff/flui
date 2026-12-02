@@ -134,6 +134,11 @@ fn release(lease: &InputLease) -> AgentAnswer<Released> {
         .expect("the inbox has room")
 }
 
+/// The contacts, gestures and keys a release let go.
+fn counts(released: &Released) -> (u32, u32, u32) {
+    (released.pointers, released.gestures, released.keys)
+}
+
 /// Pumps 16 ms frames until `answer` is answered, at most `frames` of them; the frames it took.
 fn answered<T>(
     host: &mut HeadlessHost,
@@ -231,7 +236,7 @@ fn held_input_stays_down_until_the_lease_releases_it() {
     let released = answered(&mut host, &mut released, 4)
         .0
         .expect("the release runs");
-    assert_eq!((released.pointers, released.keys), (1, 1), "{released:?}");
+    assert_eq!(counts(&released), (1, 0, 1), "{released:?}");
     assert_eq!(
         *seen.lock(),
         ["down", "cancel"],
@@ -242,19 +247,20 @@ fn held_input_stays_down_until_the_lease_releases_it() {
     let again = answered(&mut host, &mut again, 4)
         .0
         .expect("a release with nothing held");
-    assert_eq!((again.pointers, again.keys), (0, 0), "{again:?}");
+    assert_eq!(counts(&again), (0, 0, 0), "{again:?}");
 }
 
-/// A trackpad gesture an injection leaves begun is its lease's, as a contact left down is: the
+/// A trackpad gesture an injection leaves begun stays under way in the agent's device: the
 /// next injection goes on with it, its pinch reported as the scale so far, and `input.release`
-/// takes it back with a cancel, counts it among the pointers it let go, and leaves nothing for a
+/// of the lease that began it takes it back with a cancel, counts it in `gestures`, and leaves
+/// nothing for a
 /// second release.
 ///
-/// Fails if a lease forgets the gesture between two injections (the second pinch is then refused
+/// Fails if the device forgets the gesture between two injections (the second pinch is then refused
 /// as outside a gesture, or starts again from 1), if a release leaves the gesture begun or ends
 /// it as a lift would, or if the gesture is not counted in what was let go.
 #[test]
-fn a_trackpad_gesture_left_begun_is_the_leases_until_it_is_released() {
+fn a_trackpad_gesture_left_begun_stays_under_way_until_its_lease_releases() {
     use flui_widgets::{GestureDetector, TransformSlot};
 
     let seen: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -309,7 +315,7 @@ fn a_trackpad_gesture_left_begun_is_the_leases_until_it_is_released() {
     let released = answered(&mut host, &mut released, 4)
         .0
         .expect("the release runs");
-    assert_eq!((released.pointers, released.keys), (1, 0), "{released:?}");
+    assert_eq!(counts(&released), (0, 1, 0), "{released:?}");
     assert_eq!(
         seen.lock().last().map(String::as_str),
         Some("cancel"),
@@ -321,7 +327,7 @@ fn a_trackpad_gesture_left_begun_is_the_leases_until_it_is_released() {
     let again = answered(&mut host, &mut again, 4)
         .0
         .expect("a release with nothing held");
-    assert_eq!((again.pointers, again.keys), (0, 0), "{again:?}");
+    assert_eq!(counts(&again), (0, 0, 0), "{again:?}");
 }
 
 /// Dropping the lease lets go what it holds, and answers the work still queued through it that
@@ -366,7 +372,7 @@ fn a_lease_releases_only_its_own_input() {
     let released = answered(&mut host, &mut released, 4)
         .0
         .expect("the release runs");
-    assert_eq!((released.pointers, released.keys), (0, 0), "{released:?}");
+    assert_eq!(counts(&released), (0, 0, 0), "{released:?}");
     drop(second);
     for _ in 0..3 {
         let _ = host.pump(Duration::from_millis(16));
@@ -565,7 +571,7 @@ fn a_trackpad_source_named_as_a_held_contact_is_refused() {
     let released = answered(&mut host, &mut released, 4)
         .0
         .expect("the release runs");
-    assert_eq!((released.pointers, released.keys), (1, 0), "{released:?}");
+    assert_eq!(counts(&released), (1, 0, 0), "{released:?}");
 }
 
 /// A release takes back the scroll or trackpad gesture under way, then lets go the latest
@@ -573,7 +579,7 @@ fn a_trackpad_source_named_as_a_held_contact_is_refused() {
 /// a trackpad gesture that only panned, and a scroll gesture a wheel's phase left open, end in a
 /// scroll of the `cancelled` phase that scrolls nothing, at the precision the gesture had, and
 /// no gesture step; a gesture that only pinched ends in a cancelled gesture step and no scroll.
-/// Each is counted with the pointers let go, and a second release finds nothing.
+/// A gesture is counted apart from the pointers let go, and a second release finds nothing.
 ///
 /// Fails if a release cancels the contacts in the order they went down, ends a gesture as a
 /// lift would or with a scroll that moves, cancels a pan-zoom that never started, or leaves a
@@ -626,7 +632,7 @@ fn a_release_takes_back_the_gesture_under_way_and_lets_go_the_latest_contact_fir
     let released = answered(&mut host, &mut released, 4)
         .0
         .expect("the release runs");
-    assert_eq!((released.pointers, released.keys), (2, 0), "{released:?}");
+    assert_eq!(counts(&released), (2, 0, 0), "{released:?}");
     assert_eq!(
         take(),
         ["right cancel", "left cancel"],
@@ -692,7 +698,7 @@ fn a_release_takes_back_the_gesture_under_way_and_lets_go_the_latest_contact_fir
         let released = answered(&mut host, &mut released, 4)
             .0
             .expect("the release runs");
-        assert_eq!((released.pointers, released.keys), (1, 0), "{case}");
+        assert_eq!(counts(&released), (0, 1, 0), "{case}");
         let journal = read_journal(&mut host, &window, from, None);
         assert_eq!(
             journal
@@ -708,8 +714,240 @@ fn a_release_takes_back_the_gesture_under_way_and_lets_go_the_latest_contact_fir
         let again = answered(&mut host, &mut again, 4)
             .0
             .expect("a release with nothing held");
-        assert_eq!((again.pointers, again.keys), (0, 0), "{case}: {again:?}");
+        assert_eq!(counts(&again), (0, 0, 0), "{case}: {again:?}");
     }
+}
+
+/// A window filled by a listener that records each scroll it is handed, as its phase and its
+/// vertical delta, and each pointer cancel.
+fn scrolls_shown() -> (
+    HeadlessHost,
+    HeadlessDevAgent,
+    AgentWindow,
+    Arc<Mutex<Vec<String>>>,
+) {
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let (cancelled, scrolled) = (Arc::clone(&seen), Arc::clone(&seen));
+    let (host, agent, window) = opened(
+        &Listener::new()
+            .behavior(HitTestBehavior::Opaque)
+            .on_pointer_cancel(
+                move |_: &mut flui_view::EventContext<'_>,
+                      _: flui_interaction::pointer::PointerDispatch<'_>| {
+                    cancelled.lock().push("cancel".to_owned());
+                },
+            )
+            .on_pointer_signal(
+                move |_: &mut flui_view::EventContext<'_>,
+                      dispatch: flui_interaction::pointer::PointerDispatch<'_>| {
+                    if let PointerEvent::Scroll(scroll) = dispatch.global {
+                        scrolled.lock().push(format!(
+                            "scroll {:?} by {}",
+                            scroll.phase,
+                            scroll.delta.y()
+                        ));
+                    }
+                },
+            )
+            .child(SizedBox::new(200.0, 200.0)),
+    );
+    (host, agent, window, seen)
+}
+
+/// A wheel source named `id` that plays `actions`.
+fn wheel(id: &str, actions: Vec<flui_protocol::input::WheelAction>) -> InputSource {
+    InputSource::Wheel {
+        id: id.to_owned(),
+        actions,
+    }
+}
+
+/// A precise scroll by `delta_y` over the window's middle, with `phase`.
+fn scroll(
+    delta_y: f64,
+    phase: Option<flui_protocol::input::ScrollPhase>,
+) -> flui_protocol::input::WheelAction {
+    flui_protocol::input::WheelAction::Scroll {
+        at: LogicalPoint::new(100.0, 100.0),
+        delta_x: 0.0,
+        delta_y,
+        unit: flui_protocol::input::ScrollUnit::Pixel,
+        precision: flui_protocol::input::ScrollPrecision::Precise,
+        phase,
+    }
+}
+
+/// Asserts that `refused` is the device's refusal of a second gesture, after `sent` of `total`
+/// ticks went out.
+fn assert_one_gesture_at_a_time(refused: &ErrorObject, sent: u32, total: u32, case: &str) {
+    assert_eq!(
+        refused.code,
+        ErrorCode::InvalidArgument,
+        "{case}: {refused:?}"
+    );
+    assert!(
+        refused
+            .message
+            .contains("one scroll or trackpad gesture at a time"),
+        "{case}: {refused:?}"
+    );
+    let effect = refused.effect.clone().expect("a partial effect");
+    assert_eq!(
+        (effect.kind, effect.sent, effect.total),
+        (EffectKind::Partial, Some(sent), Some(total)),
+        "{case}: {refused:?}"
+    );
+}
+
+/// The agent's device is one for a window, whichever lease plays it. While a scroll gesture one
+/// lease opened is under way, another source's scroll fails at its tick with the device's
+/// reason, through the same lease and through a second one, and the gesture goes on. A contact
+/// the second lease lets go is cancelled, which withdraws the device's scroll in the window, so
+/// the gesture is taken back ahead of that cancel though the first lease began it; the second
+/// lease's release counts no gesture, and the first's then finds none.
+///
+/// Fails if each lease keeps the rule for its own sources: a second lease's scroll would
+/// replace the first's latch in the window with nothing said, and its cancel would leave the
+/// first lease counting a gesture the window withdrew.
+#[test]
+fn the_agents_device_carries_one_gesture_across_the_leases_of_a_window() {
+    use flui_protocol::input::{ScrollPhase, WheelAction};
+
+    let (mut host, _agent, window, seen) = scrolls_shown();
+    let first = window.input_lease().expect("leased");
+    let second = window.input_lease().expect("leased");
+    let take = || -> Vec<String> { seen.lock().drain(..).collect() };
+    let still = || WheelAction::Pause { duration_ms: 0 };
+
+    let mut opened = inject(
+        &first,
+        vec![wheel(
+            "wheel",
+            vec![
+                scroll(0.0, Some(ScrollPhase::Began)),
+                scroll(8.0, Some(ScrollPhase::Changed)),
+            ],
+        )],
+    );
+    answered(&mut host, &mut opened, 10)
+        .0
+        .expect("the scroll gesture is left under way");
+    assert_eq!(
+        take(),
+        ["scroll Some(Began) by 0", "scroll Some(Changed) by 8"]
+    );
+
+    let mut same_lease = inject(
+        &first,
+        vec![wheel("other", vec![still(), scroll(4.0, None)])],
+    );
+    let refused = answered(&mut host, &mut same_lease, 10)
+        .0
+        .expect_err("another source of the lease that holds the gesture");
+    assert_one_gesture_at_a_time(&refused, 1, 2, "another source, the same lease");
+
+    let mut other_lease = inject(
+        &second,
+        vec![
+            pointer(vec![to(50.0, 50.0), down(), pause(0)]),
+            wheel("wheel", vec![still(), still(), scroll(4.0, None)]),
+        ],
+    );
+    let refused = answered(&mut host, &mut other_lease, 10)
+        .0
+        .expect_err("a source of a second lease, named as the first lease's is");
+    assert_one_gesture_at_a_time(&refused, 2, 3, "a second lease");
+    assert_eq!(take(), [] as [&str; 0], "neither refused scroll went out");
+
+    let mut more = inject(
+        &first,
+        vec![wheel(
+            "wheel",
+            vec![scroll(2.0, Some(ScrollPhase::Changed))],
+        )],
+    );
+    answered(&mut host, &mut more, 10)
+        .0
+        .expect("the source that began the gesture goes on with it");
+    assert_eq!(take(), ["scroll Some(Changed) by 2"]);
+
+    let mut released = release(&second);
+    let released = answered(&mut host, &mut released, 4)
+        .0
+        .expect("the second lease lets go of its contact");
+    assert_eq!(
+        counts(&released),
+        (1, 0, 0),
+        "its contact, and no gesture it did not begin: {released:?}"
+    );
+    assert_eq!(
+        take(),
+        ["scroll Some(Cancelled) by 0", "cancel"],
+        "the device's gesture is taken back ahead of the cancel that withdraws it"
+    );
+
+    let mut released = release(&first);
+    let released = answered(&mut host, &mut released, 4)
+        .0
+        .expect("the first lease releases");
+    assert_eq!(counts(&released), (0, 0, 0), "{released:?}");
+    assert_eq!(take(), [] as [&str; 0], "nothing is cancelled twice");
+}
+
+/// The gesture under way is the device's side of it and outlasts the window's own record. A
+/// window ends a phased scroll's latch that is idle past its time, as it does under a
+/// platform's device whose fingers rest, and the device has not ended its gesture: another
+/// source is still refused, the source that began it goes on, which the window takes as a
+/// device's next packet, and the lease's end takes the gesture back.
+///
+/// Fails if the device's gesture is given an idle time of its own, or follows the window's
+/// latch: the lease would then end with nothing to take back of a gesture no phase closed.
+#[test]
+fn a_gesture_under_way_outlasts_the_windows_idle_latch() {
+    use flui_protocol::input::ScrollPhase;
+
+    let (mut host, _agent, window, seen) = scrolls_shown();
+    let lease = window.input_lease().expect("leased");
+    let take = || -> Vec<String> { seen.lock().drain(..).collect() };
+    let mut opened = inject(
+        &lease,
+        vec![wheel("wheel", vec![scroll(0.0, Some(ScrollPhase::Began))])],
+    );
+    answered(&mut host, &mut opened, 10)
+        .0
+        .expect("the scroll gesture is left under way");
+    // Past the three seconds a window keeps a phased latch that hears nothing.
+    for _ in 0..4 {
+        let _ = host.pump(Duration::from_secs(1));
+    }
+    assert_eq!(take(), ["scroll Some(Began) by 0"]);
+
+    let still = flui_protocol::input::WheelAction::Pause { duration_ms: 0 };
+    let mut other = inject(&lease, vec![wheel("other", vec![still, scroll(4.0, None)])]);
+    let refused = answered(&mut host, &mut other, 10)
+        .0
+        .expect_err("the device has not ended its gesture");
+    assert_one_gesture_at_a_time(&refused, 1, 2, "after the window's latch lapsed");
+
+    let mut more = inject(
+        &lease,
+        vec![wheel(
+            "wheel",
+            vec![scroll(6.0, Some(ScrollPhase::Changed))],
+        )],
+    );
+    answered(&mut host, &mut more, 10)
+        .0
+        .expect("the gesture's own source goes on");
+    drop(lease);
+    for _ in 0..3 {
+        let _ = host.pump(Duration::from_millis(16));
+    }
+    assert_eq!(
+        take(),
+        ["scroll Some(Changed) by 6", "scroll Some(Cancelled) by 0"],
+        "the lease's end takes the gesture back"
+    );
 }
 
 /// A window that closes answers the input queued on it `gone`.

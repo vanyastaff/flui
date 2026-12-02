@@ -1162,8 +1162,15 @@ impl Journal {
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub struct Released {
-    /// Pointer contacts cancelled, a scroll or trackpad gesture taken back counted as one.
+    /// Pointer contacts cancelled.
     pub pointers: u32,
+    /// Scroll or trackpad gestures taken back: one at most, since the agent's device carries one
+    /// at a time.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "crate::skip::is_default")
+    )]
+    pub gestures: u32,
     /// Keys released.
     pub keys: u32,
 }

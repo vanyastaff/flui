@@ -27,8 +27,9 @@ through the agent, whose input lease keeps what the gesture leaves held for the 
 `release`, `cancel`) for an assertion between a press and its release; and
 `Tester::mount_unobserved` mounts with no agent, for a perf scenario that `Tester::measure`s its
 frames, where `perform` plays the gesture as host input and refuses one
-that ends holding a key, a pointer or a scroll or trackpad gesture under way, since no lease keeps
-it; the agent's device carries one scroll or trackpad gesture at a time (ADR-0410).
+that ends holding a key, a pointer or a scroll or trackpad gesture under way, since a host with
+no agent keeps nothing between gestures; the agent's device carries one scroll or trackpad
+gesture at a time (ADR-0410).
 `Tester::semantics_action` and
 `Tester::set_value` ask an element for an action by name, as assistive technology does, with no
 pointer and no key, and `Tester::audit` (`Settled::audit` on a settled frame) judges the frame
