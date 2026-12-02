@@ -1053,6 +1053,7 @@ fn scroll_physics_and_activity() {
             ("scroll::stopping_scroll_motion_preserves_commands_admitted_by_activity_observers", crate::scroll::stopping_scroll_motion_preserves_commands_admitted_by_activity_observers),
             ("scroll::scrollable_accessibility_ranges_follow_the_actual_axis", crate::scroll::scrollable_accessibility_ranges_follow_the_actual_axis),
             ("scroll::scroll_offsets_reach_platforms_from_the_top_or_left_edge", crate::scroll::scroll_offsets_reach_platforms_from_the_top_or_left_edge),
+            ("scroll::a_scrolled_column_paints_its_visible_rows_and_matches_its_recomputation", crate::scroll::a_scrolled_column_paints_its_visible_rows_and_matches_its_recomputation),
             ("scroll::a_reader_reaches_the_row_past_a_lists_edge_and_scrolls_it_in", crate::scroll::a_reader_reaches_the_row_past_a_lists_edge_and_scrolls_it_in),
             ("scroll::content_painted_in_view_from_a_row_past_the_edge_stays_in_reach", crate::scroll::content_painted_in_view_from_a_row_past_the_edge_stays_in_reach),
             ("semantics::a_descendant_painted_past_its_holder_keeps_the_holder_unclipped", crate::semantics::a_descendant_painted_past_its_holder_keeps_the_holder_unclipped),

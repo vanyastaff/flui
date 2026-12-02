@@ -393,6 +393,21 @@ impl RenderNode {
         with_entry!(self, entry => entry.state().needs_composited_layer_update())
     }
 
+    /// Whether the paint walk owes this node anything since it last reached
+    /// it: a layout, a mark for paint on it or below it up to the next
+    /// repaint boundary, or an update of its own composited layers. Reads the
+    /// flags the walk takes when it paints the node, and takes none.
+    #[inline]
+    pub(crate) fn owes_paint_work(&self) -> bool {
+        with_entry!(self, entry => entry.state().flags().load().intersects(
+            crate::storage::flags::RenderFlags::NEEDS_LAYOUT
+                | crate::storage::flags::RenderFlags::NEEDS_PAINT
+                | crate::storage::flags::RenderFlags::LAID_OUT_SINCE_PAINT
+                | crate::storage::flags::RenderFlags::PAINT_CHANGED
+                | crate::storage::flags::RenderFlags::NEEDS_COMPOSITED_LAYER_UPDATE,
+        ))
+    }
+
     /// Clears the `LAID_OUT_SINCE_PAINT` flag and answers whether it was
     /// set: whether the node laid out since the paint walk last reached it.
     #[inline]

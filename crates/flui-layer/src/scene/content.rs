@@ -1012,6 +1012,14 @@ impl Default for BoundaryContent {
     }
 }
 
+/// A place in a content being built, taken by [`ContentBuilder::mark`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContentMark {
+    entries: usize,
+    layers: usize,
+    open: usize,
+}
+
 /// Builds a [`BoundaryContent`] in paint order: an effect opens a scope the
 /// entries after it sit in until it is closed.
 #[derive(Debug, Default)]
@@ -1072,6 +1080,36 @@ impl ContentBuilder {
     /// Adds a slot for the child boundary `node` under the open effect.
     pub fn slot(&mut self, node: SceneNodeId) -> EntryIndex {
         self.push(|parent| Entry::Slot { node, parent })
+    }
+
+    /// Where the content stands, for [`Self::truncate`] to return to.
+    #[must_use]
+    pub fn mark(&self) -> ContentMark {
+        ContentMark {
+            entries: self.entries.len(),
+            layers: self.layers.len(),
+            open: self.open.len(),
+        }
+    }
+
+    /// Drops every entry added since `mark` was taken, which leaves the content as it stood
+    /// there: what a paint added before it learned that a clip hides all of it (ADR-0411).
+    ///
+    /// # Panics
+    ///
+    /// When the effects open differ from those open at the mark: the entries after it would
+    /// name a parent that is no longer theirs.
+    pub fn truncate(&mut self, mark: ContentMark) {
+        assert!(
+            self.open.len() == mark.open
+                && self
+                    .open
+                    .last()
+                    .is_none_or(|open| open.get() < mark.entries),
+            "BUG: a content is truncated to a mark with an effect opened after it still open"
+        );
+        self.entries.truncate(mark.entries);
+        self.layers.truncate(mark.layers);
     }
 
     /// The content, with every open effect closed.

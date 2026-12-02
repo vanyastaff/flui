@@ -121,6 +121,12 @@ fn paint_matrix() {
         ("retained_boundary_layers::the_content_of_a_clean_boundary_is_not_repainted", crate::retained_boundary_layers::the_content_of_a_clean_boundary_is_not_repainted),
         ("retained_boundary_layers::a_boundary_removed_before_its_patch_applies_retires_every_node_under_it", crate::retained_boundary_layers::a_boundary_removed_before_its_patch_applies_retires_every_node_under_it),
         ("retained_boundary_layers::a_frame_without_a_root_forgets_the_scene_it_cannot_paint", crate::retained_boundary_layers::a_frame_without_a_root_forgets_the_scene_it_cannot_paint),
+        ("paint_reach::a_clip_that_does_not_bound_the_children_hides_none_of_them", crate::paint_reach::a_clip_that_does_not_bound_the_children_hides_none_of_them),
+        ("paint_reach::a_hidden_repaint_boundary_keeps_its_layer", crate::paint_reach::a_hidden_repaint_boundary_keeps_its_layer),
+        ("paint_reach::a_layer_update_under_a_hidden_child_shows_once_the_child_is_in_view", crate::paint_reach::a_layer_update_under_a_hidden_child_shows_once_the_child_is_in_view),
+        ("paint_reach::a_hidden_child_that_changes_is_painted_and_shown_only_if_it_reaches_the_clip", crate::paint_reach::a_hidden_child_that_changes_is_painted_and_shown_only_if_it_reaches_the_clip),
+        ("paint_reach::a_scroll_brings_in_what_was_left_out_and_leaves_out_what_it_hides", crate::paint_reach::a_scroll_brings_in_what_was_left_out_and_leaves_out_what_it_hides),
+        ("paint_reach::a_child_a_clip_hides_is_left_out_of_the_scene_and_of_the_next_paint", crate::paint_reach::a_child_a_clip_hides_is_left_out_of_the_scene_and_of_the_next_paint),
     ];
     for &(name, case) in cases {
         if let Err(payload) = std::panic::catch_unwind(case) {

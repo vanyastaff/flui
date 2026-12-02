@@ -38,7 +38,8 @@ use flui_protocol::geometry::LogicalPoint;
 pub(crate) use crate::app::{AppData, AppSignals};
 
 /// How many times each step runs; the median is printed.
-/// Set `GUI_BENCH_REPEATS` lower for a run under callgrind.
+/// Set `GUI_BENCH_REPEATS` lower for a run under callgrind, and `GUI_BENCH_ONLY` to the one step
+/// to run.
 fn repeats() -> usize {
     std::env::var("GUI_BENCH_REPEATS")
         .ok()
@@ -94,27 +95,35 @@ fn main() {
     });
 }
 
-/// Runs `action` `repeats()` times in each direction and prints the median time of each
-/// direction, the input's frame and the settle after it apart.
+/// Runs `action` there and back `repeats()` times and prints the median time of each
+/// direction, the input's frame and the settle after it apart, with the element count each
+/// direction leaves.
 fn step(t: &mut T, name: &str, action: impl Fn(&mut T, bool)) {
-    for forward in [true, false] {
-        let mut times = Vec::with_capacity(repeats());
-        let mut settles = Vec::with_capacity(repeats());
-        for _ in 0..repeats() {
+    if std::env::var("GUI_BENCH_ONLY").is_ok_and(|only| only != name) {
+        return;
+    }
+    let mut times = [Vec::new(), Vec::new()];
+    let mut settles = [Vec::new(), Vec::new()];
+    let mut elements = [0, 0];
+    for _ in 0..repeats() {
+        for (side, forward) in [true, false].into_iter().enumerate() {
             let start = Instant::now();
             action(t, forward);
-            times.push(start.elapsed());
+            times[side].push(start.elapsed());
             let start = Instant::now();
             t.settle();
-            settles.push(start.elapsed());
+            settles[side].push(start.elapsed());
+            elements[side] = t.frame().element_count();
         }
-        times.sort();
-        settles.sort();
-        let dir = if forward { "there" } else { "back " };
+    }
+    for (side, dir) in ["there", "back "].into_iter().enumerate() {
+        times[side].sort();
+        settles[side].sort();
         println!(
-            "{name:13} {dir} input {:7.2} ms  settle {:6.2} ms",
-            ms(times[times.len() / 2]),
-            ms(settles[settles.len() / 2]),
+            "{name:13} {dir} input {:7.2} ms  settle {:6.2} ms  {} elements",
+            ms(times[side][times[side].len() / 2]),
+            ms(settles[side][settles[side].len() / 2]),
+            elements[side],
         );
     }
 }

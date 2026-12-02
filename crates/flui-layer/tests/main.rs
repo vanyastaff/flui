@@ -280,6 +280,10 @@ fn scene_apply_contract() {
                 s::the_indexes_follow_publish_and_retire,
             ),
             (
+                "a_content_truncated_to_a_mark_drops_what_followed_it",
+                s::a_content_truncated_to_a_mark_drops_what_followed_it,
+            ),
+            (
                 "a_version_flattens_to_the_tree_it_paints",
                 s::a_version_flattens_to_the_tree_it_paints,
             ),

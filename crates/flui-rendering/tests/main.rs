@@ -70,6 +70,8 @@ mod boundary_contents;
 mod paint_before_layout;
 #[path = "paint_fragment_snapshot.rs"]
 mod paint_fragment_snapshot;
+#[path = "paint_reach.rs"]
+mod paint_reach;
 #[path = "pipeline_scenarios.rs"]
 mod pipeline_scenarios;
 #[path = "presented_placement.rs"]

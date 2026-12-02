@@ -5527,3 +5527,45 @@ pub(crate) fn sliver_fill_viewport_fraction_reaches_the_render_object() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// A scrolled column paints the rows its viewport shows, not the column (ADR-0411): a scroll
+/// frame walks a small part of the 200 rows, and the scene with the hidden rows left out is
+/// the one a recomputation of the window gives, before the scroll, after it and back.
+pub(crate) fn a_scrolled_column_paints_its_visible_rows_and_matches_its_recomputation() {
+    use flui_testing::fixture::Constrain;
+    use flui_testing::scenario::Tester;
+    use flui_widgets::{ColoredBox, Column, Text};
+
+    const ROWS: usize = 200;
+    let controller = ScrollController::new();
+    let rows: Vec<flui_view::BoxedView> = (0..ROWS)
+        .map(|i| {
+            SizedBox::new(200.0, 20.0)
+                .child(
+                    ColoredBox::new(flui_painting::styling::Color::rgb(0, 0, 255))
+                        .child(Text::new(format!("row {i}"))),
+                )
+                .boxed()
+        })
+        .collect();
+    let mut t = Tester::mount(
+        Constrain::tight(flui_foundation::geometry::Size::new(200.0, 200.0)).child(
+            SingleChildScrollView::new()
+                .controller(controller.clone())
+                .child(Column::new(rows)),
+        ),
+    );
+    drop(t.recompute());
+
+    for offset in [1000.0, 1010.0, 0.0] {
+        controller.jump_to(offset).expect("no build is running");
+        t.pump();
+        let painted = t.frame().report().pipeline.nodes_painted;
+        assert!(
+            painted > 0 && painted < ROWS as u64,
+            "a scroll to {offset} paints the rows in view, about ten of {ROWS}; painted {painted}"
+        );
+        drop(t.recompute());
+    }
+    t.finish();
+}

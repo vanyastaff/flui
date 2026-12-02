@@ -15,6 +15,7 @@ use super::{
     ChildPaintOrder,
     composer::BoundaryBuild,
     kept_chunks::ChunkIndex,
+    reach::ReachCache,
     records::{Placed, Refreshed},
 };
 
@@ -229,6 +230,10 @@ pub(super) struct ComposerScratch {
     /// The previous chunks of the open contents that were looked up out of
     /// order.
     pub(super) chunk_index: ChunkIndex,
+    /// What each child of a parent with several drew when it was last painted, kept from
+    /// pass to pass. A reach is forgotten before its child is painted and kept after, so a
+    /// paint that fails or unwinds leaves none for that child.
+    pub(super) reach: ReachCache,
 }
 
 /// The recorder a pass reuses from node to node, in place: moving it per node

@@ -333,6 +333,29 @@ The cost is two replay commands per nonempty run. The facade readback test
 `canvas_clip_stays_in_its_run_when_paint_child_splits_the_picture` checks the parent
 clip, an unclipped child, and the resumed parent run through a real frame and GPU.
 
+### A paint leaves out what a fragment clip hides
+
+The paint walk returns how far each subtree's ink reaches (`Reach`, `src/pipeline/owner/paint/reach.rs`)
+and carries down the rect the fragment clips open around a child leave visible (`Cull`). At a
+parent with several children, a child that is not a repaint boundary and whose reach misses that
+rect by more than a logical pixel is not in the boundary's content
+([ADR-0411](../../docs/adr/ADR-0411-a-paint-leaves-out-the-subtrees-its-clips-hide.md)): a clean
+one with a kept reach is not walked, and any other is painted and then taken out through
+`Composer::leave_out`. The content therefore depends on the tree alone, not on which paints came
+before, which is what `Tester::recompute` compares.
+
+Three things keep a subtree in whatever the clips are. It is `Pinned` when the scene reads it
+besides its pixels: a repaint boundary, a leader, a follower, an annotated region, a shader mask
+or a backdrop filter, a paint that read its anchor. A transform scope or the node's own transform
+effect opens the cull below it, since the clip is not mapped through the transform. And a clip
+declared as an effect (`paint_effects`) narrows nothing, because a composited-layer update
+replaces it without a paint.
+
+A render object that wants its hidden children skipped clips in its fragment
+(`PaintContext::with_clip_rect`), as the viewports do.
+**Asserted by:** the `paint_reach` cases of `paint_matrix`, and
+`a_scrolled_column_paints_its_visible_rows_and_matches_its_recomputation` in `flui-widgets`.
+
 ### Set positions belong to members and totals belong to collection containers
 
 The sparse host stamps `SliverSlot { logical, semantic }` into each resident's

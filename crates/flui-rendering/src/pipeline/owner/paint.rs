@@ -20,6 +20,7 @@ mod child_order;
 mod composer;
 mod effect_layers;
 mod kept_chunks;
+mod reach;
 mod records;
 mod scratch;
 
@@ -28,6 +29,7 @@ use child_order::{PaintedChild, PaintedChildren};
 use composer::{FragmentComposer, PaintOutcome};
 use effect_layers::{conjugate, own_effect_layers, scope_layer};
 use kept_chunks::PaintedSlots;
+use reach::{Cull, Reach, ScopeReach};
 pub(super) use records::{BoundaryRecord, FrameRecord, StagedScene};
 use records::{Placed, Refreshed};
 pub(super) use scratch::PaintScratch;
@@ -424,7 +426,8 @@ impl PipelineOwner {
                 inputs,
             )
         } else {
-            self.paint_subtree(composer, root_id, Offset::ZERO, None, true, inputs)
+            self.paint_subtree(composer, root_id, PaintSite::root(None), inputs)
+                .map(drop)
         };
         composer.pop_layer();
         painted?;
@@ -562,23 +565,17 @@ impl PipelineOwner {
     /// node is caught by the debug check below instead of silently
     /// erasing the evidence.
     ///
-    /// `placed_as_before` says that the node is painted where the content's
-    /// previous paint painted it: its content's root is, and so is a child
-    /// whose parent was, laid out by no layout since, marked for paint
-    /// itself by no mark, read no paint anchor, and paints it for the first
-    /// time in the content (ADR-0304 §2).
+    /// Returns how far the subtree's ink reaches in the content, which the
+    /// parent keeps to leave the subtree out of a later paint that a clip
+    /// hides it from (ADR-0411).
     fn paint_subtree(
         &self,
         composer: &mut FragmentComposer<'_, '_, '_>,
         node_id: RenderId,
-        origin: Offset,
-        anchor: Option<AnchorFrame>,
-        placed_as_before: bool,
+        site: PaintSite,
         inputs: &PaintInputs<'_>,
-    ) -> crate::error::RenderResult<()> {
-        ensure_stack(|| {
-            self.paint_subtree_impl(composer, node_id, origin, anchor, placed_as_before, inputs)
-        })
+    ) -> crate::error::RenderResult<Reach> {
+        ensure_stack(|| self.paint_subtree_impl(composer, node_id, site, inputs))
     }
 
     /// Fills `patches` with the effect-layer replacements `record`'s content
@@ -689,13 +686,17 @@ impl PipelineOwner {
         &self,
         composer: &mut FragmentComposer<'_, '_, '_>,
         node_id: RenderId,
-        origin: Offset,
-        anchor: Option<AnchorFrame>,
-        placed_as_before: bool,
+        site: PaintSite,
         inputs: &PaintInputs<'_>,
-    ) -> crate::error::RenderResult<()> {
+    ) -> crate::error::RenderResult<Reach> {
+        let PaintSite {
+            origin,
+            anchor,
+            placed_as_before,
+            cull,
+        } = site;
         let Some(render_node) = self.render_tree.get(node_id) else {
-            return Ok(());
+            return Ok(Reach::Nothing);
         };
         // Reached, whatever happens below: the early returns for skip-paint,
         // pending layout and invisible slivers are all decisions the descent
@@ -791,15 +792,18 @@ impl PipelineOwner {
         // `Some(0)` so that `paint_effects()`'s opacity field only controls
         // layer-emission; the skip-paint decision is a separate, explicit
         // contract (a fully transparent opacity paints nothing).
+        // What it would draw is not known, and it may start drawing on a
+        // composited-layer update, which marks nothing above it: the subtree
+        // is never left out for a clip.
         if render_node.skip_paint() {
-            return Ok(());
+            return Ok(Reach::Pinned);
         }
 
         // A node that still needs layout must not paint stale geometry.
         // Layout runs before paint in the pipeline, so this guards descendant-error and partial-frame
         // paths where a poisoned layout left the flag set.
         if render_node.needs_layout() {
-            return Ok(());
+            return Ok(Reach::Pinned);
         }
 
         // Sliver visibility cull: a sliver with zero paint extent
@@ -809,8 +813,10 @@ impl PipelineOwner {
         // own `paint`. Box nodes (`geometry_sliver() == None`) are never
         // culled here. Same dirty-residue handling as the `alpha == 0`
         // skip above.
+        // A sliver becomes visible only through a layout, which the walk
+        // reads from its flags.
         if render_node.geometry_sliver().is_some_and(|g| !g.visible) {
-            return Ok(());
+            return Ok(Reach::Nothing);
         }
 
         // Record the node's fragment. paint_raw sees ONLY the recorder and
@@ -884,17 +890,25 @@ impl PipelineOwner {
         )]
         let painted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             render_node.paint_raw(recorder, text, child_ids.len());
-            own_effect_layers(render_node.paint_effects(), origin, own_effects);
+            let effects = render_node.paint_effects();
+            let transforms = effects.transform.is_some();
+            own_effect_layers(effects, origin, own_effects);
+            transforms
         }));
-        if let Err(payload) = painted {
-            composer.work.own_effects.clear();
-            composer.work.recorder.0.abandon();
-            flui_foundation::panic::discard_payload(payload);
-            return Err(crate::error::RenderError::poisoned(
-                kind,
-                PoisonPhase::Paint,
-            ));
-        }
+        // Whether the node draws under a transform of its own, which a
+        // composited-layer update replaces without a paint.
+        let own_transform = match painted {
+            Ok(transforms) => transforms,
+            Err(payload) => {
+                composer.work.own_effects.clear();
+                composer.work.recorder.0.abandon();
+                flui_foundation::panic::discard_payload(payload);
+                return Err(crate::error::RenderError::poisoned(
+                    kind,
+                    PoisonPhase::Paint,
+                ));
+            }
+        };
         let start = composer.work.recorder.0.end();
         let end = composer.work.recorder.0.ops_mut().len();
         composer.note_painted();
@@ -937,6 +951,13 @@ impl PipelineOwner {
         // The group opacity of each scope the fragment has open, so a child painted inside
         // one (a flow delegate's `paint_child_with_opacity`) records what it is drawn at.
         let mut scope_opacity: SmallVec<[f64; 4]> = SmallVec::new();
+        // How far the node's ink reaches, and what the clips its fragment has
+        // open leave visible; each open scope keeps what was outside it.
+        let mut reach = Reach::Nothing;
+        let mut cull = if own_transform { Cull::Open } else { cull };
+        let mut scopes: SmallVec<[(Reach, Cull, ScopeReach); 4]> = SmallVec::new();
+        // A parent of one child is itself the subtree a clip hides.
+        let leaves_out = child_ids.len() > 1;
         for at in start..end {
             // Taken out one at a time: a child painted below appends after
             // `end` and leaves the buffer as long as it found it.
@@ -946,8 +967,14 @@ impl PipelineOwner {
             };
             let op = std::mem::replace(slot, FragmentOp::Pop);
             match op {
-                FragmentOp::Run(list) => composer.append_run(&visit, list),
+                FragmentOp::Run(list) => {
+                    reach.add(Reach::of_run(list.damage_extent()));
+                    composer.append_run(&visit, list);
+                }
                 FragmentOp::Push(scope) => {
+                    let inside = ScopeReach::of(&scope, origin);
+                    scopes.push((std::mem::replace(&mut reach, Reach::Nothing), cull, inside));
+                    cull = inside.cull(cull);
                     // Follower hit-testing: capture the RenderId -> LayerId
                     // correlation as a near-free byproduct of pushing a
                     // Layer::Follower — `node_id` is already in scope from
@@ -964,6 +991,12 @@ impl PipelineOwner {
                     }
                 }
                 FragmentOp::PushTransform(matrix) => {
+                    scopes.push((
+                        std::mem::replace(&mut reach, Reach::Nothing),
+                        cull,
+                        ScopeReach::Transformed,
+                    ));
+                    cull = Cull::Open;
                     scope_opacity.push(1.0);
                     composer.push_layer(
                         node_id,
@@ -971,6 +1004,12 @@ impl PipelineOwner {
                     );
                 }
                 FragmentOp::Pop => {
+                    if let Some((outside, outer_cull, scope)) = scopes.pop() {
+                        let inside = scope.close(reach);
+                        reach = outside;
+                        reach.add(inside);
+                        cull = outer_cull;
+                    }
                     scope_opacity.pop();
                     composer.pop_layer();
                 }
@@ -1036,17 +1075,52 @@ impl PipelineOwner {
                             anchor,
                             inputs,
                         )?;
+                        // Its content is repainted without this walk.
+                        reach.add(Reach::Pinned);
                     } else {
+                        let child_origin = origin + child_offset;
+                        // What a clip open here hides whole is left out of
+                        // the content (ADR-0411), whether the child is
+                        // painted to learn it or drew the same last time: a
+                        // child that owes no paint work draws what it drew
+                        // then, moved to where it is now. The mark seals this
+                        // node's open run on both paths, so its chunks do
+                        // not depend on which one was taken.
+                        let mark = (leaves_out && cull != Cull::Open).then(|| composer.mark());
+                        if leaves_out {
+                            let hidden = (mark.is_some() && !child_node.owes_paint_work())
+                                .then(|| composer.work.reach.hidden(child_id, child_origin, cull))
+                                .flatten();
+                            if let Some(hidden) = hidden {
+                                reach.add(hidden);
+                                continue;
+                            }
+                            composer.work.reach.forget(child_id);
+                        }
                         // Inline children paint in the parent's layer space,
                         // origin baked in, into pictures of their own.
-                        self.paint_subtree(
+                        let painted = self.paint_subtree(
                             composer,
                             child_id,
-                            origin + child_offset,
-                            anchor,
-                            children_placed_as_before && !repeated,
+                            PaintSite {
+                                origin: child_origin,
+                                anchor,
+                                placed_as_before: children_placed_as_before && !repeated,
+                                cull,
+                            },
                             inputs,
                         )?;
+                        let painted = if leaves_out {
+                            composer.work.reach.keep(child_id, child_origin, painted)
+                        } else {
+                            painted
+                        };
+                        if let Some(mark) = mark
+                            && painted.hidden_by(cull)
+                        {
+                            composer.leave_out(mark);
+                        }
+                        reach.add(painted);
                     }
                 }
             }
@@ -1083,7 +1157,15 @@ impl PipelineOwner {
             composer.pop_layer();
         }
 
-        Ok(())
+        debug_assert!(scopes.is_empty(), "BUG: a fragment's scopes are balanced");
+        if own_transform {
+            reach = reach.transformed();
+        }
+        // Where an anchored paint draws follows the anchor, not the node.
+        if read_anchor {
+            reach.add(Reach::Pinned);
+        }
+        Ok(reach)
     }
 
     /// Places the repaint boundary `child_id` in the content the composer is
@@ -1258,7 +1340,9 @@ impl PipelineOwner {
             .filter(|record| !record.stale)
             .map(|record| &record.content);
         composer.begin_boundary(Some(id), previous);
-        let painted = self.paint_subtree(composer, id, Offset::ZERO, region_anchor, true, inputs);
+        let painted = self
+            .paint_subtree(composer, id, PaintSite::root(region_anchor), inputs)
+            .map(drop);
         let build = composer.end_boundary();
         painted?;
         let node = match committed {
@@ -1308,6 +1392,34 @@ impl AnchorFrame {
             base: self.base + origin,
             size: self.size,
             local: false,
+        }
+    }
+}
+
+/// Where a node is painted in the content being built, and what the content has around it
+/// there.
+#[derive(Clone, Copy, Debug)]
+struct PaintSite {
+    /// The node's origin in the content's space.
+    origin: Offset,
+    /// The paint-anchor frame in force.
+    anchor: Option<AnchorFrame>,
+    /// Whether the node is painted where the content's previous paint painted it
+    /// (ADR-0304 §2).
+    placed_as_before: bool,
+    /// What the clips open around the node leave visible (ADR-0411).
+    cull: Cull,
+}
+
+impl PaintSite {
+    /// The site of a content's root: at its origin, where it was, under no clip of the
+    /// content.
+    fn root(anchor: Option<AnchorFrame>) -> Self {
+        Self {
+            origin: Offset::ZERO,
+            anchor,
+            placed_as_before: true,
+            cull: Cull::Open,
         }
     }
 }

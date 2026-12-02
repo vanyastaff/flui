@@ -795,3 +795,32 @@ pub(crate) fn wrapping_a_subtree_rewrites_its_depths() {
         );
     }
 }
+
+/// A content truncated to a mark is the content built without what followed the mark: the
+/// entries and the effect layers added since are gone, and what is added next sits under the
+/// effect that was open at the mark.
+pub(crate) fn a_content_truncated_to_a_mark_drops_what_followed_it() {
+    let (_owner, leaves) = owner_with_leaves(3);
+    let link = LayerLink::new();
+    let mut content = BoundaryContent::builder();
+    content.slot(leaves[0]);
+    let mark = content.mark();
+    content.push_effect(
+        Effect::from(LeaderLayer::new(link, Size::new(10.0, 10.0))),
+        owner_id(),
+        0,
+    );
+    content.slot(leaves[1]);
+    content.pop_effect();
+    content.truncate(mark);
+    assert_eq!(content.mark(), mark);
+    let last = content.slot(leaves[2]);
+    let content = content.finish();
+    assert_eq!(
+        content.slots().collect::<Vec<SceneNodeId>>(),
+        vec![leaves[0], leaves[2]],
+    );
+    assert_eq!(content.entries().len(), 2);
+    assert_eq!(content.effect_layers().len(), 0);
+    assert_eq!(content.entries()[last.get()].parent(), None);
+}
