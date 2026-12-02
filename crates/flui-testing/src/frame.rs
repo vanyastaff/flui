@@ -89,7 +89,8 @@ where
 {
     /// The frame the window presented last, for reads in process (ADR-0400 §4). Lending it is
     /// one owner turn with no frame: the commands queued since the last turn are applied and
-    /// nothing is presented.
+    /// nothing is presented. Since that turn may change the trees, a [`Tester::measure`] window
+    /// lets go of the step it held, as it does for [`Tester::connection_mut`].
     pub fn frame(&mut self) -> Frame<'_, S> {
         if let Ok(host) = self.connection_mut().host_mut() {
             host.owner_turn();

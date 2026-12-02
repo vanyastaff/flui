@@ -19,8 +19,10 @@
 //! it. With `FLUI_TEST_CAPTURE_EVERY` set as well, to anything but an empty value, a step that
 //! returns writes its capture too: the run of a commit that passes, which a failing run's step is
 //! compared with. A step that returns inside a [`measure`](super::Tester::measure) window writes
-//! nothing there, so the window counts none of it; the window's last step writes its capture once
-//! the window closes.
+//! nothing there, so the window counts none of it. The window's last step, when it returned, writes
+//! its capture once the window closes, its steps' panic included; a step that began after it, or a
+//! call that may move the frame outside a step (`Tester::connection_mut`, `Tester::frame`), lets
+//! it go, since the frame at the close may not be the one it returned with.
 
 use std::fmt;
 use std::path::PathBuf;
@@ -108,6 +110,16 @@ impl fmt::Display for StepCapture {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use self::files::{CaptureSite, OpenWindow, contained};
+
+/// Emit a log line of the capture writer, contained: a subscriber is user code, and a capture is
+/// never why a step unwinds.
+pub(crate) fn log_contained(log: impl FnOnce()) {
+    let mut logged = flui_foundation::panic::FirstPanic::new();
+    logged.contain(log);
+    if let Some(payload) = logged.into_payload() {
+        flui_foundation::panic::discard_payload(payload);
+    }
+}
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) use self::wasm::{CaptureSite, OpenWindow};
@@ -254,8 +266,17 @@ mod files {
         }
 
         /// A place with no directory writes no step that returns: each would answer the place's
-        /// refusal again.
+        /// refusal again. A refused or unnamed place says so once, here, where every step's
+        /// capture was asked for: a passing run raises nothing whose diagnosis would.
         fn at(place: Result<PathBuf, StepCapture>, every: bool) -> Self {
+            if every
+                && let Err(refusal @ (StepCapture::Refused { .. } | StepCapture::Unnamed(_))) =
+                    &place
+            {
+                super::log_contained(|| {
+                    tracing::warn!(%refusal, "every step's capture is off for this tester");
+                });
+            }
             Self {
                 every: every && place.is_ok(),
                 place,

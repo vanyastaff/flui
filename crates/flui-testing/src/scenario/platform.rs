@@ -135,7 +135,7 @@ where
     #[track_caller]
     fn report(&mut self, verb: &'static str, write: impl FnOnce(&HeadlessHost)) -> &mut Self {
         let (step, _running) = self.tester.begin(verb, Location::caller());
-        match self.tester.connection_mut().host_mut() {
+        match self.tester.connection_of_step().host_mut() {
             Ok(host) => write(host),
             Err(error) => {
                 let error = self.tester.failed(&step, error);

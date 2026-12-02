@@ -264,13 +264,9 @@ impl<C: Target> Tester<C> {
     pub(crate) fn write_returned(&mut self, step: u64) {
         let capture = self.write_capture(step);
         if let StepCapture::Refused { .. } | StepCapture::Panicked { .. } = capture {
-            let mut logged = flui_foundation::panic::FirstPanic::new();
-            logged.contain(|| {
+            super::capture::log_contained(|| {
                 tracing::warn!(step, %capture, "the capture of a step that returned");
             });
-            if let Some(payload) = logged.into_payload() {
-                flui_foundation::panic::discard_payload(payload);
-            }
         }
     }
 
@@ -316,7 +312,16 @@ impl<C: Target> Tester<C> {
 
     /// The connection, for what only its target has: a call the verbs do not make, an
     /// [`ActionSequence`](flui_protocol::input::ActionSequence) performed as it is.
+    ///
+    /// What the call does to the window is no step's, so a [`Tester::measure`] window
+    /// lets go of the step it held: the frame at its close may be this call's.
     pub fn connection_mut(&mut self) -> &mut C {
+        self.capture.began();
+        &mut self.connection
+    }
+
+    /// The connection, to a step that has begun: it has let go of any step a window held.
+    pub(crate) fn connection_of_step(&mut self) -> &mut C {
         &mut self.connection
     }
 
@@ -1464,26 +1469,83 @@ mod tests {
         t.finish();
     }
 
-    /// With every step's capture on under a root the test's directory cannot be made in, a step
-    /// that returns writes and logs nothing: the refusal is the first tester's, said once.
+    /// A subscriber whose every event from the scenario tester panics, and which takes no other.
+    struct PanicsOnScenarioEvent;
+
+    impl tracing::Subscriber for PanicsOnScenarioEvent {
+        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+            metadata.target().starts_with("flui_testing::scenario")
+        }
+
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+        fn event(&self, _: &tracing::Event<'_>) {
+            panic!("the subscriber panics on the tester's event");
+        }
+
+        fn enter(&self, _: &tracing::span::Id) {}
+
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    /// A returning step whose failed capture write is logged to a subscriber that panics still
+    /// returns: a subscriber is user code, and the log runs contained.
     ///
-    /// Fails if each returning step logs the root's refusal again.
+    /// Fails if the subscriber's panic unwinds the step.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn a_refused_root_logs_no_returning_step() {
+    fn a_returning_step_whose_log_panics_still_returns() {
+        let root = tempfile::tempdir().expect("a scratch directory");
+        let connection = Headless::mount(Text::new("Hello"), &TestWindow::default());
+        let window = connection.window_id();
+        let mut t = Tester::over(PanickingCapture::new(connection), window);
+        t.capture = CaptureSite::under(root.path(), true);
+        tracing::subscriber::with_default(PanicsOnScenarioEvent, || {
+            let _node = t.read(&find::text("Hello"));
+            t.tap(&find::text("Hello"));
+        });
+        t.finish();
+    }
+
+    /// With every step's capture on under a root the test's directory cannot be made in, the
+    /// tester says so once, at its mount, and a step that returns writes and logs nothing.
+    ///
+    /// Fails if the refusal goes unsaid, or each returning step logs it again.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_refused_root_is_said_once_and_no_returning_step_logs_it() {
         let scratch = tempfile::tempdir().expect("a scratch directory");
         let root = scratch.path().join("a-file");
         std::fs::write(&root, "").expect("a file where the root would be");
+        // The test's first place, so a root the environment names does not take its number.
+        let (site, mounted) = crate::log_capture::capture(|| CaptureSite::under(&root, true));
+        assert!(
+            matches!(site.directory(1, ""), Err(StepCapture::Refused { .. })),
+            "a file is no root: {:?}",
+            site.directory(1, "")
+        );
         let mut t = Tester::mount(Text::new("Hello"));
-        t.capture = CaptureSite::under(&root, true);
-        let ((), log) = crate::log_capture::capture(|| {
+        t.capture = site;
+        let ((), stepped) = crate::log_capture::capture(|| {
             let _node = t.read(&find::text("Hello"));
         });
         assert_eq!(
-            log.count_containing("the capture of a step that returned"),
+            mounted.count_containing("every step's capture is off"),
+            1,
+            "{}",
+            mounted.render_at_least(tracing::Level::TRACE)
+        );
+        assert_eq!(
+            stepped.count_containing("the capture of a step that returned"),
             0,
             "{}",
-            log.render_at_least(tracing::Level::TRACE)
+            stepped.render_at_least(tracing::Level::TRACE)
         );
     }
 

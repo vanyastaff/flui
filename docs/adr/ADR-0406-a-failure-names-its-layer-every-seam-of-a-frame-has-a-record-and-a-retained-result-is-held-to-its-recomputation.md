@@ -236,7 +236,9 @@ without it.
 - With `FLUI_TEST_CAPTURE_EVERY` set as well, a step that returns writes its capture too: the run
   of a commit that passes, which is what a failing run's step is compared with. A step that
   returns inside a `Tester::measure` window writes nothing there, so the window counts none of
-  it, and the window's last step writes its capture once the window closes.
+  it, and the window's last step, when it returned, writes its capture once the window closes,
+  the window's panic included. A step that began after it, a call through the connection or a
+  lent frame lets it go, since the frame at the close may not be the one it returned with.
 - A frame that panicked is not captured: the panic unwinds out of the pump with no frame
   presented, and what a tester's `Drop` could read then is half the failed frame and half the
   one before it.

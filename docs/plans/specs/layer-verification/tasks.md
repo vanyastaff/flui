@@ -127,8 +127,10 @@
 
 **Сделано (часть 2, каждый шаг).** С `FLUI_TEST_CAPTURE_EVERY` шаг, который вернулся, пишет
 слепок через `Tester::returned`, одно закрытие вернувшегося шага; внутри окна
-`Tester::measure` шаги не пишут, и слепок последнего шага окна пишется, когда окно закрылось.
-Держат `every_returning_verb_leaves_a_capture` и `measure_counts_no_capture`
+`Tester::measure` шаги не пишут, и слепок последнего вернувшегося шага окна пишется, когда окно
+закрылось, при панике тоже; шаг после него, `connection_mut` и `frame` его отпускают. Держат
+`every_returning_verb_leaves_a_capture`, `measure_counts_no_capture`,
+`a_window_writes_only_its_last_returned_step`, `a_measure_that_unwinds_closes_its_window`
 (`tests/capture_every.rs`: счёт кучи окна с переменной и без неё равен).
 
 **Осталось (часть 2).** Вторая половина X1 (набор `flui-cupertino` со слепком каждого шага); строка `Scene` таблицы

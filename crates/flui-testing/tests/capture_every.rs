@@ -366,11 +366,12 @@ fn every_returning_verb_leaves_a_capture() {
 }
 
 /// A `measure` inside another leaves its steps to the outer window, and a window writes its last
-/// step only when that step returned: a step that began after it and failed lets it go, since the
-/// frame at the window's close may be the failed step's.
+/// step only when that step returned and nothing moved the frame after it: a step that began after
+/// it and failed, a lent frame or a call through the connection lets it go, since the frame at the
+/// window's close may not be the one the step returned with.
 ///
-/// Fails if an inner window writes inside the outer one, or a window writes a step whose frame a
-/// later step moved on.
+/// Fails if an inner window writes inside the outer one, or a window writes a step whose frame
+/// something after it may have moved.
 #[test]
 fn a_window_writes_only_its_last_returned_step() {
     let test = "a_window_writes_only_its_last_returned_step";
@@ -395,6 +396,16 @@ fn a_window_writes_only_its_last_returned_step() {
             [1],
             "the pump before the window writes; the try_ error lets the window's pump go"
         );
+        assert_eq!(
+            written(&directory.join("3")),
+            Vec::<u64>::new(),
+            "a lent frame lets the window's pump go"
+        );
+        assert_eq!(
+            written(&directory.join("4")),
+            Vec::<u64>::new(),
+            "a call through the connection lets the window's pump go"
+        );
         return;
     }
     let mut unobserved = Tester::mount_unobserved(Text::new("Hello"), TestWindow::default());
@@ -408,6 +419,18 @@ fn a_window_writes_only_its_last_returned_step() {
     observed.measure(|t| {
         t.pump();
         drop(t.try_read(&find::text("Absent")));
+    });
+    drop(observed);
+    let mut lent = Tester::mount_unobserved(Text::new("Hello"), TestWindow::default());
+    lent.measure(|t| {
+        t.pump();
+        let _frame = t.frame();
+    });
+    drop(lent);
+    let mut called = Tester::mount_unobserved(Text::new("Hello"), TestWindow::default());
+    called.measure(|t| {
+        t.pump();
+        let _connection = t.connection_mut();
     });
 }
 
@@ -431,17 +454,19 @@ fn an_empty_every_writes_no_returning_step() {
     drop(t.read(&find::text("Hello")));
 }
 
-/// A `measure` whose steps unwind closes its window as it unwinds, so the steps after it write
-/// their captures again.
+/// A `measure` whose steps unwind writes the step it held before the panic goes on, and closes
+/// its window, so the steps after it write their captures again: the capture of the step whose
+/// value failed an assertion is the one a failing run is read for.
 ///
-/// Fails if a step after an unwound window is held by it and writes nothing.
+/// Fails if the held step's capture is lost to the panic, or a step after an unwound window is
+/// held by it and writes nothing.
 #[test]
 fn a_measure_that_unwinds_closes_its_window() {
     let test = "a_measure_that_unwinds_closes_its_window";
     if root().is_none() {
         let root = tempfile::tempdir().expect("a scratch directory");
         run_child(test, root.path(), true);
-        assert_eq!(steps(&test_directory(root.path(), test).join("1")), [3]);
+        assert_eq!(steps(&test_directory(root.path(), test).join("1")), [2, 3]);
         return;
     }
     let mut t = Tester::mount_unobserved(Text::new("Hello"), TestWindow::default());
