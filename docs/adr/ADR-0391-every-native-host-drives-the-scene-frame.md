@@ -105,7 +105,7 @@ runs (ADR-0311 §5). The render callback shows the window and lends the scene to
   frame now serves its background work as the desktop's and iOS's do.
 - Bad, because on the Wayland desktop host, whose executor turns on a raster thread, a scene
   plugin draws nothing until a lent scene can be drawn on that thread (`docs/gaps.md`).
-- Bad, because a worker hook's frame pays one lend of the hook per presentation frame for a
+- Bad, because an image hook's frame pays one lend of the hook per presentation frame for a
   `scene_frame` that draws nothing.
 - Neutral, because the hook is asked once per presentation frame, so a multi-window app's plugin
   builds one scene per window.

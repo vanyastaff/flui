@@ -1,13 +1,12 @@
-//! The manifest `flui run` writes for a staged build: which file to load, and the version it
+//! The manifest `flui run` writes for a staged image: which file to load, and the version it
 //! minted for it (ADR-0393 §2).
 //!
-//! `flui run` writes it after it stages a build, in one atomic replacement: beside the canonical
-//! worker library for a worker ([`BuildManifest::beside`]), and in the process's staging
-//! directory for an image of the application (ADR-0394 §1, [`ImageReloadHook`](crate::ImageReloadHook)).
-//! The loader reads it before each load. The CLI is published without this package, so it writes
-//! the same JSON with a private struct of its own, and its test
-//! `the_worker_manifest_is_the_one_flui_hot_reload_reads` reads what it wrote through
-//! [`BuildManifest::read`]: this type is the one statement of the format.
+//! `flui run` writes it in the process's staging directory after it stages an image of the
+//! application (ADR-0394 §1, [`ImageReloadHook`](crate::ImageReloadHook)), in one atomic
+//! replacement, and the loader reads it before each load. The CLI is published without this
+//! package, so it writes the same JSON with a private struct of its own, and its test
+//! `the_image_manifest_is_the_one_flui_hot_reload_reads` reads what it wrote through
+//! [`BuildManifest::read_file`]: this type is the one statement of the format.
 
 use std::{
     io,
@@ -17,7 +16,7 @@ use std::{
 use flui_sdk::view::dev_reload::{CodeVersion, LayoutEpoch, Revision};
 use serde::{Deserialize, Serialize};
 
-/// The manifest `flui run` writes for a staged worker or image.
+/// The manifest `flui run` writes for a staged image.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BuildManifest {
@@ -45,28 +44,6 @@ impl BuildManifest {
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
-    }
-
-    /// The manifest's file name, beside the canonical library.
-    pub const FILE_NAME: &str = ".flui_worker_plugin";
-
-    /// Where the manifest of the canonical library `lib_path` lives.
-    #[must_use]
-    pub fn beside(lib_path: &Path) -> PathBuf {
-        lib_path.parent().map_or_else(
-            || PathBuf::from(Self::FILE_NAME),
-            |dir| dir.join(Self::FILE_NAME),
-        )
-    }
-
-    /// Read the manifest of the canonical library `lib_path`. `Ok(None)` when
-    /// there is none.
-    ///
-    /// # Errors
-    ///
-    /// The manifest exists but cannot be read, or is not this format.
-    pub fn read(lib_path: &Path) -> io::Result<Option<Self>> {
-        Self::read_file(&Self::beside(lib_path))
     }
 
     /// Read the manifest at `path`. `Ok(None)` when there is none.
@@ -103,11 +80,11 @@ mod tests {
     #[test]
     fn a_manifest_reads_back_with_its_version() {
         let dir = tempfile::tempdir().expect("a temporary directory");
-        let lib = dir.path().join("libworker.so");
-        assert_eq!(BuildManifest::read(&lib).expect("no manifest"), None);
+        let path = dir.path().join("image.json");
+        assert_eq!(BuildManifest::read_file(&path).expect("no manifest"), None);
 
         let manifest = BuildManifest::new(
-            dir.path().join("libworker-hot-1.so"),
+            dir.path().join("libapp-image-1.so"),
             CodeVersion::new(
                 LayoutEpoch::try_new(1).expect("not zero"),
                 Revision::try_new(2).expect("not zero"),
@@ -118,21 +95,18 @@ mod tests {
             ..manifest.clone()
         };
         let json = serde_json::to_vec(&manifest).expect("a manifest serializes");
-        std::fs::write(BuildManifest::beside(&lib), json).expect("the manifest is written");
-        let read = BuildManifest::read(&lib)
+        std::fs::write(&path, json).expect("the manifest is written");
+        let read = BuildManifest::read_file(&path)
             .expect("the manifest reads")
             .expect("the manifest is there");
         assert_eq!(read, manifest);
         let version = read.version().expect("both fields are non-zero");
         assert_eq!((version.layout.get(), version.revision.get()), (1, 2));
 
-        std::fs::write(
-            BuildManifest::beside(&lib),
-            dir.path().as_os_str().as_encoded_bytes(),
-        )
-        .expect("an older plain-path manifest is written");
+        std::fs::write(&path, dir.path().as_os_str().as_encoded_bytes())
+            .expect("an older plain-path manifest is written");
         assert!(
-            BuildManifest::read(&lib).is_err(),
+            BuildManifest::read_file(&path).is_err(),
             "the plain-path form of earlier releases is refused"
         );
         assert_eq!(zero_revision.version(), None, "no tool mints a zero");

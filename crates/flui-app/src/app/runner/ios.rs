@@ -20,7 +20,7 @@
 //!
 //! iOS drives the application's development reload hook the way desktop
 //! does: the loop attaches it once, and `bootstrap_ios` polls it at every
-//! frame boundary and reassembles the UI runtime to each version it reports. A worker hook's
+//! frame boundary and reassembles the UI runtime to each version it reports. A hook's
 //! `dlopen` is usable in the Simulator (and for a dev-signed build), while a
 //! production App Store build installs no hook and the whole capability is
 //! inert. See [`super::hot_reload`] for the seam and `docs/hot-reload.md` for
@@ -43,7 +43,7 @@ use super::owner_dispatch::{
     teardown_platform_ui_runtime,
 };
 use super::raster_host::RasterSlot;
-use crate::app::hot_reload::{RuntimeReload, ScenePlugin, WorkerReload};
+use crate::app::hot_reload::{CodeReload, RuntimeReload, ScenePlugin};
 use crate::app::{AppConfig, LaunchError};
 
 use super::session_controller::{SessionController, contain};
@@ -278,8 +278,8 @@ where
                 super::journals_native(),
             );
             super::keep_native_journal(served);
-            let reload = WorkerReload::from_config(&config);
-            let watcher = reload.spawn_watcher(runtime_wake_callback());
+            let reload = CodeReload::from_config(&config);
+            let watcher = reload.attach(runtime_wake_callback());
             // The loop takes the hooks and owns them until the process stops
             // (`stop_process`).
             super::dev_agents::start(&config);
@@ -307,7 +307,7 @@ where
 fn bootstrap_ios<V>(
     root: V,
     config: AppConfig,
-    worker_reload: WorkerReload,
+    code_reload: CodeReload,
     host: Rc<dyn HostWindow>,
 ) -> anyhow::Result<super::installed_host::Installation>
 where
@@ -371,7 +371,7 @@ where
         tracing::error!("Root widget attach failed: {:?}", e);
         return Err(anyhow::anyhow!(e).context("Root widget attach failed"));
     }
-    let worker_reload = worker_reload.register_ui_runtime(&ui_runtime);
+    let code_reload = code_reload.register_ui_runtime(&ui_runtime);
     // Vended while the ui_runtime is still ours, handed over once the install
     // commits: a failed install drops it with the ui_runtime.
     let agent_window = super::dev_agents::vend(&ui_runtime, ui_runtime.presentation_id());
@@ -424,8 +424,8 @@ where
     let frame =
         installation.frame_driver(super::frame_driver::FrameDriver::Ios(IosFrameDriver {
             raster,
-            scene_plugin: worker_reload.scene_plugin(),
-            worker_reload,
+            scene_plugin: code_reload.scene_plugin(),
+            code_reload,
         }))?;
     let binding = frame.binding;
     let routes = super::window_routes::WindowRoutes::of(&*window);
@@ -475,7 +475,7 @@ where
 
 pub(super) struct IosFrameDriver {
     raster: RasterSlot,
-    worker_reload: RuntimeReload,
+    code_reload: RuntimeReload,
     /// The same hook's scene plugin, which may draw this scene's frame in
     /// place of the widget tree (ADR-0391).
     scene_plugin: ScenePlugin,
@@ -508,9 +508,9 @@ impl IosFrameDriver {
         // §2): a turn whose gate deferred the frame leaves it for the turn that draws, and one
         // that panicked reports it now.
         if deferred != Some(true) {
-            let worker_reload = &self.worker_reload;
+            let code_reload = &self.code_reload;
             let _reported = caught
-                .contain(|| ui_runtime.enter(|ui_runtime| worker_reload.report_owed(ui_runtime)));
+                .contain(|| ui_runtime.enter(|ui_runtime| code_reload.report_owed(ui_runtime)));
         }
         caught.resume();
     }
@@ -522,7 +522,7 @@ impl IosFrameDriver {
         ui_runtime: &mut crate::app::ui_runtime::UiRuntime,
         presentation: flui_foundation::PresentationId,
     ) -> bool {
-        let worker_reload_frame = &self.worker_reload;
+        let code_reload_frame = &self.code_reload;
         let scene_plugin = &self.scene_plugin;
         let raster = &self.raster;
         // The gate half of the wake runs inside one ui_runtime entry and
@@ -533,7 +533,7 @@ impl IosFrameDriver {
             // Development reload: applies a queued rebuild at the frame
             // boundary (the `dlopen` stays owner-thread), exactly as the
             // desktop runner does.
-            worker_reload_frame.poll_and_apply(ui_runtime);
+            code_reload_frame.poll_and_apply(ui_runtime);
 
             let inbox_redraw = ui_runtime.drain_owner_inbox();
 

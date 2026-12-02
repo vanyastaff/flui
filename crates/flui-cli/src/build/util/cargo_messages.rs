@@ -22,8 +22,8 @@ use flui_protocol::build::{Diagnostic, Diagnostics, SourceLocation};
 pub(crate) struct BuildMessages {
     /// The compiler's errors.
     pub(crate) errors: Diagnostics,
-    /// The executables the build wrote, in the order cargo reported them: the one it selected
-    /// (`--bin`, `--example`), or each binary of the packages it built.
+    /// The executables the build wrote, in the order cargo reported them: the one each caller
+    /// selects (`--bin`, `--example`), and the launcher a development dylib's build writes.
     pub(crate) executables: Vec<BuiltBinary>,
     /// The directories the build scripts link native libraries from, as cargo states them
     /// (`native=…`, `dependency=…` or a bare path).
@@ -35,8 +35,6 @@ pub(crate) struct BuildMessages {
 /// An executable a build wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BuiltBinary {
-    /// The package it belongs to.
-    pub(crate) package_id: cargo_metadata::PackageId,
     /// The target's name: the binary's, or the example's.
     pub(crate) name: String,
     /// The file the build wrote.
@@ -93,7 +91,6 @@ pub(crate) fn read(messages: impl BufRead, terminal: &mut impl Write) -> io::Res
                 }
                 if let Some(path) = artifact.executable {
                     read.executables.push(BuiltBinary {
-                        package_id: artifact.package_id,
                         name: artifact.target.name,
                         path: path.into_std_path_buf(),
                     });

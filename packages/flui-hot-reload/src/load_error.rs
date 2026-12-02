@@ -2,9 +2,8 @@
 
 use std::path::PathBuf;
 
-/// Why [`ScenePlugin::load`](crate::ScenePlugin::load),
-/// [`WorkerPlugin::load`](crate::WorkerPlugin::load) or
-/// [`DynLib::open`](crate::DynLib::open) refused a library. Each
+/// Why [`ScenePlugin::load`](crate::ScenePlugin::load), an image's map
+/// or [`DynLib::open`](crate::DynLib::open) refused a library. Each
 /// variant names the file and says what the developer does about it.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -54,13 +53,6 @@ pub enum LoadError {
         host: u64,
         /// The library's token.
         plugin: u64,
-    },
-    /// The worker's `flui_worker_init` panicked; the worker's stderr (logcat
-    /// on Android) has the panic.
-    #[error("the worker's init in {path} panicked; fix it and save again")]
-    InitFailed {
-        /// The library's path.
-        path: PathBuf,
     },
     /// The image opened, but this host cannot tell which addresses its code is at, so its
     /// elements could not be told from an earlier image's (ADR-0394 §2); `flui run` restarts
