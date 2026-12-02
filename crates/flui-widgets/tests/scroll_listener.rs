@@ -1640,6 +1640,7 @@ fn a_scroll_view_carried_between_chains_of_one_length_changes_who_hears_it() {
     );
     let heard_by_one = one.borrow().len();
     let heard_by_two = two.borrow().len();
+    let (pixels_at_carry, two_at_carry) = (scroll.pixels(), travelled(&two));
 
     t.pump_for(Duration::from_millis(100));
     assert_eq!(
@@ -1656,6 +1657,15 @@ fn a_scroll_view_carried_between_chains_of_one_length_changes_who_hears_it() {
 
     t.pump_for(Duration::from_secs(1));
     assert!(!scroll.position().is_scrolling());
+    assert_eq!(
+        one.borrow().len(),
+        heard_by_one,
+        "nothing after the end, to the end of the scroll: {one:?}"
+    );
+    assert!(
+        (travelled(&two) - two_at_carry - (500.0 - pixels_at_carry)).abs() < 1e-9,
+        "the listener joined heard every move after the carry: {two:?}"
+    );
     let edges = |log: &Heard| {
         changes(log)
             .into_iter()
