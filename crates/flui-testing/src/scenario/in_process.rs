@@ -1,13 +1,16 @@
 //! What only a [`Tester`] of the in-process [`Headless`] connection has (ADR-0400 §4): a mount
 //! with no agent, a measured window over the tester's own steps, a replacement of the root view,
-//! and a [`Gesture`] played as it was built, on either depth. The reads of its frame are
+//! a resize of the window over frames, and a [`Gesture`] played as it was built, on either depth. The reads of its frame are
 //! [`crate::frame`]'s.
 //!
 //! [`Gesture`]: super::gesture::Gesture
 
+use std::num::NonZeroU32;
 use std::panic::Location;
 
+use flui_foundation::geometry::Size;
 use flui_foundation::panic::FirstPanic;
+use flui_platform::WindowExtent;
 use flui_protocol::input::ActionSequence;
 use flui_view::{IntoView, ViewExt as _};
 
@@ -102,6 +105,52 @@ where
             self.raise(error);
         }
         self.returned(&step, ());
+    }
+
+    /// Resize the window to `width` by `height` logical pixels over `frames` frames, as a user's
+    /// drag of its edge does, its scale kept: before each frame the window takes the next size
+    /// on the straight line from the current one, and the last frame is at the new size. Each
+    /// size reaches the UI runtime by the path a runner's resize takes, the window's state
+    /// notification and then its metrics, so the application lays out at it as it would on a
+    /// device, with nothing of the test's own in its tree. The frames' work is
+    /// [`Frame::report`](crate::frame::Frame::report)'s, as after a pump.
+    ///
+    /// The counterpart in Flutter 3.50.1 is setting `tester.view.physicalSize` and pumping; there
+    /// the size jumps, here it moves over the frames a resize spans.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::try_resize`] fails.
+    #[track_caller]
+    pub fn resize(&mut self, width: u32, height: u32, frames: NonZeroU32) {
+        let result = self.try_resize(width, height, frames);
+        self.raised(result);
+    }
+
+    /// Resize the window to `width` by `height` logical pixels over `frames` frames.
+    ///
+    /// # Errors
+    ///
+    /// [`TestError::Agent`] with `invalid_argument` when the new size has no drawable area at
+    /// the window's scale (a side below one device pixel, or past `i32` device pixels); the
+    /// window keeps its size. A panic a frame raised unwinds, as from [`Self::pump`].
+    #[track_caller]
+    pub fn try_resize(
+        &mut self,
+        width: u32,
+        height: u32,
+        frames: NonZeroU32,
+    ) -> Result<(), TestError> {
+        let (step, _running) = self.begin("resize", Location::caller());
+        let to = WindowExtent::try_new(Size::new(f64::from(width), f64::from(height)))
+            .expect("BUG: a side in whole pixels is finite and not negative");
+        match self.connection_of_step().resize(to, frames) {
+            Ok(()) => {
+                self.returned(&step, ());
+                Ok(())
+            }
+            Err(error) => Err(self.failed(&step, error)),
+        }
     }
 
     /// Play `actions`, a [`Gesture`](super::gesture::Gesture) as it was built, on the window's
