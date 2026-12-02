@@ -789,10 +789,11 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 
 ### A baseline that moves below a relayout boundary leaves its reader where it was
 
-> **Environments:** all · **Who it hurts:** Apps that align a row on baselines when a child below a relayout boundary moves its baseline without changing its size (an overflow bar whose column reverses, a text whose first line's font changes): the row keeps the child where the old baseline put it until something else lays the row out · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+> **Environments:** all · **Who it hurts:** Apps that align a row on baselines when a child below a relayout boundary moves its baseline without changing its size (an overflow bar whose column reverses, a first-that-fits layout that shows another alternative, a text whose first line's font changes): the row keeps the child where the old baseline put it until something else lays the row out · **Parity:** [Quality bar](platform-parity.md#quality-bar)
 
 - A parent reads a child's actual baseline in its layout through the live baseline callback (`crates/flui-rendering/src/pipeline/owner/subtree_arena.rs`), which reads the child's `actual_baseline_raw` and records no dependency in the child's layout cache. A child that is a relayout boundary (under tight constraints, for one) stops the mark walk at itself (`crates/flui-rendering/src/pipeline/scheduler.rs`, which walks on past a boundary only for cached queries), so its relayout at an unchanged size never reaches the parent that read the old baseline.
 - `RenderOverflowBar` (`crates/flui-objects/src/layout/overflow_bar.rs`) is one such child: a new `overflow_direction` or text direction changes which child is on top, and with it the baseline, at the same size.
+- `RenderFirstThatFits` (`crates/flui-objects/src/layout/first_that_fits.rs`) is another: under tight constraints it is a boundary of the same size whatever it shows, and new axes or a shown alternative that relays itself out can change which alternative is shown, or where its baseline lies, while the parent keeps the baseline it read.
 - The entry closes when a live baseline read records the dependency so that the child's relayout reaches the reader, with a row in `flui-rendering` for a baseline-aligned parent above a boundary whose baseline moves at an unchanged size.
 
 ### A layout builder in a scroll view loses the scroll offset set before the first frame

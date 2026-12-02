@@ -35,8 +35,9 @@ use flui_rendering::{
 type Layouts = Rc<RefCell<Vec<BoxConstraints>>>;
 
 /// A leaf that takes `wants` constrained by what it is given, or the largest size it is given
-/// when it `fills`, or half a bounded maximum width when it `halves`, paints a rectangle of its
-/// size and records the constraints of each layout.
+/// when it `fills`, or half a bounded maximum width when it `halves`, or `wants` whatever it is
+/// given when it `overflows` (a size the walk refuses), paints a rectangle of its size and
+/// records the constraints of each layout.
 /// Its intrinsic widths and heights are half of `wants` (minimum) and `wants` (maximum), and its
 /// alphabetic baseline lies `baseline_above_bottom` above its bottom edge. While `refuses` is
 /// set its layout returns an error the walk passes on to the parent.
@@ -45,6 +46,7 @@ struct Alternative {
     wants: Size,
     fills: bool,
     halves: bool,
+    overflows: bool,
     baseline_above_bottom: Option<f64>,
     refuses: Rc<Cell<bool>>,
     layouts: Layouts,
@@ -52,7 +54,9 @@ struct Alternative {
 
 impl Alternative {
     fn size_under(&self, constraints: BoxConstraints) -> Size {
-        if self.fills {
+        if self.overflows {
+            self.wants
+        } else if self.fills {
             constraints.biggest()
         } else if self.halves && constraints.max_width.is_finite() {
             constraints.constrain(Size::new(constraints.max_width / 2.0, self.wants.height))
@@ -177,6 +181,7 @@ impl Spec {
                 wants: Size::new(width, height),
                 fills: false,
                 halves: false,
+                overflows: false,
                 baseline_above_bottom: None,
                 refuses: Rc::new(Cell::new(false)),
                 layouts: Rc::new(RefCell::new(Vec::new())),
@@ -197,6 +202,14 @@ impl Spec {
     fn halving(label: &'static str, width: f64, height: f64) -> Self {
         let mut spec = Self::new(label, width, height);
         spec.alternative.halves = true;
+        spec
+    }
+
+    /// An alternative that takes `width` × `height` whatever it is given, a size the walk
+    /// refuses outside those bounds.
+    fn overflowing(label: &'static str, width: f64, height: f64) -> Self {
+        let mut spec = Self::new(label, width, height);
+        spec.alternative.overflows = true;
         spec
     }
 
@@ -272,6 +285,18 @@ fn painted(run: &FrameRun) -> Vec<String> {
         .into_iter()
         .map(|command| command.line)
         .collect()
+}
+
+/// Pumps `run` until no work is left, at most eight frames: a refused layout is retried until
+/// its node is poisoned.
+fn settle(run: &mut FrameRun, case: &str) {
+    for _ in 0..8 {
+        if run.is_clean() {
+            return;
+        }
+        run.pump();
+    }
+    assert!(run.is_clean(), "{case}: the layout settles");
 }
 
 /// Lays `tree` out again under `constraints`.
@@ -487,16 +512,8 @@ pub(super) fn harness_first_that_fits_falls_back_to_its_last_alternative() {
     ))
     .with_constraints(incoming)
     .run_frame();
-    for _ in 0..8 {
-        if run.is_clean() {
-            break;
-        }
-        run.pump();
-    }
-    assert!(
-        run.is_clean(),
-        "the layout settles once the filling one is poisoned"
-    );
+    // The filling alternative is refused until it is poisoned, then the layout settles.
+    settle(&mut run, "a filling first alternative");
     assert!(
         fitting_layouts.borrow().is_empty(),
         "no alternative after a refused probe is probed"
@@ -544,10 +561,12 @@ pub(super) fn harness_first_that_fits_hides_the_others_from_hits_and_semantics()
     relay_out(&mut run, up_to(200.0, 100.0));
     assert_eq!(announced_labels(&run), ["wide"]);
     assert_eq!(hit_at(&run, 10.0, 10.0), ["wide"]);
+    let tree = run.owner().render_tree();
     assert_eq!(
-        run.id("shown"),
-        ids[1],
-        "the hidden alternative stays mounted"
+        tree.parent(ids[1])
+            .and_then(|container| tree.parent(container)),
+        Some(run.id("fits")),
+        "the hidden alternative stays mounted under the layout"
     );
 
     // A layout that fails shows nothing until one succeeds: the first's probe returns an error.
@@ -693,6 +712,13 @@ pub(super) fn harness_first_that_fits_dry_layout_makes_the_same_choice() {
     };
     let unbounded_baseline: Alternatives =
         || vec![Spec::new("shown", 80.0, 30.0).baseline_above_bottom(f64::NEG_INFINITY)];
+    let overflowing_first: Alternatives = || {
+        vec![
+            Spec::overflowing("tall", 80.0, 500.0),
+            Spec::new("shown", 80.0, 30.0),
+            Spec::new("last", 50.0, 20.0),
+        ]
+    };
     let none: Alternatives = Vec::new;
     for (case, axes, alternatives, constraints, laid_out) in [
         (
@@ -760,6 +786,15 @@ pub(super) fn harness_first_that_fits_dry_layout_makes_the_same_choice() {
             Size::new(80.0, 30.0),
         ),
         (
+            // Taller than the height the probe keeps: the walk refuses the size, so the layout
+            // and the dry layout both end the probing on the last.
+            "a probe outside the probe constraints",
+            FitAxes::Horizontal,
+            overflowing_first,
+            up_to(100.0, 100.0),
+            Size::new(50.0, 20.0),
+        ),
+        (
             "no alternative",
             FitAxes::Both,
             none,
@@ -781,12 +816,7 @@ pub(super) fn harness_first_that_fits_dry_layout_makes_the_same_choice() {
         let mut run = RenderTester::mount(tree)
             .with_constraints(constraints)
             .run_frame();
-        for _ in 0..8 {
-            if run.is_clean() {
-                break;
-            }
-            run.pump();
-        }
+        settle(&mut run, case);
         assert_eq!(run.box_geometry(run.id("fits")), laid_out, "{case}: layout");
         assert_eq!(
             dry_baseline,

@@ -309,7 +309,9 @@ once a maximum is lifted, and the walk refuses a non-finite size as a failure an
 parent a zero stand-in, which would fit. The context answers only whether some layout of the
 pass was degraded (`descendant_layout_degraded`), so after a probe that degraded it no later
 probe can be told from a stand-in: the layout shows the last alternative, and its dry layout does
-the same at a dry size that is not finite. SwiftUI's `ViewThatFits` compares each alternative's
+the same at a dry size the walk would refuse (not finite, or outside the probe constraints). A
+dry layout cannot see a probe whose own descendants fail, so only while none does are the dry
+choice and the layout's the same. SwiftUI's `ViewThatFits` compares each alternative's
 ideal size on the constrained axes with the proposed size, and the ideal size of a flexible view
 is not the size it then takes; here the probe's size is the size shown, so an alternative that
 fills never fits and belongs last.

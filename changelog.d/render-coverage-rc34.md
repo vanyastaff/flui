@@ -9,4 +9,5 @@
   constraints it sees. The others stay mounted and are neither painted, hit nor published. An
   alternative that fills what it is given belongs last: a probe whose layout fails ends the
   search on the last alternative. The intrinsic sizes are the first alternative's; the dry
-  layout and the dry baseline make the layout's choice.
+  layout and the dry baseline make the layout's choice while no probe's own descendants
+  fail.

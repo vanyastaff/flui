@@ -458,9 +458,9 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
 - **A refused probe ends the choice.** The walk refuses a non-finite size and hands the parent
   a zero stand-in, and the context tells only that some layout of the pass was degraded, so
   after such a probe the last alternative is shown; the dry layout does the same at a dry size
-  that is not finite.
+  the walk would refuse (not finite, or outside the probe constraints).
 - **Intrinsics** are the first alternative's; the dry layout makes the same choice from the
-  children's dry sizes. With an alternative that builds during layout both inherit
+  children's dry sizes while no probe's own descendants fail, which a dry layout cannot see. With an alternative that builds during layout both inherit
   `RenderLayoutBuilder`'s zero answer and its report, as any parent of one does; the
   documentation says a parent that asks for intrinsics or a dry layout needs alternatives
   that can answer.

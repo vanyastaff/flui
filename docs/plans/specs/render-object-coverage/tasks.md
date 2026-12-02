@@ -1768,12 +1768,18 @@ laid out once under the incoming constraints; it is never probed. The alternativ
 choice are not laid out. The child sits at the top left and the object takes its size
 constrained by the incoming constraints. A probe in which the walk served a stand-in
 (`descendant_layout_degraded`) ends the probing on the last alternative, since a refused size is
-answered with a zero that would fit; the dry layout ends at a dry size that is not finite. The
+answered with a zero that would fit; the dry layout ends at a dry size the walk would refuse
+(`validate_layout_output` against the probe constraints). The
 shown slot and its baselines are one record of the object, cleared when a layout starts and
 written only when `validate_layout_output` accepts the size, so a failed or refused layout shows
 nothing until one succeeds; paint, hit testing, `visits_child_for_semantics` and the actual
 baseline read it. The intrinsic sizes are the first alternative's, and the dry layout and the
-dry baseline make the layout's choice.
+dry baseline make the layout's choice while no probe's own descendants fail: a dry layout cannot
+see such a failure, so then the dry choice may name an alternative the layout passed over.
+Under tight constraints the object is a relayout boundary of one size whatever it shows, so a
+new choice that moves the baseline does not reach a baseline-aligned parent: the
+[gaps](../../../gaps.md#a-baseline-that-moves-below-a-relayout-boundary-leaves-its-reader-where-it-was)
+entry for that names it beside `RenderOverflowBar`.
 
 The pipeline accepts a mounted child that a layout skips, so no frozen crate changed. A dirty
 child marks its parent, which skips it again, and keeps its flag; `flush_layout` drops a queued
@@ -1807,12 +1813,14 @@ axis, a tight pass that makes the last a relayout boundary, a skipped boundary a
 child marked dirty, then idle frames),
 `harness_first_that_fits_falls_back_to_its_last_alternative` (a filling first alternative,
 poisoned until the layout settles), `harness_first_that_fits_hides_the_others_from_hits_and_semantics`
-(the published labels, hits at a switch, a failed layout, and a size the walk refuses under an
-overflow box that keeps its own size), `harness_first_that_fits_on_one_axis_ignores_the_other`
+(the published labels, hits at a switch, the hidden alternative still under the layout in the
+render tree, a failed layout, and a size the walk refuses under an overflow box that keeps its
+own size), `harness_first_that_fits_on_one_axis_ignores_the_other`
 (three axes, the probes' constraints, `set_axes` and its impact, a change of axes in place),
-`harness_first_that_fits_dry_layout_makes_the_same_choice` (nine cases, among them an
-alternative whose size follows its maximum, probed and last, and a baseline that is not finite,
-plus the intrinsics). The shared row
+`harness_first_that_fits_dry_layout_makes_the_same_choice` (ten cases, among them an
+alternative whose size follows its maximum, probed and last, a probe whose size lies outside the
+probe constraints, and a baseline that is not finite, each pumped until settled, plus the
+intrinsics). The shared row
 `harness_first_that_fits_hits_and_publishes_a_child_only_where_it_paints` (in `shown.rs`), a
 row of `configuration.rs` and its `shown` layout fact. Widget tests
 (`crates/flui-widgets/tests/first_that_fits.rs`, over the scenario tester):
@@ -1828,9 +1836,11 @@ cargo-gamma were not installed, so plain cargo ran and each changed line was mut
 
 Mutations caught: `fits` with `<` on either axis or either axis left out; `lifts_width` or
 `lifts_height` true only for `Both`, `lifts_width` true for `Vertical`; the probe never lifting
-and always lifting; the last alternative probed; the fit check dropped; an alternative that does
-not fit ending the probing; a degraded probe not ending it, and degradation ignored; the dry
-probe's finiteness check dropped; the probe constraints of a probed choice replaced by the
+and always lifting; the probe keeping the incoming minimum width or height; the last alternative
+probed; the fit check dropped; an alternative that does not fit ending the probing; a degraded
+probe not ending it, and degradation ignored; the dry probe's finiteness check dropped, and the
+dry probe accepting any finite size, one outside the probe constraints included; the probe
+constraints of a probed choice replaced by the
 incoming ones in the dry baseline; no alternative taking the biggest size, in the layout and the
 dry layout; the last laid out under the probe constraints, in the layout and the dry layout; a
 probed choice laid out again under the incoming constraints, and measured again in the dry
@@ -1848,7 +1858,7 @@ widget's `create_render_object` not setting the axes, since the first build push
 configuration through `update_render_object`
 (`crates/flui-view/src/element/behavior.rs:1412-1415`).
 Two lines survived and were removed: the finiteness filter on the actual baseline, which the
-walk applies, and the hit test's check of the object's own size, which holds its child within it. Two
-were removed on reading, before the run: the loosening of the incoming constraints, of which
-the probe reads only the maximum, and the check of only the lifted axes in `fits`, since on the
-other axis the walk holds the size within the maximum.
+walk applies, and the hit test's check of the object's own size, which holds its child within
+it. One was removed on reading, before the run: the check of only the lifted axes in `fits`,
+which now reads both, since on the other axis the walk refuses a laid-out size outside the
+probe constraints and the dry choice refuses a dry one.

@@ -13,9 +13,9 @@
 //! Objects are grouped into six domain families:
 //!
 //! - `layout` — sizing, padding, alignment, baseline, aspect ratio, flex, wrap, overflow bar,
-//!   flow, list body, stack, indexed stack, theater, table, transform, fractional translation,
-//!   fitted box, intrinsics, overflow and limits, rotation, custom layout delegates, layout
-//!   builder, container, toolbar items
+//!   first that fits, flow, list body, stack, indexed stack, theater, table, transform,
+//!   fractional translation, fitted box, intrinsics, overflow and limits, rotation, custom layout
+//!   delegates, layout builder, container, toolbar items
 //! - `proxy` — paint-effect and annotation proxies (opacity, clips, decoration, color, custom
 //!   paint, backdrop filter, shader mask, physical model, repaint boundary, leader/follower,
 //!   paint and subtree anchors including [`RenderSliverSubtreeAnchor`], semantics annotations,

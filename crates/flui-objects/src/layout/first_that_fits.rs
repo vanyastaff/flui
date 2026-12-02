@@ -23,7 +23,8 @@
 //! (the alternative's layout failed, or a poisoned node in it served its last size) ends the
 //! probing, since its size and every later probe's are no longer told apart from a stand-in by
 //! anything the context answers: the last alternative is then shown. The dry layout ends its
-//! probing the same way at a dry size that is not finite.
+//! probing the same way at a dry size the walk would refuse: one that is not finite or lies
+//! outside the probe constraints.
 //!
 //! # What is shown
 //!
@@ -36,9 +37,10 @@
 //! alternative the walk skips as poisoned, which keeps the size it last committed.
 //!
 //! Intrinsic sizes are the first alternative's. The dry layout and the dry baseline make the
-//! layout's choice from the children's dry sizes; an alternative that builds during layout
-//! answers a dry layout with zero (`RenderLayoutBuilder`), so a parent that asks for one needs
-//! alternatives that can answer.
+//! layout's choice from the children's dry sizes while no probe's own descendants fail: a dry
+//! layout cannot see such a failure, so then it may choose an alternative the layout passed over.
+//! An alternative that builds during layout answers a dry layout with zero
+//! (`RenderLayoutBuilder`), so a parent that asks for one needs alternatives that can answer.
 //!
 //! A child the layout skips keeps its flag that it needs layout and its last size, and the
 //! pipeline accepts that, as it does for a theater's offstage entries: paint, hit testing and
@@ -77,8 +79,8 @@ pub enum FitAxes {
 }
 
 /// Whether `size`, a probe's, is within `incoming`'s maximum. On an axis the probe did not lift
-/// the walk holds a laid-out size within it already, and a dry size beyond it is one the layout
-/// would refuse.
+/// the probe holds the size within it already: the walk refuses a laid-out size outside the
+/// probe constraints, and the dry choice refuses a dry one.
 fn fits(size: Size, incoming: BoxConstraints) -> bool {
     size.width <= incoming.max_width && size.height <= incoming.max_height
 }
@@ -190,8 +192,10 @@ impl RenderFirstThatFits {
         RenderUpdateImpact::LAYOUT
     }
 
-    /// The choice a dry layout makes: a dry size that is not finite ends the probing, as the
-    /// stand-in for a refused size ends a layout's.
+    /// The choice a dry layout makes. A dry size the walk would refuse (not finite, or outside
+    /// the probe constraints) ends the probing, as the stand-in for a refused size ends a
+    /// layout's. A dry layout cannot see a probe whose own descendants fail, so while one does
+    /// the dry choice may name an alternative the layout passed over.
     fn choose_dry(
         &self,
         incoming: BoxConstraints,
@@ -201,7 +205,13 @@ impl RenderFirstThatFits {
         self.axes
             .choose(incoming, child_count, |slot, constraints| {
                 let size = dry_layout(slot, constraints)?;
-                Ok(size.is_finite().then_some(size))
+                let accepted = <BoxProtocol as Protocol>::validate_layout_output(
+                    "RenderFirstThatFits",
+                    &constraints,
+                    &size,
+                )
+                .is_ok();
+                Ok(accepted.then_some(size))
             })
     }
 
