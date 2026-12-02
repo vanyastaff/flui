@@ -1779,11 +1779,16 @@ headers paint at most the room after the overlap, nothing when a parent reports 
 the remaining paint extent, keep the layout extent within the paint extent, and take a cache
 extent of the child. A stand-in is not a measure (ADR-0054): a prototype or a pinned header's
 child that `measure_box_child` answers with `StandIn`, an intrinsic query after which
-`descendant_layout_degraded` holds, and a non-finite intrinsic leave the header on the extents
-of its last measured layout (zero and the minimum before one), and it writes nothing; a resizing
-header whose own child is a stand-in takes the extent it offered the child and still writes its
-extents. Both headers write `measured`, and the record's extents and scrolled-under flag, in
-`inspect_layout`, and the shown count for the resizing one. The prototypes are laid out and
+`descendant_layout_degraded` holds, a non-finite intrinsic, and the intrinsic of a child whose
+last layout under the header was a stand-in or degraded the pass (a poisoned child answers from
+its cache, or with zero, and degrades nothing) leave the header on both extents of its last
+measured layout (zero for each stand-in before one), and it writes nothing; a resizing header
+whose own child is a stand-in takes the extent it offered the child and still writes its
+extents. Both headers clear `measured` when a layout starts and set it before the wake runs,
+and write it, the record's extents and scrolled-under flag in `inspect_layout`, with the shown
+count for the resizing one. `check_children` compares the count it is given with the flags and
+states that count in the refusal, so the count the layout passes is the one the comparison
+reads. The prototypes are laid out and
 never painted, hit or shown. The floating header of RC11 can join the file as a third render
 object over the same record and geometry.
 
@@ -1812,6 +1817,11 @@ numbers): `RenderError::ContractViolation` carries a static message, and an owne
 change to `flui-rendering`. A defect found here that predates this task is in `docs/gaps.md`: a
 sliver under a pinned header in a main-axis group publishes the part the header covers
 ([gaps](../../../gaps.md#a-sliver-under-a-pinned-header-in-a-main-axis-group-publishes-the-part-the-header-covers)).
+A poisoned node answers an intrinsic query without degrading the pass, and only a change to
+`flui-rendering` can tell a parent so. The resizing header covers a poisoned child and a
+descendant that stays poisoned; a descendant of the child that recovers in the pass its poison
+answered is in `docs/gaps.md`
+([gaps](../../../gaps.md#a-poisoned-node-answers-an-intrinsic-query-as-if-it-measured)).
 
 Tests. Harness (`crates/flui-objects/tests/harness/child_sized_header.rs`, the family
 `family_child_sized_header`): `harness_pinned_header_takes_its_extent_from_its_child` (four
@@ -1822,8 +1832,13 @@ axes at four offsets, the cache extent, the child's origin, a shrink-wrapping vi
 `harness_resizing_header_reports_its_minimum_as_obstruction`,
 `harness_resizing_header_without_a_maximum_prototype_takes_its_child_intrinsic_extent`,
 `harness_child_sized_header_keeps_its_measured_extents_over_a_stand_in` (a failing pinned child,
-minimum prototype and maximum prototype, a refused, infinite and then healthy intrinsic, a
-failing resizing child), `harness_child_sized_header_publishes_its_extents_and_overlap` (both
+minimum prototype and maximum prototype, each after a measured layout and from the first; a
+maximum prototype that grows while the minimum fails; a failing resizing child; a refused
+intrinsic, the poisoned child's answer after it, an infinite and then a healthy one; a child
+that recovers from a panic under a narrower viewport; a descendant that stays poisoned),
+`harness_child_sized_header_reports_whether_its_last_layout_measured` (a child's recoverable
+error under either header, mismatched children, a wake that panics),
+`harness_child_sized_header_publishes_its_extents_and_overlap` (both
 headers, a scroll that changes no value, a preceding pinned sliver, a child longer than the room
 after the overlap, a parent whose overlap passes the remaining paint extent),
 `harness_a_header_frame_is_delivered_until_a_wake_returns` (with a wake that replaces itself and
@@ -1834,7 +1849,7 @@ replaced wakes that read the record as they drop),
 `harness_a_pinned_header_in_a_cross_axis_group_sits_below_a_preceding_pinned_sliver`. The shared
 row `harness_resizing_header_hits_and_publishes_a_child_only_where_it_paints` is in `shown.rs`;
 both types have rows in `configuration.rs` and in its `LAYOUT_FACTS`; the unit test
-`a_mismatch_states_the_flagged_count_and_the_found_one_up_to_three` reads the error's wording;
+`the_flagged_count_is_accepted_and_a_mismatch_states_both_up_to_three` reads the error's wording;
 `an_obligation_is_owed_until_discharged` (`crates/flui-foundation/tests/commit.rs`) asserts a
 take that finds nothing leaves the flag clear. Widget tests
 (`crates/flui-widgets/tests/child_sized_header.rs`, over the scenario tester):
@@ -1873,9 +1888,16 @@ delivery not discharged, the replaced wake dropped under the record's borrow, th
 it, `set_prototypes` always asking for layout or keeping the old flags, the inspected fields
 swapped, the resizing header publishing every child, hitting nothing or painting nothing; for
 stand-ins, a stand-in taken as a measure, a write over a stand-in for either header or for
-either prototype alone, no kept minimum or maximum, the pinned header's childless guard removed,
-the intrinsic's degradation or its finiteness ignored, a stand-in resizing child taking zero;
-the found count capped at three, and each `inspect_layout` field left out. Caught in the
+either prototype alone, no kept minimum or maximum, the kept extents mixed with a fresh measure
+of the other or swapped, a stand-in before any measured layout taken as other than zero for the
+pinned header or for either resizing extent, the pinned header's childless guard removed, the
+intrinsic trusted without its finiteness, without the degradation seen after it or without the
+child's last layout, the child's last layout recorded as healthy always or never, or as broken
+before the first, a stand-in resizing child taking zero, `measured` ignoring either extent; for
+the facts, `measured` not cleared when either header's layout starts, cleared after the count
+check, or set after the wake runs; the count check always or never refusing, its call passing
+the flagged count or a constant or ignoring the result, the found count capped at three, and
+each `inspect_layout` field left out. Caught in the
 widgets: `update_should_notify` always false and always true, `of` reading nothing, the scope
 handing down no layout, no wake installed, a wake that schedules no rebuild or rebuilds with
 another reason (read from the frame report), each render view writing another record, either

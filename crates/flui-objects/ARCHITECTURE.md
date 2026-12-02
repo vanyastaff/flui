@@ -823,9 +823,15 @@ zero; the maximum is the maximum prototype's extent, or the child's maximum intr
 raised to the minimum. The child is laid out between the minimum and what the scroll leaves of
 the maximum, and the obstruction is the minimum. Prototypes are laid out and have no part in
 the header's `SliverParts`, so they are not painted, hit or published. A size the walk
-substituted (`BoxChildSize::StandIn`), an intrinsic query that degraded the pass and a
-non-finite intrinsic measure nothing (ADR-0054): the header lays out with the extents of its
-last measured layout and writes nothing, and its `Layout` facts say `measured=false`. Each
+substituted (`BoxChildSize::StandIn`), an intrinsic query after which the pass is degraded and
+a non-finite intrinsic measure nothing (ADR-0054). A poisoned child answers an intrinsic query
+without degrading the pass, so the child's answer counts only when its last layout under the
+header was measured in a pass that had not degraded ([gaps](../../docs/gaps.md#a-poisoned-node-answers-an-intrinsic-query-as-if-it-measured)).
+Over a stand-in for a measure the header writes nothing, its `Layout` facts say
+`measured=false`, and it lays out with both extents of the last layout it wrote, or zero for
+each stand-in before it has one. The resizing header's own child is not one of its measures:
+over a stand-in for the child it takes the extent it offered and still writes its extents. A
+layout clears `measured` when it starts and sets it before the wake runs. Each
 layout that measured its extents writes the minimum, the maximum and whether content is
 scrolled under (the overlap or the scroll offset is positive) to the `HeaderFrameRecord` the
 header shares with its widget, and runs the widget's wake when the value differs from the last.

@@ -16487,6 +16487,10 @@ fn family_child_sized_header() {
                 child_sized_header::harness_child_sized_header_keeps_its_measured_extents_over_a_stand_in,
             ),
             (
+                "child_sized_header_reports_whether_its_last_layout_measured",
+                child_sized_header::harness_child_sized_header_reports_whether_its_last_layout_measured,
+            ),
+            (
                 "child_sized_header_publishes_its_extents_and_overlap",
                 child_sized_header::harness_child_sized_header_publishes_its_extents_and_overlap,
             ),

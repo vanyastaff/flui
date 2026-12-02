@@ -812,6 +812,15 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - `a_pinned_header_is_read_where_it_is_painted` (`crates/flui-widgets/tests/child_sized_header.rs`) reads the reading order in both cases and only the bottom edge of the covered item, because the top edge differs between them.
 - The entry closes when the group reports each child's clip from the overlap it passed that child, as the viewport does, and that test reads the covered item's top edge at the header's bottom in both cases.
 
+### A poisoned node answers an intrinsic query as if it measured
+
+> **Environments:** all · **Who it hurts:** Apps with a `SliverResizingHeader` that has no maximum prototype, whose child holds a widget that fails layout and recovers when the viewport is resized: the header takes its minimum as its maximum and rebuilds its child with it until something marks the child for layout · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+
+- A layout-poisoned node answers an intrinsic query with its cached answer for that extent, or zero when it has none, and counts no degradation (`box_intrinsic_query_borrowed_impl` in `crates/flui-rendering/src/pipeline/owner/subtree_arena.rs`). The ancestor that asked caches the answer it built on that zero as its own, and the layout context gives a parent no way to tell.
+- `RenderSliverResizingHeader` (`crates/flui-objects/src/sliver/child_sized_header.rs`) takes its child's answer as its maximum only when the child's last layout under it was measured in a pass that had not degraded. That covers a poisoned child and a descendant that stays poisoned. It misses a descendant of the child that is poisoned when the child is asked at a cross-axis extent it has no cached answer for, and that recovers in the same pass under the new constraints: nothing degrades, and on the next layout the child answers from its cache an extent built on zero, which the header writes as its maximum.
+- `harness_child_sized_header_keeps_its_measured_extents_over_a_stand_in` (`crates/flui-objects/tests/harness/child_sized_header.rs`) pins the cases the header covers.
+- The entry closes when a poisoned node's intrinsic answer counts a degradation, or the layout context says that an answer came from a poisoned node, with a row in `flui-objects` for the order above.
+
 ### Two rest distances for logical pixels
 
 > **Environments:** all · **Who it hurts:** Apps that mix a scroll fling with an animated offset, size or rect on a dense display, where the two settle at visibly different precision · **Parity:** none (animation has no row)

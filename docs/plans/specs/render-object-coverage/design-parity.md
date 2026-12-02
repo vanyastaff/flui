@@ -599,11 +599,18 @@ same three behaviours with extents measured from children.
   sliver layout context's `box_child_intrinsic`, which `sliver_fill_remaining.rs` already uses.
   The query is asked before any child is laid out, so the layout context's
   `descendant_layout_degraded` after it says whether it failed: the pipeline answers a failed
-  query with a stand-in of zero, which is not a measure. A measure the walk substituted for a
-  prototype or a pinned header's child (`measure_box_child` answers `StandIn`), a failed query
-  and a non-finite answer leave the header on the extents of its last measured layout, and it
-  writes nothing to its record (ADR-0054, "A stand-in is not a measurement"); before any
-  measured layout the minimum is zero and the maximum the minimum. `RenderLayoutBuilder`'s
+  query with a stand-in of zero, which is not a measure. A poisoned child answers from its
+  cache, or with zero, and degrades nothing, so the answer is a measure only when the child's
+  last layout under the header was measured in a pass that had not degraded; a descendant of
+  the child that recovers in the pass its poison answered is the case this misses
+  ([gaps](../../../gaps.md#a-poisoned-node-answers-an-intrinsic-query-as-if-it-measured)). A
+  measure the walk substituted for a prototype or a pinned header's child (`measure_box_child`
+  answers `StandIn`), a failed or untrusted query and a non-finite answer leave the header on
+  both extents of its last measured layout, and it writes nothing to its record and reports
+  `measured=false` (ADR-0054, "A stand-in is not a measurement"); before any measured layout it
+  takes zero for each stand-in, and a maximum below the minimum is raised to it. The resizing
+  header's own child is not a measure: over a stand-in for it, the header takes the extent it
+  offered. `RenderLayoutBuilder`'s
   intrinsics answer zero without a failure, so such a header takes its minimum as its maximum,
   since an answer below the minimum is raised to it. The widget's documentation says such a
   child needs a maximum prototype. A typed error naming that remedy would need the context to
