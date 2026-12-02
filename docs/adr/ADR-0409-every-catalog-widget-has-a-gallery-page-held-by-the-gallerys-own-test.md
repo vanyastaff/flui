@@ -206,7 +206,8 @@ stories top to bottom. A slug is the page's stable address, unique in the galler
 - `flui-gallery`'s tests, run by the `test` job on every pull request:
   `every_catalog_export_is_shown_or_classified` and `a_name_is_accounted_for_exactly_once`
   (§3), `the_root_reader_reads_named_items_and_refuses_the_rest` (§3),
-  `every_page_opens_at_its_route_and_settles`, `a_view_that_panics_in_build_is_counted` and
+  `every_page_opens_at_its_route_and_settles`, `a_view_that_panics_in_build_is_counted`,
+  `an_on_demand_story_starts_and_stops` and
   `a_page_builds_what_its_stories_return` (§4),
   `every_page_has_a_unique_slug_and_something_to_show`, `a_route_with_no_page_says_so`,
   `the_home_opens_a_page_and_back_returns_to_it`, `the_home_names_each_catalog_and_family` and

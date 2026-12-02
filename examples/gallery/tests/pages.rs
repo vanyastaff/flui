@@ -182,3 +182,23 @@ fn a_page_builds_what_its_stories_return() {
     t.expect(&find::button("Open"), exists());
     t.finish();
 }
+
+/// A story under a button is stopped when its page opens, animates once the button is pressed
+/// and stops when it is pressed again: the button the page test looks for is there, under the
+/// label of the state it is in.
+#[test]
+fn an_on_demand_story_starts_and_stops() {
+    let mut t = Tester::mount(Gallery::at(GalleryRoute::Page {
+        slug: "cupertino-activity-indicator".to_owned(),
+    }));
+    t.expect(&find::button(RUN), exists());
+    t.expect(&find::button(STOP), gone());
+    assert!(!t.freeze_at(Duration::from_millis(500)).ticking());
+    t.tap(&find::button(RUN));
+    t.expect(&find::button(STOP), exists());
+    t.expect(&find::button(RUN), gone());
+    assert!(t.freeze_at(Duration::from_millis(500)).ticking());
+    t.tap(&find::button(STOP));
+    t.expect(&find::button(RUN), exists());
+    t.finish();
+}
