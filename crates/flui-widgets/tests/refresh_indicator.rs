@@ -5,7 +5,6 @@
 //!
 //! The rows run on the scenario `Tester` except the ones whose read or verb it lacks, which keep
 //! the widget harness (`LaidOut`; the `lay_out` entry of `docs/gaps.md` lists the reads):
-//! - `a_trackpad_pan_and_its_momentum_never_pull`: `Tester::perform` refuses a trackpad source;
 //! - `refresh_during_refresh_is_refused`: a node's custom action by id and the focus manager's
 //!   answer to a key;
 //! - `refresh_indicator_with_a_visible_control`: `assert_gesture_alternatives` builds its rows on
@@ -24,12 +23,15 @@ use flui_interaction::gesture::{GestureSettingsSource, RemainderHandoff};
 use flui_objects::RenderCustomPaint;
 use flui_platform::EventTime;
 use flui_platform::input::keyboard::{Code, KeyEvent, KeyPress, KeyState, NamedKey};
+use flui_protocol::geometry::LogicalPoint;
+use flui_protocol::input::ScrollPhase;
 use flui_testing::a11y::{Action, ActionData, ActionRequest, TreeId};
 use flui_testing::gesture_alternatives::{
     AlternativesSubject, GestureAlternativesCheck, assert_gesture_alternatives,
 };
-use flui_testing::replay::{PointerScript, TouchScript, TrackpadScript};
+use flui_testing::replay::{PointerScript, TouchScript};
 use flui_testing::scenario::Tester;
+use flui_testing::scenario::gesture::{Gesture, Trackpad, Wheel};
 use flui_view::environment::VsyncScope;
 use flui_view::prelude::*;
 use flui_widgets::{
@@ -38,11 +40,11 @@ use flui_widgets::{
     SingleActivator, SingleChildScrollView, SizedBox,
 };
 
-use crate::common::contact::Contact;
 use crate::common::{LaidOut, tight};
 use crate::nested_scroll::{
     DEVICES, Device, at, framed, line, mounted, remainder_preset, seq, settle, show, slow,
 };
+use flui_testing::scenario::HeldPointer;
 
 const FRAME: Duration = Duration::from_millis(16);
 const LABEL: &str = "Refresh inbox";
@@ -528,7 +530,7 @@ pub(crate) fn pull_to_refresh_ignores_wheel_and_fling_and_resets_on_loss() {
     let inbox = Inbox::new();
     let mut t = inbox.show(Axis::Vertical);
     let most = Cell::new(0.0_f64);
-    let contact = Contact::touch();
+    let contact = HeldPointer::touch();
     contact.press(&mut t, seq::point(at(100.0, 40.0)));
     for to in [at(100.0, 120.0), at(100.0, 220.0)] {
         t.pump();
@@ -600,23 +602,62 @@ pub(crate) fn pull_to_refresh_ignores_wheel_and_fling_and_resets_on_loss() {
     }
 }
 
-/// A trackpad pan and its momentum toward the top never pull. The scenario
-/// tester refuses a trackpad source, so this row keeps the widget harness.
+/// A trackpad pan and its momentum toward the top never pull, though the same pan and the same
+/// momentum the other way scroll the list.
 pub(crate) fn a_trackpad_pan_and_its_momentum_never_pull() {
     let inbox = Inbox::new();
-    let mut laid = inbox.mount(Axis::Vertical);
-    let trackpad = TrackpadScript::new("pan and momentum toward the top", at(100.0, 150.0))
-        .pan(Offset::new(0.0, -200.0), 8, FRAME)
-        .momentum(Offset::new(0.0, -400.0), 12, FRAME)
-        .build()
-        .expect("a whole pan");
+    let mut t = inbox.show(Axis::Vertical);
+    let most = Rc::new(Cell::new(0.0_f64));
+    let _watch = inbox.refresh.listenable().listen(Rc::new({
+        let (most, refresh) = (Rc::clone(&most), inbox.refresh.clone());
+        move || most.set(most.get().max(refresh.pull_distance_px()))
+    }));
+    let cursor = LogicalPoint::new(100.0, 150.0);
+    let pan = |steps: u32, dy: f64| {
+        Gesture::new()
+            .trackpad((0..steps).fold(Trackpad::at(cursor), |pad, _| pad.hold(FRAME).pan(0.0, dy)))
+            .build()
+    };
+    let momentum = |steps: u32, dy: f64| {
+        let wheel = (0..steps).fold(
+            Wheel::at(cursor)
+                .precise()
+                .in_phase(ScrollPhase::MomentumBegan, 0.0, 0.0),
+            |wheel, _| {
+                wheel
+                    .hold(FRAME)
+                    .in_phase(ScrollPhase::MomentumChanged, 0.0, dy)
+            },
+        );
+        Gesture::new()
+            .wheel(wheel.in_phase(ScrollPhase::MomentumEnded, 0.0, 0.0))
+            .build()
+    };
+    // The controls: the same pan and the same momentum the other way scroll the list, so the
+    // ones below reach it and are taken past the top.
+    t.perform(&pan(4, 25.0));
+    let panned = inbox.list.pixels();
+    assert!(
+        panned > 0.0 && panned <= 100.0,
+        "a trackpad pan toward the bottom scrolls the list: {panned}"
+    );
+    t.perform(&momentum(3, 16.0));
+    let coasted = inbox.list.pixels();
+    assert!(
+        coasted > panned && coasted <= 150.0,
+        "its momentum scrolls the list further: {panned} to {coasted}"
+    );
+    t.perform(&pan(8, -25.0));
+    t.perform(&momentum(12, -400.0 / 12.0));
+    t.settle();
     assert_eq!(
-        replay_watching(&mut laid, &inbox, &trackpad),
+        most.get(),
         0.0,
         "a trackpad pan and its momentum never pull"
     );
-    settle(&mut laid);
     assert_eq!(inbox.started(), 0, "and refresh nothing");
+    assert_eq!(inbox.list.pixels(), 0.0, "the list is back at its top");
+    t.finish();
 }
 
 /// While a refresh runs, a pull reveals nothing and refreshes nothing, and

@@ -18,6 +18,7 @@ pub use planning::{
 
 use crate::act::JournalSpan;
 use crate::geometry::LogicalPoint;
+pub use crate::input_recording::{ScrollPhase, ScrollPrecision};
 use crate::locator::{Locator, Target};
 use crate::snapshot::Snapshot;
 use crate::tree::WindowId;
@@ -246,6 +247,21 @@ pub enum WheelAction {
             serde(default, skip_serializing_if = "crate::skip::is_default")
         )]
         unit: ScrollUnit,
+        /// Whether the device scrolls in notches or continuously.
+        #[cfg_attr(
+            feature = "serde",
+            serde(default, skip_serializing_if = "crate::skip::is_default")
+        )]
+        precision: ScrollPrecision,
+        /// Where the scroll sits in a scroll gesture; absent for a wheel tick outside one. A
+        /// phase that opens a gesture leaves it held by the input lease, as a contact down is,
+        /// until [`ScrollPhase::Ended`], [`ScrollPhase::Cancelled`] or
+        /// [`ScrollPhase::MomentumEnded`] closes it.
+        #[cfg_attr(
+            feature = "serde",
+            serde(default, skip_serializing_if = "Option::is_none")
+        )]
+        phase: Option<ScrollPhase>,
     },
     /// Do nothing for this tick, for `duration_ms`.
     Pause {
@@ -355,7 +371,8 @@ pub enum TrackpadAction {
         /// Degrees.
         degrees: f64,
     },
-    /// Pan by this much since the last step.
+    /// Pan by this much since the last step, as the scroll the fingers ask for: what is under
+    /// them scrolls by the delta as a wheel's delta scrolls it, in logical pixels.
     Pan {
         /// Rightwards.
         dx: f64,
@@ -1139,14 +1156,21 @@ impl Journal {
     }
 }
 
-/// What `input.release` answers: the contacts and keys the agent had held and let go.
+/// What `input.release` answers: the contacts, gestures and keys the agent had held and let go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub struct Released {
-    /// Pointer contacts and buttons released or cancelled.
+    /// Pointer contacts cancelled.
     pub pointers: u32,
+    /// Scroll or trackpad gestures taken back: one at most, since the agent's device carries one
+    /// at a time.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "crate::skip::is_default")
+    )]
+    pub gestures: u32,
     /// Keys released.
     pub keys: u32,
 }

@@ -229,9 +229,20 @@ Input is `flui_protocol::input::ActionSequence`. `Tester`'s verbs (`tap`, `long_
 builder for multi-pointer, keyed and timed input, both produce it; one function,
 `flui_protocol::input::plan`, turns a sequence into timed input for the agent's injection, for a
 platform lane and for the `HostInput` rows a conformance table replays. `Gesture` builds the
-per-device sequences ADR-0215 §6's script builders built (touch, mouse, pen, trackpad and a
-virtual pointer, which `InputSource` gains) and `Gesture::try_build` refuses an unpaired down or
-up; `assert_gesture_alternatives` (ADR-0216) drives a gesture through it.
+per-device sequences ADR-0215 §6's script builders built (touch, mouse, pen, a wheel that names
+its precision and its phase, trackpad and a virtual pointer, which `InputSource` gains) and
+`Gesture::try_build` refuses an unpaired down or up; `assert_gesture_alternatives` (ADR-0216)
+drives a gesture through it. A gesture is one whole stroke. A contact a test holds between two
+steps, to read what the screen shows while it is down, is a `HeldPointer`: each of its verbs
+(`press`, `move_to`, `sweep`, `flick`, `release`, `cancel`) is one sequence of one named pointer,
+and the window's input lease keeps the press between them, so only a tester with its agent has
+one (Flutter's `TestGesture`, Compose's `performTouchInput`, Playwright's `mouse.down`).
+
+An action asked of a node by name is `Tester::semantics_action(&find, ActionName)`, and a value
+set on one `Tester::set_value(&find, value)`: the agent's `semantics.act`, which asks the
+element's published handler as assistive technology does and refuses an action the node does not
+offer, where a tap would be aimed at its bounds (Flutter 3.50.1's `SemanticsOwner.performAction`,
+Compose's `performSemanticsAction`).
 
 A gesture on the synthetic or semantic path is answered by the agent in the application: it
 locates, checks actionability at each frame boundary until the target is attached, visible,
@@ -250,11 +261,12 @@ the event reach the element. `scroll_until(&scrollable,
 boundaries until the locator resolves or the scroll extent ends (`scrollUntilVisible`,
 `controller.dart:2416`).
 
-The input held between steps (keys down, pointers down) has one owner on each path: the window's
-input lease in the agent for synthetic and semantic input, and the lane's own record for `os`
+The input held between steps has one owner on each path: for synthetic and semantic input the
+window's input lease in the agent (keys down, pointers down) and the agent's device in that
+window (a scroll or trackpad gesture under way, ADR-0410), and the lane's own record for `os`
 input. The `Tester` keeps no copy: a chord's keys that the path's owner already holds are not
 pressed again, whichever step pressed them, and `Device::release_input` and the teardown release
-both owners.
+every owner.
 
 A recording stays ADR-0215's `HostInput` stream, replayed by `Tester<Headless<_>>::replay`. The
 `Tester`'s journal (each step, its caller, its outcome) is the diagnosis written to the report,
@@ -431,13 +443,14 @@ window's close retires the runtime the tester runs, which the end of the test do
 
 `Tester<Headless<S>>::perform` plans a sequence with `input::plan` and plays it on the window's own
 input path, lowered by the one function the agent's injection uses
-(`flui_runtime::input_lowering`). On `Observed` the sequence goes to the agent through the
 connection, and the window's input lease keeps what it leaves held (a key, a contact, a pointer's
-position) for the next step. On `Unobserved` nothing resolves a locator, so a sequence there aims
+position) for the next step, as the agent's device in the window keeps a scroll or trackpad
+gesture under way (ADR-0410). On `Unobserved` nothing resolves a locator, so a sequence there aims
 at points taken from a typed read (`Frame::read_all` tells the render objects of one type apart by
 a value read off each, as a label picks one paragraph of many), and the host delivers the
 `HostInput` rows it is lowered into on its virtual clock, then runs an owner turn. No lease holds
-input there, so each sequence starts with nothing held: one that ends holding a key, a button or a
+input there, so each sequence starts with nothing held: one that ends holding a key, a button, a
+scroll or trackpad gesture under way or a
 contact is refused before any of it plays, as is one whose pointer goes down before a move of its
 own, each with the error object the agent answers a refusal with (`invalid_argument`). A cost
 scenario therefore drives input, pumps and settles with the one vocabulary and no agent in the
@@ -472,8 +485,11 @@ reference model; a failure prints the seed that reproduces it.
 
 ### §6. A golden is the product renderer's frame on one named adapter
 
-`Settled<'_, C>` is the only receiver of `golden` and `audit`, so a frame-exact check of a frame
-that is still moving cannot be written. Only a virtual clock holds a frame still, so both calls
+`Settled<'_, C>` is the only receiver of `golden`, so a pixel check of a frame that is still
+moving cannot be written, and the receiver of the `audit` that judges a frame held still.
+`Tester::audit` is the same audit on any connection, of the frame last presented, which it names
+(§5): a device has no clock to hold, and its screen is audited where it rests. Only a virtual
+clock holds a frame still, so both calls
 that give one need `C: VirtualClock`: `Tester::settle`, when the list of §3 empties, and
 `Tester::freeze_at(after)`, which pumps for `after` and holds the frame at that instant with its
 running causes named, so a screen with a repeating animation (an activity or progress indicator)

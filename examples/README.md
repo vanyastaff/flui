@@ -14,6 +14,12 @@ or WASM targets with their own build step.
 | **navigation** — one typed `Router` under `MaterialApp::router`: a push, a page popped with a result, and a confirmation dialog, each reached from `build` through `Router::of(ctx)` and `PageHandle::of(ctx)` | `cargo run --example navigation --features material` |
 | **notes** — the book's tutorial (`book/src/tutorial/`) list, pages and theme in one window: a `TextField` that adds a note, a keyed `ListView` of notes, a page per note that deletes it after an `AlertDialog` confirms, and a Material theme that follows the platform's brightness | `cargo run --example notes --features material` |
 
+## Gallery
+
+| Example | Run |
+|---|---|
+| **gallery**: every widget of `flui::widgets`, `flui::material` and `flui::cupertino` on a page of its own, each page a list of stories (one per state or variant); a package, so its pages are opened by its own tests on every pull request ([ADR-0409](../docs/adr/ADR-0409-every-catalog-widget-has-a-gallery-page-held-by-the-gallerys-own-test.md)). `examples/gallery/coverage.toml` lists the widgets that have no page yet | `cargo run -p flui-gallery` |
+
 ## Acceptance
 
 | Example | Run |

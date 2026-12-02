@@ -6,6 +6,32 @@
 //! 4. `ClampingScrollPhysics` hard-boundary enforcement.
 //! 5. `ScrollController::animate_to` (ADR-0037) — curve-driven animation,
 //!    grab-to-cancel, and jump_to-cancels-in-flight.
+//!
+//! The tests run on the scenario `Tester` (`show`, `stroke`, `HeldPointer`) except the ones whose
+//! read or verb it lacks, which keep the widget harness (`LaidOut`; the `lay_out` entry of
+//! `docs/gaps.md` lists the reads):
+//!
+//! - the node a platform reads, with its scroll range, its hidden flag and the actions it
+//!   offers: `scrollable_accessibility_ranges_follow_the_actual_axis`,
+//!   `scroll_offsets_reach_platforms_from_the_top_or_left_edge`, the five `show_on_screen_*`,
+//!   `a_reader_reaches_the_row_past_a_lists_edge_and_scrolls_it_in` and
+//!   `content_painted_in_view_from_a_row_past_the_edge_stays_in_reach`;
+//! - a `Vsync` the test replaces or reads, and a frame at the time of the one before it:
+//!   `an_active_fling_migrates_between_registries`,
+//!   `replacing_vsync_releases_old_seats_and_drives_fresh_contacts`,
+//!   `a_notched_wheel_run_migrates_with_its_accepted_destination` and
+//!   `a_repeated_frame_does_not_cancel_viewer_inertia`;
+//! - a second input device, and the removal of one (every source the tester plays is one
+//!   device): `scroll_latches_are_source_local_and_device_removal_releases`;
+//! - a wheel that counts detents or pages (the tester's wheel scrolls in pixels or lines): the two
+//!   `wheel_*`;
+//! - fingers that rest on a trackpad and lift without moving, which the tester cannot play:
+//!   `resting_fingers_catch_a_fling_and_leave_wheel_easing`;
+//! - the build owner's signal graph: `a_command_queued_before_mount_is_serviced_outside_build`.
+//!
+//! The tester reports a pointer once a frame, so a stroke whose release speed a test reads is
+//! played in one step ([`HeldPointer::sweep`], [`HeldPointer::flick`]) through points a constant
+//! distance apart: moves played a step each are not evenly spaced in time.
 
 use flui_animation::__runtime::VsyncDriver;
 use flui_view::LifecycleContext;
@@ -15,16 +41,88 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::common::{LaidOut, lay_out, tight};
+use crate::nested_scroll::{Device, at, line, seq, show};
 use flui_animation::{SharedCurve, Vsync, curves};
+use flui_objects::{
+    RenderSliverConstrainedCrossAxis, RenderSliverCrossAxisGroup, RenderSliverToBoxAdapter,
+};
+use flui_protocol::geometry::LogicalPoint;
+use flui_protocol::input::{ActionSequence, PointerDevice, ScrollPhase, ScrollPrecision};
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::view::ScrollDirection;
 use flui_semantics::SemanticsRole;
+use flui_testing::scenario::gesture::{Gesture, Keys, Wheel, tap_at};
+use flui_testing::scenario::{FRAME, HeldPointer, TestWindow, Tester, WindowSpec, find};
 use flui_view::environment::VsyncScope;
 use flui_view::{IntoView, SignalWriteExt, ViewExt};
 use flui_widgets::{
     BouncingScrollPhysics, ClampingScrollPhysics, ScrollController, ScrollView,
     SharedScrollPhysics, SingleChildScrollView, SizedBox,
 };
+
+/// The point `(x, y)` of the window.
+fn pt(x: f64, y: f64) -> LogicalPoint {
+    LogicalPoint::new(x, y)
+}
+
+/// A finger that goes down at the first of `points`, moves through the rest a frame each, and
+/// lifts at the last while it still moves: a release that flings.
+fn stroke(t: &mut Tester, points: &[(f64, f64)]) {
+    let (first, rest) = points.split_first().expect("a stroke starts somewhere");
+    let finger = HeldPointer::touch();
+    finger.press(t, pt(first.0, first.1));
+    finger.flick(t, &path(rest));
+}
+
+/// The points of a stroke.
+fn path(points: &[(f64, f64)]) -> Vec<LogicalPoint> {
+    points.iter().map(|&(x, y)| pt(x, y)).collect()
+}
+
+/// `steps` evenly spaced points after `(x, from)`, ending at `(x, to)`: a stroke at one speed.
+fn even(x: f64, from: f64, to: f64, steps: u32) -> Vec<LogicalPoint> {
+    (1..=steps)
+        .map(|step| pt(x, from + (to - from) * f64::from(step) / f64::from(steps)))
+        .collect()
+}
+
+/// A touch stroke up the list from 250 to 100, lifted while it moves at 3125 px/s.
+fn fast_fling() -> ActionSequence {
+    seq::drag(
+        Device::Touch,
+        &line(at(150.0, 250.0), at(150.0, 100.0), 3),
+        FRAME,
+        Duration::ZERO,
+    )
+}
+
+/// [`stroke`] that rests at its last point before it lifts, long enough for the release to
+/// carry no speed: the content stays where the drag left it.
+fn drag_to_rest(t: &mut Tester, points: &[(f64, f64)]) {
+    let finger = HeldPointer::touch();
+    let (first, rest) = points.split_first().expect("a drag starts somewhere");
+    finger.press(t, pt(first.0, first.1));
+    finger.sweep(t, &path(rest));
+    t.pump_for(Duration::from_millis(300));
+    finger.release(t);
+}
+
+/// One wheel packet of `(dx, dy)` logical pixels with the pointer at `(x, y)`.
+fn wheel(x: f64, y: f64, dx: f64, dy: f64) -> ActionSequence {
+    Gesture::new()
+        .wheel(Wheel::at(pt(x, y)).scroll(dx, dy))
+        .build()
+}
+
+/// The key named `key` going down (`true`) or up, held by the window's input between steps.
+fn key(key: &str, down: bool) -> ActionSequence {
+    let keys = if down {
+        Keys::new().down(key)
+    } else {
+        Keys::new().up(key)
+    };
+    Gesture::new().keys(keys).build()
+}
 
 #[derive(Clone, flui_view::prelude::StatelessView)]
 pub(crate) struct FlingProfile {
@@ -46,9 +144,7 @@ impl flui_view::StatelessView for FlingProfile {
 /// scroll owns the finger, though the rows move under it every frame; once
 /// the finger lifts, the next frame's refresh catches up (ADR-0208 rule 6).
 pub(crate) fn hover_holds_while_a_touch_scroll_is_latched() {
-    use flui_testing::replay::TouchScript;
     use flui_widgets::{Column, MouseRegion};
-    use std::cell::RefCell;
 
     let entered = Rc::new(RefCell::new(Vec::new()));
     let rows: Vec<_> = (0..10)
@@ -60,36 +156,37 @@ pub(crate) fn hover_holds_while_a_touch_scroll_is_latched() {
                 .boxed()
         })
         .collect();
-    let mut laid = lay_out(
+    let mut t = show(
+        300.0,
+        300.0,
         SingleChildScrollView::new().child(Column::new(rows)),
-        tight(300.0, 300.0),
     );
-    laid.dispatch_pointer_hover(150.0, 50.0);
-    laid.pump();
+    HeldPointer::mouse().move_to(&mut t, pt(150.0, 50.0));
+    t.pump();
     assert_eq!(*entered.borrow(), [0], "the mouse rests over the first row");
 
-    let sample = Duration::from_millis(16);
-    let scroll = TouchScript::new("scroll under a resting mouse")
-        .down(5, flui_foundation::geometry::Offset::new(150.0, 280.0))
-        .wait(sample)
-        .move_to(5, flui_foundation::geometry::Offset::new(150.0, 230.0))
-        .wait(sample)
-        .move_to(5, flui_foundation::geometry::Offset::new(150.0, 160.0))
-        .wait(sample)
-        .move_to(5, flui_foundation::geometry::Offset::new(150.0, 100.0))
-        .wait(sample * 3)
-        .up(5)
-        .build()
-        .expect("one whole contact");
     let mut latched = Vec::new();
-    laid.replay_with(&scroll, |_, _| latched.clone_from(&entered.borrow()));
+    seq::drag_stepped(
+        &mut t,
+        Device::Touch,
+        &[
+            at(150.0, 280.0),
+            at(150.0, 230.0),
+            at(150.0, 160.0),
+            at(150.0, 100.0),
+        ],
+        FRAME,
+        FRAME * 3,
+        |_| latched.clone_from(&entered.borrow()),
+    );
     assert_eq!(latched, [0], "no row entered while the scroll was latched");
-    laid.pump();
+    t.settle();
     assert_ne!(
         *entered.borrow(),
         [0],
         "the refresh after the latch enters the row now under the mouse"
     );
+    t.finish();
 }
 
 pub(crate) fn cross_axis_sliver_tracks_reconcile_weights_and_publish_child_semantics() {
@@ -121,47 +218,57 @@ pub(crate) fn cross_axis_sliver_tracks_reconcile_weights_and_publish_child_seman
             )),),
         )
     };
-    let mut laid = lay_out(content(2, 40.0), tight(160.0, 100.0));
-    laid.enable_semantics();
-    laid.tick();
-    let group = laid.find_by_render_type("RenderSliverCrossAxisGroup");
-    let fixed = laid.child(group, 0);
-    let equal = laid.child(group, 1);
-    let weighted = laid.child(group, 2);
+    // The group, and its three tracks in tree order: the limited one's adapter comes first.
+    let tracks = |t: &mut Tester| {
+        let group = t
+            .frame()
+            .only::<RenderSliverCrossAxisGroup>()
+            .expect("one group");
+        let limit = t
+            .frame()
+            .only::<RenderSliverConstrainedCrossAxis>()
+            .expect("one limited track");
+        let adapters = t.frame().render_all::<RenderSliverToBoxAdapter>();
+        assert_eq!(adapters.len(), 3, "one adapter a track");
+        (group, limit, adapters[1], adapters[2])
+    };
+    let mut t = show(160.0, 100.0, content(2, 40.0));
+    let (group, fixed, equal, weighted) = tracks(&mut t);
     for (weight, limit, expected) in [
         (2, 40.0, (40.0, 40.0, 80.0)),
         (3, 20.0, (20.0, 35.0, 105.0)),
         (1, 200.0, (160.0, 0.0, 0.0)),
         (2, 40.0, (40.0, 40.0, 80.0)),
     ] {
-        laid.pump_widget(content(weight, limit));
-        assert_eq!(
-            laid.find_by_render_type("RenderSliverCrossAxisGroup"),
-            group
-        );
-        assert_eq!(laid.child(group, 0), fixed);
-        assert_eq!(laid.child(group, 1), equal);
-        assert_eq!(laid.child(group, 2), weighted);
-        assert_eq!(laid.offset(equal).dx, expected.0);
-        assert_eq!(laid.offset(weighted).dx, expected.0 + expected.1);
-        let tree = laid.a11y_tree().expect("semantics enabled");
+        t.replace_root(crate::nested_scroll::framed(
+            160.0,
+            100.0,
+            content(weight, limit),
+        ));
+        let (now_group, now_fixed, now_equal, now_weighted) = tracks(&mut t);
+        assert_eq!(now_group.render, group.render);
+        assert_eq!(now_fixed.render, fixed.render);
+        assert_eq!(now_equal.render, equal.render);
+        assert_eq!(now_weighted.render, weighted.render);
+        assert_eq!(now_equal.offset.dx, expected.0);
+        assert_eq!(now_weighted.offset.dx, expected.0 + expected.1);
         for (label, width) in [
             ("fixed", expected.0),
             ("one share", expected.1),
             ("weighted", expected.2),
         ] {
-            let node = tree.find_by_label(label).expect("accessible child");
-            assert_eq!(
-                node.bounds().expect("published geometry").width(),
-                width,
-                "{label}"
-            );
+            assert_eq!(t.rect(&find::text(label)).width, width, "{label}");
         }
-        assert_eq!(laid.sliver_geometry(group).scroll_extent, 90.0);
+        assert_eq!(
+            now_group.sliver.expect("a laid-out sliver").scroll_extent,
+            90.0
+        );
     }
+    t.finish();
 }
 
 pub(crate) fn constrained_sliver_updates_layout_without_replacing_the_child() {
+    use flui_objects::RenderConstrainedBox;
     use flui_widgets::{SliverConstrainedCrossAxis, SliverToBoxAdapter, Viewport};
     let content = |extent| {
         Viewport::new(
@@ -173,19 +280,37 @@ pub(crate) fn constrained_sliver_updates_layout_without_replacing_the_child() {
             .expect("valid extent"),),
         )
     };
-    let mut laid = lay_out(content(40.0), tight(100.0, 100.0));
-    let limit = laid.find_by_render_type("RenderSliverConstrainedCrossAxis");
-    let child = laid.child(laid.child(limit, 0), 0);
+    // The limit and the box under its adapter: the last constrained box of the frame, the
+    // first being the fixture's.
+    let limited = |t: &mut Tester| {
+        let limit = t
+            .frame()
+            .only::<RenderSliverConstrainedCrossAxis>()
+            .expect("one limit");
+        let child = *t
+            .frame()
+            .render_all::<RenderConstrainedBox>()
+            .last()
+            .expect("the sized box under the adapter");
+        (limit, child)
+    };
+    let mut t = show(100.0, 100.0, content(40.0));
+    let (limit, child) = limited(&mut t);
     for extent in [40.0, 15.5, 0.0, 200.0] {
-        laid.pump_widget(content(extent));
+        t.replace_root(crate::nested_scroll::framed(100.0, 100.0, content(extent)));
+        let (now_limit, now_child) = limited(&mut t);
+        assert_eq!(now_limit.render, limit.render);
+        assert_eq!(now_child.render, child.render);
         assert_eq!(
-            laid.find_by_render_type("RenderSliverConstrainedCrossAxis"),
-            limit
+            now_child.size.expect("a laid-out box").width,
+            extent.min(100.0)
         );
-        assert_eq!(laid.child(laid.child(limit, 0), 0), child);
-        assert_eq!(laid.size(child).width, extent.min(100.0));
-        assert_eq!(laid.sliver_geometry(limit).scroll_extent, 30.0);
+        assert_eq!(
+            now_limit.sliver.expect("a laid-out sliver").scroll_extent,
+            30.0
+        );
     }
+    t.finish();
 }
 
 pub(crate) fn scrollable_accessibility_ranges_follow_the_actual_axis() {
@@ -330,43 +455,33 @@ pub(crate) fn terminal_scroll_motion_uses_the_admitted_fling_profile() {
     };
     let source = flui_interaction::gesture::GestureSettingsSource::new(profile(50.0, 300.0));
     let controller = ScrollController::new();
-    controller
-        .update_dimensions(300.0, 0.0, 4700.0)
-        .expect("ordered extents");
     let child = SingleChildScrollView::new()
         .controller(controller.clone())
         .child(SizedBox::new(300.0, 5000.0))
         .boxed();
-    let vsync = Vsync::new();
-    let mut laid = crate::common::lay_out_animated(
-        VsyncScope::new(
-            vsync.clone(),
-            FlingProfile {
-                provider: source.provider(),
-                child,
-            },
-        ),
-        tight(300.0, 300.0),
-        vsync,
+    let mut t = show(
+        300.0,
+        300.0,
+        FlingProfile {
+            provider: source.provider(),
+            child,
+        },
     );
     controller.jump_to(500.0).expect("no build is running");
+    let finger = HeldPointer::touch();
     for attempt in 0..4 {
-        laid.dispatch_pointer_down(150.0, 250.0);
-        let step = if attempt == 3 { 200.0 } else { 20.0 };
-        let end = 250.0 - 5.0 * step;
-        for sample in 1..=5 {
-            let y = 250.0 - f64::from(sample) * step;
-            laid.dispatch_pointer_move_after(150.0, y, Duration::from_millis(10));
-        }
+        finger.press(&mut t, pt(150.0, 250.0));
+        // A sample a frame: 2500 px/s, and 25 000 px/s on the last attempt.
+        let step = if attempt == 3 { 400.0 } else { 40.0 };
+        finger.sweep(&mut t, &even(150.0, 250.0, 250.0 - 5.0 * step, 5));
         if attempt == 0 {
             source.replace(profile(5000.0, 5000.0));
         }
-        laid.dispatch_pointer_up(150.0, end);
-        let released = controller.pixels();
-        // Anchor the controller's first tick, then observe actual pixels.
-        laid.pump_for(Duration::from_millis(16));
-        laid.pump_for(Duration::from_millis(16));
-        let coast = controller.pixels() - released;
+        let lifted = controller.pixels();
+        finger.release(&mut t);
+        t.pump();
+        t.pump();
+        let coast = controller.pixels() - lifted;
         if attempt == 1 {
             assert_eq!(
                 coast, 0.0,
@@ -374,8 +489,10 @@ pub(crate) fn terminal_scroll_motion_uses_the_admitted_fling_profile() {
             );
             source.replace(profile(50.0, 600.0));
         } else if attempt == 3 {
+            // The run coasts for 31 ms at the capped speed: 465 px at the admitted 15 000 px/s,
+            // 248 at the default cap of 8000 and 775 at the stroke's own 25 000.
             assert!(
-                coast > 200.0 && coast < 250.0,
+                coast > 440.0 && coast < 490.0,
                 "admitted max15000 determines the coasting distance, coast {coast}"
             );
         } else {
@@ -388,7 +505,12 @@ pub(crate) fn terminal_scroll_motion_uses_the_admitted_fling_profile() {
                 source.replace(profile(50.0, 15000.0));
             }
         }
+        // The run ends before the next contact, which would catch it otherwise.
+        controller
+            .jump_to(controller.pixels())
+            .expect("no build is running");
     }
+    t.finish();
 }
 
 // ============================================================================
@@ -501,8 +623,7 @@ pub(crate) fn standard_scroll_views_scroll_themselves() {
     for (name, build) in &cases {
         for reverse in [false, true] {
             let controller = ScrollController::new();
-            let mut laid = lay_out(build(&controller, reverse), tight(300.0, 300.0));
-            laid.tick();
+            let mut t = show(300.0, 300.0, build(&controller, reverse));
             assert!(
                 controller.max_scroll_extent() > 0.0,
                 "{name}, reverse {reverse}: the view's viewport reports its extent"
@@ -514,20 +635,24 @@ pub(crate) fn standard_scroll_views_scroll_themselves() {
             } else {
                 (200.0, 150.0)
             };
-            laid.dispatch_pointer_down(150.0, from);
-            laid.dispatch_pointer_move(150.0, to);
-            laid.dispatch_pointer_up(150.0, to);
+            drag_to_rest(&mut t, &[(150.0, from), (150.0, to)]);
             assert_eq!(
                 controller.pixels(),
                 50.0,
                 "{name}, reverse {reverse}: a 50 px drag scrolls the view 50 px"
             );
-            laid.dispatch_scroll(150.0, 150.0, 0.0, if reverse { -53.0 } else { 53.0 });
+            t.perform(&wheel(
+                150.0,
+                150.0,
+                0.0,
+                if reverse { -53.0 } else { 53.0 },
+            ));
             assert_eq!(
                 controller.pixels(),
                 103.0,
                 "{name}, reverse {reverse}: a wheel line scrolls the view"
             );
+            t.finish();
         }
     }
 }
@@ -538,138 +663,119 @@ pub(crate) fn standard_scroll_views_scroll_themselves() {
 /// wired: `controller.pixels()` stays 0.0 when no gesture fires.
 pub(crate) fn scrollable_drag_up_increases_scroll_offset() {
     let controller = ScrollController::new();
-    // 300px viewport, 800px content → 500px scroll extent.
-    controller
-        .update_dimensions(300.0, 0.0, 500.0)
-        .expect("ordered extents");
-
     let physics: SharedScrollPhysics = Rc::new(ClampingScrollPhysics::default());
-    let widget = SingleChildScrollView::new()
-        .controller(controller.clone())
-        .physics(physics)
-        .child(SizedBox::new(300.0, 800.0));
-
-    let scoped = lay_out(widget, tight(300.0, 300.0));
+    // 300px viewport, 800px content → 500px scroll extent.
+    let mut t = show(
+        300.0,
+        300.0,
+        SingleChildScrollView::new()
+            .controller(controller.clone())
+            .physics(physics)
+            .child(SizedBox::new(300.0, 800.0)),
+    );
 
     // Starting position: top of content.
     assert_eq!(controller.pixels(), 0.0, "initial scroll offset must be 0");
 
     // With no competing recognizer, the arena awards the drag after Down.
     // The first 50px upward move is therefore delivered in full.
-    scoped.dispatch_pointer_down(150.0, 200.0);
-    scoped.dispatch_pointer_move(150.0, 150.0);
-    scoped.dispatch_pointer_up(150.0, 150.0);
+    drag_to_rest(&mut t, &[(150.0, 200.0), (150.0, 150.0)]);
 
     assert_eq!(
         controller.pixels(),
         50.0,
         "an upward 50px finger move must increase the scroll offset by exactly 50px"
     );
+    t.finish();
 }
 
 pub(crate) fn a_remaining_touch_continues_scroll_without_an_intermediate_fling() {
-    use flui_platform::{
-        EventTime,
-        input::pointer::{
-            PointerButton, PointerButtons, PointerEvent, PointerKind, PointerMove, PointerPosition,
-            PointerPress, PointerRelease, PointerSample, PointerSource,
-        },
-    };
-    use flui_testing::replay::PointerPhase;
+    // The stroke the first touch ends with flings when it is the only touch down, so the
+    // stillness below is the remaining touch's doing and not a stroke too slow to fling.
+    let alone = ScrollController::new();
+    let mut control = show(
+        300.0,
+        300.0,
+        SingleChildScrollView::new()
+            .controller(alone.clone())
+            .child(SizedBox::new(300.0, 5000.0)),
+    );
+    let only = HeldPointer::touch();
+    only.press(&mut control, pt(150.0, 250.0));
+    only.move_to(&mut control, pt(150.0, 200.0));
+    only.move_to(&mut control, pt(150.0, 150.0));
+    only.flick(&mut control, &even(150.0, 150.0, 90.0, 3));
+    control.pump();
+    control.pump();
+    assert!(
+        alone.pixels() > 160.0,
+        "the first touch's last stroke flings when no other touch is down: {}",
+        alone.pixels()
+    );
+    control.finish();
 
     let controller = ScrollController::new();
-    controller
-        .update_dimensions(300.0, 0.0, 4700.0)
-        .expect("ordered extents");
-    let widget = SingleChildScrollView::new()
-        .controller(controller.clone())
-        .child(SizedBox::new(300.0, 5000.0));
-    let mut scoped = fling_scoped(widget, Vsync::new(), tight(300.0, 300.0));
-    let event = |id: u64, millis: u64, y: f64, phase| {
-        let info = PointerSource::new(
-            flui_interaction::ids::PointerId::try_from(id).expect("nonzero touch identity"),
-            PointerKind::Touch,
-        );
-        let sample = PointerSample::new(
-            EventTime::from_nanos(millis * 1_000_000),
-            PointerPosition::try_new(flui_foundation::geometry::Point::new(150.0, y))
-                .expect("finite touch position"),
-        );
-        match phase {
-            PointerPhase::Down => PointerEvent::Down(PointerPress::new(
-                info,
-                PointerButton::PRIMARY,
-                PointerButtons::NONE.with(PointerButton::PRIMARY),
-                sample,
-            )),
-            PointerPhase::Move => PointerEvent::Move(PointerMove::new(
-                info,
-                PointerButtons::NONE.with(PointerButton::PRIMARY),
-                sample,
-            )),
-            PointerPhase::Up => PointerEvent::Up(PointerRelease::new(
-                info,
-                PointerButton::PRIMARY,
-                PointerButtons::NONE,
-                sample,
-            )),
-            PointerPhase::Cancel | PointerPhase::Hover => {
-                unreachable!("this row scripts touch contact and release")
-            }
-            _ => unreachable!("this row scripts only the phases above"),
-        }
-    };
-    for (id, millis, y, phase) in [
-        (2, 0, 250.0, PointerPhase::Down),
-        (2, 10, 200.0, PointerPhase::Move),
-        (2, 20, 150.0, PointerPhase::Move),
-        (3, 25, 60.0, PointerPhase::Down),
-        (3, 30, 70.0, PointerPhase::Move),
-        (3, 40, 80.0, PointerPhase::Move),
-    ] {
-        scoped.dispatch_pointer_event(&event(id, millis, y, phase));
-    }
+    let mut t = show(
+        300.0,
+        300.0,
+        SingleChildScrollView::new()
+            .controller(controller.clone())
+            .child(SizedBox::new(300.0, 5000.0)),
+    );
+    let first = HeldPointer::named("first-touch", PointerDevice::Touch);
+    let second = HeldPointer::named("second-touch", PointerDevice::Touch);
+    first.press(&mut t, pt(150.0, 250.0));
+    first.move_to(&mut t, pt(150.0, 200.0));
+    first.move_to(&mut t, pt(150.0, 150.0));
+    second.press(&mut t, pt(150.0, 60.0));
+    second.move_to(&mut t, pt(150.0, 70.0));
+    second.move_to(&mut t, pt(150.0, 80.0));
     assert_eq!(
         controller.pixels(),
         100.0,
         "passive touch motion does not move the active drag"
     );
-    scoped.dispatch_pointer_event(&event(2, 45, 150.0, PointerPhase::Up));
-    scoped.pump_for(Duration::from_millis(16));
-    scoped.pump_for(Duration::from_millis(16));
+    // The first touch lifts a frame after the last of three evenly spaced samples: a release
+    // that flings unless another touch remains.
+    first.flick(&mut t, &even(150.0, 150.0, 90.0, 3));
+    t.pump();
+    t.pump();
     assert_eq!(
         controller.pixels(),
-        100.0,
+        160.0,
         "first touch release must not start a ballistic run while another touch remains"
     );
 
-    scoped.dispatch_pointer_event(&event(3, 55, 90.0, PointerPhase::Move));
+    second.move_to(&mut t, pt(150.0, 90.0));
     assert_eq!(
         controller.pixels(),
-        90.0,
+        150.0,
         "handoff rebases to the successor: only its next 10px delta scrolls"
     );
-    scoped.dispatch_pointer_event(&event(3, 65, 100.0, PointerPhase::Move));
-    assert_eq!(controller.pixels(), 80.0);
-    scoped.dispatch_pointer_event(&event(3, 70, 100.0, PointerPhase::Up));
-    scoped.pump_for(Duration::from_millis(16));
-    scoped.pump_for(Duration::from_millis(16));
+    // Three more samples a frame apart: the speed the release reads is the successor's own.
+    second.sweep(&mut t, &even(150.0, 90.0, 120.0, 3));
+    assert_eq!(controller.pixels(), 120.0);
+    second.release(&mut t);
+    t.pump();
+    t.pump();
     assert!(
-        controller.pixels() < 80.0,
+        controller.pixels() < 120.0,
         "final fling uses the successor's downward measured history, not the first touch's upward velocity: {}",
         controller.pixels()
     );
 
     controller.jump_to(200.0).expect("no build is running");
-    scoped.dispatch_pointer_event(&event(2, 200, 200.0, PointerPhase::Down));
+    first.press(&mut t, pt(150.0, 200.0));
     // Past the slop: the drag starts from Down and applies all 30px.
-    scoped.dispatch_pointer_event(&event(2, 210, 170.0, PointerPhase::Move));
+    first.move_to(&mut t, pt(150.0, 170.0));
     assert_eq!(
         controller.pixels(),
         230.0,
         "reused touch identity starts a fresh drag after completion"
     );
-    scoped.dispatch_pointer_event(&event(2, 220, 170.0, PointerPhase::Up));
+    t.pump_for(Duration::from_millis(300));
+    first.release(&mut t);
+    t.finish();
 }
 
 // ============================================================================
@@ -691,19 +797,48 @@ fn fling_scoped(
     scoped
 }
 
+/// A 300 px viewport over 5000 px of content that `controller` scrolls.
+fn long_list(controller: &ScrollController) -> SingleChildScrollView {
+    SingleChildScrollView::new()
+        .controller(controller.clone())
+        .child(SizedBox::new(300.0, 5000.0))
+}
+
 /// After a pan gesture ends with sufficient velocity the scroll offset must
 /// continue to advance beyond the release position when the binding pumps
 /// animation frames — confirming that the fling animation controller is wired
 /// to the scroll controller and the vsync is driving it.
 pub(crate) fn scrollable_fling_advances_offset_past_release() {
-    exercise_fling_registry(false);
+    let controller = ScrollController::new();
+    // A long extent keeps the fling off the boundary: the test observes forward motion, not
+    // clamping.
+    let mut t = show(300.0, 300.0, long_list(&controller));
+
+    // An upward drag well past the slop, lifted while it moves: the release starts the fling.
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, pt(150.0, 250.0));
+    finger.sweep(&mut t, &even(150.0, 250.0, 150.0, 4));
+    let pixels_at_release = controller.pixels();
+    assert!(
+        pixels_at_release > 0.0,
+        "pan drag must advance the offset before release; got {pixels_at_release}"
+    );
+    finger.release(&mut t);
+    t.pump();
+    t.pump();
+
+    assert!(
+        controller.pixels() > pixels_at_release,
+        "scroll offset must continue past the release position after two fling frames; \
+         release={pixels_at_release:.1}, now={:.1}",
+        controller.pixels()
+    );
+    t.finish();
 }
 
+/// A fling whose scrollable moves to another frame registry goes on under it, and stops
+/// publishing once the scrollable is removed.
 pub(crate) fn an_active_fling_migrates_between_registries() {
-    exercise_fling_registry(true);
-}
-
-fn exercise_fling_registry(migrate: bool) {
     let controller = ScrollController::new();
     // Large extent prevents the fling from hitting the boundary on the first
     // frame — we want to observe forward motion, not clamping.
@@ -712,9 +847,7 @@ fn exercise_fling_registry(migrate: bool) {
         .expect("ordered extents");
 
     let vsync = Vsync::new();
-    let widget = SingleChildScrollView::new()
-        .controller(controller.clone())
-        .child(SizedBox::new(300.0, 5000.0));
+    let widget = long_list(&controller);
 
     let mut scoped = fling_scoped(widget.clone(), vsync.clone(), tight(300.0, 300.0));
 
@@ -728,11 +861,6 @@ fn exercise_fling_registry(migrate: bool) {
     scoped.dispatch_pointer_up(150.0, 150.0);
 
     let pixels_at_release = controller.pixels();
-    assert!(
-        pixels_at_release > 0.0,
-        "pan drag must advance the offset before release; got {pixels_at_release}"
-    );
-
     // First pump: vsync detects the new run generation from `animate_with` and
     // anchors the run start at t=0. The controller ticks at elapsed=0, which
     // gives x(0) = start (the release position). No net advance yet.
@@ -740,43 +868,39 @@ fn exercise_fling_registry(migrate: bool) {
     // Second pump: advances to t=16 ms. The ballistic simulation gives
     // x(0.016) > start (friction deceleration carries the position forward).
     scoped.pump_for(Duration::from_millis(16));
-
     assert!(
         controller.pixels() > pixels_at_release,
-        "scroll offset must continue past the release position after two fling frames; \
-         release={pixels_at_release:.1}, now={:.1}",
-        controller.pixels()
+        "the fling runs before its registry is replaced"
     );
-    if migrate {
-        let before = controller.pixels();
-        assert!(vsync.has_running());
-        let next = Vsync::new();
-        scoped.pump_widget(VsyncScope::new(next.clone(), widget));
-        assert!(
-            vsync.is_empty(),
-            "fling owner withdraws its old registry seat"
-        );
-        scoped
-            .adopt_vsync(next.clone())
-            .expect("replacement clock admission");
-        scoped.pump_for(Duration::ZERO);
-        assert!((controller.pixels() - before).abs() < 1e-8);
-        scoped.pump_for(Duration::from_millis(16));
-        assert!(
-            controller.pixels() > before,
-            "the transferred fling continues scrolling"
-        );
-        assert!(next.has_running());
-        scoped.pump_widget(SizedBox::shrink());
-        assert!(next.is_empty());
-        let retired = controller.pixels();
-        scoped.pump_for(Duration::from_secs(1));
-        assert_eq!(
-            controller.pixels(),
-            retired,
-            "removed fling stops publishing scroll offsets"
-        );
-    }
+
+    let before = controller.pixels();
+    assert!(vsync.has_running());
+    let next = Vsync::new();
+    scoped.pump_widget(VsyncScope::new(next.clone(), widget));
+    assert!(
+        vsync.is_empty(),
+        "fling owner withdraws its old registry seat"
+    );
+    scoped
+        .adopt_vsync(next.clone())
+        .expect("replacement clock admission");
+    scoped.pump_for(Duration::ZERO);
+    assert!((controller.pixels() - before).abs() < 1e-8);
+    scoped.pump_for(Duration::from_millis(16));
+    assert!(
+        controller.pixels() > before,
+        "the transferred fling continues scrolling"
+    );
+    assert!(next.has_running());
+    scoped.pump_widget(SizedBox::shrink());
+    assert!(next.is_empty());
+    let retired = controller.pixels();
+    scoped.pump_for(Duration::from_secs(1));
+    assert_eq!(
+        controller.pixels(),
+        retired,
+        "removed fling stops publishing scroll offsets"
+    );
 }
 
 /// Bouncing physics allows the drag to carry the scroll position past
@@ -786,39 +910,37 @@ fn exercise_fling_registry(migrate: bool) {
 pub(crate) fn bouncing_physics_fling_springs_back_after_overscroll() {
     let controller = ScrollController::new();
     let max_extent = 500.0_f64;
-    controller
-        .update_dimensions(300.0, 0.0, max_extent)
-        .expect("ordered extents");
-
     let physics: SharedScrollPhysics = Rc::new(BouncingScrollPhysics::new());
-    let vsync = Vsync::new();
-    let widget = SingleChildScrollView::new()
-        .controller(controller.clone())
-        .physics(physics)
-        .child(SizedBox::new(300.0, 800.0));
-
-    let mut scoped = fling_scoped(widget, vsync, tight(300.0, 300.0));
+    let mut t = show(
+        300.0,
+        300.0,
+        SingleChildScrollView::new()
+            .controller(controller.clone())
+            .physics(physics)
+            .child(SizedBox::new(300.0, 800.0)),
+    );
 
     // Pre-position the scroll just below max_extent so a moderate in-bounds
     // upward drag pushes it past the boundary under bouncing physics.
     controller.jump_to(480.0).expect("no build is running");
 
     // Upward drag past slop, then a further in-bounds move that applies
-    // `apply_boundary_conditions` and lets pixels exceed max_extent (damped
-    // by the overscroll spring coefficient 0.52):
-    //   proposed = 480 − (−60) = 540 → clamped = 500 + 40×0.52 = 520.8
-    // drag on_end sees pixels = 520.8 > max_extent and returns a
-    // spring simulation that springs the position back to max_extent.
-    scoped.dispatch_pointer_down(150.0, 250.0);
-    scoped.dispatch_pointer_move(150.0, 180.0); // 70 px upward: slop-crossing
-    scoped.dispatch_pointer_move(150.0, 120.0); // 60 px more upward: drag on_update
-    scoped.dispatch_pointer_up(150.0, 120.0);
+    // `apply_boundary_conditions` and lets pixels exceed max_extent, damped
+    // by the overscroll resistance. The release sees pixels past max_extent
+    // and returns a spring simulation that springs the position back to it.
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, pt(150.0, 250.0));
+    finger.move_to(&mut t, pt(150.0, 180.0));
+    finger.move_to(&mut t, pt(150.0, 120.0));
+    assert!(
+        controller.pixels() > max_extent,
+        "the drag carries the offset past the edge: {}",
+        controller.pixels()
+    );
+    finger.release(&mut t);
 
-    // Pump 100 frames (1.6 s) — sufficient for the critically-damped spring
-    // (SpringDescription with damping_ratio ≥ 0.75) to settle.
-    for _ in 0..100 {
-        scoped.pump_for(Duration::from_millis(16));
-    }
+    // 1.6 s is enough for the critically damped spring to settle.
+    t.pump_for(Duration::from_millis(1600));
 
     let final_pixels = controller.pixels();
     assert!(
@@ -826,6 +948,7 @@ pub(crate) fn bouncing_physics_fling_springs_back_after_overscroll() {
         "bouncing spring-back must return scroll to within 1 px of max_extent ({max_extent}); \
          got {final_pixels:.3}"
     );
+    t.finish();
 }
 
 // ============================================================================
@@ -842,11 +965,7 @@ pub(crate) fn scrollable_retarget_at_the_current_position_brakes_continuously() 
 
 fn assert_scroll_retarget_preserves_velocity(target: fn(f64) -> f64) {
     let controller = ScrollController::new();
-    let registry = Vsync::new();
-    let widget = SingleChildScrollView::new()
-        .controller(controller.clone())
-        .child(SizedBox::new(300.0, 5000.0));
-    let mut laid = fling_scoped(widget, registry, tight(300.0, 300.0));
+    let mut t = show(300.0, 300.0, long_list(&controller));
     controller
         .animate_to(
             1000.0,
@@ -854,11 +973,11 @@ fn assert_scroll_retarget_preserves_velocity(target: fn(f64) -> f64) {
             SharedCurve::new(curves::LINEAR),
         )
         .expect("no build is running");
-    laid.pump_for(Duration::from_millis(1));
-    laid.pump_for(Duration::from_millis(250));
+    t.pump_for(Duration::from_millis(1));
+    t.pump_for(Duration::from_millis(250));
     let h = Duration::from_micros(100);
     let previous = controller.pixels();
-    laid.pump_for(h);
+    t.pump_for(h);
     let seam = controller.pixels();
     let arriving = (seam - previous) / h.as_secs_f64();
     assert!(arriving > 100.0, "the mounted position was moving");
@@ -872,30 +991,22 @@ fn assert_scroll_retarget_preserves_velocity(target: fn(f64) -> f64) {
         .expect("no build is running");
     assert!((controller.pixels() - seam).abs() < 1e-12);
     assert!(controller.position().is_scrolling());
-    laid.pump_for(h);
+    t.pump_for(h);
     let departing = (controller.pixels() - seam) / h.as_secs_f64();
     assert!(
         (departing - arriving).abs() < 1.0,
         "scroll retarget must inherit velocity: before {arriving}, after {departing}"
     );
-    laid.pump_for(Duration::from_secs(2));
+    t.pump_for(Duration::from_secs(2));
     assert_eq!(controller.pixels(), target);
     assert!(!controller.position().is_scrolling());
+    t.finish();
 }
 
 /// Jumping cancels before another frame can publish the displaced run's value.
 pub(crate) fn scrollable_jump_to_during_animate_to_cancels_it_synchronously() {
     let controller = ScrollController::new();
-    controller
-        .update_dimensions(300.0, 0.0, 4700.0)
-        .expect("ordered extents");
-
-    let vsync = Vsync::new();
-    let widget = SingleChildScrollView::new()
-        .controller(controller.clone())
-        .child(SizedBox::new(300.0, 5000.0));
-
-    let mut scoped = fling_scoped(widget, vsync, tight(300.0, 300.0));
+    let mut t = show(300.0, 300.0, long_list(&controller));
 
     controller
         .animate_to(
@@ -904,13 +1015,9 @@ pub(crate) fn scrollable_jump_to_during_animate_to_cancels_it_synchronously() {
             SharedCurve::new(curves::LINEAR),
         )
         .expect("no build is running");
-    // Three pumps of warm-up, one more than a direct `animate_with` fling:
-    // `animate_to` queues a command, and pump 1's rebuild services it after
-    // pump 1's own controller tick; pump 2 anchors the new run at `t = 0`;
-    // pump 3 is the first tick that advances the value.
-    scoped.pump_for(Duration::from_millis(16));
-    scoped.pump_for(Duration::from_millis(16));
-    scoped.pump_for(Duration::from_millis(16));
+    // `animate_to` queues a command: the first frame's rebuild services it, the second
+    // anchors the new run at `t = 0`, and the third is the first tick that advances the value.
+    t.pump_for(FRAME * 3);
     assert!(
         controller.pixels() > 0.0 && controller.pixels() < 1000.0,
         "sanity: the animation must be in flight before jump_to"
@@ -928,7 +1035,7 @@ pub(crate) fn scrollable_jump_to_during_animate_to_cancels_it_synchronously() {
     // (which runs BEFORE the rebuild that would service the queued Cancel)
     // would advance the still-running fling controller once more, stomping
     // the 42.0 this assertion checks.
-    scoped.pump_for(Duration::from_millis(16));
+    t.pump();
     assert_eq!(
         controller.pixels(),
         42.0,
@@ -937,9 +1044,7 @@ pub(crate) fn scrollable_jump_to_during_animate_to_cancels_it_synchronously() {
         controller.pixels()
     );
 
-    for _ in 0..10 {
-        scoped.pump_for(Duration::from_millis(16));
-    }
+    t.pump_for(FRAME * 10);
     assert_eq!(
         controller.pixels(),
         42.0,
@@ -947,6 +1052,7 @@ pub(crate) fn scrollable_jump_to_during_animate_to_cancels_it_synchronously() {
          must not resume driving toward the original 1000.0 target; got {:.2}",
         controller.pixels()
     );
+    t.finish();
 }
 
 // ============================================================================
@@ -1060,15 +1166,8 @@ pub(crate) fn replacing_pending_scroll_motion_delivers_and_recovers_after_user_f
                 assert!(outcome.is_ok(), "healthy replacement completes");
             }
             listener.detach();
-            let mut laid = fling_scoped(
-                SingleChildScrollView::new()
-                    .controller(controller.clone())
-                    .child(SizedBox::new(300.0, 5000.0)),
-                Vsync::new(),
-                tight(300.0, 300.0),
-            );
-            laid.pump_for(Duration::ZERO);
-            laid.pump_for(Duration::from_secs(2));
+            let mut t = show(300.0, 300.0, long_list(&controller));
+            t.pump_for(Duration::from_secs(2));
             assert_eq!(
                 controller.pixels(),
                 200.0,
@@ -1082,14 +1181,14 @@ pub(crate) fn replacing_pending_scroll_motion_delivers_and_recovers_after_user_f
                     SharedCurve::new(curves::LINEAR),
                 )
                 .expect("no build is running");
-            laid.pump_for(Duration::ZERO);
-            laid.pump_for(Duration::from_millis(400));
+            t.pump_for(Duration::from_millis(400));
             assert!(
                 controller.pixels() > 75.0 && controller.pixels() < 280.0,
                 "a fresh mounted run advances after containment"
             );
-            laid.pump_for(Duration::from_secs(2));
+            t.pump_for(Duration::from_secs(2));
             assert_eq!(controller.pixels(), 280.0, "fresh motion completes");
+            t.finish();
         }
     }
 }
@@ -1097,13 +1196,7 @@ pub(crate) fn replacing_pending_scroll_motion_delivers_and_recovers_after_user_f
 pub(crate) fn stopping_scroll_motion_preserves_commands_admitted_by_activity_observers() {
     for newer_jumps in [false, true] {
         let controller = ScrollController::new();
-        let mut laid = fling_scoped(
-            SingleChildScrollView::new()
-                .controller(controller.clone())
-                .child(SizedBox::new(300.0, 5000.0)),
-            Vsync::new(),
-            tight(300.0, 300.0),
-        );
+        let mut t = show(300.0, 300.0, long_list(&controller));
         controller
             .animate_to(
                 1000.0,
@@ -1111,8 +1204,7 @@ pub(crate) fn stopping_scroll_motion_preserves_commands_admitted_by_activity_obs
                 SharedCurve::new(curves::LINEAR),
             )
             .expect("no build is running");
-        laid.pump_for(Duration::ZERO);
-        laid.pump_for(Duration::from_millis(200));
+        t.pump_for(Duration::from_millis(200));
         assert!(
             controller.pixels() > 0.0 && controller.position().is_scrolling(),
             "mounted driver is active before cancellation"
@@ -1149,14 +1241,14 @@ pub(crate) fn stopping_scroll_motion_preserves_commands_admitted_by_activity_obs
                 "newer jump survives outer cancellation"
             );
         }
-        laid.pump_for(Duration::ZERO);
-        laid.pump_for(Duration::from_secs(2));
+        t.pump_for(Duration::from_secs(2));
         assert_eq!(
             controller.pixels(),
             if newer_jumps { 325.0 } else { 275.0 },
             "newer mounted command survives the older cancellation tail"
         );
         listener.detach();
+        t.finish();
     }
 }
 
@@ -1201,13 +1293,7 @@ pub(crate) fn retiring_scroll_curves_preserves_newer_reentrant_commands() {
                     .update_dimensions(300.0, 0.0, 4700.0)
                     .expect("ordered extents");
                 let drops = Arc::new(AtomicUsize::new(0));
-                let content = || {
-                    SingleChildScrollView::new()
-                        .controller(controller.clone())
-                        .child(SizedBox::new(300.0, 5000.0))
-                };
-                let mut mounted_scene =
-                    mounted.then(|| fling_scoped(content(), Vsync::new(), tight(300.0, 300.0)));
+                let mut mounted_scene = mounted.then(|| show(300.0, 300.0, long_list(&controller)));
                 controller
                     .animate_to(
                         100.0,
@@ -1215,9 +1301,8 @@ pub(crate) fn retiring_scroll_curves_preserves_newer_reentrant_commands() {
                         SharedCurve::new(ReentrantCurve(Arc::clone(&drops))),
                     )
                     .expect("no build is running");
-                if let Some(laid) = &mut mounted_scene {
-                    laid.pump_for(Duration::ZERO);
-                    laid.pump_for(Duration::from_millis(200));
+                if let Some(t) = &mut mounted_scene {
+                    t.pump_for(Duration::from_millis(200));
                     assert!(
                         controller.position().is_scrolling(),
                         "custom curve drives mounted motion"
@@ -1241,18 +1326,18 @@ pub(crate) fn retiring_scroll_curves_preserves_newer_reentrant_commands() {
                     "outgoing destruction actually reenters"
                 );
                 assert!(REENTRY.with(|slot| slot.borrow().is_none()));
-                let mut laid = mounted_scene
-                    .unwrap_or_else(|| fling_scoped(content(), Vsync::new(), tight(300.0, 300.0)));
-                laid.pump_for(Duration::ZERO);
-                laid.pump_for(Duration::from_secs(2));
+                let mut t =
+                    mounted_scene.unwrap_or_else(|| show(300.0, 300.0, long_list(&controller)));
+                t.pump_for(Duration::from_secs(2));
                 let expected = if newer_jumps { 325.0 } else { 275.0 };
                 assert_eq!(
                     controller.pixels(),
                     expected,
                     "mounted consumer retains the newest command"
                 );
-                laid.pump_for(Duration::from_secs(2));
+                t.pump_for(Duration::from_secs(2));
                 assert_eq!(controller.pixels(), expected, "older command cannot resume");
+                t.finish();
             }
         }
     }
@@ -1290,40 +1375,33 @@ pub(crate) fn retiring_scroll_curves_preserves_newer_reentrant_commands() {
 /// the run settles. The signal a floating header's snap trigger keys on.
 pub(crate) fn scroll_activity_tracks_the_whole_gesture_lifecycle() {
     let controller = ScrollController::new();
-    controller
-        .update_dimensions(300.0, 0.0, 4700.0)
-        .expect("ordered extents");
     let position = controller.position();
-
-    let vsync = Vsync::new();
-    let widget = SingleChildScrollView::new()
-        .controller(controller)
-        .child(SizedBox::new(300.0, 5000.0));
-    let mut scoped = fling_scoped(widget, vsync, tight(300.0, 300.0));
+    let mut t = show(300.0, 300.0, long_list(&controller));
 
     assert!(!position.is_scrolling(), "idle before any gesture");
     assert_eq!(position.user_scroll_direction(), ScrollDirection::Idle);
 
-    scoped.dispatch_pointer_down(150.0, 250.0);
-    scoped.dispatch_pointer_move(150.0, 180.0); // slop-crossing: drag on_start
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, pt(150.0, 250.0));
+    finger.move_to(&mut t, pt(150.0, 180.0)); // slop-crossing: drag on_start
     assert!(
         position.is_scrolling(),
         "the grab begins the scroll activity"
     );
-    scoped.dispatch_pointer_move(150.0, 150.0); // drag on_update
+    finger.move_to(&mut t, pt(150.0, 150.0)); // drag on_update
     assert_eq!(
         position.user_scroll_direction(),
         ScrollDirection::Reverse,
         "an upward finger drag increases the offset — Reverse"
     );
-    scoped.dispatch_pointer_up(150.0, 150.0);
+    finger.release(&mut t);
 
     // Whether the release produced a ballistic run (fast release) or not,
     // the signal must return to idle once everything settles; the bounded
     // pump keeps a stuck-true regression a loud failure, not a hang.
     let mut frames = 0;
     while position.is_scrolling() && frames < 2_000 {
-        scoped.pump_for(Duration::from_millis(16));
+        t.pump();
         frames += 1;
     }
     assert!(
@@ -1336,32 +1414,27 @@ pub(crate) fn scroll_activity_tracks_the_whole_gesture_lifecycle() {
         ScrollDirection::Idle,
         "ending the scroll resets the direction"
     );
+    t.finish();
 }
 
 // ============================================================================
 // Scrollable — arbitrated pointer-signal (wheel) routing
 // ============================================================================
 
-/// Two vertically nested scrollables under one wheel tick: the outer's
-/// 300×300 viewport holds a 300×200 inner scrollable at the top of its
-/// content, and the tick lands over the inner.
+/// Two vertically nested scrollables: the outer's 300×300 viewport holds a
+/// 300×200 inner scrollable at the top of its content.
 ///
-/// Layout used by the three arbitration tests below:
 /// outer content = Column[SizedBox(300×200){inner Scrollable}, 300×4800
 /// filler], inner content = 300×1000, so the inner can travel 0..=800 and
 /// the outer 0..=4700.
-fn nested_scrollables(outer: &ScrollController, inner: &ScrollController, vsync: Vsync) -> LaidOut {
-    outer
-        .update_dimensions(300.0, 0.0, 4700.0)
-        .expect("ordered extents");
-    inner
-        .update_dimensions(200.0, 0.0, 800.0)
-        .expect("ordered extents");
-
+fn nested_scroll_views(
+    outer: &ScrollController,
+    inner: &ScrollController,
+) -> SingleChildScrollView {
     let inner_scrollable = SingleChildScrollView::new()
         .controller(inner.clone())
         .child(SizedBox::new(300.0, 1000.0));
-    let outer_scrollable = SingleChildScrollView::new()
+    SingleChildScrollView::new()
         .controller(outer.clone())
         .child(flui_widgets::Column::new(vec![
             SizedBox::new(300.0, 200.0)
@@ -1369,9 +1442,18 @@ fn nested_scrollables(outer: &ScrollController, inner: &ScrollController, vsync:
                 .into_view()
                 .boxed(),
             SizedBox::new(300.0, 4800.0).into_view().boxed(),
-        ]));
+        ]))
+}
 
-    let wrapped = VsyncScope::new(vsync.clone(), outer_scrollable);
+/// [`nested_scroll_views`] on the widget harness, for the wheel events the tester cannot send.
+fn nested_scrollables(outer: &ScrollController, inner: &ScrollController, vsync: Vsync) -> LaidOut {
+    outer
+        .update_dimensions(300.0, 0.0, 4700.0)
+        .expect("ordered extents");
+    inner
+        .update_dimensions(200.0, 0.0, 800.0)
+        .expect("ordered extents");
+    let wrapped = VsyncScope::new(vsync.clone(), nested_scroll_views(outer, inner));
     let mut scoped = lay_out(wrapped, tight(300.0, 300.0));
     scoped.adopt_vsync(vsync).expect("clock admission");
     scoped
@@ -1385,10 +1467,10 @@ fn nested_scrollables(outer: &ScrollController, inner: &ScrollController, vsync:
 pub(crate) fn a_wheel_tick_over_nested_scrollables_moves_only_the_inner() {
     let outer = ScrollController::new();
     let inner = ScrollController::new();
-    let scoped = nested_scrollables(&outer, &inner, Vsync::new());
+    let mut t = show(300.0, 300.0, nested_scroll_views(&outer, &inner));
 
     // Over the inner scrollable (its region is 0..200 in root coordinates).
-    scoped.dispatch_scroll(150.0, 100.0, 0.0, 53.0);
+    t.perform(&wheel(150.0, 100.0, 0.0, 53.0));
 
     assert_eq!(
         inner.pixels(),
@@ -1400,6 +1482,7 @@ pub(crate) fn a_wheel_tick_over_nested_scrollables_moves_only_the_inner() {
         0.0,
         "the outer scrollable must NOT also scroll — the inner claimed the tick"
     );
+    t.finish();
 }
 
 fn phased_scroll(
@@ -1425,93 +1508,110 @@ fn phased_scroll(
     PointerEvent::Scroll(event)
 }
 
+/// One step of a scroll gesture, the pointer at `(150, y)`: `dy` logical pixels in `phase`.
+fn phased(y: f64, dy: f64, phase: ScrollPhase) -> ActionSequence {
+    Gesture::new()
+        .wheel(Wheel::at(pt(150.0, y)).in_phase(phase, 0.0, dy))
+        .build()
+}
+
 /// The same native gesture cannot jump into an ancestor at the child's edge.
 pub(crate) fn nested_scroll_sequence_keeps_its_first_consumptive_target() {
-    use flui_interaction::events::pointer::ScrollPhase;
     let outer = ScrollController::new();
     let inner = ScrollController::new();
-    let scoped = nested_scrollables(&outer, &inner, Vsync::new());
+    let mut t = show(300.0, 300.0, nested_scroll_views(&outer, &inner));
     inner
         .jump_to(inner.max_scroll_extent() - 20.0)
         .expect("no build is running");
-    scoped.dispatch_pointer_event(&phased_scroll(100.0, 20.0, Some(ScrollPhase::Began), 1));
+    t.perform(&phased(100.0, 20.0, ScrollPhase::Began));
     assert_eq!(inner.pixels(), inner.max_scroll_extent());
-    scoped.dispatch_pointer_event(&phased_scroll(100.0, 30.0, Some(ScrollPhase::Changed), 1));
+    t.perform(&phased(100.0, 30.0, ScrollPhase::Changed));
     assert_eq!(
         outer.pixels(),
         0.0,
         "reaching the edge does not chain the same gesture into the ancestor"
     );
-    scoped.dispatch_pointer_event(&phased_scroll(100.0, 0.0, Some(ScrollPhase::Ended), 1));
-    scoped.dispatch_pointer_event(&phased_scroll(100.0, 30.0, Some(ScrollPhase::Began), 1));
+    t.perform(&phased(100.0, 0.0, ScrollPhase::Ended));
+    t.perform(&phased(100.0, 30.0, ScrollPhase::Began));
     assert_eq!(
         outer.pixels(),
         30.0,
         "the next gesture selects the first target that can actually move"
     );
     inner.jump_to(0.0).expect("no build is running");
-    scoped.dispatch_pointer_event(&phased_scroll(100.0, 30.0, Some(ScrollPhase::Changed), 1));
+    t.perform(&phased(100.0, 30.0, ScrollPhase::Changed));
     assert_eq!(
         inner.pixels(),
         0.0,
         "a newly eligible descendant cannot steal an already claimed stream"
     );
     assert_eq!(outer.pixels(), 60.0);
+    t.finish();
 }
 
 pub(crate) fn scroll_latch_survives_focal_motion_and_releases_on_cancel() {
-    use flui_interaction::events::pointer::ScrollPhase;
     let outer = ScrollController::new();
     let inner = ScrollController::new();
-    let scoped = nested_scrollables(&outer, &inner, Vsync::new());
-    scoped.dispatch_pointer_event(&phased_scroll(100.0, 53.0, Some(ScrollPhase::Began), 1));
-    scoped.dispatch_pointer_event(&phased_scroll(250.0, 30.0, Some(ScrollPhase::Changed), 1));
+    let mut t = show(300.0, 300.0, nested_scroll_views(&outer, &inner));
+    t.perform(&phased(100.0, 53.0, ScrollPhase::Began));
+    t.perform(&phased(250.0, 30.0, ScrollPhase::Changed));
     assert_eq!(
         inner.pixels(),
         83.0,
         "the exact first claimant receives later focal motion outside its viewport"
     );
     assert_eq!(outer.pixels(), 0.0);
-    scoped.dispatch_pointer_event(&phased_scroll(250.0, 0.0, Some(ScrollPhase::Cancelled), 1));
-    scoped.dispatch_pointer_event(&phased_scroll(250.0, 30.0, Some(ScrollPhase::Began), 1));
+    t.perform(&phased(250.0, 0.0, ScrollPhase::Cancelled));
+    t.perform(&phased(250.0, 30.0, ScrollPhase::Began));
     assert_eq!(
         outer.pixels(),
         30.0,
         "cancellation releases the next fresh claim"
     );
+    t.finish();
 }
 
 /// A wheel burst ends after the preset's contactless idle time on the owner
 /// clock; a phased source that began and never ended (Wayland) after the
 /// longer phased time (ADR-0209 §5).
 pub(crate) fn phase_less_scroll_latch_expires_on_owner_clock_inactivity() {
-    use flui_interaction::events::pointer::ScrollPhase;
     let settings = flui_interaction::gesture::GestureSettings::default();
     let millisecond = Duration::from_millis(1);
+    let packet = |y: f64, dy: f64, phase: Option<ScrollPhase>| {
+        let wheel = Wheel::at(pt(150.0, y));
+        let wheel = match phase {
+            Some(phase) => wheel.in_phase(phase, 0.0, dy),
+            None => wheel.scroll(0.0, dy),
+        };
+        Gesture::new().wheel(wheel).build()
+    };
     for (phase, idle) in [
         (None, settings.contactless_latch_idle()),
         (Some(ScrollPhase::Changed), settings.phased_latch_idle()),
     ] {
         let outer = ScrollController::new();
         let inner = ScrollController::new();
-        let mut scoped = nested_scrollables(&outer, &inner, Vsync::new());
+        let mut t = show(300.0, 300.0, nested_scroll_views(&outer, &inner));
         let first = phase.map(|_| ScrollPhase::Began);
-        scoped.dispatch_pointer_event(&phased_scroll(100.0, 53.0, first, 1));
-        scoped.pump_for(idle.saturating_sub(millisecond));
-        scoped.dispatch_pointer_event(&phased_scroll(250.0, 30.0, phase, 1));
+        // A packet plays one frame after the call that sends it, so a pause of `idle - FRAME`
+        // puts two packets exactly `idle` apart.
+        t.perform(&packet(100.0, 53.0, first));
+        t.pump_for(idle.saturating_sub(FRAME + millisecond));
+        t.perform(&packet(250.0, 30.0, phase));
         assert_eq!(
             inner.pixels(),
             83.0,
             "{phase:?}: a burst remains latched just before the inactivity boundary"
         );
         assert_eq!(outer.pixels(), 0.0);
-        scoped.pump_for(idle);
-        scoped.dispatch_pointer_event(&phased_scroll(250.0, 30.0, phase, 1));
+        t.pump_for(idle.saturating_sub(FRAME));
+        t.perform(&packet(250.0, 30.0, phase));
         assert_eq!(
             outer.pixels(),
             30.0,
             "{phase:?}: {idle:?} of owner-clock inactivity releases the burst without sleeping"
         );
+        t.finish();
     }
 }
 
@@ -1548,46 +1648,49 @@ pub(crate) fn scroll_latches_are_source_local_and_device_removal_releases() {
 /// already reports horizontal motion is passed through unchanged.
 pub(crate) fn shift_wheel_scrolls_the_horizontal_axis() {
     use flui_foundation::geometry::Axis;
-    use flui_interaction::events::Modifiers;
 
-    let laid_out = |axis: Axis, scroll: &ScrollController| {
-        scroll
-            .update_dimensions(300.0, 0.0, 700.0)
-            .expect("ordered extents");
-        lay_out(
+    let shown = |axis: Axis, scroll: &ScrollController| {
+        show(
+            300.0,
+            300.0,
             SingleChildScrollView::new()
                 .scroll_direction(axis)
                 .controller(scroll.clone())
                 .child(SizedBox::new(1000.0, 1000.0)),
-            tight(300.0, 300.0),
         )
     };
 
     let horizontal = ScrollController::new();
-    let h = laid_out(Axis::Horizontal, &horizontal);
-    h.dispatch_scroll(150.0, 150.0, 0.0, 53.0);
+    let mut h = shown(Axis::Horizontal, &horizontal);
+    h.perform(&wheel(150.0, 150.0, 0.0, 53.0));
     assert_eq!(horizontal.pixels(), 0.0, "a plain wheel tick is vertical");
-    h.dispatch_scroll_with_modifiers(150.0, 150.0, 0.0, 53.0, Modifiers::SHIFT);
+    h.perform(&key("Shift", true));
+    h.perform(&wheel(150.0, 150.0, 0.0, 53.0));
     assert_eq!(
         horizontal.pixels(),
         53.0,
         "shift+wheel scrolls a horizontal list"
     );
-    h.dispatch_scroll_with_modifiers(150.0, 150.0, 20.0, 53.0, Modifiers::SHIFT);
+    h.perform(&wheel(150.0, 150.0, 20.0, 53.0));
     assert_eq!(
         horizontal.pixels(),
         73.0,
         "reported horizontal motion is kept"
     );
+    h.perform(&key("Shift", false));
+    h.finish();
 
     let vertical = ScrollController::new();
-    let v = laid_out(Axis::Vertical, &vertical);
-    v.dispatch_scroll_with_modifiers(150.0, 150.0, 0.0, 53.0, Modifiers::SHIFT);
+    let mut v = shown(Axis::Vertical, &vertical);
+    v.perform(&key("Shift", true));
+    v.perform(&wheel(150.0, 150.0, 0.0, 53.0));
     assert_eq!(
         vertical.pixels(),
         0.0,
         "shift+wheel does not scroll a vertical list"
     );
+    v.perform(&key("Shift", false));
+    v.finish();
 }
 
 fn assert_bounce(current: f64, proposed: f64, expected: f64) {
@@ -1849,13 +1952,13 @@ pub(crate) fn a_repeated_frame_does_not_cancel_viewer_inertia() {
 }
 
 pub(crate) fn replacing_a_scroll_position_cancels_its_contact_and_recovers() {
+    use crate::nested_scroll::framed;
     use parking_lot::Mutex;
 
     let mut failures = Vec::new();
     for (family, cancelled) in [("scrollable", false), ("scrollable", true)] {
         let old = ScrollController::new();
         let new = ScrollController::new();
-        let vsync = Vsync::new();
         let incoming = new.position();
         let observed = Arc::new(Mutex::new(Vec::new()));
         let sink = observed.clone();
@@ -1864,33 +1967,25 @@ pub(crate) fn replacing_a_scroll_position_cancels_its_contact_and_recovers() {
             sink.lock()
                 .push((watched.is_scrolling(), watched.user_scroll_direction()));
         }));
-        let content = |controller: &ScrollController| {
-            VsyncScope::new(
-                vsync.clone(),
-                SingleChildScrollView::new()
-                    .controller(controller.clone())
-                    .child(SizedBox::new(300.0, 5000.0)),
-            )
-        };
-        let mut laid =
-            crate::common::lay_out_animated(content(&old), tight(300.0, 300.0), vsync.clone());
-        laid.dispatch_pointer_down(150.0, 250.0);
-        laid.dispatch_pointer_move_after(150.0, 200.0, Duration::from_millis(10));
-        laid.dispatch_pointer_move_after(150.0, 180.0, Duration::from_millis(10));
+        let mut t = show(300.0, 300.0, long_list(&old));
+        let finger = HeldPointer::touch();
+        finger.press(&mut t, pt(150.0, 250.0));
+        finger.move_to(&mut t, pt(150.0, 200.0));
+        finger.move_to(&mut t, pt(150.0, 180.0));
         assert!(old.pixels() > 0.0);
         assert!(old.position().is_scrolling());
         let same = old.pixels();
-        laid.pump_widget(content(&old));
-        laid.dispatch_pointer_move_after(150.0, 160.0, Duration::from_millis(10));
+        t.replace_root(framed(300.0, 300.0, long_list(&old)));
+        finger.move_to(&mut t, pt(150.0, 160.0));
         assert!(
             old.pixels() > same,
             "same position preserves the admitted contact"
         );
 
-        laid.pump_widget(content(&new));
+        t.replace_root(framed(300.0, 300.0, long_list(&new)));
         let retired = old.pixels();
         let before = new.pixels();
-        laid.dispatch_pointer_move_after(150.0, 140.0, Duration::from_millis(10));
+        finger.move_to(&mut t, pt(150.0, 140.0));
         if new.pixels() != before {
             failures.push(format!(
                 "{family}: replacement position consumed the retired contact"
@@ -1899,11 +1994,11 @@ pub(crate) fn replacing_a_scroll_position_cancels_its_contact_and_recovers() {
         assert_eq!(old.pixels(), retired);
         assert!(!old.position().is_scrolling());
         if cancelled {
-            laid.dispatch_pointer_cancel();
+            finger.cancel(&mut t);
         } else {
-            laid.dispatch_pointer_up(150.0, 140.0);
+            finger.release(&mut t);
         }
-        advance_scroll_run(&mut laid);
+        t.pump_for(FRAME * 3);
         if new.pixels() != before || incoming.is_scrolling() {
             failures.push(format!(
                 "{family}: retired terminal started replacement motion or activity"
@@ -1911,9 +2006,9 @@ pub(crate) fn replacing_a_scroll_position_cancels_its_contact_and_recovers() {
         }
         observed.lock().clear();
         let fresh = new.pixels();
-        laid.dispatch_pointer_down(150.0, 250.0);
-        laid.dispatch_pointer_move_after(150.0, 200.0, Duration::from_millis(10));
-        laid.dispatch_pointer_move_after(150.0, 180.0, Duration::from_millis(10));
+        finger.press(&mut t, pt(150.0, 250.0));
+        finger.move_to(&mut t, pt(150.0, 200.0));
+        finger.move_to(&mut t, pt(150.0, 180.0));
         assert!(
             new.pixels() > fresh,
             "fresh contact drives replacement content"
@@ -1922,11 +2017,24 @@ pub(crate) fn replacing_a_scroll_position_cancels_its_contact_and_recovers() {
             observed.lock().contains(&(true, ScrollDirection::Reverse)),
             "fresh movement reaches the real activity consumer"
         );
-        laid.dispatch_pointer_cancel();
+        finger.cancel(&mut t);
         assert!(!incoming.is_scrolling());
         drop(subscription);
+        t.finish();
     }
     assert!(failures.is_empty(), "{}", failures.join("; "));
+}
+
+/// One scroll of `dy` logical pixels from a wheel of `precision`, with the pointer at
+/// `(150, 100)`.
+fn typed_wheel(precision: ScrollPrecision, dy: f64) -> ActionSequence {
+    let wheel = Wheel::at(pt(150.0, 100.0));
+    let wheel = match precision {
+        ScrollPrecision::Notched => wheel.notched(),
+        ScrollPrecision::Precise => wheel.precise(),
+        ScrollPrecision::Unknown => wheel,
+    };
+    Gesture::new().wheel(wheel.scroll(0.0, dy)).build()
 }
 
 fn dispatch_typed_wheel(
@@ -2260,32 +2368,24 @@ pub(crate) fn wheel_distances_refuse_overflow_and_the_next_packet_recovers() {
 }
 
 pub(crate) fn notched_wheel_accumulates_distance_and_eases_out_in_150ms() {
-    use flui_platform::input::pointer::ScrollPrecision::Notched;
     let scroll = ScrollController::new();
-    let vsync = Vsync::new();
-    let mut laid = crate::common::lay_out_animated(
-        animated_scroll_content(&scroll, &vsync),
-        tight(300.0, 300.0),
-        vsync,
-    );
-    dispatch_typed_wheel(&laid, Notched, 50.0);
-    dispatch_typed_wheel(&laid, Notched, 50.0);
+    let mut t = show(300.0, 300.0, long_list(&scroll));
+    t.perform(&typed_wheel(ScrollPrecision::Notched, 50.0));
+    t.perform(&typed_wheel(ScrollPrecision::Notched, 50.0));
     assert_eq!(
         scroll.pixels(),
         0.0,
         "notches start a trajectory without jumping"
     );
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(Duration::from_millis(75));
+    t.pump_for(Duration::from_millis(75));
     assert!(
         scroll.pixels() > 50.0 && scroll.pixels() < 100.0,
         "ease-out covers more than half the accepted distance halfway through: {}",
         scroll.pixels()
     );
-    dispatch_typed_wheel(&laid, Notched, 50.0);
-    dispatch_typed_wheel(&laid, Notched, -25.0);
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(Duration::from_millis(150));
+    t.perform(&typed_wheel(ScrollPrecision::Notched, 50.0));
+    t.perform(&typed_wheel(ScrollPrecision::Notched, -25.0));
+    t.pump_for(Duration::from_millis(150));
     assert_eq!(
         scroll.pixels(),
         125.0,
@@ -2295,14 +2395,14 @@ pub(crate) fn notched_wheel_accumulates_distance_and_eases_out_in_150ms() {
         !scroll.position().is_scrolling(),
         "the settled wheel activity ends"
     );
-    dispatch_typed_wheel(&laid, Notched, -25.0);
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(Duration::from_millis(150));
+    t.perform(&typed_wheel(ScrollPrecision::Notched, -25.0));
+    t.pump_for(Duration::from_millis(150));
     assert_eq!(
         scroll.pixels(),
         100.0,
         "a healthy next wheel trajectory completes"
     );
+    t.finish();
 }
 
 /// A click while a notched wheel's easing runs reaches the content as a tap
@@ -2310,60 +2410,49 @@ pub(crate) fn notched_wheel_accumulates_distance_and_eases_out_in_150ms() {
 /// fling coasts catches it instead: the fling stops and the content sees no
 /// tap (ADR-0208 rule 4).
 pub(crate) fn a_click_during_wheel_easing_taps_and_a_press_on_a_fling_catches_it() {
-    use flui_platform::input::pointer::ScrollPrecision::Notched;
     use flui_widgets::GestureDetector;
     let scroll = ScrollController::new();
-    let vsync = Vsync::new();
     let taps = Rc::new(Cell::new(0_u32));
     let tapped = Rc::clone(&taps);
-    let mut laid = crate::common::lay_out_animated(
-        VsyncScope::new(
-            vsync.clone(),
-            SingleChildScrollView::new()
-                .controller(scroll.clone())
-                .child(
-                    GestureDetector::new()
-                        .behavior(flui_interaction::pointer::HitTestBehavior::Opaque)
-                        .on_tap(move |_| tapped.set(tapped.get() + 1))
-                        .child(SizedBox::new(300.0, 5000.0)),
-                ),
-        ),
-        tight(300.0, 300.0),
-        vsync,
+    let mut t = show(
+        300.0,
+        300.0,
+        SingleChildScrollView::new()
+            .controller(scroll.clone())
+            .child(
+                GestureDetector::new()
+                    .behavior(flui_interaction::pointer::HitTestBehavior::Opaque)
+                    .on_tap(move |_| tapped.set(tapped.get() + 1))
+                    .child(SizedBox::new(300.0, 5000.0)),
+            ),
     );
-    dispatch_typed_wheel(&laid, Notched, 100.0);
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(Duration::from_millis(50));
+    t.perform(&typed_wheel(ScrollPrecision::Notched, 100.0));
+    t.pump_for(Duration::from_millis(50));
     let easing = scroll.pixels();
     assert!(easing > 0.0 && easing < 100.0, "the easing runs: {easing}");
-    laid.dispatch_pointer_down(150.0, 150.0);
-    laid.dispatch_pointer_up(150.0, 150.0);
-    laid.pump_for(Duration::from_millis(16));
+    t.perform(&tap_at(pt(150.0, 150.0)));
+    t.pump();
     assert_eq!(taps.get(), 1, "the click reaches the content");
-    laid.pump_for(Duration::from_millis(200));
+    t.pump_for(Duration::from_millis(200));
     assert_eq!(
         scroll.pixels(),
         100.0,
         "the easing goes on to its destination"
     );
 
-    laid.dispatch_pointer_down(150.0, 250.0);
-    laid.dispatch_pointer_move(150.0, 180.0);
-    laid.dispatch_pointer_move(150.0, 150.0);
-    laid.dispatch_pointer_up(150.0, 150.0);
-    laid.pump_for(Duration::from_millis(16));
-    laid.pump_for(Duration::from_millis(16));
+    stroke(&mut t, &[(150.0, 250.0), (150.0, 180.0), (150.0, 150.0)]);
+    t.pump();
     let coasting = scroll.pixels();
-    laid.pump_for(Duration::from_millis(16));
+    t.pump();
     assert!(scroll.pixels() > coasting, "the fling coasts");
-    laid.dispatch_pointer_down(150.0, 150.0);
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, pt(150.0, 150.0));
     let caught = scroll.pixels();
-    laid.dispatch_pointer_up(150.0, 150.0);
-    for _ in 0..10 {
-        laid.pump_for(Duration::from_millis(16));
-    }
+    finger.release(&mut t);
+    t.pump_for(FRAME * 10);
     assert_eq!(taps.get(), 1, "the press that catches the fling is no tap");
     assert_eq!(scroll.pixels(), caught, "the press stops the fling");
+    t.finish();
 }
 
 /// Fingers that come to rest on a trackpad catch a released fling as a
@@ -2457,72 +2546,58 @@ pub(crate) fn a_notched_wheel_run_migrates_with_its_accepted_destination() {
 }
 
 pub(crate) fn precise_and_unknown_wheels_interrupt_synthetic_motion_once() {
-    use flui_platform::input::pointer::ScrollPrecision::{Notched, Precise, Unknown};
-    for precision in [Precise, Unknown] {
+    for precision in [ScrollPrecision::Precise, ScrollPrecision::Unknown] {
         let scroll = ScrollController::new();
-        let vsync = Vsync::new();
-        let mut laid = crate::common::lay_out_animated(
-            animated_scroll_content(&scroll, &vsync),
-            tight(300.0, 300.0),
-            vsync,
-        );
-        dispatch_typed_wheel(&laid, precision, 20.0);
+        let mut t = show(300.0, 300.0, long_list(&scroll));
+        t.perform(&typed_wheel(precision, 20.0));
         assert_eq!(scroll.pixels(), 20.0, "{precision:?}: immediate control");
-        laid.pump_for(Duration::from_millis(200));
+        t.pump_for(Duration::from_millis(200));
         assert_eq!(scroll.pixels(), 20.0, "{precision:?}: no duplicated motion");
-        dispatch_typed_wheel(&laid, Notched, 100.0);
-        laid.pump_for(Duration::ZERO);
-        laid.pump_for(Duration::from_millis(60));
+        t.perform(&typed_wheel(ScrollPrecision::Notched, 100.0));
+        t.pump_for(Duration::from_millis(60));
         let before = scroll.pixels();
         assert!(
             before > 20.0 && before < 120.0,
             "notched motion is still live"
         );
-        dispatch_typed_wheel(&laid, precision, 10.0);
+        t.perform(&typed_wheel(precision, 10.0));
         assert_eq!(
             scroll.pixels(),
             before + 10.0,
             "immediate input starts at current pixels"
         );
-        laid.pump_for(Duration::from_millis(200));
+        t.pump_for(Duration::from_millis(200));
         assert_eq!(
             scroll.pixels(),
             before + 10.0,
             "interrupted target cannot overwrite input"
         );
-        dispatch_typed_wheel(&laid, Notched, 30.0);
-        laid.pump_for(Duration::ZERO);
-        laid.pump_for(Duration::from_millis(150));
+        t.perform(&typed_wheel(ScrollPrecision::Notched, 30.0));
+        t.pump_for(Duration::from_millis(150));
         assert_eq!(
             scroll.pixels(),
             before + 40.0,
             "old accepted target was retired"
         );
+        t.finish();
     }
 }
 
 pub(crate) fn replacing_or_unmounting_a_scrollable_retires_its_notched_motion() {
-    use flui_platform::input::pointer::ScrollPrecision::Notched;
+    use crate::nested_scroll::framed;
     let old = ScrollController::new();
     let new = ScrollController::new();
-    let vsync = Vsync::new();
-    let mut laid = crate::common::lay_out_animated(
-        animated_scroll_content(&old, &vsync),
-        tight(300.0, 300.0),
-        vsync.clone(),
-    );
-    dispatch_typed_wheel(&laid, Notched, 100.0);
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(Duration::from_millis(60));
+    let mut t = show(300.0, 300.0, long_list(&old));
+    t.perform(&typed_wheel(ScrollPrecision::Notched, 100.0));
+    t.pump_for(Duration::from_millis(60));
     let retired = old.pixels();
     assert!(
         retired > 0.0 && retired < 100.0,
         "the old owner's motion is live"
     );
-    laid.pump_widget(animated_scroll_content(&new, &vsync));
-    dispatch_typed_wheel(&laid, Notched, 50.0);
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(Duration::from_millis(150));
+    t.replace_root(framed(300.0, 300.0, long_list(&new)));
+    t.perform(&typed_wheel(ScrollPrecision::Notched, 50.0));
+    t.pump_for(Duration::from_millis(150));
     assert_eq!(
         old.pixels(),
         retired,
@@ -2533,40 +2608,27 @@ pub(crate) fn replacing_or_unmounting_a_scrollable_retires_its_notched_motion() 
         50.0,
         "replacement starts with its own accepted target"
     );
-    dispatch_typed_wheel(&laid, Notched, 100.0);
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(Duration::from_millis(60));
+    t.perform(&typed_wheel(ScrollPrecision::Notched, 100.0));
+    t.pump_for(Duration::from_millis(60));
     let unmounted = new.pixels();
-    laid.pump_widget(SizedBox::new(300.0, 300.0));
-    laid.pump_for(Duration::from_millis(200));
+    t.replace_root(framed(300.0, 300.0, SizedBox::new(300.0, 300.0)));
+    t.pump_for(Duration::from_millis(200));
     assert_eq!(
         new.pixels(),
         unmounted,
         "unmount retires motion before future frames"
     );
+    t.finish();
 }
 
 pub(crate) fn dragging_interrupts_notched_motion_and_windows_progress_independently() {
-    use flui_platform::input::pointer::ScrollPrecision::Notched;
     let scroll = ScrollController::new();
     let other = ScrollController::new();
-    let vsync = Vsync::new();
-    let mut laid = crate::common::lay_out_animated(
-        animated_scroll_content(&scroll, &vsync),
-        tight(300.0, 300.0),
-        vsync,
-    );
-    let other_vsync = Vsync::new();
-    let mut independent = crate::common::lay_out_animated(
-        animated_scroll_content(&other, &other_vsync),
-        tight(300.0, 300.0),
-        other_vsync,
-    );
-    dispatch_typed_wheel(&laid, Notched, 100.0);
-    dispatch_typed_wheel(&independent, Notched, 200.0);
-    laid.pump_for(Duration::ZERO);
-    independent.pump_for(Duration::ZERO);
-    laid.pump_for(Duration::from_millis(60));
+    let mut t = show(300.0, 300.0, long_list(&scroll));
+    let mut independent = show(300.0, 300.0, long_list(&other));
+    t.perform(&typed_wheel(ScrollPrecision::Notched, 100.0));
+    independent.perform(&typed_wheel(ScrollPrecision::Notched, 200.0));
+    t.pump_for(Duration::from_millis(60));
     assert_eq!(
         other.pixels(),
         0.0,
@@ -2580,18 +2642,19 @@ pub(crate) fn dragging_interrupts_notched_motion_and_windows_progress_independen
     // A wheel's easing is no motion a press catches: the press does not
     // hold it, and the drag that takes the contact past its slop stops the
     // easing where it shows and moves the content from there.
-    laid.dispatch_pointer_down(150.0, 200.0);
-    laid.dispatch_pointer_move(150.0, 180.0);
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, pt(150.0, 200.0));
+    finger.move_to(&mut t, pt(150.0, 180.0));
     let started = scroll.pixels();
     assert!(
         started >= grabbed,
         "the drag starts from the displayed position: {started} from {grabbed}"
     );
-    laid.dispatch_pointer_move(150.0, 170.0);
+    finger.move_to(&mut t, pt(150.0, 170.0));
     let dragged = scroll.pixels();
     assert!(dragged > started, "and moves the content");
-    laid.dispatch_pointer_cancel();
-    laid.pump_for(Duration::from_millis(200));
+    finger.cancel(&mut t);
+    t.pump_for(Duration::from_millis(200));
     assert_eq!(
         scroll.pixels(),
         dragged,
@@ -2603,36 +2666,33 @@ pub(crate) fn dragging_interrupts_notched_motion_and_windows_progress_independen
         200.0,
         "the independent owner's trajectory survives"
     );
-    dispatch_typed_wheel(&laid, Notched, 25.0);
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(Duration::from_millis(150));
+    t.perform(&typed_wheel(ScrollPrecision::Notched, 25.0));
+    t.pump_for(Duration::from_millis(150));
     assert_eq!(
         scroll.pixels(),
         dragged + 25.0,
         "next wheel uses the new drag position"
     );
+    t.finish();
+    independent.finish();
 }
 
 pub(crate) fn a_scrollable_swap_stops_old_motion_and_retires_its_jump_hook() {
+    use crate::nested_scroll::framed;
     let old = ScrollController::new();
     let new = ScrollController::new();
-    let vsync = Vsync::new();
-    let mut laid = crate::common::lay_out_animated(
-        animated_scroll_content(&old, &vsync),
-        tight(300.0, 300.0),
-        vsync.clone(),
-    );
+    let mut t = show(300.0, 300.0, long_list(&old));
     old.animate_to(
         1000.0,
         Duration::from_millis(300),
         SharedCurve::new(curves::LINEAR),
     )
     .expect("no build is running");
-    advance_scroll_run(&mut laid);
+    t.pump_for(FRAME * 3);
     assert!(old.pixels() > 0.0);
     let retired = old.pixels();
-    laid.pump_widget(animated_scroll_content(&new, &vsync));
-    laid.pump_for(Duration::from_millis(16));
+    t.replace_root(framed(300.0, 300.0, long_list(&new)));
+    t.pump();
     assert_eq!(
         new.pixels(),
         0.0,
@@ -2645,26 +2705,23 @@ pub(crate) fn a_scrollable_swap_stops_old_motion_and_retires_its_jump_hook() {
         SharedCurve::new(curves::LINEAR),
     )
     .expect("no build is running");
-    advance_scroll_run(&mut laid);
+    t.pump_for(FRAME * 3);
     let before = new.pixels();
     assert!(before > 0.0);
     old.jump_to(42.0).expect("no build is running");
-    laid.pump_for(Duration::from_millis(16));
+    t.pump();
     assert!(
         new.pixels() > before,
         "retired controller must not stop the new run"
     );
     assert_eq!(old.pixels(), 42.0);
+    t.finish();
 }
 
 pub(crate) fn a_same_position_scrollable_rebuild_preserves_motion() {
+    use crate::nested_scroll::framed;
     let scroll = ScrollController::new();
-    let vsync = Vsync::new();
-    let mut laid = crate::common::lay_out_animated(
-        animated_scroll_content(&scroll, &vsync),
-        tight(300.0, 300.0),
-        vsync.clone(),
-    );
+    let mut t = show(300.0, 300.0, long_list(&scroll));
     scroll
         .animate_to(
             1000.0,
@@ -2672,87 +2729,77 @@ pub(crate) fn a_same_position_scrollable_rebuild_preserves_motion() {
             SharedCurve::new(curves::LINEAR),
         )
         .expect("no build is running");
-    advance_scroll_run(&mut laid);
+    t.pump_for(FRAME * 3);
     let before = scroll.pixels();
     assert!(before > 0.0);
-    laid.pump_widget(animated_scroll_content(&scroll, &vsync));
-    laid.pump_for(Duration::from_millis(16));
+    t.replace_root(framed(300.0, 300.0, long_list(&scroll)));
+    t.pump();
     assert!(
         scroll.pixels() > before,
         "same position keeps its active trajectory"
     );
+    t.finish();
 
     // Without a controller of its own the position is the state's: a parent
     // rebuilt mid-drag (a layout builder, a focus change above it) keeps the
     // offset and the drag.
     let top = flui_interaction::focus::FocusNode::with_debug_label("content top");
-    let own_position = |vsync: &Vsync| {
-        VsyncScope::new(
-            vsync.clone(),
-            SingleChildScrollView::new().child(flui_widgets::Column::new(vec![
-                flui_widgets::Focus::new(SizedBox::new(300.0, 10.0))
-                    .focus_node(Rc::clone(&top))
-                    .boxed(),
-                SizedBox::new(300.0, 5000.0).boxed(),
-            ])),
-        )
+    let own_position = || {
+        SingleChildScrollView::new().child(flui_widgets::Column::new(vec![
+            flui_widgets::Focus::new(SizedBox::new(300.0, 10.0))
+                .focus_node(Rc::clone(&top))
+                .boxed(),
+            SizedBox::new(300.0, 5000.0).boxed(),
+        ]))
     };
-    let vsync = Vsync::new();
-    let mut laid =
-        crate::common::lay_out_animated(own_position(&vsync), tight(300.0, 300.0), vsync.clone());
-    laid.dispatch_pointer_down(150.0, 250.0);
-    laid.dispatch_pointer_move(150.0, 200.0);
-    laid.dispatch_pointer_move(150.0, 150.0);
-    laid.pump_for(Duration::from_millis(16));
+    let mut t = show(300.0, 300.0, own_position());
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, pt(150.0, 250.0));
+    finger.move_to(&mut t, pt(150.0, 200.0));
+    finger.move_to(&mut t, pt(150.0, 150.0));
+    t.pump();
     let dragged = -top.rect().top();
     assert!(dragged > 0.0, "the drag scrolled the content, by {dragged}");
-    laid.pump_widget(own_position(&vsync));
+    t.replace_root(framed(300.0, 300.0, own_position()));
     assert_eq!(
         -top.rect().top(),
         dragged,
         "a rebuild above it keeps the scrollable's own position"
     );
-    laid.dispatch_pointer_move(150.0, 100.0);
-    laid.pump_for(Duration::from_millis(16));
+    finger.move_to(&mut t, pt(150.0, 100.0));
+    t.pump();
     assert!(
         -top.rect().top() >= dragged + 49.0,
         "and the drag goes on, at {}",
         -top.rect().top()
     );
-    laid.dispatch_pointer_up(150.0, 100.0);
+    t.pump_for(Duration::from_millis(300));
+    finger.release(&mut t);
+    t.finish();
 }
 
 pub(crate) fn retiring_one_scrollable_preserves_a_later_owners_jump_hook() {
+    use crate::nested_scroll::framed;
     let scroll = ScrollController::new();
-    let first_vsync = Vsync::new();
-    let second_vsync = Vsync::new();
-    let mut first = crate::common::lay_out_animated(
-        animated_scroll_content(&scroll, &first_vsync),
-        tight(300.0, 300.0),
-        first_vsync.clone(),
-    );
-    let mut second = crate::common::lay_out_animated(
-        animated_scroll_content(&scroll, &second_vsync),
-        tight(300.0, 300.0),
-        second_vsync.clone(),
-    );
-    second.dispatch_pointer_down(150.0, 250.0);
-    second.dispatch_pointer_move(150.0, 180.0);
-    second.dispatch_pointer_move(150.0, 150.0);
-    second.dispatch_pointer_up(150.0, 150.0);
+    let mut first = show(300.0, 300.0, long_list(&scroll));
+    let mut second = show(300.0, 300.0, long_list(&scroll));
+    let finger = HeldPointer::touch();
+    finger.press(&mut second, pt(150.0, 250.0));
+    finger.sweep(&mut second, &even(150.0, 250.0, 150.0, 4));
     let released = scroll.pixels();
-    advance_scroll_run(&mut second);
+    finger.release(&mut second);
+    second.pump_for(FRAME * 3);
     assert!(
         scroll.pixels() > released,
         "later attachment has its own live fling"
     );
     let before = scroll.pixels();
     assert!(before > 0.0);
-    first.pump_widget(SizedBox::new(300.0, 300.0));
+    first.replace_root(framed(300.0, 300.0, SizedBox::new(300.0, 300.0)));
     // Equal-value jumps emit no position notification. Only the surviving
     // owner's synchronous hook can stop its run before the next tick writes.
     scroll.jump_to(before).expect("no build is running");
-    second.pump_for(Duration::from_millis(16));
+    second.pump();
     assert_eq!(
         scroll.pixels(),
         before,
@@ -2765,28 +2812,23 @@ pub(crate) fn retiring_one_scrollable_preserves_a_later_owners_jump_hook() {
             SharedCurve::new(curves::LINEAR),
         )
         .expect("no build is running");
-    advance_scroll_run(&mut second);
+    second.pump_for(FRAME * 3);
     assert!(scroll.pixels() > before, "next command still progresses");
+    first.finish();
+    second.finish();
 }
 
 pub(crate) fn cancelling_an_in_range_scroll_ends_activity_without_coasting() {
     let scroll = ScrollController::new();
-    let vsync = Vsync::new();
-    let mut laid = crate::common::lay_out_animated(
-        animated_scroll_content(&scroll, &vsync),
-        tight(300.0, 300.0),
-        vsync.clone(),
-    );
-    laid.dispatch_pointer_down(150.0, 250.0);
-    laid.dispatch_pointer_move(150.0, 180.0);
-    laid.dispatch_pointer_move(150.0, 150.0);
+    let mut t = show(300.0, 300.0, long_list(&scroll));
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, pt(150.0, 250.0));
+    finger.sweep(&mut t, &even(150.0, 250.0, 150.0, 4));
     let cancelled_at = scroll.pixels();
     assert!(cancelled_at > 0.0);
     assert!(scroll.position().is_scrolling());
-    laid.dispatch_pointer_cancel();
-    for _ in 0..8 {
-        laid.pump_for(Duration::from_millis(16));
-    }
+    finger.cancel(&mut t);
+    t.pump_for(FRAME * 8);
     assert_eq!(
         scroll.pixels(),
         cancelled_at,
@@ -2797,53 +2839,47 @@ pub(crate) fn cancelling_an_in_range_scroll_ends_activity_without_coasting() {
         scroll.position().user_scroll_direction(),
         ScrollDirection::Idle
     );
-    laid.dispatch_pointer_down(150.0, 250.0);
-    laid.dispatch_pointer_move(150.0, 180.0);
-    laid.dispatch_pointer_move(150.0, 150.0);
-    laid.dispatch_pointer_up(150.0, 150.0);
+    finger.press(&mut t, pt(150.0, 250.0));
+    finger.sweep(&mut t, &even(150.0, 250.0, 150.0, 4));
     let released_at = scroll.pixels();
-    advance_scroll_run(&mut laid);
+    finger.release(&mut t);
+    t.pump_for(FRAME * 3);
     assert!(
         scroll.pixels() > released_at,
         "next completed gesture still flings"
     );
+    t.finish();
 }
 
 pub(crate) fn cancelling_bouncing_overscroll_settles_without_release_velocity() {
     let scroll = ScrollController::new();
-    let vsync = Vsync::new();
-    let mut laid = crate::common::lay_out_animated(
-        VsyncScope::new(
-            vsync.clone(),
-            SingleChildScrollView::new()
-                .controller(scroll.clone())
-                .physics(Rc::new(BouncingScrollPhysics::new()))
-                .child(SizedBox::new(300.0, 800.0)),
-        ),
-        tight(300.0, 300.0),
-        vsync,
+    let mut t = show(
+        300.0,
+        300.0,
+        SingleChildScrollView::new()
+            .controller(scroll.clone())
+            .physics(Rc::new(BouncingScrollPhysics::new()))
+            .child(SizedBox::new(300.0, 800.0)),
     );
-    laid.dispatch_pointer_down(150.0, 40.0);
-    laid.dispatch_pointer_move(150.0, 100.0);
-    laid.dispatch_pointer_move(150.0, 140.0);
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, pt(150.0, 40.0));
+    finger.move_to(&mut t, pt(150.0, 100.0));
+    finger.move_to(&mut t, pt(150.0, 140.0));
     let overscroll = scroll.pixels();
     assert!(overscroll < 0.0);
-    laid.dispatch_pointer_cancel();
-    laid.pump_for(Duration::from_millis(16));
-    laid.pump_for(Duration::from_millis(16));
+    finger.cancel(&mut t);
+    t.pump();
+    t.pump();
     assert!(
         scroll.pixels() > overscroll,
         "zero-impulse spring immediately recovers toward edge"
     );
-    for _ in 0..160 {
-        laid.pump_for(Duration::from_millis(16));
-    }
+    t.pump_for(FRAME * 160);
     assert!(scroll.pixels().abs() < 1.0);
     assert!(!scroll.position().is_scrolling());
-    laid.dispatch_pointer_down(150.0, 250.0);
-    laid.dispatch_pointer_move(150.0, 180.0);
-    laid.dispatch_pointer_up(150.0, 180.0);
+    drag_to_rest(&mut t, &[(150.0, 250.0), (150.0, 180.0)]);
     assert!(scroll.pixels() > 0.0, "next gesture advances content");
+    t.finish();
 }
 
 // ============================================================================
@@ -2880,33 +2916,31 @@ impl flui_widgets::ScrollPhysics for RecordingPhysics {
 /// 0.135 rests at 4.4874 s at a ratio of 1 and at 4.8336 s at a ratio of 2
 /// (`8000·0.135ᵗ / |ln 0.135| = 0.5 / ratio`).
 pub(crate) fn scroll_fling_rest_scales_with_device_pixel_ratio() {
+    use crate::nested_scroll::framed;
     use flui_widgets::{ScrollMetrics, ScrollPhysics};
 
     let controller = ScrollController::new();
-    controller
-        .update_dimensions(300.0, 0.0, 4700.0)
-        .expect("ordered extents");
     let recording = Rc::new(RecordingPhysics::default());
     let physics: SharedScrollPhysics = recording.clone();
     let widget = SingleChildScrollView::new()
-        .controller(controller)
+        .controller(controller.clone())
         .physics(physics)
         .child(SizedBox::new(300.0, 5000.0));
-    let scoped = fling_scoped(widget, Vsync::new(), tight(300.0, 300.0));
-    scoped.pipeline_owner().with_mut(|owner| {
-        owner.set_device_pixel_ratio(
-            flui_foundation::geometry::DevicePixelRatio::try_new(2.0).expect("a ratio in range"),
-        );
-    });
-    scoped.dispatch_pointer_down(150.0, 250.0);
-    scoped.dispatch_pointer_move(150.0, 180.0);
-    scoped.dispatch_pointer_move(150.0, 150.0);
-    scoped.dispatch_pointer_up(150.0, 150.0);
+    let dense = WindowSpec::new(300, 300).scale(
+        flui_foundation::geometry::DevicePixelRatio::try_new(2.0).expect("a ratio in range"),
+    );
+    let mut t = Tester::mount_in(framed(300.0, 300.0, widget), TestWindow::new(dense));
+    stroke(&mut t, &[(150.0, 250.0), (150.0, 180.0), (150.0, 150.0)]);
     assert_eq!(
         *recording.ratios.lock(),
         [2.0],
         "the release reads the presentation's device pixel ratio"
     );
+    // The run ends here: the end of the test waits for no fling.
+    controller
+        .jump_to(controller.pixels())
+        .expect("no build is running");
+    t.finish();
 
     let fling = |ratio: f64| {
         ClampingScrollPhysics::new()
@@ -3033,36 +3067,46 @@ pub(crate) fn clamping_release_past_an_edge_returns_to_it() {
     }
 }
 
+/// A 300 px viewport over 800 px of content under `physics`, scrolled to 300 and then flung
+/// toward its end from inside the range: the furthest offset the fling reaches in 240 frames.
+fn furthest_of_a_fling_into_the_edge(
+    controller: &ScrollController,
+    physics: SharedScrollPhysics,
+) -> f64 {
+    let mut t = show(
+        300.0,
+        300.0,
+        SingleChildScrollView::new()
+            .controller(controller.clone())
+            .physics(physics)
+            .child(SizedBox::new(300.0, 800.0)),
+    );
+    controller.jump_to(300.0).expect("no build is running");
+
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, pt(150.0, 250.0));
+    finger.sweep(&mut t, &even(150.0, 250.0, 150.0, 4));
+    assert!(
+        controller.pixels() < controller.max_scroll_extent(),
+        "released inside the range"
+    );
+    let mut furthest = controller.pixels();
+    finger.release(&mut t);
+    for _ in 0..240 {
+        t.pump();
+        furthest = furthest.max(controller.pixels());
+    }
+    t.finish();
+    furthest
+}
+
 /// A fling inside the range that friction carries past the edge overscrolls,
 /// then springs back and rests exactly on the edge.
 pub(crate) fn bouncing_fling_into_the_edge_overscrolls_and_returns() {
     let controller = ScrollController::new();
     let max_extent = 500.0_f64;
-    controller
-        .update_dimensions(300.0, 0.0, max_extent)
-        .expect("ordered extents");
-    let physics: SharedScrollPhysics = Rc::new(BouncingScrollPhysics::new());
-    let widget = SingleChildScrollView::new()
-        .controller(controller.clone())
-        .physics(physics)
-        .child(SizedBox::new(300.0, 800.0));
-    let mut scoped = fling_scoped(widget, Vsync::new(), tight(300.0, 300.0));
-    controller.jump_to(300.0).expect("no build is running");
-
-    scoped.dispatch_pointer_down(150.0, 250.0);
-    scoped.dispatch_pointer_move(150.0, 180.0);
-    scoped.dispatch_pointer_move(150.0, 150.0);
-    scoped.dispatch_pointer_up(150.0, 150.0);
-    assert!(
-        controller.pixels() < max_extent,
-        "released inside the range"
-    );
-
-    let mut furthest = controller.pixels();
-    for _ in 0..240 {
-        scoped.pump_for(Duration::from_millis(16));
-        furthest = furthest.max(controller.pixels());
-    }
+    let furthest =
+        furthest_of_a_fling_into_the_edge(&controller, Rc::new(BouncingScrollPhysics::new()));
     assert!(
         furthest > max_extent + 1.0,
         "the fling overscrolls past the edge; furthest {furthest:.3}"
@@ -3074,27 +3118,8 @@ pub(crate) fn bouncing_fling_into_the_edge_overscrolls_and_returns() {
 pub(crate) fn clamping_fling_into_the_edge_rests_on_it() {
     let max_extent = 500.0_f64;
     let controller = ScrollController::new();
-    controller
-        .update_dimensions(300.0, 0.0, max_extent)
-        .expect("ordered extents");
-    let mut laid = fling_scoped(
-        SingleChildScrollView::new()
-            .controller(controller.clone())
-            .child(SizedBox::new(300.0, 800.0)),
-        Vsync::new(),
-        tight(300.0, 300.0),
-    );
-    controller.jump_to(300.0).expect("no build is running");
-    laid.dispatch_pointer_down(150.0, 250.0);
-    laid.dispatch_pointer_move(150.0, 180.0);
-    laid.dispatch_pointer_move(150.0, 150.0);
-    laid.dispatch_pointer_up(150.0, 150.0);
-    assert!(controller.pixels() < max_extent, "released inside");
-    let mut furthest = controller.pixels();
-    for _ in 0..240 {
-        laid.pump_for(Duration::from_millis(16));
-        furthest = furthest.max(controller.pixels());
-    }
+    let furthest =
+        furthest_of_a_fling_into_the_edge(&controller, Rc::new(ClampingScrollPhysics::new()));
     assert_eq!(furthest, max_extent, "never passes the edge");
     assert_eq!(controller.pixels(), max_extent, "rests on the edge");
 }
@@ -3119,20 +3144,16 @@ pub(crate) fn a_fling_rests_on_the_end_the_measured_rows_give() {
         })
         .controller(controller.clone())
         .physics(physics.clone());
-        let mut laid = fling_scoped(list, Vsync::new(), tight(300.0, 300.0));
-        laid.pump_for(Duration::from_millis(16));
+        let mut t = show(300.0, 300.0, list);
+        t.pump();
         let estimated = controller.max_scroll_extent();
         assert!(
             estimated > 3700.0,
             "{physics:?}: the tall rows overestimate the end: {estimated}"
         );
-        laid.dispatch_pointer_down(150.0, 290.0);
-        laid.dispatch_pointer_move(150.0, 200.0);
-        laid.dispatch_pointer_move(150.0, 100.0);
-        laid.dispatch_pointer_move(150.0, 10.0);
-        laid.dispatch_pointer_up(150.0, 10.0);
+        stroke(&mut t, &[(150.0, 290.0), (150.0, 150.0), (150.0, 10.0)]);
         for frame in 0..300 {
-            laid.pump_for(Duration::from_millis(16));
+            t.pump();
             if !bounces {
                 assert!(
                     controller.pixels() <= controller.max_scroll_extent(),
@@ -3156,6 +3177,7 @@ pub(crate) fn a_fling_rests_on_the_end_the_measured_rows_give() {
             !controller.position().is_scrolling(),
             "{physics:?}: and ends"
         );
+        t.finish();
     }
 }
 
@@ -3166,9 +3188,8 @@ fn resizable_snapping_list(
     snap: Option<flui_widgets::SharedSnapPolicy>,
     height: &Rc<Cell<f64>>,
     resized: &Rc<flui_foundation::ChangeNotifier>,
-    vsync: &Vsync,
 ) -> impl flui_view::View {
-    resizable_list(controller, height, resized, vsync, |list| match snap {
+    resizable_list(controller, height, resized, |list| match snap {
         Some(snap) => list.snap_policy(snap),
         None => list,
     })
@@ -3180,7 +3201,6 @@ fn resizable_list(
     controller: &ScrollController,
     height: &Rc<Cell<f64>>,
     resized: &Rc<flui_foundation::ChangeNotifier>,
-    vsync: &Vsync,
     configure: impl FnOnce(SingleChildScrollView) -> SingleChildScrollView,
 ) -> impl flui_view::View {
     let height = Rc::clone(height);
@@ -3190,7 +3210,7 @@ fn resizable_list(
     let list = SingleChildScrollView::new()
         .controller(controller.clone())
         .child(content);
-    VsyncScope::new(vsync.clone(), configure(list))
+    configure(list)
 }
 
 /// A fling under `physics` down a 5000 px range that a rebuild switches to
@@ -3200,37 +3220,34 @@ fn fling_rebuilt_as_the_end_moves_in(
     physics: SharedScrollPhysics,
     rebuilt: SharedScrollPhysics,
 ) -> Vec<(f64, f64)> {
-    use crate::nested_scroll::{Device, at, fling};
-    let (controller, vsync) = (ScrollController::new(), Vsync::new());
+    use crate::nested_scroll::framed;
+    let controller = ScrollController::new();
     let height = Rc::new(Cell::new(5300.0));
     let resized = Rc::new(flui_foundation::ChangeNotifier::new());
     let first = Rc::clone(&physics);
-    let mut laid = crate::common::lay_out_animated(
-        resizable_list(&controller, &height, &resized, &vsync, |list| {
-            list.physics(first)
-        }),
-        tight(300.0, 300.0),
-        vsync.clone(),
+    let mut t = show(
+        300.0,
+        300.0,
+        resizable_list(&controller, &height, &resized, |list| list.physics(first)),
     );
-    laid.replay(&fling(Device::Touch, at(150.0, 250.0), at(150.0, 100.0)));
+    t.perform(&fast_fling());
     let mut frames = Vec::new();
     for _ in 0..3 {
-        laid.pump_for(Duration::from_millis(16));
+        t.pump();
         frames.push((controller.pixels(), controller.max_scroll_extent()));
     }
-    laid.pump_widget(resizable_list(
-        &controller,
-        &height,
-        &resized,
-        &vsync,
-        |list| list.physics(rebuilt),
+    t.replace_root(framed(
+        300.0,
+        300.0,
+        resizable_list(&controller, &height, &resized, |list| list.physics(rebuilt)),
     ));
     height.set(1300.0);
     resized.notify_listeners();
     for _ in 0..240 {
-        laid.pump_for(Duration::from_millis(16));
+        t.pump();
         frames.push((controller.pixels(), controller.max_scroll_extent()));
     }
+    t.finish();
     frames
 }
 
@@ -3299,30 +3316,25 @@ impl flui_widgets::ScrollPhysics for JumpingPhysics {
 /// takes the run over: the obsolete run stops where the physics put the
 /// offset instead of applying its stale motion from there.
 pub(crate) fn a_rebuild_taken_over_by_its_physics_stops_the_obsolete_run() {
-    use crate::nested_scroll::{Device, at, fling};
-    let (controller, vsync) = (ScrollController::new(), Vsync::new());
+    let controller = ScrollController::new();
     let height = Rc::new(Cell::new(5300.0));
     let resized = Rc::new(flui_foundation::ChangeNotifier::new());
-    let mut laid = crate::common::lay_out_animated(
-        resizable_list(&controller, &height, &resized, &vsync, |list| {
+    let mut t = show(
+        300.0,
+        300.0,
+        resizable_list(&controller, &height, &resized, |list| {
             list.physics(Rc::new(JumpingPhysics))
         }),
-        tight(300.0, 300.0),
-        vsync.clone(),
     );
-    laid.replay(&fling(Device::Touch, at(150.0, 250.0), at(150.0, 100.0)));
-    for _ in 0..3 {
-        laid.pump_for(Duration::from_millis(16));
-    }
+    t.perform(&fast_fling());
+    t.pump_for(FRAME * 3);
     let coasting = controller.pixels();
-    laid.pump_for(Duration::from_millis(16));
+    t.pump();
     assert!(controller.pixels() > coasting, "the fling coasts");
     JUMP.with_borrow_mut(|jump| *jump = Some((controller.clone(), 300.0)));
     height.set(4300.0);
     resized.notify_listeners();
-    for _ in 0..120 {
-        laid.pump_for(Duration::from_millis(16));
-    }
+    t.pump_for(FRAME * 120);
     assert!(
         JUMP.with_borrow(Option::is_none),
         "the rebuild asked the physics"
@@ -3336,6 +3348,7 @@ pub(crate) fn a_rebuild_taken_over_by_its_physics_stops_the_obsolete_run() {
         !controller.position().is_scrolling(),
         "and its activity ended"
     );
+    t.finish();
 }
 
 /// Anchors at 0, 500 and 1000 px.
@@ -3344,52 +3357,51 @@ fn three_anchors() -> flui_widgets::SharedSnapPolicy {
 }
 
 /// A drag from 800 that comes to rest at 740 and lifts: the snap settles
-/// toward the anchor at 500. Returns the laid-out list one frame into it.
+/// toward the anchor at 500. Returns the mounted list a few frames into it.
 fn settling_toward_500(
     controller: &ScrollController,
     height: &Rc<Cell<f64>>,
     resized: &Rc<flui_foundation::ChangeNotifier>,
-    vsync: &Vsync,
-) -> LaidOut {
-    use crate::nested_scroll::{Device, at, slow};
-    let mut laid = crate::common::lay_out_animated(
-        resizable_snapping_list(controller, Some(three_anchors()), height, resized, vsync),
-        tight(300.0, 300.0),
-        vsync.clone(),
+) -> Tester {
+    let mut t = show(
+        300.0,
+        300.0,
+        resizable_snapping_list(controller, Some(three_anchors()), height, resized),
     );
     controller.jump_to(800.0).expect("no build is running");
-    laid.pump_for(Duration::from_millis(16));
-    laid.replay(&slow(Device::Touch, at(150.0, 100.0), at(150.0, 160.0)));
-    for _ in 0..4 {
-        laid.pump_for(Duration::from_millis(16));
-    }
+    t.pump();
+    t.perform(&seq::slow(
+        Device::Touch,
+        at(150.0, 100.0),
+        at(150.0, 160.0),
+    ));
+    t.pump_for(FRAME * 4);
     let settling = controller.pixels();
     assert!(
         settling > 600.0 && settling < 740.0,
         "the snap settles toward 500, at {settling}"
     );
-    laid
+    t
 }
 
 /// A snap whose target the new extents still hold, while layout clamps the
 /// offset under it: the end moves in from 1000 to 600 while the settle is
 /// above 600, and the settle still rests on its anchor at 500.
 pub(crate) fn a_snap_rests_on_its_target_when_the_end_clamps_the_offset() {
-    let (controller, vsync) = (ScrollController::new(), Vsync::new());
+    let controller = ScrollController::new();
     let height = Rc::new(Cell::new(1300.0));
     let resized = Rc::new(flui_foundation::ChangeNotifier::new());
-    let mut laid = settling_toward_500(&controller, &height, &resized, &vsync);
+    let mut t = settling_toward_500(&controller, &height, &resized);
     height.set(900.0);
     resized.notify_listeners();
-    for _ in 0..120 {
-        laid.pump_for(Duration::from_millis(16));
-    }
+    t.pump_for(FRAME * 120);
     assert_eq!(controller.max_scroll_extent(), 600.0, "the end moved in");
     assert!(
         (controller.pixels() - 500.0).abs() <= 0.5,
         "the settle rests on its anchor, at {}",
         controller.pixels()
     );
+    t.finish();
 }
 
 /// A run rebuilt for new extents keeps the mode its release started in: a
@@ -3397,57 +3409,49 @@ pub(crate) fn a_snap_rests_on_its_target_when_the_end_clamps_the_offset() {
 /// fling under a policy a rebuild installed still coasts where the physics
 /// takes it.
 pub(crate) fn a_rebuilt_run_keeps_the_mode_its_release_started_in() {
-    use crate::nested_scroll::{Device, at, fling};
+    use crate::nested_scroll::framed;
     let resized = Rc::new(flui_foundation::ChangeNotifier::new());
 
-    let (controller, vsync) = (ScrollController::new(), Vsync::new());
+    let controller = ScrollController::new();
     let height = Rc::new(Cell::new(1300.0));
-    let mut laid = settling_toward_500(&controller, &height, &resized, &vsync);
-    laid.pump_widget(resizable_snapping_list(
-        &controller,
-        None,
-        &height,
-        &resized,
-        &vsync,
+    let mut t = settling_toward_500(&controller, &height, &resized);
+    t.replace_root(framed(
+        300.0,
+        300.0,
+        resizable_snapping_list(&controller, None, &height, &resized),
     ));
     height.set(1200.0);
     resized.notify_listeners();
-    for _ in 0..120 {
-        laid.pump_for(Duration::from_millis(16));
-    }
+    t.pump_for(FRAME * 120);
     assert!(
         (controller.pixels() - 500.0).abs() <= 0.5,
         "a snap whose policy was removed still rests on its anchor, at {}",
         controller.pixels()
     );
+    t.finish();
 
     let coast = |install: bool| {
-        let (controller, vsync) = (ScrollController::new(), Vsync::new());
+        let controller = ScrollController::new();
         let height = Rc::new(Cell::new(5300.0));
-        let mut laid = crate::common::lay_out_animated(
-            resizable_snapping_list(&controller, None, &height, &resized, &vsync),
-            tight(300.0, 300.0),
-            vsync.clone(),
+        let mut t = show(
+            300.0,
+            300.0,
+            resizable_snapping_list(&controller, None, &height, &resized),
         );
-        laid.replay(&fling(Device::Touch, at(150.0, 250.0), at(150.0, 100.0)));
-        for _ in 0..3 {
-            laid.pump_for(Duration::from_millis(16));
-        }
+        t.perform(&fast_fling());
+        t.pump_for(FRAME * 3);
         if install {
             let snap = Some(three_anchors());
-            laid.pump_widget(resizable_snapping_list(
-                &controller,
-                snap,
-                &height,
-                &resized,
-                &vsync,
+            t.replace_root(framed(
+                300.0,
+                300.0,
+                resizable_snapping_list(&controller, snap, &height, &resized),
             ));
         }
         height.set(4300.0);
         resized.notify_listeners();
-        for _ in 0..240 {
-            laid.pump_for(Duration::from_millis(16));
-        }
+        t.pump_for(FRAME * 240);
+        t.finish();
         controller.pixels()
     };
     let coasted = coast(false);
@@ -3467,16 +3471,17 @@ pub(crate) fn a_rebuilt_run_keeps_the_mode_its_release_started_in() {
 /// on, bounces past the edge and comes back to rest exactly on it, and a
 /// press after it rests reaches the content as a tap.
 pub(crate) fn a_fresh_physics_each_build_keeps_the_fling_and_its_bounce() {
+    use crate::nested_scroll::framed;
     use flui_widgets::GestureDetector;
     let controller = ScrollController::new();
     let max_extent = 500.0_f64;
-    let vsync = Vsync::new();
     let taps = Rc::new(Cell::new(0_u32));
     let tree = || {
         let taps = Rc::clone(&taps);
         let physics: SharedScrollPhysics = Rc::new(BouncingScrollPhysics::new());
-        VsyncScope::new(
-            vsync.clone(),
+        framed(
+            300.0,
+            300.0,
             SingleChildScrollView::new()
                 .controller(controller.clone())
                 .physics(physics)
@@ -3488,22 +3493,22 @@ pub(crate) fn a_fresh_physics_each_build_keeps_the_fling_and_its_bounce() {
                 ),
         )
     };
-    let mut laid = crate::common::lay_out_animated(tree(), tight(300.0, 300.0), vsync.clone());
+    let mut t = Tester::mount(tree());
     controller.jump_to(300.0).expect("no build is running");
-    laid.dispatch_pointer_down(150.0, 250.0);
-    laid.dispatch_pointer_move(150.0, 180.0);
-    laid.dispatch_pointer_move(150.0, 150.0);
-    laid.dispatch_pointer_up(150.0, 150.0);
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, pt(150.0, 250.0));
+    finger.sweep(&mut t, &even(150.0, 250.0, 150.0, 4));
     assert!(
         controller.pixels() < max_extent,
         "released inside the range"
     );
-
     let mut furthest = controller.pixels();
+    finger.release(&mut t);
+
     for frame in 0..240 {
         let before = controller.pixels();
-        laid.pump_widget(tree());
-        laid.pump_for(Duration::from_millis(16));
+        t.replace_root(tree());
+        t.pump();
         if frame < 3 {
             assert!(
                 controller.pixels() > before,
@@ -3519,16 +3524,16 @@ pub(crate) fn a_fresh_physics_each_build_keeps_the_fling_and_its_bounce() {
     );
     assert_eq!(controller.pixels(), max_extent, "rests exactly on the edge");
 
-    laid.dispatch_pointer_down(150.0, 150.0);
-    laid.dispatch_pointer_up(150.0, 150.0);
-    laid.pump_for(Duration::from_millis(16));
+    finger.press(&mut t, pt(150.0, 150.0));
+    finger.release(&mut t);
+    t.pump();
     assert_eq!(taps.get(), 1, "a press on the resting list is a tap");
+    t.finish();
 }
 
 fn nested_fling_content(
     outer: &ScrollController,
     inner: &ScrollController,
-    vsync: &Vsync,
     outer_axis: flui_foundation::geometry::Axis,
     inner_axis: flui_foundation::geometry::Axis,
     inner_reversed: bool,
@@ -3562,53 +3567,54 @@ fn nested_fling_content(
         ])
         .boxed(),
     };
-    VsyncScope::new(
-        vsync.clone(),
-        SingleChildScrollView::new()
-            .controller(outer.clone())
-            .scroll_direction(outer_axis)
-            .child(content),
-    )
+    SingleChildScrollView::new()
+        .controller(outer.clone())
+        .scroll_direction(outer_axis)
+        .child(content)
 }
 
-fn release_inner_fling(laid: &LaidOut, axis: flui_foundation::geometry::Axis, reversed: bool) {
+/// A finger that drags the inner scrollable of [`nested_fling_content`] 60 px toward its end
+/// at 1875 px/s, and stays down: the first sample crosses the slop and moves nothing.
+fn drag_inner(
+    t: &mut Tester,
+    axis: flui_foundation::geometry::Axis,
+    reversed: bool,
+) -> HeldPointer {
     use flui_foundation::geometry::Axis;
     let samples = if reversed {
-        [50.0, 80.0, 100.0]
+        [10.0, 40.0, 70.0, 100.0]
     } else {
-        [150.0, 120.0, 100.0]
+        [190.0, 160.0, 130.0, 100.0]
     };
-    let at = |main| match axis {
-        Axis::Vertical => (100.0, main),
-        Axis::Horizontal => (main, 100.0),
+    let at = |main: f64| match axis {
+        Axis::Vertical => pt(100.0, main),
+        Axis::Horizontal => pt(main, 100.0),
     };
-    let (x, y) = at(samples[0]);
-    laid.dispatch_pointer_down(x, y);
-    for main in samples.into_iter().skip(1) {
-        let (x, y) = at(main);
-        laid.dispatch_pointer_move(x, y);
-    }
-    let (x, y) = at(samples[2]);
-    laid.dispatch_pointer_up(x, y);
+    let finger = HeldPointer::touch();
+    finger.press(t, at(samples[0]));
+    let rest: Vec<LogicalPoint> = samples[1..].iter().map(|&main| at(main)).collect();
+    finger.sweep(t, &rest);
+    finger
+}
+
+/// [`drag_inner`] lifted while it moves: the inner scrollable flings toward its end.
+fn release_inner_fling(t: &mut Tester, axis: flui_foundation::geometry::Axis, reversed: bool) {
+    drag_inner(t, axis, reversed).release(t);
 }
 
 pub(crate) fn nested_fling_hands_remaining_velocity_to_matching_parent_axes() {
     use flui_foundation::geometry::Axis::{Horizontal, Vertical};
     for axis in [Vertical, Horizontal] {
-        let (outer, inner, vsync) = (
-            ScrollController::new(),
-            ScrollController::new(),
-            Vsync::new(),
-        );
-        let mut laid = crate::common::lay_out_animated(
-            nested_fling_content(&outer, &inner, &vsync, axis, axis, false, false),
-            tight(300.0, 300.0),
-            vsync,
+        let (outer, inner) = (ScrollController::new(), ScrollController::new());
+        let mut t = show(
+            300.0,
+            300.0,
+            nested_fling_content(&outer, &inner, axis, axis, false, false),
         );
         outer.jump_to(600.0).expect("no build is running");
-        inner.jump_to(650.0).expect("no build is running");
-        laid.tick();
-        release_inner_fling(&laid, axis, false);
+        inner.jump_to(610.0).expect("no build is running");
+        t.pump();
+        let finger = drag_inner(&mut t, axis, false);
         assert_eq!(
             inner.pixels(),
             670.0,
@@ -3619,18 +3625,15 @@ pub(crate) fn nested_fling_hands_remaining_velocity_to_matching_parent_axes() {
             600.0,
             "parent does not also consume the drag"
         );
-        for _ in 0..15 {
-            laid.pump_for(Duration::from_millis(16));
-        }
+        finger.release(&mut t);
+        t.pump_for(FRAME * 15);
         assert_eq!(inner.pixels(), 800.0, "inner hits its real hard extent");
         assert!(
             outer.pixels() > 600.0,
             "{axis:?}: residual fling reaches parent, got {}",
             outer.pixels()
         );
-        for _ in 0..500 {
-            laid.pump_for(Duration::from_millis(16));
-        }
+        t.pump_for(FRAME * 500);
         assert!(
             !outer.position().is_scrolling(),
             "parent eventually settles"
@@ -3639,19 +3642,12 @@ pub(crate) fn nested_fling_hands_remaining_velocity_to_matching_parent_axes() {
             !inner.position().is_scrolling(),
             "inner retires its transferred motion"
         );
+        t.finish();
     }
 }
 
 pub(crate) fn nested_fling_parent_boundary_policy_receives_presentation_pixel_ratio() {
     use flui_animation::Simulation;
-    use flui_platform::{
-        EventTime, PlatformInput,
-        input::pointer::{
-            PointerButton, PointerButtons, PointerEvent, PointerId, PointerKind, PointerMove,
-            PointerPosition, PointerPress, PointerRelease, PointerSample, PointerSource,
-        },
-    };
-    use flui_testing::host::{HeadlessHost, HeadlessWindow};
     use flui_widgets::{ScrollMetrics, ScrollPhysics};
 
     #[derive(Debug)]
@@ -3700,64 +3696,23 @@ pub(crate) fn nested_fling_parent_boundary_policy_receives_presentation_pixel_ra
                     .boxed(),
                 SizedBox::new(300.0, 4800.0).boxed(),
             ]));
-        let mut host = HeadlessHost::new(HeadlessWindow::new(300, 300));
-        host.set_scale_factor(
-            host.primary_window(),
+        let dense = WindowSpec::new(300, 300).scale(
             flui_foundation::geometry::DevicePixelRatio::try_new(2.0).expect("a ratio in range"),
         );
-        host.attach(&parent)
-            .expect("mount dense nested scroll owner");
-        let _ = host.pump(Duration::ZERO);
+        let mut t = Tester::mount_in(
+            crate::nested_scroll::framed(300.0, 300.0, parent),
+            TestWindow::new(dense),
+        );
         assert_eq!(inner.position().max_scroll_extent(), 800.0);
-        for id in 1_u64..=2 {
+        for _ in 0..2 {
             outer.jump_to(600.0).expect("no build is running");
-            inner.jump_to(650.0).expect("no build is running");
-            let _ = host.pump(Duration::ZERO);
-            let pointer = PointerSource::new(
-                PointerId::try_from(id).expect("nonzero contact"),
-                PointerKind::Touch,
-            );
-            let sample = |y: f64| {
-                PointerSample::new(
-                    EventTime::from_nanos(
-                        u64::try_from(host.clock().elapsed().as_nanos())
-                            .expect("fixture clock fits event time"),
-                    ),
-                    PointerPosition::try_new(flui_foundation::geometry::Point::new(100.0, y))
-                        .expect("finite authored touch position"),
-                )
-            };
-            host.dispatch(PlatformInput::Pointer(PointerEvent::Down(
-                PointerPress::new(
-                    pointer,
-                    PointerButton::PRIMARY,
-                    PointerButtons::only(PointerButton::PRIMARY),
-                    sample(150.0),
-                ),
-            )));
-            for y in [120.0, 100.0] {
-                host.advance(Duration::from_millis(8));
-                host.dispatch(PlatformInput::Pointer(PointerEvent::Move(
-                    PointerMove::new(
-                        pointer,
-                        PointerButtons::only(PointerButton::PRIMARY),
-                        sample(y),
-                    ),
-                )));
-            }
-            host.dispatch(PlatformInput::Pointer(PointerEvent::Up(
-                PointerRelease::new(
-                    pointer,
-                    PointerButton::PRIMARY,
-                    PointerButtons::NONE,
-                    sample(100.0),
-                ),
-            )));
+            inner.jump_to(610.0).expect("no build is running");
+            t.pump();
+            let finger = drag_inner(&mut t, flui_foundation::geometry::Axis::Vertical, false);
             assert_eq!(inner.pixels(), 670.0, "actual child release premise");
             assert_eq!(outer.pixels(), 600.0, "parent has not consumed the drag");
-            for _ in 0..15 {
-                let _ = host.pump(Duration::from_millis(16));
-            }
+            finger.release(&mut t);
+            t.pump_for(FRAME * 15);
             assert_eq!(inner.pixels(), 800.0, "child reaches its hard edge");
             assert!(
                 outer.pixels() > 600.0,
@@ -3765,37 +3720,35 @@ pub(crate) fn nested_fling_parent_boundary_policy_receives_presentation_pixel_ra
                 outer.pixels()
             );
         }
+        t.finish();
     }
 }
 
 pub(crate) fn nested_fling_same_controller_rebuild_preserves_accepted_handoff() {
     use flui_foundation::geometry::Axis::{Horizontal, Vertical};
     for axis in [Vertical, Horizontal] {
-        let (outer, inner, vsync) = (
-            ScrollController::new(),
-            ScrollController::new(),
-            Vsync::new(),
-        );
-        let mut laid = crate::common::lay_out_animated(
-            nested_fling_content(&outer, &inner, &vsync, axis, axis, false, false),
-            tight(300.0, 300.0),
-            vsync.clone(),
+        let (outer, inner) = (ScrollController::new(), ScrollController::new());
+        let mut t = show(
+            300.0,
+            300.0,
+            nested_fling_content(&outer, &inner, axis, axis, false, false),
         );
         for rebuild in [false, true, false] {
             outer.jump_to(600.0).expect("no build is running");
-            inner.jump_to(650.0).expect("no build is running");
-            laid.tick();
-            release_inner_fling(&laid, axis, false);
+            inner.jump_to(610.0).expect("no build is running");
+            t.pump();
+            let finger = drag_inner(&mut t, axis, false);
             assert_eq!(inner.pixels(), 670.0, "actual post-threshold drag");
             assert_eq!(outer.pixels(), 600.0, "parent has not consumed the drag");
+            finger.release(&mut t);
             if rebuild {
-                laid.pump_widget(nested_fling_content(
-                    &outer, &inner, &vsync, axis, axis, false, false,
+                t.replace_root(crate::nested_scroll::framed(
+                    300.0,
+                    300.0,
+                    nested_fling_content(&outer, &inner, axis, axis, false, false),
                 ));
             }
-            for _ in 0..15 {
-                laid.pump_for(Duration::from_millis(16));
-            }
+            t.pump_for(FRAME * 15);
             assert_eq!(inner.pixels(), 800.0, "child reaches its actual extent");
             assert!(
                 outer.pixels() > 600.0,
@@ -3803,6 +3756,7 @@ pub(crate) fn nested_fling_same_controller_rebuild_preserves_accepted_handoff() 
                 outer.pixels()
             );
         }
+        t.finish();
     }
 }
 
@@ -3813,30 +3767,23 @@ pub(crate) fn nested_fling_projects_reversed_child_and_preserves_orthogonal_and_
         (Horizontal, false, false, false),
         (Vertical, false, true, false),
     ] {
-        let (outer, inner, vsync) = (
-            ScrollController::new(),
-            ScrollController::new(),
-            Vsync::new(),
-        );
-        let mut laid = crate::common::lay_out_animated(
-            nested_fling_content(
-                &outer, &inner, &vsync, outer_axis, Vertical, reversed, bouncing,
-            ),
-            tight(300.0, 300.0),
-            vsync,
+        let (outer, inner) = (ScrollController::new(), ScrollController::new());
+        let mut t = show(
+            300.0,
+            300.0,
+            nested_fling_content(&outer, &inner, outer_axis, Vertical, reversed, bouncing),
         );
         outer.jump_to(600.0).expect("no build is running");
-        inner.jump_to(650.0).expect("no build is running");
-        laid.tick();
-        release_inner_fling(&laid, Vertical, reversed);
+        inner.jump_to(610.0).expect("no build is running");
+        t.pump();
+        let finger = drag_inner(&mut t, Vertical, reversed);
         assert_eq!(
             inner.pixels(),
             670.0,
             "premise: real child drag moves toward its end after recognition"
         );
-        for _ in 0..500 {
-            laid.pump_for(Duration::from_millis(16));
-        }
+        finger.release(&mut t);
+        t.pump_for(FRAME * 500);
         assert_eq!(inner.pixels(), 800.0, "child settles at its actual extent");
         if transfers {
             assert!(
@@ -3852,33 +3799,34 @@ pub(crate) fn nested_fling_projects_reversed_child_and_preserves_orthogonal_and_
         }
         assert!(!outer.position().is_scrolling());
         assert!(!inner.position().is_scrolling());
+        t.finish();
     }
 }
 
 pub(crate) fn replacing_parent_invalidates_old_fling_handoff_and_next_gesture_recovers() {
     use flui_foundation::geometry::Axis::Vertical;
-    let (old, new, inner, vsync) = (
+    let (old, new, inner) = (
         ScrollController::new(),
         ScrollController::with_initial_scroll_offset(600.0),
         ScrollController::new(),
-        Vsync::new(),
     );
-    let mut laid = crate::common::lay_out_animated(
-        nested_fling_content(&old, &inner, &vsync, Vertical, Vertical, false, false),
-        tight(300.0, 300.0),
-        vsync.clone(),
+    let mut t = show(
+        300.0,
+        300.0,
+        nested_fling_content(&old, &inner, Vertical, Vertical, false, false),
     );
     old.jump_to(600.0).expect("no build is running");
-    inner.jump_to(650.0).expect("no build is running");
-    laid.tick();
-    release_inner_fling(&laid, Vertical, false);
+    inner.jump_to(610.0).expect("no build is running");
+    t.pump();
+    let finger = drag_inner(&mut t, Vertical, false);
     assert_eq!(inner.pixels(), 670.0);
-    laid.pump_widget(nested_fling_content(
-        &new, &inner, &vsync, Vertical, Vertical, false, false,
+    finger.release(&mut t);
+    t.replace_root(crate::nested_scroll::framed(
+        300.0,
+        300.0,
+        nested_fling_content(&new, &inner, Vertical, Vertical, false, false),
     ));
-    for _ in 0..15 {
-        laid.pump_for(Duration::from_millis(16));
-    }
+    t.pump_for(FRAME * 15);
     assert_eq!(
         old.pixels(),
         600.0,
@@ -3889,43 +3837,38 @@ pub(crate) fn replacing_parent_invalidates_old_fling_handoff_and_next_gesture_re
         600.0,
         "new owner cannot inherit an old accepted handoff"
     );
-    inner.jump_to(650.0).expect("no build is running");
-    laid.tick();
-    release_inner_fling(&laid, Vertical, false);
-    for _ in 0..15 {
-        laid.pump_for(Duration::from_millis(16));
-    }
+    inner.jump_to(610.0).expect("no build is running");
+    t.pump();
+    release_inner_fling(&mut t, Vertical, false);
+    t.pump_for(FRAME * 15);
     assert!(
         new.pixels() > 600.0,
         "new gesture resolves the current parent owner"
     );
     let retired = new.pixels();
-    laid.pump_widget(SizedBox::new(300.0, 300.0));
-    laid.pump_for(Duration::from_millis(200));
+    t.replace_root(SizedBox::new(300.0, 300.0));
+    t.pump_for(Duration::from_millis(200));
     assert_eq!(
         new.pixels(),
         retired,
         "unmount retires the transferred trajectory"
     );
+    t.finish();
 }
 
 pub(crate) fn nested_fling_failure_keeps_first_panic_and_a_new_gesture_makes_progress() {
     use flui_foundation::geometry::Axis::Vertical;
     use std::sync::atomic::{AtomicBool, Ordering};
     for competing in [false, true] {
-        let (outer, inner, vsync) = (
-            ScrollController::new(),
-            ScrollController::new(),
-            Vsync::new(),
-        );
-        let mut laid = crate::common::lay_out_animated(
-            nested_fling_content(&outer, &inner, &vsync, Vertical, Vertical, false, false),
-            tight(300.0, 300.0),
-            vsync,
+        let (outer, inner) = (ScrollController::new(), ScrollController::new());
+        let mut t = show(
+            300.0,
+            300.0,
+            nested_fling_content(&outer, &inner, Vertical, Vertical, false, false),
         );
         outer.jump_to(600.0).expect("no build is running");
-        inner.jump_to(650.0).expect("no build is running");
-        laid.tick();
+        inner.jump_to(610.0).expect("no build is running");
+        t.pump();
         let listenable = outer.listenable();
         let first = Arc::new(AtomicBool::new(true));
         let fail = Arc::clone(&first);
@@ -3943,11 +3886,9 @@ pub(crate) fn nested_fling_failure_keeps_first_panic_and_a_new_gesture_makes_pro
                 "second parent handoff notification"
             );
         }));
-        release_inner_fling(&laid, Vertical, false);
+        release_inner_fling(&mut t, Vertical, false);
         let ((), log) = flui_testing::log_capture::capture(|| {
-            for _ in 0..15 {
-                laid.pump_for(Duration::from_millis(16));
-            }
+            t.pump_for(FRAME * 15);
         });
         assert_contained_sampling_failure(&log, "first parent handoff notification");
         let expected = if competing {
@@ -3971,16 +3912,15 @@ pub(crate) fn nested_fling_failure_keeps_first_panic_and_a_new_gesture_makes_pro
         first_id.detach();
         second_id.detach();
         outer.jump_to(600.0).expect("no build is running");
-        inner.jump_to(650.0).expect("no build is running");
-        laid.tick();
-        release_inner_fling(&laid, Vertical, false);
-        for _ in 0..15 {
-            laid.pump_for(Duration::from_millis(16));
-        }
+        inner.jump_to(610.0).expect("no build is running");
+        t.pump();
+        release_inner_fling(&mut t, Vertical, false);
+        t.pump_for(FRAME * 15);
         assert!(
             outer.pixels() > 600.0,
             "after containment a fresh gesture still hands off"
         );
+        t.finish();
     }
 }
 
@@ -4040,19 +3980,15 @@ fn assert_scroll_failure(payload: &Box<dyn std::any::Any + Send>, expected: &str
 pub(crate) fn nested_fling_equal_edge_jump_cancels_old_handoff_and_next_gesture_recovers() {
     use flui_foundation::geometry::Axis::Vertical;
     use std::sync::atomic::{AtomicBool, Ordering};
-    let (outer, inner, vsync) = (
-        ScrollController::new(),
-        ScrollController::new(),
-        Vsync::new(),
-    );
-    let mut laid = crate::common::lay_out_animated(
-        nested_fling_content(&outer, &inner, &vsync, Vertical, Vertical, false, false),
-        tight(300.0, 300.0),
-        vsync,
+    let (outer, inner) = (ScrollController::new(), ScrollController::new());
+    let mut t = show(
+        300.0,
+        300.0,
+        nested_fling_content(&outer, &inner, Vertical, Vertical, false, false),
     );
     outer.jump_to(600.0).expect("no build is running");
-    inner.jump_to(650.0).expect("no build is running");
-    laid.tick();
+    inner.jump_to(610.0).expect("no build is running");
+    t.pump();
     let pending_jump = Arc::new(AtomicBool::new(true));
     let jump = Arc::clone(&pending_jump);
     let controller = inner.clone();
@@ -4064,15 +4000,14 @@ pub(crate) fn nested_fling_equal_edge_jump_cancels_old_handoff_and_next_gesture_
             controller.jump_to(800.0).expect("no build is running");
         }
     }));
-    release_inner_fling(&laid, Vertical, false);
+    let finger = drag_inner(&mut t, Vertical, false);
     assert_eq!(
         inner.pixels(),
         670.0,
         "actual release retains its accepted velocity"
     );
-    for _ in 0..15 {
-        laid.pump_for(Duration::from_millis(16));
-    }
+    finger.release(&mut t);
+    t.pump_for(FRAME * 15);
     assert!(
         !pending_jump.load(Ordering::SeqCst),
         "edge notification actually reentered jump_to"
@@ -4084,25 +4019,23 @@ pub(crate) fn nested_fling_equal_edge_jump_cancels_old_handoff_and_next_gesture_
         "the explicit equal-edge jump cancels the older residual impulse"
     );
     listener.detach();
-    inner.jump_to(650.0).expect("no build is running");
+    inner.jump_to(610.0).expect("no build is running");
     outer.jump_to(600.0).expect("no build is running");
-    laid.tick();
-    release_inner_fling(&laid, Vertical, false);
-    for _ in 0..15 {
-        laid.pump_for(Duration::from_millis(16));
-    }
+    t.pump();
+    release_inner_fling(&mut t, Vertical, false);
+    t.pump_for(FRAME * 15);
     assert!(
         outer.pixels() > 600.0,
         "a fresh gesture can still hand off after cancellation"
     );
+    t.finish();
 }
 
 pub(crate) fn nested_fling_skips_saturated_parent_and_reentrant_jump_retires_transfer() {
-    let (outer, middle, inner, vsync) = (
+    let (outer, middle, inner) = (
         ScrollController::new(),
         ScrollController::new(),
         ScrollController::new(),
-        Vsync::new(),
     );
     let leaf = SingleChildScrollView::new()
         .controller(inner.clone())
@@ -4120,24 +4053,19 @@ pub(crate) fn nested_fling_skips_saturated_parent_and_reentrant_jump_retires_tra
             SizedBox::new(200.0, 200.0).child(middle_view).boxed(),
             SizedBox::new(200.0, 4800.0).boxed(),
         ]));
-    let mut laid = crate::common::lay_out_animated(
-        VsyncScope::new(vsync.clone(), outer_view),
-        tight(200.0, 200.0),
-        vsync,
-    );
+    let mut t = show(200.0, 200.0, outer_view);
     outer.jump_to(600.0).expect("no build is running");
     middle.jump_to(800.0).expect("no build is running");
-    inner.jump_to(650.0).expect("no build is running");
-    laid.tick();
-    release_inner_fling(&laid, flui_foundation::geometry::Axis::Vertical, false);
+    inner.jump_to(610.0).expect("no build is running");
+    t.pump();
+    let finger = drag_inner(&mut t, flui_foundation::geometry::Axis::Vertical, false);
     assert_eq!(
         inner.pixels(),
         670.0,
         "leaf claimed the post-threshold move"
     );
-    for _ in 0..15 {
-        laid.pump_for(Duration::from_millis(16));
-    }
+    finger.release(&mut t);
+    t.pump_for(FRAME * 15);
     assert_eq!(
         middle.pixels(),
         800.0,
@@ -4149,8 +4077,8 @@ pub(crate) fn nested_fling_skips_saturated_parent_and_reentrant_jump_retires_tra
     );
 
     outer.jump_to(600.0).expect("no build is running");
-    inner.jump_to(650.0).expect("no build is running");
-    laid.tick();
+    inner.jump_to(610.0).expect("no build is running");
+    t.pump();
     let once = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let entered = Arc::clone(&once);
     let reentrant = outer.clone();
@@ -4160,10 +4088,8 @@ pub(crate) fn nested_fling_skips_saturated_parent_and_reentrant_jump_retires_tra
             reentrant.jump_to(123.0).expect("no build is running");
         }
     }));
-    release_inner_fling(&laid, flui_foundation::geometry::Axis::Vertical, false);
-    for _ in 0..15 {
-        laid.pump_for(Duration::from_millis(16));
-    }
+    release_inner_fling(&mut t, flui_foundation::geometry::Axis::Vertical, false);
+    t.pump_for(FRAME * 15);
     assert!(
         !once.load(std::sync::atomic::Ordering::SeqCst),
         "real transferred motion invoked the reentrant listener"
@@ -4173,7 +4099,7 @@ pub(crate) fn nested_fling_skips_saturated_parent_and_reentrant_jump_retires_tra
         123.0,
         "reentrant jump cancels the accepted trajectory"
     );
-    laid.pump_for(Duration::from_millis(200));
+    t.pump_for(Duration::from_millis(200));
     assert_eq!(
         outer.pixels(),
         123.0,
@@ -4181,16 +4107,15 @@ pub(crate) fn nested_fling_skips_saturated_parent_and_reentrant_jump_retires_tra
     );
     listener.detach();
     outer.jump_to(600.0).expect("no build is running");
-    inner.jump_to(650.0).expect("no build is running");
-    laid.tick();
-    release_inner_fling(&laid, flui_foundation::geometry::Axis::Vertical, false);
-    for _ in 0..15 {
-        laid.pump_for(Duration::from_millis(16));
-    }
+    inner.jump_to(610.0).expect("no build is running");
+    t.pump();
+    release_inner_fling(&mut t, flui_foundation::geometry::Axis::Vertical, false);
+    t.pump_for(FRAME * 15);
     assert!(
         outer.pixels() > 600.0,
         "fresh handoff recovers after reentry"
     );
+    t.finish();
 }
 
 fn reveal_target_content(axis: flui_foundation::geometry::Axis) -> flui_view::BoxedView {
@@ -4199,11 +4124,10 @@ fn reveal_target_content(axis: flui_foundation::geometry::Axis) -> flui_view::Bo
 
 pub(crate) fn nested_fling_bouncing_parent_at_extent_absorbs_before_grandparent() {
     use flui_foundation::geometry::Axis::Vertical;
-    let (outer, middle, inner, vsync) = (
+    let (outer, middle, inner) = (
         ScrollController::new(),
         ScrollController::new(),
         ScrollController::new(),
-        Vsync::new(),
     );
     let leaf = SingleChildScrollView::new()
         .controller(inner.clone())
@@ -4222,29 +4146,26 @@ pub(crate) fn nested_fling_bouncing_parent_at_extent_absorbs_before_grandparent(
             SizedBox::new(200.0, 200.0).child(middle_view).boxed(),
             SizedBox::new(200.0, 4800.0).boxed(),
         ]));
-    let mut laid = crate::common::lay_out_animated(
-        VsyncScope::new(vsync.clone(), outer_view),
-        tight(200.0, 200.0),
-        vsync,
-    );
+    let mut t = show(200.0, 200.0, outer_view);
     outer.jump_to(600.0).expect("no build is running");
     middle.jump_to(800.0).expect("no build is running");
-    inner.jump_to(650.0).expect("no build is running");
-    laid.tick();
+    inner.jump_to(610.0).expect("no build is running");
+    t.pump();
     assert_eq!(
         middle.position().max_scroll_extent(),
         800.0,
         "parent starts at its outward edge"
     );
-    release_inner_fling(&laid, Vertical, false);
+    let finger = drag_inner(&mut t, Vertical, false);
     assert_eq!(
         inner.pixels(),
         670.0,
         "actual leaf claimed the post-threshold move"
     );
+    finger.release(&mut t);
     let mut parent_overscrolled = false;
     for _ in 0..40 {
-        laid.pump_for(Duration::from_millis(16));
+        t.pump_for(Duration::from_millis(16));
         parent_overscrolled |= middle.pixels() > 800.0;
         assert_eq!(
             outer.pixels(),
@@ -4257,22 +4178,20 @@ pub(crate) fn nested_fling_bouncing_parent_at_extent_absorbs_before_grandparent(
         "actual parent ballistic physics received the boundary impulse"
     );
     assert_eq!(inner.pixels(), 800.0);
-    for _ in 0..500 {
-        laid.pump_for(Duration::from_millis(16));
-    }
+    t.pump_for(FRAME * 500);
     assert_eq!(
         middle.pixels(),
         800.0,
         "absorbed impulse springs back locally"
     );
     assert_eq!(outer.pixels(), 600.0);
-    inner.jump_to(650.0).expect("no build is running");
+    inner.jump_to(610.0).expect("no build is running");
     middle.jump_to(800.0).expect("no build is running");
-    laid.tick();
-    release_inner_fling(&laid, Vertical, false);
+    t.pump();
+    release_inner_fling(&mut t, Vertical, false);
     let mut recovered = false;
     for _ in 0..40 {
-        laid.pump_for(Duration::from_millis(16));
+        t.pump_for(Duration::from_millis(16));
         recovered |= middle.pixels() > 800.0;
     }
     assert!(
@@ -4280,6 +4199,7 @@ pub(crate) fn nested_fling_bouncing_parent_at_extent_absorbs_before_grandparent(
         "next real gesture still reaches the parent physics"
     );
     assert_eq!(outer.pixels(), 600.0);
+    t.finish();
 }
 
 fn reveal_target_content_at(
@@ -4840,11 +4760,7 @@ pub(crate) fn nested_fling_custom_physics_failure_and_retirement_preserve_first_
     for (boundary_fault, retirement_fault) in
         [(false, false), (true, false), (false, true), (true, true)]
     {
-        let (outer, inner, vsync) = (
-            ScrollController::new(),
-            ScrollController::new(),
-            Vsync::new(),
-        );
+        let (outer, inner) = (ScrollController::new(), ScrollController::new());
         let fail_boundary = Arc::new(AtomicBool::new(boundary_fault));
         let fail_drop = Arc::new(AtomicBool::new(retirement_fault));
         let parent = SingleChildScrollView::new()
@@ -4864,19 +4780,16 @@ pub(crate) fn nested_fling_custom_physics_failure_and_retirement_preserve_first_
                     .boxed(),
                 SizedBox::new(200.0, 4800.0).boxed(),
             ]));
-        let mut laid = crate::common::lay_out_animated(
-            VsyncScope::new(vsync.clone(), parent),
-            tight(200.0, 200.0),
-            vsync,
-        );
+        let mut t = show(200.0, 200.0, parent);
         outer.jump_to(600.0).expect("no build is running");
-        inner.jump_to(650.0).expect("no build is running");
-        laid.tick();
-        release_inner_fling(&laid, Vertical, false);
+        inner.jump_to(610.0).expect("no build is running");
+        t.pump();
+        let finger = drag_inner(&mut t, Vertical, false);
         assert_eq!(inner.pixels(), 670.0);
+        finger.release(&mut t);
         let ((), log) = flui_testing::log_capture::capture(|| {
             for _ in 0..500 {
-                laid.pump_for(Duration::from_millis(16));
+                t.pump();
                 let fault_pending = if boundary_fault {
                     fail_boundary.load(Ordering::SeqCst)
                 } else {
@@ -4915,17 +4828,16 @@ pub(crate) fn nested_fling_custom_physics_failure_and_retirement_preserve_first_
         // A failed boundary can leave the uncreated simulation's fault armed.
         // Disable it before checking the next gesture.
         fail_drop.store(false, Ordering::SeqCst);
-        inner.jump_to(650.0).expect("no build is running");
+        inner.jump_to(610.0).expect("no build is running");
         outer.jump_to(600.0).expect("no build is running");
-        laid.tick();
-        release_inner_fling(&laid, Vertical, false);
-        for _ in 0..15 {
-            laid.pump_for(Duration::from_millis(16));
-        }
+        t.pump();
+        release_inner_fling(&mut t, Vertical, false);
+        t.pump_for(FRAME * 15);
         assert!(
             outer.pixels() > 600.0,
             "fresh transfer makes progress after containment"
         );
+        t.finish();
     }
 }
 
@@ -5013,11 +4925,10 @@ impl flui_view::ViewState<ScrollInBuild> for ScrollInBuildState {
 /// (ADR-0074 §5.2).
 pub(crate) fn controller_mutation_during_build_is_refused() {
     let scroll = ScrollController::new();
-    let vsync = Vsync::new();
     let outcome = Rc::new(std::cell::RefCell::new(Vec::new()));
     let tree = |drive: bool| {
         flui_widgets::Column::new((
-            SizedBox::new(300.0, 300.0).child(animated_scroll_content(&scroll, &vsync)),
+            SizedBox::new(300.0, 300.0).child(long_list(&scroll)),
             ScrollInBuild {
                 scroll: scroll.clone(),
                 drive,
@@ -5025,20 +4936,21 @@ pub(crate) fn controller_mutation_during_build_is_refused() {
             },
         ))
     };
-    let mut laid = lay_out(tree(false), tight(300.0, 600.0));
+    let mut t = show(300.0, 600.0, tree(false));
     scroll
         .jump_to(10.0)
         .expect("a jump outside build is accepted");
     assert_eq!(scroll.pixels(), 10.0);
 
-    laid.pump_widget(tree(true));
-    advance_scroll_run(&mut laid);
+    t.replace_root(crate::nested_scroll::framed(300.0, 600.0, tree(true)));
+    t.pump_for(FRAME * 3);
 
     let refused = flui_foundation::MutatedDuringBuild {
         controller: "ScrollController",
     };
     assert_eq!(*outcome.borrow(), vec![Err(refused), Err(refused)]);
     assert_eq!(scroll.pixels(), 10.0, "a refused mutation moves nothing");
+    t.finish();
 }
 
 /// A behavior that answers every question the same way and counts how often
@@ -5102,24 +5014,28 @@ impl flui_widgets::ScrollPhysics for PinnedPhysics {
 /// Drag a 300 px viewport over 800 px of `view`'s content up by 50 px and
 /// return the offset it lands on.
 fn dragged_offset(view: impl Fn(&ScrollController) -> flui_view::BoxedView) -> f64 {
-    dragged_offset_with(flui_platform::input::pointer::PointerKind::Touch, view)
+    dragged_offset_with(PointerDevice::Touch, view)
 }
 
 fn dragged_offset_with(
-    kind: flui_platform::input::pointer::PointerKind,
+    device: PointerDevice,
     view: impl Fn(&ScrollController) -> flui_view::BoxedView,
 ) -> f64 {
     let controller = ScrollController::new();
-    let scoped = lay_out(view(&controller), tight(300.0, 300.0));
-    scoped.dispatch_pointer_down_with_kind(150.0, 200.0, kind);
-    scoped.dispatch_pointer_move(150.0, 150.0);
-    scoped.dispatch_pointer_up(150.0, 150.0);
-    controller.pixels()
+    let mut t = show(300.0, 300.0, view(&controller));
+    let pointer = HeldPointer::named("dragging", device);
+    pointer.press(&mut t, pt(150.0, 200.0));
+    pointer.move_to(&mut t, pt(150.0, 150.0));
+    // The pointer rests before it lifts, so the release carries no speed.
+    t.pump_for(Duration::from_millis(300));
+    pointer.release(&mut t);
+    let offset = controller.pixels();
+    t.finish();
+    offset
 }
 
-/// With no configuration, a scroll view drags with a finger, a pen, a
-/// trackpad and a virtual pointer, and leaves a mouse drag to selection: the
-/// mouse scrolls it by its wheel and the scrollbar.
+/// With no configuration, a scroll view drags with a finger, a pen and a virtual pointer, and
+/// leaves a mouse drag to selection: the mouse scrolls it by its wheel and the scrollbar.
 pub(crate) fn the_default_scroll_behavior_leaves_a_mouse_drag_to_selection() {
     let list = |controller: &ScrollController| {
         SingleChildScrollView::new()
@@ -5127,18 +5043,15 @@ pub(crate) fn the_default_scroll_behavior_leaves_a_mouse_drag_to_selection() {
             .child(SizedBox::new(300.0, 800.0))
             .boxed()
     };
-    let pen = flui_platform::input::pointer::PointerKind::Pen {
-        tool: flui_platform::input::pointer::PenTool::Tip,
-    };
-    for kind in [
-        flui_platform::input::pointer::PointerKind::Touch,
-        pen,
-        flui_platform::input::pointer::PointerKind::Virtual,
+    for device in [
+        PointerDevice::Touch,
+        PointerDevice::Pen,
+        PointerDevice::Virtual,
     ] {
-        assert_eq!(dragged_offset_with(kind, list), 50.0, "{kind:?} drags");
+        assert_eq!(dragged_offset_with(device, list), 50.0, "{device:?} drags");
     }
     assert_eq!(
-        dragged_offset_with(flui_platform::input::pointer::PointerKind::Mouse, list),
+        dragged_offset_with(PointerDevice::Mouse, list),
         0.0,
         "the mouse leaves the drag"
     );
@@ -5150,7 +5063,7 @@ pub(crate) fn the_default_scroll_behavior_leaves_a_mouse_drag_to_selection() {
             .boxed()
     };
     assert_eq!(
-        dragged_offset_with(flui_platform::input::pointer::PointerKind::Mouse, every),
+        dragged_offset_with(PointerDevice::Mouse, every),
         50.0,
         "a view that names every device takes the mouse"
     );
@@ -5230,17 +5143,20 @@ pub(crate) fn the_default_scroll_behavior_follows_the_platform_convention() {
                 .controller(controller.clone())
                 .child(SizedBox::new(300.0, 800.0)),
         );
-        let scoped = lay_out(view, tight(300.0, 300.0));
+        let mut t = show(300.0, 300.0, view);
         // A pull down at the top proposes a negative offset.
-        scoped.dispatch_pointer_down(150.0, 100.0);
-        scoped.dispatch_pointer_move(150.0, 150.0);
+        let finger = HeldPointer::touch();
+        finger.press(&mut t, pt(150.0, 100.0));
+        finger.move_to(&mut t, pt(150.0, 150.0));
         assert_eq!(
             controller.pixels() < 0.0,
             overscrolls,
             "{platform:?}: offset {}",
             controller.pixels()
         );
-        scoped.dispatch_pointer_up(150.0, 150.0);
+        finger.release(&mut t);
+        t.settle();
+        t.finish();
     }
 }
 
@@ -5260,15 +5176,16 @@ pub(crate) fn a_scroll_view_asks_its_behavior_again_only_when_it_changes() {
         )
     };
     let first = CountingBehavior::new(Rc::new(ClampingScrollPhysics::new()), PointerKindSet::all());
-    let mut laid = lay_out(content(&first), tight(300.0, 300.0));
+    let mut t = show(300.0, 300.0, content(&first));
     assert_eq!(first.asked.get(), 1, "mounting asks once");
-    laid.pump_widget(content(&first));
+    t.replace_root(crate::nested_scroll::framed(300.0, 300.0, content(&first)));
     assert_eq!(first.asked.get(), 1, "the same behavior is not asked again");
     let second =
         CountingBehavior::new(Rc::new(ClampingScrollPhysics::new()), PointerKindSet::all());
-    laid.pump_widget(content(&second));
+    t.replace_root(crate::nested_scroll::framed(300.0, 300.0, content(&second)));
     assert_eq!(second.asked.get(), 1, "another behavior is asked");
     assert_eq!(first.asked.get(), 1);
+    t.finish();
 }
 
 /// Physics constructors refuse coefficients outside the open unit range.

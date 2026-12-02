@@ -107,9 +107,6 @@ pub fn mounted_geometry_in_a_scaffold_slot_is_exactly_56_by_56_at_the_end_float_
 ///
 /// Red-check: drop the well's description (the label's node is no button).
 pub fn a_floating_action_button_is_a_button_node_enabled_or_disabled() {
-    use flui_protocol::act::ActParams;
-    use flui_protocol::client::Connection as _;
-    use flui_protocol::method::SemanticsAct;
     use flui_sdk::widgets::Text;
     use std::cell::Cell;
     use std::rc::Rc;
@@ -134,9 +131,7 @@ pub fn a_floating_action_button_is_a_button_node_enabled_or_disabled() {
             "{name}:\n{shown}"
         );
         if enabled {
-            t.connection_mut()
-                .call::<SemanticsAct>(ActParams::new(add.locator().clone(), ActionName::Invoke))
-                .unwrap_or_else(|error| panic!("the button takes a click: {error:?}"));
+            t.semantics_action(&add, ActionName::Invoke);
             t.pump();
             assert_eq!(pressed.get(), 1, "a click on the node presses the button");
         }

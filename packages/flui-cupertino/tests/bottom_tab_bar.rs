@@ -55,12 +55,10 @@ pub fn each_item_is_one_node_its_click_reaches_on_tap() {
     use std::cell::Cell;
     use std::rc::Rc;
 
-    use flui_protocol::act::ActParams;
-    use flui_protocol::client::{CallError, Connection as _};
     use flui_protocol::error::ErrorCode;
-    use flui_protocol::method::SemanticsAct;
     use flui_protocol::tree::outline;
     use flui_protocol::wire::{ActionName, Role};
+    use flui_testing::scenario::TestError;
 
     for tappable in [true, false] {
         let name = if tappable {
@@ -93,13 +91,9 @@ pub fn each_item_is_one_node_its_click_reaches_on_tap() {
         }
         for (index, label) in ["Home", "Settings"].into_iter().enumerate() {
             tapped.set(None);
-            let activated = t.connection_mut().call::<SemanticsAct>(ActParams::new(
-                find::text(label).locator().clone(),
-                ActionName::Select,
-            ));
+            let activated = t.try_semantics_action(&find::text(label), ActionName::Select);
             if tappable {
-                activated
-                    .unwrap_or_else(|error| panic!("{name}: {label} takes a click: {error:?}"));
+                activated.unwrap_or_else(|error| panic!("{name}: {label} takes a click: {error}"));
                 t.pump();
                 assert_eq!(
                     tapped.get(),
@@ -110,7 +104,7 @@ pub fn each_item_is_one_node_its_click_reaches_on_tap() {
                 assert!(
                     matches!(
                         &activated,
-                        Err(CallError::Failed(error)) if error.code == ErrorCode::ActionUnsupported
+                        Err(TestError::Agent { error, .. }) if error.code == ErrorCode::ActionUnsupported
                     ),
                     "{name}: {label} without a tap refuses the click: {activated:?}"
                 );

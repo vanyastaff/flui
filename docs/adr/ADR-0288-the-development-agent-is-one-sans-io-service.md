@@ -20,7 +20,11 @@
   for §1's last sentence only: an app that installs no hook links none of the agent's owner
   side; and [ADR-0403](ADR-0403-a-protocol-method-is-named-for-its-subject-or-its-instrument.md)
   for the names `input.release`, `record.start` and `record.stop` and the event names `input`,
-  `record` and `record_native` in §9, §10 and §11 only: what the methods do is unchanged.
+  `record` and `record_native` in §9, §10 and §11 only: what the methods do is unchanged; and
+  [ADR-0410](ADR-0410-the-agents-device-owns-the-scroll-or-trackpad-gesture-under-way.md) for
+  three clauses of §9 only: its refusal of a trackpad gesture as `not_supported`, its list of
+  what a sequence leaves held and a release lets go, and its list of what is refused whole
+  before anything plays.
 - **Related:** [ADR-0238](ADR-0238-flui-driver-protocol.md) (the protocol);
   [ADR-0287](ADR-0287-owner-state-is-committed-before-user-code-runs.md) (user code runs after
   the state is committed); [ADR-0083](ADR-0083-one-frame-transaction-in-flui-runtime.md) (what

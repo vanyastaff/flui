@@ -36,10 +36,10 @@ use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
 use flui_view::{BoxedView, ViewExt};
 use flui_widgets::{Column, SelectionArea, SizedBox, Text, WidgetsApp};
 
-use crate::common::contact::Contact;
 use crate::common::paragraphs::{Shown, paragraphs};
 use crate::common::{LaidOut, lay_out, painted_selection, rgba, tight};
 use flui_foundation::inspect::Rgba;
+use flui_testing::scenario::HeldPointer;
 
 const FIRST: &str = "Hello world";
 const SECOND: &str = "Second line";
@@ -401,7 +401,7 @@ pub(crate) fn a_removed_text_hands_its_end_to_the_text_beside_it() {
     let mut scene = Scene::over(nested(true, true));
     let (first, second) = (scene.index_of(FIRST), scene.index_of(SECOND));
     let (from, over) = (scene.at(first, 0.3), scene.at(second, 0.5));
-    let mouse = Contact::mouse();
+    let mouse = HeldPointer::mouse();
     mouse.press(&mut scene.t, from);
     for step in 1..=4_u32 {
         scene.t.pump_for(Duration::from_millis(16));

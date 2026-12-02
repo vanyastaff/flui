@@ -36,7 +36,7 @@ use flui_driver::lane::windows::roles::{ROLES, expected_wire_role};
 use flui_driver::protocol::geometry::{LogicalInsets, LogicalPoint};
 use flui_driver::protocol::input::{
     ActionSequence, DeviceClass, ImeAction, InputKind, InputSource, PointerAction, PointerButton,
-    PointerDevice, ScrollUnit, TrackpadAction, WheelAction,
+    PointerDevice, ScrollPrecision, ScrollUnit, TrackpadAction, WheelAction,
 };
 use flui_driver::protocol::report::Check;
 use flui_driver::protocol::report::{Outcome, Report};
@@ -646,6 +646,8 @@ fn input_with(
                     delta_x: 0.0,
                     delta_y: 40.0,
                     unit: ScrollUnit::Pixel,
+                    precision: ScrollPrecision::Unknown,
+                    phase: None,
                 }],
             }]))?;
         let entries = journal_since(driver, since)?;
@@ -887,34 +889,23 @@ fn the_macos_notes_scenario_passes_with_the_macos_conventions_on_the_headless_ta
 fn the_web_input_scenario_passes_on_the_headless_target() {
     passed(&run("web-input", headless(|| Controls), web_input));
 }
-/// The Android input scenario on the headless target, whose windows take no injected touchpad
-/// gesture yet: that row alone is `cannot_verify`, naming what is missing. Through the Android
-/// lane it runs on a device or an emulator
-/// (`android_device::the_android_input_scenario_runs_through_the_os_lane`).
+
+/// The Android input scenario on the headless target, whose window plays the touchpad's pinch
+/// and journals it as a trackpad's gesture. Through the Android lane it runs on a device or an
+/// emulator (`android_device::the_android_input_scenario_runs_through_the_os_lane`), where no OS
+/// lane sends the pinch.
 #[test]
-fn the_android_input_scenario_passes_on_the_headless_target_but_its_touchpad_row() {
+fn the_android_input_scenario_passes_on_the_headless_target() {
     let report = run("android-input", headless(|| Controls), android_input);
-    let (touchpad, rest): (Vec<&Check>, Vec<&Check>) = report
-        .checks()
-        .iter()
-        .partition(|check| check.name.contains("touchpad"));
-    let failed: Vec<&&Check> = rest
-        .iter()
-        .filter(|check| check.outcome != Outcome::Passed)
-        .collect();
-    assert_eq!(failed, Vec::<&&Check>::new());
-    assert!(rest.len() > 5, "the scenario made its checks: {rest:#?}");
-    match touchpad.as_slice() {
-        [check] => assert!(
-            matches!(
-                &check.outcome,
-                Outcome::CannotVerify { capability: Some(capability), .. }
-                    if capability == "input.inject"
-            ),
-            "{check:?}"
-        ),
-        other => panic!("one touchpad row: {other:#?}"),
-    }
+    assert!(
+        report
+            .checks()
+            .iter()
+            .any(|check| check.name.contains("touchpad")),
+        "the scenario made its touchpad check: {:#?}",
+        report.checks()
+    );
+    passed(&report);
 }
 
 /// The roles page of the headless scenario app as `accesskit_android` serves it, written out by

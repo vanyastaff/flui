@@ -263,9 +263,6 @@ pub fn a_selected_icon_button_hovers_in_primary() {
 /// button is a nameless node over an `Image` node).
 pub fn a_labelled_icon_names_the_button_it_sits_in() {
     use flui_material::{ElevatedButton, FloatingActionButton};
-    use flui_protocol::act::ActParams;
-    use flui_protocol::client::Connection as _;
-    use flui_protocol::method::SemanticsAct;
     use flui_sdk::widgets::IconData;
     use std::cell::Cell;
 
@@ -304,9 +301,8 @@ pub fn a_labelled_icon_names_the_button_it_sits_in() {
             children_of(&tree, node.id).is_some_and(<[_]>::is_empty),
             "{name}:\n{shown}"
         );
-        t.connection_mut()
-            .call::<SemanticsAct>(ActParams::new(add.locator().clone(), ActionName::Invoke))
-            .unwrap_or_else(|error| panic!("{name}: the button takes a click: {error:?}"));
+        t.try_semantics_action(&add, ActionName::Invoke)
+            .unwrap_or_else(|error| panic!("{name}: the button takes a click: {error}"));
         t.pump();
         assert_eq!(pressed.get(), 1, "{name}: a click on the node presses it");
         t.finish();

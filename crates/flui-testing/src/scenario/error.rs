@@ -6,6 +6,7 @@ use std::panic::Location;
 use std::time::Duration;
 
 use flui_protocol::act::ActionabilityCheck;
+use flui_protocol::audit::AuditReport;
 use flui_protocol::error::ErrorObject;
 use flui_protocol::locator::Locator;
 use flui_protocol::wait::{Condition, Observation, UnsettledCause, WaitEnd};
@@ -83,6 +84,15 @@ pub enum TestError {
         /// The step.
         diagnosis: Box<Diagnosis>,
     },
+    /// An audit did not pass ([`Tester::audit`](super::Tester::audit)): an element breaks a rule,
+    /// or a rule asked for did not run.
+    #[non_exhaustive]
+    AuditFailed {
+        /// What the window answered: its findings, the rules that ran and the ones that did not.
+        report: Box<AuditReport>,
+        /// The step; its candidates are the findings.
+        diagnosis: Box<Diagnosis>,
+    },
     /// A read in process starts at the render object that forms the element a find names, and
     /// none forms it: the element is a region a render object's semantics authored.
     #[non_exhaustive]
@@ -151,6 +161,7 @@ impl TestError {
             | Self::Unsatisfied { diagnosis, .. }
             | Self::NotSettled { diagnosis, .. }
             | Self::Agent { diagnosis, .. }
+            | Self::AuditFailed { diagnosis, .. }
             | Self::NoRenderObject { diagnosis, .. }
             | Self::RenderObjectCount { diagnosis, .. }
             | Self::Unanswered { diagnosis, .. }
@@ -169,6 +180,7 @@ impl TestError {
             | Self::Unsatisfied { diagnosis, .. }
             | Self::NotSettled { diagnosis, .. }
             | Self::Agent { diagnosis, .. }
+            | Self::AuditFailed { diagnosis, .. }
             | Self::NoRenderObject { diagnosis, .. }
             | Self::RenderObjectCount { diagnosis, .. }
             | Self::Unanswered { diagnosis, .. }
@@ -231,6 +243,26 @@ impl TestError {
                 write!(f, "the application did not settle within {limit:?}")
             }
             Self::Agent { error, .. } => write!(f, "the window answered {error}"),
+            Self::AuditFailed { report, .. } => {
+                write!(
+                    f,
+                    "the audit answered {}: {} element(s) break a rule",
+                    report.verdict.name(),
+                    report.findings.len()
+                )?;
+                if report.truncated > 0 {
+                    write!(f, " and {} more not listed", report.truncated)?;
+                }
+                for skipped in &report.not_checked {
+                    write!(
+                        f,
+                        "\n`{}` did not run: {}",
+                        skipped.rule.name(),
+                        skipped.reason
+                    )?;
+                }
+                Ok(())
+            }
             Self::NoRenderObject { find, .. } => write!(
                 f,
                 "no render object forms the element {find:?} names: a read in process starts at one"

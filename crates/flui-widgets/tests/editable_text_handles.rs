@@ -45,8 +45,8 @@ use flui_widgets::{
     SelectionHandles, Semantics, SizedBox, Text, TextEditingController, WidgetsApp,
 };
 
-use crate::common::contact::Contact;
 use crate::common::{LaidOut, lay_out, tight};
+use flui_testing::scenario::HeldPointer;
 
 const WORDS: &str = "alpha beta gamma";
 
@@ -238,8 +238,8 @@ impl Scene {
 
     /// A primary mouse click at `at`.
     fn click(&mut self, at: LogicalPoint) {
-        Contact::mouse().press(&mut self.t, at);
-        Contact::mouse().release(&mut self.t);
+        HeldPointer::mouse().press(&mut self.t, at);
+        HeldPointer::mouse().release(&mut self.t);
         self.settle();
     }
 
@@ -575,12 +575,12 @@ pub(crate) fn a_finger_resting_on_the_caret_handle_keeps_it() {
     scene.tap(at);
     assert_eq!(scene.handles(), 1);
     let handle = scene.handle_at(caret);
-    Contact::touch().press(&mut scene.t, handle);
+    HeldPointer::touch().press(&mut scene.t, handle);
     for _ in 0..3 {
         scene.t.pump_for(Duration::from_millis(500));
     }
     assert_eq!(scene.handles(), 1, "the finger keeps it");
-    Contact::touch().release(&mut scene.t);
+    HeldPointer::touch().release(&mut scene.t);
     scene.settle();
     scene.t.pump_for(Duration::from_millis(600));
     assert_eq!(scene.handles(), 1, "its time starts again on the lift");
@@ -601,10 +601,10 @@ pub(crate) fn the_focus_leaving_mid_press_cancels_the_long_press() {
     scene.settle();
     assert!(scene.field_focus.has_primary_focus());
     let at = scene.along(width_of("alpha be"));
-    Contact::touch().press(&mut scene.t, at);
+    HeldPointer::touch().press(&mut scene.t, at);
     let _ = scene.elsewhere.request_focus();
     scene.t.pump_for(Duration::from_millis(1000));
-    Contact::touch().release(&mut scene.t);
+    HeldPointer::touch().release(&mut scene.t);
     scene.settle();
     assert!(!scene.field_focus.has_focus());
     assert!(scene.selection().is_empty(), "{:?}", scene.selection());
@@ -651,10 +651,10 @@ pub(crate) fn a_new_caret_handle_timeout_applies_to_the_shown_handle() {
 pub(crate) fn the_focus_leaving_before_a_tap_lifts_shows_no_handles() {
     let mut scene = Scene::over(CaretHandle::on_tap());
     let at = scene.along(start_of("alpha "));
-    Contact::touch().press(&mut scene.t, at);
+    HeldPointer::touch().press(&mut scene.t, at);
     let _ = scene.elsewhere.request_focus();
     scene.t.pump_for(Duration::from_millis(50));
-    Contact::touch().release(&mut scene.t);
+    HeldPointer::touch().release(&mut scene.t);
     scene.settle();
     assert!(!scene.field_focus.has_focus());
     assert_eq!(scene.handles(), 0);
@@ -909,14 +909,14 @@ pub(crate) fn an_edit_in_reply_to_a_long_press_ends_it() {
         }
     }));
     let at = scene.along(start_of("alpha be"));
-    Contact::touch().press(&mut scene.t, at);
+    HeldPointer::touch().press(&mut scene.t, at);
     scene.t.pump_for(Duration::from_millis(1000));
     scene.t.pump();
     let after_edit = scene.selection();
     let gamma = scene.along(start_of("alpha beta ga"));
-    Contact::touch().move_to(&mut scene.t, gamma);
+    HeldPointer::touch().move_to(&mut scene.t, gamma);
     scene.t.pump_for(Duration::from_millis(50));
-    Contact::touch().release(&mut scene.t);
+    HeldPointer::touch().release(&mut scene.t);
     scene.settle();
     listener.detach();
     assert!(!armed.get(), "the press selected beta");
@@ -935,16 +935,16 @@ pub(crate) fn an_edit_in_reply_to_a_long_press_ends_it() {
 pub(crate) fn an_edit_during_a_long_press_ends_it() {
     let mut scene = Scene::over(CaretHandle::NEVER);
     let at = scene.along(start_of("alpha be"));
-    Contact::touch().press(&mut scene.t, at);
+    HeldPointer::touch().press(&mut scene.t, at);
     scene.t.pump_for(Duration::from_millis(1000));
     scene.t.pump();
     assert_eq!(scene.selection(), 6..10, "the press selected beta");
     scene.controller.set_text("one two three");
     let after_edit = scene.selection();
     let gamma = scene.along(start_of("alpha beta ga"));
-    Contact::touch().move_to(&mut scene.t, gamma);
+    HeldPointer::touch().move_to(&mut scene.t, gamma);
     scene.t.pump_for(Duration::from_millis(50));
-    Contact::touch().release(&mut scene.t);
+    HeldPointer::touch().release(&mut scene.t);
     scene.settle();
     assert_eq!(scene.controller.text(), "one two three");
     assert_eq!(scene.selection(), after_edit);

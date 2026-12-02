@@ -2,15 +2,16 @@
 //! `Gesture` sent as it was built, a host with no agent, and a measured window over the tester's
 //! own steps.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
 use flui_animation::{Animatable as _, Animation, AnimationController, Tween};
 use flui_foundation::geometry::{Offset, Point, Rect, Size};
-use flui_interaction::pointer::HitTestBehavior;
+use flui_interaction::pointer::{HitTestBehavior, PointerDispatch};
 use flui_objects::{RenderConstrainedBox, RenderPadding, RenderParagraph, TranslationFraction};
 use flui_painting::{Alignment, DrawOp, paint::Paint, styling::Color};
+use flui_platform::EventTime;
 use flui_protocol::error::{ErrorCode, ErrorObject};
 use flui_protocol::geometry::{LogicalPoint, LogicalRect};
 use flui_protocol::input::ActionSequence;
@@ -20,14 +21,17 @@ use flui_testing::FrameReport;
 use flui_testing::heap::{CountingAllocator, HeapCounts};
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
 use flui_testing::perf::measure;
-use flui_testing::scenario::gesture::{Gesture, GestureError, Keys, Pointer, tap_at};
-use flui_testing::scenario::{FRAME, TestError, TestWindow, Tester, find};
+use flui_testing::scenario::gesture::{
+    Gesture, GestureError, Keys, Pointer, Trackpad, Wheel, tap_at,
+};
+use flui_testing::scenario::{FRAME, HeldPointer, TestError, TestWindow, Tester, find};
 use flui_testing::widgets::{SharedSignal, lay_out, tight};
-use flui_view::BoxedView;
 use flui_view::prelude::*;
+use flui_view::{BoxedView, EventContext};
 use flui_widgets::{
-    Align, Center, ColoredBox, Column, CustomPaint, GestureDetector, Opacity, Padding,
-    RepaintBoundary, Row, Semantics, SizedBox, SlideTransition, Text, Transform,
+    Align, Center, ColoredBox, Column, CustomPaint, GestureDetector, Listener, Opacity, Padding,
+    RepaintBoundary, Row, ScrollController, ScrollView as _, Semantics, SingleChildScrollView,
+    SizedBox, SlideTransition, Text, Transform, TransformSlot,
 };
 
 /// A group the test finds by `id`, around `child`.
@@ -259,7 +263,8 @@ fn a_gesture_held_past_the_long_press_delay_is_a_long_press_and_one_held_short_i
 /// contact stays with the window's input lease past the step. A key may stay down: the lease
 /// keeps it on a tester with an agent, and a tester without one refuses the gesture when it is
 /// performed. A sequence the protocol's plan refuses is refused by the builder, before any path
-/// plays it.
+/// plays it, a pinch or a pan split into more steps than a sequence plays among them, and one
+/// split into no steps is one step.
 #[test]
 fn a_gesture_refuses_an_unpaired_press_or_release() {
     let at = LogicalPoint::new(10.0, 10.0);
@@ -296,6 +301,31 @@ fn a_gesture_refuses_an_unpaired_press_or_release() {
         matches!(too_many, Err(GestureError::Plan(_))),
         "a sequence the protocol's plan refuses is refused when it is built: {too_many:?}"
     );
+    for (name, split) in [
+        ("pinch", Trackpad::at(at).pinch_in(2.0, u32::MAX)),
+        ("pan", Trackpad::at(at).pan_in(0.0, 10.0, u32::MAX)),
+    ] {
+        let refused = Gesture::new().trackpad(split).try_build();
+        assert!(
+            matches!(refused, Err(GestureError::Plan(_))),
+            "a {name} split into more steps than a sequence plays is refused, not built: \
+             {refused:?}"
+        );
+    }
+    for (name, split, one) in [
+        (
+            "pinch",
+            Trackpad::at(at).pinch_in(2.0, 0),
+            Trackpad::at(at).pinch(2.0),
+        ),
+        (
+            "pan",
+            Trackpad::at(at).pan_in(0.0, 10.0, 0),
+            Trackpad::at(at).pan(0.0, 10.0),
+        ),
+    ] {
+        assert_eq!(split, one, "a {name} split into no steps is one step");
+    }
 }
 
 /// `tap_at` is one touch contact, not a mouse, that moves to the point, goes down there and
@@ -346,6 +376,71 @@ fn tap_at_is_one_touch_contact_down_and_up_at_its_point() {
 fn tap_at_refuses_a_point_past_the_plans_range() {
     let past_the_range = flui_protocol::input::MAX_COORDINATE * 2.0;
     let _refused = tap_at(LogicalPoint::new(past_the_range, 0.0));
+}
+/// A pen is a device of its own, and `through` reports each of its points a frame after the one
+/// before and leaves the pointer at the last of them, so a move by an offset starts there. A
+/// path through no points stays where it was. With no agent the points keep their frame: the
+/// host stamps each at its instant of the sequence, where the agent plays a tick a frame.
+///
+/// Fails if a pen path plays as another device, if `through` spaces its points otherwise than a
+/// frame apart on either depth, or if a move by an offset after it starts where the path began.
+#[test]
+fn a_pen_path_through_points_reports_each_a_frame_apart_and_ends_at_the_last() {
+    let path = || {
+        Gesture::new()
+            .pointer(
+                Pointer::pen(LogicalPoint::new(10.0, 10.0))
+                    .down()
+                    .through(&[])
+                    .move_by(0.0, 5.0, FRAME)
+                    .through(&[LogicalPoint::new(10.0, 20.0), LogicalPoint::new(10.0, 40.0)])
+                    .move_by(5.0, 0.0, FRAME)
+                    .up(),
+            )
+            .build()
+    };
+    let lines = |seen: &[Seen]| -> Vec<String> {
+        seen.iter()
+            .map(|(line, _)| line.clone())
+            .collect::<Vec<String>>()
+    };
+    let gaps = |seen: &[Seen]| -> Vec<Duration> {
+        seen.windows(2)
+            .map(|pair| Duration::from_nanos(pair[1].1.as_nanos() - pair[0].1.as_nanos()))
+            .collect::<Vec<Duration>>()
+    };
+    let expected = [
+        "down pen (10, 10)",
+        "move pen (10, 15)",
+        "move pen (10, 20)",
+        "move pen (10, 40)",
+        "move pen (15, 40)",
+        "up pen (15, 40)",
+    ];
+
+    let log = Rc::new(RefCell::new(Vec::<Seen>::new()));
+    let mut t = Tester::mount(pointer_log(&log));
+    t.perform(&path());
+    let seen = log.borrow_mut().drain(..).collect::<Vec<Seen>>();
+    assert_eq!(lines(&seen), expected);
+    assert_eq!(
+        gaps(&seen),
+        [FRAME; 5],
+        "each point of the path is a frame after the one before"
+    );
+    t.finish();
+
+    let log = Rc::new(RefCell::new(Vec::<Seen>::new()));
+    let mut t = Tester::mount_unobserved(pointer_log(&log), TestWindow::default());
+    t.perform(&path());
+    let seen = log.borrow_mut().drain(..).collect::<Vec<Seen>>();
+    assert_eq!(lines(&seen), expected, "with no agent");
+    assert_eq!(
+        gaps(&seen),
+        [Duration::ZERO, FRAME, FRAME, FRAME, FRAME],
+        "with no agent a move is stamped at the start of its frame, the first with the press"
+    );
+    t.finish();
 }
 
 /// Shows the number a test sets, as text.
@@ -953,73 +1048,115 @@ fn answer_of(error: &TestError) -> ErrorObject {
     (**answer).clone()
 }
 
-/// The error a tester with no agent answers a sequence it refuses with, and how many taps the
-/// window heard.
-fn refused_unobserved(sequence: &ActionSequence) -> (ErrorObject, u32) {
-    let taps = Rc::new(Cell::new(0_u32));
-    let mut t = Tester::mount_unobserved(tap_counter(&taps), TestWindow::default());
-    let error = t
-        .try_perform(sequence)
-        .expect_err("the sequence is refused");
-    let answer = answer_of(&error);
-    drop(error);
+/// [`tap_counter`] under a listener, both counting into `heard`: a tap, each scroll signal and
+/// each pan-zoom update delivered at the detector.
+fn input_counter(heard: &Rc<Cell<u32>>) -> impl IntoView + use<> {
+    let (signals, zooms) = (Rc::clone(heard), Rc::clone(heard));
+    Listener::new()
+        .behavior(HitTestBehavior::Opaque)
+        .on_pointer_signal(
+            move |_ctx: &mut EventContext<'_>, _dispatch: PointerDispatch<'_>| {
+                signals.set(signals.get() + 1);
+            },
+        )
+        .on_pointer_pan_zoom_update(move |_ctx, _update| zooms.set(zooms.get() + 1))
+        .child(tap_counter(heard))
+}
+
+/// What a tester with no agent answers `sequence` with, and how many inputs of it
+/// [`input_counter`] heard.
+fn played_unobserved(sequence: &ActionSequence) -> (Result<(), ErrorObject>, u32) {
+    let heard = Rc::new(Cell::new(0_u32));
+    let mut t = Tester::mount_unobserved(input_counter(&heard), TestWindow::default());
+    let answer = t.try_perform(sequence).map_err(|error| answer_of(&error));
     t.finish();
-    (answer, taps.get())
+    (answer, heard.get())
 }
 
 /// A tester with no agent has no input lease, so a gesture that ends holding a key is refused
-/// with nothing of it played; a key the window cannot deliver and a trackpad gesture are refused
-/// as the agent refuses them. Each refusal is the window's answer, with its code, its message,
-/// its retry advice and, for what the window does not take, the capability that does not.
+/// with nothing of it played, and so are a trackpad gesture left begun and a scroll gesture a
+/// wheel's phase left open; a key the window cannot deliver is refused as the agent refuses it.
+/// Each refusal is the window's answer, with its code, its message and its retry advice, and
+/// names no capability: the window takes the kind of input and refuses the sequence. The same
+/// gesture ended in its sequence is played, and the view hears the inputs the refused one would
+/// have reached it with.
 ///
-/// Fails if a held key is played with nothing left to release it, if a refused gesture plays
-/// its tap, or if a refusal maps to another code, message, retry or capability.
+/// Fails if a held key or a gesture under way is played with nothing left to end it, if a
+/// refused gesture plays its tap, its scroll or its pinch, or if a refusal maps to another code,
+/// message, retry or capability.
 #[test]
 fn an_unobserved_gesture_left_holding_a_key_is_refused() {
     use flui_protocol::error::Retry;
-    use flui_protocol::input::{InputSource, TrackpadAction};
+    use flui_protocol::input::{InputSource, ScrollPhase, TrackpadAction};
 
-    let held = Gesture::new()
-        .pointer(Pointer::touch(MIDDLE).down().up())
-        .keys(Keys::new().down("a"))
-        .build();
+    let tap_and_key = |keys: Keys| {
+        Gesture::new()
+            .pointer(Pointer::touch(MIDDLE).down().up())
+            .keys(keys)
+            .build()
+    };
     let unknown_key = Gesture::new()
         .keys(Keys::new().down("NoSuchKey").up("NoSuchKey"))
         .build();
-    let pinch = ActionSequence::new(vec![InputSource::Trackpad {
-        id: "pad".to_owned(),
-        actions: vec![
+    let pinch = |ends: bool| {
+        let mut actions = vec![
             TrackpadAction::Begin { at: MIDDLE },
             TrackpadAction::Pinch { scale: 1.5 },
-            TrackpadAction::End,
-        ],
-    }]);
+        ];
+        if ends {
+            actions.push(TrackpadAction::End);
+        }
+        ActionSequence::new(vec![InputSource::Trackpad {
+            id: "pad".to_owned(),
+            actions,
+        }])
+    };
+    let scroll = |ends: bool| {
+        let mut wheel = Wheel::at(MIDDLE)
+            .precise()
+            .in_phase(ScrollPhase::Began, 0.0, 0.0)
+            .in_phase(ScrollPhase::Changed, 0.0, 12.0);
+        if ends {
+            wheel = wheel.in_phase(ScrollPhase::Ended, 0.0, 0.0);
+        }
+        Gesture::new().wheel(wheel).build()
+    };
+    let gesture_left = "the sequence ends holding 0 pointer(s), 1 scroll or trackpad gesture(s) \
+                        under way and 0 key(s), and a host with no input lease keeps \
+                        nothing that lets them go";
+    // Each refused sequence, its message, and the same gesture ended in its sequence with the
+    // inputs the view hears of it.
     let cases = [
         (
             "a key left down",
-            held,
-            ErrorCode::InvalidArgument,
-            "the sequence ends holding 0 pointer(s) and 1 key(s), and a host with no input lease \
+            tap_and_key(Keys::new().down("a")),
+            "the sequence ends holding 0 pointer(s), 0 scroll or trackpad gesture(s) under way \
+             and 1 key(s), and a host with no input lease \
              keeps nothing that lets them go",
-            None,
+            Some((tap_and_key(Keys::new().down("a").up("a")), 1)),
         ),
         (
             "a key the window does not know",
             unknown_key,
-            ErrorCode::InvalidArgument,
             "a key is a W3C key name (`Enter`) or the text it types (`a`)",
             None,
         ),
         (
-            "a trackpad gesture",
-            pinch,
-            ErrorCode::NotSupported,
-            "this build does not lower a trackpad gesture into a window's input yet",
-            Some("input.inject"),
+            "a trackpad gesture left begun",
+            pinch(false),
+            gesture_left,
+            Some((pinch(true), 1)),
+        ),
+        (
+            "a wheel's scroll gesture left open",
+            scroll(false),
+            gesture_left,
+            Some((scroll(true), 3)),
         ),
     ];
-    for (case, sequence, code, message, capability) in cases {
-        let (refused, taps) = refused_unobserved(&sequence);
+    for (case, sequence, message, ended) in cases {
+        let (answer, heard) = played_unobserved(&sequence);
+        let refused = answer.expect_err(case);
         assert_eq!(
             (
                 refused.code,
@@ -1027,11 +1164,481 @@ fn an_unobserved_gesture_left_holding_a_key_is_refused() {
                 refused.retry,
                 refused.capability.as_deref()
             ),
-            (code, message, Retry::Never, capability),
+            (ErrorCode::InvalidArgument, message, Retry::Never, None),
             "{case}"
         );
-        assert_eq!(taps, 0, "{case}: nothing of a refused gesture is played");
+        assert_eq!(heard, 0, "{case}: nothing of a refused gesture is played");
+        if let Some((ended, inputs)) = ended {
+            assert_eq!(
+                played_unobserved(&ended),
+                (Ok(()), inputs),
+                "{case}: ended in its sequence, the gesture is played and heard"
+            );
+        }
     }
+}
+
+/// What a trackpad gesture did to the view of [`trackpad_target`]: how far the list scrolled,
+/// and each cumulative scale and rotation its detector was told.
+type TrackpadSeen = (f64, Vec<(f64, f64)>);
+
+/// A list of 3000 px under a strip that reads a pinch: the upper half of the window scrolls
+/// under `list`, and the lower half records each transform update into `zooms`.
+fn trackpad_target(
+    list: &ScrollController,
+    zooms: &Rc<RefCell<Vec<(f64, f64)>>>,
+) -> impl IntoView + use<> {
+    let zooms = Rc::clone(zooms);
+    Column::new((
+        SizedBox::new(800.0, 300.0).child(
+            SingleChildScrollView::new()
+                .controller(list.clone())
+                .child(SizedBox::new(800.0, 3000.0)),
+        ),
+        GestureDetector::new()
+            .transform(TransformSlot::new().on_update(move |_ctx, details| {
+                zooms.borrow_mut().push((details.scale, details.rotation));
+            }))
+            .behavior(HitTestBehavior::Opaque)
+            .child(SizedBox::new(800.0, 300.0)),
+    ))
+}
+
+/// A trackpad gesture of the builder is one source that ends where its steps end, each step the
+/// action it names (a pinch or a pan split into equal steps, one step for none, a hold as a
+/// pause), and it plays alike with the window's agent and without it: a pan over a list scrolls
+/// it by the pan, as a wheel's delta would, and a pinch in two steps and a quarter turn reach a
+/// detector as the cumulative scale and the clockwise rotation in radians.
+///
+/// Fails if the builder leaves the gesture begun, drops a part of a pan or a hold, or splits a
+/// step it was told to play in one, if either depth refuses or drops a trackpad step, if a pinch
+/// is reported as its last factor, or if the pan scrolls against its delta.
+#[test]
+fn a_trackpad_gesture_pans_and_zooms_alike_with_and_without_an_agent() {
+    use flui_protocol::input::{InputSource, TrackpadAction};
+
+    let over_list = LogicalPoint::new(400.0, 150.0);
+    let over_strip = LogicalPoint::new(400.0, 450.0);
+    let pan = || {
+        Gesture::new()
+            .trackpad(Trackpad::at(over_list).pan_in(0.0, 90.0, 3))
+            .build()
+    };
+    let zoom = || {
+        Gesture::new()
+            .trackpad(Trackpad::at(over_strip).pinch_in(4.0, 2).rotate(90.0))
+            .build()
+    };
+    assert_eq!(
+        zoom().sources,
+        [InputSource::Trackpad {
+            id: "gesture-trackpad".to_owned(),
+            actions: vec![
+                TrackpadAction::Begin { at: over_strip },
+                TrackpadAction::Pinch { scale: 2.0 },
+                TrackpadAction::Pinch { scale: 2.0 },
+                TrackpadAction::Rotate { degrees: 90.0 },
+                TrackpadAction::End,
+            ],
+        }],
+        "the gesture ends itself"
+    );
+    // What each builder step adds between the begin and the end.
+    let steps = |pad: Trackpad| -> Vec<TrackpadAction> {
+        let sources = Gesture::new().trackpad(pad).build().sources;
+        let [InputSource::Trackpad { actions, .. }] = sources.as_slice() else {
+            panic!("a trackpad gesture is one trackpad source: {sources:?}");
+        };
+        actions[1..actions.len() - 1].to_vec()
+    };
+    let pad = || Trackpad::at(over_list);
+    let rows: [(&str, Trackpad, Vec<TrackpadAction>); 7] = [
+        (
+            "a pinch in one step is the whole factor",
+            pad().pinch_in(4.0, 1),
+            vec![TrackpadAction::Pinch { scale: 4.0 }],
+        ),
+        (
+            "a pinch in no step is one step",
+            pad().pinch_in(4.0, 0),
+            vec![TrackpadAction::Pinch { scale: 4.0 }],
+        ),
+        (
+            "a pan keeps both its parts",
+            pad().pan(3.0, 5.0),
+            vec![TrackpadAction::Pan { dx: 3.0, dy: 5.0 }],
+        ),
+        (
+            "a pan in three steps is a third of each part a step",
+            pad().pan_in(6.0, 90.0, 3),
+            vec![TrackpadAction::Pan { dx: 2.0, dy: 30.0 }; 3],
+        ),
+        (
+            "a pan in one step is the whole of it",
+            pad().pan_in(6.0, 90.0, 1),
+            vec![TrackpadAction::Pan { dx: 6.0, dy: 90.0 }],
+        ),
+        (
+            "a pan in no step is one step",
+            pad().pan_in(6.0, 90.0, 0),
+            vec![TrackpadAction::Pan { dx: 6.0, dy: 90.0 }],
+        ),
+        (
+            "a hold is a pause of its time between two steps",
+            pad()
+                .pan(0.0, 1.0)
+                .hold(Duration::from_millis(40))
+                .pan(0.0, 2.0),
+            vec![
+                TrackpadAction::Pan { dx: 0.0, dy: 1.0 },
+                TrackpadAction::Pause { duration_ms: 40 },
+                TrackpadAction::Pan { dx: 0.0, dy: 2.0 },
+            ],
+        ),
+    ];
+    for (case, built, expected) in rows {
+        assert_eq!(steps(built), expected, "{case}");
+    }
+
+    let play = |observed: bool| -> TrackpadSeen {
+        let list = ScrollController::new();
+        let zooms = Rc::new(RefCell::new(Vec::new()));
+        let view = trackpad_target(&list, &zooms);
+        if observed {
+            let mut t = Tester::mount(view);
+            t.perform(&pan());
+            t.perform(&zoom());
+            t.finish();
+        } else {
+            let mut t = Tester::mount_unobserved(view, TestWindow::default());
+            t.perform(&pan());
+            t.perform(&zoom());
+            t.finish();
+        }
+        let zooms = zooms.borrow().clone();
+        (list.pixels(), zooms)
+    };
+    let quarter = std::f64::consts::FRAC_PI_2;
+    let expected: TrackpadSeen = (90.0, vec![(2.0, 0.0), (4.0, 0.0), (4.0, quarter)]);
+    assert_eq!(play(true), expected, "with the window's agent");
+    assert_eq!(play(false), expected, "with no agent");
+}
+
+/// One pointer event as [`pointer_log`] keeps it: what happened, the pointer's kind, where, the
+/// button of a press when it is not the primary one, and the event's time.
+type Seen = (String, EventTime);
+
+/// A window-sized target that records every pointer event it is delivered into `log`.
+fn pointer_log(log: &Rc<RefCell<Vec<Seen>>>) -> impl IntoView + use<> {
+    use flui_platform::input::pointer::{
+        PointerButton, PointerEvent, PointerKind, PointerSample, PointerSource,
+    };
+
+    fn kind(pointer: &PointerSource) -> &'static str {
+        match pointer.kind {
+            PointerKind::Mouse => "mouse",
+            PointerKind::Touch => "touch",
+            PointerKind::Pen { .. } => "pen",
+            _ => "other",
+        }
+    }
+    fn at(sample: &PointerSample) -> String {
+        let point = sample.position.get();
+        format!("({}, {})", point.x, point.y)
+    }
+    let record = |log: &Rc<RefCell<Vec<Seen>>>| {
+        let log = Rc::clone(log);
+        move |_ctx: &mut EventContext<'_>, dispatch: PointerDispatch<'_>| {
+            let seen = match dispatch.global {
+                PointerEvent::Down(press) => {
+                    let button = if press.button() == PointerButton::PRIMARY {
+                        ""
+                    } else {
+                        " secondary"
+                    };
+                    (
+                        format!(
+                            "down {}{button} {}",
+                            kind(&press.pointer),
+                            at(&press.sample)
+                        ),
+                        press.sample.time,
+                    )
+                }
+                PointerEvent::Up(release) => (
+                    format!("up {} {}", kind(&release.pointer), at(&release.sample)),
+                    release.sample.time,
+                ),
+                PointerEvent::Move(motion) => (
+                    format!("move {} {}", kind(&motion.pointer), at(motion.current())),
+                    motion.current().time,
+                ),
+                PointerEvent::Cancel(cancel) => {
+                    (format!("cancel {}", kind(&cancel.pointer)), cancel.time)
+                }
+                other => (format!("{other:?}"), EventTime::from_nanos(0)),
+            };
+            log.borrow_mut().push(seen);
+        }
+    };
+    Listener::new()
+        .behavior(HitTestBehavior::Opaque)
+        .on_pointer_down(record(log))
+        .on_pointer_move(record(log))
+        .on_pointer_up(record(log))
+        .on_pointer_cancel(record(log))
+        .child(SizedBox::new(800.0, 600.0))
+}
+
+/// A held pointer's verbs are each one step, and the window keeps what a step leaves: the press
+/// is down between two steps, a move after it is a move of the pressed pointer, a sweep reports
+/// its points a frame apart in one step, a flick lifts a frame after its last point, and a
+/// cancel takes the pointer away with no release. A pointer is of its device, under the name its
+/// constructor documents, and keeps its button, two pointers of two names are held at once, and
+/// a path of another device is refused before anything is played. A press of a button already
+/// down is a move with no second press, and a release of a button that is up sends nothing.
+///
+/// Fails if a verb lifts what it pressed, plays a sweep's points at one instant or a step each,
+/// drops the button or the device, renames a device's pointer, shares one contact between two
+/// names, or plays a path of a device the pointer is not.
+#[test]
+fn a_held_pointer_keeps_its_press_between_steps_and_reports_a_sweep_a_frame_apart() {
+    use flui_protocol::input::{PointerButton, PointerDevice};
+
+    let point = |x: f64, y: f64| LogicalPoint::new(x, y);
+    let log = Rc::new(RefCell::new(Vec::<Seen>::new()));
+    let mut t = Tester::mount(pointer_log(&log));
+    let take = |log: &Rc<RefCell<Vec<Seen>>>| -> Vec<Seen> { log.borrow_mut().drain(..).collect() };
+    let lines = |seen: &[Seen]| -> Vec<String> {
+        seen.iter()
+            .map(|(line, _)| line.clone())
+            .collect::<Vec<String>>()
+    };
+    // The times between consecutive events of one step.
+    let gaps = |seen: &[Seen]| -> Vec<Duration> {
+        seen.windows(2)
+            .map(|pair| Duration::from_nanos(pair[1].1.as_nanos() - pair[0].1.as_nanos()))
+            .collect::<Vec<Duration>>()
+    };
+
+    for (built, name, device) in [
+        (HeldPointer::touch(), "held-touch", PointerDevice::Touch),
+        (HeldPointer::mouse(), "held-mouse", PointerDevice::Mouse),
+        (HeldPointer::pen(), "held-pen", PointerDevice::Pen),
+    ] {
+        assert_eq!(
+            built,
+            HeldPointer::named(name, device),
+            "a pointer of a device is the one of its documented name"
+        );
+    }
+
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, point(100.0, 150.0));
+    assert_eq!(lines(&take(&log)), ["down touch (100, 150)"], "a press");
+    t.pump();
+    assert_eq!(take(&log), [], "the press is held: nothing lifts it");
+    finger.move_to(&mut t, point(100.0, 140.0));
+    assert_eq!(lines(&take(&log)), ["move touch (100, 140)"], "one report");
+
+    finger.sweep(
+        &mut t,
+        &[point(100.0, 120.0), point(100.0, 100.0), point(100.0, 80.0)],
+    );
+    let swept = take(&log);
+    assert_eq!(
+        lines(&swept),
+        [
+            "move touch (100, 120)",
+            "move touch (100, 100)",
+            "move touch (100, 80)"
+        ]
+    );
+    assert_eq!(
+        gaps(&swept),
+        [FRAME, FRAME],
+        "a sweep's points are a frame apart"
+    );
+
+    finger.flick(&mut t, &[point(100.0, 60.0), point(100.0, 40.0)]);
+    let flicked = take(&log);
+    assert_eq!(
+        lines(&flicked),
+        [
+            "move touch (100, 60)",
+            "move touch (100, 40)",
+            "up touch (100, 40)"
+        ]
+    );
+    assert_eq!(
+        gaps(&flicked),
+        [FRAME, FRAME],
+        "the lift comes a frame after the last point"
+    );
+
+    let mouse = HeldPointer::mouse();
+    mouse.press_button(&mut t, point(300.0, 200.0), PointerButton::Secondary);
+    finger.press(&mut t, point(100.0, 150.0));
+    mouse.release_button(&mut t, PointerButton::Secondary);
+    finger.cancel(&mut t);
+    assert_eq!(
+        lines(&take(&log)),
+        [
+            "down mouse secondary (300, 200)",
+            "down touch (100, 150)",
+            "up mouse (300, 200)",
+            "cancel touch"
+        ],
+        "two pointers of two names are held at once, each of its device"
+    );
+
+    mouse.press(&mut t, point(300.0, 200.0));
+    take(&log);
+    mouse.press(&mut t, point(310.0, 200.0));
+    assert_eq!(
+        lines(&take(&log)),
+        ["move mouse (310, 200)"],
+        "a press of a button already down is a move to its point and no second press"
+    );
+    mouse.release(&mut t);
+    assert_eq!(lines(&take(&log)), ["up mouse (310, 200)"]);
+    mouse.release(&mut t);
+    assert_eq!(take(&log), [], "a button that is up lifts nothing");
+
+    let pen = HeldPointer::pen();
+    pen.play(
+        &mut t,
+        pen.path(point(400.0, 300.0))
+            .down()
+            .move_to(point(400.0, 280.0), FRAME),
+    );
+    pen.release(&mut t);
+    assert_eq!(
+        lines(&take(&log)),
+        [
+            "down pen (400, 300)",
+            "move pen (400, 280)",
+            "up pen (400, 280)"
+        ],
+        "a path is one step, and what it leaves pressed is held"
+    );
+
+    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        pen.play(&mut t, finger.path(point(10.0, 10.0)).down().up());
+    }))
+    .expect_err("a pen plays no touch path");
+    assert!(
+        flui_foundation::panic::payload_text(&*refused)
+            .is_some_and(|text| text.contains("cannot play a Touch path")),
+        "the refusal names both devices"
+    );
+    assert_eq!(take(&log), [], "nothing of a refused path is played");
+    t.finish();
+}
+
+/// A wheel of the builder says what its device would, one scroll a tick at its point, and a
+/// scrollable reads it on both depths: a precise scroll moves the content at once, by pixels,
+/// and a notch of a wheel is eased to, so the content is part of the way there when the scroll
+/// has been played and at its end once the frames settle.
+///
+/// Fails if the builder drops a scroll's unit, precision or phase or the pause between two,
+/// if either depth loses the precision on the way to the scrollable, or if the two depths
+/// disagree.
+#[test]
+fn a_wheel_names_its_precision_and_phase_and_scrolls_alike_with_and_without_an_agent() {
+    use flui_protocol::input::{
+        InputSource, ScrollPhase, ScrollPrecision, ScrollUnit, WheelAction,
+    };
+
+    let at = LogicalPoint::new(400.0, 150.0);
+    let scroll = |delta_x, delta_y, unit, precision, phase| WheelAction::Scroll {
+        at,
+        delta_x,
+        delta_y,
+        unit,
+        precision,
+        phase,
+    };
+    assert_eq!(
+        Gesture::new()
+            .wheel(
+                Wheel::at(at)
+                    .scroll(1.0, 5.0)
+                    .notched()
+                    .lines(2.0, 3.0)
+                    .hold(Duration::from_millis(40))
+                    .precise()
+                    .in_phase(ScrollPhase::Began, 0.0, 0.0)
+                    .in_phase(ScrollPhase::Changed, 4.0, 24.0),
+            )
+            .build()
+            .sources,
+        [InputSource::Wheel {
+            id: "gesture-wheel".to_owned(),
+            actions: vec![
+                scroll(1.0, 5.0, ScrollUnit::Pixel, ScrollPrecision::Unknown, None),
+                scroll(2.0, 3.0, ScrollUnit::Line, ScrollPrecision::Notched, None),
+                WheelAction::Pause { duration_ms: 40 },
+                scroll(
+                    0.0,
+                    0.0,
+                    ScrollUnit::Pixel,
+                    ScrollPrecision::Precise,
+                    Some(ScrollPhase::Began)
+                ),
+                scroll(
+                    4.0,
+                    24.0,
+                    ScrollUnit::Pixel,
+                    ScrollPrecision::Precise,
+                    Some(ScrollPhase::Changed)
+                ),
+            ],
+        }],
+        "each scroll carries what the builder was told before it"
+    );
+
+    let precise = || {
+        Gesture::new()
+            .wheel(Wheel::at(at).precise().scroll(0.0, 60.0))
+            .build()
+    };
+    let notch = || {
+        Gesture::new()
+            .wheel(Wheel::at(at).notched().scroll(0.0, 100.0))
+            .build()
+    };
+    // The offset after the precise scroll, whether the notch was under way when it had been
+    // played, and where the frames settle.
+    let play = |observed: bool| -> (f64, bool, f64) {
+        let list = ScrollController::new();
+        let zooms = Rc::new(RefCell::new(Vec::new()));
+        let view = trackpad_target(&list, &zooms);
+        if observed {
+            let mut t = Tester::mount(view);
+            t.perform(&precise());
+            let moved = list.pixels();
+            t.perform(&notch());
+            t.pump_for(FRAME * 2);
+            let easing = list.pixels() > moved && list.pixels() < moved + 100.0;
+            t.settle();
+            t.finish();
+            (moved, easing, list.pixels())
+        } else {
+            let mut t = Tester::mount_unobserved(view, TestWindow::default());
+            t.perform(&precise());
+            let moved = list.pixels();
+            t.perform(&notch());
+            t.pump_for(FRAME * 2);
+            let easing = list.pixels() > moved && list.pixels() < moved + 100.0;
+            t.settle();
+            t.finish();
+            (moved, easing, list.pixels())
+        }
+    };
+    let expected = (60.0, true, 160.0);
+    assert_eq!(play(true), expected, "with the window's agent");
+    assert_eq!(play(false), expected, "with no agent");
 }
 
 /// A tester with no agent plays a gesture's hold as time on its clock: a press held past the

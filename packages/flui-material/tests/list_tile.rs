@@ -123,9 +123,6 @@ pub fn merge_semantics_over_a_tile_and_radio_announces_as_one_radio_button() {
 /// the radio owns the click (ADR-0392). In `RadioListTile`'s form the tap and
 /// the radio share one callback, so the click runs it once.
 pub fn merge_semantics_over_a_tile_and_radio_clicks_the_radio() {
-    use flui_protocol::act::ActParams;
-    use flui_protocol::client::Connection as _;
-    use flui_protocol::method::SemanticsAct;
     use parking_lot::Mutex;
 
     for shared in [false, true] {
@@ -157,9 +154,7 @@ pub fn merge_semantics_over_a_tile_and_radio_clicks_the_radio() {
                 outline(&t.snapshot().roots)
             )
         });
-        t.connection_mut()
-            .call::<SemanticsAct>(ActParams::new(radio.locator().clone(), click))
-            .unwrap_or_else(|error| panic!("the merged node takes a click: {error:?}"));
+        t.semantics_action(&radio, click);
         t.pump();
         assert_eq!(*ran.lock(), ["radio"], "shared callback: {shared}");
         t.finish();

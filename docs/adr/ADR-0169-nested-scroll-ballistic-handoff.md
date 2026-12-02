@@ -90,14 +90,14 @@ ancestor callback delivery remain owned by the semantics layer.
 
 ## Observable contract
 
-The public `scroll_physics_and_activity` table in
+The public `nested_scroll_channel` table in
 `crates/flui-widgets/tests/contracts.rs` mounts the witnesses in
 `crates/flui-widgets/tests/scroll.rs`:
 
 - `nested_fling_hands_remaining_velocity_to_matching_parent_axes` and
   `nested_fling_projects_reversed_child_and_preserves_orthogonal_and_bounce_policy`;
 - `nested_fling_parent_boundary_policy_receives_presentation_pixel_ratio`,
-  using the host's real scale-change ingress with ordinary and density-sensitive
+  in a window of device pixel ratio 2, with ordinary and density-sensitive
   parent policies;
 - `nested_fling_skips_saturated_parent_and_reentrant_jump_retires_transfer` and
   `nested_fling_bouncing_parent_at_extent_absorbs_before_grandparent`;
