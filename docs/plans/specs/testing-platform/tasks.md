@@ -686,10 +686,10 @@
   пользователями и свои удержанные контакты в пяти файлах `flui-material` и одном
   `flui-cupertino`, теперь на `HeldPointer` и `Gesture`; вызовы
   `connection_mut().call::<SemanticsAct>` вне контракта самого метода в `flui-runtime`, 10 в
-  8 файлах → 0, теперь `Tester::semantics_action`. Счётчик использований из правил: 2487 в
-  202 файлах → 2325 в 202. Прогоны (`cargo nextest run --locked`): `-p flui-driver -p
-  flui-runtime -p flui-protocol -p flui-testing -p flui-material -p flui-cupertino` 1437
-  прошли; `-p flui-widgets` 270.
+  8 файлах → 0, теперь `Tester::semantics_action`. Счётчик использований из правил: 2491 в
+  203 файлах → 2329 в 203. Прогоны (`cargo nextest run --locked`): `-p flui-driver -p
+  flui-runtime -p flui-protocol -p flui-testing -p flui-material -p flui-cupertino -p
+  flui-widgets` 1741 прошли; clippy `--all-targets -D warnings` чист у этих семи крейтов.
 
 ## Перенос
 
@@ -1101,7 +1101,7 @@
   названы в записи `lay_out` файла `docs/gaps.md`, среди них инерция после пана трекпада. Строка
   `a_step_that_is_not_finite_reaches_no_participant` держит лишь «шаг не доходит до участника и не
   двигает позицию»: охранники контроллера, владельца и цепочки перекрывают друг друга. Счётчик по
-  `crates/flui-widgets`: 1892 в 100 файлах → 1730 в 100. Дальше: остальные файлы прокрутки и
+  `crates/flui-widgets`: 1896 в 101 файле → 1734 в 101. Дальше: остальные файлы прокрутки и
   жестов на старой форме (`dismissible.rs`, `reorderable.rs`, `interactive_viewer.rs`).
 
 ### TP15. Цель `perf` в `flui-widgets`
