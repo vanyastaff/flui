@@ -246,6 +246,7 @@ fn commit_into_keeps_an_earlier_failure_first() {
 fn an_obligation_is_owed_until_discharged() {
     let owed = Cell::new(false);
     assert!(Obligation::take(&owed).is_none(), "nothing is owed");
+    assert!(!owed.get(), "a take that finds nothing owed raises nothing");
 
     owed.set(true);
     let failure = catch_unwind(AssertUnwindSafe(|| {

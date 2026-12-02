@@ -619,6 +619,22 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
             40.0, 120.0, None,
         ))
     }),
+    ("RenderPinnedHeaderSliver", || {
+        header(RenderPinnedHeaderSliver::new(HeaderFrameRecord::new()))
+    }),
+    ("RenderSliverResizingHeader", || {
+        in_viewport(
+            sliver_node(RenderSliverResizingHeader::new(
+                HeaderFrameRecord::new(),
+                HeaderPrototypes {
+                    min_extent: true,
+                    max_extent: false,
+                },
+            ))
+            .child(box_node(RenderColoredBox::red(300.0, 1000.0)))
+            .child(leaf()),
+        )
+    }),
 ];
 
 /// The `Configuration` records of `tree` mounted and not laid out, laid out under the first
@@ -696,6 +712,11 @@ const LAYOUT_FACTS: &[(&str, &str, &str)] = &[
     ("RenderSliverGrid", "shown", "6"),
     ("RenderSliverList", "shown", "12"),
     ("RenderSliverList", "pending_correction", "0"),
+    ("RenderPinnedHeaderSliver", "measured", "true"),
+    ("RenderPinnedHeaderSliver", "max_extent", "1000"),
+    ("RenderSliverResizingHeader", "shown", "1"),
+    ("RenderSliverResizingHeader", "measured", "true"),
+    ("RenderSliverResizingHeader", "min_extent", "40"),
     ("RenderSliverMainAxisGroup", "laid_out_children", "2"),
     ("RenderViewport", "scroll_offset", "0"),
     ("RenderShrinkWrappingViewport", "scroll_offset", "0"),

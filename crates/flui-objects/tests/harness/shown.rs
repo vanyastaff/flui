@@ -19,7 +19,9 @@
 //! The lazy slivers (`RenderSliverList`, `RenderSliverFixedExtentList`,
 //! `RenderSliverGrid`, `RenderSliverCarousel`) are each a
 //! [`LazySliverKeeper`], mounted by the same hosts in a 300×300 viewport whose
-//! item at index 0 is such a child.
+//! item at index 0 is such a child. The resizing header
+//! (`RenderSliverResizingHeader`) is a [`ResizingHeaderKeeper`] whose one
+//! child is such a child, in the same viewport.
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
@@ -34,11 +36,12 @@ use flui_foundation::inspect::{Fields, Inspect};
 use flui_foundation::{Leaf, RenderId};
 use flui_objects::{
     AnimatedSizeState, CarouselConfig, CarouselGeometry, CarouselItemFrames, CarouselLayout,
-    RenderAlign, RenderAnimatedInset, RenderAnimatedSize, RenderClipRect, RenderColoredBox,
-    RenderConstrainedBox, RenderConstraintsTransformBox, RenderFittedBox, RenderIndexedStack,
-    RenderInputRegion, RenderSemanticsAnnotations, RenderSliverCarousel,
-    RenderSliverFixedExtentList, RenderSliverGrid, RenderSliverList, RenderSliverToBoxAdapter,
-    RenderStack, RenderViewport, RenderWrap, SizeMotion, SizeMotionHandle,
+    HeaderFrameRecord, HeaderPrototypes, RenderAlign, RenderAnimatedInset, RenderAnimatedSize,
+    RenderClipRect, RenderColoredBox, RenderConstrainedBox, RenderConstraintsTransformBox,
+    RenderFittedBox, RenderIndexedStack, RenderInputRegion, RenderSemanticsAnnotations,
+    RenderSliverCarousel, RenderSliverFixedExtentList, RenderSliverGrid, RenderSliverList,
+    RenderSliverResizingHeader, RenderSliverToBoxAdapter, RenderStack, RenderViewport, RenderWrap,
+    SizeMotion, SizeMotionHandle,
 };
 use flui_painting::paint::Clip;
 use flui_painting::{Alignment, BoxFit};
@@ -928,6 +931,77 @@ pub(super) fn harness_sliver_carousel_hits_and_publishes_a_child_only_where_it_p
     hits_and_publishes_a_child_only_where_it_paints::<RenderSliverCarousel>(
         SLIVER_CAROUSEL,
         || SLIVER_CAROUSEL.shows(),
+    );
+}
+
+// ============================================================================
+// The resizing header
+// ============================================================================
+
+/// The resizing header as the shared row drives it: its child `target`, with
+/// no prototypes, so its extents come from `target` itself. Its early exit is
+/// a refused layout: flags that name a prototype it does not have.
+#[derive(Clone, Copy)]
+struct ResizingHeaderKeeper;
+
+impl ResizingHeaderKeeper {
+    /// The shared row's layout: the header first in an unscrolled viewport,
+    /// its child `target`.
+    fn shows() -> TreeNode {
+        let header = sliver_node(RenderSliverResizingHeader::new(
+            HeaderFrameRecord::new(),
+            HeaderPrototypes::default(),
+        ))
+        .label("header")
+        .child(seen_child("target", leaf_of(ITEM)));
+        in_viewport(scrolled_viewport(AxisDirection::TopToBottom, 0.0), [header])
+    }
+}
+
+impl Keeper for ResizingHeaderKeeper {
+    fn name(self) -> &'static str {
+        "resizing_header"
+    }
+
+    fn label(self) -> &'static str {
+        "header"
+    }
+
+    fn mount(self, host: Host, subject: TreeNode) -> FrameRun {
+        mount(host, subject)
+    }
+
+    fn reported_clip(self, run: &FrameRun) -> Option<Rect> {
+        RenderSliver::describe_approximate_paint_clip(
+            run.owner()
+                .render_object::<RenderSliverResizingHeader>(run.id("header"))
+                .expect("the header is the type under test"),
+            0,
+            Size::ZERO,
+        )
+    }
+
+    /// The header shows its child whole at the viewport's origin.
+    fn shown_clip(self, _run: &FrameRun, target: Rect) -> Option<Rect> {
+        assert_eq!(target, ITEM, "resizing_header: target fills the header");
+        None
+    }
+
+    fn empty(self, run: &mut FrameRun) {
+        let id = run.id("header");
+        run.update::<RenderSliverResizingHeader>(id, |header| {
+            let _impact = header.set_prototypes(HeaderPrototypes {
+                min_extent: true,
+                max_extent: false,
+            });
+        });
+    }
+}
+
+pub(super) fn harness_resizing_header_hits_and_publishes_a_child_only_where_it_paints() {
+    hits_and_publishes_a_child_only_where_it_paints::<RenderSliverResizingHeader>(
+        ResizingHeaderKeeper,
+        ResizingHeaderKeeper::shows,
     );
 }
 
