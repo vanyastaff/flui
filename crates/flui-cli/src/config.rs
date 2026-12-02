@@ -166,6 +166,12 @@ impl FluiConfig {
                 ),
             });
         }
+        if declares_worker_reload(&content) {
+            return Err(CliError::InvalidConfig {
+                file: path.display().to_string(),
+                reason: WORKER_RELOAD_REMOVED.to_owned(),
+            });
+        }
         toml::from_str(&content).with_context(|| format!("failed to parse {}", path.display()))
     }
 
@@ -277,6 +283,23 @@ pub(crate) fn nearest_project(root: &Path) -> CliResult<Option<Project>> {
         config: FluiConfig::load_from(&dir.join("flui.toml"))?,
         dir: dir.to_path_buf(),
     }))
+}
+
+/// Why a `flui.toml` with the `[hot_reload]` section of a host/worker project is refused, and
+/// what replaces it: the worker path is gone (ADR-0394 §7), and an application's own library
+/// reloads as images.
+const WORKER_RELOAD_REMOVED: &str = "`[hot_reload]` belongs to the removed host/worker reload, \
+     which nothing reads (ADR-0394 §7). Delete the `[hot_reload]` section; move the worker \
+     crate's views and the types crate into the host crate; in place of the worker's \
+     `hot_reload_worker!`, put `#[flui::main]` on a `run` function in that crate's `src/lib.rs` \
+     and call it from `src/main.rs`, as `flui create` writes. `flui run` then reloads the library \
+     as images (docs/hot-reload.md)";
+
+/// Whether `content` declares the `[hot_reload]` section of a host/worker project.
+fn declares_worker_reload(content: &str) -> bool {
+    content
+        .parse::<toml::Table>()
+        .is_ok_and(|table| table.contains_key("hot_reload"))
 }
 
 /// The identifier a `flui.toml` written before `[app] id` existed would have
@@ -600,6 +623,30 @@ mod tests {
             FluiConfig::load_from(&path).is_err(),
             "a refused identifier"
         );
+    }
+
+    /// A `flui.toml` of a host/worker project is refused, naming the section to delete and the
+    /// entry that replaces the worker; the same file without the section loads.
+    #[test]
+    fn a_flui_toml_of_a_host_worker_project_names_what_replaces_it() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("flui.toml");
+        let app = "[app]\nname = \"host\"\nversion = \"0.1.0\"\nid = \"com.example.host\"\n";
+        std::fs::write(
+            &path,
+            format!("{app}\n[hot_reload]\nhost_package = \"host\"\nworker_package = \"logic\"\n"),
+        )
+        .expect("write flui.toml");
+        let refused = FluiConfig::load_from(&path).expect_err("a `[hot_reload]` section");
+        assert!(
+            matches!(&refused, CliError::InvalidConfig { reason, .. }
+                if reason.contains("Delete the `[hot_reload]` section")
+                    && reason.contains("`#[flui::main]`")),
+            "{refused:?}"
+        );
+
+        std::fs::write(&path, app).expect("write flui.toml");
+        FluiConfig::load_from(&path).expect("no `[hot_reload]` section");
     }
 
     /// What the project file says is checked when it loads, before any

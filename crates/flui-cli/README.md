@@ -91,6 +91,8 @@ it. Inside the FLUI checkout, generate against the local source instead:
 | `flui run` | Build and run with hot reload; hot-keys while running. |
 | `flui mcp` | MCP server over stdio that lets an AI agent read and drive an app started with `flui run --agent`. See [Driving an app from an agent](#driving-an-app-from-an-agent). |
 | `flui record <file>` | Write the input of an app started with `flui run --agent` to a recording file until Ctrl-C; `--native <dir>` writes its backend streams too. See [Driving an app from an agent](#driving-an-app-from-an-agent). |
+| `flui perf record <file>` | Measure the frame times of an app started with `flui run --agent` until Enter or the end of input, and append them to a records file. See [Frame times across runs](#frame-times-across-runs). |
+| `flui perf trend <file>` | Judge a records file against the records of earlier runs and warn for a scenario slower than its history. See [Frame times across runs](#frame-times-across-runs). |
 | `flui build <platform>` | Build for `desktop`, `macos`, `windows`, `linux`, `ios`, `android` or `web`; prints every artifact with its size. |
 | `flui test` | `cargo test` with `--unit`, `--integration`, `--release`, and harness args after `--`. |
 | `flui analyze` | `cargo clippy --workspace --all-targets -D warnings` (`--pedantic`, `--fix`). |
@@ -328,6 +330,30 @@ recording, the JSON Lines `flui-native` replays, its header naming every device
 its rows read; `<dir>/index.json` names each file's stream, backend, rows and
 lost rows. A stream that lost rows keeps a `gap` line where it lost them, and a
 replay refuses the file there.
+
+## Frame times across runs
+
+`flui perf record <file> --scenario <name>` measures the frames a running app
+presents, from its start until its standard input gives a line or ends: press
+Enter, or close the pipe once a script's steps are done. It finds the session
+as `flui mcp` does and connects as an observer, so it measures beside a
+`flui mcp` that drives the app; `--window w3` names the window (left out when
+the app has one). The window's `perf.stop` report is appended to `<file>` as
+one line of JSON with the scenario, `--run`, `--platform` and `--commit`. A
+frame time there is the work of the thread that builds, lays out and paints the
+frame; raster and present are not in it.
+
+`flui perf trend <file> --history <dir>` judges each of `<file>`'s records
+against the records of the same scenario and platform from earlier runs: every
+`*.jsonl` in `<dir>` and its subdirectories, one file per run. A record whose
+90th-percentile frame time is over the 95th percentile of that history's last
+30 runs is slower; with fewer than 20 earlier runs it is only recorded. The
+command prints a Markdown table of every record, appends it to `--summary
+<file>`, and warns for each slower scenario, as a GitHub workflow command with
+`--github`. It fails when `<file>` cannot be read or the summary or the terminal
+cannot be written, never on a frame time:
+a shared machine's frame times move from run to run. The nightly workflow runs
+both on the acceptance application (ADR-0396 §4).
 
 ## Building
 

@@ -258,6 +258,9 @@
 
 ### Fixed
 
+- `Scrollbar` repaints when the ambient text direction changes, so its thumb moves to the other
+  edge even when nothing rebuilds the bar's own view.
+
 - A screen reader can activate a `CupertinoTabBar` item: the item row is a tab list and each item
   a tab carrying its selection, whose activation (AccessKit's click, sent for UI Automation's
   `Select`) runs `on_tap`. Before, an item had a selected state and no role, and AccessKit offers

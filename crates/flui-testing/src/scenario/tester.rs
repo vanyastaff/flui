@@ -22,7 +22,7 @@ use flui_protocol::tree::{Node, ReadParams, Tree, WindowId, outline};
 use flui_protocol::wait::{SettleScope, UnsettledCause, UnsettledReason, WaitEnd};
 use flui_view::IntoView;
 
-use super::capture::{CaptureSite, StepCapture};
+use super::capture::{CaptureSite, OpenWindow, StepCapture};
 use super::clock::VirtualClock;
 use super::error::{Diagnosis, TestError};
 use super::find::{Find, Many, One, Quantity};
@@ -77,7 +77,8 @@ const JOURNAL_KEPT: usize = 32;
 /// settled, its frame audited, its root unmounted, its input lease released (on an unobserved
 /// target, which has no agent, the end runs neither the audit nor a release), the tester's
 /// [`ledger`](Tester::ledger) read, and what keeps the application busy after that (a timer, a
-/// ticker or background work left behind) fails the end. `finish` raises what did not pass;
+/// ticker or background work left behind) or a node the unmount left in the window's element,
+/// render or semantics tree fails the end. `finish` raises what did not pass;
 /// `Drop` writes it to the test's output and raises nothing. Otherwise the end releases and
 /// checks nothing, since the first failure is already on its way to the caller.
 ///
@@ -242,6 +243,34 @@ impl<C: Target> Tester<C> {
         }
     }
 
+    /// Close `step`, which returned `value`: with `FLUI_TEST_CAPTURE_EVERY` set, its capture is
+    /// written, or held by the open [`measure`](Tester::measure) window for when it closes. Every
+    /// verb's step that returns ends here, as every one that raises ends in [`Self::raise`].
+    pub(crate) fn returned<T>(&mut self, step: &Step, value: T) -> T {
+        if self.capture.every() && !self.capture.hold(step.number) {
+            self.write_returned(step.number);
+        }
+        value
+    }
+
+    /// A measure window over the tester's steps, opened when a step that returns writes its
+    /// capture and no window is open: see [`Tester::measure`].
+    pub(crate) fn capture_window(&self) -> Option<OpenWindow> {
+        self.capture.open_window()
+    }
+
+    /// Write the capture of `step`, which returned; a refusal or a panicked write is logged, since
+    /// no diagnosis prints it. The log runs contained, as the write does: a subscriber is user
+    /// code, and a step that returned does not unwind for its capture.
+    pub(crate) fn write_returned(&mut self, step: u64) {
+        let capture = self.write_capture(step);
+        if let StepCapture::Refused { .. } | StepCapture::Panicked { .. } = capture {
+            super::capture::log_contained(|| {
+                tracing::warn!(step, %capture, "the capture of a step that returned");
+            });
+        }
+    }
+
     /// Write the capture of the window's frame as the capture of `step`, through the
     /// connection's hook. Writing it runs no owner turn and no code of the application's, and a
     /// panic in it is the outcome [`StepCapture::Panicked`], so a raise that writes first
@@ -284,7 +313,16 @@ impl<C: Target> Tester<C> {
 
     /// The connection, for what only its target has: a call the verbs do not make, an
     /// [`ActionSequence`](flui_protocol::input::ActionSequence) performed as it is.
+    ///
+    /// What the call does to the window is no step's, so a [`Tester::measure`] window
+    /// lets go of the step it held: the frame at its close may be this call's.
     pub fn connection_mut(&mut self) -> &mut C {
+        self.capture.began();
+        &mut self.connection
+    }
+
+    /// The connection, to a step that has begun: it has let go of any step a window held.
+    pub(crate) fn connection_of_step(&mut self) -> &mut C {
         &mut self.connection
     }
 
@@ -294,7 +332,10 @@ impl<C: Target> Tester<C> {
         self.window
     }
 
+    /// Begin a step of the journal; an open [`measure`](Tester::measure) window lets go of the
+    /// step it held, whose frame this step may move on.
     fn step(&mut self, verb: &'static str, caller: &'static Location<'static>) -> Step {
+        self.capture.began();
         self.journal.begin(verb, caller)
     }
 
@@ -382,7 +423,8 @@ impl<C: Connection> Tester<C> {
     pub fn try_read(&mut self, find: &Find<One>) -> Result<Node, TestError> {
         let step = self.step("read", Location::caller());
         let _running = self.report.guard(step.verb, step.caller);
-        Ok(self.resolve(&step, find)?.node)
+        let node = self.resolve(&step, find)?.node;
+        Ok(self.returned(&step, node))
     }
 
     /// Every element `find` matches now, in tree order.
@@ -406,7 +448,8 @@ impl<C: Connection> Tester<C> {
     pub fn try_find_all(&mut self, find: &Find<Many>) -> Result<Vec<Match>, TestError> {
         let step = self.step("find_all", Location::caller());
         let _running = self.report.guard(step.verb, step.caller);
-        Ok(self.locate(&step, find.locator(), None)?.matches)
+        let matches = self.locate(&step, find.locator(), None)?.matches;
+        Ok(self.returned(&step, matches))
     }
 
     /// The bounds of the one element `find` names, in the window's logical pixels.
@@ -437,7 +480,7 @@ impl<C: Connection> Tester<C> {
             .call::<ElementActionability>(ActionabilityParams::new(found.element))
             .map_err(|error| self.call_error(&step, Some(find.locator()), error))?;
         match facts.rect {
-            Some(rect) => Ok(rect),
+            Some(rect) => Ok(self.returned(&step, rect)),
             None => Err(TestError::NotActionable {
                 find: Box::new(find.locator().clone()),
                 check: Some(ActionabilityCheck::Visible),
@@ -471,6 +514,7 @@ impl<C: Connection> Tester<C> {
         self.connection
             .call::<SemanticsRead>(ReadParams::new(self.window))
             .map_err(|error| self.call_error(&step, None, error))
+            .map(|tree| self.returned(&step, tree))
     }
 
     // --- Acting -----------------------------------------------------------
@@ -500,6 +544,7 @@ impl<C: Connection> Tester<C> {
         let mut params = TapParams::new(find.locator().clone());
         params.options = self.take_options();
         self.act::<ElementTap>(&step, find.locator(), params)
+            .map(|()| self.returned(&step, ()))
     }
 
     /// Tap the one element `find` names with the secondary button, a right click, once the agent
@@ -535,6 +580,7 @@ impl<C: Connection> Tester<C> {
         params.button = PointerButton::Secondary;
         params.options = self.take_options();
         self.act::<ElementTap>(&step, find.locator(), params)
+            .map(|()| self.returned(&step, ()))
     }
 
     /// Press the one element `find` names for the platform's long-press delay, then release.
@@ -560,6 +606,7 @@ impl<C: Connection> Tester<C> {
         let mut params = LongPressParams::new(find.locator().clone());
         params.options = self.take_options();
         self.act::<ElementLongPress>(&step, find.locator(), params)
+            .map(|()| self.returned(&step, ()))
     }
 
     /// Pick up the one element `find` names and drop it on the one `to` names.
@@ -585,6 +632,7 @@ impl<C: Connection> Tester<C> {
         let mut params = DragParams::new(find.locator().clone(), to.locator().clone());
         params.options = self.take_options();
         self.act::<ElementDragTo>(&step, find.locator(), params)
+            .map(|()| self.returned(&step, ()))
     }
 
     /// Fling the one element `find` names towards `direction`: a stroke that ends above the
@@ -611,6 +659,7 @@ impl<C: Connection> Tester<C> {
         let mut params = SwipeParams::new(find.locator().clone(), direction);
         params.options = self.take_options();
         self.act::<ElementFling>(&step, find.locator(), params)
+            .map(|()| self.returned(&step, ()))
     }
 
     /// Scroll each scrollable ancestor of the one element `find` names until it is visible.
@@ -636,6 +685,7 @@ impl<C: Connection> Tester<C> {
         let mut params = ScrollIntoViewParams::new(find.locator().clone());
         params.options = self.take_options();
         self.act::<ElementScrollIntoView>(&step, find.locator(), params)
+            .map(|()| self.returned(&step, ()))
     }
 
     /// Scroll the one scrollable `scrollable` names a viewport at a time, at frame boundaries,
@@ -667,6 +717,7 @@ impl<C: Connection> Tester<C> {
             ScrollUntilParams::new(scrollable.locator().clone(), find.locator().clone());
         params.options = self.take_options();
         self.act::<ElementScrollUntil>(&step, find.locator(), params)
+            .map(|()| self.returned(&step, ()))
     }
 
     /// Focus the one field `find` names, then commit `text` into it as an input method does.
@@ -692,6 +743,7 @@ impl<C: Connection> Tester<C> {
         let mut params = TypeTextParams::new(find.locator().clone(), text);
         params.options = self.take_options();
         self.act::<ElementTypeText>(&step, find.locator(), params)
+            .map(|()| self.returned(&step, ()))
     }
 
     /// Press `chords` in turn to the window's focused element: `"Enter"`, `"Control+a"`,
@@ -729,8 +781,8 @@ impl<C: Connection> Tester<C> {
         let _running = self.report.guard(step.verb, step.caller);
         self.connection
             .call::<ElementPressKeys>(params)
-            .map(|_outcome| ())
             .map_err(|error| self.call_error(&step, None, error))
+            .map(|_outcome| self.returned(&step, ()))
     }
 
     // --- Expecting --------------------------------------------------------
@@ -769,6 +821,7 @@ impl<C: Connection> Tester<C> {
             .wait(&condition, EXPECT_LIMIT)
             .map_err(|error| self.call_error(&step, Some(find.locator()), error))?;
         if outcome.end == WaitEnd::Satisfied {
+            self.returned(&step, ());
             return Ok(());
         }
         let seen = outcome
@@ -808,6 +861,7 @@ impl<C: Connection> Tester<C> {
         let step = self.step("wait_settled", Location::caller());
         let _running = self.report.guard(step.verb, step.caller);
         self.settled(&step, EXPECT_LIMIT)
+            .map(|at| self.returned(&step, at))
     }
 
     /// Run `body` with soft expectations: each failure is kept in the report instead of
@@ -837,7 +891,7 @@ impl<C: Connection> Tester<C> {
             self.report.raised(&message);
             panic!("{message}");
         }
-        result
+        self.returned(&step, result)
     }
 }
 
@@ -1082,6 +1136,7 @@ impl<C: Target + VirtualClock> Tester<C> {
             let error = self.failed(&step, error);
             self.raise(error);
         }
+        self.returned(&step, ());
     }
 }
 
@@ -1125,6 +1180,7 @@ impl<C: Target + VirtualClock> Tester<C> {
         let step = self.step("settle", caller);
         let _running = self.report.guard(step.verb, step.caller);
         self.settled(&step, SETTLE_LIMIT)
+            .map(|at| self.returned(&step, at))
     }
 
     /// Run the application for `after`, then hold the frame at that instant with the causes
@@ -1147,6 +1203,7 @@ impl<C: Target + VirtualClock> Tester<C> {
                 self.raise(error)
             }
         };
+        self.returned(&step, ());
         Settled {
             frame: self.connection.reading().frame,
             running,
@@ -1363,7 +1420,7 @@ mod tests {
         let connection = Headless::mount(Text::new("Hello"), &TestWindow::default());
         let window = connection.window_id();
         let mut t = Tester::over(FramelessConnection::new(connection), window);
-        t.capture = CaptureSite::under(root.path());
+        t.capture = CaptureSite::under(root.path(), false);
         let refused = t.try_tap(&find::text("Absent"));
         let step = refused
             .as_ref()
@@ -1387,6 +1444,112 @@ mod tests {
         t.finish();
     }
 
+    /// With every step's capture on, a returning step whose write panics still returns and logs
+    /// the failed write, and the tester's end runs clean: the write and its log run contained.
+    ///
+    /// Fails if a returning step's capture write unwinds the step, poisons the tester or logs
+    /// nothing.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_returning_step_whose_write_panics_still_returns() {
+        let root = tempfile::tempdir().expect("a scratch directory");
+        let connection = Headless::mount(Text::new("Hello"), &TestWindow::default());
+        let window = connection.window_id();
+        let mut t = Tester::over(PanickingCapture::new(connection), window);
+        t.capture = CaptureSite::under(root.path(), true);
+        let ((), log) = crate::log_capture::capture(|| {
+            let _node = t.read(&find::text("Hello"));
+            t.tap(&find::text("Hello"));
+        });
+        assert_eq!(
+            log.count_containing("the capture of a step that returned"),
+            2,
+            "each returning step logs its panicked write: {}",
+            log.render_at_least(tracing::Level::TRACE)
+        );
+        t.finish();
+    }
+
+    /// A subscriber whose every event from the scenario tester panics, and which takes no other.
+    struct PanicsOnScenarioEvent;
+
+    impl tracing::Subscriber for PanicsOnScenarioEvent {
+        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+            metadata.target().starts_with("flui_testing::scenario")
+        }
+
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+        fn event(&self, _: &tracing::Event<'_>) {
+            panic!("the subscriber panics on the tester's event");
+        }
+
+        fn enter(&self, _: &tracing::span::Id) {}
+
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    /// A returning step whose failed capture write is logged to a subscriber that panics still
+    /// returns: a subscriber is user code, and the log runs contained.
+    ///
+    /// Fails if the subscriber's panic unwinds the step.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_returning_step_whose_log_panics_still_returns() {
+        let root = tempfile::tempdir().expect("a scratch directory");
+        let connection = Headless::mount(Text::new("Hello"), &TestWindow::default());
+        let window = connection.window_id();
+        let mut t = Tester::over(PanickingCapture::new(connection), window);
+        t.capture = CaptureSite::under(root.path(), true);
+        tracing::subscriber::with_default(PanicsOnScenarioEvent, || {
+            let _node = t.read(&find::text("Hello"));
+            t.tap(&find::text("Hello"));
+        });
+        t.finish();
+    }
+
+    /// With every step's capture on under a root the test's directory cannot be made in, the
+    /// tester says so once, at its mount, and a step that returns writes and logs nothing.
+    ///
+    /// Fails if the refusal goes unsaid, or each returning step logs it again.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_refused_root_is_said_once_and_no_returning_step_logs_it() {
+        let scratch = tempfile::tempdir().expect("a scratch directory");
+        let root = scratch.path().join("a-file");
+        std::fs::write(&root, "").expect("a file where the root would be");
+        // The test's first place, so a root the environment names does not take its number.
+        let (site, mounted) = crate::log_capture::capture(|| CaptureSite::under(&root, true));
+        assert!(
+            matches!(site.directory(1, ""), Err(StepCapture::Refused { .. })),
+            "a file is no root: {:?}",
+            site.directory(1, "")
+        );
+        let mut t = Tester::mount(Text::new("Hello"));
+        t.capture = site;
+        let ((), stepped) = crate::log_capture::capture(|| {
+            let _node = t.read(&find::text("Hello"));
+        });
+        assert_eq!(
+            mounted.count_containing("every step's capture is off"),
+            1,
+            "{}",
+            mounted.render_at_least(tracing::Level::TRACE)
+        );
+        assert_eq!(
+            stepped.count_containing("the capture of a step that returned"),
+            0,
+            "{}",
+            stepped.render_at_least(tracing::Level::TRACE)
+        );
+    }
+
     /// A capture whose write panics is the outcome `Panicked`, named in the diagnosis, and the
     /// step raises its own failure: the write runs contained after the failure is built.
     ///
@@ -1403,7 +1566,7 @@ mod tests {
             let connection = Headless::mount(Text::new("Hello"), &TestWindow::default());
             let window = connection.window_id();
             let mut t = Tester::over(PanickingCapture::new(connection), window);
-            t.capture = CaptureSite::under(root.path());
+            t.capture = CaptureSite::under(root.path(), false);
             t.tap(&find::text("Absent"));
         });
         assert!(returned.is_none(), "the tap raised");

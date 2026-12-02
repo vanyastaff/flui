@@ -3,7 +3,7 @@
 - **Статус:** утверждена 2026-11-30 (решение координатора по поручению владельца). Сделано:
   ADR-0406, эта спека, правило закрепления в `AGENTS.md`, исправление `reassemble` из LV2,
   первая часть LV1, её шов `Semantics`, файлы слепка и писатель тестера, глагол `recompute` из LV2 со строками `Build`,
-  `Configuration`, `Layout`, `Paint` и `Semantics`, группировка сдвинутых ключей из LV9. Следующая задача: остаток второй части LV1.
+  `Configuration`, `Layout`, `Paint` и `Semantics`, проверка предсказаний бокса из LV7, генератор и чтение корпуса Flutter из LV8, группировка сдвинутых ключей из LV9. Следующая задача: остаток второй части LV1.
 - **Дизайн:** [design.md](design.md); требования: [requirements.md](requirements.md); решение:
   [ADR-0406](../../../adr/ADR-0406-a-failure-names-its-layer-every-seam-of-a-frame-has-a-record-and-a-retained-result-is-held-to-its-recomputation.md)
 - **База:** `main` @ `af8d59a`. Имена сняты поиском; перед правкой сверить.
@@ -25,13 +25,13 @@
 
 | Задача | Состояние | Зависит от |
 |---|---|---|
-| LV1. Слепок кадра | часть 1 сделана: слепок в памяти и сравнение; из части 2 сделаны шов `Semantics`, файлы слепка, заголовок и писатель тестера; `FLUI_TEST_CAPTURE_EVERY` не начат | `Frame` из TP4 (на `main`) |
+| LV1. Слепок кадра | часть 1 сделана: слепок в памяти и сравнение; из части 2 сделаны шов `Semantics`, файлы слепка, заголовок, писатель тестера и `FLUI_TEST_CAPTURE_EVERY`; не сделаны вторая половина X1 и строка `Scene` | `Frame` из TP4 (на `main`) |
 | LV2. `recompute` | исправление `reassemble` сделано (кэш layout и layout-poison); глагол сделан со строками `Build`, `Configuration`, `Layout`, `Paint` и `Semantics` и пишет оба слепка, когда разошёлся; строка `Scene` не сделана | LV1 |
 | LV3. Пересчёт в конце теста | не начата | LV2; опыты X2, X3 |
 | LV4. Перекрёстные проверки | не начата | LV1; опыт X4 |
 | LV5. Движок под тестом: `Raster` и `Pixels` | не начата | TP20; LV2; перенос в `RasterBase` не ждёт ничего |
 | LV6. Золотой набор примитивов движка | не начата | TP20 |
-| LV7. Контракт предсказаний бокса в ките | не начата | нет |
+| LV7. Контракт предсказаний бокса в ките | сделана: функция кита, её `Coverage` и строки каталога; бокс без сухого layout пока не может об этом сказать (`NO_DRY_LAYOUT` в `crates/flui-objects/tests/harness/predictions.rs`) | нет |
 | LV8. Корпус чисел Flutter | частично: 77 случаев, генератор и чтение; сравнение ждёт `layout.json` (X5: SDK Flutter в контейнере треда не запускается, файл порождается на машине владельца) | `every_corpus_case_builds_its_boxes`; `every_corpus_case_lays_out_as_flutter_does` под `#[ignore]` до файла |
 | LV9. Счётчики растра в отчёте и группировка сдвинувшихся ключей | группировка сделана (`a_hold_names_the_section_of_each_moved_key`, файлы базы не тронуты); раздел `raster` не начат | LV5 для раздела `raster` |
 | LV10. `flui test --capture` и документы | не начата | LV1, LV2 |
@@ -125,8 +125,15 @@
 `only_a_plain_name_is_a_directory_of_a_capture`, `only_a_test_thread_names_a_test` и
 `a_binary_name_loses_the_hash_cargo_appends`.
 
-**Осталось (часть 2).** `FLUI_TEST_CAPTURE_EVERY` и `measure_counts_no_capture`;
-вторая половина X1 (набор `flui-cupertino` со слепком каждого шага); строка `Scene` таблицы
+**Сделано (часть 2, каждый шаг).** С `FLUI_TEST_CAPTURE_EVERY` шаг, который вернулся, пишет
+слепок через `Tester::returned`, одно закрытие вернувшегося шага; внутри окна
+`Tester::measure` шаги не пишут, и слепок последнего вернувшегося шага окна пишется, когда окно
+закрылось, при панике тоже; шаг после него, `connection_mut` и `frame` его отпускают. Держат
+`every_returning_verb_leaves_a_capture`, `measure_counts_no_capture`,
+`a_window_writes_only_its_last_returned_step`, `a_measure_that_unwinds_closes_its_window`
+(`tests/capture_every.rs`: счёт кучи окна с переменной и без неё равен).
+
+**Осталось (часть 2).** Вторая половина X1 (набор `flui-cupertino` со слепком каждого шага); строка `Scene` таблицы
 подложенных изменений (нужен приёмник, который подкладывает сцену: приходит с LV5).
 Проверки части 2: `a_capture_survives_its_text` и все тесты записи на диск из списка выше.
 
@@ -254,6 +261,21 @@ more of its row» в `a_planted_change_moves_its_seam_and_its_readers`.
   отказаны; счётчики layout и метки дерева до и после проверки равны
   (`a_prediction_check_leaves_the_layout_caches_alone`); дефекты, найденные в каталоге, чинятся
   своими PR.
+
+**Сделано.** `flui_rendering::testing::check_predictions` и `BoxQueryRun::check_predictions`
+(`src/testing/predictions.rs`): каждый бокс поддерева с текущим layout спрашивается заново при
+своих ограничениях; intrinsic конечны и не отрицательны, минимум не больше максимума, при
+бесконечной протяжённости и при границе своей оси, если она ограничена; сухой layout равен
+размеру; сухой baseline обоих видов равен тому, что layout даёт родителю (через боксы, которые
+отдают baseline единственному ребёнку, `distance_to_actual_baseline`, общий с layout). Запросы
+идут обходом `Memo::Bypass`: кэш не читается и не пишется, отравление не записывается. Держат
+`each_wrong_prediction_is_refused_alone`, `a_parent_is_held_to_the_baseline_it_forwards` и
+`a_prediction_check_leaves_the_layout_caches_alone` (`flui-rendering`), строки каталога
+`every_box_predicts_its_own_layout` (`flui-objects/tests/harness/predictions.rs`, по таблице
+типов `configuration.rs`, при двух ограничениях). Каталог нашёл три типа: сухой layout
+`RenderViewport` был `Size::ZERO` (исправлено отдельным PR, как у Flutter
+`constraints.biggest`); `RenderLayoutBuilder` и `RenderShrinkWrappingViewport` сухой layout
+дать не могут и перечислены в `NO_DRY_LAYOUT` с причиной.
 
 ### LV8. Корпус чисел Flutter
 

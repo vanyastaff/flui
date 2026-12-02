@@ -16,7 +16,13 @@
 //! first tester empties is always under the root. The panicking form of a verb writes its step's
 //! capture before it raises, contained, so a write that panics is an outcome and the verb's
 //! failure is still the one raised; a `try_` form's error writes none, since the test may expect
-//! it.
+//! it. With `FLUI_TEST_CAPTURE_EVERY` set as well, to anything but an empty value, a step that
+//! returns writes its capture too: the run of a commit that passes, which a failing run's step is
+//! compared with. A step that returns inside a [`measure`](super::Tester::measure) window writes
+//! nothing there, so the window counts none of it. The window's last step, when it returned, writes
+//! its capture once the window closes, its steps' panic included; a step that began after it, or a
+//! call that may move the frame outside a step (`Tester::connection_mut`, `Tester::frame`), lets
+//! it go, since the frame at the close may not be the one it returned with.
 
 use std::fmt;
 use std::path::PathBuf;
@@ -103,10 +109,20 @@ impl fmt::Display for StepCapture {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use self::files::{CaptureSite, contained};
+pub(crate) use self::files::{CaptureSite, OpenWindow, contained};
+
+/// Emit a log line of the capture writer, contained: a subscriber is user code, and a capture is
+/// never why a step unwinds.
+pub(crate) fn log_contained(log: impl FnOnce()) {
+    let mut logged = flui_foundation::panic::FirstPanic::new();
+    logged.contain(log);
+    if let Some(payload) = logged.into_payload() {
+        flui_foundation::panic::discard_payload(payload);
+    }
+}
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) use self::wasm::CaptureSite;
+pub(crate) use self::wasm::{CaptureSite, OpenWindow};
 
 #[cfg(target_arch = "wasm32")]
 mod wasm {
@@ -126,15 +142,43 @@ mod wasm {
         pub(crate) fn refusal(&self) -> StepCapture {
             StepCapture::NoFiles
         }
+
+        /// No step writes a capture.
+        pub(crate) fn every(&self) -> bool {
+            false
+        }
+
+        /// No window holds a step to let go of.
+        pub(crate) fn began(&self) {}
+
+        /// No window holds a step.
+        pub(crate) fn hold(&self, _step: u64) -> bool {
+            false
+        }
+
+        /// No window is opened where nothing is written.
+        pub(crate) fn open_window(&self) -> Option<OpenWindow> {
+            None
+        }
+    }
+
+    /// A measure window, never opened on `wasm32`.
+    pub(crate) enum OpenWindow {}
+
+    impl OpenWindow {
+        pub(crate) fn close(self) -> Option<u64> {
+            match self {}
+        }
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 mod files {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::io;
     use std::num::NonZeroU32;
     use std::path::{Component, Path, PathBuf};
+    use std::rc::Rc;
 
     use flui_foundation::IdMint;
     use flui_foundation::panic::{FirstPanic, discard_payload, payload_text};
@@ -145,6 +189,9 @@ mod files {
 
     /// The variable that names the root captures are written under.
     const ROOT: &str = "FLUI_TEST_CAPTURE";
+
+    /// The variable that has a step that returns write its capture too.
+    const EVERY: &str = "FLUI_TEST_CAPTURE_EVERY";
 
     thread_local! {
         /// The numbers of the testers this thread mounts, from 1. The harness runs each test on
@@ -160,6 +207,41 @@ mod files {
     pub(crate) struct CaptureSite {
         /// `<test>/<tester>/`, or why the tester writes no capture.
         place: Result<PathBuf, StepCapture>,
+        /// Whether a step that returns writes its capture too.
+        every: bool,
+        /// The measure window open over the tester's steps, shared with its [`OpenWindow`], so
+        /// that a window its steps unwind out of is closed as the guard drops.
+        window: Rc<Cell<Window>>,
+    }
+
+    /// Whether a measure window is open over the tester's steps, and the last step that returned
+    /// in it.
+    #[derive(Debug, Clone, Copy)]
+    enum Window {
+        Closed,
+        Open { last: Option<u64> },
+    }
+
+    /// The measure window [`CaptureSite::open_window`] opened, closed as it drops.
+    #[derive(Debug)]
+    pub(crate) struct OpenWindow {
+        window: Rc<Cell<Window>>,
+    }
+
+    impl OpenWindow {
+        /// Close the window: the last step that returned in it, whose capture is now due.
+        pub(crate) fn close(self) -> Option<u64> {
+            match self.window.replace(Window::Closed) {
+                Window::Open { last } => last,
+                Window::Closed => None,
+            }
+        }
+    }
+
+    impl Drop for OpenWindow {
+        fn drop(&mut self) {
+            self.window.set(Window::Closed);
+        }
     }
 
     impl CaptureSite {
@@ -171,14 +253,75 @@ mod files {
                 Some(root) if !root.is_empty() => place(Path::new(&root)),
                 _ => Err(StepCapture::Off),
             };
-            Self { place }
+            let every = std::env::var_os(EVERY).is_some_and(|every| !every.is_empty());
+            Self::at(place, every)
         }
 
         /// The place under `root` of a tester the running test mounts now, as `of_mount` finds
-        /// it with `FLUI_TEST_CAPTURE` naming `root`.
+        /// it with `FLUI_TEST_CAPTURE` naming `root`, and `FLUI_TEST_CAPTURE_EVERY` set when
+        /// `every` is.
         #[cfg(test)]
-        pub(crate) fn under(root: &Path) -> Self {
-            Self { place: place(root) }
+        pub(crate) fn under(root: &Path, every: bool) -> Self {
+            Self::at(place(root), every)
+        }
+
+        /// A place with no directory writes no step that returns: each would answer the place's
+        /// refusal again. A refused or unnamed place says so once, here, where every step's
+        /// capture was asked for: a passing run raises nothing whose diagnosis would.
+        fn at(place: Result<PathBuf, StepCapture>, every: bool) -> Self {
+            if every
+                && let Err(refusal @ (StepCapture::Refused { .. } | StepCapture::Unnamed(_))) =
+                    &place
+            {
+                super::log_contained(|| {
+                    tracing::warn!(%refusal, "every step's capture is off for this tester");
+                });
+            }
+            Self {
+                every: every && place.is_ok(),
+                place,
+                window: Rc::new(Cell::new(Window::Closed)),
+            }
+        }
+
+        /// Whether a step that returns writes its capture too.
+        pub(crate) fn every(&self) -> bool {
+            self.every
+        }
+
+        /// A step began: an open measure window lets go of the step it held, since the frame at
+        /// its close may be this step's, which may not return.
+        pub(crate) fn began(&self) {
+            if let Window::Open { .. } = self.window.get() {
+                self.window.set(Window::Open { last: None });
+            }
+        }
+
+        /// Whether an open measure window holds the capture of `step`, which returned: the
+        /// window keeps it as its last step, written once the window closes.
+        pub(crate) fn hold(&self, step: u64) -> bool {
+            match self.window.get() {
+                Window::Open { .. } => {
+                    self.window.set(Window::Open { last: Some(step) });
+                    true
+                }
+                Window::Closed => false,
+            }
+        }
+
+        /// Open a measure window over the tester's steps, when a step that returns writes its
+        /// capture and no window is open: a window inside another leaves its steps to the outer
+        /// one.
+        pub(crate) fn open_window(&self) -> Option<OpenWindow> {
+            match self.window.get() {
+                Window::Closed if self.every => {
+                    self.window.set(Window::Open { last: None });
+                    Some(OpenWindow {
+                        window: Rc::clone(&self.window),
+                    })
+                }
+                Window::Closed | Window::Open { .. } => None,
+            }
         }
 
         /// The directory of `step`'s capture, `suffix` appended to its number, or why the

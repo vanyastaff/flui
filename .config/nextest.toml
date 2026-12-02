@@ -132,7 +132,7 @@ slow-timeout = { period = "600s", terminate-after = 6 }
 filter = 'binary_id(flui-cli::cli_it) & test(=cli_live_agent::an_image_reload_is_timed_against_the_static_build)'
 slow-timeout = { period = "600s", terminate-after = 8 }
 
-# The acceptance application's desktop scenario is two tests, run one at a
+# The acceptance application's desktop scenarios are three tests, run one at a
 # time in the `live-acceptance-app` group, the build first (`priority`).
 # `the_acceptance_app_builds_and_answers_on_the_desktop` builds the generated
 # application cold, into a target directory kept under the test binary's
@@ -142,6 +142,9 @@ slow-timeout = { period = "600s", terminate-after = 8 }
 # `an_agent_drives_the_acceptance_app_on_the_desktop` compiles only the
 # generated crate and keeps the default budget for driving the app, so a
 # slow app fails as itself and not as a slow build.
+# `the_acceptance_app_records_its_frame_times` reuses the same build and also
+# keeps the default budget; it shares the group because the three would race for
+# one target directory and the desktop.
 [[profile.default.overrides]]
 filter = 'binary_id(flui-cli::cli_it) & test(=cli_live_agent::the_acceptance_app_builds_and_answers_on_the_desktop)'
 slow-timeout = { period = "600s", terminate-after = 6 }
@@ -150,6 +153,10 @@ test-group = 'live-acceptance-app'
 
 [[profile.default.overrides]]
 filter = 'binary_id(flui-cli::cli_it) & test(=cli_live_agent::an_agent_drives_the_acceptance_app_on_the_desktop)'
+test-group = 'live-acceptance-app'
+
+[[profile.default.overrides]]
+filter = 'binary_id(flui-cli::cli_it) & test(=cli_live_agent::the_acceptance_app_records_its_frame_times)'
 test-group = 'live-acceptance-app'
 
 [[profile.default.overrides]]

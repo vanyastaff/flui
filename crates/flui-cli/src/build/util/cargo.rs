@@ -38,6 +38,12 @@ impl CargoTarget {
         }
     }
 
+    /// The target's name: the binary's or the example's, as cargo names the executable it
+    /// writes for it.
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
     /// The package id of the workspace member the build compiles.
     pub(crate) fn package_id(&self) -> &PackageId {
         &self.package
