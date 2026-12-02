@@ -788,7 +788,7 @@ impl ClipMaskPipeline {
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = encoder.begin_clip_mask_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Clip Boolean Membership Resolve"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &view,

@@ -104,6 +104,21 @@ pub(crate) enum MaskCrop {
 }
 
 impl MaskCrop {
+    /// Whether `self` is every pixel of `footprint`, so no pixel a draw
+    /// writes lies outside it, where a mask reads zero.
+    pub(crate) fn is_footprint(self, footprint: Option<MaskFootprint>) -> bool {
+        let Some(footprint) = footprint else {
+            return false;
+        };
+        self == Self::Region {
+            origin: (footprint.left, footprint.top),
+            extent: (
+                footprint.right - footprint.left,
+                footprint.bottom - footprint.top,
+            ),
+        }
+    }
+
     /// Whether a mask resolved over `self` answers a request for `other`.
     ///
     /// Outside its region a mask reads zero, which is the clip's coverage
@@ -336,28 +351,6 @@ impl GpuReplay {
         {
             return Ok(binding.clone());
         }
-        // Bound table growth, control bytes and bucket alignment before growth.
-        // Eight buckets per admitted entry conservatively cover capacity slack,
-        // and four slots per admitted mask cover a crop list's doubling.
-        resources.reserve_prepared(PreparedCost {
-            gpu_bytes: 0,
-            cpu_bytes: 8
-                * (std::mem::size_of::<super::ClipBindingKey>()
-                    + std::mem::size_of::<Vec<(MaskCrop, wgpu::BindGroup)>>()
-                    + 32)
-                + 4 * std::mem::size_of::<(MaskCrop, wgpu::BindGroup)>(),
-            objects: 0,
-        })?;
-        let reserve_failed = |source| crate::error::EngineError::PreparedResourceAllocation {
-            resource: "attachment clip bindings",
-            source,
-        };
-        self.clip_bindings.try_reserve(1).map_err(reserve_failed)?;
-        self.clip_bindings
-            .entry(key.clone())
-            .or_default()
-            .try_reserve(1)
-            .map_err(reserve_failed)?;
         let (empty, origin, extent) = match crop {
             MaskCrop::Empty => (true, (0, 0), (1, 1)),
             // Both lie within the attachment, a texture no wider than `i32`.
@@ -395,7 +388,40 @@ impl GpuReplay {
         };
         // The work of the mask the pipeline will resolve: the same tape and
         // mapping, so the interior admitted here is the one it skips.
-        let (work, _) = crate::replay::clip_mask::membership_work(&tape.nodes, &mapping)?;
+        let (work, interior) = crate::replay::clip_mask::membership_work(&tape.nodes, &mapping)?;
+        // A mask whose every pixel lies in the interior reads full coverage
+        // wherever the draws sample it, and the crop is every pixel they can
+        // write: the clip already contains them, so they draw unclipped and no
+        // mask is resolved.
+        let mask_pixels = extent.0 as usize * extent.1 as usize;
+        if !empty
+            && crop.is_footprint(footprint)
+            && interior.is_some_and(|interior| interior.area() == mask_pixels)
+        {
+            return self.prepare_unclipped_binding(device, pipelines, resources);
+        }
+        // Bound table growth, control bytes and bucket alignment before growth.
+        // Eight buckets per admitted entry conservatively cover capacity slack,
+        // and four slots per admitted mask cover a crop list's doubling.
+        resources.reserve_prepared(PreparedCost {
+            gpu_bytes: 0,
+            cpu_bytes: 8
+                * (std::mem::size_of::<super::ClipBindingKey>()
+                    + std::mem::size_of::<Vec<(MaskCrop, wgpu::BindGroup)>>()
+                    + 32)
+                + 4 * std::mem::size_of::<(MaskCrop, wgpu::BindGroup)>(),
+            objects: 0,
+        })?;
+        let reserve_failed = |source| crate::error::EngineError::PreparedResourceAllocation {
+            resource: "attachment clip bindings",
+            source,
+        };
+        self.clip_bindings.try_reserve(1).map_err(reserve_failed)?;
+        self.clip_bindings
+            .entry(key.clone())
+            .or_default()
+            .try_reserve(1)
+            .map_err(reserve_failed)?;
         segment.budget.admit_clip_work(work)?;
         crate::replay::clip_mask::validate_device_limits(device)?;
         if self.clip_mask_pipeline.is_none() {
