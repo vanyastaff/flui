@@ -374,8 +374,6 @@ context_menu = ["ContextMenuArea"]
 
 controls = ["ActivityIndicator", "Disclosure", "Slider"]
 
-flex = ["Flex"]
-
 form = ["Form", "FormField", "RawTextFormField"]
 
 icon = ["AnimatedIcon", "Icon", "IconTheme"]
@@ -416,23 +414,6 @@ interaction = [
     "WindowMovePassThrough",
     "WindowResizeArea",
     "WindowTitleBar",
-]
-
-layout = [
-    "Baseline",
-    "CustomMultiChildLayout",
-    "CustomSingleChildLayout",
-    "Flow",
-    "IgnoreBaseline",
-    "LayoutBuilder",
-    "LayoutId",
-    "ListBody",
-    "OverflowBar",
-    "OverflowBox",
-    "PreferredSize",
-    "SizedOverflowBox",
-    "Table",
-    "TableCell",
 ]
 
 localization = ["Directionality", "Localizations"]
@@ -520,8 +501,6 @@ semantics = [
     "Semantics",
     "SliverSemantics",
 ]
-
-stack = ["DirectionalPositioned"]
 
 swipe = ["Dismissible", "SwipeActions"]
 

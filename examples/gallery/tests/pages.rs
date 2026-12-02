@@ -79,12 +79,21 @@ impl Drop for Opening {
     }
 }
 
+/// The window a page is checked in: tall enough to hold every story of a page at once. A
+/// scroll view leaves what is far outside its viewport out of the semantics tree, so in a
+/// window a page outgrows the stories below it would be neither found nor started; such a
+/// page fails at the heading of its first story that is left out.
+const WHOLE_PAGE: WindowSpec = WindowSpec::new(800, 16_000);
+
 /// Open `page` at its route and check it as `every_page_opens_at_its_route_and_settles` says.
 fn open(page: &'static Page) -> Result<(), String> {
     let _opening = Opening(page.slug);
-    let mut t = Tester::mount(Gallery::at(GalleryRoute::Page {
-        slug: page.slug.to_owned(),
-    }));
+    let mut t = Tester::mount_in(
+        Gallery::at(GalleryRoute::Page {
+            slug: page.slug.to_owned(),
+        }),
+        TestWindow::new(WHOLE_PAGE),
+    );
     let checked = (|| {
         t.try_expect(&find::text(page.title), exists())
             .map_err(text)?;
