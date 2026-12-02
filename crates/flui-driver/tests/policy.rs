@@ -12,8 +12,8 @@ use flui_driver::protocol::act::ActOutcome;
 use flui_driver::protocol::error::{ErrorCode, ErrorObject};
 use flui_driver::protocol::geometry::LogicalPoint;
 use flui_driver::protocol::input::{
-    ActionSequence, InputSource, PointerAction, PointerButton, PointerDevice, ScrollUnit,
-    TapParams, WheelAction,
+    ActionSequence, InputSource, PointerAction, PointerButton, PointerDevice, ScrollPrecision,
+    ScrollUnit, TapParams, WheelAction,
 };
 use flui_driver::protocol::locator::Target;
 use flui_driver::protocol::method::{self, Method};
@@ -967,6 +967,8 @@ fn input_no_lane_sends_is_refused_before_the_desktop_is_locked() {
             delta_x: 0.0,
             delta_y: 3.0,
             unit: ScrollUnit::Line,
+            precision: ScrollPrecision::Unknown,
+            phase: None,
         }],
     }]);
     let mut window = driver.main_window().expect("a window");

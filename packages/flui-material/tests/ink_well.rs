@@ -22,9 +22,6 @@ use flui_material::{Checkbox, InkWell, Theme, ThemeData};
 use flui_painting::DrawOp;
 use flui_painting::styling::Color;
 use flui_protocol::geometry::LogicalPoint;
-use flui_protocol::input::{
-    ActionSequence, InputSource, PointerAction, PointerButton, PointerDevice,
-};
 use flui_protocol::tree::Node;
 use flui_protocol::wire::{ActionName, Role};
 use flui_sdk::interaction::FocusNode;
@@ -36,7 +33,7 @@ use flui_sdk::widgets::{
 };
 use flui_testing::scenario::gesture::{Gesture, Pointer, tap_at};
 use flui_testing::scenario::tree::nodes_below_window;
-use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
+use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec, find};
 
 /// A `width` by `height` box labelled "Well": the content that names the well around it.
 fn labelled(width: f64, height: f64) -> SizedBox {
@@ -46,37 +43,6 @@ fn labelled(width: f64, height: f64) -> SizedBox {
 /// A window `width` by `height`.
 fn window(width: u32, height: u32) -> TestWindow {
     TestWindow::new(WindowSpec::new(width, height))
-}
-
-/// One touch contact's actions, as the window's input lease keeps it across steps.
-fn contact(actions: Vec<PointerAction>) -> ActionSequence {
-    ActionSequence::new(vec![InputSource::Pointer {
-        id: "finger".to_owned(),
-        device: PointerDevice::Touch,
-        actions,
-    }])
-}
-
-/// The touch contact goes down at `(x, y)` and stays down.
-fn press(t: &mut Tester, x: f64, y: f64) {
-    t.perform(&contact(vec![
-        PointerAction::Move {
-            to: LogicalPoint::new(x, y),
-            duration_ms: 0,
-            pressure: None,
-        },
-        PointerAction::Down {
-            button: PointerButton::Primary,
-            pressure: None,
-        },
-    ]));
-}
-
-/// The held touch contact lifts.
-fn release(t: &mut Tester) {
-    t.perform(&contact(vec![PointerAction::Up {
-        button: PointerButton::Primary,
-    }]));
 }
 
 /// A mouse moves to `(x, y)` with no button down.
@@ -798,13 +764,14 @@ pub fn the_press_hold_survives_a_rebuild_and_a_disable_ends_it() {
 
     t.perform(&tap_at(LogicalPoint::new(40.0, 20.0)));
     t.pump_for(Duration::from_millis(40));
-    press(&mut t, 40.0, 20.0);
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, LogicalPoint::new(40.0, 20.0));
     t.pump_for(Duration::from_millis(100));
     assert!(
         pressed(&states),
         "the first tap's delay ending leaves the next contact's press"
     );
-    release(&mut t);
+    finger.release(&mut t);
     t.pump_for(Duration::from_millis(40));
     assert!(pressed(&states), "the second tap holds the press");
     t.pump_for(Duration::from_millis(100));

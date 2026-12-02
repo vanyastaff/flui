@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use super::{
     ActionSequence, Direction, InputSource, KeyAction, PointerAction, PointerButton, PointerDevice,
-    ScrollUnit, WheelAction,
+    ScrollPrecision, ScrollUnit, WheelAction,
 };
 use crate::geometry::{LogicalPoint, LogicalRect};
 use crate::wire::ActionName;
@@ -653,6 +653,8 @@ pub fn scroll(at: LogicalPoint, direction: Direction, distance: f64) -> ActionSe
             delta_x: dx * distance,
             delta_y: dy * distance,
             unit: ScrollUnit::Pixel,
+            precision: ScrollPrecision::Unknown,
+            phase: None,
         }],
     }])
 }

@@ -227,10 +227,6 @@ mod routable_derive;
 mod router;
 #[path = "screen_reader_reach.rs"]
 mod screen_reader_reach;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "scroll.rs"]
 mod scroll;
 #[path = "scroll_listener.rs"]
