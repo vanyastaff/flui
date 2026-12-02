@@ -411,7 +411,7 @@ minimal local dependency identities. They verify admission and execution without
 opening a window; they do not substitute for the generated application's own
 interaction regression or live platform verification.
 
-### `flui run --agent`, `flui mcp` and `flui record` share a session file and a contract crate
+### `flui run --agent`, `flui mcp`, `flui record` and `flui perf record` share a session file and a contract crate
 
 The commands meet at the app's driver agent (ADR-0239) through a small
 credentials file, `target/flui-agent.json` (`CARGO_TARGET_DIR` honoured), and
@@ -516,6 +516,17 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   devices being known only once its rows are), then `index.json`. The part
   files are written whichever way the recording ended, so a cut-off one keeps
   its native rows as well.
+- **Perf.** `flui perf record` (`commands::perf::record`) connects as an
+  observer too, starts a `perf.start` span on the window, and asks
+  `perf.stop` once its standard input gives a line or ends; the report goes,
+  unchanged, into one `FrameTimes` line appended to the records file.
+  `flui perf trend` (`commands::perf::trend`) reads such files and judges each
+  record's 90th-percentile frame time against the 95th percentile of the same
+  scenario's and platform's last 30 earlier runs (ADR-0396 §4). It reads no
+  connection, bounds each file and the number of history files (`MAX_FILE_BYTES`,
+  `MAX_HISTORY_FILES` in `commands::perf`), and
+  leaves out a history file it cannot read whole, naming it, while the others
+  still count.
 - **Tests.** `agent::mcp::tests` pin the tool-to-method mapping;
   `an_agent_reads_and_taps_the_app_run_with_agent_through_mcp` runs
   `flui run --agent`, `flui mcp` and a fixture app end to end, and

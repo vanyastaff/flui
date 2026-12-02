@@ -34,6 +34,8 @@ mod cli_doctor;
 mod cli_errors;
 #[path = "cli_live_agent.rs"]
 mod cli_live_agent;
+#[path = "cli_perf.rs"]
+mod cli_perf;
 #[path = "cli_platform.rs"]
 mod cli_platform;
 #[path = "cli_record.rs"]

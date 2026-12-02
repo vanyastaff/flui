@@ -665,9 +665,9 @@ const LAYOUT_FACTS: &[(&str, &str, &str)] = &[
     ("RenderToolbarItems", "row_len", "2"),
     ("RenderListener", "has_child", "true"),
     ("RenderSliverCarousel", "shown", "5"),
-    ("RenderSliverFixedExtentList", "attached_child_count", "12"),
-    ("RenderSliverGrid", "attached_child_count", "12"),
-    ("RenderSliverList", "attached_child_count", "12"),
+    ("RenderSliverFixedExtentList", "shown", "11"),
+    ("RenderSliverGrid", "shown", "6"),
+    ("RenderSliverList", "shown", "12"),
     ("RenderSliverList", "pending_correction", "0"),
     ("RenderSliverMainAxisGroup", "laid_out_children", "2"),
     ("RenderViewport", "scroll_offset", "0"),
@@ -835,7 +835,7 @@ fn a_scroll_offset_is_read_from_what_the_layout_laid_out() {
     let mut run = RenderTester::mount(viewport)
         .with_constraints(first)
         .run_mount();
-    // The offset the list's constraints carry, its children laid out, and the offset the
+    // The offset the list's constraints carry, the children it shows, and the offset the
     // viewport's line reports.
     let read = |run: &flui_rendering::testing::LayoutRun| {
         let layout = seam::layout(run.owner());
@@ -847,20 +847,20 @@ fn a_scroll_offset_is_read_from_what_the_layout_laid_out() {
             .nth(1)
             .and_then(|rest| rest.split(',').next())
             .map(str::to_owned);
-        let attached = line
+        let shown = line
             .split("  ")
-            .find_map(|field| field.strip_prefix("attached_child_count="))
+            .find_map(|field| field.strip_prefix("shown="))
             .map(str::to_owned);
         let viewport = line_of(&layout, "RenderViewport").and_then(|line| {
             line.split("  ")
                 .find_map(|field| field.strip_prefix("scroll_offset="))
                 .map(str::to_owned)
         });
-        (offset, attached, viewport, layout)
+        (offset, shown, viewport, layout)
     };
-    let (offset, attached, viewport, _) = read(&run);
+    let (offset, shown, viewport, _) = read(&run);
     assert_eq!(
-        (offset, attached, viewport),
+        (offset, shown, viewport),
         (None, None, None),
         "no layout has run, so nothing was computed"
     );
