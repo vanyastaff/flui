@@ -40,20 +40,28 @@ pub(super) fn command(
     cmd
 }
 
-/// Runs `cmd`, a `cargo build` that selects one executable (`--bin`, `--example`), and answers
-/// it, the last executable cargo reports, `None` when it selected none (a library alone); a build
-/// that failed answers its compiler errors, and one that could not run answers none, having said
-/// why.
-pub(super) fn build(cmd: Command) -> Result<Option<BuiltExecutable>, Diagnostics> {
+/// Runs `cmd`, a `cargo build` that selects the executable of the target named `binary`
+/// (`--bin`, `--example`), and answers it, `None` when the build reported no executable of that
+/// name (a library alone); a build that failed answers its compiler errors, and one that could
+/// not run answers none, having said why.
+pub(super) fn build(cmd: Command, binary: &str) -> Result<Option<BuiltExecutable>, Diagnostics> {
     let messages = messages(cmd)?;
-    Ok(messages
-        .executables
-        .into_iter()
-        .last()
-        .map(|binary| BuiltExecutable {
-            path: binary.path,
+    Ok(
+        selected(messages.executables, binary).map(|built| BuiltExecutable {
+            path: built.path,
             linked_paths: messages.linked_paths,
-        }))
+        }),
+    )
+}
+
+/// The executable of the target named `binary` among those a build reported: a build reports
+/// every executable it wrote or found fresh, so the one the run starts is found by its target,
+/// not by its place among them.
+fn selected(
+    executables: Vec<cargo_messages::BuiltBinary>,
+    binary: &str,
+) -> Option<cargo_messages::BuiltBinary> {
+    executables.into_iter().find(|built| built.name == binary)
 }
 
 /// Runs `cmd`, a cargo build command, and answers what its messages reported; a build that
@@ -225,7 +233,10 @@ pub(super) fn toolchain_libraries() -> Option<PathBuf> {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{BuiltExecutable, LIBRARY_PATH_VARIABLE, command, library_path, profile_output};
+    use super::{
+        BuiltExecutable, LIBRARY_PATH_VARIABLE, cargo_messages, command, library_path,
+        profile_output, selected,
+    };
 
     /// The app's library path is its staged directory, then `cargo run`'s: the link directories
     /// inside the profile's output, its `deps` and itself, the toolchain's, then what the run
@@ -296,5 +307,25 @@ mod tests {
             profile_output(Path::new("/app/target/debug/examples/demo")),
             Some(Path::new("/app/target/debug"))
         );
+    }
+
+    /// The run starts the executable of the target it selected, wherever cargo reports it among
+    /// the others the build wrote, and none when the build wrote none of that name.
+    #[test]
+    fn the_executable_of_the_selected_target_is_the_one_started() {
+        let built = |name: &str| cargo_messages::BuiltBinary {
+            name: name.to_owned(),
+            path: PathBuf::from(format!("/app/target/debug/{name}")),
+        };
+        for executables in [
+            vec![built("app"), built("launcher")],
+            vec![built("launcher"), built("app")],
+        ] {
+            assert_eq!(
+                selected(executables, "app").map(|binary| binary.path),
+                Some(PathBuf::from("/app/target/debug/app"))
+            );
+        }
+        assert_eq!(selected(vec![built("launcher")], "app"), None);
     }
 }

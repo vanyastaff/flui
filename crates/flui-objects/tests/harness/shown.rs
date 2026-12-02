@@ -1,8 +1,9 @@
 //! Rows of the shown answer (`crates/flui-objects/src/shown.rs`): what a layout
-//! decided to show of its children is one record, which paint and the
-//! reported clip read and through it semantics and the input regions. Hit
-//! testing reads none of it: a box hit test is bounded by the box's size,
-//! clipped or not.
+//! decided to show of its children is one record. For an overflow box, paint
+//! and the reported clip read it and through it semantics and the input
+//! regions; its hit testing reads none of it, since a box hit test is bounded
+//! by the box's size, clipped or not. For a lazy sliver, paint, hit testing,
+//! the semantics visit and the reported clip all read it.
 //!
 //! The overflow boxes (`RenderStack`, `RenderIndexedStack`, `RenderWrap`,
 //! `RenderFittedBox`, `RenderAnimatedSize`, `RenderConstraintsTransformBox`,
@@ -14,6 +15,11 @@
 //! colored leaf, so one child is seen by paint, hits, semantics and regions.
 //! The hosts put the box at the root's origin, alone or as the first sliver
 //! of an unscrolled viewport, so the box's coordinates are the root's.
+//!
+//! The lazy slivers (`RenderSliverList`, `RenderSliverFixedExtentList`,
+//! `RenderSliverGrid`, `RenderSliverCarousel`) are each a
+//! [`LazySliverKeeper`], mounted by the same hosts in a 300×300 viewport whose
+//! item at index 0 is such a child.
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
@@ -23,29 +29,42 @@ use std::time::Duration;
 use flui_animation::{
     ConstantAnimation, MotionSpec, ProxyAnimation, SharedCurve, SpringDescription, curves,
 };
-use flui_foundation::geometry::{Matrix4, Point, Rect, RelativeRect, Size};
+use flui_foundation::geometry::{Axis, Matrix4, Offset, Point, Rect, RelativeRect, Size};
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_foundation::{Leaf, RenderId};
 use flui_objects::{
-    AnimatedSizeState, RenderAlign, RenderAnimatedInset, RenderAnimatedSize, RenderClipRect,
-    RenderColoredBox, RenderConstrainedBox, RenderConstraintsTransformBox, RenderFittedBox,
-    RenderIndexedStack, RenderInputRegion, RenderSemanticsAnnotations, RenderSliverToBoxAdapter,
+    AnimatedSizeState, CarouselConfig, CarouselGeometry, CarouselItemFrames, CarouselLayout,
+    RenderAlign, RenderAnimatedInset, RenderAnimatedSize, RenderClipRect, RenderColoredBox,
+    RenderConstrainedBox, RenderConstraintsTransformBox, RenderFittedBox, RenderIndexedStack,
+    RenderInputRegion, RenderSemanticsAnnotations, RenderSliverCarousel,
+    RenderSliverFixedExtentList, RenderSliverGrid, RenderSliverList, RenderSliverToBoxAdapter,
     RenderStack, RenderViewport, RenderWrap, SizeMotion, SizeMotionHandle,
 };
 use flui_painting::paint::Clip;
 use flui_painting::{Alignment, BoxFit};
-use flui_rendering::constraints::{AxisDirection, BoxConstraints};
+use flui_rendering::constraints::{AxisDirection, BoxConstraints, SliverConstraints};
 use flui_rendering::context::BoxLayoutContext;
+use flui_rendering::delegates::{
+    SliverGridDelegate, SliverGridDelegateWithFixedCrossAxisCount, SliverGridLayout,
+};
 use flui_rendering::input_regions::{InputRegion, InputRegionKind};
-use flui_rendering::parent_data::{BoxParentData, StackParentData};
+use flui_rendering::parent_data::{
+    BoxParentData, SliverMultiBoxAdaptorParentData, StackParentData,
+};
 use flui_rendering::pipeline::PipelineOwner;
 use flui_rendering::testing::{
-    DrawKind, FrameRun, Probe, RenderTester, TreeNode, box_node, inspect, sliver_node,
+    DrawKind, FrameRun, ParentDataSeed, Probe, RenderTester, TreeNode, box_node, inspect,
+    sliver_node,
 };
-use flui_rendering::traits::{RenderBox, TextBaseline};
+use flui_rendering::traits::{RenderBox, RenderSliver, TextBaseline};
+use flui_rendering::view::ScrollPosition;
 use flui_rendering::{RenderError, RenderResult};
+use flui_semantics::{SemanticsAction, SemanticsConfiguration};
 
-use super::{code_of, labelled, names_whole_identifier, records_a_clip};
+use super::{
+    LazySliver, announced_labels, code_of, labelled, names_whole_identifier, records_a_clip,
+    viewport_with_scroll,
+};
 
 // ============================================================================
 // The content every overflow box lays out
@@ -464,41 +483,112 @@ fn hits(run: &FrameRun, label: &str, point: Point) -> bool {
 // The shared row
 // ============================================================================
 
+/// A keeper of a shown record as the shared row drives it: an overflow box or
+/// a lazy sliver, over content that holds `target`.
+trait Keeper: Copy {
+    /// The keeper's name in messages.
+    fn name(self) -> &'static str;
+    /// The label of the keeper's node.
+    fn label(self) -> &'static str;
+    /// Mounts `subject` under `host` and runs a frame with semantics on.
+    fn mount(self, host: Host, subject: TreeNode) -> FrameRun;
+    /// The clip the keeper reports for the child that holds `target`, read
+    /// from its `describe_approximate_paint_clip`.
+    fn reported_clip(self, run: &FrameRun) -> Option<Rect>;
+    /// The clip, in the root's coordinates, that the layout of the shared
+    /// row's `shows` must paint and report for `target`, which lies at
+    /// `target`.
+    fn shown_clip(self, run: &FrameRun, target: Rect) -> Option<Rect>;
+    /// Takes the keeper's early exit from a mounted `shows`.
+    fn empty(self, run: &mut FrameRun);
+}
+
+impl Keeper for OverflowBox {
+    fn name(self) -> &'static str {
+        self.name
+    }
+
+    fn label(self) -> &'static str {
+        "box"
+    }
+
+    fn mount(self, host: Host, subject: TreeNode) -> FrameRun {
+        let run = mount(host, subject);
+        let size = run.box_geometry(run.id("box"));
+        assert_eq!(size, BOX.size(), "{} {host:?}: the box's size", self.name);
+        run
+    }
+
+    fn reported_clip(self, run: &FrameRun) -> Option<Rect> {
+        let id = run.id("box");
+        (self.clip_of)(run.owner(), id, run.box_geometry(id))
+    }
+
+    fn shown_clip(self, _run: &FrameRun, target: Rect) -> Option<Rect> {
+        assert_eq!(
+            target, TARGET,
+            "{}: target lies where the content puts it",
+            self.name
+        );
+        Some(BOX)
+    }
+
+    fn empty(self, run: &mut FrameRun) {
+        (self.empty)(run);
+    }
+}
+
+/// Where the node labelled `label` lies in the root's coordinates: its
+/// offset in its parent plus its parent's, up to the root.
+fn rect_in_root(run: &FrameRun, label: &str) -> Rect {
+    let id = run.id(label);
+    let size = run.box_geometry(id);
+    let mut origin = Point::ZERO;
+    let mut at = Some(id);
+    while let Some(node) = at {
+        let offset = run.offset(node);
+        origin = Point::new(origin.x + offset.dx, origin.y + offset.dy);
+        at = run.owner().render_tree().parent(node);
+    }
+    Rect::from_origin_size(origin, size)
+}
+
 /// The shared row: a child is hit, published and reports its input region
-/// exactly where it is painted, for `shows`, a layout that clips `target` at
-/// the box's edge, and for the early exit `T`'s [`OverflowBox::empty`] takes
-/// from it, alone and under a scrollable. The early exit is reached from
+/// exactly where it is painted, for `shows`, a layout that cuts `target` by
+/// the keeper's clip or shows it whole, and for the early exit the keeper
+/// takes from it, alone and under a scrollable. The early exit is reached from
 /// `shows`, so its check is also the check that nothing of the first layout
 /// is left: no clip reported or pushed, nothing of `target` hit, published or
-/// reported. `T` is the type the box is, which the keeper guard reads from
+/// reported. `T` is the type the keeper is, which the keeper guard reads from
 /// the call.
-fn hits_and_publishes_a_child_only_where_it_paints<T: RenderBox + 'static>(
-    object: OverflowBox,
+fn hits_and_publishes_a_child_only_where_it_paints<T: 'static>(
+    keeper: impl Keeper,
     shows: fn() -> TreeNode,
 ) {
-    let name = object.name;
+    let name = keeper.name();
     for host in HOSTS {
-        let mut run = mount(host, shows());
-        let id = run.id("box");
+        let mut run = keeper.mount(host, shows());
+        let id = run.id(keeper.label());
         assert!(
             run.owner().render_object::<T>(id).is_some(),
-            "{name}: the box is a {}",
+            "{name}: the keeper is a {}",
             std::any::type_name::<T>()
         );
-        let size = run.box_geometry(id);
-        assert_eq!(size, BOX.size(), "{name} {host:?}: the box's size");
 
-        let painted = painted_part(&run, TARGET).expect("target is partly painted");
+        let target = rect_in_root(&run, "target");
+        let clip = keeper.shown_clip(&run, target);
+        let painted = painted_part(&run, target).expect("target is partly painted");
         assert_eq!(
-            painted, TARGET_INSIDE,
-            "{name} {host:?}: paint cuts target at the box's edge"
+            Some(painted),
+            clip.map_or(Some(target), |clip| target.intersect(&clip)),
+            "{name} {host:?}: paint cuts target by the keeper's clip, and only by it"
         );
         assert_eq!(
-            (object.clip_of)(run.owner(), id, size),
-            Some(BOX),
-            "{name} {host:?}: the box reports the clip it paints"
+            keeper.reported_clip(&run),
+            clip,
+            "{name} {host:?}: the keeper reports the clip it paints"
         );
-        for point in samples_around(TARGET) {
+        for point in samples_around(target) {
             assert_eq!(
                 hits(&run, "target", point),
                 painted.contains(point),
@@ -517,11 +607,10 @@ fn hits_and_publishes_a_child_only_where_it_paints<T: RenderBox + 'static>(
             "{name} {host:?}: only the painted part of target reports its region"
         );
 
-        (object.empty)(&mut run);
+        keeper.empty(&mut run);
         run.pump();
-        let size = run.box_geometry(id);
         assert_eq!(
-            (object.clip_of)(run.owner(), id, size),
+            keeper.reported_clip(&run),
             None,
             "{name} {host:?}: the early exit reports no clip"
         );
@@ -529,7 +618,7 @@ fn hits_and_publishes_a_child_only_where_it_paints<T: RenderBox + 'static>(
             !records_a_clip(&run),
             "{name} {host:?}: the early exit pushes no clip"
         );
-        for point in samples_around(TARGET) {
+        for point in samples_around(target) {
             assert!(
                 !hits(&run, "target", point),
                 "{name} {host:?}: nothing hits target at {point:?} after the early exit"
@@ -589,6 +678,1029 @@ pub(super) fn harness_animated_inset_hits_and_publishes_a_child_only_where_it_pa
     hits_and_publishes_a_child_only_where_it_paints::<RenderAnimatedInset>(ANIMATED_INSET, || {
         animated_inset(Clip::HardEdge, content(leaf_of(TARGET)))
     });
+}
+
+// ============================================================================
+// The lazy slivers
+// ============================================================================
+
+/// The rectangle an item's leaf asks for; the slivers' child constraints size
+/// it to their items.
+const ITEM: Rect = Rect::from_ltrb(0.0, 0.0, 300.0, 50.0);
+
+/// One lazy sliver under test, labelled `sliver` and built with no children.
+#[derive(Clone, Copy)]
+struct LazySliverKeeper {
+    name: &'static str,
+    /// The sliver over `count` items.
+    sliver: fn(usize) -> TreeNode,
+    /// The item count of the shared row's layout: the carousel's keylines
+    /// place an item for each weight.
+    count: usize,
+    /// Whether the shared row's layout masks the item at index 0.
+    masks: bool,
+    /// Changes the item count of the sliver labelled `sliver` through its
+    /// setter.
+    set_item_count: fn(&mut FrameRun, usize),
+    /// The sliver's `describe_approximate_paint_clip` for the child in a slot.
+    clip_of: fn(&PipelineOwner, RenderId, usize) -> Option<Rect>,
+    /// The sliver's `visits_child_for_semantics` for the child in a slot.
+    publishes: fn(&PipelineOwner, RenderId, usize) -> bool,
+}
+
+/// The [`LazySliverKeeper`] of the render type `$ty`, which `$sliver` builds.
+macro_rules! lazy_sliver {
+    ($name:literal, $ty:ty, $sliver:expr, $count:expr, $masks:expr) => {
+        LazySliverKeeper {
+            name: $name,
+            sliver: $sliver,
+            count: $count,
+            masks: $masks,
+            set_item_count: |run: &mut FrameRun, count: usize| {
+                let id = run.id("sliver");
+                run.update::<$ty>(id, |sliver| {
+                    let _impact = sliver.set_item_count(count);
+                });
+            },
+            clip_of: |owner: &PipelineOwner, id: RenderId, slot: usize| {
+                RenderSliver::describe_approximate_paint_clip(
+                    owner
+                        .render_object::<$ty>(id)
+                        .expect("the sliver is the type under test"),
+                    slot,
+                    Size::ZERO,
+                )
+            },
+            publishes: |owner: &PipelineOwner, id: RenderId, slot: usize| {
+                RenderSliver::visits_child_for_semantics(
+                    owner
+                        .render_object::<$ty>(id)
+                        .expect("the sliver is the type under test"),
+                    slot,
+                    Size::ZERO,
+                )
+            },
+        }
+    };
+}
+
+fn sliver_list(count: usize) -> TreeNode {
+    sliver_node(RenderSliverList::new(count, 50.0)).label("sliver")
+}
+
+fn sliver_fixed_extent_list(count: usize) -> TreeNode {
+    sliver_node(RenderSliverFixedExtentList::new(50.0, count)).label("sliver")
+}
+
+/// Six 50 px columns across the 300 px viewport.
+fn sliver_grid(count: usize) -> TreeNode {
+    sliver_node(RenderSliverGrid::new(
+        SliverGridDelegateWithFixedCrossAxisCount::new(6),
+        count,
+    ))
+    .label("sliver")
+}
+
+/// How far the carousel's viewport is scrolled for a masked item: at rest its
+/// first item sits whole on the large keyline, and scrolled it shrinks
+/// towards the leading edge, cut by its mask.
+const CAROUSEL_SCROLL: f64 = 60.0;
+
+/// Items weighted 1, 2 and 1: each is laid out at the large item's extent and
+/// masked to the extent its keyline has at the scroll offset.
+fn sliver_carousel(count: usize) -> TreeNode {
+    let layout = CarouselLayout::weighted([1.0, 2.0, 1.0]).expect("positive weights");
+    sliver_node(RenderSliverCarousel::new(
+        CarouselConfig::new(layout, 0.0),
+        count,
+        CarouselItemFrames::new(),
+    ))
+    .label("sliver")
+}
+
+const SLIVER_LIST: LazySliverKeeper =
+    lazy_sliver!("sliver_list", RenderSliverList, sliver_list, 1, false);
+const SLIVER_FIXED_EXTENT_LIST: LazySliverKeeper = lazy_sliver!(
+    "sliver_fixed_extent_list",
+    RenderSliverFixedExtentList,
+    sliver_fixed_extent_list,
+    1,
+    false
+);
+const SLIVER_GRID: LazySliverKeeper =
+    lazy_sliver!("sliver_grid", RenderSliverGrid, sliver_grid, 1, false);
+const SLIVER_CAROUSEL: LazySliverKeeper = lazy_sliver!(
+    "sliver_carousel",
+    RenderSliverCarousel,
+    sliver_carousel,
+    3,
+    true
+);
+
+/// The lazy slivers.
+const LAZY_SLIVERS: [LazySliverKeeper; 4] = [
+    SLIVER_LIST,
+    SLIVER_FIXED_EXTENT_LIST,
+    SLIVER_GRID,
+    SLIVER_CAROUSEL,
+];
+
+/// `sliver` over `items`, each seeded with the logical index of its position.
+fn with_items(sliver: TreeNode, items: Vec<TreeNode>) -> TreeNode {
+    items
+        .into_iter()
+        .enumerate()
+        .fold(sliver, |node, (index, item)| {
+            node.child(item_at(index, item))
+        })
+}
+
+/// `item` seeded with the logical index `index`, as the element tree stamps it.
+fn item_at(index: usize, item: TreeNode) -> TreeNode {
+    item.with_parent_data_seed(ParentDataSeed::SliverMultiBoxAdaptor(
+        SliverMultiBoxAdaptorParentData::new(index),
+    ))
+}
+
+/// `viewport` over `slivers`, sized 300×300 for the hosts to put at the
+/// root's origin.
+fn in_viewport(
+    viewport: RenderViewport<ScrollPosition>,
+    slivers: impl IntoIterator<Item = TreeNode>,
+) -> TreeNode {
+    let viewport = slivers
+        .into_iter()
+        .fold(box_node(viewport), TreeNode::child);
+    box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
+        300.0, 300.0,
+    ))))
+    .child(viewport)
+}
+
+impl LazySliverKeeper {
+    /// The shared row's layout: the sliver in a viewport that scrolls down,
+    /// its item at index 0 `target`, scrolled by [`CAROUSEL_SCROLL`] where the
+    /// sliver masks it.
+    fn shows(self) -> TreeNode {
+        let scroll = if self.masks { CAROUSEL_SCROLL } else { 0.0 };
+        in_viewport(
+            scrolled_viewport(AxisDirection::TopToBottom, scroll),
+            [with_items(
+                (self.sliver)(self.count),
+                vec![seen_child("target", leaf_of(ITEM))],
+            )],
+        )
+    }
+}
+
+/// A viewport along `axis_direction` scrolled to `pixels`, its cross axis
+/// running right or down.
+fn scrolled_viewport(axis_direction: AxisDirection, pixels: f64) -> RenderViewport<ScrollPosition> {
+    let cross = match axis_direction.axis() {
+        Axis::Vertical => AxisDirection::LeftToRight,
+        Axis::Horizontal => AxisDirection::TopToBottom,
+    };
+    RenderViewport::with_offset(axis_direction, cross, ScrollPosition::fixed(pixels))
+}
+
+impl Keeper for LazySliverKeeper {
+    fn name(self) -> &'static str {
+        self.name
+    }
+
+    fn label(self) -> &'static str {
+        "sliver"
+    }
+
+    fn mount(self, host: Host, subject: TreeNode) -> FrameRun {
+        mount(host, subject)
+    }
+
+    fn reported_clip(self, run: &FrameRun) -> Option<Rect> {
+        (self.clip_of)(run.owner(), run.id("sliver"), 0)
+    }
+
+    /// The carousel's mask, which must cut `target`; a list or a grid shows
+    /// its item whole. The sliver lies at the root's origin, so its paint
+    /// coordinates are the root's.
+    fn shown_clip(self, run: &FrameRun, target: Rect) -> Option<Rect> {
+        if !self.masks {
+            return None;
+        }
+        let mask = self
+            .reported_clip(run)
+            .unwrap_or_else(|| panic!("{}: the item at index 0 is masked", self.name));
+        assert!(
+            target
+                .intersect(&mask)
+                .is_some_and(|inside| inside != target),
+            "{}: precondition: the mask {mask:?} cuts target {target:?}",
+            self.name
+        );
+        Some(mask)
+    }
+
+    fn empty(self, run: &mut FrameRun) {
+        (self.set_item_count)(run, 0);
+    }
+}
+
+pub(super) fn harness_sliver_list_hits_and_publishes_a_child_only_where_it_paints() {
+    hits_and_publishes_a_child_only_where_it_paints::<RenderSliverList>(SLIVER_LIST, || {
+        SLIVER_LIST.shows()
+    });
+}
+
+pub(super) fn harness_sliver_fixed_extent_list_hits_and_publishes_a_child_only_where_it_paints() {
+    hits_and_publishes_a_child_only_where_it_paints::<RenderSliverFixedExtentList>(
+        SLIVER_FIXED_EXTENT_LIST,
+        || SLIVER_FIXED_EXTENT_LIST.shows(),
+    );
+}
+
+pub(super) fn harness_sliver_grid_hits_and_publishes_a_child_only_where_it_paints() {
+    hits_and_publishes_a_child_only_where_it_paints::<RenderSliverGrid>(SLIVER_GRID, || {
+        SLIVER_GRID.shows()
+    });
+}
+
+pub(super) fn harness_sliver_carousel_hits_and_publishes_a_child_only_where_it_paints() {
+    hits_and_publishes_a_child_only_where_it_paints::<RenderSliverCarousel>(
+        SLIVER_CAROUSEL,
+        || SLIVER_CAROUSEL.shows(),
+    );
+}
+
+/// A sliver hits a part where it paints it, in the four axis directions and
+/// both growth directions: the carousel's masked item, at rest at one end of
+/// the viewport, is hit exactly inside its mask. A reversed growth comes from
+/// a center sliver after the carousel and an anchor at the viewport's far
+/// edge, which puts the carousel's item at the other end.
+pub(super) fn harness_a_sliver_part_is_hit_where_it_is_painted() {
+    for axis in [
+        AxisDirection::TopToBottom,
+        AxisDirection::BottomToTop,
+        AxisDirection::LeftToRight,
+        AxisDirection::RightToLeft,
+    ] {
+        let mut forward = None;
+        for reversed in [false, true] {
+            let case = format!("{axis:?}, growth reversed {reversed}");
+            // Before a center sliver the carousel grows backwards, and a
+            // negative offset scrolls it as a positive one scrolls a
+            // forward sliver.
+            let pixels = if reversed {
+                -CAROUSEL_SCROLL
+            } else {
+                CAROUSEL_SCROLL
+            };
+            let mut viewport = scrolled_viewport(axis, pixels);
+            let mut slivers = vec![with_items(
+                sliver_carousel(3),
+                vec![seen_child("target", leaf_of(ITEM))],
+            )];
+            if reversed {
+                let _impact = viewport.set_center(Some(1));
+                let _impact = viewport.set_anchor(1.0);
+                slivers.push(sliver_node(RenderSliverList::new(0, 50.0)));
+            }
+            let run = mount(Host::Alone, in_viewport(viewport, slivers));
+            let id = run.id("sliver");
+            assert_eq!(
+                run.offset(id),
+                Offset::ZERO,
+                "{case}: precondition: the carousel paints from the root's origin"
+            );
+
+            let target = rect_in_root(&run, "target");
+            let painted = painted_part(&run, target).expect("target is partly painted");
+            assert_ne!(
+                painted, target,
+                "{case}: precondition: the mask cuts target"
+            );
+            assert_eq!(
+                (SLIVER_CAROUSEL.clip_of)(run.owner(), id, 0)
+                    .and_then(|clip| target.intersect(&clip)),
+                Some(painted),
+                "{case}: the carousel paints target under the clip it reports"
+            );
+            for point in samples_around(target) {
+                assert_eq!(
+                    hits(&run, "target", point),
+                    painted.contains(point),
+                    "{case}: target is hit at {point:?} only where it is painted ({painted:?})"
+                );
+            }
+            // The clip is half-open in paint coordinates whatever the direction: a hit on its
+            // left or top edge lands and one on its right or bottom edge does not. An edge is
+            // read where it lies inside target and the viewport, so neither decides it; the
+            // forward axes reach the trailing edge, the reversed ones the leading edge.
+            let clip = (SLIVER_CAROUSEL.clip_of)(run.owner(), id, 0).expect("target is masked");
+            let middle = painted.center();
+            let horizontal = axis.axis() == Axis::Horizontal;
+            let on_edge = |main: f64| {
+                if horizontal {
+                    Point::new(main, middle.y)
+                } else {
+                    Point::new(middle.x, main)
+                }
+            };
+            let (start, end, inside) = if horizontal {
+                (clip.left(), clip.right(), target.left()..target.right())
+            } else {
+                (clip.top(), clip.bottom(), target.top()..target.bottom())
+            };
+            let mut edges_read = 0;
+            for (main, lands) in [(start, true), (end, false)] {
+                if main > inside.start && main < inside.end && main > 0.0 && main < 300.0 {
+                    assert_eq!(
+                        hits(&run, "target", on_edge(main)),
+                        lands,
+                        "{case}: a hit on the clip's edge at {main} lands only on its leading \
+                         edge ({clip:?})"
+                    );
+                    edges_read += 1;
+                }
+            }
+            assert!(
+                edges_read > 0,
+                "{case}: precondition: an edge of {clip:?} is read"
+            );
+            match forward {
+                None => forward = Some(target),
+                Some(forward) => assert_ne!(
+                    target, forward,
+                    "{case}: precondition: the reversed growth puts target at the other end"
+                ),
+            }
+        }
+    }
+}
+
+/// A carousel paints its items smallest mask first, so the largest is painted
+/// last, over any smaller one, and hit first. At rest, six items weighted 1,
+/// 2 and 1 put item 0 on the large keyline, items 1 and 2 on the small ones
+/// and items 3 and 4 on the end anchor: slot order would paint the largest
+/// first.
+pub(super) fn harness_a_carousel_paints_its_largest_mask_last() {
+    const LABELS: [&str; 6] = ["item0", "item1", "item2", "item3", "item4", "item5"];
+    let items: Vec<TreeNode> = LABELS
+        .iter()
+        .map(|&label| seen_child(label, leaf_of(ITEM)))
+        .collect();
+    let run = mount(
+        Host::Alone,
+        in_viewport(
+            scrolled_viewport(AxisDirection::TopToBottom, 0.0),
+            [with_items(sliver_carousel(LABELS.len()), items)],
+        ),
+    );
+    let id = run.id("sliver");
+    let mask = |slot: usize| {
+        (SLIVER_CAROUSEL.clip_of)(run.owner(), id, slot)
+            .unwrap_or_else(|| panic!("precondition: item {slot} is shown under a mask"))
+    };
+    let masks: Vec<Rect> = (0..5).map(mask).collect();
+    assert!(
+        masks[0].height() > masks[1].height() && masks[1].height() > masks[3].height(),
+        "precondition: item 0's mask is the largest and item 3's the smallest: {masks:?}"
+    );
+    // The clip layers in paint order, the viewport's own first.
+    let clips = run.layer_tree().map_or_default(inspect::clip_rects);
+    let painted: Vec<Rect> = clips
+        .into_iter()
+        .filter(|clip| masks.contains(clip))
+        .collect();
+    assert_eq!(
+        painted.len(),
+        masks.len(),
+        "every mask is a clip layer: {painted:?}"
+    );
+    assert!(
+        painted
+            .windows(2)
+            .all(|pair| pair[0].height() <= pair[1].height()),
+        "the items paint smallest mask first: {painted:?}"
+    );
+    assert_eq!(
+        painted.last(),
+        Some(&masks[0]),
+        "the largest mask paints last"
+    );
+}
+
+/// A grid delegate whose layout has no column: `SliverGridLayout`'s offsets
+/// divide by the column count, so the grid's own layout panics.
+#[derive(Debug)]
+struct NoColumns;
+
+impl SliverGridDelegate for NoColumns {
+    fn layout(&self, _constraints: SliverConstraints) -> SliverGridLayout {
+        SliverGridLayout {
+            cross_axis_count: 0,
+            main_axis_stride: 50.0,
+            cross_axis_stride: 50.0,
+            child_main_axis_extent: 50.0,
+            child_cross_axis_extent: 50.0,
+            reverse_cross_axis: false,
+        }
+    }
+
+    fn should_relayout(&self, _old_delegate: &dyn SliverGridDelegate) -> bool {
+        true
+    }
+}
+
+/// After a layout that fails, by a returned error or a panic, a lazy sliver
+/// shows nothing: its record hits no child and publishes none until a layout
+/// succeeds, and the frame that contains a panic publishes nothing. The
+/// failing child is laid out after `target`, which the last good layout
+/// showed and the failed one laid out again. Only the grid's own layout can
+/// panic through its public API, by a delegate with no column; a child whose
+/// layout panics is contained by the walk, which hands the sliver a stand-in.
+/// A later pass that skips the poisoned grid serves the viewport the grid's
+/// last committed geometry: the sliver after it keeps its place, and the band
+/// the grid keeps shows nothing until the grid lays out again.
+pub(super) fn harness_a_lazy_sliver_shows_nothing_after_a_layout_that_fails() {
+    for sliver in LAZY_SLIVERS {
+        let name = sliver.name;
+        let armed = Rc::new(Cell::new(None));
+        let failing = box_node(FailsWhenArmed {
+            failure: Rc::clone(&armed),
+        })
+        .label("failing");
+        let after = sliver_node(RenderSliverToBoxAdapter::new()).child(
+            box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
+                300.0, 50.0,
+            ))))
+            .label("after"),
+        );
+        let mut run = mount(
+            Host::Alone,
+            in_viewport(
+                RenderViewport::new(AxisDirection::TopToBottom),
+                [
+                    with_items(
+                        (sliver.sliver)(sliver.count.max(2)),
+                        vec![seen_child("target", leaf_of(ITEM)), failing],
+                    ),
+                    after,
+                ],
+            ),
+        );
+        let id = run.id("sliver");
+        let failing = run.id("failing");
+        let target = rect_in_root(&run, "target");
+        // The carousel masks the failing item too, so the clip layers do not
+        // give target's part: it is target cut by its own clip.
+        let painted = (sliver.clip_of)(run.owner(), id, 0)
+            .map_or(Some(target), |clip| target.intersect(&clip))
+            .expect("target is partly painted");
+        let shows = |run: &FrameRun, when: &str| {
+            assert!(
+                hits(run, "target", painted.center()),
+                "{name} {when}: target is hit where it is painted"
+            );
+            assert!(
+                (sliver.publishes)(run.owner(), id, 0),
+                "{name} {when}: target is published"
+            );
+            assert!(
+                published_as(run, "target").is_some(),
+                "{name} {when}: target is in the semantics tree"
+            );
+        };
+        let shows_nothing = |run: &FrameRun, when: &str| {
+            for point in samples_around(target) {
+                assert!(
+                    !hits(run, "target", point) && !hits(run, "failing", point),
+                    "{name} {when}: no child is hit at {point:?}"
+                );
+            }
+            for slot in [0, 1] {
+                assert!(
+                    !(sliver.publishes)(run.owner(), id, slot),
+                    "{name} {when}: the child in slot {slot} is not published"
+                );
+                assert_eq!(
+                    (sliver.clip_of)(run.owner(), id, slot),
+                    None,
+                    "{name} {when}: no clip is reported for slot {slot}"
+                );
+            }
+        };
+        shows(&run, "mounted");
+
+        armed.set(Some(Failure::Refuses));
+        run.owner_mut().mark_needs_layout(failing);
+        run.owner_mut().mark_needs_layout(id);
+        assert!(
+            run.try_pump().is_err(),
+            "{name}: the refusal reaches the frame"
+        );
+        // A refusal ends the frame before semantics, so the tree stays the
+        // last frame's, as the picture does; the record publishes nothing.
+        shows_nothing(&run, "after a refused layout");
+
+        armed.set(None);
+        run.owner_mut().mark_needs_layout(failing);
+        run.owner_mut().mark_needs_layout(id);
+        run.pump();
+        shows(&run, "after the next good layout");
+
+        if name == SLIVER_GRID.name {
+            assert!(
+                paints_target(&run),
+                "{name}: precondition: the good layout paints target"
+            );
+            let after = run.id("after");
+            let after_at = rect_in_root(&run, "after");
+            run.update::<RenderSliverGrid>(id, |grid| {
+                let _impact = grid.set_grid_delegate(Rc::new(NoColumns));
+            });
+            let _frame = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.try_pump()));
+            shows_nothing(&run, "after a layout that panics");
+            // The panic poisons the grid: the walk hands the viewport a zero stand-in, clears
+            // the grid's need for layout and paints it, and the empty record draws no child.
+            assert!(
+                !paints_target(&run),
+                "{name}: the poisoned grid draws no child at its zero stand-in"
+            );
+            assert_eq!(
+                published(&run),
+                Vec::new(),
+                "{name}: the frame that contains the panic publishes nothing"
+            );
+
+            // The sliver after the grid asks the viewport for a later pass, which marks
+            // neither the grid nor a child of it: the walk skips the poisoned grid and
+            // serves its last committed geometry, so the grid keeps a blank band.
+            run.owner_mut().mark_needs_layout(after);
+            run.pump();
+            assert_eq!(
+                rect_in_root(&run, "after"),
+                after_at,
+                "{name}: a later pass places the sliver after the poisoned grid where the good \
+                 layout put it"
+            );
+            shows_nothing(&run, "in a later pass that skips the poisoned grid");
+            assert!(
+                !paints_target(&run),
+                "{name}: the poisoned grid draws no child in a later pass"
+            );
+
+            run.update::<RenderSliverGrid>(id, |grid| {
+                let _impact = grid
+                    .set_grid_delegate(Rc::new(SliverGridDelegateWithFixedCrossAxisCount::new(6)));
+            });
+            run.pump();
+            shows(&run, "after the layout that follows the panic");
+        }
+    }
+}
+
+/// A child whose own layout panics is poisoned and hands the sliver a stand-in.
+/// The pass that serves it the stand-in again lays the sliver out and paints
+/// it, and keeps showing the sliver's other children: `target` is painted, hit
+/// where it is painted and published. The pass in which the child fails is
+/// committed too, though the walk keeps the sliver needing layout
+/// (`docs/gaps.md`, "A lazy sliver whose child's layout fails is hit and
+/// published before it is painted").
+pub(super) fn harness_a_lazy_sliver_keeps_showing_past_a_poisoned_child() {
+    for sliver in LAZY_SLIVERS {
+        let name = sliver.name;
+        let armed = Rc::new(Cell::new(None));
+        let failing = box_node(FailsWhenArmed {
+            failure: Rc::clone(&armed),
+        })
+        .label("failing");
+        let mut run = mount(
+            Host::Alone,
+            in_viewport(
+                RenderViewport::new(AxisDirection::TopToBottom),
+                [with_items(
+                    (sliver.sliver)(sliver.count.max(2)),
+                    vec![seen_child("target", leaf_of(ITEM)), failing],
+                )],
+            ),
+        );
+        let id = run.id("sliver");
+        let failing = run.id("failing");
+        let target = rect_in_root(&run, "target");
+        let painted = (sliver.clip_of)(run.owner(), id, 0)
+            .map_or(Some(target), |clip| target.intersect(&clip))
+            .expect("target is partly painted");
+
+        armed.set(Some(Failure::PanicsInLayout));
+        run.owner_mut().mark_needs_layout(failing);
+        run.owner_mut().mark_needs_layout(id);
+        run.pump();
+        assert_eq!(
+            armed.get(),
+            None,
+            "{name}: precondition: the child's layout ran and panicked"
+        );
+        // A later pass: the poisoned child is served its stand-in.
+        run.owner_mut().mark_needs_layout(id);
+        run.pump();
+
+        assert!(
+            paints_target(&run),
+            "{name}: the sliver paints target past its poisoned child"
+        );
+        assert!(
+            hits(&run, "target", painted.center()),
+            "{name}: target is hit where it is painted"
+        );
+        assert!(
+            (sliver.publishes)(run.owner(), id, 0) && published_as(&run, "target").is_some(),
+            "{name}: target is published"
+        );
+    }
+}
+
+/// A carousel item whose mask is empty is laid out and not shown: a centred
+/// hero layout whose spacing leaves its large keyline no room (a 140 px
+/// viewport, 24 px between items) gives the item on it no extent. The item is
+/// not published, no clip is reported for it, and the `shown` fact does not
+/// count it.
+pub(super) fn harness_a_carousel_item_with_an_empty_mask_is_not_shown() {
+    const LABELS: [&str; 5] = ["item0", "item1", "item2", "item3", "item4"];
+    let frames = CarouselItemFrames::new();
+    let layout = CarouselLayout::hero(Alignment::CENTER).expect("a valid alignment");
+    let carousel = sliver_node(RenderSliverCarousel::new(
+        CarouselConfig::new(layout.clone(), 24.0),
+        LABELS.len(),
+        frames.clone(),
+    ))
+    .label("sliver");
+    let items: Vec<TreeNode> = LABELS
+        .iter()
+        .map(|&label| seen_child(label, leaf_of(ITEM)))
+        .collect();
+    // At the rest of item 1, item 2 lies on the large keyline.
+    let rest = CarouselGeometry::try_new(&layout, 140.0, 24.0, LABELS.len())
+        .expect("the layout fits the viewport")
+        .rest_offset(1);
+    let viewport = box_node(scrolled_viewport(AxisDirection::TopToBottom, rest))
+        .child(with_items(carousel, items));
+    let run = mount(
+        Host::Alone,
+        box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
+            300.0, 140.0,
+        ))))
+        .child(viewport),
+    );
+    let id = run.id("sliver");
+    let masks: Vec<Option<Rect>> = (0..LABELS.len()).map(|index| frames.mask(index)).collect();
+    let empty: Vec<usize> = (0..LABELS.len())
+        .filter(|&index| masks[index].is_some_and(|mask| mask.height() <= 0.0))
+        .collect();
+    let seen = masks
+        .iter()
+        .filter(|mask| mask.is_some_and(|mask| mask.height() > 0.0))
+        .count();
+    assert!(
+        !empty.is_empty() && seen > 0,
+        "precondition: one item's mask is empty and another's is not: {masks:?}"
+    );
+    for slot in empty {
+        assert!(
+            !(SLIVER_CAROUSEL.publishes)(run.owner(), id, slot),
+            "the item in slot {slot}, whose mask is empty, is not published"
+        );
+        assert_eq!(
+            (SLIVER_CAROUSEL.clip_of)(run.owner(), id, slot),
+            None,
+            "no clip is reported for the item in slot {slot}"
+        );
+    }
+    let layout = flui_rendering::testing::seam::layout(run.owner());
+    let line = layout
+        .lines()
+        .find(|line| line.contains("RenderSliverCarousel"))
+        .expect("the carousel has a layout line");
+    assert!(
+        line.ends_with(&format!("shown={seen}")),
+        "the `shown` fact counts the {seen} items with a mask: {line}"
+    );
+}
+
+/// Whether the last frame painted `target`'s red leaf: no other leaf of these
+/// rows is red.
+fn paints_target(run: &FrameRun) -> bool {
+    run.display_commands()
+        .iter()
+        .any(|command| command.line.contains("#FF0000FF"))
+}
+
+/// Two tiles of a grid that overlap: each 100×100, their columns 50 apart.
+#[derive(Debug)]
+struct OverlappingTiles;
+
+impl SliverGridDelegate for OverlappingTiles {
+    fn layout(&self, _constraints: SliverConstraints) -> SliverGridLayout {
+        SliverGridLayout {
+            cross_axis_count: 2,
+            main_axis_stride: 100.0,
+            cross_axis_stride: 50.0,
+            child_main_axis_extent: 100.0,
+            child_cross_axis_extent: 100.0,
+            reverse_cross_axis: false,
+        }
+    }
+
+    fn should_relayout(&self, _old_delegate: &dyn SliverGridDelegate) -> bool {
+        false
+    }
+}
+
+/// Where two parts overlap, the one painted later takes the hit: the parts
+/// are hit in reverse paint order. A lazy sliver paints in slot order, and the
+/// element tree attaches children in any order, so the tiles are attached in
+/// both orders of their logical indices; a list and a fixed-extent list,
+/// whose items do not overlap, are attached out of order to show their paint
+/// order alone.
+pub(super) fn harness_overlapping_parts_are_hit_in_reverse_paint_order() {
+    const RED: &str = "#FF0000FF";
+    const BLUE: &str = "#0000FFFF";
+    for attached in [[0_usize, 1], [1, 0]] {
+        let tile = |index: usize| {
+            let leaf = if index == 0 {
+                box_node(RenderColoredBox::red(100.0, 100.0)).label("tile0")
+            } else {
+                box_node(RenderColoredBox::blue(100.0, 100.0)).label("tile1")
+            };
+            item_at(index, leaf)
+        };
+        let grid = attached.iter().fold(
+            sliver_node(RenderSliverGrid::new(OverlappingTiles, 2)).label("sliver"),
+            |grid, &index| grid.child(tile(index)),
+        );
+        let run = mount(
+            Host::Alone,
+            in_viewport(RenderViewport::new(AxisDirection::TopToBottom), [grid]),
+        );
+        let label = |index: usize| if index == 0 { "tile0" } else { "tile1" };
+        let painted: Vec<&str> = run
+            .display_commands()
+            .iter()
+            .filter_map(|command| {
+                if command.line.contains(RED) {
+                    Some("tile0")
+                } else if command.line.contains(BLUE) {
+                    Some("tile1")
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(
+            painted,
+            attached.map(label).to_vec(),
+            "attached {attached:?}: the tiles paint in slot order"
+        );
+        let [below, above] = attached.map(label);
+        let hit_at = |x: f64| -> Vec<&str> {
+            ["tile0", "tile1"]
+                .into_iter()
+                .filter(|tile| hits(&run, tile, Point::new(x, 50.0)))
+                .collect()
+        };
+        assert_eq!(
+            hit_at(75.0),
+            vec![above],
+            "attached {attached:?}: the tile painted last takes the hit where both lie"
+        );
+        assert_eq!(hit_at(25.0), vec!["tile0"], "attached {attached:?}");
+        assert_eq!(hit_at(125.0), vec!["tile1"], "attached {attached:?}");
+        assert_ne!(below, above);
+    }
+
+    // The lists position their children in the order of their logical
+    // indices; they paint them in slot order too. The list shows the children
+    // its band walk placed, in the order the walk placed them, and sorts
+    // nothing; the fixed-extent list sorts its parts by slot.
+    let lists: [(&str, TreeNode); 2] = [
+        ("a list", sliver_node(RenderSliverList::new(2, 50.0))),
+        (
+            "a fixed-extent list",
+            sliver_node(RenderSliverFixedExtentList::new(50.0, 2)),
+        ),
+    ];
+    for (name, list) in lists {
+        let list = [1_usize, 0]
+            .into_iter()
+            .fold(list.label("sliver"), |list, index| {
+                let leaf = if index == 0 {
+                    RenderColoredBox::red(300.0, 50.0)
+                } else {
+                    RenderColoredBox::blue(300.0, 50.0)
+                };
+                list.child(item_at(index, box_node(leaf)))
+            });
+        let run = mount(
+            Host::Alone,
+            in_viewport(RenderViewport::new(AxisDirection::TopToBottom), [list]),
+        );
+        let painted: Vec<&str> = run
+            .display_commands()
+            .iter()
+            .filter_map(|command| {
+                [(RED, "item0"), (BLUE, "item1")]
+                    .into_iter()
+                    .find(|(color, _)| command.line.contains(color))
+                    .map(|(_, item)| item)
+            })
+            .collect();
+        assert_eq!(
+            painted,
+            vec!["item1", "item0"],
+            "{name} attached out of order paints in slot order"
+        );
+    }
+}
+
+/// The keeper of a [`LazySliver`].
+fn keeper_of(sliver: LazySliver) -> LazySliverKeeper {
+    match sliver {
+        LazySliver::List => SLIVER_LIST,
+        LazySliver::FixedExtentList => SLIVER_FIXED_EXTENT_LIST,
+        LazySliver::Grid => SLIVER_GRID,
+        LazySliver::Carousel => SLIVER_CAROUSEL,
+    }
+}
+
+/// A pinned child the band has left is announced: laid out at its own place,
+/// published, not painted and drawn under no clip, and it adds nothing to the
+/// sliver's geometry. Unpinned, the band leaves it absent.
+fn publishes_its_pinned_child_without_painting_it(sliver: LazySliver) {
+    // Rows of 50 px; the band at a 1000 px scroll offset starts well past
+    // row 0 (the cache extent reaches back 250 px).
+    const SCROLLED: f64 = 1000.0;
+    let keeper = keeper_of(sliver);
+    let name = keeper.name;
+    // The grid fits six tiles a row; give it as many rows as a list.
+    let count = match sliver {
+        LazySliver::Grid => 240,
+        _ => 40,
+    };
+    let frame = |pins: &BTreeSet<usize>| {
+        // A scrollable answers `ScrollIntoView` above its viewport, which
+        // keeps a laid-out row past the cache addressable.
+        let mut revealing = SemanticsConfiguration::new();
+        revealing.add_action(SemanticsAction::ScrollIntoView, Rc::new(|_| {}));
+        let scrollable = box_node(RenderSemanticsAnnotations::from_configuration(revealing))
+            .child(viewport_with_scroll(0.0, sliver.mount(count, pins)));
+        let mut run = RenderTester::mount(scrollable)
+            .with_size(Size::new(300.0, 100.0))
+            .with_semantics_enabled()
+            .run_frame();
+        let viewport = run.id("viewport");
+        run.update::<RenderViewport<ScrollPosition>>(viewport, |viewport| {
+            let _impact = viewport.set_offset(ScrollPosition::fixed(SCROLLED));
+        });
+        run.pump();
+        run
+    };
+    let unpinned = frame(&BTreeSet::new());
+    let run = frame(&BTreeSet::from([0]));
+    let id = run.id("sliver");
+    let row = run.id("item0");
+    assert_eq!(
+        run.owner().render_tree().parent(row),
+        Some(id),
+        "{name}: precondition: row 0 is a child of the sliver"
+    );
+
+    assert!(
+        !(keeper.publishes)(unpinned.owner(), unpinned.id("sliver"), 0),
+        "{name}: an unpinned row the band left is absent"
+    );
+    assert!(
+        announced_labels(&unpinned)
+            .iter()
+            .all(|label| label != "row0"),
+        "{name}: an unpinned row the band left is not in the semantics tree"
+    );
+    assert_eq!(
+        run.offset(row).dy,
+        -SCROLLED,
+        "{name}: the pinned row is laid out at its own place, scrolled away"
+    );
+    assert!(
+        (keeper.publishes)(run.owner(), id, 0),
+        "{name}: the pinned row is published"
+    );
+    assert!(
+        announced_labels(&run).iter().any(|label| label == "row0"),
+        "{name}: the pinned row is in the semantics tree"
+    );
+    assert_eq!(
+        (keeper.clip_of)(run.owner(), id, 0),
+        None,
+        "{name}: the pinned row is drawn under no clip"
+    );
+    assert!(
+        !run.display_commands()
+            .iter()
+            .any(|command| command.line.contains("#0000FFFF")),
+        "{name}: the pinned row is not painted"
+    );
+    assert_eq!(
+        run.sliver_geometry(id),
+        unpinned.sliver_geometry(unpinned.id("sliver")),
+        "{name}: a pinned row adds nothing to the geometry"
+    );
+}
+
+/// An announced child is not hit where it lies under the point. A list's
+/// pinned row 0 that grows once the band has left it is laid out at its own
+/// place, across the whole window; the rows the band shows take a hit only on
+/// a small leaf at their top left, so at the point only the record keeps the
+/// pinned row from the hit. Only the list sizes a child by the child's own
+/// extent, so only its pinned child can grow over the window.
+pub(super) fn harness_a_pinned_child_under_the_point_is_not_hit() {
+    const SCROLLED: f64 = 1000.0;
+    const COUNT: usize = 40;
+    let row = |height: f64| {
+        box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
+            300.0, height,
+        ))))
+    };
+    let mut list = RenderSliverList::new(COUNT, 50.0);
+    let _impact = list.set_pinned_indices(&BTreeSet::from([0]));
+    let list = (0..COUNT).fold(sliver_node(list).label("sliver"), |list, index| {
+        let child = if index == 0 {
+            row(50.0)
+                .label("item0")
+                .child(box_node(RenderColoredBox::blue(300.0, 50.0)))
+        } else {
+            let leaf = box_node(RenderColoredBox::red(10.0, 10.0));
+            let leaf = if index == 20 {
+                leaf.label("leaf20")
+            } else {
+                leaf
+            };
+            row(50.0).child(box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(leaf))
+        };
+        list.child(item_at(index, child))
+    });
+    let mut run = RenderTester::mount(viewport_with_scroll(0.0, list))
+        .with_size(Size::new(300.0, 100.0))
+        .run_frame();
+    let viewport = run.id("viewport");
+    run.update::<RenderViewport<ScrollPosition>>(viewport, |viewport| {
+        let _impact = viewport.set_offset(ScrollPosition::fixed(SCROLLED));
+    });
+    run.pump();
+    let item0 = run.id("item0");
+    run.update::<RenderConstrainedBox>(item0, |row| {
+        let _impact =
+            row.set_additional_constraints(BoxConstraints::tight(Size::new(300.0, 2000.0)));
+    });
+    run.pump();
+
+    let id = run.id("sliver");
+    let point = Point::new(150.0, 50.0);
+    assert!(
+        rect_in_root(&run, "item0").contains(point),
+        "precondition: the pinned row lies under {point:?}"
+    );
+    assert!(
+        (SLIVER_LIST.publishes)(run.owner(), id, 0),
+        "precondition: the pinned row is announced"
+    );
+    assert!(
+        hits(&run, "leaf20", Point::new(5.0, 5.0)),
+        "precondition: the hit reaches the rows the band shows"
+    );
+    assert!(
+        !run.display_commands()
+            .iter()
+            .any(|command| command.line.contains("#0000FFFF")),
+        "the pinned row is not painted"
+    );
+    assert!(
+        !hits(&run, "item0", point),
+        "the pinned row is not hit under {point:?}"
+    );
+}
+
+pub(super) fn harness_sliver_list_publishes_its_pinned_child_without_painting_it() {
+    publishes_its_pinned_child_without_painting_it(LazySliver::List);
+}
+
+pub(super) fn harness_sliver_fixed_extent_list_publishes_its_pinned_child_without_painting_it() {
+    publishes_its_pinned_child_without_painting_it(LazySliver::FixedExtentList);
+}
+
+pub(super) fn harness_sliver_grid_publishes_its_pinned_child_without_painting_it() {
+    publishes_its_pinned_child_without_painting_it(LazySliver::Grid);
+}
+
+pub(super) fn harness_sliver_carousel_publishes_its_pinned_child_without_painting_it() {
+    publishes_its_pinned_child_without_painting_it(LazySliver::Carousel);
 }
 
 // ============================================================================
@@ -1957,7 +3069,7 @@ pub(super) fn harness_an_unclipped_overflow_is_painted_and_published_but_hit_onl
 // ============================================================================
 
 /// The record types whose keepers must run the shared row.
-const RECORD_TYPES: [&str; 1] = ["OverflowClip"];
+const RECORD_TYPES: [&str; 2] = ["OverflowClip", "SliverParts"];
 
 /// The shared row's generic function; a call names the keeper it runs as its
 /// type argument.

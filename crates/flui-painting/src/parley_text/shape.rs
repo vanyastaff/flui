@@ -1364,6 +1364,17 @@ impl TextContext {
         // for them only past what an earlier one grew it to.
         let mut style_scratch = std::mem::take(&mut self.style_scratch);
         let mut span_scratch = std::mem::take(&mut self.span_scratch);
+        for style in paragraph
+            .default_style
+            .into_iter()
+            .chain(spans.iter().filter_map(|(_, style)| style.as_ref()))
+        {
+            if let Some(name) = style.font_family.as_deref() {
+                self.fonts.report_missing_icon_face(name, || {
+                    holds_exactly(&mut self.font_ctx.collection, name)
+                });
+            }
+        }
         let collection = &mut self.font_ctx.collection;
         let default_family = family(collection, None);
         let default_family_name = ShapedFamily::of(collection, None);

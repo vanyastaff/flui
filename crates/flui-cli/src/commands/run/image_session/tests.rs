@@ -23,7 +23,7 @@ fn session(fixture: &Fixture) -> ImageSession {
     let mut session = ImageSession::new(
         project,
         plan,
-        DesktopBuild::default(),
+        static_build(fixture),
         None,
         false,
         None,
@@ -41,6 +41,39 @@ fn session(fixture: &Fixture) -> ImageSession {
     // through the binary.
     session.recorder = None;
     session
+}
+
+/// The static build a session falls back to: a package of its own beside the fixture, whose
+/// binary `app` runs for a minute. The fixture's library builds only with the reload `cfg`, so
+/// its own package has no static build, and the build is named by its manifest, so it never
+/// builds the package of the test's working directory.
+fn static_build(fixture: &Fixture) -> DesktopBuild {
+    let package = fixture
+        .app()
+        .parent()
+        .expect("the fixture's root")
+        .join("static");
+    std::fs::create_dir_all(package.join("src")).expect("the static package's directory");
+    std::fs::write(
+        package.join("Cargo.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
+    )
+    .expect("the static package's manifest");
+    std::fs::write(
+        package.join("src/main.rs"),
+        "fn main() { std::thread::sleep(std::time::Duration::from_secs(60)); }\n",
+    )
+    .expect("the static package's binary");
+    DesktopBuild {
+        selection: vec![
+            "--manifest-path".to_owned(),
+            package.join("Cargo.toml").to_string_lossy().into_owned(),
+            "--bin".to_owned(),
+            "app".to_owned(),
+        ],
+        binary: "app".to_owned(),
+        ..DesktopBuild::default()
+    }
 }
 
 /// The app the session started, stopped when the test ends, whichever way it ends.

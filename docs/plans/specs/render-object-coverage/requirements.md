@@ -148,7 +148,7 @@ bullets and ADR-0306 has none, so the four crates are frozen.
 Ungated: R1–R5, R7–R9, R12, R18, R20–R24, the geometry observer of R19 and the first half of
 R10. Gated in part: R11, R13–R17, R25, R26, the visibility observer of R19 (two fields on the
 leader watch) and the second half of R10. R6 waits on one defect fix in `flui-rendering`
-(`Virtualizer::splice`, which ADR-0003 decided and the code lacks); the freeze admits a defect
+(`Virtualizer::splice`, which ADR-0003 decided and the code lacked; RC42); the freeze admits a defect
 fix, and the owner confirms that reading ([design.md](design.md), "Decisions for the owner",
 12). R5 uses one read that lands with the same fix (decision 13) and R3 may need a defect fix
 in `flui-engine`'s clip snapping, only if its readback row shows a seam.
@@ -213,8 +213,8 @@ For `RenderStack`, `RenderIndexedStack`, `RenderWrap`, `RenderFittedBox`, `Rende
 
 For every object of this spec that clips, hides or transforms a child (R3, R5, R6, R7, R13, R15,
 R16, R20, R21, R22, R24, R25), and for the four lazy slivers `main` has (the carousel, which
-already works this way, and the list, the fixed-extent list and the grid, which ask
-`PinnedChildren::is_pinned_slot` instead):
+already worked this way, and the list, the fixed-extent list and the grid, which asked
+`PinnedChildren::is_pinned_slot` instead before this spec):
 
 - the clip, the transform and whether the child is shown at all are computed in layout and kept
   in one record ([design.md](design.md), "The shown answer"). Paint, hit testing, the
@@ -228,7 +228,11 @@ already works this way, and the list, the fixed-extent list and the grid, which 
 - an object commits the record once per layout, whatever number of rules decided it, and one
   child is laid out by one of them;
 - after a layout that fails or panics the record is empty: no child is hit or published until
-  a layout succeeds, and the picture stays the last one painted;
+  a layout succeeds. After an error, which ends the frame, the picture stays the last one
+  painted. A panic in the sliver's own layout poisons it, and it shows nothing until it or a
+  descendant is marked as needing layout: at the zero stand-in geometry its parent is handed in
+  the frame of the panic, and as a blank band at the last geometry it committed in a later pass
+  that skips it, with the slivers after it in their places;
 - no lazy sliver answers "is this slot pinned" anywhere but the record: `PinnedChildren`'s
   `slots`, `is_pinned_slot` and `clear_slots` are gone;
 - a type that keeps a record runs the shared row, and a test of the crate fails for one that
@@ -249,14 +253,16 @@ loses its children; an indexed stack's index becomes none),
 `harness_an_unclipped_overflow_is_painted_and_published_but_hit_only_inside_the_box`,
 `harness_a_sliver_part_is_hit_where_it_is_painted` (four axis directions, both growth
 directions), `harness_a_lazy_sliver_shows_nothing_after_a_layout_that_fails` (a returned
-error and a panic), `harness_overlapping_parts_are_hit_in_reverse_paint_order`,
+error, a panic, and a later pass that skips the poisoned sliver),
+`harness_overlapping_parts_are_hit_in_reverse_paint_order`,
 `harness_a_part_with_a_non_finite_clip_is_not_shown`,
 `every_keeper_of_a_shown_record_runs_the_shared_row` with its matcher's test on literal text,
 and for every object that keeps a record the shared row
 `harness_<object>_hits_and_publishes_a_child_only_where_it_paints`, run alone and under a
 scrollable, with a layout that shows and one that takes the early exit. The four lazy
 slivers' existing rows stay green over the shared record, with a pinned-slot row for each
-(`harness_<sliver>_publishes_its_pinned_child_without_painting_it`, named or added), and `rg
+(`harness_<sliver>_publishes_its_pinned_child_without_painting_it`, named or added) and a
+pinned child under the point that is not hit (`harness_a_pinned_child_under_the_point_is_not_hit`), and `rg
 is_pinned_slot crates/` finds nothing. With the overflow objects' change the gap entry of
 [gaps.md](../../../gaps.md) narrows to `RenderToolbarItems`, which still clips its paint from a
 flag of its own ("A toolbar's overflow clip cuts off paint but not semantics or input
@@ -452,7 +458,8 @@ hand-over and before layout),
 `harness_tree_sliver_ignores_an_item_count_that_differs_from_its_revision`; in
 `flui-rendering`'s tests the splice's own (`a_splice_keeps_the_extents_on_both_sides`,
 `a_splice_moves_the_anchor_with_its_item`, `a_splice_above_the_anchor_returns_its_correction`,
-`a_splice_of_a_removed_anchor_lands_on_the_edit`);
+`a_splice_of_a_removed_anchor_lands_on_the_edit`,
+`a_splice_that_moves_no_content_returns_no_correction`, `splice_matches_the_item_wise_model`);
 widget tests `a_row_keeps_its_state_when_rows_are_inserted_above_it`,
 `a_changed_extent_rule_starts_a_new_roster`,
 `a_toggle_during_a_layout_builder_pass_keeps_rows_and_extents_in_step`,
@@ -1356,7 +1363,7 @@ Each item is absent for a stated reason, not by omission:
 | `OverlayPortal` (`_RenderDeferredLayoutBox`, `_RenderLayoutSurrogateProxyBox`) | It needs an element whose render parent is not its element parent, a capability of the element tree and of the overlay, not a render object | `PageHandle::push_popup` with a `PopupRoute`, or `OverlayHandle::insert` |
 | `SnapshotWidget` | An optimisation the retained scene and repaint boundaries already give (ADR-0304). Its custom snapshot painter has no FLUI counterpart | A repaint boundary |
 | `SliverPrototypeExtentList` | It needs an element-side prototype slot beside the lazy children | `SliverFixedExtentList` with a measured extent, or `SliverList` |
-| `SizeChangedLayoutNotifier` | It reports through a notification. `flui-view` has the transport (`element/notification.rs`) and no production listener widget or sender ("No scroll notifications", [gaps.md](../../../gaps.md)) | `GeometryObserver` (R19), or `LayoutBuilder` |
+| `SizeChangedLayoutNotifier` | It reports through a notification. `flui-view` has the transport (`element/notification.rs`) and no production listener widget or sender ("The notification transport has no production listener or sender", [gaps.md](../../../gaps.md)) | `GeometryObserver` (R19), or `LayoutBuilder` |
 | `_RenderSliverEnsureSemantics` | Owned by the gap "A list that fills part of its viewport publishes its whole cache to a screen reader" | — |
 | `_RenderScrollSemantics`, `_RenderSemanticsClipper` | The same gap: it closes with the scroll semantics node formed inside the viewport's clip | — |
 | `_RenderExclusiveMouseRegion` | Private to Flutter's tooltip; it belongs to a tooltip spec, with the tooltip widget FLUI does not have | `MouseRegion::opaque` |
