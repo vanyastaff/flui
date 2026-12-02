@@ -107,7 +107,7 @@ pub(crate) fn apply_blur(
     pipeline: &BlurPipeline,
     resources: &mut GpuResources,
     device: &Arc<wgpu::Device>,
-    encoder: &mut wgpu::CommandEncoder,
+    encoder: &mut crate::frame::encoder::FrameEncoder,
 ) -> PooledTexture {
     let (fb_w, fb_h) = fb_dim;
     let (fb_origin_x, fb_origin_y) = fb_origin;
@@ -203,7 +203,7 @@ fn run_blur_sub_pass(
     pipeline: &BlurPipeline,
     uniform_pool: &mut UniformPool,
     device: &Arc<wgpu::Device>,
-    encoder: &mut wgpu::CommandEncoder,
+    encoder: &mut crate::frame::encoder::FrameEncoder,
     pass_label: &str,
 ) {
     // Uniform (32 bytes) written into a frame-distinct buffer from the reusable
@@ -262,7 +262,7 @@ fn run_blur_sub_pass(
         });
 
         render_pass.set_pipeline(&pipeline.pipeline);
-        bind_group.set(&mut render_pass);
+        render_pass.set_bind_group(0, bind_group.inner(), &[]);
         // 6 vertices synthesised in the VS — no vertex buffer.
         render_pass.draw(0..6, 0..1);
     }

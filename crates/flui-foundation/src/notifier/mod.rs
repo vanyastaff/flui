@@ -138,8 +138,8 @@ pub trait ValueListenable<T>: Listenable {
 /// so that teardown code can detach from an already-disposed listenable. They
 /// are a silent no-op once disposed (the listener map is already empty).
 ///
-/// `is_disposed` is shared across clones via `Rc<Cell<bool>>` so that a
-/// listener-callback holding its own clone sees disposal performed elsewhere.
+/// Disposal reaches every clone: a clone shares the notifier's storage, so a
+/// listener callback holding its own clone sees disposal performed elsewhere.
 ///
 /// [`dispose`]: ChangeNotifier::dispose
 /// [`notify_listeners`]: ChangeNotifier::notify_listeners

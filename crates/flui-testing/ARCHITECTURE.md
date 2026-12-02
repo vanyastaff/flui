@@ -294,13 +294,25 @@ Its frame driver is `HeadlessHost`, which pumps a
   or scale are refused, not compared (`captures_of_other_windows_are_not_compared`). A draw
   command prints as its `Debug`, which one build fixes and a toolchain or a field added to
   a command may move, so two captures are compared when one build took both. Off `wasm32` a
-  capture is a directory (`src/frame/capture/files.rs`): `header.txt` and one `<seam>.txt` a
+  capture is a directory (`src/frame/capture/files.rs`): `header.txt` (the window's size,
+  scale and platform convention, whether the application was settled, the journal step the
+  capture followed and the frame's number) and one `<seam>.txt` a
   held seam, which `FrameCapture::write` writes over the capture the directory held (its
   header and the seam files that header lists), refusing a directory with anything else in
   it, and `FrameCapture::try_read` reads back, refusing an entry the header does not list and
   a header in another form than `write` prints (`a_capture_survives_its_text`,
   `a_directory_with_an_unlisted_seam_is_refused`,
-  `entries_named_like_a_capture_are_not_taken_for_one`). The
+  `entries_named_like_a_capture_are_not_taken_for_one`). With `FLUI_TEST_CAPTURE` naming a
+  root, the panicking form of every verb writes its step's capture before it raises, through
+  `Tester::raise`, to `<root>/<package>/<binary>/<test>/<tester>/<step>/`
+  (`src/scenario/capture.rs`), and the diagnosis names it or says why it wrote none
+  (`StepCapture`); the connection writes it through its one hook,
+  `Connection::write_frame_capture`, which a connection with no frame in process answers
+  `NoFrame`; a parted recomputation writes the two captures it took
+  (`two_tests_and_two_testers_write_apart`, `every_raising_verb_leaves_a_capture`,
+  `a_run_with_no_place_writes_nothing`). Writing a capture runs no owner turn and no code of the
+  application's, and runs contained after the failure is built, so a write that panics is the
+  outcome `StepCapture::Panicked` (`a_failure_writes_the_frame_as_it_stands`). The
   seams not held yet and what no record holds are in
   [gaps](../../docs/gaps.md#accepted-adr-sections-not-built-yet).
 - **A tree is held to the frame its reassemble computes whole.** `Tester::recompute`

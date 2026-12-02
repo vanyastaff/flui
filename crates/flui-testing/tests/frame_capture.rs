@@ -9,6 +9,7 @@ use flui_objects::RenderPadding;
 use flui_painting::paint::{Image, Paint};
 use flui_painting::styling::{Color, Shadow};
 use flui_painting::typography::{FontWeight, TextStyle};
+use flui_platform::TargetPlatform;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::delegates::{CustomPaintContext, CustomPainter, SingleChildLayoutDelegate};
 use flui_testing::FrameReport;
@@ -90,29 +91,29 @@ impl SingleChildLayoutDelegate for Shift {
 
 /// What a row of the planted-change table changes of [`panel`].
 #[derive(Clone, Copy, Default, PartialEq)]
-struct Planted {
+pub(crate) struct Planted {
     /// A view that only builds its child stands around the text.
-    wrapped: bool,
+    pub(crate) wrapped: bool,
     /// The text sits in a `Center` in place of a `Padding`.
-    centered: bool,
+    pub(crate) centered: bool,
     /// The padding around the text.
-    padding: f64,
+    pub(crate) padding: f64,
     /// The colour of the box in the repaint boundary.
-    tint: u8,
+    pub(crate) tint: u8,
     /// The text is bold.
-    bold: bool,
+    pub(crate) bold: bool,
     /// The text casts a shadow.
-    shadowed: bool,
+    pub(crate) shadowed: bool,
     /// How far a layout delegate shifts a box that paints into the window's own boundary.
-    nudge: f64,
+    pub(crate) nudge: f64,
     /// How far the layout delegate shifts the repaint boundary.
-    shift: f64,
+    pub(crate) shift: f64,
     /// The shade the painter stamps.
-    shade: u8,
+    pub(crate) shade: u8,
     /// How much more of a row the first of two expanded boxes takes than the second.
-    share: i32,
+    pub(crate) share: i32,
     /// The label the stamped image is announced by.
-    label: &'static str,
+    pub(crate) label: &'static str,
 }
 
 /// Builds its child and nothing else.
@@ -259,11 +260,11 @@ fn a_window_without_semantics_holds_no_semantics_record() {
 
 /// Shows [`panel`] as a signal the test holds says to.
 #[derive(Clone, StatefulView)]
-struct Live {
-    planted: SharedSignal<Planted>,
+pub(crate) struct Live {
+    pub(crate) planted: SharedSignal<Planted>,
 }
 
-struct LiveState {
+pub(crate) struct LiveState {
     planted: SharedSignal<Planted>,
 }
 
@@ -620,6 +621,52 @@ fn captures_of_other_windows_are_not_compared() {
         .divergence(&dense)
         .expect_err("a window at scale 2 is another window");
     assert_eq!(refused.theirs.1, DevicePixelRatio::try_new(2.0));
+}
+
+/// A capture's header says what the frame was taken on and at: the platform whose conventions
+/// the window follows, whether a frame or other work was still owed, and the step of the
+/// tester's journal it followed. Lending the frame is no step.
+///
+/// Fails if the header names the platform of the machine that runs the test, calls a window
+/// settled while a written signal owes it a frame, or counts its steps apart from the journal.
+#[test]
+fn a_capture_says_what_it_was_taken_on() {
+    let planted = SharedSignal::new(Planted::default());
+    let mut t = Tester::mount_in(
+        Live {
+            planted: planted.clone(),
+        },
+        TestWindow::new(WindowSpec::new(800, 600).platform(TargetPlatform::MacOS)),
+    );
+    t.pump();
+    let settled = t.frame().capture();
+    let header = settled.taken_on();
+    assert_eq!(header.platform, TargetPlatform::MacOS);
+    assert!(header.settled, "the pumped window owes nothing");
+    let step = header.step;
+    assert_eq!(
+        step, 1,
+        "the pump is the journal's first step; a mount is none"
+    );
+
+    planted.set(Planted {
+        padding: 6.0,
+        ..Planted::default()
+    });
+    let owed = t.frame().capture();
+    assert!(
+        !owed.taken_on().settled,
+        "the written signal owes the window a frame"
+    );
+    assert_eq!(owed.taken_on().step, step, "lending a frame is no step");
+
+    t.pump();
+    let presented = t.frame().capture();
+    assert!(
+        presented.taken_on().settled,
+        "the pump presented the frame owed"
+    );
+    assert_eq!(presented.taken_on().step, step + 1);
 }
 
 /// Taking a capture reads the frame and changes nothing of it: the capture after another

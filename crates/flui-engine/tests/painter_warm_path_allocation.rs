@@ -97,7 +97,7 @@ fn warm_path_recording_has_no_per_draw_vertex_allocation() {
         calls <= 8,
         "warm draws allocated {calls} times for {DRAWS} paths"
     );
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    let mut encoder = flui_engine::FrameEncoder::new(&device, None);
     painter
         .render_to_view(&view, &mut encoder)
         .expect("all measured path draws must encode, without a latched budget refusal");

@@ -25,9 +25,7 @@ impl OffscreenRenderer {
         view: &wgpu::TextureView,
         output: OutputEncoding,
     ) -> EngineResult<()> {
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let mut encoder = crate::frame::encoder::FrameEncoder::new(&self.device, None);
         let permit = self.encode_presentation(retained, surface, view, output, &mut encoder)?;
         self.domain
             .submit(self.domain.prepare(vec![encoder.finish()], vec![permit])?)?;
@@ -42,7 +40,7 @@ impl OffscreenRenderer {
         surface: &wgpu::Texture,
         view: &wgpu::TextureView,
         output: OutputEncoding,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> EngineResult<Arc<crate::device::domain::PreparedPermit>> {
         if let OutputEncoding::Transform(transform) = output {
             return self.encode_transform_blit(
@@ -271,11 +269,10 @@ impl OffscreenRenderer {
         surface_view: &wgpu::TextureView,
         surface_format: wgpu::TextureFormat,
     ) -> EngineResult<()> {
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Intermediate Blit Encoder"),
-            });
+        let mut encoder = crate::frame::encoder::FrameEncoder::new(
+            &self.device,
+            Some("Intermediate Blit Encoder"),
+        );
         let permit = self.encode_blit(
             intermediate_texture,
             surface_view,
@@ -292,7 +289,7 @@ impl OffscreenRenderer {
         intermediate_texture: &wgpu::Texture,
         surface_view: &wgpu::TextureView,
         surface_format: wgpu::TextureFormat,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> EngineResult<Arc<crate::device::domain::PreparedPermit>> {
         self.domain.poll()?;
         let permit = self.domain.reserve(PreparedCost {
