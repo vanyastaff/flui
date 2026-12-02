@@ -481,6 +481,11 @@ fn a_measure_that_unwinds_closes_its_window() {
     let payload = unwound
         .into_payload()
         .expect("the steps inside the window panicked");
+    assert_eq!(
+        payload.downcast_ref::<&str>().copied(),
+        Some("the steps unwind inside the window"),
+        "measure resumes the steps' own panic"
+    );
     flui_foundation::panic::discard_payload(payload);
     t.pump();
 }
