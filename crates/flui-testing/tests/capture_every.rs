@@ -135,7 +135,8 @@ struct Returning {
 /// steps inside it, the frame's reads, `recompute` and the steps it settles in, the platform and
 /// the root.
 ///
-/// Fails if a verb returns without its capture, or with one that is not its step's.
+/// Fails if a verb returns without its capture, or with one that is not its step's, or if the
+/// journal a later failure prints does not name the verb.
 #[test]
 fn every_returning_verb_leaves_a_capture() {
     let rows = [
@@ -331,7 +332,49 @@ fn every_returning_verb_leaves_a_capture() {
             assert_eq!(capture.taken_on().step, step, "{verb}");
             assert!(capture.record(Seam::Semantics).is_some(), "{verb}");
         }
+        let failed = t
+            .try_read(&find::text("Absent"))
+            .expect_err("no element shows Absent");
+        let named = format!("`{verb}");
+        assert!(
+            failed
+                .diagnosis()
+                .journal
+                .iter()
+                .any(|line| line.contains(&named)),
+            "{verb}: the journal names the verb: {:?}",
+            failed.diagnosis().journal
+        );
     }
+}
+
+/// A `measure` whose steps unwind closes its window as it unwinds, so the steps after it write
+/// their captures again.
+///
+/// Fails if a step after an unwound window is held by it and writes nothing.
+#[test]
+fn a_measure_that_unwinds_closes_its_window() {
+    let test = "a_measure_that_unwinds_closes_its_window";
+    if root().is_none() {
+        let root = tempfile::tempdir().expect("a scratch directory");
+        run_child(test, root.path(), true);
+        assert_eq!(steps(&test_directory(root.path(), test).join("1")), [3]);
+        return;
+    }
+    let mut t = Tester::mount_unobserved(Text::new("Hello"), TestWindow::default());
+    let mut unwound = flui_foundation::panic::FirstPanic::new();
+    unwound.contain(|| {
+        t.measure(|t| {
+            t.pump();
+            t.pump();
+            panic!("the steps unwind inside the window");
+        })
+    });
+    let payload = unwound
+        .into_payload()
+        .expect("the steps inside the window panicked");
+    flui_foundation::panic::discard_payload(payload);
+    t.pump();
 }
 
 /// The steps of a `measure` window write no capture inside it, so its counts are those of a run
