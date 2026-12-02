@@ -135,6 +135,7 @@ require a prior layout pass, but you can call them after `run_layout` or
 | `max_intrinsic_height(id, width)` | Maximum intrinsic height at a width |
 | `dry_layout(id, constraints)` | Size under constraints, without laying out |
 | `dry_baseline(id, constraints, baseline)` | Baseline under constraints, without laying out |
+| `check_predictions()` | Every laid-out box's intrinsics, dry layout and dry baseline held to its layout, with queries that bypass the caches ([`predictions`](../src/testing/predictions.rs), ADR-0406 §4) |
 
 ```rust
 use flui_objects::{RenderColoredBox, RenderOpacity};

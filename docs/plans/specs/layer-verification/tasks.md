@@ -31,7 +31,7 @@
 | LV4. Перекрёстные проверки | не начата | LV1; опыт X4 |
 | LV5. Движок под тестом: `Raster` и `Pixels` | не начата | TP20; LV2; перенос в `RasterBase` не ждёт ничего |
 | LV6. Золотой набор примитивов движка | не начата | TP20 |
-| LV7. Контракт предсказаний бокса в ките | не начата | нет |
+| LV7. Контракт предсказаний бокса в ките | сделана: функция кита и строки каталога; бокс без сухого layout пока не может об этом сказать (`docs/gaps.md`) | нет |
 | LV8. Корпус чисел Flutter | не начата | нет |
 | LV9. Счётчики растра в отчёте и группировка сдвинувшихся ключей | не начата | LV5 для раздела `raster` |
 | LV10. `flui test --capture` и документы | не начата | LV1, LV2 |
@@ -227,6 +227,21 @@ more of its row» в `a_planted_change_moves_its_seam_and_its_readers`.
   отказаны; счётчики layout и метки дерева до и после проверки равны
   (`a_prediction_check_leaves_the_layout_caches_alone`); дефекты, найденные в каталоге, чинятся
   своими PR.
+
+**Сделано.** `flui_rendering::testing::check_predictions` и `BoxQueryRun::check_predictions`
+(`src/testing/predictions.rs`): каждый бокс поддерева с текущим layout спрашивается заново при
+своих ограничениях; intrinsic конечны и не отрицательны, минимум не больше максимума, при
+бесконечной протяжённости и при границе своей оси, если она ограничена; сухой layout равен
+размеру; сухой baseline обоих видов равен тому, что layout даёт родителю (через боксы, которые
+отдают baseline единственному ребёнку, `distance_to_actual_baseline`, общий с layout). Запросы
+идут обходом `Memo::Bypass`: кэш не читается и не пишется, отравление не записывается. Держат
+`each_wrong_prediction_is_refused_alone`, `a_parent_is_held_to_the_baseline_it_forwards` и
+`a_prediction_check_leaves_the_layout_caches_alone` (`flui-rendering`), строки каталога
+`every_box_predicts_its_own_layout` (`flui-objects/tests/harness/predictions.rs`, по таблице
+типов `configuration.rs`, при двух ограничениях). Каталог нашёл три типа: сухой layout
+`RenderViewport` был `Size::ZERO` (исправлено отдельным PR, как у Flutter
+`constraints.biggest`); `RenderLayoutBuilder` и `RenderShrinkWrappingViewport` сухой layout
+дать не могут и перечислены в `NO_DRY_LAYOUT` с причиной.
 
 ### LV8. Корпус чисел Flutter
 
