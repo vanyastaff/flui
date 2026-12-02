@@ -23,6 +23,7 @@
 | WG9 | `flui::widgets`: навигация, оверлеи, приложение, локализация, семантика | `navigator`, `router`, `overlay`, `app`, `localization`, `semantics` | `src/pages/widgets/{navigation,app,semantics}/` | не начата |
 | WG10 | `flui::material` | все списки `[material.pending]` | `src/pages/material/` | не начата |
 | WG11 | `flui::cupertino` | все списки `[cupertino.pending]` | `src/pages/cupertino/` | не начата |
+| WG13 | Первые страницы показывают не каждую опцию своего вида (G6): `CupertinoButton` без `padding`, `foreground_color`, `disabled_color`, `minimum_size`, `pressed_opacity`, `alignment`, `on_long_press`; `Container` без `decoration`, `constraints`, `transform`. Пройти страницы WG1 по публичным методам вида и дописать истории | | страницы WG1 | не начата |
 | WG12 | `pending` пуст: удалить таблицы `pending` и их чтение, записать `Implemented` в ADR-0409. Слово `pending` найти поиском по `AGENTS.md`, ADR-0409, `examples/README.md`, `docs/gaps.md`, строке журнала изменений и шапке `coverage.toml` и убрать правило там, где оно названо. Запуск в окне, если он ещё не сделан, записать строкой в `crates/flui-native/platform-parity.toml`. Удалить спеку | | `coverage.toml`, `tests/coverage.rs`, названные документы | не начата |
 
 ## Проверка WG1

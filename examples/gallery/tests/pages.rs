@@ -284,6 +284,11 @@ fn the_home_builds_only_the_rows_it_shows() {
 /// The home has a heading for every catalog and every family of `SECTIONS`.
 #[test]
 fn the_home_names_each_catalog_and_family() {
+    let catalogs = flui_gallery::SECTIONS
+        .iter()
+        .map(|section| section.catalog.title())
+        .collect::<Vec<&str>>();
+    assert_eq!(catalogs, ["Widgets", "Material", "Cupertino"]);
     let mut t = Tester::mount(Gallery::new());
     for section in flui_gallery::SECTIONS {
         let catalog = find::text(section.catalog.title());

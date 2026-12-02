@@ -472,8 +472,10 @@ fn the_root_reader_reads_named_items_and_refuses_the_rest() {
     let read = |source: &str| {
         root_exports(source).map(|names| names.into_iter().collect::<Vec<String>>().join(" "))
     };
-    let cases: [(&str, Result<&str, ()>); 28] = [
+    let cases: [(&str, Result<&str, ()>); 30] = [
         ("pub use a::B;", Ok("B")),
+        ("pub use a::B; ", Ok("B")),
+        ("#[cfg_attr(a,\n    b)]\npub use a::B;", Ok("B")),
         ("pub use a::{B, c::D, E as F};", Ok("B D F")),
         ("pub use a::{\n    B, C,\n};\npub use d::E;", Ok("B C E")),
         ("pub use a::{B, c::{D, E}};", Ok("B D E")),
@@ -585,5 +587,61 @@ fn the_view_reader_finds_impls_and_derives() {
         views_in(source, &mut views);
         let found = views.into_iter().collect::<Vec<String>>().join(" ");
         assert_eq!(found, expected, "{source}");
+    }
+}
+
+/// A row of `the_lists_are_sorted_whole_and_named_once`: a `coverage.toml`, then the names
+/// its `pending` and its `support` give for the catalog `w`, or a refusal.
+type Lists = (
+    &'static str,
+    Result<&'static str, ()>,
+    Result<&'static str, ()>,
+);
+
+/// The lists of `coverage.toml` on the forms they take and on each form they refuse.
+#[test]
+fn the_lists_are_sorted_whole_and_named_once() {
+    let cases: [Lists; 11] = [
+        (
+            "[w]\nsupport = [\"A\", \"B\"]\n[w.pending]\nx = [\"C\"]\ny = [\"D\", \"E\"]",
+            Ok("C D E"),
+            Ok("A B"),
+        ),
+        ("[w]\nsupport = []", Ok(""), Ok("")),
+        ("[w]\nsupport = [\"B\", \"A\"]", Ok(""), Err(())),
+        ("[w]\nsupport = [\"A\", \"A\"]", Ok(""), Err(())),
+        ("[w]\nsupport = [1]", Ok(""), Err(())),
+        ("[w]\nsupport = \"A\"", Ok(""), Err(())),
+        ("[w.pending]\nx = [\"C\"]", Ok("C"), Err(())),
+        ("[w]\nsupport = []\n[w.pending]\nx = []", Err(()), Ok("")),
+        (
+            "[w]\nsupport = []\n[w.pending]\nx = [\"C\"]\ny = [\"C\"]",
+            Err(()),
+            Ok(""),
+        ),
+        (
+            "[w]\nsupport = []\n[w.pending]\nx = [\"D\", \"C\"]",
+            Err(()),
+            Ok(""),
+        ),
+        ("[w]\nsupport = []\npending = [\"C\"]", Err(()), Ok("")),
+    ];
+    let joined = |names: Result<BTreeSet<String>, String>| {
+        names
+            .map(|names| names.into_iter().collect::<Vec<String>>().join(" "))
+            .map_err(|_| ())
+    };
+    for (source, pending_names, support_names) in cases {
+        let table = source.parse::<toml::Table>().expect("the case is TOML");
+        assert_eq!(
+            joined(pending(&table, "w")).as_deref(),
+            pending_names.as_ref().copied(),
+            "pending of {source}"
+        );
+        assert_eq!(
+            joined(support(&table, "w")).as_deref(),
+            support_names.as_ref().copied(),
+            "support of {source}"
+        );
     }
 }

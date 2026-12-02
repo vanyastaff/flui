@@ -3,7 +3,8 @@
 - **Status:** Accepted (2026-12-02)
 - **Date:** 2026-12-02
 - **Related:** [ADR-0303](ADR-0303-a-rule-takes-the-first-rung-that-states-it-and-an-xtask-gate-is-the-last.md)
-  §2 (the ladder a rule climbs; this one takes rungs 1 and 4),
+  §2 (the ladder a rule climbs; this one takes the compiler, a lint level and a test of the
+  owning crate),
   [ADR-0371](ADR-0371-before-the-first-release-no-xtask-gate-holds-a-rule-about-the-sources.md)
   (no program of its own holds a rule about the sources before the first release, and a rule
   no rung states is read for),
@@ -229,7 +230,8 @@ stories top to bottom. A slug is the page's stable address, unique in the galler
   and `#![deny(unused_imports)]` refuses a page that does not use one.
 - `flui-gallery`'s tests, run by the `test` job on every pull request:
   `every_catalog_export_is_shown_or_classified` and `a_name_is_accounted_for_exactly_once`
-  (§3), `the_root_reader_reads_named_items_and_refuses_the_rest` and
+  (§3), `the_lists_are_sorted_whole_and_named_once`,
+  `the_root_reader_reads_named_items_and_refuses_the_rest` and
   `the_view_reader_finds_impls_and_derives` (§3),
   `every_page_opens_at_its_route_and_settles`, `the_page_checks_refuse_each_broken_story`,
   `an_on_demand_story_starts_and_stops` and

@@ -5,7 +5,7 @@ use crate::pages::{stage, swatch};
 
 shows!(Wrap);
 
-/// Seven boxes, more than one run holds at the page's width.
+/// Seven boxes, more than one run of `narrow` holds.
 fn boxes() -> Vec<BoxedView> {
     (0..7)
         .map(|index| {
@@ -19,6 +19,11 @@ fn boxes() -> Vec<BoxedView> {
         .collect::<Vec<BoxedView>>()
 }
 
+/// `wrap` in an area 320 wide, where a run holds three of the boxes.
+fn narrow(wrap: Wrap) -> BoxedView {
+    stage::left(SizedBox::width(320.0).child(wrap))
+}
+
 pub(super) const PAGE: Page = Page {
     slug: "wrap",
     title: "Wrap",
@@ -27,16 +32,17 @@ pub(super) const PAGE: Page = Page {
     stories: &[
         Story {
             name: "Runs from the start",
-            build: || Wrap::new(boxes()).boxed(),
+            build: || narrow(Wrap::new(boxes())),
         },
         Story {
             name: "8 between children and between runs, runs centered",
             build: || {
-                Wrap::new(boxes())
-                    .spacing(8.0)
-                    .run_spacing(8.0)
-                    .alignment(WrapAlignment::Center)
-                    .boxed()
+                narrow(
+                    Wrap::new(boxes())
+                        .spacing(8.0)
+                        .run_spacing(8.0)
+                        .alignment(WrapAlignment::Center),
+                )
             },
         },
         Story {
