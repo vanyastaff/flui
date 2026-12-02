@@ -3,11 +3,13 @@ use flui::prelude::*;
 use crate::page::{Page, Story};
 use crate::pages::{stage, swatch};
 
+shows!(FractionalTranslation);
+
 pub(super) const PAGE: Page = Page {
     slug: "fractional-translation",
     title: "FractionalTranslation",
     summary: "Paints its child moved by a fraction of the child's own size.",
-    shows: shows![FractionalTranslation],
+    shows: SHOWS,
     stories: &[
         Story {
             name: "Half its width to the right, a quarter of its height down",

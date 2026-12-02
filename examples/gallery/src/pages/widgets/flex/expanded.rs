@@ -3,11 +3,13 @@ use flui::prelude::*;
 use crate::page::{Page, Story};
 use crate::pages::{stage, swatch};
 
+shows!(Expanded);
+
 pub(super) const PAGE: Page = Page {
     slug: "expanded",
     title: "Expanded",
     summary: "Makes a child of a row or column fill the space that is left.",
-    shows: shows![Expanded],
+    shows: SHOWS,
     stories: &[
         Story {
             name: "One expanded child between two fixed ones",

@@ -3,11 +3,13 @@ use flui::prelude::*;
 use crate::page::{Page, Story};
 use crate::pages::{stage, swatch};
 
+shows!(ConstrainedBox);
+
 pub(super) const PAGE: Page = Page {
     slug: "constrained-box",
     title: "ConstrainedBox",
     summary: "Adds constraints to the ones its parent gives its child.",
-    shows: shows![ConstrainedBox],
+    shows: SHOWS,
     stories: &[
         Story {
             name: "A minimum of 120 by 64 around a 48 by 48 box",

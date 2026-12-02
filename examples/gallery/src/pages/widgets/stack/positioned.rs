@@ -3,11 +3,13 @@ use flui::prelude::*;
 use crate::page::{Page, Story};
 use crate::pages::{stage, swatch};
 
+shows!(Positioned);
+
 pub(super) const PAGE: Page = Page {
     slug: "positioned",
     title: "Positioned",
     summary: "Places a child of a stack at distances from the stack's edges.",
-    shows: shows![Positioned],
+    shows: SHOWS,
     stories: &[
         Story {
             name: "16 from the right and the bottom",

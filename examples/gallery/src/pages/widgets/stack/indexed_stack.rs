@@ -3,6 +3,8 @@ use flui::prelude::*;
 use crate::page::{Page, Story};
 use crate::pages::{stage, swatch};
 
+shows!(IndexedStack);
+
 /// Three boxes of different sizes, of which the stack shows the one at `index`.
 fn showing(index: Option<usize>) -> BoxedView {
     stage::left(
@@ -21,7 +23,7 @@ pub(super) const PAGE: Page = Page {
     slug: "indexed-stack",
     title: "IndexedStack",
     summary: "A stack that shows one child and is sized for all of them.",
-    shows: shows![IndexedStack],
+    shows: SHOWS,
     stories: &[
         Story {
             name: "Index 0",

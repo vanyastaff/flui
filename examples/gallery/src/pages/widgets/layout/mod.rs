@@ -1,6 +1,6 @@
 //! Single-child layout widgets.
 
-use crate::page::Page;
+use crate::page::{Family, Page};
 
 mod align;
 mod aspect_ratio;
@@ -19,7 +19,13 @@ mod sized_box;
 mod transform;
 mod unconstrained_box;
 
-pub(super) const PAGES: &[&Page] = &[
+/// The family's heading on the home and its pages, in the order the home lists them.
+pub(super) const FAMILY: Family = Family {
+    title: "Layout",
+    pages: PAGES,
+};
+
+const PAGES: &[&Page] = &[
     &align::PAGE,
     &aspect_ratio::PAGE,
     &center::PAGE,

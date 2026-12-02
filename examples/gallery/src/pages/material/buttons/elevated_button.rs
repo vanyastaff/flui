@@ -2,11 +2,13 @@ use flui::prelude::*;
 
 use crate::page::{Page, Story};
 
+shows!(ElevatedButton);
+
 pub(super) const PAGE: Page = Page {
     slug: "elevated-button",
     title: "ElevatedButton",
     summary: "A button lifted off a surface that has no other separation.",
-    shows: shows![ElevatedButton],
+    shows: SHOWS,
     stories: &[
         Story {
             name: "Enabled",

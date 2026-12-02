@@ -3,11 +3,13 @@ use flui::prelude::*;
 use crate::page::{Page, Story};
 use crate::pages::{stage, swatch};
 
+shows!(Stack);
+
 pub(super) const PAGE: Page = Page {
     slug: "stack",
     title: "Stack",
     summary: "Lays its children out over one another.",
-    shows: shows![Stack],
+    shows: SHOWS,
     stories: &[
         Story {
             name: "Children at the top left, the last on top",

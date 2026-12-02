@@ -3,11 +3,13 @@ use flui::prelude::*;
 use crate::page::{Page, Story};
 use crate::pages::{stage, swatch};
 
+shows!(FractionallySizedBox);
+
 pub(super) const PAGE: Page = Page {
     slug: "fractionally-sized-box",
     title: "FractionallySizedBox",
     summary: "Sizes its child to a fraction of the space it is given.",
-    shows: shows![FractionallySizedBox],
+    shows: SHOWS,
     stories: &[
         Story {
             name: "Half the width, the full height",

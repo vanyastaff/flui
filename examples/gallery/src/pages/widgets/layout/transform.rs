@@ -3,7 +3,9 @@ use flui::prelude::*;
 use crate::page::{Page, Story};
 use crate::pages::{stage, swatch};
 
-/// A transformed box over the place layout gave it, which stays the ground color.
+shows!(Transform);
+
+/// A transformed box over the place layout gave it, which stays the second swatch color.
 fn transformed(transform: Transform) -> BoxedView {
     stage::ground(
         120.0,
@@ -17,7 +19,7 @@ pub(super) const PAGE: Page = Page {
     slug: "transform",
     title: "Transform",
     summary: "Paints its child through a matrix; layout does not change.",
-    shows: shows![Transform],
+    shows: SHOWS,
     stories: &[
         Story {
             name: "Translated by 32, 16",

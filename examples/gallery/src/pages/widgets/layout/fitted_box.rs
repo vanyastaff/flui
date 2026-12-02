@@ -3,6 +3,8 @@ use flui::prelude::*;
 use crate::page::{Page, Story};
 use crate::pages::{stage, swatch};
 
+shows!(FittedBox);
+
 /// A 96 by 32 box fitted into a 120 by 96 area, painted past it.
 fn fitted(fit: BoxFit) -> BoxedView {
     fitted_box(fit, Clip::None, 96.0, 32.0)
@@ -39,7 +41,7 @@ pub(super) const PAGE: Page = Page {
     slug: "fitted-box",
     title: "FittedBox",
     summary: "Scales and positions its child inside itself by a fit.",
-    shows: shows![FittedBox],
+    shows: SHOWS,
     stories: &[
         Story {
             name: "Contain: as large as fits",
@@ -87,7 +89,7 @@ pub(super) const PAGE: Page = Page {
             },
         },
         Story {
-            name: "Every Clip of a box twice the area, not scaled",
+            name: "Every Clip of a box wider than the area, not scaled",
             build: || {
                 stage::cases(
                     136.0,

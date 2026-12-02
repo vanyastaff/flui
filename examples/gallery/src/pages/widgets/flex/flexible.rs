@@ -3,11 +3,13 @@ use flui::prelude::*;
 use crate::page::{Page, Story};
 use crate::pages::{stage, swatch};
 
+shows!(Flexible);
+
 pub(super) const PAGE: Page = Page {
     slug: "flexible",
     title: "Flexible",
     summary: "Lets a child of a row or column take up to a share of the space left.",
-    shows: shows![Flexible],
+    shows: SHOWS,
     stories: &[
         Story {
             name: "Loose: a 96 wide box keeps its width inside its share",

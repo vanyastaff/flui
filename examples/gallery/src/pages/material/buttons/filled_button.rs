@@ -2,11 +2,13 @@ use flui::prelude::*;
 
 use crate::page::{Page, Story};
 
+shows!(FilledButton);
+
 pub(super) const PAGE: Page = Page {
     slug: "filled-button",
     title: "FilledButton",
     summary: "The button for the main action of a screen.",
-    shows: shows![FilledButton],
+    shows: SHOWS,
     stories: &[
         Story {
             name: "Enabled",

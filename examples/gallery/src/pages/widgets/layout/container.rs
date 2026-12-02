@@ -3,11 +3,13 @@ use flui::prelude::*;
 use crate::page::{Page, Story};
 use crate::pages::{stage, swatch};
 
+shows!(Container);
+
 pub(super) const PAGE: Page = Page {
     slug: "container",
     title: "Container",
     summary: "Padding, color, size, margin and alignment around one child.",
-    shows: shows![Container],
+    shows: SHOWS,
     stories: &[
         Story {
             name: "A color and padding of 16",

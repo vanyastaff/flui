@@ -56,8 +56,8 @@ pub struct Page {
     pub title: &'static str,
     /// What the widget does, in a sentence.
     pub summary: &'static str,
-    /// The names of the catalog root this page builds, written with the
-    /// catalog's `shows!` macro so that each one resolves.
+    /// The names of the catalog root this page builds: the `SHOWS` its catalog's
+    /// `shows!` declares in the page's file, importing each name there.
     pub shows: &'static [&'static str],
     /// The states and variants the page shows, top to bottom.
     pub stories: &'static [Story],

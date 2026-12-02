@@ -3,11 +3,13 @@ use flui::prelude::*;
 use crate::page::{Page, Story};
 use crate::pages::{stage, swatch};
 
+shows!(Align);
+
 pub(super) const PAGE: Page = Page {
     slug: "align",
     title: "Align",
     summary: "Places its child at an alignment inside itself.",
-    shows: shows![Align],
+    shows: SHOWS,
     stories: &[
         Story {
             name: "Top left",

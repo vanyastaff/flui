@@ -1,15 +1,17 @@
-use flui::cupertino::{CupertinoButton, CupertinoButtonSize};
+use flui::cupertino::CupertinoButtonSize;
 use flui::painting::styling::{BorderRadius, BorderRadiusExt};
 use flui::prelude::*;
 
 use crate::page::{Page, Story};
 use crate::pages::{stage, swatch};
 
+shows!(CupertinoButton);
+
 pub(super) const PAGE: Page = Page {
     slug: "cupertino-button",
     title: "CupertinoButton",
     summary: "An iOS-style button: plain, tinted or filled.",
-    shows: shows![CupertinoButton],
+    shows: SHOWS,
     stories: &[
         Story {
             name: "Plain",

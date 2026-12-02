@@ -241,7 +241,7 @@ are checked by `cargo heli nextest run` of the crates that own them.
 | A caught panic payload nobody resumes goes to `discard_payload`; `mem::forget` is a deliberate leak with its reason at the call | clippy `mem_forget` |
 | A lint exception says why it is right at its site: `#[expect(lint, reason = "…")]`, or `#[allow]` with its reason where the lint fires only under some configuration | clippy `allow_attributes_without_reason` (workspace lints) |
 | `docs/platform-parity.md` is the render of `crates/flui-native/platform-parity.toml` (`FLUI_OVERWRITE=1` restates it), and a row of a position a host fills with `Absent` claims no support there | flui-native's `parity_document_matches_its_source` and `absent_positions_claim_no_support` (ADR-0303 §2) |
-| Every name a catalog root exports (`flui::widgets`, `flui::material`, `flui::cupertino`) is shown by a gallery page or classified in `examples/gallery/coverage.toml`, and every page opens and settles | flui-gallery's `every_catalog_export_is_shown_or_classified` and `every_page_opens_at_its_route_and_settles` (ADR-0409) |
+| Every name a catalog root exports (`flui::widgets`, `flui::material`, `flui::cupertino`) is shown by one gallery page, whose file uses it, or classified in `examples/gallery/coverage.toml`, where `pending` takes no new name; every page opens with no view panicked, runs its on-demand stories and settles | the gallery's `shows!` under `#![deny(unused_imports)]`, and flui-gallery's `every_catalog_export_is_shown_or_classified` and `every_page_opens_at_its_route_and_settles` (ADR-0409) |
 | Every `tests/*.rs` file of a crate that sets `autotests = false` is a test target or a module of one: a file that is neither never compiles | a step of CI's `checks` job (ADR-0383 §9) |
 | No two records in `docs/adr/` share a number | a step of CI's `checks` job (ADR-0383 §9) |
 | A line a change adds to Markdown or a Rust comment holds no long dash and no word of the prose stop-list | `tools/prose-check.sh`, a step of CI's `checks` job |
@@ -296,6 +296,9 @@ and the readers of "Before a merge" look for a change that breaks one:
   hook panicked is `#[inline(never)]` and `#[cold]` behind `FirstPanic::is_held`: a generic one
   is compiled again for every view type, and the `size` job's `counter_element_bytes` sees it
   only past 2% (ADR-0405).
+- In `examples/gallery/coverage.toml` a name under `support` is not a view, and a gallery page's
+  stories mount every name its `shows!` lists: the gallery's test accepts either list as an
+  account of a name, and the compiler only that the page's file uses it (ADR-0409 §3).
 
 ## ADR Policy
 

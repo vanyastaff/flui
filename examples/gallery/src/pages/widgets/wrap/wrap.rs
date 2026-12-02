@@ -3,6 +3,8 @@ use flui::prelude::*;
 use crate::page::{Page, Story};
 use crate::pages::{stage, swatch};
 
+shows!(Wrap);
+
 /// Seven boxes, more than one run holds at the page's width.
 fn boxes() -> Vec<BoxedView> {
     (0..7)
@@ -21,7 +23,7 @@ pub(super) const PAGE: Page = Page {
     slug: "wrap",
     title: "Wrap",
     summary: "Lays its children out in runs, starting a new run when one is full.",
-    shows: shows![Wrap],
+    shows: SHOWS,
     stories: &[
         Story {
             name: "Runs from the start",

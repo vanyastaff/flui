@@ -3,11 +3,13 @@ use flui::prelude::*;
 use crate::page::{Page, Story};
 use crate::pages::{stage, swatch};
 
+shows!(Center);
+
 pub(super) const PAGE: Page = Page {
     slug: "center",
     title: "Center",
     summary: "Centers its child inside itself.",
-    shows: shows![Center],
+    shows: SHOWS,
     stories: &[
         Story {
             name: "In the area it is given",

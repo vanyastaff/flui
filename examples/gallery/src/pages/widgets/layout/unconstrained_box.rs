@@ -3,11 +3,13 @@ use flui::prelude::*;
 use crate::page::{Page, Story};
 use crate::pages::{stage, swatch};
 
+shows!(UnconstrainedBox);
+
 pub(super) const PAGE: Page = Page {
     slug: "unconstrained-box",
     title: "UnconstrainedBox",
     summary: "Lets its child take its own size, whatever the parent asks.",
-    shows: shows![UnconstrainedBox],
+    shows: SHOWS,
     stories: &[
         Story {
             name: "A 48 by 48 box in an area that would stretch it",

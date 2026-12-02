@@ -3,6 +3,8 @@ use flui::prelude::*;
 use crate::page::{Page, Story};
 use crate::pages::{stage, swatch};
 
+shows!(AspectRatio);
+
 /// A box 160 wide whose height the aspect ratio decides.
 fn of_ratio(ratio: f64) -> BoxedView {
     stage::left(
@@ -15,7 +17,7 @@ pub(super) const PAGE: Page = Page {
     slug: "aspect-ratio",
     title: "AspectRatio",
     summary: "Sizes its child to a width-to-height ratio.",
-    shows: shows![AspectRatio],
+    shows: SHOWS,
     stories: &[
         Story {
             name: "16 to 9, 160 wide",

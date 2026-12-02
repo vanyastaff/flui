@@ -70,8 +70,9 @@ impl StatelessView for Gallery {
     }
 }
 
-/// The height the home gives each of its rows, a heading or a page alike.
-const ROW_EXTENT: f64 = 56.0;
+/// The height the home expects of a row before it is measured: the list lays each row out at its
+/// own height.
+const ROW_EXTENT_ESTIMATE: f64 = 56.0;
 
 /// A row of the home.
 #[derive(Clone, Copy)]
@@ -108,7 +109,7 @@ impl StatelessView for Home {
         Scaffold::new()
             .app_bar(AppBar::new().title(Text::new("FLUI Gallery")))
             .body(
-                ListView::builder(count, ROW_EXTENT, move |index| {
+                ListView::builder(count, ROW_EXTENT_ESTIMATE, move |index| {
                     let row = match *rows.get(index)? {
                         HomeRow::Catalog(catalog) => {
                             heading(catalog.title(), text.title_large.clone())

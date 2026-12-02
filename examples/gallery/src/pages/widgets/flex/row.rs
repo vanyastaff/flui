@@ -3,6 +3,8 @@ use flui::prelude::*;
 use crate::page::{Page, Story};
 use crate::pages::{stage, swatch};
 
+shows!(Row);
+
 /// Three boxes of different heights, which show the cross-axis alignment.
 fn boxes() -> (SizedBox, SizedBox, SizedBox) {
     (
@@ -16,7 +18,7 @@ pub(super) const PAGE: Page = Page {
     slug: "row",
     title: "Row",
     summary: "Lays its children out in a horizontal line.",
-    shows: shows![Row],
+    shows: SHOWS,
     stories: &[
         Story {
             name: "Start",

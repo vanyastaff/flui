@@ -3,6 +3,8 @@ use flui::prelude::*;
 use crate::page::{Page, Story};
 use crate::pages::{stage, swatch};
 
+shows!(RotatedBox);
+
 /// A 96 by 32 box, marked at its top-left corner, turned by quarter turns;
 /// the layout turns with it.
 fn turned(quarter_turns: i32) -> BoxedView {
@@ -16,7 +18,7 @@ pub(super) const PAGE: Page = Page {
     slug: "rotated-box",
     title: "RotatedBox",
     summary: "Rotates its child by quarter turns before layout.",
-    shows: shows![RotatedBox],
+    shows: SHOWS,
     stories: &[
         Story {
             name: "No turn",

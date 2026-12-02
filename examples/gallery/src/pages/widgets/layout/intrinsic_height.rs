@@ -3,11 +3,13 @@ use flui::prelude::*;
 use crate::page::{Page, Story};
 use crate::pages::{stage, swatch};
 
+shows!(IntrinsicHeight);
+
 pub(super) const PAGE: Page = Page {
     slug: "intrinsic-height",
     title: "IntrinsicHeight",
     summary: "Sizes its child to the height the child would take by itself.",
-    shows: shows![IntrinsicHeight],
+    shows: SHOWS,
     stories: &[Story {
         name: "A stretched row as tall as its tallest child",
         build: || {

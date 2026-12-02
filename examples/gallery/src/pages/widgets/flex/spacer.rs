@@ -3,11 +3,13 @@ use flui::prelude::*;
 use crate::page::{Page, Story};
 use crate::pages::{stage, swatch};
 
+shows!(Spacer);
+
 pub(super) const PAGE: Page = Page {
     slug: "spacer",
     title: "Spacer",
     summary: "An empty child of a row or column that takes the space left.",
-    shows: shows![Spacer],
+    shows: SHOWS,
     stories: &[
         Story {
             name: "Between two boxes",

@@ -5,18 +5,17 @@
 - **Related:** [ADR-0303](ADR-0303-a-rule-takes-the-first-rung-that-states-it-and-an-xtask-gate-is-the-last.md)
   §2 (the ladder a rule climbs; this one takes rungs 1 and 4),
   [ADR-0371](ADR-0371-before-the-first-release-no-xtask-gate-holds-a-rule-about-the-sources.md)
-  (no program of its own holds a rule about the sources before the first release),
+  (no program of its own holds a rule about the sources before the first release, and a rule
+  no rung states is read for),
   [ADR-0330](ADR-0330-navigation-is-a-typed-router-reached-from-the-context.md) (the typed `Router` the gallery
   navigates with),
   [ADR-0400](ADR-0400-a-test-is-one-tester-over-a-connection-and-every-claim-has-one-instrument.md)
   (the scenario `Tester` its pages are opened by),
   [ADR-0097](ADR-0097-no-process-global-state-gate.md) (no process-global registry)
-- **Sources:** `storybookjs/storybook` (stories are files a glob finds); Widgetbook's
-  `@UseCase` annotations, <https://docs.widgetbook.io/guides/annotations>;
-  `airbnb/Showkase`, <https://github.com/airbnb/Showkase>; Zed's `component` crate,
-  zed-industries/zed#24456 and #30705; `flutter/gallery`, <https://github.com/flutter/gallery>,
-  and `flutter/flutter` `dev/integration_tests/new_gallery`; this repository's pull request
-  1827, which deleted its demo applications
+- **Sources:** `storybookjs/storybook@74aae49` (stories are files a glob finds);
+  Widgetbook's `@UseCase` annotations, <https://docs.widgetbook.io/guides/annotations>;
+  `airbnb/Showkase@b722d73`; Zed's `component` crate, zed-industries/zed#24456 and #30705;
+  `flutter/gallery@d12640d` and `flutter/flutter` `dev/integration_tests/new_gallery`
 
 ## Context and problem statement
 
@@ -25,14 +24,14 @@ names, 267 of them views an application author places in a tree and one a namesp
 a view. Many have no caller outside
 their own crate's tests, and a contributor who searches for the callers of such a widget finds
 none and removes it as unused. The repository had a `widgets_gallery` and a dozen other demo
-applications; pull request 1827 deleted them because most were "unchecked by anything" and had
-gone stale against the API.
+applications; they were deleted because most were checked by nothing and had gone stale
+against the API.
 
 | Fact | Value | Evidence |
 |---|---|---|
-| Names the three catalog roots export | 533, 128 and 25 | the `pub use` lists of each `src/lib.rs` |
-| Views among them | 205, 52 and 10, and the `particles` namespace, which holds one more | a probe that asks the compiler `T: View` for each name |
-| Demo applications deleted for going stale | about 70 examples and probes | pull request 1827 |
+| Names the three catalog roots export | 533, 128 and 25 | the `pub use` lists of each `src/lib.rs`, as `every_catalog_export_is_shown_or_classified` reads them |
+| Views among them | 205, 52 and 10, and the `particles` namespace, which holds one more | a file of one `fn v<T: View>() {}` and a line `v::<flui::widgets::Name>();` for each name, compiled once: the lines that compile are views; a generic name is read by hand |
+| Demo applications deleted for going stale | about 70 examples and probes | the "Removed" entry of the changelog that names `widgets_gallery` |
 
 How does every widget get a caller a reader can find and a person can look at, in a form that
 cannot go stale the way the deleted demos did?
@@ -45,11 +44,12 @@ cannot go stale the way the deleted demos did?
   `clippy` and `test` on Linux (ADR-0375).
 - No process-global registry (ADR-0097), and nothing the catalogs link for the gallery's sake:
   the catalogs sit below it and an application pays for no part of it.
-- Rust has no reflection, and stable rustdoc has no machine-readable output: the set of views
-  cannot be asked of the compiler from outside it.
+- Rust has no reflection, and stable rustdoc has no machine-readable output: a test cannot
+  ask the compiler, at run time, which exported names are views.
 - Before the first release a rule takes a type or a test of the crate that owns it, not a
   program of its own with an allowlist that every pull request edits (ADR-0303 §2, ADR-0371).
-- Two pull requests that each add a page must not edit the same lines.
+- Two pull requests that add pages to different families edit no line in common, so the
+  families can be written in parallel.
 - What the deleted demos lacked: every page is opened by a test on every pull request.
 
 ## Considered options
@@ -63,20 +63,28 @@ cannot go stale the way the deleted demos did?
    Rust a build script over rustdoc's JSON.
 4. A manifest of widgets the gallery keeps by hand, held to the catalogs' sources by a test
    that reads which types implement a view trait.
-5. Pages that name what they show through a macro that imports each name, and a test of the
-   gallery that accounts for every name a catalog root exports.
+5. Pages that import the names they show through a macro, and a test of the gallery that
+   accounts for every name a catalog root exports.
+6. Option 5 with the lists of pages generated: a build script of the gallery that lists the
+   files under `src/pages/` and writes the `mod` lines and the page lists (Storybook's glob).
 
 ## Decision
 
 Chosen option: 5, because it is the only one in which the compiler holds one direction and a
-pull-request test the other, with no registry at run time and nothing added to the catalogs.
+pull-request test the other, with no registry at run time, nothing added to the catalogs and
+no generated code.
 
 ### §1. The gallery is an application package on the facade
 
 `examples/gallery` is the package `flui-gallery` (`tier-kind = "tool"`, unpublished): a library
 with the pages and the shell, a binary that runs it in a window, and a `tests/` that drives it.
-It depends on `flui` with `material` and `cupertino` and on nothing else of the workspace, so
-it is an application as an author would write one.
+It depends on `flui` and on nothing else of the workspace, so it is an application as an
+author would write one. Its manifest turns on the facade features its pages need: `material`
+and `cupertino` for the two catalogs, and the feature that gates a view (`images` for
+`Image::asset`) in the change that adds the view's page.
+
+The test of §3 reads a catalog root without evaluating `cfg`: a name exported under a feature
+is a name of the root, and its page turns the feature on.
 
 ### §2. A page is a constant, and its names are imports
 
@@ -95,51 +103,82 @@ pub struct Story {
 }
 ```
 
-A page is a `const PAGE: Page` in a file of its own under `src/pages/<catalog>/<family>/`, and
-its family's `mod.rs` lists it. Each catalog's module defines `shows!`, which expands to the
-names as strings and to `use flui::<catalog>::{Name as _, …}`: a name the catalog root does
-not export does not compile. The catalog a page belongs to is said once, by the module its
-file is under. The registry is `SECTIONS`, immutable data; there is no registration at run
-time.
+A page is a `const PAGE: Page` in a file of its own under `src/pages/<catalog>/<family>/`. A
+family's `mod.rs` holds its `const FAMILY: Family`, the heading and the list of its pages, and
+the catalog's `mod.rs` lists its families, one line each. The registry is `SECTIONS`,
+immutable data; there is no registration at run time.
+
+Each catalog's module defines `shows!`. A page file calls it once at module scope with the
+names it shows:
+
+```rust
+shows!(Padding);
+// expands to
+use flui::widgets::{Padding};
+const SHOWS: &[&str] = &["Padding"];
+```
+
+The import is the page's own import of the name, and the crate denies `unused_imports`. So a
+name the catalog root does not export does not compile, and neither does a page whose code
+never uses a name it shows. The catalog a page belongs to is said once, by the module its file
+is under.
 
 A story builds one state or variant of the widget from its public constructors. A widget that
 is removed or whose constructor changes stops the gallery from compiling, which is what makes
-the gallery a caller.
+the gallery a caller. That a story mounts the name, and does not only mention it in the file,
+is read by the pull request's readers.
 
 ### §3. Every exported name is shown or classified
 
-`examples/gallery/coverage.toml` holds two sorted lists for each catalog:
+`examples/gallery/coverage.toml` holds for each catalog:
 
-- `pending`: views, and a namespace that holds one, with no page yet. A page takes its name
-  out; nothing is added, since a new
-  widget comes with its page; the list is deleted when it is empty.
-- `support`: names that are not views (a state, a controller, an error, a callback type, a
-  value a view is configured with), which have no page of their own.
+- `support`: one sorted list of the names that are not views (a state, a controller, an
+  error, a callback type, a value a view is configured with), which have no page of their own.
+- `pending`: the views, and a namespace that holds one, with no page yet, in one sorted list
+  for each module the catalog root exports them from, with a blank line between the lists so
+  that changes to two of them merge. A page takes its name out and a list that empties is
+  deleted. Nothing is added, since a new widget comes with its page:
+  `tests/pending_ceiling.txt` holds the names that were pending when this record was accepted,
+  and a pending name outside it fails.
 
 The gallery's test `every_catalog_export_is_shown_or_classified` reads the `pub use` and
 `pub mod` items of each catalog root and requires each public name to be in exactly one place:
-the `shows` of a page, `pending` or `support`. A name in none, in two, or listed but no longer
-exported fails with the line to change. The reader of a root refuses a form it does not read
-(a glob, an item defined in the root, an exported macro) instead of passing over it, and
-`the_root_reader_reads_named_items_and_refuses_the_rest` pins both.
+the `shows` of one page, `pending` or `support`. A name in none, in two (two pages included),
+or listed but no longer exported fails with the line to change;
+`a_name_is_accounted_for_exactly_once` pins each of those cases. The reader of a root refuses
+a form it does not read (a glob, an item defined in the root, an exported macro, a comment
+after an item, an item that shares its line with an attribute or another item) instead of
+passing over it, and `the_root_reader_reads_named_items_and_refuses_the_rest` pins both.
 
 The rule belongs to the gallery, so the test is the gallery's (ADR-0303 §2 rung 4); the
 catalogs do not know the gallery exists. Whether a name put under `support` is in fact not a
-view is read by the pull request's readers: the test cannot ask the compiler.
+view no rung states: it is a rule a reader holds (AGENTS.md, "Rules a reader holds"), as
+ADR-0371 has it before the first release.
 
 ### §4. Every page is opened on every pull request
 
 `every_page_opens_at_its_route_and_settles` mounts the gallery at each page's route on the
-scenario `Tester`, finds the title, the summary and every story's heading, and ends the test,
-whose end checks require the application settled and its frame clean. A story that panics,
-never settles or leaves a ticker running fails the pull request that adds it or the one that
-changes its widget.
+scenario `Tester` and requires, of every page, naming each page that fails:
+
+- the title, the summary and every story's heading are found;
+- no view of the page panicked in its build or its state. The tree keeps such a panic to the
+  view and draws a `RenderErrorBox` in its place, which the end of a test does not raise, so
+  the test counts those boxes (`a_view_that_panics_in_build_is_counted`);
+- the end of the test, which requires the application settled, its frame clean and nothing
+  left running after the unmount.
+
+A view that animates for as long as it is mounted would never settle. Its story is built with
+`motion::on_demand`: stopped when the page opens, under a button that starts and stops it. The
+test presses each such button, requires the page to be animating half a second later, stops it
+and then ends as above, so the running state is mounted, runs frames and is disposed under
+test.
 
 ### §5. One typed route per page
 
-The shell is `MaterialApp::router` over `GalleryRoute { Home, Page { slug } }`. The home is a
-lazy list of every page under its catalog and family; a page lists its stories top to bottom.
-A slug is the page's stable address, unique in the gallery
+The shell is `MaterialApp::router` over `GalleryRoute { Home, Page { slug } }`: one router and
+one theme for all three catalogs, since a page is opened by its route whichever catalog it is
+of. The home is a lazy list of every page under its catalog and family; a page lists its
+stories top to bottom. A slug is the page's stable address, unique in the gallery
 (`every_page_has_a_unique_slug_and_something_to_show`).
 
 ### Consequences
@@ -148,25 +187,32 @@ A slug is the page's stable address, unique in the gallery
   checks.
 - Good, because a pull request that adds a catalog name fails until the name has a page or a
   classification, with a message that says which.
-- Good, because a page is one new file and one line of its family's list.
+- Good, because a page is one new file, two lines in its family's `mod.rs` (`mod x;` and
+  `&x::PAGE`) and one name out of its module's `pending` list: two changes to different
+  families share only the catalog's family list, where a new family adds a line.
 - Bad, because a pull request that adds a non-view name to a catalog root edits
   `coverage.toml`: the cost ADR-0371 names for an allowlist, accepted here for one file whose
   failure message names the line.
 - Bad, because `support` can hide a view from the check; a reader has to catch it.
 - Bad, because the test reads source text and is held to the forms the roots are written in.
-- Neutral, because a page shows that a widget builds and settles, not that it is correct: the
-  widget's own tests hold its behaviour.
+- Neutral, because a page shows that a widget builds, runs and settles under one environment
+  (one platform convention, left to right, text scale 1), not that it is correct: the widget's
+  own tests hold its behaviour.
 
 ### Confirmation
 
-- The compiler: `shows!` imports every shown name from its catalog root.
+- The compiler: `shows!` imports every shown name from its catalog root into the page's file,
+  and `#![deny(unused_imports)]` refuses a page that does not use one.
 - `flui-gallery`'s tests, run by the `test` job on every pull request:
-  `every_catalog_export_is_shown_or_classified`,
-  `the_root_reader_reads_named_items_and_refuses_the_rest`,
-  `every_page_has_a_unique_slug_and_something_to_show`,
-  `every_page_opens_at_its_route_and_settles`, `the_home_opens_a_page_and_back_returns_to_it`,
-  `a_page_builds_what_its_stories_return`, `the_home_names_each_catalog_and_family` and
-  `the_home_builds_only_the_rows_it_shows`.
+  `every_catalog_export_is_shown_or_classified` and `a_name_is_accounted_for_exactly_once`
+  (§3), `the_root_reader_reads_named_items_and_refuses_the_rest` (§3),
+  `every_page_opens_at_its_route_and_settles`, `a_view_that_panics_in_build_is_counted` and
+  `a_page_builds_what_its_stories_return` (§4),
+  `every_page_has_a_unique_slug_and_something_to_show`, `a_route_with_no_page_says_so`,
+  `the_home_opens_a_page_and_back_returns_to_it`, `the_home_names_each_catalog_and_family` and
+  `the_home_builds_only_the_rows_it_shows` (§5).
+- The readers of a pull request: a name under `support` is not a view, and a page's stories
+  mount every name it shows.
 
 ## Pros and cons of the options
 
@@ -200,13 +246,28 @@ A slug is the page's stable address, unique in the gallery
   `impl … View for` over the three crates finds 258 names where the compiler finds 267 views, missing the generic views, the
   type aliases (`SliverList`, `SliverGrid`) and the views defined in `flui-view`. A check that
   passes over nine widgets is the defect it was written against.
+- A variant asks the compiler: `support` written as a macro over the names, with a probe that
+  fails to compile when a name is a view. The 418 names are of mixed kinds (types, generic
+  types, traits, functions, constants, modules), so each needs its kind and its type arguments
+  beside it for the probe to name it, and the list becomes a second, hand-kept description of
+  the catalogs. Not taken; "More information" says when it is revisited.
 
 ### 5. Imported names and a test over every exported name (chosen)
 
 - Good, because the check has no notion of "view" to get wrong: it accounts for every name.
 - Good, because the compiler holds the direction a text reader is worst at (does the name
-  exist), and the test holds the one the compiler cannot (is anything missing).
+  exist, and does the page use it), and the test holds the one the compiler cannot (is
+  anything missing).
 - Bad, because of the `support` list and the text reader, as the consequences say.
+
+### 6. Option 5 with generated lists of pages
+
+- Good, because a page is one new file and no list of pages is edited by hand.
+- Bad, because the modules of the gallery are then declared by generated code: `rustfmt` and
+  an editor reach a page file only through the build script's output, and a file the script
+  does not list is absent without a word, as in option 3.
+- Bad, because the lists it removes are a family's own, which one change at a time edits; the
+  lists two families share (`pending`, the catalog's family list) it does not touch.
 
 ## More information
 
@@ -214,6 +275,11 @@ Flutter's gallery shows what happens to a gallery that is a separate application
 published build was taken down and its repository points to an archive, and the copy that
 stays alive is `dev/integration_tests/new_gallery` in the framework's repository, which the
 framework's own tests build. §4 takes that form from the start.
+
+The gallery is not the `interaction_gallery` fixture the `flui-driver` spec asks for: that one
+is a fixture of interactive widgets with stable identifiers for a driver to act on, and this
+one shows every widget to a person and a compiler. Whether the driver's scenarios run against
+this gallery is that spec's decision.
 
 The spec `docs/plans/specs/widget-gallery/` holds the order in which the pending pages are
 written. Revisit §3 when rustdoc's JSON is stable: a build step could then ask the compiler

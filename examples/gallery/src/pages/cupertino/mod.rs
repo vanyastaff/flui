@@ -1,25 +1,24 @@
 //! Pages of `flui::cupertino`.
 
-use crate::page::{Catalog, Family, Section};
+use crate::page::{Catalog, Section};
 
-/// The names of `flui::cupertino` a page builds. Each is imported from the
-/// catalog root, so a name the catalog no longer exports does not compile.
+/// Declares the names of `flui::cupertino` a page shows, as the page's `SHOWS`. Each is imported
+/// from the catalog root into the page's file, so a name the catalog no longer exports does not
+/// compile, and neither does a page whose code never uses a name it shows: the import would
+/// be unused, which the crate denies.
 macro_rules! shows {
-    ($($name:ident),+ $(,)?) => {{
-        #[expect(unused_imports, reason = "each import only has to resolve")]
-        const _: () = {
-            use flui::cupertino::{$($name as _),+};
-        };
-        &[$(stringify!($name)),+]
-    }};
+    ($($name:ident),+ $(,)?) => {
+        use flui::cupertino::{$($name),+};
+
+        /// The catalog names this page shows.
+        const SHOWS: &[&str] = &[$(stringify!($name)),+];
+    };
 }
 
 mod controls;
 
+/// The catalog's families, in the order the home lists them: one line a family.
 pub(super) const SECTION: Section = Section {
     catalog: Catalog::Cupertino,
-    families: &[Family {
-        title: "Controls",
-        pages: controls::PAGES,
-    }],
+    families: &[controls::FAMILY],
 };

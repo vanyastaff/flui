@@ -3,11 +3,13 @@ use flui::prelude::*;
 use crate::page::{Page, Story};
 use crate::pages::{stage, swatch};
 
+shows!(LimitedBox);
+
 pub(super) const PAGE: Page = Page {
     slug: "limited-box",
     title: "LimitedBox",
     summary: "Limits its child only where its parent sets no limit.",
-    shows: shows![LimitedBox],
+    shows: SHOWS,
     stories: &[
         Story {
             name: "In this page's unbounded height: limited to 64",

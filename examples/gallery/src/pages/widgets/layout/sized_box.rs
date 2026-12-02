@@ -3,6 +3,8 @@ use flui::prelude::*;
 use crate::page::{Page, Story};
 use crate::pages::{stage, swatch};
 
+shows!(SizedBox);
+
 /// `sized` painted in the subject color, at the left of the page.
 fn painted(sized: SizedBox) -> BoxedView {
     Align::new(Alignment::CENTER_LEFT)
@@ -14,7 +16,7 @@ pub(super) const PAGE: Page = Page {
     slug: "sized-box",
     title: "SizedBox",
     summary: "Gives its child a fixed width, height or both.",
-    shows: shows![SizedBox],
+    shows: SHOWS,
     stories: &[
         Story {
             name: "120 by 48",

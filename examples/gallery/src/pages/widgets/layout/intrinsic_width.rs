@@ -3,11 +3,13 @@ use flui::prelude::*;
 use crate::page::{Page, Story};
 use crate::pages::{stage, swatch};
 
+shows!(IntrinsicWidth);
+
 pub(super) const PAGE: Page = Page {
     slug: "intrinsic-width",
     title: "IntrinsicWidth",
     summary: "Sizes its child to the width the child would take by itself.",
-    shows: shows![IntrinsicWidth],
+    shows: SHOWS,
     stories: &[
         Story {
             name: "A stretched column as wide as its widest child",

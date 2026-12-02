@@ -1,15 +1,24 @@
-use flui::cupertino::CupertinoActivityIndicator;
 use flui::prelude::*;
 
 use crate::page::{Page, Story};
-use crate::pages::{stage, swatch};
+use crate::pages::{motion, stage, swatch};
+
+shows!(CupertinoActivityIndicator);
 
 pub(super) const PAGE: Page = Page {
     slug: "cupertino-activity-indicator",
     title: "CupertinoActivityIndicator",
     summary: "An iOS-style spinner for work of unknown length.",
-    shows: shows![CupertinoActivityIndicator],
+    shows: SHOWS,
     stories: &[
+        Story {
+            name: "Spinning, once its button starts it",
+            build: || {
+                motion::on_demand(|animating| {
+                    stage::left(CupertinoActivityIndicator::new().animating(animating))
+                })
+            },
+        },
         Story {
             name: "Stopped",
             build: || {

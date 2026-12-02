@@ -1,6 +1,6 @@
 //! Rows, columns and the children that share their main axis.
 
-use crate::page::Page;
+use crate::page::{Family, Page};
 
 mod column;
 mod expanded;
@@ -8,7 +8,13 @@ mod flexible;
 mod row;
 mod spacer;
 
-pub(super) const PAGES: &[&Page] = &[
+/// The family's heading on the home and its pages, in the order the home lists them.
+pub(super) const FAMILY: Family = Family {
+    title: "Flex",
+    pages: PAGES,
+};
+
+const PAGES: &[&Page] = &[
     &column::PAGE,
     &expanded::PAGE,
     &flexible::PAGE,
