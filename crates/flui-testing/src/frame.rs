@@ -13,7 +13,7 @@
 //!
 //! A `Frame` exists only on `Tester<Headless<_>>`, so a scenario over a generic
 //! [`Connection`](flui_protocol::client::Connection) that reads one does not compile: a device
-//! has no frame to lend.
+//! has no frame to lend, so nothing to capture (`scenario_ui`'s `frame_on_a_connection`).
 //!
 //! ```
 //! use flui_objects::RenderParagraph;
@@ -34,6 +34,7 @@ mod capture;
 mod draw_list;
 mod geometry;
 mod layers;
+mod recompute;
 
 use std::any::{Any, type_name};
 use std::panic::Location;
@@ -42,15 +43,17 @@ use flui_foundation::RenderId;
 use flui_protocol::locator::Match;
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
 
-pub use self::capture::{
-    CaptureHeader, Divergence, Divergences, FrameCapture, NotComparable, Seam,
-};
+pub use self::capture::{CaptureHeader, FrameCapture, NotComparable};
+#[cfg(not(target_arch = "wasm32"))]
+pub use self::capture::{CaptureReadError, CaptureWriteError};
 pub use self::draw_list::DrawList;
 pub(crate) use self::draw_list::scene_commands;
 pub use self::geometry::RenderGeometry;
 pub use self::layers::LayerOutline;
+pub use self::recompute::Recomputation;
 use crate::FrameReport;
 use crate::scenario::{Find, Headless, Observed, Target, TestError, Tester};
+pub use crate::seam::{Divergence, Divergences, Seam};
 
 /// One presented frame of a [`Headless`] connection, lent by [`Tester::frame`]: nothing acts or
 /// pumps while it lives, so every read through it reads the same frame.

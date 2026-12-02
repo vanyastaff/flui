@@ -32,7 +32,7 @@ use flui_scheduler::UpdateScheduler;
 //     unconditionally and with no gate, so a task awaiting under the
 //     in-crate driver is green against this bug and proves nothing.
 // ─────────────────────────────────────────────────────────────────────────
-use std::sync::Mutex;
+use parking_lot::Mutex;
 
 use flui_scheduler::__runtime::DriveFrame as _;
 use flui_scheduler::{FrameCompletionFuture, FrameOutcome};
@@ -58,7 +58,7 @@ fn registering_waker(
     let sink = Arc::clone(&registered);
     let waker = flui_foundation::testing::CountingWaker::calling(move || {
         let fresh = probe.upgrade().expect("live owner").end_of_frame();
-        sink.lock().expect("uncontended in a test").push(fresh);
+        sink.lock().push(fresh);
     })
     .shared()
     .waker();
@@ -146,7 +146,7 @@ fn a_registration_from_inside_an_aborted_frames_waker_demands_exactly_one_frame(
     assert!(attempt.is_err(), "the frame must have aborted");
 
     assert_eq!(
-        registered.lock().expect("uncontended in a test").len(),
+        registered.lock().len(),
         1,
         "an aborted frame still notifies its waiters -- it finished, badly"
     );

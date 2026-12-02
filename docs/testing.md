@@ -19,10 +19,11 @@ nothing was left behind, unless a failure is already on its way to the caller. I
 `Tester::frame` reads the frame through types (`flui::testing::frame`: a render object's geometry
 or a field it copies out at an element, the element's draw commands, the layer outline), which a
 scenario over another connection does not compile with; `Tester::perform` plays a
-`scenario::gesture::Gesture` (several pointers, keys, a press held for a stated time) on the
-window's own input path, through the agent, whose input lease keeps what the gesture leaves held
-for the next step; and `Tester::mount_unobserved` mounts with no agent, for a perf scenario that
-`Tester::measure`s its frames, where `perform` plays the gesture as host input and refuses one
+`scenario::gesture::Gesture` (several pointers, keys, a press held for a stated time;
+`gesture::tap_at` is a tap at a point no element names) on the window's own input path,
+through the agent, whose input lease keeps what the gesture leaves held for the next step; and
+`Tester::mount_unobserved` mounts with no agent, for a perf scenario that `Tester::measure`s its
+frames, where `perform` plays the gesture as host input and refuses one
 that ends holding a key or a pointer, since no lease keeps it. `Tester::mount_in` takes a
 `TestWindow` built to a `scenario::WindowSpec` (size, scale, platform convention, safe area;
 `WindowSpec::phone()` and `desktop()` are documented screens), and a view laid out under other
@@ -60,6 +61,7 @@ the same bug found by a whole-demo snapshot names a demo.
 | **Frame** | A **whole headless frame** on a virtual clock: build → layout → paint → composite, gestures, animation, async tasks | `flui_testing::host::HeadlessHost` | dev-dependency |
 | Runtime | A `UiRuntime`'s own frame transaction, multi-presentation routing and failure containment, submitting to a scripted sink | `flui_runtime::ui_runtime::UiRuntime::for_test` with `flui_runtime::testing::ScriptedSink` and the window double `flui_platform::testing::MockWindow` (the UI runtime tests live in `crates/flui-runtime/src/ui_runtime/`) | `flui-runtime/testing` |
 | **Widget** | A mounted widget tree with geometry probes and synthetic input, every frame the UI runtime's own `UiRuntime::pump` on a manual clock | `flui_testing::widgets::{lay_out, LaidOut}`, `flui_testing::host::HeadlessHost` | dev-dependency |
+| Seam records | A frame as the record of each seam, the seam two frames part at, and the frame a reassemble computes whole compared with the settled one (ADR-0406) | `flui_testing::frame::{FrameCapture, Seam}` (`write` and `try_read` for a directory), `Tester::recompute`; a stale view or render object to plant: `flui_view::testing::stale`, `flui_rendering::testing::stale` | dev-dependency |
 | Accessibility | The assembled semantics tree, queried by role | `flui_testing::a11y::{A11yTree, A11yQuery}` | dev-dependency |
 | Gesture replay | A scripted gesture replayed with its timing | `flui_testing::replay::PointerScript` | dev-dependency |
 | Log capture | The `tracing` events a frame emitted | `flui_log::testing::capture` (`flui_testing::log_capture` re-exports it for the crates whose edges go through the testing kit) | dev-dependency (`flui-log`'s `testing` feature, which `flui-testing` turns on) |
@@ -622,8 +624,9 @@ floor, and skipping the nested-cargo tests).
 cargo binstall cargo-gamma      # or: cargo install cargo-gamma --locked
 cargo gamma run -p flui-painting --file crates/flui-painting/src/styling/color.rs
 cargo gamma run -p flui-foundation # a whole crate
-# Also let another crate's tests judge the mutants (a crate that depends on it):
-cargo gamma run -p flui-foundation --test-package flui-painting
+# Let another crate's tests judge the mutants too (a crate that depends on it). Naming one
+# replaces the default judges, the mutated crate's own tests, so that crate is named as well:
+cargo gamma run -p flui-foundation --test-package flui-foundation --test-package flui-painting
 ```
 
 The report is in `target/cargo-gamma/` (`gamma-report.html` to browse,
@@ -638,37 +641,62 @@ These runs are not a CI gate.
 
 ### A change's own lines
 
-Before the review of a change (AGENTS.md, "Before each push" item 10), the lines it adds or
-changes are mutated and judged by the tests that exercise them. The run gets a worktree of its own,
-checked out detached at the commit under review, so nothing edits its sources while it runs and
-the worktree itself says which commit its report belongs to:
+Before the review of a change, and again before the review of each fix, `tools/preflight.sh`
+answers the three questions of AGENTS.md "Before each push" a command answers better than the
+change's author (items 10, 13 and 14). It reads the commit, never the working tree, prints Markdown
+for the pull request's `## Preflight` section, writes the same report to `../preflight-<head>.md`
+beside the checkout (`../preflight-<head>-since-<commit>.md` for a fix), and decides nothing. A run
+that stops early ends the file with a line saying the report is incomplete.
 
 ```bash
-git fetch origin main
-head=$(git rev-parse HEAD)
-git worktree add --detach "../mutants-${head:0:12}" "$head"
-cd "../mutants-${head:0:12}"
-git diff "$(git merge-base HEAD origin/main)" HEAD -- ':(glob)**/src/**/*.rs' > change.diff
-cargo heli exec -- cargo gamma run --workspace --in-diff change.diff \
-  --test-package flui-testing --test-package flui-widgets
+tools/preflight.sh                                  # against the merge base with origin/main
+tools/preflight.sh --test-package flui-widgets      # flui-widgets' tests judge the mutants too
+tools/preflight.sh --since <the head the review read>   # a fix: names and expectations since then
 ```
 
-`--test-package` names each crate whose tests exercise the change. The diff names only files
-under a `src/`: cargo-gamma mutates the sources of library and binary targets and refuses a diff
-that names any other Rust file (a test, a bench, an example, a build script) rather than report a
-score for part of the change. It mutates the lines it has a mutator for, so a `const fn` body or a
-type definition produces no mutant, and an empty report is not a proof that every line is pinned.
-`gamma.toml` skips the tests that run rustc or cargo themselves (the trybuild suites and the
-generated projects), which would otherwise cost a full compile for every mutant.
+- **Removed or renamed, still named.** Each Rust item (a `fn`, a type, a trait, a `const`, a
+  `static`, a `mod`, a macro), Cargo feature or crate the diff takes away, with each line of a
+  Markdown file other than `CHANGELOG.md`, or of a Rust comment, that still names it; for a file,
+  each line of any file but `CHANGELOG.md` that names its path. An item the head still declares
+  elsewhere (another type's `new`, a function moved to another file) is not listed. A struct
+  field, an enum variant and a rule changed in prose are not found by name: their old wording is
+  searched by hand.
+- **Expectations.** Each edited or deleted snapshot, `*.stderr`, protocol schema under
+  `crates/flui-protocol/tests/schema/`, file under `perf/baseline/`, `perf/size.toml`,
+  `deny.toml`, `typos.toml` and `.github/zizmor.yml`, each new `#[ignore]`, and each changed file
+  that holds fewer tests than before. An expectation added for new behaviour is not listed. The
+  author writes under each why the old expectation was wrong.
+- **Mutants.** cargo-gamma mutates the lines the whole change adds or changes under a `src/` and
+  runs the tests that reach them. The section lists each mutant that survived and each that no
+  test reached; the author answers each as a missing test, which the change then adds through the
+  public API, as an equivalent mutant (one no input tells apart, like `<` against `<=` at a
+  boundary both branches agree on), or as a line built only for another target.
 
-The worktree goes to the review workflow as `mutants`. It uses the run only when the worktree is
-checked out at the reviewed head with nothing in it but `change.diff`, the report in its
-`target/cargo-gamma/` was written after that diff, the diff is the reviewed head's over the same
-paths, and the run judged at least one mutant. Each mutant that survived, and each that no test
-reached, goes to the review's judge, who confirms it as a missing test or rejects it as an
-equivalent mutant or a line built only for another target; one the tests timed out or ran out of
-memory on is listed for the author. The worktree is removed after the merge like any other. The
-workflow's own branches are checked by `node .claude/workflows/review-before-merge.test.mjs`.
+The mutation run gets a worktree of its own, `../mutants-<head>`, checked out detached at the
+head, so nothing edits its sources while it runs and the worktree itself says which commit its
+report belongs to. Its `change.diff` is the change's diff over `src/` from the merge base, also
+under `--since`: that is the diff the review checks the report against. `--since` refuses a branch
+that took main's commits after the read, whose diff would hold main's own edits. The crates that
+own the changed lines always judge the mutants with their tests, and each `--test-package` adds a
+crate whose tests join them: cargo-gamma's own `--test-package` replaces the mutated crate's tests
+rather than adding to them, so the script names the owners itself. The diff names
+only files under a `src/`: cargo-gamma mutates the sources of library and binary targets and
+refuses a diff that names any other Rust file (a test, a bench, an example, a build script) rather
+than report a score for part of the change. It mutates the lines it has a mutator for, so a
+`const fn` body or a type definition produces no mutant, and an empty report is not a proof that
+every line is pinned. `gamma.toml` skips the tests that run rustc or cargo themselves (the trybuild
+suites and the generated projects), which would otherwise cost a full compile for every mutant.
+
+The worktree goes to the review workflow as `mutants` and the report file as `preflight`. The
+workflow uses the run only when the worktree is checked out at the reviewed head with nothing in
+it but `change.diff`, the report in its `target/cargo-gamma/` was written after that diff, the diff
+is the reviewed head's over the same paths, and the run judged at least one mutant. Each mutant
+that survived, and each that no test reached, goes to the review's judge, who confirms it as a
+missing test or rejects it as an equivalent mutant or a line built only for another target; one
+the tests timed out or ran out of memory on is listed for the author. The records reader starts
+from the report's removed names and expectations. The worktree is removed after the merge like
+any other. The workflow's own branches are checked by
+`node .claude/workflows/review-before-merge.test.mjs`.
 
 ## Fuzzing
 
@@ -753,18 +781,18 @@ of `fuzz.yml`'s matrix.
 
 ## Benchmarks
 
-`criterion` is used for regression detection. Per-crate benchmark commands:
+A `criterion` bench answers a question about wall time on a quiet machine, and its file's header
+names that question (ADR-0396 §6). It is not a regression gate: a cost a change must not raise is a
+counted `perf_*` scenario, held by its file (see "Phase counters and the perf baseline" below),
+and a bench whose question such a scenario answers becomes that scenario. A bench whose question
+was a decision now made, such as one design against another, leaves the tree with the decision,
+and its numbers stay in the pull request that made it, unless an accepted ADR keeps it to see that
+the decision still holds (`signals_rebuilds`, `virtualizer`).
 
-```bash
-cargo bench -p flui-foundation
-cargo bench -p flui-rendering
-cargo bench -p flui-engine
-```
-
-Benchmark results are written under `target/criterion/` as HTML reports.
+Results are written under `target/criterion/` as HTML reports.
 
 `cargo bench -p flui-widgets --bench signals_rebuilds -- --noplot`
-(`crates/flui-widgets/benches/signals_rebuilds.rs`) runs ADR-0074's go/no-go: `setState` against UI runtime-scoped signals on
+(`crates/flui-widgets/benches/signals_rebuilds.rs`) reruns the comparison behind ADR-0074's go/no-go: `setState` against UI runtime-scoped signals on
 the same widget tree, printing a table of elements rebuilt per `RebuildReason` and
 layout roots per frame before the criterion timings. The counts come from two telemetry
 accessors any test can use: `BuildOwner::last_frame_build_report()` (what the last
@@ -772,28 +800,13 @@ accessors any test can use: `BuildOwner::last_frame_build_report()` (what the la
 `PipelineOwner::layout_roots_total()` (monotonic; a frame's figure is the difference
 across it, because `run_layout` runs several times per frame).
 
-Compiling benches (the `test` job's `cargo build --all-targets` step links
-them) proves they build; it does not detect a regression — numbers have to
-be collected and compared. The workflow for that:
-
-- **Local A/B (the authoritative comparison).** Run on a quiet machine:
-  `cargo bench -p <crate> --bench <target> [--features <its required features>] -- --save-baseline before`
-  on the baseline commit, apply the change, then the same with `--save-baseline after` and
-  `critcmp before after` (needs
-  `critcmp`, e.g. `cargo binstall critcmp`). Criterion also prints its own change
-  estimate against the last run of the same bench when run directly.
-- **Weekly trend (advisory).** The `bench` job in `weekly.yml` executes the
-  full suite and uploads `target/criterion` as a 90-day artifact. Shared
-  runners are noisy, so this is drift-over-weeks data — it never gates a
-  merge and a single outlier means nothing. GPU benches self-exclude via
-  their `required-features` gate.
-
-Performance targets defined by the constitution:
-
-- Widget rebuild: < 1 ms for 1000 widgets.
-- Layout pass: single-pass O(n) where possible.
-- Frame target: 60 fps on desktop (16 ms frame budget).
-- Hot-path allocations: zero allocations in layout and paint after the initial build.
+CI builds every bench and lints it (`clippy` type-checks them on every pull request, and the `test`
+job's `cargo build --all-targets` step links them on `main`), so a bench always compiles; no job
+runs one, since shared runners are too noisy to compare timings on. A comparison is local, one target at a time:
+`cargo bench -p <crate> --bench <target> [--features <its required features>] -- --save-baseline before`
+on the base commit, then the same with `--save-baseline after` on the change, and
+`critcmp before after` (`cargo binstall critcmp`). Criterion also prints its own change estimate
+against the last run of the same bench.
 
 ### Phase counters and the perf baseline
 
@@ -993,9 +1006,8 @@ it. The
 generates in release, as `flui build --release` builds them: the release
 profile the templates write and the facade's `release-max-level-info`
 (ADR-0398), without the rewrites of the build machine's source paths that
-`flui build --release` adds (about 70 KB on the counter). A counter
-for the host and for wasm32, and the host of a `--hot-reload` project, which
-links the logic crate and installs no reload hook. Beside them it sums the counter's
+`flui build --release` adds (about 70 KB on the counter): a counter,
+for the host and for wasm32. Beside them it sums the counter's
 element code (`counter_element_bytes`: every symbol under `flui_view::element::`, the methods
 `Element<V, A, B>` compiles once per view type and the helpers compiled once, read with `nm`
 from the same build linked again unstripped), so a change that moves
@@ -1151,8 +1163,9 @@ Parent metadata that widgets normally write before layout (stack
 positioning, flex factors, future animation parent slots) can be expressed
 in harness trees via [`ParentDataSeed`](../crates/flui-rendering/src/testing/parent_data.rs)
 on [`TreeNode::with_parent_data_seed`](../crates/flui-rendering/src/testing/tree.rs).
-The pipeline clones each seed into the per-walk child slots before
-`perform_layout` runs.
+The harness installs each seed on its node at mount, through the same
+`PipelineOwner::update_parent_data` a view writes with, so the parent reads it as it reads a
+view's and the configuration record describes it.
 
 ### Multi-frame and animation testing
 
@@ -1527,13 +1540,13 @@ needs. One row per job:
 | `checks` | `cargo fmt --all --check`, `typos`, `taplo fmt --check`, the lychee line, the steps "Changelog fragments", "The MSRV everywhere is the toolchain's", "Every tests/*.rs of an autotests = false crate compiles" and "No two ADRs share a number", `actionlint`, `zizmor .` | each step runs even when one before it failed; CI installs every tool, so none is skipped |
 | `plan` | — | CI only: a shell step over the pull request's changed files decides the lane |
 | `clippy` | `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo clippy -p flui-engine --all-targets --locked --features testing -- -D warnings`, then, on main only, `cargo clippy -p flui-native --locked --no-default-features [--features x11\|wayland\|testing] [--all-targets] -- -D warnings` | the last lints flui-native with default features off, once each for none, `x11`, `wayland` and `testing`, with and without `--all-targets`; from a Windows or macOS checkout add `--target x86_64-unknown-linux-gnu` |
-| `test` | the workspace nextest run above; `WAYLAND_DISPLAY='' FLUI_HEADLESS=1 xvfb-run -a -s '-screen 0 1280x1024x24 -noreset' cargo nextest run -p flui-native --locked --all-features --no-fail-fast -E 'not (group(trybuild) \| test(/^wayland_window::/))'`; the same without `xvfb-run` and with `-E 'test(/^wayland_window::/)'` against a Weston; `-E 'test(/^wayland_window::optional::/)'` with `--test-threads 1` under a headless sway (`FLUI_REQUIRE_COMPOSITOR`); with `FLUI_REQUIRE_GPU=1` and `WGPU_BACKEND=vulkan`, then `gl` (main only), `cargo nextest run -p flui-engine --features testing --lib --test painter_warm_path_allocation --locked --no-fail-fast --test-threads 1` and `cargo nextest run -p flui --no-default-features --run-ignored all --test facade_it -E 'test(/^composited_layer_update_readback::/)' --locked --no-fail-fast --test-threads 1`; then `cargo build --workspace --exclude flui-native --all-targets --locked --features flui/material,flui/cupertino,flui/native,flui/serde` (main only) | the GPU steps render on Mesa's lavapipe and llvmpipe, which the job installs; the all-targets build uses the test scope's packages and features, so it links the examples and benches without rebuilding the rest (a target whose `required-features` it leaves off is compiled by `feature-matrix`, not linked) (the facade's default feature set is linted by `feature-matrix`, not built here); the flui-native legs need `xvfb-run`, Weston and sway (Linux) |
+| `test` | the workspace nextest run above; `WAYLAND_DISPLAY='' FLUI_HEADLESS=1 xvfb-run -a -s '-screen 0 1280x1024x24 -noreset' cargo nextest run -p flui-native --locked --all-features --no-fail-fast -E 'not (group(trybuild) \| test(/^wayland_window::/))'`; the same without `xvfb-run` and with `-E 'test(/^wayland_window::/)'` against a Weston; `-E 'test(/^wayland_window::optional::/)'` with `--test-threads 1` under a headless sway (`FLUI_REQUIRE_COMPOSITOR`); with `FLUI_REQUIRE_GPU=1` and `WGPU_BACKEND=vulkan`, then `gl` (main only), `cargo nextest run -p flui-engine --features testing --lib --test painter_warm_path_allocation --locked --no-fail-fast --test-threads 1` and `cargo nextest run -p flui --no-default-features --run-ignored all --test facade_it -E 'test(/^(composited_layer_update_readback|image_paint_readback)::/)' --locked --no-fail-fast --test-threads 1`; then `cargo build --workspace --exclude flui-native --all-targets --locked --features flui/material,flui/cupertino,flui/native,flui/serde` (main only) | the GPU steps render on Mesa's lavapipe and llvmpipe, which the job installs; the all-targets build uses the test scope's packages and features, so it links the examples and benches without rebuilding the rest (a target whose `required-features` it leaves off is compiled by `feature-matrix`, not linked) (the facade's default feature set is linted by `feature-matrix`, not built here); the flui-native legs need `xvfb-run`, Weston and sway (Linux) |
 | `test-nested` | the nested-cargo nextest line above | generated projects and facade consumers, beside `test` and `test-trybuild`; main only |
 | `test-trybuild` | `cargo nextest run --workspace --exclude flui-native --locked --no-fail-fast --features flui/material,flui/cupertino,flui/native -E 'group(trybuild)'`, then `cargo nextest run -p flui-native --test compiler_guards --locked --no-fail-fast` | compile-fail suites in three shards (`facade`, `core`, `view`) on three runners, because every trybuild project builds under Cargo's lock on `target/tests/trybuild` and suites on one runner wait for each other; a shard adds its `--test` list and its binaries' `binary_id` filter from the job's matrix, so it builds only its own test targets with the whole run's features; locally the command above runs every suite |
 | `test-features` | the job's `cargo nextest run` lines | — |
 | `doc` | `RUSTDOCFLAGS=-D warnings cargo doc --workspace --no-deps --locked --document-private-items --features <every package's testing feature>` | the job reads the feature list from `cargo metadata`; its step shows how |
 | `perf-gates` | the job's `cargo nextest run --release --test perf` under `FLUI_PERF_INSTRUCTIONS=callgrind`, over every `perf` target, which holds the `instructions` lines | main only; needs valgrind (Linux); the baseline files are checked by `test` |
-| `size` | the job's step: `flui create --local` twice, three `cargo build --release` runs with the facade's release ceiling (the build `flui build --release` makes, less its rewrites of the build machine's source paths) and their binaries' bytes, and the counter's element code bytes from `nm` of the same build linked again unstripped, against `perf/size.toml` | main only, CI only: three cold release builds and one more fat-LTO link on Linux x86_64, the baseline's host |
+| `size` | the job's step: `flui create --local` once, two `cargo build --release` runs (Linux and wasm32) with the facade's release ceiling (the build `flui build --release` makes, less its rewrites of the build machine's source paths) and their binaries' bytes, and the counter's element code bytes from `nm` of the same build linked again unstripped, against `perf/size.toml` | main only, CI only: two cold release builds and one more fat-LTO link on Linux x86_64, the baseline's host |
 | `deps` | `cargo deny --workspace --locked check bans licenses sources`, `cargo deny --workspace --locked check advisories`, then for each triple `cargo tree --locked --quiet --edges normal --prefix none --package flui --target <triple> \| awk 'NF >= 2 { print $1, $2 }' \| LC_ALL=C sort -u \| wc -l` against `perf/size.toml` | an unused or misplaced dependency is not this job's: cargo's `unused_dependencies` lint fails every build under `CARGO_BUILD_WARNINGS=deny`; every lane but `docs` runs it; the advisories step blocks on main and only reports on a pull request, because a new RustSec entry can fail a commit that passed the day before; `advisories.yml` runs the same step against main every day |
 | `doc-test` | `cargo test --workspace --locked --doc --features flui/testing,flui/material,flui/cupertino` | — |
 | `miri` | the `cargo +nightly miri test -p …` lines above | nightly + miri; ci.yml lists every one |
@@ -1577,7 +1590,7 @@ scenario `an_agent_presses_the_counter_on_a_live_device` (`flui-cli`'s
 `tests/cli_live_agent.rs`), which `FLUI_CLI_LIVE_DEVICE` points at a device
 and which fails as the device's `docs/gaps.md` entry where FLUI cannot drive
 it yet. A pull request runs it only when it edits the workflow, the
-scenario, the image session `flui run` drives it with (`crates/flui-cli/src/commands/run/image_session.rs`) or the reader of code ranges. It saves no cache, so ci.yml's entries keep the repository's 10 GB,
+scenario, the files of the image session `flui run` drives it with or the reader of code ranges, which the workflow's `pull_request.paths` list. It saves no cache, so ci.yml's entries keep the repository's 10 GB,
 and a red run on main keeps the "Nightly platforms are red on main" issue
 open. A parity row these runs pass names its run in its `nightly` table
 (`crates/flui-native/platform-parity.toml`), rendered as ✅ᴺ.

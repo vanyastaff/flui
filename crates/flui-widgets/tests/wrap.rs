@@ -1,9 +1,47 @@
-//! Layout tests for the [`Wrap`] widget — verifies run-building, wrapping,
-//! spacing, and alignment.
+//! Layout tests for the [`Wrap`] widget mounted in a window: run-building, wrapping and
+//! alignment in each reading and vertical direction. A wrap's children here are 40×40
+//! `SizedBox`es, each a `RenderConstrainedBox` told apart from the fixture's by its size.
 
-use crate::common::{lay_out, loose, offset, size};
-use flui_view::ViewExt;
+use flui_foundation::geometry::{Offset, Size};
+use flui_objects::{RenderConstrainedBox, RenderWrap};
+use flui_testing::fixture::Constrain;
+use flui_testing::scenario::Tester;
+use flui_view::{IntoView, ViewExt};
 use flui_widgets::{SizedBox, Wrap};
+
+/// The size of every child of the wraps here.
+const BOX: Size = Size::new(40.0, 40.0);
+
+/// `view` mounted under loose constraints of `side × side`.
+fn mount_loose(side: f64, view: impl IntoView) -> Tester {
+    Tester::mount(Constrain::loose(Size::new(side, side)).child(view))
+}
+
+/// The wrap's size and the offsets of its children in it, in the order it holds them.
+fn wrap_layout(t: &mut Tester) -> (Size, Vec<Offset>) {
+    let mut frame = t.frame();
+    let wrap = frame
+        .only::<RenderWrap>()
+        .expect("the view forms one wrap")
+        .size
+        .expect("the wrap is laid out");
+    let children: Vec<Offset> = frame
+        .render_all::<RenderConstrainedBox>()
+        .into_iter()
+        .filter(|geometry| geometry.size == Some(BOX))
+        .map(|geometry| geometry.offset)
+        .collect();
+    (wrap, children)
+}
+
+/// Three of the wraps' boxes.
+fn three_boxes() -> Wrap {
+    Wrap::new(vec![
+        SizedBox::new(40.0, 40.0).boxed(),
+        SizedBox::new(40.0, 40.0).boxed(),
+        SizedBox::new(40.0, 40.0).boxed(),
+    ])
+}
 
 // ── Run wrapping ──────────────────────────────────────────────────────────────
 
@@ -13,40 +51,28 @@ pub(crate) fn wrap_three_boxes_form_two_runs_when_width_is_narrow() {
     // Run 2: box[2] wraps to (0,40).
     //
     // Without wrapping, box[2] would land at (80, 0) and this assertion fails.
-    let laid = lay_out(
-        Wrap::new(vec![
-            SizedBox::new(40.0, 40.0).boxed(),
-            SizedBox::new(40.0, 40.0).boxed(),
-            SizedBox::new(40.0, 40.0).boxed(),
-        ]),
-        loose(100.0),
-    );
+    let mut t = mount_loose(100.0, three_boxes());
 
-    let root = laid.root();
-    assert_eq!(laid.size(root), size(80.0, 80.0));
-    assert_eq!(laid.offset(laid.child(root, 0)), offset(0.0, 0.0));
-    assert_eq!(laid.offset(laid.child(root, 1)), offset(40.0, 0.0));
+    let (size, offsets) = wrap_layout(&mut t);
+    assert_eq!(size, Size::new(80.0, 80.0));
     assert_eq!(
-        laid.offset(laid.child(root, 2)),
-        offset(0.0, 40.0),
+        offsets,
+        [
+            Offset::new(0.0, 0.0),
+            Offset::new(40.0, 0.0),
+            Offset::new(0.0, 40.0),
+        ],
         "third child must wrap to a second row, not overflow the first run",
     );
+    t.finish();
 }
-
-// ── Spacing and run_spacing ───────────────────────────────────────────────────
-
-// ── Main-axis alignment ───────────────────────────────────────────────────────
-
-// ── Cross-axis alignment ──────────────────────────────────────────────────────
-
-// ── Container sizing ──────────────────────────────────────────────────────────
 
 // ── Reading direction ─────────────────────────────────────────────────────────
 
 /// Each axis follows its own direction: the reading direction flips the
 /// horizontal axis and `vertical_direction` the vertical one, whichever of
-/// them is a wrap's main axis. Every row after the first is a rebuild of the
-/// same wrap, so a change of either direction alone lays it out again.
+/// them is a wrap's main axis. Every row after the first replaces the root
+/// with the same wrap, so a change of either direction alone lays it out again.
 pub(crate) fn wrap_axes_follow_the_reading_and_vertical_directions() {
     use flui_foundation::TextDirection;
     use flui_foundation::geometry::Axis;
@@ -56,16 +82,10 @@ pub(crate) fn wrap_axes_follow_the_reading_and_vertical_directions() {
     // Three 40×40 boxes in a 100-wide (or 100-tall) space: two in the first
     // run, one in the second, in an 80×80 wrap.
     let view = |axis, text, vertical| {
-        Directionality::new(
+        Constrain::loose(Size::new(100.0, 100.0)).child(Directionality::new(
             text,
-            Wrap::new(vec![
-                SizedBox::new(40.0, 40.0).boxed(),
-                SizedBox::new(40.0, 40.0).boxed(),
-                SizedBox::new(40.0, 40.0).boxed(),
-            ])
-            .direction(axis)
-            .vertical_direction(vertical),
-        )
+            three_boxes().direction(axis).vertical_direction(vertical),
+        ))
     };
     use Axis::{Horizontal, Vertical};
     use TextDirection::{Ltr, Rtl};
@@ -90,29 +110,26 @@ pub(crate) fn wrap_axes_follow_the_reading_and_vertical_directions() {
         (Vertical, Rtl, Up, [(40.0, 40.0), (40.0, 0.0), (0.0, 40.0)]),
     ];
     let (axis, text, vertical, _) = rows[0];
-    let mut laid = lay_out(view(axis, text, vertical), loose(100.0));
+    let mut t = Tester::mount(view(axis, text, vertical));
     for (index, (axis, text, vertical, expected)) in rows.into_iter().enumerate() {
         if index > 0 {
-            laid.pump_widget(view(axis, text, vertical));
+            t.replace_root(view(axis, text, vertical));
         }
-        let root = laid.root();
-        let offsets: Vec<_> = (0..3)
-            .map(|child| laid.offset(laid.child(root, child)))
-            .collect();
-        let expected: Vec<_> = expected.iter().map(|&(x, y)| offset(x, y)).collect();
+        let (size, offsets) = wrap_layout(&mut t);
+        let expected: Vec<Offset> = expected.iter().map(|&(x, y)| Offset::new(x, y)).collect();
         assert_eq!(offsets, expected, "{axis:?} wrap, {text:?}, {vertical:?}");
         assert_eq!(
-            laid.size(root),
-            size(80.0, 80.0),
+            size,
+            Size::new(80.0, 80.0),
             "{axis:?} wrap, {text:?}, {vertical:?}"
         );
     }
+    t.finish();
 }
 
 /// In a right-to-left subtree `Start` and `End` name the reading edges, and a
 /// lone child under `SpaceBetween` sits at the start, as it does left to right.
 pub(crate) fn wrap_alignment_names_the_reading_edges() {
-    use crate::common::tight;
     use flui_foundation::TextDirection;
     use flui_objects::WrapAlignment;
     use flui_widgets::Directionality;
@@ -125,19 +142,15 @@ pub(crate) fn wrap_alignment_names_the_reading_edges() {
         (TextDirection::Ltr, WrapAlignment::SpaceBetween, 0.0),
         (TextDirection::Ltr, WrapAlignment::End, 60.0),
     ] {
-        let laid = lay_out(
+        let mut t = Tester::mount(Constrain::tight(Size::new(100.0, 100.0)).child(
             Directionality::new(
                 text,
                 Wrap::new(vec![SizedBox::new(40.0, 40.0).boxed()]).alignment(alignment),
             ),
-            tight(100.0, 100.0),
-        );
-        let child = laid.child(laid.root(), 0);
-        assert_eq!(
-            laid.offset(child),
-            offset(x, 0.0),
-            "{text:?}, {alignment:?}"
-        );
+        ));
+        let (_, offsets) = wrap_layout(&mut t);
+        assert_eq!(offsets, [Offset::new(x, 0.0)], "{text:?}, {alignment:?}");
+        t.finish();
     }
 }
 
@@ -151,31 +164,28 @@ pub(crate) fn wrap_starts_its_runs_at_the_reading_edge() {
     use flui_widgets::Directionality;
 
     let view = |direction| {
-        Directionality::new(
-            direction,
-            Wrap::new(vec![
-                SizedBox::new(40.0, 40.0).boxed(),
-                SizedBox::new(40.0, 40.0).boxed(),
-                SizedBox::new(40.0, 40.0).boxed(),
-            ]),
-        )
+        Constrain::loose(Size::new(100.0, 100.0))
+            .child(Directionality::new(direction, three_boxes()))
     };
-    let mut laid = lay_out(view(TextDirection::Rtl), loose(100.0));
-    let offsets = |laid: &crate::common::LaidOut| {
-        let root = laid.root();
-        (0..3)
-            .map(|index| laid.offset(laid.child(root, index)))
-            .collect::<Vec<_>>()
-    };
+    let mut t = Tester::mount(view(TextDirection::Rtl));
     assert_eq!(
-        offsets(&laid),
-        [offset(40.0, 0.0), offset(0.0, 0.0), offset(40.0, 40.0)],
+        wrap_layout(&mut t).1,
+        [
+            Offset::new(40.0, 0.0),
+            Offset::new(0.0, 0.0),
+            Offset::new(40.0, 40.0),
+        ],
         "right to left: each run starts at the right"
     );
-    laid.pump_widget(view(TextDirection::Ltr));
+    t.replace_root(view(TextDirection::Ltr));
     assert_eq!(
-        offsets(&laid),
-        [offset(0.0, 0.0), offset(40.0, 0.0), offset(0.0, 40.0)],
+        wrap_layout(&mut t).1,
+        [
+            Offset::new(0.0, 0.0),
+            Offset::new(40.0, 0.0),
+            Offset::new(0.0, 40.0),
+        ],
         "a change of direction lays the wrap out again"
     );
+    t.finish();
 }

@@ -156,7 +156,11 @@ fn a_snapshot_asked_for_from_build_or_inspect_answers_busy() {
         Some(Some(SnapshotError::Busy("inspecting")))
     );
     assert_eq!(reentrant(&root).get::<bool>("before"), Ok(true));
-    assert_eq!(reentrant(&root).fact(INSPECT_FAILED), None);
+    let node = reentrant(&root);
+    assert_eq!(
+        (node.fact(INSPECT_FAILED), node.field(INSPECT_FAILED)),
+        (None, None)
+    );
     assert!(
         binding.inspect_elements(SnapshotQuery::default()).is_ok(),
         "the phase ends with the snapshot"
@@ -179,7 +183,7 @@ fn an_inspect_that_reaches_for_the_tree_is_recorded_on_its_node() {
             .expect("the snapshot is taken");
         let node = reentrant(&root);
         let failure = node
-            .fact_as::<&str>(INSPECT_FAILED)
+            .get::<&str>(INSPECT_FAILED)
             .expect("the refusal is recorded");
         assert!(failure.contains("busy inspecting"), "{reach:?}: {failure}");
         assert_eq!(node.get::<bool>("before"), Ok(true), "{reach:?}");

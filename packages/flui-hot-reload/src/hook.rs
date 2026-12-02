@@ -1,20 +1,16 @@
-//! The dlopen reload paths as development reload hooks (ADR-0094 §1).
+//! The scene plugin as a development reload hook (ADR-0311), and the artifact watcher it shares
+//! with [`ImageReloadHook`](crate::ImageReloadHook).
 //!
-//! A host application installs one of these on its configuration, and
-//! `flui-app` drives it through [`DevReloadHook`] without naming this crate:
+//! A host application installs [`ScenePluginHook`] on its configuration, and `flui-app` drives
+//! it through [`DevReloadHook`] without naming this crate:
 //!
 //! ```rust,ignore
-//! use flui_hot_reload::WorkerReloadHook;
+//! use flui_hot_reload::ScenePluginHook;
 //!
-//! let config = flui::app::AppConfig::new().dev_reload(WorkerReloadHook::new(worker_path));
+//! let config = flui::app::AppConfig::new().dev_reload(ScenePluginHook::new(scene_path));
 //! ```
 //!
-//! - [`WorkerReloadHook`] — the host/worker split `flui create --hot-reload`
-//!   generates: reloads the worker `cdylib` when its artifact changes, and
-//!   turns a worker's [`request_rebuild`](crate::request_rebuild) into a
-//!   reassemble of every UI runtime.
-//! - [`ScenePluginHook`] — `flui run --scene`: a scene plugin that draws
-//!   whole frames instead of the widget tree.
+//! `flui run --scene` pushes a scene plugin that draws whole frames instead of the widget tree.
 
 use std::{
     path::{Path, PathBuf},
@@ -26,196 +22,9 @@ use std::{
     time::Duration,
 };
 
-use flui_sdk::view::dev_reload::{CodeVersion, DevReloadHook, ReloadEvent, ReloadWake};
+use flui_sdk::view::dev_reload::{DevReloadHook, ReloadEvent, ReloadWake};
 
-use crate::{
-    HotReloadDriver, Scene, WorkerPollOutcome, WorkerReloadDriver, timing, worker_artifact_stamp,
-};
-
-/// Reloads a host/worker application's worker `cdylib`.
-///
-/// - **Attached**, it watches the worker artifact on a background thread and
-///   wakes the host when it changes, so an idle window still picks up an
-///   edit; with the `app-plugin` feature it also receives the worker's
-///   [`request_rebuild`](crate::request_rebuild) calls.
-/// - **Polled**, it reloads a changed worker on the owner thread and reports
-///   [`ReloadEvent::Loaded`] with the version its sidecar manifest names
-///   ([`BuildManifest`](crate::BuildManifest)); a worker's rebuild request is
-///   [`DevReloadHook::reassemble_requested`]. A reload whose
-///   shared-type layout changed, or that failed, is logged loudly and keeps
-///   the last good tree.
-/// - **Detached** or dropped, it stops and joins the watcher and drops its
-///   rebuild registration.
-pub struct WorkerReloadHook {
-    /// Made by the first `attach`, on the thread that runs the event loop:
-    /// the worker's builds land in that thread's registry, which is where the
-    /// host's views look them up.
-    driver: Option<WorkerReloadDriver>,
-    watch_path: PathBuf,
-    watch_interval: Duration,
-    /// A worker asked for a rebuild since the last poll.
-    rebuild_requested: Arc<AtomicBool>,
-    /// The watcher saw the artifact change since the last poll, which then
-    /// reads it whatever the driver's poll interval says.
-    artifact_changed: Arc<AtomicBool>,
-    watcher: Option<ArtifactWatcher>,
-    /// The first poll after `attach` reports the version already loaded: the
-    /// host composed its application from that image, and the version tells
-    /// its record which layout that is (ADR-0393 §3).
-    report_loaded: bool,
-    #[cfg(feature = "app-plugin")]
-    registration: Option<crate::RebuildHookRegistration>,
-}
-
-impl std::fmt::Debug for WorkerReloadHook {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("WorkerReloadHook")
-            .field("watch_path", &self.watch_path)
-            .field("attached", &self.watcher.is_some())
-            .finish_non_exhaustive()
-    }
-}
-
-impl WorkerReloadHook {
-    /// A hook for the worker dylib at `path` (or the path its sidecar
-    /// manifest names, as [`WorkerReloadDriver`] resolves it). Nothing is
-    /// loaded yet: the worker is loaded when the host attaches the hook, on
-    /// the thread that runs the event loop, and on a later poll if it
-    /// appears then.
-    pub fn new(path: impl Into<PathBuf>) -> Self {
-        let watch_path = path.into();
-        Self {
-            driver: None,
-            watch_path,
-            watch_interval: timing::WATCHER_POLL,
-            rebuild_requested: Arc::new(AtomicBool::new(false)),
-            artifact_changed: Arc::new(AtomicBool::new(false)),
-            watcher: None,
-            report_loaded: false,
-            #[cfg(feature = "app-plugin")]
-            registration: None,
-        }
-    }
-}
-
-impl DevReloadHook for WorkerReloadHook {
-    fn attach(&mut self, wake: ReloadWake) {
-        self.detach();
-        #[cfg(feature = "app-plugin")]
-        {
-            let requested = Arc::clone(&self.rebuild_requested);
-            let rebuild_wake = wake.clone();
-            self.registration = Some(crate::register_request_rebuild(move || {
-                requested.store(true, Ordering::Release);
-                rebuild_wake.wake();
-            }));
-        }
-        // The worker's builds register in the registry of the thread that
-        // loads it, so the load waits for the loop's thread, here.
-        let watch_path = &self.watch_path;
-        self.driver
-            .get_or_insert_with(|| WorkerReloadDriver::new(watch_path));
-        // The driver last read the artifact when it loaded, maybe long before
-        // when it outlived an earlier loop: the first poll after attach reads
-        // it again, so a rebuild between the two, which the watcher's baseline
-        // below already holds, is not missed.
-        self.artifact_changed.store(true, Ordering::Release);
-        self.report_loaded = true;
-        self.watcher = ArtifactWatcher::spawn(
-            &self.watch_path,
-            self.watch_interval,
-            Arc::clone(&self.artifact_changed),
-            wake,
-            ArtifactWatch::WORKER,
-        );
-    }
-
-    fn detach(&mut self) {
-        // Joins the thread (bounded by one watch interval), so nothing
-        // touches the artifact path once this returns.
-        drop(self.watcher.take());
-        #[cfg(feature = "app-plugin")]
-        drop(self.registration.take());
-    }
-
-    fn poll(&mut self) -> ReloadEvent {
-        let changed = self.artifact_changed.swap(false, Ordering::AcqRel);
-        // A host polls only after `attach`, which makes the driver; a poll
-        // before it has nothing loaded to report on.
-        let outcome = match &mut self.driver {
-            Some(driver) if changed => driver.poll_now(),
-            Some(driver) => driver.poll(),
-            None => WorkerPollOutcome::NoChange,
-        };
-        let version = self
-            .driver
-            .as_ref()
-            .and_then(WorkerReloadDriver::loaded_version);
-        let first = std::mem::take(&mut self.report_loaded);
-        match (event_for(outcome, version), version) {
-            (ReloadEvent::Unchanged, Some(version)) if first => ReloadEvent::Loaded(version),
-            (event, _) => event,
-        }
-    }
-
-    fn reassemble_requested(&mut self) -> bool {
-        self.rebuild_requested.swap(false, Ordering::AcqRel)
-    }
-}
-
-impl Drop for WorkerReloadHook {
-    fn drop(&mut self) {
-        self.detach();
-    }
-}
-
-/// The event a worker poll reports, logging the outcomes that need the
-/// developer's attention: `version` is the one the driver read for the image
-/// it has loaded now. Replacement may withdraw the old worker registration
-/// before a new image is admitted; previously admitted images and retained tree
-/// values keep ADR-0111's lifetime, which is distinct from a live build
-/// registration.
-fn event_for(outcome: WorkerPollOutcome, version: Option<CodeVersion>) -> ReloadEvent {
-    match outcome {
-        WorkerPollOutcome::Reloaded { reload_count } => {
-            if let Some(version) = version {
-                tracing::info!(
-                    reload_count,
-                    revision = version.revision.get(),
-                    "hot reload: worker reloaded"
-                );
-                return ReloadEvent::Loaded(version);
-            }
-            tracing::warn!(
-                reload_count,
-                "hot reload: the worker reloaded, but no `.flui_worker_plugin` manifest beside it \
-                 names its version, so the host cannot tell a body edit from a layout change and \
-                 reassembles nothing; start the app with `flui run`"
-            );
-        }
-        WorkerPollOutcome::Degraded {
-            old_fingerprint,
-            new_fingerprint,
-        } => {
-            tracing::error!(
-                old_fingerprint,
-                new_fingerprint,
-                "hot reload: the worker's shared-type layout changed, so the new build \
-                 functions cannot be called against this host's state. Restart the host to \
-                 adopt them (hot restart is not wired yet). The current frame keeps rendering \
-                 the last good tree."
-            );
-        }
-        WorkerPollOutcome::ReloadFailed => {
-            tracing::warn!(
-                "hot reload: the worker dylib changed but reload failed (locked or missing \
-                 symbols); fix the build and save again"
-            );
-        }
-        WorkerPollOutcome::NoChange => {}
-    }
-    ReloadEvent::Unchanged
-}
+use crate::{HotReloadDriver, Scene};
 
 /// What an [`ArtifactWatcher`] watches: how it stamps the path, and the name its log lines give it.
 #[derive(Clone, Copy)]
@@ -224,15 +33,7 @@ pub(crate) struct ArtifactWatch {
     pub(crate) what: &'static str,
 }
 
-impl ArtifactWatch {
-    /// A worker library, by the stamp of the file its manifest names.
-    const WORKER: Self = Self {
-        stamp: worker_artifact_stamp,
-        what: "worker",
-    };
-}
-
-/// Polls a build artifact's stamp (a worker library, an image's manifest) off the owner
+/// Polls a build artifact's stamp (an image's manifest) off the owner
 /// thread and wakes the host when it changes. It does no loading: the `dlopen`/`dlclose` cycle
 /// stays on the owner thread, inside the hook's poll. It watches the **artifact**, not `src/`:
 /// the CLI watches sources and owns the rebuild (the two-layer rule in `docs/hot-reload.md`).

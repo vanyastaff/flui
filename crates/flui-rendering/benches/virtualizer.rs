@@ -1,5 +1,11 @@
 //! Virtualization core benchmark (ADR-0003, including the lazy-sliver consumer).
 //!
+//! The question: how long the `Virtualizer` takes to seek an offset to an index, an index to an
+//! offset and a scroll window to its visible band over 1,000, 10,000 and 100,000 items, to grow by
+//! inserts over 256, 1,024 and 4,096 items, and how long the lazy `RenderSliverList` takes to query
+//! its band and to lay out a settled frame over 1,000, 10,000 and 100,000 items, each against a
+//! naive flat-array baseline where one exists, to compare a change to either before and after it.
+//!
 //! ## Virtualizer core
 //!
 //! Demonstrates the asymptotic win of the augmented B+-tree-backed

@@ -14,10 +14,13 @@ use flui_testing::perf::Baselines;
 
 /// Every scenario that may hold a file, kept sorted.
 const SCENARIOS: &[&str] = &[
+    "buttons_rebuilt",
     "caret_blink_in_10k_list",
     "filter_3000_keyed_rows",
     "filter_3000_memo_rows",
     "full_reassemble",
+    "hover_3000_rows",
+    "hover_300_rows",
     "idle_frame_retained_scene",
     "label_change_kept",
     "label_change_large",
@@ -28,6 +31,8 @@ const SCENARIOS: &[&str] = &[
     "raw_button_over_text",
     "semantics_action_over_text",
     "slide_transition_tick",
+    "spinner_over_1000_rows",
+    "spinner_over_100_rows",
     "texture_frame",
 ];
 

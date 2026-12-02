@@ -1,4 +1,4 @@
-use super::{DependencySource, FrameworkPackage, ProjectPlan};
+use super::{DependencySource, ProjectPlan};
 
 pub fn generate(
     name: &str,
@@ -23,12 +23,9 @@ fn cargo_toml(name: &str, source: &DependencySource) -> String {
     let deps = format!(
         "{}flui = {}",
         super::APPLICATION_FEATURES_COMMENT,
-        source.dependency(FrameworkPackage::Facade, super::APPLICATION_FEATURES)
+        source.dependency(super::APPLICATION_FEATURES)
     );
-    let test_deps = format!(
-        "flui = {}",
-        source.dependency(FrameworkPackage::Facade, &["testing"])
-    );
+    let test_deps = format!("flui = {}", source.dependency(&["testing"]));
     let mode_comment = if matches!(source, DependencySource::Local(_)) {
         " (local development)"
     } else {

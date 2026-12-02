@@ -28,17 +28,17 @@
 //! family that can set Latin text becomes every generic family
 //! ([`FontCollection::register_font`]).
 
-use std::borrow::Cow;
-use std::fmt;
 #[expect(
     clippy::disallowed_types,
     reason = "the host face cache's lock, off the text path (ADR-0092 §3)"
 )]
-use std::sync::Mutex;
+use parking_lot::Mutex;
+use std::borrow::Cow;
+use std::fmt;
 #[cfg(any(test, feature = "testing"))]
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, PoisonError, Weak};
+use std::sync::{Arc, Weak};
 
 use flui_foundation::memory::MemoryPressureLevel;
 
@@ -572,7 +572,7 @@ impl HostFaceCache {
     /// Keeps the host's fallback answer the feed installed after the faces.
     #[cfg(any(test, not(feature = "bundled-fonts")))]
     fn answered(&self, system: SystemFallback) {
-        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.0.lock();
         if let CacheState::Delivered { answer, .. } = &mut *state {
             *answer = Some(system);
         }
@@ -594,7 +594,7 @@ impl HostFaceCache {
     #[must_use]
     pub fn collection(&self) -> (FontCollection, Option<FallbackOrder>) {
         let delivered = {
-            let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut state = self.0.lock();
             match &mut *state {
                 CacheState::Waiting(target) => {
                     let fonts = FontCollection::new();
@@ -627,7 +627,7 @@ impl HostFaceCache {
 
     /// Keeps what the feed delivered, and returns the collection it feeds.
     fn deliver(&self, faces: Arc<HostFaces>, locale: String) -> FontCollection {
-        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.0.lock();
         let delivered = CacheState::Delivered {
             faces,
             locale,
@@ -644,10 +644,7 @@ impl HostFaceCache {
 
 impl fmt::Debug for HostFaceCache {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let delivered = matches!(
-            *self.0.lock().unwrap_or_else(PoisonError::into_inner),
-            CacheState::Delivered { .. }
-        );
+        let delivered = matches!(*self.0.lock(), CacheState::Delivered { .. });
         f.debug_struct("HostFaceCache")
             .field("delivered", &delivered)
             .finish()

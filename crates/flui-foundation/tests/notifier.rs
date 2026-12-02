@@ -3,11 +3,12 @@
 use flui_foundation::{
     ChangeNotifier, Listenable, Notifier, Subscription, ValueListenable, ValueNotifier,
 };
+use parking_lot::Mutex;
 use std::cell::RefCell;
 use std::io::Read;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 
 struct Bomb {
     drops: Arc<AtomicUsize>,
@@ -26,19 +27,16 @@ fn non_clone_argument() {
     let observed = Arc::new(Mutex::new(String::new()));
     let listener_observed = Arc::clone(&observed);
     let subscription = notifier.subscribe(std::rc::Rc::new(move |argument| {
-        listener_observed
-            .lock()
-            .expect("observation")
-            .clone_from(&argument.0);
+        listener_observed.lock().clone_from(&argument.0);
     }));
     let argument = Argument("borrowed value".into());
     let cloned = notifier.clone();
     cloned.notify(&argument);
-    assert_eq!(*observed.lock().expect("observation"), argument.0);
+    assert_eq!(*observed.lock(), argument.0);
     subscription.detach();
-    observed.lock().expect("observation").clear();
+    observed.lock().clear();
     notifier.notify(&argument);
-    assert!(observed.lock().expect("observation").is_empty());
+    assert!(observed.lock().is_empty());
 }
 
 fn borrowed_argument_type_accepts_a_non_static_reference() {
@@ -52,16 +50,10 @@ fn borrowed_argument_type_accepts_a_non_static_reference() {
     // A subscription needs `Arg: 'static`; a borrowed argument registers
     // through the custody form, which lives as long as the channel.
     let _id = notifier.add_with_recovery(std::rc::Rc::new(move |argument, _recovery| {
-        listener_observed
-            .lock()
-            .expect("observation")
-            .clone_from(&(*argument).to_owned());
+        listener_observed.lock().clone_from(&(*argument).to_owned());
     }));
     notifier.notify(&source.as_str());
-    assert_eq!(
-        observed.lock().expect("observation").as_str(),
-        "borrowed temporary argument"
-    );
+    assert_eq!(observed.lock().as_str(), "borrowed temporary argument");
     drop(notifier);
     drop(source);
 }
@@ -318,7 +310,7 @@ fn healthy_terminal_retirement_waits_for_the_last_owner() {
     }
     impl Drop for Capture {
         fn drop(&mut self) {
-            self.order.lock().expect("drop order").push(self.index);
+            self.order.lock().push(self.index);
         }
     }
     let notifier = Notifier::<()>::new();
@@ -336,9 +328,9 @@ fn healthy_terminal_retirement_waits_for_the_last_owner() {
         .collect();
     let last_owner = notifier.clone();
     drop(notifier);
-    assert!(order.lock().expect("drop order").is_empty());
+    assert!(order.lock().is_empty());
     drop(last_owner);
-    assert_eq!(*order.lock().expect("drop order"), [0, 1, 2]);
+    assert_eq!(*order.lock(), [0, 1, 2]);
 }
 
 /// Counts its destruction, and panics with `fails` when it is set. Only one
@@ -1109,4 +1101,91 @@ fn a_listener_added_during_a_round_fires_from_the_next_round() {
     notifier.notify_listeners();
     assert_eq!(late_calls.load(Ordering::SeqCst), 1, "the next round does");
     added.borrow_mut().clear();
+}
+
+/// A channel nobody listened to has no storage and counts no listener; disposed then, it hands
+/// the disposal to every clone made after; one disposed after a clone shares it as before.
+#[test]
+fn a_disposal_before_any_listener_reaches_every_clone() {
+    let unheard = Notifier::<()>::new();
+    assert_eq!(
+        unheard.len(),
+        0,
+        "a channel without storage counts no listener"
+    );
+    assert!(unheard.is_empty(), "and is empty");
+    unheard.dispose();
+    let alias = unheard.clone();
+    assert!(alias.is_disposed(), "a clone made after the disposal");
+    assert!(unheard.is_disposed(), "the channel itself");
+
+    let shared = Notifier::<()>::new();
+    let alias = shared.clone();
+    shared.dispose();
+    assert!(alias.is_disposed(), "a clone made before the disposal");
+}
+
+/// A round with an observer on a channel nobody listens to yet runs the observer inside the
+/// round's custody, as on any channel: a listener the observer adds waits for the next
+/// round, and the observer's panic is the round's failure, not an unwind out of the channel.
+#[test]
+fn an_observer_of_a_channel_without_listeners_runs_in_the_rounds_custody() {
+    use flui_foundation::panic::PanicRecovery;
+    use std::cell::Cell;
+
+    let channel = ChangeNotifier::new();
+    let heard = Rc::new(Cell::new(0_u32));
+    let mut held = None;
+    let mut recovery = PanicRecovery::new();
+    channel.notify_listeners_with_recovery_before(&mut recovery.scope(), || {
+        let heard = Rc::clone(&heard);
+        held = Some(channel.listen(Rc::new(move || heard.set(heard.get() + 1))));
+    });
+    assert!(
+        recovery.into_failure().is_none(),
+        "the observer ran cleanly"
+    );
+    assert!(held.is_some(), "the observer ran");
+    assert_eq!(
+        heard.get(),
+        0,
+        "a listener the observer adds waits for the next round"
+    );
+    channel.notify_listeners();
+    assert_eq!(heard.get(), 1, "the next round delivers it");
+
+    let quiet = ChangeNotifier::new();
+    let mut recovery = PanicRecovery::new();
+    quiet.notify_listeners_with_recovery_before(&mut recovery.scope(), || panic!("observer"));
+    let failure = recovery
+        .into_failure()
+        .expect("the observer's panic is the round's failure");
+    assert_eq!(failure.payload().downcast_ref::<&str>(), Some(&"observer"));
+    drop(failure);
+
+    // A listener the observer adds and withdraws again retires with the round: its capture's
+    // panicking `Drop` runs after the observer has finished, as the round's failure.
+    struct PanicsOnDrop;
+    impl Drop for PanicsOnDrop {
+        fn drop(&mut self) {
+            panic!("capture");
+        }
+    }
+    let fresh = ChangeNotifier::new();
+    let finished = Cell::new(false);
+    let mut recovery = PanicRecovery::new();
+    fresh.notify_listeners_with_recovery_before(&mut recovery.scope(), || {
+        let capture = PanicsOnDrop;
+        let listening = fresh.listen(Rc::new(move || {
+            let _capture = &capture;
+        }));
+        listening.detach();
+        finished.set(true);
+    });
+    assert!(finished.get(), "the withdrawal did not unwind the observer");
+    let failure = recovery
+        .into_failure()
+        .expect("the capture's panic is the round's failure");
+    assert_eq!(failure.payload().downcast_ref::<&str>(), Some(&"capture"));
+    drop(failure);
 }

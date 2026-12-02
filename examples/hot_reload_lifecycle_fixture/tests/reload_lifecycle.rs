@@ -38,7 +38,7 @@
 //!   so the test is `#[cfg(not(target_os = "macos"))]`.
 //! - [`dlclose_then_reload_distinct_paths_serve_fresh_images`] covers what
 //!   macOS relies on instead: a reload at a distinct path, as the CLI's
-//!   content-addressed worker staging produces, is a fresh mapping on every
+//!   content-addressed staging produces, is a fresh mapping on every
 //!   runtime.
 //!
 //! Two byte-different fixture builds, which would let a test assert "serves
@@ -209,7 +209,7 @@ fn dlclose_then_reload_same_path_serves_a_fresh_image() {
 /// different path is a different mapping on every runtime, so loading the
 /// fixture from two distinct paths must yield two independent images, each
 /// starting its counter at 1. This is what makes staged names carry a content
-/// hash: a rebuilt worker lands at a new path, so the host cannot be served the
+/// hash: a rebuilt library lands at a new path, so the host cannot be served the
 /// stale one.
 #[test]
 fn dlclose_then_reload_distinct_paths_serve_fresh_images() {
@@ -236,53 +236,6 @@ fn dlclose_then_reload_distinct_paths_serve_fresh_images() {
          this is the property macOS content-addressed staging relies on"
     );
     assert_eq!(tick(&image), 2, "and the counter is image-local (1 → 2)");
-}
-
-/// A worker image links its own copy of `flui-hot-reload`, rebuild slot
-/// included, so its `request_rebuild` reaches the hook the host registered
-/// only through the entry `flui_worker_init` hands it. Fails when the
-/// worker's init does not bind that entry: the call then finds the image's
-/// own empty slot and only warns. The worker loads from a copy at a path of
-/// its own, because an admitted worker image stays mapped (ADR-0111) and the
-/// other tests reload the fixture's own path.
-#[test]
-fn a_worker_images_rebuild_request_runs_the_hosts_hook() {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    let copy = TempPath::new("worker_rebuild");
-    std::fs::copy(fixture_artifact_path(), copy.path())
-        .expect("copy the fixture for the worker load");
-    let calls = Arc::new(AtomicUsize::new(0));
-    let hook_calls = Arc::clone(&calls);
-    let registration = flui_hot_reload::register_request_rebuild(move || {
-        hook_calls.fetch_add(1, Ordering::SeqCst);
-    });
-    let worker =
-        flui_hot_reload::WorkerPlugin::load(copy.path()).expect("the fixture loads as a worker");
-
-    let image = DynLib::open(copy.path()).expect("the worker image opens again by its path");
-    // SAFETY: `fixture_request_rebuild` is the fixture's own exported
-    // `extern "C-unwind" fn()` (examples/hot_reload_lifecycle_fixture/src/lib.rs),
-    // compiled from this workspace with this toolchain, and `image` keeps it
-    // mapped through the call.
-    #[expect(unsafe_code, reason = "transmutes the symbol to its signature")]
-    unsafe {
-        let ptr = image
-            .symbol("fixture_request_rebuild")
-            .expect("fixture must export fixture_request_rebuild");
-        let request = std::mem::transmute::<*mut c_void, extern "C-unwind" fn()>(ptr);
-        request();
-    }
-
-    assert_eq!(
-        calls.load(Ordering::SeqCst),
-        1,
-        "the worker image's request_rebuild must run the host's hook"
-    );
-    drop(image);
-    drop(worker);
-    drop(registration);
 }
 
 /// A panic in the developer's root view, its mount or its frame cannot unwind

@@ -36,7 +36,7 @@ impl GpuReplay {
         queue: &Arc<wgpu::Queue>,
         pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
         target: RenderTarget<'_>,
         scissor: crate::record::command_ir::ScissorRect,
     ) -> EngineResult<()> {

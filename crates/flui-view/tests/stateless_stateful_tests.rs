@@ -8,8 +8,9 @@
     reason = "`LifecycleCallbackState` names each callback counter with its `_called` suffix"
 )]
 
+use parking_lot::Mutex;
 use std::sync::{
-    Arc, Mutex,
+    Arc,
     atomic::{AtomicUsize, Ordering},
 };
 
@@ -102,10 +103,7 @@ impl StatefulView for HookOrderView {
     type State = HookOrderState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        self.log
-            .lock()
-            .expect("the hook log is never poisoned")
-            .push(format!("create {}", self.config));
+        self.log.lock().push(format!("create {}", self.config));
         HookOrderState {
             config: self.config,
             _created: flui_view::BuildContextExt::signal(ctx, 0u32),
@@ -116,10 +114,7 @@ impl StatefulView for HookOrderView {
 
 impl ViewState<HookOrderView> for HookOrderState {
     fn init_state(&mut self, _ctx: &dyn LifecycleContext) {
-        self.log
-            .lock()
-            .expect("the hook log is never poisoned")
-            .push("init".to_owned());
+        self.log.lock().push("init".to_owned());
         assert_ne!(
             self.config, "fails",
             "the fixture's init_state fails for this view"
@@ -127,10 +122,7 @@ impl ViewState<HookOrderView> for HookOrderState {
     }
 
     fn apply_view(&mut self, view: &HookOrderView, _ctx: &dyn BuildContext) {
-        self.log
-            .lock()
-            .expect("the hook log is never poisoned")
-            .push(format!("apply_view {}", view.config));
+        self.log.lock().push(format!("apply_view {}", view.config));
     }
 
     fn build(&self, _view: &HookOrderView, _ctx: &dyn BuildContext) -> impl IntoView {
@@ -140,7 +132,6 @@ impl ViewState<HookOrderView> for HookOrderState {
     fn did_update_view(&mut self, old_view: &HookOrderView, new_view: &HookOrderView) {
         self.log
             .lock()
-            .expect("the hook log is never poisoned")
             .push(format!("update {} -> {}", old_view.config, new_view.config));
     }
 }
@@ -167,26 +158,21 @@ pub(crate) fn an_update_before_the_first_build_creates_the_state_from_the_newest
     tree.update(root, &view("b"), &mut owner.element_owner_mut());
     tree.update(root, &view("c"), &mut owner.element_owner_mut());
     assert!(
-        log.lock()
-            .expect("the hook log is never poisoned")
-            .is_empty(),
+        log.lock().is_empty(),
         "no state exists before the first build"
     );
 
     owner.schedule_build_for(root, 0, RebuildReason::InitialMount);
     owner.build_scope(&mut tree);
     assert_eq!(
-        *log.lock().expect("the hook log is never poisoned"),
+        *log.lock(),
         ["create c", "init", "apply_view c"],
         "the first build creates the state from the newest view, initializes it, then applies the view"
     );
 
     tree.update(root, &view("d"), &mut owner.element_owner_mut());
     assert_eq!(
-        log.lock()
-            .expect("the hook log is never poisoned")
-            .last()
-            .map(String::as_str),
+        log.lock().last().map(String::as_str),
         Some("update c -> d"),
         "an initialized state is updated at once"
     );
@@ -213,7 +199,7 @@ pub(crate) fn a_retry_after_a_failed_init_state_creates_the_state_from_the_newes
         flui_foundation::panic::discard_payload(payload);
     }
     assert_eq!(
-        *log.lock().expect("the hook log is never poisoned"),
+        *log.lock(),
         ["create fails", "init"],
         "the first build created the state and its init_state failed"
     );
@@ -227,7 +213,7 @@ pub(crate) fn a_retry_after_a_failed_init_state_creates_the_state_from_the_newes
     owner.schedule_build_for(root, 0, RebuildReason::InitialMount);
     owner.build_scope(&mut tree);
     assert_eq!(
-        *log.lock().expect("the hook log is never poisoned"),
+        *log.lock(),
         ["create fails", "init", "create b", "init", "apply_view b"],
         "the retry creates the state from the newest view instead of reusing the failed one"
     );
@@ -246,7 +232,7 @@ pub(crate) fn apply_view_runs_once_per_changed_configuration_before_the_build() 
         config,
         log: Arc::clone(&log),
     };
-    let entries = || log.lock().expect("the hook log is never poisoned").clone();
+    let entries = || log.lock().clone();
     let mut tree = ElementTree::new();
     let mut owner = BuildOwner::new();
     let root = tree.mount_root(&view("a").boxed(), &mut owner.element_owner_mut());

@@ -233,9 +233,10 @@ fn end_box_window(window: HWND) -> BOOL {
 
 #[cfg(test)]
 mod tests {
+    use parking_lot::Mutex;
     use std::cell::RefCell;
     use std::rc::Rc;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
 
     use flui_platform::capability::{Abandoned, WindowRef};
     use flui_platform::{SystemFailure, Unsupported, UnsupportedReason};
@@ -373,7 +374,7 @@ mod tests {
         }
 
         fn shown(&self) -> Vec<Shown> {
-            self.shown.lock().expect("BUG: the test's lock").clone()
+            self.shown.lock().clone()
         }
     }
 
@@ -386,15 +387,12 @@ mod tests {
             style: MESSAGEBOX_STYLE,
             _: &Dismisser,
         ) -> Result<MESSAGEBOX_RESULT, i32> {
-            self.shown
-                .lock()
-                .expect("BUG: the test's lock")
-                .push(Shown {
-                    owner,
-                    text: text.to_owned(),
-                    caption: caption.to_owned(),
-                    style,
-                });
+            self.shown.lock().push(Shown {
+                owner,
+                text: text.to_owned(),
+                caption: caption.to_owned(),
+                style,
+            });
             Ok(self.button)
         }
     }

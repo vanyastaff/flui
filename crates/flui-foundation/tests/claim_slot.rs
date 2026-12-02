@@ -1,12 +1,13 @@
 //! Executor and owner failures around the public request/reply contract.
 use flui_foundation::testing::CountingWaker;
 use flui_foundation::{ClaimHandle, ClaimOutcome, claim_slot};
+use parking_lot::Mutex;
 use std::future::Future;
 use std::io::Read;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
 use std::time::{Duration, Instant};
 
@@ -88,7 +89,6 @@ fn clone_reenters_delivery() {
     let waker = cloning_waker(move || {
         clone_owner
             .lock()
-            .expect("owner")
             .as_ref()
             .expect("live owner")
             .deliver(41)
@@ -98,7 +98,7 @@ fn clone_reenters_delivery() {
         Pin::new(&mut handle).poll(&mut Context::from_waker(&waker)),
         Poll::Ready(ClaimOutcome::Delivered(41))
     );
-    drop(owner.lock().expect("owner").take());
+    drop(owner.lock().take());
     next_request();
 }
 

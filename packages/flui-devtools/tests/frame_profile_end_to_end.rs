@@ -329,10 +329,8 @@ fn zero_history_capacity_keeps_counters_without_frames() {
 }
 
 fn retained_rendering_spans_cannot_charge_a_later_frame() {
-    use std::sync::{
-        Mutex,
-        atomic::{AtomicBool, Ordering},
-    };
+    use parking_lot::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use tracing::Subscriber;
     use tracing_subscriber::{Layer, layer::Context, registry::LookupSpan};
 
@@ -347,10 +345,7 @@ fn retained_rendering_spans_cannot_charge_a_later_frame() {
                     matches!(span.name(), "build" | "layout" | "paint" | "compositing")
                 })
             {
-                self.spans
-                    .lock()
-                    .expect("retained producer spans")
-                    .push(tracing::Span::current());
+                self.spans.lock().push(tracing::Span::current());
             }
         }
     }
@@ -390,20 +385,16 @@ fn retained_rendering_spans_cannot_charge_a_later_frame() {
         });
         for name in ["build", "layout", "paint", "compositing"] {
             assert!(
-                retained
-                    .lock()
-                    .expect("retained phases")
-                    .iter()
-                    .any(|span| span
-                        .metadata()
-                        .is_some_and(|metadata| metadata.name() == name)),
+                retained.lock().iter().any(|span| span
+                    .metadata()
+                    .is_some_and(|metadata| metadata.name() == name)),
                 "retained real {name} producer"
             );
         }
         std::thread::sleep(original.duration() + Duration::from_millis(20));
         laid.post_frame_handle()
             .schedule(move |_| {
-                let spans = std::mem::take(&mut *retained.lock().expect("retained phases"));
+                let spans = std::mem::take(&mut *retained.lock());
                 drop(spans);
             })
             .expect("retire old rendering spans");
@@ -533,13 +524,11 @@ fn retained_sampling_spans_end_at_exit_and_do_not_charge_a_later_frame() {
 fn a_closed_sampling_span_cannot_charge_listener_work_in_the_same_frame() {
     use flui_sdk::animation::{Animation, AnimationController, Curve};
     use flui_sdk::foundation::Listenable;
+    use parking_lot::Mutex;
     use std::{
         cell::{Cell, RefCell},
         rc::Rc,
-        sync::{
-            Mutex,
-            atomic::{AtomicBool, Ordering},
-        },
+        sync::atomic::{AtomicBool, Ordering},
         time::Instant,
     };
     use tracing::Subscriber;
@@ -561,14 +550,13 @@ fn a_closed_sampling_span_cannot_charge_listener_work_in_the_same_frame() {
                 })
                 && self.armed.swap(false, Ordering::Relaxed)
             {
-                *self.started.lock().expect("sampling boundary") =
-                    Some((id.clone(), Instant::now()));
+                *self.started.lock() = Some((id.clone(), Instant::now()));
             }
         }
         fn on_exit(&self, id: &tracing::span::Id, _: Context<'_, S>) {
             if !self.before {
                 let start = {
-                    let mut started = self.started.lock().expect("sampling boundary");
+                    let mut started = self.started.lock();
                     if started
                         .as_ref()
                         .is_some_and(|(candidate, _)| candidate == id)
@@ -579,7 +567,7 @@ fn a_closed_sampling_span_cannot_charge_listener_work_in_the_same_frame() {
                     }
                 };
                 if let Some((_, started)) = start {
-                    *self.elapsed.lock().expect("sampling extent") = started.elapsed();
+                    *self.elapsed.lock() = started.elapsed();
                 }
             }
         }
@@ -625,7 +613,7 @@ fn a_closed_sampling_span_cannot_charge_listener_work_in_the_same_frame() {
         let _listening = controller.listen(Rc::new(move || {
             let span = visit.borrow().clone();
             if let Some(span) = span {
-                let envelope = *elapsed.lock().expect("completed producer extent");
+                let envelope = *elapsed.lock();
                 assert!(!envelope.is_zero());
                 let _entered = span.enter();
                 // The later visit exceeds the measured first visit on any host;
@@ -644,7 +632,7 @@ fn a_closed_sampling_span_cannot_charge_listener_work_in_the_same_frame() {
         let sampling = frame
             .phase(Phase::AnimationSampling)
             .expect("real sampling");
-        let envelope = *boundary.elapsed.lock().expect("producer extent");
+        let envelope = *boundary.elapsed.lock();
         assert!(
             sampling.duration() <= envelope,
             "sampling includes a closed span's listener visit: {sampling:?}; producer: {envelope:?}"

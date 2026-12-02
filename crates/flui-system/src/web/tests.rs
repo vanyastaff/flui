@@ -8,10 +8,11 @@
 //! browser without a real gesture, which the tests of that path read as its
 //! answer, and a folder's files are stand-ins that say where they are.
 
+use parking_lot::Mutex;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use flui_platform::capability::{
     Abandoned, Capability, CapabilityRegistrar, Completion, CompletionSource, HostBridge, OwnerJob,
@@ -77,10 +78,7 @@ impl TestOwner {
         let jobs: Jobs = Arc::default();
         let queue = Arc::clone(&jobs);
         let poster = OwnerPoster::new(move |job| {
-            queue
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(job);
+            queue.lock().push(job);
             Ok(())
         });
         let pending = PendingCompletions::new();
@@ -108,7 +106,7 @@ impl TestOwner {
 
     /// Run the jobs queued so far.
     fn turn(&self) {
-        let jobs = std::mem::take(&mut *self.jobs.lock().unwrap_or_else(PoisonError::into_inner));
+        let jobs = std::mem::take(&mut *self.jobs.lock());
         let scope = OwnerScope::new(&self.pending);
         for job in jobs {
             job.run(&scope);

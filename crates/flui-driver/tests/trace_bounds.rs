@@ -429,8 +429,9 @@ fn a_redacted_trace_replay_refuses_the_row_that_would_type_the_redaction() {
 
 #[cfg(any(unix, windows))]
 mod scripted {
+    use parking_lot::Mutex;
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex};
 
     use flui_driver::protocol::error::{ErrorCode, ErrorObject};
     use flui_driver::protocol::events::Event;
@@ -769,7 +770,7 @@ mod scripted {
                 "semantics.act",
             ],
             Box::new(move |method, params| {
-                seen.lock().expect("the record").push(params.clone());
+                seen.lock().push(params.clone());
                 match method {
                     "windows.list" => Reply::Result(json!({ "windows": ["w7"] })),
                     "semantics.locate" => {
@@ -790,7 +791,7 @@ mod scripted {
         let mut driver = attach(&agent);
         let report = trace::replay(&Trace::open(&dir).expect("it reads"), &mut driver)
             .expect("the replay runs");
-        let sent = sent.lock().expect("the record").clone();
+        let sent = sent.lock().clone();
         let locate = &sent[1];
         assert_eq!(
             locate["locator"]["window"], "w7",

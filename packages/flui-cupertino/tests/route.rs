@@ -16,7 +16,7 @@ use flui_sdk::painting::styling::Color;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{ColoredBox, Routable, Router, RouterHandle, Text};
 use flui_testing::frame::{DrawList, RenderGeometry};
-use flui_testing::scenario::gesture::{Gesture, Pointer};
+use flui_testing::scenario::gesture::{Gesture, Pointer, tap_at};
 use flui_testing::scenario::{Headless, TestWindow, Tester, Unobserved, WindowSpec, find, matcher};
 
 /// `CupertinoRouteTransitionMixin.kTransitionDuration`
@@ -76,14 +76,6 @@ fn push_next(slot: &RouterSlot) {
 
 fn next_page() -> BoxedView {
     ColoredBox::new(NEXT_PAGE).into_view().boxed()
-}
-
-/// A tap at `at`, a point of the window rather than of an element: what the
-/// case pins is where the page takes pointers.
-fn tap_at(at: LogicalPoint) -> flui_protocol::input::ActionSequence {
-    Gesture::new()
-        .pointer(Pointer::touch(at).down().up())
-        .build()
 }
 
 pub fn cupertino_route_does_not_slide_under_reduced_motion() {

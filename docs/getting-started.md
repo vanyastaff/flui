@@ -89,9 +89,9 @@ The facade turns no design system on by default: to use `flui::material` or
 `flui::cupertino`, add `features = ["material"]` (or `"cupertino"`) to the `flui`
 dependency in the generated `Cargo.toml`.
 
-Add `--hot-reload` to `flui create` to generate the host/worker/types workspace
-used by the desktop reload runner. This workspace cannot run on Android or in
-a browser; use the ordinary template for those targets. See the [CLI guide](../crates/flui-cli/README.md) for
+`flui run` reloads the generated application on Linux, macOS and Windows with
+its `State` kept, with nothing in the project for it ([hot reload](hot-reload.md)).
+See the [CLI guide](../crates/flui-cli/README.md) for
 template and build options. What each platform has and has not been run on is
 tracked in [`platform-parity.md`](platform-parity.md); release requirements are in the
 [release spec](plans/specs/release/requirements.md).

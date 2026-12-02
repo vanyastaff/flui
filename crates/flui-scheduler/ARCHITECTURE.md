@@ -804,7 +804,7 @@ covers eager and lazy spawn, repeated-poll identity, cloned-waker coalescing,
 completion, cancellation, the next task, and destruction of a driver whose
 pending future exported its waker.
 
-**Allocation gate, not just a bench:** no CI job has a bench step, so
+**Allocation gate:**
 `tests/async_driver_ready_index_allocation.rs` (a dedicated counting-allocator
 binary) asserts that warm R=0 at N in {0, 100,000} and steady R=64 self-waking
 tasks both allocate nothing. This pins reuse of both task wakers and ready
@@ -814,23 +814,6 @@ collecting zero ready ids allocates nothing either way. That an idle pump
 reads no dormant task's readiness flag (an O(N) filter-scan calls `.load()`
 once per resident task per pump regardless of readiness): **Unasserted:** no
 test pins this.
-
-`benches/async_driver_pump.rs` (criterion) is evidence attached to the PR, not
-a gate. CI's `clippy`/`feature-matrix` jobs pass `--all-targets`/`--benches`,
-so this file is type-checked and lint-checked on every PR, and the `test`
-job's `cargo build --all-targets` step on main links it; what CI never does is run
-it. Measured under `[profile.release]` on a 13th Gen Intel Core i9-13900K,
-against a full scan of the task map:
-
-| Group | N/R | full scan | ready index |
-|---|---:|---:|---:|
-| `empty_pump` | 0 | 9.84 ns | 20.63 ns |
-| `empty_pump` | 100,000 | 208.18 µs | 22.93 ns |
-| `ready_heavy` | 1,000 | 124.95 µs | 122.92 µs |
-| `ready_heavy` | 10,000 | 1.5846 ms | 1.3314 ms |
-
-`ready_heavy` (R=N, every resident task polled) costs the same either way:
-with every task ready there is no O(N)-versus-O(R) gap to close.
 
 ### Identity exhaustion refuses reuse
 

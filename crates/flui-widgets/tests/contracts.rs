@@ -378,6 +378,7 @@ fn text_editing() {
             ("text_field::unfocused_field_does_not_receive_key_events", crate::text_field::unfocused_field_does_not_receive_key_events),
             ("text::an_enclosing_default_text_style_styles_a_bare_run", crate::text::an_enclosing_default_text_style_styles_a_bare_run),
             ("text::a_text_run_reads_the_ambient_direction_unless_it_names_one", crate::text::a_text_run_reads_the_ambient_direction_unless_it_names_one),
+            ("text::a_named_direction_takes_no_dependency_on_the_ambient_one", crate::text::a_named_direction_takes_no_dependency_on_the_ambient_one),
             ("text::the_system_text_scale_grows_each_span_once", crate::text::the_system_text_scale_grows_each_span_once),
             ("text::media_text_scaling_changes_the_laid_out_text", crate::text::media_text_scaling_changes_the_laid_out_text),
             ("text::a_rich_text_reads_the_style_and_weight_around_it", crate::text::a_rich_text_reads_the_style_and_weight_around_it),
@@ -394,8 +395,11 @@ fn text_editing() {
             ("text::a_shadowed_link_takes_no_stop_and_a_textless_label_is_still_read", crate::text::a_shadowed_link_takes_no_stop_and_a_textless_label_is_still_read),
             ("text::select_opens_a_link_and_space_activates_nothing_around_it", crate::text::select_opens_a_link_and_space_activates_nothing_around_it),
             ("text::a_link_the_layout_cut_takes_no_focus", crate::text::a_link_the_layout_cut_takes_no_focus),
-            ("text::links_keep_their_focus_and_presses_when_links_before_them_change", crate::text::links_keep_their_focus_and_presses_when_links_before_them_change),
+            ("text::links_keep_their_focus_when_links_before_them_change", crate::text::links_keep_their_focus_when_links_before_them_change),
+            ("text::a_press_spanning_a_rebuild_opens_the_link_it_began_on", crate::text::a_press_spanning_a_rebuild_opens_the_link_it_began_on),
             ("text::unmounting_a_linked_paragraph_releases_its_links", crate::text::unmounting_a_linked_paragraph_releases_its_links),
+            ("text::an_agent_taps_each_link_of_a_wrapped_paragraph", crate::text::an_agent_taps_each_link_of_a_wrapped_paragraph),
+            ("text::an_agent_taps_a_link_beside_a_textless_label", crate::text::an_agent_taps_a_link_beside_a_textless_label),
         ],
     );
 }
@@ -990,6 +994,7 @@ fn semantics_translation_and_routing() {
             ("semantics::semantics_sort_keys_reorder_published_siblings_after_local_updates", crate::semantics::semantics_sort_keys_reorder_published_siblings_after_local_updates),
             ("semantics::flow_repaint_and_delegate_replacement_update_accessible_children", crate::semantics::flow_repaint_and_delegate_replacement_update_accessible_children),
             ("semantics::custom_painter_regions_follow_semantics_only_updates_and_layout_size", crate::semantics::custom_painter_regions_follow_semantics_only_updates_and_layout_size),
+            ("semantics::an_agent_reaches_a_painted_region_on_the_hit_rects_a_clip_leaves", crate::semantics::an_agent_reaches_a_painted_region_on_the_hit_rects_a_clip_leaves),
             ("semantics::a_fields_runs_keep_their_identities_until_their_text_changes", crate::semantics::a_fields_runs_keep_their_identities_until_their_text_changes),
             ("semantics::a_clip_behavior_switch_republishes_what_the_clip_hides", crate::semantics::a_clip_behavior_switch_republishes_what_the_clip_hides as fn()),
             ("semantics::retained_visibility_hides_child_semantics_by_default", crate::semantics::retained_visibility_hides_child_semantics_by_default as fn()),
@@ -1032,6 +1037,7 @@ fn semantics_translation_and_routing() {
             ("raw_button::a_listener_panic_under_a_new_hold_leaves_no_hold_behind", crate::raw_button::a_listener_panic_under_a_new_hold_leaves_no_hold_behind),
             ("raw_button::hover_repaints_without_rebuilding", crate::raw_button::hover_repaints_without_rebuilding),
             ("raw_button::a_panicking_focus_edge_still_reports_the_shown_focus", crate::raw_button::a_panicking_focus_edge_still_reports_the_shown_focus),
+            ("raw_button::a_control_armed_with_its_kept_bindings_declares_them_live", crate::raw_button::a_control_armed_with_its_kept_bindings_declares_them_live),
         ],
     );
 }
@@ -1661,6 +1667,7 @@ fn layout_and_render_object_wiring() {
             ("custom_multi_child_layout::custom_multi_child_layout_mounts_render_object_and_positions_layout_id_children", crate::custom_multi_child_layout::custom_multi_child_layout_mounts_render_object_and_positions_layout_id_children),
             ("child_form::optional_child_is_a_builder_and_may_be_absent", crate::child_form::optional_child_is_a_builder_and_may_be_absent),
             ("child_type_swap::a_replaced_root_render_object_is_laid_out_in_the_frame_it_is_mounted", crate::child_type_swap::a_replaced_root_render_object_is_laid_out_in_the_frame_it_is_mounted),
+            ("child_type_swap::a_replaced_child_render_object_is_laid_out_in_the_frame_it_is_mounted", crate::child_type_swap::a_replaced_child_render_object_is_laid_out_in_the_frame_it_is_mounted),
             ("unchanged_child::a_child_handed_back_unchanged_is_built_only_when_something_it_reads_changes", crate::unchanged_child::a_child_handed_back_unchanged_is_built_only_when_something_it_reads_changes),
             ("unchanged_child::a_lazily_mounted_item_handed_back_unchanged_is_not_built_again", crate::unchanged_child::a_lazily_mounted_item_handed_back_unchanged_is_not_built_again),
             ("unchanged_child::an_element_keeps_the_view_it_is_offered_without_copying_it", crate::unchanged_child::an_element_keeps_the_view_it_is_offered_without_copying_it),
@@ -2015,8 +2022,12 @@ fn context_menu_area() {
         "context_menu_area",
         &[
             (
-                "context_menu_area::the_menu_opens_where_its_trigger_points",
-                crate::context_menu_area::the_menu_opens_where_its_trigger_points as fn(),
+                "context_menu_area::the_menu_opens_where_the_pointer_points",
+                crate::context_menu_area::the_menu_opens_where_the_pointer_points as fn(),
+            ),
+            (
+                "context_menu_area::the_menu_opens_below_the_row_for_assistive_technology",
+                crate::context_menu_area::the_menu_opens_below_the_row_for_assistive_technology,
             ),
             (
                 "context_menu_area::arrow_keys_home_and_end_move_between_items",

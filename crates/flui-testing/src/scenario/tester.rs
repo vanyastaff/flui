@@ -9,8 +9,8 @@ use flui_protocol::client::{CallError, Connection, EndChecks};
 use flui_protocol::error::ErrorCode;
 use flui_protocol::geometry::LogicalRect;
 use flui_protocol::input::{
-    Direction, DragParams, GestureOptions, LongPressParams, PressKeysParams, ScrollIntoViewParams,
-    ScrollUntilParams, SwipeParams, TapParams, TypeTextParams,
+    Direction, DragParams, GestureOptions, LongPressParams, PointerButton, PressKeysParams,
+    ScrollIntoViewParams, ScrollUntilParams, SwipeParams, TapParams, TypeTextParams,
 };
 use flui_protocol::locator::{LocateParams, Locator, Match, STRICT_CANDIDATES, resolve_strict};
 use flui_protocol::method::{
@@ -22,8 +22,9 @@ use flui_protocol::tree::{Node, ReadParams, Tree, WindowId, outline};
 use flui_protocol::wait::{SettleScope, UnsettledCause, UnsettledReason, WaitEnd};
 use flui_view::IntoView;
 
+use super::capture::{CaptureSite, StepCapture};
 use super::clock::VirtualClock;
-use super::error::{Diagnosis, OrRaise as _, TestError};
+use super::error::{Diagnosis, TestError};
 use super::find::{Find, Many, One, Quantity};
 use super::headless::{FRAME, Headless, Observed, SETTLE_LIMIT};
 use super::matcher::Matcher;
@@ -76,7 +77,8 @@ const JOURNAL_KEPT: usize = 32;
 /// settled, its frame audited, its root unmounted, its input lease released (on an unobserved
 /// target, which has no agent, the end runs neither the audit nor a release), the tester's
 /// [`ledger`](Tester::ledger) read, and what keeps the application busy after that (a timer, a
-/// ticker or background work left behind) fails the end. `finish` raises what did not pass;
+/// ticker or background work left behind) or a node the unmount left in the window's element,
+/// render or semantics tree fails the end. `finish` raises what did not pass;
 /// `Drop` writes it to the test's output and raises nothing. Otherwise the end releases and
 /// checks nothing, since the first failure is already on its way to the caller.
 ///
@@ -90,6 +92,8 @@ pub struct Tester<C: Target = Headless> {
     options: Option<GestureOptions>,
     /// Whether the end ran: [`Tester::finish`] or its twins.
     ended: bool,
+    /// Where the captures of its steps are written (ADR-0406 §2).
+    capture: CaptureSite,
 }
 
 impl<C: Target> std::fmt::Debug for Tester<C> {
@@ -107,6 +111,13 @@ pub(crate) struct Step {
     number: u64,
     verb: &'static str,
     caller: &'static Location<'static>,
+}
+
+impl Step {
+    /// The step's number in the journal, from 1.
+    pub(crate) fn number(&self) -> u64 {
+        self.number
+    }
 }
 
 impl std::fmt::Display for Step {
@@ -208,6 +219,61 @@ impl<C: Target> Tester<C> {
             journal: Journal::new(),
             options: None,
             ended: false,
+            capture: CaptureSite::of_mount(),
+        }
+    }
+
+    /// Raise `error` at the caller, the capture of its step's frame written first and named in
+    /// its diagnosis (ADR-0406 §2): the panicking form of every verb ends here, so the thread is
+    /// not unwinding while the frame is read. The write runs contained, so the failure raised is
+    /// `error` whatever the write does.
+    #[track_caller]
+    pub(crate) fn raise(&mut self, mut error: TestError) -> ! {
+        let step = error.diagnosis().step;
+        error.diagnosis_mut().capture = Some(self.write_capture(step));
+        error.raise()
+    }
+
+    /// `result`'s value, or [`Self::raise`] with its error.
+    #[track_caller]
+    pub(crate) fn raised<T>(&mut self, result: Result<T, TestError>) -> T {
+        match result {
+            Ok(value) => value,
+            Err(error) => self.raise(error),
+        }
+    }
+
+    /// Write the capture of the window's frame as the capture of `step`, through the
+    /// connection's hook. Writing it runs no owner turn and no code of the application's, and a
+    /// panic in it is the outcome [`StepCapture::Panicked`], so a raise that writes first
+    /// commits the same failure as one that does not.
+    pub(crate) fn write_capture(&mut self, step: u64) -> StepCapture {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.capture.write(&mut self.connection, step)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = step;
+            self.capture.refusal()
+        }
+    }
+
+    /// The directory of `step`'s capture, `suffix` appended to its number, for a capture taken
+    /// before the frame moved on (a parted recomputation's), or why the tester writes none.
+    pub(crate) fn capture_directory(
+        &self,
+        step: u64,
+        suffix: &str,
+    ) -> Result<std::path::PathBuf, StepCapture> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.capture.directory(step, suffix)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (step, suffix);
+            Err(self.capture.refusal())
         }
     }
 
@@ -231,6 +297,11 @@ impl<C: Target> Tester<C> {
 
     fn step(&mut self, verb: &'static str, caller: &'static Location<'static>) -> Step {
         self.journal.begin(verb, caller)
+    }
+
+    /// The number of the latest step the journal began; 0 before the first.
+    pub(crate) fn journal_step(&self) -> u64 {
+        self.journal.next
     }
 
     /// A step of the journal, and the guard that poisons the report should it unwind: what
@@ -298,7 +369,8 @@ impl<C: Connection> Tester<C> {
     #[track_caller]
     #[must_use]
     pub fn read(&mut self, find: &Find<One>) -> Node {
-        self.try_read(find).or_raise()
+        let result = self.try_read(find);
+        self.raised(result)
     }
 
     /// The one element `find` names.
@@ -322,7 +394,8 @@ impl<C: Connection> Tester<C> {
     #[track_caller]
     #[must_use]
     pub fn find_all(&mut self, find: &Find<Many>) -> Vec<Match> {
-        self.try_find_all(find).or_raise()
+        let result = self.try_find_all(find);
+        self.raised(result)
     }
 
     /// Every element `find` matches now, in tree order.
@@ -345,7 +418,8 @@ impl<C: Connection> Tester<C> {
     #[track_caller]
     #[must_use]
     pub fn rect(&mut self, find: &Find<One>) -> LogicalRect {
-        self.try_rect(find).or_raise()
+        let result = self.try_rect(find);
+        self.raised(result)
     }
 
     /// The bounds of the one element `find` names.
@@ -382,7 +456,8 @@ impl<C: Connection> Tester<C> {
     #[track_caller]
     #[must_use]
     pub fn snapshot(&mut self) -> Tree {
-        self.try_snapshot().or_raise()
+        let result = self.try_snapshot();
+        self.raised(result)
     }
 
     /// The window's semantics tree.
@@ -410,7 +485,7 @@ impl<C: Connection> Tester<C> {
     #[track_caller]
     pub fn tap(&mut self, find: &Find<One>) {
         if let Err(error) = self.try_tap(find) {
-            error.raise();
+            self.raise(error);
         }
     }
 
@@ -428,6 +503,41 @@ impl<C: Connection> Tester<C> {
         self.act::<ElementTap>(&step, find.locator(), params)
     }
 
+    /// Tap the one element `find` names with the secondary button, a right click, once the agent
+    /// finds it actionable as [`Self::tap`] does. The click reaches the element's secondary-tap
+    /// recognizers as pointer input. It has no semantic form: assistive technology's request for
+    /// a context menu is `show_context_menu`, which a widget binds where it chooses (a
+    /// `GestureDetector` binds it to its long press), so a policy that requires
+    /// [`InputPath::Semantic`](flui_protocol::input::InputPath) refuses the step.
+    ///
+    /// The counterpart in Flutter 3.50.1's `flutter_test` is `tap(finder, buttons:
+    /// kSecondaryButton)`.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::try_secondary_tap`] fails.
+    #[track_caller]
+    pub fn secondary_tap(&mut self, find: &Find<One>) {
+        if let Err(error) = self.try_secondary_tap(find) {
+            error.raise();
+        }
+    }
+
+    /// Tap the one element `find` names with the secondary button.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::try_tap`], and [`TestError::Agent`] with `not_supported` when the policy
+    /// requires the semantic path.
+    #[track_caller]
+    pub fn try_secondary_tap(&mut self, find: &Find<One>) -> Result<(), TestError> {
+        let step = self.step("secondary_tap", Location::caller());
+        let mut params = TapParams::new(find.locator().clone());
+        params.button = PointerButton::Secondary;
+        params.options = self.take_options();
+        self.act::<ElementTap>(&step, find.locator(), params)
+    }
+
     /// Press the one element `find` names for the platform's long-press delay, then release.
     ///
     /// # Panics
@@ -436,7 +546,7 @@ impl<C: Connection> Tester<C> {
     #[track_caller]
     pub fn long_press(&mut self, find: &Find<One>) {
         if let Err(error) = self.try_long_press(find) {
-            error.raise();
+            self.raise(error);
         }
     }
 
@@ -461,7 +571,7 @@ impl<C: Connection> Tester<C> {
     #[track_caller]
     pub fn drag(&mut self, find: &Find<One>, to: &Find<One>) {
         if let Err(error) = self.try_drag(find, to) {
-            error.raise();
+            self.raise(error);
         }
     }
 
@@ -487,7 +597,7 @@ impl<C: Connection> Tester<C> {
     #[track_caller]
     pub fn fling(&mut self, find: &Find<One>, direction: Direction) {
         if let Err(error) = self.try_fling(find, direction) {
-            error.raise();
+            self.raise(error);
         }
     }
 
@@ -512,7 +622,7 @@ impl<C: Connection> Tester<C> {
     #[track_caller]
     pub fn scroll_into_view(&mut self, find: &Find<One>) {
         if let Err(error) = self.try_scroll_into_view(find) {
-            error.raise();
+            self.raise(error);
         }
     }
 
@@ -538,7 +648,7 @@ impl<C: Connection> Tester<C> {
     #[track_caller]
     pub fn scroll_until_visible(&mut self, scrollable: &Find<One>, find: &Find<One>) {
         if let Err(error) = self.try_scroll_until_visible(scrollable, find) {
-            error.raise();
+            self.raise(error);
         }
     }
 
@@ -568,7 +678,7 @@ impl<C: Connection> Tester<C> {
     #[track_caller]
     pub fn type_text(&mut self, find: &Find<One>, text: &str) {
         if let Err(error) = self.try_type_text(find, text) {
-            error.raise();
+            self.raise(error);
         }
     }
 
@@ -598,7 +708,7 @@ impl<C: Connection> Tester<C> {
     #[track_caller]
     pub fn press_keys(&mut self, chords: &[&str]) {
         if let Err(error) = self.try_press_keys(chords) {
-            error.raise();
+            self.raise(error);
         }
     }
 
@@ -636,7 +746,7 @@ impl<C: Connection> Tester<C> {
     #[track_caller]
     pub fn expect<Q: Quantity>(&mut self, find: &Find<Q>, matcher: Matcher) {
         if let Err(error) = self.try_expect(find, matcher) {
-            error.raise();
+            self.raise(error);
         }
     }
 
@@ -685,7 +795,8 @@ impl<C: Connection> Tester<C> {
     /// As [`Self::try_wait_settled`] fails.
     #[track_caller]
     pub fn wait_settled(&mut self) -> SettledAt {
-        self.try_wait_settled().or_raise()
+        let result = self.try_wait_settled();
+        self.raised(result)
     }
 
     /// Hold out until the application settles.
@@ -713,10 +824,14 @@ impl<C: Connection> Tester<C> {
         let step = self.step("checks", caller);
         let _running = self.report.guard(step.verb, step.caller);
         let result = body(&mut Checks { tester: self });
-        let soft = self.report.take_soft();
-        if !soft.is_empty() {
+        if self.report.has_soft() {
+            // The frame at the end of the body (ADR-0406 §2), later than a soft failure the body
+            // acted after, written while the report still holds them.
+            let capture = self.write_capture(step.number);
+            let soft = self.report.take_soft();
             let message = format!(
-                "{} soft failure(s) in the checks at {caller}:\n- {}",
+                "{} soft failure(s) in the checks at {caller}:\n- {}\nThe frame's capture: \
+                 {capture}",
                 soft.len(),
                 soft.join("\n- ")
             );
@@ -913,6 +1028,7 @@ impl<C: Target> Tester<C> {
             outline: shown,
             unsettled,
             journal: self.journal.before(step),
+            capture: None,
             registration: Some(self.report.register()),
         }
     }
@@ -964,7 +1080,8 @@ impl<C: Target + VirtualClock> Tester<C> {
         let step = self.step(verb, caller);
         let _running = self.report.guard(step.verb, step.caller);
         if let Err(error) = self.connection.advance(by) {
-            self.failed(&step, error).raise();
+            let error = self.failed(&step, error);
+            self.raise(error);
         }
     }
 }
@@ -979,9 +1096,12 @@ impl<C: Target + VirtualClock> Tester<C> {
     /// As [`Self::try_settle`] fails.
     #[track_caller]
     pub fn settle(&mut self) -> Settled<'_, C> {
-        match self.try_settle() {
-            Ok(settled) => settled,
-            Err(error) => error.raise(),
+        let at = self.settle_step(Location::caller());
+        let at = self.raised(at);
+        Settled {
+            frame: at.frame,
+            running: Vec::new(),
+            _tester: self,
         }
     }
 
@@ -993,14 +1113,19 @@ impl<C: Target + VirtualClock> Tester<C> {
     /// among them: [`Self::freeze_at`] holds such a frame instead.
     #[track_caller]
     pub fn try_settle(&mut self) -> Result<Settled<'_, C>, TestError> {
-        let step = self.step("settle", Location::caller());
-        let _running = self.report.guard(step.verb, step.caller);
-        let at = self.settled(&step, SETTLE_LIMIT)?;
+        let at = self.settle_step(Location::caller())?;
         Ok(Settled {
             frame: at.frame,
             running: Vec::new(),
             _tester: self,
         })
+    }
+
+    /// The step of [`Self::settle`] and [`Self::try_settle`].
+    fn settle_step(&mut self, caller: &'static Location<'static>) -> Result<SettledAt, TestError> {
+        let step = self.step("settle", caller);
+        let _running = self.report.guard(step.verb, step.caller);
+        self.settled(&step, SETTLE_LIMIT)
     }
 
     /// Run the application for `after`, then hold the frame at that instant with the causes
@@ -1018,7 +1143,10 @@ impl<C: Target + VirtualClock> Tester<C> {
         let _running = self.report.guard(step.verb, step.caller);
         let running = match self.connection.settle(Duration::ZERO) {
             Ok(outcome) => outcome.unsettled,
-            Err(error) => self.failed(&step, error).raise(),
+            Err(error) => {
+                let error = self.failed(&step, error);
+                self.raise(error)
+            }
         };
         Settled {
             frame: self.connection.reading().frame,
@@ -1195,9 +1323,9 @@ mod tests {
 
     use super::super::find;
     use super::super::headless::Headless;
-    use super::super::testing::RecordingConnection;
+    use super::super::testing::{FramelessConnection, PanickingCapture, RecordingConnection};
     use super::super::window::TestWindow;
-    use super::{TestError, Tester};
+    use super::{CaptureSite, StepCapture, TestError, Tester};
 
     /// A strict read asks the window for no more matches than an ambiguity names and counts the
     /// rest from what the window left out; `find_all` asks for every match.
@@ -1222,5 +1350,78 @@ mod tests {
             "the strict read is bounded, the read of all is not"
         );
         t.finish();
+    }
+
+    /// A connection that reads no frame in process, as a device's does, writes no capture of a
+    /// raised step and says so.
+    ///
+    /// Fails if the writer names a directory it did not write, or writes the frame of another
+    /// connection.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_connection_without_a_frame_says_so() {
+        let root = tempfile::tempdir().expect("a scratch directory");
+        let connection = Headless::mount(Text::new("Hello"), &TestWindow::default());
+        let window = connection.window_id();
+        let mut t = Tester::over(FramelessConnection::new(connection), window);
+        t.capture = CaptureSite::under(root.path());
+        let refused = t.try_tap(&find::text("Absent"));
+        let step = refused
+            .as_ref()
+            .expect_err("nothing matches")
+            .diagnosis()
+            .step;
+        drop(refused);
+        let capture = t.write_capture(step);
+        assert_eq!(capture, StepCapture::NoFrame);
+        assert_eq!(
+            capture.to_string(),
+            "none: the connection reads no frame in process"
+        );
+        assert_eq!(
+            std::fs::read_dir(root.path())
+                .expect("the root is readable")
+                .count(),
+            0,
+            "nothing was written"
+        );
+        t.finish();
+    }
+
+    /// A capture whose write panics is the outcome `Panicked`, named in the diagnosis, and the
+    /// step raises its own failure: the write runs contained after the failure is built.
+    ///
+    /// Fails if the write's panic replaces the verb's, or if the diagnosis calls the capture
+    /// written.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_write_that_panics_leaves_the_failure_raised() {
+        use flui_foundation::panic::{FirstPanic, discard_payload, payload_text};
+
+        let root = tempfile::tempdir().expect("a scratch directory");
+        let mut first = FirstPanic::new();
+        let returned = first.contain(|| {
+            let connection = Headless::mount(Text::new("Hello"), &TestWindow::default());
+            let window = connection.window_id();
+            let mut t = Tester::over(PanickingCapture::new(connection), window);
+            t.capture = CaptureSite::under(root.path());
+            t.tap(&find::text("Absent"));
+        });
+        assert!(returned.is_none(), "the tap raised");
+        let payload = first.into_payload().expect("a raise is a panic");
+        let message = payload_text(payload.as_ref())
+            .expect("a raise panics with its message")
+            .to_owned();
+        discard_payload(payload);
+        assert!(message.contains("nothing matches"), "{message}");
+        let line = message
+            .lines()
+            .find_map(|line| line.strip_prefix("The frame's capture: "))
+            .unwrap_or_else(|| panic!("no capture line in {message:?}"));
+        assert!(
+            line.starts_with("not written to ")
+                && line.ends_with(": the write panicked: the capture hook failed"),
+            "{line}"
+        );
     }
 }

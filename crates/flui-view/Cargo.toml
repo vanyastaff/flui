@@ -147,18 +147,11 @@ default = []
 # `ReconcileEventCollector` Layer fixture. Downstream
 # test crates flip this to install the collector. Pulls in the
 # optional `tracing-subscriber` dep at build time. `testing::seam`
-# prints the element tree through `flui-foundation/testing`.
-testing = ["dep:tracing-subscriber", "flui-foundation/testing"]
+# prints the element tree through `flui-foundation/testing`, and `testing::stale` mounts
+# a render object of `flui-rendering`'s kit.
+testing = ["dep:tracing-subscriber", "flui-foundation/testing", "flui-rendering/testing"]
 # Serialization of `persist::Revision`.
 serde = ["dep:serde"]
-
-[[bench]]
-name = "key_storage_shape"
-harness = false
-
-[[bench]]
-name = "static_path_algorithm"
-harness = false
 
 [[bench]]
 name = "global_key_reparent_latency"

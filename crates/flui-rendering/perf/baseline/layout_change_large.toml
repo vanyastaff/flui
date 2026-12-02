@@ -3,7 +3,7 @@
 # counts, not timings.
 
 [layout_change_large]
-allocated_bytes = 4032
-allocations = 32
+allocated_bytes = 256
+allocations = 8
 instructions = 258201
 reallocations = 0

@@ -1159,10 +1159,11 @@ impl std::fmt::Debug for PostFrameHandle {
 
 #[cfg(test)]
 mod tests {
+    use parking_lot::Mutex;
     use std::cell::Cell;
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::rc::Rc;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
 
     use static_assertions::assert_not_impl_any;
 
@@ -1213,7 +1214,7 @@ mod tests {
                 counted.set(counted.get() + 1);
                 reentrant
                     .schedule(move |_| {
-                        reentrant_log.lock().expect("log").push(3);
+                        reentrant_log.lock().push(3);
                     })
                     .expect("lane alive");
                 panic!("first callback poisons this frame, not the uninvoked queue");
@@ -1221,13 +1222,13 @@ mod tests {
             .expect("lane alive");
         let shared_log = log.clone();
         scheduler.add_post_frame_callback(Box::new(move |_| {
-            shared_log.lock().expect("log").push(1);
+            shared_log.lock().push(1);
         }));
         let local_log = log.clone();
         owner
             .post_frame_handle()
             .schedule(move |_| {
-                local_log.lock().expect("log").push(2);
+                local_log.lock().push(2);
             })
             .expect("lane alive");
 
@@ -1240,17 +1241,14 @@ mod tests {
         });
         assert!(panicked.is_err());
         assert_eq!(scheduler.phase(), SchedulerPhase::Idle);
-        assert!(
-            log.lock().expect("log").is_empty(),
-            "the poisoned frame stops delivery"
-        );
+        assert!(log.lock().is_empty(), "the poisoned frame stops delivery");
         let (_retry_frame, _) = flui_testing::log_capture::capture(|| {
             owner
                 .drive_frame(crate::Instant::now(), || {}, || {})
                 .expect("live owner frame");
         });
         assert_eq!(
-            *log.lock().expect("log"),
+            *log.lock(),
             [1, 2, 3],
             "uninvoked callbacks retain original registration order across both lanes"
         );

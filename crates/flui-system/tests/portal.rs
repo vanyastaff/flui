@@ -2,6 +2,7 @@
 //! stand-in desktop portal served on a private bus, and its answers come
 //! back through the `Request` objects as the real portal sends them.
 
+use parking_lot::Mutex;
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader};
@@ -10,8 +11,8 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use flui_platform::SystemFailure;
@@ -180,11 +181,7 @@ struct RequestObject {
 #[zbus::interface(name = "org.freedesktop.portal.Request")]
 impl RequestObject {
     async fn close(&self, #[zbus(object_server)] server: &zbus::ObjectServer) {
-        self.script
-            .closed
-            .lock()
-            .expect("closed")
-            .push(self.path.clone());
+        self.script.closed.lock().push(self.path.clone());
         let _ = server.remove::<Self, _>(self.path.as_str()).await;
     }
 }
@@ -199,11 +196,7 @@ struct SessionObject {
 #[zbus::interface(name = "org.freedesktop.portal.Session")]
 impl SessionObject {
     async fn close(&self, #[zbus(object_server)] server: &zbus::ObjectServer) {
-        self.script
-            .sessions_closed
-            .lock()
-            .expect("sessions closed")
-            .push(self.path.clone());
+        self.script.sessions_closed.lock().push(self.path.clone());
         let _ = server.remove::<Self, _>(self.path.as_str()).await;
     }
 }
@@ -225,24 +218,19 @@ fn object_path(header: &Header<'_>, kind: &str, options: &Results, key: &str) ->
 
 impl Script {
     fn record(&self, call: Call) {
-        self.calls.lock().expect("calls").push(call);
+        self.calls.lock().push(call);
     }
 
     fn version(&self, interface: &'static str, newest: u32) -> u32 {
         self.versions
             .lock()
-            .expect("versions")
             .get(interface)
             .copied()
             .unwrap_or(newest)
     }
 
     fn next(&self) -> (u32, Results) {
-        self.responses
-            .lock()
-            .expect("responses")
-            .pop_front()
-            .unwrap_or_default()
+        self.responses.lock().pop_front().unwrap_or_default()
     }
 
     /// Answer the request `token` names for `header`'s sender, as the
@@ -272,7 +260,7 @@ impl Script {
                 .sender()
                 .expect("a method call has a sender")
                 .to_string();
-            self.held.lock().expect("held").push((caller, path.clone()));
+            self.held.lock().push((caller, path.clone()));
             connection
                 .object_server()
                 .at(
@@ -380,7 +368,7 @@ impl Trash {
             path: fd_path(&fd),
             writable: fd_writable(&fd),
         });
-        *self.0.trashed.lock().expect("trashed")
+        *self.0.trashed.lock()
     }
 }
 
@@ -413,11 +401,7 @@ impl FileChooser {
             title,
             options: names,
         });
-        self.0
-            .dialog_options
-            .lock()
-            .expect("options")
-            .push(options.clone());
+        self.0.dialog_options.lock().push(options.clone());
         self.0.respond(connection, &header, &options).await
     }
 
@@ -435,11 +419,7 @@ impl FileChooser {
             title,
             options: names,
         });
-        self.0
-            .dialog_options
-            .lock()
-            .expect("options")
-            .push(options.clone());
+        self.0.dialog_options.lock().push(options.clone());
         self.0.respond(connection, &header, &options).await
     }
 }
@@ -523,11 +503,7 @@ impl GlobalShortcuts {
             )
             .await
             .expect("the session's object is served");
-        self.0
-            .sessions
-            .lock()
-            .expect("sessions")
-            .push(session.clone());
+        self.0.sessions.lock().push(session.clone());
         let results = HashMap::from([(
             "session_handle".to_owned(),
             OwnedVariant::try_from(Variant::from(session)).expect("an owned string"),
@@ -550,7 +526,6 @@ impl GlobalShortcuts {
             self.0
                 .sessions
                 .lock()
-                .expect("sessions")
                 .iter()
                 .any(|made| made == session.as_str()),
             "the shortcuts are bound to a session the portal made"
@@ -567,7 +542,7 @@ impl GlobalShortcuts {
                 })
                 .collect(),
         });
-        let triggers = self.0.triggers.lock().expect("triggers").clone();
+        let triggers = self.0.triggers.lock().clone();
         let bound = shortcuts
             .into_iter()
             .map(|(id, _)| {
@@ -640,11 +615,7 @@ impl StandIn {
 
     /// Report `version` for `interface` (its last name, `OpenURI`).
     pub(crate) fn set_version(&self, interface: &'static str, version: u32) {
-        self.script
-            .versions
-            .lock()
-            .expect("versions")
-            .insert(interface, version);
+        self.script.versions.lock().insert(interface, version);
     }
 
     /// Answer `BindShortcuts` with `trigger` for the shortcut `id`.
@@ -652,22 +623,17 @@ impl StandIn {
         self.script
             .triggers
             .lock()
-            .expect("triggers")
             .insert(id.to_owned(), trigger.to_owned());
     }
 
     /// The sessions made, oldest first.
     pub(crate) fn sessions(&self) -> Vec<String> {
-        self.script.sessions.lock().expect("sessions").clone()
+        self.script.sessions.lock().clone()
     }
 
     /// The sessions a caller closed, oldest first.
     pub(crate) fn sessions_closed(&self) -> Vec<String> {
-        self.script
-            .sessions_closed
-            .lock()
-            .expect("sessions closed")
-            .clone()
+        self.script.sessions_closed.lock().clone()
     }
 
     /// Send the `GlobalShortcuts` signal `member` for `session` as the
@@ -710,7 +676,7 @@ impl StandIn {
 
     /// The requests held so far: the caller's unique name and the path.
     pub(crate) fn held(&self) -> Vec<(String, String)> {
-        self.script.held.lock().expect("held").clone()
+        self.script.held.lock().clone()
     }
 
     /// Answer the held request at `path` as the portal.
@@ -739,20 +705,16 @@ impl StandIn {
     }
 
     pub(crate) fn answer(&self, code: u32, results: Results) {
-        self.script
-            .responses
-            .lock()
-            .expect("responses")
-            .push_back((code, results));
+        self.script.responses.lock().push_back((code, results));
     }
 
     pub(crate) fn calls(&self) -> Vec<Call> {
-        self.script.calls.lock().expect("calls").clone()
+        self.script.calls.lock().clone()
     }
 
     /// The `Request` paths a caller closed, oldest first.
     pub(crate) fn closed(&self) -> Vec<String> {
-        self.script.closed.lock().expect("closed").clone()
+        self.script.closed.lock().clone()
     }
 }
 
@@ -840,9 +802,9 @@ fn the_launcher_reaches_the_open_uri_and_trash_portals() {
         "an interaction ended some other way names the portal's response, not a guess"
     );
 
-    *portal.script.trashed.lock().expect("trashed") = 1;
+    *portal.script.trashed.lock() = 1;
     assert_eq!(settle(&mut host, launcher.trash_path(&file)), Ok(Ok(())));
-    *portal.script.trashed.lock().expect("trashed") = 0;
+    *portal.script.trashed.lock() = 0;
     assert_eq!(
         settle(&mut host, launcher.trash_path(&file)),
         Ok(Err(LaunchError::Denied))
@@ -855,7 +817,7 @@ fn the_launcher_reaches_the_open_uri_and_trash_portals() {
         "a missing file is refused before the portal is asked"
     );
 
-    *portal.script.trashed.lock().expect("trashed") = 1;
+    *portal.script.trashed.lock() = 1;
     let link = file.with_extension("link");
     let _ = std::fs::remove_file(&link);
     std::os::unix::fs::symlink(&file, &link).expect("a symbolic link");
@@ -1006,7 +968,7 @@ fn the_dialogs_reach_the_file_chooser_and_answer_its_picks() {
             options: ["current_name", "handle_token"].map(str::to_owned).to_vec(),
         }
     );
-    let options = portal.script.dialog_options.lock().expect("options");
+    let options = portal.script.dialog_options.lock();
     let folder = Vec::<u8>::try_from(options[0]["current_folder"].clone()).expect("bytes");
     assert_eq!(folder, b"/home/me\0", "the folder is NUL-terminated bytes");
     let filters = Vec::<(String, Vec<(u32, String)>)>::try_from(options[0]["filters"].clone())
@@ -1145,7 +1107,7 @@ fn a_portal_save_without_an_extension_is_named_after_the_selected_filter() {
 
     // What the chooser was offered: a file name as a glob of itself, and
     // every file as the one glob that matches each.
-    let options = portal.script.dialog_options.lock().expect("options");
+    let options = portal.script.dialog_options.lock();
     let filters = Vec::<(String, Vec<(u32, String)>)>::try_from(options[0]["filters"].clone())
         .expect("a(sa(us))");
     assert_eq!(
@@ -1198,7 +1160,7 @@ fn a_save_dialog_reports_the_filter_the_portal_says_was_selected() {
         "a portal that does not say reports none"
     );
 
-    let options = portal.script.dialog_options.lock().expect("options");
+    let options = portal.script.dialog_options.lock();
     let current = <(String, Vec<(u32, String)>)>::try_from(options[0]["current_filter"].clone())
         .expect("(sa(us))");
     assert_eq!(

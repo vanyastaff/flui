@@ -13,8 +13,8 @@
 //! here, and a step that panicked ends the transfer with
 //! [`HttpError::Host`].
 
+use parking_lot::{Condvar, Mutex, MutexGuard};
 use std::collections::VecDeque;
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
 use flui_platform::http::HttpError;
 
@@ -79,7 +79,7 @@ impl Transfer {
     }
 
     fn lock(&self) -> MutexGuard<'_, TransferState> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        self.state.lock()
     }
 
     /// Records the end, unless the task ended already, and wakes the
@@ -110,10 +110,7 @@ impl Transfer {
                     detail: "the task ended without a response".to_owned(),
                 }));
             }
-            state = self
-                .changed
-                .wait(state)
-                .unwrap_or_else(PoisonError::into_inner);
+            self.changed.wait(&mut state);
         }
     }
 
@@ -135,10 +132,7 @@ impl Transfer {
             if let Some(end) = &state.end {
                 return end.clone().map(|()| None);
             }
-            state = self
-                .changed
-                .wait(state)
-                .unwrap_or_else(PoisonError::into_inner);
+            self.changed.wait(&mut state);
         }
     }
 

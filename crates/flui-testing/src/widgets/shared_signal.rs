@@ -143,6 +143,27 @@ impl<T: Clone + 'static> SharedSignal<T> {
         });
     }
 
+    /// [`set`](Self::set) that compares first: an equal value marks no reader, as
+    /// [`flui_view::SignalWriteExt::set_if_changed`] does. Returns whether it wrote.
+    pub fn set_if_changed(&self, value: T) -> bool
+    where
+        T: PartialEq,
+    {
+        let bound = self.shared.bound.borrow();
+        if let Some(bound) = bound.as_ref() {
+            return bound
+                .writer
+                .write(|ctx| bound.signal.set_if_changed(ctx, value))
+                .expect("the bound signal is alive while its view is mounted");
+        }
+        let mut initial = self.shared.initial.borrow_mut();
+        let changed = *initial != value;
+        if changed {
+            *initial = value;
+        }
+        changed
+    }
+
     /// Change the value from an event callback that holds the caller's `ctx`.
     ///
     /// # Errors

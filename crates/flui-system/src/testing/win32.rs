@@ -3,11 +3,12 @@
 //! modal loop, and the stand-ins of the OS seams (the shell, the hot keys,
 //! the taskbar), each answering as the test sets it.
 
+use parking_lot::Mutex;
 use std::cell::{Cell, RefCell};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use windows::Win32::UI::Input::KeyboardAndMouse::HOT_KEY_MODIFIERS;
 use windows::Win32::UI::Shell::TBPFLAG;
@@ -104,7 +105,7 @@ impl FakeShell {
 
     /// What it was asked to execute.
     pub(crate) fn executed(&self) -> Vec<String> {
-        self.executed.lock().expect("BUG: the test's lock").clone()
+        self.executed.lock().clone()
     }
 }
 
@@ -127,7 +128,6 @@ impl ShellSystem for FakeShell {
     fn execute(&self, target: &OsStr, _: Option<Owner>) -> Result<(), i32> {
         self.executed
             .lock()
-            .expect("BUG: the test's lock")
             .push(target.to_string_lossy().into_owned());
         Ok(())
     }

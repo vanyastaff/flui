@@ -16,11 +16,11 @@
   the sentences of §1 and §7 that a restart event arrives with a code patcher only: the hook
   reports the version loaded, and the loop derives a reassemble or a restart from its own record.
   [ADR-0394](ADR-0394-application-code-reloads-as-an-image-the-element-tree-adopts.md) for §7's
-  exit only: the dlopen path goes when images load on the three desktops and then on the iOS
-  Simulator (ADR-0394 §7), with no code patcher.
+  exit only: images replace the worker path, which ADR-0394 §7 deletes, and the scene plugin
+  stays; no code patcher arrives.
 - **Related:** [ADR-0094](ADR-0094-hot-reload-through-subsecond.md) (the rejected Subsecond
   record this one takes the seam from); [ADR-0108](ADR-0108-plugin-scene-render-callback-safety.md)
-  (the scene callback's lifetime contract); [ADR-0111](ADR-0111-worker-image-lifetime.md) (worker
+  (the scene callback's lifetime contract); [ADR-0111](ADR-0111-worker-image-lifetime.md) (admitted
   images stay mapped); [ADR-0088](ADR-0088-official-packages-sdk-and-facade.md) (official packages
   build on `flui-sdk`; its `hooks` module and surface ceiling);
   [ADR-0081](ADR-0081-workspace-tiers-and-reach-facts.md) (the exceptions this record is the exit
@@ -233,42 +233,37 @@ user code:
   binding, pipeline owner and layer tree behind one frame call) and its `PluginFrameError`,
   `Scene` and `LayerTree`, and `TextContextHandle`. The binding, `PipelineCell` and
   `PipelineOwner` stay behind `PluginPipeline`, and `flui_view::__runtime` stays out of the SDK,
-  as `crates/flui-view/ARCHITECTURE.md` requires. These items leave with the dlopen path (§7).
+  as `crates/flui-view/ARCHITECTURE.md` requires. These items stay while the scene plugin does (§7).
 - No core crate, no host and not the facade names the package in any form: `flui-app`,
   `flui-runtime` and `flui` have no edge to it, and the facade has no reload feature, by the rule
   that the facade names no official package (ADR-0088 §6). An application adds the package as a
-  direct dependency. `flui create --hot-reload` generates the host, worker and types crates, each
-  of which names it directly: that split is how the package reloads, so the template has no
-  build without it, and the template leaves with the dlopen path (§7). The host turns on
-  `host-hook` only through its `reload` feature, which `flui run` builds with; its default
-  `linked` build links the logic crate and installs no hook, so a release build carries no
-  loader or watcher.
+  direct dependency, or runs under the development launcher `flui run` builds, which names it
+  (ADR-0394 §1); no `flui create` template names it, and a release build carries no loader or
+  watcher.
 - The package reaches the application only through the hooks of §1 and §3.
 
-§7. **The dlopen path is the package's implementation, and a code patcher is its exit.**
+§7. **The dlopen path is the package's implementation, and ADR-0394 is its exit.**
 
-- The worker `cdylib` with its host and types crates, the `--scene` plugin and their loaders are how
-  the package implements the hooks today. The framework states no rule about them; ADR-0108 and
-  ADR-0111 hold their lifetime contracts.
-- What the path keeps in the framework is debt whose `exit` is this record: `flui-view`'s
-  `REGISTRY_STACK` in `ManuallyDrop` form; the package's `globals` entries
-  (`dispatch::REQUEST_REBUILD`, the three statics `app_plugin!` emits,
-  the thread-local `worker::WORKER_BUILDS`); its `reach-exceptions` for `windows`
-  and `android_log-sys`, which the loader needs.
-- The dlopen path is deleted when a code patcher implements `DevReloadHook` on Windows, macOS and
-  Linux. Then the worker template, the dlopen driver, the `hot_reload_counter` and
-  `hot_reload_lifecycle_fixture` examples and the entries above go together, and `cargo xtask
-  globals` and `cargo xtask reach` report any that is left as stale. The patcher's record says
-  whether the Android scene plugin, and the entries it needs, stay.
-- A code patcher arrives as its own `Proposed` record, with the per-call seam it needs. Subsecond
-  is the candidate, under the condition in "More information". ADR-0394 is the exit, and it
-  needs no patcher.
+- The `--scene` plugin and `app_plugin!`, ADR-0394's images and their loader are how the package
+  implements the hooks. The framework states no rule about them; ADR-0108 and ADR-0111 hold their
+  lifetime contracts.
+- What the path keeps in the framework is debt: `flui-view`'s `REGISTRY_STACK` in `ManuallyDrop`
+  form; the three statics `app_plugin!` emits; its `reach-exceptions` for `windows` and
+  `android_log-sys`, which the loader needs and which stay with it, since ADR-0394's images load
+  through it too.
+- ADR-0394 §7 deleted the worker path: the worker template, the worker driver and hook,
+  `hot_reload_worker!`, the `hot_reload_counter` example, the `dispatch::REQUEST_REBUILD` and
+  `worker::WORKER_BUILDS` statics and `flui run`'s host/worker projects. The scene plugin stayed,
+  with `app_plugin!`, the `hot_reload_lifecycle_fixture` example that loads it and the entries
+  above it needs.
+- A code patcher would arrive as its own `Proposed` record, with the per-call seam it needs;
+  ADR-0394 needs none.
 
 ### Consequences
 
 - Good, because "called only on the owner thread" is a type fact: an instance cannot leave the
   thread that built it, and a hook keeps owner-local state without locks.
-- Good, because each hook has one set of calls on every host that accepts it, so a worker hook no
+- Good, because each hook has one set of calls on every host that accepts it, so a polled hook no
   longer sits silently on Android and a scene hook no longer sits silently on the desktop.
 - Good, because the fifteen exceptions name an accepted record with a stated exit.
 - Good, because a second owner thread gets an instance of its own from the same configuration.
@@ -277,7 +272,7 @@ user code:
 - Bad, because `cargo xtask send-positions` gains the two factories' `Send` and `Sync` positions
   while losing the hook's `Send` supertrait; they stay because the factory really crosses threads
   inside `AppConfig` (ADR-0323 §2, a `handle`).
-- Bad, because `flui create --hot-reload` stays a three-crate project until a code patcher arrives,
+- Bad, because a reload that kept `State` needed a three-crate project until ADR-0394,
   and Android and the web have no widget reload.
 - Neutral, because the reload tiers are ADR-0393's, which a hook reports as versions.
 
@@ -296,7 +291,7 @@ user code:
   for the facade.
 - **`cargo xtask workspace`.** It refuses `edge-exceptions` under `packages/`, so the package's move
   there proves "on `flui-sdk` alone". `cargo xtask globals` and `cargo xtask reach` read §7's entries,
-  each with `exit = "ADR-0311"`, and report each as stale once the dlopen path is gone.
+  each with `exit = "ADR-0311"`, and report each as stale once nothing it names remains.
 - **Tests that exist.** The host's `dev_reload_hook_matrix` (`crates/flui-app/src/app/hot_reload/tests.rs`):
   `a_version_polled_through_the_hook_reassembles_the_ui_runtime`,
   `without_a_hook_the_frame_is_unchanged`, `one_version_reaches_every_ui_runtime_exactly_once`,
@@ -307,9 +302,8 @@ user code:
   `a_panicking_attach_leaves_the_loop_without_reload` (ADR-0393 §3 replaced
   `each_reload_event_maps_to_the_ui_runtime_tier` with the record's tests); the runner's
   `main_window_reload_hook_stays_attached_across_failed_reopens_and_detaches_with_loop`. The
-  package's (`packages/flui-hot-reload/src/hook/tests.rs`): `event_for_maps_each_driver_outcome`,
-  `a_rebuild_request_asks_for_a_reassemble_and_wakes_once_until_detached`,
-  `an_artifact_change_wakes_the_host`, `dropping_an_attached_hook_joins_its_watcher`,
+  package's (`packages/flui-hot-reload/src/hook/tests.rs`):
+  `an_artifact_change_wakes_the_host`, `dropping_a_watcher_joins_its_thread`,
   `scene_frame_without_a_loaded_plugin_draws_nothing` and `scene_frame_reset_recovery_matrix`.
   `flui-view`'s `a_wake_clone_calls_the_same_host_request`.
 - **Tests the implementing change adds.** The factory is called once per loop, on that loop's
@@ -327,7 +321,7 @@ user code:
 - Good, because nothing changes and the tests already pass.
 - Bad, because `Send` stays on a value that never leaves the owner thread, and the host keeps it
   behind `Arc<Mutex<_>>`, both in the "Not" column.
-- Bad, because one trait holds two roles that a host may not call together: a worker hook does
+- Bad, because one trait holds two roles that a host may not call together: a polled hook does
   nothing on Android, and the trait's docs carry the table that says which host calls which.
 - Bad, because one instance cannot serve two owner threads.
 

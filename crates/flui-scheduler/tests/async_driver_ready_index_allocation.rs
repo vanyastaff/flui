@@ -1,7 +1,6 @@
 //! The complexity proof for the async driver's ready index:
 //! [`OwnerFrame::pump_background`] must cost allocations proportional to *ready*
-//! work, not resident tasks. No CI job runs a bench, so this test — not
-//! `benches/async_driver_pump.rs` — is the merge-blocking gate.
+//! work, not resident tasks.
 //!
 //! A dedicated integration-test binary (never the crate's `--lib` unit
 //! tests, and never a criterion bench) specifically so installing a

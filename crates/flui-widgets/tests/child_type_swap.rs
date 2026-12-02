@@ -14,22 +14,25 @@
 //!
 //! Both positions matter and neither subsumes the other:
 //!
-//! - At the **pipeline root**, the replacement also re-roots the pipeline —
-//!   the harness has to re-establish `root_id` and the root constraints for
+//! - At the **pipeline root**, where the tester mounts the view, the replacement also re-roots
+//!   the pipeline: the window has to re-establish its render root and the root constraints for
 //!   an identity that changed under it.
 //! - **Below the root**, the parent sizes itself from the child it just laid
 //!   out, so a child left without committed geometry cannot produce the
 //!   expected parent size. A root-only test could not tell a real fix from
 //!   the scenario quietly ceasing to replace the root render object.
 
-use crate::common::{lay_out, loose, size};
+use flui_foundation::geometry::Size;
+use flui_objects::{RenderConstrainedBox, RenderPadding};
+use flui_testing::fixture::Constrain;
+use flui_testing::scenario::Tester;
 use flui_widgets::prelude::{BuildContext, IntoView, StatelessView};
 use flui_widgets::{Padding, SizedBox};
 
 /// Builds either a wrapped box (`Padding` over `SizedBox` — two render
 /// objects) or a bare one (`SizedBox` alone), so a rebuild that flips
-/// `wrapped` changes the built child's concrete type. Both forms shrink-wrap,
-/// so the assertion is on a size the swap actually changes.
+/// `wrapped` changes the built child's concrete type. Under loose constraints both forms
+/// shrink-wrap, so a parent's size tells the forms apart.
 #[derive(Clone, Debug, StatelessView)]
 struct Swapper {
     wrapped: bool,
@@ -47,20 +50,66 @@ impl StatelessView for Swapper {
 }
 
 pub(crate) fn a_replaced_root_render_object_is_laid_out_in_the_frame_it_is_mounted() {
-    let mut laid = lay_out(Swapper { wrapped: true }, loose(1000.0));
+    // The tester mounts the view under a root that forms no render object, so the view's
+    // render object is the window's render root, which the window lays out at its own size.
+    let window = Size::new(800.0, 600.0);
+    let mut t = Tester::mount(Swapper { wrapped: true });
+    let padding = t.frame().only::<RenderPadding>().expect("the wrapped form");
+    assert_eq!(padding.size, Some(window), "the padding is the render root");
+    let inner = t
+        .frame()
+        .only::<RenderConstrainedBox>()
+        .expect("the wrapped form holds one box");
     assert_eq!(
-        laid.size(laid.current_root()),
-        size(16.0, 16.0),
-        "the wrapped form is a 10px box inside 3px of padding",
+        inner.size,
+        Some(Size::new(794.0, 594.0)),
+        "the box sits inside 3px of padding",
     );
 
-    laid.pump_widget(Swapper { wrapped: false });
+    t.replace_root(Swapper { wrapped: false });
 
+    assert!(
+        t.frame().render_all::<RenderPadding>().is_empty(),
+        "the bare form replaced the padding"
+    );
+    let bare = t
+        .frame()
+        .only::<RenderConstrainedBox>()
+        .expect("the bare form is one box");
     assert_eq!(
-        laid.size(laid.current_root()),
-        size(20.0, 20.0),
+        bare.size,
+        Some(window),
         "the bare form's render object replaced the root, and must carry \
          committed geometry on the frame of the swap -- not be mounted \
          without ever being laid out",
     );
+    t.finish();
+}
+
+/// Below the root the parent sizes itself from the child it just laid out: the fixture's box
+/// under loose constraints takes the size of the form it holds, which only a replacement laid
+/// out in the frame of the swap gives it.
+pub(crate) fn a_replaced_child_render_object_is_laid_out_in_the_frame_it_is_mounted() {
+    let view = |wrapped| Constrain::loose(Size::new(1000.0, 1000.0)).child(Swapper { wrapped });
+    let parent_size = |t: &mut Tester| {
+        t.frame()
+            .render_all::<RenderConstrainedBox>()
+            .first()
+            .and_then(|fixture| fixture.size)
+    };
+    let mut t = Tester::mount(view(true));
+    assert_eq!(
+        parent_size(&mut t),
+        Some(Size::new(16.0, 16.0)),
+        "the wrapped form is a 10px box inside 3px of padding",
+    );
+
+    t.replace_root(view(false));
+
+    assert_eq!(
+        parent_size(&mut t),
+        Some(Size::new(20.0, 20.0)),
+        "the parent sizes itself from the bare form, laid out in the frame of the swap",
+    );
+    t.finish();
 }

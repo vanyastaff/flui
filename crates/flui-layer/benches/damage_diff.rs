@@ -3,6 +3,10 @@
 //! What the damage producer costs per frame: `LayerDiffer::diff` over a scene
 //! of 1,000 stamped boundaries, each an `OffsetLayer` holding one picture.
 //!
+//! The question: how long `LayerDiffer::diff` takes over that scene when nothing changed, when one
+//! boundary changed, and with damage off, to compare a change to the damage producer before and
+//! after it.
+//!
 //! - `unchanged`: every token as the previous frame had it — the walk and the
 //!   comparison with nothing to damage.
 //! - `one_changed`: one boundary minted a new token.

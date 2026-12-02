@@ -202,7 +202,8 @@ pub trait InspectTree {
     ///
     /// A snapshot keeps these in [`SnapshotNode::facts`](super::SnapshotNode::facts), apart
     /// from the object's own fields, so a fact may share a name with one of them. A panic here
-    /// is recorded on the node, and the object is still asked for its fields.
+    /// is recorded as the node's fact [`INSPECT_FAILED`](super::INSPECT_FAILED), and the object
+    /// is still asked for its fields.
     fn facts(&self, id: InspectId, out: &mut Fields<'_>) {
         let _ = (id, out);
     }

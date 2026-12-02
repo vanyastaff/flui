@@ -10,7 +10,7 @@
 //!   [`Condition`](flui_protocol::wait::Condition).
 //! - [`gesture`]: [`Gesture`], multi-pointer, keyed and timed input as the protocol's
 //!   [`ActionSequence`](flui_protocol::input::ActionSequence), which
-//!   [`Tester::perform`] sends.
+//!   [`Tester::perform`] sends, and [`gesture::tap_at`], a tap at a point.
 //! - [`Headless`]: a view mounted in process on a [`VirtualClock`], with its agent
 //!   ([`Observed`]) or without ([`Unobserved`], for cost scenarios); its frame is read in process
 //!   through [`Tester::frame`] ([`crate::frame`]), its root view replaced with
@@ -32,6 +32,7 @@
 //! t.expect(&find::text("Hello"), exists());
 //! ```
 
+pub(crate) mod capture;
 mod clock;
 mod error;
 pub mod find;
@@ -41,6 +42,7 @@ mod in_process;
 pub mod matcher;
 mod platform;
 mod report;
+mod residue;
 mod root;
 mod scenarios;
 mod target;
@@ -52,6 +54,7 @@ pub(crate) mod window;
 pub(crate) use headless::Windows;
 pub(crate) use tester::Step;
 
+pub use capture::{MissingName, StepCapture};
 pub use clock::{Advanced, VirtualClock};
 pub use error::{Diagnosis, TestError};
 pub use find::Find;

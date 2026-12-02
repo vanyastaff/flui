@@ -1007,19 +1007,9 @@ mod collision_tests {
     use flui_platform::TargetPlatform;
     use flui_platform::input::keyboard::NamedKey;
 
-    const PLATFORMS: [TargetPlatform; 7] = [
-        TargetPlatform::Android,
-        TargetPlatform::iOS,
-        TargetPlatform::Linux,
-        TargetPlatform::MacOS,
-        TargetPlatform::Windows,
-        TargetPlatform::Fuchsia,
-        TargetPlatform::Unknown,
-    ];
-
     #[test]
     fn gesture_key_collision_table() {
-        for platform in PLATFORMS {
+        for platform in TargetPlatform::ALL {
             let menu_keys = ShowContextMenuIntent::default_keys(platform);
             for key in &menu_keys {
                 assert_eq!(

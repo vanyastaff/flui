@@ -10,7 +10,7 @@ use flui_sdk::widgets::{WidgetState, WidgetStateProperty};
 
 use crate::ThemeData;
 use crate::button_style::ButtonStyle;
-use crate::button_style_button::{ButtonStyleButtonCore, PressCallback};
+use crate::button_style_button::{ButtonStyleButtonCore, DefaultStyle, PressCallback};
 use crate::elevated_button::pressed_hovered_overlay;
 use crate::shape::MaterialShape;
 use crate::theme::Theme;
@@ -24,6 +24,17 @@ enum FilledButtonVariant {
     /// `_FilledTonalButtonDefaultsM3`: `secondaryContainer`/
     /// `onSecondaryContainer` fill.
     Tonal,
+}
+
+impl FilledButtonVariant {
+    /// The variant's table against `theme`.
+    fn default_style(self, theme: Rc<ThemeData>) -> DefaultStyle {
+        let table: fn(&ThemeData) -> ButtonStyle = match self {
+            Self::Filled => |theme| default_style(theme, Self::Filled),
+            Self::Tonal => |theme| default_style(theme, Self::Tonal),
+        };
+        DefaultStyle::new(theme, table)
+    }
 }
 
 /// A filled Material 3 button that does not elevate on press. Use for
@@ -119,9 +130,11 @@ impl FilledButton {
 impl StatelessView for FilledButton {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
         let theme = Theme::of(ctx);
-        let mut core =
-            ButtonStyleButtonCore::new(default_style(&theme, self.variant), self.child.clone())
-                .style(self.style.clone());
+        let mut core = ButtonStyleButtonCore::new(
+            self.variant.default_style(Rc::clone(&theme)),
+            self.child.clone(),
+        )
+        .style(self.style.clone());
         // Middle cascade tier — see `crate::elevated_button`'s identical
         // "simplified from `ElevatedButtonTheme.of`" note; the `tonal`
         // variant shares the same `filled_button_theme` slot as the plain

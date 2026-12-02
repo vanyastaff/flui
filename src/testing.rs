@@ -54,7 +54,8 @@ pub use flui_testing::tester::{
 /// elements that have no commands in that tree.
 pub mod rendering {
     pub use flui_rendering::testing::{
-        BoxQueryRun, DrawCommandSummary, DrawKind, FrameRun, LayoutRun, PaintRun, Probe,
-        RenderTester, TreeNode, box_node, collect_commands, sliver_node,
+        BoxMisprediction, BoxQueryRun, Coverage, DrawCommandSummary, DrawKind, FrameRun, LayoutRun,
+        Misprediction, Mispredictions, PaintRun, Probe, Question, RenderTester, TreeNode, box_node,
+        collect_commands, sliver_node,
     };
 }

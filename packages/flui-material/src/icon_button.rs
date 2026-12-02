@@ -16,7 +16,10 @@ use flui_sdk::{
 
 use crate::ThemeData;
 use crate::button_style::ButtonStyle;
-use crate::button_style_button::{ButtonStyleButtonCore, PressCallback, resolve_property};
+use crate::button_style_button::{
+    ButtonStyleButtonCore, DefaultStyle, PressCallback, resolve_property,
+};
+use crate::color_scheme::ColorScheme;
 use crate::elevated_button::pressed_hovered_overlay;
 use crate::shape::MaterialShape;
 use crate::theme::Theme;
@@ -254,7 +257,6 @@ impl IconButton {
 impl StatelessView for IconButton {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
         let theme = Theme::of(ctx);
-        let default = default_style(&theme);
         // Middle cascade tier — see `crate::elevated_button`'s identical
         // "simplified from `ElevatedButtonTheme.of`" note.
         let theme_style = theme
@@ -278,10 +280,8 @@ impl StatelessView for IconButton {
         // — computed here too so a caller's `.style(ButtonStyle {
         // foreground_color: .. })` override, OR a theme-configured
         // `icon_button_theme`, reaches the icon's `IconTheme`, not just
-        // `DefaultTextStyle`. The `unwrap_or` fallback is unreachable in
-        // practice: `default_style` always sets `foreground_color`, so the
-        // coalesce always resolves `Some` — kept only because
-        // `resolve_property` returns `Option`.
+        // `DefaultTextStyle`. The default tier is the table's own
+        // `foreground_color`, read without building the table.
         let icon_color = resolve_property(
             &states,
             self.style
@@ -290,9 +290,9 @@ impl StatelessView for IconButton {
             theme_style
                 .as_ref()
                 .and_then(|style| style.foreground_color.as_ref()),
-            default.foreground_color.as_ref(),
+            None,
         )
-        .unwrap_or(Color::TRANSPARENT);
+        .unwrap_or_else(|| default_foreground(&theme.color_scheme, &states));
 
         let mut icon_theme = IconThemeData::default()
             .color(icon_color)
@@ -310,9 +310,12 @@ impl StatelessView for IconButton {
         };
         let themed_icon = IconTheme::new(icon_theme, icon);
 
-        let mut core = ButtonStyleButtonCore::new(default, themed_icon.boxed())
-            .style(self.style.clone())
-            .selected(self.selected);
+        let mut core = ButtonStyleButtonCore::new(
+            DefaultStyle::new(Rc::clone(&theme), default_style),
+            themed_icon.boxed(),
+        )
+        .style(self.style.clone())
+        .selected(self.selected);
         if let Some(theme_style) = theme_style {
             core = core.theme_style(Rc::new(theme_style));
         }
@@ -320,6 +323,19 @@ impl StatelessView for IconButton {
             core = core.on_pressed(on_pressed);
         }
         core.identifier(self.identifier.clone())
+    }
+}
+
+/// The default table's `foreground_color` for `states`: the one source both
+/// the table and the icon colour [`IconButton::build`] resolves read, so the
+/// build need not compute the whole table to colour its icon.
+fn default_foreground(colors: &ColorScheme, states: &WidgetStates) -> Color {
+    if states.contains_state(WidgetState::Disabled) {
+        colors.on_surface.with_opacity(0.38)
+    } else if states.contains_state(WidgetState::Selected) {
+        colors.primary
+    } else {
+        colors.on_surface_variant
     }
 }
 
@@ -332,13 +348,7 @@ fn default_style(theme: &ThemeData) -> ButtonStyle {
     ButtonStyle {
         background_color: Some(WidgetStateProperty::all(Some(Color::TRANSPARENT))),
         foreground_color: Some(WidgetStateProperty::resolve_with(move |states| {
-            Some(if states.contains_state(WidgetState::Disabled) {
-                colors.on_surface.with_opacity(0.38)
-            } else if states.contains_state(WidgetState::Selected) {
-                colors.primary
-            } else {
-                colors.on_surface_variant
-            })
+            Some(default_foreground(&colors, states))
         })),
         overlay_color: Some(WidgetStateProperty::resolve_with(move |states| {
             let base = if states.contains_state(WidgetState::Selected) {

@@ -10,7 +10,7 @@
 //! | `RenderColoredBox` | `harness_colored_box_*` | yes | yes | yes | yes | — |
 //! | `RenderErrorBox` | `harness_render_error_box_*` | yes | — | — | yes | — |
 //! | `RenderCustomPaint` | `harness_custom_paint_*` | yes | yes | yes | yes | order, paint size, poison |
-//! | `RenderImage` | `harness_image_*` | yes | — | yes | yes | — |
+//! | `RenderImage` | `harness_image_*` | yes | — | yes | yes | intrinsics before the image resolves |
 //! | `RenderParagraph` | `harness_paragraph_*` | yes | — | yes | yes | semantics runs |
 //! | `RenderIcon` | `harness_icon_*` | yes | — | yes | yes | — |
 //! | `RenderEditable` | `harness_editable_*` | yes | yes | yes | yes | — |
@@ -145,11 +145,17 @@
 #[path = "harness_snapshot.rs"]
 mod harness_snapshot;
 
-// Family files of rows, listed in `FAMILY_FILES`.
+// The modules of `harness/`, listed in `FAMILY_FILES`.
 #[path = "harness/configuration.rs"]
 mod configuration;
+#[path = "harness/flutter_corpus.rs"]
+mod flutter_corpus;
+#[path = "harness/image_paint.rs"]
+mod image_paint;
 #[path = "harness/overflow_bar.rs"]
 mod overflow_bar;
+#[path = "harness/predictions.rs"]
+mod predictions;
 #[path = "harness/shown.rs"]
 mod shown;
 #[path = "harness/sliver_pass_through.rs"]
@@ -4828,19 +4834,19 @@ fn harness_animated_transform_completion_keeps_semantics_after_wake_failure() {
 #[derive(Debug, Clone)]
 struct ScriptedAnimation {
     controller: AnimationController,
-    value: Arc<std::sync::Mutex<f64>>,
+    value: Arc<parking_lot::Mutex<f64>>,
 }
 
 impl ScriptedAnimation {
     fn new(value: f64) -> Self {
         Self {
             controller: ticking_controller(100, 0.0),
-            value: Arc::new(std::sync::Mutex::new(value)),
+            value: Arc::new(parking_lot::Mutex::new(value)),
         }
     }
 
     fn set(&self, value: f64) {
-        *self.value.lock().expect("unpoisoned") = value;
+        *self.value.lock() = value;
         let poke = if self.controller.value() == 0.0 {
             1.0
         } else {
@@ -4876,7 +4882,7 @@ impl Animation<f64> for ScriptedAnimation {
         self.controller.listen_status_with_recovery(observer)
     }
     fn value(&self) -> f64 {
-        *self.value.lock().expect("unpoisoned")
+        *self.value.lock()
     }
     fn status(&self) -> flui_animation::AnimationStatus {
         self.controller.status()
@@ -7173,14 +7179,14 @@ fn harness_custom_paint_regions_project_clip_and_rebind_owner() {
     // region ID. The pipeline must discard that foreign tree before publication.
     let mut foreign_source = SemanticsIdentitySource::default();
     let foreign_id = foreign_source.allocate(1).unwrap()[0];
-    let updates = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let updates = Arc::new(parking_lot::Mutex::new(Vec::new()));
     let delivered = updates.clone();
     let mut owner = SemanticsOwner::new(Rc::new(move |update| {
-        delivered.lock().expect("update log").push(update.clone());
+        delivered.lock().push(update.clone());
     }));
     let node = owner.insert(
         SemanticsNode::new()
-            .with_region_id(foreign_id)
+            .with_region(foreign_id, run.root(), None)
             .with_config(labelled("foreign")),
     );
     owner.set_root(Some(node));
@@ -7193,7 +7199,7 @@ fn harness_custom_paint_regions_project_clip_and_rebind_owner() {
         "owner replacement rebuilds under the pipeline authority"
     );
     {
-        let published = updates.lock().expect("update log");
+        let published = updates.lock();
         assert_eq!(
             published.len(),
             2,
@@ -10661,6 +10667,42 @@ fn harness_viewport_stacks_two_slivers() {
     assert_eq!(run.sliver_geometry(run.id("body")).scroll_extent, 80.0);
 }
 
+/// A viewport's dry layout is the size its layout takes, all its constraints allow, under a
+/// loose window and a tight one, so a parent that sizes it dry lays it out where it lands.
+fn harness_viewport_predicts_the_size_it_takes() {
+    for constraints in [
+        BoxConstraints::loose(Size::new(300.0, 100.0)),
+        BoxConstraints::tight(Size::new(60.0, 45.0)),
+    ] {
+        let mut run = RenderTester::mount(viewport_multi([fixed_extent_list(
+            20.0,
+            vec![box_node(RenderColoredBox::red(300.0, 10.0))],
+        )]))
+        .with_constraints(constraints)
+        .run_layout();
+        let root = run.root();
+        assert_eq!(run.box_geometry(root), constraints.biggest());
+        assert_eq!(
+            run.dry_layout(root, constraints),
+            run.box_geometry(root),
+            "the dry layout under {constraints:?} is the size the layout took"
+        );
+        let unbounded = BoxConstraints::new(0.0, 300.0, 0.0, f64::INFINITY);
+        assert!(
+            run.pipeline_mut().box_dry_layout(root, unbounded).is_err(),
+            "an unbounded axis has no dry size"
+        );
+    }
+    let unbounded = BoxConstraints::new(0.0, 300.0, 0.0, f64::INFINITY);
+    assert!(
+        RenderTester::mount(viewport_multi([fixed_extent_list(20.0, Vec::new())]))
+            .with_constraints(unbounded)
+            .try_run_layout()
+            .is_err(),
+        "nor does the layout take one"
+    );
+}
+
 fn harness_shrink_wrapping_viewport_sizes_to_sliver_extent_under_unbounded_main_axis() {
     let run = RenderTester::mount(shrink_wrapping_viewport(
         fixed_extent_list(
@@ -11767,7 +11809,8 @@ fn harness_intrinsic_width_shrink_wrapping_width_oracle() {
 /// GREEN once the dry-intrinsics channel is wired and would be RED
 /// before it (the accessor did not exist).
 fn harness_dry_layout_child_intrinsic_channel_matches_standalone_query() {
-    use std::sync::{Arc, Mutex};
+    use parking_lot::Mutex;
+    use std::sync::Arc;
 
     use flui_foundation::Single;
     use flui_rendering::{
@@ -11821,7 +11864,7 @@ fn harness_dry_layout_child_intrinsic_channel_matches_standalone_query() {
             Ok({
                 // Read the child's max intrinsic width through the new channel.
                 let via_channel = ctx.child_max_intrinsic_width(0, f64::INFINITY)?;
-                *self.captured.lock().unwrap() = via_channel;
+                *self.captured.lock() = via_channel;
                 // Return the child dry size so the tree is structurally valid.
                 ctx.child_dry_layout(0, constraints)?
             })
@@ -11851,7 +11894,7 @@ fn harness_dry_layout_child_intrinsic_channel_matches_standalone_query() {
     let constraints = BoxConstraints::new(0.0, 500.0, 0.0, 300.0);
     run.dry_layout(run.root(), constraints);
 
-    let via_channel = *captured.lock().unwrap();
+    let via_channel = *captured.lock();
     assert!(
         !via_channel.is_nan(),
         "compute_dry_layout was not called — channel not exercised"
@@ -13732,12 +13775,21 @@ macro_rules! family_files {
     };
 }
 
-/// Family modules of rows, each mounted from this root with
+/// The modules of `harness/`, each mounted from this root with
 /// `#[path = "harness/<name>.rs"]` and `mod <name>;` (`is_mounted` says where
-/// the two lines may stand). A file counts toward the catalog only when it is
-/// listed here and mounted (`family_files_are_mounted_and_listed`).
-const FAMILY_FILES: &[(&str, &str)] =
-    family_files![configuration, overflow_bar, shown, sliver_pass_through];
+/// the two lines may stand): family modules of rows, and modules of tests with
+/// no rows of their own (`configuration`, `flutter_corpus`). A file counts
+/// toward the catalog only when it is listed here and mounted
+/// (`family_files_are_mounted_and_listed`).
+const FAMILY_FILES: &[(&str, &str)] = family_files![
+    configuration,
+    flutter_corpus,
+    image_paint,
+    overflow_bar,
+    predictions,
+    shown,
+    sliver_pass_through
+];
 
 /// The directory of the family files. The run's `CARGO_MANIFEST_DIR` comes
 /// first: cargo and nextest set it for the test process, and a nextest archive
@@ -16228,6 +16280,23 @@ fn family_multi_child() {
 }
 
 #[test]
+fn family_image_paint() {
+    run_family(
+        "image_paint",
+        &[
+            (
+                "image_intrinsics_are_finite_before_the_image_resolves",
+                image_paint::harness_image_intrinsics_are_finite_before_the_image_resolves,
+            ),
+            (
+                "image_paint_properties_mark_paint_only_on_a_change",
+                image_paint::harness_image_paint_properties_mark_paint_only_on_a_change,
+            ),
+        ],
+    );
+}
+
+#[test]
 fn family_shown() {
     run_family(
         "shown",
@@ -16584,6 +16653,10 @@ fn family_viewport() {
             (
                 "viewport_stacks_two_slivers",
                 harness_viewport_stacks_two_slivers,
+            ),
+            (
+                "viewport_predicts_the_size_it_takes",
+                harness_viewport_predicts_the_size_it_takes,
             ),
             (
                 "shrink_wrapping_viewport_sizes_to_sliver_extent_under_unbounded_main_axis",

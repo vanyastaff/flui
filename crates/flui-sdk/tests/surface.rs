@@ -5,7 +5,7 @@
 //! `painting::BlurSigma`, which a text style's shadows and the op a
 //! paragraph's shadow records name (ADR-0309), the four decoration types
 //! `TextStyle::decoration` names (ADR-0310), `view::dev_reload`, the
-//! hook `flui-hot-reload`'s host drivers implement (ADR-0094 §1), and
+//! hook `flui-hot-reload`'s host drivers implement (ADR-0311 §1), and
 //! `view::dev_agent`, the hook a package's development tool implements
 //! (ADR-0095 §3), and `view::FrameWaker`, the one scheduler capability a
 //! package hands a worker thread (ADR-0136 §2). The input-completeness surface

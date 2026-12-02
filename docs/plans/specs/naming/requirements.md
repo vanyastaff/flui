@@ -127,7 +127,7 @@
 | 67 | `tests/support/` (flui-animation, flui-log, flui-painting, flui-view, desktop-mcp), `tests/public_support/` | 5 + 1 каталог | `support` | По содержимому: `child_process.rs` в `tests/child_process.rs`; painting → `tests/row_runner/`; view → `tests/recovery_fixtures/`; desktop-mcp → `tests/mcp_client/` | нет | 11 |
 | 68 | `tests/common/` (flui-rendering, flui-widgets, flui-material, flui-cupertino) | 4 каталога | `common`. Три из них — «тонкий реэкспорт headless-харнесса» | `tests/harness.rs` (реэкспорт), `tests/row_runner.rs` | нет | 25 |
 | 69 | `flui-assets/tests/network_support.rs`, `examples/support/ai_http.rs`, `flui-view/benches/shared/`, `flui-rendering/benches/helpers.rs` | — | `support`, `shared`, `helpers` | `local_http_server.rs`, `examples/ai_streaming/http.rs`, `benches/mocks/`, `benches/tree_builders.rs` | нет | 3, 1, 2, — |
-| 70 | Пример-пакет `hot-reload-counter-types` в `examples/hot_reload_counter/types/` | — | `types` | `hot-reload-counter-model` | нет | — |
+| 70 | Пример-пакет `hot-reload-counter-types` в `examples/hot_reload_counter/types/` | нет | `types` | удалён вместе с примером (ADR-0394 §7) | нет | нет |
 | 71 | Три копии `child_process.rs` (flui-animation tests, flui-widgets src и tests) | — | Дубль за мешками `support`/`common` | Одна копия в `flui-testing` (вне объёма — дедупликация, отметить) | нет | — |
 
 ### Имена тестов (d)
@@ -147,8 +147,8 @@
 | 82 | Fixture `let_bound_event_closure_without_helper.rs` | `flui-view/tests/ui/` | `helper` в имени fixture | `let_bound_event_closure_without_adapter.rs` + `.stderr` | 0 |
 
 **Итоги по остальному.** a: ещё 9 путей с `support`/`common` в тестах и бенчах, по смыслу те же, что в строках 67–69.
-c5: ещё 13 `get_*` (`get_window`, `get_window_mut`, `get_group`,
-`get_worker_build_ptr` и другие) переименовываются по строкам 15–20. `get_x_lparam`/`get_y_lparam` зеркалят макросы Win32 и
+c5: ещё 12 `get_*` (`get_window`, `get_window_mut`, `get_group`,
+и другие) переименовываются по строкам 15–20. `get_x_lparam`/`get_y_lparam` зеркалят макросы Win32 и
 остаются. c6: ещё 15 типов `IOS*`/`MacOS*` по строке 7. c9: ~400 повторов модуля в публичных модулях.
 Почти все исчезают, если модуль, который держит один тип, станет приватным и реэкспортируется (правило N7).
 Остаток проверит clippy (см. «Принуждение»). Сеттеры `set_*` (421) в этом документе не рассматриваются.

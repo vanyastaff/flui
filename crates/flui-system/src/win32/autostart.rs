@@ -293,10 +293,10 @@ impl LoginRegistry for Registry {
 
 #[cfg(test)]
 mod tests {
+    use parking_lot::Mutex;
     use std::collections::BTreeMap;
     use std::ffi::{OsStr, OsString};
     use std::path::{Path, PathBuf};
-    use std::sync::Mutex;
 
     use flui_platform::{SystemFailure, UnsupportedReason};
 
@@ -334,12 +334,7 @@ mod tests {
         }
 
         fn run_value(&self, name: &str) -> Result<Option<OsString>, i32> {
-            Ok(self
-                .run
-                .lock()
-                .expect("BUG: the test's lock")
-                .get(name)
-                .cloned())
+            Ok(self.run.lock().get(name).cloned())
         }
 
         fn set_run_value(&self, name: &str, command: &OsStr) -> Result<(), i32> {
@@ -348,23 +343,17 @@ mod tests {
             }
             self.run
                 .lock()
-                .expect("BUG: the test's lock")
                 .insert(name.to_owned(), command.to_os_string());
             Ok(())
         }
 
         fn delete_run_value(&self, name: &str) -> Result<(), i32> {
-            self.run.lock().expect("BUG: the test's lock").remove(name);
+            self.run.lock().remove(name);
             Ok(())
         }
 
         fn approved(&self, name: &str) -> Result<Option<bool>, i32> {
-            Ok(self
-                .approved
-                .lock()
-                .expect("BUG: the test's lock")
-                .get(name)
-                .copied())
+            Ok(self.approved.lock().get(name).copied())
         }
     }
 
@@ -384,11 +373,7 @@ mod tests {
             Ok(Some(OsString::from(r#""C:\Apps\Notes\notes.exe""#)))
         );
 
-        registry
-            .approved
-            .lock()
-            .expect("BUG: the test's lock")
-            .insert(name.clone(), false);
+        registry.approved.lock().insert(name.clone(), false);
         assert_eq!(
             answer(&registry, &AutostartRequest::enable()),
             Ok(AutostartState::Disabled),

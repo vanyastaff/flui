@@ -10,9 +10,10 @@ use flui_runtime::pump::{FrameClockSource, SampledClock};
 use flui_runtime::sink::{FrameSink, SubmitVerdict};
 use flui_runtime::ui_runtime::{RuntimeHostServices, UiRuntime};
 use flui_view::prelude::*;
+use parking_lot::Mutex;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, atomic::AtomicBool};
+use std::sync::{Arc, atomic::AtomicBool};
 use std::time::Duration;
 
 struct AdvancingHostClock {
@@ -250,7 +251,7 @@ impl StatefulView for ChangingProbeText {
 
 impl ViewState<ChangingProbeText> for ChangingProbeTextState {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        *self.0.lock().expect("probe rebuild capability") = Some(ctx.rebuild_handle());
+        *self.0.lock() = Some(ctx.rebuild_handle());
     }
 
     fn build(&self, view: &ChangingProbeText, _: &dyn BuildContext) -> impl IntoView {
@@ -396,15 +397,11 @@ fn late_font_diagnostic_case(change_on_report: bool) {
     let authored_size = Arc::clone(&size);
     let rebuild = rebuild
         .lock()
-        .expect("probe rebuild capability")
         .as_ref()
         .expect("mounted probe owns rebuild capability")
         .clone();
     runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
-        reported
-            .lock()
-            .expect("late font failure observations")
-            .push(record_failure(report));
+        reported.lock().push(record_failure(report));
         if report.address.presentation_id == primary_id
             && matches!(report.kind, FrameFailureKind::SamplingPanic { .. })
             && register_once.swap(false, Ordering::SeqCst)
@@ -461,10 +458,7 @@ fn late_font_diagnostic_case(change_on_report: bool) {
         presentation_id,
     };
     assert_eq!(
-        reports
-            .lock()
-            .expect("late font failure observations")
-            .as_slice(),
+        reports.lock().as_slice(),
         &[
             RecordedFailure {
                 address: address(primary_id),
@@ -498,13 +492,7 @@ fn late_font_diagnostic_case(change_on_report: bool) {
     assert_eq!(sibling_builds.borrow().last().copied(), Some(0.5));
     assert_eq!(primary_completed.get(), 1);
     assert_eq!(sibling_completed.get(), 1);
-    assert_eq!(
-        reports
-            .lock()
-            .expect("late font failure observations")
-            .len(),
-        2
-    );
+    assert_eq!(reports.lock().len(), 2);
 }
 
 struct BackgroundDeadline {
@@ -573,10 +561,7 @@ fn background_deadline_case(unknown: bool) {
     let reports = Arc::new(Mutex::new(Vec::new()));
     let reported = Arc::clone(&reports);
     runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
-        reported
-            .lock()
-            .expect("background failure observations")
-            .push(record_failure(report));
+        reported.lock().push(record_failure(report));
     })));
     let primary_mounted = Rc::new(RefCell::new(None));
     let primary_builds = Rc::new(RefCell::new(Vec::new()));
@@ -712,13 +697,7 @@ fn background_deadline_case(unknown: bool) {
     } else {
         Vec::new()
     };
-    assert_eq!(
-        reports
-            .lock()
-            .expect("background failure observations")
-            .as_slice(),
-        expected
-    );
+    assert_eq!(reports.lock().as_slice(), expected);
 
     runtime.update_host_lifecycle(flui_scheduler::AppLifecycleState::Resumed);
     let _ = runtime.pump(&mut clock, &mut Sink);
@@ -729,13 +708,7 @@ fn background_deadline_case(unknown: bool) {
     assert_eq!(primary_completed.get(), 1);
     assert_eq!(sibling_completed.get(), 1);
     assert_eq!(unknown_effects.get(), usize::from(unknown));
-    assert_eq!(
-        reports
-            .lock()
-            .expect("background failure observations")
-            .as_slice(),
-        expected
-    );
+    assert_eq!(reports.lock().as_slice(), expected);
 }
 
 fn delivery_case(delivery: Delivery) {
@@ -755,10 +728,7 @@ fn delivery_case(delivery: Delivery) {
     let reports = Arc::new(Mutex::new(Vec::new()));
     let reported = Arc::clone(&reports);
     runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
-        reported
-            .lock()
-            .expect("failure observations")
-            .push(record_failure(report));
+        reported.lock().push(record_failure(report));
     })));
     let armed = Rc::new(Cell::new(true));
     let deadline_armed = Rc::clone(&armed);
@@ -898,7 +868,7 @@ fn delivery_case(delivery: Delivery) {
         );
     }
     {
-        let reports = reports.lock().expect("failure observations");
+        let reports = reports.lock();
         if delivery == Delivery::Healthy {
             assert!(reports.is_empty());
         } else {
@@ -1094,10 +1064,7 @@ fn source_failure_case(failure: SourceFailure) {
     let reports = Arc::new(Mutex::new(Vec::new()));
     let reported = Arc::clone(&reports);
     runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
-        reported
-            .lock()
-            .expect("failure observations")
-            .push(record_failure(report));
+        reported.lock().push(record_failure(report));
     })));
     let primary_mounted = Rc::new(RefCell::new(None));
     let primary_builds = Rc::new(RefCell::new(Vec::new()));
@@ -1193,7 +1160,7 @@ fn source_failure_case(failure: SourceFailure) {
         "source failure does not invent completion"
     );
     {
-        let reports = reports.lock().expect("failure observations");
+        let reports = reports.lock();
         assert_eq!(
             reports.as_slice(),
             &[RecordedFailure {
@@ -1247,13 +1214,13 @@ fn source_failure_case(failure: SourceFailure) {
         "accepted completion survives rejection"
     );
     assert_eq!(sibling_completed.get(), 1, "old completion is not replayed");
-    assert_eq!(reports.lock().expect("failure observations").len(), 1);
+    assert_eq!(reports.lock().len(), 1);
     if failure == SourceFailure::Curve {
         let _next_run = run_source(source, SourceFailure::Curve);
         let _ = runtime.pump(&mut clock, &mut Sink);
         clock.advance(Duration::from_millis(250));
         let _ = runtime.pump(&mut clock, &mut Sink);
-        let reports = reports.lock().expect("failure observations");
+        let reports = reports.lock();
         assert_eq!(reports.len(), 2, "a new rejected attempt has a new report");
         assert_eq!(
             reports[1].consecutive_failures, 1,

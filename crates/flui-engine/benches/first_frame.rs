@@ -1,9 +1,11 @@
-//! A cold process's first frame: the device request, the first capture (which
-//! builds the context's pipelines and the painter) and a second capture of the
-//! same tree, each timed once. One process is one sample, since a driver keeps
-//! what it compiled for the process's life; run it in a loop for a
-//! distribution, with the driver's own disk cache off for a cold start (Mesa:
-//! `MESA_SHADER_CACHE_DISABLE=true`).
+//! A cold process's first frame.
+//!
+//! The question: how long a cold process takes to get its first frame, split into the device
+//! request, the first capture (which builds the context's pipelines and the painter) and a second
+//! capture of the same tree, to compare a change to start-up before and after it. Each is timed
+//! once: one process is one sample, since a driver keeps what it compiled for the process's life;
+//! run it in a loop for a distribution, with the driver's own disk cache off for a cold start
+//! (Mesa: `MESA_SHADER_CACHE_DISABLE=true`).
 //!
 //! `FLUI_BENCH_BUILD_MS` stands for the application's first build between the
 //! device and the first frame (default 0): the pipeline warm-up overlaps it

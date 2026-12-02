@@ -118,12 +118,19 @@ slow-timeout = { period = "600s", terminate-after = 3 }
 # The live counter scenarios build a generated app for a device and launch
 # it there (`FLUI_CLI_LIVE_DEVICE`, set only by the nightly platform
 # workflow): a cold Android build of the app, its APK and an emulator boot run
-# well past the nested budget, and the reload scenario builds the development
-# dylib of its own copy on the desktop before its two images. Without the
+# well past the nested budget, and the reload and export scenarios each build a development
+# dylib of their own on the desktop before their app starts. Without the
 # variable each returns at once.
 [[profile.default.overrides]]
-filter = 'binary_id(flui-cli::cli_it) & (test(=cli_live_agent::an_agent_presses_the_counter_on_a_live_device) | test(=cli_live_agent::an_edited_counter_keeps_its_count_across_two_images))'
+filter = 'binary_id(flui-cli::cli_it) & (test(=cli_live_agent::an_agent_presses_the_counter_on_a_live_device) | test(=cli_live_agent::an_edited_counter_keeps_its_count_across_two_images) | test(=cli_live_agent::the_dylib_of_every_official_package_fits_a_windows_dll))'
 slow-timeout = { period = "600s", terminate-after = 6 }
+
+# The reload timing builds a counter twice from cold on Windows, once for the static build and
+# once for the development dylib, about 16 minutes each on a 4-core runner; it runs only where
+# `FLUI_TIME_RELOADS` is `1` (nightly-platforms.yml's `reload-timing`).
+[[profile.default.overrides]]
+filter = 'binary_id(flui-cli::cli_it) & test(=cli_live_agent::an_image_reload_is_timed_against_the_static_build)'
+slow-timeout = { period = "600s", terminate-after = 8 }
 
 # The acceptance application's desktop scenario is two tests, run one at a
 # time in the `live-acceptance-app` group, the build first (`priority`).
@@ -208,7 +215,7 @@ nested-cargo = { max-threads = "num-cpus" }
 trybuild = { max-threads = "num-cpus" }
 
 [[profile.default.overrides]]
-filter = '(binary_id(flui::facade_it) & test(/^composited_layer_update_readback::/)) | (binary_id(flui-engine::painter_warm_path_allocation) & test(=warm_path_recording_has_no_per_draw_vertex_allocation)) | (binary_id(flui-engine) & (test(/_readback_tests::/) | test(/blur_filter_tests::foreground::/) | test(=renderer::tests::renderer_surface_selection_and_layer_compositing_read_back_as_specified) | test(=painter::tests::painter_images_and_offscreen_results_read_back_as_specified) | test(=painter::tests::painter_vertices_use_effective_colors_for_compositing) | test(=painter::tests::painter_solid_shaders_use_effective_colors_for_compositing) | test(=device_domain::tests::prepared_quota_failure_and_retirement) | test(=blur_filter_tests::gpu_tests::kawase_calls_keep_parameters_and_recover_after_admission_failure)))'
+filter = '(binary_id(flui::facade_it) & test(/^(composited_layer_update_readback|image_paint_readback)::/)) | (binary_id(flui-engine::painter_warm_path_allocation) & test(=warm_path_recording_has_no_per_draw_vertex_allocation)) | (binary_id(flui-engine) & (test(/_readback_tests::/) | test(/blur_filter_tests::foreground::/) | test(=renderer::tests::renderer_surface_selection_and_layer_compositing_read_back_as_specified) | test(=painter::tests::painter_images_and_offscreen_results_read_back_as_specified) | test(=painter::tests::painter_vertices_use_effective_colors_for_compositing) | test(=painter::tests::painter_solid_shaders_use_effective_colors_for_compositing) | test(=device_domain::tests::prepared_quota_failure_and_retirement) | test(=blur_filter_tests::gpu_tests::kawase_calls_keep_parameters_and_recover_after_admission_failure)))'
 test-group = 'gpu-readback'
 priority = 90
 

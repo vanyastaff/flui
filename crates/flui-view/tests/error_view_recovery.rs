@@ -24,12 +24,10 @@
     reason = "a panic from `unwrap` is the test failure report (docs/PANIC-POLICY.md)"
 )]
 
+use parking_lot::Mutex;
 use std::{
     any::TypeId,
-    sync::{
-        Mutex,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::atomic::{AtomicUsize, Ordering},
 };
 
 use flui_view::__runtime::{BuildOwner, ElementTree};
@@ -113,7 +111,7 @@ impl StatefulView for InitPanicView {
 
 impl ViewState<InitPanicView> for InitPanicState {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.failed_ids.lock().unwrap().push(ctx.element_id());
+        self.failed_ids.lock().push(ctx.element_id());
         panic!("child init_state panic before recovery factory");
     }
 
@@ -230,7 +228,7 @@ fn lifecycle_recovery_factory_panic_leaves_the_original_child_retryable() {
     );
     owner.schedule_build_for(root, 0, flui_view::RebuildReason::InitialMount);
     owner.build_scope(&mut tree);
-    let prior_failed = failed_ids.lock().unwrap()[0];
+    let prior_failed = failed_ids.lock()[0];
 
     owner.capabilities_mut().error_view_builder =
         Some(|_| panic!("configured recovery factory panic"));
@@ -268,7 +266,7 @@ fn lifecycle_recovery_factory_panic_leaves_the_original_child_retryable() {
         "a failed recovery transaction must not claim successful substitution: {captured_log}"
     );
 
-    let failed_attempts = failed_ids.lock().unwrap();
+    let failed_attempts = failed_ids.lock();
     assert_eq!(failed_attempts.len(), 2);
     let failed_attempt = failed_attempts[1];
     drop(failed_attempts);

@@ -1297,6 +1297,18 @@ its first layout, after it and after a layout under other constraints
 in the `Layout` record and not in the `Configuration` record
 (`what_a_layout_computes_is_a_fact_of_the_node`).
 
+The parent data a parent-data view writes on a child (a flex factor, a stack inset, a table
+cell's alignment) is the child's configuration too: `ParentData::inspect` writes what the view
+set as fields named `parent.<name>`, nothing it left unset, and the node's description adds them
+after the object's own, each contained apart, so a panic describing the object keeps the
+parent data (`a_panic_describing_a_child_keeps_what_its_parent_data_view_set`). The offset in
+the same parent data is the parent's layout output and stays the node's `offset` fact, and a
+list child's index is its slot, which no view sets, so neither is written. So a child given
+another flex factor moves the `Configuration` record
+(`a_parent_data_view_s_setting_is_in_the_configuration_record`). The render-object
+harness writes its `ParentDataSeed` on the node at mount through
+`PipelineOwner::update_parent_data`, as a view does, so what it seeds is what the record reads.
+
 **Alternatives:** an `#[inspect(layout)]` mark on a field of the derive, which marks only what
 a derive writes and leaves a hand-written `inspect` unmarked; one list in the manner of
 Flutter's `debugFillProperties`, where `RenderObject` and `RenderBox` add `constraints` and
@@ -1391,7 +1403,7 @@ The structural shape of individual components in this crate is designed for Rust
 **Rule.** The three query contexts — `BoxDryLayoutContext`, `BoxIntrinsicsContext`,
 `BoxDryBaselineContext` — expose `child_parent_data(i) -> Option<&dyn ParentData>` and
 `child_parent_data_as::<T>(i)`, backed by a per-node slice the query driver fills from each
-child's own parent data (with harness seeds overlaid in test builds). `perform_layout` keeps
+child's own parent data. `perform_layout` keeps
 its typed `BoxLayoutContext<Arity, PD>::child_parent_data`. Multi-child containers keep sizing
 math in one ctx-free routine that takes a measuring closure (`RenderFlex::compute_sizes`), called
 by both `perform_layout` (with `layout_child`) and `compute_dry_layout` (with

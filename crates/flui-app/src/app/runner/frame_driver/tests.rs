@@ -1492,7 +1492,7 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
         frame_pacing::FallbackWake,
         raster_host::{RasterFactory, RasterSlot, SharedRasterHost, tests::attach_a_window},
     };
-    use crate::app::hot_reload::WorkerReload;
+    use crate::app::hot_reload::CodeReload;
 
     /// What a scene plugin's hook does when it is asked for a frame.
     #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1683,14 +1683,13 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
         let window = crate::app::window_test_support::headless_test_window();
         let asked = Arc::new(parking_lot::Mutex::new(Vec::new()));
         let reassembled = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let reload =
-            WorkerReload::from_config(&crate::app::AppConfig::new().dev_reload(SceneHook {
-                answer,
-                asked: Arc::clone(&asked),
-                reassembled: Arc::clone(&reassembled),
-                loaded: false,
-            }))
-            .register_ui_runtime(&runtime);
+        let reload = CodeReload::from_config(&crate::app::AppConfig::new().dev_reload(SceneHook {
+            answer,
+            asked: Arc::clone(&asked),
+            reassembled: Arc::clone(&reassembled),
+            loaded: false,
+        }))
+        .register_ui_runtime(&runtime);
         let mut installation =
             super::super::owner_dispatch::prepare_ui_runtime_alongside(runtime, Rc::clone(&window));
         let dispatcher = installation.dispatcher();
@@ -1710,7 +1709,7 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
                     renderer_dead: false,
                 },
                 scene_plugin: reload.scene_plugin(),
-                worker_reload: reload,
+                code_reload: reload,
                 reveal_window: Rc::downgrade(&window),
                 device_retry: None,
             }))

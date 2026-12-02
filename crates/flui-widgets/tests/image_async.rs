@@ -70,7 +70,7 @@ struct Controlled {
 /// A handle the test uses to settle one controlled load.
 #[derive(Clone, Default)]
 struct Completer {
-    state: Arc<std::sync::Mutex<Controlled>>,
+    state: Arc<parking_lot::Mutex<Controlled>>,
 }
 
 impl Completer {
@@ -78,7 +78,7 @@ impl Completer {
     /// `tick()` polls it to completion.
     fn complete(&self, image: PixelImage) {
         let waker = {
-            let mut state = self.state.lock().expect("controlled state is not poisoned");
+            let mut state = self.state.lock();
             state.result = Some(Ok(image));
             state.waker.take()
         };
@@ -90,13 +90,13 @@ impl Completer {
     /// Whether the load's future was dropped before settling — what
     /// cancelling an in-flight load looks like from outside.
     fn cancelled(&self) -> bool {
-        let state = self.state.lock().expect("controlled state is not poisoned");
+        let state = self.state.lock();
         state.dropped && !state.completed
     }
 }
 
 struct ControlledFuture {
-    state: Arc<std::sync::Mutex<Controlled>>,
+    state: Arc<parking_lot::Mutex<Controlled>>,
 }
 
 impl Future for ControlledFuture {
@@ -106,7 +106,7 @@ impl Future for ControlledFuture {
         self: Pin<&mut Self>,
         ctx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Self::Output> {
-        let mut state = self.state.lock().expect("controlled state is not poisoned");
+        let mut state = self.state.lock();
         if let Some(result) = state.result.take() {
             state.completed = true;
             return std::task::Poll::Ready(result);
@@ -118,10 +118,7 @@ impl Future for ControlledFuture {
 
 impl Drop for ControlledFuture {
     fn drop(&mut self) {
-        self.state
-            .lock()
-            .expect("controlled state is not poisoned")
-            .dropped = true;
+        self.state.lock().dropped = true;
     }
 }
 
@@ -129,7 +126,7 @@ impl Drop for ControlledFuture {
 #[derive(Debug)]
 struct ControlledProvider {
     key: flui_widgets::ImageCacheKey,
-    state: Arc<std::sync::Mutex<Controlled>>,
+    state: Arc<parking_lot::Mutex<Controlled>>,
 }
 
 impl std::fmt::Debug for Controlled {
