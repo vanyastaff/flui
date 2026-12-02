@@ -121,7 +121,8 @@ const LEADING_WIDTH: f64 = DEFAULT_TOOLBAR_HEIGHT;
 /// - `center_title` / a full navigation-toolbar layout — the title area here
 ///   is a plain `Expanded` + `Align(center_start)`, not an overflow-aware
 ///   middle-widget layout.
-/// - Scrolled-under styling — no scroll-notification support to observe yet.
+/// - Scrolled-under styling: not built. `ScrollListener` reports the scroll
+///   of the body under the bar.
 /// - `flexibleSpace` — stacked behind the toolbar+bottom; no consumer or
 ///   support for it here yet.
 /// - **Named limitation: no shadow suppression at a nonzero elevation.**

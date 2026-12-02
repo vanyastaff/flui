@@ -1660,6 +1660,13 @@ fn layout_and_render_object_wiring() {
             ("wrap::wrap_starts_its_runs_at_the_reading_edge", crate::wrap::wrap_starts_its_runs_at_the_reading_edge),
             ("wrap::wrap_axes_follow_the_reading_and_vertical_directions", crate::wrap::wrap_axes_follow_the_reading_and_vertical_directions),
             ("wrap::wrap_alignment_names_the_reading_edges", crate::wrap::wrap_alignment_names_the_reading_edges),
+            ("wrap::wrap_options_reach_the_render_wrap", crate::wrap::wrap_options_reach_the_render_wrap),
+            ("stack_positioned::stack_options_reach_the_render_stack", crate::stack_positioned::stack_options_reach_the_render_stack),
+            ("flex_parent_data::flex_options_reach_the_render_flex", crate::flex_parent_data::flex_options_reach_the_render_flex),
+            ("single_child_layout::aligning_widgets_hand_their_options_to_the_render_object", crate::single_child_layout::aligning_widgets_hand_their_options_to_the_render_object),
+            ("single_child_layout::transforming_widgets_hand_their_options_to_the_render_object", crate::single_child_layout::transforming_widgets_hand_their_options_to_the_render_object),
+            ("single_child_layout::sizing_widgets_hand_their_options_to_the_render_object", crate::single_child_layout::sizing_widgets_hand_their_options_to_the_render_object),
+            ("single_child_layout::painting_transforms_hand_their_options_to_the_render_object", crate::single_child_layout::painting_transforms_hand_their_options_to_the_render_object),
             ("table::table_mounts_render_table_and_lays_out_a_grid_row_major", crate::table::table_mounts_render_table_and_lays_out_a_grid_row_major),
             ("table::table_defaults_reach_the_render_table", crate::table::table_defaults_reach_the_render_table),
             ("layout_options::list_body_options_reach_the_render_list_body", crate::layout_options::list_body_options_reach_the_render_list_body),
@@ -2129,6 +2136,10 @@ fn scrollbar() {
             (
                 "scrollbar::a_scroll_behavior_builds_the_bar_of_its_scroll_views",
                 crate::scrollbar::a_scroll_behavior_builds_the_bar_of_its_scroll_views,
+            ),
+            (
+                "scrollbar::a_bar_that_turns_to_another_controller_gives_the_scroll_view_back_its_bar",
+                crate::scrollbar::a_bar_that_turns_to_another_controller_gives_the_scroll_view_back_its_bar,
             ),
             (
                 "scrollbar::a_wheel_over_the_bar_keeps_the_scroll_views_line_distance",

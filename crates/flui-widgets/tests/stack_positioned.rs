@@ -63,13 +63,132 @@ pub(crate) fn positioned_start_resolves_against_directionality() {
     }
 }
 
-// ============================================================================
-// Stack itself: non-positioned children -- sizing to the largest, and
-// alignment. Every test above uses `Positioned` children exclusively;
-// `Stack`'s own default (`Alignment::TOP_LEFT`, `StackFit::Loose`) and
-// explicit-alignment/fit behavior with plain non-positioned children were
-// never directly exercised.
-// ============================================================================
+/// Each option of `Stack`, `IndexedStack` and `Positioned` reaches its render
+/// object: a 40×20 child moves or resizes as that option's rule says (the rules
+/// are the `stack_*` tables of `flui-objects`' render-object harness). The fit
+/// rows lay the stack out under `[50, 200] × [40, 150]`, where loose, expand
+/// and passthrough each give the child a different size.
+pub(crate) fn stack_options_reach_the_render_stack() {
+    use flui_objects::StackFit;
+    use flui_painting::Alignment;
+    use flui_rendering::constraints::BoxConstraints;
+    use flui_widgets::IndexedStack;
+
+    fn square(view: impl IntoView) -> Constrain {
+        Constrain::tight(Size::new(200.0, 200.0)).child(view)
+    }
+    fn between(view: impl IntoView) -> Constrain {
+        Constrain::new(BoxConstraints::new(50.0, 200.0, 40.0, 150.0)).child(view)
+    }
+    let leaf = || SizedBox::new(40.0, 20.0);
+    /// A case: its name, the mounted stack, and the child's expected size and offset.
+    type Case = (&'static str, Constrain, (Option<Size>, Offset));
+    let rows: Vec<Case> = vec![
+        // (200 − 40, 200 − 20)
+        (
+            "stack alignment",
+            square(Stack::new((leaf(),)).alignment(Alignment::BOTTOM_RIGHT)),
+            (Some(size(40.0, 20.0)), offset(160.0, 180.0)),
+        ),
+        // the child is held to the minimum 50×40
+        (
+            "stack fit passthrough",
+            between(Stack::new((leaf(),)).fit(StackFit::Passthrough)),
+            (Some(size(50.0, 40.0)), offset(0.0, 0.0)),
+        ),
+        (
+            "stack fit expand",
+            between(Stack::new((leaf(),)).fit(StackFit::Expand)),
+            (Some(size(200.0, 150.0)), offset(0.0, 0.0)),
+        ),
+        (
+            "stack fit loose",
+            between(Stack::new((leaf(),)).fit(StackFit::Loose)),
+            (Some(size(40.0, 20.0)), offset(0.0, 0.0)),
+        ),
+        (
+            "indexed stack alignment",
+            square(
+                IndexedStack::new((leaf(),))
+                    .index(Some(0))
+                    .alignment(Alignment::BOTTOM_RIGHT),
+            ),
+            (Some(size(40.0, 20.0)), offset(160.0, 180.0)),
+        ),
+        (
+            "indexed stack fit expand",
+            between(
+                IndexedStack::new((leaf(),))
+                    .index(Some(0))
+                    .fit(StackFit::Expand),
+            ),
+            (Some(size(200.0, 150.0)), offset(0.0, 0.0)),
+        ),
+        // 200 − 10 − 40, 200 − 30 − 20
+        (
+            "positioned right and bottom",
+            square(Stack::new((Positioned::new(leaf())
+                .right(10.0)
+                .bottom(30.0),))),
+            (Some(size(40.0, 20.0)), offset(150.0, 150.0)),
+        ),
+        (
+            "positioned width and height",
+            square(Stack::new((Positioned::new(leaf())
+                .left(10.0)
+                .top(20.0)
+                .width(70.0)
+                .height(60.0),))),
+            (Some(size(70.0, 60.0)), offset(10.0, 20.0)),
+        ),
+        // 200 − 10 − 30 wide
+        (
+            "positioned left and right",
+            square(Stack::new(
+                (Positioned::new(leaf()).left(10.0).right(30.0),),
+            )),
+            (Some(size(160.0, 20.0)), offset(10.0, 0.0)),
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (case, fixture, expected) in rows {
+        let mut t = Tester::mount(fixture);
+        let actual = only_child(&mut t);
+        if actual != expected {
+            failures.push(format!("{case}: {actual:?}, expected {expected:?}"));
+        }
+        t.finish();
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+
+    // The index reaches the render object, which shows only that child.
+    let shown = |index| {
+        let mut t = Tester::mount(square(
+            IndexedStack::new((SizedBox::new(40.0, 20.0), SizedBox::new(60.0, 30.0)))
+                .index(Some(index)),
+        ));
+        let indexes = t
+            .frame()
+            .read_all::<flui_objects::RenderIndexedStack, Option<usize>>(
+                flui_objects::RenderIndexedStack::index,
+            );
+        t.finish();
+        indexes
+            .into_iter()
+            .map(|(_, index)| index)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        shown(1),
+        [Some(1)],
+        "IndexedStack::index reaches the render object"
+    );
+    assert_eq!(
+        shown(0),
+        [Some(0)],
+        "IndexedStack::index reaches the render object"
+    );
+}
 
 /// `Stack` and `IndexedStack` clip the paint of a positioned child that
 /// overflows them to their own box, with the behavior asked for (`HardEdge`

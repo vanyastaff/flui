@@ -941,9 +941,10 @@ What is still unknown, and what would settle each. Nothing below is built on unr
 
 ## Found while reading, not this spec's work
 
-- `crates/flui-view/src/element/notification.rs` defines seven notification types that no
-  production code sends, beside the gap "No scroll notifications". They are a form with no
-  users; whether they are deleted or built on is that gap's decision.
+- `crates/flui-view/src/element/notification.rs` defines six notification types that no
+  production code sends: the gap "The notification transport has no production listener or
+  sender". They are a form with no users; whether they are deleted or built on is that gap's
+  decision. Scrolling does not bubble: `ScrollListener` subscribes to the positions below it.
 - `crates/flui-rendering/ARCHITECTURE.md`, "A follower's build hears its leader's geometry
   after paint", rejects a post-frame check because it "would request frames itself";
   `PostFrameHandle::schedule` asks for none since ADR-0367. The leader-watch task rewrites
