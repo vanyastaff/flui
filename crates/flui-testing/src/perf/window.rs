@@ -54,11 +54,11 @@ impl Cost {
 #[derive(Clone, Debug)]
 pub struct Measured {
     cost: Cost,
-    report: FrameReport,
+    report: Option<FrameReport>,
 }
 
 impl Measured {
-    pub(crate) fn new(cost: Cost, report: FrameReport) -> Self {
+    pub(crate) fn new(cost: Cost, report: Option<FrameReport>) -> Self {
         Self { cost, report }
     }
 
@@ -74,10 +74,11 @@ impl Measured {
     /// a frame of an action, an `expect` or a settle as much as one of a pump,
     /// and so does work outside any frame, such as the hit test of a
     /// delivered input. The scene's damage is the last patch's, as a frame's
-    /// report gives it. Empty when the window had no host at either end.
+    /// report gives it. `None` when the host had no window at either end, so a
+    /// window that read no totals never reports zero work.
     #[must_use]
-    pub fn report(&self) -> &FrameReport {
-        &self.report
+    pub fn report(&self) -> Option<&FrameReport> {
+        self.report.as_ref()
     }
 }
 

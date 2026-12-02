@@ -5,5 +5,5 @@
 [label_change_small]
 allocated_bytes = 20910
 allocations = 138
-instructions = 580458
+instructions = 567585
 reallocations = 0

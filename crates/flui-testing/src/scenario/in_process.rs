@@ -77,13 +77,16 @@ where
         let opened = self.work_totals();
         let mut steps_panic = FirstPanic::new();
         let cost = steps_panic.contain(|| measure(|| steps(self)).1);
-        // Steps that panicked report nothing: their panic resumes below.
-        let mut report = FrameReport::default();
-        if let (Some(_), Some(opened)) = (&cost, opened)
-            && let Some(closed) = self.work_totals()
-        {
-            closed.report_since_into(&opened, &mut report);
-        }
+        // Steps that panicked report nothing: their panic resumes below. A window whose host
+        // had no window at either end reports `None`, never zero work.
+        let report = match (&cost, opened, self.work_totals()) {
+            (Some(_), Some(opened), Some(closed)) => {
+                let mut report = FrameReport::default();
+                closed.report_since_into(&opened, &mut report);
+                Some(report)
+            }
+            _ => None,
+        };
         if let Some(step) = window.and_then(OpenWindow::close) {
             self.write_returned(step);
         }

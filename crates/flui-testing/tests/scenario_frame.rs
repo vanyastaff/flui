@@ -523,7 +523,10 @@ fn measure_unobserved_matches_pump_report() {
     let measured = t.frame().report().clone();
     assert_eq!(measured.counters(), expected.counters());
     assert_eq!(
-        window.report().counters(),
+        window
+            .report()
+            .expect("a headless window reads its totals")
+            .counters(),
         measured.counters(),
         "a window of one pump reports that pump's frame"
     );
@@ -585,11 +588,12 @@ fn a_frame_counts_the_paragraphs_it_shapes() {
         width.set(200);
         t.pump();
     });
+    let two_widths = two_widths
+        .report()
+        .expect("a headless window reads its totals");
     assert_eq!(
-        two_widths.report().probes.paragraphs_shaped,
-        2,
-        "laid out at 100 and again at 200: {:?}",
-        two_widths.report()
+        two_widths.probes.paragraphs_shaped, 2,
+        "laid out at 100 and again at 200: {two_widths:?}"
     );
     width.set(100);
     t.pump();
@@ -681,7 +685,7 @@ fn a_measured_window_reports_the_frames_and_hit_tests_of_its_steps() {
     let last_pump = t.frame().report().clone();
 
     let moved = t.measure(|t| hover_row(t, 1));
-    let window = moved.report();
+    let window = moved.report().expect("a headless window reads its totals");
     assert_eq!(
         window.build.count(flui_view::RebuildReason::SignalChange),
         2,
