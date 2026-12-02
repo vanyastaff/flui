@@ -394,8 +394,7 @@ impl GpuReplay {
         // write: the clip already contains them, so they draw unclipped and no
         // mask is resolved.
         let mask_pixels = extent.0 as usize * extent.1 as usize;
-        if !empty
-            && crop.is_footprint(footprint)
+        if crop.is_footprint(footprint)
             && interior.is_some_and(|interior| interior.area() == mask_pixels)
         {
             return self.prepare_unclipped_binding(device, pipelines, resources);
