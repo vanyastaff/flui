@@ -97,6 +97,15 @@ impl PipelineOwner {
         if id != self.root_id {
             self.scheduler.invalidate_layout_premise();
         }
+        self.replace_root_id(id);
+    }
+
+    /// Points the root slot at `id`. A root that leaves the slot leaves no mark on the
+    /// semantics nodes it built, so the next semantics pass is told to assemble afresh.
+    pub(super) fn replace_root_id(&mut self, id: Option<RenderId>) {
+        if self.root_id.is_some() && id != self.root_id {
+            self.semantics_root_vacated = true;
+        }
         self.root_id = id;
     }
 

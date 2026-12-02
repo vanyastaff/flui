@@ -109,7 +109,7 @@ pub(crate) fn copy_backdrop_region(
     device_rect: Rect<f64>,
     surface_format: wgpu::TextureFormat,
     resources: &mut GpuResources,
-    encoder: &mut wgpu::CommandEncoder,
+    encoder: &mut crate::frame::encoder::FrameEncoder,
 ) -> Option<BackdropSample> {
     let surface_size = surface_texture.size();
     let surface_w = surface_size.width;
@@ -196,7 +196,7 @@ pub(crate) fn flush_advanced_layer(
     pipeline: &AdvancedBlendPipeline,
     resources: &mut GpuResources,
     device: &wgpu::Device,
-    encoder: &mut wgpu::CommandEncoder,
+    encoder: &mut crate::frame::encoder::FrameEncoder,
     mask_binding: Option<&wgpu::BindGroup>,
     attachment_origin: (i64, i64),
 ) {
@@ -318,7 +318,7 @@ pub(crate) fn flush_advanced_layer(
         });
 
         render_pass.set_pipeline(&pipeline.pipeline);
-        bind_group.set(&mut render_pass);
+        render_pass.set_bind_group(0, bind_group.inner(), &[]);
         render_pass.set_bind_group(
             1,
             mask_binding
@@ -705,9 +705,8 @@ mod synthetic_op_tests {
 
         // Copy staging → pooled.
         {
-            let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("FG Upload Encoder"),
-            });
+            let mut enc =
+                crate::frame::encoder::FrameEncoder::new(&device, Some("FG Upload Encoder"));
             enc.copy_texture_to_texture(
                 wgpu::TexelCopyTextureInfo {
                     texture: &fg_staging,
@@ -749,9 +748,10 @@ mod synthetic_op_tests {
                 // Build a fresh foreground pooled texture for each mode (consumed by op).
                 let fg_this_mode = pool.acquire(TARGET_W, TARGET_H, TEST_FORMAT);
                 {
-                    let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                        label: Some("FG Per-Mode Upload Encoder"),
-                    });
+                    let mut enc = crate::frame::encoder::FrameEncoder::new(
+                        &device,
+                        Some("FG Per-Mode Upload Encoder"),
+                    );
                     enc.copy_texture_to_texture(
                         wgpu::TexelCopyTextureInfo {
                             texture: &fg_staging,
@@ -792,9 +792,10 @@ mod synthetic_op_tests {
                     clip: None,
                 };
 
-                let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("Advanced Blend Test Encoder"),
-                });
+                let mut encoder = crate::frame::encoder::FrameEncoder::new(
+                    &device,
+                    Some("Advanced Blend Test Encoder"),
+                );
 
                 flush_advanced_layer(
                     op,

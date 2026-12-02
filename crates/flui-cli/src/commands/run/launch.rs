@@ -18,19 +18,6 @@ pub(crate) struct BuiltExecutable {
     pub(crate) linked_paths: Vec<PathBuf>,
 }
 
-/// Which executable a build answers.
-#[derive(Debug, Clone, Copy)]
-pub(super) enum Executable<'a> {
-    /// The one the command selected (`--bin`, `--example`).
-    Selected,
-    /// The binary of this package and name, of the several packages the command built: the one
-    /// `cargo run` of the package would start, as `select_target` chose it.
-    Target {
-        package: &'a cargo_metadata::PackageId,
-        name: &'a str,
-    },
-}
-
 /// The command that starts `program`, a copy of `built`'s executable, with the library path
 /// `cargo run` would set for that executable after `program`'s own directory, which holds the
 /// copies of the libraries staged with it (`Staging::stage_with`). Windows searches an
@@ -53,20 +40,28 @@ pub(super) fn command(
     cmd
 }
 
-/// Runs `cmd`, a `cargo build`, and answers the executable it selected, `None` when it selected
-/// none (a library alone); a build that failed answers its compiler errors, and one that could
+/// Runs `cmd`, a `cargo build` that selects the executable of the target named `binary`
+/// (`--bin`, `--example`), and answers it, `None` when the build reported no executable of that
+/// name (a library alone); a build that failed answers its compiler errors, and one that could
 /// not run answers none, having said why.
-pub(super) fn build(
-    cmd: Command,
-    executable: Executable<'_>,
-) -> Result<Option<BuiltExecutable>, Diagnostics> {
+pub(super) fn build(cmd: Command, binary: &str) -> Result<Option<BuiltExecutable>, Diagnostics> {
     let messages = messages(cmd)?;
     Ok(
-        choose(messages.executables, executable).map(|path| BuiltExecutable {
-            path,
+        selected(messages.executables, binary).map(|built| BuiltExecutable {
+            path: built.path,
             linked_paths: messages.linked_paths,
         }),
     )
+}
+
+/// The executable of the target named `binary` among those a build reported: a build reports
+/// every executable it wrote or found fresh, so the one the run starts is found by its target,
+/// not by its place among them.
+fn selected(
+    executables: Vec<cargo_messages::BuiltBinary>,
+    binary: &str,
+) -> Option<cargo_messages::BuiltBinary> {
+    executables.into_iter().find(|built| built.name == binary)
 }
 
 /// Runs `cmd`, a cargo build command, and answers what its messages reported; a build that
@@ -137,18 +132,6 @@ pub(super) fn messages_passing(
         (Err(e), _) => failed(format!("failed to read cargo build's messages: {e}")),
         (_, Err(e)) => failed(format!("failed to wait for cargo build: {e}")),
     }
-}
-
-/// The executable of `built` that `executable` names.
-fn choose(built: Vec<cargo_messages::BuiltBinary>, executable: Executable<'_>) -> Option<PathBuf> {
-    let mut built = built.into_iter();
-    match executable {
-        Executable::Selected => built.last(),
-        Executable::Target { package, name } => {
-            built.find(|binary| binary.package_id == *package && binary.name == name)
-        }
-    }
-    .map(|binary| binary.path)
 }
 
 /// The variable the platform's loader searches for dynamic libraries, which `cargo run` sets.
@@ -251,10 +234,9 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::{
-        BuiltExecutable, Executable, LIBRARY_PATH_VARIABLE, choose, command, library_path,
-        profile_output,
+        BuiltExecutable, LIBRARY_PATH_VARIABLE, cargo_messages, command, library_path,
+        profile_output, selected,
     };
-    use crate::build::util::cargo_messages::BuiltBinary;
 
     /// The app's library path is its staged directory, then `cargo run`'s: the link directories
     /// inside the profile's output, its `deps` and itself, the toolchain's, then what the run
@@ -327,52 +309,23 @@ mod tests {
         );
     }
 
-    /// A worker build of two packages starts the host's binary, as `select_target` chose it
-    /// for `cargo run -p host`, whatever order cargo reported the binaries in: not a binary of
-    /// the worker, nor another of the host's. Fails if the run starts the last binary any package
-    /// built.
+    /// The run starts the executable of the target it selected, wherever cargo reports it among
+    /// the others the build wrote, and none when the build wrote none of that name.
     #[test]
-    fn the_host_package_s_binary_is_the_one_started() {
-        let package = |repr: &str| cargo_metadata::PackageId {
-            repr: repr.to_owned(),
-        };
-        let host = package("path+file:///app/host#0.1.0");
-        let worker = package("path+file:///app/worker#0.1.0");
-        let binary = |package: &cargo_metadata::PackageId, name: &str, file: &str| BuiltBinary {
-            package_id: package.clone(),
+    fn the_executable_of_the_selected_target_is_the_one_started() {
+        let built = |name: &str| cargo_messages::BuiltBinary {
             name: name.to_owned(),
-            path: PathBuf::from("/target/debug").join(file),
+            path: PathBuf::from(format!("/app/target/debug/{name}")),
         };
-        let built = vec![
-            binary(&host, "app", "host-app"),
-            binary(&host, "helper", "host-helper"),
-            binary(&worker, "app", "worker-app"),
-        ];
-        assert_eq!(
-            choose(
-                built.clone(),
-                Executable::Target {
-                    package: &host,
-                    name: "app"
-                }
-            ),
-            Some(PathBuf::from("/target/debug/host-app")),
-        );
-        assert_eq!(
-            choose(
-                built.clone(),
-                Executable::Target {
-                    package: &host,
-                    name: "missing"
-                }
-            ),
-            None,
-            "a build of no such binary"
-        );
-        assert_eq!(
-            choose(built, Executable::Selected),
-            Some(PathBuf::from("/target/debug/worker-app")),
-            "a selected executable is the last one built"
-        );
+        for executables in [
+            vec![built("app"), built("launcher")],
+            vec![built("launcher"), built("app")],
+        ] {
+            assert_eq!(
+                selected(executables, "app").map(|binary| binary.path),
+                Some(PathBuf::from("/app/target/debug/app"))
+            );
+        }
+        assert_eq!(selected(vec![built("launcher")], "app"), None);
     }
 }

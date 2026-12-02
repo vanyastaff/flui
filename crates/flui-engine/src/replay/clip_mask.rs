@@ -547,7 +547,7 @@ impl ClipMaskPipeline {
         &mut self,
         device: &wgpu::Device,
         resources: &mut GpuResources,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
         nodes: &[MaskNode],
         edges: &[MaskEdge],
         mut mapping: MaskMapping,

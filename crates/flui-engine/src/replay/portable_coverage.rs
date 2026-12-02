@@ -40,7 +40,7 @@ impl PreparedCoverageBackdrop {
         origin: (u32, u32),
         extent: (u32, u32),
         format: wgpu::TextureFormat,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> EngineResult<Self> {
         PortableCoveragePipeline::validate_device_limits(device, format)?;
         let destination = target
@@ -136,7 +136,7 @@ impl PreparedCoverageBackdrop {
         self,
         pipeline: &PortableCoveragePipeline,
         device: &wgpu::Device,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
         target: RenderTarget<'_>,
         foreground: &PooledTexture,
         coverage: &PooledTexture,
@@ -340,7 +340,7 @@ impl PreparedCoverage {
         resources: &mut GpuResources,
         target: RenderTarget<'_>,
         region: (u32, u32, u32, u32),
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> EngineResult<Self> {
         let texture = target
             .texture
@@ -472,7 +472,7 @@ impl PreparedCoverage {
         self,
         pipeline: &PortableCoveragePipeline,
         device: &wgpu::Device,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
         target: RenderTarget<'_>,
         mode: BlendMode,
         scissor: Option<(u32, u32, u32, u32)>,

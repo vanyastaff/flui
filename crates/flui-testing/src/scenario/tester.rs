@@ -77,7 +77,8 @@ const JOURNAL_KEPT: usize = 32;
 /// settled, its frame audited, its root unmounted, its input lease released (on an unobserved
 /// target, which has no agent, the end runs neither the audit nor a release), the tester's
 /// [`ledger`](Tester::ledger) read, and what keeps the application busy after that (a timer, a
-/// ticker or background work left behind) fails the end. `finish` raises what did not pass;
+/// ticker or background work left behind) or a node the unmount left in the window's element,
+/// render or semantics tree fails the end. `finish` raises what did not pass;
 /// `Drop` writes it to the test's output and raises nothing. Otherwise the end releases and
 /// checks nothing, since the first failure is already on its way to the caller.
 ///

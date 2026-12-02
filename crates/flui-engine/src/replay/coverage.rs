@@ -172,10 +172,10 @@ fn mapping_binding(
 }
 
 fn isolation_pass<'a>(
-    encoder: &'a mut wgpu::CommandEncoder,
+    encoder: &'a mut crate::frame::encoder::FrameEncoder,
     scratch: &'a PreparedCoverage,
     crop: &CoverageCrop,
-) -> wgpu::RenderPass<'a> {
+) -> crate::frame::encoder::CountedPass<'a> {
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("Isolate paint and geometric coverage"),
         color_attachments: &[
@@ -229,7 +229,7 @@ impl GpuReplay {
         device: &Arc<wgpu::Device>,
         pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
         target: RenderTarget<'_>,
     ) -> EngineResult<()> {
         if let DrawRun::CachedImage(range) = run {
@@ -510,7 +510,7 @@ impl GpuReplay {
     /// its mesh, or the unit quad — and return the index range to draw.
     fn bind_gradient_geometry(
         &self,
-        pass: &mut wgpu::RenderPass<'_>,
+        pass: &mut crate::frame::encoder::CountedPass<'_>,
         run: &crate::record::command_ir::GradientRun,
         mesh: Option<&GradientMesh>,
     ) -> std::ops::Range<u32> {

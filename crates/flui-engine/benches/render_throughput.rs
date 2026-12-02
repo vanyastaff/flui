@@ -225,9 +225,7 @@ fn render_throughput(c: &mut Criterion) {
     {
         painter.begin_frame().expect("benchmark frame begins");
         build_frame(&mut painter, &label);
-        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("bench-warmup"),
-        });
+        let mut enc = flui_engine::FrameEncoder::new(&device, Some("bench-warmup"));
         painter
             .render_to_view(&view, &mut enc)
             .expect("warm frame encodes");
@@ -245,9 +243,7 @@ fn render_throughput(c: &mut Criterion) {
         b.iter(|| {
             painter.begin_frame().expect("benchmark frame begins");
             build_frame(&mut painter, &label);
-            let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("bench-frame"),
-            });
+            let mut enc = flui_engine::FrameEncoder::new(&device, Some("bench-frame"));
             painter
                 .render_to_view(&view, &mut enc)
                 .expect("benchmark frame encodes");
@@ -441,9 +437,7 @@ fn damage_scissor(c: &mut Criterion) {
         for (_, damage) in VARIANTS {
             for _ in 0..2 {
                 build(&mut painter, layers, damage, width as f32, height as f32);
-                let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("damage-warmup"),
-                });
+                let mut enc = flui_engine::FrameEncoder::new(&device, Some("damage-warmup"));
                 painter
                     .render_to_view(&view, &mut enc)
                     .expect("warm frame encodes");
@@ -457,9 +451,7 @@ fn damage_scissor(c: &mut Criterion) {
             group.bench_function(format!("{label}/{layers}"), |b| {
                 b.iter(|| {
                     build(&mut painter, layers, damage, width as f32, height as f32);
-                    let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                        label: Some("damage-frame"),
-                    });
+                    let mut enc = flui_engine::FrameEncoder::new(&device, Some("damage-frame"));
                     painter
                         .render_to_view(&view, &mut enc)
                         .expect("benchmark frame encodes");
@@ -558,13 +550,11 @@ fn damage_retained_target(c: &mut Criterion) {
         }
         painter.restore();
     }
-    let finish = |encoder: wgpu::CommandEncoder| {
+    let finish = |encoder: flui_engine::FrameEncoder| {
         queue.submit([encoder.finish()]);
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
     };
-    let encoder = |label: &str| {
-        device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) })
-    };
+    let encoder = |label: &str| flui_engine::FrameEncoder::new(&device, Some(label));
 
     let mut group = c.benchmark_group("damage_retained_target");
     for &layers in &[4_u32, 16, 64] {
@@ -861,8 +851,7 @@ fn ordered_primitives(c: &mut Criterion) {
             // Warm each workload's pipeline and allocation state explicitly.
             painter.begin_frame().expect("benchmark frame begins");
             record(&mut painter);
-            let mut encoder =
-                device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            let mut encoder = flui_engine::FrameEncoder::new(&device, None);
             painter
                 .render_to_view(&view, &mut encoder)
                 .expect("warm ordered scene must encode");
@@ -883,8 +872,7 @@ fn ordered_primitives(c: &mut Criterion) {
                         // Drain every recording; begin/finish alone do not discard arenas.
                         // Encoding, submission, completion and maintenance are excluded
                         // from the returned CPU recording duration.
-                        let mut encoder = device
-                            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+                        let mut encoder = flui_engine::FrameEncoder::new(&device, None);
                         painter
                             .render_to_view(&view, &mut encoder)
                             .expect("record benchmark scene must drain");
@@ -903,8 +891,7 @@ fn ordered_primitives(c: &mut Criterion) {
                     b.iter(|| {
                         painter.begin_frame().expect("benchmark frame begins");
                         record(&mut painter);
-                        let mut encoder = device
-                            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+                        let mut encoder = flui_engine::FrameEncoder::new(&device, None);
                         painter
                             .render_to_view(&view, &mut encoder)
                             .expect("ordered benchmark scene must encode");
@@ -989,8 +976,7 @@ fn external_bindings(c: &mut Criterion) {
                         let mut measured = std::time::Duration::ZERO;
                         for _ in 0..iterations {
                             painter.begin_frame().expect("benchmark frame");
-                            let mut encoder = device
-                                .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+                            let mut encoder = flui_engine::FrameEncoder::new(&device, None);
                             let started = std::time::Instant::now();
                             for i in 0..count {
                                 painter.draw_texture(

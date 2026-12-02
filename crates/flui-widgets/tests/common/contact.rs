@@ -62,6 +62,29 @@ impl Contact {
         );
     }
 
+    /// `button` goes down at `at` and stays down.
+    pub fn press_button(&self, t: &mut Tester, at: LogicalPoint, button: PointerButton) {
+        self.step(
+            t,
+            vec![
+                PointerAction::Move {
+                    to: at,
+                    duration_ms: 0,
+                    pressure: None,
+                },
+                PointerAction::Down {
+                    button,
+                    pressure: None,
+                },
+            ],
+        );
+    }
+
+    /// `button` lifts.
+    pub fn release_button(&self, t: &mut Tester, button: PointerButton) {
+        self.step(t, vec![PointerAction::Up { button }]);
+    }
+
     /// The pointer jumps to `to`, in one tick, still down.
     pub fn move_to(&self, t: &mut Tester, to: LogicalPoint) {
         self.step(

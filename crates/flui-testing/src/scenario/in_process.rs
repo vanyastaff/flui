@@ -29,7 +29,8 @@ impl Tester<Headless<Unobserved>> {
     /// [`Tester::measure`] and plays a gesture as it was built through [`Tester::perform`], as
     /// host input on its clock; it finds, aims and expects nothing, since nothing resolves a
     /// locator. Its end settles, unmounts, releases and reads the [ledger](Self::ledger) and what
-    /// is left behind; it audits nothing, as no agent reads the window's semantics.
+    /// is left behind (causes still running, nodes left in the window's trees); it audits
+    /// nothing, as no agent reads the window's semantics.
     ///
     /// # Panics
     ///

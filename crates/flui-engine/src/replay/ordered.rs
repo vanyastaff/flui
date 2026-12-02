@@ -24,7 +24,7 @@ struct QuadReplayState {
 impl QuadReplayState {
     fn scissor(
         &mut self,
-        pass: &mut wgpu::RenderPass<'_>,
+        pass: &mut crate::frame::encoder::CountedPass<'_>,
         rect: ScissorRect,
         w: u32,
         h: u32,
@@ -84,7 +84,7 @@ impl super::GpuReplay {
         queue: &Arc<wgpu::Queue>,
         pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
         target: crate::frame::render_target::RenderTarget<'_>,
         mut initial_load: wgpu::LoadOp<wgpu::Color>,
     ) -> crate::error::EngineResult<()> {
@@ -494,7 +494,7 @@ impl super::GpuReplay {
         run: &DrawRun,
         viewport_size: (u32, u32),
         pipelines: &PipelineSet,
-        pass: &mut wgpu::RenderPass<'_>,
+        pass: &mut crate::frame::encoder::CountedPass<'_>,
         state: &mut QuadReplayState,
     ) {
         let (pipeline, regions, range): (
@@ -544,7 +544,7 @@ impl super::GpuReplay {
         stops: Option<&wgpu::BindGroup>,
         viewport_size: (u32, u32),
         pipelines: &PipelineSet,
-        pass: &mut wgpu::RenderPass<'_>,
+        pass: &mut crate::frame::encoder::CountedPass<'_>,
         state: &mut QuadReplayState,
     ) {
         let origin = self.attachment_origin;

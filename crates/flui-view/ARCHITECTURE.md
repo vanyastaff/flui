@@ -795,8 +795,8 @@ and `a_name_two_adopter_entries_state_refuses_its_elements`.
 outside the cfg): `Lent` with the `ImageCode` the reload hook lent for the UI runtime's version,
 which the owner keeps until the next reassemble to a version; `Without` for a version the hook
 lent none for, after which the owner keeps none, since the one it kept is an earlier version's;
-`Kept` for a rebuild without a version. Before it marks the tree, each element whose
-`ElementBase::code_address` the image does not call current is offered to the adopter the image
+`Kept` for a reassemble the UI runtime ran on its own command. Before it marks the tree, each
+element whose `ElementBase::code_address` the image does not call current is offered to the adopter the image
 holds for its view type and put back in its node whatever the adopter answered. Between
 reassembles the tree adopts into the kept image at its seams: `ElementTree::try_update` and both
 `GlobalKey` retakes adopt an element that is behind by the new view when that view's
@@ -821,7 +821,7 @@ is the only seam between a host and a reload tool.
 It sits in this crate, below the runtime, so the host (`flui-app`) and the tool
 (`flui-hot-reload`) each name it without naming each other, and a package reaches it through
 `flui-sdk`'s `view` glob re-export with no new SDK item. The trait is the driver half — `attach`, `detach`,
-`poll` (a `ReloadEvent::Loaded(CodeVersion)` per new build), `reassemble_requested`, `run_entry`, `image_code`,
+`poll` (a `ReloadEvent::Loaded(CodeVersion)` per new build), `run_entry`, `image_code`,
 `applied` (a `ReloadOutcome`, ADR-0393 §3) and `scene_frame`; the per-call seam a code patcher needs arrives with its first
 producer (ADR-0311 §7). Its bound is still `Send + 'static` because the instance travels in the
 application's configuration; it is only ever called on the owner thread. ADR-0311 makes it

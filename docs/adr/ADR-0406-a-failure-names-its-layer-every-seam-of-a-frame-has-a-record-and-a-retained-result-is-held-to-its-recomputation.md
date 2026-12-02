@@ -332,7 +332,8 @@ committed size against its constraints and for finiteness, in every build, as
   its layer's typed error naming the node. It is production code of its crate, so in a pipeline
   crate it waits for the rule of "Working here" to open that crate.
 - More than that: it is a function of the layer's kit that a test of a render object calls,
-  behind `testing`. The first holds what a box predicts about itself to what it lays out: its
+  behind `testing`. The first, `flui_rendering::testing::check_predictions`, holds what a box
+  predicts about itself to what it lays out: its
   intrinsic sizes, its dry layout and its dry baseline, under the constraints of the layout. Its
   queries bypass the layout caches, so that turning the check on changes neither which marks
   escalate nor what a scenario counts. Flutter's `debugCheckIntrinsicSizes` holds the same three
@@ -552,6 +553,11 @@ without the fix, and a reader checks that the test is the fixed crate's own.
   own (`native_recording_contracts`, the replay rows of `flui-testing`'s `recording`).
 - `every_returning_verb_leaves_a_capture` (`flui-testing`): with `FLUI_TEST_CAPTURE_EVERY` set,
   each verb that returns leaves its step's capture.
+- `check_predictions` refuses each wrong prediction alone and computes every answer again,
+  caching none: `each_wrong_prediction_is_refused_alone`,
+  `a_parent_is_held_to_the_baseline_it_forwards` and
+  `a_prediction_check_leaves_the_layout_caches_alone` (`flui-rendering`); the catalog holds
+  every row's boxes to it, `every_box_predicts_its_own_layout` (`flui-objects`).
 - `measure_counts_no_capture` (`flui-testing`): a window that `Tester::measure` counts, with
   `FLUI_TEST_CAPTURE_EVERY` set, costs what it costs with the variable unset, and only its last
   step leaves a capture.

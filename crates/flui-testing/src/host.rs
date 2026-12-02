@@ -910,6 +910,13 @@ impl HeadlessHost {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct HeadlessWindowId(PresentationId);
 
+impl HeadlessWindowId {
+    /// The presentation of the UI runtime that serves this window.
+    pub(crate) const fn presentation_id(self) -> PresentationId {
+        self.0
+    }
+}
+
 /// The closes the windows' widgets asked for since the host's last turn, in
 /// order, which the turn carries out as a runner's window queue does.
 type CloseAsks = Rc<std::cell::RefCell<Vec<PresentationId>>>;
