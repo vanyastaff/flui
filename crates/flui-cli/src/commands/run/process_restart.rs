@@ -222,7 +222,7 @@ fn run_cargo_build(
         cmd.envs(floors.host_cargo_env());
     }
     with_build(&mut cmd, build, agent);
-    launch::build(cmd, launch::Executable::Selected)?.ok_or_else(|| {
+    launch::build(cmd)?.ok_or_else(|| {
         let _ = ui::error("cargo build reported no executable to start");
         Diagnostics::new()
     })

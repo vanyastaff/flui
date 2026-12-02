@@ -14,13 +14,6 @@
 //! [build]
 //! target_platforms = ["macos", "ios", "web"]
 //!
-//! # A project of the former `flui create --hot-reload`: makes `flui run` use the worker host.
-//! [hot_reload]
-//! host_package = "my_app-host"
-//! worker_package = "my_app-logic"
-//! worker_lib = "my_app_logic"
-//! logic_watch = "logic/src"
-//!
 //! # Optional: raise FLUI's floor for one environment (ADR-0244 §10).
 //! [platforms.ios]
 //! min = "15.0"
@@ -61,10 +54,6 @@ pub(crate) struct FluiConfig {
     /// Build configuration.
     #[serde(default)]
     pub(crate) build: BuildConfig,
-    /// Host/worker hot reload layout, in a project the former
-    /// `flui create --hot-reload` wrote.
-    #[serde(default)]
-    pub(crate) hot_reload: Option<HotReloadConfig>,
     /// The application's floor per environment (ADR-0244 §10), when it
     /// raises FLUI's: `[platforms.<environment>] min`.
     #[serde(default, skip_serializing_if = "PlatformsConfig::is_empty")]
@@ -234,9 +223,8 @@ fn read_bounded(path: &Path) -> CliResult<String> {
 }
 
 /// The floors a build in `root` uses: those of the nearest `flui.toml` at or
-/// above `root`, the one `flui run` finds the project by (a worker project's
-/// host package sits below it), or FLUI's alone when there is none (an
-/// in-repo example, a plain cargo package).
+/// above `root`, so a package of a workspace reads the workspace's, or FLUI's
+/// alone when there is none (an in-repo example, a plain cargo package).
 ///
 /// # Errors
 /// When `flui.toml` cannot be read or parsed, or a `[platforms]` table is
@@ -289,33 +277,6 @@ pub(crate) fn nearest_project(root: &Path) -> CliResult<Option<Project>> {
         config: FluiConfig::load_from(&dir.join("flui.toml"))?,
         dir: dir.to_path_buf(),
     }))
-}
-
-/// Host/worker hot reload layout.
-///
-/// When present, `flui run` keeps the host process alive, rebuilds only the
-/// worker `cdylib` on source changes, and relies on the
-/// `flui_hot_reload::WorkerReloadHook` the host installs with
-/// `AppConfig::dev_reload` to apply the reload.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct HotReloadConfig {
-    /// Host binary crate (`cargo run -p …`).
-    pub(crate) host_package: String,
-    /// Reloadable worker crate (`cargo build -p …`, `cdylib`).
-    pub(crate) worker_package: String,
-    /// `cdylib` library name (artifact: `lib{name}.so` / `{name}.dll`).
-    pub(crate) worker_lib: String,
-    /// Directory to watch for UI changes, relative to this `flui.toml`.
-    pub(crate) logic_watch: String,
-    /// Optional shared types crate; changes trigger a full host restart.
-    #[serde(default)]
-    pub(crate) types_watch: Option<String>,
-    /// The host feature that installs the reload hook. When set, `flui run`
-    /// builds and runs the host with it and with the host's default features
-    /// off, so a host whose default build links the logic crate loads the
-    /// worker library instead.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) reload_feature: Option<String>,
 }
 
 /// The identifier a `flui.toml` written before `[app] id` existed would have
@@ -523,7 +484,6 @@ mod tests {
             build: BuildConfig {
                 target_platforms: vec!["macos".into()],
             },
-            hot_reload: None,
             platforms: PlatformsConfig::default(),
             signing: SigningConfig::default(),
             web: WebConfig::default(),
@@ -552,10 +512,6 @@ mod tests {
         let toml = toml::to_string_pretty(&sample()).unwrap();
         assert!(toml.contains("name = \"my-app\""));
         assert!(toml.contains("target_platforms = [\"macos\"]"));
-        assert!(
-            !toml.contains("hot_reload"),
-            "an absent section is not written; got:\n{toml}"
-        );
         assert_eq!(toml::from_str::<FluiConfig>(&toml).unwrap(), sample());
     }
 

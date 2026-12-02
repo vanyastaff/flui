@@ -538,7 +538,7 @@ impl AppConfig {
     }
 
     /// Install a development reload driver, such as `flui-hot-reload`'s
-    /// `WorkerReloadHook` (ADR-0094 §1); see
+    /// `ScenePluginHook` (ADR-0311); see
     /// [`DevReloadHook`](flui_view::dev_reload::DevReloadHook) for the hook's
     /// contract. Replaces any hook installed before.
     ///

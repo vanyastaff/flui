@@ -21,9 +21,9 @@ exclude = ["/ARCHITECTURE.md"]
 
 [features]
 default = []
-# `app_plugin!`, `PluginPipeline` and the worker's rebuild requests.
-app-plugin = ["dep:parking_lot"]
-# `WorkerReloadHook` and `ScenePluginHook`, the `DevReloadHook`s a `flui-app`
+# `app_plugin!` and `PluginPipeline`.
+app-plugin = []
+# `ImageReloadHook` and `ScenePluginHook`, the `DevReloadHook`s a `flui-app`
 # host installs (ADR-0311 §1, §3).
 host-hook = []
 
@@ -33,7 +33,6 @@ host-hook = []
 # `hooks::{PluginPipeline, Scene, LayerTree, TextContextHandle}` for the
 # plugin ABI.
 flui-sdk = { workspace = true }
-parking_lot = { workspace = true, optional = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 

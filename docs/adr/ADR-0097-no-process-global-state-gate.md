@@ -50,7 +50,6 @@ re-checked:
 | `AssetRegistry::global` | `crates/flui-assets/src/registry/mod.rs:83-90` | `static LazyLock<AssetRegistry>` behind a `pub fn` |
 | `APP_RUNTIME` | `crates/flui-app/src/app/runner/host.rs:25-47` | `thread_local!` host of every UI runtime |
 | `POLLING_PENDING_WINDOWS`, `PENDING_SECONDARY_WINDOW_OPENS`, `PENDING_SECONDARY_WINDOW_COMPLETIONS` | `crates/flui-app/src/app/runner/secondary_window.rs:453-471` | `thread_local!` queues beside the host cell |
-| `REQUEST_REBUILD` | `packages/flui-hot-reload/src/dispatch.rs:24` | `static LazyLock<Mutex<…>>` hook slot |
 | `REGISTRY_STACK` | `crates/flui-view/src/key/registry.rs` | `thread_local!`, `ManuallyDrop` for a hot-reload cdylib |
 | `LOCAL_LANES`, `ACTIVE_LANES` | `crates/flui-interaction/src/pointer/interaction_lane.rs` | `thread_local!` lane registries |
 
@@ -137,8 +136,7 @@ findings like any other: `TIME_DILATION` is configuration, not an identifier.
   beside `APP_RUNTIME` are not trampolines; they fold into it or into a UI runtime.
 - **Everything else** is an allowlist entry with a reason and either an `exit`, the ADR whose
   change removes it (`FONT_SYSTEM` → ADR-0092;
-  `REQUEST_REBUILD` → ADR-0394 §7, with the worker path; `REGISTRY_STACK`'s `ManuallyDrop` form →
-  ADR-0311, while the package loads code;
+  `REGISTRY_STACK`'s `ManuallyDrop` form → ADR-0311, while the package loads code;
   `TIME_DILATION`
   → this ADR, as a property of each presentation's frame clock), or a permanent
   `grant = "ADR-0097"` with a `class` the gate checks:

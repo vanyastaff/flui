@@ -13,7 +13,7 @@ use flui_sdk::view::dev_reload::{
     CodeAddress, CodeVersion, DevReloadHook, LayoutEpoch, ReloadEvent, ReloadWake, Revision,
 };
 
-use crate::worker_lifetime::compile_fixture;
+use crate::fixture::compile_fixture;
 
 /// An image as `#[flui::main]` exports one, with an entry that records that it ran in the file
 /// `MARK` names and an adopter table of one entry, for the view named `VIEW`. The entry has the

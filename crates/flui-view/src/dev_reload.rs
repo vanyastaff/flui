@@ -374,15 +374,6 @@ pub trait DevReloadHook: Send + 'static {
     /// the owner turn the wake gives: what changed since the last poll.
     fn poll(&mut self) -> ReloadEvent;
 
-    /// At the same frame boundary, after [`poll`](Self::poll): whether the code already loaded
-    /// asked every UI runtime to rebuild since the last poll (a worker's own rebuild request).
-    /// The host reassembles each UI runtime once at its next boundary, outside the version
-    /// record, and reports no outcome; as Flutter's `ext.flutter.reassemble`, it delivers no
-    /// code. The default asks for none.
-    fn reassemble_requested(&mut self) -> bool {
-        false
-    }
-
     /// Restart: run the entry of the code now loaded, on the owner thread, while the host's
     /// hand-over is open (ADR-0393 §4). A development launcher also calls it once before the
     /// loop [`attach`](Self::attach)es the hook, to compose the first application

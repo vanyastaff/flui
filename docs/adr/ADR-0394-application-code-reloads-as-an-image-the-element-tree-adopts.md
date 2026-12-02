@@ -315,7 +315,8 @@ process restart for widget code, and the web has no loader. Which hosts do so is
 
 §7. **This mechanism is the exit ADR-0311 §7 names: it deletes the worker path.** The worker
 template and its three-crate project, the `hot_reload_counter` example, `WorkerReloadDriver`,
-`WorkerReloadHook`, `hot_reload_worker!` and the `WORKER_BUILDS` registry, the worker half of the
+`WorkerReloadHook`, `hot_reload_worker!` and the `WORKER_BUILDS` registry, `DevReloadHook`'s
+`reassemble_requested`, which only a worker's rebuild request answered, the worker half of the
 `hot_reload_lifecycle_fixture` example, `flui run`'s host/worker projects (`[hot_reload]` in
 `flui.toml`), and the debt entries ADR-0311 §7 lists for them all go, and `docs/hot-reload.md`
 teaches images. Nothing waits on another host for it: no host but the desktops ran the worker

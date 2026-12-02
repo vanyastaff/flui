@@ -1,13 +1,10 @@
 //! Run command for executing FLUI applications.
 //!
-//! Two hot-reload modes share one development loop ([`dev_loop`]):
+//! Every hot-reload mode shares one development loop ([`dev_loop`]): a process restart, an image
+//! session ([`image_session`]), a browser session and an Android session.
 //!
-//! - **Process restart** (default): watch `src/`; on change rebuild beside
-//!   the running app and replace it with the executable the build wrote, when
-//!   the build succeeded and changed it.
-//! - **Worker host** (`flui.toml` `[hot_reload]`): watch worker UI sources,
-//!   rebuild `cdylib` only, stage it and name it and its version in the
-//!   `.flui_worker_plugin` manifest; the host reassembles in-process.
+//! A process restart watches `src/`, rebuilds beside the running app on a change and replaces it
+//! with the executable the build wrote, when the build succeeded and changed it.
 //!
 //! The loop multiplexes four event sources — file changes, hot-keys from the
 //! terminal (`r` reload, `R` restart, `c` clear, `h` help, `q` quit), Ctrl-C,
@@ -20,7 +17,7 @@
 use crate::agent::browser::launch::{LaunchError, LaunchedBrowser};
 use crate::agent::browser::relay::Relay;
 use crate::agent::browser::{self, Dialect};
-use crate::agent::build_report::{self, BuildReporter};
+use crate::agent::build_report::BuildReporter;
 use crate::agent::reload_outcome::{OUTCOME_DEADLINE, OutcomeWatch, Settled};
 
 /// How long a build waits, before it is handed to the running host, for the host's agent to take
@@ -30,13 +27,13 @@ use crate::agent::supervisor::{ReloadRequest, RunEndpoint};
 use crate::agent::{self, Session};
 use crate::build::web_page::WebPage;
 use crate::build::{BuilderContextBuilder, Platform, Profile, WebBuilder};
-use crate::config::{FluiConfig, HotReloadConfig};
+use crate::config::FluiConfig;
 use crate::error::{CliError, CliResult, ResultExt};
 use crate::serve::DevServer;
 use crate::ui;
 use crate::watch::SourceWatcher;
 use console::style;
-use flui_protocol::build::{BuildState, Diagnostics};
+use flui_protocol::build::Diagnostics;
 use flui_protocol::reload::{
     KeptBody, ReloadReason, ReloadReport, ReloadTier, Reloaded, ViewsBehind,
 };
@@ -66,7 +63,7 @@ use process_restart::ProcessRestart;
 /// Execute the run command.
 ///
 /// When `hot_reload` is true (and not in release mode), watches the project's
-/// sources and rebuilds/restarts (or hot-reloads the worker) on change.
+/// sources and rebuilds, then restarts or reloads the app, on change.
 pub(crate) fn execute(
     device: Option<String>,
     release: bool,
@@ -96,7 +93,7 @@ pub(crate) fn execute(
     let target = resolve_target(device.as_deref())?;
     ui::info(format!("Target device: {}", style(target.label()).cyan()))?;
     // A run that rebuilds on saves serves its reloads too (ADR-0401 §2): a desktop application,
-    // an Android device or a browser, with hot reload (`--agent` refuses a worker project).
+    // an Android device or a browser, with hot reload.
     let serves_reloads = hot_reload && !release;
     let (agent, run_endpoint) = if agent {
         let (session, run_endpoint) = start_agent_session(
@@ -192,152 +189,73 @@ fn run_session(
         register_associations,
     } = extras;
     if let Target::Android(device) = target {
-        if matches!(project, Project::Worker(_)) {
-            return Err(CliError::Unsupported {
-                what: "running a worker hot-reload project on Android".into(),
-                reason: "the host/worker split targets the desktop; use `flui run --scene` for Android scene reload".into(),
-            });
-        }
         let mut strategy = AndroidSession::new(device.clone(), release, hot_reload, agent)?;
         return dev_loop(&mut strategy, run_endpoint);
     }
     if let Target::Browser(browser) = target {
-        if matches!(project, Project::Worker(_)) {
-            return Err(CliError::Unsupported {
-                what: "running a worker hot-reload project in a browser".into(),
-                reason:
-                    "the host/worker split targets the desktop; run the application project instead"
-                        .into(),
-            });
-        }
         let mut strategy = BrowserSession::new(browser.clone(), release, hot_reload, web, agent)?;
         return dev_loop(&mut strategy, run_endpoint);
     }
     // The application runs on this desktop: refused before it is built when
-    // it opens links or files a later launch could not hand to it.
-    // An application's run names the binary it builds, selected once: a
-    // hot-reload session keeps it. A worker project's hot reload builds its
-    // host through its own strategy; a run without it (a release run among
-    // them) runs the host as an application, in the run's mode.
-    let build = match &project {
-        Project::Application { selected } => {
-            let root =
-                std::env::current_dir().context("failed to resolve application directory")?;
-            let host = crate::build::DesktopBuilder::detect_host_target(&root)?;
-            let build = desktop_build(selected, release, agent.as_ref());
-            require_one_instance(&root, &host, &selected.built_package(), &build.features)?;
-            build
-        }
-        Project::Worker(project) if !hot_reload => {
-            let selected = host_target(project)?;
-            desktop_build(&selected, release, None)
-        }
-        Project::Worker(_) => DesktopBuild::default(),
-    };
-    if hot_reload {
-        match project {
-            Project::Worker(project) => {
-                ui::success(format!(
-                    "Worker hot reload: {} → {}",
-                    style(&project.config.worker_package).cyan(),
-                    style(&project.config.host_package).cyan()
-                ))?;
-                let floor_env =
-                    crate::config::project_floors(&project.config_dir)?.host_cargo_env();
-                let logic_root =
-                    canonical_or_given(&project.config_dir.join(&project.config.logic_watch));
-                let placer = placement::Placer::new(placement::Shapes::read(&logic_root));
-                let host = host_target(&project)?;
-                let host_binary = HostBinary {
-                    package: host.package_id().clone(),
-                    name: host.name().to_owned(),
-                };
-                // `--agent` refuses a worker project, so its host's agent serves only this run:
-                // the overlay, and the outcome of each worker build, which the run reads with
-                // or without the overlay (ADR-0393 §5).
-                let (agent, build_report) = if build_overlay {
-                    overlay_session(agent, build_overlay)?
-                } else {
-                    (Session::create_unlisted().ok(), None)
-                };
-                let mut strategy = WorkerHost {
-                    project,
-                    agent,
-                    build_report,
-                    outcomes: Outcomes::Unavailable,
-                    profile,
-                    verbose,
-                    floor_env,
-                    register_associations,
-                    logic_root,
-                    placer,
-                    statics: statics::Warned::default(),
-                    staging: None,
-                    host: None,
-                    running: None,
-                    host_binary,
-                    toolchain_libraries: std::cell::OnceCell::new(),
-                };
-                dev_loop(&mut strategy, None)?;
-            }
-            Project::Application { selected } => {
-                // The desktops map images where ADR-0096 §2 holds (ADR-0394 §6); a development
-                // dylib past a Windows DLL's export budget leaves the run on the static build
-                // (ADR-0096 §4).
-                let value = std::env::var_os(image_session::IMAGES_VARIABLE);
-                let images = if image_session::builds_images(value.as_deref()) {
-                    let root = std::env::current_dir()
-                        .context("failed to resolve application directory")?;
-                    let host = crate::build::DesktopBuilder::detect_host_target(&root)?;
-                    image_session::image_project(&selected, &host)?
-                } else {
-                    None
-                };
-                let (agent, build_report) = overlay_session(agent, build_overlay)?;
-                if let Some((image_project, plan)) = images {
-                    ui::success("Hot reload enabled (the library reloads as an image)")?;
-                    let root = std::env::current_dir()
-                        .context("failed to resolve application directory")?;
-                    let floor_env = crate::config::project_floors(&root)?.host_cargo_env();
-                    let mut strategy = image_session::ImageSession::new(
-                        image_project,
-                        plan,
-                        build,
-                        profile,
-                        verbose,
-                        agent,
-                        build_report,
-                        floor_env,
-                        register_associations,
-                    );
-                    return dev_loop(&mut strategy, run_endpoint);
-                }
-                ui::success("Hot reload enabled (process restart)")?;
-                let mut strategy = ProcessRestart {
-                    build,
-                    profile,
-                    verbose,
-                    agent,
-                    build_report,
-                    register_associations,
-                    staging: None,
-                    started: None,
-                    toolchain_libraries: std::cell::OnceCell::new(),
-                };
-                dev_loop(&mut strategy, run_endpoint)?;
-            }
-        }
-    } else {
-        run_once(
+    // it opens links or files a later launch could not hand to it. Its run
+    // names the binary it builds, selected once: a hot-reload session keeps it.
+    let Project { selected } = project;
+    let root = std::env::current_dir().context("failed to resolve application directory")?;
+    // A `[platforms]` table FLUI cannot honour is refused before anything is
+    // built, whichever loop the run then takes.
+    crate::config::project_floors(&root)?;
+    let host = crate::build::DesktopBuilder::detect_host_target(&root)?;
+    let build = desktop_build(&selected, release, agent.as_ref());
+    require_one_instance(&root, &host, &selected.built_package(), &build.features)?;
+    if !hot_reload {
+        return run_once(
             &build,
             release,
             profile,
             verbose,
             agent.as_ref(),
             register_associations,
-        )?;
+        );
     }
-    Ok(())
+    // The desktops map images where ADR-0096 §2 holds (ADR-0394 §6); a development
+    // dylib past a Windows DLL's export budget leaves the run on the static build
+    // (ADR-0096 §4).
+    let value = std::env::var_os(image_session::IMAGES_VARIABLE);
+    let images = if image_session::builds_images(value.as_deref()) {
+        image_session::image_project(&selected, &host)?
+    } else {
+        None
+    };
+    let (agent, build_report) = overlay_session(agent, build_overlay)?;
+    if let Some((image_project, plan)) = images {
+        ui::success("Hot reload enabled (the library reloads as an image)")?;
+        let floor_env = crate::config::project_floors(&root)?.host_cargo_env();
+        let mut strategy = image_session::ImageSession::new(
+            image_project,
+            plan,
+            build,
+            profile,
+            verbose,
+            agent,
+            build_report,
+            floor_env,
+            register_associations,
+        );
+        return dev_loop(&mut strategy, run_endpoint);
+    }
+    ui::success("Hot reload enabled (process restart)")?;
+    let mut strategy = ProcessRestart {
+        build,
+        profile,
+        verbose,
+        agent,
+        build_report,
+        register_associations,
+        staging: None,
+        started: None,
+        toolchain_libraries: std::cell::OnceCell::new(),
+    };
+    dev_loop(&mut strategy, run_endpoint)
 }
 
 /// The session a hot-reload run starts its app with, and the reporter that shows its builds
@@ -434,15 +352,7 @@ fn start_agent_session(
                 .into(),
         });
     }
-    let selected = match project {
-        Project::Worker(_) => {
-            return Err(CliError::Unsupported {
-                what: "`flui run --agent` on a worker hot-reload project".into(),
-                reason: "run the application project instead".into(),
-            });
-        }
-        Project::Application { selected } => selected,
-    };
+    let Project { selected } = project;
     // Cargo's `dev` profile is the one known to keep debug assertions; any
     // other may drop them, and the feature costs nothing where they stay.
     let optimized = release || profile.is_some_and(|profile| profile != "dev");
@@ -571,16 +481,6 @@ fn run_selection(
     root: &Path,
 ) -> crate::build::error::BuildResult<crate::build::util::cargo::CargoTarget> {
     select_unit(root, &crate::build::BuildUnit::DefaultBinary)
-}
-
-/// The binary `cargo run -p <host_package>` of a worker project would start.
-fn host_target(
-    project: &WorkerHotReloadProject,
-) -> CliResult<crate::build::util::cargo::CargoTarget> {
-    let unit = crate::build::BuildUnit::Package(project.config.host_package.clone());
-    select_unit(&project.workspace_root, &unit).map_err(|error| CliError::NotFluiProject {
-        reason: format!("`[hot_reload] host_package` names no binary of the workspace: {error}"),
-    })
 }
 
 /// The binary of `unit` in the workspace at `root`, as `flui build` selects it.
@@ -947,8 +847,6 @@ fn run_once(
 mod env {
     /// Set to `1` when the app is launched by `flui run` with hot reload on.
     pub(crate) const HOT_RELOAD: &str = "FLUI_HOT_RELOAD";
-    /// Path of the worker `cdylib` a worker host loads.
-    pub(crate) const WORKER_PLUGIN: &str = "FLUI_WORKER_PLUGIN";
     /// Set to `1` by `flui run --register-associations`: a development build
     /// registers its URL schemes and file types with Windows. The application
     /// reads it in `flui-app` (`runner::associations::REGISTER_ENV`), which
@@ -2381,63 +2279,11 @@ impl ReloadStrategy for AndroidSession {
     }
 }
 
-// ============================================================================
-// Strategy: worker host (state-preserving hot reload)
-// ============================================================================
-
-/// Resolved host/worker project paths for `flui run`.
-struct WorkerHotReloadProject {
-    config: HotReloadConfig,
-    /// Directory containing `flui.toml`.
-    config_dir: PathBuf,
-    /// Cargo workspace root (`target/` lives here).
-    workspace_root: PathBuf,
-}
-
-/// Keep the host alive, rebuild the worker `cdylib` on save.
-struct WorkerHost {
-    project: WorkerHotReloadProject,
-    /// The session the host is started with (its endpoint and token), unlisted: the build
-    /// overlay reaches the host through its agent. `None` with `--no-build-overlay`, or when it
-    /// could not open.
-    agent: Option<Session>,
-    /// Shows each rebuild over the running host's windows (`build.report`), connected to its
-    /// agent as an observer. `None` without a session, or when it could not start.
-    build_report: Option<BuildReporter>,
-    /// What the running host did with each worker build, from its agent.
-    outcomes: Outcomes,
-    profile: Option<String>,
-    verbose: bool,
-    /// The application's floors (ADR-0244 §10), for the build and for the host it starts, as
-    /// `cargo run` passed them on.
-    floor_env: Vec<(&'static str, String)>,
-    /// `--register-associations`: the host registers its URL schemes and file
-    /// types with Windows.
-    register_associations: bool,
-    /// The worker crate's source directory, canonical: the reloadable crate
-    /// whose edits are placed by their shape.
-    logic_root: PathBuf,
-    /// Places each edit and mints the version of each staged build.
-    placer: placement::Placer,
-    /// The worker crate's statics the run has warned of (ADR-0394 §5).
-    statics: statics::Warned,
-    /// This run's staging directory, which the first build opens.
-    staging: Option<staged::Staging>,
-    /// The host the last build that succeeded wrote, staged.
-    host: Option<HostBuild>,
-    /// The copy the host started last runs from, which a build keeps while that host may run.
-    running: Option<staged::StagedExecutable>,
-    /// The host's binary, which `cargo run -p <host_package>` would start.
-    host_binary: HostBinary,
-    /// Where the toolchain keeps the target's own dynamic libraries, read once.
-    toolchain_libraries: std::cell::OnceCell<Option<PathBuf>>,
-}
-
-/// Whether `flui run` hears what the running host did with each worker build (ADR-0393 §5).
+/// Whether `flui run` hears what the running app did with each image build (ADR-0393 §5).
 enum Outcomes {
-    /// The running host's `reload` events, from its start.
+    /// The running app's `reload` events, from its start.
     Watching(OutcomeWatch),
-    /// No host runs yet, the run has no session, or the host's agent did not answer: its builds
+    /// No app runs yet, the run has no session, or the app's agent did not answer: its builds
     /// are taken as handed.
     Unavailable,
 }
@@ -2501,373 +2347,6 @@ impl Outcomes {
             },
             None => Self::Unavailable,
         }
-    }
-}
-
-/// A binary of a package: its id and the target's name.
-#[derive(Debug, Clone)]
-struct HostBinary {
-    package: cargo_metadata::PackageId,
-    name: String,
-}
-
-/// The host executable a worker host's build wrote, and the copy it runs from.
-struct HostBuild {
-    built: launch::BuiltExecutable,
-    staged: staged::StagedExecutable,
-}
-
-impl WorkerHost {
-    fn worker_path(&self) -> CliResult<PathBuf> {
-        worker_dylib_path(
-            &self.project.workspace_root,
-            &self.project.config.worker_lib,
-            self.profile.as_deref(),
-        )
-    }
-
-    fn types_src(&self) -> Option<PathBuf> {
-        self.project
-            .config
-            .types_watch
-            .as_ref()
-            .map(|p| self.project.config_dir.join(p))
-    }
-
-    /// The cargo flags that select the host's reload build: its
-    /// `reload_feature` with its default features off (which also turns off
-    /// the worker's, the two being built in one invocation). Empty for a host
-    /// whose default build installs the hook.
-    fn host_feature_args(&self) -> Vec<String> {
-        self.project
-            .config
-            .reload_feature
-            .as_ref()
-            .map_or_else(Vec::new, |feature| {
-                vec![
-                    "--no-default-features".to_owned(),
-                    "--features".to_owned(),
-                    format!("{}/{feature}", self.project.config.host_package),
-                ]
-            })
-    }
-
-    /// Build worker + host in ONE invocation — see `run_cargo_build_packages` — and stage the
-    /// host's executable for the next host to run from; a build that failed answers its
-    /// compiler errors, and one whose host could not be staged answers none, having said why.
-    /// The build is reported done once its host is staged.
-    fn build_both(&mut self) -> Result<(), Diagnostics> {
-        let feature_args = self.host_feature_args();
-        let config = &self.project.config;
-        let host_binary = &self.host_binary;
-        let staging = &mut self.staging;
-        let mut outcome = Err(Diagnostics::new());
-        timed_build(|| {
-            outcome = run_cargo_build_packages(
-                &[&config.worker_package, &config.host_package],
-                launch::Executable::Target {
-                    package: &host_binary.package,
-                    name: &host_binary.name,
-                },
-                self.profile.as_deref(),
-                self.verbose,
-                &self.floor_env,
-                &feature_args,
-            )
-            .and_then(|built| stage_host(staging, built, &config.host_package));
-            outcome.is_ok()
-        });
-        let host = outcome?;
-        // A host the build left running keeps its copy; the copies of the builds between go.
-        if let Some(staging) = &self.staging {
-            let running = self.running.iter();
-            staging.remove_others(&running.chain([&host.staged]).collect::<Vec<_>>());
-        }
-        self.host = Some(host);
-        Ok(())
-    }
-
-    /// Stage the freshly built worker, placed as `placed`, and point the
-    /// sidecar at it with the version the placement mints, which it returns with the staged path.
-    fn publish(&mut self, placed: placement::Placed) -> CliResult<(PathBuf, placement::Version)> {
-        let canonical = self.worker_path()?;
-        let staged = stage_worker_artifact(&canonical, &canonical, true)?;
-        let version = self
-            .placer
-            .stage(placed)
-            .map_err(|exhausted| CliError::RunFailed {
-                details: exhausted.to_string(),
-            })?;
-        publish_worker_plugin(&canonical, &staged, version)?;
-        Ok((staged, version))
-    }
-
-    /// Warns of each static of the worker crate that `sources`, as read before the build that
-    /// succeeded, declare and the run has not warned of (ADR-0394 §5).
-    fn warn_statics(&mut self, sources: &placement::Shapes) -> CliResult<()> {
-        let found = self.statics.new_in(sources);
-        if let Some(warning) = statics::warning(&found, reported_path) {
-            ui::warning(warning)?;
-        }
-        Ok(())
-    }
-
-    /// The worker crate's sources as they are now, read before a build so
-    /// that an edit saved while it runs is placed with the build after it.
-    fn sources(&self) -> placement::Shapes {
-        placement::Shapes::read(&self.logic_root)
-    }
-
-    /// Places the edit to `paths` (ADR-0393 §2), once its build succeeded,
-    /// with `sources` read before that build. The worker crate is the
-    /// reloadable one: every `.rs` file under it is placed by its shape,
-    /// whichever files the save named, and another file of it that its last
-    /// build read takes a restart; one it did not read (an editor's scratch
-    /// file) changes nothing. A file of the types crate is a dependency.
-    fn place(
-        &self,
-        sources: placement::Shapes,
-        paths: &[PathBuf],
-        requested: Option<placement::Tier>,
-    ) -> placement::Placed {
-        self.placer.place(sources, &self.changes(paths), requested)
-    }
-
-    /// The files of `paths` that are not sources of the worker crate and
-    /// change what a build places.
-    fn changes(&self, paths: &[PathBuf]) -> Vec<placement::Changed> {
-        let read = self.read_by_worker_build();
-        paths
-            .iter()
-            .map(|path| canonical_or_given(path))
-            .filter_map(|path| {
-                if !path.starts_with(&self.logic_root) {
-                    Some(placement::Changed::Dependency { path })
-                } else if path.extension().is_some_and(|ext| ext == "rs") || !read.contains(&path) {
-                    None
-                } else {
-                    Some(placement::Changed::Read { path })
-                }
-            })
-            .collect()
-    }
-
-    /// The files the worker's last build read, from the dependency
-    /// information cargo writes beside it; empty when there is none yet.
-    fn read_by_worker_build(&self) -> std::collections::BTreeSet<PathBuf> {
-        self.worker_path().map_or_default(|artifact| {
-            dep_info::read_by_build(&artifact.with_extension("d"), &self.project.workspace_root)
-        })
-    }
-
-    /// Starts the host the last build staged, on the worker at `worker_plugin`, with the library
-    /// path `cargo run` sets (`launch::command`); the older hosts' copies go, since their processes
-    /// have stopped. The host is given the run's session, whose endpoint the stopped host may
-    /// have left behind.
-    fn spawn_host(&mut self, worker_plugin: &Path) -> CliResult<AppChild> {
-        let host = self.host.as_ref().ok_or_else(|| CliError::RunFailed {
-            details: "no host was built to start".to_owned(),
-        })?;
-        let toolchain = self
-            .toolchain_libraries
-            .get_or_init(launch::toolchain_libraries)
-            .as_deref();
-        let mut cmd = launch::command(&host.staged.path, &host.built, toolchain);
-        cmd.envs(self.floor_env.iter().map(|(name, value)| (*name, value)));
-        if let Some(session) = &self.agent {
-            session.clear_endpoint();
-            session.apply(&mut cmd);
-        }
-        with_registration(&mut cmd, self.register_associations);
-        with_asset_root(
-            &mut cmd,
-            &std::env::current_dir().context("failed to resolve application directory")?,
-        );
-        cmd.env(env::WORKER_PLUGIN, worker_plugin);
-        cmd.env(env::HOT_RELOAD, "1");
-        let spawned = spawn_child(cmd, "Failed to spawn host application")?;
-        // The new host's agent is watched from its start, and the earlier host's watch goes.
-        self.outcomes = Outcomes::of_started(self.agent.as_ref());
-        if let Some(staging) = &self.staging {
-            staging.remove_others(&[&host.staged]);
-        }
-        self.running = Some(host.staged.clone());
-        Ok(spawned)
-    }
-}
-
-impl ReloadStrategy for WorkerHost {
-    fn watch_paths(&self) -> Vec<(PathBuf, bool)> {
-        let mut paths = vec![(
-            self.project
-                .config_dir
-                .join(&self.project.config.logic_watch),
-            true,
-        )];
-        if let Some(types) = self.types_src() {
-            paths.push((types, true));
-        }
-        paths
-    }
-
-    fn build_and_spawn(&mut self, child: &mut Option<AppChild>) -> CliResult<Reload> {
-        let sources = self.sources();
-        if let Err(errors) = self.build_both() {
-            return Ok(Reload::from(Reloaded::Failed(errors)));
-        }
-        self.warn_statics(&sources)?;
-        let placed = self.place(sources, &[], Some(placement::Tier::ProcessRestart));
-        let reason = placed_reason(&placed.placement, &[]);
-        self.start_host(placed, reason, child)
-    }
-
-    /// `R`: build beside the running host, and replace it with a fresh host on the build once it
-    /// succeeded; a build error leaves the host running.
-    fn restart(&mut self, child: &mut Option<AppChild>) -> CliResult<Reload> {
-        let sources = self.sources();
-        if let Err(errors) = self.build_shown() {
-            reap_exited(child);
-            if child.is_some() {
-                ui::warning(
-                    "Build failed — the host keeps running (fix errors and save to retry)",
-                )?;
-            } else {
-                ui::warning("Build failed — fix errors and save to retry")?;
-            }
-            return Ok(Reload::from(Reloaded::Failed(errors)));
-        }
-        self.warn_statics(&sources)?;
-        let placed = self.place(sources, &[], Some(placement::Tier::ProcessRestart));
-        let reason = placed_reason(&placed.placement, &[]);
-        stop_and_report(child);
-        self.start_host(placed, reason, child)
-    }
-
-    fn on_change(&mut self, paths: &[PathBuf], child: &mut Option<AppChild>) -> CliResult<Reload> {
-        // The old host runs until the build succeeds, so a build error leaves its window on
-        // screen: it runs from a staged copy, which the build never writes.
-        ui::step("Rebuilding worker...")?;
-        // Rebuild the worker TOGETHER with the host, in the normal target dir:
-        // building the worker alone gave it a different compiled instance of
-        // the shared framework crates and its `TypeId`s stopped matching the
-        // host's. A host the edit does not reach is not relinked.
-        // The sources are read before the build: an edit saved while it runs
-        // is then placed with the build after it, never staged as this one's.
-        let sources = self.sources();
-        if let Err(errors) = self.build_shown() {
-            // The failure is reported with the edit it built, placed as the build that next
-            // succeeds will place it; that build compares the sources whole, and the other
-            // files this edit changed are held for it.
-            let reason = placed_reason(&self.place(sources, paths, None).placement, paths);
-            let changes = self.changes(paths);
-            self.placer.hold(changes);
-            ui::warning("Build failed — fix errors and save to retry")?;
-            return Ok(Reload::placed(Reloaded::Failed(errors), reason));
-        }
-        self.warn_statics(&sources)?;
-        let placed = self.place(sources, paths, None);
-        let reason = placed_reason(&placed.placement, paths);
-        if placed.placement.tier > placement::Tier::Reassemble {
-            // The worker cannot restart in the process: its `State` types are
-            // linked into the host, so a changed shape replaces the process.
-            ui::step("The edit cannot reload in the running host — restarting it")?;
-            stop_and_report(child);
-            return self.start_host(placed, reason, child);
-        }
-        // A host that exited while the worker built is reported as that exit,
-        // and one that cannot be polled is stopped, so a successor never runs
-        // beside it.
-        let host_alive = matches!(child.as_mut().map(|host| host.try_wait()), Some(Ok(None)));
-        if host_alive {
-            // Subscribed before the build is published: a subscription hears only later
-            // outcomes.
-            let watched = self.outcomes.watched();
-            let kept = kept_code::reported(&placed.kept, reported_path);
-            let (staged, version) = self.publish(placed)?;
-            // The host's artifact watcher wakes it for the new worker, and its agent says what
-            // the host did with it (ADR-0393 §5).
-            if !watched {
-                ui::success("Worker rebuilt — the running host is reloading it")?;
-                return Ok(Reload::placed(
-                    Reloaded::applied(ReloadTier::Reassemble).kept(kept),
-                    reason,
-                ));
-            }
-            ui::step("Worker rebuilt — waiting for the running host to reload it")?;
-            let reloaded = match self.outcomes.settle(version) {
-                Settled::Applied(reloaded) => {
-                    ui::success("The running host reloaded the worker")?;
-                    reloaded
-                }
-                Settled::RestartProcess(why) => {
-                    ui::warning(format!(
-                        "The host did not reload the worker: {why} — restarting it"
-                    ))?;
-                    stop_and_report(child);
-                    let host = self.spawn_host(&staged)?;
-                    announce_started(&host, "Host restarted");
-                    *child = Some(host);
-                    Reloaded::applied(ReloadTier::ProcessRestart)
-                }
-            };
-            return Ok(Reload::placed(reloaded.kept(kept), reason));
-        }
-        stop_and_report(child);
-        let (staged, _) = self.publish(placed)?;
-        let host = self.spawn_host(&staged)?;
-        announce_started(&host, "Host restarted");
-        *child = Some(host);
-        Ok(Reload::placed(
-            Reloaded::applied(ReloadTier::ProcessRestart),
-            Some(ReloadReason::NotRunning),
-        ))
-    }
-
-    fn reload_label(&self) -> &'static str {
-        "Rebuild worker (hot reload)"
-    }
-}
-
-impl WorkerHost {
-    /// [`Self::build_both`] beside a running host, shown over its windows: that it runs, then
-    /// how it ended ([`build_report::finished`]).
-    fn build_shown(&mut self) -> Result<(), Diagnostics> {
-        self.show(BuildState::Building);
-        let built = self.build_both();
-        self.show(build_report::finished(&built));
-        built
-    }
-
-    /// Show `state` over the running host's windows, unless `--no-build-overlay`.
-    fn show(&self, state: BuildState) {
-        if let Some(reporter) = &self.build_report {
-            reporter.report(state);
-        }
-    }
-
-    /// Publish the worker built for `placed` and start a host on it, for `reason`.
-    fn start_host(
-        &mut self,
-        placed: placement::Placed,
-        reason: Option<ReloadReason>,
-        child: &mut Option<AppChild>,
-    ) -> CliResult<Reload> {
-        let (staged, _) = self.publish(placed)?;
-        let host = self.spawn_host(&staged)?;
-        ui::emit(
-            "run.app.start",
-            &serde_json::json!({ "pid": host.id(), "worker": staged }),
-        );
-        ui::success(format!(
-            "Host started (PID {}) — worker at {}",
-            host.id(),
-            style(staged.display()).dim()
-        ))?;
-        *child = Some(host);
-        Ok(Reload::placed(
-            Reloaded::applied(ReloadTier::ProcessRestart),
-            reason,
-        ))
     }
 }
 
@@ -2963,178 +2442,14 @@ fn placed_reason(placement: &placement::Placement, paths: &[PathBuf]) -> Option<
     })
 }
 
-/// Infix marking a staged (versioned) worker artifact, mirroring
-/// `hot-lib-reloader`'s `-hot-` shadow-file convention. It keeps staged names
-/// disjoint from the canonical output and from cargo's own `.d`/dep artifacts,
-/// so pruning staged files can never remove a file cargo owns.
-const STAGING_INFIX: &str = "-hot-";
-
-/// Copy a freshly built worker into a **content-addressed** staging file the
-/// host can load, and return that path.
-///
-/// The staged name embeds a hash of the built bytes (`{stem}-hot-{hash}{ext}`),
-/// which is what makes an in-process reload actually reload on macOS: dyld is a
-/// deferred-unmap runtime, so re-opening the *same* path can serve the retained,
-/// stale image instead of the rebuilt one. A fixed A/B slot pair (the previous
-/// scheme) hit exactly that: once both slots existed the path stopped changing
-/// and every later rebuild was served from cache. Because the name tracks the
-/// content, a rebuild that produces different bytes yields a different path — and
-/// a rebuild that produces *identical* bytes reuses the existing file untouched,
-/// never rewriting a mapping the host may still have loaded.
-///
-/// Staging exists independently of macOS: on Windows the canonical output is
-/// locked by the running host, so the host loads the copy instead. The `use_staging`
-/// flag preserves the direct-load path for callers that do not need it.
-fn stage_worker_artifact(built: &Path, canonical: &Path, use_staging: bool) -> CliResult<PathBuf> {
-    stage_worker_artifact_before_publish(built, canonical, use_staging, |_| {})
-}
-
-fn stage_worker_artifact_before_publish(
-    built: &Path,
-    canonical: &Path,
-    use_staging: bool,
-    before_publish: impl FnOnce(&Path),
-) -> CliResult<PathBuf> {
-    if !use_staging {
-        return Ok(built.to_path_buf());
-    }
-
-    let parent = canonical.parent().ok_or_else(|| CliError::BuildFailed {
-        platform: "desktop".to_string(),
-        details: "worker dylib path has no parent directory".to_string(),
-    })?;
-    std::fs::create_dir_all(parent).context("failed to create worker staging directory")?;
-
-    let ext = canonical
-        .extension()
-        .map_or_default(|e| format!(".{}", e.to_string_lossy()));
-    let stem = canonical
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("worker");
-
-    // Read once and hash the exact bytes that are written, so the name can never
-    // disagree with the content (a read-then-copy would open a window where the
-    // file changes between hashing and copying).
-    let bytes = std::fs::read(built).with_context(|| {
-        format!(
-            "failed to read the freshly built worker at {}",
-            built.display()
-        )
-    })?;
-    use sha2::{Digest, Sha256};
-    use std::fmt::Write as _;
-    let hash = Sha256::digest(&bytes)
-        .iter()
-        .fold(String::with_capacity(64), |mut hex, byte| {
-            write!(hex, "{byte:02x}").expect("BUG: writing to a String cannot fail");
-            hex
-        });
-    let dest = parent.join(format!("{stem}{STAGING_INFIX}{hash}{ext}"));
-
-    // SHA-256 content identity makes path reuse deliberate for identical builds.
-    // As with other content-addressed caches, cryptographic collisions are outside
-    // this identity contract. Leave an existing file
-    // in place — rewriting a shared library the host may have mapped is what the
-    // deferred-unmap hazard turns into a stale image.
-    if dest.exists() {
-        let existing = std::fs::read(&dest)
-            .with_context(|| format!("failed to verify staged worker at {}", dest.display()))?;
-        if existing != bytes {
-            return Err(CliError::BuildFailed {
-                platform: "desktop".to_string(),
-                details: format!(
-                    "staged worker content differs from its identity at {}; refusing to overwrite a potentially loaded image",
-                    dest.display()
-                ),
-            });
-        }
-        return Ok(dest);
-    }
-
-    // Publish complete immutable bytes without replacing a concurrent winner.
-    // Copying cargo's signed Mach-O bytes retains their signature; signing after
-    // publication would change the content identity of a possibly mapped image.
-    use std::io::Write;
-    let mut temporary = tempfile::NamedTempFile::new_in(parent)
-        .context("failed to create temporary worker snapshot")?;
-    temporary
-        .write_all(&bytes)
-        .context("failed to write temporary worker snapshot")?;
-    before_publish(temporary.path());
-    match temporary.persist_noclobber(&dest) {
-        Ok(_) => {}
-        Err(failure) if failure.error.kind() == std::io::ErrorKind::AlreadyExists => {
-            let existing = std::fs::read(&dest).with_context(|| {
-                format!(
-                    "failed to verify concurrent staged worker at {}",
-                    dest.display()
-                )
-            })?;
-            if existing != bytes {
-                return Err(CliError::BuildFailed {
-                    platform: "desktop".to_string(),
-                    details: format!(
-                        "staged worker content differs from its identity at {}; refusing to overwrite a potentially loaded image",
-                        dest.display()
-                    ),
-                });
-            }
-            return Ok(dest);
-        }
-        Err(failure) => {
-            return Err(failure.error).with_context(|| {
-                format!("failed to publish worker snapshot at {}", dest.display())
-            });
-        }
-    }
-
-    prune_stale_staged_workers(parent, stem, &ext, &dest);
-
-    Ok(dest)
-}
-
-/// Best-effort removal of superseded staged workers. Errors are ignored: a file
-/// may still be mapped by a running host (Windows locks it; macOS defers the
-/// unmap), and a leftover staged file is harmless. `keep` is never removed.
-fn prune_stale_staged_workers(parent: &Path, stem: &str, ext: &str, keep: &Path) {
-    let prefix = format!("{stem}{STAGING_INFIX}");
-    let Ok(entries) = std::fs::read_dir(parent) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path == keep || !path.is_file() {
-            continue;
-        }
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        if name.starts_with(&prefix) && name.ends_with(ext) {
-            let _ = std::fs::remove_file(&path);
-        }
-    }
-}
-
-/// The manifest `flui_hot_reload::BuildManifest` reads, of a worker or an image, written here
+/// The image manifest `flui_hot_reload::BuildManifest` reads, written here
 /// with a struct of the CLI's own because the CLI is published without that package;
-/// `the_worker_manifest_is_the_one_flui_hot_reload_reads` holds the two to one format.
+/// `the_image_manifest_is_the_one_flui_hot_reload_reads` holds the two to one format.
 #[derive(serde::Serialize)]
 struct BuildManifest<'a> {
     path: &'a Path,
     layout: u64,
     revision: u64,
-}
-
-/// Write `.flui_worker_plugin` next to the canonical dylib, naming the staged
-/// image the host loads (so a locked canonical file is never overwritten) and
-/// the version minted for it.
-fn publish_worker_plugin(
-    canonical: &Path,
-    load_path: &Path,
-    version: placement::Version,
-) -> CliResult<()> {
-    write_build_manifest(&worker_plugin_manifest_path(canonical), load_path, version)
 }
 
 /// Write the build manifest `manifest`, naming the staged file `load_path` and the version
@@ -3164,145 +2479,6 @@ fn write_build_manifest(
         .map_err(|failure| failure.error)
         .with_context(|| format!("failed to write {}", manifest.display()))?;
     Ok(())
-}
-
-fn worker_plugin_manifest_path(canonical: &Path) -> PathBuf {
-    canonical.parent().map_or_else(
-        || PathBuf::from(".flui_worker_plugin"),
-        |dir| dir.join(".flui_worker_plugin"),
-    )
-}
-
-/// Stages `built`, the host executable a worker build selected, in `staging`, which the first
-/// build opens under the profile's output and the run keeps; a build that selected none, or a
-/// copy that cannot be made, is refused with no compiler errors, having said why.
-fn stage_host(
-    staging: &mut Option<staged::Staging>,
-    built: Option<launch::BuiltExecutable>,
-    host_package: &str,
-) -> Result<HostBuild, Diagnostics> {
-    let refused = |why: String| {
-        let _ = ui::error(why);
-        Diagnostics::new()
-    };
-    let built = built.ok_or_else(|| {
-        refused(format!(
-            "cargo build reported no binary of `{host_package}` to start"
-        ))
-    })?;
-    if staging.is_none() {
-        let output = launch::profile_output(&built.path).unwrap_or_else(|| Path::new("."));
-        *staging = Some(staged::Staging::open(output).map_err(|error| {
-            refused(format!(
-                "failed to open the host's staging directory: {error}"
-            ))
-        })?);
-    }
-    let staging = staging
-        .as_ref()
-        .expect("BUG: the staging directory is opened above");
-    let staged = staging.stage(&built.path).map_err(|error| {
-        refused(format!(
-            "failed to stage {} for the host to run: {error}",
-            built.path.display()
-        ))
-    })?;
-    Ok(HostBuild { built, staged })
-}
-
-/// Build one or more packages in a **single** cargo invocation.
-///
-/// The worker `cdylib` and the host binary are not independent: both link the
-/// shared framework crates (`flui-view`, `flui-widgets`, …), and each of those
-/// crates must be the *same compiled instance* on both sides. Cargo unifies
-/// dependency features **per invocation**, so building the worker with
-/// `cargo build -p worker` and the host with `cargo build -p host` can resolve a
-/// shared crate with different feature sets. Two instances of `flui-widgets`
-/// mean two `-C metadata` hashes and therefore two different
-/// `TypeId::of::<T>()` values for the *same* type — Rust's `TypeId` is stable
-/// only within one compiled instance of a crate.
-///
-/// This is not theoretical: the inherited-view lookup that `GestureDetector`
-/// performs in `init_state` (`GestureArenaScope::of`) keys a `HashMap<TypeId,
-/// ElementId>` on the host side. With a split instance the worker's `TypeId`
-/// misses the host's map and the first frame panics with
-/// "gesture consumers must be mounted beneath GestureArenaScope" — the exact
-/// failure that made `flui run` unusable whenever host and worker were built
-/// separately. Passing every `-p` flag to one `cargo build` makes cargo unify
-/// once, so both binaries link one instance and the `TypeId`s agree.
-///
-/// `feature_args` are the host's feature flags (`WorkerHost::host_feature_args`), and
-/// `executable` names, among the binaries the build wrote, the one `spawn_host` starts.
-fn run_cargo_build_packages(
-    packages: &[&str],
-    executable: launch::Executable<'_>,
-    profile: Option<&str>,
-    verbose: bool,
-    floor_env: &[(&'static str, String)],
-    feature_args: &[String],
-) -> Result<Option<launch::BuiltExecutable>, Diagnostics> {
-    let mut cmd = Command::new("cargo");
-    cmd.arg("build");
-    cmd.envs(floor_env.iter().map(|(name, value)| (*name, value)));
-    for package in packages {
-        cmd.args(["-p", package]);
-    }
-    cmd.args(feature_args);
-
-    if let Some(prof) = profile {
-        cmd.args(["--profile", prof]);
-    }
-
-    if verbose {
-        cmd.arg("--verbose");
-    }
-
-    launch::build(cmd, executable)
-}
-
-/// Where `cargo build` in `workspace_root` leaves the worker library: the
-/// target-dir cargo uses (`CARGO_TARGET_DIR`, `build.target-dir`, the
-/// workspace's `target/`), then the directory cargo names after `profile`.
-fn worker_dylib_path(
-    workspace_root: &Path,
-    worker_lib: &str,
-    profile: Option<&str>,
-) -> CliResult<PathBuf> {
-    use crate::build::util::cargo::{profile_dir, target_directory};
-    let mut path = target_directory(workspace_root)
-        .map_err(CliError::Build)?
-        .join(profile_dir(profile.unwrap_or("dev")));
-    #[cfg(windows)]
-    {
-        path.push(format!("{worker_lib}.dll"));
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        path.push(format!("lib{worker_lib}.so"));
-    }
-    #[cfg(target_os = "macos")]
-    {
-        path.push(format!("lib{worker_lib}.dylib"));
-    }
-    Ok(path)
-}
-
-fn find_worker_hot_reload_project() -> CliResult<Option<WorkerHotReloadProject>> {
-    let Some((config_dir, config)) = crate::config::find_flui_config()? else {
-        return Ok(None);
-    };
-    let Some(hot_reload) = config.hot_reload else {
-        return Ok(None);
-    };
-    let workspace_root =
-        find_workspace_root(&config_dir).ok_or_else(|| CliError::NotFluiProject {
-            reason: "Could not find Cargo workspace root for worker hot reload".to_string(),
-        })?;
-    Ok(Some(WorkerHotReloadProject {
-        config: hot_reload,
-        config_dir,
-        workspace_root,
-    }))
 }
 
 fn find_workspace_root(start: &Path) -> Option<PathBuf> {
@@ -3335,16 +2511,10 @@ struct ProjectPackage {
     dependencies: Vec<ProjectDependency>,
 }
 
-/// What `flui run` found in the working directory.
-enum Project {
-    /// A single application package (`cargo run` is the entry point).
-    Application {
-        /// The binary `cargo run` would run, which every cargo command of
-        /// the run names.
-        selected: crate::build::util::cargo::CargoTarget,
-    },
-    /// A host/worker workspace declared by `flui.toml`'s `[hot_reload]`.
-    Worker(WorkerHotReloadProject),
+/// The application `flui run` found in the working directory.
+struct Project {
+    /// The binary `cargo run` would run, which every cargo command of the run names.
+    selected: crate::build::util::cargo::CargoTarget,
 }
 
 #[derive(serde::Deserialize)]
@@ -3407,10 +2577,6 @@ fn metadata_identifies_project(bytes: &[u8], manifest: &Path, selected: &str) ->
 /// which crate carries the build switches
 /// ([`CargoTarget::framework`](crate::build::util::cargo::CargoTarget::framework)).
 fn ensure_flui_project() -> CliResult<Project> {
-    if let Some(project) = find_worker_hot_reload_project()? {
-        return Ok(Project::Worker(project));
-    }
-
     let cargo_toml = Path::new("Cargo.toml");
 
     if !cargo_toml.exists() {
@@ -3451,7 +2617,7 @@ fn ensure_flui_project() -> CliResult<Project> {
         });
     }
 
-    Ok(Project::Application { selected })
+    Ok(Project { selected })
 }
 
 /// Execute scene-only hot-reload mode for Android.
@@ -3741,137 +2907,6 @@ mod tests {
         );
     }
 
-    /// `flui run` builds a host that names a `reload_feature` with that
-    /// feature and its default features off, and passes nothing for one that
-    /// does not, which keeps a project written before the key building as it
-    /// did.
-    #[test]
-    fn worker_host_builds_the_reload_feature_it_is_told() {
-        let host = |reload_feature: Option<&str>| super::WorkerHost {
-            agent: None,
-            build_report: None,
-            outcomes: super::Outcomes::Unavailable,
-            project: super::WorkerHotReloadProject {
-                config: crate::config::HotReloadConfig {
-                    host_package: "app-host".to_owned(),
-                    worker_package: "app-logic".to_owned(),
-                    worker_lib: "app_logic".to_owned(),
-                    logic_watch: "app-logic/src".to_owned(),
-                    types_watch: None,
-                    reload_feature: reload_feature.map(str::to_owned),
-                },
-                config_dir: std::path::PathBuf::from("."),
-                workspace_root: std::path::PathBuf::from("."),
-            },
-            profile: None,
-            verbose: false,
-            floor_env: Vec::new(),
-            register_associations: false,
-            logic_root: std::path::PathBuf::from("."),
-            placer: super::placement::Placer::new(super::placement::Shapes::default()),
-            statics: super::statics::Warned::default(),
-            staging: None,
-            host: None,
-            running: None,
-            host_binary: super::HostBinary {
-                package: cargo_metadata::PackageId {
-                    repr: "path+file:///app/host#0.1.0".to_owned(),
-                },
-                name: "host".to_owned(),
-            },
-            toolchain_libraries: std::cell::OnceCell::new(),
-        };
-        assert_eq!(
-            host(Some("reload")).host_feature_args(),
-            ["--no-default-features", "--features", "app-host/reload"]
-        );
-        assert_eq!(host(None).host_feature_args(), Vec::<String>::new());
-    }
-
-    /// A worker edit is placed by the worker crate's shape (ADR-0393 §2):
-    /// bodies alone reload the worker in the running host, a changed shape
-    /// replaces the process, since the worker's `State` types are linked
-    /// into the host, and so does an edit to the types crate. A file the
-    /// worker's build did not read, such as an editor's scratch file, changes
-    /// nothing. Fails if a changed worker shape reloads in place.
-    #[test]
-    fn a_changed_worker_shape_restarts_the_process() {
-        use super::placement::{Placer, Shapes, Tier};
-
-        const LOGIC: &str = "pub struct Counter { count: u32 }\n\
-                             pub fn bump(counter: &mut Counter) { counter.count += 1; }\n";
-        let temp = tempfile::tempdir().expect("fixture dir");
-        let logic = temp.path().join("app-logic/src");
-        let types = temp.path().join("app-types/src");
-        std::fs::create_dir_all(&logic).expect("the worker's sources");
-        std::fs::create_dir_all(&types).expect("the types' sources");
-        let source = logic.join("lib.rs");
-        std::fs::write(&source, LOGIC).expect("the worker's source");
-        let logic_root = super::canonical_or_given(&logic);
-        let host = super::WorkerHost {
-            agent: None,
-            build_report: None,
-            outcomes: super::Outcomes::Unavailable,
-            project: super::WorkerHotReloadProject {
-                config: crate::config::HotReloadConfig {
-                    host_package: "app-host".to_owned(),
-                    worker_package: "app-logic".to_owned(),
-                    worker_lib: "app_logic".to_owned(),
-                    logic_watch: "app-logic/src".to_owned(),
-                    types_watch: Some("app-types/src".to_owned()),
-                    reload_feature: None,
-                },
-                config_dir: temp.path().to_path_buf(),
-                workspace_root: temp.path().to_path_buf(),
-            },
-            profile: None,
-            verbose: false,
-            floor_env: Vec::new(),
-            register_associations: false,
-            placer: Placer::new(Shapes::read(&logic_root)),
-            statics: super::statics::Warned::default(),
-            staging: None,
-            host: None,
-            running: None,
-            host_binary: super::HostBinary {
-                package: cargo_metadata::PackageId {
-                    repr: "path+file:///app/host#0.1.0".to_owned(),
-                },
-                name: "host".to_owned(),
-            },
-            toolchain_libraries: std::cell::OnceCell::new(),
-            logic_root,
-        };
-        let tier_after = |text: &str, path: &std::path::Path| {
-            std::fs::write(path, text).expect("the edit");
-            let tier = host
-                .place(host.sources(), &[path.to_path_buf()], None)
-                .placement
-                .tier;
-            std::fs::write(&source, LOGIC).expect("the source restored");
-            tier
-        };
-
-        assert_eq!(
-            tier_after(&LOGIC.replace("+= 1", "+= 2"), &source),
-            Tier::Reassemble
-        );
-        assert_eq!(
-            tier_after(&LOGIC.replace("count: u32", "count: u64"), &source),
-            Tier::Restart,
-            "a tier above Reassemble restarts the host"
-        );
-        assert_eq!(
-            tier_after("pub struct Shared;\n", &types.join("lib.rs")),
-            Tier::ProcessRestart
-        );
-        assert_eq!(
-            tier_after("scratch", &logic.join(".lib.rs.swp")),
-            Tier::Reassemble,
-            "a file the build did not read"
-        );
-    }
-
     /// A reload's reason names what its placement found, a file by its path relative to the run
     /// with `/` between its components, and a reload its placement names nothing for by what
     /// started it: a save by its first file, a key or a call as asked for. A placement of bodies
@@ -3993,116 +3028,31 @@ mod tests {
         );
     }
 
-    /// Set in the child run of `worker_path_follows_cargos_target_dir`: the
-    /// fixture project it builds.
-    const WORKER_FIXTURE: &str = "FLUI_WORKER_FIXTURE_ROOT";
-
-    /// Hot reload loads the worker from where `cargo build` put it. The
-    /// fixture's `.cargo/config.toml` moves the target-dir out of the
-    /// project, and the `dev` profile builds into `debug/`; the worker must
-    /// be found there. The build runs in a child run of this test binary, in
-    /// the fixture, so the target-dir comes from the fixture's config and
-    /// not from a `CARGO_TARGET_DIR` the test run inherits.
-    #[test]
-    fn worker_path_follows_cargos_target_dir() {
-        if let Some(root) = std::env::var_os(WORKER_FIXTURE) {
-            let root = std::path::PathBuf::from(root);
-            assert!(
-                super::run_cargo_build_packages(
-                    &["worker"],
-                    super::launch::Executable::Selected,
-                    Some("dev"),
-                    false,
-                    &[],
-                    &[]
-                )
-                .is_ok(),
-                "cargo build of the fixture failed"
-            );
-            let path = super::worker_dylib_path(&root, "worker", Some("dev")).expect("worker path");
-            assert!(path.is_file(), "no worker at {}", path.display());
-            return;
-        }
-
-        let temp = tempfile::tempdir().expect("fixture dir");
-        let root = temp.path().join("app");
-        let external = temp.path().join("external target");
-        let write = |path: &str, contents: &str| {
-            let path = root.join(path);
-            std::fs::create_dir_all(path.parent().expect("parent")).expect("fixture dir");
-            std::fs::write(path, contents).expect("fixture file");
-        };
-        write(
-            "Cargo.toml",
-            "[workspace]\n[package]\nname = \"worker\"\nversion = \"0.1.0\"\n\
-             edition = \"2024\"\n[lib]\ncrate-type = [\"cdylib\"]\n",
-        );
-        write("src/lib.rs", "");
-        let config = toml::Table::from_iter([(
-            "build".to_owned(),
-            toml::Value::Table(toml::Table::from_iter([(
-                "target-dir".to_owned(),
-                toml::Value::String(external.to_string_lossy().into_owned()),
-            )])),
-        )]);
-        write(
-            ".cargo/config.toml",
-            &toml::to_string(&config).expect("config TOML"),
-        );
-
-        let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
-            .args([
-                "--exact",
-                "commands::run::tests::worker_path_follows_cargos_target_dir",
-                "--nocapture",
-            ])
-            .current_dir(&root)
-            .env(WORKER_FIXTURE, &root)
-            .env_remove("CARGO_TARGET_DIR")
-            .env_remove("CARGO_BUILD_TARGET_DIR")
-            .env("CARGO_NET_OFFLINE", "true")
-            .output()
-            .expect("fixture run");
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "{stdout}\n{stderr}");
-        // libtest exits 0 when `--exact` matches nothing; require the run.
-        assert!(
-            stdout.contains("1 passed"),
-            "the fixture run did not run:\n{stdout}\n{stderr}"
-        );
-        assert!(
-            external.join("debug").is_dir(),
-            "cargo did not build into the configured target-dir"
-        );
-    }
-
     /// The env-var names are duplicated from `flui-hot-reload` so the CLI
     /// does not link the framework; this is the only place that proves they
     /// still agree.
     fn env_names_match_the_runtime() {
         assert_eq!(env::HOT_RELOAD, flui_hot_reload::env::HOT_RELOAD);
-        assert_eq!(env::WORKER_PLUGIN, flui_hot_reload::env::WORKER_PLUGIN);
     }
 
     /// The manifest is written by a struct of the CLI's own, since the CLI
     /// does not link the framework; this is the only place that proves
     /// `flui_hot_reload::BuildManifest` reads what it writes, and that each
     /// staged build gets a revision of its own; a reassemble keeps the layout.
-    fn the_worker_manifest_is_the_one_flui_hot_reload_reads() {
+    fn the_image_manifest_is_the_one_flui_hot_reload_reads() {
         let temp = tempfile::tempdir().expect("fixture dir");
-        let canonical = temp.path().join("libworker.so");
-        let staged = temp.path().join("libworker-hot-1.so");
+        let manifest_path = temp.path().join("image.json");
+        let staged = temp.path().join("libapp-image-1.so");
         let mut placer = super::placement::Placer::new(super::placement::Shapes::default());
         for revision in 1..=2 {
             let version = placer
                 .stage(placer.place(super::placement::Shapes::default(), &[], None))
                 .expect("a version");
-            super::publish_worker_plugin(&canonical, &staged, version)
+            super::write_build_manifest(&manifest_path, &staged, version)
                 .expect("the manifest is written");
-            let manifest = flui_hot_reload::BuildManifest::read(&canonical)
+            let manifest = flui_hot_reload::BuildManifest::read_file(&manifest_path)
                 .expect("the runtime reads the CLI's manifest")
-                .expect("beside the canonical library");
+                .expect("the manifest is where the CLI wrote it");
             assert_eq!(manifest.path(), staged);
             let version = manifest.version().expect("the CLI mints no zero");
             assert_eq!(
@@ -4110,10 +3060,6 @@ mod tests {
                 (1, revision)
             );
         }
-        assert_eq!(
-            super::worker_plugin_manifest_path(&canonical),
-            flui_hot_reload::BuildManifest::beside(&canonical)
-        );
     }
 
     /// `--register-associations` hands the application the variable it
@@ -4190,190 +3136,13 @@ mod tests {
         assert_eq!(missing.exit_code(), 5);
     }
 
-    // Staging is private CLI orchestration: exercise the same file-writing path
-    // the worker host loads, without requiring a compiled DSO or native loader.
-    fn staged_worker_content_identity_survives_reuse_and_pruning() {
-        let directory = tempfile::tempdir().expect("worker staging directory");
-        let canonical = directory.path().join("worker.bin");
-        // These distinct byte strings collide under the previous 32-bit FNV hash.
-        let first = [
-            0x26, 0x0a, 0x53, 0x09, 0xc4, 0x9d, 0xde, 0x1a, 0xb9, 0x0b, 0xb6, 0x38,
-        ];
-        let second = [
-            0x0a, 0x28, 0x0c, 0x76, 0x3f, 0xd7, 0x39, 0xa2, 0x6a, 0xae, 0xc6, 0x8e,
-        ];
-        std::fs::write(&canonical, first).expect("first build");
-        let first_path =
-            super::stage_worker_artifact(&canonical, &canonical, true).expect("stage first build");
-        assert_eq!(
-            std::fs::read(&first_path).expect("first staged bytes"),
-            first
-        );
-        let stamp = std::time::UNIX_EPOCH + std::time::Duration::from_secs(123);
-        std::fs::File::options()
-            .write(true)
-            .open(&first_path)
-            .expect("staged file")
-            .set_times(std::fs::FileTimes::new().set_modified(stamp))
-            .expect("staged timestamp");
-        let reused = super::stage_worker_artifact(&canonical, &canonical, true)
-            .expect("reuse identical build");
-        assert_eq!(reused, first_path);
-        assert_eq!(
-            std::fs::metadata(&reused)
-                .expect("staged metadata")
-                .modified()
-                .expect("modified"),
-            stamp
-        );
-        std::fs::write(&canonical, second).expect("second build");
-        let second_path =
-            super::stage_worker_artifact(&canonical, &canonical, true).expect("stage second build");
-        assert_ne!(
-            second_path, first_path,
-            "different images must not reuse a loader path"
-        );
-        assert_eq!(
-            std::fs::read(&second_path).expect("second staged bytes"),
-            second
-        );
-        // Explicit removal also covers Windows, where a live mapped image may
-        // prevent the best-effort pruning that already ran above.
-        if first_path.exists() {
-            std::fs::remove_file(&first_path).expect("remove old staging");
-        }
-        std::fs::write(&canonical, first).expect("return to first build");
-        let returned = super::stage_worker_artifact(&canonical, &canonical, true)
-            .expect("restage original image");
-        assert_eq!(
-            returned, first_path,
-            "same content can safely reuse a cached loader identity"
-        );
-        assert_eq!(std::fs::read(returned).expect("restaged bytes"), first);
-        assert_eq!(std::fs::read(canonical).expect("canonical remains"), first);
-    }
-
-    fn corrupt_staged_worker_is_refused_without_overwriting_a_loaded_path() {
-        let directory = tempfile::tempdir().expect("worker staging directory");
-        let canonical = directory.path().join("worker.bin");
-        std::fs::write(&canonical, b"fresh image").expect("build bytes");
-        let staged =
-            super::stage_worker_artifact(&canonical, &canonical, true).expect("first staging");
-        std::fs::write(&staged, b"incomplete staging").expect("corrupt staging fixture");
-        let failure = super::stage_worker_artifact(&canonical, &canonical, true)
-            .expect_err("corrupted identity must be refused");
-        assert!(
-            failure.to_string().contains("refusing to overwrite"),
-            "{failure}"
-        );
-        assert_eq!(
-            std::fs::read(&staged).expect("staged bytes"),
-            b"incomplete staging"
-        );
-        assert_eq!(
-            std::fs::read(&canonical).expect("build bytes remain"),
-            b"fresh image"
-        );
-        std::fs::remove_file(&staged).expect("remove corrupt staging");
-        let recovered = super::stage_worker_artifact(&canonical, &canonical, true)
-            .expect("next staging after corruption removed");
-        assert_eq!(
-            std::fs::read(recovered).expect("recovered bytes"),
-            b"fresh image"
-        );
-    }
-
-    fn concurrent_identical_workers_publish_one_complete_immutable_snapshot() {
-        let directory = tempfile::tempdir().expect("worker staging directory");
-        let canonical = directory.path().join("worker.dll");
-        let bytes = vec![0x5a; 64 * 1024];
-        std::fs::write(&canonical, &bytes).expect("fresh worker bytes");
-        let barrier = std::sync::Barrier::new(3);
-        let published = std::sync::Barrier::new(3);
-        let stamp = std::time::UNIX_EPOCH + std::time::Duration::from_secs(123);
-        let staged = std::thread::scope(|scope| {
-            let mut workers = Vec::new();
-            for index in 0..3 {
-                let canonical = &canonical;
-                let bytes = &bytes;
-                let barrier = &barrier;
-                let published = &published;
-                workers.push(scope.spawn(move || {
-                    let staged = super::stage_worker_artifact_before_publish(
-                        canonical,
-                        canonical,
-                        true,
-                        |temporary| {
-                            assert_eq!(
-                                std::fs::read(temporary).expect("complete unpublished snapshot"),
-                                *bytes
-                            );
-                            barrier.wait();
-                            if index != 0 {
-                                published.wait();
-                            }
-                        },
-                    )
-                    .expect("concurrent staging succeeds");
-                    if index == 0 {
-                        std::fs::File::options()
-                            .write(true)
-                            .open(&staged)
-                            .expect("winning snapshot")
-                            .set_times(std::fs::FileTimes::new().set_modified(stamp))
-                            .expect("winning snapshot stamp");
-                        published.wait();
-                    }
-                    staged
-                }));
-            }
-            workers
-                .into_iter()
-                .map(|worker| worker.join().expect("staging worker joins"))
-                .collect::<Vec<_>>()
-        });
-        assert!(staged.iter().all(|path| path == &staged[0]));
-        assert_eq!(
-            std::fs::read(&staged[0]).expect("published snapshot"),
-            bytes
-        );
-        assert_eq!(
-            std::fs::metadata(&staged[0])
-                .expect("snapshot metadata")
-                .modified()
-                .expect("snapshot stamp"),
-            stamp,
-            "losing publishers never overwrite the winner"
-        );
-        assert_eq!(
-            std::fs::read(&canonical).expect("canonical preserved"),
-            bytes
-        );
-        assert_eq!(
-            super::stage_worker_artifact(&canonical, &canonical, true).expect("next staging"),
-            staged[0]
-        );
-    }
-
     #[test]
     fn run_contract() {
         crate::test_cases::run_cases(&[
-            (
-                "concurrent identical workers publish one complete immutable snapshot",
-                concurrent_identical_workers_publish_one_complete_immutable_snapshot,
-            ),
-            (
-                "corrupt staged worker is refused without overwriting a loaded path",
-                corrupt_staged_worker_is_refused_without_overwriting_a_loaded_path,
-            ),
-            (
-                "staged worker content identity survives reuse and pruning",
-                staged_worker_content_identity_survives_reuse_and_pruning,
-            ),
             ("env names match the runtime", env_names_match_the_runtime),
             (
-                "the worker manifest is the one flui-hot-reload reads",
-                the_worker_manifest_is_the_one_flui_hot_reload_reads,
+                "the image manifest is the one flui-hot-reload reads",
+                the_image_manifest_is_the_one_flui_hot_reload_reads,
             ),
             (
                 "register associations sets the application variable",
