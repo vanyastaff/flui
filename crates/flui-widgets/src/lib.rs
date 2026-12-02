@@ -295,6 +295,9 @@ pub use scroll::{
     CarouselState, KeylineSnap, MIN_AUTOPLAY_PERIOD,
 };
 pub use scroll::{
+    HeaderFrame, HeaderFrameState, HeaderLayout, PinnedHeaderSliver, SliverResizingHeader,
+};
+pub use scroll::{
     InteractionEndDetails, InteractionStartDetails, InteractionUpdateDetails, InteractiveViewer,
     InteractiveViewerState, PanAxis, PanIntent, WheelScaleGate, ZoomIntent,
 };

@@ -1,4 +1,5 @@
 mod carousel;
+mod child_sized_header;
 pub(crate) mod pass_through;
 mod pinned;
 mod placement;
@@ -26,6 +27,10 @@ mod virtualized_band;
 pub use carousel::{
     CarouselConfig, CarouselGeometry, CarouselItemFrames, CarouselItemPlacement, CarouselLayout,
     CarouselLayoutError, CarouselLayoutKind, MAX_ITEM_EXTENT, RenderSliverCarousel,
+};
+pub use child_sized_header::{
+    HeaderFrameRecord, HeaderLayout, HeaderPrototypes, RenderPinnedHeaderSliver,
+    RenderSliverResizingHeader,
 };
 pub use placement::{Placement, PlacementSlot};
 pub use sliver_animated_opacity::*;

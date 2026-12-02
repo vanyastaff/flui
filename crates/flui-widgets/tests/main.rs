@@ -74,6 +74,8 @@ mod block_semantics;
 mod carousel;
 #[path = "child_form.rs"]
 mod child_form;
+#[path = "child_sized_header.rs"]
+mod child_sized_header;
 #[path = "child_type_swap.rs"]
 mod child_type_swap;
 #[path = "collection_semantics.rs"]

@@ -1,0 +1,1070 @@
+//! Rows of the headers sized by their children (`sliver/child_sized_header.rs`):
+//! `RenderPinnedHeaderSliver`, which pins at its child's extent, and
+//! `RenderSliverResizingHeader`, which shrinks from a maximum to a minimum
+//! extent measured by prototype children, both writing what their layout
+//! decided to a `HeaderFrameRecord`; and the group rows over them and the
+//! pinned persistent header. The shared row of the resizing header's shown
+//! record is in `shown.rs`.
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use flui_foundation::Leaf;
+use flui_foundation::RenderId;
+use flui_foundation::geometry::{Axis, Point, Size};
+use flui_foundation::inspect::{Fields, Inspect};
+use flui_objects::{
+    HeaderFrameRecord, HeaderLayout, HeaderPrototypes, RenderColoredBox, RenderPinnedHeaderSliver,
+    RenderSemanticsAnnotations, RenderShrinkWrappingViewport, RenderSliverCrossAxisGroup,
+    RenderSliverMainAxisGroup, RenderSliverPinnedPersistentHeader, RenderSliverResizingHeader,
+    RenderSliverToBoxAdapter, RenderViewport,
+};
+use flui_rendering::constraints::{AxisDirection, BoxConstraints};
+use flui_rendering::context::{BoxIntrinsicsContext, BoxLayoutContext, PaintContext};
+use flui_rendering::parent_data::BoxParentData;
+use flui_rendering::testing::{FrameRun, Probe, RenderTester, TreeNode, box_node, sliver_node};
+use flui_rendering::traits::{RenderBox, RenderSliver};
+use flui_rendering::view::ScrollPosition;
+use flui_rendering::{RenderError, RenderResult, RenderUpdateImpact};
+
+use super::{RenderTestBox, labelled};
+
+const AXES: [AxisDirection; 4] = [
+    AxisDirection::TopToBottom,
+    AxisDirection::BottomToTop,
+    AxisDirection::LeftToRight,
+    AxisDirection::RightToLeft,
+];
+
+/// The viewport's extent along its axis, and across it.
+const MAIN: f64 = 100.0;
+const CROSS: f64 = 80.0;
+
+/// A size of `main` along `axis` and `cross` across it.
+fn sized(axis: AxisDirection, main: f64, cross: f64) -> Size {
+    if axis.axis() == Axis::Vertical {
+        Size::new(cross, main)
+    } else {
+        Size::new(main, cross)
+    }
+}
+
+/// The physical point `main` from the viewport's leading edge along `axis` and
+/// `cross` across it.
+fn at(axis: AxisDirection, main: f64, cross: f64) -> Point {
+    match axis {
+        AxisDirection::TopToBottom => Point::new(cross, main),
+        AxisDirection::BottomToTop => Point::new(cross, MAIN - main),
+        AxisDirection::LeftToRight => Point::new(main, cross),
+        AxisDirection::RightToLeft => Point::new(MAIN - main, cross),
+    }
+}
+
+/// A viewport along `axis` scrolled to `pixels`, around `slivers`.
+fn viewport(
+    axis: AxisDirection,
+    pixels: f64,
+    slivers: impl IntoIterator<Item = TreeNode>,
+) -> TreeNode {
+    let cross = if axis.axis() == Axis::Vertical {
+        AxisDirection::LeftToRight
+    } else {
+        AxisDirection::TopToBottom
+    };
+    slivers.into_iter().fold(
+        box_node(RenderViewport::with_offset(
+            axis,
+            cross,
+            ScrollPosition::fixed(pixels),
+        ))
+        .label("viewport"),
+        TreeNode::child,
+    )
+}
+
+/// Mounts `root` in a viewport-sized window along `axis` and runs a frame.
+fn frame(axis: AxisDirection, root: TreeNode) -> FrameRun {
+    RenderTester::mount(root)
+        .with_size(sized(axis, MAIN, CROSS))
+        .run_frame()
+}
+
+/// Scrolls the viewport labelled `viewport` to `pixels` and runs a frame.
+fn scroll_to(run: &mut FrameRun, pixels: f64) {
+    let viewport = run.id("viewport");
+    run.update::<RenderViewport<ScrollPosition>>(viewport, |viewport| {
+        let _impact = viewport.set_offset(ScrollPosition::fixed(pixels));
+    });
+    run.pump();
+}
+
+/// A colored box `main` long along `axis`, labelled `label`.
+fn leaf(axis: AxisDirection, main: f64, label: &'static str) -> TreeNode {
+    let size = sized(axis, main, CROSS);
+    box_node(RenderColoredBox::red(size.width, size.height)).label(label)
+}
+
+/// A sliver of a box `main` long, labelled `label`.
+fn adapted(axis: AxisDirection, main: f64, label: &'static str) -> TreeNode {
+    sliver_node(RenderSliverToBoxAdapter::new()).child(leaf(axis, main, label))
+}
+
+/// A pinned header over a child `main` long, labelled `header` and `child`.
+fn pinned(axis: AxisDirection, main: f64, frame: &HeaderFrameRecord) -> TreeNode {
+    sliver_node(RenderPinnedHeaderSliver::new(frame.clone()))
+        .label("header")
+        .child(leaf(axis, main, "child"))
+}
+
+/// A resizing header whose prototypes measure `min` and `max` and whose child
+/// is a box that fills its constraints.
+fn resizing(axis: AxisDirection, min: f64, max: f64, frame: &HeaderFrameRecord) -> TreeNode {
+    sliver_node(RenderSliverResizingHeader::new(
+        frame.clone(),
+        HeaderPrototypes {
+            min_extent: true,
+            max_extent: true,
+        },
+    ))
+    .label("header")
+    .child(leaf(axis, 1_000.0, "child"))
+    .child(leaf(axis, min, "min"))
+    .child(leaf(axis, max, "max"))
+}
+
+/// Where the node `id` paints from in the root's coordinates.
+fn origin_in_root(run: &FrameRun, id: RenderId) -> Point {
+    let mut origin = Point::ZERO;
+    let mut node = Some(id);
+    while let Some(at) = node {
+        let offset = run.offset(at);
+        origin = Point::new(origin.x + offset.dx, origin.y + offset.dy);
+        node = run.owner().render_tree().parent(at);
+    }
+    origin
+}
+
+/// Whether the point hits the node labelled `label`.
+fn hits(run: &FrameRun, label: &str, point: Point) -> bool {
+    run.hit(point.x, point.y).contains(&run.id(label))
+}
+
+/// The record's layout after a frame.
+fn layout_of(frame: &HeaderFrameRecord) -> HeaderLayout {
+    frame.layout().expect("the header was laid out")
+}
+
+/// A pinned header takes its child's extent as its scroll extent, its maximum
+/// paint extent and its scroll obstruction, paints it from the viewport's
+/// leading edge at every scroll offset in the four axis directions, gives the
+/// space it has left to the sliver after it, and follows its child when the
+/// child's size changes while it is pinned. A header with no child takes no
+/// space, and one past the viewport takes its child's extent of cache.
+pub(super) fn harness_pinned_header_takes_its_extent_from_its_child() {
+    for axis in AXES {
+        let record = HeaderFrameRecord::new();
+        let mut run = frame(
+            axis,
+            viewport(
+                axis,
+                0.0,
+                [pinned(axis, 30.0, &record), adapted(axis, 500.0, "after")],
+            ),
+        );
+        for pixels in [0.0, 20.0, 200.0] {
+            scroll_to(&mut run, pixels);
+            let case = format!("{axis:?} at {pixels}");
+            let geometry = run.sliver_geometry(run.id("header"));
+            assert_eq!(geometry.scroll_extent, 30.0, "{case}");
+            assert_eq!(geometry.paint_extent, 30.0, "{case}");
+            assert_eq!(geometry.paint_origin, 0.0, "{case}");
+            assert_eq!(
+                geometry.layout_extent,
+                (30.0_f64 - pixels).max(0.0),
+                "{case}"
+            );
+            assert_eq!(geometry.max_paint_extent, 30.0, "{case}");
+            assert_eq!(geometry.max_scroll_obstruction_extent, 30.0, "{case}");
+            assert!(geometry.has_visual_overflow, "{case}");
+            assert!(hits(&run, "child", at(axis, 5.0, 10.0)), "{case}");
+            assert!(hits(&run, "child", at(axis, 29.0, 10.0)), "{case}");
+            assert!(!hits(&run, "child", at(axis, 31.0, 10.0)), "{case}");
+            assert!(hits(&run, "after", at(axis, 31.0, 10.0)), "{case}");
+            // The header draws its child and the adapter draws `after`.
+            assert_eq!(run.display_commands().len(), 2, "{case}");
+            let layout = layout_of(&record);
+            assert_eq!(
+                (layout.min_extent(), layout.max_extent()),
+                (30.0, 30.0),
+                "{case}"
+            );
+        }
+
+        // The child grows while the header is pinned.
+        let child = run.id("child");
+        let grown = sized(axis, 50.0, CROSS);
+        run.update::<RenderColoredBox>(child, |leaf| {
+            let _impact = leaf.set_preferred_size(grown);
+        });
+        run.pump();
+        let geometry = run.sliver_geometry(run.id("header"));
+        assert_eq!(
+            (geometry.scroll_extent, geometry.paint_extent),
+            (50.0, 50.0),
+            "{axis:?}: the header follows its child"
+        );
+        assert_eq!(geometry.max_scroll_obstruction_extent, 50.0, "{axis:?}");
+        assert!(hits(&run, "child", at(axis, 49.0, 10.0)), "{axis:?}");
+        assert_eq!(layout_of(&record).max_extent(), 50.0, "{axis:?}");
+    }
+
+    let record = HeaderFrameRecord::new();
+    let axis = AxisDirection::TopToBottom;
+    let run = frame(
+        axis,
+        viewport(
+            axis,
+            0.0,
+            [
+                sliver_node(RenderPinnedHeaderSliver::new(record.clone())).label("header"),
+                adapted(axis, 500.0, "after"),
+            ],
+        ),
+    );
+    let geometry = run.sliver_geometry(run.id("header"));
+    assert!(geometry.is_zero(), "a childless header: {geometry:?}");
+    assert_eq!(geometry.max_scroll_obstruction_extent, 0.0);
+    assert!(hits(&run, "after", at(axis, 1.0, 10.0)));
+    assert_eq!(layout_of(&record).max_extent(), 0.0);
+
+    // Past the viewport's trailing edge, inside its cache area: the header
+    // paints nothing and takes its child's extent of cache.
+    let record = HeaderFrameRecord::new();
+    let run = frame(
+        axis,
+        viewport(
+            axis,
+            0.0,
+            [adapted(axis, 150.0, "before"), pinned(axis, 30.0, &record)],
+        ),
+    );
+    let geometry = run.sliver_geometry(run.id("header"));
+    assert_eq!(
+        (geometry.paint_extent, geometry.cache_extent),
+        (0.0, 30.0),
+        "a header in the cache area"
+    );
+}
+
+/// A pinned or resizing header whose child is longer than the viewport paints
+/// the room the viewport has, never more, at every scroll offset, with the
+/// child's leading edge at the viewport's, and every extent it reports stays
+/// finite; in a shrink-wrapping viewport it paints the whole child.
+pub(super) fn harness_pinned_header_taller_than_the_viewport_stays_finite() {
+    for axis in AXES {
+        for name in ["pinned", "resizing"] {
+            let record = HeaderFrameRecord::new();
+            let header = if name == "pinned" {
+                pinned(axis, 1_000.0, &record)
+            } else {
+                resizing(axis, 20.0, 1_000.0, &record)
+            };
+            let mut run = frame(
+                axis,
+                viewport(axis, 0.0, [header, adapted(axis, 500.0, "after")]),
+            );
+            for pixels in [0.0, 500.0, 990.0, 1_400.0] {
+                scroll_to(&mut run, pixels);
+                let case = format!("{name} {axis:?} at {pixels}");
+                let child_extent = if name == "pinned" {
+                    1_000.0
+                } else {
+                    (1_000.0_f64 - pixels).max(20.0)
+                };
+                let geometry = run.sliver_geometry(run.id("header"));
+                assert_eq!(geometry.validation_error(), None, "{case}");
+                assert_eq!(
+                    geometry.paint_extent,
+                    child_extent.min(MAIN),
+                    "{case}: paints the viewport"
+                );
+                assert_eq!(
+                    geometry.layout_extent,
+                    (1_000.0_f64 - pixels).clamp(0.0, child_extent.min(MAIN)),
+                    "{case}"
+                );
+                assert_eq!(geometry.scroll_extent, 1_000.0, "{case}");
+                assert!(geometry.cache_extent.is_finite(), "{case}");
+                assert!(hits(&run, "child", at(axis, 1.0, 10.0)), "{case}");
+                // The child's top or left edge: at the viewport's on a forward
+                // axis; on a reversed one the child's bottom or right edge is
+                // the viewport's.
+                let origin = origin_in_root(&run, run.id("child"));
+                let origin = if axis.axis() == Axis::Vertical {
+                    origin.y
+                } else {
+                    origin.x
+                };
+                let leading = match axis {
+                    AxisDirection::TopToBottom | AxisDirection::LeftToRight => 0.0,
+                    AxisDirection::BottomToTop | AxisDirection::RightToLeft => MAIN - child_extent,
+                };
+                assert_eq!(origin, leading, "{case}: where the child paints from");
+            }
+        }
+    }
+
+    let record = HeaderFrameRecord::new();
+    let run = RenderTester::mount(
+        box_node(RenderShrinkWrappingViewport::new(
+            AxisDirection::TopToBottom,
+        ))
+        .child(pinned(AxisDirection::TopToBottom, 1_000.0, &record)),
+    )
+    .with_constraints(BoxConstraints::new(0.0, CROSS, 0.0, f64::INFINITY))
+    .run_frame();
+    let geometry = run.sliver_geometry(run.id("header"));
+    assert_eq!(geometry.validation_error(), None);
+    assert_eq!(
+        (geometry.paint_extent, geometry.layout_extent),
+        (1_000.0, 1_000.0)
+    );
+}
+
+/// A semantics container labelled `label` over a colored box `main` long,
+/// the box labelled `label` too.
+fn seen(axis: AxisDirection, main: f64, label: &'static str) -> TreeNode {
+    box_node(RenderSemanticsAnnotations::from_configuration(labelled(label)).with_container(true))
+        .child(leaf(axis, main, label))
+}
+
+/// The labels the semantics tree of the last frame publishes.
+fn published_labels(run: &FrameRun) -> Vec<String> {
+    let owner = run.owner().semantics_owner().expect("semantics enabled");
+    let mut out = Vec::new();
+    let mut stack: Vec<flui_foundation::SemanticsId> = owner.root().into_iter().collect();
+    while let Some(id) = stack.pop() {
+        let node = owner.get(id).expect("rooted semantics node");
+        if let Some(label) = node.label() {
+            out.push(label.to_owned());
+        }
+        stack.extend(node.children().iter().rev().copied());
+    }
+    out
+}
+
+/// A resizing header lays its prototypes out and never paints, hits or
+/// publishes them: only its child is drawn, hit and in the semantics tree,
+/// in the four axis directions, at rest and shrunk.
+pub(super) fn harness_resizing_header_never_paints_hits_or_publishes_its_prototypes() {
+    for axis in AXES {
+        for pixels in [0.0, 30.0] {
+            let case = format!("{axis:?} at {pixels}");
+            let header = sliver_node(RenderSliverResizingHeader::new(
+                HeaderFrameRecord::new(),
+                HeaderPrototypes {
+                    min_extent: true,
+                    max_extent: true,
+                },
+            ))
+            .label("header")
+            .child(seen(axis, 1_000.0, "child"))
+            .child(seen(axis, 20.0, "min"))
+            .child(seen(axis, 60.0, "max"));
+            let run = RenderTester::mount(viewport(
+                axis,
+                pixels,
+                [header, adapted(axis, 500.0, "after")],
+            ))
+            .with_size(sized(axis, MAIN, CROSS))
+            .with_semantics_enabled()
+            .run_frame();
+            for prototype in ["min", "max"] {
+                let id = run.id(prototype);
+                assert!(
+                    run.try_box_geometry(id)
+                        .is_some_and(|size| size.width > 0.0 && size.height > 0.0),
+                    "{case}: the {prototype} prototype is laid out"
+                );
+            }
+            let header = run.id("header");
+            let object = run
+                .owner()
+                .render_object::<RenderSliverResizingHeader>(header)
+                .expect("the header");
+            assert!(
+                RenderSliver::visits_child_for_semantics(object, 0, Size::ZERO),
+                "{case}"
+            );
+            for slot in [1, 2] {
+                assert!(
+                    !RenderSliver::visits_child_for_semantics(object, slot, Size::ZERO),
+                    "{case}: slot {slot} is not published"
+                );
+            }
+            assert_eq!(
+                published_labels(&run),
+                vec!["child".to_owned()],
+                "{case}: only the child is in the semantics tree"
+            );
+            let extent = (60.0_f64 - pixels).max(20.0);
+            let mut main = 0.5;
+            while main < MAIN {
+                let point = at(axis, main, 10.0);
+                assert!(
+                    !hits(&run, "min", point) && !hits(&run, "max", point),
+                    "{case}: no prototype is hit at {point:?}"
+                );
+                assert_eq!(
+                    hits(&run, "child", point),
+                    main < extent,
+                    "{case}: the child is hit at {point:?} where it paints"
+                );
+                main += 5.0;
+            }
+            // The header draws its child and the adapter draws `after`; a
+            // prototype drawn would add a rectangle.
+            assert_eq!(run.display_commands().len(), 2, "{case}");
+        }
+    }
+}
+
+/// A resizing header reports its minimum as its scroll obstruction at every
+/// offset, and the viewport counts it before the sliver after it; its child
+/// shrinks from the maximum to the minimum, in the four axis directions.
+pub(super) fn harness_resizing_header_reports_its_minimum_as_obstruction() {
+    for axis in AXES {
+        let record = HeaderFrameRecord::new();
+        let mut run = frame(
+            axis,
+            viewport(
+                axis,
+                0.0,
+                [
+                    resizing(axis, 20.0, 60.0, &record),
+                    adapted(axis, 500.0, "after"),
+                ],
+            ),
+        );
+        for (pixels, extent) in [(0.0, 60.0), (30.0, 30.0), (45.0, 20.0), (100.0, 20.0)] {
+            scroll_to(&mut run, pixels);
+            let case = format!("{axis:?} at {pixels}");
+            let geometry = run.sliver_geometry(run.id("header"));
+            assert_eq!(geometry.max_scroll_obstruction_extent, 20.0, "{case}");
+            assert_eq!(geometry.scroll_extent, 60.0, "{case}");
+            assert_eq!(geometry.max_paint_extent, 60.0, "{case}");
+            assert_eq!(geometry.paint_extent, extent, "{case}");
+            assert_eq!(
+                geometry.layout_extent,
+                (60.0_f64 - pixels).clamp(0.0, extent),
+                "{case}"
+            );
+            assert!(hits(&run, "child", at(axis, extent - 1.0, 10.0)), "{case}");
+            assert!(!hits(&run, "child", at(axis, extent + 1.0, 10.0)), "{case}");
+            let viewport = run.id("viewport");
+            let mut obstruction = None;
+            run.update::<RenderViewport<ScrollPosition>>(viewport, |viewport| {
+                obstruction = viewport.max_scroll_obstruction_extent_before(1);
+            });
+            assert_eq!(obstruction, Some(20.0), "{case}");
+        }
+    }
+}
+
+/// A leaf whose intrinsic queries fail.
+#[derive(Debug)]
+struct RefusedIntrinsics;
+
+impl Inspect for RefusedIntrinsics {
+    fn kind(&self) -> &'static str {
+        "RefusedIntrinsics"
+    }
+
+    fn inspect(&self, _out: &mut Fields<'_>) {}
+}
+
+impl RenderBox for RefusedIntrinsics {
+    type Arity = Leaf;
+    type ParentData = BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut BoxLayoutContext<'_, Leaf, Self::ParentData>,
+    ) -> RenderResult<Size> {
+        Ok(ctx.constraints().biggest())
+    }
+
+    fn paint(&self, _ctx: &mut PaintContext<'_, Leaf>) {}
+
+    fn compute_max_intrinsic_width(
+        &self,
+        _height: f64,
+        _ctx: &mut BoxIntrinsicsContext<'_>,
+    ) -> RenderResult<f64> {
+        Err(RenderError::invalid_constraints(
+            "RefusedIntrinsics",
+            "refused",
+        ))
+    }
+
+    fn compute_max_intrinsic_height(
+        &self,
+        _width: f64,
+        _ctx: &mut BoxIntrinsicsContext<'_>,
+    ) -> RenderResult<f64> {
+        Err(RenderError::invalid_constraints(
+            "RefusedIntrinsics",
+            "refused",
+        ))
+    }
+}
+
+/// A resizing header with no maximum prototype takes its child's maximum
+/// intrinsic extent along its axis as its maximum, in the four axis
+/// directions; an answer below the minimum is raised to it, and a child whose
+/// query fails answers the pipeline's stand-in of zero, so the header takes
+/// its minimum as its maximum.
+pub(super) fn harness_resizing_header_without_a_maximum_prototype_takes_its_childs_intrinsic_extent()
+ {
+    for axis in AXES {
+        for (min, expected) in [(None, 70.0), (Some(20.0), 70.0), (Some(90.0), 90.0)] {
+            let case = format!("{axis:?} with minimum {min:?}");
+            let record = HeaderFrameRecord::new();
+            // Its intrinsic extent is 70 on the main axis and 5 across, and it
+            // lays out at the size its constraints allow nearest that.
+            let child = if axis.axis() == Axis::Vertical {
+                RenderTestBox::new(5.0, 5.0, 70.0, 70.0)
+            } else {
+                RenderTestBox::new(70.0, 70.0, 5.0, 5.0)
+            };
+            let mut header = sliver_node(RenderSliverResizingHeader::new(
+                record.clone(),
+                HeaderPrototypes {
+                    min_extent: min.is_some(),
+                    max_extent: false,
+                },
+            ))
+            .label("header")
+            .child(box_node(child).label("child"));
+            if let Some(min) = min {
+                header = header.child(leaf(axis, min, "min"));
+            }
+            let run = frame(axis, viewport(axis, 0.0, [header]));
+            let geometry = run.sliver_geometry(run.id("header"));
+            assert_eq!(geometry.scroll_extent, expected, "{case}");
+            assert_eq!(geometry.paint_extent, expected, "{case}");
+            assert_eq!(layout_of(&record).max_extent(), expected, "{case}");
+            assert_eq!(
+                layout_of(&record).min_extent(),
+                min.unwrap_or(0.0),
+                "{case}"
+            );
+        }
+
+        let header = sliver_node(RenderSliverResizingHeader::new(
+            HeaderFrameRecord::new(),
+            HeaderPrototypes {
+                min_extent: true,
+                max_extent: false,
+            },
+        ))
+        .label("header")
+        .child(box_node(RefusedIntrinsics).label("child"))
+        .child(leaf(axis, 25.0, "min"));
+        let run = frame(axis, viewport(axis, 0.0, [header]));
+        let geometry = run.sliver_geometry(run.id("header"));
+        assert_eq!(
+            (geometry.scroll_extent, geometry.paint_extent),
+            (25.0, 25.0),
+            "{axis:?}: a refused query leaves the minimum as the maximum"
+        );
+    }
+}
+
+/// Each header writes its minimum and maximum extent and whether content is
+/// scrolled under it to its record on every layout, and runs the record's
+/// wake only when one of them changed: content is scrolled under a header
+/// when its own leading edge has scrolled past the viewport's or a preceding
+/// pinned sliver overlaps it, and not at rest.
+pub(super) fn harness_child_sized_header_publishes_its_extents_and_overlap() {
+    let axis = AxisDirection::TopToBottom;
+    type Header = fn(AxisDirection, &HeaderFrameRecord) -> TreeNode;
+    let headers: [(&str, Header, (f64, f64)); 2] = [
+        (
+            "pinned",
+            |axis, record| pinned(axis, 30.0, record),
+            (30.0, 30.0),
+        ),
+        (
+            "resizing",
+            |axis, record| resizing(axis, 20.0, 60.0, record),
+            (20.0, 60.0),
+        ),
+    ];
+    for (name, header, (min, max)) in headers {
+        let record = HeaderFrameRecord::new();
+        let wakes = Rc::new(Cell::new(0));
+        record.set_wake(Some(Rc::new({
+            let wakes = Rc::clone(&wakes);
+            move || wakes.set(wakes.get() + 1)
+        })));
+        let mut run = frame(
+            axis,
+            viewport(
+                axis,
+                0.0,
+                [header(axis, &record), adapted(axis, 500.0, "after")],
+            ),
+        );
+        let layout = layout_of(&record);
+        assert_eq!(
+            (
+                layout.min_extent(),
+                layout.max_extent(),
+                layout.is_scrolled_under()
+            ),
+            (min, max, false),
+            "{name} at rest"
+        );
+        assert_eq!(wakes.get(), 1, "{name}: the first layout is a change");
+
+        let header_id = run.id("header");
+        run.owner_mut().mark_needs_layout(header_id);
+        run.pump();
+        assert_eq!(
+            wakes.get(),
+            1,
+            "{name}: a layout that changes nothing wakes nobody"
+        );
+
+        scroll_to(&mut run, 10.0);
+        assert!(layout_of(&record).is_scrolled_under(), "{name} scrolled");
+        assert_eq!(wakes.get(), 2, "{name}: content scrolled under it");
+        scroll_to(&mut run, 15.0);
+        assert_eq!(wakes.get(), 2, "{name}: a scroll that changes no value");
+        scroll_to(&mut run, 0.0);
+        assert!(
+            !layout_of(&record).is_scrolled_under(),
+            "{name} back at rest"
+        );
+        assert_eq!(wakes.get(), 3, "{name}: back at rest");
+
+        // Under a preceding pinned sliver 40 long, scrolled so that the header
+        // lies 10 under it while its own leading edge has not reached the
+        // viewport's.
+        let record = HeaderFrameRecord::new();
+        let run =
+            frame(
+                axis,
+                viewport(
+                    axis,
+                    10.0,
+                    [
+                        sliver_node(RenderSliverPinnedPersistentHeader::new(40.0, 40.0))
+                            .child(leaf(axis, 40.0, "preceding")),
+                        header(axis, &record),
+                        adapted(axis, 500.0, "after"),
+                    ],
+                ),
+            );
+        let geometry = run.sliver_geometry(run.id("header"));
+        assert_eq!(
+            geometry.paint_origin, 10.0,
+            "{name}: premise: the preceding sliver overlaps it"
+        );
+        assert!(
+            layout_of(&record).is_scrolled_under(),
+            "{name}: an overlap is content scrolled under it"
+        );
+        assert_eq!(
+            origin_in_root(&run, run.id("child")).y,
+            40.0,
+            "{name}: it paints below the preceding sliver"
+        );
+
+        // A child 90 long under the same overlap: the header paints the 60
+        // the viewport leaves after the overlap, not the 70 after its own
+        // leading edge.
+        let record = HeaderFrameRecord::new();
+        let tall = if name == "pinned" {
+            pinned(axis, 90.0, &record)
+        } else {
+            resizing(axis, 20.0, 90.0, &record)
+        };
+        let run =
+            frame(
+                axis,
+                viewport(
+                    axis,
+                    10.0,
+                    [
+                        sliver_node(RenderSliverPinnedPersistentHeader::new(40.0, 40.0))
+                            .child(leaf(axis, 40.0, "preceding")),
+                        tall,
+                        adapted(axis, 500.0, "after"),
+                    ],
+                ),
+            );
+        let geometry = run.sliver_geometry(run.id("header"));
+        assert_eq!(geometry.validation_error(), None, "{name}");
+        assert_eq!(
+            (geometry.paint_origin, geometry.paint_extent),
+            (10.0, 60.0),
+            "{name}: a long child paints the room after the overlap"
+        );
+    }
+}
+
+/// A delivery stays owed until a wake returns: a change written while no wake
+/// is installed reaches the wake installed later, at the next layout, and a
+/// wake that panics is run again by the next layout though the value did not
+/// change again. A removed wake is not run.
+pub(super) fn harness_a_header_frame_is_delivered_until_a_wake_returns() {
+    let axis = AxisDirection::TopToBottom;
+    let record = HeaderFrameRecord::new();
+    let mut run = frame(
+        axis,
+        viewport(
+            axis,
+            0.0,
+            [pinned(axis, 30.0, &record), adapted(axis, 500.0, "after")],
+        ),
+    );
+    let header = run.id("header");
+    let wakes = Rc::new(Cell::new(0));
+    let panics = Rc::new(Cell::new(1));
+    record.set_wake(Some(Rc::new({
+        let wakes = Rc::clone(&wakes);
+        let panics = Rc::clone(&panics);
+        move || {
+            wakes.set(wakes.get() + 1);
+            if panics.get() > 0 {
+                panics.set(panics.get() - 1);
+                panic!("the wake fails");
+            }
+        }
+    })));
+    run.owner_mut().mark_needs_layout(header);
+    run.pump();
+    assert!(
+        run.owner().is_layout_poisoned(header),
+        "the wake's panic poisons the header's layout"
+    );
+    assert_eq!(
+        wakes.get(),
+        1,
+        "the first layout's change, owed with no wake"
+    );
+    assert_eq!(
+        layout_of(&record).max_extent(),
+        30.0,
+        "the value is recorded"
+    );
+
+    run.owner_mut().mark_needs_layout(header);
+    run.pump();
+    assert_eq!(wakes.get(), 2, "the panicked delivery is owed");
+    assert!(
+        !run.owner().is_layout_poisoned(header),
+        "and the header lays out again"
+    );
+    run.owner_mut().mark_needs_layout(header);
+    run.pump();
+    assert_eq!(wakes.get(), 2, "and delivered once");
+    for _ in 0..2 {
+        run.owner_mut().mark_needs_layout(header);
+        run.pump();
+    }
+    assert_eq!(wakes.get(), 2, "layouts that change nothing owe nothing");
+
+    record.set_wake(None);
+    scroll_to(&mut run, 10.0);
+    assert_eq!(wakes.get(), 2, "a removed wake is not run");
+}
+
+/// A resizing header whose child count is not one plus the prototypes its
+/// flags name refuses to lay out with a structural error, so it is poisoned
+/// at once and the next sliver takes its place, and lays out again once a
+/// setter makes its flags match; a setter that changes nothing reports no
+/// impact. The error's wording is pinned beside the code, since the
+/// viewport swaps the error for a stand-in.
+pub(super) fn harness_resizing_header_refuses_children_that_differ_from_its_prototype_flags() {
+    let axis = AxisDirection::TopToBottom;
+    let both = HeaderPrototypes {
+        min_extent: true,
+        max_extent: true,
+    };
+    let min_only = HeaderPrototypes {
+        min_extent: true,
+        max_extent: false,
+    };
+    let max_only = HeaderPrototypes {
+        min_extent: false,
+        max_extent: true,
+    };
+    let none = HeaderPrototypes::default();
+    // `matching` is the flags that name the children, where some do.
+    for (flags, children, matching) in [
+        (none, 0, None),
+        (none, 2, Some(min_only)),
+        (none, 3, Some(both)),
+        (none, 4, None),
+        (min_only, 0, None),
+        (min_only, 1, Some(none)),
+        (max_only, 3, Some(both)),
+        (max_only, 5, None),
+        (both, 0, None),
+        (both, 1, Some(none)),
+        (both, 2, Some(max_only)),
+        (both, 4, None),
+    ] {
+        let case = format!("{flags:?} over {children} children");
+        let record = HeaderFrameRecord::new();
+        let mut header =
+            sliver_node(RenderSliverResizingHeader::new(record.clone(), flags)).label("header");
+        for index in 0..children {
+            let main = 10.0 * f64::from(index + 1);
+            header = header.child(box_node(RenderColoredBox::red(CROSS, main)));
+        }
+        let mut run =
+            RenderTester::mount(viewport(axis, 0.0, [header, adapted(axis, 500.0, "after")]))
+                .with_size(sized(axis, MAIN, CROSS))
+                .run_frame();
+        let id = run.id("header");
+        // A contract violation is structural: one failed layout poisons the
+        // header, where a retriable error is tried again first.
+        assert!(run.owner().is_layout_poisoned(id), "{case}: refused");
+        assert_eq!(
+            run.try_sliver_geometry(id),
+            None,
+            "{case}: no geometry committed"
+        );
+        assert_eq!(record.layout(), None, "{case}: nothing recorded");
+        assert_eq!(
+            origin_in_root(&run, run.id("after")).y,
+            0.0,
+            "{case}: the next sliver takes the header's place"
+        );
+        let Some(matching) = matching else { continue };
+        run.update::<RenderSliverResizingHeader>(id, |header| {
+            assert_eq!(header.set_prototypes(matching), RenderUpdateImpact::LAYOUT);
+        });
+        run.pump();
+        assert!(
+            !run.owner().is_layout_poisoned(id),
+            "{case}: matching flags lay it out"
+        );
+        assert!(record.layout().is_some(), "{case}: and record its extents");
+        assert!(
+            run.sliver_geometry(id).scroll_extent > 0.0,
+            "{case}: with an extent"
+        );
+    }
+
+    // Flags corrected through the setter lay the header out.
+    let record = HeaderFrameRecord::new();
+    let header = sliver_node(RenderSliverResizingHeader::new(record.clone(), none))
+        .label("header")
+        .child(leaf(axis, 1_000.0, "child"))
+        .child(leaf(axis, 20.0, "min"));
+    let mut run = RenderTester::mount(viewport(axis, 0.0, [header]))
+        .with_size(sized(axis, MAIN, CROSS))
+        .run_mount();
+    let id = run.id("header");
+    let mut impacts = Vec::new();
+    run.update::<RenderSliverResizingHeader>(id, |header| {
+        impacts.push(header.set_prototypes(min_only));
+        impacts.push(header.set_prototypes(min_only));
+    });
+    assert_eq!(
+        impacts,
+        [RenderUpdateImpact::LAYOUT, RenderUpdateImpact::NONE]
+    );
+    run.relayout();
+    assert_eq!(layout_of(&record).min_extent(), 20.0);
+    assert_eq!(run.sliver_geometry(id).max_scroll_obstruction_extent, 20.0);
+    let snapshot = run.render_snapshot();
+    let described = snapshot
+        .find_by_kind("RenderSliverResizingHeader")
+        .unique()
+        .expect("one header");
+    assert_eq!(described.get::<bool>("min_extent_prototype"), Ok(true));
+    assert_eq!(described.get::<bool>("max_extent_prototype"), Ok(false));
+}
+
+// ============================================================================
+// Groups
+// ============================================================================
+
+/// The headers a group row runs: the pinned persistent header, the pinned
+/// header and the resizing header.
+#[derive(Clone, Copy, Debug)]
+enum GroupHeader {
+    Persistent,
+    Pinned,
+    Resizing,
+}
+
+const GROUP_HEADERS: [GroupHeader; 3] = [
+    GroupHeader::Persistent,
+    GroupHeader::Pinned,
+    GroupHeader::Resizing,
+];
+
+impl GroupHeader {
+    /// The header, `label`led, over a child labelled `child`, `main` long at
+    /// rest; the resizing header shrinks to half of it.
+    fn node(self, main: f64, label: &'static str, child: &'static str) -> TreeNode {
+        let axis = AxisDirection::TopToBottom;
+        match self {
+            Self::Persistent => sliver_node(RenderSliverPinnedPersistentHeader::new(main, main))
+                .label(label)
+                .child(leaf(axis, main, child)),
+            Self::Pinned => sliver_node(RenderPinnedHeaderSliver::new(HeaderFrameRecord::new()))
+                .label(label)
+                .child(leaf(axis, main, child)),
+            Self::Resizing => sliver_node(RenderSliverResizingHeader::new(
+                HeaderFrameRecord::new(),
+                HeaderPrototypes {
+                    min_extent: true,
+                    max_extent: true,
+                },
+            ))
+            .label(label)
+            .child(leaf(axis, 1_000.0, child))
+            .child(box_node(RenderColoredBox::red(CROSS, main / 2.0)))
+            .child(box_node(RenderColoredBox::red(CROSS, main))),
+        }
+    }
+
+    /// The extent the header's child takes at `pixels` past its own leading
+    /// edge.
+    fn extent_at(self, main: f64, pixels: f64) -> f64 {
+        match self {
+            Self::Persistent | Self::Pinned => main,
+            Self::Resizing => (main - pixels.max(0.0)).max(main / 2.0),
+        }
+    }
+}
+
+/// A pinned header in a main-axis group stays at the viewport's leading edge
+/// while its group does, is pushed off by the end of its group, and is gone
+/// once the group is (Flutter #178808).
+pub(super) fn harness_a_pinned_header_in_a_group_leaves_with_its_group() {
+    let axis = AxisDirection::TopToBottom;
+    for kind in GROUP_HEADERS {
+        let group = sliver_node(RenderSliverMainAxisGroup::new())
+            .label("group")
+            .child(kind.node(30.0, "header", "child"))
+            .child(adapted(axis, 100.0, "content"));
+        let mut run = frame(
+            axis,
+            viewport(axis, 0.0, [group, adapted(axis, 500.0, "after")]),
+        );
+        let scroll_extent = run.sliver_geometry(run.id("group")).scroll_extent;
+        assert_eq!(scroll_extent, 130.0, "{kind:?}");
+        for pixels in [0.0, 50.0, 110.0, 125.0] {
+            scroll_to(&mut run, pixels);
+            let case = format!("{kind:?} at {pixels}");
+            let extent = kind.extent_at(30.0, pixels);
+            let remaining = scroll_extent - pixels;
+            let top = (remaining - extent).min(0.0);
+            assert_eq!(
+                origin_in_root(&run, run.id("child")).y,
+                top,
+                "{case}: the header is pinned inside its group"
+            );
+            assert!(
+                hits(&run, "child", Point::new(10.0, top + extent - 1.0)),
+                "{case}"
+            );
+            assert!(
+                !hits(&run, "child", Point::new(10.0, top + extent + 1.0)),
+                "{case}"
+            );
+        }
+        scroll_to(&mut run, 200.0);
+        assert!(
+            !hits(&run, "child", Point::new(10.0, 1.0))
+                && hits(&run, "after", Point::new(10.0, 1.0)),
+            "{kind:?}: the header left with its group"
+        );
+    }
+}
+
+/// Two pinned headers in one main-axis group stack at the viewport's leading
+/// edge, the second below the first (Flutter #155758).
+pub(super) fn harness_two_pinned_headers_in_one_group_stack() {
+    let axis = AxisDirection::TopToBottom;
+    for kind in GROUP_HEADERS {
+        let group = sliver_node(RenderSliverMainAxisGroup::new())
+            .child(kind.node(30.0, "first_header", "first"))
+            .child(kind.node(20.0, "second_header", "second"))
+            .child(adapted(axis, 300.0, "content"));
+        let mut run = frame(
+            axis,
+            viewport(axis, 0.0, [group, adapted(axis, 500.0, "after")]),
+        );
+        for pixels in [60.0, 150.0] {
+            scroll_to(&mut run, pixels);
+            let case = format!("{kind:?} at {pixels}");
+            let first = origin_in_root(&run, run.id("first")).y;
+            let first_extent = run.box_geometry(run.id("first")).height;
+            assert_eq!(first, 0.0, "{case}: the first header is pinned");
+            assert_eq!(
+                origin_in_root(&run, run.id("second")).y,
+                first + first_extent,
+                "{case}: the second header stacks below the first"
+            );
+            let second_extent = run.box_geometry(run.id("second")).height;
+            assert!(
+                hits(
+                    &run,
+                    "second",
+                    Point::new(10.0, first_extent + second_extent - 1.0)
+                ),
+                "{case}"
+            );
+        }
+    }
+}
+
+/// A pinned header in a cross-axis group after a pinned sliver sits below that
+/// sliver once both are pinned (Flutter #134535, #147704).
+pub(super) fn harness_a_pinned_header_in_a_cross_axis_group_sits_below_a_preceding_pinned_sliver() {
+    let axis = AxisDirection::TopToBottom;
+    for kind in GROUP_HEADERS {
+        let group = sliver_node(RenderSliverCrossAxisGroup::new())
+            .child(kind.node(30.0, "header", "child"))
+            .child(adapted(axis, 300.0, "content"));
+        let mut run =
+            frame(
+                axis,
+                viewport(
+                    axis,
+                    0.0,
+                    [
+                        sliver_node(RenderSliverPinnedPersistentHeader::new(40.0, 40.0))
+                            .child(leaf(axis, 40.0, "preceding")),
+                        group,
+                        adapted(axis, 500.0, "after"),
+                    ],
+                ),
+            );
+        for pixels in [20.0, 100.0] {
+            scroll_to(&mut run, pixels);
+            let case = format!("{kind:?} at {pixels}");
+            assert_eq!(
+                origin_in_root(&run, run.id("child")).y,
+                40.0,
+                "{case}: the header sits below the preceding pinned sliver"
+            );
+            let extent = run.box_geometry(run.id("child")).height;
+            assert!(
+                hits(&run, "child", Point::new(5.0, 40.0 + extent - 1.0)),
+                "{case}"
+            );
+            assert!(hits(&run, "preceding", Point::new(5.0, 39.0)), "{case}");
+        }
+    }
+}

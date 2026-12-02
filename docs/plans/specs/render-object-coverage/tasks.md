@@ -83,7 +83,7 @@
 | RC7 | `RenderImage` colour, blend mode and opacity | R10 | `flui-objects`, `flui-widgets` | RC0 | | done |
 | RC8 | The walk takes its extent source; `RenderSliverVariedExtentList` with authored extents, `SliverVariedExtentList`, the `ListView` constructor | R5 | `flui-objects`, `flui-view`, `flui-widgets` | RC0, RC42, RC43 | | not started |
 | RC9 | `RenderTreeSliver` with the reveal map and roster snapshots, `TreeSliver` and its roster | R6 | `flui-objects`, `flui-view`, `flui-widgets` | RC8, RC43, RC42 | | not started |
-| RC10 | `RenderPinnedHeaderSliver`, `RenderSliverResizingHeader`, `HeaderFrame`, their widgets; group rows | R7 | `flui-objects`, `flui-widgets` | RC43 | | not started |
+| RC10 | `RenderPinnedHeaderSliver`, `RenderSliverResizingHeader`, `HeaderFrame`, their widgets; group rows | R7 | `flui-objects`, `flui-widgets` | RC43 | | in review |
 | RC11 | `RenderSliverFloatingHeader`, `SliverFloatingHeader`; the floating state leaves `sliver_persistent_header.rs` | R7 | `flui-objects`, `flui-widgets` | RC10 | | not started |
 | RC12 | `RenderSliverLayoutBuilder` and its element, `RenderSliverFractionalPadding`, `PageView::pad_ends` | R8 | `flui-objects`, `flui-view`, `flui-widgets` | RC2 | | done |
 | RC13 | "Mapping decisions" entries for what stays covered by a different design; the nested-scroll behaviours against ADR-0209 | R18 | docs, `flui-widgets` (tests) | — | | not started |
@@ -1756,3 +1756,104 @@ test mounted the new pager shallower than the old, so that it attaches first), `
 from the first page turning to page 1, the page listener reading the raw page. Two
 `.max(0.0)` calls, on the inset and on the validated fraction, could not be shown by any
 mutation and were removed.
+
+### RC10
+
+Built: `crates/flui-objects/src/sliver/child_sized_header.rs` holds `RenderPinnedHeaderSliver`,
+`RenderSliverResizingHeader`, the record they write and the geometry they share.
+`HeaderFrameRecord` is the one owner of what a header's layout decided: the header writes a
+`HeaderLayout` (minimum and maximum extent, scrolled under) at each layout commit, and when the
+value differs from the last one it runs the wake the widget installed, through an `Obligation`
+that stays owed until a wake returns, so a wake that panics poisons that layout and the next
+layout delivers again. Scrolled under means an overlap above zero or a scroll offset above zero.
+The pinned header lays its child out under an unbounded main axis and takes its extent as its
+scroll extent, maximum paint extent and obstruction, with a minimum and maximum equal to it. The
+resizing header measures its minimum from a minimum prototype (zero without one) and its maximum
+from a maximum prototype, or from the child's maximum intrinsic extent without one, raised to
+the minimum; the child shrinks between them by the scroll offset, the obstruction is the
+minimum and the maximum paint extent the maximum. `HeaderPrototypes` names which prototypes the
+children hold after the child, and children that differ are a `ContractViolation` that states
+both counts. Both headers paint at most the room after the overlap, keep the layout extent
+within the paint extent, and take a cache extent of the child. A failing intrinsic query of the
+child becomes the pipeline's zero stand-in, not a typed error: a typed error would need a change
+to `flui-rendering`. The prototypes are laid out and never painted, hit or shown. The floating
+header of RC11 can join the file as a third render object over the same record and geometry.
+
+In `flui-widgets`, `HeaderFrame` (`crates/flui-widgets/src/scroll/header_frame.rs`) is the
+inherited view the header puts above its child, and `HeaderFrame::of(ctx)` returns
+`Option<HeaderLayout>`: `None` outside a header and before its first layout reaches the child.
+`HeaderFrameState`, the state of both widgets, creates the record in `create_state` and installs
+a wake when a post-frame lane exists: the wake schedules one post-frame callback that rebuilds
+the header with `RebuildReason::StateChange`, so the child follows one frame late and a scroll
+that changes no value runs nothing. `PinnedHeaderSliver` and `SliverResizingHeader`
+(`.min_extent_prototype(..)`, `.max_extent_prototype(..)`) build private render views; the
+resizing one sets the flags from the prototypes it holds in `update_render_object`. The group
+rows passed over the existing groups, so `sliver_main_axis_group.rs` and
+`sliver_cross_axis_group.rs` are unchanged.
+
+Not built: the child-sized case of `a_pinned_header_keeps_a_following_clip_at_its_edge`, since
+RC3 has not landed. Two defects found here that predate this task are in `docs/gaps.md`: a
+sliver under a pinned header in a main-axis group publishes the part the header covers
+([gaps](../../../gaps.md#a-sliver-under-a-pinned-header-in-a-main-axis-group-publishes-the-part-the-header-covers)),
+and `Obligation::take` raises a flag it finds clear
+([gaps](../../../gaps.md#taking-an-obligation-that-is-not-owed-raises-it)), which the record
+works around by reading the flag before it takes.
+
+Tests. Harness (`crates/flui-objects/tests/harness/child_sized_header.rs`, the family
+`family_child_sized_header`): `harness_pinned_header_takes_its_extent_from_its_child` (four
+axes at three offsets, a child that grows while pinned, a childless header, a header in the
+cache area), `harness_pinned_header_taller_than_the_viewport_stays_finite` (both headers, four
+axes at four offsets, the child's origin, a shrink-wrapping viewport),
+`harness_resizing_header_never_paints_hits_or_publishes_its_prototypes`,
+`harness_resizing_header_reports_its_minimum_as_obstruction`,
+`harness_resizing_header_without_a_maximum_prototype_takes_its_childs_intrinsic_extent`,
+`harness_child_sized_header_publishes_its_extents_and_overlap` (both headers, a scroll that
+changes no value, a preceding pinned sliver, a child longer than the room after the overlap),
+`harness_a_header_frame_is_delivered_until_a_wake_returns`,
+`harness_resizing_header_refuses_children_that_differ_from_its_prototype_flags`,
+`harness_a_pinned_header_in_a_group_leaves_with_its_group`,
+`harness_two_pinned_headers_in_one_group_stack`,
+`harness_a_pinned_header_in_a_cross_axis_group_sits_below_a_preceding_pinned_sliver`. The shared
+row `harness_resizing_header_hits_and_publishes_a_child_only_where_it_paints` is in `shown.rs`,
+both types have rows in `configuration.rs`, and the unit test `a_mismatch_states_both_counts`
+reads the error's wording. Widget tests (`crates/flui-widgets/tests/child_sized_header.rs`, over
+the scenario tester): `a_header_child_rebuilds_when_content_scrolls_under_it`,
+`a_scroll_that_changes_no_header_value_rebuilds_nothing` (against a plain sliver of the same
+extent), `a_rebuilt_header_delivers_to_its_current_child`,
+`a_resizing_header_follows_its_prototypes_through_a_rebuild`,
+`a_pinned_header_is_read_where_it_is_painted` (alone and in a group).
+
+`cargo fmt --all` and `cargo clippy --locked -p flui-objects -p flui-widgets --all-targets --
+-D warnings`: clean. `cargo test --locked --no-fail-fast -p flui-objects -p flui-widgets`:
+`flui-objects` 15 unit, 55 harness (1 ignored), 19 and 2 doc tests passed; `flui-widgets` 35
+unit, 2 `image`, 1 nested-scroll, 26 perf, 1 routable, 259 `widgets_it` and 73 and 3 doc tests
+passed. `tools/prose-check.sh origin/main` prints nothing. Heli, nextest and cargo-gamma were
+not installed, so plain cargo ran.
+
+Each changed line was mutated by hand, one at a time, and the tests rerun. Caught in the render
+objects: the child count dropping the child, the count check removed, the minimum prototype
+ignored, the maximum prototype read at the wrong index or ignored for the intrinsic, the
+intrinsic axis swapped on either axis, the maximum not raised to the minimum, the child not
+shrinking, the shrink floor removed, the resizing scroll extent and obstruction taken from the
+child, the resizing child not positioned or not shown, the room ignoring the overlap, the paint
+not capped by the room, the layout extent not capped by the paint or ignoring the scroll offset,
+the paint origin zero, the maximum paint extent equal to the paint extent, no obstruction, no
+cache extent or the paint extent as the cache, no visual overflow, scrolled under ignoring the
+overlap or the scroll offset, the main-axis extent read on the other axis, the pinned child not
+positioned at the scroll offset, the pinned header painting or hitting nothing, the pinned header
+or the resizing one recording the wrong extents, the record never owing or owing on every layout,
+the take guard removed, the delivery not discharged, `set_prototypes` always asking for layout or
+keeping the old flags, the inspected fields swapped, the resizing header publishing every child,
+hitting nothing or painting nothing. Caught in the widgets: `update_should_notify` always false
+and always true (the second by the same-child rebuild), `of` reading nothing, the scope handing
+down no layout, no wake installed, a wake that schedules no rebuild or rebuilds with another
+reason (read from the frame report), each render view writing another record, either child
+outside the frame, the update setting no flags, the flags swapped, the prototypes visited
+maximum first, either prototype builder ignored. Equivalent: the pinned header's two
+`child_count() > 0` guards, since without a child the layout context answers a zero stand-in
+size and positioning a missing child does nothing; the floor on the room after the overlap,
+since under a viewport the overlap never passes the remaining paint extent (the preceding pinned
+sliver paints inside the viewport), and it keeps a parent that breaks this from a negative
+extent; the prototypes `create_render_object` passes, since the element runs
+`update_render_object` after it on the first build too. A clamp of the shrink and a cap of the
+layout extent at the child's extent could not be shown by any mutation and were removed.

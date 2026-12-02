@@ -619,6 +619,22 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
             40.0, 120.0, None,
         ))
     }),
+    ("RenderPinnedHeaderSliver", || {
+        header(RenderPinnedHeaderSliver::new(HeaderFrameRecord::new()))
+    }),
+    ("RenderSliverResizingHeader", || {
+        in_viewport(
+            sliver_node(RenderSliverResizingHeader::new(
+                HeaderFrameRecord::new(),
+                HeaderPrototypes {
+                    min_extent: true,
+                    max_extent: false,
+                },
+            ))
+            .child(box_node(RenderColoredBox::red(300.0, 1000.0)))
+            .child(leaf()),
+        )
+    }),
 ];
 
 /// The `Configuration` records of `tree` mounted and not laid out, laid out under the first

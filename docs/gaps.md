@@ -804,6 +804,22 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - The viewport withholds its dimensions only for a pass in which a descendant degraded (ADR-0054 §2, `descendant_layout_degraded`, an arena counter in `flui-rendering`), and nothing tells it that a builder's pass is provisional.
 - The entry closes when `flui-rendering` lets a builder's layout with a build still pending count as provisional, through the degradation counter or a counter of its own that the viewport reads the same way, so the viewport publishes no dimensions for that pass, with a row in `flui-widgets` that opens a scroll view of each builder at a non-zero offset.
 
+### A sliver under a pinned header in a main-axis group publishes the part the header covers
+
+> **Environments:** all · **Who it hurts:** Screen-reader users of a list grouped under a pinned header: focus on the item the header covers outlines it partly under the header, and an input region it reports reaches under the header · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+
+- A viewport reports a clip for each sliver whose leading edge is pushed in by the overlap a preceding pinned sliver leaves (`describe_approximate_paint_clip` in `crates/flui-objects/src/sliver/viewport/core.rs`), so the semantics and input-region walks keep only the part below the header. `RenderSliverMainAxisGroup` (`crates/flui-objects/src/sliver/sliver_main_axis_group.rs`) passes the overlap of its own pinned child on to the slivers after it and paints that child on top, but reports no clip for them, so they publish what the header covers. A tap there reaches the header, which the group hit-tests first.
+- `a_pinned_header_is_read_where_it_is_painted` (`crates/flui-widgets/tests/child_sized_header.rs`) reads the reading order in both cases and only the bottom edge of the covered item, because the top edge differs between them.
+- The entry closes when the group reports each child's clip from the overlap it passed that child, as the viewport does, and that test reads the covered item's top edge at the header's bottom in both cases.
+
+### Taking an obligation that is not owed raises it
+
+> **Environments:** all · **Who it hurts:** Code that delivers through `flui_foundation::panic::Obligation`: after one take that finds nothing owed, the next take runs a delivery for a change that never happened, such as an extra rebuild · **Parity:** none (a foundation primitive)
+
+- `Obligation::take` (`crates/flui-foundation/src/panic/commit.rs`) builds its result with `flag.replace(false).then_some(Obligation { .. })`. `then_some` evaluates its argument whether or not the flag was set, so on a clear flag an `Obligation` is built and dropped undischarged, and its `Drop` sets the flag.
+- `an_obligation_is_owed_until_discharged` (`crates/flui-foundation/tests/commit.rs`) asserts that the take returns `None` and not that the flag stays clear. The one production caller, `HeaderFrameRecord` (`crates/flui-objects/src/sliver/child_sized_header.rs`), reads the flag before it takes; its row `harness_a_header_frame_is_delivered_until_a_wake_returns` lays a header out twice with nothing changed and counts no wake.
+- The entry closes when `take` builds the obligation only for a set flag (`then`), that test asserts the flag stays clear after a take that finds nothing, and the header's guard is removed.
+
 ### Two rest distances for logical pixels
 
 > **Environments:** all · **Who it hurts:** Apps that mix a scroll fling with an animated offset, size or rect on a dense display, where the two settle at visibly different precision · **Parity:** none (animation has no row)

@@ -28,12 +28,14 @@ mod custom_scroll_view;
 mod drag_autoscroll;
 mod focusable_sliver;
 mod grid_view;
+mod header_frame;
 mod interactive_viewer;
 mod list_focus;
 mod list_view;
 mod nested;
 mod page_indicator;
 mod page_view;
+mod pinned_header_sliver;
 mod refresh_indicator;
 mod scroll_behavior;
 mod scroll_controller;
@@ -60,6 +62,7 @@ mod sliver_offstage;
 mod sliver_opacity;
 mod sliver_padding;
 mod sliver_persistent_header;
+mod sliver_resizing_header;
 mod sliver_to_box_adapter;
 mod sliver_visibility;
 mod viewport;
@@ -80,6 +83,7 @@ pub use config::{ScrollView, ScrollViewConfig};
 pub use custom_scroll_view::CustomScrollView;
 pub use focusable_sliver::{FocusableSliver, FocusableSliverParts, IntoFocusableSliver};
 pub use grid_view::GridView;
+pub use header_frame::{HeaderFrame, HeaderFrameState, HeaderLayout};
 pub use interactive_viewer::{
     InteractionEndDetails, InteractionStartDetails, InteractionUpdateDetails, InteractiveViewer,
     InteractiveViewerState, PanAxis, PanIntent, WheelScaleGate, ZoomIntent,
@@ -94,6 +98,7 @@ pub use page_indicator::{
     PageIndicator, PageIndicatorState, PageIndicatorStyle, PageIndicatorStyleError,
 };
 pub use page_view::{PageController, PageIntent, PageView, PageViewState};
+pub use pinned_header_sliver::PinnedHeaderSliver;
 pub use refresh_indicator::{
     RefreshController, RefreshIndicator, RefreshIndicatorPhase, RefreshIndicatorState,
     RefreshIndicatorStyle, RefreshIntent,
@@ -131,6 +136,7 @@ pub use sliver_offstage::SliverOffstage;
 pub use sliver_opacity::SliverOpacity;
 pub use sliver_padding::SliverPadding;
 pub use sliver_persistent_header::SliverPersistentHeader;
+pub use sliver_resizing_header::SliverResizingHeader;
 pub use sliver_to_box_adapter::SliverToBoxAdapter;
 pub use sliver_visibility::SliverVisibility;
 pub use viewport::{ShrinkWrappingViewport, Viewport};
