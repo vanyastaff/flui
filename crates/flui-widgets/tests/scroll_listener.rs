@@ -1571,3 +1571,57 @@ fn a_notification_s_device_pixel_ratio_is_one_on_any_display() {
     assert_eq!(log.borrow()[0].metrics.device_pixel_ratio, 1.0);
     t.finish();
 }
+
+/// A scroll view carried from under listeners [inner one, outer] to under [inner two, outer]
+/// keeps the length of its chain and changes one observer of it: it leaves the first inner
+/// listener and joins the second, and the outer one hears it throughout.
+#[test]
+fn a_scroll_view_carried_between_chains_of_one_length_changes_who_hears_it() {
+    let scroll = ScrollController::new();
+    let (outer, one, two) = (heard(), heard(), heard());
+    let mounts = Rc::new(std::cell::Cell::new(0));
+    let key = flui_view::GlobalKey::new();
+    let tree = |place: usize| {
+        let slot = |index: usize| {
+            if index == place {
+                Carried {
+                    key: key.clone(),
+                    scroll: scroll.clone(),
+                    mounts: Rc::clone(&mounts),
+                }
+                .boxed()
+            } else {
+                SizedBox::new(SIDE, 150.0).boxed()
+            }
+        };
+        let half = |child: BoxedView| SizedBox::new(SIDE, 150.0).child(child).boxed();
+        recording(
+            &outer,
+            Column::new(vec![
+                half(recording(&one, slot(0)).boxed()),
+                half(recording(&two, slot(1)).boxed()),
+            ]),
+        )
+    };
+    let lengths = || {
+        let length = |log: &Heard| log.borrow().len();
+        (length(&outer), length(&one), length(&two))
+    };
+    let clear = || {
+        for log in [&outer, &one, &two] {
+            log.borrow_mut().clear();
+        }
+    };
+    let mut t = mount(tree(0));
+    clear();
+    scroll.jump_to(10.0).expect("no build is running");
+    assert_eq!(lengths(), (1, 1, 0));
+
+    t.replace_root(root(tree(1)));
+    t.pump();
+    clear();
+    scroll.jump_to(20.0).expect("no build is running");
+    assert_eq!(lengths(), (1, 0, 1), "under the second inner listener");
+    assert_eq!(mounts.get(), 1, "the key carried one scroll view");
+    t.finish();
+}
