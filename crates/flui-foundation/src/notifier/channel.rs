@@ -174,7 +174,7 @@ struct ListenerStorage<Arg> {
     entries: RefCell<Listeners<Arg>>,
     /// Nested deliveries in progress. A nesting is a frame of the stack, so
     /// it never nears `u32::MAX`; the narrower count keeps the storage, which
-    /// every channel allocates, one word smaller.
+    /// every listened-to channel allocates, one word smaller.
     delivery_depth: Cell<u32>,
     failed: Cell<bool>,
     /// What the delivery in progress retires when its outermost round ends.
@@ -311,7 +311,9 @@ impl<Arg: 'static> SubscribedChannel for ListenerStorage<Arg> {
 pub struct Notifier<Arg> {
     storage: OnceCell<Rc<ListenerStorage<Arg>>>,
     /// Whether the channel was disposed before it had storage; the storage
-    /// made after that starts disposed.
+    /// made after that starts disposed. A flag, not storage made disposed, so
+    /// that retiring an owner nobody listened to allocates nothing
+    /// (`flui-animation`'s `retiring_idle_registry_owners_allocates_nothing`).
     disposed_unshared: Cell<bool>,
 }
 
