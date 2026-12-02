@@ -28,8 +28,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use crate::common::contact::Contact;
 use crate::common::{lay_out, tight};
+use flui_testing::scenario::HeldPointer;
 use flui_view::BoxedView;
 use flui_view::IntoView;
 use flui_view::ViewExt;
@@ -233,7 +233,7 @@ pub(crate) fn a_floating_snap_header_snaps_fully_open_when_a_startward_scroll_en
     // A small START-WARD drag (finger moving down = revealing earlier
     // content = Forward), released without fling velocity: the release is
     // what must trigger the snap.
-    let finger = Contact::touch();
+    let finger = HeldPointer::touch();
     let at = |y: f64| LogicalPoint::new(150.0, y);
     finger.press(&mut t, at(100.0));
     // The sole pan member wins the closed arena at Down. Both moves are
@@ -483,7 +483,7 @@ pub(crate) fn a_stretching_header_runs_its_trigger_once_per_crossing_of_the_offs
         .physics(Rc::new(BouncingScrollPhysics::new()));
         let mut t = show(view);
 
-        let finger = Contact::touch();
+        let finger = HeldPointer::touch();
         finger.press(&mut t, LogicalPoint::new(150.0, 50.0));
         let mut pull_to = |y: f64| {
             finger.move_to(&mut t, LogicalPoint::new(150.0, y));

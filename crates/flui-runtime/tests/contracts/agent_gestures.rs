@@ -1510,15 +1510,22 @@ fn an_act_stopped_mid_play_lets_go_of_what_it_pressed() {
     );
 }
 
-/// What a lease held before an act whose input is cut stays held, button by button: with Control
-/// and the secondary button of the gestures' own mouse source held through `input.inject`, a drag
-/// cut after its press releases the primary button it pressed on that contact, which stays down,
-/// and lets go of nothing else; `input.release` then finds the contact and the key still held, and
-/// the lease's next tap presses and lifts the primary button again.
+/// What a lease held before an act whose input is cut stays held, button by button: with Control,
+/// the secondary button of the gestures' own mouse source and a scroll gesture a wheel opened
+/// held through `input.inject`, a drag cut after its press releases the primary button it
+/// pressed on that contact, which stays down, and lets go of nothing else: no contact is
+/// cancelled, so the scroll gesture is not taken back. `input.release` then finds the contact,
+/// the gesture and the key still held and lets them go in that order of ownership: the gesture
+/// taken back, then the contact cancelled, then the key up; the lease's next tap, before it,
+/// presses and lifts the primary button again.
+///
+/// Fails if a cut act lets go of what it did not press, or a release cancels a contact ahead
+/// of the gesture the cancel withdraws in the window.
 #[test]
 fn an_act_cut_short_keeps_what_its_lease_held_before_it() {
     use flui_protocol::input::{
         ActionSequence, InputParams, InputSource, KeyAction, PointerAction, PointerDevice,
+        ScrollPhase, ScrollPrecision, ScrollUnit, WheelAction,
     };
     let (mut host, _agent, window, lease, _presses) = shown();
     let held = ActionSequence::new(vec![
@@ -1543,13 +1550,24 @@ fn an_act_cut_short_keeps_what_its_lease_held_before_it() {
                 },
             ],
         },
+        InputSource::Wheel {
+            id: "wheel".to_owned(),
+            actions: vec![WheelAction::Scroll {
+                at: LogicalPoint::new(190.0, 390.0),
+                delta_x: 0.0,
+                delta_y: 0.0,
+                unit: ScrollUnit::Pixel,
+                precision: ScrollPrecision::Unknown,
+                phase: Some(ScrollPhase::Began),
+            }],
+        },
     ]);
     let mut held = lease
         .call::<method::InputInject>(InputParams::new(lease.window(), held))
         .expect("the inbox has room");
     answered(&mut host, &mut held, 10)
         .0
-        .expect("Control and the secondary button are held");
+        .expect("Control, the secondary button and the scroll gesture are held");
     let journaled = journal(&mut host, &window).entries.len();
     let mut drag: DragParams = serde_json::from_value(json!({
         "target": { "locator": { "name": { "match": "exact", "text": "Go" } } },
@@ -1588,6 +1606,11 @@ fn an_act_cut_short_keeps_what_its_lease_held_before_it() {
         0,
         "the key the lease held stays down: {entries:?}"
     );
+    assert_eq!(
+        count_of(&entries, InputKind::Scroll),
+        0,
+        "the scroll gesture under way is not taken back: {entries:?}"
+    );
     let mut tap = ask::<method::ElementTap>(&lease, TapParams::new(named("Go")));
     let outcome = answered(&mut host, &mut tap, 30).0.expect("the tap runs");
     let made = kinds_made(&mut host, &window, &outcome);
@@ -1599,6 +1622,7 @@ fn an_act_cut_short_keeps_what_its_lease_held_before_it() {
         (1, 1),
         "the next tap through the lease presses and lifts again: {made:?}"
     );
+    let before_release = journal(&mut host, &window).entries.len();
     let mut released = lease
         .call::<method::InputRelease>(flui_protocol::session::WindowParams::new(lease.window()))
         .expect("the inbox has room");
@@ -1606,9 +1630,94 @@ fn an_act_cut_short_keeps_what_its_lease_held_before_it() {
         .0
         .expect("the lease lets go");
     assert_eq!(
-        (released.pointers, released.keys),
-        (1, 1),
-        "the contact and the key the lease held before the drag were still held"
+        (released.pointers, released.gestures, released.keys),
+        (1, 1, 1),
+        "the contact, the scroll gesture and the key the lease held before the drag were still held"
+    );
+    let let_go = journal(&mut host, &window)
+        .entries
+        .split_off(before_release);
+    assert_eq!(
+        let_go
+            .iter()
+            .map(|entry| entry.kind)
+            .collect::<Vec<InputKind>>(),
+        [
+            InputKind::Scroll,
+            InputKind::PointerCancel,
+            InputKind::KeyUp
+        ],
+        "the gesture is taken back ahead of the contact's cancel, which would withdraw it in \
+         the window, and the key comes up last: {let_go:?}"
+    );
+}
+
+/// An act cut after its press cancels its contact, and a window withdraws a device's scroll as
+/// one of its pointers is cancelled: the scroll gesture under way, left open by an earlier
+/// `input.inject`, is taken back ahead of the contact's cancel, so `input.release` then finds
+/// nothing of it.
+///
+/// Fails if the device goes on carrying a scroll gesture the window has withdrawn: the release
+/// would count it, and its next phase would join a scroll that is not there.
+#[test]
+fn an_act_cut_short_takes_back_the_scroll_gesture_left_under_way() {
+    use flui_protocol::input::{
+        ActionSequence, InputParams, InputSource, ScrollPhase, ScrollPrecision, ScrollUnit,
+        WheelAction,
+    };
+    let (mut host, _agent, window, lease, _presses) = shown();
+    let phase = |delta_y: f64, phase: ScrollPhase| WheelAction::Scroll {
+        at: LogicalPoint::new(190.0, 390.0),
+        delta_x: 0.0,
+        delta_y,
+        unit: ScrollUnit::Pixel,
+        precision: ScrollPrecision::Precise,
+        phase: Some(phase),
+    };
+    let open = ActionSequence::new(vec![InputSource::Wheel {
+        id: "wheel".to_owned(),
+        actions: vec![
+            phase(0.0, ScrollPhase::Began),
+            phase(4.0, ScrollPhase::Changed),
+        ],
+    }]);
+    let mut open = lease
+        .call::<method::InputInject>(InputParams::new(lease.window(), open))
+        .expect("the inbox has room");
+    answered(&mut host, &mut open, 10)
+        .0
+        .expect("the scroll gesture is left open");
+    let journaled = journal(&mut host, &window).entries.len();
+    let mut drag: DragParams = serde_json::from_value(json!({
+        "target": { "locator": { "name": { "match": "exact", "text": "Go" } } },
+        "to": { "locator": { "name": { "match": "exact", "text": "Enable" } } },
+    }))
+    .expect("a drag reads");
+    drag.options = timeout(drag.options, 50);
+    let mut drag = ask::<method::ElementDragTo>(&lease, drag);
+    let cut = refused_slowly(&mut host, &mut drag);
+    assert_eq!(cut.code, ErrorCode::Timeout, "{cut:?}");
+    let entries = journal(&mut host, &window).entries.split_off(journaled);
+    let ends = entries
+        .iter()
+        .map(|entry| entry.kind)
+        .filter(|kind| matches!(kind, InputKind::Scroll | InputKind::PointerCancel))
+        .collect::<Vec<InputKind>>();
+    assert_eq!(
+        ends,
+        [InputKind::Scroll, InputKind::PointerCancel],
+        "the open scroll is cancelled ahead of the contact: {entries:?}"
+    );
+    let mut released = lease
+        .call::<method::InputRelease>(flui_protocol::session::WindowParams::new(lease.window()))
+        .expect("the inbox has room");
+    let released = answered(&mut host, &mut released, 10)
+        .0
+        .expect("the lease lets go");
+    assert_eq!(
+        (released.pointers, released.gestures, released.keys),
+        (0, 0, 0),
+        "nothing of the scroll gesture is left to let go"
     );
 }
 
@@ -2732,7 +2841,9 @@ fn target_size_with_no_minimum_is_not_checked() {
 /// more than a pixel.
 #[test]
 fn an_injected_scroll_by_lines_scrolls_by_lines() {
-    use flui_protocol::input::{ActionSequence, InputParams, InputSource, ScrollUnit, WheelAction};
+    use flui_protocol::input::{
+        ActionSequence, InputParams, InputSource, ScrollPrecision, ScrollUnit, WheelAction,
+    };
     let (mut host, _agent, window, lease, _presses) = shown();
     let before = bounds(&mut host, &window, "Item 1");
     let at = bounds(&mut host, &window, "Items").center();
@@ -2743,6 +2854,8 @@ fn an_injected_scroll_by_lines_scrolls_by_lines() {
             delta_x: 0.0,
             delta_y: 1.0,
             unit: ScrollUnit::Line,
+            precision: ScrollPrecision::Unknown,
+            phase: None,
         }],
     }]);
     let mut scrolled = lease

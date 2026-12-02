@@ -11,6 +11,8 @@
 //! - [`gesture`]: [`Gesture`], multi-pointer, keyed and timed input as the protocol's
 //!   [`ActionSequence`](flui_protocol::input::ActionSequence), which
 //!   [`Tester::perform`] sends, and [`gesture::tap_at`], a tap at a point.
+//! - [`HeldPointer`]: one pointer the test holds between its steps, for an assertion between a
+//!   press and its release.
 //! - [`Headless`]: a view mounted in process on a [`VirtualClock`], with its agent
 //!   ([`Observed`]) or without ([`Unobserved`], for cost scenarios); its frame is read in process
 //!   through [`Tester::frame`] ([`crate::frame`]), its root view replaced with
@@ -38,6 +40,7 @@ mod error;
 pub mod find;
 pub mod gesture;
 mod headless;
+mod held_pointer;
 mod in_process;
 pub mod matcher;
 mod platform;
@@ -62,6 +65,7 @@ pub use find::Find;
 pub use flui_protocol::client::Connection;
 pub use gesture::Gesture;
 pub use headless::{FRAME, Headless, Observed, Unobserved};
+pub use held_pointer::HeldPointer;
 pub use matcher::Matcher;
 pub use platform::TestPlatform;
 pub use report::TestReport;

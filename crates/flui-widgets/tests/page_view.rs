@@ -30,8 +30,8 @@ use flui_view::prelude::*;
 use flui_view::{BoxedView, ViewExt};
 use flui_widgets::{ColoredBox, Directionality, PageController, PageView, ViewportFraction};
 
-use crate::common::contact::Contact;
 use crate::common::{LaidOut, lay_out_animated, pager_alternatives, tight};
+use flui_testing::scenario::HeldPointer;
 
 const PAGE: f64 = 300.0;
 
@@ -175,7 +175,7 @@ fn a_drag_across_the_axis_does_not_turn_the_page() {
                         .controller(controller.clone())
                         .scroll_direction(axis),
                 );
-                let contact = Contact::named("held-drag", device);
+                let contact = HeldPointer::named("held-drag", device);
                 let mut furthest = 0.0_f64;
                 let points = drag_points(from, to);
                 contact.press(&mut t, point(points[0]));
@@ -1057,7 +1057,7 @@ fn a_page_overlapping_the_viewport_edge_is_hit_where_it_is_painted() {
         .controller(controller.clone());
     let mut t = show(pager);
     let tap = |t: &mut Tester, x: f64| {
-        let contact = Contact::named("tap", PointerDevice::Touch);
+        let contact = HeldPointer::named("tap", PointerDevice::Touch);
         contact.press(t, point(at(x, PAGE / 2.0)));
         contact.release(t);
         t.pump();

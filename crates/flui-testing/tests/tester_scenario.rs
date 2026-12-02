@@ -24,7 +24,7 @@ use flui_testing::scenario::{
 use flui_testing::widgets::SharedSignal;
 use flui_view::environment::VsyncScope;
 use flui_view::prelude::*;
-use flui_widgets::{CustomPaint, SizedBox, Text};
+use flui_widgets::{Center, CustomPaint, SizedBox, Text};
 
 /// Shows the number a test sets, as text.
 #[derive(Clone, StatefulView)]
@@ -1374,14 +1374,12 @@ fn a_platform_write_after_the_end_fails_and_names_the_step() {
 }
 
 /// A read reports a heading's level, the selection of a node of no selection role, and the
-/// context menu a node offers, which `semantics.act` opens through the window's agent.
+/// context menu a node offers, which a semantics action opens through the window's agent.
 ///
 /// Fails against a read that drops the level, one that reports `selected` only on a selection
 /// item, one that lists no `show_context_menu`, and an agent that does not route it.
 #[test]
 fn a_read_reports_a_heading_level_a_selection_of_any_role_and_the_context_menu() {
-    use flui_protocol::act::ActParams;
-    use flui_protocol::method::SemanticsAct;
     use flui_protocol::wire::{ActionName, Role};
     use flui_widgets::Semantics;
     use flui_widgets::prelude::{HeadingLevel, SemanticsRole};
@@ -1424,12 +1422,7 @@ fn a_read_reports_a_heading_level_a_selection_of_any_role_and_the_context_menu()
         "{button:?}"
     );
 
-    t.connection_mut()
-        .call::<SemanticsAct>(ActParams::new(
-            find::button("Menu").locator().clone(),
-            ActionName::ShowContextMenu,
-        ))
-        .expect("the agent opens the context menu the node offers");
+    t.semantics_action(&find::button("Menu"), ActionName::ShowContextMenu);
     assert_eq!(opened.get(), 1, "the context-menu handler ran once");
     t.finish();
 }
@@ -1442,4 +1435,322 @@ fn a_window_hidden_at_the_end_passes_it() {
     t.platform().set_window_visible(false);
     t.pump();
     t.finish();
+}
+
+/// A button of `width` by `height` named `label`, whose click counts into `clicks`.
+fn counting_button(
+    label: &str,
+    (width, height): (f64, f64),
+    clicks: &Rc<std::cell::Cell<u32>>,
+) -> flui_widgets::Semantics {
+    use flui_widgets::Semantics;
+    use flui_widgets::prelude::SemanticsRole;
+
+    let clicks = Rc::clone(clicks);
+    Semantics::new()
+        .role(SemanticsRole::Button)
+        .label(label)
+        .on_click(move |_ctx| clicks.set(clicks.get() + 1))
+        .child(SizedBox::new(width, height))
+}
+
+/// A semantics action asked of an element reaches the handler its semantics published, with no
+/// pointer and no key, and a value reaches a `set_value` handler with its argument; an action
+/// the element does not offer is refused by the window, with nothing run.
+///
+/// Fails if the verb sends a pointer tap in place of the action (the handlers here take no
+/// pointer), drops the value, or answers an action nobody offers as done.
+#[test]
+fn a_semantics_action_reaches_the_handler_an_element_published() {
+    use flui_protocol::wire::{ActionName, Role};
+    use flui_widgets::Semantics;
+    use flui_widgets::prelude::SemanticsRole;
+    use std::cell::Cell;
+
+    let clicks = Rc::new(Cell::new(0_u32));
+    let typed = Rc::new(RefCell::new(Vec::<String>::new()));
+    let sink = Rc::clone(&typed);
+    let mut t = Tester::mount(flui_widgets::Column::new((
+        counting_button("Save", (80.0, 48.0), &clicks),
+        Semantics::new()
+            .role(SemanticsRole::TextInput)
+            .label("Name")
+            .on_set_value(move |_ctx, value: &str| sink.borrow_mut().push(value.to_owned()))
+            .child(SizedBox::new(80.0, 48.0)),
+    )));
+
+    t.semantics_action(&find::button("Save"), ActionName::Invoke);
+    assert_eq!(clicks.get(), 1, "the click handler ran once");
+    t.set_value(&find::role(Role::TextInput), "Ada");
+    assert_eq!(*typed.borrow(), ["Ada"], "the value reached its handler");
+
+    let refused = t
+        .try_semantics_action(&find::button("Save"), ActionName::Expand)
+        .expect_err("a button offers no expand");
+    assert!(
+        matches!(refused, TestError::Agent { .. }),
+        "the window refuses an action the element does not offer: {refused}"
+    );
+    assert_eq!(
+        refused.diagnosis().verb,
+        "semantics_action",
+        "the failure is the verb's step"
+    );
+    drop(refused);
+    let unset = t
+        .try_set_value(&find::button("Save"), "Ada")
+        .expect_err("a button takes no value");
+    assert!(
+        matches!(unset, TestError::Agent { .. }),
+        "the window refuses a value the element does not take: {unset}"
+    );
+    assert_eq!(
+        unset.diagnosis().verb,
+        "set_value",
+        "the failure is the verb's step"
+    );
+    drop(unset);
+    assert_eq!(clicks.get(), 1, "a refused action runs nothing");
+    t.finish();
+}
+
+/// An audit in the middle of a test judges the frame shown by the rules it names: a named
+/// button of the minimum size passes and the report lists the rules that ran; a target under
+/// the minimum size is a finding of its rule, carried by the error with the whole report; a
+/// rule the window does not run keeps the audit from passing, as an empty list does, which asks
+/// every rule the protocol names; and a settled frame audits alike, by both of its forms.
+///
+/// Fails if the verb passes an audit with a finding or with a rule that did not run, drops the
+/// report from its error, audits by other rules than the ones named, or takes an empty list for
+/// the rules the window runs.
+#[test]
+fn an_audit_passes_only_a_frame_every_named_rule_ran_on_and_found_nothing_in() {
+    use flui_protocol::audit::AuditRule;
+    use flui_protocol::verdict::Verdict;
+    use std::cell::Cell;
+
+    let clicks = Rc::new(Cell::new(0_u32));
+    let judged = [AuditRule::Unnamed, AuditRule::TargetSize];
+    let mut t = Tester::mount(Center::new().child(counting_button("Save", (80.0, 48.0), &clicks)));
+    let passed = t.audit(&judged);
+    assert_eq!(
+        (passed.verdict, passed.checked.as_slice()),
+        (Verdict::Pass, judged.as_slice()),
+        "{passed:?}"
+    );
+    assert_eq!(
+        t.settle().audit(&judged).verdict,
+        Verdict::Pass,
+        "the settled frame audits as the tester does"
+    );
+
+    let held = t
+        .settle()
+        .try_audit(&[AuditRule::Unnamed, AuditRule::FocusOrder])
+        .expect_err("a rule that does not run fails the settled frame's audit too");
+    assert!(
+        matches!(held, TestError::AuditFailed { .. }),
+        "the settled frame's audit fails as the tester's does: {held}"
+    );
+    drop(held);
+
+    let every = t
+        .try_audit(&[])
+        .expect_err("an empty list asks every rule, and the window does not run them all");
+    let TestError::AuditFailed { report, .. } = &every else {
+        panic!("rules that did not run fail the audit: {every}");
+    };
+    assert_eq!(
+        (report.verdict, report.findings.len()),
+        (Verdict::CannotVerify, 0),
+        "{report:?}"
+    );
+    assert!(!report.not_checked.is_empty(), "{report:?}");
+    assert_eq!(
+        report.checked.len() + report.not_checked.len(),
+        AuditRule::ALL.len(),
+        "every rule the protocol names is asked: {report:?}"
+    );
+    drop(every);
+
+    let unverified = t
+        .try_audit(&[AuditRule::Unnamed, AuditRule::FocusOrder])
+        .expect_err("a rule that does not run is never a pass");
+    let TestError::AuditFailed { report, .. } = &unverified else {
+        panic!("an audit that cannot verify fails as an audit: {unverified}");
+    };
+    assert_eq!(report.verdict, Verdict::CannotVerify, "{report:?}");
+    assert_eq!(
+        report
+            .not_checked
+            .iter()
+            .map(|skipped| skipped.rule)
+            .collect::<Vec<AuditRule>>(),
+        [AuditRule::FocusOrder],
+        "{report:?}"
+    );
+    assert!(
+        unverified.to_string().contains("`focus_order` did not run"),
+        "the failure names the rule that did not run: {unverified}"
+    );
+    assert_eq!(
+        unverified.diagnosis().verb,
+        "audit",
+        "the failure is the verb's step"
+    );
+    drop(unverified);
+
+    t.replace_root(Center::new().child(counting_button("Save", (20.0, 12.0), &clicks)));
+    t.pump();
+    let small = t
+        .try_audit(&judged)
+        .expect_err("a 20 by 12 target is under the minimum");
+    let TestError::AuditFailed { report, .. } = &small else {
+        panic!("a finding fails the audit: {small}");
+    };
+    assert_eq!(report.verdict, Verdict::Fail, "{report:?}");
+    assert_eq!(
+        report
+            .findings
+            .iter()
+            .map(|finding| finding.rule)
+            .collect::<Vec<AuditRule>>(),
+        [AuditRule::TargetSize],
+        "{report:?}"
+    );
+    assert!(
+        small.to_string().contains("target_size at "),
+        "the failure lists each finding with its element: {small}"
+    );
+    assert!(
+        !small.to_string().contains("not listed"),
+        "a report that lists every finding counts none past it: {small}"
+    );
+    drop(small);
+    t.finish();
+}
+
+/// `count` named buttons of 10 by 10, ten a row: each a target under the minimum size.
+fn small_targets(count: usize, clicks: &Rc<std::cell::Cell<u32>>) -> flui_widgets::Column {
+    use flui_view::BoxedView;
+    use flui_widgets::{Column, Row};
+
+    let labels = (0..count)
+        .map(|index| format!("Target {index}"))
+        .collect::<Vec<String>>();
+    Column::new(
+        labels
+            .chunks(10)
+            .map(|row| {
+                Row::new(
+                    row.iter()
+                        .map(|label| {
+                            counting_button(label, (10.0, 10.0), clicks)
+                                .into_view()
+                                .boxed()
+                        })
+                        .collect::<Vec<BoxedView>>(),
+                )
+                .into_view()
+                .boxed()
+            })
+            .collect::<Vec<BoxedView>>(),
+    )
+}
+
+/// A sink that takes a number of bytes and refuses the rest.
+struct Bounded(usize);
+
+impl std::fmt::Write for Bounded {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        self.0 = self.0.checked_sub(text.len()).ok_or(std::fmt::Error)?;
+        Ok(())
+    }
+}
+
+/// An audit's failure says how many findings its report lists and how many it counts past
+/// them, one more than the report holds included, then each rule that did not run; written to
+/// a sink that refuses part of it, the message ends there with the sink's refusal.
+///
+/// Fails if the message drops the count of the findings a report does not list, counts none
+/// when one is left, or panics where its sink refuses.
+#[test]
+fn an_audit_failure_counts_the_findings_its_report_does_not_list() {
+    use flui_protocol::audit::{AuditReport, AuditRule};
+    use std::cell::Cell;
+    use std::fmt::Write as _;
+
+    let clicks = Rc::new(Cell::new(0_u32));
+    let mut t = Tester::mount(small_targets(AuditReport::MAX_FINDINGS + 1, &clicks));
+    let failed = t
+        .try_audit(&[AuditRule::TargetSize, AuditRule::FocusOrder])
+        .expect_err("every target is under the minimum");
+    let TestError::AuditFailed { report, .. } = &failed else {
+        panic!("a finding fails the audit: {failed}");
+    };
+    assert_eq!(
+        (report.findings.len(), report.truncated),
+        (AuditReport::MAX_FINDINGS, 1),
+        "one finding past the most a report lists"
+    );
+    let message = failed.to_string();
+    let headline = "256 element(s) break a rule and 1 more not listed\n`focus_order` did not run";
+    let Some(starts) = message.find(headline) else {
+        panic!(
+            "the failure counts what it lists, what it does not and the rule not run: {message}"
+        );
+    };
+    for room in 0..starts + headline.len() {
+        let written = catch_unwind(AssertUnwindSafe(|| write!(Bounded(room), "{failed}")));
+        assert!(
+            matches!(written, Ok(Err(std::fmt::Error))),
+            "a sink with room for {room} bytes refuses the rest, and the message says so"
+        );
+    }
+    drop(failed);
+    t.finish();
+}
+
+/// The verbs that ask a semantics action raise a refusal as every verb does, and an audit of a
+/// test that has ended fails as an error its `try_` form returns.
+///
+/// Fails against a verb that returns from a refusal as if the action ran, and against an audit
+/// that panics where its `try_` form names a failure.
+#[test]
+fn a_refused_semantics_action_raises_and_an_audit_after_the_end_is_an_error() {
+    use flui_protocol::wire::ActionName;
+    use std::cell::Cell;
+
+    type Ask = fn(&mut Tester);
+    let rows: [(&str, Ask); 2] = [
+        ("semantics_action", |t| {
+            t.semantics_action(&find::button("Save"), ActionName::Expand);
+        }),
+        ("set_value", |t| t.set_value(&find::button("Save"), "Ada")),
+    ];
+    for (verb, ask) in rows {
+        let clicks = Rc::new(Cell::new(0_u32));
+        let mut t = Tester::mount(counting_button("Save", (80.0, 48.0), &clicks));
+        let caught = catch_unwind(AssertUnwindSafe(|| ask(&mut t)));
+        let payload = caught.expect_err("a button offers neither");
+        let message = payload_text(&*payload).unwrap_or_default().to_owned();
+        assert!(
+            message.contains("the window answered"),
+            "{verb}: the refusal is the failure: {message}"
+        );
+        assert_eq!(clicks.get(), 0, "{verb}: a refused action runs nothing");
+    }
+
+    let clicks = Rc::new(Cell::new(0_u32));
+    let mut t = Tester::mount(counting_button("Save", (80.0, 48.0), &clicks));
+    let unpassed = t
+        .connection_mut()
+        .finish(&flui_protocol::client::EndChecks::default());
+    assert!(unpassed.is_empty(), "{unpassed:?}");
+    let ended = t.try_audit(&[]).expect_err("the test has ended");
+    assert!(
+        matches!(ended, TestError::Agent { .. })
+            && ended.to_string().contains("the test has ended"),
+        "an audit after the end fails as every step then does: {ended}"
+    );
 }

@@ -15,9 +15,7 @@ use std::time::Duration;
 
 use flui_material::{InkWell, RippleConfiguration, RippleScope, StateLayerAlpha, Theme, ThemeData};
 use flui_protocol::geometry::LogicalPoint;
-use flui_protocol::input::{
-    ActionSequence, InputSource, PointerAction, PointerButton, PointerDevice, STEP,
-};
+use flui_protocol::input::{PointerButton, PointerDevice, STEP};
 use flui_sdk::animation::MotionOverride;
 use flui_sdk::geometry::{Point, Rect};
 use flui_sdk::painting::styling::Color;
@@ -28,7 +26,7 @@ use flui_sdk::widgets::{
     Align, GestureDetector, OverflowBox, Row, SizedBox, Text, WidgetState, WidgetStatesController,
 };
 use flui_testing::scenario::gesture::{Gesture, Pointer};
-use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
+use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec};
 
 use crate::common::{lay_out, tight};
 
@@ -71,52 +69,24 @@ fn mount(view: impl IntoView) -> Tester {
     mount_wide(view, WIDTH as u32)
 }
 
-/// One pointer's actions, under the name the window's input lease keeps it by across acts.
-fn pointer(id: &str, device: PointerDevice, actions: Vec<PointerAction>) -> ActionSequence {
-    ActionSequence::new(vec![InputSource::Pointer {
-        id: id.to_owned(),
-        device,
-        actions,
-    }])
-}
-
-fn touch(t: &mut Tester, actions: Vec<PointerAction>) {
-    t.perform(&pointer("finger", PointerDevice::Touch, actions));
-}
-
-fn move_to(x: f64, y: f64) -> PointerAction {
-    PointerAction::Move {
-        to: LogicalPoint::new(x, y),
-        duration_ms: 0,
-        pressure: None,
-    }
-}
-
-fn button_down(button: PointerButton) -> PointerAction {
-    PointerAction::Down {
-        button,
-        pressure: None,
-    }
+/// The touch contact of the tests.
+fn finger() -> HeldPointer {
+    HeldPointer::touch()
 }
 
 /// The contact goes down at `(x, y)`, after the step that brings it there.
 fn down(t: &mut Tester, x: f64, y: f64) {
-    touch(t, vec![move_to(x, y), button_down(PointerButton::Primary)]);
+    finger().press(t, LogicalPoint::new(x, y));
 }
 
 /// The contact lifts where it is.
 fn lift(t: &mut Tester) {
-    touch(
-        t,
-        vec![PointerAction::Up {
-            button: PointerButton::Primary,
-        }],
-    );
+    finger().release(t);
 }
 
 /// The held contact moves to `(x, y)` at once; the act lasts one [`STEP`].
 fn drag_to(t: &mut Tester, x: f64, y: f64) {
-    touch(t, vec![move_to(x, y)]);
+    finger().move_to(t, LogicalPoint::new(x, y));
 }
 
 /// A mouse with no button down moves to `(x, y)`; the act lasts one [`STEP`].
@@ -317,7 +287,7 @@ pub fn a_cancelled_press_fades_out_at_once() {
     let at_cancel = waves(&mut t);
     assert_eq!(at_cancel.len(), 1, "the wave is fading in at 30 ms");
     let reached = at_cancel[0].2;
-    touch(&mut t, vec![PointerAction::Cancel]);
+    finger().cancel(&mut t);
     t.pump_for(ms(75));
     let fading = waves(&mut t);
     assert_eq!(
@@ -530,16 +500,11 @@ pub fn a_long_press_winning_the_arena_cancels_the_wave() {
 /// fades once it moves past the slop.
 pub fn a_second_contact_grows_no_wave_beside_a_pending_tap() {
     let mut t = mount(tinted(well()));
-    let contact = |id: &str, actions| pointer(id, PointerDevice::Touch, actions);
-    t.perform(&contact(
-        "first",
-        vec![move_to(20.0, 20.0), button_down(PointerButton::Primary)],
-    ));
+    let first = HeldPointer::named("first", PointerDevice::Touch);
+    let second = HeldPointer::named("second", PointerDevice::Touch);
+    first.press(&mut t, LogicalPoint::new(20.0, 20.0));
     t.pump_for(ms(100));
-    t.perform(&contact(
-        "second",
-        vec![move_to(80.0, 20.0), button_down(PointerButton::Primary)],
-    ));
+    second.press(&mut t, LogicalPoint::new(80.0, 20.0));
     // The press shows at the win, and its wave paints two frames on.
     t.pump_for(ms(100));
     t.pump_for(ms(16));
@@ -547,51 +512,36 @@ pub fn a_second_contact_grows_no_wave_beside_a_pending_tap() {
     let pressing = waves(&mut t);
     assert_eq!(pressing.len(), 1, "one wave: {pressing:?}");
     assert!((pressing[0].0.x - 20.0).abs() < 1e-6, "it is the first's");
-    t.perform(&contact("first", vec![move_to(70.0, 20.0)]));
+    first.move_to(&mut t, LogicalPoint::new(70.0, 20.0));
     t.pump_for(ms(75).saturating_sub(STEP));
     let fading = waves(&mut t);
     assert_eq!(fading.len(), 1, "the dragged contact's wave is fading");
     assert_close(fading[0].2, 0.05, "the dragged contact's wave fades");
-    let up = || {
-        vec![PointerAction::Up {
-            button: PointerButton::Primary,
-        }]
-    };
-    t.perform(&contact("first", up()));
-    t.perform(&contact("second", up()));
+    first.release(&mut t);
+    second.release(&mut t);
     t.finish();
 }
 
-/// One mouse's button presses and releases at the pointer.
-fn mouse(t: &mut Tester, actions: Vec<PointerAction>) {
-    t.perform(&pointer("buttons", PointerDevice::Mouse, actions));
-}
-
-fn button_up(button: PointerButton) -> PointerAction {
-    PointerAction::Up { button }
+/// The mouse whose buttons the tests press and release.
+fn buttons() -> HeldPointer {
+    HeldPointer::named("buttons", PointerDevice::Mouse)
 }
 
 /// Pressing and releasing another button while the primary is held (a
 /// `ButtonChange` each way) keeps the press.
 pub fn releasing_another_button_leaves_the_primary_pressing() {
     let mut t = mount(tinted(well()));
-    mouse(
-        &mut t,
-        vec![move_to(50.0, 20.0), button_down(PointerButton::Primary)],
-    );
+    let mouse = buttons();
+    let at = LogicalPoint::new(50.0, 20.0);
+    mouse.press(&mut t, at);
     t.pump_for(ms(30));
-    mouse(
-        &mut t,
-        vec![
-            button_down(PointerButton::Secondary),
-            button_up(PointerButton::Secondary),
-        ],
-    );
+    mouse.press_button(&mut t, at, PointerButton::Secondary);
+    mouse.release_button(&mut t, PointerButton::Secondary);
     t.pump_for(ms(100));
     let held = waves(&mut t);
     assert_eq!(held.len(), 1, "the press keeps its wave");
     assert_close(held[0].2, 0.10, "the wave stays at the full pressed alpha");
-    mouse(&mut t, vec![button_up(PointerButton::Primary)]);
+    mouse.release(&mut t);
     t.finish();
 }
 
@@ -599,23 +549,20 @@ pub fn releasing_another_button_leaves_the_primary_pressing() {
 /// though the contact goes on until that other button is released.
 pub fn a_primary_release_under_another_button_ends_the_press() {
     let mut t = mount(tinted(well()));
-    mouse(
-        &mut t,
-        vec![move_to(50.0, 20.0), button_down(PointerButton::Primary)],
-    );
+    let mouse = buttons();
+    mouse.press(&mut t, LogicalPoint::new(50.0, 20.0));
     t.pump_for(ms(100));
-    mouse(
+    mouse.press_button(
         &mut t,
-        vec![
-            button_down(PointerButton::Secondary),
-            button_up(PointerButton::Primary),
-        ],
+        LogicalPoint::new(50.0, 20.0),
+        PointerButton::Secondary,
     );
+    mouse.release(&mut t);
     t.pump_for(ms(75));
     let fading = waves(&mut t);
     assert_eq!(fading.len(), 1, "the wave is fading");
     assert_close(fading[0].2, 0.05, "wave alpha halfway through its fade-out");
-    mouse(&mut t, vec![button_up(PointerButton::Secondary)]);
+    mouse.release_button(&mut t, PointerButton::Secondary);
     t.finish();
 }
 
