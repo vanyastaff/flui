@@ -1,12 +1,16 @@
-//! `flui perf trend`: tonight's frame times against the history of earlier runs (ADR-0396 §4).
+//! `flui perf`: frame times of a running app, and their trend across runs (ADR-0396 §4).
 //!
-//! Tonight's records are a JSON Lines file of [`trend::FrameTimes`]; the history is a directory
-//! of such files, one per earlier run, as a workflow downloads them. The command prints a
-//! Markdown table of every record with its verdict, appends it to `--summary` when given, and
-//! warns for each scenario slower than its limit, as a workflow command with `--github`. A frame
-//! time never fails the command: it fails only when tonight's file cannot be read.
+//! `flui perf record` appends one scenario's frame times to a records file (see [`record`]).
+//! `flui perf trend` judges tonight's records file against a directory of earlier ones, one per
+//! run, as a workflow downloads them: it prints a Markdown table of every record with its
+//! verdict, appends it to `--summary` when given, and warns for each scenario slower than its
+//! limit, as a workflow command with `--github`. A frame time never fails the command: it fails
+//! only when tonight's file cannot be read.
 
+mod record;
 mod trend;
+
+pub(crate) use record::{RecordArgs, execute_record};
 
 use std::fmt::Write as _;
 use std::fs;

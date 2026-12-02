@@ -18,7 +18,7 @@ use flui_protocol::version::PROTOCOL_VERSION;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+pub(crate) const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
 const HEADER: &str =
     r#"{"flui_recording":6,"clock":"virtual","windows":[{"window":1,"scale_factor":2.0}]}"#;
@@ -35,15 +35,15 @@ fn row(recording: u64, row: &Value) -> String {
 }
 
 /// One accepted conversation, past its hello.
-struct Peer {
+pub(crate) struct Peer {
     lines: std::io::Lines<BufReader<UnixStream>>,
     out: UnixStream,
     /// The client's hello.
-    hello: String,
+    pub(crate) hello: String,
 }
 
 impl Peer {
-    fn accept(listener: &UnixListener) -> Self {
+    pub(crate) fn accept(listener: &UnixListener) -> Self {
         let (stream, _) = listener.accept().expect("accept");
         let out = stream.try_clone().expect("clone");
         let mut lines = BufReader::new(stream).lines();
@@ -61,7 +61,7 @@ impl Peer {
     }
 
     /// The next request: its id and method.
-    fn request(&mut self) -> (Value, String, Value) {
+    pub(crate) fn request(&mut self) -> (Value, String, Value) {
         let line = self.lines.next().expect("a request").expect("a line");
         let request: Value = serde_json::from_str(&line).expect("json");
         (
@@ -71,7 +71,7 @@ impl Peer {
         )
     }
 
-    fn answer(&mut self, id: &Value, result: &Value) {
+    pub(crate) fn answer(&mut self, id: &Value, result: &Value) {
         self.send(&json!({ "id": id, "result": result }).to_string());
     }
 }

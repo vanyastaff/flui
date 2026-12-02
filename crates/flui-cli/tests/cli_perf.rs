@@ -120,3 +120,107 @@ fn tonight_records_that_cannot_be_read_fail_the_command() {
         "{stderr}"
     );
 }
+
+/// `flui perf record` against a stand-in agent: it connects as an observer, measures the app's
+/// only window from its start until its input ends, and appends the span's report as a record
+/// that `flui perf trend` reads.
+#[cfg(unix)]
+#[test]
+fn a_recorded_span_is_a_records_line_the_trend_reads() {
+    use std::os::unix::net::UnixListener;
+    use std::process::{Command, Stdio};
+
+    use super::cli_record::{Peer, TOKEN};
+
+    let dir = TempDir::new().expect("temp dir");
+    let listener = UnixListener::bind(dir.path().join("agent.sock")).expect("bind");
+    let records = dir.path().join("frame-times.jsonl");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_flui"))
+        .current_dir(dir.path())
+        .env("FLUI_AGENT_ENDPOINT", dir.path().join("agent.sock"))
+        .env("FLUI_AGENT_TOKEN", TOKEN)
+        .args([
+            "perf",
+            "record",
+            "--scenario",
+            "app_scroll_notes",
+            "--run",
+            "4",
+        ])
+        .args(["--platform", "linux-x11", "--commit", "c0ffee"])
+        .arg(&records)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn flui perf record");
+    let mut peer = Peer::accept(&listener);
+    assert!(peer.hello.contains("\"observer\""), "{}", peer.hello);
+    let (id, method, _) = peer.request();
+    assert_eq!(method, "windows.list");
+    peer.answer(&id, &json!({ "windows": ["w1"] }));
+    let (id, method, params) = peer.request();
+    assert_eq!(
+        (method.as_str(), &params["window"]),
+        ("perf.start", &json!("w1"))
+    );
+    peer.answer(&id, &json!({}));
+    // The steps are done: the end of input stops the span.
+    drop(child.stdin.take());
+    let (id, method, params) = peer.request();
+    assert_eq!(
+        (method.as_str(), params),
+        ("perf.stop", json!({ "window": "w1" }))
+    );
+    let report = json!({
+        "frames": 90,
+        "frame_time": { "p50": 4.0, "p90": 7.5, "p95": 8.0, "p99": 11.0, "max": 16.0 },
+        "refresh_period_ms": 16.67,
+        "dropped": 0,
+        "janky": 0
+    });
+    peer.answer(&id, &report);
+    let output = child.wait_with_output().expect("flui perf record ends");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = fs::read_to_string(&records).expect("the records file");
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 1, "{text}");
+    let record: Value = serde_json::from_str(lines[0]).expect("a record");
+    assert_eq!(
+        (
+            &record["run"],
+            &record["platform"],
+            &record["commit"],
+            &record["scenario"]
+        ),
+        (
+            &json!(4),
+            &json!("linux-x11"),
+            &json!("c0ffee"),
+            &json!("app_scroll_notes")
+        )
+    );
+    assert_eq!(
+        record["report"], report,
+        "the report is the app's, unchanged"
+    );
+
+    let output = cargo_bin_cmd!("flui")
+        .args(["perf", "trend", "--history"])
+        .arg(dir.path().join("no-history"))
+        .arg(&records)
+        .output()
+        .expect("flui runs");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{stdout}");
+    assert!(
+        stdout.contains(
+            "| linux-x11 | app_scroll_notes | 90 | 4.00 | 7.50 | 11.00 | - | recorded; 0 of the 10 runs a limit needs |"
+        ),
+        "{stdout}"
+    );
+}
