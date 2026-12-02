@@ -11,13 +11,8 @@
 //! dispatcher only walks via the object-safe shape.
 //!
 //! Tree shape under test: Root[NotificationListener] →
-//! NotificationListener[middle] → DummyChild. From the child the test
+//! NotificationListener[middle] → Recorder. From the recorder's build the test
 //! dispatches via `ctx.dispatch_notification(ScrollNotification {..})`.
-
-#![expect(
-    deprecated,
-    reason = "these tests still read a detached `ElementBuildContext`; docs/gaps.md tracks moving them into a build"
-)]
 
 use std::{
     marker::PhantomData,
@@ -28,11 +23,13 @@ use std::{
 };
 
 use flui_foundation::{ElementId, RenderId};
+use flui_objects::RenderSizedBox;
+use flui_rendering::protocol::BoxProtocol;
 use flui_view::__runtime::{BuildOwner, ElementTree};
 use flui_view::element::Lifecycle;
-use flui_view::testing::ElementBuildContext;
+use flui_view::testing::{Recorder, Recording};
 use flui_view::{
-    BuildContext, ElementBase, IntoView, Notification, StatelessView, View, ViewExt,
+    ElementBase, Notification, RebuildReason, RenderView, View, ViewExt,
     element::NotificationElementBase,
 };
 use std::cell::RefCell;
@@ -53,19 +50,33 @@ impl Notification for ScrollNotification {}
 // Test fixtures
 // ============================================================================
 
-/// Leaf StatelessView used as the dispatching descendant in the test tree shape.
+/// The render leaf the dispatching recorder builds, so its build chain bottoms out.
 #[derive(Clone)]
-struct DummyChild;
+struct LeafView;
 
-impl StatelessView for DummyChild {
-    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
-        self.clone().boxed()
+impl RenderView for LeafView {
+    type Protocol = BoxProtocol;
+    type RenderObject = RenderSizedBox;
+
+    fn create_render_object(
+        &self,
+        _ctx: &flui_view::RenderObjectContext<'_>,
+    ) -> Self::RenderObject {
+        RenderSizedBox::shrink()
+    }
+
+    fn update_render_object(
+        &self,
+        _ctx: &flui_view::RenderObjectContext<'_>,
+        _render_object: &mut Self::RenderObject,
+    ) -> flui_rendering::RenderUpdateImpact {
+        flui_rendering::RenderUpdateImpact::NONE
     }
 }
 
-impl View for DummyChild {
+impl View for LeafView {
     fn create_element(self: std::rc::Rc<Self>) -> flui_view::element::ElementKind {
-        flui_view::element::ElementKind::stateless(self)
+        flui_view::element::ElementKind::render_variable(self)
     }
 }
 
@@ -212,7 +223,7 @@ fn create_tree_and_owner() -> (Rc<RefCell<ElementTree>>, Rc<RefCell<BuildOwner>>
 // ============================================================================
 
 pub(crate) fn dispatch_notification_calls_handler_and_stops_on_true() {
-    // Tree shape: Root[outer-listener] → Inner[middle-listener] → DummyChild.
+    // Tree shape: Root[outer-listener] → Inner[middle-listener] → Recorder.
     // The inner listener returns `true`. The outer listener MUST NOT fire.
     // This locks down the "stops on true" semantics.
     let (tree, owner) = create_tree_and_owner();
@@ -249,17 +260,19 @@ pub(crate) fn dispatch_notification_calls_handler_and_stops_on_true() {
         &mut owner.borrow_mut().element_owner_mut(),
     );
 
-    let child_id = tree.borrow_mut().insert(
-        &DummyChild.boxed(),
+    let dispatcher = Recorder::new(LeafView, &Recording::new()).on_build(|ctx| {
+        ctx.dispatch_notification(&ScrollNotification { delta: 42.0 });
+    });
+    let dispatcher_id = tree.borrow_mut().insert(
+        &dispatcher.boxed(),
         inner_id,
         0,
         &mut owner.borrow_mut().element_owner_mut(),
     );
-
-    let ctx =
-        ElementBuildContext::for_element(child_id, tree, owner).expect("the child element is live");
-
-    ctx.dispatch_notification(&ScrollNotification { delta: 42.0 });
+    owner
+        .borrow_mut()
+        .schedule_build_for(dispatcher_id, 2, RebuildReason::InitialMount);
+    owner.borrow_mut().build_scope(&mut tree.borrow_mut());
 
     assert!(
         inner_called.load(Ordering::Acquire),

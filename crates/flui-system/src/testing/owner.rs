@@ -2,8 +2,9 @@
 //! completions a backend answers, the runtime-local values it keeps, and
 //! the acquisition context it is made in.
 
+use parking_lot::Mutex;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use flui_platform::capability::{
@@ -27,10 +28,7 @@ impl TestOwner {
         let jobs: Jobs = Arc::default();
         let queue = Arc::clone(&jobs);
         let poster = OwnerPoster::new(move |job| {
-            queue
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(job);
+            queue.lock().push(job);
             Ok(())
         });
         let pending = PendingCompletions::new();
@@ -63,7 +61,7 @@ impl TestOwner {
 
     /// Run the jobs queued so far; returns how many ran.
     pub(crate) fn turn(&self) -> usize {
-        let jobs = std::mem::take(&mut *self.jobs.lock().unwrap_or_else(PoisonError::into_inner));
+        let jobs = std::mem::take(&mut *self.jobs.lock());
         let ran = jobs.len();
         let scope = OwnerScope::new(&self.pending);
         for job in jobs {

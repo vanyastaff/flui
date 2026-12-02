@@ -76,7 +76,7 @@ impl MountedProbe {
 }
 
 fn exercise(completion_fails: bool, forward_fails: bool, fanout_failures: usize) {
-    let (_harness, handle, _driver) = mounted_handle();
+    let (t, handle) = mounted_handle();
     let armed = Arc::new(AtomicBool::new(false));
     let forward_calls = Arc::new(AtomicUsize::new(0));
     let fanout_calls = Arc::new(AtomicUsize::new(0));
@@ -212,6 +212,7 @@ fn exercise(completion_fails: bool, forward_fails: bool, fanout_failures: usize)
         .on_closed(move |_ctx, _reason| seen.set(true));
     handle.remove_current_snack_bar();
     assert!(fresh.get(), "fresh queue operation remains live");
+    t.finish();
 }
 fn completion_alone() {
     exercise(true, false, 0);
@@ -235,10 +236,10 @@ fn fanout_then_fanout() {
     exercise(false, false, 2);
 }
 /// A display timer counts for one entry: a second settle of the same
-/// entrance keeps the one task, removing the entry cancels it, and its old
+/// entrance keeps the one task and its deadline, removing the entry cancels it, and its old
 /// deadline cannot close the next entry, which times out on its own.
 fn a_display_timer_counts_for_one_entry() {
-    let (mut harness, handle, _driver) = mounted_handle();
+    let (mut t, handle) = mounted_handle();
     let driver = handle
         .shared
         .clock
@@ -262,12 +263,13 @@ fn a_display_timer_counts_for_one_entry() {
         .set_value(1.0)
         .expect("no build is running");
     assert_eq!(driver.pending_task_count(), tasks_before + 1);
-    assert!(
-        !handle.shared.start_display_timer(),
-        "a second settle of the same entrance starts no second timer"
+    handle.shared.start_display_timer();
+    assert_eq!(
+        driver.pending_task_count(),
+        tasks_before + 1,
+        "a second settle of the same entrance leaves one timer task (a replaced timer cancels its own, so the deadline below is what pins the guard)"
     );
-    assert_eq!(driver.pending_task_count(), tasks_before + 1);
-    harness.pump_for(Duration::from_millis(400));
+    t.pump_for(Duration::from_millis(400));
     assert!(closed.borrow().is_empty());
 
     handle.remove_current_snack_bar();
@@ -287,31 +289,24 @@ fn a_display_timer_counts_for_one_entry() {
         .expect("no build is running");
     assert_eq!(driver.pending_task_count(), tasks_before + 1);
     // Past the first entry's deadline, short of the second's.
-    harness.pump_for(Duration::from_millis(500));
+    t.pump_for(Duration::from_millis(500));
     assert_eq!(
         handle.shared.entry_controller.status(),
         AnimationStatus::ForwardSettled,
         "the removed entry's deadline cannot close the next entry"
     );
-    harness.pump_for(Duration::from_millis(400));
+    // A settle of the same entrance midway keeps the deadline it counts to.
+    handle.shared.start_display_timer();
+    t.pump_for(Duration::from_millis(400));
     assert_eq!(
         handle.shared.entry_controller.status(),
         AnimationStatus::Reverse,
         "the second entry's own deadline hides it"
     );
     assert_eq!(driver.pending_task_count(), tasks_before);
-    handle
-        .shared
-        .entry_controller
-        .set_value(0.0)
-        .expect("no build is running");
-    // The exit settled as a tick settles it, but outside a frame: the frame
-    // its completion runs after is asked for, as a ticked frame would run.
-    harness
-        .post_frame_handle()
-        .schedule_frame()
-        .expect("the messenger's presentation is alive");
-    harness.tick();
+    // The exit runs on the window's frames, and its completion after the
+    // frame that settles it.
+    t.settle();
     assert_eq!(
         &*closed.borrow(),
         &[
@@ -320,6 +315,55 @@ fn a_display_timer_counts_for_one_entry() {
         ]
     );
     assert!(handle.shared.queue.borrow().is_empty());
+    t.finish();
+}
+
+/// An exit that settles outside any queue operation, as a tick settles it,
+/// pops its entry with the display timer still installed: the pop cancels
+/// that timer's task and empties the slot, so no task outlives the entry it
+/// counted for.
+fn the_pop_of_an_entry_cancels_its_display_timer() {
+    let (mut t, handle) = mounted_handle();
+    let driver = handle
+        .shared
+        .clock
+        .as_ref()
+        .expect("a mounted messenger has its UI runtime's driver")
+        .driver
+        .clone();
+    let tasks_before = driver.pending_task_count();
+    handle.show_snack_bar(snack_bar("only").duration(Duration::from_millis(800)));
+    handle
+        .shared
+        .entry_controller
+        .set_value(1.0)
+        .expect("no build is running");
+    assert_eq!(
+        driver.pending_task_count(),
+        tasks_before + 1,
+        "the settled entrance starts the entry's timer"
+    );
+
+    handle
+        .shared
+        .entry_controller
+        .set_value(0.0)
+        .expect("no build is running");
+    assert!(
+        handle.shared.queue.borrow().is_empty(),
+        "the settled exit pops the entry"
+    );
+    assert!(
+        handle.shared.display.borrow().is_none(),
+        "the pop empties the display timer's slot"
+    );
+    assert_eq!(
+        driver.pending_task_count(),
+        tasks_before,
+        "the pop cancels the popped entry's timer task"
+    );
+    t.settle();
+    t.finish();
 }
 
 pub(super) fn run() {
@@ -328,6 +372,10 @@ pub(super) fn run() {
         (
             "a display timer counts for one entry",
             a_display_timer_counts_for_one_entry as fn(),
+        ),
+        (
+            "the pop of an entry cancels its display timer",
+            the_pop_of_an_entry_cancels_its_display_timer,
         ),
         ("completion alone", completion_alone as fn()),
         ("forward wake alone", forward_alone),

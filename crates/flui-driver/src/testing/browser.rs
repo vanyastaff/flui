@@ -8,8 +8,9 @@
 //! a device pixel ratio of one, input commands are acknowledged, and a [`BrowserScript`] may
 //! answer any command otherwise. Every command is recorded in a [`BrowserLog`].
 
+use parking_lot::Mutex;
 use std::net::TcpListener;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
 use flui_protocol::envelope::{Greeting, Request, ServerLine};
@@ -65,10 +66,7 @@ impl BrowserLog {
     /// Every command, method and parameters, in the order received.
     #[must_use]
     pub fn commands(&self) -> Vec<(String, Value)> {
-        self.commands
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.commands.lock().clone()
     }
 
     /// The parameters of each command named `method`, in order.
@@ -84,7 +82,6 @@ impl BrowserLog {
     fn push(&self, method: &str, params: &Value) {
         self.commands
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
             .push((method.to_owned(), params.clone()));
     }
 }

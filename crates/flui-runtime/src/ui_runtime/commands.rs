@@ -618,23 +618,16 @@ impl UiRuntime {
                 UiCommand::Reassemble => {
                     // A failed reassemble may already have changed a tree. Keep
                     // redraw demand and the accepted FIFO tail live before resuming.
-                    #[expect(
-                        clippy::disallowed_methods,
-                        reason = "ADR-0287: a failed hot reload keeps redraw demand and the tail live"
-                    )]
-                    let outcome = catch_unwind(AssertUnwindSafe(|| {
-                        self.reassemble_presentations(flui_view::dev_reload::ReassembleImage::Kept)
-                    }));
-                    match outcome {
-                        Ok(adoptions) => {
-                            if adoptions.is_some() {
-                                self.redraw_pending.store(true, Ordering::Release);
-                            }
-                        }
-                        Err(payload) => {
-                            self.redraw_pending.store(true, Ordering::Release);
-                            self.rearm_after_command_panic(payload);
-                        }
+                    let mut first = FirstPanic::new();
+                    let reassembled = self.reassemble_presentations(
+                        flui_view::dev_reload::ReassembleImage::Kept,
+                        &mut first,
+                    );
+                    if reassembled.is_some() {
+                        self.redraw_pending.store(true, Ordering::Release);
+                    }
+                    if let Some(payload) = first.into_payload() {
+                        self.rearm_after_command_panic(payload);
                     }
                     report.invoked += 1;
                 }

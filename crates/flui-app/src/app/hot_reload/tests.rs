@@ -19,8 +19,6 @@ enum Applied {
 #[derive(Default)]
 struct Script {
     events: VecDeque<ReloadEvent>,
-    /// Answered by the next `reassemble_requested`.
-    rebuild: bool,
     attaches: usize,
     detaches: usize,
     polls: usize,
@@ -38,6 +36,8 @@ struct Script {
     /// The lent images find every element behind and adopt none, as an image no adopter of
     /// which names the tree's view types would.
     stale: Arc<std::sync::atomic::AtomicBool>,
+    /// The next lent image to be consulted panics, once.
+    panics: Arc<std::sync::atomic::AtomicBool>,
     /// Each restart's raise, in the order reported.
     raised: Vec<Option<flui_view::dev_reload::RaiseReason>>,
     /// Each reassemble's view types behind, in the order reported.
@@ -49,16 +49,22 @@ struct Scripted(Arc<Mutex<Script>>);
 
 /// An image whose code every element runs already, counting the elements it is asked about; or,
 /// when it refuses, one that every element is behind and whose adopters refuse each; when stale,
-/// one that every element is behind and that adopts none.
+/// one that every element is behind and that adopts none; when it panics, one whose first
+/// answer is a panic.
 struct ConsultedImage {
     consulted: Arc<AtomicUsize>,
     refuse: Arc<std::sync::atomic::AtomicBool>,
     stale: Arc<std::sync::atomic::AtomicBool>,
+    panics: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl flui_view::dev_reload::ImageCode for ConsultedImage {
     fn is_current(&self, _code: flui_view::dev_reload::CodeAddress) -> bool {
         self.consulted.fetch_add(1, Ordering::Relaxed);
+        assert!(
+            !self.panics.swap(false, Ordering::Relaxed),
+            "the lent image panicked"
+        );
         !self.refuse.load(Ordering::Relaxed) && !self.stale.load(Ordering::Relaxed)
     }
 
@@ -123,11 +129,8 @@ impl DevReloadHook for Scripted {
             consulted: Arc::clone(&script.consulted),
             refuse: Arc::clone(&script.refuse),
             stale: Arc::clone(&script.stale),
+            panics: Arc::clone(&script.panics),
         }))
-    }
-
-    fn reassemble_requested(&mut self) -> bool {
-        std::mem::take(&mut self.0.lock().rebuild)
     }
 
     fn applied(&mut self, outcome: &ReloadOutcome<'_>) {
@@ -224,7 +227,7 @@ fn settled_ui_runtime() -> UiRuntime {
 
 /// A settled UI runtime the runner registered with `reload`, as each runner
 /// does right after the root attaches.
-fn registered(reload: &WorkerReload) -> (UiRuntime, RuntimeReload) {
+fn registered(reload: &CodeReload) -> (UiRuntime, RuntimeReload) {
     let ui_runtime = settled_ui_runtime();
     let handle = reload.register_ui_runtime(&ui_runtime);
     (ui_runtime, handle)
@@ -250,8 +253,8 @@ fn no_wake() -> Arc<dyn Fn() + Send + Sync> {
     Arc::new(|| {})
 }
 
-fn installed(hook: &Scripted) -> WorkerReload {
-    WorkerReload::from_config(&AppConfig::new().dev_reload(hook.clone()))
+fn installed(hook: &Scripted) -> CodeReload {
+    CodeReload::from_config(&AppConfig::new().dev_reload(hook.clone()))
 }
 
 fn a_version_polled_through_the_hook_reassembles_the_ui_runtime() {
@@ -275,8 +278,8 @@ fn a_version_polled_through_the_hook_reassembles_the_ui_runtime() {
 }
 
 /// A reassemble to a version asks the hook for the code of that version's image, which the
-/// reassemble adopts elements into (ADR-0394 §2); a rebuild the loaded code asks for delivers no
-/// version and asks for none.
+/// reassemble adopts elements into (ADR-0394 §2), once for each version: a boundary with no new
+/// version asks for none.
 fn a_reassemble_asks_the_hook_for_the_code_of_its_version() {
     let hook = Scripted::default();
     let reload = installed(&hook);
@@ -287,7 +290,6 @@ fn a_reassemble_asks_the_hook_for_the_code_of_its_version() {
     hook.then(ReloadEvent::Loaded(version(1, 2)));
     drain(&ui_runtime);
     frame_boundary(&handle, &ui_runtime);
-    hook.0.lock().rebuild = true;
     drain(&ui_runtime);
     frame_boundary(&handle, &ui_runtime);
 
@@ -423,9 +425,37 @@ fn a_refusal_after_a_reassemble_raises_at_the_next_boundary() {
     assert!(due.raised.is_some());
 }
 
+/// A reassemble whose image panics is recorded before its panic is raised: the panic reaches the
+/// loop's caller, and the wake that caught it still reports the outcome (ADR-0394 §2, ADR-0281).
+#[cfg(not(target_os = "ios"))]
+fn a_panicking_reassemble_is_recorded_before_it_is_raised() {
+    let hook = Scripted::default();
+    let reload = installed(&hook);
+    let (ui_runtime, handle) = registered(&reload);
+    hook.0.lock().panics.store(true, Ordering::Relaxed);
+    hook.then(ReloadEvent::Loaded(version(1, 1)));
+    let mut first = flui_foundation::panic::FirstPanic::new();
+    first.contain(|| ui_runtime.enter(|ui_runtime| handle.poll_and_apply(ui_runtime)));
+    assert_eq!(
+        first
+            .held()
+            .and_then(|payload| payload.downcast_ref::<&str>())
+            .copied(),
+        Some("the lent image panicked"),
+        "the image's panic reaches the loop's caller"
+    );
+    ui_runtime.enter(|ui_runtime| handle.report_owed(ui_runtime));
+    assert_eq!(
+        hook.applied(),
+        [Applied::Reassembled(version(1, 1), ui_runtime.id())],
+        "the reassemble was owed before its panic was raised"
+    );
+}
+
 /// The outcome of a reassemble names what is still behind when the turn's frame ends, not what
 /// the pass left (ADR-0394 §2): that frame adopts by the parent's view each element the pass
 /// could not adopt by its type, a generic view's among them.
+#[cfg(not(target_os = "ios"))]
 fn a_reassemble_names_what_is_behind_when_its_frame_ends() {
     let hook = Scripted::default();
     let reload = installed(&hook);
@@ -477,7 +507,7 @@ fn a_reassemble_names_what_is_behind_when_its_frame_ends() {
 }
 
 fn without_a_hook_the_frame_is_unchanged() {
-    let reload = WorkerReload::from_config(&AppConfig::new());
+    let reload = CodeReload::from_config(&AppConfig::new());
     let (ui_runtime, handle) = registered(&reload);
     frame_boundary(&handle, &ui_runtime);
     assert!(
@@ -485,7 +515,7 @@ fn without_a_hook_the_frame_is_unchanged() {
         "no hook, no reassemble"
     );
     assert!(
-        reload.spawn_watcher(no_wake()).is_none(),
+        reload.attach(no_wake()).is_none(),
         "no hook, nothing to attach"
     );
 
@@ -505,8 +535,8 @@ fn one_version_reaches_every_ui_runtime_exactly_once() {
     let config = AppConfig::new().dev_reload(hook.clone());
     // Two windows opened from clones of one configuration, as the runners do.
     let (reload_a, reload_b) = (
-        WorkerReload::from_config(&config.clone()),
-        WorkerReload::from_config(&config),
+        CodeReload::from_config(&config.clone()),
+        CodeReload::from_config(&config),
     );
     let ((a, handle_a), (b, handle_b)) = (registered(&reload_a), registered(&reload_b));
     assert_ne!(a.id(), b.id());
@@ -558,8 +588,8 @@ fn a_ui_runtime_mounted_before_a_version_applies_it_at_its_first_boundary() {
     let hook = Scripted::default();
     let config = AppConfig::new().dev_reload(hook.clone());
     let (reload_main, reload_second) = (
-        WorkerReload::from_config(&config.clone()),
-        WorkerReload::from_config(&config),
+        CodeReload::from_config(&config.clone()),
+        CodeReload::from_config(&config),
     );
     let (main, main_handle) = registered(&reload_main);
     hook.then(ReloadEvent::Loaded(version(1, 1)));
@@ -764,27 +794,6 @@ fn each_reassembled_runtime_and_each_restart_is_reported_once() {
     assert_eq!(hook.applied(), [Applied::Restarted(version(2, 2))]);
 }
 
-fn a_rebuild_the_loaded_code_asks_for_reassembles_without_a_report() {
-    let hook = Scripted::default();
-    let ((a, handle_a), (b, handle_b)) = two_windows_on_the_first_version(&hook);
-
-    hook.0.lock().rebuild = true;
-    frame_boundary(&handle_a, &a);
-    assert!(
-        a.widgets().has_pending_builds(),
-        "the polling window rebuilds"
-    );
-    frame_boundary(&handle_b, &b);
-    assert!(
-        b.widgets().has_pending_builds(),
-        "and the other one at its boundary"
-    );
-    drain(&a);
-    frame_boundary(&handle_a, &a);
-    assert!(!a.widgets().has_pending_builds(), "once");
-    assert_eq!(hook.applied(), [], "no version was delivered");
-}
-
 fn a_retired_ui_runtime_leaves_the_record() {
     let hook = Scripted::default();
     let reload = installed(&hook);
@@ -808,13 +817,13 @@ fn a_window_kept_across_loops_reassembles_to_the_next_loops_first_version() {
     let hook = Scripted::default();
     let reload = installed(&hook);
     let (ui_runtime, handle) = registered(&reload);
-    let first_loop = reload.spawn_watcher(no_wake()).expect("attaches");
+    let first_loop = reload.attach(no_wake()).expect("attaches");
     hook.then(ReloadEvent::Loaded(version(1, 1)));
     frame_boundary(&handle, &ui_runtime);
     drain(&ui_runtime);
     drop(first_loop);
 
-    let _second_loop = reload.spawn_watcher(no_wake()).expect("attaches again");
+    let _second_loop = reload.attach(no_wake()).expect("attaches again");
     hook.then(ReloadEvent::Loaded(version(1, 2)));
     frame_boundary(&handle, &ui_runtime);
     assert!(
@@ -825,7 +834,7 @@ fn a_window_kept_across_loops_reassembles_to_the_next_loops_first_version() {
 
 fn a_panicking_applied_retires_the_hook() {
     let (calls, drops) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
-    let reload = WorkerReload::from_config(&AppConfig::new().dev_reload(Panics {
+    let reload = CodeReload::from_config(&AppConfig::new().dev_reload(Panics {
         in_applied: true,
         calls: Arc::clone(&calls),
         drops: Arc::clone(&drops),
@@ -848,7 +857,7 @@ fn a_panicking_applied_retires_the_hook() {
 
 fn a_panicking_poll_disables_the_hook_and_the_frame_continues() {
     let (calls, drops) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
-    let reload = WorkerReload::from_config(&AppConfig::new().dev_reload(Panics {
+    let reload = CodeReload::from_config(&AppConfig::new().dev_reload(Panics {
         in_poll: true,
         in_drop: true,
         calls: Arc::clone(&calls),
@@ -873,7 +882,7 @@ fn a_panicking_poll_disables_the_hook_and_the_frame_continues() {
     assert_eq!(calls.load(Ordering::SeqCst), 1, "never polled again");
     assert_eq!(drops.load(Ordering::SeqCst), 1, "never dropped twice");
     assert!(
-        reload.spawn_watcher(no_wake()).is_none(),
+        reload.attach(no_wake()).is_none(),
         "a disabled hook is not attached"
     );
     drain(&ui_runtime);
@@ -881,11 +890,11 @@ fn a_panicking_poll_disables_the_hook_and_the_frame_continues() {
 
 fn attach_and_detach_pair_once_per_loop_and_a_second_attach_is_refused() {
     let hook = Scripted::default();
-    let reload = WorkerReload::from_config(&AppConfig::new().dev_reload(hook.clone()));
+    let reload = CodeReload::from_config(&AppConfig::new().dev_reload(hook.clone()));
     let wakes = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&wakes);
     let guard = reload
-        .spawn_watcher(Arc::new(move || {
+        .attach(Arc::new(move || {
             counted.fetch_add(1, Ordering::SeqCst);
         }))
         .expect("the installed hook attaches");
@@ -896,7 +905,7 @@ fn attach_and_detach_pair_once_per_loop_and_a_second_attach_is_refused() {
     assert_eq!(wakes.load(Ordering::SeqCst), 1, "the wake reaches the host");
 
     assert!(
-        reload.spawn_watcher(no_wake()).is_none(),
+        reload.attach(no_wake()).is_none(),
         "a second attach while the first loop runs is refused"
     );
     assert_eq!(hook.0.lock().attaches, 1, "the hook saw one attach");
@@ -905,9 +914,7 @@ fn attach_and_detach_pair_once_per_loop_and_a_second_attach_is_refused() {
     drop(guard);
     assert_eq!(hook.0.lock().detaches, 1, "dropping the guard detaches");
 
-    let next_loop = reload
-        .spawn_watcher(no_wake())
-        .expect("a later loop attaches");
+    let next_loop = reload.attach(no_wake()).expect("a later loop attaches");
     assert_eq!(hook.0.lock().attaches, 2);
     drop(next_loop);
     assert_eq!(hook.0.lock().detaches, 2);
@@ -915,9 +922,9 @@ fn attach_and_detach_pair_once_per_loop_and_a_second_attach_is_refused() {
 
 fn a_detach_that_arrives_during_a_hook_call_runs_when_the_call_returns() {
     let hook = Scripted::default();
-    let reload = WorkerReload::from_config(&AppConfig::new().dev_reload(hook.clone()));
+    let reload = CodeReload::from_config(&AppConfig::new().dev_reload(hook.clone()));
     let guard = Arc::new(Mutex::new(Some(
-        reload.spawn_watcher(no_wake()).expect("attaches"),
+        reload.attach(no_wake()).expect("attaches"),
     )));
     let dropped_inside = Arc::clone(&guard);
     hook.0.lock().during_poll = Some(Box::new(move || {
@@ -937,24 +944,21 @@ fn a_detach_that_arrives_during_a_hook_call_runs_when_the_call_returns() {
     frame_boundary(&handle, &ui_runtime);
     assert_eq!(hook.polls(), 2, "the hook went back into its slot");
     assert!(
-        reload.spawn_watcher(no_wake()).is_some(),
+        reload.attach(no_wake()).is_some(),
         "and can be attached by the next loop"
     );
 }
 
 fn a_panicking_attach_leaves_the_loop_without_reload() {
     let (calls, drops) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
-    let reload = WorkerReload::from_config(&AppConfig::new().dev_reload(Panics {
+    let reload = CodeReload::from_config(&AppConfig::new().dev_reload(Panics {
         in_attach: true,
         calls: Arc::clone(&calls),
         drops: Arc::clone(&drops),
         ..Panics::default()
     }));
 
-    assert!(
-        reload.spawn_watcher(no_wake()).is_none(),
-        "the panic is contained"
-    );
+    assert!(reload.attach(no_wake()).is_none(), "the panic is contained");
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(drops.load(Ordering::SeqCst), 1, "the hook is gone");
 
@@ -962,7 +966,7 @@ fn a_panicking_attach_leaves_the_loop_without_reload() {
     frame_boundary(&handle, &ui_runtime);
     assert_eq!(calls.load(Ordering::SeqCst), 1, "never polled");
     assert!(!ui_runtime.widgets().has_pending_builds());
-    assert!(reload.spawn_watcher(no_wake()).is_none());
+    assert!(reload.attach(no_wake()).is_none());
 }
 
 /// A development agent that records what the loop told it of each reload.
@@ -1030,7 +1034,7 @@ fn each_outcome_reaches_the_loops_dev_agents_as_the_hook_has_it() {
         "the agents are told what the hook is"
     );
 
-    let panics = WorkerReload::from_config(&AppConfig::new().dev_reload(Panics {
+    let panics = CodeReload::from_config(&AppConfig::new().dev_reload(Panics {
         in_applied: true,
         calls: Arc::default(),
         drops: Arc::default(),
@@ -1088,10 +1092,6 @@ fn dev_reload_hook_matrix() {
                 a_version_reported_twice_changes_nothing as fn(),
             ),
             (
-                "a_rebuild_the_loaded_code_asks_for_reassembles_without_a_report",
-                a_rebuild_the_loaded_code_asks_for_reassembles_without_a_report as fn(),
-            ),
-            (
                 "a_retired_ui_runtime_leaves_the_record",
                 a_retired_ui_runtime_leaves_the_record as fn(),
             ),
@@ -1141,6 +1141,10 @@ fn dev_reload_restart_matrix() {
             (
                 "a_reassemble_names_what_is_behind_when_its_frame_ends",
                 a_reassemble_names_what_is_behind_when_its_frame_ends as fn(),
+            ),
+            (
+                "a_panicking_reassemble_is_recorded_before_it_is_raised",
+                a_panicking_reassemble_is_recorded_before_it_is_raised as fn(),
             ),
             (
                 "a_changed_layout_is_a_due_restart_and_nothing_reassembles",

@@ -49,6 +49,8 @@ mod global_key_reparent;
 mod inherited_dependency;
 #[path = "inspect_reentry.rs"]
 mod inspect_reentry;
+#[path = "lazy_keyed_residents.rs"]
+mod lazy_keyed_residents;
 #[path = "lazy_update_containment.rs"]
 mod lazy_update_containment;
 #[path = "support/lifecycle_hook_payload_retirement.rs"]
@@ -79,6 +81,8 @@ mod persist;
 mod production_reconcile_emits;
 #[path = "reconcile_capture.rs"]
 mod reconcile_capture;
+#[path = "recorder.rs"]
+mod recorder;
 #[path = "recovered_panic_context.rs"]
 mod recovered_panic_context;
 #[path = "recovered_panics.rs"]
@@ -87,6 +91,8 @@ mod recovered_panics;
 mod reload;
 #[path = "runtime_seam.rs"]
 mod runtime_seam;
+#[path = "seam_record.rs"]
+mod seam_record;
 #[path = "signal_reads.rs"]
 mod signal_reads;
 #[path = "stateful_render_view.rs"]
@@ -123,6 +129,8 @@ fn dense_and_production_reconcile_matrix() {
             ("dense_reconcile_containment::repeated_dense_mount_panics_do_not_accumulate_ghosts", dense_reconcile_containment::repeated_dense_mount_panics_do_not_accumulate_ghosts as fn()),
             ("dense_update_containment::phase_one_did_update_view_panic_substitutes_at_same_slot", dense_update_containment::phase_one_did_update_view_panic_substitutes_at_same_slot as fn()),
             ("dense_update_containment::phase_five_a_shifted_suffix_update_panic_uses_final_slot", dense_update_containment::phase_five_a_shifted_suffix_update_panic_uses_final_slot as fn()),
+            ("lazy_keyed_residents::evicting_keyed_residents_copies_no_key", lazy_keyed_residents::evicting_keyed_residents_copies_no_key as fn()),
+            ("lazy_keyed_residents::keyed_lazy_items_mount_update_and_move_without_copying_a_key", lazy_keyed_residents::keyed_lazy_items_mount_update_and_move_without_copying_a_key as fn()),
             ("lazy_update_containment::lazy_render_update_panic_substitutes_at_its_logical_index", lazy_update_containment::lazy_render_update_panic_substitutes_at_its_logical_index as fn()),
             #[cfg(feature = "testing")]
             ("production_reconcile_emits::object_keys_follow_retained_allocations_through_reorder", production_reconcile_emits::object_keys_follow_retained_allocations_through_reorder as fn()),
@@ -325,11 +333,14 @@ fn element_lifecycle_and_dependency_matrix() {
             ("provided_values::a_provide_panic_is_recorded_and_keeps_the_frame", provided_values::a_provide_panic_is_recorded_and_keeps_the_frame),
             ("provided_values::a_replaced_value_that_panics_in_drop_keeps_its_notification", provided_values::a_replaced_value_that_panics_in_drop_keeps_its_notification),
             ("provided_values::a_signal_read_in_provide_republishes_on_write", provided_values::a_signal_read_in_provide_republishes_on_write),
+            ("provided_values::a_type_published_twice_keeps_the_last", provided_values::a_type_published_twice_keeps_the_last),
             ("provided_values::a_failure_after_provide_ends_the_build_phase", provided_values::a_failure_after_provide_ends_the_build_phase),
             ("build_owner_tests::build_owners_have_isolated_focus_managers", build_owner_tests::build_owners_have_isolated_focus_managers as fn()),
             ("build_owner_tests::test_build_scope_processes_in_depth_order", build_owner_tests::test_build_scope_processes_in_depth_order as fn()),
             ("build_owner_tests::clean_binding_frames_report_no_builds", build_owner_tests::clean_binding_frames_report_no_builds as fn()),
             ("build_owner_tests::dropping_an_owner_with_an_observer_detaches_it_once", build_owner_tests::dropping_an_owner_with_an_observer_detaches_it_once as fn()),
+            ("recorder::a_recorder_records_each_lifecycle_call_and_runs_its_hooks", recorder::a_recorder_records_each_lifecycle_call_and_runs_its_hooks as fn()),
+            ("recorder::an_updated_recorder_records_into_the_new_recording_with_the_new_hooks", recorder::an_updated_recorder_records_into_the_new_recording_with_the_new_hooks),
         ],
     );
 }

@@ -1,11 +1,11 @@
-//! The host half of the development-reload seam (ADR-0094 §1).
+//! The host half of the development-reload seam (ADR-0311 §1).
 //!
 //! `flui-app` names no reload tool. An application that wants hot reload
 //! installs a [`DevReloadHook`] on its configuration
 //! ([`AppConfig::dev_reload`]); this module is the only code that calls
 //! it, and every runner goes through the crate-private wrappers below:
 //!
-//! - `WorkerReload` (desktop and iOS): attaches the hook once per loop,
+//! - `CodeReload` (desktop and iOS): attaches the hook once per loop,
 //!   polls it at each UI runtime's frame boundary and keeps the loop's record of
 //!   versions (`record`, ADR-0393 §3), which reassembles each UI runtime once
 //!   per version, and reports each outcome to the hook's `applied` and to the
@@ -308,17 +308,11 @@ fn contain(body: impl FnOnce()) {
 /// drives no hook.
 #[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
 #[derive(Clone, Default)]
-pub(crate) struct WorkerReload(Option<DevReload>);
+pub(crate) struct CodeReload(Option<DevReload>);
 
 #[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
-impl WorkerReload {
+impl CodeReload {
     pub(crate) fn from_config(config: &AppConfig) -> Self {
-        if config.dev_reload.is_none() && std::env::var_os("FLUI_WORKER_PLUGIN").is_some() {
-            tracing::warn!(
-                "FLUI_WORKER_PLUGIN is set, but no DevReloadHook is installed on the AppConfig, so \
-                 the worker will not be loaded; install one with `AppConfig::dev_reload`"
-            );
-        }
         Self(config.dev_reload.clone())
     }
 
@@ -335,10 +329,7 @@ impl WorkerReload {
     /// `None` when no hook is installed, when it is already attached to a
     /// live loop (refused with a warning: the hook's contract is one attach
     /// per detach), or when `attach` panicked.
-    pub(crate) fn spawn_watcher(
-        &self,
-        wake: Arc<dyn Fn() + Send + Sync>,
-    ) -> Option<WorkerWatcherGuard> {
+    pub(crate) fn attach(&self, wake: Arc<dyn Fn() + Send + Sync>) -> Option<HookAttachment> {
         let reload = self.0.as_ref()?;
         {
             let mut slot = reload.0.lock();
@@ -355,7 +346,7 @@ impl WorkerReload {
         }
         let wake = ReloadWake::new(move || wake());
         match reload.lend("attach", |hook| hook.attach(wake)) {
-            Lent::Returned(()) => Some(WorkerWatcherGuard {
+            Lent::Returned(()) => Some(HookAttachment {
                 reload: reload.clone(),
             }),
             Lent::Absent | Lent::Panicked => {
@@ -398,7 +389,7 @@ const RESTARTS_IN_PROCESS: bool = cfg!(not(target_os = "ios"));
     not(target_os = "ios"),
     not(target_arch = "wasm32")
 ))]
-impl WorkerReload {
+impl CodeReload {
     /// Poll the hook in an owner turn of a loop where no UI runtime polls it
     /// at a frame boundary (ADR-0393 §3): no window draws, or the restart
     /// that retired them composed nothing. A version of another layout is a
@@ -414,10 +405,10 @@ impl WorkerReload {
                 return;
             }
         }
-        let polled = reload.lend("poll", |hook| (hook.poll(), hook.reassemble_requested()));
-        if let Lent::Returned((event, rebuild)) = polled {
+        let polled = reload.lend("poll", DevReloadHook::poll);
+        if let Lent::Returned(event) = polled {
             let mut slot = reload.0.lock();
-            if let Some(version) = slot.record.report(event, rebuild) {
+            if let Some(version) = slot.record.report(event) {
                 slot.restart_to(version);
             }
         }
@@ -493,7 +484,7 @@ impl WorkerReload {
 #[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
 #[must_use = "dropping the handle removes the UI runtime from the record"]
 pub(crate) struct RuntimeReload {
-    reload: WorkerReload,
+    reload: CodeReload,
     runtime: UiRuntimeId,
     /// The version this UI runtime reassembled to whose outcome is owed: reported once the turn
     /// that reassembled ends, naming what is still behind after its frame (ADR-0394 §2).
@@ -514,7 +505,7 @@ impl RuntimeReload {
     /// every UI runtime once: each reassembles to the latest such version when
     /// its own boundary finds it on an older one. A version of another layout
     /// needs a restart (ADR-0393 §4): on the desktop the loop runs it in the
-    /// owner turn after this frame (`WorkerReload::take_restart_due`), which
+    /// owner turn after this frame (`CodeReload::take_restart_due`), which
     /// the hook's wake asks for; no UI runtime reassembles to it. A host that
     /// cannot restart reports [`RestartFailure::NoApplication`], and no later
     /// version reassembles. A reassemble whose adopt is refused raises to a
@@ -532,11 +523,11 @@ impl RuntimeReload {
         // After a detach cleared the record, a later loop's poll records the
         // UI runtime again, at the code loaded then.
         reload.0.lock().record.mounted(id);
-        let polled = reload.lend("poll", |hook| (hook.poll(), hook.reassemble_requested()));
+        let polled = reload.lend("poll", DevReloadHook::poll);
         let (restart, due, wake) = {
             let mut slot = reload.0.lock();
             let restart = match polled {
-                Lent::Returned((event, rebuild)) => slot.record.report(event, rebuild),
+                Lent::Returned(event) => slot.record.report(event),
                 Lent::Absent | Lent::Panicked => None,
             };
             let restart_owed = RESTARTS_IN_PROCESS && restart.is_some();
@@ -571,25 +562,23 @@ impl RuntimeReload {
             // An outcome a deferred frame still owes is the earlier version's: reported first.
             self.report_owed(ui_runtime);
             tracing::info!(
-                revision = version.map(|version| version.revision.get()),
+                revision = version.revision.get(),
                 "hot reload: reassembling"
             );
             // The code of the image of this version, which the hook lends as a handle of its
-            // own, so no user code runs while the hook is lent (ADR-0394 §2). A reassemble the
-            // loop runs without a version (a rebuild the loaded code asked for) keeps the image
-            // the owners kept; one to a version the hook lends no image for keeps none.
-            let image = match version {
-                None => flui_view::dev_reload::ReassembleImage::Kept,
-                Some(version) => match reload.lend("image_code", |hook| hook.image_code(version)) {
-                    Lent::Returned(Some(image)) => {
-                        flui_view::dev_reload::ReassembleImage::Lent(image)
-                    }
-                    Lent::Returned(None) | Lent::Absent | Lent::Panicked => {
-                        flui_view::dev_reload::ReassembleImage::Without
-                    }
-                },
+            // own, so no user code runs while the hook is lent (ADR-0394 §2); a version the hook
+            // lends no image for keeps none.
+            let image = match reload.lend("image_code", |hook| hook.image_code(version)) {
+                Lent::Returned(Some(image)) => flui_view::dev_reload::ReassembleImage::Lent(image),
+                Lent::Returned(None) | Lent::Absent | Lent::Panicked => {
+                    flui_view::dev_reload::ReassembleImage::Without
+                }
             };
-            let reassembled = ui_runtime.perform_reassemble_entered(image);
+            // A presentation whose reassemble panicked leaves the others reassembled: the
+            // reassemble is recorded below as any other, the raise and the report (user code)
+            // run under the same hold, and the first panic of them all is raised last.
+            let mut first = FirstPanic::new();
+            let reassembled = ui_runtime.perform_reassemble_entered(image, &mut first);
             // With no presentation mounted no frame comes: its outcome is reported at once.
             let framed = reassembled.is_some();
             let adoptions = reassembled.unwrap_or_default();
@@ -599,15 +588,14 @@ impl RuntimeReload {
             // Its frame adopts by the parent's view what the pass left behind: the outcome names
             // what is still behind when that frame ends (`report_owed`). Owed before the raise,
             // whose wake is user code.
-            if let Some(version) = version {
-                self.owed.set(Some(version));
-            }
+            self.owed.set(Some(version));
             if let Some(view) = adoptions.refused() {
-                Self::raise(reload, version, view);
+                first.contain(|| Self::raise(reload, Some(version), view));
             }
             if !framed {
-                self.report_owed(ui_runtime);
+                first.contain(|| self.report_owed(ui_runtime));
             }
+            first.resume();
         } else {
             // An element an update or a mount found behind since and could not adopt raises as
             // one the reassemble refused does; the view types still behind are the next
@@ -704,12 +692,12 @@ impl Drop for RuntimeReload {
 
 /// Detaches the loop's hook when dropped. Must outlive the event loop.
 #[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
-pub(crate) struct WorkerWatcherGuard {
+pub(crate) struct HookAttachment {
     reload: DevReload,
 }
 
 #[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
-impl Drop for WorkerWatcherGuard {
+impl Drop for HookAttachment {
     fn drop(&mut self) {
         self.reload.detach();
     }
@@ -727,9 +715,9 @@ impl Drop for WorkerWatcherGuard {
     not(target_arch = "wasm32")
 ))]
 pub(crate) struct LoopReload {
-    reload: WorkerReload,
+    reload: CodeReload,
     /// Detaches the hook when dropped; `None` when none attached.
-    _attached: Option<WorkerWatcherGuard>,
+    _attached: Option<HookAttachment>,
 }
 
 #[cfg(all(
@@ -746,8 +734,8 @@ impl LoopReload {
         wake: Arc<dyn Fn() + Send + Sync>,
         turn: Arc<dyn Fn() + Send + Sync>,
     ) -> Self {
-        let reload = WorkerReload::from_config(config);
-        let attached = reload.spawn_watcher(wake);
+        let reload = CodeReload::from_config(config);
+        let attached = reload.attach(wake);
         if attached.is_some()
             && let Some(hook) = &reload.0
         {
@@ -760,7 +748,7 @@ impl LoopReload {
     }
 
     /// The driver each UI runtime this loop installs registers with.
-    pub(crate) fn reload(&self) -> WorkerReload {
+    pub(crate) fn reload(&self) -> CodeReload {
         self.reload.clone()
     }
 

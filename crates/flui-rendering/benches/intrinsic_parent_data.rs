@@ -1,4 +1,10 @@
-//! Borrowed intrinsic path parent-data benchmark (flui-rendering ARCHITECTURE.md, parent-data accessor).
+//! Borrowed intrinsic path parent-data benchmark (flui-rendering ARCHITECTURE.md, parent-data
+//! accessor).
+//!
+//! The question: how long `run_layout` takes when a parent's `perform_layout` asks a flex row of 1,
+//! 8 or 64 children for its maximum intrinsic width, so that `box_intrinsic_query_borrowed` builds
+//! its parent-data slices on a cold intrinsic cache, to compare a change to that path before and
+//! after it.
 //!
 //! Every `box_intrinsic_query_borrowed` call for a non-leaf node eagerly
 //! builds three heap collections:
@@ -124,9 +130,9 @@ fn bench_constraints() -> BoxConstraints {
 /// Build: `IntrinsicQueryingDriver` -> `RenderFlex::row()` -> `child_count`
 /// `RenderColoredBox` leaves, each seeded with `FlexParentData::inflexible()`.
 ///
-/// The seeds are what `build_intrinsic_child_parent_data` clones
-/// (`ParentDataSeed::to_box`) on every intrinsic call, faithfully reproducing
-/// the N-alloc cost without requiring a full element tree.
+/// The seeds are installed on the children at mount, so `build_intrinsic_child_parent_data`
+/// clones each child's own parent data on every intrinsic call, as with a view tree: the
+/// N-alloc cost without requiring a full element tree.
 fn build_intrinsic_bench_tree(child_count: usize) -> PipelineOwner {
     let flex_children = (0..child_count).map(|_| {
         box_node(RenderColoredBox::red(10.0, 10.0))

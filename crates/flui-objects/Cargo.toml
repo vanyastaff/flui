@@ -42,11 +42,13 @@ testing = ["flui-rendering/testing"]
 serde = ["dep:serde", "flui-painting/serde"]
 
 [dev-dependencies]
+parking_lot.workspace = true
 flui-rendering = { workspace = true, features = ["testing"] }
 # Checkout-only test edge: versionless, so Cargo drops it from the published manifest.
 flui-objects = { path = ".", features = ["testing"] }
 flui-painting = { workspace = true }
 insta = { workspace = true }
+serde_json = { workspace = true }
 static_assertions = { workspace = true }
 tempfile = { workspace = true }
 flui-interaction = { workspace = true, features = ["testing"] }

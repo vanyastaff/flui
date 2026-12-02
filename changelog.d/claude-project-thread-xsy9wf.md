@@ -1,5 +1,13 @@
 ### Added
 
+- **`flui-cli`**, **`flui-protocol`**: a reassemble of `flui run` names the bodies the edit
+  changed that state the app keeps runs as they were until a restart (ADR-0394 §4): a
+  `create_state`, an `init_state` or the `#[flui::main]` entry, which a reassemble does not run
+  again, and each function the closures they write, or a closure a method stores in a field of
+  `self`, reach by name through the library. It warns with the restart that applies them, and
+  protocol 0.39 answers them as `kept` in `Reloaded::Applied` (`KeptBody`, at most
+  `MAX_KEPT_BODIES`).
+
 - **`flui-view`**: `flui_view::reload` (under `cfg(flui_dev_reload)`, which `flui run` passes to a
   development build, or with the `testing` feature) moves an element an earlier image of the
   application built behind the vtable of the image now loaded: `adopt::<E>` hands back
@@ -15,7 +23,7 @@
   application's code that a `BuildManifest` names (ADR-0394 §1): it maps each one, keeps it mapped
   until the process exits, runs the entry of the last one at a restart and lends a UI runtime's
   build owner the image of its version, which tells its code from an earlier image's by the
-  address ranges the platform mapped. Linux reads those ranges; on another host an image is
+  address ranges the platform mapped, on Linux, macOS and Windows; on another host an image is
   refused with `LoadError::Unmapped`, which the hook logs.
 - **`flui-app`**, **`flui-macros`**: under `cfg(flui_dev_reload)` (or `flui-app`'s `testing`
   feature), on Linux, macOS and Windows, `#[flui::main]` writes the two symbols
@@ -32,7 +40,7 @@
   called before the hook is attached maps the image its manifest names first.
 
 - **`flui-cli`**: `flui run` warns once for each `static` item, and each `static` a
-  `thread_local!` or `lazy_static!` declares, in the worker crate of a hot-reload project: each
+  `thread_local!` or `lazy_static!` declares, in a library whose images it loads: each
   reload starts it over (ADR-0394 §5).
 
 - **`flui-cli`**: `flui create` writes a `rust-analyzer.toml` that gives rust-analyzer its own
@@ -41,7 +49,7 @@
   check running beside it, five one-line edits of the counter rebuilt in a median 1.64 s
   (1.61–1.72 s) instead of 1.94 s (1.61–2.10 s); with no check, 1.49 s.
 
-- **`flui-cli`**: a debug `flui run` of a desktop application, or of a worker project's host,
+- **`flui-cli`**: a debug `flui run` of a desktop application
   shows each rebuild over the app's windows: a chip while it builds, and a panel of the compiler's errors
   with their `file:line:column` while the last build failed. The banner takes no input, and every
   compiler message still reaches the terminal as cargo writes it. `--no-build-overlay` turns it
@@ -94,8 +102,8 @@
 - **`flui-protocol`**: protocol 0.35 adds `ReloadReason` and `ReloadReport::reason`, why the tool
   applied a reload at its tier (ADR-0393 §5): only function bodies changed, the shape of an item
   changed, a source was added or removed, a file the tool does not place by its shape, a
-  dependency, an edit of a project whose every edit replaces its process or of no Rust source, a
-  worker edit no running host was there to reload, or a request. A reason a newer schema adds
+  dependency, an edit of a project whose every edit replaces its process or of no Rust source, an
+  edit no running app was there to reload, or a request. A reason a newer schema adds
   reads as `Unknown`.
 - **`flui-cli`**: `flui run` prints each reload's outcome, reason and time from the save
   (`Reassembled in 0.9s: only function bodies changed (logic/src/lib.rs)`), and `run.reload` and
@@ -112,13 +120,16 @@
   reload hook's `applied` (`DevAgentHost::code_reloaded`), and the driver agent streams it
   (`agent::Service::code_reloaded`). An app speaking 0.36 refuses older clients.
 
-- **`flui-cli`**: a worker project's `flui run` waits up to 10 s for the running host to report
-  what it did with each worker build (the agent's `reload` event, ADR-0393 §5). A build the host
-  did not load in that time, a restart that failed or one that left a setting unapplied restarts
-  the host, and the run says why; the host's agent session is opened with `--no-build-overlay`
-  too.
-
 ### Changed
+
+- **`flui-protocol`**, **`flui-app`**, **`flui-cli`**: protocol 0.38 adds `behind` to the
+  `reassembled` outcome of the `reload` event and to `Reloaded::Applied`. It lists the view types
+  whose elements a reassemble left on an earlier build's code when its frame ended
+  (`ViewsBehind`). At most `MAX_VIEWS_BEHIND` are named, the rest are counted, and a longer list
+  is refused while it is decoded. The app sends them. `flui run` prints them with the restart
+  that brings them onto the build, and answers them in `run.reload` and `flui_reload`
+  (ADR-0394 §4). The wire stays additive, but `ProcessOutcome::Reassembled` is now a
+  `#[non_exhaustive]` struct variant, built with `ProcessOutcome::reassembled(behind)`.
 
 - **`flui-cli`**: on Linux, `flui run` of a desktop application whose library holds its
   `#[flui::main]` function reloads the library as images in one process (ADR-0394 §1): it builds
@@ -127,7 +138,8 @@
   application, a shape edit restarts it in the process, and an edit to a manifest, the lock file
   or a crate outside the library replaces the process, as the edit after the 200th image does. A
   client's `run.reload {at_least: "restart"}` restarts it in the process. A library without the
-  entry, and macOS and Windows, go on by process restart.
+  entry goes on by process restart. Images run on Linux, macOS and Windows; `FLUI_RUN_IMAGES=0`
+  turns them off.
 
 - **`flui-view`**, **`flui-rendering`**: the adopt of a render view's element (`impl_render_view!`,
   `impl_stateful_render_view!`) moves its render object behind the adopting image's vtable too,
@@ -176,8 +188,8 @@
 - **`flui-cli`**: `flui run` reports a save after 80 ms of quiet, instead of 500 ms on the
   desktop and 300 ms for an Android scene plugin, and the saves reported while a rebuild runs are
   one rebuild after it, not one each.
-- **`flui-hot-reload`**: a host reads its worker or scene artifact every 50 ms instead of every
-  500 ms (`timing::ARTIFACT_POLL`, `timing::WATCHER_POLL`), so a rebuilt worker is picked up up
+- **`flui-hot-reload`**: a host reads its scene artifact every 50 ms instead of every
+  500 ms (`timing::ARTIFACT_POLL`, `timing::WATCHER_POLL`), so a rebuilt scene plugin is picked up
   to half a second sooner. An artifact that failed to load is opened again once it changes, or
   after a second, not on every read.
 - **`flui-cli`**: in `flui run` of a desktop application, a save, `r` and `R` rebuild while the
@@ -203,28 +215,12 @@
   `ReloadEvent::Loaded(CodeVersion)` with a `LayoutEpoch` and a `Revision`, in place of
   `ReloadEvent::Patched` (ADR-0393 §3). `DevReloadHook` gains `applied`, which the host calls
   with a `ReloadOutcome` once per UI runtime that reassembled and once per restart,
-  `reassemble_requested` for the loaded code's own rebuild request, and `run_entry`. The loop
-  keeps one record of versions: a version is applied once to each UI runtime, an idle window
-  reassembles to the latest one, and a version reported twice changes nothing.
-- **`flui-cli`**, **`flui-hot-reload`**: `flui run` writes the worker's `.flui_worker_plugin`
-  manifest as JSON, `{"path", "layout", "revision"}`, with a new revision for each staged build
-  (`flui_hot_reload::BuildManifest`, which an image's manifest is too). A worker loaded without a manifest has no version and is
-  not reassembled, and `WorkerReloadDriver::loaded_version` reads the version of the loaded image.
-- **`flui-cli`**: `flui run` of a host/worker project places each edit by the shape of the worker
-  crate (ADR-0393 §2): an edit to function bodies alone reloads the worker in the running host,
-  and one that changes an item outside them (a field, a signature, the body of a `const fn` or
-  an `async fn`, an item declared in a body) replaces the host process, as an edit to the types
-  crate does. That edit used to reload the worker, with nothing guarding the elements an older
-  worker had built. An edit is placed by the whole worker crate once its build succeeds, so a
-  change whose build failed, in either crate, still takes its tier with the build after it. The
-  old host now runs until the new build succeeds, so a build error leaves its window on screen,
-  on `R` and on Windows too: the host runs from a staged copy of its executable, started as
-  `flui run` starts a desktop application, with the library path `cargo run` sets but not its
-  `CARGO_*` variables, `[env]` or runner, instead of by `cargo run`. The reason is printed with
-  the step, and a failed build reports the compiler's errors in `run.reload` and to
-  `flui_reload`, where it reported none. A host package of several binaries runs its
-  `default-run`, the binary `flui run` without hot reload starts, and one without it is refused
-  as the run starts.
+  and `run_entry`. The loop keeps one record of versions: a UI runtime reassembles at most once
+  to each version, an idle window reassembles once to the latest one, and a version reported
+  twice changes nothing.
+- **`flui-cli`**, **`flui-hot-reload`**: `flui run` writes an image's manifest as JSON,
+  `{"path", "layout", "revision"}`, with a new revision for each staged build
+  (`flui_hot_reload::BuildManifest`).
 
 ### Removed
 
@@ -244,11 +240,6 @@
   `BuildOwner::behind`, `WidgetsBinding::behind` and `UiRuntime::behind_entered` read what is
   behind from the tree as it stands.
 
-- **`flui-hot-reload`**: a rebuilt worker is no longer missed by an idle host. The frame the
-  artifact watcher's wake drew read the artifact only once the driver's poll interval had passed
-  since the previous frame's read, so a rebuild that landed just after a frame went unseen until
-  something else drew; and a rebuild that landed between making the hook and its watcher thread
-  starting became the watcher's baseline and never woke the host.
 - **`flui-cli`**: an application that exits while `flui run` rebuilds beside it is reported as
   that exit (`run.app.exit` with its code, and its last output), before the build that replaces
   it starts.
@@ -257,8 +248,7 @@
   build it rebuilt and restarted the application again.
 - **`flui-cli`**: `flui run` keeps seeing edits to `Cargo.toml` after an editor saves it by
   renaming a new file over it, and an overflowing event queue is a change to every watched path
-  instead of a lost one. A worker host that exited while the worker built is reported as that
-  exit before its successor starts.
+  instead of a lost one.
 - **`flui-cli`**: a dropped connection to an app's agent shuts its socket down (a Unix socket or an
   `adb` forward; not yet a Windows named pipe),
   so `flui mcp` reconnecting to a restarted app, and `flui run`'s build reports, no longer leave
@@ -281,3 +271,9 @@
   longer stays resolvable after it, and the bytes the later application registers again are
   not held twice. A family it registers that the host also has now joins the host's family,
   where at a start the host's copy is skipped.
+- **`flui-runtime`**, **`flui-app`**: a reassemble whose pass panics in one presentation still
+  reassembles the others, merges what they adopted and requests the redraw. The loop then
+  records the reassemble and raises the first panic, and the wake that caught it reports the
+  outcome. It used to stop at the panicking presentation, so the ones after it kept the earlier
+  build's elements and the loop lost the outcome. `UiRuntime::perform_reassemble_entered` takes a
+  `&mut FirstPanic` that holds the panic for its caller to raise.

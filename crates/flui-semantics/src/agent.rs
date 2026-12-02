@@ -139,7 +139,8 @@ pub enum WireActionError {
 /// routes to a click-only node's click handler (mapping decision 5);
 /// `set_value` sets text, or the number on a numeric node without a text value
 /// ([`SemanticsOwner::resolve_wire_action`]); `scroll_into_view` is
-/// `ScrollIntoView`.
+/// `ScrollIntoView`; `show_context_menu`, which UI Automation offers no pattern
+/// for, is `ShowContextMenu`.
 ///
 /// `None` for a wire action FLUI has no route for; `ActionName` is
 /// `#[non_exhaustive]`, so a tool added to the vocabulary lands here.
@@ -152,6 +153,7 @@ pub(crate) fn semantics_action_for_wire(action: ActionName) -> Option<SemanticsA
         ActionName::SetValue => SemanticsAction::SetValue,
         ActionName::Focus => SemanticsAction::Focus,
         ActionName::ScrollIntoView => SemanticsAction::ScrollIntoView,
+        ActionName::ShowContextMenu => SemanticsAction::ShowContextMenu,
         _ => return None,
     })
 }
@@ -384,13 +386,14 @@ fn reads_selected(node: &NodeRef<'_>) -> bool {
 
 /// The tools that act on `node`, in the order the desktop server lists them:
 /// its UI Automation patterns (`Invoke`, `Toggle`, `Value`, `SelectionItem`,
-/// `ExpandCollapse`, `ScrollItem`), then focus.
+/// `ExpandCollapse`, `ScrollItem`), then focus, then the context menu, which
+/// no UI Automation pattern offers and the desktop server never lists.
 ///
-/// `set_value`, `expand`, `collapse`, `scroll_into_view` and `focus` are
-/// listed only when the node carries the AccessKit action that performs them,
-/// so an advertised action always reaches a handler: UI Automation offers the
-/// `Value` pattern on any node with a value, but calling it on one with no
-/// `SetValue` action does nothing.
+/// `set_value`, `expand`, `collapse`, `scroll_into_view`, `focus` and
+/// `show_context_menu` are listed only when the node carries the AccessKit
+/// action that performs them, so an advertised action always reaches a
+/// handler: UI Automation offers the `Value` pattern on any node with a value,
+/// but calling it on one with no `SetValue` action does nothing.
 fn wire_actions(node: &NodeRef<'_>) -> Vec<ActionName> {
     let supports = |action| node.supports_action(action, &unclipped_filter);
     let mut actions = Vec::new();
@@ -420,6 +423,9 @@ fn wire_actions(node: &NodeRef<'_>) -> Vec<ActionName> {
     }
     if supports(Action::Focus) {
         actions.push(ActionName::Focus);
+    }
+    if supports(Action::ShowContextMenu) {
+        actions.push(ActionName::ShowContextMenu);
     }
     actions
 }
@@ -765,8 +771,21 @@ pub(crate) fn wire_node(node: &NodeRef<'_>, id: ElementId, root_claims_focus: bo
     if node.supports_expand_collapse() {
         out.expanded = node.data().is_expanded();
     }
-    if offers_selection_item(node) {
-        out.selected = Some(reads_selected(node));
+    // A selection item reads its selection as UI Automation's `SelectionItem` does (a radio
+    // button's is its toggled state); any other node with a selected state reports it too, as
+    // Flutter 3.50.1's `SemanticsFlag.isSelected` belongs to no role. The normalized outline
+    // keeps only the first kind, the one an OS backend can read.
+    out.selected = if offers_selection_item(node) {
+        Some(reads_selected(node))
+    } else {
+        node.is_selected()
+    };
+    // AccessKit's level is zero-based; the wire's, like `aria-level`, starts at 1.
+    if ak_role == accesskit::Role::Heading {
+        out.level = node
+            .level()
+            .and_then(|level| level.checked_add(1))
+            .and_then(|level| u8::try_from(level).ok());
     }
     out.actions = wire_actions(node);
     out

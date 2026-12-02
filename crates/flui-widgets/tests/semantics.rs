@@ -26,8 +26,9 @@ impl accesskit_consumer::TreeChangeHandler for CollectionChanges {
 
 fn collection_consumer(
     laid: &mut crate::common::LaidOut,
-) -> std::sync::Arc<std::sync::Mutex<accesskit_consumer::Tree>> {
-    use std::sync::{Arc, Mutex};
+) -> std::sync::Arc<parking_lot::Mutex<accesskit_consumer::Tree>> {
+    use parking_lot::Mutex;
+    use std::sync::Arc;
     let consumer = Arc::new(Mutex::new(accesskit_consumer::Tree::new(
         laid.a11y_tree().expect("semantics enabled").raw().clone(),
         true,
@@ -37,7 +38,6 @@ fn collection_consumer(
         owner.set_semantics_update_callback(Rc::new(move |packet| {
             delivered
                 .lock()
-                .expect("consumer lock")
                 .update_and_process_changes(packet.clone(), &mut CollectionChanges);
         }));
     });
@@ -87,7 +87,7 @@ pub(crate) fn lazy_collection_totals_reach_the_real_consumer_after_incremental_u
         let member = published
             .find_by_label(&format!("member {index}"))
             .expect("real lazy row is published");
-        let consumer = consumer.lock().expect("consumer lock");
+        let consumer = consumer.lock();
         let member = consumer
             .state()
             .node_by_tree_local_id(member.id(), TreeId::ROOT)
@@ -170,7 +170,7 @@ pub(crate) fn collection_consumer_preserves_unknown_and_explicit_nested_sets() {
     ] {
         laid.pump_widget(content(known_inner, explicit));
         let published = laid.a11y_tree().expect("semantics enabled");
-        let tree = consumer.lock().expect("consumer lock");
+        let tree = consumer.lock();
         let member = |label: &str| {
             let id = published
                 .find_by_label(label)
@@ -224,7 +224,7 @@ pub(crate) fn collection_consumer_preserves_unknown_and_explicit_nested_sets() {
         .find_by_label("authored member")
         .expect("authored member published")
         .id();
-    let tree = consumer.lock().expect("consumer lock");
+    let tree = consumer.lock();
     let node = tree
         .state()
         .node_by_tree_local_id(id, TreeId::ROOT)
@@ -298,7 +298,7 @@ pub(crate) fn collection_consumer_uses_member_totals_for_separated_and_composed_
     for composed in [false, true, false] {
         laid.pump_widget(content(composed));
         let published = laid.a11y_tree().expect("semantics enabled");
-        let tree = consumer.lock().expect("consumer lock");
+        let tree = consumer.lock();
         let member = |label: &str| {
             let id = published
                 .find_by_label(label)
@@ -698,6 +698,85 @@ pub(crate) fn flow_repaint_and_delegate_replacement_update_accessible_children()
     let tree = laid.a11y_tree().expect("semantics enabled");
     assert!(tree.find_by_label("first flow child").is_err());
     assert!(tree.find_by_label("second flow child").is_ok());
+}
+
+/// An agent reaches a custom painter's region on the hit rects it gave, where
+/// the painter sits and where a clip leaves them: under padding, with a clip
+/// that hides its first rect, the tap aims at its second and the region gets
+/// it, through the window's input and as assistive technology alike.
+///
+/// Red-check: leave the hit rects in the painter's own coordinates (the clip
+/// leaves none of them where the painter sits, so the region is not visible
+/// and the tap is refused).
+pub(crate) fn an_agent_reaches_a_painted_region_on_the_hit_rects_a_clip_leaves() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use flui_foundation::geometry::{EdgeInsets, Point, Rect, Size};
+    use flui_protocol::input::{GestureOptions, InputPath, InputPolicy};
+    use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
+    use flui_semantics::{SemanticsConfiguration, SemanticsRegion, SemanticsRegionKey};
+    use flui_testing::fixture::Constrain;
+    use flui_testing::scenario::{Tester, find};
+    use flui_widgets::{ClipRect, CustomPaint, Padding, UnconstrainedBox};
+
+    /// A 200×60 drawing whose control is drawn as two pieces: one at the top
+    /// right, one at the bottom left.
+    #[derive(Debug)]
+    struct Split(Rc<Cell<u32>>);
+    impl CustomPainter for Split {
+        fn paint(&self, _ctx: &mut CustomPaintContext<'_>) {}
+        fn should_repaint(&self, _old: &dyn CustomPainter) -> bool {
+            false
+        }
+        fn semantics_regions(&self, size: Size) -> Vec<SemanticsRegion> {
+            let taps = Rc::clone(&self.0);
+            let mut config = SemanticsConfiguration::new();
+            config.set_role(SemanticsRole::Button);
+            config.set_label("split");
+            config.add_action(
+                SemanticsAction::Click,
+                Rc::new(move |_| taps.set(taps.get() + 1)),
+            );
+            let mut region = SemanticsRegion::new(
+                SemanticsRegionKey(1),
+                Rect::from_origin_size(Point::ZERO, size),
+                config,
+            );
+            region.hit_rects = Some(vec![
+                Rect::from_ltwh(150.0, 0.0, 50.0, 20.0),
+                Rect::from_ltwh(0.0, 40.0, 50.0, 20.0),
+            ]);
+            vec![region]
+        }
+    }
+
+    let taps = Rc::new(Cell::new(0));
+    // The clip shows the drawing's left 120 points: the top-right piece is cut.
+    let mut t = Tester::mount(
+        Constrain::loose(Size::new(400.0, 300.0)).child(
+            Padding::new(EdgeInsets::new(100.0, 0.0, 0.0, 100.0)).child(
+                SizedBox::new(120.0, 60.0).child(
+                    ClipRect::new().child(
+                        UnconstrainedBox::new()
+                            .alignment(flui_painting::Alignment::TOP_LEFT)
+                            .child(
+                                CustomPaint::new()
+                                    .size(Size::new(200.0, 60.0))
+                                    .painter(Split(Rc::clone(&taps))),
+                            ),
+                    ),
+                ),
+            ),
+        ),
+    );
+    let split = find::button("split");
+    let mut assistive_technology = GestureOptions::default();
+    assistive_technology.via = Some(InputPolicy::require(InputPath::Semantic));
+    t.with(assistive_technology).tap(&split);
+    assert_eq!(taps.get(), 1, "the region's click runs");
+    t.tap(&split);
+    t.finish();
 }
 
 pub(crate) fn custom_painter_regions_follow_semantics_only_updates_and_layout_size() {
@@ -1111,9 +1190,9 @@ pub(crate) fn merge_semantics_collapses_its_descendants_in_the_a11y_tree() {
     );
 }
 
-/// A fit change that only moves the fitted transform moves the child's
-/// published semantics with its pixels: `Contain` scales the 40×40 child to
-/// fill the 200×200 box, `None` leaves it at its size, centred.
+/// A fit change, which relayouts the box, moves the child's published
+/// semantics with its pixels: `Contain` scales the 40×40 child to fill the
+/// 200×200 box, `None` leaves it at its size, centred.
 pub(crate) fn a_fitted_child_moved_by_a_fit_change_moves_its_semantics() {
     use flui_painting::BoxFit;
     use flui_widgets::{FittedBox, Semantics};
@@ -1332,7 +1411,8 @@ pub(crate) fn a_covered_retained_form_stays_absent_after_a_late_controller_updat
         Column, Form, InsertPosition, Overlay, OverlayEntry, OverlayHandle, RawTextFormField, Text,
         TextEditingController,
     };
-    use std::sync::{Arc, Mutex};
+    use parking_lot::Mutex;
+    use std::sync::Arc;
 
     let controller = TextEditingController::with_text("retained draft");
     let focus = FocusNode::new();
@@ -1394,7 +1474,7 @@ pub(crate) fn a_covered_retained_form_stays_absent_after_a_late_controller_updat
                 update.nodes.len(),
                 "published packet repeats an identity"
             );
-            let mut current = sink.lock().expect("publication mirror lock");
+            let mut current = sink.lock();
             if let Some(tree) = &update.tree {
                 current.tree = Some(tree.clone());
             }
@@ -1409,7 +1489,7 @@ pub(crate) fn a_covered_retained_form_stays_absent_after_a_late_controller_updat
             current.tree_id = update.tree_id;
         }));
     });
-    let published = || A11yTree::new(delivered.lock().expect("publication mirror lock").clone());
+    let published = || A11yTree::new(delivered.lock().clone());
     let before = published();
     let field = before
         .find(Role::TextInput)
@@ -2524,7 +2604,8 @@ fn assert_rect_near(
 pub(crate) fn published_bounds_are_physical_and_follow_the_scale_factor() {
     use flui_view::ViewExt as _;
     use flui_widgets::{Column, ScrollController, ScrollView, SingleChildScrollView};
-    use std::sync::{Arc, Mutex};
+    use parking_lot::Mutex;
+    use std::sync::Arc;
 
     let controller = ScrollController::new();
     let content = Column::new((
@@ -2552,7 +2633,7 @@ pub(crate) fn published_bounds_are_physical_and_follow_the_scale_factor() {
             flui_foundation::geometry::DevicePixelRatio::try_new(1.5).expect("a ratio in range"),
         );
         owner.set_semantics_update_callback(Rc::new(move |update| {
-            let mut mirror = sink.lock().expect("publication mirror lock");
+            let mut mirror = sink.lock();
             let Some(current) = mirror.as_ref() else {
                 *mirror = Some(flui_testing::a11y::A11yTree::new(update.clone()));
                 return;
@@ -2576,7 +2657,6 @@ pub(crate) fn published_bounds_are_physical_and_follow_the_scale_factor() {
     let published = || {
         delivered
             .lock()
-            .expect("publication mirror lock")
             .clone()
             .expect("the adapter was published to")
     };
@@ -3170,7 +3250,6 @@ pub(crate) fn controls_publish_their_identifier_on_the_node_they_form() {
                 let range = flui_semantics::NumericRange::try_new(25.0, 0.0, 100.0, 10.0)
                     .expect("valid range");
                 Slider::new(range)
-                    .label("Volume")
                     .on_changed(|_ctx, _value| {})
                     .identifier("volume")
                     .boxed()

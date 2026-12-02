@@ -4,19 +4,16 @@
 //! leading/middle/trailing all actually reach the mounted render tree.
 //!
 //! `SafeArea` (`nav_bar.rs`'s own self-padding, as `flui-material`'s `AppBar`)
-//! reads `MediaQuery::of` unconditionally. A test on the scenario tester reads
-//! the `MediaQuery` the runtime publishes for its window; a test on the widget
-//! harness, which publishes none, wraps the bar in one.
-
-use crate::common;
+//! reads `MediaQuery::of` unconditionally. A test reads the `MediaQuery` the
+//! runtime publishes for its window, and one that needs another device pixel
+//! ratio wraps the bar in its own.
 
 use crate::page_scaffold::sized;
-use common::{lay_out, tight};
 use flui_cupertino::CupertinoNavigationBar;
 use flui_objects::{RenderBackdropFilter, RenderClipRect, RenderConstrainedBox, RenderParagraph};
+use flui_protocol::wire::Role;
 use flui_sdk::view::environment::{MediaQuery, MediaQueryData};
 use flui_sdk::widgets::{SizedBox, Text};
-use flui_testing::a11y::Role;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
 /// A window the size of a bar `height` points tall across 400 points.
@@ -54,27 +51,15 @@ pub fn leading_middle_and_trailing_all_mount() {
 
 /// The middle is the page title, so a screen reader's heading navigation
 /// reaches it as a level-one heading named by its text.
-///
-/// Stays on the widget harness: the tester's `Node` carries no heading level.
 pub fn the_middle_announces_as_a_level_one_heading() {
-    let mut laid = lay_out(
-        MediaQuery::new(
-            MediaQueryData::default(),
-            CupertinoNavigationBar::new().middle(Text::new("Settings")),
-        ),
-        tight(400.0, 44.0),
+    let mut t = Tester::mount_in(
+        CupertinoNavigationBar::new().middle(Text::new("Settings")),
+        bar_window(44),
     );
-    laid.enable_semantics();
-    laid.pump();
-    let tree = laid
-        .a11y_tree()
-        .expect("semantics enabled before the frame");
-
-    let heading = tree
-        .find(Role::Heading)
-        .unwrap_or_else(|error| panic!("{error}\n{}", tree.describe()));
-    assert_eq!(heading.label(), Some("Settings"), "{}", tree.describe());
-    assert_eq!(heading.heading_level(), Some(1), "{}", tree.describe());
+    let heading = t.read(&find::role(Role::Heading));
+    assert_eq!(heading.name.as_deref(), Some("Settings"), "{heading:?}");
+    assert_eq!(heading.level, Some(1), "{heading:?}");
+    t.finish();
 }
 
 /// The default bottom border is one device pixel: `1 / device_pixel_ratio`

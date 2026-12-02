@@ -18,11 +18,10 @@
 //!   host moves the value out with `ptr::read` and returns the emptied box
 //!   through `flui_*_free`, so no cross-image allocator or drop-glue pairing
 //!   is assumed.
-//! * Admitted worker images remain mapped until process exit (ADR-0111):
-//!   escaped host-tree views, callbacks and state can retain plugin-owned code,
-//!   vtables or storage. Dropping a [`WorkerPlugin`] prunes its matching
-//!   registrations without unmapping its image. Each distinct worker revision
-//!   retains memory and can keep Windows staged files locked until host exit.
+//! * An application's images (ADR-0394) remain mapped until process exit (ADR-0111): escaped
+//!   host-tree views, callbacks and state can retain image-owned code,
+//!   vtables or storage, so each distinct image retains memory and can keep
+//!   Windows staged files locked until the process exits.
 //! * What remains, and why this stays a dev-loop tool: a returned scene
 //!   can hold `Arc<dyn Any>` (`AnnotatedRegionLayer`) and `Arc<dyn Fn>`
 //!   (`InlineSpan::on_tap` inside a display list) whose vtables live in the
@@ -103,17 +102,18 @@
 //! ## Installing in a host
 //!
 //! A `flui-app` host does not drive these types itself: it installs a
-//! development reload hook (ADR-0094 §1) on its configuration, and the runner
-//! drives it. With the `host-hook` feature, `WorkerReloadHook` drives the
-//! host/worker split and `ScenePluginHook` lets a scene plugin draw a
-//! window's frames on every native host. An application adds this package as
-//! a dependency of its own (the facade names no official package, ADR-0311
-//! §6).
+//! development reload hook (ADR-0311) on its configuration, and the runner
+//! drives it. With the `host-hook` feature, `ImageReloadHook` loads the
+//! images `flui run` builds of an application's code (ADR-0394), which the
+//! development launcher installs, and `ScenePluginHook` lets a scene plugin
+//! draw a window's frames on every native host. An application that installs
+//! one adds this package as a dependency of its own (the facade names no
+//! official package, ADR-0311 §6).
 //!
 //! ```rust,ignore
-//! use flui_hot_reload::WorkerReloadHook;
+//! use flui_hot_reload::ScenePluginHook;
 //!
-//! let config = flui::app::AppConfig::new().dev_reload(WorkerReloadHook::new(worker_path));
+//! let config = flui::app::AppConfig::new().dev_reload(ScenePluginHook::new(scene_path));
 //! ```
 
 // Every public item is documented; keep it that way.
@@ -232,12 +232,6 @@ mod driver;
 #[cfg(not(target_arch = "wasm32"))]
 mod host;
 
-#[cfg(all(not(target_arch = "wasm32"), feature = "app-plugin"))]
-mod dispatch;
-
-#[cfg(not(target_arch = "wasm32"))]
-mod worker;
-
 #[cfg(all(not(target_arch = "wasm32"), any(test, feature = "host-hook")))]
 mod hook;
 
@@ -250,27 +244,10 @@ pub use driver::HotReloadDriver;
 #[cfg(not(target_arch = "wasm32"))]
 pub use dynlib::DynLib;
 #[cfg(all(not(target_arch = "wasm32"), any(test, feature = "host-hook")))]
-pub use hook::{ScenePluginHook, WorkerReloadHook};
+pub use hook::ScenePluginHook;
 #[cfg(not(target_arch = "wasm32"))]
 pub use host::{PluginKind, PluginScene, ScenePlugin};
 #[cfg(all(not(target_arch = "wasm32"), any(test, feature = "host-hook")))]
 pub use image::ImageReloadHook;
 #[cfg(not(target_arch = "wasm32"))]
 pub use manifest::BuildManifest;
-#[cfg(not(target_arch = "wasm32"))]
-pub use worker::{
-    DEFAULT_FINGERPRINT, HostRequestRebuildFn, RegisterWorkerBuildFn, WorkerPlugin,
-    WorkerPollOutcome, WorkerReloadDriver, get_worker_build_ptr, host_register_fn,
-    worker_artifact_stamp,
-};
-
-#[cfg(all(not(target_arch = "wasm32"), feature = "app-plugin"))]
-pub use dispatch::{
-    RebuildHookRegistration, WorkerBuildEnv, register_request_rebuild, request_rebuild,
-};
-
-// Called by `hot_reload_worker!`'s generated `flui_worker_init` through
-// `$crate`. `#[doc(hidden)]`, never named outside this crate's own macros.
-#[cfg(all(not(target_arch = "wasm32"), feature = "app-plugin"))]
-#[doc(hidden)]
-pub use dispatch::forward_rebuild_requests_to as __private_forward_rebuild_requests_to;

@@ -3,13 +3,14 @@
 //! documents live in the test, so the dialogs' whole path runs on every
 //! host.
 
+use parking_lot::Mutex;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex, PoisonError};
 
 use flui_platform::capability::{
     ActivityBridge, ActivityResult, CapabilityId, CompletionSource, DataRefused, IntentFrame,
@@ -357,18 +358,12 @@ pub(crate) struct Steps(Arc<Mutex<Vec<Step>>>);
 impl Steps {
     /// Record `step`.
     pub(crate) fn push(&self, step: Step) {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(step);
+        self.0.lock().push(step);
     }
 
     /// The steps so far.
     pub(crate) fn taken(&self) -> Vec<Step> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.0.lock().clone()
     }
 }
 

@@ -8,6 +8,8 @@ fn layout_failure_matrix() {
     let cases: &[(&str, fn())] = &[
         ("layout_poison::permanent_structural_failure_is_poisoned_after_bounded_retries", crate::layout_poison::permanent_structural_failure_is_poisoned_after_bounded_retries),
         ("layout_poison::fresh_invalidation_lifts_poison_and_layout_recovers", crate::layout_poison::fresh_invalidation_lifts_poison_and_layout_recovers),
+        ("layout_poison::a_reassemble_lifts_poison_and_layout_recovers", crate::layout_poison::a_reassemble_lifts_poison_and_layout_recovers),
+        ("layout_poison::a_reassemble_reaches_every_node_when_a_wake_or_a_hook_panics", crate::layout_poison::a_reassemble_reaches_every_node_when_a_wake_or_a_hook_panics),
         ("layout_poison::single_transient_failure_does_not_poison", crate::layout_poison::single_transient_failure_does_not_poison),
         ("layout_poison::a_poisoned_leaf_stands_in_with_its_last_committed_size_not_zero", crate::layout_poison::a_poisoned_leaf_stands_in_with_its_last_committed_size_not_zero),
         ("layout_poison::a_failed_dirty_root_keeps_the_rest_of_its_batch", crate::layout_poison::a_failed_dirty_root_keeps_the_rest_of_its_batch),
@@ -25,13 +27,15 @@ fn layout_failure_matrix() {
     }
 }
 
-// Frame failure matrix: paint refuses to start with layout pending, a panicking
-/// effect descriptor poisons the paint phase, a failed pass keeps a real repaint.
+/// Frame failure matrix: paint refuses to start with layout pending, a panicking
+/// effect descriptor poisons the paint phase and the run then reads an empty frame, a failed
+/// pass keeps a real repaint.
 #[test]
 fn frame_failure_matrix() {
     let cases: &[(&str, fn())] = &[
         ("paint_before_layout::run_paint_refuses_to_start_with_layout_work_pending", crate::paint_before_layout::run_paint_refuses_to_start_with_layout_work_pending),
         ("effect_descriptor_poison::a_panicking_descriptor_under_a_repaint_poisons_the_frame_in_the_paint_phase", crate::effect_descriptor_poison::a_panicking_descriptor_under_a_repaint_poisons_the_frame_in_the_paint_phase),
+        ("effect_descriptor_poison::a_failed_frame_reads_as_a_frame_that_painted_nothing", crate::effect_descriptor_poison::a_failed_frame_reads_as_a_frame_that_painted_nothing),
         ("retained_boundary_layers::a_failed_pass_does_not_downgrade_a_real_repaint_to_an_update", crate::retained_boundary_layers::a_failed_pass_does_not_downgrade_a_real_repaint_to_an_update),
     ];
     for &(name, case) in cases {
@@ -52,6 +56,7 @@ fn lifecycle_matrix() {
         ("owner release withdraws peer handles before user Drop", crate::attach_detach_lifecycle::owner_release_withdraws_peer_handles_before_user_drop),
         ("local marks survive a failed wake and coalesce", crate::attach_detach_lifecycle::local_marks_survive_a_failed_wake_and_coalesce),
         ("local marks wait for a hook and end with the attachment", crate::attach_detach_lifecycle::local_marks_wait_for_a_hook_and_end_with_the_attachment),
+        ("a slot bound again delivers only its own marks", crate::attach_detach_lifecycle::a_slot_bound_again_delivers_only_its_own_marks),
         ("attach_detach_lifecycle::insert_fires_exactly_one_attach_with_a_handle_bound_to_the_new_id", crate::attach_detach_lifecycle::insert_fires_exactly_one_attach_with_a_handle_bound_to_the_new_id),
         ("attach_detach_lifecycle::a_layout_mark_during_paint_is_diagnosed", crate::attach_detach_lifecycle::a_layout_mark_during_paint_is_diagnosed),
         ("attach_detach_lifecycle::a_relocated_subtree_takes_its_new_depth", crate::attach_detach_lifecycle::a_relocated_subtree_takes_its_new_depth),
@@ -77,12 +82,14 @@ fn lifecycle_matrix() {
 fn semantics_assembly_matrix() {
     let cases: &[(&str, fn())] = &[
         ("semantics_assembly::a_semantics_clip_drops_a_child_that_falls_entirely_outside_it", crate::semantics_assembly::a_semantics_clip_drops_a_child_that_falls_entirely_outside_it),
-        ("semantics_assembly::an_identifier_names_only_the_node_its_configuration_forms", crate::semantics_assembly::an_identifier_names_only_the_node_its_configuration_forms),
+        ("semantics_assembly::an_identifier_names_the_node_its_configuration_forms_or_joins", crate::semantics_assembly::an_identifier_names_the_node_its_configuration_forms_or_joins),
+        ("semantics_assembly::an_annotation_around_a_control_alone_names_the_controls_node", crate::semantics_assembly::an_annotation_around_a_control_alone_names_the_controls_node),
         ("semantics_assembly::a_table_shape_the_role_drops_bounds_no_cell", crate::semantics_assembly::a_table_shape_the_role_drops_bounds_no_cell),
         ("semantics_assembly::nonfinite_reading_order_is_refused_before_publication", crate::semantics_assembly::nonfinite_reading_order_is_refused_before_publication),
         ("semantics_assembly::re_assembling_marked_subtrees_refuses_like_the_whole_tree", crate::semantics_assembly::re_assembling_marked_subtrees_refuses_like_the_whole_tree),
         ("semantics_assembly::a_panicking_semantics_callback_leaves_the_phase", crate::semantics_assembly::a_panicking_semantics_callback_leaves_the_phase),
         ("semantics_assembly::a_failing_semantics_transition_keeps_it", crate::semantics_assembly::a_failing_semantics_transition_keeps_it),
+        ("semantics_assembly::a_removed_root_empties_the_semantics_tree", crate::semantics_assembly::a_removed_root_empties_the_semantics_tree),
         ("semantics_assembly::excludes_semantics_subtree_drops_descendant_content", crate::semantics_assembly::excludes_semantics_subtree_drops_descendant_content),
         ("semantics_assembly::explicit_child_nodes_forms_direct_contributors", crate::semantics_assembly::explicit_child_nodes_forms_direct_contributors),
         ("semantics_assembly::merge_semantics_boundary_collapses_plain_children_into_one_node", crate::semantics_assembly::merge_semantics_boundary_collapses_plain_children_into_one_node),
@@ -131,8 +138,13 @@ fn layout_protocol_matrix() {
         ("layout_dirty_root::a_moved_node_marks_its_new_ancestors", crate::layout_dirty_root::a_moved_node_marks_its_new_ancestors),
         ("layout_dirty_root::a_relayout_acquires_only_the_nodes_it_reaches", crate::layout_dirty_root::a_relayout_acquires_only_the_nodes_it_reaches),
         ("intrinsics_cache::intrinsic_walk_memoizes_every_level", crate::intrinsics_cache::intrinsic_walk_memoizes_every_level),
+        ("intrinsics_cache::a_reassemble_forgets_a_memoized_intrinsic", crate::intrinsics_cache::a_reassemble_forgets_a_memoized_intrinsic),
+        ("intrinsics_cache::a_panicking_reassemble_hook_leaves_every_node_reassembled", crate::intrinsics_cache::a_panicking_reassemble_hook_leaves_every_node_reassembled),
+        ("intrinsics_cache::a_reassemble_with_semantics_on_reaches_every_node_when_its_wake_panics", crate::intrinsics_cache::a_reassemble_with_semantics_on_reaches_every_node_when_its_wake_panics),
         ("render_viewport::viewport_lays_out_forward_slivers_and_applies_content_dimensions", crate::render_viewport::viewport_lays_out_forward_slivers_and_applies_content_dimensions),
         ("render_viewport::viewport_positions_first_sliver_for_axis_and_growth_matrix", crate::render_viewport::viewport_positions_first_sliver_for_axis_and_growth_matrix),
+        ("render_viewport::a_position_seeded_past_content_that_fits_is_clamped_by_its_first_layout", crate::render_viewport::a_position_seeded_past_content_that_fits_is_clamped_by_its_first_layout),
+        ("render_viewport::a_position_applies_its_first_extents_although_they_equal_its_initial_ones", crate::render_viewport::a_position_applies_its_first_extents_although_they_equal_its_initial_ones),
         ("render_viewport::a_sliver_reports_its_painted_area_as_an_input_region", crate::render_viewport::a_sliver_reports_its_painted_area_as_an_input_region),
         ("sliver_direction_matrix::sliver_direction_matrix_eight_by_three", crate::sliver_direction_matrix::sliver_direction_matrix_eight_by_three),
         ("sliver_fill_remaining::sliver_fill_remaining_with_scrollable_sizes_child_to_remaining_paint_extent", crate::sliver_fill_remaining::sliver_fill_remaining_with_scrollable_sizes_child_to_remaining_paint_extent),

@@ -2,18 +2,15 @@
 //! each end and half way, and the pairs that match the text direction mirror under
 //! right-to-left text.
 
-use std::time::Duration;
-
 use flui_material::AnimatedIcons;
 use flui_painting::paint::PathCommand;
-use flui_sdk::animation::{ConstantAnimation, Vsync};
+use flui_sdk::animation::ConstantAnimation;
 use flui_sdk::foundation::TextDirection;
-use flui_sdk::geometry::Point;
+use flui_sdk::geometry::{Point, Size};
 use flui_sdk::painting::DrawOp;
-use flui_sdk::view::environment::VsyncScope;
 use flui_sdk::widgets::{AnimatedIcon, AnimatedIconData, Directionality};
-
-use crate::common::{lay_out_animated, loose};
+use flui_testing::fixture::Constrain;
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
 
 const SIDE: f64 = 48.0;
 
@@ -36,21 +33,17 @@ const ICONS: [(&str, AnimatedIconData, bool); 14] = [
 
 /// Every point of every path drawn by `data` at `progress`, `SIDE` pixels wide.
 fn points(data: AnimatedIconData, progress: f64, direction: TextDirection) -> Vec<Point<f64>> {
-    let vsync = Vsync::new();
-    let mut laid = lay_out_animated(
-        VsyncScope::new(
-            vsync.clone(),
-            Directionality::new(
-                direction,
-                AnimatedIcon::new(data, ConstantAnimation::new(progress)).size(SIDE),
-            ),
-        ),
-        loose(200.0),
-        vsync,
+    let mut t = Tester::mount_in(
+        Constrain::loose(Size::new(200.0, 200.0)).child(Directionality::new(
+            direction,
+            AnimatedIcon::new(data, ConstantAnimation::new(progress)).size(SIDE),
+        )),
+        TestWindow::new(WindowSpec::new(200, 200)),
     );
-    laid.pump_for(Duration::ZERO);
-    laid.draw_ops()
-        .into_iter()
+    let drawn: Vec<Point<f64>> = t
+        .frame()
+        .draw_list()
+        .iter()
         .filter_map(|command| match &command.op {
             DrawOp::Path { path, .. } => Some(command.payload(*path).clone()),
             _ => None,
@@ -65,7 +58,9 @@ fn points(data: AnimatedIconData, progress: f64, direction: TextDirection) -> Ve
                 })
                 .collect::<Vec<_>>()
         })
-        .collect()
+        .collect();
+    t.finish();
+    drawn
 }
 
 /// Each pair's data is well formed, draws inside its box, and mirrors when it says so.

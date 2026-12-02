@@ -1,17 +1,22 @@
 //! Text-throughput benchmark: paragraphs recorded, rasterised, and submitted.
 //!
-//! The scene is a text-heavy list screen — `ROWS` shaped paragraphs
-//! interleaved with a row background each, so every paragraph's glyphs must
-//! be ordered against geometry — rendered end to end through `WgpuPainter`
-//! (record → encode → submit → wait). The paragraphs are shaped once, outside
-//! the timed loop, as a widget tree's `TextPainter` caches would have them:
-//! what is measured is the engine's cost per glyph, not the shaper's.
+//! The question: how long the engine takes to turn a text-heavy list screen (`ROWS` = 40
+//! paragraphs, each over its own row background) into a completed frame, with the atlas warm and
+//! with new digits to rasterise every frame, to compare a change to the engine's text path before
+//! and after it.
+//!
+//! The scene interleaves each paragraph with a row background, so every paragraph's glyphs must be
+//! ordered against geometry, and renders end to end through `WgpuPainter` (record → encode →
+//! submit → wait). The paragraphs are shaped once, outside the timed loop, as a widget tree's
+//! `TextPainter` caches would have them: what is measured is the engine's cost per glyph, not the
+//! shaper's.
 //!
 //! Two shapes:
-//! - `steady_state`: every glyph is already in the atlas — the per-frame cost
-//!   of text that did not change.
-//! - `cold_atlas`: the paragraphs' glyphs are new to the atlas every frame —
-//!   the raster + upload cost the first frame of a new screen pays.
+//! - `steady_state`: every glyph is already in the atlas — the per-frame cost of text that did
+//!   not change.
+//! - `cold_rows`: each frame's paragraphs carry digits the atlas has not seen at those subpixel
+//!   positions while the letters stay warm — the raster + upload cost of a list that scrolled to
+//!   new content.
 //!
 //! GPU-guarded: skipped when no adapter is present. Run with
 //! `cargo bench -p flui-engine --features testing --bench text_throughput`.
@@ -144,9 +149,7 @@ fn submit_frame(
     queue: &wgpu::Queue,
     view: &wgpu::TextureView,
 ) {
-    let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("text-bench-frame"),
-    });
+    let mut enc = flui_engine::FrameEncoder::new(device, Some("text-bench-frame"));
     let result = painter.render_to_view(view, &mut enc);
     queue.submit([enc.finish()]);
     let _ = device.poll(wgpu::PollType::wait_indefinitely());

@@ -197,6 +197,21 @@ error[E0277]: `Rc<flui_foundation::notifier::channel::ListenerStorage<()>>` cann
    |     required by a bound introduced by this call
    |
    = help: within `ChangeNotifier`, the trait `Send` is not implemented for `Rc<flui_foundation::notifier::channel::ListenerStorage<()>>`
+note: required because it appears within the type `Option<Rc<flui_foundation::notifier::channel::ListenerStorage<()>>>`
+  --> $RUST/core/src/option.rs
+   |
+   | pub enum Option<T> {
+   |          ^^^^^^
+note: required because it appears within the type `UnsafeCell<Option<Rc<flui_foundation::notifier::channel::ListenerStorage<()>>>>`
+  --> $RUST/core/src/cell.rs
+   |
+   | pub struct UnsafeCell<T: ?Sized> {
+   |            ^^^^^^^^^^
+note: required because it appears within the type `OnceCell<Rc<flui_foundation::notifier::channel::ListenerStorage<()>>>`
+  --> $RUST/core/src/cell/once.rs
+   |
+   | pub struct OnceCell<T> {
+   |            ^^^^^^^^
 note: required because it appears within the type `Notifier<()>`
   --> crates/flui-foundation/src/notifier/channel.rs
    |

@@ -1,13 +1,14 @@
 //! `Completion<T>`: the owner-thread result type for what the OS finishes later
 //! (ADR-0152 §2, item 5); a request its caller can call off wraps it (ADR-0344).
 
+use parking_lot::Mutex;
 use std::{
     cell::RefCell,
     fmt,
     future::Future,
     pin::Pin,
     rc::Rc,
-    sync::{Arc, Mutex},
+    sync::Arc,
     task::{Context, Poll, Waker},
 };
 
@@ -69,12 +70,7 @@ pub(super) trait Settle {
 impl<T: 'static> Settle for Local<T> {
     fn settle(&self) {
         commit(&self.state, |state, out| {
-            let Some(outcome) = state.settled.take().or_else(|| {
-                self.shared
-                    .lock()
-                    .expect("BUG: a completion's shared slot runs no user code and cannot unwind")
-                    .take()
-            }) else {
+            let Some(outcome) = state.settled.take().or_else(|| self.shared.lock().take()) else {
                 return;
             };
             if let Some(mut on_complete) = state.on_complete.take() {
@@ -431,11 +427,7 @@ pub struct Resolver<T> {
 impl<T> Resolver<T> {
     fn deliver(&mut self, outcome: Outcome<T>) -> Result<(), OwnerRetired> {
         self.done = true;
-        let previous = self
-            .shared
-            .lock()
-            .expect("BUG: a completion's shared slot runs no user code and cannot unwind")
-            .replace(outcome);
+        let previous = self.shared.lock().replace(outcome);
         // `done` makes this `None`; even an unexpected earlier value is user
         // data and therefore destroyed after the lock is released.
         drop(previous);

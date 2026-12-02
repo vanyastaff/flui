@@ -25,6 +25,8 @@ use flui_rendering::{
     traits::RenderSliver,
 };
 
+use super::pass_through;
+
 // ============================================================================
 // RenderSliverIgnorePointer
 // ============================================================================
@@ -92,12 +94,7 @@ impl RenderSliver for RenderSliverIgnorePointer {
         ctx: &mut SliverLayoutContext<'_, Single, SliverPhysicalParentData>,
     ) -> flui_rendering::RenderResult<SliverGeometry> {
         let constraints = *ctx.constraints();
-
-        if ctx.child_count() > 0 {
-            ctx.layout_child(0, constraints)
-        } else {
-            Ok(SliverGeometry::ZERO)
-        }
+        pass_through::lay_out_child(ctx, constraints)
     }
 
     fn hit_test(
@@ -109,8 +106,7 @@ impl RenderSliver for RenderSliverIgnorePointer {
             return false;
         }
 
-        // Defer to the child at its committed sliver paint offset.
-        ctx.hit_test_child_at_layout_offset(0)
+        pass_through::hit_test_child(ctx)
     }
 
     /// Presses here reach nothing of the subtree, so under an application's title bar a

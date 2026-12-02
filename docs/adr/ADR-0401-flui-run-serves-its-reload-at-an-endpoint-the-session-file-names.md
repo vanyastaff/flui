@@ -54,13 +54,14 @@ the app and rebuilds it. Protocol 0.31 adds `run.reload { at_least? }`, served b
 effect `destructive` (a restart loses the app's state), tier `session`. `at_least` is the
 cheapest `ReloadTier` (`reassemble`, `restart`, `process_restart`) the reload may apply; absent,
 the run places it. The answer is a `ReloadReport { outcome, elapsed_ms, reason? }`, its outcome
-`applied { tier }`, `unchanged` or `failed(Diagnostics)`, and its reason the `ReloadReason`
+`applied { tier, behind?, kept? }` (with the view types a reassemble left on an earlier build's code,
+protocol 0.38, and the changed bodies state the app keeps runs as they were, protocol 0.39, both
+ADR-0394 §4), `unchanged` or `failed(Diagnostics)`, and its reason the `ReloadReason`
 ADR-0393 §5 prints (protocol 0.35). No agent serves the method, and
 `flui-driver` refuses it `not_supported`, naming the run endpoint.
 
 §2. **The run endpoint.** A `flui run --agent` that rebuilds on saves (a desktop application,
-an Android device or a browser, with hot reload and without `--release`; `--agent` refuses a
-worker project) binds a fresh private
+an Android device or a browser, with hot reload and without `--release`) binds a fresh private
 endpoint (a socket in a `0700` directory, or a pipe whose DACL grants the current user) and only
 then rewrites the session file with its address as `run`, before `run.agent.ready` reports it
 as `run`, so neither the file nor the event names an endpoint nobody serves. A run that does not
@@ -89,9 +90,10 @@ started the reload (a save, a key, a call; a call that waited behind a build is 
 the loop took it), and the answer of the request that started it. A strategy that reads cargo's
 messages fills `failed` with its diagnostics; one that does not reports none. The tier is what the run
 applied: `process_restart` for a new process (in a browser, a reloaded page), `reassemble` for
-a worker build handed to the running host. Until ADR-0393 §3–§4 are built no mechanism restarts
-in the process, so `at_least: restart` is applied as `process_restart` (ADR-0393 §2), and a
-request at `restart` or above takes `R`'s path: the app stops, then builds. A failed build
+an image the running process reassembled to, `restart` for one it restarted in the process
+(ADR-0394). The process restart restarts nothing in the process, so there `at_least: restart` is
+applied as `process_restart` (ADR-0393 §2), and a request at `restart` or above takes `R`'s path:
+the app stops, then builds. A failed build
 leaves the running app as it was unless the reload stopped it first: a restart does, and on
 Windows and Android every rebuild does. A build that succeeded and is the one the app runs is
 `unchanged`: the desktop process restart starts the executable cargo wrote (with the library

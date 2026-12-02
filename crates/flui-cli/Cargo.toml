@@ -53,6 +53,7 @@ bin-dir = "{ bin }{ binary-ext }"
 pkg-fmt = "zip"
 
 [dependencies]
+parking_lot.workspace = true
 # The one internal dependency is the contract crate `flui-protocol`, for the
 # driver agent's launch contract and wire types (ADR-0239). The build pipeline
 # (`src/build/`) and the source watcher (`src/watch.rs`) are modules here, the hot-reload
@@ -182,6 +183,8 @@ flui-platform = { path = "../flui-platform" }
 insta = { workspace = true }
 # `testing::ScriptedPipe` for the tests of what the served endpoints write.
 flui-protocol = { workspace = true, features = ["serde", "testing"] }
+# Writes a Mach-O image on any host, for the test of how its exports are named.
+object = { version = "0.40", default-features = false, features = ["read", "std", "write"] }
 
 # Consolidated integration-test binary (see `autotests = false` above).
 # All five suites drive the built `flui` binary in subprocesses via

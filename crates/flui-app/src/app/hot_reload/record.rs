@@ -1,6 +1,6 @@
 //! The loop's record of what each UI runtime runs (ADR-0393 §3).
 //!
-//! The record decides; it calls nothing. `WorkerReload` feeds it what the hook
+//! The record decides; it calls nothing. `CodeReload` feeds it what the hook
 //! polled and asks it, at each UI runtime's frame boundary, what that UI runtime
 //! owes, then does the reassemble and reports the outcome with the hook lent.
 
@@ -36,31 +36,21 @@ struct Runs {
     /// The revision the UI runtime's tree was built or reassembled from;
     /// `None` before the loop saw one.
     revision: Option<Revision>,
-    /// The code already loaded asked for a rebuild this UI runtime has not
-    /// done yet.
-    rebuild_owed: bool,
 }
 
 /// What a UI runtime owes at its frame boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Due {
     Nothing,
-    /// Reassemble, and report it as reassembled to `Some` version; a rebuild
-    /// the loaded code asked for has `None` and is not reported.
-    Reassemble(Option<CodeVersion>),
+    /// Reassemble to this version, and report it as reassembled.
+    Reassemble(CodeVersion),
 }
 
 impl Record {
-    /// What one poll reported: the version loaded, and whether the loaded code
-    /// asked every UI runtime to rebuild. `Some` is the version a restart is
-    /// due for, because its layout is not the one the application was
-    /// composed from.
-    pub(super) fn report(&mut self, event: ReloadEvent, rebuild: bool) -> Option<CodeVersion> {
-        if rebuild {
-            for runs in self.runtimes.values_mut() {
-                runs.rebuild_owed = true;
-            }
-        }
+    /// What one poll reported: the version loaded. `Some` is the version a
+    /// restart is due for, because its layout is not the one the application
+    /// was composed from.
+    pub(super) fn report(&mut self, event: ReloadEvent) -> Option<CodeVersion> {
         let ReloadEvent::Loaded(version) = event else {
             return None;
         };
@@ -90,10 +80,7 @@ impl Record {
         self.composed = Composed::Layout(layout);
         let current = self.current();
         for runs in self.runtimes.values_mut() {
-            *runs = Runs {
-                revision: current,
-                rebuild_owed: false,
-            };
+            *runs = Runs { revision: current };
         }
     }
 
@@ -107,15 +94,13 @@ impl Record {
     /// runtime already recorded keeps its record.
     pub(super) fn mounted(&mut self, runtime: UiRuntimeId) {
         let current = self.current();
-        self.runtimes.entry(runtime).or_insert(Runs {
-            revision: current,
-            rebuild_owed: false,
-        });
+        self.runtimes
+            .entry(runtime)
+            .or_insert(Runs { revision: current });
     }
 
     /// What `runtime` owes at this frame boundary, recorded as done: a version
-    /// of the composed layout it does not run yet, else a rebuild the loaded
-    /// code asked for.
+    /// of the composed layout it does not run yet.
     pub(super) fn due(&mut self, runtime: UiRuntimeId) -> Due {
         self.mounted(runtime);
         let reassembling = self.reassembling();
@@ -123,17 +108,12 @@ impl Record {
             .runtimes
             .get_mut(&runtime)
             .expect("BUG: `mounted` just recorded the UI runtime");
-        if let Some(version) = reassembling
-            && runs.revision != Some(version.revision)
-        {
-            runs.revision = Some(version.revision);
-            runs.rebuild_owed = false;
-            return Due::Reassemble(Some(version));
-        }
-        if std::mem::take(&mut runs.rebuild_owed) {
-            Due::Reassemble(None)
-        } else {
-            Due::Nothing
+        match reassembling {
+            Some(version) if runs.revision != Some(version.revision) => {
+                runs.revision = Some(version.revision);
+                Due::Reassemble(version)
+            }
+            _ => Due::Nothing,
         }
     }
 
@@ -204,11 +184,11 @@ mod tests {
         assert_eq!(record.due(a), Due::Nothing, "nothing loaded yet");
 
         assert_eq!(
-            record.report(ReloadEvent::Loaded(version(1, 1)), false),
+            record.report(ReloadEvent::Loaded(version(1, 1))),
             None,
             "the first version is the one the application was composed from"
         );
-        assert_eq!(record.due(a), Due::Reassemble(Some(version(1, 1))));
+        assert_eq!(record.due(a), Due::Reassemble(version(1, 1)));
         assert_eq!(record.due(a), Due::Nothing, "once");
 
         record.mounted(b);
@@ -218,44 +198,33 @@ mod tests {
             "built from the code loaded now"
         );
 
-        assert_eq!(
-            record.report(ReloadEvent::Loaded(version(1, 2)), false),
-            None
-        );
-        assert_eq!(
-            record.report(ReloadEvent::Loaded(version(1, 3)), false),
-            None
-        );
+        assert_eq!(record.report(ReloadEvent::Loaded(version(1, 2))), None);
+        assert_eq!(record.report(ReloadEvent::Loaded(version(1, 3))), None);
         assert_eq!(
             record.due(b),
-            Due::Reassemble(Some(version(1, 3))),
+            Due::Reassemble(version(1, 3)),
             "two versions before a boundary apply once, the latest"
         );
-        assert_eq!(
-            record.report(ReloadEvent::Loaded(version(1, 3)), false),
-            None
-        );
+        assert_eq!(record.report(ReloadEvent::Loaded(version(1, 3))), None);
         assert_eq!(record.due(b), Due::Nothing, "a version reported twice");
-        assert_eq!(record.due(a), Due::Reassemble(Some(version(1, 3))));
+        assert_eq!(record.due(a), Due::Reassemble(version(1, 3)));
 
-        assert_eq!(record.report(ReloadEvent::Unchanged, true), None);
+        assert_eq!(record.report(ReloadEvent::Unchanged), None);
         assert_eq!(
             record.due(a),
-            Due::Reassemble(None),
-            "the loaded code's rebuild"
+            Due::Nothing,
+            "an unchanged poll owes nothing"
         );
-        assert_eq!(record.due(a), Due::Nothing);
-        assert_eq!(record.due(b), Due::Reassemble(None), "each UI runtime once");
 
         assert_eq!(
-            record.report(ReloadEvent::Loaded(version(2, 4)), false),
+            record.report(ReloadEvent::Loaded(version(2, 4))),
             Some(version(2, 4)),
             "another layout needs a restart"
         );
         assert_eq!(record.due(a), Due::Nothing, "no reassemble across layouts");
         record.restart_failed();
         assert_eq!(
-            record.report(ReloadEvent::Loaded(version(1, 5)), false),
+            record.report(ReloadEvent::Loaded(version(1, 5))),
             Some(version(1, 5)),
             "after a failed restart every version restarts"
         );
@@ -264,9 +233,6 @@ mod tests {
         record.retired(b);
         assert!(!record.holds(b), "a retired UI runtime leaves the record");
         record.clear();
-        assert_eq!(
-            record.report(ReloadEvent::Loaded(version(2, 6)), false),
-            None
-        );
+        assert_eq!(record.report(ReloadEvent::Loaded(version(2, 6))), None);
     }
 }

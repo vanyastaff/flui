@@ -6,12 +6,15 @@
 
 ### Changed
 
-- CI's `test` job checks the perf baseline files of flui-widgets, flui-material and
-  flui-cupertino on every pull request (`FLUI_PERF_BASELINE=check`); `perf-gates` on main keeps
-  only the callgrind comparison of the `perf_scaling_` scenarios. The files are blessed with the
+- CI's `test` job checks the perf baseline files of flui-rendering, flui-view, flui-widgets,
+  flui-material, flui-cupertino and the facade (the acceptance application's start, idle
+  frame and the steps a user takes from Home) on every pull request
+  (`FLUI_PERF_BASELINE=check`); `perf-gates` on main checks only their `instructions` lines,
+  counted under callgrind. The files are blessed with the
   `test` job's features: `FLUI_PERF_BASELINE=bless CARGO_PROFILE_DEV_OPT_LEVEL=0 cargo nextest
   run --locked --no-fail-fast --workspace --exclude flui-native --features
-  flui/material,flui/cupertino,flui/native --test perf`.
+  flui/material,flui/cupertino,flui/native,flui/serde --test perf`. The `test` job runs with
+  `flui/serde`, which the acceptance application's session document needs.
 
 ### Removed
 

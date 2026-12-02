@@ -13,7 +13,7 @@ use flui_view::prelude::*;
 use flui_view::{BoxedView, ViewExt};
 use flui_widgets::{Directionality, SizedBox};
 
-use crate::common::harness::mount;
+use flui_testing::scenario::Tester;
 
 /// Counts its builds; reads the ambient direction, and so depends on it, when
 /// `dependent`.
@@ -64,10 +64,11 @@ fn builds(dependent: bool, fresh: bool, rebox: bool) -> u32 {
             kept.clone()
         }
     };
-    let mut harness = mount(Directionality::new(TextDirection::Ltr, offer()));
+    let mut t = Tester::mount(Directionality::new(TextDirection::Ltr, offer()));
     for direction in [TextDirection::Rtl, TextDirection::Ltr] {
-        harness.swap_root(Directionality::new(direction, offer()));
+        t.replace_root(Directionality::new(direction, offer()));
     }
+    t.finish();
     builds.get()
 }
 
@@ -94,7 +95,8 @@ pub(crate) fn a_child_handed_back_unchanged_is_built_only_when_something_it_read
 /// A lazily mounted item the builder hands back unchanged after the list is
 /// updated is not built again, as for a child mounted with its parent.
 pub(crate) fn a_lazily_mounted_item_handed_back_unchanged_is_not_built_again() {
-    use crate::common::{lay_out, tight};
+    use flui_foundation::geometry::Size;
+    use flui_testing::fixture::Constrain;
     use flui_widgets::ListView;
 
     const COUNT: usize = 3;
@@ -113,18 +115,20 @@ pub(crate) fn a_lazily_mounted_item_handed_back_unchanged_is_not_built_again() {
         ListView::builder(COUNT, 48.0, move |index| items.get(index).cloned())
             .repaint_boundaries(false)
     };
-    let mut laid = lay_out(list(), tight(200.0, 200.0));
+    let view = || Constrain::tight(Size::new(200.0, 200.0)).child(list());
+    let mut t = Tester::mount(view());
     let after_mount = builds.get();
     assert_eq!(
         after_mount, COUNT as u32,
         "every item is visible and built once"
     );
-    laid.pump_widget(list());
+    t.replace_root(view());
     assert_eq!(
         builds.get(),
         after_mount,
         "the same items were offered again"
     );
+    t.finish();
 }
 
 /// Counts the copies made of it.
@@ -159,13 +163,14 @@ pub(crate) fn an_element_keeps_the_view_it_is_offered_without_copying_it() {
         }
         .boxed()
     };
-    let mut harness = mount(Directionality::new(TextDirection::Ltr, offer()));
+    let mut t = Tester::mount(Directionality::new(TextDirection::Ltr, offer()));
     for direction in [TextDirection::Rtl, TextDirection::Ltr] {
-        harness.swap_root(Directionality::new(direction, offer()));
+        t.replace_root(Directionality::new(direction, offer()));
     }
     assert_eq!(
         copies.get(),
         0,
         "the element copied the view it was offered"
     );
+    t.finish();
 }

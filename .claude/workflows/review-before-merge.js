@@ -18,13 +18,23 @@ export const meta = {
 //   head      the reviewed commit (default: HEAD)
 //   since     the head an earlier read covered; this read starts from the fix after it
 //   unread    lenses the earlier read could not run; they read the whole change, not the fix
+//   lenses    with since: the lenses that read the fix, as the earlier read's result names them in
+//             `lenses_with_findings` (those with a finding the judge confirmed or left unaccounted
+//             for, and tests after a confirmed mutant); "unread" lenses join them.
+//             Left out, or without a since that places, every lens reads
 //   mode      "design" reads an ADR or a spec's design with the design lenses, before its code;
 //             anything else (the default) reads a change
+//   tier      the strongest model a reader or the judge may run on: "sonnet" (tests, documents,
+//             mechanical changes), "opus" (ordinary code; the default for a change) or "fable"
+//             (public API, ADR, unsafe, concurrency, architecture; the default for a design)
 //   mutants   a worktree checked out detached at the reviewed head for a cargo-gamma run over this
 //             change (AGENTS.md "Before each push" item 10, docs/testing.md "A change's own
 //             lines"): its `change.diff` is the diff the run took with `--in-diff`, and its
 //             `target/cargo-gamma/gamma-report.json` the report; each mutant that survived or
 //             that no test reached is a finding
+//   preflight the file tools/preflight.sh wrote for the reviewed head (docs/testing.md, "A
+//             change's own lines"): the records reader starts from its removed names that
+//             documents still name and from the expectations it lists
 const opts = args || {}
 const checkout = opts.checkout || '.'
 const notes = []
@@ -393,6 +403,18 @@ if (mode !== 'change' && mode !== 'design') {
 }
 const lenses = mode === 'design' ? DESIGN_LENSES : LENSES
 
+// `tier` is the strongest model the read may start, chosen by what the change touches: `sonnet`
+// for tests, documents and mechanical changes, `opus` for ordinary feature and runtime code,
+// `fable` for public API, an ADR, unsafe code, concurrency or architecture. No reader and no judge
+// runs above it; a lens written for a stronger model reads on the tier's. Left out, a change reads
+// at `opus` and a design, which decides an ADR or a spec, at `fable`.
+const TIERS = ['haiku', 'sonnet', 'opus', 'fable']
+const tier = opts.tier === undefined || opts.tier === null || opts.tier === '' ? (mode === 'design' ? 'fable' : 'opus') : opts.tier
+if (tier !== 'sonnet' && tier !== 'opus' && tier !== 'fable') {
+  return unavailable(`tier ${JSON.stringify(opts.tier)} is none of "sonnet", "opus" and "fable"`)
+}
+const capped = (model) => (TIERS.indexOf(model) > TIERS.indexOf(tier) ? tier : model)
+
 // An agent that runs commands and reports their output (the scope step, the diff check, the
 // mutation read) sometimes fills a field it was asked to leave empty with quotes (`""`, `' '`) or
 // whitespace. Those three answers are read through `blankQuotes`: a string that is whitespace, inside
@@ -428,6 +450,18 @@ if (opts.unread !== undefined) {
     else unknownUnread.push(key)
   }
 }
+// The read of a fix runs the lenses that confirmed a finding in the earlier read: the others found
+// nothing there, and the preflight over the fix answers the mechanical part of every lens (its
+// mutants, its removed names, its expectations). `null` is every lens.
+let chosen = null
+const unknownChosen = []
+if (opts.lenses !== undefined && opts.lenses !== null && opts.lenses !== '') {
+  chosen = []
+  for (const key of Array.isArray(opts.lenses) ? opts.lenses : [opts.lenses]) {
+    if (lenses.some((l) => l.key === key)) chosen.push(key)
+    else unknownChosen.push(key)
+  }
+}
 
 function unavailable(reason, extra = {}) {
   log(`Independent read unavailable: ${reason}`)
@@ -460,6 +494,13 @@ const mutantsDir = opts.mutants === undefined || opts.mutants === null || opts.m
 if (mutantsDir && (typeof mutantsDir !== 'string' || !QUOTABLE.test(mutantsDir))) {
   return unavailable(`the mutants path ${JSON.stringify(mutantsDir)} is not a string or holds a quote or a line break`)
 }
+const preflightFile = opts.preflight === undefined || opts.preflight === null || opts.preflight === '' ? '' : opts.preflight
+if (preflightFile && (typeof preflightFile !== 'string' || !QUOTABLE.test(preflightFile))) {
+  return unavailable(`the preflight path ${JSON.stringify(preflightFile)} is not a string or holds a quote or a line break`)
+}
+// The turn's output tokens before the first agent, so the result can say what this read added.
+// The runtime counts the session's own output in the same pool, and no input tokens.
+const spentBefore = typeof budget === 'undefined' || !budget ? null : budget.spent()
 if (typeof checkout !== 'string' || !QUOTABLE.test(checkout)) {
   return unavailable(`the checkout path ${JSON.stringify(checkout)} is not a string or holds a quote or a line break`)
 }
@@ -539,6 +580,24 @@ const fixRange = !since
 if (unknownUnread.length) {
   notes.push(`"unread" names ${unknownUnread.map((k) => JSON.stringify(k)).join(', ')}, not a lens (${lenses.map((l) => l.key).join(', ')}); ${fixRange ? 'no lens was spared the fix note for it.' : 'there was no fix note to spare it from.'}`)
 }
+if (unknownChosen.length) {
+  notes.push(`"lenses" names ${unknownChosen.map((k) => JSON.stringify(k)).join(', ')}, not a lens (${lenses.map((l) => l.key).join(', ')}); it was left out.`)
+}
+// A first read, or a fix whose earlier head cannot be placed, is read through every lens.
+if (chosen && !since) notes.push('"lenses" narrows only the read of a fix; without a since that places, every lens read.')
+const reading = chosen && since ? lenses.filter((l) => chosen.includes(l.key) || unread.includes(l.key)) : lenses
+const spared = lenses.filter((l) => !reading.includes(l))
+if (!reading.length) {
+  return {
+    base: scope.base,
+    head: scope.head,
+    confirmed: [],
+    rejected: [],
+    lenses_with_findings: [],
+    markdown: `${header} No lens reads this fix: "lenses" names none and "unread" names none.${footer()}`,
+  }
+}
+if (spared.length) notes.push(`Not read again, being neither in "lenses" nor "unread": ${spared.map((l) => l.key).join(', ')}.`)
 // The checkout's working tree may move while the readers run (the author keeps working), so
 // everyone reads the head from git.
 const whereToRead = `Read the reviewed head from git, never from the working tree, which may hold other edits: \`git -C ${dir} show ${scope.head}:<path>\`, \`git -C ${dir} grep <pattern> ${scope.head} -- <paths>\`, \`git -C ${dir} ls-tree -r --name-only ${scope.head} <dir>\`.`
@@ -548,12 +607,12 @@ function readerPrompt(lens) {
     ? `An earlier read covered up to ${since}. Start from ${fixRange}: the fix is where the next defect usually is. Judge the whole change, not only the fix.`
     : ''
   const preamble = mode === 'design'
-    ? `You are one of ${lenses.length} independent readers of a design for FLUI (an ADR, a spec's design) before the code it decides is written or changed. You have seen none of the author's conversation, plan or pull-request body; do not look for them.
+    ? `You are one of ${reading.length} independent readers of a design for FLUI (an ADR, a spec's design) before the code it decides is written or changed. You have seen none of the author's conversation, plan or pull-request body; do not look for them.
 
 The design: ${range} (${scope.files.length} files; the reviewed head is ${scope.head}). Read each design document in full as that head has it, and the code it governs as it stands there. ${whereToRead} ${fixNote}
 
 Assume the design allows a defect of the kinds your lens names and find the order of events, the state or the input it permits, from the documents and from the code they govern. Other readers cover the other kinds; stay in your lens.`
-    : `You are one of ${lenses.length} independent readers of a change to FLUI before it merges. You have seen none of the author's conversation, plan or pull-request body; do not look for them.
+    : `You are one of ${reading.length} independent readers of a change to FLUI before it merges. You have seen none of the author's conversation, plan or pull-request body; do not look for them.
 
 The change: ${range} (${scope.files.length} files; the reviewed head is ${scope.head}). ${whereToRead} ${fixNote}
 
@@ -567,8 +626,11 @@ Do not edit anything, and do not build or run tests: the other readers share thi
 
 ${findingRule}
 
-Your lens: ${lens.focus}`
+Your lens: ${lens.focus}${lens.key === 'records' && mode === 'change' && preflightFile ? `\n\n${preflightNote}` : ''}`
 }
+// The preflight is the author's run of a script, read as evidence and checked like any other: it
+// names the head it read, and a name search finds only what is named.
+const preflightNote = `The author's preflight (tools/preflight.sh) is the file '${preflightFile}': read it with \`cat\`. Its first sentence names the head it read by a prefix of the sha; when that is not a prefix of ${scope.head}, write so in "tried" and do not use the file; a report that says it stopped before its end lists only part of the change. Each name its "Removed or renamed, still named" section lists is a candidate finding: confirm it at the reviewed head or set it aside. Each edit its "Expectations" section lists is judged on the code, as above. Then look for what a search by name cannot find: a rule changed in prose, a count, a field or variant, a citation.`
 
 phase('Read')
 // The mutation run is read beside the readers. It ran in a worktree of its own, detached at the
@@ -592,16 +654,18 @@ When a file cannot be read or a command fails, put the command and its error in 
     )
   : null
 const reads = await parallel(
-  lenses.map((lens) => async () => {
-    const options = { phase: 'Read', label: `read:${lens.key}`, schema: FINDINGS_SCHEMA, model: lens.model, effort: 'high' }
+  reading.map((lens) => async () => {
+    let model = capped(lens.model)
+    // A fallback the tier already brought the lens down to is no second attempt.
+    const fallback = lens.fallback && capped(lens.fallback) !== model ? capped(lens.fallback) : ''
+    const options = { phase: 'Read', label: `read:${lens.key}`, schema: FINDINGS_SCHEMA, model, effort: 'high' }
     let read = await attempt(readerPrompt(lens), options)
-    let model = lens.model
     // The first failure is kept beside the second: a lens that fails twice reports both.
     let first = ''
-    if (read.error && lens.fallback) {
-      first = `${lens.model}: ${read.error}`
-      log(`read:${lens.key} on ${first}; ${lens.fallback} reads instead`)
-      model = lens.fallback
+    if (read.error && fallback) {
+      first = `${model}: ${read.error}`
+      log(`read:${lens.key} on ${first}; ${fallback} reads instead`)
+      model = fallback
       read = await attempt(readerPrompt(lens), { ...options, label: `read:${lens.key}:${model}`, model })
     }
     return read.error
@@ -612,7 +676,7 @@ const reads = await parallel(
   }),
 )
 const done = reads.filter((r) => r && !r.error)
-const failed = lenses.filter((l) => !done.some((r) => r.lens === l.key)).map((l) => {
+const failed = reading.filter((l) => !done.some((r) => r.lens === l.key)).map((l) => {
   const r = reads.find((x) => x && x.lens === l.key)
   if (!r) return { lens: l.key, error: 'the reader threw' }
   return { lens: l.key, error: r.first ? `${r.first}; then ${r.model}: ${r.error}` : `${r.model}: ${r.error}` }
@@ -627,6 +691,9 @@ notes.push(
 let mutation = 'none supplied'
 const mutantFindings = []
 const listed = (xs, count) => `${xs.map((x) => `${x.file}:${x.line} ${x.mutation}`).join('; ')}${count > xs.length ? `; and ${count - xs.length} more in the report` : ''}`
+if (mode === 'change' && !preflightFile) {
+  notes.push('No preflight was supplied (AGENTS.md "Before each push"); the records reader searched without its lists.')
+}
 if (mode === 'design') {
   // A design has no lines of Rust to mutate; a run passed beside it is not read.
   mutation = 'not used for a design'
@@ -696,7 +763,7 @@ const reported = [
   ...done.flatMap((r) => r.findings.map((f) => ({ ...f, lens: r.lens }))),
   ...mutantFindings.map((f) => ({ ...f, lens: 'mutants' })),
 ].map((f, i) => ({ ...f, n: i + 1 }))
-log(`${reported.length} findings from ${done.length} of ${lenses.length} readers and the mutation run (${mutation})`)
+log(`${reported.length} findings from ${done.length} of ${reading.length} readers and the mutation run (${mutation})`)
 
 phase('Judge')
 const judgePrompt =
@@ -719,22 +786,28 @@ ${JSON.stringify(reported, null, 1)}
 What each reader tried and ruled out (JSON):
 ${JSON.stringify(done.map((r) => ({ lens: r.lens, tried: r.tried })), null, 1)}`
 
-// The judge decides what the author must answer, so it runs on the strongest model the account
-// can start; when that one fails, the next one judges. A note is written once the outcome it
+// The judge decides what the author must answer, so it runs on the tier's model; when that one
+// fails, the model below it judges (none below sonnet). A note is written once the outcome it
 // reports is known.
 const judgeOptions = { phase: 'Judge', label: 'judge', schema: VERDICT_SCHEMA, effort: 'high' }
-let judge = 'fable'
-let judged = await attempt(judgePrompt, { ...judgeOptions, model: 'fable' })
+const lowerJudge = tier === 'sonnet' ? '' : TIERS[TIERS.indexOf(tier) - 1]
+let judge = tier
+let judged = await attempt(judgePrompt, { ...judgeOptions, model: tier })
 if (judged.error) {
-  const fableError = judged.error
-  log(`The fable judge: ${fableError}; opus judges.`)
-  judged = await attempt(judgePrompt, { ...judgeOptions, label: 'judge:opus', model: 'opus' })
-  if (judged.error) {
+  const firstError = judged.error
+  if (!lowerJudge) {
     judge = null
-    notes.push(`No judge: fable returned ${fableError}; opus returned ${judged.error}.`)
+    notes.push(`No judge: ${tier} returned ${firstError}.`)
   } else {
-    judge = 'opus'
-    notes.push(`Judged on opus after the fable judge returned ${fableError}.`)
+    log(`The ${tier} judge: ${firstError}; ${lowerJudge} judges.`)
+    judged = await attempt(judgePrompt, { ...judgeOptions, label: `judge:${lowerJudge}`, model: lowerJudge })
+    if (judged.error) {
+      judge = null
+      notes.push(`No judge: ${tier} returned ${firstError}; ${lowerJudge} returned ${judged.error}.`)
+    } else {
+      judge = lowerJudge
+      notes.push(`Judged on ${lowerJudge} after the ${tier} judge returned ${firstError}.`)
+    }
   }
 }
 
@@ -745,6 +818,17 @@ const nothingFound = done
   .filter((r) => !r.findings.length)
   .map((r) => `The ${r.lens} lens found nothing; it tried: ${r.tried.join(' | ')}`)
 const triedBlock = nothingFound.length ? `\n\n${nothingFound.join('\n')}` : ''
+// What each lens reported, what the judge kept of it, and the output tokens the read added: the
+// numbers that show which lens earns its cost.
+const tally = (confirmedEntries) =>
+  [...reading.map((l) => l.key), ...(mutantFindings.length ? ['mutants'] : [])].map((key) => ({
+    lens: key,
+    reported: reported.filter((f) => f.lens === key).length,
+    confirmed: confirmedEntries ? confirmedEntries.filter((c) => c.lenses.includes(key)).length : null,
+  }))
+const spent = spentBefore === null ? null : budget.spent() - spentBefore
+const tallyLine = (rows) =>
+  `Findings by lens (reported${rows[0].confirmed === null ? '' : '/confirmed'}): ${rows.map((r) => `${r.lens} ${r.reported}${r.confirmed === null ? '' : `/${r.confirmed}`}`).join(', ')}. ${spent === null ? 'Output tokens: not counted by this runtime.' : `Output tokens of the turn while this read ran: ${spent} (the session's own output in that time included; input tokens are not counted).`}`
 
 if (!judge) {
   return {
@@ -755,7 +839,11 @@ if (!judge) {
     findings: reported,
     confirmed: [],
     rejected: [],
-    markdown: `${header} ${lensLine}\n\nNo judge could be started, so the readers' findings below are unverified: the author answers each one.\n\n${reported.map(readerFindingLine).join('\n')}${triedBlock}${footer()}`,
+    lens_counts: tally(null),
+    // Unjudged, every finding stands: each lens that reported one reads the fix.
+    lenses_with_findings: lenses.map((l) => l.key).filter((key) => reported.some((f) => f.lens === key) || (key === 'tests' && mutantFindings.length > 0)),
+    output_tokens: spent,
+    markdown: `${header} ${lensLine}\n\nNo judge could be started, so the readers' findings below are unverified: the author answers each one.\n\n${reported.map(readerFindingLine).join('\n')}${triedBlock}\n\n${tallyLine(tally(null))}${footer()}`,
   }
 }
 
@@ -786,6 +874,18 @@ if (unaccounted.length) {
 if (notKept.length) {
   notes.push(`Verified nits beyond the five kept: ${notKept.map((e) => e.title).join('; ')}.`)
 }
+// A lens whose finding was confirmed reads the fix; a reader finding the judge left unaccounted
+// keeps its lens in, since nobody has ruled it out. The mutation run is not a lens: the preflight
+// over the fix runs it again.
+const counts = tally(confirmed)
+// A confirmed mutant is answered with a test, so the tests lens reads that fix.
+const mutantKept = counts.some((r) => r.lens === 'mutants' && r.confirmed > 0) || unaccounted.some((f) => f.lens === 'mutants')
+const withFindings = lenses
+  .map((l) => l.key)
+  .filter((key) => counts.some((r) => r.lens === key && r.confirmed > 0) || unaccounted.some((f) => f.lens === key) || (key === 'tests' && mutantKept))
+const fixLine = withFindings.length
+  ? ` The read of a fix passes \`since: "${scope.head}"\` and \`lenses: ${JSON.stringify(withFindings)}\`.`
+  : ''
 
 return {
   base: scope.base,
@@ -798,5 +898,8 @@ return {
   rejected: verdict.rejected,
   not_kept: notKept,
   unaccounted,
-  markdown: `${header} ${lensLine}\n\n${confirmedList}${rejectedBlock}${triedBlock}${footer()}`,
+  lens_counts: counts,
+  lenses_with_findings: withFindings,
+  output_tokens: spent,
+  markdown: `${header} ${lensLine}\n\n${confirmedList}${rejectedBlock}${triedBlock}\n\n${tallyLine(counts)}${fixLine}${footer()}`,
 }

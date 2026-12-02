@@ -16,6 +16,8 @@ mod contract_matrices;
 mod animation_pipeline;
 #[path = "attach_detach_lifecycle.rs"]
 mod attach_detach_lifecycle;
+#[path = "box_predictions.rs"]
+mod box_predictions;
 #[path = "cross_protocol_layout.rs"]
 mod cross_protocol_layout;
 #[path = "custom_paint_text.rs"]
@@ -74,6 +76,8 @@ mod pipeline_scenarios;
 mod presented_placement;
 #[path = "render_viewport.rs"]
 mod render_viewport;
+#[path = "seam_records.rs"]
+mod seam_records;
 #[path = "semantics_assembly.rs"]
 mod semantics_assembly;
 #[path = "sliver_direction_matrix.rs"]
@@ -120,3 +124,6 @@ mod leaf_payload;
 
 #[path = "layout_record.rs"]
 mod layout_record;
+
+#[path = "virtualizer.rs"]
+mod virtualizer;

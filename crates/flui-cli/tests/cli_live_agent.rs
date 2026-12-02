@@ -10,9 +10,13 @@
 //! drive the device, the scenario fails as that device's entry of
 //! `docs/gaps.md` ([`KNOWN_GAPS`]), and fails outright once the entry closes.
 //!
-//! On the desktop a second scenario drives the acceptance application
+//! On Linux, macOS and Windows a second scenario saves two edits of the counter while it runs and
+//! reads the count kept across both reloads.
+//!
+//! On the desktop another scenario drives the acceptance application
 //! (`tests/fixtures/acceptance_app/`) the same way: from its home page to
 //! Settings and back, through `flui mcp` alone.
+use std::ffi::OsStr;
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -186,6 +190,28 @@ impl Drop for Mcp {
     }
 }
 
+/// A running `flui perf record`. Dropped before its steps finished, on a failed step, it is
+/// killed: closing its input would stop the span and append a record of the failed steps,
+/// which later nights would read as history.
+struct Recorder(Option<std::process::Child>);
+
+impl Recorder {
+    /// The steps finished: the end of input stops the span and the record is appended.
+    fn finish(mut self) -> std::process::ExitStatus {
+        let mut child = self.0.take().expect("BUG: a recorder finishes once");
+        drop(child.stdin.take());
+        child.wait().expect("flui perf record ends")
+    }
+}
+
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
 /// `flui run` and everything it launched: the `cargo run` under it and the
 /// app under that. Dropping it, on success or on a failed assertion, stops
 /// the whole tree: Ctrl-C first, so `flui run` stops the app the way a
@@ -252,6 +278,11 @@ fn assert_running(run: &mpsc::Receiver<Value>, what: &str) {
         if matches!(event["event"].as_str(), Some("run.app.exit" | "error")) {
             panic!("the app ended before the {what}: {event}");
         }
+        // A failed build leaves `flui run` watching for an edit no scenario makes.
+        assert!(
+            !(event["event"] == "run.build.done" && event["ok"] == false),
+            "the app failed to build before the {what}: {event}"
+        );
     }
 }
 
@@ -289,27 +320,48 @@ fn count(tree: &Value) -> Option<u64> {
     })
 }
 
+/// How `flui run` treats the project's edits.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Edits {
+    /// `--no-hot-reload`: an edit does nothing to the running app.
+    Ignored,
+    /// The default: each saved edit reloads the app.
+    Reloaded,
+}
+
 /// `flui run --agent --device <device>` in `project`, its JSON events on the
-/// returned channel, and whether the app started: an `Err` carries the
-/// message `flui run` reported instead. `env` is added to the run's
-/// environment. The channel comes first, so bound in this order it drops
+/// returned channel, and whether the app started, with the events before its start: an `Err`
+/// carries the message `flui run` reported instead. `edits` says what a saved edit does,
+/// and `env` sets each variable named with a value in the run's environment and removes each one
+/// named with none. The channel comes first, so bound in this order it drops
 /// after the run on every exit and still takes the run's last events while
 /// the run stops (locals drop in reverse order).
 fn launch(
     project: &Path,
     device: &str,
-    env: &[(&str, &Path)],
-) -> (mpsc::Receiver<Value>, Session, Result<(), String>) {
+    edits: Edits,
+    env: &[(&str, Option<&OsStr>)],
+) -> (mpsc::Receiver<Value>, Session, Result<Vec<Value>, String>) {
     let mut command = flui();
     command
         .current_dir(project)
         .env("CARGO_NET_OFFLINE", "true")
-        .args(["--json", "run", "--agent", "--no-hot-reload", "--device"])
+        // Only `env` turns images off, whatever the shell set.
+        .env_remove("FLUI_RUN_IMAGES")
+        .args(["--json", "run", "--agent"]);
+    if edits == Edits::Ignored {
+        command.arg("--no-hot-reload");
+    }
+    command
+        .arg("--device")
         .arg(device)
         .stdin(Stdio::null())
         .stdout(Stdio::piped());
     for (key, value) in env {
-        command.env(key, value);
+        match value {
+            Some(value) => command.env(key, value),
+            None => command.env_remove(key),
+        };
     }
     let (events, received) = mpsc::channel::<Value>();
     let mut run = Session::spawn(command);
@@ -324,14 +376,19 @@ fn launch(
             }
         }
     });
+    let mut before = Vec::new();
     let started = loop {
         let Ok(event) = received.recv() else {
             break Err("flui run ended before the app started".to_owned());
         };
         match event["event"].as_str() {
-            Some("run.app.start" | "run.android.start" | "run.web.open") => break Ok(()),
+            Some("run.app.start" | "run.android.start" | "run.web.open") => break Ok(before),
             Some("error") => break Err(event["message"].to_string()),
-            _ => {}
+            // A failed build leaves `flui run` watching for an edit no scenario makes.
+            Some("run.build.done") if event["ok"] == false => {
+                break Err(format!("the app failed to build: {event}"));
+            }
+            _ => before.push(event),
         }
     };
     (received, run, started)
@@ -386,7 +443,7 @@ fn an_agent_presses_the_counter_on_a_live_device() {
     let project = counter_project(workdir.path(), "flui_live_agent");
 
     // Dropped last, after `mcp`: on every exit, a failed assertion included.
-    let (received, _run, started) = launch(&project, &device, &[]);
+    let (received, _run, started) = launch(&project, &device, Edits::Ignored, &[]);
 
     if let Some(gap) = known_gap {
         match started {
@@ -395,7 +452,7 @@ fn an_agent_presses_the_counter_on_a_live_device() {
                 return;
             }
             Err(message) => panic!("the scenario failed as {message}, expected docs/gaps.md#{gap}"),
-            Ok(()) => panic!(
+            Ok(_) => panic!(
                 "docs/gaps.md#{gap} is closed on {platform}: remove it from KNOWN_GAPS and \
                  update the entry"
             ),
@@ -415,6 +472,360 @@ fn an_agent_presses_the_counter_on_a_live_device() {
     mcp.read_until(&received, "count of 1", |tree| {
         (count(tree) == Some(1)).then_some(())
     });
+}
+
+/// `RUSTC_WRAPPER` set empty, which names no rustc wrapper for a run whatever the host's
+/// environment or cargo configuration names, so that an edit of the sources runs the image's
+/// recorded compile.
+fn no_rustc_wrapper() -> (&'static str, Option<&'static OsStr>) {
+    ("RUSTC_WRAPPER", Some(OsStr::new("")))
+}
+
+/// How long a saved edit may take to reach the running app: an image of the library is built
+/// against the development dylib the run built at its start.
+const RELOAD: Duration = Duration::from_mins(10);
+
+/// The next `run.reload` report on `run`, failing when the app ends first or none comes within
+/// [`RELOAD`].
+fn next_reload(run: &mpsc::Receiver<Value>, what: &str) -> Value {
+    next_reload_after(run, what).1
+}
+
+/// The events `run` reported before its next `run.reload`, and that report, failing as
+/// [`next_reload`] does.
+fn next_reload_after(run: &mpsc::Receiver<Value>, what: &str) -> (Vec<Value>, Value) {
+    let deadline = Instant::now() + RELOAD;
+    let mut before = Vec::new();
+    loop {
+        let event = run
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap_or_else(|_| panic!("no reload of {what} within {RELOAD:?}"));
+        match event["event"].as_str() {
+            Some("run.reload") => return (before, event),
+            Some("run.app.exit" | "error") => panic!("the app ended before {what}: {event}"),
+            _ => before.push(event),
+        }
+    }
+}
+
+/// Whether some node of `tree` is named `label`.
+fn shows(tree: &Value, label: &str) -> bool {
+    nodes(tree)
+        .into_iter()
+        .any(|node| node["name"] == label || node["value"] == label)
+}
+
+/// A module the scenario of two images adds to the counter. A render object of the application's
+/// own states its size in its layout, under a semantics node the agent reads its bounds from: an
+/// edit of that size is a body edit, its image adopts the element and moves the render object
+/// behind the image's code (ADR-0394 §2), so the next layout runs the new size. A stateful view
+/// a macro declares inside a body holds a state of a size the invocation states: an edit of that
+/// size is a body edit too, and the adopt is refused by the element's size (§3, guard 3).
+const SWATCH: &str = r#"//! A render object of the application's own.
+
+use flui::geometry::Size;
+use flui::prelude::*;
+use flui::rendering::{
+    BoxConstraints, BoxDryLayoutContext, BoxLayoutContext, BoxParentData, BoxProtocol, Leaf,
+    PaintContext, RenderBox, RenderResult, RenderUpdateImpact,
+};
+use flui::view::{BoxedView, RenderObjectContext, RenderView};
+use flui::widgets::Semantics;
+
+#[derive(Debug, flui::foundation::inspect::Inspect)]
+pub struct SwatchBox;
+
+impl RenderBox for SwatchBox {
+    type Arity = Leaf;
+    type ParentData = BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut BoxLayoutContext<'_, Leaf, BoxParentData>,
+    ) -> RenderResult<Size> {
+        Ok(ctx.constrain(Size::new(24.0, 16.0)))
+    }
+
+    fn compute_dry_layout(
+        &self,
+        constraints: BoxConstraints,
+        _ctx: &mut BoxDryLayoutContext<'_>,
+    ) -> RenderResult<Size> {
+        Ok(constraints.constrain(Size::new(24.0, 16.0)))
+    }
+
+    fn paint(&self, _ctx: &mut PaintContext<'_, Leaf>) {}
+}
+
+#[derive(Clone)]
+pub struct SwatchView;
+
+impl RenderView for SwatchView {
+    type Protocol = BoxProtocol;
+    type RenderObject = SwatchBox;
+
+    fn create_render_object(&self, _: &RenderObjectContext<'_>) -> SwatchBox {
+        SwatchBox
+    }
+
+    fn update_render_object(
+        &self,
+        _: &RenderObjectContext<'_>,
+        _: &mut SwatchBox,
+    ) -> RenderUpdateImpact {
+        RenderUpdateImpact::NONE
+    }
+}
+
+flui::view::impl_render_view!(SwatchView);
+
+/// The swatch under a node of its own, named `Swatch`.
+pub fn swatch() -> Semantics {
+    Semantics::new()
+        .container(true)
+        .label("Swatch")
+        .child(SwatchView)
+}
+
+/// Declares a stateful view `$view` whose state `$state` holds `$bytes` bytes.
+macro_rules! padded {
+    ($view:ident, $state:ident, $bytes:expr) => {
+        #[derive(Clone, StatefulView)]
+        pub struct $view;
+
+        pub struct $state {
+            bytes: [u8; $bytes],
+        }
+
+        impl StatefulView for $view {
+            type State = $state;
+
+            fn create_state(&self, _ctx: &dyn LifecycleContext) -> $state {
+                $state { bytes: [0; $bytes] }
+            }
+        }
+
+        impl ViewState<$view> for $state {
+            fn build(&self, _view: &$view, _ctx: &dyn BuildContext) -> impl IntoView {
+                Text::new(format!("{} bytes", self.bytes.len()))
+            }
+        }
+    };
+}
+
+/// A view declared inside this body: the invocation's tokens hold no item keyword, so an edit of
+/// its size is an edit of the body. The type has no name outside it, so it leaves erased.
+pub fn padded() -> BoxedView {
+    padded!(PaddedView, PaddedState, 4);
+    BoxedView::new(PaddedView)
+}
+"#;
+
+/// The width of the node named `Swatch`, in the surface's pixels.
+fn swatch_width(tree: &Value) -> Option<f64> {
+    nodes(tree)
+        .into_iter()
+        .find(|node| node["name"] == "Swatch")?["surface_rect"]["width"]
+        .as_f64()
+}
+
+/// A `flui create` counter keeps its count across two edits on the desktops: each saved edit
+/// of its library is built as an image the running app loads, and the element tree adopts it
+/// with its `State`, so the label changes and the count the button raised stays (ADR-0394). A
+/// third image changes the size the application's own render object lays out at (`SWATCH`): its
+/// render object runs the new code.
+/// A fourth doubles the state of a view a macro declares in a body: placement reads it as a body
+/// edit, and the element's size refuses its adopt, which the app raises to a restart. A fifth
+/// edit adds a field to the state, which loads its image at a restart: the entry runs
+/// again and the count starts over (ADR-0393 §4). Run where `FLUI_CLI_LIVE_DEVICE` is
+/// `desktop`.
+#[test]
+fn an_edited_counter_keeps_its_count_across_two_images() {
+    const TEST: &str = "an_edited_counter_keeps_its_count_across_two_images";
+    if !on_the_desktop(TEST) {
+        return;
+    }
+    let workdir = TempDir::new().expect("scaffold workdir");
+    let project = counter_project(workdir.path(), "flui_two_images");
+    let lib = project.join("src/lib.rs");
+    let swatch = project.join("src/swatch.rs");
+    std::fs::write(&swatch, SWATCH).expect("write the swatch module");
+    let counter = std::fs::read_to_string(&lib).expect("read the counter's library");
+    let with_swatch = counter
+        .replacen(
+            "use flui::widgets::SafeArea;\n",
+            "use flui::widgets::SafeArea;\n\nmod swatch;\n",
+            1,
+        )
+        .replacen(
+            "                    SizedBox::height(16.0),\n                    Text::new(count",
+            "                    swatch::swatch(),\n                    swatch::padded(),\n                    SizedBox::height(16.0),\n                    Text::new(count",
+            1,
+        );
+    assert!(
+        with_swatch.contains("mod swatch;") && with_swatch.contains("swatch::swatch(),"),
+        "the counter shows the swatch"
+    );
+    std::fs::write(&lib, with_swatch).expect("save the counter with its swatch");
+    // A rustc wrapper the host names (an `sccache`) builds every image through cargo; an empty one
+    // names none, over the environment and cargo's configuration alike.
+    let (received, _run, started) =
+        launch(&project, "desktop", Edits::Reloaded, &[no_rustc_wrapper()]);
+    started.unwrap_or_else(|message| panic!("{message}"));
+
+    let mut mcp = connect(&project, None, &received);
+    let increment = mcp.read_until(&received, "Increment button with a count of 0", |tree| {
+        (count(tree) == Some(0)).then(|| button(tree, "Increment"))?
+    });
+    mcp.call(
+        "flui_act",
+        json!({ "element": increment, "action": "invoke" }),
+    )
+    .unwrap_or_else(|error| panic!("pressing Increment failed: {error}"));
+    mcp.read_until(&received, "count of 1", |tree| {
+        (count(tree) == Some(1)).then_some(())
+    });
+
+    let mut label = "You have pushed the button this many times:".to_owned();
+    for edited in ["Pushed so far:", "Pressed so far:"] {
+        let source = std::fs::read_to_string(&lib).expect("read the counter's library");
+        assert!(source.contains(&label), "the library shows {label:?}");
+        std::fs::write(&lib, source.replacen(&label, edited, 1)).expect("save the edit");
+        let (before, reload) = next_reload_after(&received, edited);
+        // The start's build through cargo recorded the image's compile, and each edit of the
+        // sources runs it again without cargo (ADR-0394 §1).
+        assert_eq!(
+            before
+                .iter()
+                .filter(|event| event["event"] == "run.image")
+                .collect::<Vec<&Value>>(),
+            [&json!({ "event": "run.image", "cargo": false })],
+            "the edit's image is built by the recorded compile: {before:?}"
+        );
+        assert_eq!(
+            reload["reason"],
+            json!({ "kind": "bodies", "file": "src/lib.rs" }),
+            "the report is the edit's: {reload}"
+        );
+        assert_eq!(
+            reload["outcome"],
+            json!({ "applied": { "tier": "reassemble" } }),
+            "an edit of `build` is reassembled, and the report names no view behind and no \
+             changed body kept state runs: {reload}"
+        );
+        mcp.read_until(
+            &received,
+            &format!("{edited:?} with the count of 1"),
+            |tree| (shows(tree, edited) && count(tree) == Some(1)).then_some(()),
+        );
+        label = edited.to_owned();
+    }
+
+    // The swatch's layout states a size twice as wide: the render object adopted with its element
+    // lays out with the new image's code, so its node is twice as wide, and the count stays.
+    let narrow = mcp.read_until(&received, "the swatch's width", swatch_width);
+    assert!(
+        narrow >= 1.0,
+        "the swatch is laid out with a width, read {narrow}"
+    );
+    let source = std::fs::read_to_string(&swatch).expect("read the swatch module");
+    assert_eq!(
+        source.matches("24.0").count(),
+        2,
+        "the swatch states its width twice"
+    );
+    std::fs::write(&swatch, source.replace("24.0", "48.0")).expect("save the edit");
+    let reload = next_reload(&received, "the swatch's width");
+    assert_eq!(
+        reload["reason"],
+        json!({ "kind": "bodies", "file": "src/swatch.rs" }),
+        "the report is the edit's: {reload}"
+    );
+    assert_eq!(
+        reload["outcome"],
+        json!({ "applied": { "tier": "reassemble" } }),
+        "an edit of `perform_layout` is reassembled, and the render object's element is not \
+         behind: {reload}"
+    );
+    mcp.read_until(
+        &received,
+        &format!("a swatch twice {narrow} wide with the count of 1"),
+        |tree| {
+            let wide = swatch_width(tree)?;
+            ((wide - 2.0 * narrow).abs() <= 1.0 && count(tree) == Some(1)).then_some(())
+        },
+    );
+
+    // The view `padded!` declares in a body gets a state twice as large. Placement reads the edit
+    // as one of bodies, but the element's size differs between the two images: its adopt is
+    // refused (ADR-0394 §3, guard 3), the reassemble names it behind, and the app raises it to a
+    // restart, which composes the application again with the count at 0.
+    let source = std::fs::read_to_string(&swatch).expect("read the swatch module");
+    let declared = "padded!(PaddedView, PaddedState, 4);";
+    assert!(
+        source.contains(declared),
+        "the swatch module declares the padded view"
+    );
+    std::fs::write(
+        &swatch,
+        source.replacen(declared, "padded!(PaddedView, PaddedState, 8);", 1),
+    )
+    .expect("save the edit");
+    let reload = next_reload(&received, "the padded view's state");
+    assert_eq!(
+        reload["reason"],
+        json!({ "kind": "bodies", "file": "src/swatch.rs" }),
+        "the edit is in a body: {reload}"
+    );
+    assert_eq!(
+        reload["outcome"]["applied"]["tier"], "reassemble",
+        "the image is reassembled before the refusal raises it: {reload}"
+    );
+    assert!(
+        reload["outcome"].to_string().contains("PaddedView"),
+        "the refused view is behind: {reload}"
+    );
+    mcp.read_until(
+        &received,
+        "the padded view's 8 bytes with the count of 0",
+        |tree| (shows(tree, "8 bytes") && count(tree) == Some(0)).then_some(()),
+    );
+
+    // A field added to the state is a shape edit (ADR-0393 §2): the image is loaded at a
+    // restart, which runs its entry and composes a new application, so the count starts over.
+    let edited = "Pushed since the restart:";
+    let source = std::fs::read_to_string(&lib).expect("read the counter's library");
+    let reshaped = source
+        .replacen(&label, edited, 1)
+        .replacen(
+            "    count: Signal<usize>,\n}",
+            "    count: Signal<usize>,\n    pub step: u8,\n}",
+            1,
+        )
+        .replacen(
+            "count: ctx.signal(0),",
+            "count: ctx.signal(0),\n            step: 1,",
+            1,
+        );
+    assert!(
+        reshaped.contains("pub step: u8") && reshaped.contains("step: 1,"),
+        "the counter's state takes the new field"
+    );
+    std::fs::write(&lib, reshaped).expect("save the edit");
+    let reload = next_reload(&received, edited);
+    assert_eq!(
+        reload["reason"]["kind"], "shape",
+        "the report is the edit's: {reload}"
+    );
+    assert_eq!(
+        reload["outcome"]["applied"]["tier"], "restart",
+        "a changed state is restarted in the process: {reload}"
+    );
+    mcp.read_until(
+        &received,
+        &format!("{edited:?} with the count of 0"),
+        |tree| (shows(tree, edited) && count(tree) == Some(0)).then_some(()),
+    );
 }
 
 /// The acceptance application (`tests/fixtures/acceptance_app/`) as a
@@ -485,6 +896,173 @@ fn acceptance_project(workdir: &Path, name: &str, storage: &str) -> PathBuf {
     project
 }
 
+/// The development dylib of a project with every official package and every facade feature that
+/// links one fits a Windows DLL (ADR-0096 §4): `flui run` reports its export count, which stays
+/// within the budget, so the run reloads by images and does not fall back to the static build.
+/// Fails if the count is over the budget or never reported. The count is a PE export table's,
+/// so the scenario runs on Windows.
+#[test]
+fn the_dylib_of_every_official_package_fits_a_windows_dll() {
+    const TEST: &str = "the_dylib_of_every_official_package_fits_a_windows_dll";
+    /// `EXPORT_BUDGET` in `crates/flui-cli/src/commands/run/dev_dylib.rs`.
+    const EXPORT_BUDGET: u64 = 55_000;
+    if !on_the_desktop(TEST) {
+        return;
+    }
+    if !cfg!(windows) {
+        eprintln!("skipping {TEST}: it reads a PE export table, which only Windows links");
+        return;
+    }
+    let workdir = TempDir::new().expect("scaffold workdir");
+    let project = counter_project(workdir.path(), "flui_every_package");
+    let manifest = project.join("Cargo.toml");
+    let written = std::fs::read_to_string(&manifest).expect("read the counter's manifest");
+    let facade_features = "features = [\"webgl2\"]";
+    assert_eq!(
+        written.matches(facade_features).count(),
+        1,
+        "the counter names the facade's features once"
+    );
+    let devtools = repo_root().join("packages/flui-devtools");
+    let every_package = written
+        .replacen(
+            facade_features,
+            "features = [\"webgl2\", \"material\", \"material-icons\", \"cupertino\", \
+             \"cupertino-icons\", \"system\", \"http\", \"images\", \"single-instance\"]",
+            1,
+        )
+        .replacen(
+            "[dependencies]\n",
+            &format!(
+                "[dependencies]\nflui-devtools = {{ path = '{}' }}\n",
+                devtools.display()
+            ),
+            1,
+        );
+    assert_ne!(every_package, written, "the manifest names every package");
+    std::fs::write(&manifest, every_package).expect("write the manifest");
+
+    let (_received, _run, started) = launch(&project, "desktop", Edits::Reloaded, &[]);
+    let before = started.unwrap_or_else(|message| panic!("{message}"));
+    let exports = before
+        .iter()
+        .find(|event| event["event"] == "run.dylib")
+        .and_then(|event| event["exports"].as_u64())
+        .unwrap_or_else(|| panic!("no `run.dylib` event before the app started: {before:?}"));
+    eprintln!("{TEST}: the development dylib exports {exports} symbols");
+    assert!(exports > 0, "the count read the export table");
+    assert!(
+        exports <= EXPORT_BUDGET,
+        "the dylib exports {exports} symbols, over the budget of {EXPORT_BUDGET}"
+    );
+}
+
+/// Times two edits of a counter's label on the desktop, as the static build restarts the process
+/// (`FLUI_RUN_IMAGES=0`) and as images reload it, and prints each one's time from the save to the
+/// reload's outcome: the measurement ADR-0096 §2 asks of a host that builds images, read from the
+/// job that runs it alone on its runner. It asserts no ratio, since a runner's speed differs from
+/// one run to the next by more than a bound could hold; it runs where `FLUI_TIME_RELOADS` is `1`
+/// and `FLUI_CLI_LIVE_DEVICE` is `desktop`, and skips elsewhere.
+#[test]
+fn an_image_reload_is_timed_against_the_static_build() {
+    const TEST: &str = "an_image_reload_is_timed_against_the_static_build";
+    if !on_the_desktop(TEST) {
+        return;
+    }
+    if std::env::var_os("FLUI_TIME_RELOADS").is_none_or(|value| value != "1") {
+        eprintln!("skipping {TEST}: set FLUI_TIME_RELOADS=1 to time this host's reloads");
+        return;
+    }
+    let workdir = TempDir::new().expect("scaffold workdir");
+    let project = counter_project(workdir.path(), "flui_reload_timing");
+    let mut label = "You have pushed the button this many times:".to_owned();
+    // The builds an application's author gets: the CI job's own build settings (no incremental
+    // compilation, line tables only) leave the run, and the development profile's incremental
+    // compilation is named, since a removed `CARGO_INCREMENTAL` left it off on the runner.
+    let authored = [
+        ("CARGO_INCREMENTAL", Some(OsStr::new("1"))),
+        no_rustc_wrapper(),
+        ("CARGO_PROFILE_DEV_DEBUG", None),
+        ("CARGO_PROFILE_TEST_DEBUG", None),
+    ];
+    let static_env = [
+        [("FLUI_RUN_IMAGES", Some(OsStr::new("0")))].as_slice(),
+        &authored,
+    ]
+    .concat();
+    let static_ms = timed_edits(&project, &static_env, "process_restart", &mut label);
+    let image_ms = timed_edits(&project, &authored, "reassemble", &mut label);
+    eprintln!(
+        "{TEST}: from the save to the outcome, the static build took {static_ms:?} ms and an \
+         image {image_ms:?} ms"
+    );
+}
+
+/// Starts `flui run` in `project` with `env`, saves two edits of the counter's label, which reads
+/// `label` and is left reading the second edit's, checks each is applied at `tier` (an image
+/// built by the recorded compile where `tier` is a reassemble), and answers
+/// each reload's milliseconds.
+fn timed_edits(
+    project: &Path,
+    env: &[(&str, Option<&OsStr>)],
+    tier: &str,
+    label: &mut String,
+) -> [u64; 2] {
+    let lib = project.join("src/lib.rs");
+    let (received, _run, started) = launch(project, "desktop", Edits::Reloaded, env);
+    let before = started.unwrap_or_else(|message| panic!("{message}"));
+    // A save before the watcher reports its paths is a change the run never sees.
+    if !before.iter().any(|event| event["event"] == "run.watch") {
+        let deadline = Instant::now() + RELOAD;
+        loop {
+            let event = received
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap_or_else(|_| panic!("flui run watched no sources within {RELOAD:?}"));
+            match event["event"].as_str() {
+                Some("run.watch") => break,
+                Some("run.app.exit" | "error") => panic!("the app ended before the watch: {event}"),
+                _ => {}
+            }
+        }
+    }
+    let mut times = [0; 2];
+    for (time, edited) in times.iter_mut().zip([
+        format!("Pushed so far ({tier}):"),
+        format!("Pressed so far ({tier}):"),
+    ]) {
+        let source = std::fs::read_to_string(&lib).expect("read the counter's library");
+        assert!(
+            source.contains(label.as_str()),
+            "the library shows {label:?}"
+        );
+        std::fs::write(&lib, source.replacen(label.as_str(), &edited, 1)).expect("save the edit");
+        let (before, reload) = next_reload_after(&received, &edited);
+        // The static build builds no image; an image of an edit of the sources is the recorded
+        // compile's, which is what these times measure (ADR-0394 §1).
+        let images = before
+            .iter()
+            .filter(|event| event["event"] == "run.image")
+            .map(|event| event["cargo"].clone())
+            .collect::<Vec<Value>>();
+        let replayed = if tier == "reassemble" {
+            vec![json!(false)]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(images, replayed, "the images the edit built: {before:?}");
+        assert_eq!(
+            reload["outcome"],
+            json!({ "applied": { "tier": tier } }),
+            "the edit is applied at {tier}: {reload}"
+        );
+        *time = reload["elapsed_ms"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("the report has its time: {reload}"));
+        *label = edited;
+    }
+    times
+}
+
 /// Whether `FLUI_CLI_LIVE_DEVICE` asks for the desktop scenarios; `test`
 /// says it skips otherwise.
 fn on_the_desktop(test: &str) -> bool {
@@ -508,7 +1086,7 @@ fn acceptance_target_dir() -> PathBuf {
 /// writes there, so under `cargo test`'s threads one run's client would read
 /// the other's credentials. nextest's `live-acceptance-app` group keeps its
 /// processes apart; this keeps the threads of one process apart.
-static ACCEPTANCE_TARGET: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static ACCEPTANCE_TARGET: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
 /// The acceptance application started with `flui run --agent` on the
 /// desktop and drawn: its home page has a Settings button. The fields drop
@@ -518,13 +1096,17 @@ static ACCEPTANCE_TARGET: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// target directory.
 struct AcceptanceRun {
     mcp: Mcp,
+    /// The generated project, where `flui perf record` finds the run's session.
+    project: PathBuf,
+    /// The target directory the app builds into, which holds the session file.
+    target_dir: PathBuf,
     _run: Session,
     /// Kept open: the thread that forwards `flui run`'s output stops reading
     /// it once nobody receives, and the run's next write to it then fails.
     _received: mpsc::Receiver<Value>,
     _documents: RunDocuments,
-    _workdir: TempDir,
-    _target: std::sync::MutexGuard<'static, ()>,
+    workdir: TempDir,
+    _target: parking_lot::MutexGuard<'static, ()>,
 }
 
 impl AcceptanceRun {
@@ -533,11 +1115,9 @@ impl AcceptanceRun {
     /// in the shared target directory, which Windows can still hold open
     /// for a moment after the run's tree is killed.
     fn start(name: &str) -> Self {
-        // A run that panicked poisons the lock; the directory is still the
-        // next run's to use.
-        let target = ACCEPTANCE_TARGET
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // A run that panicked releases the lock; the directory is the next
+        // run's to use.
+        let target = ACCEPTANCE_TARGET.lock();
         let workdir = TempDir::new().expect("scaffold workdir");
         // A storage directory of the run's own: the user's acceptance
         // application keeps its session, and a page it left open cannot start
@@ -558,7 +1138,11 @@ impl AcceptanceRun {
         let (received, run, started) = launch(
             &project,
             "desktop",
-            &[("XDG_DATA_HOME", &data), ("CARGO_TARGET_DIR", &target_dir)],
+            Edits::Ignored,
+            &[
+                ("XDG_DATA_HOME", Some(data.as_os_str())),
+                ("CARGO_TARGET_DIR", Some(target_dir.as_os_str())),
+            ],
         );
         started.unwrap_or_else(|message| panic!("{message}"));
         let mut mcp = connect(&project, Some(&target_dir), &received);
@@ -568,12 +1152,63 @@ impl AcceptanceRun {
         });
         Self {
             mcp,
+            project,
+            target_dir,
             _run: run,
             _received: received,
             _documents: documents,
-            _workdir: workdir,
+            workdir,
             _target: target,
         }
+    }
+
+    /// Runs `steps` inside a `flui perf record` span named `scenario`, which appends its
+    /// record to `records`. The span starts before the steps (the command says so on stderr)
+    /// and stops when its input is closed after them. The record names the run, platform and
+    /// commit a workflow gives: `GITHUB_RUN_NUMBER`, `FLUI_FRAME_TIMES_PLATFORM`, `GITHUB_SHA`.
+    fn measure(&mut self, records: &Path, scenario: &str, steps: impl FnOnce(&mut Mcp)) {
+        let run = std::env::var("GITHUB_RUN_NUMBER").unwrap_or_else(|_| "0".to_owned());
+        let platform = std::env::var("FLUI_FRAME_TIMES_PLATFORM")
+            .unwrap_or_else(|_| std::env::consts::OS.to_owned());
+        let commit = std::env::var("GITHUB_SHA").unwrap_or_default();
+        let mut child = flui()
+            .current_dir(&self.project)
+            .env_remove("FLUI_AGENT_ENDPOINT")
+            .env_remove("FLUI_AGENT_TOKEN")
+            .env("CARGO_TARGET_DIR", &self.target_dir)
+            .args(["perf", "record", "--scenario", scenario, "--run", &run])
+            .args(["--platform", &platform, "--commit", &commit])
+            .arg(records)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("start flui perf record");
+        let mut said = Vec::new();
+        let stderr = child.stderr.take().expect("BUG: stderr is piped");
+        let record = Recorder(Some(child));
+        let mut lines = BufReader::new(stderr).lines();
+        loop {
+            match lines.next() {
+                Some(Ok(line)) if line.contains("Measuring") => break,
+                Some(Ok(line)) => said.push(line),
+                _ => panic!(
+                    "flui perf record ended before its span started:\n{}",
+                    said.join("\n")
+                ),
+            }
+        }
+        // Read the rest as it comes, so the command never blocks on a full pipe.
+        let rest = std::thread::spawn(move || {
+            lines
+                .map_while(Result::ok)
+                .collect::<Vec<String>>()
+                .join("\n")
+        });
+        steps(&mut self.mcp);
+        let status = record.finish();
+        let rest = rest.join().expect("BUG: the reader does not panic");
+        assert!(status.success(), "flui perf record failed: {rest}");
     }
 }
 
@@ -635,6 +1270,86 @@ fn an_agent_drives_the_acceptance_app_on_the_desktop() {
     mcp.wait_for("the window to settle", json!("settled"));
 }
 
+/// The acceptance application's frame times on the desktop (ADR-0396 §4): each scenario's steps
+/// run inside a `flui perf record` span, an observer beside the driver, and the span's report
+/// is appended to the records file `FLUI_FRAME_TIMES` names, which the nightly workflow judges
+/// with `flui perf trend`. A scenario keeps the name of its perf baseline file (`tests/perf.rs`),
+/// so one name holds both its counts and its frame times. A span sees the page's transition, so
+/// each record has frames.
+#[test]
+fn the_acceptance_app_records_its_frame_times() {
+    if !on_the_desktop("the_acceptance_app_records_its_frame_times") {
+        return;
+    }
+    let mut app = AcceptanceRun::start("flui_acceptance_frames");
+    // The recorder runs in the project's directory, so a relative path is resolved here first.
+    let records = std::env::var_os("FLUI_FRAME_TIMES").map_or_else(
+        || app.workdir.path().join("frame-times.jsonl"),
+        |path| {
+            std::path::absolute(PathBuf::from(path))
+                .expect("BUG: the test's working directory resolves a records path")
+        },
+    );
+    let before = std::fs::read_to_string(&records).map_or(0, |text| text.lines().count());
+
+    let settings = app.mcp.locate_button("Settings");
+    app.measure(&records, "app_settings_open", |mcp| {
+        mcp.call(
+            "flui_act",
+            json!({ "element": settings, "action": "invoke" }),
+        )
+        .unwrap_or_else(|error| panic!("pressing Settings failed: {error}"));
+        mcp.wait_for(
+            "the Settings page",
+            json!({ "all": [
+                { "appears": button_named("Back") },
+                { "gone": button_named("Settings") },
+            ] }),
+        );
+        mcp.wait_for("the window to settle", json!("settled"));
+    });
+    let back = app.mcp.locate_button("Back");
+    app.measure(&records, "app_settings_close", |mcp| {
+        mcp.call("flui_act", json!({ "element": back, "action": "invoke" }))
+            .unwrap_or_else(|error| panic!("pressing Back failed: {error}"));
+        mcp.wait_for(
+            "the home page again",
+            json!({ "all": [
+                { "appears": button_named("Settings") },
+                { "gone": button_named("Back") },
+            ] }),
+        );
+        mcp.wait_for("the window to settle", json!("settled"));
+    });
+
+    let text = std::fs::read_to_string(&records).expect("the records file");
+    let recorded: Vec<Value> = text
+        .lines()
+        .skip(before)
+        .map(|line| serde_json::from_str(line).expect("a record is JSON"))
+        .collect();
+    let scenarios: Vec<&str> = recorded
+        .iter()
+        .map(|record| {
+            record["scenario"]
+                .as_str()
+                .expect("a record names its scenario")
+        })
+        .collect();
+    assert_eq!(
+        scenarios,
+        ["app_settings_open", "app_settings_close"],
+        "{text}"
+    );
+    for record in &recorded {
+        assert!(
+            record["report"]["frames"]
+                .as_u64()
+                .is_some_and(|frames| frames > 0),
+            "the span saw the transition's frames: {record}"
+        );
+    }
+}
 /// A locator of the button a user sees as `name`.
 fn button_named(name: &str) -> Value {
     json!({ "role": "button", "name": { "match": "exact", "text": name } })

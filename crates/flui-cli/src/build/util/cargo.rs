@@ -37,7 +37,9 @@ impl CargoTarget {
             links_dev_dependencies: self.kind == TargetKind::Example,
         }
     }
-    /// The target's name: the binary's, or the example's.
+
+    /// The target's name: the binary's or the example's, as cargo names the executable it
+    /// writes for it.
     pub(crate) fn name(&self) -> &str {
         &self.name
     }
@@ -161,18 +163,6 @@ pub(crate) fn cargo_project(dir: &Path) -> BuildResult<CargoProject> {
 /// manifest.
 pub(crate) fn target_directory(dir: &Path) -> BuildResult<PathBuf> {
     cargo_project(dir).map(|project| project.target_dir)
-}
-
-/// The directory inside a target-dir that cargo names after `profile`: `dev`
-/// and `test` build into `debug`, `bench` into `release`, and any other
-/// profile, `release` included, into its own name.
-#[must_use]
-pub(crate) fn profile_dir(profile: &str) -> &str {
-    match profile {
-        "dev" | "test" => "debug",
-        "bench" => "release",
-        other => other,
-    }
 }
 
 async fn cargo_output(dir: &Path, args: &[&str]) -> BuildResult<Vec<u8>> {

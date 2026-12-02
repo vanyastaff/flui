@@ -48,6 +48,25 @@ pub enum TargetPlatform {
 }
 
 impl TargetPlatform {
+    /// Every platform, in the order of the variants; [`Unknown`](Self::Unknown) stays last.
+    pub const ALL: [Self; 7] = [
+        Self::iOS,
+        Self::Android,
+        Self::Linux,
+        Self::MacOS,
+        Self::Windows,
+        Self::Fuchsia,
+        Self::Unknown,
+    ];
+
+    /// The platform [`as_str`](Self::as_str) names `name`, if any.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|platform| platform.as_str() == name)
+    }
+
     /// The platform this code was compiled for (`cfg!(target_os)`): the
     /// target, not the build machine, and `Unknown` on `wasm32`. A widget
     /// follows `PlatformConvention::of` instead.

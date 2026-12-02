@@ -10,7 +10,7 @@ use flui_rendering::constraints::BoxConstraints;
 use flui_semantics::{AccessibilityNodeId, ActionCall, NumericRange, SemanticsActionRequest};
 use flui_testing::a11y::{Action, ActionData, ActionRequest, NodeId, TreeId};
 use flui_testing::widgets::LaidOut;
-use flui_widgets::{Directionality, SizedBox, Slider};
+use flui_widgets::{Directionality, Semantics, SizedBox, Slider};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -20,13 +20,18 @@ type Proposals = Rc<RefCell<Vec<f64>>>;
 fn range(value: f64, min: f64, max: f64, step: f64) -> NumericRange {
     NumericRange::try_new(value, min, max, step).expect("valid range")
 }
-fn slider(range: NumericRange, log: &Proposals) -> Slider {
-    let log = Rc::clone(log);
-    Slider::new(range)
-        .label("Volume")
-        .on_changed(move |_ctx, value| log.borrow_mut().push(value))
+/// The slider under its name: `Semantics::label` is how a control is named (ADR-0407 §2).
+fn slider(range: NumericRange, log: &Proposals) -> Semantics {
+    named(unnamed(range, log))
 }
-fn standard(log: &Proposals) -> Slider {
+fn named(slider: Slider) -> Semantics {
+    Semantics::new().label("Volume").child(slider)
+}
+fn unnamed(range: NumericRange, log: &Proposals) -> Slider {
+    let log = Rc::clone(log);
+    Slider::new(range).on_changed(move |_ctx, value| log.borrow_mut().push(value))
+}
+fn standard(log: &Proposals) -> Semantics {
     slider(range(25.0, 0.0, 100.0, 10.0), log)
 }
 fn ops(laid: &LaidOut) -> Vec<DrawOp> {
@@ -191,7 +196,7 @@ pub(crate) fn slider_ambient_rtl_and_explicit_override_mirror_input_and_thumb() 
     assert_eq!(log.borrow().last(), Some(&15.0));
     laid.pump_widget(Directionality::new(
         TextDirection::Rtl,
-        standard(&log).text_direction(TextDirection::Ltr),
+        named(unnamed(range(25.0, 0.0, 100.0, 10.0), &log).text_direction(TextDirection::Ltr)),
     ));
     assert_eq!(thumb(&laid), 29.0);
     tap(&laid, 8.0, 16.0);
@@ -443,7 +448,7 @@ pub(crate) fn slider_disable_callback_replacement_and_unmount_retire_old_actions
         })
         .expect("cache increment");
     laid.dispatch_pointer_down(71.0, 16.0);
-    laid.pump_widget(Slider::new(range(25.0, 0.0, 50.0, 5.0)).label("Volume"));
+    laid.pump_widget(named(Slider::new(range(25.0, 0.0, 50.0, 5.0))));
     laid.dispatch_pointer_up(71.0, 16.0);
     tap(&laid, 50.0, 16.0);
     assert!(!key(&laid, NamedKey::ArrowRight));

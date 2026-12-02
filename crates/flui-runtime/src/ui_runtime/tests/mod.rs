@@ -488,6 +488,7 @@ fn frame_pacing_and_pump_matrix() {
             ("frame_pipeline_and_vsync::the_production_frame_polls_the_ui_runtimes_async_driver_once_before_the_pipeline", frame_pipeline_and_vsync::the_production_frame_polls_the_ui_runtimes_async_driver_once_before_the_pipeline as fn()),
             ("frame_pipeline_and_vsync::an_invalid_or_backwards_frame_time_holds_the_animation", frame_pipeline_and_vsync::an_invalid_or_backwards_frame_time_holds_the_animation as fn()),
             ("frame_pipeline_and_vsync::surface_lost_keeps_needs_redraw_armed_for_a_retry", frame_pipeline_and_vsync::surface_lost_keeps_needs_redraw_armed_for_a_retry as fn()),
+            ("frame_pipeline_and_vsync::an_unmounted_root_asks_for_the_frame_that_empties_its_semantics", frame_pipeline_and_vsync::an_unmounted_root_asks_for_the_frame_that_empties_its_semantics as fn()),
             ("pump_transaction::pump_post_frame_callback_observes_this_frames_committed_layout", pump_transaction::pump_post_frame_callback_observes_this_frames_committed_layout as fn()),
             ("pump_transaction::step_during_a_tick_applies_next_frame", pump_transaction::step_during_a_tick_applies_next_frame as fn()),
             ("pump_transaction::a_stopping_realm_ticks_no_presentation", pump_transaction::a_stopping_realm_ticks_no_presentation as fn()),

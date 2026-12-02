@@ -388,34 +388,13 @@ pub trait ElementBase: Any + 'static {
         let _ = out;
     }
 
-    /// Hash of the `Key` carried by the View this element currently
-    /// holds, or `None` if that View is keyless.
-    ///
-    /// Keyed child reconciliation (`reconcile_children_by_id`) walks the
-    /// parent's slab-resident [`ElementNode::child_ids`](crate::tree::ElementNode)
-    /// and must answer "what key does this old child element match on?"
-    /// without naming the concrete `View` type — `ElementBase` is
-    /// object-safe and erases `V`. The unified `Element<V, A, B>` overrides
-    /// this to forward to `View::key().map(ViewKey::key_hash)`; every other
-    /// implementor keeps the keyless default.
-    ///
-    /// The object-safe element surface exposes the key through this
-    /// type-erased accessor because it cannot name the concrete `View`.
-    fn current_key_hash(&self) -> Option<u64> {
-        None
-    }
-
     /// The `ViewKey` carried by the View this element currently holds,
     /// or `None` if that View is keyless.
     ///
-    /// Hash-based lookup ([`Self::current_key_hash`]) is the entry point
-    /// for keyed reconciliation: it indexes old children by `u64` for
-    /// O(1) FxHashMap claims. The hash alone is not enough to decide that
-    /// two keys are equal, though — distinct keys can hash to the same
-    /// `u64`. This accessor surfaces the underlying
-    /// [`flui_foundation::ViewKey`] so the reconciler can call
-    /// [`flui_foundation::ViewKey::key_eq`] on a hash hit and reject
-    /// silent collisions.
+    /// The keyed reconciler indexes old children by its
+    /// [`flui_foundation::ViewKey::key_hash`] and decides a hash hit with
+    /// [`flui_foundation::ViewKey::key_eq`], so distinct keys that share a
+    /// hash never match: an element answers the key itself, not its hash.
     ///
     /// The default impl returns `None`; the unified `Element<V, A, B>`
     /// overrides it to forward to `core.view().key()`. The borrow is

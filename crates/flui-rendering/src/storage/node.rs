@@ -155,18 +155,17 @@ impl RenderNode {
 
     pub(crate) fn attach(
         &mut self,
-        epoch: crate::pipeline::handle::AttachmentEpoch,
         handle: crate::pipeline::LocalRenderInvalidationHandle,
     ) -> bool {
         match self {
             Self::Box(entry) => {
-                if !entry.begin_attachment(epoch, handle.clone()) {
+                if !entry.begin_attachment(handle.clone()) {
                     return false;
                 }
                 entry.render_object_mut().attach(handle);
             }
             Self::Sliver(entry) => {
-                if !entry.begin_attachment(epoch, handle.clone()) {
+                if !entry.begin_attachment(handle.clone()) {
                     return false;
                 }
                 entry.render_object_mut().attach(handle);

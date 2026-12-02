@@ -58,6 +58,14 @@ pub struct PageHandle {
 }
 
 impl PageHandle {
+    /// The handle of `route` on `navigator`.
+    pub(crate) fn new(navigator: &NavigatorHandle, route: RouteId) -> Self {
+        Self {
+            navigator: navigator.downgrade(),
+            route,
+        }
+    }
+
     /// The route `ctx` is on, or `None` outside every route.
     ///
     /// Registers a dependency on the route's scope, so a widget that keeps
@@ -239,11 +247,7 @@ struct PageStatus {
 }
 
 impl PageScope {
-    pub(crate) fn new(navigator: NavigatorHandle, route: RouteId, child: BoxedView) -> Self {
-        let page = PageHandle {
-            navigator: navigator.downgrade(),
-            route,
-        };
+    pub(crate) fn new(page: PageHandle, child: BoxedView) -> Self {
         let status = PageStatus {
             is_current: page.is_current(),
             can_pop: page.can_pop(),

@@ -193,7 +193,7 @@ fn tools() -> Value {
         },
         {
             "name": "flui_act",
-            "description": "Perform one action a node advertised in its `actions` (invoke, toggle, set_value, select, focus, expand, collapse, scroll_into_view). The reply says how the app delivered it; read the tree to see its effect. A `timeout` error with effect `may_have_run` means the action is still queued: read before repeating it.",
+            "description": "Perform one action a node advertised in its `actions` (invoke, toggle, set_value, select, focus, expand, collapse, scroll_into_view, show_context_menu). The reply says how the app delivered it; read the tree to see its effect. A `timeout` error with effect `may_have_run` means the action is still queued: read before repeating it.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

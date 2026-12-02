@@ -14,8 +14,9 @@
 //! or a frame request that does not lead to a frame, leaves it for the next
 //! one.
 
+use parking_lot::{Mutex, MutexGuard};
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Weak};
 
 use flui_protocol::{events::AnnouncementJournal, tree::TreeRevision};
 
@@ -277,10 +278,9 @@ impl Announcements {
     }
 }
 
-/// The queue's lock. No user code runs under it, so a poisoned lock holds a
-/// consistent queue.
+/// The queue's lock. No user code runs under it.
 fn lock(queue: &Mutex<Queue>) -> MutexGuard<'_, Queue> {
-    queue.lock().unwrap_or_else(PoisonError::into_inner)
+    queue.lock()
 }
 
 /// Queues `message`; returns whether anyone listens.

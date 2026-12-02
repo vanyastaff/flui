@@ -412,7 +412,7 @@ impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
     fn clear(
         &mut self,
         render_view: &wgpu::TextureView,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> EngineResult<()> {
         let clear_color_attachments = [Some(wgpu::RenderPassColorAttachment {
             view: render_view,
@@ -447,7 +447,7 @@ impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
         _intermediate_active: bool,
         partial: Option<&flui_layer::Region>,
         reads: crate::record::cache::CacheReads,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> EngineResult<crate::frame::protocol::RasterCounters> {
         let recorded =
             crate::frame::protocol::record_frame_content(self.painter, self.scene, partial, reads)?;
@@ -473,7 +473,7 @@ impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
         retained: &wgpu::Texture,
         surface: &wgpu::Texture,
         view: &wgpu::TextureView,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> EngineResult<Arc<crate::device::domain::PreparedPermit>> {
         self.offscreen
             .encode_presentation(retained, surface, view, self.output, encoder)
@@ -481,7 +481,7 @@ impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
 
     fn submit(
         &mut self,
-        encoder: wgpu::CommandEncoder,
+        encoder: crate::frame::encoder::FrameEncoder,
         permits: Vec<Arc<crate::device::domain::PreparedPermit>>,
     ) -> EngineResult<()> {
         self.painter

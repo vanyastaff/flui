@@ -254,12 +254,22 @@ fn capability_seam() {
         ],
     );
 }
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "capture_every.rs"]
+mod capture_every;
+#[path = "capture_files.rs"]
+mod capture_files;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "capture_writer.rs"]
+mod capture_writer;
 #[path = "close_guard.rs"]
 mod close_guard;
 #[path = "controller_restart.rs"]
 mod controller_restart;
 #[path = "first_frame_deferral.rs"]
 mod first_frame_deferral;
+#[path = "frame_capture.rs"]
+mod frame_capture;
 #[path = "gesture_alternatives.rs"]
 mod gesture_alternatives;
 #[path = "headless_host.rs"]
@@ -286,6 +296,8 @@ mod multi_presentation_clock;
 mod occluded_window;
 #[path = "owner_local_write_paths.rs"]
 mod owner_local_write_paths;
+#[path = "recompute.rs"]
+mod recompute;
 
 #[test]
 fn owner_local_write_paths() {
@@ -338,12 +350,16 @@ mod scenario;
 mod scenario_frame;
 #[path = "scenario_macro.rs"]
 mod scenario_macro;
+#[path = "scenario_tree.rs"]
+mod scenario_tree;
 #[path = "scenario_window.rs"]
 mod scenario_window;
 #[path = "scripts.rs"]
 mod scripts;
 #[path = "self_rescheduling_local_post_frame.rs"]
 mod self_rescheduling_local_post_frame;
+#[path = "settled_ticking.rs"]
+mod settled_ticking;
 #[path = "settledness.rs"]
 mod settledness;
 #[path = "tester.rs"]

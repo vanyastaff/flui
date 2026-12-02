@@ -542,17 +542,20 @@ never whether the frame is correct.
    than a list this entry would have to keep in sync by hand every time a
    producer moves, enumerate the producers directly: `rg -n
    "with_clip_rect\(|with_clip_rrect\(|with_clip_path\(|with_shader_mask\(|with_backdrop_filter\("
-   crates/flui-objects/src`. Today that returns the overflow-gated clip
-   family (`RenderStack`, `RenderIndexedStack`, `RenderWrap`,
-   `RenderViewport`, `RenderShrinkWrappingViewport`, `RenderFittedBox`,
-   `RenderConstraintsTransformBox`, `RenderAnimatedSize` — each gated on
-   `has_visual_overflow && clip_behavior != Clip::None`, clipping to the
-   node's own size), `RenderPhysicalModel`/`RenderPhysicalShape`'s own clip
-   around their shadow-and-fill draws, and the `RenderBackdropFilter`/
-   `RenderShaderMask` scopes — the two hits that are not clips at all —
-   pushed because `PaintEffects` has no field for either effect yet. Re-run
-   the command before trusting this sentence; "Deferred producers" below
-   records why each is out for now.
+   crates/flui-objects/src`. Today that returns the overflow-gated clips,
+   which clip to the node's own size while a child lies outside it: the
+   boxes whose layout writes an `OverflowClip` record and paint the clip
+   it answers (the list and the rule are in
+   [flui-objects' "An overflow clip is one answer, written when layout commits"](../flui-objects/ARCHITECTURE.md#an-overflow-clip-is-one-answer-written-when-layout-commits)),
+   and the box viewports, gated on their own `has_visual_overflow`; the
+   other own-size clips (the toolbar's overflow, the editable text's
+   bounds, each carousel item's mask); `RenderPhysicalModel`/
+   `RenderPhysicalShape`'s own clip around their shadow-and-fill draws; and
+   the backdrop-filter and shader-mask scopes (`RenderBackdropFilter`,
+   `RenderShaderMask`, the shimmer mask), the hits that are not clips at
+   all, pushed because `PaintEffects` has no field for either effect yet.
+   Re-run the command before trusting this sentence; "Deferred producers"
+   below records why each is out for now.
 2. **A nested boundary's update is served from its own record
    ([ADR-0253](../../docs/adr/ADR-0253-retained-paint-captures-hold-slots-for-nested-boundaries.md)).**
    An enclosing content holds a slot where the nested boundary sits, not a
@@ -836,7 +839,7 @@ this.
 | `RenderPhysicalModel`/`RenderPhysicalShape` | shadow + fill are display-list content, and a descriptor clip wraps own draws | `Material` implicit elevation/shape animation (`_MaterialInterior`) | seal a drawing scope-owner's own draw runs into a picture of their own and re-record only that picture on a property change; measure the layered shape first; needs an ADR |
 | `RenderFlow` per-child transforms | variable fragment | an animated `Flow` delegate in the catalog | re-record the flow's own fragment (a per-node picture re-record, not a layer patch); the `paint_effects` clip stays the prefix outside it |
 | `RenderFittedBox` | NOT nesting (the fixed order is exactly its clip-outside-transform) but its translation fast path (`paint_child_at`, a `Some ↔ None` transform transition) and its overflow-gated layout-derived clip | a per-frame fit animation in the catalog | a per-node fragment re-record for the child offset; the overflow clip stays structural |
-| Overflow-gated clips (`RenderStack`/`RenderIndexedStack`, `RenderWrap`, `RenderConstraintsTransformBox`, `RenderAnimatedSize`, box `RenderViewport`/`RenderShrinkWrappingViewport`; rule: `has_visual_overflow && clip_behavior != Clip::None`, rect = own size — enumerate with the `rg` command in trade-off 1 above) | no patchable property | none; re-check the enumeration when one gains a property | n/a |
+| Overflow-gated clips (the `OverflowClip` keepers [flui-objects lists](../flui-objects/ARCHITECTURE.md#an-overflow-clip-is-one-answer-written-when-layout-commits), whose clip is the record's answer and `clip_behavior`, and the box viewports, on `has_visual_overflow && clip_behavior != Clip::None`; rect = own size — enumerate with the `rg` command in trade-off 1 above) | no patchable property | none; re-check the enumeration when one gains a property | n/a |
 | `ClipSuperellipse` | no render object, widget, or variant (its layer debug-asserts against `Clip::None`, unlike rect/rrect/path, which only skip the push) | its port | a `PaintClip` variant; note the per-layer `Clip::None` difference |
 | `blend` on `PaintOpacity` | zero producers | the first advanced-blend producer | additive field on the `#[non_exhaustive]` struct |
 
@@ -1170,7 +1173,7 @@ for a reason a user would notice, so none exists.
 
 **Rule:** [ADR-0051](../../docs/adr/ADR-0051-anchor-stationary-scroll-correction.md).
 
-**Choice:** `Virtualizer::set_measured` / `adapt_default_estimate` report the offset delta of the anchor (the first visible item) whenever an extent above it changes; the consumer sliver accumulates the deltas and emits them as `SliverGeometry::scroll_offset_correction` at the end of the pass, in either scroll direction. The viewport applies the correction and re-runs layout in the same pass, so the anchor never moves on screen.
+**Choice:** `Virtualizer::set_measured` / `adapt_default_estimate` report the offset delta of the anchor (the first visible item) whenever an extent above it changes; the consumer sliver accumulates the deltas and emits them as `SliverGeometry::scroll_offset_correction` at the end of the pass, in either scroll direction. The viewport applies the correction and re-runs layout in the same pass, so the anchor never moves on screen. `Virtualizer::splice` is the third source: an edit that inserts or removes items above the anchor moves the anchor with its item and returns the correction, measured from the extents the edit inserted and removed above it against the anchor the caller passes. That correction is relative to the scroll offset the anchor was observed at, not to the next pass's, so a sliver applies it as the correction of a pass that does nothing else, before its walk queries, and never adds it to the walk's accumulator (`a_splice_correction_is_applied_before_the_next_query`). No sliver calls `splice` yet ([gaps](../../docs/gaps.md#accepted-adr-sections-not-built-yet)).
 
 **Alternatives:** retaining each resident child's stale layout offset, walking forward from the first retained child with current sizes, and correcting only at a boundary — growth of a retained-but-invisible child then shifts visible content. ADR-0003's original consumer note additionally withheld corrections during a backward scroll; measured on the pinned scene it changed nothing and, where it can act, it is a one-frame anchor drift.
 
@@ -1249,9 +1252,10 @@ differently by hand.
 
 **Choice:** every third-party trait call site has its call wrapped in `std::panic::catch_unwind(AssertUnwindSafe(|| ...))`. A panicking render object surfaces as `RenderError::Poisoned { render_object, phase }` rather than aborting the process. Specifically:
 
-- `RenderEntry::layout` ([`src/storage/entry.rs`](src/storage/entry.rs)) wraps `render_object.perform_layout_raw(...)` and returns `RenderResult<P::Geometry>`. On the panic path, state is left untouched (`NEEDS_LAYOUT` stays set) so the next frame can retry. The retry is not unbounded: the pipeline counts consecutive layout failures per node and poisons nodes that fail structurally or exhaust the budget ([`src/pipeline/owner/poison.rs`](src/pipeline/owner/poison.rs)); a poisoned node is skipped in later walks until `mark_needs_layout` freshly invalidates it. A dirty root that fails ends its pass, not its batch: the relayout roots after it go back to the queue, and so does the root itself while it has budget left, so the retry of the failed frame lays them out and attempts the root again (`a_failed_dirty_root_keeps_the_rest_of_its_batch`). What a reader can tell apart afterwards, and where: a poisoned node that once committed keeps that geometry — `RenderNode::geometry_box()` is `Some(last committed)` — while one that never succeeded reads `None` and is served as `Size::ZERO`; the parent that consumed the stand-in carries `RenderNode::geometry_degraded()`; and the node's own layout-call counter shows the poison skipped the re-attempt. Pinned by `a_poisoned_leaf_stands_in_with_its_last_committed_size_not_zero` (`tests/layout_poison.rs`), whose doc states the two mutations that turn it red. The never-committed half (`None`, served as `Size::ZERO`): **Unasserted:** no test pins this.
+- `RenderEntry::layout` ([`src/storage/entry.rs`](src/storage/entry.rs)) wraps `render_object.perform_layout_raw(...)` and returns `RenderResult<P::Geometry>`. On the panic path, state is left untouched (`NEEDS_LAYOUT` stays set) so the next frame can retry. The retry is not unbounded: the pipeline counts consecutive layout failures per node and poisons nodes that fail structurally or exhaust the budget ([`src/pipeline/owner/poison.rs`](src/pipeline/owner/poison.rs)); a poisoned node is skipped in later walks until `mark_needs_layout` freshly invalidates it or `PipelineOwner::reassemble`, which lifts every node's poison after a hot reload, runs. A dirty root that fails ends its pass, not its batch: the relayout roots after it go back to the queue, and so does the root itself while it has budget left, so the retry of the failed frame lays them out and attempts the root again (`a_failed_dirty_root_keeps_the_rest_of_its_batch`). What a reader can tell apart afterwards, and where: a poisoned node that once committed keeps that geometry — `RenderNode::geometry_box()` is `Some(last committed)` — while one that never succeeded reads `None` and is served as `Size::ZERO`; the parent that consumed the stand-in carries `RenderNode::geometry_degraded()`; and the node's own layout-call counter shows the poison skipped the re-attempt. Pinned by `a_poisoned_leaf_stands_in_with_its_last_committed_size_not_zero` (`tests/layout_poison.rs`), whose doc states the two mutations that turn it red. The never-committed half (`None`, served as `Size::ZERO`): **Unasserted:** no test pins this.
 - `PipelineOwner::<PaintPhase>::paint_subtree_impl` ([`src/pipeline/owner/paint.rs`](src/pipeline/owner/paint.rs)) wraps `render_node.paint_raw(&mut recorder, text, ...)` (the fragment recorder and the node's text source) together with the node's own effect-layer build, `own_effect_layers(render_node.paint_effects(), origin)`, in ONE `catch_unwind`. Both run only after the walk's three return gates (`skip_paint`, `needs_layout`, the sliver visibility cull): a gated-out node never builds a `PaintEffects` descriptor it will not use. Building it there matters: reached outside those gates, a node whose `needs_layout` flag is still set carries stale geometry — its last committed size, or `Size::ZERO` if it has never been laid out — so its descriptor would be built against a size this pass never computed. A panic in either half — the node's own `paint_effects`, or the walk's resolution of a `PaintClip::PathTarget` inside `own_effect_layers`'s clip arm — surfaces as `Poisoned { phase: PoisonPhase::Paint, .. }`, one poison point per node rather than two.
 - `PipelineOwner::<PaintPhase>::layer_patches_for` ([`src/pipeline/owner/paint.rs`](src/pipeline/owner/paint.rs)), the composited-layer-update patch arm, wraps the same `own_effect_layers(node.paint_effects(), slots.origin)` rebuild — run once per target being patched into a published boundary's content — in its own `catch_unwind`. A panic surfaces as `Poisoned { phase: PoisonPhase::LayerUpdate, .. }` and the function returns `Err` instead of `Ok(None)`: the whole frame is discarded and the queued composited-layer-update request survives on the node for the retry. Falling back to a repaint instead (the way a structural shape mismatch does, via `Ok(None)`) was rejected — the repaint would call the same panicking `paint_effects` on the same node and panic a second time.
+- `PipelineOwner::reassemble` ([`src/pipeline/owner/reassemble.rs`](src/pipeline/owner/reassemble.rs)) runs what it does not own under one `FirstPanic`: the host's wake each mark delivers, each object's `reassemble` hook, which runs after every node has its marks, its cleared layout cache and its lifted poison, and the subscriber of its event. One that panics keeps no node from its marks and no later hook from running, and the first panic is raised when the last of them has returned: a reload has no frame to discard and no `RenderResult` to return, so the panic is not turned into `Poisoned` (`a_panicking_reassemble_hook_leaves_every_node_reassembled`, `a_reassemble_reaches_every_node_when_a_wake_or_a_hook_panics`, `a_reassemble_with_semantics_on_reaches_every_node_when_its_wake_panics`). That holds for one owner's tree: the runtime's loop over its presentations stops at the first that raises.
 
 The phase entry points (`run_layout` / `run_paint` / `run_semantics`) return `RenderResult<()>`; `run_compositing` cannot fail, since a hook that panics unwinds and an answer is all it gives. `PipelineOwner::run_frame(&mut self, writer)` runs every pass on the owner in place and answers whether it painted, or the first phase's error with its path in the tree; `PipelineCell::run_frame` and `PipelineCell::run_layout` do the same for an owner in a cell. The owner never leaves its slot, so it is the same owner on every exit, a panic included; see the next rule.
 
@@ -1268,6 +1272,48 @@ Isolation is deliberately strict: a panic in `paint_effects` (`PoisonPhase::Pain
 - **Return the owner beside the error** -- rejected, awkward to compose; a frame borrows its owner, so the error alone comes back.
 
 **Accepted trade-off:** `AssertUnwindSafe` is documented inline at each wrapper. The render object's internal state may be torn after a panic; the pipeline treats the node as poisoned and lets the caller drop or replace it. Process-level safety is preserved; the render tree itself is not corrupted.
+
+### A render object describes its configuration and its layout apart
+
+**Rule:** what a render object writes in `Inspect::inspect` is its configuration: what the
+view that built it set, which no layout changes. What its layout computes and keeps beyond
+its geometry (a count of children laid out, a pending scroll correction, an overflow) it
+writes in `RenderBox::inspect_layout` or `RenderSliver::inspect_layout`, and
+`RenderInspect::facts` reports it as a fact of the node, once a layout committed a geometry,
+after the facts the tree writes itself (protocol, constraints, size or geometry, offset, dirty
+flags). A viewport's scroll offset is neither: the position owns it and moves it between
+layouts, and each sliver's constraints carry the offset its last layout used.
+
+**Choice:** a provided method on each protocol trait, which the blanket `RenderObject` impls
+forward, so a type that computes nothing beyond its geometry writes nothing. A frame record of
+the configuration stays put under a layout, and a record of the layout holds all of it
+(ADR-0406 §1). The method runs the object's code, so it comes last among the facts, and the
+snapshot contains the tree's facts and the object's `inspect` apart: a panic in it costs only
+what it had not written yet.
+
+flui-objects' harness holds every exported type to this: its configuration is the same before
+its first layout, after it and after a layout under other constraints
+(`a_layout_leaves_the_configuration_as_it_was`), and each value a type's layout computes is
+in the `Layout` record and not in the `Configuration` record
+(`what_a_layout_computes_is_a_fact_of_the_node`).
+
+The parent data a parent-data view writes on a child (a flex factor, a stack inset, a table
+cell's alignment) is the child's configuration too: `ParentData::inspect` writes what the view
+set as fields named `parent.<name>`, nothing it left unset, and the node's description adds them
+after the object's own, each contained apart, so a panic describing the object keeps the
+parent data (`a_panic_describing_a_child_keeps_what_its_parent_data_view_set`). The offset in
+the same parent data is the parent's layout output and stays the node's `offset` fact, and a
+list child's index is its slot, which no view sets, so neither is written. So a child given
+another flex factor moves the `Configuration` record
+(`a_parent_data_view_s_setting_is_in_the_configuration_record`). The render-object
+harness writes its `ParentDataSeed` on the node at mount through
+`PipelineOwner::update_parent_data`, as a view does, so what it seeds is what the record reads.
+
+**Alternatives:** an `#[inspect(layout)]` mark on a field of the derive, which marks only what
+a derive writes and leaves a hand-written `inspect` unmarked; one list in the manner of
+Flutter's `debugFillProperties`, where `RenderObject` and `RenderBox` add `constraints` and
+`size` beside a subclass's configuration and nothing tells a diff which entries a layout
+changes.
 
 ### A frame that unwinds keeps its owner
 
@@ -1357,7 +1403,7 @@ The structural shape of individual components in this crate is designed for Rust
 **Rule.** The three query contexts — `BoxDryLayoutContext`, `BoxIntrinsicsContext`,
 `BoxDryBaselineContext` — expose `child_parent_data(i) -> Option<&dyn ParentData>` and
 `child_parent_data_as::<T>(i)`, backed by a per-node slice the query driver fills from each
-child's own parent data (with harness seeds overlaid in test builds). `perform_layout` keeps
+child's own parent data. `perform_layout` keeps
 its typed `BoxLayoutContext<Arity, PD>::child_parent_data`. Multi-child containers keep sizing
 math in one ctx-free routine that takes a measuring closure (`RenderFlex::compute_sizes`), called
 by both `perform_layout` (with `layout_child`) and `compute_dry_layout` (with

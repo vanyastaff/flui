@@ -172,15 +172,15 @@ graph LR
   builder on the interactive widgets that build semantics; `flui-material` and `flui-cupertino`
   widgets forward it.
 - **Done when:**
-  - a table test covers export, not-announced, not-merged and no-boundary;
+  - a table test covers export, not-announced, absorbed first wins and no-boundary;
   - on W, UIA reads the value as `AutomationId` (a row added to the existing `windows-a11y` check
     until FD11 replaces it).
 - **Evidence (2026-10-20):**
   - The identifier is an `Option<Arc<str>>` attribute. Setting it marks nothing annotated and makes
-    no boundary, and `absorb` never takes it, so it names only the node its own configuration
-    forms; an identifier alone contributes nothing, and a merged parent keeps its own
-    (`flui-semantics` ARCHITECTURE.md, "The identifier names only the node its own configuration
-    forms"). Translation sets AccessKit `author_id`; the agent read fills `Node.identifier` from it
+    no boundary, and `absorb` takes it first wins, so it names the node its configuration forms
+    or joins; an identifier alone contributes nothing, a merged parent keeps its own, and a node
+    named otherwise refuses it (`flui-semantics` ARCHITECTURE.md, "The identifier names the node
+    its configuration forms or joins", ADR-0407). Translation sets AccessKit `author_id`; the agent read fills `Node.identifier` from it
     and leaves `automation_id` to OS backends.
   - Widgets name the node where it forms: `Semantics::identifier` (on a container),
     `MergeSemantics::identifier` (new `RenderMergeSemantics::set_identifier`), `RawButton`,
@@ -201,16 +201,16 @@ graph LR
     with the locator work (FD3) or the OS lanes.
   - Tests:
     - `flui-semantics`'s `semantics_it`:
-      `identifier::the_identifier_is_exported_unannounced_unmerged_and_no_boundary`, a table of
-      export (`author_id`, wire `identifier`), not announced (adapter and wire), not merged
-      (label without identifier, merged parent keeps its own) and no boundary; the `identifier`
+      `identifier::the_identifier_is_exported_unannounced_no_boundary_and_joins_first_wins`, a table of
+      export (`author_id`, wire `identifier`), not announced (adapter and wire), absorbed first
+      wins (a parent with none takes it, a parent keeps its own) and no boundary; the `identifier`
       row of `every_published_attribute_reads_through_the_consumer`;
       `identifier::siblings_sharing_an_identifier_are_reported_and_published_as_written` and
       `identifier::debug_builds_queue_a_published_clash_once_per_shape`;
     - `flui-protocol`: `diagnostics_are_tagged_and_an_unknown_kind_still_reads`, and the `0.6`
       schema golden;
     - `flui-rendering`'s `semantics_assembly_matrix`:
-      `an_identifier_names_only_the_node_its_configuration_forms`, through assembly;
+      `an_identifier_names_the_node_its_configuration_forms_or_joins`, through assembly;
     - `flui-widgets`' `semantics_translation_and_routing`:
       `controls_publish_their_identifier_on_the_node_they_form`, whose `Slider` row also requires
       the identified node to be the focusable one with the numeric actions;
@@ -2020,7 +2020,7 @@ graph LR
     `attach_root`, the snapshots) check the phase before taking the lock and answer
     `Err(TreeBusy { phase })`;
   - a snapshot catches a panic in one node's `View::inspect` and records it on that node as the
-    fact `inspect_failed`; the other nodes are still read;
+    field `inspect_failed`; the other nodes are still read;
   - the render tree's snapshot takes the same guard: a render object's description that reaches
     the pipeline through a retained `WeakPipelineCell` gets `TreeBusy` instead of the
     `PipelineCell` borrow panic.

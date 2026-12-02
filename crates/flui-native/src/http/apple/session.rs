@@ -10,8 +10,9 @@
     reason = "subclassing `NSObject` and handing the subclass to the session has no safe wrapper"
 )]
 
+use parking_lot::{Mutex, MutexGuard};
 use rustc_hash::FxHashMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 
 use flui_platform::http::{
     HeaderName, HeaderValue, Headers, HttpAuthority, HttpClient, HttpError, HttpFuture,
@@ -208,7 +209,7 @@ struct Tasks(Mutex<FxHashMap<usize, Arc<Transfer>>>);
 
 impl Tasks {
     fn lock(&self) -> MutexGuard<'_, FxHashMap<usize, Arc<Transfer>>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.0.lock()
     }
 
     fn get(&self, task: &NSURLSessionTask) -> Option<Arc<Transfer>> {

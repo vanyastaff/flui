@@ -1,4 +1,5 @@
-//! A layer snapshot reads each layer's own fields, from the retained version that holds it.
+//! A layer snapshot reads each layer's own fields, from the retained version that holds it, and
+//! the `testing::inspect` walkers read a layer tree in pre-order.
 
 use std::sync::Arc;
 
@@ -10,8 +11,8 @@ use flui_foundation::inspect::{
 use flui_layer::{
     AnnotatedRegionLayer, BackdropFilterLayer, BackdropGroupKey, BoundaryContent, Chunk,
     ClipPathLayer, ClipRRectLayer, ClipRectLayer, ClipSuperellipseLayer, ColorFilterLayer, Effect,
-    FollowerLayer, ImageFilterLayer, Layer, LayerLink, OffsetLayer, OpacityLayer, PictureLayer,
-    SceneOp, SceneOwner, SurfaceKey,
+    FollowerLayer, ImageFilterLayer, Layer, LayerLink, LeaderLayer, OffsetLayer, OpacityLayer,
+    PictureLayer, SceneOp, SceneOwner, SurfaceKey,
 };
 use flui_painting::paint::{BlendMode, Clip, ColorFilter, ImageFilter, Path};
 use flui_painting::styling::Color;
@@ -273,6 +274,60 @@ fn shared_groups_and_payloads_read_by_their_order_in_the_scene() {
     assert_eq!(payloads, ["&str#1", "&str#1"], "{text}");
 }
 
+/// A snapshot names layer links by the order it meets them, so a leader and its followers read
+/// as one link, two scenes linked the same way snapshot alike whichever links they were built
+/// from, and a follower moved off the leader's link reads apart.
+///
+/// Fails when a link reads by the identity the process minted, which differs between the two
+/// scenes.
+#[test]
+fn links_read_by_their_order_in_the_scene() {
+    let size = flui_foundation::geometry::Size::new(40.0, 20.0);
+    let linked = |leader: LayerLink, followed: [LayerLink; 2]| {
+        let followers = followed
+            .into_iter()
+            .map(|link| Layer::from(FollowerLayer::new(link)));
+        scene(
+            std::iter::once(Layer::from(LeaderLayer::new(leader, size))).chain(followers),
+            Nesting::Siblings,
+        )
+    };
+    let links = |snapshot: &SnapshotNode| -> Vec<String> {
+        snapshot
+            .children
+            .iter()
+            .filter_map(|node| node.field("link"))
+            .map(|field| field.value.to_string())
+            .collect()
+    };
+    let (first, second) = (LayerLink::new(), LayerLink::new());
+    let before = linked(first, [first, second]);
+    let (third, fourth) = (LayerLink::new(), LayerLink::new());
+    let after = linked(third, [third, fourth]);
+
+    assert_eq!(
+        diff(&before, &after, DiffOptions::default()),
+        Vec::new(),
+        "{before} and {after}"
+    );
+    assert_eq!(
+        links(&before),
+        ["LayerLink#1", "LayerLink#1", "LayerLink#2"],
+        "{before}"
+    );
+    let moved = linked(first, [second, second]);
+    assert_eq!(
+        links(&moved),
+        ["LayerLink#1", "LayerLink#2", "LayerLink#2"],
+        "{moved}"
+    );
+    assert_ne!(
+        diff(&before, &moved, DiffOptions::default()),
+        Vec::new(),
+        "the first follower left the leader's link"
+    );
+}
+
 /// How [`scene`] places its effects.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Nesting {
@@ -332,3 +387,26 @@ const SURFACE: SurfaceKey = SurfaceKey {
     size: (800, 600),
     generation: flui_foundation::SurfaceGeneration::ZERO,
 };
+
+/// The test walkers read every layer of their kind in pre-order: each opacity's alpha, nested
+/// and sibling, and how many pictures the tree holds.
+///
+/// Fails when `opacity_alphas` stops at the first layer or reads out of pre-order, or when
+/// `picture_count` answers whether a picture exists.
+#[test]
+fn the_walkers_read_every_opacity_in_pre_order_and_count_every_picture() {
+    use flui_layer::LayerTree;
+    use flui_layer::testing::inspect::{opacity_alphas, picture_count};
+
+    let mut tree = LayerTree::new(Layer::from(OffsetLayer::new(Offset::ZERO)));
+    let root = tree.root();
+    let outer = tree.push_child(root, Layer::from(OpacityLayer::new(0.5)));
+    let inner = tree.push_child(outer, Layer::from(OpacityLayer::new(0.25)));
+    tree.push_child(inner, filled(Color::RED));
+    tree.push_child(outer, filled(Color::GREEN));
+    let sibling = tree.push_child(root, Layer::from(OpacityLayer::new(0.75)));
+    tree.push_child(sibling, filled(Color::BLUE));
+
+    assert_eq!(opacity_alphas(&tree), vec![0.5, 0.25, 0.75]);
+    assert_eq!(picture_count(&tree), 3);
+}

@@ -16,6 +16,7 @@
 //! ```
 
 pub mod heap;
+pub mod seam;
 
 use std::any::Any;
 use std::fmt;

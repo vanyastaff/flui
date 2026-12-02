@@ -128,9 +128,10 @@ symmetric predicate (`is_compatible_with`) is removed.
 The absorbed configuration merges by the table of ADR-0206 decision 4. The role is settled by
 its precedence, in which a control outranks content, so the node keeps the control's role. The
 content's label and hint concatenate onto the control's in traversal order, which is what
-names the control. An identifier never crosses into another node (ADR-0240), so the
-identifier of absorbed content is not published; content a test must find by identifier forms
-its own node with `Semantics::container(true)`.
+names the control. The identifier of absorbed content names the control's node when the control
+has none, and content named otherwise than its control is refused and forms a node of its own
+(ADR-0407 §3); content that must stay a stop of its own forms one with
+`Semantics::container(true)`.
 
 ## Consequences
 

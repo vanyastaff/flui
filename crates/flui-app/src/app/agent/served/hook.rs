@@ -7,7 +7,7 @@ use std::sync::Arc;
 use flui_foundation::panic::FirstPanic;
 use flui_protocol::events::ReloadEvent;
 use flui_protocol::reload::{
-    CodeVersion as WireVersion, ProcessOutcome, RestartFailureKind, UnappliedSetting,
+    CodeVersion as WireVersion, ProcessOutcome, RestartFailureKind, UnappliedSetting, ViewsBehind,
 };
 use flui_protocol::session::AppDescription;
 use flui_view::dev_agent::{AgentWindow, DevAgentHook};
@@ -106,7 +106,15 @@ impl DevAgentHook for DriverAgent {
 /// the tool then sees as no outcome at all.
 fn reload_event(outcome: &ReloadOutcome<'_>) -> Option<ReloadEvent> {
     let (version, outcome) = match outcome {
-        ReloadOutcome::Reassembled { version, .. } => (version, ProcessOutcome::Reassembled),
+        ReloadOutcome::Reassembled {
+            version, behind, ..
+        } => {
+            let behind = behind
+                .iter()
+                .map(|view| (*view).to_owned())
+                .collect::<ViewsBehind>();
+            (version, ProcessOutcome::reassembled(behind))
+        }
         ReloadOutcome::Restarted {
             version, unapplied, ..
         } => {
@@ -172,7 +180,9 @@ impl fmt::Debug for DriverAgent {
 
 #[cfg(test)]
 mod tests {
-    use flui_protocol::reload::{ProcessOutcome, RestartFailureKind, UnappliedSetting};
+    use flui_protocol::reload::{
+        ProcessOutcome, RestartFailureKind, UnappliedSetting, ViewsBehind,
+    };
     use flui_view::dev_reload::{
         CodeVersion, LayoutEpoch, ReloadOutcome, RestartFailure, Revision, Unapplied,
     };
@@ -199,6 +209,24 @@ mod tests {
             );
             event.outcome
         };
+        let runtime = flui_foundation::UiRuntimeId::new(1);
+        assert_eq!(
+            outcome(&ReloadOutcome::reassembled(
+                version(),
+                runtime,
+                &["Column<(Text,)>", "Row<(Text,)>"]
+            )),
+            ProcessOutcome::reassembled(
+                ["Column<(Text,)>", "Row<(Text,)>"]
+                    .map(str::to_owned)
+                    .into_iter()
+                    .collect::<ViewsBehind>()
+            )
+        );
+        assert_eq!(
+            outcome(&ReloadOutcome::reassembled(version(), runtime, &[])),
+            ProcessOutcome::reassembled(ViewsBehind::new())
+        );
         assert_eq!(
             outcome(&ReloadOutcome::restarted(
                 version(),

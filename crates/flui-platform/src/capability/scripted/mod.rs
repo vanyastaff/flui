@@ -62,13 +62,14 @@ pub use events::{EventSubscription, Events, StreamEnd, StreamItem};
 pub use script::{Answer, Expect, MAX_RECORDED_REQUESTS, RequestTicket, Script, ScriptHold};
 pub use track::{ServiceState, Track};
 
+use parking_lot::{Mutex, MutexGuard};
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::num::NonZeroU64;
 use std::rc::{Rc, Weak};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use flui_foundation::panic::FirstPanic;
@@ -552,8 +553,7 @@ impl FailureReport {
     }
 
     fn lock(&self) -> MutexGuard<'_, Reports> {
-        // A `Vec` push runs no user code; a poisoned lock held a whole list.
-        self.shared.lock().unwrap_or_else(PoisonError::into_inner)
+        self.shared.lock()
     }
 
     fn snapshot(&self) -> (Vec<ScenarioFailure>, u64) {

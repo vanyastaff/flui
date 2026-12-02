@@ -27,7 +27,7 @@ impl PipelineOwner {
     /// compiles.
     ///
     /// Every node the walk visits is also un-poisoned: an invalidation mark
-    /// means the node's inputs actually changed, which is the one signal
+    /// means the node's inputs actually changed, which, with a reassemble, is the signal
     /// that re-arms a layout-poisoned node for another attempt.
     pub fn mark_needs_layout(&mut self, id: RenderId) {
         self.scheduler

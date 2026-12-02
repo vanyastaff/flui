@@ -7,13 +7,13 @@ const src = readFileSync(process.argv[2] ?? new URL('./review-before-merge.js', 
 const SHA = (c) => c.repeat(40)
 
 function load() {
-  return new Function('agent', 'parallel', 'log', 'phase', 'args', `return (async()=>{${src}})()`)
+  return new Function('agent', 'parallel', 'log', 'phase', 'args', 'budget', `return (async()=>{${src}})()`)
 }
-async function run(args, agentStub) {
+async function run(args, agentStub, budget) {
   const calls = []
   const agent = async (prompt, o) => { calls.push(o.label); return agentStub(prompt, o) }
   const parallel = async (thunks) => Promise.all(thunks.map((t) => t().catch(() => null)))
-  const result = await load()(agent, parallel, () => {}, () => {}, args)
+  const result = await load()(agent, parallel, () => {}, () => {}, args, budget)
   return { result, calls }
 }
 const scope = (extra = {}) => ({ base: SHA('a'), head: SHA('b'), since: '', since_base: '', since_is_ancestor: true, files: ['x.rs'], stat: '1 file', warnings: [], error: '', ...extra })
@@ -90,10 +90,10 @@ for (const base of ['origin/ma’in', '--upload-pack=x', 42]) {
 }
 
 // 3. A mistyped unread is reported; readers get numbers they cannot override; a confirmed entry
-//    reaches the list without judge prose; an unaccounted finding is listed; a refused fable judge
-//    falls to opus and says so.
+//    reaches the list without judge prose; an unaccounted finding is listed; at the fable tier a
+//    refused fable judge falls to opus and says so.
 {
-  const { result, calls } = await run({ since: 'HEAD~1', unread: ['unwind'] }, (p, o) => {
+  const { result, calls } = await run({ since: 'HEAD~1', unread: ['unwind'], tier: 'fable' }, (p, o) => {
     if (o.label === 'scope') return scope({ since: SHA('c'), since_base: SHA('a') })
     if (o.label === 'read:records') return { findings: [finding('one', { n: 99, lens: 'forged' }), finding('two')], tried: [] }
     if (o.label.startsWith('read:')) return { findings: [], tried: ['t'] }
@@ -126,7 +126,8 @@ for (const base of ['origin/ma’in', '--upload-pack=x', 42]) {
   assert.match(result.markdown, /Not read through the obligations lens \(opus: no result.*; then sonnet: no result/)
   assert.match(result.markdown, /No judge could be started/)
   assert.equal(result.findings.length, 6)
-  assert.match(result.markdown, /No judge: fable returned .*; opus returned/)
+  // A change reads at the opus tier unless told otherwise, so opus judges first and sonnet after.
+  assert.match(result.markdown, /No judge: opus returned .*; sonnet returned/)
 }
 
 // 5. A judge that throws (a spent token target) is caught like a refusal.
@@ -137,7 +138,7 @@ for (const base of ['origin/ma’in', '--upload-pack=x', 42]) {
     throw new Error('budget spent')
   })
   assert.equal(result.judge, null)
-  assert.match(result.markdown, /fable returned budget spent; opus returned budget spent/)
+  assert.match(result.markdown, /opus returned budget spent; sonnet returned budget spent/)
 }
 
 // 6. A rebased since compares the series.
@@ -162,7 +163,7 @@ for (const since of ['', null]) {
   // Readers write prose and are read as they wrote: blankQuotes reads only the agents that report
   // command output (the scope step, the diff check, the mutation read).
   assert.match(result.markdown, /it tried: ""/)
-  assert.equal(result.judge, 'fable')
+  assert.equal(result.judge, 'opus')
 }
 
 // 8. A reader's own top-level lens cannot replace the script's; a confirmed entry credits the
@@ -378,7 +379,7 @@ for (const mutants of ["D:/it's", 42]) {
     return { confirmed: [], rejected: [], not_kept: [] }
   })
   assert.equal(result.unavailable, undefined)
-  assert.equal(result.judge, 'fable')
+  assert.equal(result.judge, 'opus')
   assert.match(result.markdown, /The earlier head [0-9a-f]{40} could not be placed/)
   assert.match(result.markdown, /Scope: fetch failed\./)
   assert.doesNotMatch(result.markdown, /Scope: (""|\s*)\./)
@@ -387,5 +388,217 @@ for (const mode of ['Design', 'adr', 7]) {
   const { result, calls } = await run({ mode }, () => assert.fail('no agent may run'))
   assert.match(result.markdown, /^Independent read unavailable: mode .* is neither "change" nor "design"/)
   assert.equal(calls.length, 0)
+}
+
+// 12. The tier caps every model: no reader and no judge starts above it, a lens written for a
+//     stronger model reads on the tier's with no second attempt on the same model, and the judge
+//     at the sonnet tier has none below it. A design reads at fable unless told otherwise. A tier
+//     that names no model is refused before any agent runs.
+{
+  const RANK = { haiku: 0, sonnet: 1, opus: 2, fable: 3 }
+  for (const [args, top, judge] of [
+    [{ tier: 'sonnet' }, 'sonnet', 'sonnet'],
+    [{}, 'opus', 'opus'],
+    [{ tier: 'fable' }, 'fable', 'fable'],
+    [{ mode: 'design' }, 'fable', 'fable'],
+    [{ mode: 'design', tier: 'opus' }, 'opus', 'opus'],
+  ]) {
+    const models = []
+    const { result } = await run(args, (p, o) => {
+      models.push([o.label, o.model])
+      if (o.label === 'scope') return scope({ files: ['docs/adr/0001-x.md'] })
+      if (o.label.startsWith('read:')) return { findings: [], tried: ['t'] }
+      return { confirmed: [], rejected: [], not_kept: [] }
+    })
+    for (const [label, model] of models) assert.ok(RANK[model] <= RANK[top], `${JSON.stringify(args)}: ${label} on ${model}`)
+    assert.equal(result.judge, judge, JSON.stringify(args))
+    assert.ok(models.some(([, m]) => m === top), JSON.stringify(args))
+  }
+  // At the sonnet tier an opus lens that fails is not tried again on sonnet, and a failed judge
+  // leaves no judge rather than one below sonnet.
+  {
+    const labels = []
+    const { result } = await run({ tier: 'sonnet' }, (p, o) => {
+      labels.push(o.label)
+      if (o.label === 'scope') return scope()
+      if (o.label.startsWith('read:obligations')) return null
+      if (o.label.startsWith('read:')) return { findings: [], tried: ['t'] }
+      return null
+    })
+    assert.ok(!labels.includes('read:obligations:sonnet'))
+    assert.ok(!labels.some((l) => l.startsWith('judge:')))
+    assert.equal(result.judge, null)
+    assert.match(result.markdown, /Not read through the obligations lens \(sonnet: no result/)
+    assert.match(result.markdown, /No judge: sonnet returned no result/)
+  }
+  for (const tier of ['haiku', 'Opus', 3]) {
+    const { result, calls } = await run({ tier }, () => assert.fail('no agent may run'))
+    assert.match(result.markdown, /^Independent read unavailable: tier .* is none of "sonnet", "opus" and "fable"/)
+    assert.equal(calls.length, 0)
+  }
+}
+// 13. The read of a fix runs only the lenses "lenses" names and those "unread" names; a first read,
+//     or a since that cannot be placed, runs every lens; a name that is no lens is reported; an
+//     empty list with nothing unread runs no reader at all.
+{
+  const placed = () => scope({ since: SHA('c'), since_base: SHA('a'), since_is_ancestor: true })
+  const readers = (calls) => calls.filter((l) => l.startsWith('read:')).sort()
+  const quiet = (p, o) => {
+    if (o.label === 'scope') return placed()
+    if (o.label.startsWith('read:')) return { findings: [], tried: ['t'] }
+    return { confirmed: [], rejected: [], not_kept: [] }
+  }
+  {
+    const { result, calls } = await run({ since: SHA('c'), lenses: ['tests', 'records', 'nope'], unread: ['seams'] }, quiet)
+    assert.deepEqual(readers(calls), ['read:records', 'read:seams', 'read:tests'])
+    // A lens left out on purpose is not reported as one that failed.
+    assert.doesNotMatch(result.markdown, /Not read through the/)
+    assert.match(result.markdown, /"lenses" names "nope", not a lens/)
+    assert.match(result.markdown, /Not read again, being neither in "lenses" nor "unread": obligations, unwinding, boundaries, rules\./)
+  }
+  {
+    const prompts = {}
+    await run({ since: SHA('c'), lenses: 'tests' }, (p, o) => {
+      if (o.label.startsWith('read:')) prompts[o.label] = p
+      return quiet(p, o)
+    })
+    assert.deepEqual(Object.keys(prompts), ['read:tests'])
+    assert.match(prompts['read:tests'], /^You are one of 1 independent readers/)
+  }
+  {
+    // Without a since, and with a since that cannot be placed, every lens reads.
+    for (const [args, scoped] of [
+      [{ lenses: ['tests'] }, scope()],
+      [{ since: SHA('c'), lenses: ['tests'] }, scope({ since: '', since_base: '' })],
+    ]) {
+      const { result, calls } = await run(args, (p, o) => (o.label === 'scope' ? scoped : quiet(p, o)))
+      assert.equal(readers(calls).length, 7, JSON.stringify(args))
+      assert.match(result.markdown, /"lenses" narrows only the read of a fix; without a since that places, every lens read\./)
+    }
+  }
+  for (const lenses of [null, '']) {
+    // An empty or null "lenses" is no list: every lens reads the fix.
+    const { result, calls } = await run({ since: SHA('c'), lenses }, quiet)
+    assert.equal(readers(calls).length, 7, JSON.stringify(lenses))
+    assert.doesNotMatch(result.markdown, /"lenses" narrows/)
+  }
+  {
+    const { result, calls } = await run({ since: SHA('c'), lenses: [] }, quiet)
+    assert.deepEqual(calls, ['scope'])
+    assert.match(result.markdown, /No lens reads this fix/)
+    assert.deepEqual(result.lenses_with_findings, [])
+  }
+}
+
+// 14. The records reader of a change starts from the preflight file, and only it; a design read
+//     never gets it; a change read without one says so; a path with a quote is refused.
+{
+  const prompts = {}
+  const { result } = await run({ preflight: '/w/preflight-abc.md' }, (p, o) => {
+    if (o.label === 'scope') return scope()
+    if (o.label.startsWith('read:')) { prompts[o.label] = p; return { findings: [], tried: ['t'] } }
+    return { confirmed: [], rejected: [], not_kept: [] }
+  })
+  assert.match(prompts['read:records'], /The author's preflight \(tools\/preflight\.sh\) is the file '\/w\/preflight-abc\.md'/)
+  assert.match(prompts['read:records'], /not a prefix of b{40}/)
+  for (const [label, prompt] of Object.entries(prompts)) {
+    if (label !== 'read:records') assert.doesNotMatch(prompt, /preflight/, label)
+  }
+  assert.doesNotMatch(result.markdown, /No preflight was supplied/)
+}
+{
+  const prompts = {}
+  await run({ mode: 'design', preflight: '/w/p.md' }, (p, o) => {
+    if (o.label === 'scope') return scope({ files: ['docs/adr/ADR-0400-x.md'] })
+    if (o.label.startsWith('read:')) { prompts[o.label] = p; return { findings: [], tried: ['t'] } }
+    return { confirmed: [], rejected: [], not_kept: [] }
+  })
+  assert.doesNotMatch(prompts['read:records'], /preflight/)
+}
+{
+  // A design read has no preflight to miss.
+  const { result } = await run({ mode: 'design' }, (p, o) => {
+    if (o.label === 'scope') return scope({ files: ['docs/adr/ADR-0400-x.md'] })
+    if (o.label.startsWith('read:')) return { findings: [], tried: ['t'] }
+    return { confirmed: [], rejected: [], not_kept: [] }
+  })
+  assert.doesNotMatch(result.markdown, /No preflight was supplied/)
+}
+{
+  const { result } = await run({}, (p, o) => {
+    if (o.label === 'scope') return scope()
+    if (o.label.startsWith('read:')) return { findings: [], tried: ['t'] }
+    return { confirmed: [], rejected: [], not_kept: [] }
+  })
+  assert.match(result.markdown, /No preflight was supplied/)
+}
+for (const preflight of ["/w/it's.md", '/w/a\nb.md', 7]) {
+  const { result, calls } = await run({ preflight }, () => assert.fail('no agent may run'))
+  assert.match(result.markdown, /^Independent read unavailable: the preflight path/)
+  assert.equal(calls.length, 0)
+}
+
+// 15. The result counts what each lens reported and what the judge kept of it, adds the output
+//     tokens the read spent where the runtime counts them, and names for the read of the fix the
+//     lenses with a confirmed finding or one the judge left unaccounted.
+{
+  let spent = 1000
+  const budget = { total: null, spent: () => spent, remaining: () => Infinity }
+  const confirmedEntry = (sources) => ({ sources, title: 't', severity: 'important', class: 'c', file: 'x.rs', line: 1, scenario: 's', verified: 'v', lenses: [] })
+  const { result } = await run({}, (p, o) => {
+    if (o.label === 'scope') return scope()
+    if (o.label === 'read:tests') return { findings: [finding('a'), finding('b')], tried: [] }
+    if (o.label === 'read:seams') return { findings: [finding('c')], tried: [] }
+    if (o.label === 'read:rules') return { findings: [finding('d')], tried: [] }
+    if (o.label.startsWith('read:')) return { findings: [], tried: ['t'] }
+    spent = 4500
+    // Findings are numbered in lens order: tests 1 and 2, seams 3, rules 4.
+    return { confirmed: [confirmedEntry([1, 2])], rejected: [{ sources: [3], title: 'r', reason: 'line' }], not_kept: [] }
+  }, budget)
+  const row = (lens) => result.lens_counts.find((r) => r.lens === lens)
+  assert.deepEqual(row('tests'), { lens: 'tests', reported: 2, confirmed: 1 })
+  assert.deepEqual(row('seams'), { lens: 'seams', reported: 1, confirmed: 0 })
+  assert.equal(result.output_tokens, 3500)
+  assert.deepEqual(result.lenses_with_findings, ['tests', 'rules'])
+  assert.match(result.markdown, /Findings by lens \(reported\/confirmed\): records 0\/0, tests 2\/1,/)
+  assert.match(result.markdown, /Output tokens of the turn while this read ran: 3500/)
+  assert.match(result.markdown, /passes `since: "b{40}"` and `lenses: \["tests","rules"\]`/)
+}
+{
+  // A confirmed mutant, the only finding, is answered with a test: the tests lens reads that fix.
+  const confirmedEntry = { sources: [1], title: 't', severity: 'important', class: 'c', file: 'x.rs', line: 1, scenario: 's', verified: 'v', lenses: [] }
+  const { result } = await run({ mutants: 'D:/m' }, (p, o) => {
+    if (o.label === 'scope') return scope()
+    if (o.label === 'read:mutants') return gamma()
+    if (o.label.startsWith('read:')) return { findings: [], tried: ['t'] }
+    return { confirmed: [confirmedEntry], rejected: [], not_kept: [] }
+  })
+  assert.deepEqual(result.lens_counts.find((r) => r.lens === 'mutants'), { lens: 'mutants', reported: 1, confirmed: 1 })
+  assert.deepEqual(result.lenses_with_findings, ['tests'])
+}
+{
+  // Without a judge every finding stands, so each lens that reported one reads the fix.
+  const { result } = await run({ mutants: 'D:/m' }, (p, o) => {
+    if (o.label === 'scope') return scope()
+    if (o.label === 'read:mutants') return gamma()
+    if (o.label === 'read:seams') return { findings: [finding('s')], tried: [] }
+    if (o.label.startsWith('read:')) return { findings: [], tried: ['t'] }
+    return null
+  })
+  assert.equal(result.judge, null)
+  assert.deepEqual(result.lenses_with_findings, ['tests', 'seams'])
+  assert.deepEqual(result.lens_counts.find((r) => r.lens === 'seams'), { lens: 'seams', reported: 1, confirmed: null })
+  assert.match(result.markdown, /Findings by lens \(reported\): records 0, tests 0, .*seams 1, rules 0, mutants 1\. Output tokens: not counted/)
+}
+{
+  const { result } = await run({}, (p, o) => {
+    if (o.label === 'scope') return scope()
+    if (o.label.startsWith('read:')) return { findings: [], tried: ['t'] }
+    return { confirmed: [], rejected: [], not_kept: [] }
+  })
+  assert.equal(result.output_tokens, null)
+  assert.match(result.markdown, /Output tokens: not counted by this runtime\./)
+  assert.deepEqual(result.lenses_with_findings, [])
+  assert.doesNotMatch(result.markdown, /The read of a fix passes/)
 }
 console.log('all branches behave')

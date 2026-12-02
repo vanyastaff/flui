@@ -197,7 +197,7 @@ impl PipelineOwner {
         render_object: Box<dyn crate::traits::RenderObject<BoxProtocol>>,
     ) -> RenderId {
         let id = self.insert(render_object);
-        self.root_id = Some(id);
+        self.replace_root_id(Some(id));
         id
     }
 
@@ -257,7 +257,7 @@ impl PipelineOwner {
         };
         let handle = self.local_dirty.bind(id, epoch);
         if let Some(node) = self.render_tree.get_mut(id) {
-            let _ = node.attach(epoch, handle);
+            let _ = node.attach(handle);
         }
     }
 }

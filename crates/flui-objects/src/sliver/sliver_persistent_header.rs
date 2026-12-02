@@ -1174,16 +1174,19 @@ impl<M: FloatingHeaderMode> Inspect for RenderSliverFloatingHeaderBase<M> {
 
     fn inspect(&self, out: &mut Fields<'_>) {
         self.core.inspect_core(out);
-        if let Some(offset) = &self.effective_scroll_offset {
-            out.field("effective_scroll_offset", offset)
-                .unit(Unit::LogicalPx);
-        }
     }
 }
 
 impl<M: FloatingHeaderMode> RenderSliver for RenderSliverFloatingHeaderBase<M> {
     type Arity = Single;
     type ParentData = SliverPhysicalParentData;
+
+    fn inspect_layout(&self, out: &mut Fields<'_>) {
+        if let Some(offset) = &self.effective_scroll_offset {
+            out.field("effective_scroll_offset", offset)
+                .unit(Unit::LogicalPx);
+        }
+    }
 
     /// The re-reveal state machine — mirrors `performLayout`
     /// (`:649-689`) exactly, including traps #2, #3, and #4 (see module

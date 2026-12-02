@@ -1,4 +1,4 @@
-use crate::app::hot_reload::{RuntimeReload, ScenePlugin, WorkerReload};
+use crate::app::hot_reload::{CodeReload, RuntimeReload, ScenePlugin};
 use flui_foundation::panic::FirstPanic;
 use flui_native::HostWindow;
 use flui_platform::PlatformWindow;
@@ -148,7 +148,7 @@ impl OpeningWindow {
 pub(super) fn install_desktop_window<V>(
     root: V,
     config: &AppConfig,
-    worker_reload: WorkerReload,
+    code_reload: CodeReload,
     host_window: Rc<dyn HostWindow>,
     host_lifecycle: AppLifecycleState,
     opening: OpeningWindow,
@@ -223,7 +223,7 @@ where
             source: Arc::new(e),
         });
     }
-    let worker_reload = worker_reload.register_ui_runtime(&ui_runtime);
+    let code_reload = code_reload.register_ui_runtime(&ui_runtime);
     // The application's request to rebuild a given-up GPU device
     // (`AppHandle::retry_render_device`, ADR-0267) asks this window for a
     // frame, which acts on it.
@@ -331,8 +331,8 @@ where
         .frame_driver(super::frame_driver::FrameDriver::Desktop(
             DesktopFrameDriver {
                 raster,
-                scene_plugin: worker_reload.scene_plugin(),
-                worker_reload,
+                scene_plugin: code_reload.scene_plugin(),
+                code_reload,
                 deadlines,
                 reveal_window: Rc::downgrade(&window),
                 device_retry,
@@ -455,7 +455,7 @@ where
 pub(super) struct DesktopFrameDriver {
     pub(super) deadlines: Rc<DesktopWakeDeadlines>,
     pub(super) raster: RasterSlot,
-    pub(super) worker_reload: RuntimeReload,
+    pub(super) code_reload: RuntimeReload,
     /// The same hook's scene plugin, which may draw this window's frame in
     /// place of the widget tree (ADR-0391).
     pub(super) scene_plugin: ScenePlugin,
@@ -577,9 +577,9 @@ impl DesktopFrameDriver {
         // §2): a turn whose gate deferred the frame leaves it for the turn that draws, and one
         // that panicked reports it now.
         if deferred != Some(true) {
-            let worker_reload = &self.worker_reload;
+            let code_reload = &self.code_reload;
             let _reported = caught
-                .contain(|| ui_runtime.enter(|ui_runtime| worker_reload.report_owed(ui_runtime)));
+                .contain(|| ui_runtime.enter(|ui_runtime| code_reload.report_owed(ui_runtime)));
         }
         caught.resume();
     }
@@ -613,7 +613,7 @@ impl DesktopFrameDriver {
             .device_retry
             .as_mut()
             .is_some_and(crate::app::application_control::DeviceRetryWatch::take_request);
-        let worker_reload_frame = &self.worker_reload;
+        let code_reload_frame = &self.code_reload;
         let scene_plugin = &self.scene_plugin;
         let raster = &self.raster;
         let fallback = &self.deadlines.fallback;
@@ -622,7 +622,7 @@ impl DesktopFrameDriver {
         // decides; the pump below enters the ui_runtime itself.
         let raster_deadline = self.raster.frame_deadline();
         let (action, now, display_color, plugin_frame) = ui_runtime.enter(|ui_runtime| {
-            worker_reload_frame.poll_and_apply(ui_runtime);
+            code_reload_frame.poll_and_apply(ui_runtime);
 
             let scheduler = ui_runtime.scheduler();
 

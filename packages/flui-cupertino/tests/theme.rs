@@ -12,9 +12,10 @@
     reason = "a panic from `unwrap` is the test failure report (docs/PANIC-POLICY.md)"
 )]
 
+use parking_lot::Mutex;
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use flui_cupertino::{
     CupertinoColors, CupertinoTextThemeData, CupertinoTheme, CupertinoThemeData,
@@ -166,7 +167,7 @@ struct PrimaryColorCapture {
 impl StatelessView for PrimaryColorCapture {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
         let primary_color = CupertinoTheme::of(ctx).primary_color;
-        *self.captured.lock().unwrap() = Some(primary_color);
+        *self.captured.lock() = Some(primary_color);
         SizedBox::shrink()
     }
 }
@@ -180,7 +181,6 @@ fn mount_and_capture(root_builder: impl FnOnce(PrimaryColorCapture) -> BoxedView
     let t = Tester::mount_unobserved(root, TestWindow::default());
     let primary = captured
         .lock()
-        .unwrap()
         .expect("build should have run and captured a primary color");
     t.finish();
     primary
@@ -212,7 +212,7 @@ pub fn an_unset_primary_follows_the_system_accent() {
             ),
             TestWindow::default(),
         );
-        let primary = || captured.lock().unwrap().expect("the capture built");
+        let primary = || captured.lock().expect("the capture built");
         let without_accent = authored.unwrap_or(SYSTEM_BLUE);
         assert_eq!(primary(), without_accent, "no accent");
         t.platform().set_system_preferences(accented.clone());

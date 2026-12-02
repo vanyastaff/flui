@@ -52,9 +52,6 @@ members = [
 
     # Examples and tools (tier-kind = "tool")
     "examples/desktop_scene",                # Hot-reloadable scene plugin, loaded by HotReloadDriver
-    "examples/hot_reload_counter/types",
-    "examples/hot_reload_counter/logic",
-    "examples/hot_reload_counter/host",
     "examples/hot_reload_lifecycle_fixture", # app_plugin! fixture flui-hot-reload's reload-lifecycle test loads
     "examples/web_demo",                     # wasm32 cdylibs; build steps in examples/README.md
     "examples/painting_demo",
@@ -245,7 +242,7 @@ slab = "0.4.12"
 # SERIALIZATION - Core functionality
 serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = "1.0"
-# Heap profiles by allocation site for benches and perf tests (flui-testing's `dhat`).
+# Heap profiles by allocation site for perf tests (flui-testing's `dhat`).
 dhat = "0.3"
 # Symbols of the addresses a DHAT profile records, resolved in the process that recorded them.
 backtrace = "0.3.77"
@@ -751,7 +748,7 @@ unused_async_trait_impl = "allow"
 publish = ["crates-io"]
 name = "flui"
 # The integration suites compile as modules of ONE test binary (`tests/main.rs`),
-# declared under `[[test]]` below; `thread_boundary_ui` and `wasm_consumer` are
+# declared under `[[test]]` below; `thread_boundary_ui`, `wasm_consumer` and `perf` are
 # targets of their own.
 autotests = false
 # What the published archive carries: the sources a consumer compiles and the
@@ -771,6 +768,8 @@ include = [
     "/src/**",
     "/examples/**",
     "/tests/**",
+    # The baseline files the shipped `perf` target reads.
+    "/perf/baseline/**",
 ]
 version.workspace = true
 edition.workspace = true
@@ -835,6 +834,9 @@ toml.workspace = true
 # `tests/facade_consumer.rs` reads `cargo metadata`'s `target_directory` so its
 # nested consumer builds follow a relocated `CARGO_TARGET_DIR`.
 cargo_metadata.workspace = true
+# `tests/perf.rs` aims its gestures at points of the agent protocol's geometry,
+# which `flui_testing::scenario::gesture::Pointer` takes.
+flui-protocol = { workspace = true }
 # === Core ===
 flui-layer = { workspace = true }
 # === Rendering ("testing" for the readback test's render-tree inspection) ===
@@ -1003,6 +1005,15 @@ path = "tests/thread_boundary_ui.rs"
 [[test]]
 name = "wasm_consumer"
 path = "tests/wasm_consumer.rs"
+
+# The acceptance application's counted perf scenarios (ADR-0396 §5), held to
+# `perf/baseline/` when `FLUI_PERF_BASELINE` asks: the counts by CI's `test` job,
+# `instructions` by `perf-gates`. A target of its own: it installs the kit's
+# counting global allocator.
+[[test]]
+name = "perf"
+path = "tests/perf.rs"
+required-features = ["material", "serde"]
 
 # The acceptance application in a window, for native runs through flui-driver.
 # Its tree is `tests/fixtures/acceptance_app/app.rs`, which uses the Material

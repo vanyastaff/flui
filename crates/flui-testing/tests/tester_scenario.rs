@@ -1372,3 +1372,74 @@ fn a_platform_write_after_the_end_fails_and_names_the_step() {
         );
     }
 }
+
+/// A read reports a heading's level, the selection of a node of no selection role, and the
+/// context menu a node offers, which `semantics.act` opens through the window's agent.
+///
+/// Fails against a read that drops the level, one that reports `selected` only on a selection
+/// item, one that lists no `show_context_menu`, and an agent that does not route it.
+#[test]
+fn a_read_reports_a_heading_level_a_selection_of_any_role_and_the_context_menu() {
+    use flui_protocol::act::ActParams;
+    use flui_protocol::method::SemanticsAct;
+    use flui_protocol::wire::{ActionName, Role};
+    use flui_widgets::Semantics;
+    use flui_widgets::prelude::{HeadingLevel, SemanticsRole};
+    use std::cell::Cell;
+
+    let opened = Rc::new(Cell::new(0_u32));
+    let menu = Rc::clone(&opened);
+    let mut t = Tester::mount(flui_widgets::Column::new((
+        Semantics::new()
+            .heading_level(HeadingLevel::H2)
+            .label("Settings")
+            .child(SizedBox::new(80.0, 20.0)),
+        Semantics::new()
+            .label("Home")
+            .selected(true)
+            .child(SizedBox::new(80.0, 20.0)),
+        Semantics::new()
+            .role(SemanticsRole::Button)
+            .label("Menu")
+            .on_show_context_menu(move |_ctx| menu.set(menu.get() + 1))
+            .child(SizedBox::new(80.0, 20.0)),
+    )));
+
+    let heading = t.read(&find::role(Role::Heading));
+    assert_eq!(
+        (heading.name.as_deref(), heading.level),
+        (Some("Settings"), Some(2)),
+        "{heading:?}"
+    );
+    let home = t.read(&find::text("Home"));
+    assert_eq!(
+        (home.role, home.selected),
+        (Role::Label, Some(true)),
+        "{home:?}"
+    );
+    let button = t.read(&find::button("Menu"));
+    assert_eq!(button.level, None, "{button:?}");
+    assert!(
+        button.actions.contains(&ActionName::ShowContextMenu),
+        "{button:?}"
+    );
+
+    t.connection_mut()
+        .call::<SemanticsAct>(ActParams::new(
+            find::button("Menu").locator().clone(),
+            ActionName::ShowContextMenu,
+        ))
+        .expect("the agent opens the context menu the node offers");
+    assert_eq!(opened.get(), 1, "the context-menu handler ran once");
+    t.finish();
+}
+
+/// A window hidden at the end runs no frame to assemble its semantics, and its end passes:
+/// the semantics tree of a runtime that runs no frames is not counted.
+#[test]
+fn a_window_hidden_at_the_end_passes_it() {
+    let mut t = Tester::mount(Text::new("Shown"));
+    t.platform().set_window_visible(false);
+    t.pump();
+    t.finish();
+}

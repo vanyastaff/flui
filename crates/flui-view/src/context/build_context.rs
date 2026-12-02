@@ -73,8 +73,8 @@ pub(crate) mod sealed {
 ///
 /// # Sealed
 ///
-/// Only `flui-view` implements this trait (the live drain context and
-/// `ElementBuildContext`). A downstream implementation could forward the
+/// Only `flui-view` implements this trait (the live drain context). A
+/// downstream implementation could forward the
 /// untyped [`FieldSet`](crate::view::FieldSet) that
 /// [`BuildContextExt::depend_on_field`] passes to
 /// [`depend_on_inherited_fields`](Self::depend_on_inherited_fields) to a

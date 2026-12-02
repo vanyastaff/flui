@@ -22,8 +22,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use flui_animation::{Animation, AnimationStatus};
-use flui_testing::widgets::StateCreations;
 use flui_view::prelude::*;
+use flui_view::testing::{Record, Recorder, Recording};
 
 use flui_widgets::__test_access::{
     ModalRoute, NavigatorProbe as _, OverlayEntryProbe as _, TransitionHandle,
@@ -40,16 +40,18 @@ const FRAME: Duration = Duration::from_millis(300);
 #[derive(Clone, Default)]
 struct Built(Arc<AtomicUsize>);
 
-/// A modal whose page is a state-counting [`StateCreations`]: "was this
+/// A modal whose page is a [`Recorder`] of a leaf: "was this
 /// route's subtree destroyed and rebuilt?" is what `maintain_state == false` changes.
-fn modal(built: &Built, creations: &Arc<AtomicUsize>) -> ModalRoute<i32> {
-    let (built, creations) = (built.clone(), Arc::clone(creations));
+fn modal(built: &Built, recording: &Recording) -> ModalRoute<i32> {
+    let (built, recording) = (built.clone(), recording.clone());
     ModalRoute::new(
         FRAME,
         Rc::new(
             move |_ctx: &dyn BuildContext, _animation: &_, _secondary: &_| {
                 built.0.fetch_add(1, Ordering::Relaxed);
-                StateCreations::counting(&creations).into_view().boxed()
+                Recorder::new(SizedBox::new(10.0, 10.0), &recording)
+                    .into_view()
+                    .boxed()
             },
         ),
     )
@@ -100,7 +102,7 @@ pub(crate) fn modal_opaque_route_occludes_the_route_below_once_its_transition_co
         .entry_of(bottom)
         .expect("seeded route has an entry");
 
-    let route = modal(&Built::default(), &Arc::new(AtomicUsize::new(0))).opaque(true);
+    let route = modal(&Built::default(), &Recording::new()).opaque(true);
     let transition = route.transition_handle();
     let _result = navigator.push(route);
     harness.tick();
@@ -132,15 +134,16 @@ pub(crate) fn modal_opaque_route_occludes_the_route_below_once_its_transition_co
 // offstage / barrier — the render objects a modal builds
 // ============================================================================
 
-/// A non-dismissible modal builds an `AbsorbPointer` and no gesture recogniser;
-/// a dismissible one wraps it in a `GestureDetector` whose tap pops the route
-/// (`on_dismiss` or `maybe_pop`).
+/// Every modal's barrier builds an `AbsorbPointer`; a non-dismissible one
+/// builds no gesture recogniser (no `RenderListener`), and a dismissible one
+/// builds one.
 ///
-/// FLUI has no `ModalBarrier`, no `BlockSemantics` and no `barrierLabel`; the
-/// barrier absorbs pointers only. See the module docs.
+/// FLUI has no `ModalBarrier` widget: the route builds its barrier from these
+/// primitives. What a dismissible one's tap pops and what it publishes for
+/// assistive technology are pinned in `modal_barrier.rs`. See the module docs.
 pub(crate) fn modal_barrier_absorbs_pointers_and_a_dismissible_one_adds_a_gesture_detector() {
     let (navigator, mut harness, _bottom) = navigator_with_seed();
-    let _result = navigator.push(modal(&Built::default(), &Arc::new(AtomicUsize::new(0))));
+    let _result = navigator.push(modal(&Built::default(), &Recording::new()));
     harness.tick();
 
     let names = harness.render_kinds();
@@ -154,8 +157,7 @@ pub(crate) fn modal_barrier_absorbs_pointers_and_a_dismissible_one_adds_a_gestur
     );
 
     let (navigator, mut harness, _bottom) = navigator_with_seed();
-    let dismissible =
-        modal(&Built::default(), &Arc::new(AtomicUsize::new(0))).barrier_dismissible(true);
+    let dismissible = modal(&Built::default(), &Recording::new()).barrier_dismissible(true);
     let _result = navigator.push(dismissible);
     harness.tick();
 
@@ -181,8 +183,8 @@ pub(crate) fn modal_barrier_absorbs_pointers_and_a_dismissible_one_adds_a_gestur
 pub(crate) fn dropping_the_last_navigator_handle_after_push_clears_the_modal_registry() {
     let (navigator, mut harness, _bottom) = navigator_with_seed();
     let built = Built::default();
-    let creations = Arc::new(AtomicUsize::new(0));
-    let route = modal(&built, &creations);
+    let recording = Recording::new();
+    let route = modal(&built, &recording);
     let transition = route.transition_handle();
     let _result = navigator.push(route);
     harness.tick();
@@ -194,7 +196,11 @@ pub(crate) fn dropping_the_last_navigator_handle_after_push_clears_the_modal_reg
         navigator.route_modal(top).is_some(),
         "precondition: the modal registry holds the pushed route"
     );
-    assert_eq!(creations.load(Ordering::Relaxed), 1, "its page is built");
+    assert_eq!(
+        recording.count(Record::StateCreated),
+        1,
+        "its page is built"
+    );
 
     drop(harness);
     assert!(
@@ -208,5 +214,9 @@ pub(crate) fn dropping_the_last_navigator_handle_after_push_clears_the_modal_reg
         1,
         "the last handle's drop releases the route and its modal registry entry"
     );
-    assert_eq!(Arc::strong_count(&creations), 1);
+    assert_eq!(
+        recording.count(Record::Disposed),
+        recording.count(Record::StateCreated),
+        "every page state the route built is disposed: {recording:?}"
+    );
 }

@@ -50,17 +50,17 @@
 //!   coarse "everything rebuilds" regression is caught, not silently
 //!   absorbed by an assertion that only checks the dependent side.
 
-use crate::common;
-
 use std::cell::Cell;
 use std::rc::Rc;
 
-use common::{lay_out, loose};
 use flui_material::{Theme, ThemeData};
+use flui_sdk::geometry::Size;
 use flui_sdk::view::element::ElementKind;
 use flui_sdk::view::prelude::*;
 use flui_sdk::view::{BoxedView, ProxyView, View};
 use flui_sdk::widgets::{Column, SizedBox};
+use flui_testing::fixture::Constrain;
+use flui_testing::scenario::Tester;
 
 /// Leaves that register a `Theme::of` dependency, spread evenly through the
 /// 1,000-leaf list (every 20th index) rather than clustered at one end —
@@ -175,7 +175,7 @@ pub fn swapping_theme_data_rebuilds_exactly_the_dependents() {
     );
 
     let root = Theme::new(ThemeData::light(), build_static_subtree(&counters));
-    let mut laid = lay_out(root, loose(4000.0));
+    let mut t = Tester::mount(loose(root));
 
     for &index in &dependent_indices {
         assert_eq!(
@@ -196,7 +196,7 @@ pub fn swapping_theme_data_rebuilds_exactly_the_dependents() {
     // `color_scheme` and `text_theme`, so `Theme::update_should_notify`
     // (`self.data != old.data`) is genuinely exercised, not vacuously true.
     let root2 = Theme::new(ThemeData::dark(), build_static_subtree(&counters));
-    laid.pump_widget(root2);
+    t.replace_root(loose(root2));
 
     // Direction 1 — must fail if `update_should_notify` is broken (returns
     // `false` when the data actually changed) or if the dependents-notify
@@ -224,4 +224,10 @@ pub fn swapping_theme_data_rebuilds_exactly_the_dependents() {
              boundary did not hold)"
         );
     }
+    t.finish();
+}
+
+/// `view` laid out under loose 4000 by 4000 constraints, room for every leaf.
+fn loose(view: impl IntoView) -> Constrain {
+    Constrain::loose(Size::new(4000.0, 4000.0)).child(view)
 }

@@ -175,9 +175,6 @@ fn retake_inactive_global_key(
     {
         return None;
     }
-    // Clone caller-controlled key data before dequeueing the inactive entry.
-    // `remove_inactive` is the first point of no return for this retake.
-    let stored_key = view.key().map(ViewKey::clone_key);
     relocation.detached_render_subtrees = owner.remove_inactive(candidate_id);
 
     let parent_depth = tree.get(new_parent).map_or(0, ElementNode::depth);
@@ -260,7 +257,6 @@ fn retake_inactive_global_key(
 
     match update_result {
         Ok(()) => {
-            node.set_key(stored_key);
             tracing::debug!(
                 candidate = ?candidate_id,
                 new_parent = ?new_parent,
@@ -348,9 +344,6 @@ fn retake_active_global_key(
     if !relocation.frontier.is_empty() && !tree.is_reconciling_parent(new_parent) {
         return None;
     }
-    // Clone caller-controlled key data before displacement bookkeeping or
-    // donor/render-tree mutation begins.
-    let stored_key = view.key().map(ViewKey::clone_key);
 
     // Past the preflight the graft is going to happen. It pulls this child
     // out from under a parent that is still live, which is a legitimate
@@ -467,7 +460,6 @@ fn retake_active_global_key(
 
     match update_result {
         Ok(()) => {
-            node.set_key(stored_key);
             tracing::debug!(
                 candidate = ?candidate_id,
                 from_parent = ?from_parent,

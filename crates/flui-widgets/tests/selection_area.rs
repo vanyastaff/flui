@@ -1,6 +1,12 @@
 //! Static text inside a [`SelectionArea`] publishes runs and is selected by
 //! assistive technology as one document (ADR-0214), read back through
 //! `accesskit_consumer` as an adapter reads it.
+//!
+//! Every test here stays on the widget harness: each reads the AccessKit tree and its text
+//! runs through `accesskit_consumer`, sends a node `SetTextSelection` or another action by
+//! name, or reads the primary selection, none of which `flui_testing::scenario::Tester`
+//! has. The reads and verbs it lacks are the `A11yQuery` and `Harness` entries of ADR-0400 in
+//! `docs/gaps.md`.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -1287,20 +1293,19 @@ pub(crate) fn a_clipped_link_leaves_its_runs_with_the_text() {
         .0
     };
     let mut laid = mounted(view(400.0));
-    let live = std::sync::Arc::new(std::sync::Mutex::new(consumer(&laid)));
+    let live = std::sync::Arc::new(parking_lot::Mutex::new(consumer(&laid)));
     let delivered = std::sync::Arc::clone(&live);
     laid.pipeline_owner().with_mut(|owner| {
         owner.set_semantics_update_callback(Rc::new(move |packet| {
             delivered
                 .lock()
-                .expect("consumer lock")
                 .update_and_process_changes(packet.clone(), &mut NoChanges);
         }));
     });
     laid.pump_widget(view(18.0));
     laid.tick();
     let full = consumer(&laid);
-    let live = live.lock().expect("consumer lock");
+    let live = live.lock();
     for (tree, name) in [(&full, "full"), (&*live, "live")] {
         let state = tree.state();
         let links = find_all(state, Role::Link);

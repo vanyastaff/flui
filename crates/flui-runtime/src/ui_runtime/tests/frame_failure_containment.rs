@@ -1,4 +1,4 @@
-use std::sync::Mutex as StdMutex;
+use parking_lot::Mutex as StdMutex;
 
 use flui_widgets::SizedBox;
 
@@ -92,7 +92,7 @@ fn install_collecting_handler(ui_runtime: &UiRuntime) -> Arc<StdMutex<Vec<SeenFa
                 recovery: *recovery,
             },
         };
-        sink.lock().expect("handler mutex").push(SeenFailure {
+        sink.lock().push(SeenFailure {
             presentation: report.address.presentation_id,
             ui_runtime: report.address.ui_runtime_id,
             disposition: report.disposition,
@@ -173,7 +173,7 @@ pub(crate) fn an_escaped_segment_panic_is_contained_to_its_own_presentation_and_
         ui_runtime.render_frame(&mut backend),
         "pump 1: a clean two-presentation frame must present"
     );
-    assert!(seen.lock().expect("mutex").is_empty(), "no failures yet");
+    assert!(seen.lock().is_empty(), "no failures yet");
     let a_frames_after_pump_1 = ui_runtime.presentations.primary().frames_rendered();
     let b_flushes_after_pump_1 = ui_runtime
         .presentations
@@ -249,7 +249,7 @@ pub(crate) fn an_escaped_segment_panic_is_contained_to_its_own_presentation_and_
         "the retry deadline is what wakes the host"
     );
     {
-        let seen = seen.lock().expect("mutex");
+        let seen = seen.lock();
         assert_eq!(seen.len(), 1, "exactly one failure report: {seen:?}");
         assert_eq!(seen[0].presentation, a_id, "the report must name A");
         assert_eq!(seen[0].ui_runtime, ui_runtime.id());
@@ -311,7 +311,7 @@ pub(crate) fn an_escaped_segment_panic_is_contained_to_its_own_presentation_and_
         "A's clean retry must resume rendering"
     );
     assert_eq!(
-        seen.lock().expect("mutex").len(),
+        seen.lock().len(),
         1,
         "the one-shot probe must not produce a second failure report"
     );
@@ -355,7 +355,6 @@ pub(crate) fn consecutive_failures_count_up_and_reset_on_a_presented_frame() {
 
     let consecutive: Vec<u32> = seen
         .lock()
-        .expect("mutex")
         .iter()
         .map(|failure| failure.consecutive)
         .collect();
@@ -404,7 +403,7 @@ pub(crate) fn a_panicking_handler_during_a_pipeline_report_is_delivered_once_not
     let delivered = Arc::new(StdMutex::new(Vec::new()));
     let sink = Arc::clone(&delivered);
     ui_runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
-        sink.lock().expect("mutex").push(match &report.kind {
+        sink.lock().push(match &report.kind {
             FrameFailureKind::SamplingPanic { .. } => "sampling_panic",
             FrameFailureKind::SegmentPanic { .. } => "segment_panic",
             FrameFailureKind::Pipeline { .. } => "pipeline",
@@ -429,7 +428,7 @@ pub(crate) fn a_panicking_handler_during_a_pipeline_report_is_delivered_once_not
     .expect("a handler panic during a pipeline report must be contained");
     assert!(!presented);
     assert_eq!(
-        delivered.lock().expect("mutex").as_slice(),
+        delivered.lock().as_slice(),
         ["pipeline"],
         "one failure, one delivery, of the pipeline kind — the handler's own \
          panic must not be re-reported as a segment panic (which would invoke \
@@ -594,7 +593,7 @@ fn a_contained_callback_panic_reports_once() {
 
     ui_runtime.report_contained_panic(address, &*payload);
 
-    let seen = seen.lock().expect("handler mutex");
+    let seen = seen.lock();
     assert_eq!(
         seen.len(),
         1,

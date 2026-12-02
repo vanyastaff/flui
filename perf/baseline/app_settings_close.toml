@@ -1,0 +1,11 @@
+# Written by `FLUI_PERF_BASELINE=bless CARGO_PROFILE_DEV_OPT_LEVEL=0 cargo nextest run --locked --no-fail-fast --workspace --exclude flui-native --features flui/material,flui/cupertino,flui/native,flui/serde --test perf`,
+# `instructions` by CI's perf-gates job;
+# counts, not timings.
+
+[app_settings_close]
+allocated_bytes = 372552
+allocations = 1012
+elements = 518
+instructions = 7309384
+reallocations = 82
+render_objects = 243

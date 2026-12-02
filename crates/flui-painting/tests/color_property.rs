@@ -6,6 +6,8 @@
 use flui_foundation::geometry::Lerp;
 use flui_painting::paint::{BlendMode, BlendMode::*};
 use flui_painting::styling::Color;
+use std::ops::RangeInclusive;
+
 use proptest::prelude::*;
 
 pub(crate) fn normalized_admission_and_hashing_are_canonical() {
@@ -119,17 +121,51 @@ pub(crate) fn arb_color() -> impl Strategy<Value = Color> {
     (any::<u8>(), any::<u8>(), any::<u8>(), alpha).prop_map(|(r, g, b, a)| Color::rgba(r, g, b, a))
 }
 
+/// The least alpha a motion color draws: a power of two, so it sits on the
+/// grid of `ulp(1.0)` steps proptest 1.12's float sampler splits `floor..=1.0`
+/// into. A floor between two steps (`0.0001`) leaves the last step straddling
+/// it; a draw below the floor is clamped, and the sampler's `debug_assert!`
+/// on that clamp compares against a negative step for a range sampled from
+/// its upper end, so it panics: once in about 23 million draws, the share
+/// that lands in the straddling step (one in `2^24 - 1677`) times the part of
+/// that step below `0.0001` (72%).
+const MOTION_ALPHA_FLOOR: f32 = 1.0 / 8192.0;
+
+fn motion_alpha() -> RangeInclusive<f32> {
+    MOTION_ALPHA_FLOOR..=1.0
+}
+
 fn arb_motion_color() -> impl Strategy<Value = Color> {
     prop_oneof![
         arb_color(),
-        (
-            0.0_f32..=1.0,
-            0.0_f32..=1.0,
-            0.0_f32..=1.0,
-            0.0001_f32..=1.0
-        )
+        (0.0_f32..=1.0, 0.0_f32..=1.0, 0.0_f32..=1.0, motion_alpha())
             .prop_map(|(r, g, b, a)| Color::from_rgba_f32_array([r, g, b, a])),
     ]
+}
+
+/// The motion alpha's floor is a whole number of `ulp(1.0)` steps, so the
+/// sampler's last interval starts on it and no draw is clamped; a seeded run
+/// of the strategy stays inside its range.
+pub(crate) fn motion_alpha_floor_sits_on_the_samplers_grid() {
+    use proptest::strategy::ValueTree as _;
+    use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
+
+    let ulp_of_one = f32::EPSILON / 2.0;
+    assert_eq!((MOTION_ALPHA_FLOOR / ulp_of_one).fract(), 0.0);
+
+    let mut seed = [7_u8; 16];
+    seed[..8].copy_from_slice(&10_789_u64.to_le_bytes());
+    let mut runner = TestRunner::new_with_rng(
+        Config::default(),
+        TestRng::from_seed(RngAlgorithm::XorShift, &seed),
+    );
+    for _ in 0..1024 {
+        let alpha = motion_alpha()
+            .new_tree(&mut runner)
+            .expect("BUG: a float range always makes a value tree")
+            .current();
+        assert!(motion_alpha().contains(&alpha), "{alpha}");
+    }
 }
 
 /// Stops at 0.25 / 0.75 / 1.0 (exact in binary, so the local t is too):

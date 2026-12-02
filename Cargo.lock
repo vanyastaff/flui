@@ -1790,6 +1790,7 @@ dependencies = [
  "flui-objects",
  "flui-painting",
  "flui-platform",
+ "flui-protocol",
  "flui-rendering",
  "flui-scheduler",
  "flui-semantics",
@@ -1906,6 +1907,7 @@ dependencies = [
  "interprocess",
  "notify",
  "object 0.40.0",
+ "parking_lot",
  "predicates",
  "proc-macro2",
  "quote",
@@ -1933,12 +1935,12 @@ dependencies = [
 name = "flui-cupertino"
 version = "0.2.0-dev"
 dependencies = [
- "flui-animation",
  "flui-objects",
  "flui-painting",
  "flui-protocol",
  "flui-sdk",
  "flui-testing",
+ "parking_lot",
  "tracing",
 ]
 
@@ -1954,6 +1956,7 @@ dependencies = [
  "enigo",
  "flui-protocol",
  "image",
+ "parking_lot",
  "rmcp",
  "schemars",
  "serde",
@@ -2030,6 +2033,7 @@ dependencies = [
  "objc2-application-services",
  "objc2-core-foundation",
  "objc2-core-graphics",
+ "parking_lot",
  "png",
  "reis",
  "roxmltree 0.21.2",
@@ -2091,11 +2095,11 @@ dependencies = [
 name = "flui-foundation"
 version = "0.2.0-dev"
 dependencies = [
- "criterion",
  "dhat",
  "flui-foundation",
  "flui-macros",
  "glam",
+ "parking_lot",
  "proptest",
  "serde",
  "serde_json",
@@ -2121,7 +2125,6 @@ dependencies = [
  "flui-view",
  "image",
  "libc",
- "parking_lot",
  "pollster",
  "serde",
  "serde_json",
@@ -2187,6 +2190,7 @@ dependencies = [
  "android_log-sys",
  "flui-foundation",
  "flui-log",
+ "parking_lot",
  "thiserror 2.0.21",
  "tracing",
  "tracing-forest",
@@ -2214,11 +2218,14 @@ dependencies = [
  "flui-animation",
  "flui-interaction",
  "flui-layer",
+ "flui-objects",
  "flui-painting",
+ "flui-protocol",
  "flui-sdk",
  "flui-testing",
  "flui-view",
  "kurbo",
+ "parking_lot",
  "regex",
  "roxmltree 0.21.2",
  "tracing",
@@ -2324,7 +2331,9 @@ dependencies = [
  "flui-rendering",
  "flui-semantics",
  "insta",
+ "parking_lot",
  "serde",
+ "serde_json",
  "static_assertions",
  "tempfile",
  "thiserror 2.0.21",
@@ -2347,6 +2356,7 @@ dependencies = [
  "kurbo",
  "libfuzzer-sys",
  "lru",
+ "parking_lot",
  "parley",
  "proptest",
  "rustc-hash 2.1.3",
@@ -2384,6 +2394,7 @@ dependencies = [
  "keyboard-types",
  "language-tags",
  "libc",
+ "parking_lot",
  "raw-window-handle",
  "serde",
  "serde_json",
@@ -2421,6 +2432,7 @@ dependencies = [
  "flui-rendering",
  "flui-scheduler",
  "flui-semantics",
+ "flui-testing",
  "parking_lot",
  "proptest",
  "rustc-hash 2.1.3",
@@ -2478,7 +2490,6 @@ name = "flui-scheduler"
 version = "0.2.0-dev"
 dependencies = [
  "bitflags",
- "criterion",
  "flui-foundation",
  "flui-testing",
  "parking_lot",
@@ -2549,6 +2560,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-service-management",
  "objc2-ui-kit 0.3.2",
+ "parking_lot",
  "raw-window-handle",
  "rustc-hash 2.1.3",
  "serde",
@@ -2598,6 +2610,7 @@ dependencies = [
  "serde",
  "serde_json",
  "syn 3.0.10",
+ "tempfile",
  "thiserror 2.0.21",
  "tracing",
  "trybuild",
@@ -2672,6 +2685,7 @@ dependencies = [
  "flui-objects",
  "flui-painting",
  "flui-platform",
+ "flui-protocol",
  "flui-rendering",
  "flui-runtime",
  "flui-scheduler",
@@ -3118,35 +3132,6 @@ name = "hex"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
-
-[[package]]
-name = "hot-reload-counter-host"
-version = "0.2.0-dev"
-dependencies = [
- "flui-app",
- "flui-hot-reload",
- "hot-reload-counter-types",
- "tracing",
-]
-
-[[package]]
-name = "hot-reload-counter-logic"
-version = "0.2.0-dev"
-dependencies = [
- "flui-hot-reload",
- "flui-painting",
- "flui-view",
- "flui-widgets",
- "hot-reload-counter-types",
-]
-
-[[package]]
-name = "hot-reload-counter-types"
-version = "0.2.0-dev"
-dependencies = [
- "flui-hot-reload",
- "flui-view",
-]
 
 [[package]]
 name = "http"
@@ -4702,6 +4687,9 @@ version = "0.40.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dd229a0361b9d0d4396176e02d65897f487eebeab7caa6d443855ee152ca0b9c"
 dependencies = [
+ "crc32fast",
+ "hashbrown 0.17.1",
+ "indexmap",
  "memchr",
 ]
 

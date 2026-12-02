@@ -44,7 +44,7 @@ pub(crate) fn apply_resample(
     pipeline: &ResamplePipeline,
     resources: &mut GpuResources,
     device: &Arc<wgpu::Device>,
-    encoder: &mut wgpu::CommandEncoder,
+    encoder: &mut crate::frame::encoder::FrameEncoder,
 ) -> PooledTexture {
     let output =
         resources
@@ -103,7 +103,7 @@ pub(crate) fn apply_resample(
             multiview_mask: None,
         });
         render_pass.set_pipeline(&pipeline.pipeline);
-        bind_group.set(&mut render_pass);
+        render_pass.set_bind_group(0, bind_group.inner(), &[]);
         render_pass.draw(0..6, 0..1);
     }
     output

@@ -21,11 +21,6 @@
 //! process-global font system and installs the kit's counting global
 //! allocator.
 
-#![expect(
-    deprecated,
-    reason = "ADR-0400: these cases move to `scenario::Tester`"
-)]
-
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -39,14 +34,16 @@ use flui_sdk::view::environment::{MediaQuery, MediaQueryData};
 use flui_sdk::view::prelude::*;
 use flui_sdk::view::{Signal, WriterSource};
 use flui_sdk::widgets::IconData;
-use flui_sdk::widgets::{Column, Icon, PageHandle, Routable, Router, Text};
+use flui_sdk::widgets::{
+    Column, Icon, MergeSemantics, PageHandle, Routable, Router, Row, Semantics, Text,
+};
 use flui_testing::control_cost::{
     ControlCost, control_alone_under, control_over_text, control_over_text_under,
 };
-use flui_testing::find;
 use flui_testing::heap::{CountingAllocator, assert_rounds_plateau};
 use flui_testing::perf::{Baselines, Held};
-use flui_testing::tester::Tester;
+use flui_testing::scenario::matcher::exists;
+use flui_testing::scenario::{Tester, find};
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
@@ -419,8 +416,11 @@ impl ViewState<Inbox> for InboxState {
             .body(Column::new((
                 Text::new(answer.get(ctx)),
                 TextButton::new(Text::new("Open message 1")).on_pressed(open),
-                Checkbox::new(false),
-                Switch::new(true),
+                Semantics::new()
+                    .label("Starred")
+                    .child(Checkbox::new(false)),
+                MergeSemantics::new()
+                    .child(Row::new((Text::new("Notifications"), Switch::new(true)))),
             )))
     }
 }
@@ -457,6 +457,10 @@ impl StatelessView for Message {
     }
 }
 
+/// Why a round that ends with work in flight ends without the tester's checks: their settle
+/// would run that work to its end before the unmount the round exists to reach.
+const IN_FLIGHT: &str = "the round unmounts the application with its work in flight";
+
 /// The mail application, mounted for one round.
 fn mail() -> Tester {
     let router = Router::new(Mail::Inbox, |route: &Mail, _ctx| match route {
@@ -467,29 +471,30 @@ fn mail() -> Tester {
 }
 
 /// A page pushed for a result, a dialog over it, both popped, the awaiting task writing the
-/// answer back: everything the round started has ended when the application is dropped.
+/// answer back: everything the round started has ended when the application is unmounted.
 fn round_navigated_and_settled() {
     let mut tester = mail();
     tester.tap(&find::button("Open message 1"));
-    tester.expect(find::text("Message 1")).to_exist();
+    tester.expect(&find::text("Message 1"), exists());
     tester.tap(&find::button("Archive"));
-    tester.expect(find::button("Archive it")).to_exist();
+    tester.expect(&find::button("Archive it"), exists());
     tester.tap(&find::button("Archive it"));
-    tester.expect(find::text("Archived")).to_exist();
-    tester.pump_and_settle();
+    tester.expect(&find::text("Archived"), exists());
+    tester.settle();
+    tester.finish();
 }
 
-/// Dropped in the middle of the push: the route's transition is running on the host's
+/// Unmounted in the middle of the push: the route's transition is running on the host's
 /// frames, the ink of the press is spreading and the inbox's task has begun to await the
 /// page's result. The page going out and the page coming in are both on screen only while
-/// the transition runs, which is what the round waits for before it drops them.
+/// the transition runs, which is what the round waits for before it unmounts them.
 fn round_dropped_with_a_page_coming_in() {
     let mut tester = mail();
     tester.tap(&find::button("Open message 1"));
     let mut frames = 0;
     while (
-        tester.find_all(&find::text("Inbox")).len(),
-        tester.find_all(&find::text("Message 1")).len(),
+        tester.find_all(&find::text("Inbox").all()).len(),
+        tester.find_all(&find::text("Message 1").all()).len(),
     ) != (1, 1)
     {
         assert!(
@@ -499,34 +504,39 @@ fn round_dropped_with_a_page_coming_in() {
         tester.pump();
         frames += 1;
     }
+    tester.finish_unchecked(IN_FLIGHT);
 }
 
-/// Dropped with the page open and settled, its result still awaited: the inbox's state
+/// Unmounted with the page open and settled, its result still awaited: the inbox's state
 /// cancels its task as it goes, and the navigator's teardown completes the result with
 /// nothing.
 fn round_dropped_with_a_result_awaited() {
     let mut tester = mail();
     tester.tap(&find::button("Open message 1"));
-    tester.expect(find::text("Message 1")).to_exist();
-    tester.pump_and_settle();
+    tester.expect(&find::text("Message 1"), exists());
+    tester.settle();
+    tester.finish_unchecked(IN_FLIGHT);
 }
 
-/// Dropped with the dialog open over the page: a popup route, its barrier and its own
+/// Unmounted with the dialog open over the page: a popup route, its barrier and its own
 /// unanswered result on top of the awaited one.
 fn round_dropped_with_a_dialog_open() {
     let mut tester = mail();
     tester.tap(&find::button("Open message 1"));
-    tester.expect(find::text("Message 1")).to_exist();
+    tester.expect(&find::text("Message 1"), exists());
     tester.tap(&find::button("Archive"));
-    tester.expect(find::button("Archive it")).to_exist();
+    tester.expect(&find::button("Archive it"), exists());
+    tester.finish_unchecked(IN_FLIGHT);
 }
 
 /// A Material application with a Router, navigated and dropped again and again. Routes,
 /// overlays, transitions, ink and the async driver each hold `Rc`s to the others; a cycle
 /// among them would leave a page behind every round
-/// (`flui_testing::heap::assert_rounds_plateau`). Three of the rounds drop the application
-/// with work in flight, which is where an owner's retirement has to let go of what it
-/// accepted; the push's transition is an `AnimationController` on the presentation's vsync.
+/// (`flui_testing::heap::assert_rounds_plateau`). Three of the rounds end with work in flight
+/// ([`IN_FLIGHT`]): the tester unmounts the application with that work running, then closes
+/// its window and retires its runtime, which is where an owner's teardown has to let go of
+/// what it accepted; the push's transition is an `AnimationController` on the presentation's
+/// vsync.
 #[test]
 fn a_material_app_navigated_and_dropped_again_and_again_holds_no_more_heap() {
     let rounds: [(&str, fn()); 4] = [

@@ -247,6 +247,9 @@ pub use surface::latency::FrameLatency;
 // draws through `flui_painting::Canvas` into a `flui_layer::Scene`.
 #[cfg(feature = "testing")]
 pub use painter::WgpuPainter;
+// The encoder the painter records a frame into, which tallies its GPU work.
+#[cfg(feature = "testing")]
+pub use frame::encoder::FrameEncoder;
 #[cfg(feature = "testing")]
 pub use resources::external_textures::{
     ExternalAlpha, ExternalColorEncoding, ExternalSampling, ExternalTextureDescriptor,

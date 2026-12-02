@@ -220,8 +220,8 @@ pub use layout::{
     Align, AspectRatio, Baseline, Center, ConstrainedBox, CustomMultiChildLayout,
     CustomSingleChildLayout, FittedBox, Flow, FractionalTranslation, FractionallySizedBox,
     IgnoreBaseline, IntrinsicHeight, IntrinsicWidth, LayoutBuilder, LayoutId, LimitedBox, ListBody,
-    OverflowBox, Padding, PreferredSize, PreferredSizeView, RotatedBox, SizedBox, SizedOverflowBox,
-    Table, TableCell, TableRow, Transform, UnconstrainedBox,
+    OverflowBar, OverflowBox, Padding, PreferredSize, PreferredSizeView, RotatedBox, SizedBox,
+    SizedOverflowBox, Table, TableCell, TableRow, Transform, UnconstrainedBox,
 };
 pub use motion::{
     Animate, AnimateExt, AnimateState, AnimatedSwitcher, AnimatedSwitcherLayoutBuilder,
@@ -277,17 +277,17 @@ pub use scroll::{
     PageController, PageIndicator, PageIndicatorState, PageIndicatorStyle, PageIndicatorStyleError,
     PageSnap, PageView, PageViewState, RefreshController, RefreshIndicator, RefreshIndicatorPhase,
     RefreshIndicatorState, RefreshIndicatorStyle, RefreshIntent, ScrollBehavior,
-    ScrollBehaviorDetails, ScrollCause, ScrollConfiguration, ScrollController, ScrollDevice,
-    ScrollEndReason, ScrollMetrics, ScrollPhysics, ScrollPhysicsError, ScrollPhysicsParameter,
-    ScrollStep, ScrollView, ScrollViewConfig, Scrollable, ScrollableDetails, Scrollbar,
-    ScrollbarOrientation, ScrollbarState, SharedScrollPhysics, SharedSnapPolicy,
-    ShrinkWrappingViewport, SingleChildScrollView, SliverAnimatedList, SliverAnimatedListState,
-    SliverChildBuilderDelegate, SliverConstrainedCrossAxis, SliverCrossAxisGroup,
-    SliverCrossAxisItem, SliverFillRemaining, SliverFillRemainingAndOverscroll,
-    SliverFillRemainingWithScrollable, SliverFillViewport, SliverFixedExtentList, SliverGrid,
-    SliverIgnorePointer, SliverList, SliverMainAxisGroup, SliverOffstage, SliverOpacity,
-    SliverPadding, SliverPersistentHeader, SliverToBoxAdapter, SnapPolicy, Viewport,
-    ViewportFraction, WheelScrollDistances,
+    ScrollBehaviorDetails, ScrollCause, ScrollChange, ScrollConfiguration, ScrollController,
+    ScrollDevice, ScrollEndReason, ScrollListener, ScrollListenerState, ScrollMetrics,
+    ScrollNotification, ScrollPhysics, ScrollPhysicsError, ScrollPhysicsParameter, ScrollStep,
+    ScrollView, ScrollViewConfig, Scrollable, ScrollableDetails, Scrollbar, ScrollbarOrientation,
+    ScrollbarState, SharedScrollPhysics, SharedSnapPolicy, ShrinkWrappingViewport,
+    SingleChildScrollView, SliverAnimatedList, SliverAnimatedListState, SliverChildBuilderDelegate,
+    SliverConstrainedCrossAxis, SliverCrossAxisGroup, SliverCrossAxisItem, SliverFillRemaining,
+    SliverFillRemainingAndOverscroll, SliverFillRemainingWithScrollable, SliverFillViewport,
+    SliverFixedExtentList, SliverGrid, SliverIgnorePointer, SliverList, SliverMainAxisGroup,
+    SliverOffstage, SliverOpacity, SliverPadding, SliverPersistentHeader, SliverToBoxAdapter,
+    SliverVisibility, SnapPolicy, Viewport, ViewportFraction, WheelScrollDistances,
 };
 pub use scroll::{
     Carousel, CarouselAutoplay, CarouselAutoplayError, CarouselController, CarouselItemScope,
@@ -298,7 +298,7 @@ pub use scroll::{
     InteractiveViewerState, PanAxis, PanIntent, WheelScaleGate, ZoomIntent,
 };
 pub use semantics::{
-    ExcludeSemantics, IndexedSemantics, MergeSemantics, Semantics, SliverSemantics,
+    BlockSemantics, ExcludeSemantics, IndexedSemantics, MergeSemantics, Semantics, SliverSemantics,
 };
 pub use stack::{DirectionalPositioned, IndexedStack, Positioned, Stack};
 pub use swipe::{
@@ -348,14 +348,14 @@ pub mod prelude {
     // The widget catalog.
     pub use crate::{
         AbsorbPointer, Action, ActionOutcome, Actions, ActivateIntent, Align, AspectRatio,
-        AutovalidateMode, BackdropFilter, BackdropGroup, Baseline, ButtonActivateIntent,
-        CallbackAction, CallbackShortcuts, Center, ClipOval, ClipPath, ClipRRect,
-        ClipRSuperellipse, ClipRect, ColoredBox, Column, ConstrainedBox, Container, ContentShape,
-        CopySelectionTextIntent, CustomMultiChildLayout, CustomPaint, CustomScrollView,
-        CustomSingleChildLayout, DecoratedBox, DefaultFocusTraversal, DefaultFocusTraversalState,
-        DefaultSelectionControls, DefaultSelectionStyle, DefaultTextStyle,
-        DefaultWidgetsLocalizations, Directionality, Disclosure, DisclosureState, DotHandles,
-        DragSlot, Draggable, DropTarget, EditableText, EditableTextState, ExcludeFocus,
+        AutovalidateMode, BackdropFilter, BackdropGroup, Baseline, BlockSemantics,
+        ButtonActivateIntent, CallbackAction, CallbackShortcuts, Center, ClipOval, ClipPath,
+        ClipRRect, ClipRSuperellipse, ClipRect, ColoredBox, Column, ConstrainedBox, Container,
+        ContentShape, CopySelectionTextIntent, CustomMultiChildLayout, CustomPaint,
+        CustomScrollView, CustomSingleChildLayout, DecoratedBox, DefaultFocusTraversal,
+        DefaultFocusTraversalState, DefaultSelectionControls, DefaultSelectionStyle,
+        DefaultTextStyle, DefaultWidgetsLocalizations, Directionality, Disclosure, DisclosureState,
+        DotHandles, DragSlot, Draggable, DropTarget, EditableText, EditableTextState, ExcludeFocus,
         ExcludeSemantics, Expanded, ExpansionState, FittedBox, Flex, Flexible, FlightDirection,
         Flow, Focus, FocusScope, FocusTraversalGroup, Form, FormField, FormFieldHandle, FormHandle,
         FractionalTranslation, FractionallySizedBox, FutureBuilder, GestureDetector, GridView,
@@ -364,23 +364,23 @@ pub mod prelude {
         IndexedStack, InheritedTheme, Intent, IntrinsicHeight, IntrinsicWidth, LayoutBuilder,
         LayoutId, LimitedBox, ListBody, ListView, Listener, Localizations, LocalizationsDelegate,
         MergeSemantics, MouseRegion, NextFocusAction, NextFocusIntent, Offstage, Opacity,
-        OverflowBox, Overlay, OverlayEntry, OverlayEntryId, OverlayHandle, Padding, PageController,
-        PageHandle, PageRoute, PageView, PanClaimRegion, PasteTextIntent, PhysicalModel,
-        PhysicalShape, PopScope, PopupRoute, Positioned, PreferredSize, PreferredSizeView,
-        PreviousFocusAction, PreviousFocusIntent, RawButton, RawTextField, RawTextFieldState,
-        RawTextFormField, RepaintBoundary, RichText, RotatedBox, Routable, Router, RouterHandle,
-        Row, SafeArea, ScrollController, ScrollView, Scrollable, Scrollbar, SelectAllTextIntent,
-        SelectionArea, SelectionContainer, SelectionController, SelectionHandles, SelectionStyle,
-        Semantics, Shortcuts, ShrinkWrappingViewport, SingleActivator, SingleChildScrollView,
-        SizedBox, SizedOverflowBox, Slider, SliderState, SliverChildBuilderDelegate,
-        SliverFadeTransition, SliverFillRemaining, SliverFillRemainingAndOverscroll,
-        SliverFillRemainingWithScrollable, SliverFillViewport, SliverFixedExtentList, SliverGrid,
-        SliverIgnorePointer, SliverList, SliverOffstage, SliverOpacity, SliverPadding,
-        SliverToBoxAdapter, Spacer, Stack, StreamBuilder, SubmitCallback, Table, TableCell,
-        TableRow, Text, TextEditingController, TickerMode, Transform, UnconstrainedBox,
-        ValueListenableBuilder, Viewport, Visibility, VisibilityGate, WidgetState,
-        WidgetStateConstraint, WidgetStateProperty, WidgetStates, WidgetStatesController,
-        WidgetsApp, WidgetsLocalizations, Wrap,
+        OverflowBar, OverflowBox, Overlay, OverlayEntry, OverlayEntryId, OverlayHandle, Padding,
+        PageController, PageHandle, PageRoute, PageView, PanClaimRegion, PasteTextIntent,
+        PhysicalModel, PhysicalShape, PopScope, PopupRoute, Positioned, PreferredSize,
+        PreferredSizeView, PreviousFocusAction, PreviousFocusIntent, RawButton, RawTextField,
+        RawTextFieldState, RawTextFormField, RepaintBoundary, RichText, RotatedBox, Routable,
+        Router, RouterHandle, Row, SafeArea, ScrollController, ScrollListener, ScrollView,
+        Scrollable, Scrollbar, SelectAllTextIntent, SelectionArea, SelectionContainer,
+        SelectionController, SelectionHandles, SelectionStyle, Semantics, Shortcuts,
+        ShrinkWrappingViewport, SingleActivator, SingleChildScrollView, SizedBox, SizedOverflowBox,
+        Slider, SliderState, SliverChildBuilderDelegate, SliverFadeTransition, SliverFillRemaining,
+        SliverFillRemainingAndOverscroll, SliverFillRemainingWithScrollable, SliverFillViewport,
+        SliverFixedExtentList, SliverGrid, SliverIgnorePointer, SliverList, SliverOffstage,
+        SliverOpacity, SliverPadding, SliverToBoxAdapter, SliverVisibility, Spacer, Stack,
+        StreamBuilder, SubmitCallback, Table, TableCell, TableRow, Text, TextEditingController,
+        TickerMode, Transform, UnconstrainedBox, ValueListenableBuilder, Viewport, Visibility,
+        VisibilityGate, WidgetState, WidgetStateConstraint, WidgetStateProperty, WidgetStates,
+        WidgetStatesController, WidgetsApp, WidgetsLocalizations, Wrap,
     };
 
     // The implicit widgets' duration/curve/spring builders.
@@ -409,8 +409,9 @@ pub mod prelude {
         pointer::{EventPropagation, HitTestBehavior, PointerDispatch},
     };
     pub use flui_objects::{
-        CrossAxisAlignment, HitShape, MainAxisAlignment, MainAxisSize, OverflowBoxFit, StackFit,
-        TableColumnWidth, VerticalDirection, WrapAlignment, WrapCrossAlignment,
+        CrossAxisAlignment, HitShape, MainAxisAlignment, MainAxisSize, OverflowBarAlignment,
+        OverflowBoxFit, StackFit, TableColumnWidth, VerticalDirection, WrapAlignment,
+        WrapCrossAlignment,
     };
     pub use flui_painting::paint::{Clip, ImageRepeat};
     pub use flui_painting::styling::{Color, TableBorder};

@@ -790,10 +790,13 @@ impl StatelessView for ListTile {
         // the tile says, and the node stays put when the handler comes or goes.
         //
         // A plain tile (no handler, not selectable) declares nothing while
-        // enabled, so its text folds into the node above it as Flutter's
-        // non-container `Semantics` lets it. Disabled, it is a node of its own
-        // that says so: Flutter folds `enabled: false` upward too, which would
-        // say an enclosing list or row is disabled.
+        // enabled, so its text folds into the node above it, and an enabled
+        // tile that declares a role joins the annotation above it, as
+        // Flutter's non-container `Semantics(button:, selected:, enabled:)`
+        // around the tile does (flutter/flutter@3.50.1
+        // `packages/flutter/lib/src/material/list_tile.dart:995`). Disabled,
+        // it is a node of its own that says so: Flutter folds `enabled: false`
+        // upward too, which would say an enclosing list or row is disabled.
         let role = if self.selectable {
             Some(SemanticsRole::ListBoxOption)
         } else if self.on_tap.is_some() {
@@ -809,7 +812,11 @@ impl StatelessView for ListTile {
             .shape(resolved.shape)
             .enabled(self.enabled);
         if let Some(role) = role {
-            let mut description = Description::new(role);
+            let mut description = if self.enabled {
+                Description::new(role)
+            } else {
+                Description::container(role)
+            };
             if self.selectable {
                 description = description.selected(self.selected);
             }

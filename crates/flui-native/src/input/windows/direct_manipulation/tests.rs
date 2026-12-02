@@ -6,9 +6,10 @@
 
 use flui_testing::window_commands::AdmitAndApply as _;
 use flui_testing::window_handler::RecordingWindowHandler;
+use parking_lot::Mutex;
 use std::cell::Cell;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use flui_foundation::geometry::Size;
 use flui_platform::input::capabilities::InputCapabilities;
@@ -135,7 +136,7 @@ fn fixture(nested: Option<fn(HWND)>) -> Fixture {
     let raw = hwnd.0 as isize;
     handler.react_to_input(move |input| {
         if let Some(line) = describe(&input, scale) {
-            inputs.lock().expect("log").push(line);
+            inputs.lock().push(line);
             if let Some(nested) = nested.take() {
                 nested(HWND(raw as *mut _));
             }
@@ -144,7 +145,7 @@ fn fixture(nested: Option<fn(HWND)>) -> Fixture {
     });
     let frames = Arc::clone(&log);
     handler.react_to_frame(move |_| {
-        frames.lock().expect("log").push("frame".to_owned());
+        frames.lock().push("frame".to_owned());
     });
     // The cursor rests in the middle of the window, as a person's would over
     // the content they scroll. The OS's cursor is not read: a test runs on a
@@ -159,7 +160,7 @@ fn fixture(nested: Option<fn(HWND)>) -> Fixture {
     // What the viewport reported while it was built is not a manipulation.
     pump(hwnd);
     let _ = take_timer(hwnd);
-    log.lock().expect("log").clear();
+    log.lock().clear();
     Fixture {
         window,
         handler,
@@ -171,7 +172,7 @@ fn fixture(nested: Option<fn(HWND)>) -> Fixture {
 
 impl Fixture {
     fn lines(&self) -> Vec<String> {
-        std::mem::take(&mut *self.log.lock().expect("log"))
+        std::mem::take(&mut *self.log.lock())
     }
 }
 
@@ -353,7 +354,7 @@ fn a_focus_loss_stamps_its_cancellations_in_order() {
             _ => None,
         };
         if let Some(entry) = entry {
-            recorded.lock().expect("timeline").push(entry);
+            recorded.lock().push(entry);
         }
         DispatchEventResult::default()
     });
@@ -370,7 +371,7 @@ fn a_focus_loss_stamps_its_cancellations_in_order() {
         )
     };
     send(f.hwnd, WM_KILLFOCUS);
-    let timeline = timeline.lock().expect("timeline").clone();
+    let timeline = timeline.lock().clone();
     let kinds: Vec<_> = timeline.iter().map(|(kind, _)| *kind).collect();
     assert_eq!(
         kinds,
@@ -393,7 +394,7 @@ fn destroying_the_window_cancels_what_is_open_before_it_closes() {
     pump(f.hwnd);
     let closes = Arc::clone(&f.log);
     f.handler.react_to_close(move || {
-        closes.lock().expect("log").push("close".to_owned());
+        closes.lock().push("close".to_owned());
     });
     f.window.close_now();
     assert_eq!(f.lines(), ["Began 8", "Cancelled 0", "close"]);

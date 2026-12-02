@@ -5,9 +5,10 @@
 //! CI runs the crate's tests under `xvfb-run`, which sets `DISPLAY`; the
 //! tests skip without it.
 
+use parking_lot::Mutex;
 use std::cell::Cell;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use flui_platform::capability::{
@@ -35,15 +36,13 @@ static SERVER: Mutex<Option<RustConnection>> = Mutex::new(None);
 
 /// The server's selection for this case alone, or `None` with no X server
 /// to run against.
-fn server() -> Option<std::sync::MutexGuard<'static, Option<RustConnection>>> {
+fn server() -> Option<parking_lot::MutexGuard<'static, Option<RustConnection>>> {
     let present = std::env::var_os("DISPLAY").is_some_and(|display| !display.is_empty());
     if !present {
         eprintln!("skipped: no X server (DISPLAY is not set); CI runs this under xvfb-run");
         return None;
     }
-    let mut server = SERVER
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut server = SERVER.lock();
     if server.is_none() {
         let (connection, _) = RustConnection::connect(None).expect("the X server answers");
         *server = Some(connection);
@@ -72,15 +71,13 @@ fn clipboard_on(display: &str) -> X11Clipboard {
 pub(super) struct PrivateServer {
     server: std::process::Child,
     pub(super) display: String,
-    _one_at_a_time: std::sync::MutexGuard<'static, ()>,
+    _one_at_a_time: parking_lot::MutexGuard<'static, ()>,
 }
 
 impl PrivateServer {
     pub(super) fn start() -> Option<Self> {
         static STARTED: Mutex<()> = Mutex::new(());
-        let one_at_a_time = STARTED
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let one_at_a_time = STARTED.lock();
         let started = crate::testing::xvfb::start(|command| {
             command.args(["-screen", "0", "640x480x24"]);
         });
@@ -119,7 +116,7 @@ impl Answers {
         let queue = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&queue);
         let poster = OwnerPoster::new(move |job| {
-            sink.lock().map_err(|_| OwnerRetired)?.push(job);
+            sink.lock().push(job);
             Ok(())
         });
         let pending = PendingCompletions::new();
@@ -160,7 +157,7 @@ impl Answers {
         let deadline = Instant::now() + STEP;
         loop {
             turn();
-            let jobs = std::mem::take(&mut *self.queue.lock().expect("the answers"));
+            let jobs = std::mem::take(&mut *self.queue.lock());
             let scope = OwnerScope::new(&self.pending);
             for job in jobs {
                 job.run(&scope);
@@ -555,7 +552,7 @@ fn a_read_past_the_waiting_limit_is_refused_at_once() {
     NativeClipboard::read_text(&reader, resolver);
     let deadline = Instant::now() + super::selection::TRANSFER_TIMEOUT / 2;
     let outcome = loop {
-        let jobs = std::mem::take(&mut *answers.queue.lock().expect("the answers"));
+        let jobs = std::mem::take(&mut *answers.queue.lock());
         let scope = OwnerScope::new(&answers.pending);
         for job in jobs {
             job.run(&scope);
@@ -1085,7 +1082,7 @@ fn hold_in_a_command(
     let poster = OwnerPoster::new(move |_| {
         let _ = entered.send(());
         // A dropped sender lets go, as a send does.
-        let _ = released.lock().expect("the release").recv_timeout(STEP);
+        let _ = released.lock().recv_timeout(STEP);
         Err(OwnerRetired)
     });
     let source = CompletionSource::new(poster, PendingCompletions::new());
@@ -2165,7 +2162,7 @@ fn clear(answers: &Answers, clipboard: &X11Clipboard, entry: ExpiredEntry) -> Ex
     clipboard.clear_expired(entry, resolver);
     let deadline = Instant::now() + STEP;
     loop {
-        let jobs = std::mem::take(&mut *answers.queue.lock().expect("the answers"));
+        let jobs = std::mem::take(&mut *answers.queue.lock());
         let scope = OwnerScope::new(&answers.pending);
         for job in jobs {
             job.run(&scope);

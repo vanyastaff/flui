@@ -6,13 +6,12 @@
 mod basic;
 mod counter;
 mod empty;
-mod hot_reload;
 mod plan;
 mod source;
 mod widget;
 
 pub use plan::{PlannedFile, ProjectPlan};
-pub use source::{DependencySource, FrameworkPackage};
+pub use source::DependencySource;
 
 use crate::Template;
 use crate::app_id::AppId;
@@ -190,7 +189,6 @@ pub struct TemplateBuilder {
     run_cargo_check: bool,
     source: DependencySource,
     platforms: Vec<String>,
-    hot_reload: bool,
 }
 
 impl TemplateBuilder {
@@ -209,7 +207,6 @@ impl TemplateBuilder {
             run_cargo_check: true,
             source: DependencySource::Registry,
             platforms: Vec::new(),
-            hot_reload: false,
         }
     }
 
@@ -249,24 +246,14 @@ impl TemplateBuilder {
         self
     }
 
-    /// Generate the hot-reload workspace (host/worker/types)
-    /// instead of a single-crate project.
-    ///
-    /// Takes precedence over [`template`](Self::template): the hot-reload
-    /// layout is a workspace shape, not one of the single-crate templates.
-    pub fn hot_reload(mut self, hot_reload: bool) -> Self {
-        self.hot_reload = hot_reload;
-        self
-    }
-
     /// Build the in-memory plan this configuration produces, without
     /// touching the file system.
     ///
     /// This is what `--dry-run` inspects, and what [`generate`](Self::generate)
     /// writes: the same plan either way, so a dry run shows exactly what a
     /// real run would create — including `.gitignore`, `rust-analyzer.toml`,
-    /// an application's `.cargo/config.toml` and, for a
-    /// non-library, non-hot-reload template, the platform scaffolding
+    /// an application's `.cargo/config.toml` and, for an application
+    /// template, the platform scaffolding
     /// (`platforms/<name>/…`). The template match is exhaustive on
     /// purpose — a new [`Template`] variant must get its own generator
     /// here, not fall back to another template's files.
@@ -279,24 +266,18 @@ impl TemplateBuilder {
         let name_str = self.name.as_str();
         let id_str = self.app_id.as_str();
 
-        let plan = if self.hot_reload {
-            hot_reload::generate(name_str, id_str, &self.source)
-        } else {
-            match self.template {
-                Template::Counter => {
-                    counter::generate(name_str, id_str, &self.source, &self.platforms)
-                }
-                Template::Basic => basic::generate(name_str, id_str, &self.source, &self.platforms),
-                Template::Empty => empty::generate(name_str, id_str, &self.source, &self.platforms),
-                Template::Widget => widget::generate(name_str, id_str, &self.source),
-            }
+        let plan = match self.template {
+            Template::Counter => counter::generate(name_str, id_str, &self.source, &self.platforms),
+            Template::Basic => basic::generate(name_str, id_str, &self.source, &self.platforms),
+            Template::Empty => empty::generate(name_str, id_str, &self.source, &self.platforms),
+            Template::Widget => widget::generate(name_str, id_str, &self.source),
         };
 
         let plan = plan
             .file(".gitignore", GITIGNORE_TEMPLATE)
             .file("rust-analyzer.toml", RUST_ANALYZER_TEMPLATE);
 
-        if !self.hot_reload && self.template.is_library() {
+        if self.template.is_library() {
             return plan;
         }
 
@@ -307,10 +288,6 @@ impl TemplateBuilder {
             .expect("BUG: a new cargo configuration is valid TOML")
             .expect("BUG: a new cargo configuration has no identifier yet");
         let plan = plan.file(crate::config::CARGO_CONFIG, cargo_config);
-
-        if self.hot_reload {
-            return plan;
-        }
 
         self.plan_platform_scaffolds(plan)
     }
@@ -438,25 +415,23 @@ mod tests {
     #[test]
     fn every_template_makes_the_asset_directories_it_declares() {
         let templates = [
-            (Template::Basic, false),
-            (Template::Counter, false),
-            (Template::Empty, false),
-            (Template::Widget, false),
-            (Template::Counter, true),
+            Template::Basic,
+            Template::Counter,
+            Template::Empty,
+            Template::Widget,
         ];
-        for (template, hot_reload) in templates {
+        for template in templates {
             let plan = TemplateBuilder::new(
                 ProjectName::new("assets-check").expect("valid name"),
                 AppId::try_new("com.example.assets_check").expect("valid id"),
             )
             .template(template)
-            .hot_reload(hot_reload)
             .platforms(vec!["linux".to_string()])
             .plan();
             let root = tempfile::tempdir().expect("a temporary directory");
             plan.write(root.path()).expect("the plan is written");
             if let Err(error) = crate::build::assets::of_project(root.path()) {
-                panic!("{template} (hot reload: {hot_reload}): {error}");
+                panic!("{template}: {error}");
             }
         }
     }

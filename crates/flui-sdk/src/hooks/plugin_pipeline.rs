@@ -14,7 +14,7 @@
 //! The pipeline is here, not in the package, because mounting and framing a
 //! binding goes through `flui_view::__runtime`, the composition roots' seam,
 //! which is not SDK surface (ADR-0081 §4): the package names only this type.
-//! It leaves with the dlopen path (ADR-0311 §7).
+//! It stays while the scene plugin does (ADR-0311 §7).
 
 use std::fmt;
 use std::sync::Arc;

@@ -61,7 +61,7 @@ pub struct Chunk {
     owner: RenderId,
     ordinal: u32,
     version: ContentVersion,
-    commands: Arc<DisplayList>,
+    commands: DisplayList,
     bounds: Bounds,
     textures: SmallVec<[TextureId; 1]>,
     reads_destination: bool,
@@ -77,17 +77,6 @@ impl Chunk {
         ordinal: u32,
         version: ContentVersion,
         commands: DisplayList,
-    ) -> Self {
-        Self::of_shared(owner, ordinal, version, Arc::new(commands))
-    }
-
-    /// [`Self::new`] over commands another holder shares: a hand-built
-    /// tree's picture keeps its one recording.
-    pub(crate) fn of_shared(
-        owner: RenderId,
-        ordinal: u32,
-        version: ContentVersion,
-        commands: Arc<DisplayList>,
     ) -> Self {
         let mut chunk = Self {
             owner,
@@ -105,37 +94,29 @@ impl Chunk {
     /// Becomes the `ordinal`th run `owner` painted, recorded as `version`,
     /// holding `commands`, and leaves in `commands` the emptied list it held:
     /// how a chunk the owner reclaimed is written again
-    /// ([`SceneWriter::chunk`](super::SceneWriter::chunk)). `None` when its
-    /// commands are shared, as a reclaimed chunk's never are.
+    /// ([`SceneWriter::chunk`](super::SceneWriter::chunk)).
     pub(crate) fn refill(
         &mut self,
         owner: RenderId,
         ordinal: u32,
         version: ContentVersion,
         commands: &mut DisplayList,
-    ) -> Option<()> {
-        let held = Arc::get_mut(&mut self.commands)?;
-        std::mem::swap(held, commands);
+    ) {
+        std::mem::swap(&mut self.commands, commands);
         self.owner = owner;
         self.ordinal = ordinal;
         self.version = version;
         self.measure();
-        Some(())
     }
 
-    /// Lets go of its commands, keeping their room, when nothing else holds
-    /// them: what a reclaimed chunk is kept as. The commands drop last, after
-    /// the empty state is committed, so a caller runs this with no borrow
-    /// held.
-    pub(crate) fn empty(&mut self) -> bool {
-        let Some(held) = Arc::get_mut(&mut self.commands) else {
-            return false;
-        };
+    /// Lets go of its commands, keeping their room: what a reclaimed chunk is
+    /// kept as. The commands drop last, after the empty state is committed,
+    /// so a caller runs this with no borrow held.
+    pub(crate) fn empty(&mut self) {
         self.bounds = Bounds::Finite(Rect::ZERO);
         self.reads_destination = false;
         self.textures.clear();
-        held.clear();
-        true
+        self.commands.clear();
     }
 
     /// The commands' room: what recording into the chunk again saves.
@@ -146,7 +127,7 @@ impl Chunk {
     /// Reads its bounds, the textures it draws and whether it reads the
     /// destination from its commands.
     fn measure(&mut self) {
-        let commands = &*self.commands;
+        let commands = &self.commands;
         self.bounds = match commands.damage_extent() {
             None => Bounds::Finite(Rect::ZERO),
             Some(extent) => match extent.covering_rect() {
@@ -195,13 +176,6 @@ impl Chunk {
     /// The recorded commands.
     #[must_use]
     pub fn commands(&self) -> &DisplayList {
-        &self.commands
-    }
-
-    /// The recorded commands, shared: a picture built from the chunk holds
-    /// them without copying.
-    #[must_use]
-    pub fn shared_commands(&self) -> &Arc<DisplayList> {
         &self.commands
     }
 
@@ -305,6 +279,16 @@ fn scope_end(position: usize) -> u32 {
 /// How many entries a block of a content's [`ChunkBlocks`] covers at its
 /// first level, and how many blocks of a level a block of the next covers.
 pub(crate) const CHUNK_BLOCK: usize = 16;
+
+/// The most room, in elements summed over its vectors, an emptied stream a
+/// spare content keeps holds: a stream that indexed more lets its vectors go,
+/// so one heavy boundary does not pin its memory.
+const KEPT_STREAM_ROOM: usize = 1024;
+
+/// The most room, in elements summed over its layer vector and the indexes of
+/// its layers, an emptied content keeps: a content that held more lets them
+/// go, for the same reason.
+const KEPT_LAYER_ROOM: usize = 256;
 
 /// A run of a content's entries the cull may skip in one test: what its
 /// chunks draw and what its entries are.
@@ -476,12 +460,73 @@ struct Stream {
 
 impl Stream {
     fn of(entries: Vec<Entry>) -> Self {
-        let mut effects: Vec<EffectScope> = Vec::new();
-        let mut structural = Vec::new();
+        let mut stream = Self::emptied();
+        stream.reindex(entries);
+        stream
+    }
+
+    /// A stream of no entries whose vectors hold no room.
+    fn emptied() -> Self {
+        Self {
+            entries: Vec::new(),
+            effects: Vec::new(),
+            structural: Vec::new(),
+            top_chunks: Reach::Nothing,
+            slot_entries: Vec::new(),
+            chunk_textures: Vec::new(),
+            chunk_closures: Vec::new(),
+            commands: 0,
+            blocks: ChunkBlocks {
+                blocks: Box::default(),
+            },
+        }
+    }
+
+    /// Lets go of every entry and index, keeping the vectors' room. The
+    /// entries' chunks drop here.
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.effects.clear();
+        self.structural.clear();
+        self.slot_entries.clear();
+        self.chunk_textures.clear();
+        self.chunk_closures.clear();
+        self.top_chunks = Reach::Nothing;
+        self.commands = 0;
+        self.blocks = ChunkBlocks {
+            blocks: Box::default(),
+        };
+    }
+
+    /// The vectors any of this stream's indexes holds room in, summed: what
+    /// keeping it emptied pins.
+    fn room(&self) -> usize {
+        self.entries.capacity()
+            + self.effects.capacity()
+            + self.structural.capacity()
+            + self.slot_entries.capacity()
+            + self.chunk_textures.capacity()
+            + self.chunk_closures.capacity()
+    }
+
+    /// Indexes `entries` in the vectors this stream holds, which
+    /// [`Self::clear`] left empty.
+    fn reindex(&mut self, entries: Vec<Entry>) {
+        let mut effects = std::mem::take(&mut self.effects);
+        let mut structural = std::mem::take(&mut self.structural);
         let mut top_chunks = Reach::Nothing;
-        let mut slots = Vec::new();
-        let mut chunk_textures = Vec::new();
-        let mut chunk_closures = Vec::new();
+        let mut slots = std::mem::take(&mut self.slot_entries);
+        let mut chunk_textures = std::mem::take(&mut self.chunk_textures);
+        let mut chunk_closures = std::mem::take(&mut self.chunk_closures);
+        debug_assert!(
+            self.entries.is_empty()
+                && effects.is_empty()
+                && structural.is_empty()
+                && slots.is_empty()
+                && chunk_textures.is_empty()
+                && chunk_closures.is_empty(),
+            "BUG: a stream is reindexed only once cleared"
+        );
         let mut commands: u64 = 0;
         let mut blocks = ChunkBlocksBuilder::with_entries(entries.len());
         // An effect or a slot is no chunk a cull may skip.
@@ -544,10 +589,9 @@ impl Stream {
         }
         slots.sort_unstable_by_key(|(node, _)| node.key().table_key());
         let blocks = blocks.finish();
-        Self {
+        *self = Self {
             entries,
             effects,
-
             structural,
             top_chunks,
             slot_entries: slots,
@@ -555,7 +599,7 @@ impl Stream {
             chunk_closures,
             blocks,
             commands,
-        }
+        };
     }
 }
 
@@ -602,6 +646,11 @@ impl LayerIndexes {
         self.links.clear();
         self.textures.clear();
         self.closures.clear();
+    }
+
+    /// The room the three vectors hold, summed.
+    fn room(&self) -> usize {
+        self.links.capacity() + self.textures.capacity() + self.closures.capacity()
     }
 }
 
@@ -863,7 +912,7 @@ impl BoundaryContent {
     }
 
     /// Moves into `into`, emptied, the chunks of a stream nothing else holds
-    /// whose commands nothing else holds and hold room for at most
+    /// that nothing else holds either and hold room for at most
     /// `kept_room` commands, while `into` holds fewer than `cap`. It takes the
     /// stream's entries apart, so it runs just before [`Self::scrub`] or the
     /// content's drop, with no borrow held: the commands drop here.
@@ -883,22 +932,47 @@ impl BoundaryContent {
             if into.len() >= cap {
                 continue;
             }
-            let kept = Arc::get_mut(&mut chunk)
-                .is_some_and(|held| held.room() <= kept_room && held.empty());
-            if kept {
+            if let Some(held) = Arc::get_mut(&mut chunk)
+                && held.room() <= kept_room
+            {
+                held.empty();
                 into.push(chunk);
             }
         }
     }
 
-    /// Lets go of everything the content holds, keeping its vectors' room
-    /// and taking `empty`'s stream: what is left holds no value of the scene.
-    /// The layers and stream it held drop here, an annotation's value among
-    /// them, so a caller runs this with no borrow held.
+    /// Lets go of everything the content holds: what is left holds no value
+    /// of the scene. A stream nothing else holds is emptied in place while its
+    /// room is at most [`KEPT_STREAM_ROOM`], for the next content built into
+    /// this one ([`ContentBuilder::over_spare`]); any other is replaced by
+    /// `empty`'s. The layer vector and the layers' indexes are emptied while
+    /// their room is at most [`KEPT_LAYER_ROOM`], and let go otherwise. The
+    /// layers and stream it held drop here, an annotation's value among them,
+    /// so a caller runs this with no borrow held.
     pub(crate) fn scrub(&mut self, empty: &Self) {
-        self.stream = Arc::clone(&empty.stream);
-        self.layers.clear();
-        self.indexes.clear();
+        match Arc::get_mut(&mut self.stream) {
+            Some(stream) if stream.room() <= KEPT_STREAM_ROOM => stream.clear(),
+            _ => self.stream = Arc::clone(&empty.stream),
+        }
+        if self.layers.capacity() + self.indexes.room() <= KEPT_LAYER_ROOM {
+            self.layers.clear();
+            self.indexes.clear();
+        } else {
+            self.layers = Vec::new();
+            self.indexes = LayerIndexes::default();
+        }
+    }
+
+    /// Whether this emptied content holds a stream of its own, which a
+    /// builder writes into and a composited-layer update would let go.
+    pub(crate) fn holds_stream(&self) -> bool {
+        Arc::strong_count(&self.stream) == 1
+    }
+
+    /// Whether this emptied content holds room a builder or a
+    /// composited-layer update would otherwise allocate.
+    pub(crate) fn holds_room(&self) -> bool {
+        self.layer_room() > 0 || self.holds_stream()
     }
 
     /// Whether `other` puts the same entries into the three indexes.
@@ -945,9 +1019,29 @@ pub struct ContentBuilder {
     entries: Vec<Entry>,
     layers: Vec<Effect>,
     open: SmallVec<[EntryIndex; 8]>,
+    /// The emptied content [`Self::finish_shared`] writes into, when the
+    /// builder was started over one.
+    spare: Option<Arc<BoundaryContent>>,
 }
 
 impl ContentBuilder {
+    /// A builder over `spare`, an emptied content nothing else holds
+    /// ([`BoundaryContent::scrub`]): its entry and layer vectors take what is
+    /// pushed, and [`Self::finish_shared`] writes the content into it.
+    pub(crate) fn over_spare(mut spare: Arc<BoundaryContent>) -> Self {
+        let held =
+            Arc::get_mut(&mut spare).expect("BUG: a spare content is held by its pool alone");
+        let entries = Arc::get_mut(&mut held.stream)
+            .map_or_else(Vec::new, |stream| std::mem::take(&mut stream.entries));
+        let layers = std::mem::take(&mut held.layers);
+        Self {
+            entries,
+            layers,
+            open: SmallVec::new(),
+            spare: Some(spare),
+        }
+    }
+
     /// Pushes `effect` under the open effect and opens it.
     pub fn push_effect(
         &mut self,
@@ -983,7 +1077,39 @@ impl ContentBuilder {
     /// The content, with every open effect closed.
     #[must_use]
     pub fn finish(self) -> BoundaryContent {
+        if self.spare.is_some() {
+            return Arc::into_inner(self.finish_shared())
+                .expect("BUG: a content just built is held by nothing else");
+        }
         BoundaryContent::of(Arc::new(Stream::of(self.entries)), self.layers)
+    }
+
+    /// [`Self::finish`] behind the `Arc` a scene holds contents by, written
+    /// into the emptied content the builder was started over
+    /// ([`SceneWriter::content_builder`](super::SceneWriter::content_builder))
+    /// when there is one: its `Arc` and its layer vector are reused, and so is
+    /// its stream, `Arc` and vectors, when `BoundaryContent::scrub` kept
+    /// one of its own.
+    #[must_use]
+    pub fn finish_shared(self) -> Arc<BoundaryContent> {
+        let Self {
+            entries,
+            layers,
+            spare,
+            ..
+        } = self;
+        let Some(mut spare) = spare else {
+            return Arc::new(BoundaryContent::of(Arc::new(Stream::of(entries)), layers));
+        };
+        let held =
+            Arc::get_mut(&mut spare).expect("BUG: a spare content is held by its builder alone");
+        match Arc::get_mut(&mut held.stream) {
+            Some(stream) => stream.reindex(entries),
+            None => held.stream = Arc::new(Stream::of(entries)),
+        }
+        held.layers = layers;
+        held.indexes.refill(&held.stream.effects, &held.layers);
+        spare
     }
 
     fn push(&mut self, entry: impl FnOnce(Option<EntryIndex>) -> Entry) -> EntryIndex {

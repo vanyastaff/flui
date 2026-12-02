@@ -21,6 +21,7 @@ exclude = ["/ARCHITECTURE.md", "/benches/", "/fuzz/"]
 autotests = false
 
 [dependencies]
+parking_lot.workspace = true
 flui-foundation = { workspace = true }
 
 # `Path` geometry: arcs and ovals as curves, exact winding, tight bounds (ADR-0098 §7).
@@ -134,10 +135,6 @@ workspace = true
 # `cargo bench -p flui-painting --bench display_list_record`.
 [[bench]]
 name = "display_list_record"
-harness = false
-
-[[bench]]
-name = "color_bench"
 harness = false
 
 # What text costs before the first frame and while it is held: collection

@@ -8,9 +8,10 @@
 //! [`release`](ScriptedHttp::release), so a test decides what happens while
 //! one is in flight.
 
+use parking_lot::{Mutex, MutexGuard};
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
 use std::task::{Poll, Waker};
 
 use crate::capability::scripted::{FailureReport, ScenarioFailure};
@@ -69,9 +70,7 @@ struct State {
 }
 
 fn lock_state(state: &Mutex<State>) -> MutexGuard<'_, State> {
-    state
-        .lock()
-        .expect("BUG: ScriptedHttp runs no user code while holding its state lock")
+    state.lock()
 }
 
 impl ScriptedHttp {

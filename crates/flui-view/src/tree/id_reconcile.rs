@@ -486,7 +486,7 @@ pub(crate) fn reconcile_children_by_id(
 /// not-updatable (returns `false`), never a panic.
 ///
 /// Key comparison is two-stage:
-/// 1. hash equality (cheap, via [`ElementBase::current_key_hash`]);
+/// 1. hash equality (cheap, the hash of [`ElementBase::current_key`]);
 /// 2. on a hash hit where both sides are keyed, a semantic
 ///    [`ViewKey::key_eq`](flui_foundation::ViewKey::key_eq) check via
 ///    [`ElementBase::current_key`] to reject `u64` collisions.
@@ -501,8 +501,11 @@ pub(crate) fn can_update_by_id(tree: &ElementTree, old_id: ElementId, new: &dyn 
     }
     // Stage 1: hash quick check. Both keyless (`None == None`) proceeds;
     // one-side-keyed (`None != Some`) rejects; both-keyed-unequal-hash
-    // rejects without consulting the typed accessors.
-    if old.current_key_hash() != new.key().map(flui_foundation::ViewKey::key_hash) {
+    // rejects without calling `key_eq`.
+    let old_key = old.current_key();
+    if old_key.map(flui_foundation::ViewKey::key_hash)
+        != new.key().map(flui_foundation::ViewKey::key_hash)
+    {
         return false;
     }
     // Stage 2: reachable only when both keyless or both keyed with equal
@@ -510,18 +513,9 @@ pub(crate) fn can_update_by_id(tree: &ElementTree, old_id: ElementId, new: &dyn 
     let Some(new_key) = new.key() else {
         return true;
     };
-    // Both keyed + hashes agree: defend against a `u64` collision by
-    // asking the underlying key whether the two are really equal. A
-    // missing `current_key` override (an element that hashes a key but
-    // does not expose it) falls through to "no match" — strictly safer
-    // than trusting a bare hash.
-    debug_assert!(
-        old.current_key().is_some(),
-        "ElementBase overrode current_key_hash to Some(_) but left current_key None: \
-         keyed id-reconcile would silently lose state on every reorder. Override BOTH or NEITHER.",
-    );
-    old.current_key()
-        .is_some_and(|old_key| new_key.key_eq(old_key))
+    // Both keyed with equal hashes: a `u64` collision is rejected by asking
+    // the keys themselves.
+    old_key.is_some_and(|old_key| new_key.key_eq(old_key))
 }
 
 /// The key hash of the slab child `old_id`, or `None` if it is keyless
@@ -530,7 +524,7 @@ pub(crate) fn can_update_by_id(tree: &ElementTree, old_id: ElementId, new: &dyn 
 /// Reads through a fresh, immediately-dropped [`ElementTree::get`]
 /// borrow — no slab reference escapes this call.
 fn key_hash_of(tree: &ElementTree, old_id: ElementId) -> Option<u64> {
-    tree.get(old_id)?.element().current_key_hash()
+    tree.get(old_id)?.key_hash()
 }
 
 /// The view `TypeId` of the slab child `old_id`, or `None` if its id no
@@ -597,13 +591,10 @@ fn update_child(
         (
             resident.slot(),
             resident.element().view_type_id(),
-            resident.element().current_key_hash(),
+            resident.key_hash(),
         )
     };
 
-    // The bounded primitive's `try_update` re-clones the node's stored key
-    // from the new view, keeping the keyed-match field in lock-step — mirrors
-    // the box reconciler's per-update key re-clone.
     let now = tree.update_or_substitute(
         id,
         new,

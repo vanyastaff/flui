@@ -52,15 +52,19 @@
   a type (`RenderGeometry`: size, sliver geometry, offset and the transform into the window),
   `geometry::<R>`, `read::<R, T>` and `draw_commands` at the element a `Find` names, `draw_list`,
   `layers` (`LayerOutline`) and `report`, the `FrameReport` of the tester's last move of its
-  clock (`pump`, `pump_for`, `freeze_at`). A scenario over a generic `Connection` that calls
-  `frame` does not compile. A read of one render object fails with `TestError::RenderObjectCount`
-  when it finds another number, and a read at an element no render object forms with
-  `TestError::NoRenderObject`.
+  clock (`pump`, `pump_for`, `freeze_at`), and `element_count` and `render_object_count`, every
+  element and render object of the window, the ones above the mounted view included, as Flutter's
+  `tester.allElements` and `tester.allRenderObjects` count them. A scenario over a generic
+  `Connection` that calls `frame` does not compile. A read of one render object fails with
+  `TestError::RenderObjectCount` when it finds another number, and a read at an element no render
+  object forms with `TestError::NoRenderObject`.
 - **Gestures** (`flui-testing`, `flui::testing::scenario::gesture`; ADR-0400 §2): `Gesture`,
   `Pointer` and `Keys` build the protocol's `ActionSequence` for several pointers, keys and text,
   with a press held for a stated time (`Pointer::hold`); `try_build` refuses a press the gesture
   leaves down or a release it did not press (`GestureError`). `Tester::perform` and
-  `try_perform` send it through the window's input lease.
+  `try_perform` send it through the window's input lease. `gesture::tap_at(point)` is the
+  sequence of one touch tap at a point no element names, Flutter's `WidgetTester.tapAt`:
+  `t.perform(&tap_at(point))`.
 - **A tester with no agent** (`flui-testing`; ADR-0400 §1): `Tester::mount_unobserved` mounts a
   view on a `Headless<Unobserved>` target, which attaches no development agent; it pumps on
   the virtual clock, settles (`settle`, `freeze_at`) on the host's own list of causes, reads its
@@ -116,12 +120,64 @@
   runs no frame: a lifecycle listener hears it at once, and the next `pump` builds what it
   changed. A scenario over a generic `Connection` cannot call it, as a device's operating system
   owns these values.
+- Protocol 0.37: `Node::level`, a heading's outline level (1 for the topmost), which the app's
+  agent reads from the node's semantics, and the UI Automation and AT-SPI lanes of `flui-driver`
+  from the OS (`HeadingLevel`, or UI Automation's `Level` on a heading; the `level` attribute);
+  the action `ActionName::ShowContextMenu` (`show_context_menu`), which the app's agent lists on
+  a node that offers a context menu, a long press among them, and performs through
+  `semantics.act`.
+- `flui_view::testing::Recorder<V>` (`flui-view`, behind `testing`): a stateful view that builds
+  `V` as its only child and records its element's lifecycle calls (`Record`: state created,
+  dependencies changed, view updated, built, deactivated, activated, disposed) into a
+  `Recording` the test keeps, and runs the test's `on_create_state`, `on_dependencies_changed`
+  and `on_build` hooks with each call's context. A test reads a `BuildContext` inside a build
+  through it instead of a hand-written probe view.
+- `FrameRun::paint` and `flui_rendering::testing::FramePaint` (`flui-rendering`, behind
+  `testing`): what a render-object frame painted, `opacities()` (every opacity layer's alpha in
+  pre-order) and `pictures()` (how many picture layers); `flui_layer::testing::inspect::opacity_alphas`
+  and `picture_count`, the walkers it reads through.
+- `flui_testing::scenario::tree` (`flui::testing::scenario::tree`): `children_of(tree, id)`, the
+  children of one node of a semantics tree `Tester::snapshot` returned (`None` when no node is
+  `id`), and `nodes_below_window(tree)`, every node below the window's root in tree order, each
+  before its children. A located `Node` carries no children, so a test that says what a node
+  holds, or that a view forms exactly the nodes it names, reads the snapshot through these.
+- `Settled::ticking` (`flui-testing`, `flui::testing::scenario`): whether a ticker runs at the
+  frame held, a cause of `UnsettledReason::Ticker` among `running`. A running animation
+  controller in a shown window with frames on reads true; one stopped while it stays registered
+  with the window reads false, as does a running one in a hidden window or under a paused motion
+  clock, as neither names a cause. `t.freeze_at(Duration::ZERO).ticking()` reads it at the current
+  instant and runs no frame.
+- `WidgetsLocalizations::delete_button_tooltip` (`flui-widgets`), a required method: the
+  tooltip and accessible name of a button that deletes the item it sits in, "Delete" in
+  `DefaultWidgetsLocalizations` (Flutter 3.50.1's `MaterialLocalizations.deleteButtonTooltip`).
+  An implementor of the trait adds it.
+- `WidgetsLocalizations::select_row_label(row)` (`flui-widgets`), a required method: the name of
+  the checkbox that selects data row `row` (1-based) of a table, "Select row 2" in
+  `DefaultWidgetsLocalizations`. Flutter 3.50.1 has no such string. An implementor of the trait
+  adds it.
+- `SemanticsRegion::hit_rects` (`flui-semantics`), and the `hit_rects` a region node is built
+  with: where a pointer reaches a region when that is less than its rect. That is the glyph boxes
+  of a link that wraps, one per line, or none for a run with no glyphs, which no pointer reaches.
+  A paragraph's link and text regions fill them. The agent's actionability check reads them,
+  and nothing is published. (`BREAKING` for code that builds a `SemanticsRegion` with a struct
+  literal: name the field, `None` for a region reached anywhere in its rect, or start from
+  `SemanticsRegion::new`.)
 
 ### Changed
 
+- `WidgetsLocalizations` gains the required method `delete_button_tooltip` (`BREAKING` for an
+  implementor outside the framework, which adds it; `DefaultWidgetsLocalizations` returns
+  "Delete").
 - Protocol 0.32 is breaking (`BREAKING`: `UnsettledCause.cleared_by` and `WaitOutcome.end` are
   required, `WaitOutcome.satisfied` is removed): an app speaking 0.32 refuses older clients, an
   older `flui-driver` or CLI among them, with `version`.
+- Protocol 0.37 is additive: an older client reads its replies, dropping `level` and the
+  `show_context_menu` action.
+- The app's agent reports `Node::selected` on any node whose semantics carry a selected state,
+  whatever its role, as Flutter's `SemanticsFlag.isSelected` has no role; before, only on a node
+  UI Automation offers as `SelectionItem`. `normalized_outline` keeps a selection only on those
+  roles (radio button, tab, list item, tree item, grid cell), which UI Automation reads, so the
+  in-process and OS outlines of one state stay equal.
 - Every gesture method (`element.tap`, `element.drag_to`, … `element.type_text`) is a window
   method of the agent's in the method table. A gesture an agent lists in its hello goes to that
   agent, unless the call or the session asks for the `os` path; the driver composes the others,
@@ -161,6 +217,12 @@
 - `TestWindow::new(width, height)` is `TestWindow::new(spec)`, a window built to a `WindowSpec`:
   `TestWindow::new(WindowSpec::new(480, 320))`. The deprecated `flui_testing::tester::Tester`
   builds its window from the spec too.
+- `SemanticsNode::with_region_id(id)` (`flui-semantics`) is `with_region(id, host, hit_rects)`:
+  a region node names the render object that authored it and where a pointer reaches it
+  (`BREAKING` for code that builds a semantics tree by hand).
+- `SemanticsNode::set_rect` (`flui-semantics`) also sets the node's reveal rect, which
+  `set_reveal_rect` called after it replaces. Before, a reveal rect set first survived a later
+  `set_rect`. A hand-built node that sets both sets its rect first.
 
 ### Deprecated
 
@@ -182,3 +244,44 @@
 - `Report::to_json` (serialize the report) and `Report::run_scenario` (use
   `Driver::run_scenario`).
 - `TestWindow::platform`: name the platform in the window's spec (`WindowSpec::platform`).
+- `LaidOut::element_node_count`: count a window's elements with `Frame::element_count`.
+- `ElementBuildContext` with its builder `ElementBuildContextBuilder` (`flui-view`), the context
+  a test built for a mounted element outside `BuildOwner::build_scope`: it recorded dependencies
+  the production context never records, and through its `tree` and `build_owner` build code held
+  the element tree's and the build owner's shared handles, so it could keep one's guard across a
+  call that takes the other. Read the context inside a build, with
+  `flui_view::testing::Recorder` and its `on_build` hook.
+- `FrameRun::opacity_alpha` and `FrameRun::has_picture_layer`: use `FrameRun::paint` and its
+  `opacities` and `pictures`; `flui_layer::testing::inspect::first_opacity_alpha` and
+  `has_picture_layer` (and their `flui_rendering::testing::inspect` re-exports): use
+  `opacity_alphas` and `picture_count`.
+
+### Fixed
+
+- `Scrollbar` repaints when the ambient text direction changes, so its thumb moves to the other
+  edge even when nothing rebuilds the bar's own view.
+
+- A screen reader can activate a `CupertinoTabBar` item: the item row is a tab list and each item
+  a tab carrying its selection, whose activation (AccessKit's click, sent for UI Automation's
+  `Select`) runs `on_tap`. Before, an item had a selected state and no role, and AccessKit offers
+  no action on such a node, so no assistive technology and no `semantics.act` could tap it.
+- A material chip's delete button has a name: the localized tooltip text,
+  `WidgetsLocalizations::delete_button_tooltip` of the ambient `Localizations` ("Delete" in
+  English), as Flutter 3.50.1 names it by `MaterialLocalizations.deleteButtonTooltip`. Before,
+  every `Chip` and `FilterChip` with `on_deleted` had an unnamed button no reader could announce.
+- A material `BackButton` has a name: the ambient `WidgetsLocalizations::back_button_label`
+  ("Back" in English), the string Flutter 3.50.1's `BackButton` shows as its tooltip
+  (`MaterialLocalizations.backButtonTooltip`). Before, every app bar that implied a back button
+  showed a reader an unnamed button.
+- A `DataTable`'s checkboxes have names, where Flutter 3.50.1 leaves them unnamed: the heading's
+  is the ambient `select_all_button_label` ("Select all"), each data row's is
+  `select_row_label` with its place below the heading ("Select row 1").
+- An agent's tap, click or long press on a link of a paragraph reaches it, through the input
+  injection and the semantic path alike. That includes a link after wrapped text, a link that wraps
+  itself, and a link beside a textless span's label, which no pointer reaches. A link a window shows
+  only between its lines is not visible, since no pointer reaches it there.
+  The actionability check maps the render object a hit-test reaches to the region it
+  authored under the point, on the region's glyph boxes, in front of its own node, and a pointer
+  aimed at a link that wraps lands on its first glyph box. Before, a paragraph's link regions were
+  never the node a pointer reached, so `Tester::tap` on a link and every gesture of
+  `semantics.act` at one failed with "the hit-test reaches - window".

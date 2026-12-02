@@ -348,6 +348,12 @@ pub(crate) struct RouteRegistries {
     transition_hooks: RefCell<Option<AdoptedTransitions>>,
     /// Routes installed while `transition_hooks` was `None`.
     awaiting_hooks: super::lifecycle::TerminalVec<AwaitingAdoption>,
+    /// Moves when what the pages were built from changed outside the routes:
+    /// a new `Router` or `WidgetsApp` view (Flutter's `changedExternalState`,
+    /// which `Navigator.didUpdateWidget` sends every route). A route builds its
+    /// page again only when this moved since it last did, so a push, a pop or
+    /// an offstage change rebuilds its transitions and keeps its page.
+    page_generation: Cell<u64>,
 }
 
 /// What a route finds when it looks for its page-transition hook at install.
@@ -412,6 +418,24 @@ impl RouteRegistries {
             )),
             transition_hooks: RefCell::new(None),
             awaiting_hooks: super::lifecycle::TerminalVec::default(),
+            page_generation: Cell::new(0),
+        }
+    }
+
+    /// Move the page generation, so every route builds its page again on its
+    /// entry's next build, and mark every entry for that build. The entries
+    /// are cloned out first: a build that runs from the mark never finds the
+    /// map borrowed.
+    pub(crate) fn rebuild_pages(&self) {
+        let generation = self
+            .page_generation
+            .get()
+            .checked_add(1)
+            .expect("BUG: a navigator outlived 2^64 rebuilds of its pages");
+        self.page_generation.set(generation);
+        let entries: Vec<OverlayEntry> = self.entries.borrow().values().cloned().collect();
+        for entry in entries {
+            entry.mark_needs_build();
         }
     }
 
@@ -557,10 +581,19 @@ impl RouteBinding {
         }
     }
 
+    /// The navigator's page generation (`RouteRegistries::rebuild_pages`), or
+    /// 0 once the navigator is gone.
+    pub(crate) fn page_generation(&self) -> u64 {
+        self.active_registries()
+            .map_or(0, |registries| registries.page_generation.get())
+    }
+
     /// Rebuild **this route's** overlay entry, not the navigator.
     ///
-    /// Reached only through `ModalRoute::changed_internal_state`, whose caller is
-    /// `ModalHandle::set_offstage` — the `HeroController` seam.
+    /// Two callers: `ModalRoute::changed_internal_state`, whose caller is
+    /// `ModalHandle::set_offstage` (the `HeroController` seam), when the route
+    /// goes on or off stage; and a dismissible route's `ModalRoute::did_pop`,
+    /// so its barrier stops publishing its node.
     pub(crate) fn mark_entry_needs_build(&self) {
         if let Some(entry) = self.entry() {
             entry.mark_needs_build();

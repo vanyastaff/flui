@@ -537,13 +537,16 @@ impl flui_foundation::inspect::Inspect for RenderToolbarItems {
     fn inspect(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
         out.field("expanded", &self.expanded);
         out.field("text_direction", &self.text_direction);
-        out.field("row_len", &(self.row_len as u64));
     }
 }
 
 impl RenderBox for RenderToolbarItems {
     type Arity = Variable;
     type ParentData = BoxParentData;
+
+    fn inspect_layout(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
+        out.field("row_len", &(self.row_len as u64));
+    }
 
     fn perform_layout(
         &mut self,

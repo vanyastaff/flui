@@ -3,10 +3,11 @@
 //! visibility it flips and a Window Management API it grants, withholds or
 //! omits. Runs on Node in the wasm lane; nothing here touches a real display.
 
+use parking_lot::Mutex;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::{
-    Arc, Mutex,
+    Arc,
     atomic::{AtomicUsize, Ordering},
 };
 use std::time::Duration;
@@ -1467,7 +1468,7 @@ fn open_recorded_window(running: &Running) -> (Rc<dyn HostWindow>, Arc<Mutex<Vec
             return;
         }
         if let Some(metrics) = metrics {
-            seen.lock().expect("resizes").push(metrics.scale().get());
+            seen.lock().push(metrics.scale().get());
         }
     });
     (window, resized)
@@ -1515,7 +1516,7 @@ async fn web_window_backing_store_follows_a_pixel_ratio_change_without_a_resize(
         [600, 300],
         "one texel per device pixel"
     );
-    assert_eq!(*resized.lock().expect("resizes"), [2.0]);
+    assert_eq!(*resized.lock(), [2.0]);
     assert_eq!(pixel_ratio_listeners(), 2, "both queries were armed again");
 
     drop(window);
@@ -1559,13 +1560,13 @@ async fn web_window_backing_store_is_the_device_pixel_size_the_browser_reports()
         [451, 225],
         "the surface is the store"
     );
-    assert_eq!(*resized.lock().expect("resizes"), [1.5, 1.5]);
+    assert_eq!(*resized.lock(), [1.5, 1.5]);
 
     // A `resize` event in the same layout keeps the reported size.
     fire_window_resize();
     settle().await;
     assert_eq!(canvas_backing_size(), [451, 225]);
-    assert_eq!(resized.lock().expect("resizes").len(), 2, "nothing changed");
+    assert_eq!(resized.lock().len(), 2, "nothing changed");
 
     // A ratio change the device-pixel observer does not report left the
     // device box as the browser last reported it, where the estimate at
@@ -1648,7 +1649,7 @@ async fn web_window_backing_store_keeps_to_the_ratio_a_device_size_contradicts()
         "the estimate at 2×, not the 1× report"
     );
     assert_eq!(physical_size(&window), [600, 300]);
-    assert_eq!(*resized.lock().expect("resizes"), [2.0]);
+    assert_eq!(*resized.lock(), [2.0]);
 
     // Chrome's device emulation reports the device-pixel box in the screen's
     // own pixels while `devicePixelRatio` is the emulated 2×.
@@ -1660,7 +1661,7 @@ async fn web_window_backing_store_keeps_to_the_ratio_a_device_size_contradicts()
         "a device size 2× contradicts is not the store"
     );
     assert_eq!(physical_size(&window), [600, 300]);
-    assert_eq!(resized.lock().expect("resizes").len(), 1, "nothing changed");
+    assert_eq!(resized.lock().len(), 1, "nothing changed");
 
     // The box the browser lays out at 2× is the store again.
     lay_out_canvas(300, 150, 601, 300);
@@ -1803,7 +1804,7 @@ async fn web_window_backing_store_is_estimated_where_the_browser_reports_css_pix
         "round(301 × 1.5) × round(150 × 1.5)"
     );
     assert_eq!(physical_size(&window), [452, 225]);
-    assert_eq!(*resized.lock().expect("resizes"), [1.5, 1.5]);
+    assert_eq!(*resized.lock(), [1.5, 1.5]);
 
     // Padding around a `content-box` canvas moves only its border box.
     change_canvas_boxes(321, 170, 0, 0, 10.0, "border-box");

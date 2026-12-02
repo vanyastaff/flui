@@ -17,9 +17,10 @@ use serde_json::Value;
 /// shows, the text typed into it (a key's character, an input method's commit, as ADR-0215 §5
 /// redacts them), its announcements, the outline lines that quote them, the token a session is
 /// admitted with, the source file a build or reload report names (absolute for a file outside the
-/// workspace, so it can name the author's home directory), and the item of the author's code a
-/// reload report names.
+/// workspace, so it can name the author's home directory), and the item or body of the author's code
+/// a reload report names.
 pub const TEXT_FIELDS: &[&str] = &[
+    "body",
     "candidates",
     "character",
     "commit",

@@ -303,8 +303,9 @@ pin actual producer output.
 raster boundary as immutable `Send + Sync` data. Sizing policies, answer leases,
 preparation debt and their `TextPainter` remain owner-local. `Canvas` and
 `TextPainter` are mutated through `&mut self` by one owner.
-The crate takes no lock of its own: its `clippy.toml` disallows `Mutex` and
-`RwLock`, with no `#[expect]`ed site, and it declares no process-global font
+The text path takes no lock: the crate's `clippy.toml` disallows `Mutex` and
+`RwLock`, and its one `#[expect]`ed site is the host face cache off that path
+(`text_layout/context.rs`, a `parking_lot::Mutex`, ADR-0408). It declares no process-global font
 state.
 
 The Parley path takes no FLUI lock. A `TextContext` is `Send` and used
@@ -973,6 +974,8 @@ paint and carets, so one set of lists, FLUI's, decides the face everywhere.
   an icon draws the face FLUI pins or the one the app registers, never the
   copy a host happens to have; an app that wants a host's own icon font
   registers it under another family name.
+  A style naming either family on a collection that holds no such face logs one
+  warning per collection and family naming the feature (`report_missing_icon_face`).
 - The first frame renders with the bundled faces; the host's arrive when
   the feed lands, and text measured before is laid out again then, as after
   a registration. A family the collection holds when the feed starts is not

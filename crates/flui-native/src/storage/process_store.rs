@@ -10,7 +10,8 @@
 //! next call after a refusal finds again. Once a store is found, a call
 //! takes no lock.
 
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use parking_lot::{Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, OnceLock};
 
 use flui_platform::{AppDataDir, StorageError};
 
@@ -127,7 +128,7 @@ impl ProcessStore {
     /// The state, whatever a panic elsewhere left: every write to it keeps
     /// it whole.
     fn lock(&self) -> MutexGuard<'_, FindState> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        self.state.lock()
     }
 
     /// The store, found at the first call that could read the container.
@@ -147,10 +148,8 @@ impl ProcessStore {
             }
             if let FindState::Running(running) = &*state {
                 let find = Arc::clone(running);
-                state = self
-                    .ended
-                    .wait_while(state, |_| find.ended.get().is_none())
-                    .unwrap_or_else(PoisonError::into_inner);
+                self.ended
+                    .wait_while(&mut state, |_| find.ended.get().is_none());
                 // The outcome of the find this call waited for, whatever a
                 // later find has answered since.
                 match find.ended.get() {
@@ -286,7 +285,7 @@ mod tests {
         let counting = Arc::clone(&finds);
         let (starting, started) = std::sync::mpsc::channel();
         let (release, released) = std::sync::mpsc::channel::<()>();
-        let released = std::sync::Mutex::new(released);
+        let released = parking_lot::Mutex::new(released);
         let store = Arc::new(ProcessStore::new(
             AppDataDir::try_new("app").expect("a name"),
             Box::new(move |_| {
@@ -294,7 +293,6 @@ mod tests {
                     let _ = starting.send(());
                     let _ = released
                         .lock()
-                        .expect("one find at a time")
                         .recv_timeout(std::time::Duration::from_secs(30));
                     first()?;
                 }

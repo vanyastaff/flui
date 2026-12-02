@@ -293,7 +293,7 @@ impl GpuReplay {
         device: &wgpu::Device,
         pipelines: &PipelineSet,
         resources: &mut GpuResources,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> EngineResult<wgpu::BindGroup> {
         if clip.is_unclipped()
             || (scissor_covers_clip
