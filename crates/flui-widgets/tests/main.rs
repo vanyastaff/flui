@@ -164,10 +164,6 @@ mod layer_inspection;
 mod layout_builder;
 #[path = "lazy_grid.rs"]
 mod lazy_grid;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "lazy_list.rs"]
 mod lazy_list;
 #[path = "listenable_relays.rs"]
