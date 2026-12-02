@@ -1,0 +1,385 @@
+//! The gallery as an application: every page opens, builds its stories and settles, and the
+//! home reaches a page and comes back.
+
+use std::cell::Cell;
+use std::time::Duration;
+
+use flui::cupertino::CupertinoActivityIndicator;
+use flui::prelude::*;
+use flui::rendering::objects::RenderErrorBox;
+use flui::testing::scenario::find::{Find, One};
+use flui::testing::scenario::matcher::{exists, gone};
+use flui::testing::scenario::{TestError, TestWindow, Tester, WindowSpec, find};
+use flui_gallery::motion::{self, RUN, STOP};
+use flui_gallery::{Gallery, GalleryRoute, Page};
+
+/// A verb's failure as the line of a page's failure.
+fn text(error: TestError) -> String {
+    error.to_string()
+}
+
+/// Refuses a frame that holds a view whose build or state panicked, `when` saying at which
+/// point of the page's check. The tree keeps such a panic to the view and draws an error box
+/// in its place, and the end of a test does not raise it, so a page is asked for it.
+fn no_view_panicked(t: &mut Tester, when: &str) -> Result<(), String> {
+    match t.frame().render_all::<RenderErrorBox>().len() {
+        0 => Ok(()),
+        failed => Err(format!("{failed} of its views panicked {when}")),
+    }
+}
+
+/// Refuses a page that animates with no story started, `when` saying at which point of the
+/// page's check: a story that animates without end opens stopped (ADR-0409 §4).
+fn nothing_animates(t: &mut Tester, when: &str) -> Result<(), String> {
+    if t.freeze_at(Duration::ZERO).ticking() {
+        return Err(format!("it animates {when}"));
+    }
+    Ok(())
+}
+
+/// What the stories of a mounted page have to pass (ADR-0409 §4): no view panicked, nothing
+/// animates until a story is started, and each story a button starts animates once started,
+/// stops again, and panics at neither change.
+fn check_stories(t: &mut Tester) -> Result<(), String> {
+    no_view_panicked(t, "while building")?;
+    nothing_animates(t, "before any story is started")?;
+    let on_demand = t
+        .try_find_all(&find::button(RUN).all())
+        .map_err(text)?
+        .len();
+    let on_demand = u32::try_from(on_demand).map_err(|_| "too many stories".to_owned())?;
+    for index in 0..on_demand {
+        // The stories above this one are stopped again, so it is the `index`-th `Run`.
+        let run = find::button(RUN).all().nth(index);
+        t.try_scroll_into_view(&run).map_err(text)?;
+        t.try_tap(&run).map_err(text)?;
+        let animates = t.freeze_at(Duration::from_millis(500)).ticking();
+        no_view_panicked(t, "once started")?;
+        if !animates {
+            return Err(format!(
+                "story {index} under `{RUN}` does not animate once started"
+            ));
+        }
+        t.try_tap(&find::button(STOP)).map_err(text)?;
+        t.pump();
+        no_view_panicked(t, "once stopped")?;
+        nothing_animates(t, &format!("after story {index} is stopped"))?;
+    }
+    Ok(())
+}
+
+/// Says which page a failure belongs to when mounting it raises.
+struct Opening(&'static str);
+
+impl Drop for Opening {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("The failure above is of the page `{}`.", self.0);
+        }
+    }
+}
+
+/// Open `page` at its route and check it as `every_page_opens_at_its_route_and_settles` says.
+fn open(page: &'static Page) -> Result<(), String> {
+    let _opening = Opening(page.slug);
+    let mut t = Tester::mount(Gallery::at(GalleryRoute::Page {
+        slug: page.slug.to_owned(),
+    }));
+    let checked = (|| {
+        t.try_expect(&find::text(page.title), exists())
+            .map_err(text)?;
+        t.try_expect(&find::text(page.summary), exists())
+            .map_err(text)?;
+        for story in page.stories {
+            t.try_expect(&find::text(story.name), exists())
+                .map_err(text)?;
+        }
+        check_stories(&mut t)
+    })();
+    ended(t, checked)
+}
+
+/// End the test of a page: its end checks after checks that passed, and no second report
+/// after ones that did not.
+fn ended(t: Tester, checked: Result<(), String>) -> Result<(), String> {
+    match checked {
+        Ok(()) => t.try_finish().map_err(|report| report.to_string()),
+        Err(why) => {
+            t.finish_unchecked("the page's checks already failed");
+            Err(why)
+        }
+    }
+}
+
+/// Every page, opened at its own route: its title, its summary and each story's heading are
+/// there, no view of it panicked, each story that animates on demand runs and stops, and the
+/// end of the test finds the application settled and its frame clean. Every page is opened,
+/// and the failure names each one that did not pass.
+#[test]
+fn every_page_opens_at_its_route_and_settles() {
+    let failures = flui_gallery::pages()
+        .filter_map(|page| Some(format!("`{}`: {}", page.slug, open(page).err()?)))
+        .collect::<Vec<String>>();
+    assert!(failures.is_empty(), "\n{}\n", failures.join("\n"));
+}
+
+/// A view that panics when it is built.
+#[derive(Clone, StatelessView)]
+struct PanicsInBuild;
+
+impl StatelessView for PanicsInBuild {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        assert!(
+            std::hint::black_box(false),
+            "the view of this test panics in build"
+        );
+        SizedBox::shrink()
+    }
+}
+
+/// A view that panics when it is built stopped after it was built running.
+#[derive(Clone, StatefulView)]
+struct PanicsOnceStopped {
+    running: bool,
+}
+
+struct RanBefore(Cell<bool>);
+
+impl StatefulView for PanicsOnceStopped {
+    type State = RanBefore;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        RanBefore(Cell::new(false))
+    }
+}
+
+impl ViewState<PanicsOnceStopped> for RanBefore {
+    fn build(&self, view: &PanicsOnceStopped, _ctx: &dyn BuildContext) -> impl IntoView {
+        assert!(
+            view.running || !self.0.get(),
+            "the view of this test panics once stopped"
+        );
+        self.0.set(view.running);
+        SizedBox::shrink()
+    }
+}
+
+/// A view that goes on animating once it has run, whatever it is told afterwards.
+#[derive(Clone, StatefulView)]
+struct SpinsOnceRan {
+    running: bool,
+}
+
+impl StatefulView for SpinsOnceRan {
+    type State = RanBefore;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        RanBefore(Cell::new(false))
+    }
+}
+
+impl ViewState<SpinsOnceRan> for RanBefore {
+    fn build(&self, view: &SpinsOnceRan, _ctx: &dyn BuildContext) -> impl IntoView {
+        self.0.set(self.0.get() || view.running);
+        CupertinoActivityIndicator::new().animating(self.0.get())
+    }
+}
+
+fn spins_unasked() -> BoxedView {
+    CupertinoActivityIndicator::new().animating(true).boxed()
+}
+
+fn spins_on_after_stop() -> BoxedView {
+    motion::on_demand(|running| SpinsOnceRan { running }.boxed())
+}
+
+fn still() -> BoxedView {
+    Text::new("Still").boxed()
+}
+
+fn panics_in_build() -> BoxedView {
+    PanicsInBuild.boxed()
+}
+
+fn spins() -> BoxedView {
+    motion::on_demand(|running| CupertinoActivityIndicator::new().animating(running).boxed())
+}
+
+fn never_animates() -> BoxedView {
+    motion::on_demand(|_running| Text::new("Never animates").boxed())
+}
+
+fn panics_once_started() -> BoxedView {
+    motion::on_demand(|running| {
+        if running {
+            PanicsInBuild.boxed()
+        } else {
+            Text::new("Stopped").boxed()
+        }
+    })
+}
+
+fn panics_once_stopped() -> BoxedView {
+    motion::on_demand(|running| {
+        Column::new((
+            CupertinoActivityIndicator::new().animating(running),
+            PanicsOnceStopped { running },
+        ))
+        .boxed()
+    })
+}
+
+/// A row of `the_page_checks_refuse_each_broken_story`.
+type BrokenStories = (&'static [fn() -> BoxedView], Option<&'static str>);
+
+/// The checks of a page over stories made to break each one: what the stories are, and the
+/// words of the failure, or none where the stories pass. The second story of a page is
+/// started as the first is, and a panic the tree kept to its view is a failure at every point.
+#[test]
+fn the_page_checks_refuse_each_broken_story() {
+    let cases: [BrokenStories; 10] = [
+        (&[still], None),
+        (&[spins], None),
+        (&[spins, spins], None),
+        (&[still, panics_in_build], Some("panicked while building")),
+        (
+            &[never_animates],
+            Some("story 0 under `Run` does not animate"),
+        ),
+        (
+            &[spins, never_animates],
+            Some("story 1 under `Run` does not animate"),
+        ),
+        (&[spins, panics_once_started], Some("panicked once started")),
+        (&[panics_once_stopped], Some("panicked once stopped")),
+        (
+            &[still, spins_unasked],
+            Some("it animates before any story is started"),
+        ),
+        (
+            &[spins, spins_on_after_stop],
+            Some("it animates after story 1 is stopped"),
+        ),
+    ];
+    for (row, (stories, failure)) in cases.into_iter().enumerate() {
+        let stories = stories
+            .iter()
+            .map(|build| build())
+            .collect::<Vec<BoxedView>>();
+        let mut t = Tester::mount(MaterialApp::new(
+            SingleChildScrollView::new()
+                .child(Column::new(stories).cross_axis_alignment(CrossAxisAlignment::Start)),
+        ));
+        let checked = check_stories(&mut t);
+        let result = ended(t, checked);
+        match failure {
+            None => assert_eq!(result, Ok(()), "row {row}"),
+            Some(words) => assert!(
+                result.as_ref().is_err_and(|why| why.contains(words)),
+                "row {row}: {result:?} does not say `{words}`"
+            ),
+        }
+    }
+}
+
+#[test]
+fn a_route_with_no_page_says_so() {
+    let mut t = Tester::mount(Gallery::at(GalleryRoute::Page {
+        slug: "no-such-page".to_owned(),
+    }));
+    t.expect(&find::text("No such page"), exists());
+    t.expect(
+        &find::text("The gallery has no page \"no-such-page\"."),
+        exists(),
+    );
+    t.finish();
+}
+
+/// The home's row of `page`: a button named by the page's title and summary.
+fn row(page: &Page) -> Find<One> {
+    find::button(format!("{} {}", page.title, page.summary))
+}
+
+#[test]
+fn the_home_opens_a_page_and_back_returns_to_it() {
+    let first = flui_gallery::pages()
+        .next()
+        .expect("the gallery has a page");
+    let mut t = Tester::mount(Gallery::new());
+    t.expect(&find::text("FLUI Gallery"), exists());
+    t.tap(&row(first));
+    t.expect(&find::text(first.summary), exists());
+    t.expect(&find::text("FLUI Gallery"), gone());
+    t.tap(&find::button("Back"));
+    t.expect(&find::text("FLUI Gallery"), exists());
+    t.expect(&find::text(first.summary), gone());
+    t.finish();
+}
+
+/// In a window three rows tall the home has built its first rows and not its last, and
+/// scrolling the list builds the last.
+#[test]
+fn the_home_builds_only_the_rows_it_shows() {
+    let last = flui_gallery::pages()
+        .last()
+        .expect("the gallery has a page");
+    let mut t = Tester::mount_in(Gallery::new(), TestWindow::new(WindowSpec::new(400, 240)));
+    t.expect(&row(last), gone());
+    t.scroll_until_visible(&find::text("Pages"), &row(last));
+    t.expect(&row(last), exists());
+    t.finish();
+}
+
+/// The home has a heading for every catalog and every family of `SECTIONS`.
+#[test]
+fn the_home_names_each_catalog_and_family() {
+    let catalogs = flui_gallery::SECTIONS
+        .iter()
+        .map(|section| section.catalog.title())
+        .collect::<Vec<&str>>();
+    assert_eq!(catalogs, ["Widgets", "Material", "Cupertino"]);
+    let mut t = Tester::mount(Gallery::new());
+    for section in flui_gallery::SECTIONS {
+        let catalog = find::text(section.catalog.title());
+        t.scroll_until_visible(&find::text("Pages"), &catalog);
+        t.expect(&catalog, exists());
+        for family in section.families {
+            let family = find::text(family.title);
+            t.scroll_until_visible(&find::text("Pages"), &family);
+            t.expect(&family, exists());
+        }
+    }
+    t.finish();
+}
+
+/// A page builds what its stories return, not only their headings: the button of the
+/// `ElevatedButton` page's first story is in the tree.
+#[test]
+fn a_page_builds_what_its_stories_return() {
+    let mut t = Tester::mount(Gallery::at(GalleryRoute::Page {
+        slug: "elevated-button".to_owned(),
+    }));
+    t.expect(&find::text("Enabled"), exists());
+    t.expect(&find::button("Open"), exists());
+    t.finish();
+}
+
+/// A story under a button is stopped when its page opens, animates once the button is pressed
+/// and stops when it is pressed again: the button the page test looks for is there, under the
+/// label of the state it is in.
+#[test]
+fn an_on_demand_story_starts_and_stops() {
+    let mut t = Tester::mount(Gallery::at(GalleryRoute::Page {
+        slug: "cupertino-activity-indicator".to_owned(),
+    }));
+    t.expect(&find::button(RUN), exists());
+    t.expect(&find::button(STOP), gone());
+    assert!(!t.freeze_at(Duration::from_millis(500)).ticking());
+    t.tap(&find::button(RUN));
+    t.expect(&find::button(STOP), exists());
+    t.expect(&find::button(RUN), gone());
+    assert!(t.freeze_at(Duration::from_millis(500)).ticking());
+    t.tap(&find::button(STOP));
+    t.expect(&find::button(RUN), exists());
+    t.finish();
+}

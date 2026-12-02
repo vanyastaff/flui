@@ -125,7 +125,7 @@ and edits its row.
 | The platform whose conventions a widget follows (chords, handles, menus, transitions) | `flui_view::environment::PlatformConvention::of`, installed by the runtime above every root; a test names its platform with `WindowSpec::platform` (`HeadlessWindow::with_platform` for a host case) or a `PlatformConvention` wrapper (ADR-0028) | `TargetPlatform::current()` outside the app runner, a theme's platform field, a `Default` that reads the build host |
 | A platform's status, a version floor, an open gap | `crates/flui-native/platform-parity.toml` (rendered into `docs/platform-parity.md`), `platform-support.toml`, `docs/gaps.md` | a status line in an ADR, a spec or an `ARCHITECTURE.md`; a hand edit of `docs/platform-parity.md` |
 | A custom painter draws text | `CustomPainter::paint(&self, ctx: &mut CustomPaintContext)` with `ctx.text()` and a `TextPainter` (the Flutter counterpart is `paint(Canvas, Size)` with a `TextPainter`; FLUI lends the text context per phase) | a `TextContextHandle` or font collection held by the painter; shaping outside the loan |
-| An application shows text, a span tree included | `Text::new` or `Text::rich`, which read the ambient `DefaultTextStyle`, the `MediaQuery` sizing and bold text, a `SelectionArea` and `on_link`, and build a `RichText` (Flutter 3.50.1's `Text`/`RichText` split) | a `RichText` built by an application: it reads only `Directionality`, lays out at the authored sizes and neither selects nor opens links; `RichText::on_link`, removed |
+| An application shows text, a span tree included | `Text::new` or `Text::rich`, which read the ambient `DefaultTextStyle`, the `MediaQuery` sizing and bold text, a `SelectionArea` and `on_link`, and build a `RichText` (Flutter 3.50.1's `Text`/`RichText` split) | a `RichText` built by an application (its gallery page apart, ADR-0409 §2): it reads only `Directionality`, lays out at the authored sizes and neither selects nor opens links; `RichText::on_link`, removed |
 | Find the layer a test failed at | the capture of the failed step under the root `flui test` names for the commit, compared with a run of a passing commit under `flui test --capture <filter>` by `diff -r` or `FrameCapture::divergence`; `Tester::recompute` where a retained result is in question (ADR-0406, [testing](docs/testing.md#finding-the-layer-of-a-failure)) | a tree printed into the test to look for the cause, a bisect over commits before the two captures are compared |
 | Show that a change's tests pin its lines, and find what it left named or which expectations it moved | `tools/preflight.sh`: cargo-gamma in a worktree of its own, a search for each removed name, the list of edited expectations; its report under `## Preflight` ([testing](docs/testing.md#a-changes-own-lines)) | lines of the change broken by hand one at a time, a mutation run in the checkout the author edits, a search typed for one review in place of the report |
 
@@ -242,6 +242,7 @@ are checked by `cargo heli nextest run` of the crates that own them.
 | A caught panic payload nobody resumes goes to `discard_payload`; `mem::forget` is a deliberate leak with its reason at the call | clippy `mem_forget` |
 | A lint exception says why it is right at its site: `#[expect(lint, reason = "…")]`, or `#[allow]` with its reason where the lint fires only under some configuration | clippy `allow_attributes_without_reason` (workspace lints) |
 | `docs/platform-parity.md` is the render of `crates/flui-native/platform-parity.toml` (`FLUI_OVERWRITE=1` restates it), and a row of a position a host fills with `Absent` claims no support there | flui-native's `parity_document_matches_its_source` and `absent_positions_claim_no_support` (ADR-0303 §2) |
+| Every name a catalog root exports (`flui::widgets`, `flui::material`, `flui::cupertino`) is shown by one gallery page, whose file uses it, or classified in `examples/gallery/coverage.toml`, where `support` holds no name the sources declare as a view; every page opens with no view panicked, runs each on-demand story and settles | the gallery's `shows!` under `#![deny(unused_imports)]`, and flui-gallery's `every_catalog_export_is_shown_or_classified` and `every_page_opens_at_its_route_and_settles` (ADR-0409) |
 | Every `tests/*.rs` file of a crate that sets `autotests = false` is a test target or a module of one: a file that is neither never compiles | a step of CI's `checks` job (ADR-0383 §9) |
 | No two records in `docs/adr/` share a number | a step of CI's `checks` job (ADR-0383 §9) |
 | A line a change adds to Markdown or a Rust comment holds no long dash and no word of the prose stop-list | `tools/prose-check.sh`, a step of CI's `checks` job |
@@ -296,6 +297,10 @@ and the readers of "Before a merge" look for a change that breaks one:
   hook panicked is `#[inline(never)]` and `#[cold]` behind `FirstPanic::is_held`: a generic one
   is compiled again for every view type, and the `size` job's `counter_element_bytes` sees it
   only past 2% (ADR-0405).
+- In `examples/gallery/coverage.toml` a name under `support` is not a view and `pending` gains
+  no name, and a gallery page's stories mount every name its `shows!` lists: the gallery's test
+  accepts either list as an account of a name and cannot see what a change added, and the
+  compiler holds only that the page's file uses the name (ADR-0409 §3).
 
 ## ADR Policy
 
