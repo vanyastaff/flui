@@ -273,6 +273,8 @@ mod shortcuts;
 mod signals;
 #[path = "signals_legal_shapes.rs"]
 mod signals_legal_shapes;
+#[path = "single_child_layout.rs"]
+mod single_child_layout;
 #[path = "sliver_persistent_header.rs"]
 mod sliver_persistent_header;
 #[path = "sliver_visibility.rs"]
