@@ -325,46 +325,45 @@ fn a_listener_hears_the_scroll_view_at_depth_zero_of_a_nested_list() {
 }
 
 /// Listeners stacked over one scroll view all hear it, a bar among them still follows it,
-/// and one that absorbs keeps it from those above.
+/// and one that absorbs keeps it from those above. A controller handed over in the frame
+/// that changes who absorbs is the one each listener follows from then on.
 #[test]
 fn stacked_listeners_all_hear_until_one_absorbs() {
-    let scroll = ScrollController::new();
+    let (scroll, other) = (ScrollController::new(), ScrollController::new());
     let (upper, lower) = (heard(), heard());
-    let stacked = |absorb: bool| {
+    let stacked = |absorb: bool, controller: &ScrollController| {
         recording(
             &upper,
-            Scrollbar::new(recording(&lower, column(&scroll, 1000.0)).absorb(absorb)),
+            Scrollbar::new(recording(&lower, column(controller, 1000.0)).absorb(absorb)),
         )
     };
-    let mut t = mount(stacked(false));
+    let mut t = mount(stacked(false, &scroll));
     upper.borrow_mut().clear();
     lower.borrow_mut().clear();
     scroll.jump_to(10.0).expect("no build is running");
     assert_eq!(changes(&upper), [ScrollChange::Moved { delta: 10.0 }]);
     assert_eq!(changes(&lower), [ScrollChange::Moved { delta: 10.0 }]);
 
-    t.replace_root(root(stacked(true)));
-    scroll.jump_to(30.0).expect("no build is running");
-    assert_eq!(upper.borrow().len(), 1, "absorbed below: {upper:?}");
+    t.replace_root(root(stacked(true, &other)));
+    upper.borrow_mut().clear();
+    lower.borrow_mut().clear();
+    other.jump_to(30.0).expect("no build is running");
+    scroll.jump_to(0.0).expect("no build is running");
+    assert!(upper.borrow().is_empty(), "absorbed below: {upper:?}");
     assert_eq!(
         changes(&lower),
-        [
-            ScrollChange::Moved { delta: 10.0 },
-            ScrollChange::Moved { delta: 20.0 }
-        ]
+        [ScrollChange::Moved { delta: 30.0 }],
+        "the lower listener follows the controller handed over, and it alone"
     );
 
-    t.replace_root(root(stacked(false)));
-    scroll.jump_to(60.0).expect("no build is running");
+    t.replace_root(root(stacked(false, &other)));
+    other.jump_to(60.0).expect("no build is running");
     assert_eq!(
         changes(&upper),
-        [
-            ScrollChange::Moved { delta: 10.0 },
-            ScrollChange::Moved { delta: 30.0 }
-        ],
+        [ScrollChange::Moved { delta: 30.0 }],
         "heard again from where the offset is now"
     );
-    assert_eq!(lower.borrow().len(), 3);
+    assert_eq!(lower.borrow().len(), 2);
     t.finish();
 }
 
@@ -414,11 +413,10 @@ fn the_callback_writes_a_signal_in_the_dispatch_that_scrolled() {
     t.finish();
 }
 
-/// A scroll view whose controller is replaced in the middle of a drag is heard to end, though
-/// the replacement runs inside a build: the end waits for the frame and the callback's write
-/// lands. The listener then follows the new controller.
+/// A scroll view whose controller is replaced in the middle of a drag is heard to end, in a
+/// call whose write lands. The listener then follows the new controller.
 #[test]
-fn a_scroll_view_replaced_mid_scroll_is_heard_to_end_after_the_build() {
+fn a_scroll_view_whose_controller_is_replaced_mid_scroll_is_heard_to_end() {
     let (first, second) = (ScrollController::new(), ScrollController::new());
     let log = heard();
     let ends = Rc::new(RefCell::new(0_u32));
@@ -466,11 +464,7 @@ fn a_scroll_view_replaced_mid_scroll_is_heard_to_end_after_the_build() {
         Some(&ScrollChange::ExtentsChanged),
         "{log:?}"
     );
-    assert_eq!(
-        swapped.value(),
-        Ok(1),
-        "the end wrote its signal after the build"
-    );
+    assert_eq!(swapped.value(), Ok(1), "the end wrote its signal");
 
     log.borrow_mut().clear();
     second.jump_to(70.0).expect("no build is running");
@@ -512,6 +506,269 @@ fn a_scroll_view_unmounted_mid_scroll_is_heard_to_end() {
         "left for good"
     );
     t.finish();
+}
+
+/// A listener that a lower one starts to absorb in the middle of a drag hears the scroll end,
+/// and hears it start when the lower one lets it through again. Each is heard in the frame
+/// that changed the listeners, in a call whose write is accepted.
+#[test]
+fn a_listener_absorbed_mid_scroll_hears_the_end_and_a_start_when_let_back() {
+    let scroll = ScrollController::new();
+    let (upper, lower) = (heard(), heard());
+    let writes: Rc<RefCell<Vec<bool>>> = Rc::new(RefCell::new(Vec::new()));
+    let probe_of = |absorb: bool| {
+        let (scroll, upper, lower) = (scroll.clone(), Rc::clone(&upper), Rc::clone(&lower));
+        let writes = Rc::clone(&writes);
+        SignalProbe::new(move |ProbeSignals { count, .. }| {
+            let (upper, writes) = (Rc::clone(&upper), Rc::clone(&writes));
+            ScrollListener::new(recording(&lower, column(&scroll, 1000.0)).absorb(absorb))
+                .on_scroll(move |ctx, notification| {
+                    upper.borrow_mut().push(notification);
+                    let heard_so_far = upper.borrow().len() as u32;
+                    let written = count.set(ctx, heard_so_far);
+                    writes.borrow_mut().push(written.is_ok());
+                    written
+                })
+        })
+    };
+    let mut t = mount(probe_of(false).view());
+    upper.borrow_mut().clear();
+    lower.borrow_mut().clear();
+    writes.borrow_mut().clear();
+    let finger = Contact::touch();
+    finger.press(&mut t, LogicalPoint::new(150.0, 250.0));
+    finger.move_to(&mut t, LogicalPoint::new(150.0, 200.0));
+    finger.move_to(&mut t, LogicalPoint::new(150.0, 150.0));
+    assert_eq!(
+        changes(&upper).first(),
+        Some(&ScrollChange::Started),
+        "{upper:?}"
+    );
+    assert!(!changes(&upper).contains(&ScrollChange::Ended), "{upper:?}");
+
+    let absorbing = probe_of(true);
+    t.replace_root(root(absorbing.view()));
+    assert_eq!(
+        changes(&upper).last(),
+        Some(&ScrollChange::Ended),
+        "the scroll view left in the middle of its scroll: {upper:?}"
+    );
+    assert_scrolls_are_paired(&upper);
+    assert!(
+        !changes(&lower).contains(&ScrollChange::Ended),
+        "the lower listener still follows the drag: {lower:?}"
+    );
+    let heard_before = upper.borrow().len();
+    assert_eq!(
+        absorbing.value(),
+        Ok(heard_before as u32),
+        "the end wrote its signal"
+    );
+    let at_absorb = scroll.pixels();
+    finger.move_to(&mut t, LogicalPoint::new(150.0, 120.0));
+    assert!(scroll.pixels() > at_absorb, "the drag goes on");
+    assert_eq!(upper.borrow().len(), heard_before, "absorbed below");
+
+    let let_back = probe_of(false);
+    t.replace_root(root(let_back.view()));
+    assert_eq!(
+        changes(&upper).last(),
+        Some(&ScrollChange::Started),
+        "taken up in the middle of its scroll: {upper:?}"
+    );
+    assert_eq!(upper.borrow().len(), heard_before + 1);
+    assert_eq!(let_back.value(), Ok(heard_before as u32 + 1));
+    let at_return = scroll.pixels();
+    finger.move_to(&mut t, LogicalPoint::new(150.0, 100.0));
+    let step = scroll.pixels() - at_return;
+    assert!(step > 0.0, "the drag goes on");
+    assert_eq!(
+        changes(&upper).last(),
+        Some(&ScrollChange::Moved { delta: step }),
+        "a move is measured from where the offset was when the listener took the view up"
+    );
+    finger.release(&mut t);
+    t.settle();
+    assert_eq!(changes(&upper).last(), Some(&ScrollChange::Ended));
+    assert_scrolls_are_paired(&upper);
+    assert_scrolls_are_paired(&lower);
+    assert!(
+        writes.borrow().iter().all(|accepted| *accepted),
+        "every write was accepted: {writes:?}"
+    );
+    assert_eq!(writes.borrow().len(), upper.borrow().len());
+    t.finish();
+}
+
+/// A scroll view mounted again around the controller it had is followed once: one move is
+/// heard once.
+#[test]
+fn a_scroll_view_remounted_with_its_controller_is_heard_once() {
+    let scroll = ScrollController::new();
+    let log = heard();
+    let mut t = mount(recording(&log, column(&scroll, 1000.0).boxed()));
+    // Another type at the listener's child: the list below it is mounted anew.
+    t.replace_root(root(recording(
+        &log,
+        SizedBox::new(SIDE, SIDE)
+            .child(column(&scroll, 1000.0))
+            .boxed(),
+    )));
+    t.pump();
+    log.borrow_mut().clear();
+    scroll.jump_to(30.0).expect("no build is running");
+    assert_eq!(changes(&log), [ScrollChange::Moved { delta: 30.0 }]);
+    t.finish();
+}
+
+/// A scroll view that leaves does not disturb what the listener hears of the one beside it:
+/// a drag under way is heard to go on, with no end and no second start.
+#[test]
+fn a_scroll_view_that_leaves_does_not_interrupt_the_one_beside_it() {
+    let (first, second) = (ScrollController::new(), ScrollController::new());
+    let log = heard();
+    let half = |child: BoxedView| SizedBox::new(SIDE, 150.0).child(child).boxed();
+    let mut t = mount(recording(
+        &log,
+        Column::new(vec![
+            half(column(&first, 1000.0).boxed()),
+            half(column(&second, 2000.0).boxed()),
+        ]),
+    ));
+    log.borrow_mut().clear();
+    let finger = Contact::touch();
+    finger.press(&mut t, LogicalPoint::new(150.0, 140.0));
+    finger.move_to(&mut t, LogicalPoint::new(150.0, 100.0));
+    finger.move_to(&mut t, LogicalPoint::new(150.0, 60.0));
+    assert_eq!(
+        changes(&log).first(),
+        Some(&ScrollChange::Started),
+        "{log:?}"
+    );
+
+    t.replace_root(root(recording(
+        &log,
+        Column::new(vec![
+            half(column(&first, 1000.0).boxed()),
+            half(SizedBox::new(SIDE, 10.0).boxed()),
+        ]),
+    )));
+    t.pump();
+    let at_leave = first.pixels();
+    finger.move_to(&mut t, LogicalPoint::new(150.0, 40.0));
+    assert!(first.pixels() > at_leave, "the drag goes on");
+    let all = changes(&log);
+    assert_eq!(
+        all.iter()
+            .filter(|change| matches!(change, ScrollChange::Started | ScrollChange::Ended))
+            .count(),
+        1,
+        "one start and nothing else of the kind: {log:?}"
+    );
+    finger.release(&mut t);
+    t.settle();
+    assert_scrolls_are_paired(&log);
+    assert!((travelled(&log) - first.pixels()).abs() < 1e-9, "{log:?}");
+    t.finish();
+}
+
+/// A listener whose `absorb` follows a signal, over a child view built once.
+#[derive(Clone, StatefulView)]
+struct Absorbing {
+    absorb: SharedSignal<bool>,
+    log: Heard,
+    child: BoxedView,
+}
+
+struct AbsorbingState {
+    absorb: SharedSignal<bool>,
+}
+
+impl StatefulView for Absorbing {
+    type State = AbsorbingState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        AbsorbingState {
+            absorb: self.absorb.clone(),
+        }
+    }
+}
+
+impl ViewState<Absorbing> for AbsorbingState {
+    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+        self.absorb.bind(ctx);
+    }
+
+    fn build(&self, view: &Absorbing, ctx: &dyn BuildContext) -> impl IntoView {
+        recording(&view.log, view.child.clone()).absorb(self.absorb.get(ctx))
+    }
+}
+
+impl std::fmt::Debug for Absorbing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Absorbing")
+    }
+}
+
+impl std::fmt::Debug for AbsorbingState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AbsorbingState")
+    }
+}
+
+/// A listener that starts to absorb reaches the scroll view under it though nothing else of
+/// that scroll view changed: the view the listener wraps is the one it wrapped before.
+#[test]
+fn a_change_of_absorb_reaches_a_scroll_view_nothing_else_rebuilds() {
+    let scroll = ScrollController::new();
+    let (upper, lower) = (heard(), heard());
+    let absorb = SharedSignal::new(false);
+    let mut t = mount(recording(
+        &upper,
+        Absorbing {
+            absorb: absorb.clone(),
+            log: Rc::clone(&lower),
+            child: column(&scroll, 1000.0).boxed(),
+        },
+    ));
+    upper.borrow_mut().clear();
+    lower.borrow_mut().clear();
+    scroll.jump_to(10.0).expect("no build is running");
+    assert_eq!(changes(&upper), [ScrollChange::Moved { delta: 10.0 }]);
+
+    absorb.update(|absorb| *absorb = true);
+    t.pump();
+    scroll.jump_to(30.0).expect("no build is running");
+    assert_eq!(upper.borrow().len(), 1, "absorbed below: {upper:?}");
+    assert_eq!(lower.borrow().len(), 2);
+
+    absorb.update(|absorb| *absorb = false);
+    t.pump();
+    scroll.jump_to(60.0).expect("no build is running");
+    assert_eq!(
+        changes(&upper),
+        [
+            ScrollChange::Moved { delta: 10.0 },
+            ScrollChange::Moved { delta: 30.0 }
+        ]
+    );
+    assert_eq!(lower.borrow().len(), 3);
+    t.finish();
+}
+
+/// The view's debug form says whether it has a callback and whether it absorbs.
+#[test]
+fn a_listener_s_debug_form_names_its_callback_and_absorb() {
+    let bare = format!("{:?}", ScrollListener::new(SizedBox::new(1.0, 1.0)));
+    assert!(bare.starts_with("ScrollListener {"), "{bare}");
+    assert!(bare.contains("has_on_scroll: false"), "{bare}");
+    assert!(bare.contains("absorb: false"), "{bare}");
+    let set = format!(
+        "{:?}",
+        recording(&heard(), SizedBox::new(1.0, 1.0)).absorb(true)
+    );
+    assert!(set.contains("has_on_scroll: true"), "{set}");
+    assert!(set.contains("absorb: true"), "{set}");
 }
 
 /// A recording listener over a list whose content is as long as `extent` says.

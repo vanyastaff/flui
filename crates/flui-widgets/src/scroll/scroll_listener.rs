@@ -27,20 +27,18 @@
 //! In the dispatch that changed the position: the input event of a drag or a
 //! wheel step, the tick of a fling or an animation, the call of a jump, the
 //! end of the frame whose layout changed the extents. The callback receives
-//! an [`EventContext`] and may write signals. A notification that arises
-//! while a build runs (a scroll view attached or replaced in the middle of
-//! its scroll) waits for the end of that frame, and the ones after it keep
-//! their order behind it.
+//! an [`EventContext`] and may write signals. A scroll view joins and leaves
+//! its listeners in its lifecycle hooks, between builds, and a
+//! [`ScrollController`](super::ScrollController) refuses to move its
+//! position from a build, so no notification arises while an element builds.
 
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
 use std::fmt;
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 
+use flui_foundation::Subscription;
 use flui_foundation::panic::FirstPanic;
-use flui_foundation::{BuildPhase, Subscription};
 use flui_rendering::constraints::AxisDirection;
-use flui_scheduler::PostFrameHandle;
 use flui_view::prelude::StatefulView;
 use flui_view::{
     BoxedView, BuildContext, EventContext, EventOutcome, IntoView, LifecycleContext, ViewState,
@@ -190,20 +188,11 @@ fn extents_differ(before: &ScrollMetrics, now: &ScrollMetrics) -> bool {
 
 /// What the state and the position subscriptions share.
 struct Hearing {
-    /// This very value, for the callback a deferral queues.
-    this: Weak<Self>,
     observer: Rc<ScrollObserver>,
     /// The callback of the latest view.
     callback: RefCell<Option<ValueCallback<ScrollNotification>>>,
     writer: WriterSource,
-    build_phase: BuildPhase,
-    post_frame: RefCell<Option<PostFrameHandle>>,
     followed: RefCell<Vec<Rc<Followed>>>,
-    /// Notifications that arose while a build ran, oldest first. They are
-    /// delivered before any later one, at the latest when the frame ends.
-    waiting: RefCell<VecDeque<ScrollNotification>>,
-    /// Whether a post-frame callback is queued to deliver `waiting`.
-    drain_queued: Cell<bool>,
 }
 
 impl Hearing {
@@ -302,80 +291,12 @@ impl Hearing {
         }));
     }
 
-    /// Run the callback with `notification` now, after any that wait, or
-    /// make it wait when a build runs: a callback's writes are refused
-    /// there.
+    /// Run the callback with `notification`, inside a write of its own.
     fn deliver(&self, notification: ScrollNotification) {
-        if self.build_phase.is_building() {
-            self.defer(notification);
-            return;
-        }
-        if self.waiting.borrow().is_empty() {
-            self.run(notification);
-            return;
-        }
-        let mut first = FirstPanic::new();
-        first.contain(|| self.drain());
-        first.contain(|| self.run(notification));
-        first.resume();
-    }
-
-    fn run(&self, notification: ScrollNotification) {
         // Cloned out: the callback may rebuild this listener.
         let callback = self.callback.borrow().clone();
         if let Some(callback) = callback {
             self.writer.write(|ctx| callback(ctx, notification));
-        }
-    }
-
-    /// Deliver every waiting notification, oldest first. One whose callback
-    /// panics does not hold back the ones behind it.
-    fn drain(&self) {
-        let mut first = FirstPanic::new();
-        loop {
-            // The borrow ends before the callback runs.
-            let next = self.waiting.borrow_mut().pop_front();
-            let Some(notification) = next else { break };
-            first.contain(|| self.run(notification));
-        }
-        first.resume();
-    }
-
-    /// Keep `notification` until the frame under way ends. Only a build
-    /// defers, so the queue holds at most what one frame's builds attach
-    /// and detach.
-    fn defer(&self, notification: ScrollNotification) {
-        if self.callback.borrow().is_none() {
-            return;
-        }
-        self.waiting.borrow_mut().push_back(notification);
-        if self.drain_queued.replace(true) {
-            return;
-        }
-        let handle = self.post_frame.borrow().clone();
-        let queued = handle.is_some_and(|handle| {
-            let hearing = Weak::clone(&self.this);
-            let queued = handle
-                .schedule(move |_timing| {
-                    if let Some(hearing) = hearing.upgrade() {
-                        hearing.drain_queued.set(false);
-                        hearing.drain();
-                    }
-                })
-                .is_ok();
-            // The callback waits for a frame to end; a build outside one
-            // (a mount) has to ask for it.
-            queued && handle.schedule_frame().is_ok()
-        });
-        if !queued {
-            self.drain_queued.set(false);
-            let dropped = std::mem::take(&mut *self.waiting.borrow_mut());
-            tracing::warn!(
-                count = dropped.len(),
-                "ScrollListener: dropping notifications that arose during a build: the \
-                 context has no post-frame lane, and running on_scroll now would run it \
-                 inside the build"
-            );
         }
     }
 }
@@ -392,7 +313,6 @@ impl fmt::Debug for ScrollListenerState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ScrollListenerState")
             .field("followed", &self.hearing.followed.borrow().len())
-            .field("waiting", &self.hearing.waiting.borrow().len())
             .finish_non_exhaustive()
     }
 }
@@ -401,16 +321,11 @@ impl StatefulView for ScrollListener {
     type State = ScrollListenerState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        let hearing = Rc::new_cyclic(|this| Hearing {
-            this: Weak::clone(this),
+        let hearing = Rc::new(Hearing {
             observer: Rc::new(ScrollObserver::default()),
             callback: RefCell::new(self.on_scroll.clone()),
             writer: ctx.writer_source(),
-            build_phase: ctx.build_phase(),
-            post_frame: RefCell::new(ctx.post_frame_handle()),
             followed: RefCell::new(Vec::new()),
-            waiting: RefCell::new(VecDeque::new()),
-            drain_queued: Cell::new(false),
         });
         ScrollListenerState {
             hearing,
@@ -427,11 +342,6 @@ impl ViewState<ScrollListener> for ScrollListenerState {
                 hearing.resolve();
             }
         })));
-    }
-
-    fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
-        let outgoing = self.hearing.post_frame.replace(ctx.post_frame_handle());
-        drop(outgoing);
     }
 
     fn build(&self, view: &ScrollListener, ctx: &dyn BuildContext) -> impl IntoView {
@@ -455,10 +365,9 @@ impl ViewState<ScrollListener> for ScrollListenerState {
     fn dispose(&mut self) {
         drop(self.observed.take());
         let followed = std::mem::take(&mut *self.hearing.followed.borrow_mut());
-        let waiting = std::mem::take(&mut *self.hearing.waiting.borrow_mut());
         let callback = self.hearing.callback.take();
         // Subscriptions, controllers and the callback drop with nothing
         // borrowed.
-        drop((followed, waiting, callback));
+        drop((followed, callback));
     }
 }

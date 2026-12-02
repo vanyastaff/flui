@@ -2429,12 +2429,11 @@ One enum is matched where Flutter's `NotificationListener` tests a class with `i
   mounted scroll view gets the flush handle too, so its first layout is heard.
 - **The callback runs in the dispatch that changed the position** (a drag's or a wheel's input
   event, a fling's tick, a jump's call, the post-frame flush) inside a write its `WriterSource`
-  opens. A notification that arises while a build runs waits in the listener's queue: a
-  post-frame callback delivers it, and any notification that arrives sooner outside a build
-  delivers the queue first, so the order holds and the queue never outlives one frame's builds.
-  With no post-frame lane such a notification is dropped with a warning. Two notifications of
-  one position change are each delivered though the first callback panics, and the first panic
-  resumes after both.
+  opens. None arises while an element builds: a scroll view attaches to and leaves its observers
+  in `did_change_dependencies` and `dispose`, a controller swap lands in `did_update_view`, and a
+  `ScrollController` refuses a jump or an animation from a build, so the listener keeps no queue.
+  Two notifications of one position change are each delivered though the first callback panics,
+  and the first panic resumes after both.
 - **A notification allocates nothing.** The listener holds one subscription pair for each
   scroll view it follows, made when the scroll view attaches; a scroll step is two `Rc`
   upgrades, one metrics read and the callback.
