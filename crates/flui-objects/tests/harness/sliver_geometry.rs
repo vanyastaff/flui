@@ -920,6 +920,24 @@ pub(super) fn harness_sliver_fill_remaining_with_scrollable_geometry_by_scroll_o
         ],
         || sliver_node(RenderSliverFillRemainingWithScrollable::new()),
     );
+    // No child: the geometry of "after 30 px, at the start", and nothing to
+    // lay out or place.
+    let childless = Case {
+        name: "no child, after 30 px",
+        scroll: 0.0,
+        sliver: extents(100.0, 70.0, 70.0, 70.0, 100.0),
+        children: &[],
+    };
+    let mut m = Mismatches::default();
+    for &(axis, cross_axis) in &ALL_AXES {
+        let slivers = vec![
+            adapter(axis, 30.0, "before"),
+            sliver_node(RenderSliverFillRemainingWithScrollable::new()).label("sliver"),
+        ];
+        let run = mount(axis, cross_axis, 0.0, VIEWPORT_MAIN, slivers);
+        check_case(&mut m, &run, axis, cross_axis, VIEWPORT_MAIN, &childless);
+    }
+    m.assert_none("fill remaining with scrollable, no child");
 }
 
 /// The same fill sliver that also takes the overscroll: its maximum extent
