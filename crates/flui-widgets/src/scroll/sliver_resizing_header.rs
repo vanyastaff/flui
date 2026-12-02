@@ -9,12 +9,16 @@ use flui_view::prelude::*;
 use flui_view::{RenderObjectContext, impl_render_view};
 
 use super::header_frame::HeaderFrameState;
+use crate::animated::TickerMode;
+use crate::interaction::ExcludeFocus;
 
 /// A pinned header that shrinks from its maximum extent to its minimum as
 /// content scrolls under it.
 ///
 /// The minimum is the extent of the minimum prototype, a child laid out and
-/// never painted, hit or published; without one it is zero. The maximum is
+/// never painted, hit, published or focused, whose tickers do not run, and
+/// which reads [`HeaderFrame::of`](crate::HeaderFrame::of) as the child does;
+/// without one it is zero. The maximum is
 /// the extent of the maximum prototype, or without one the child's maximum
 /// intrinsic extent along the main axis, raised to the minimum. A child whose
 /// intrinsic extent is not known before its layout (one that builds during
@@ -85,13 +89,28 @@ impl StatefulView for SliverResizingHeader {
 
 impl ViewState<SliverResizingHeader> for HeaderFrameState {
     fn build(&self, view: &SliverResizingHeader, _ctx: &dyn BuildContext) -> impl IntoView {
+        let prototype = |prototype: &Option<BoxedView>| {
+            prototype
+                .as_ref()
+                .map(|prototype| self.scope(&measured_only(prototype)))
+        };
         ResizingHeaderRenderView {
             record: self.record().clone(),
             child: self.scope(&view.child),
-            min_extent_prototype: view.min_extent_prototype.clone(),
-            max_extent_prototype: view.max_extent_prototype.clone(),
+            min_extent_prototype: prototype(&view.min_extent_prototype),
+            max_extent_prototype: prototype(&view.max_extent_prototype),
         }
     }
+}
+
+/// A prototype as the header mounts it: laid out to be measured and never shown, so it takes no
+/// focus and its tickers do not run, as `Offstage` content under `Visibility`. It sits inside
+/// the header's [`HeaderFrame`](crate::HeaderFrame) like the child it stands for, so it is
+/// measured in the state the child reads.
+fn measured_only(prototype: &BoxedView) -> BoxedView {
+    ExcludeFocus::new(TickerMode::new(prototype.clone()).enabled(false))
+        .into_view()
+        .boxed()
 }
 
 /// The render view of a [`SliverResizingHeader`]: the child first, then the

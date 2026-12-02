@@ -13,12 +13,13 @@ use flui_rendering::parent_data::BoxParentData;
 use flui_rendering::traits::RenderBox;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::tree::nodes_below_window;
-use flui_testing::scenario::{Tester, find};
+use flui_testing::scenario::{Tester, find, matcher};
 use flui_view::prelude::*;
 use flui_view::{BoxedView, ViewExt};
 use flui_widgets::{
-    CustomScrollView, HeaderFrame, HeaderLayout, PinnedHeaderSliver, ScrollController, ScrollView,
-    SizedBox, SliverMainAxisGroup, SliverResizingHeader, SliverToBoxAdapter, Text,
+    CustomScrollView, HeaderFrame, HeaderLayout, PinnedHeaderSliver, RawButton, ScrollController,
+    ScrollView, SizedBox, SliverMainAxisGroup, SliverResizingHeader, SliverToBoxAdapter, Text,
+    TickerMode,
 };
 
 /// The window the scroll views fill.
@@ -300,7 +301,7 @@ fn rebuilds_over(first: BoxedView, steps: &[f64]) -> Vec<(usize, usize)> {
     let mut t = Tester::mount(scroll_view(&controller, first, 0..20));
     scroll_to(&mut t, &controller, 5.0);
     t.pump();
-    let rebuilds = steps
+    let rebuilds: Vec<(usize, usize)> = steps
         .iter()
         .map(|pixels| {
             scroll_to(&mut t, &controller, *pixels);
@@ -341,8 +342,7 @@ fn a_scroll_that_changes_no_header_value_rebuilds_nothing() {
 
 /// A header its parent rebuilds over the same child, with its frame
 /// unchanged, does not rebuild the child. A header rebuilt over another
-/// child delivers its later changes to that child, and its earlier child,
-/// gone, reads nothing more.
+/// child delivers its later changes to that child, rebuilding it once.
 #[test]
 fn a_rebuilt_header_delivers_to_its_current_child() {
     for header in HEADERS {
@@ -365,7 +365,7 @@ fn a_rebuilt_header_delivers_to_its_current_child() {
 
         let current = FrameReader::new(60.0);
         t.replace_root(scroll_view(&controller, header.over(&current), 0..20));
-        let first_builds = first.builds();
+        let current_builds = current.builds();
         assert_eq!(
             current.last().map(HeaderLayout::is_scrolled_under),
             Some(false),
@@ -379,9 +379,9 @@ fn a_rebuilt_header_delivers_to_its_current_child() {
             "{header:?}: the change reaches the current child"
         );
         assert_eq!(
-            first.builds(),
-            first_builds,
-            "{header:?}: and not the earlier one"
+            current.builds(),
+            current_builds + 1,
+            "{header:?}: in one rebuild"
         );
         t.finish();
     }
@@ -502,6 +502,106 @@ fn a_pinned_header_is_read_where_it_is_painted() {
             Some(&["Header", "Item 0", "Item 1", "Item 2"][..]),
             "{case}: the reading order"
         );
+        t.finish();
+    }
+}
+
+/// Records whether the ticker modes above it let animations run, at each
+/// build, over a box 20 long.
+#[derive(Clone, StatelessView)]
+struct TickerReader(Rc<Cell<Option<bool>>>);
+
+impl StatelessView for TickerReader {
+    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+        self.0.set(Some(TickerMode::is_enabled(ctx)));
+        SizedBox::new(WINDOW.width, 20.0)
+    }
+}
+
+/// A resizing header's prototypes are measured and never shown: a button in
+/// one takes no focus, so Tab moves from the header's child to the item after
+/// the header and Enter never presses it, and its tickers do not run.
+#[test]
+fn a_resizing_header_prototype_takes_no_focus_and_runs_no_ticker() {
+    let button = |name: &'static str, presses: &Rc<Cell<u32>>| {
+        let presses = Rc::clone(presses);
+        SizedBox::new(WINDOW.width, 60.0).child(
+            RawButton::new(Text::new(name)).on_pressed(move |_ctx| presses.set(presses.get() + 1)),
+        )
+    };
+    let prototype_presses = Rc::new(Cell::new(0));
+    let after_presses = Rc::new(Cell::new(0));
+    let ticking = Rc::new(Cell::new(None));
+    let header = SliverResizingHeader::new(button("Header", &Rc::new(Cell::new(0))))
+        .min_extent_prototype(TickerReader(Rc::clone(&ticking)))
+        .max_extent_prototype(button("Prototype", &prototype_presses));
+    let mut t = Tester::mount(Constrain::tight(WINDOW).child(CustomScrollView::new((
+        header,
+        SliverToBoxAdapter::new().child(button("After", &after_presses)),
+    ))));
+    t.pump();
+    assert_eq!(
+        ticking.get(),
+        Some(false),
+        "a prototype's tickers do not run"
+    );
+
+    t.press_keys(&["Tab"]);
+    t.expect(&find::button("Header"), matcher::focused());
+    t.press_keys(&["Tab"]);
+    t.expect(&find::button("After"), matcher::focused());
+    t.press_keys(&["Enter"]);
+    assert_eq!(
+        (prototype_presses.get(), after_presses.get()),
+        (0, 1),
+        "the key reaches the item after the header"
+    );
+    t.finish();
+}
+
+/// A resizing header's prototype sits in its header's frame, as the child it
+/// stands for does: a prototype that reads `HeaderFrame::of` reads this
+/// header's extents, not those of a header around it, and follows them.
+#[test]
+fn a_resizing_header_prototype_reads_the_frame_of_its_header() {
+    let child = FrameReader::new(60.0);
+    let prototype = FrameReader::new(20.0);
+    let inner = SliverResizingHeader::new(child.clone()).min_extent_prototype(prototype.clone());
+    // The resizing header in a scroll view 100 long, the child of a pinned
+    // header.
+    let outer = PinnedHeaderSliver::new(
+        SizedBox::new(WINDOW.width, 100.0).child(CustomScrollView::new((inner,))),
+    );
+    let controller = ScrollController::new();
+    let mut t = Tester::mount(scroll_view(&controller, outer.into_view().boxed(), 0..20));
+    t.pump();
+    let read = prototype
+        .last()
+        .expect("the prototype reads its header's frame");
+    assert_eq!(read, child.last().expect("the child reads it too"));
+    assert_eq!(
+        (read.min_extent(), read.max_extent()),
+        (20.0, 60.0),
+        "the inner header's extents, not the outer one's 100"
+    );
+    t.finish();
+}
+
+/// A header whose rebuild a change asked for, removed before the frame that
+/// would rebuild it, rebuilds nothing and fails nothing.
+#[test]
+fn a_header_removed_before_its_rebuild_rebuilds_nothing() {
+    for header in HEADERS {
+        let reader = FrameReader::new(60.0);
+        let controller = ScrollController::new();
+        let mut t = Tester::mount(scroll_view(&controller, header.over(&reader), 0..20));
+        t.pump();
+        // The scroll's layout changes the frame and asks for the rebuild.
+        scroll_to(&mut t, &controller, 10.0);
+        let builds = reader.builds();
+        t.replace_root(scroll_view(&controller, item("Plain"), 0..20));
+        t.pump();
+        assert_eq!(reader.builds(), builds, "{header:?}: the reader is gone");
         t.finish();
     }
 }

@@ -597,12 +597,17 @@ same three behaviours with extents measured from children.
 - **The resizing header's maximum.** With a maximum prototype it is the prototype's extent.
   Without one it is the child's maximum intrinsic extent on the main axis, asked through the
   sliver layout context's `box_child_intrinsic`, which `sliver_fill_remaining.rs` already uses.
-  The header cannot see a query that fails: the pipeline answers it with a stand-in of zero
-  and reports it through `tracing::error!`, and `RenderLayoutBuilder`'s intrinsics answer zero
-  the same way, so such a header takes its minimum as its maximum, since an answer below the
-  minimum is raised to it. The widget's documentation says such a child needs a maximum
-  prototype. A typed error naming that remedy would need the context to hand the query's
-  error to the header, a frozen-crate change.
+  The query is asked before any child is laid out, so the layout context's
+  `descendant_layout_degraded` after it says whether it failed: the pipeline answers a failed
+  query with a stand-in of zero, which is not a measure. A measure the walk substituted for a
+  prototype or a pinned header's child (`measure_box_child` answers `StandIn`), a failed query
+  and a non-finite answer leave the header on the extents of its last measured layout, and it
+  writes nothing to its record (ADR-0054, "A stand-in is not a measurement"); before any
+  measured layout the minimum is zero and the maximum the minimum. `RenderLayoutBuilder`'s
+  intrinsics answer zero without a failure, so such a header takes its minimum as its maximum,
+  since an answer below the minimum is raised to it. The widget's documentation says such a
+  child needs a maximum prototype. A typed error naming that remedy would need the context to
+  hand the query's error to the header, a frozen-crate change.
   - *Alternative: a probing layout* (lay the child out unbounded, read its size, lay it out
     again under the real constraint). `measure_box_child` is a real layout, so this works with
     no new seam; it lays the child out twice on every pass and commits a size the child's
@@ -610,20 +615,26 @@ same three behaviours with extents measured from children.
   - *Alternative: a dry-layout entry on the sliver layout context.* A frozen-crate addition for
     one caller. Rejected.
 - **Prototypes are not shown.** They are laid out and have no part in the header's
-  `SliverParts`, so they are not painted, not hit and not published (#153014).
+  `SliverParts`, so they are not painted, not hit and not published (#153014). The widget
+  mounts each inside `ExcludeFocus` and a disabled `TickerMode`, as `Visibility` keeps
+  `Offstage` content, so they take no focus and run no ticker, and inside the header's
+  `HeaderFrame`, so a prototype that reads it is measured in the state its child reads.
 - **The element.** No slot-typed multi-child sliver element exists. The widget is a
   `Variable`-arity sliver render view whose children reconcile densely, as `SliverMainAxisGroup`
   is; a dense list has no slot tag, so the render object learns "has a minimum prototype" and
   "has a maximum prototype" from its configuration in `update_render_object`. `flui-view` is
   not touched. The flags and the children are two records of one fact, so layout checks them
   first: the number of children must be one plus the prototypes the flags name, and a
-  difference is a typed layout error that states both numbers. No child is read by a
+  difference is a typed layout error that states the number the flags name and the number
+  found, up to three: the pipeline's error carries a static message, so past three it says
+  "more than 3", and a message with any count needs an owned field in `RenderError`, a
+  frozen-crate change. No child is read by a
   position the flags imply before that check.
 - **What the child can read.** `HeaderFrame::of(ctx)`, an inherited view the header puts
   around its child, returns a `HeaderLayout` (`flui-objects`, re-exported by `flui-widgets`):
   the minimum and maximum extent and whether content is scrolled under the header (the
   overlap or the scroll offset is positive). It is `None` outside a child-sized header and
-  before the header's first layout has reached the child. The current extent is not in it: it
+  before the header's first measured layout has reached the child. The current extent is not in it: it
   is the child's own constraint, which a child reads in the same frame with a `LayoutBuilder`.
   A child that reads it depends on it like on any inherited value.
 - **How the child learns it changed.** A pinned header's "content is scrolled under it" flips

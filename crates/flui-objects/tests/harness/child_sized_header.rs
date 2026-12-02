@@ -9,20 +9,24 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use flui_foundation::Leaf;
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Axis, Point, Size};
 use flui_foundation::inspect::{Fields, Inspect};
+use flui_foundation::{Leaf, Single};
 use flui_objects::{
     HeaderFrameRecord, HeaderLayout, HeaderPrototypes, RenderColoredBox, RenderPinnedHeaderSliver,
     RenderSemanticsAnnotations, RenderShrinkWrappingViewport, RenderSliverCrossAxisGroup,
     RenderSliverMainAxisGroup, RenderSliverPinnedPersistentHeader, RenderSliverResizingHeader,
     RenderSliverToBoxAdapter, RenderViewport,
 };
-use flui_rendering::constraints::{AxisDirection, BoxConstraints};
-use flui_rendering::context::{BoxIntrinsicsContext, BoxLayoutContext, PaintContext};
-use flui_rendering::parent_data::BoxParentData;
-use flui_rendering::testing::{FrameRun, Probe, RenderTester, TreeNode, box_node, sliver_node};
+use flui_rendering::constraints::{AxisDirection, BoxConstraints, SliverGeometry};
+use flui_rendering::context::{
+    BoxIntrinsicsContext, BoxLayoutContext, PaintContext, SliverLayoutContext,
+};
+use flui_rendering::parent_data::{BoxParentData, SliverPhysicalParentData};
+use flui_rendering::testing::{
+    FrameRun, Probe, RenderTester, TreeNode, box_node, seam, sliver_node,
+};
 use flui_rendering::traits::{RenderBox, RenderSliver};
 use flui_rendering::view::ScrollPosition;
 use flui_rendering::{RenderError, RenderResult, RenderUpdateImpact};
@@ -294,7 +298,14 @@ pub(super) fn harness_pinned_header_taller_than_the_viewport_stays_finite() {
                     "{case}"
                 );
                 assert_eq!(geometry.scroll_extent, 1_000.0, "{case}");
-                assert!(geometry.cache_extent.is_finite(), "{case}");
+                // The viewport caches 250 past each edge: the first sliver may
+                // cache from `pixels - 250` on, at most `MAIN + 250` past where
+                // the scroll starts plus what the scroll has used of the 250
+                // before it.
+                let remaining = (MAIN + 250.0 + pixels).min(MAIN + 500.0);
+                let cached = (child_extent.min(pixels + remaining) - (pixels - 250.0).max(0.0))
+                    .clamp(0.0, remaining);
+                assert_eq!(geometry.cache_extent, cached, "{case}: the cache it takes");
                 assert!(hits(&run, "child", at(axis, 1.0, 10.0)), "{case}");
                 // The child's top or left edge: at the viewport's on a forward
                 // axis; on a reversed one the child's bottom or right edge is
@@ -522,10 +533,10 @@ impl RenderBox for RefusedIntrinsics {
 /// A resizing header with no maximum prototype takes its child's maximum
 /// intrinsic extent along its axis as its maximum, in the four axis
 /// directions; an answer below the minimum is raised to it, and a child whose
-/// query fails answers the pipeline's stand-in of zero, so the header takes
-/// its minimum as its maximum.
-pub(super) fn harness_resizing_header_without_a_maximum_prototype_takes_its_childs_intrinsic_extent()
- {
+/// query fails measures nothing, so before any measured layout the header
+/// takes its minimum as its maximum and records nothing.
+pub(super) fn harness_resizing_header_without_a_maximum_prototype_takes_its_child_intrinsic_extent()
+{
     for axis in AXES {
         for (min, expected) in [(None, 70.0), (Some(20.0), 70.0), (Some(90.0), 90.0)] {
             let case = format!("{axis:?} with minimum {min:?}");
@@ -561,8 +572,9 @@ pub(super) fn harness_resizing_header_without_a_maximum_prototype_takes_its_chil
             );
         }
 
+        let refused = HeaderFrameRecord::new();
         let header = sliver_node(RenderSliverResizingHeader::new(
-            HeaderFrameRecord::new(),
+            refused.clone(),
             HeaderPrototypes {
                 min_extent: true,
                 max_extent: false,
@@ -578,14 +590,325 @@ pub(super) fn harness_resizing_header_without_a_maximum_prototype_takes_its_chil
             (25.0, 25.0),
             "{axis:?}: a refused query leaves the minimum as the maximum"
         );
+        assert_eq!(
+            refused.layout(),
+            None,
+            "{axis:?}: a refused query is not a measure, so nothing is recorded"
+        );
+    }
+}
+
+/// A box `main` long along the viewport's axis and `CROSS` across whose
+/// maximum intrinsic extent along either axis is what `answer` holds when it
+/// is asked, and a refusal while it holds `None`.
+struct AnsweredIntrinsic {
+    main: f64,
+    answer: Rc<Cell<Option<f64>>>,
+}
+
+impl Inspect for AnsweredIntrinsic {
+    fn kind(&self) -> &'static str {
+        "AnsweredIntrinsic"
+    }
+
+    fn inspect(&self, _out: &mut Fields<'_>) {}
+}
+
+impl AnsweredIntrinsic {
+    fn answer(&self) -> RenderResult<f64> {
+        self.answer.get().ok_or(RenderError::contract_violation(
+            "AnsweredIntrinsic",
+            "the test refuses the query",
+        ))
+    }
+}
+
+impl RenderBox for AnsweredIntrinsic {
+    type Arity = Leaf;
+    type ParentData = BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut BoxLayoutContext<'_, Leaf, Self::ParentData>,
+    ) -> RenderResult<Size> {
+        Ok(ctx.constraints().constrain(Size::new(CROSS, self.main)))
+    }
+
+    fn paint(&self, _ctx: &mut PaintContext<'_, Leaf>) {}
+
+    fn compute_max_intrinsic_width(
+        &self,
+        _height: f64,
+        _ctx: &mut BoxIntrinsicsContext<'_>,
+    ) -> RenderResult<f64> {
+        self.answer()
+    }
+
+    fn compute_max_intrinsic_height(
+        &self,
+        _width: f64,
+        _ctx: &mut BoxIntrinsicsContext<'_>,
+    ) -> RenderResult<f64> {
+        self.answer()
+    }
+}
+
+/// The `Layout` record's line of the node `kind`.
+fn layout_line(run: &FrameRun, kind: &str) -> String {
+    seam::layout(run.owner())
+        .lines()
+        .map(str::trim_start)
+        .find(|line| line.starts_with(&format!("{kind} ")))
+        .expect("the node is in the record")
+        .to_owned()
+}
+
+/// A header whose measure is a stand-in (a prototype or a pinned header's
+/// child that fails its layout and is then served poisoned, a failed or
+/// non-finite intrinsic answer) keeps the extents of its last measured layout
+/// in its geometry and its record, writes nothing, so it runs no wake even for
+/// a scroll that puts content under it, and reports `measured=false`; a
+/// measure again is recorded. Each case lays the header out healthy first.
+pub(super) fn harness_child_sized_header_keeps_its_measured_extents_over_a_stand_in() {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+
+    let axis = AxisDirection::TopToBottom;
+    let fragile = move |main: f64, label: &'static str| {
+        box_node(super::PanicAfterNBoxLayouts {
+            size: sized(axis, main, CROSS),
+            layouts: Arc::new(AtomicUsize::new(0)),
+            healthy_layouts: 1,
+        })
+        .label(label)
+    };
+    let resizing_over = move |min: TreeNode, max: TreeNode, record: &HeaderFrameRecord| {
+        sliver_node(RenderSliverResizingHeader::new(
+            record.clone(),
+            HeaderPrototypes {
+                min_extent: true,
+                max_extent: true,
+            },
+        ))
+        .label("header")
+        .child(leaf(axis, 1_000.0, "child"))
+        .child(min)
+        .child(max)
+    };
+    // The case, the header over its record, the node that fails, the kind
+    // the `Layout` record names, and the minimum and maximum it measured.
+    type Case = (
+        &'static str,
+        Box<dyn Fn(&HeaderFrameRecord) -> TreeNode>,
+        &'static str,
+        &'static str,
+        (f64, f64),
+    );
+    let cases: [Case; 3] = [
+        (
+            "pinned header's child",
+            Box::new(move |record: &HeaderFrameRecord| {
+                sliver_node(RenderPinnedHeaderSliver::new(record.clone()))
+                    .label("header")
+                    .child(fragile(30.0, "child"))
+            }),
+            "child",
+            "RenderPinnedHeaderSliver",
+            (30.0, 30.0),
+        ),
+        (
+            "minimum prototype",
+            Box::new(move |record: &HeaderFrameRecord| {
+                resizing_over(fragile(20.0, "min"), leaf(axis, 90.0, "max"), record)
+            }),
+            "min",
+            "RenderSliverResizingHeader",
+            (20.0, 90.0),
+        ),
+        (
+            "maximum prototype",
+            Box::new(move |record: &HeaderFrameRecord| {
+                resizing_over(leaf(axis, 20.0, "min"), fragile(90.0, "max"), record)
+            }),
+            "max",
+            "RenderSliverResizingHeader",
+            (20.0, 90.0),
+        ),
+    ];
+    for (case, header, failing, kind, (min, max)) in cases {
+        let record = HeaderFrameRecord::new();
+        let mut run = frame(
+            axis,
+            viewport(axis, 0.0, [header(&record), adapted(axis, 500.0, "after")]),
+        );
+        let measured = layout_of(&record);
+        assert_eq!(
+            (measured.min_extent(), measured.max_extent()),
+            (min, max),
+            "{case}: premise: the healthy layout"
+        );
+        let wakes = Rc::new(Cell::new(0));
+        record.set_wake(Some(Rc::new({
+            let wakes = Rc::clone(&wakes);
+            move || wakes.set(wakes.get() + 1)
+        })));
+
+        let failing = run.id(failing);
+        run.owner_mut().mark_needs_layout(failing);
+        scroll_to(&mut run, 10.0);
+        assert!(
+            run.owner().is_layout_poisoned(failing),
+            "{case}: premise: it failed"
+        );
+        // Served poisoned on a later pass, it is still a stand-in.
+        scroll_to(&mut run, 15.0);
+        let geometry = run.sliver_geometry(run.id("header"));
+        assert_eq!(
+            (
+                geometry.scroll_extent,
+                geometry.max_scroll_obstruction_extent
+            ),
+            (max, min),
+            "{case}: the geometry keeps the measured extents"
+        );
+        assert_eq!(layout_of(&record), measured, "{case}: nothing is written");
+        assert_eq!(wakes.get(), 0, "{case}: so no wake runs");
+        assert!(
+            layout_line(&run, kind).contains("  measured=false"),
+            "{case}: {}",
+            layout_line(&run, kind)
+        );
+    }
+
+    // A resizing header's own child is no measure of its extents: over a
+    // stand-in the header still writes them, and takes the extent it offered
+    // the child.
+    let record = HeaderFrameRecord::new();
+    let header = sliver_node(RenderSliverResizingHeader::new(
+        record.clone(),
+        HeaderPrototypes {
+            min_extent: true,
+            max_extent: true,
+        },
+    ))
+    .label("header")
+    .child(fragile(1_000.0, "child"))
+    .child(leaf(axis, 20.0, "min"))
+    .child(leaf(axis, 90.0, "max"));
+    let mut run = frame(
+        axis,
+        viewport(axis, 0.0, [header, adapted(axis, 500.0, "after")]),
+    );
+    let child = run.id("child");
+    run.owner_mut().mark_needs_layout(child);
+    scroll_to(&mut run, 15.0);
+    assert!(run.owner().is_layout_poisoned(child), "premise: it failed");
+    let geometry = run.sliver_geometry(run.id("header"));
+    assert_eq!(
+        geometry.paint_extent, 75.0,
+        "the extent offered after a scroll of 15"
+    );
+    let written = layout_of(&record);
+    assert_eq!(
+        (written.max_extent(), written.is_scrolled_under()),
+        (90.0, true),
+        "the extents are still written"
+    );
+
+    // Without a maximum prototype: the child's answer is refused, then
+    // infinite, then 60.
+    let answer = Rc::new(Cell::new(Some(70.0)));
+    let record = HeaderFrameRecord::new();
+    let header = sliver_node(RenderSliverResizingHeader::new(
+        record.clone(),
+        HeaderPrototypes {
+            min_extent: true,
+            max_extent: false,
+        },
+    ))
+    .label("header")
+    .child(
+        box_node(AnsweredIntrinsic {
+            main: 70.0,
+            answer: Rc::clone(&answer),
+        })
+        .label("child"),
+    )
+    .child(leaf(axis, 20.0, "min"));
+    let mut run = frame(
+        axis,
+        viewport(axis, 0.0, [header, adapted(axis, 500.0, "after")]),
+    );
+    let measured = layout_of(&record);
+    assert_eq!(measured.max_extent(), 70.0, "premise: the intrinsic answer");
+    let child = run.id("child");
+    for (given, pixels) in [(None, 10.0), (Some(f64::INFINITY), 15.0)] {
+        answer.set(given);
+        run.owner_mut().mark_needs_layout(child);
+        scroll_to(&mut run, pixels);
+        let geometry = run.sliver_geometry(run.id("header"));
+        assert_eq!(
+            geometry.scroll_extent, 70.0,
+            "an answer of {given:?} keeps the measured maximum"
+        );
+        assert_eq!(
+            layout_of(&record),
+            measured,
+            "{given:?}: nothing is written"
+        );
+        assert!(
+            layout_line(&run, "RenderSliverResizingHeader").contains("  measured=false"),
+            "{given:?}"
+        );
+    }
+    answer.set(Some(60.0));
+    run.owner_mut().mark_needs_layout(child);
+    scroll_to(&mut run, 15.0);
+    let remeasured = layout_of(&record);
+    assert_eq!(
+        (remeasured.max_extent(), remeasured.is_scrolled_under()),
+        (60.0, true),
+        "a measure again is recorded"
+    );
+    assert!(layout_line(&run, "RenderSliverResizingHeader").contains("  measured=true"));
+}
+
+/// A sliver that lays its child out under its own constraints with the
+/// overlap 10 past the remaining paint extent, which no viewport hands out,
+/// and takes no space itself.
+#[derive(Debug)]
+struct OverlapPastTheRoom;
+
+impl Inspect for OverlapPastTheRoom {
+    fn kind(&self) -> &'static str {
+        "OverlapPastTheRoom"
+    }
+
+    fn inspect(&self, _out: &mut Fields<'_>) {}
+}
+
+impl RenderSliver for OverlapPastTheRoom {
+    type Arity = Single;
+    type ParentData = SliverPhysicalParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut SliverLayoutContext<'_, Single, Self::ParentData>,
+    ) -> RenderResult<SliverGeometry> {
+        let mut constraints = *ctx.constraints();
+        constraints.overlap = constraints.remaining_paint_extent + 10.0;
+        let _child = ctx.layout_child(0, constraints)?;
+        Ok(SliverGeometry::ZERO)
     }
 }
 
 /// Each header writes its minimum and maximum extent and whether content is
-/// scrolled under it to its record on every layout, and runs the record's
-/// wake only when one of them changed: content is scrolled under a header
-/// when its own leading edge has scrolled past the viewport's or a preceding
-/// pinned sliver overlaps it, and not at rest.
+/// scrolled under it to its record on every layout that measured them, and
+/// runs the record's wake only when one of them changed: content is
+/// scrolled under a header when its own leading edge has scrolled past the
+/// viewport's or a preceding pinned sliver overlaps it, and not at rest; a
+/// parent whose overlap passes the remaining paint extent gets a header that
+/// paints nothing.
 pub(super) fn harness_child_sized_header_publishes_its_extents_and_overlap() {
     let axis = AxisDirection::TopToBottom;
     type Header = fn(AxisDirection, &HeaderFrameRecord) -> TreeNode;
@@ -712,13 +1035,56 @@ pub(super) fn harness_child_sized_header_publishes_its_extents_and_overlap() {
             (10.0, 60.0),
             "{name}: a long child paints the room after the overlap"
         );
+
+        // A parent that breaks the viewport's contract with an overlap past
+        // the remaining paint extent: the header paints nothing.
+        let record = HeaderFrameRecord::new();
+        let header = if name == "pinned" {
+            pinned(axis, 30.0, &record)
+        } else {
+            resizing(axis, 20.0, 30.0, &record)
+        };
+        let run = frame(
+            axis,
+            viewport(
+                axis,
+                0.0,
+                [sliver_node(OverlapPastTheRoom)
+                    .label("parent")
+                    .child(header)],
+            ),
+        );
+        let header = run.id("header");
+        assert!(!run.owner().is_layout_poisoned(header), "{name}");
+        let geometry = run.sliver_geometry(header);
+        assert_eq!(geometry.validation_error(), None, "{name}");
+        assert_eq!(
+            geometry.paint_extent, 0.0,
+            "{name}: no room after the overlap"
+        );
+    }
+}
+
+/// A capture of a wake that reads its record through `Debug`, which borrows
+/// the record's wake, when it drops, and counts its drops.
+struct ReadsOnDrop {
+    record: HeaderFrameRecord,
+    drops: Rc<Cell<u32>>,
+}
+
+impl Drop for ReadsOnDrop {
+    fn drop(&mut self) {
+        let _read = format!("{:?}", self.record);
+        self.drops.set(self.drops.get() + 1);
     }
 }
 
 /// A delivery stays owed until a wake returns: a change written while no wake
 /// is installed reaches the wake installed later, at the next layout, and a
 /// wake that panics is run again by the next layout though the value did not
-/// change again. A removed wake is not run.
+/// change again. A removed wake is not run. A wake that replaces itself and
+/// reads the record, and a replaced wake whose capture reads the record as it
+/// drops, run with no borrow of the record held.
 pub(super) fn harness_a_header_frame_is_delivered_until_a_wake_returns() {
     let axis = AxisDirection::TopToBottom;
     let record = HeaderFrameRecord::new();
@@ -780,6 +1146,59 @@ pub(super) fn harness_a_header_frame_is_delivered_until_a_wake_returns() {
     record.set_wake(None);
     scroll_to(&mut run, 10.0);
     assert_eq!(wakes.get(), 2, "a removed wake is not run");
+
+    // A wake that replaces itself and reads the record, and replaced wakes
+    // whose captures read the record when they drop: each runs with no borrow
+    // of the record held. The change of the last scroll is still owed.
+    let replaced_drops = Rc::new(Cell::new(0));
+    let later_wakes = Rc::new(Cell::new(0));
+    let reads_on_drop = ReadsOnDrop {
+        record: record.clone(),
+        drops: Rc::clone(&replaced_drops),
+    };
+    record.set_wake(Some(Rc::new({
+        let record = record.clone();
+        let later_wakes = Rc::clone(&later_wakes);
+        let wakes = Rc::clone(&wakes);
+        move || {
+            let _captured = &reads_on_drop;
+            wakes.set(wakes.get() + 1);
+            let later_wakes = Rc::clone(&later_wakes);
+            record.set_wake(Some(Rc::new(move || {
+                later_wakes.set(later_wakes.get() + 1);
+            })));
+            let _read = format!("{record:?}");
+        }
+    })));
+    run.owner_mut().mark_needs_layout(header);
+    run.pump();
+    assert!(
+        !run.owner().is_layout_poisoned(header),
+        "a wake that replaces itself is not refused"
+    );
+    assert_eq!(
+        (wakes.get(), replaced_drops.get()),
+        (3, 1),
+        "it ran once and was dropped after it returned"
+    );
+    scroll_to(&mut run, 0.0);
+    assert_eq!(later_wakes.get(), 1, "the wake it installed runs next");
+
+    record.set_wake(Some(Rc::new({
+        let reads_on_drop = ReadsOnDrop {
+            record: record.clone(),
+            drops: Rc::clone(&replaced_drops),
+        };
+        move || {
+            let _captured = &reads_on_drop;
+        }
+    })));
+    record.set_wake(None);
+    assert_eq!(
+        replaced_drops.get(),
+        2,
+        "a wake replaced from outside a layout drops after the record lets go"
+    );
 }
 
 /// A resizing header whose child count is not one plus the prototypes its

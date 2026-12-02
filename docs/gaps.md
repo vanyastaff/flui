@@ -812,14 +812,6 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - `a_pinned_header_is_read_where_it_is_painted` (`crates/flui-widgets/tests/child_sized_header.rs`) reads the reading order in both cases and only the bottom edge of the covered item, because the top edge differs between them.
 - The entry closes when the group reports each child's clip from the overlap it passed that child, as the viewport does, and that test reads the covered item's top edge at the header's bottom in both cases.
 
-### Taking an obligation that is not owed raises it
-
-> **Environments:** all · **Who it hurts:** Code that delivers through `flui_foundation::panic::Obligation`: after one take that finds nothing owed, the next take runs a delivery for a change that never happened, such as an extra rebuild · **Parity:** none (a foundation primitive)
-
-- `Obligation::take` (`crates/flui-foundation/src/panic/commit.rs`) builds its result with `flag.replace(false).then_some(Obligation { .. })`. `then_some` evaluates its argument whether or not the flag was set, so on a clear flag an `Obligation` is built and dropped undischarged, and its `Drop` sets the flag.
-- `an_obligation_is_owed_until_discharged` (`crates/flui-foundation/tests/commit.rs`) asserts that the take returns `None` and not that the flag stays clear. The one production caller, `HeaderFrameRecord` (`crates/flui-objects/src/sliver/child_sized_header.rs`), reads the flag before it takes; its row `harness_a_header_frame_is_delivered_until_a_wake_returns` lays a header out twice with nothing changed and counts no wake.
-- The entry closes when `take` builds the obligation only for a set flag (`then`), that test asserts the flag stays clear after a take that finds nothing, and the header's guard is removed.
-
 ### Two rest distances for logical pixels
 
 > **Environments:** all · **Who it hurts:** Apps that mix a scroll fling with an animated offset, size or rect on a dense display, where the two settle at visibly different precision · **Parity:** none (animation has no row)

@@ -103,15 +103,10 @@ impl HeaderFrameState {
             let rebuild = ctx.rebuild_handle();
             record.set_wake(Some(Rc::new(move || {
                 let rebuild = rebuild.clone();
-                let scheduled =
+                // A retired runtime drops the callback unrun, and no frame follows to
+                // show the change.
+                let _retired =
                     post_frame.schedule(move |_| rebuild.schedule(RebuildReason::StateChange));
-                if let Err(error) = scheduled {
-                    // The runtime retired: no frame follows to show the change.
-                    tracing::debug!(
-                        ?error,
-                        "child-sized header: frame delivery after retirement"
-                    );
-                }
             })));
         }
         Self { record }

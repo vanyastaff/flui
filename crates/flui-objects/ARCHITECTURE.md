@@ -817,18 +817,21 @@ extent as its scroll extent, its most paint and its scroll obstruction; it paint
 overlap, at most what the viewport leaves after it. `RenderSliverResizingHeader` takes the
 child first and then the prototypes its `HeaderPrototypes` name. Its layout checks the number of
 children against the flags before it reads any child by position, and a difference is a
-contract violation that states both counts. The minimum is the minimum prototype's extent, or
-zero; the maximum is the maximum prototype's extent, or the child's maximum intrinsic extent
-(a failing query answers the pipeline's stand-in zero), raised to the minimum. The child is
-laid out between the minimum and what the scroll leaves of the maximum, and the obstruction is
-the minimum. Prototypes are laid out and have no part in the header's `SliverParts`, so they
-are not painted, hit or published. Each layout commit writes the minimum, the maximum and
-whether content is scrolled under (the overlap or the scroll offset is positive) to the
-`HeaderFrameRecord` the header shares with its widget, and runs the widget's wake when the value
-differs from the last. A wake that panics fails that layout; its delivery, and a change written
-with no wake installed, stay owed to the next layout. The rows of
-`harness/child_sized_header.rs` and the shared row
-`harness_resizing_header_hits_and_publishes_a_child_only_where_it_paints` pin it.
+contract violation that states the count the flags name and the count found, up to three (the
+pipeline's error carries a static message). The minimum is the minimum prototype's extent, or
+zero; the maximum is the maximum prototype's extent, or the child's maximum intrinsic extent,
+raised to the minimum. The child is laid out between the minimum and what the scroll leaves of
+the maximum, and the obstruction is the minimum. Prototypes are laid out and have no part in
+the header's `SliverParts`, so they are not painted, hit or published. A size the walk
+substituted (`BoxChildSize::StandIn`), an intrinsic query that degraded the pass and a
+non-finite intrinsic measure nothing (ADR-0054): the header lays out with the extents of its
+last measured layout and writes nothing, and its `Layout` facts say `measured=false`. Each
+layout that measured its extents writes the minimum, the maximum and whether content is
+scrolled under (the overlap or the scroll offset is positive) to the `HeaderFrameRecord` the
+header shares with its widget, and runs the widget's wake when the value differs from the last.
+A wake that panics fails that layout; its delivery, and a change written with no wake
+installed, stay owed to the next write. The rows of `harness/child_sized_header.rs` and the
+shared row `harness_resizing_header_hits_and_publishes_a_child_only_where_it_paints` pin it.
 
 ### Editable text scrolls its content within the allocated viewport
 

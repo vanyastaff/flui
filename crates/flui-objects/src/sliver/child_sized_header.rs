@@ -25,40 +25,55 @@
 //! the maximum's. The widget reconciles its children densely and sets the flags in
 //! `update_render_object`, so the flags and the children are two records of one fact: layout
 //! checks them first, and a count other than one plus the flagged prototypes is a
-//! [`RenderError::ContractViolation`] that states both numbers. No child is read at a position the
-//! flags imply before that check. A prototype is laid out under an unbounded main axis and its
-//! main-axis extent is its measure. Prototypes have no part in the header's [`SliverParts`], so they
-//! are not painted, hit or published (Flutter #153014).
+//! [`RenderError::ContractViolation`] that states the count the flags name and the count found,
+//! up to three; past three the error says "more than 3", since the pipeline's error carries a
+//! static message. No child is read at a position the flags imply before that check. A prototype
+//! is laid out under an unbounded main axis and its main-axis extent is its measure. Prototypes
+//! have no part in the header's [`SliverParts`], so they are not painted, hit or published
+//! (Flutter #153014).
 //!
 //! Without a maximum prototype the maximum is the child's maximum intrinsic extent on the main
-//! axis, asked through the sliver layout context. A child whose intrinsic query fails answers the
-//! pipeline's stand-in of zero, and a child that builds during layout (`RenderLayoutBuilder`)
-//! answers zero too, so such a header takes its minimum as its maximum: an answer below the
-//! minimum, a prototype's included, is raised to it. Such a child needs a maximum prototype.
+//! axis, asked through the sliver layout context before any child is laid out. A child that
+//! builds during layout (`RenderLayoutBuilder`) answers zero, so such a header takes its minimum
+//! as its maximum: an answer below the minimum, a prototype's included, is raised to it. Such a
+//! child needs a maximum prototype.
+//!
+//! # A stand-in is not a measure
+//!
+//! A size the walk substituted for a measured child (`BoxChildSize::StandIn`: a prototype or a
+//! pinned header's child whose layout failed or is poisoned), an intrinsic query that degraded
+//! the pass (`descendant_layout_degraded` after it) and a non-finite intrinsic extent measure
+//! nothing (ADR-0054). The header then lays out with the extents of its last measured layout, or
+//! zero and the minimum before it has one, writes nothing to its record, and reports
+//! `measured=false` in its layout facts; the viewport, which sees the degraded pass, publishes
+//! no scroll dimensions from it. A resizing header whose child is a stand-in takes the extent it
+//! offered the child.
 //!
 //! # What the child reads
 //!
-//! Each layout writes a [`HeaderLayout`] to the header's [`HeaderFrameRecord`]: the minimum and
-//! maximum extent and whether content is scrolled under the header, which holds while a
-//! preceding pinned sliver overlaps it or its own leading edge has scrolled past the viewport's
-//! (the pinned header then paints over the content after it, the resizing one shrinks). The
-//! current extent is not in it: it is the child's own constraint. The record is written by the
-//! layout that computed it and by nothing else, and its wake runs when the value differs from the
-//! one written before, so a scroll that changes none of the three runs no wake.
+//! Each layout that measured its extents writes a [`HeaderLayout`] to the header's
+//! [`HeaderFrameRecord`]: the minimum and maximum extent and whether content is scrolled under
+//! the header, which holds while a preceding pinned sliver overlaps it or its own leading edge
+//! has scrolled past the viewport's (the pinned header then paints over the content after it, the
+//! resizing one shrinks). The current extent is not in it: it is the child's own constraint. The
+//! record is written by the layout that computed it and by nothing else, and its wake runs when
+//! the value differs from the one written before, so a scroll that changes none of the three runs
+//! no wake.
 
 use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::rc::Rc;
 
 use flui_foundation::geometry::{Axis, Size};
-use flui_foundation::inspect::{Fields, Inspect};
+use flui_foundation::inspect::{Fields, Inspect, Unit};
 use flui_foundation::panic::Obligation;
-use flui_foundation::{Single, Variable};
+use flui_foundation::{Arity, Single, Variable};
 use flui_rendering::{
     RenderError, RenderResult, RenderUpdateImpact,
-    constraints::{SliverConstraints, SliverGeometry, child_paint_offset},
+    constraints::{BoxConstraints, SliverConstraints, SliverGeometry, child_paint_offset},
     context::{PaintContext, SliverHitTestContext, SliverLayoutContext},
-    parent_data::SliverPhysicalParentData,
+    parent_data::{ParentData, SliverPhysicalParentData},
+    protocol::BoxChildSize,
     traits::RenderSliver,
 };
 
@@ -98,12 +113,12 @@ impl HeaderLayout {
 /// The record a child-sized header writes its [`HeaderLayout`] to, shared with the widget that
 /// shows the header. A clone shares the same record.
 ///
-/// The header's layout is its only writer. The widget installs a wake with
-/// [`set_wake`](Self::set_wake) when it is created; the wake runs inside layout,
-/// after the record holds the new value and with no borrow of the record held, so it records
-/// state and schedules work and does not change the tree. A delivery stays owed until a wake
-/// returns: a wake that panics, or a change written while no wake is installed, is delivered by
-/// the next layout, whether or not that layout changes the value again.
+/// A layout of the header that measured its extents is its only writer. The widget installs a
+/// wake with [`set_wake`](Self::set_wake) when it is created; the wake runs inside layout, after
+/// the record holds the new value and with no borrow of the record held, so it records state and
+/// schedules work and does not change the tree. A delivery stays owed until a wake returns: a
+/// wake that panics, or a change written while no wake is installed, is delivered by the next
+/// write, whether or not that write changes the value again.
 #[derive(Clone, Default)]
 pub struct HeaderFrameRecord {
     inner: Rc<RecordState>,
@@ -124,7 +139,8 @@ impl HeaderFrameRecord {
         Self::default()
     }
 
-    /// What the last layout of the header decided, `None` before its first layout.
+    /// What the last layout of the header that measured its extents decided, `None` before the
+    /// first.
     #[must_use]
     pub fn layout(&self) -> Option<HeaderLayout> {
         self.inner.layout.get()
@@ -141,11 +157,6 @@ impl HeaderFrameRecord {
     fn commit(&self, layout: HeaderLayout) {
         if self.inner.layout.replace(Some(layout)) != Some(layout) {
             self.inner.owed.set(true);
-        }
-        // `Obligation::take` raises a flag it finds clear (docs/gaps.md), so it
-        // is asked only when a delivery is owed.
-        if !self.inner.owed.get() {
-            return;
         }
         let Some(wake) = self.inner.wake.borrow().clone() else {
             return;
@@ -184,35 +195,36 @@ impl HeaderPrototypes {
     }
 }
 
-/// The refusal of a resizing header whose child count is not `expected`, stating both numbers.
-/// The pipeline's error carries a static message, so each pair has its text.
-fn mismatched_children(expected: usize, found: usize) -> RenderError {
-    let what = match (expected, found) {
-        (1, 0) => "its prototype flags name 1 child (the child alone) and it has 0",
-        (1, 2) => "its prototype flags name 1 child (the child alone) and it has 2",
-        (1, 3) => "its prototype flags name 1 child (the child alone) and it has 3",
-        (1, _) => "its prototype flags name 1 child (the child alone) and it has more than 3",
-        (2, 0) => "its prototype flags name 2 children (the child and a prototype) and it has 0",
-        (2, 1) => "its prototype flags name 2 children (the child and a prototype) and it has 1",
-        (2, 3) => "its prototype flags name 2 children (the child and a prototype) and it has 3",
-        (2, _) => {
-            "its prototype flags name 2 children (the child and a prototype) and it has more \
-             than 3"
-        }
-        (_, 0) => {
-            "its prototype flags name 3 children (the child and both prototypes) and it has 0"
-        }
-        (_, 1) => {
-            "its prototype flags name 3 children (the child and both prototypes) and it has 1"
-        }
-        (_, 2) => {
-            "its prototype flags name 3 children (the child and both prototypes) and it has 2"
-        }
-        (_, _) => {
-            "its prototype flags name 3 children (the child and both prototypes) and it has more \
-             than 3"
-        }
+/// The sentences of a mismatch whose flags name `$named`, indexed by the count found: 0 to 3,
+/// then "more than 3".
+macro_rules! mismatches {
+    ($named:literal) => {
+        [
+            concat!("its prototype flags name ", $named, " and it has 0"),
+            concat!("its prototype flags name ", $named, " and it has 1"),
+            concat!("its prototype flags name ", $named, " and it has 2"),
+            concat!("its prototype flags name ", $named, " and it has 3"),
+            concat!(
+                "its prototype flags name ",
+                $named,
+                " and it has more than 3"
+            ),
+        ]
     };
+}
+
+/// A mismatch's sentence for each count the flags name (1 to 3) and each count found.
+const MISMATCHES: [[&str; 5]; 3] = [
+    mismatches!("1 child (the child alone)"),
+    mismatches!("2 children (the child and a prototype)"),
+    mismatches!("3 children (the child and both prototypes)"),
+];
+
+/// The refusal of a resizing header whose child count, `found`, is not the one `prototypes`
+/// name: it states that count and, up to three, `found`. The pipeline's error carries a static
+/// message.
+fn mismatched_children(prototypes: HeaderPrototypes, found: usize) -> RenderError {
+    let what = MISMATCHES[prototypes.child_count() - 1][found.min(4)];
     RenderError::contract_violation("RenderSliverResizingHeader", what)
 }
 
@@ -252,6 +264,33 @@ fn pinned_geometry(
         .with_visual_overflow(true)
 }
 
+/// The main-axis extent of box child `index` laid out under `box_constraints`, or `None` when
+/// the walk substituted a stand-in for its size, which still positions the child in this pass.
+fn measured_extent<A: Arity, P: ParentData + Default>(
+    ctx: &mut SliverLayoutContext<'_, A, P>,
+    index: usize,
+    box_constraints: BoxConstraints,
+) -> RenderResult<Option<f64>> {
+    let constraints = *ctx.constraints();
+    Ok(match ctx.measure_box_child(index, box_constraints)? {
+        BoxChildSize::Measured(size) => Some(main_extent(&constraints, size)),
+        BoxChildSize::StandIn(_) => None,
+    })
+}
+
+/// The facts a header's layout computed beyond its geometry: whether its last layout measured
+/// its extents, and what its record holds.
+fn inspect_header_layout(out: &mut Fields<'_>, measured: bool, frame: &HeaderFrameRecord) {
+    out.field("measured", &measured);
+    if let Some(layout) = frame.layout() {
+        out.field("min_extent", &layout.min_extent)
+            .unit(Unit::LogicalPx);
+        out.field("max_extent", &layout.max_extent)
+            .unit(Unit::LogicalPx);
+        out.field("scrolled_under", &layout.scrolled_under);
+    }
+}
+
 // =============================================================================
 // RenderPinnedHeaderSliver
 // =============================================================================
@@ -259,18 +298,24 @@ fn pinned_geometry(
 /// A header that stays at the viewport's leading edge once reached, at its child's extent.
 ///
 /// The child is laid out under an unbounded main axis; its extent is the header's scroll extent,
-/// maximum paint extent and scroll obstruction. Each layout writes a [`HeaderLayout`] whose
-/// minimum and maximum are that extent to the header's [`HeaderFrameRecord`].
+/// maximum paint extent and scroll obstruction. Each layout that measured the child writes a
+/// [`HeaderLayout`] whose minimum and maximum are that extent to the header's
+/// [`HeaderFrameRecord`]; a layout whose child is a stand-in keeps the last measured extent.
 #[derive(Debug)]
 pub struct RenderPinnedHeaderSliver {
     frame: HeaderFrameRecord,
+    /// Whether the last layout measured the child, not a stand-in.
+    measured: bool,
 }
 
 impl RenderPinnedHeaderSliver {
     /// A pinned header that writes its layout to `frame`.
     #[must_use]
     pub fn new(frame: HeaderFrameRecord) -> Self {
-        Self { frame }
+        Self {
+            frame,
+            measured: false,
+        }
     }
 }
 
@@ -286,18 +331,26 @@ impl RenderSliver for RenderPinnedHeaderSliver {
     type Arity = Single;
     type ParentData = SliverPhysicalParentData;
 
+    fn inspect_layout(&self, out: &mut Fields<'_>) {
+        inspect_header_layout(out, self.measured, &self.frame);
+    }
+
     fn perform_layout(
         &mut self,
         ctx: &mut SliverLayoutContext<'_, Single, Self::ParentData>,
     ) -> RenderResult<SliverGeometry> {
         let constraints = *ctx.constraints();
-        let child_extent = if ctx.child_count() > 0 {
-            let size =
-                ctx.layout_box_child(0, constraints.unbounded_main_axis_box_constraints())?;
-            main_extent(&constraints, size)
+        // A header with no child measures zero; asking for a missing child would answer a
+        // stand-in.
+        let measured = if ctx.child_count() > 0 {
+            measured_extent(ctx, 0, constraints.unbounded_main_axis_box_constraints())?
         } else {
-            0.0
+            Some(0.0)
         };
+        self.measured = measured.is_some();
+        let child_extent = measured
+            .or_else(|| self.frame.layout().map(HeaderLayout::max_extent))
+            .unwrap_or(0.0);
         let cache_extent = self.calculate_cache_offset(&constraints, 0.0, child_extent);
         let geometry = pinned_geometry(
             &constraints,
@@ -306,20 +359,21 @@ impl RenderSliver for RenderPinnedHeaderSliver {
             child_extent,
             cache_extent,
         );
-        if ctx.child_count() > 0 {
-            let offset = child_paint_offset(
-                &constraints,
-                &geometry,
-                constraints.scroll_offset,
-                child_extent,
-            );
-            ctx.position_child(0, offset);
+        // Positioning a missing child does nothing.
+        let offset = child_paint_offset(
+            &constraints,
+            &geometry,
+            constraints.scroll_offset,
+            child_extent,
+        );
+        ctx.position_child(0, offset);
+        if self.measured {
+            self.frame.commit(HeaderLayout {
+                min_extent: child_extent,
+                max_extent: child_extent,
+                scrolled_under: scrolled_under(&constraints),
+            });
         }
-        self.frame.commit(HeaderLayout {
-            min_extent: child_extent,
-            max_extent: child_extent,
-            scrolled_under: scrolled_under(&constraints),
-        });
         Ok(geometry)
     }
 
@@ -342,14 +396,17 @@ impl RenderSliver for RenderPinnedHeaderSliver {
 /// minimum's first. A prototype is laid out and never painted, hit or published. The minimum is
 /// the minimum prototype's extent, or zero; the maximum is the maximum prototype's extent or,
 /// without one, the child's maximum intrinsic extent, and never less than the minimum. The scroll
-/// obstruction is the minimum. Each layout writes a [`HeaderLayout`] to the header's
-/// [`HeaderFrameRecord`].
+/// obstruction is the minimum. Each layout that measured both writes a [`HeaderLayout`] to the
+/// header's [`HeaderFrameRecord`]; a layout with a stand-in for either keeps the last measured
+/// one.
 #[derive(Debug)]
 pub struct RenderSliverResizingHeader {
     frame: HeaderFrameRecord,
     prototypes: HeaderPrototypes,
     /// The child the last layout showed; the prototypes are never in it.
     shown: SliverParts,
+    /// Whether the last layout measured the minimum and the maximum, not a stand-in.
+    measured: bool,
 }
 
 impl RenderSliverResizingHeader {
@@ -361,6 +418,7 @@ impl RenderSliverResizingHeader {
             frame,
             prototypes,
             shown: SliverParts::new(),
+            measured: false,
         }
     }
 
@@ -373,46 +431,58 @@ impl RenderSliverResizingHeader {
         RenderUpdateImpact::LAYOUT
     }
 
+    /// Lays the header out; the flag says whether it measured both extents.
     fn lay_out(
         &self,
         ctx: &mut SliverLayoutContext<'_, Variable, SliverPhysicalParentData>,
         mut pass: PartsBuilder,
-    ) -> RenderResult<(SliverGeometry, PartsBuilder)> {
+    ) -> RenderResult<(SliverGeometry, PartsBuilder, bool)> {
         let constraints = *ctx.constraints();
-        let expected = self.prototypes.child_count();
-        if ctx.child_count() != expected {
-            return Err(mismatched_children(expected, ctx.child_count()));
+        if ctx.child_count() != self.prototypes.child_count() {
+            return Err(mismatched_children(self.prototypes, ctx.child_count()));
         }
-        let unbounded = constraints.unbounded_main_axis_box_constraints();
-        let mut next = 1;
-        let min_extent = if self.prototypes.min_extent {
-            next += 1;
-            main_extent(&constraints, ctx.layout_box_child(1, unbounded)?)
+        // Asked before any child is laid out, so a degradation seen after it is the query's.
+        let intrinsic = if self.prototypes.max_extent {
+            None
         } else {
-            0.0
-        };
-        let measured = if self.prototypes.max_extent {
-            main_extent(&constraints, ctx.layout_box_child(next, unbounded)?)
-        } else {
-            match constraints.axis() {
+            let extent = match constraints.axis() {
                 Axis::Vertical => {
                     ctx.box_child_max_intrinsic_height(0, constraints.cross_axis_extent)?
                 }
                 Axis::Horizontal => {
                     ctx.box_child_max_intrinsic_width(0, constraints.cross_axis_extent)?
                 }
-            }
+            };
+            (extent.is_finite() && !ctx.descendant_layout_degraded()).then_some(extent)
         };
-        let max_extent = measured.max(min_extent);
-        let child_size = ctx.layout_box_child(
+        let unbounded = constraints.unbounded_main_axis_box_constraints();
+        let mut next = 1;
+        let min_measure = if self.prototypes.min_extent {
+            next += 1;
+            measured_extent(ctx, 1, unbounded)?
+        } else {
+            Some(0.0)
+        };
+        let max_measure = if self.prototypes.max_extent {
+            measured_extent(ctx, next, unbounded)?
+        } else {
+            intrinsic
+        };
+        let kept = self.frame.layout();
+        let min_extent = min_measure
+            .or(kept.map(HeaderLayout::min_extent))
+            .unwrap_or(0.0);
+        let max_extent = max_measure
+            .or(kept.map(HeaderLayout::max_extent))
+            .unwrap_or(0.0)
+            .max(min_extent);
+        let offered = min_extent.max(max_extent - constraints.scroll_offset);
+        let child_extent = measured_extent(
+            ctx,
             0,
-            constraints.as_box_constraints(
-                min_extent,
-                min_extent.max(max_extent - constraints.scroll_offset),
-                None,
-            ),
-        )?;
-        let child_extent = main_extent(&constraints, child_size);
+            constraints.as_box_constraints(min_extent, offered, None),
+        )?
+        .unwrap_or(offered);
         let cache_extent = self.calculate_cache_offset(&constraints, 0.0, child_extent);
         let geometry = pinned_geometry(
             &constraints,
@@ -429,12 +499,15 @@ impl RenderSliverResizingHeader {
         );
         ctx.position_child(0, offset);
         pass.show(0, None);
-        self.frame.commit(HeaderLayout {
-            min_extent,
-            max_extent,
-            scrolled_under: scrolled_under(&constraints),
-        });
-        Ok((geometry, pass))
+        let measured = min_measure.is_some() && max_measure.is_some();
+        if measured {
+            self.frame.commit(HeaderLayout {
+                min_extent,
+                max_extent,
+                scrolled_under: scrolled_under(&constraints),
+            });
+        }
+        Ok((geometry, pass, measured))
     }
 }
 
@@ -453,13 +526,22 @@ impl RenderSliver for RenderSliverResizingHeader {
     type Arity = Variable;
     type ParentData = SliverPhysicalParentData;
 
+    /// The number of children the last layout shows, and the facts of its extents.
+    fn inspect_layout(&self, out: &mut Fields<'_>) {
+        out.field("shown", &self.shown.shown_count());
+        inspect_header_layout(out, self.measured, &self.frame);
+    }
+
     fn perform_layout(
         &mut self,
         ctx: &mut SliverLayoutContext<'_, Variable, Self::ParentData>,
     ) -> RenderResult<SliverGeometry> {
         let constraints = *ctx.constraints();
         let pass = self.shown.begin(&constraints);
-        let laid_out = self.lay_out(ctx, pass);
+        let laid_out = self.lay_out(ctx, pass).map(|(geometry, pass, measured)| {
+            self.measured = measured;
+            (geometry, pass)
+        });
         self.shown.commit(laid_out)
     }
 
@@ -482,9 +564,9 @@ mod tests {
     use flui_rendering::RenderError;
 
     /// The refusal names the resizing header and states the count its flags
-    /// name and the count it has, for every count a layout can meet.
+    /// name and the count it has, up to three, and "more than 3" past it.
     #[test]
-    fn a_mismatch_states_both_counts() {
+    fn a_mismatch_states_the_flagged_count_and_the_found_one_up_to_three() {
         let none = HeaderPrototypes::default();
         let one = HeaderPrototypes {
             min_extent: false,
@@ -548,7 +630,7 @@ mod tests {
                 "has more than 3",
             ),
         ] {
-            let error = mismatched_children(flags.child_count(), found);
+            let error = mismatched_children(flags, found);
             let RenderError::ContractViolation {
                 render_object,
                 what,

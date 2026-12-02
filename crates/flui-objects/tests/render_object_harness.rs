@@ -16479,8 +16479,12 @@ fn family_child_sized_header() {
                 child_sized_header::harness_resizing_header_reports_its_minimum_as_obstruction,
             ),
             (
-                "resizing_header_without_a_maximum_prototype_takes_its_childs_intrinsic_extent",
-                child_sized_header::harness_resizing_header_without_a_maximum_prototype_takes_its_childs_intrinsic_extent,
+                "resizing_header_without_a_maximum_prototype_takes_its_child_intrinsic_extent",
+                child_sized_header::harness_resizing_header_without_a_maximum_prototype_takes_its_child_intrinsic_extent,
+            ),
+            (
+                "child_sized_header_keeps_its_measured_extents_over_a_stand_in",
+                child_sized_header::harness_child_sized_header_keeps_its_measured_extents_over_a_stand_in,
             ),
             (
                 "child_sized_header_publishes_its_extents_and_overlap",
