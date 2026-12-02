@@ -1679,3 +1679,182 @@ fn perf_scaling_hovering_down_a_list_rebuilds_the_two_rows_it_crosses() {
         "the row under the mouse is the one row shown hovered"
     );
 }
+
+/// Labelled rows below the spinner in [`SpinnerScreen`]: a small screen and
+/// one ten times larger.
+const SPINNER_ROWS: [usize; 2] = [100, 1_000];
+/// Spinner frames each window of [`spinner_cost`] measures.
+const SPINNER_FRAMES: usize = 30;
+
+/// A spinner: a square that a repeating controller, bound to the window's
+/// frame registry, turns once a second, as a loading indicator does.
+#[derive(Clone, StatefulView)]
+struct Spinner;
+
+struct SpinnerState {
+    /// Owns the controller's seat on the frame registry; dropping it stops
+    /// the spin.
+    turns: flui_animation::DrivenController,
+}
+
+impl StatefulView for Spinner {
+    type State = SpinnerState;
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        use flui_animation::{AnimationController, RepeatMode, RepeatSpec};
+        let turns = AnimationController::builder(Duration::from_secs(1))
+            .debug_label("perf.spinner")
+            .build_on(flui_view::environment::VsyncScope::maybe_of(ctx).as_ref());
+        // An infinite repeat's future resolves only when the run is replaced
+        // or the controller retires; the spin needs nothing from it.
+        let _spin = turns
+            .controller()
+            .repeat(RepeatSpec::new(RepeatMode::Restart))
+            .expect("BUG: a fresh controller with a 1 s period repeats");
+        SpinnerState { turns }
+    }
+}
+
+impl ViewState<Spinner> for SpinnerState {
+    fn build(&self, _view: &Spinner, _ctx: &dyn BuildContext) -> impl IntoView {
+        let turns: std::rc::Rc<dyn flui_animation::Animation<f64>> =
+            std::rc::Rc::new(self.turns.controller().clone());
+        flui_widgets::RotationTransition::new(turns).child(
+            SizedBox::new(LABEL_HEIGHT, LABEL_HEIGHT)
+                .child(ColoredBox::new(Color::rgb(220, 120, 40))),
+        )
+    }
+}
+
+/// The spinner while `loading` holds, an empty slot of its size once the load
+/// is done: a test ends after the load, so nothing repeats at its settle.
+#[derive(Clone, StatefulView)]
+struct LoadingSlot {
+    loading: SharedSignal<bool>,
+}
+
+struct LoadingSlotState {
+    loading: SharedSignal<bool>,
+}
+
+impl StatefulView for LoadingSlot {
+    type State = LoadingSlotState;
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        LoadingSlotState {
+            loading: self.loading.clone(),
+        }
+    }
+}
+
+impl ViewState<LoadingSlot> for LoadingSlotState {
+    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+        self.loading.bind(ctx);
+    }
+    fn build(&self, _view: &LoadingSlot, ctx: &dyn BuildContext) -> impl IntoView {
+        if self.loading.get(ctx) {
+            Spinner.boxed()
+        } else {
+            SizedBox::new(LABEL_HEIGHT, LABEL_HEIGHT).boxed()
+        }
+    }
+}
+
+/// A spinner over `rows` labelled rows in one eager column, none of them
+/// under a boundary of its own: the screen an application shows while one
+/// part of it loads.
+#[derive(Clone, StatelessView)]
+struct SpinnerScreen {
+    loading: SharedSignal<bool>,
+    rows: usize,
+}
+
+impl StatelessView for SpinnerScreen {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        let rows: Vec<BoxedView> = (0..self.rows)
+            .map(|row| {
+                let shade = (row % 200) as u8;
+                SizedBox::new(WIDTH, ROW_HEIGHT)
+                    .child(
+                        ColoredBox::new(Color::rgb(shade, 80, 120))
+                            .child(Text::new(format!("row {row}"))),
+                    )
+                    .boxed()
+            })
+            .collect();
+        Column::new(vec![
+            LoadingSlot {
+                loading: self.loading.clone(),
+            }
+            .boxed(),
+            Expanded::new(SingleChildScrollView::new().child(Column::new(rows))).boxed(),
+        ])
+    }
+}
+
+/// What [`SPINNER_FRAMES`] frames of the spinner over `rows` rows did, summed,
+/// and the cost of their window. The frames before the window let the mount's
+/// work and the first ticks' buffers settle.
+fn spinner_cost(rows: usize) -> (FrameReport, Cost) {
+    let loading = SharedSignal::new(true);
+    let mut t = Tester::mount_unobserved(
+        SpinnerScreen {
+            loading: loading.clone(),
+            rows,
+        },
+        TestWindow::default(),
+    );
+    for _ in 0..3 {
+        t.pump();
+    }
+    let mut total = FrameReport::default();
+    let cost = t.measure(|t| {
+        for _ in 0..SPINNER_FRAMES {
+            t.pump();
+            total += t.frame().report();
+        }
+    });
+    // The load ends, so the end's settle finds nothing repeating.
+    loading.set(false);
+    t.finish();
+    (total, cost)
+}
+
+/// A spinner turning over a screen of labelled rows costs the same over
+/// 1 000 rows as over 100: its controller's tick patches the transform layer
+/// of `RenderAnimatedTransform` (`RotationTransition`), so a frame builds,
+/// lays out and paints nothing else, and the scene it publishes and the
+/// damage it reports are the spinner's alone. Rune shipped a spinner whose
+/// tick ran a full frame at display rate (anomalyco/rune#3016).
+#[test]
+fn perf_scaling_a_spinner_costs_the_same_on_any_screen_size() {
+    let [small_rows, large_rows] = SPINNER_ROWS;
+    let (small, small_cost) = spinner_cost(small_rows);
+    let (large, large_cost) = spinner_cost(large_rows);
+    let _baseline = baseline::baselines().hold_scaling(
+        ("spinner_over_100_rows", &small_cost),
+        ("spinner_over_1000_rows", &large_cost),
+    );
+
+    for name in [
+        "elements_rebuilt",
+        "nodes_laid_out",
+        "nodes_painted",
+        "scene_ops",
+        "scene_nodes_visited",
+        "damage_rects",
+        "damage_full",
+    ] {
+        assert_eq!(
+            counter(&small, name),
+            counter(&large, name),
+            "{name}: {small:#?} over {small_rows} rows, {large:#?} over {large_rows}"
+        );
+    }
+    assert_eq!(counter(&large, "elements_rebuilt"), 0, "{large:#?}");
+    assert_eq!(counter(&large, "nodes_laid_out"), 0, "{large:#?}");
+    assert_eq!(counter(&large, "damage_full"), 0, "{large:#?}");
+    assert_eq!(
+        large_cost.heap(),
+        HeapCounts::default(),
+        "a steady spinner frame allocates nothing"
+    );
+}

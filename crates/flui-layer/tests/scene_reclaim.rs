@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use flui_foundation::RenderId;
 use flui_foundation::SurfaceGeneration;
-use flui_foundation::geometry::{Matrix4, Offset, Rect};
+use flui_foundation::geometry::{Matrix4, Offset, Point, Rect};
 use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
 use flui_layer::Effect;
 use flui_layer::{
@@ -678,4 +678,58 @@ fn a_heavy_content_lets_its_layer_room_go() {
             );
         }
     }
+}
+
+/// Runs a boundary painted before its region in
+/// [`a_version_finds_a_region_past_many_runs_without_allocating`]: more than
+/// the 32 points the lookup holds inline.
+const RUNS_BEFORE_REGION: usize = 2_000;
+
+/// Reading a region off a version walks the content's effects and slots and
+/// none of its chunks, so a boundary that painted thousands of runs answers
+/// without asking anything of the heap: the runtime reads the system chrome's
+/// style this way on every frame it presents.
+#[test]
+fn a_version_finds_a_region_past_many_runs_without_allocating() {
+    assert!(
+        CountingAllocator::is_installed(),
+        "the layer contracts count allocations"
+    );
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let root = writer.current().root();
+    let version = writer.next_content_version().expect("a version");
+    let mut content = BoundaryContent::builder();
+    for run in 0..RUNS_BEFORE_REGION {
+        content.chunk(chunk(run + 1, version));
+    }
+    content.push_effect(
+        Effect::from(AnnotatedRegionLayer::new(
+            Rect::from_xywh(0.0, 0.0, 10.0, 10.0),
+            Arc::new(7_u32),
+        )),
+        RenderId::new(RUNS_BEFORE_REGION + 1),
+        0,
+    );
+    content.chunk(chunk(RUNS_BEFORE_REGION + 1, version));
+    content.pop_effect();
+    writer.push(SceneOp::Publish {
+        node: root,
+        content: Arc::new(content.finish()),
+    });
+    drop(owner.apply(SURFACE).expect("the frame applies"));
+    let shown = owner.current();
+
+    let (heap, found) = HeapCounts::during(|| {
+        (
+            shown.find_annotation::<u32>(Point::new(5.0, 5.0)),
+            shown.find_annotation::<u32>(Point::new(50.0, 5.0)),
+        )
+    });
+    assert_eq!(
+        (found.0.as_deref(), found.1.as_deref()),
+        (Some(&7), None),
+        "the region answers inside its bounds and nowhere else"
+    );
+    assert_eq!(heap.allocations, 0, "{heap:?}");
 }
