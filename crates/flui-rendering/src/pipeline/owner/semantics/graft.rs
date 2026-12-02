@@ -18,6 +18,7 @@ use super::{
     clips::{SemanticsClips, child_clips_of, visits_child_for_semantics},
     collections::{declares_collection_scope, has_collection_metadata},
     describe_semantics_configuration, grafts_keep_clipping, insert_built_semantics_node,
+    may_name_its_sole_control,
     regions::{AssemblyRegions, RegionIdentities, RegionSource, SemanticsSource},
     semantics_node_parts,
 };
@@ -357,20 +358,26 @@ fn assembly_inputs_into(
     let mut blocks_user_actions = false;
     let mut transform = Matrix4::IDENTITY;
     let mut clips = SemanticsClips::default();
+    // An annotation above the next link may name a control below it: no
+    // formed node stands between them.
+    let mut under_annotation = false;
 
     for (index, &id) in chain.iter().enumerate() {
         let node = tree.get(id)?;
         if id == target {
+            let config = describe_semantics_configuration(id, node, regions);
             // Inside a merge only a nested merger forms its own node; any
             // other target there contradicts its arena presence.
             if context.merge_into_ancestor
-                && !assembly_decisions(
-                    &describe_semantics_configuration(id, node, regions),
-                    false,
-                    context,
-                )
-                .forms_node
+                && !assembly_decisions(&config, false, context).forms_node
             {
+                return None;
+            }
+            // A control under an annotation with no formed node between them
+            // may carry that annotation in its own node (ADR-0407 §2), and
+            // only the annotation's assembly applies it: re-assembled alone,
+            // the control would lose the annotation's label and identifier.
+            if under_annotation && config.names_a_control(true, false) {
                 return None;
             }
             return Some((context, transform, clips, blocks_user_actions));
@@ -389,7 +396,10 @@ fn assembly_inputs_into(
         let (local_paint, local_semantics) = child_clips_of(node, transform, child_slot);
         clips = clips.descend(local_paint, local_semantics);
         transform = child_transform(node, tree.get(chain[index + 1])?, child_slot, transform)?;
-        context = assembly_decisions(&config, false, context).child_context;
+        let decisions = assembly_decisions(&config, false, context);
+        under_annotation = may_name_its_sole_control(&config, &decisions)
+            || (under_annotation && !decisions.forms_node);
+        context = decisions.child_context;
     }
 
     // The chain always contains `target`, so the loop returns before
