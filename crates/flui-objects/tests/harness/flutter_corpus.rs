@@ -1,4 +1,4 @@
-//! Flutter's layout numbers (ADR-0406, the layer-verification spec's corpus): each case of
+//! Flutter's layout numbers, ADR-0406's independent source for layout geometry: each case of
 //! `tests/fixtures/flutter-3.50.1/cases.json` is a tree of boxes under constraints, and
 //! `layout.json` beside it holds Flutter 3.50.1's answer, the offset from the case's root and the
 //! size of every node, written by the Dart test in `generator/` on a machine with that Flutter.
@@ -32,7 +32,7 @@ const ANSWERS: &str = concat!(
     "/tests/fixtures/flutter-3.50.1/layout.json"
 );
 
-/// The fewest cases the corpus holds (the spec's W7).
+/// The fewest cases the corpus holds: one case for each behaviour of each kind it names.
 const FEWEST: usize = 60;
 
 /// How far FLUI's number may be from Flutter's, in logical pixels: both lay out in `f64`, so
@@ -176,19 +176,23 @@ fn tree(node: &Value) -> TreeNode {
         "Flex" => {
             let flex = match text(node, "direction") {
                 "row" => RenderFlex::row(),
-                _ => RenderFlex::column(),
+                "column" => RenderFlex::column(),
+                other => panic!("no flex direction {other}"),
             }
             .with_main_axis_alignment(main_axis_alignment(text(node, "mainAxisAlignment")))
             .with_cross_axis_alignment(cross_axis_alignment(text(node, "crossAxisAlignment")))
             .with_main_axis_size(match text(node, "mainAxisSize") {
                 "min" => MainAxisSize::Min,
-                _ => MainAxisSize::Max,
+                "max" => MainAxisSize::Max,
+                other => panic!("no main axis size {other}"),
             })
             .with_spacing(number(node, "spacing"));
             box_node(flex).children(slots(node).iter().map(|slot| {
-                let fit = match slot.get("fit").and_then(Value::as_str) {
+                // The generator reads an absent fit as `FlexFit.loose`, `Flexible`'s default.
+                let fit = match slot.get("fit").map(|_| text(slot, "fit")) {
                     Some("tight") => FlexFit::Tight,
-                    _ => FlexFit::Loose,
+                    Some("loose") | None => FlexFit::Loose,
+                    Some(other) => panic!("no flex fit {other}"),
                 };
                 let factor = slot
                     .get("flex")
@@ -205,9 +209,10 @@ fn tree(node: &Value) -> TreeNode {
             let mut stack = RenderStack::new();
             let _alignment = stack.set_alignment(alignment(node, "alignmentX", "alignmentY"));
             let _fit = stack.set_fit(match text(node, "fit") {
+                "loose" => StackFit::Loose,
                 "expand" => StackFit::Expand,
                 "passthrough" => StackFit::Passthrough,
-                _ => StackFit::Loose,
+                other => panic!("no stack fit {other}"),
             });
             box_node(stack).children(slots(node).iter().map(|slot| {
                 let mut data = StackParentData::new();
@@ -230,7 +235,8 @@ fn tree(node: &Value) -> TreeNode {
             let wrap = RenderWrap::new()
                 .with_direction(match text(node, "direction") {
                     "horizontal" => flui_foundation::geometry::Axis::Horizontal,
-                    _ => flui_foundation::geometry::Axis::Vertical,
+                    "vertical" => flui_foundation::geometry::Axis::Vertical,
+                    other => panic!("no wrap direction {other}"),
                 })
                 .with_spacing(number(node, "spacing"))
                 .with_run_spacing(number(node, "runSpacing"))
@@ -270,22 +276,23 @@ fn layout(run: &LayoutRun) -> Vec<[f64; 4]> {
     out
 }
 
+/// The child nodes of `node`, as [`tree`] reads them: a `Flex` or `Stack` child is the node
+/// in its slot, a `Wrap` child is the node itself.
+fn child_nodes(node: &Value) -> Vec<&Value> {
+    match text(node, "kind") {
+        "Flex" | "Stack" => slots(node).iter().map(|slot| &slot["child"]).collect(),
+        "Wrap" => slots(node).iter().collect(),
+        _ => node.get("child").into_iter().collect(),
+    }
+}
+
 /// The nodes of a case's tree, a node before its children: the order its answers list them in.
 fn preorder(node: &Value) -> Vec<&Value> {
     let mut out = Vec::new();
     let mut pending = vec![node];
     while let Some(node) = pending.pop() {
         out.push(node);
-        let children = node.get("child").into_iter().chain(
-            node.get("children")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .map(|slot| slot.get("child").unwrap_or(slot)),
-        );
-        let mut children = children.collect::<Vec<&Value>>();
-        children.reverse();
-        pending.extend(children);
+        pending.extend(child_nodes(node).into_iter().rev());
     }
     out
 }
@@ -299,10 +306,11 @@ fn lay_out(case: &Value) -> Vec<[f64; 4]> {
 }
 
 /// Every case of the corpus builds the boxes it names and lays them out, one answer a node, and
-/// the corpus holds at least the cases the spec asks for, each named once.
+/// the corpus holds at least [`FEWEST`] cases, each named once.
 ///
-/// Fails if a case names a kind or a field FLUI's reader does not take, if a laid-out tree has
-/// another number of nodes than its case, or if a number is not finite.
+/// Fails if a case names a kind or a value FLUI's reader does not take, or leaves out a field it
+/// reads, if a laid-out tree has another number of nodes than its case, if a padding's child
+/// does not sit inside its four insets, or if a number is not finite.
 #[test]
 fn every_corpus_case_builds_its_boxes() {
     let corpus: Value = serde_json::from_str(CASES).expect("cases.json is JSON");
@@ -325,13 +333,25 @@ fn every_corpus_case_builds_its_boxes() {
         let tree = preorder(&case["tree"]);
         assert_eq!(layout.len(), tree.len(), "{}", text(case, "name"));
         // The reader's own check, whatever Flutter answers: a padding's child sits at its
-        // left and top insets, so an edge read into another field fails here.
+        // left and top insets and the padding is its child grown by all four, so an edge read
+        // into another field fails here.
         for (index, node) in tree.iter().enumerate() {
             if text(node, "kind") == "Padding" && node.get("child").is_some() {
-                let ([x, y, ..], [child_x, child_y, ..]) = (layout[index], layout[index + 1]);
+                let ([x, y, width, height], [child_x, child_y, child_width, child_height]) =
+                    (layout[index], layout[index + 1]);
                 assert_eq!(
-                    (child_x - x, child_y - y),
-                    (number(node, "left"), number(node, "top")),
+                    (
+                        child_x - x,
+                        child_y - y,
+                        width - child_width - (child_x - x),
+                        height - child_height - (child_y - y),
+                    ),
+                    (
+                        number(node, "left"),
+                        number(node, "top"),
+                        number(node, "right"),
+                        number(node, "bottom"),
+                    ),
                     "{}: node {index}",
                     text(case, "name")
                 );

@@ -1,5 +1,5 @@
-// Lays out each case of ../../cases.json and writes ../../layout.json (ADR-0406, the
-// layer-verification spec's corpus of Flutter's layout numbers). See ../README.md.
+// Lays out each case of ../../cases.json and writes ../../layout.json: Flutter's layout
+// numbers, ADR-0406's independent source for layout geometry. See ../README.md.
 
 import 'dart:convert';
 import 'dart:io';
