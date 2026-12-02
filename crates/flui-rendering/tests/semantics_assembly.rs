@@ -346,6 +346,11 @@ pub(crate) fn a_removed_root_empties_the_semantics_tree() {
         !owner.has_stale_semantics(),
         "the reattached root still owns the tree it built"
     );
+    owner.set_root_id(Some(third));
+    assert!(
+        !owner.has_stale_semantics(),
+        "setting the root the slot already holds owes nothing"
+    );
 
     // Clearing the slot by id is a root that leaves it too.
     owner.set_root_id(None);
@@ -361,6 +366,12 @@ pub(crate) fn a_removed_root_empties_the_semantics_tree() {
             .len(),
         0
     );
+
+    // A root that leaves before any frame assembled its nodes leaves an empty tree, which owes
+    // nothing.
+    owner.set_root_id(Some(third));
+    owner.set_root_id(None);
+    assert!(!owner.has_stale_semantics(), "an empty tree is not stale");
 }
 
 /// A fixed-size leaf that reports a configurable `SemanticsConfiguration`.

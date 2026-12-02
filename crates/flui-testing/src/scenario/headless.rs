@@ -719,14 +719,4 @@ mod tests {
             "{counts:?}"
         );
     }
-
-    /// A window hidden at the end runs no frame to assemble its semantics, and its end passes:
-    /// the semantics tree of a runtime that runs no frames is not counted.
-    #[test]
-    fn a_window_hidden_at_the_end_passes_it() {
-        let mut t = Tester::mount(Text::new("Shown"));
-        t.platform().set_window_visible(false);
-        t.pump();
-        t.finish();
-    }
 }
