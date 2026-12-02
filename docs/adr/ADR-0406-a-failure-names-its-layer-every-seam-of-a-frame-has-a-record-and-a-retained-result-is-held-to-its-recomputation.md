@@ -234,7 +234,11 @@ without it.
 - A `try_` error writes nothing, since the test may expect it; the test can ask
   `t.frame().capture()` itself.
 - With `FLUI_TEST_CAPTURE_EVERY` set as well, a step that returns writes its capture too: the run
-  of a commit that passes, which is what a failing run's step is compared with.
+  of a commit that passes, which is what a failing run's step is compared with. A step that
+  returns inside a `Tester::measure` window writes nothing there, so the window counts none of
+  it, and the window's last step, when it returned, writes its capture once the window closes,
+  the window's panic included. A step that began after it, a call through the connection or a
+  lent frame lets it go, since the frame at the close may not be the one it returned with.
 - A frame that panicked is not captured: the panic unwinds out of the pump with no frame
   presented, and what a tester's `Drop` could read then is half the failed frame and half the
   one before it.
@@ -552,13 +556,16 @@ without the fix, and a reader checks that the test is the fixed crate's own.
   `a_reassemble_lifts_poison_and_layout_recovers` (`flui-rendering`).
 - §5's host table adds no code and no test: the instruments it orders are held by ADR-0215's
   own (`native_recording_contracts`, the replay rows of `flui-testing`'s `recording`).
+- `every_returning_verb_leaves_a_capture` (`flui-testing`): with `FLUI_TEST_CAPTURE_EVERY` set,
+  each verb that returns leaves its step's capture.
 - `check_predictions` refuses each wrong prediction alone and computes every answer again,
   caching none: `each_wrong_prediction_is_refused_alone`,
   `a_parent_is_held_to_the_baseline_it_forwards` and
   `a_prediction_check_leaves_the_layout_caches_alone` (`flui-rendering`); the catalog holds
   every row's boxes to it, `every_box_predicts_its_own_layout` (`flui-objects`).
 - `measure_counts_no_capture` (`flui-testing`): a window that `Tester::measure` counts, with
-  `FLUI_TEST_CAPTURE` set, costs what it costs with the variable unset.
+  `FLUI_TEST_CAPTURE_EVERY` set, costs what it costs with the variable unset, and only its last
+  step leaves a capture.
 
 ## Pros and cons of the options
 

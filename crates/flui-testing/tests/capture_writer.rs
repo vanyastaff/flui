@@ -158,6 +158,9 @@ fn run_child(test: &str, root: &Path, directory: &Path, package: Option<&str>) {
         ])
         .current_dir(directory)
         .env("FLUI_TEST_CAPTURE", root)
+        // These cases hold what a step that raises writes; every step's capture is
+        // `capture_every`'s.
+        .env_remove("FLUI_TEST_CAPTURE_EVERY")
         .env(CHILD, "1");
     match package {
         Some(package) => child.env("CARGO_PKG_NAME", package),

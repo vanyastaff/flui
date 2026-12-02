@@ -13,6 +13,22 @@ What the code doesn't tell you about FLUI, an open-source declarative UI framewo
   clone into the gitignored `.flutter/` / `.gpui/`. What crosses over is a behaviour, pinned by
   a behaviour test, and the defects their trackers record for it: code written from a reference
   repeats the reference's known bugs unless they were on the checklist.
+- **The strongest design, not the most familiar.** A design or an ADR weighs at least one option
+  beyond the conventional one, found in current work: the recent releases of the libraries it
+  touches, the latest designs of other frameworks, papers and articles, each cited. It chooses on
+  measured or reasoned merit (speed, memory, how it scales, the debt it leaves), and "the usual
+  way" is not a driver. A safe default that newer work has surpassed is named as such. Rust is
+  the lever: ownership, the type system, zero-cost abstractions and compile-time checks replace
+  the runtime checks, conventions and historical workarounds another framework carries, and a
+  design that ports such a workaround names the reason Rust cannot do better.
+- **The agent sets the bar.** The owner describes the task; the agent writes its targets before
+  the first design: the numbers a result has to meet (time per frame or per call, allocations,
+  memory, the size it scales to, binary size) and the shape of the API an application author
+  writes, each taken from FLUI's budgets and the best result another framework or library
+  reports for the same work, with the measurement that will show it. The targets open the spec's
+  `requirements.md` or, without a spec, the pull request body, and a test or a perf scenario
+  holds each number. "Sorts the list" is a task; "sorts 10 000 rows in under 1 ms with no
+  allocation" is its bar.
 - **Rules are types:** the compiler first, a clippy lint next, then a tool CI already runs or a
   test of the owning crate (ADR-0303). Before the first release no program holds a rule none of
   those states: it is written down and read for before a merge (ADR-0371). An

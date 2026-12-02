@@ -1000,9 +1000,13 @@ impl ViewState<Scrollbar> for ScrollbarState {
     }
 
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
-        self.bar
-            .text_direction
-            .set(Directionality::maybe_of(ctx).unwrap_or(TextDirection::Ltr));
+        // The painter reads the direction when it paints, and a dependency
+        // change rebuilds no view the painter compares against, so a new
+        // direction asks the painter to repaint as a new system setting does.
+        let direction = Directionality::maybe_of(ctx).unwrap_or(TextDirection::Ltr);
+        if self.bar.text_direction.replace(direction) != direction {
+            self.bar.repaint.notify_listeners();
+        }
         self.bar
             .reduced_motion
             .set(MediaQuery::motion_of(ctx) == Some(MotionPolicy::Reduce));
