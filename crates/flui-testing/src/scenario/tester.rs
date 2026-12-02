@@ -9,8 +9,8 @@ use flui_protocol::client::{CallError, Connection, EndChecks};
 use flui_protocol::error::ErrorCode;
 use flui_protocol::geometry::LogicalRect;
 use flui_protocol::input::{
-    Direction, DragParams, GestureOptions, LongPressParams, PressKeysParams, ScrollIntoViewParams,
-    ScrollUntilParams, SwipeParams, TapParams, TypeTextParams,
+    Direction, DragParams, GestureOptions, LongPressParams, PointerButton, PressKeysParams,
+    ScrollIntoViewParams, ScrollUntilParams, SwipeParams, TapParams, TypeTextParams,
 };
 use flui_protocol::locator::{LocateParams, Locator, Match, STRICT_CANDIDATES, resolve_strict};
 use flui_protocol::method::{
@@ -424,6 +424,41 @@ impl<C: Connection> Tester<C> {
     pub fn try_tap(&mut self, find: &Find<One>) -> Result<(), TestError> {
         let step = self.step("tap", Location::caller());
         let mut params = TapParams::new(find.locator().clone());
+        params.options = self.take_options();
+        self.act::<ElementTap>(&step, find.locator(), params)
+    }
+
+    /// Tap the one element `find` names with the secondary button, a right click, once the agent
+    /// finds it actionable as [`Self::tap`] does. The click reaches the element's secondary-tap
+    /// recognizers as pointer input. It has no semantic form: assistive technology's request for
+    /// a context menu is `show_context_menu`, which a widget binds where it chooses (a
+    /// `GestureDetector` binds it to its long press), so a policy that requires
+    /// [`InputPath::Semantic`](flui_protocol::input::InputPath) refuses the step.
+    ///
+    /// The counterpart in Flutter 3.50.1's `flutter_test` is `tap(finder, buttons:
+    /// kSecondaryButton)`.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::try_secondary_tap`] fails.
+    #[track_caller]
+    pub fn secondary_tap(&mut self, find: &Find<One>) {
+        if let Err(error) = self.try_secondary_tap(find) {
+            error.raise();
+        }
+    }
+
+    /// Tap the one element `find` names with the secondary button.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::try_tap`], and [`TestError::Agent`] with `not_supported` when the policy
+    /// requires the semantic path.
+    #[track_caller]
+    pub fn try_secondary_tap(&mut self, find: &Find<One>) -> Result<(), TestError> {
+        let step = self.step("secondary_tap", Location::caller());
+        let mut params = TapParams::new(find.locator().clone());
+        params.button = PointerButton::Secondary;
         params.options = self.take_options();
         self.act::<ElementTap>(&step, find.locator(), params)
     }
