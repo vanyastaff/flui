@@ -901,7 +901,7 @@ impl ViewState<Scrollable> for ScrollableState {
         } else {
             self.observed_by.sync(
                 ctx,
-                ObservedScroll {
+                &ObservedScroll {
                     controller: self.scroll_controller.clone(),
                     axis_direction,
                 },

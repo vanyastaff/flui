@@ -1,22 +1,26 @@
-//! [`ScrollObserverScope`] — where an ancestor watches the scroll view
-//! nearest below it.
+//! [`ScrollObserverScope`]: where an ancestor watches the scroll views
+//! below it.
 //!
 //! Flutter tells an ancestor about a scroll view by bubbling
 //! `ScrollNotification`s and `ScrollMetricsNotification`s through the
-//! element tree. Here the ancestor installs a scope instead, and the nearest
-//! [`Scrollable`](super::Scrollable) under it attaches its position and the
-//! direction it scrolls in. The ancestor then reads the position directly
-//! and subscribes to it, so a scroll frame costs one listener call and
-//! nothing bubbles.
+//! element tree. Here the ancestor installs a scope instead, and each
+//! [`Scrollable`](super::Scrollable) at depth zero under it attaches its
+//! position and the direction it scrolls in. The ancestor then reads the
+//! position directly and subscribes to it, so a scroll frame costs one
+//! listener call and nothing bubbles.
 //!
-//! Only the scroll view at depth zero attaches: the one no other scroll
-//! view sits between it and the scope. Each side compares the nearest
-//! [`ScrollPositionScope`] it sees, so a list nested inside the observed one
+//! Only a scroll view at depth zero attaches: one no other scroll view sits
+//! between it and the scope. Each side compares the nearest
+//! [`ScrollPositionScope`] it sees, so a list nested inside an observed one
 //! sees the outer list's position, not the one the scope saw, and stays out.
 //!
-//! [`Scrollbar`](super::Scrollbar) is the first observer. A public
-//! notification layer (`ScrollNotification`, `NotificationListener`) is to
-//! build on this scope rather than beside it (`docs/gaps.md`).
+//! Scopes stack. A scope carries the observers of the scopes above it that
+//! sit in the same scroll view, so a scroll view attaches to every one of
+//! them, up to the first that [absorbs](Observation::absorbs).
+//!
+//! [`Scrollbar`](super::Scrollbar) follows the latest scroll view attached
+//! to it ([`ScrollObserver::observed`]); [`ScrollListener`](super::ScrollListener)
+//! follows every one ([`ScrollObserver::all_observed`]).
 
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
@@ -38,7 +42,8 @@ pub(crate) struct ObservedScroll {
 }
 
 impl ObservedScroll {
-    fn same_as(&self, other: &Self) -> bool {
+    /// Whether both name one position scrolling in one direction.
+    pub(crate) fn same_as(&self, other: &Self) -> bool {
         self.axis_direction == other.axis_direction
             && self
                 .controller
@@ -75,6 +80,16 @@ impl ScrollObserver {
             .rev()
             .find_map(Weak::upgrade)
             .map(|scroll| scroll.borrow().clone())
+    }
+
+    /// Every scroll view attached and still mounted, the earliest first.
+    pub(crate) fn all_observed(&self) -> Vec<ObservedScroll> {
+        self.attached
+            .borrow()
+            .iter()
+            .filter_map(Weak::upgrade)
+            .map(|scroll| scroll.borrow().clone())
+            .collect()
     }
 
     /// Hear when the observed scroll view changes: attached, detached or
@@ -157,102 +172,166 @@ impl Drop for ObserverSeat {
         }
     }
 }
-/// A scroll view's side of observation: the seat it holds, kept across
-/// rebuilds while the same observer stays above it.
+/// A scroll view's side of observation: the seats it holds, one for each
+/// observer over it, kept across rebuilds while the same observers stay
+/// above it.
 #[derive(Debug, Default)]
 pub(crate) struct ObservedBy {
-    seat: Option<ObserverSeat>,
-    /// Whether the scope of that observer paints this scroll view's bar.
+    seats: Vec<ObserverSeat>,
+    /// Whether one of those observers paints this scroll view's bar.
     under_scrollbar: bool,
 }
 
 impl ObservedBy {
-    /// Attach `scroll` to the observer above `ctx`, if this scroll view is
-    /// the one at depth zero under it; leave any other observer.
-    pub(crate) fn sync(&mut self, ctx: &dyn BuildContext, scroll: ObservedScroll) {
-        match ScrollObserverScope::depth_zero_observer(ctx) {
-            Some((observer, paints_scrollbar)) => {
-                self.under_scrollbar = paints_scrollbar;
-                match &self.seat {
-                    Some(seat) if seat.is_for(&observer) => seat.update(scroll),
-                    _ => {
-                        let outgoing = self.seat.replace(observer.attach(scroll));
-                        drop(outgoing);
-                    }
-                }
+    /// Attach `scroll` to every observer over `ctx`, if this scroll view is
+    /// the one at depth zero under them; leave any other observer.
+    pub(crate) fn sync(&mut self, ctx: &dyn BuildContext, scroll: &ObservedScroll) {
+        let nearest = ScrollPositionScope::position_of(ctx);
+        let Some(chain) = ScrollObserverScope::chain_over(ctx, nearest.as_ref()) else {
+            self.clear();
+            return;
+        };
+        self.under_scrollbar = chain.iter().any(|link| link.paints_scrollbar);
+        let kept = self.seats.len() == chain.len()
+            && self
+                .seats
+                .iter()
+                .zip(chain.iter())
+                .all(|(seat, link)| seat.is_for(&link.observer));
+        if kept {
+            for seat in &self.seats {
+                seat.update(scroll.clone());
             }
-            None => self.clear(),
+            return;
         }
+        // Observers hear an attachment while it is made: the seats are held
+        // here until every one is, so a panic among them detaches them all.
+        let mut outgoing = std::mem::take(&mut self.seats);
+        let mut seats = Vec::with_capacity(chain.len());
+        for link in chain.iter() {
+            let held = outgoing.iter().position(|seat| seat.is_for(&link.observer));
+            seats.push(match held {
+                Some(index) => {
+                    let seat = outgoing.swap_remove(index);
+                    seat.update(scroll.clone());
+                    seat
+                }
+                None => link.observer.attach(scroll.clone()),
+            });
+        }
+        self.seats = seats;
+        // The observers this scroll view left hear it after the new ones
+        // took it.
+        drop(outgoing);
     }
 
-    /// Whether the observer this scroll view is attached to paints the bar
-    /// of this very scroll view, so its behavior adds none.
+    /// Whether an observer this scroll view is attached to paints the bar of
+    /// this very scroll view, so its behavior adds none.
     pub(crate) fn under_scrollbar(&self) -> bool {
-        self.seat.is_some() && self.under_scrollbar
+        !self.seats.is_empty() && self.under_scrollbar
     }
 
-    /// Detach from the observer, if any.
+    /// Detach from every observer.
     pub(crate) fn clear(&mut self) {
         self.under_scrollbar = false;
-        drop(self.seat.take());
+        drop(std::mem::take(&mut self.seats));
     }
 }
 
-/// Provides a [`ScrollObserver`] to the scroll view at depth zero below.
-#[derive(Clone)]
-pub(crate) struct ScrollObserverScope {
-    observer: Rc<ScrollObserver>,
-    /// The position of the scroll view the scope itself sits in, if any.
-    enclosing: Option<ScrollPosition>,
+/// How an observer's scope takes part in the chain of scopes over one scroll
+/// view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Observation {
     /// Whether the observer paints the bar of the scroll view it observes:
     /// a bar that follows a controller of its own does not.
+    pub(crate) paints_scrollbar: bool,
+    /// Whether the observers above this one stay out of the scroll views it
+    /// observes.
+    pub(crate) absorbs: bool,
+}
+
+/// One observer of a chain, as a scroll view attaching to it reads it.
+#[derive(Clone)]
+struct Link {
+    observer: Rc<ScrollObserver>,
     paints_scrollbar: bool,
+}
+
+/// Provides its [`ScrollObserver`], and those of the scopes above it, to the
+/// scroll views at depth zero below.
+#[derive(Clone)]
+pub(crate) struct ScrollObserverScope {
+    /// The observers a scroll view at depth zero below attaches to, nearest
+    /// first: this scope's own, then those of the scopes above it that
+    /// sit in the same scroll view, up to the first that absorbs. Never
+    /// empty.
+    chain: Rc<[Link]>,
+    /// The position of the scroll view the scope itself sits in, if any.
+    enclosing: Option<ScrollPosition>,
     child: BoxedView,
 }
 
 impl ScrollObserverScope {
     /// Install `observer` over `child`; `ctx` is where the scope is built,
-    /// read for the scroll view it sits in. `paints_scrollbar` when the
-    /// observer is a bar showing what it observes.
+    /// read for the scroll view it sits in and the scopes above it.
     pub(crate) fn new(
         ctx: &dyn BuildContext,
         observer: Rc<ScrollObserver>,
-        paints_scrollbar: bool,
+        observation: Observation,
         child: impl IntoView,
     ) -> Self {
-        Self {
+        let enclosing = ScrollPositionScope::position_of(ctx);
+        let above = if observation.absorbs {
+            None
+        } else {
+            Self::chain_over(ctx, enclosing.as_ref())
+        };
+        let own = Link {
             observer,
-            enclosing: ScrollPositionScope::position_of(ctx),
-            paints_scrollbar,
+            paints_scrollbar: observation.paints_scrollbar,
+        };
+        let chain: Rc<[Link]> = std::iter::once(own)
+            .chain(above.iter().flat_map(|above| above.iter().cloned()))
+            .collect();
+        Self {
+            chain,
+            enclosing,
             child: BoxedView::new(child.into_view()),
         }
     }
 
-    /// The observer a scroll view built at `ctx` attaches to, and whether it
-    /// paints that scroll view's bar: the nearest scope's, when no other
-    /// scroll view sits between the two.
-    fn depth_zero_observer(ctx: &dyn BuildContext) -> Option<(Rc<ScrollObserver>, bool)> {
-        let (observer, enclosing, paints_scrollbar) = ctx.depend_on::<Self, _>(|scope| {
-            (
-                Rc::clone(&scope.observer),
-                scope.enclosing.clone(),
-                scope.paints_scrollbar,
-            )
-        })?;
-        let nearest = ScrollPositionScope::position_of(ctx);
-        let depth_zero = match (&enclosing, &nearest) {
-            (None, None) => true,
-            (Some(enclosing), Some(nearest)) => enclosing.ptr_eq(nearest),
-            _ => false,
-        };
-        depth_zero.then_some((observer, paints_scrollbar))
+    /// The observers over `ctx`, which sits in the scroll view of position
+    /// `nearest`: the nearest scope's chain, when no other scroll view sits
+    /// between that scope and `ctx`.
+    fn chain_over(ctx: &dyn BuildContext, nearest: Option<&ScrollPosition>) -> Option<Rc<[Link]>> {
+        let (chain, enclosing) =
+            ctx.depend_on::<Self, _>(|scope| (Rc::clone(&scope.chain), scope.enclosing.clone()))?;
+        same_position(enclosing.as_ref(), nearest).then_some(chain)
+    }
+
+    fn observer(&self) -> &Rc<ScrollObserver> {
+        &self
+            .chain
+            .first()
+            .expect("BUG: a scope's chain starts with its own observer")
+            .observer
+    }
+}
+
+/// Whether both name the same scroll view, or both name none.
+fn same_position(a: Option<&ScrollPosition>, b: Option<&ScrollPosition>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a.ptr_eq(b),
+        _ => false,
     }
 }
 
 impl std::fmt::Debug for ScrollObserverScope {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ScrollObserverScope")
-            .field("observer", &self.observer)
+            .field("observer", self.observer())
+            .field("observers", &self.chain.len())
             .finish_non_exhaustive()
     }
 }
@@ -261,7 +340,7 @@ impl InheritedView for ScrollObserverScope {
     type Data = Rc<ScrollObserver>;
 
     fn data(&self) -> &Self::Data {
-        &self.observer
+        self.observer()
     }
 
     fn child(&self) -> &BoxedView {
@@ -269,13 +348,12 @@ impl InheritedView for ScrollObserverScope {
     }
 
     fn update_should_notify(&self, old: &Self) -> bool {
-        !Rc::ptr_eq(&self.observer, &old.observer)
-            || self.paints_scrollbar != old.paints_scrollbar
-            || match (&self.enclosing, &old.enclosing) {
-                (None, None) => false,
-                (Some(new), Some(old)) => !new.ptr_eq(old),
-                _ => true,
-            }
+        !same_position(self.enclosing.as_ref(), old.enclosing.as_ref())
+            || self.chain.len() != old.chain.len()
+            || self.chain.iter().zip(old.chain.iter()).any(|(new, old)| {
+                !Rc::ptr_eq(&new.observer, &old.observer)
+                    || new.paints_scrollbar != old.paints_scrollbar
+            })
     }
 }
 

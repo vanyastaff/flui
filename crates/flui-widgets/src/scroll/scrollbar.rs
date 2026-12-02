@@ -52,7 +52,7 @@ use flui_view::environment::{GestureArenaScope, MediaQuery, VsyncScope};
 use flui_view::prelude::StatefulView;
 use flui_view::{BoxedView, BuildContext, IntoView, LifecycleContext, ViewState};
 
-use super::scroll_observer::{ObservedScroll, ScrollObserver, ScrollObserverScope};
+use super::scroll_observer::{Observation, ObservedScroll, ScrollObserver, ScrollObserverScope};
 use super::{ScrollController, ScrollableDetails, WheelScrollDistances, wheel_axis_delta};
 use crate::interaction::ContactAdmission;
 use crate::{CustomPaint, Directionality, DragSlot, GestureDetector, Listener};
@@ -1086,7 +1086,10 @@ impl ViewState<Scrollbar> for ScrollbarState {
                         Rc::clone(&self.bar.observer),
                         // A bar with a controller of its own shows that one,
                         // not the scroll view below it.
-                        view.followed.is_none(),
+                        Observation {
+                            paints_scrollbar: view.followed.is_none(),
+                            absorbs: false,
+                        },
                         view.child.clone(),
                     ),
                 ));
