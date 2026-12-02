@@ -864,8 +864,8 @@ fn a_padded_page_view_centres_its_first_and_last_page() {
 
 /// Without the padding a pager adds no space of its own: its first page
 /// starts at the leading edge, its scroll range ends where its last page meets
-/// the trailing edge (Flutter #48252), and pages as long as the window are not
-/// padded either way.
+/// the trailing edge (Flutter #48252), and pages as long as the window or
+/// longer are not padded either way.
 #[test]
 fn an_unpadded_page_view_leaves_no_blank_space() {
     let half = ViewportFraction::try_new(0.5).expect("a positive share");
@@ -900,24 +900,29 @@ fn an_unpadded_page_view_leaves_no_blank_space() {
     }
     t.finish();
 
-    let controller = PageController::new();
-    let mut t = show(fractional_pager(3, true, &controller));
-    {
-        let mut frame = t.frame();
-        assert!(
-            frame
-                .render_all::<flui_objects::RenderSliverFractionalPadding>()
-                .is_empty(),
-            "full pages are not padded"
+    // Pages as long as the window, or longer, with the padding asked for.
+    for fraction in [1.0, 1.5] {
+        let share = ViewportFraction::try_new(fraction).expect("a positive share");
+        let controller = PageController::with_params(0, share);
+        let mut t = show(fractional_pager(3, true, &controller));
+        {
+            let mut frame = t.frame();
+            assert!(
+                frame
+                    .render_all::<flui_objects::RenderSliverFractionalPadding>()
+                    .is_empty(),
+                "pages of {fraction} of the window are not padded"
+            );
+        }
+        controller.jump_to_page(2);
+        t.pump();
+        assert_eq!(
+            controller.position().extents_snapshot().max_scroll_extent,
+            3.0 * fraction * PAGE - PAGE,
+            "{fraction}: the pages and nothing else"
         );
+        t.finish();
     }
-    controller.jump_to_page(2);
-    t.pump();
-    assert_eq!(
-        controller.position().extents_snapshot().max_scroll_extent,
-        2.0 * PAGE
-    );
-    t.finish();
 }
 
 /// Unpadded pages of 0.6 of the window end their scroll range at 2.33 pages,
@@ -925,7 +930,8 @@ fn an_unpadded_page_view_leaves_no_blank_space() {
 /// stops at the end of the range, which is the last page and the page change
 /// reported; a turn back leaves it, and a turn on returns to it. A turn back
 /// from the first page stays there. Where pages share the end's offset a turn
-/// back skips them, and pages that fit the window do not scroll.
+/// back skips them. Pages that fit the window, or overflow it by less than
+/// the rest slop, do not scroll.
 #[test]
 fn an_unpadded_page_view_reaches_its_last_page() {
     let fraction = ViewportFraction::try_new(0.6).expect("a positive share");
@@ -999,12 +1005,20 @@ fn an_unpadded_page_view_reaches_its_last_page() {
     );
     t.finish();
 
-    // Pages that fit the window do not scroll: the first page is current.
-    let fraction = ViewportFraction::try_new(0.3).expect("a positive share");
-    let controller = PageController::with_params(0, fraction);
-    let t = show(fractional_pager(3, false, &controller));
-    assert_eq!(controller.page(), Some(0.0), "a range that does not scroll");
-    t.finish();
+    // Pages that fit the window do not scroll, and neither do pages that
+    // overflow it by less than the rest slop: the first page is current.
+    for (fraction, case) in [(0.3, "no range"), (0.3334, "a range inside the rest slop")] {
+        let share = ViewportFraction::try_new(fraction).expect("a positive share");
+        let controller = PageController::with_params(0, share);
+        let t = show(fractional_pager(3, false, &controller));
+        let extents = controller.position().extents_snapshot();
+        assert!(
+            extents.max_scroll_extent < 0.5,
+            "premise of {case}: {extents:?}"
+        );
+        assert_eq!(controller.page().map(f64::round), Some(0.0), "{case}");
+        t.finish();
+    }
 }
 
 /// A page that overlaps the window's edge is hit where it is painted: the
@@ -1038,5 +1052,140 @@ fn a_page_overlapping_the_viewport_edge_is_hit_where_it_is_painted() {
     tap(&mut t, 45.0);
     tap(&mut t, 285.0);
     assert_eq!(*presses.borrow(), [0, 1, 2], "at page 1");
+    t.finish();
+}
+
+/// A page controller reads the last-page rule from the pager attached to it
+/// alone: handed from pager A of five unpadded pages to pager B of four, it
+/// reports B's last page at the end of B's range, and handed on to a plain
+/// scroll view of the same extent, the scroll offset in pages.
+#[test]
+fn a_page_controller_forgets_the_page_count_of_a_pager_it_left() {
+    use flui_widgets::{CustomScrollView, ScrollView, SizedBox, SliverToBoxAdapter};
+
+    let fraction = ViewportFraction::try_new(0.6).expect("a positive share");
+    let controller = PageController::with_params(0, fraction);
+    let mut t = show(fractional_pager(5, false, &controller));
+    controller.jump_to_page(4);
+    t.pump();
+    assert_eq!(controller.page(), Some(4.0), "premise: pager A's last page");
+
+    // Pager B, a new state in another place, takes the controller over.
+    t.replace_root(
+        Constrain::tight(Size::new(PAGE, PAGE))
+            .child(SizedBox::new(PAGE, PAGE).child(fractional_pager(4, false, &controller))),
+    );
+    controller.jump_to_page(3);
+    t.pump();
+    assert_eq!(controller.page(), Some(3.0), "pager B's last page");
+
+    let content = 4.0 * 0.6 * PAGE;
+    t.replace_root(
+        Constrain::tight(Size::new(PAGE, PAGE)).child(
+            CustomScrollView::new((SliverToBoxAdapter::new().child(SizedBox::new(content, PAGE)),))
+                .scroll_direction(Axis::Horizontal)
+                .controller(controller.scroll_controller()),
+        ),
+    );
+    let end = content - PAGE;
+    controller
+        .scroll_controller()
+        .jump_to(end)
+        .expect("not during a build");
+    t.pump();
+    let extents = controller.position().extents_snapshot();
+    assert_eq!(
+        (extents.max_scroll_extent, extents.pixels),
+        (end, end),
+        "premise: the scroll view rests at the end of the same range"
+    );
+    let page = controller.page().expect("laid out");
+    assert!(
+        (page - end / (0.6 * PAGE)).abs() < 1e-9,
+        "the offset in pages, with no pager attached: {page}"
+    );
+    t.finish();
+}
+
+/// Two places for one controller's pager: five pages in a slot three boxes
+/// deep until the "Move" button is pressed, then four pages in a shallow slot
+/// above it.
+#[derive(Clone, flui_view::StatefulView)]
+struct MovingPager {
+    controller: PageController,
+}
+
+struct MovingPagerState {
+    moved: flui_view::Signal<bool>,
+}
+
+impl flui_view::StatefulView for MovingPager {
+    type State = MovingPagerState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        MovingPagerState {
+            moved: ctx.signal(false),
+        }
+    }
+}
+
+impl ViewState<MovingPager> for MovingPagerState {
+    fn build(&self, view: &MovingPager, ctx: &dyn BuildContext) -> impl IntoView {
+        use flui_widgets::{Column, RawButton, SizedBox, Text};
+
+        let moved = self.moved;
+        let slot = |pages: Option<usize>, depth: usize| -> BoxedView {
+            let mut slot = match pages {
+                Some(count) => SizedBox::new(PAGE, PAGE)
+                    .child(fractional_pager(count, false, &view.controller))
+                    .boxed(),
+                None => SizedBox::new(PAGE, PAGE).boxed(),
+            };
+            for _ in 0..depth {
+                slot = SizedBox::new(PAGE, PAGE).child(slot).boxed();
+            }
+            slot
+        };
+        let (shallow, deep) = if moved.get(ctx) {
+            (Some(4), None)
+        } else {
+            (None, Some(5))
+        };
+        Column::new(vec![
+            RawButton::new(Text::new("Move"))
+                .on_pressed(move |ctx| moved.update(ctx, |moved| *moved = true))
+                .boxed(),
+            slot(shallow, 0),
+            slot(deep, 3),
+        ])
+    }
+}
+
+/// A pager that takes a controller over in the frame its previous pager
+/// leaves keeps its own page count when it attaches first. A build pass runs
+/// shallow elements before deep ones, so pager B, mounted in a shallow slot,
+/// attaches before pager A, three boxes deeper, is unmounted; A's detachment
+/// then finds B's count in the controller and leaves it there.
+#[test]
+fn a_page_controller_keeps_the_page_count_of_a_pager_that_takes_it_over() {
+    let fraction = ViewportFraction::try_new(0.6).expect("a positive share");
+    let controller = PageController::with_params(0, fraction);
+    let mut t = Tester::mount(
+        Constrain::tight(Size::new(PAGE, 3.0 * PAGE)).child(MovingPager {
+            controller: controller.clone(),
+        }),
+    );
+    controller.jump_to_page(4);
+    t.pump();
+    assert_eq!(controller.page(), Some(4.0), "premise: pager A's last page");
+
+    t.tap(&find::button("Move"));
+    controller.jump_to_page(3);
+    t.pump();
+    assert_eq!(
+        controller.page(),
+        Some(3.0),
+        "pager B's last page, after pager A was unmounted"
+    );
     t.finish();
 }

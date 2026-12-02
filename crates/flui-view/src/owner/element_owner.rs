@@ -867,15 +867,15 @@ impl ElementOwner<'_> {
     /// registry.
     ///
     /// `cell` must be the same `Rc` the render object registered under
-    /// `render_id` publishes into. The registry is payload-blind — a
-    /// `LayoutBuilder` publishes box constraints, a sliver persistent header
-    /// its shrink state — so what matters here is only that both halves hold
-    /// the same mailbox.
+    /// `render_id` publishes into. The registry is payload-blind (a
+    /// `LayoutBuilder` publishes box constraints, a `SliverLayoutBuilder` sliver
+    /// constraints, a sliver persistent header its shrink state), so what
+    /// matters here is only that both halves hold the same mailbox.
     pub(crate) fn register_layout_builder(
         &mut self,
         render_id: RenderId,
         element: ElementId,
-        cell: Rc<dyn BuildDuringLayoutCell>, // the registry services heterogeneous build-during-layout nodes (LayoutBuilder's constraints cell, and a sliver persistent header's shrink cell next) and needs only needs_build/has_published/commit; a generic would monomorphise the registry per payload type, so one map could not hold both
+        cell: Rc<dyn BuildDuringLayoutCell>, // the registry services heterogeneous build-during-layout nodes (the `owner::layout_builder` module docs list them) and needs only needs_build/has_published/commit; a generic would monomorphise the registry per payload type, so one map could not hold them all
     ) {
         self.layout_builder_registry
             .insert(render_id, LayoutBuilderEntry { element, cell });

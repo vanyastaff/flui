@@ -273,6 +273,8 @@ mod shortcuts;
 mod signals;
 #[path = "signals_legal_shapes.rs"]
 mod signals_legal_shapes;
+#[path = "sliver_fractional_padding.rs"]
+mod sliver_fractional_padding;
 #[path = "sliver_layout_builder.rs"]
 mod sliver_layout_builder;
 #[path = "sliver_persistent_header.rs"]

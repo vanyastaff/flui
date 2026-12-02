@@ -25,10 +25,12 @@
 //! one pass, publishes, and the fixpoint's next iteration builds the child in
 //! the same frame.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use flui_objects::{
-    RenderSliverLayoutBuilder, SliverBuildInput, SliverConstraintsCell, SliverLayoutDimensions,
+    RenderSliverLayoutBuilder, RenderSliverToBoxAdapter, SliverBuildInput, SliverConstraintsCell,
+    SliverLayoutDimensions,
 };
 use flui_rendering::{constraints::SliverConstraints, protocol::SliverProtocol};
 
@@ -107,18 +109,24 @@ impl SliverWidgetBuilder {
 /// Either form also rebuilds when the widget is rebuilt with a new builder or
 /// a dependency the builder read changes. A rebuild requested while a layout
 /// pass runs is delivered before the frame paints or in the next frame.
+/// A builder that panics is replaced by the error view, laid out in a box
+/// adapter sliver.
 ///
 /// ```
-/// use flui_view::ErrorView;
+/// use flui_view::BoxedView;
 /// use flui_view::element::SliverLayoutBuilder;
 ///
-/// let adaptive = SliverLayoutBuilder::new(|_ctx, dimensions| {
-///     if dimensions.cross_axis_extent > 600.0 {
-///         ErrorView::new("two columns")
-///     } else {
-///         ErrorView::new("one column")
-///     }
-/// });
+/// /// `grid` where the viewport is wider than 600 logical pixels, else `list`;
+/// /// both are slivers.
+/// fn adaptive(grid: BoxedView, list: BoxedView) -> SliverLayoutBuilder {
+///     SliverLayoutBuilder::new(move |_ctx, dimensions| {
+///         if dimensions.cross_axis_extent > 600.0 {
+///             grid.clone()
+///         } else {
+///             list.clone()
+///         }
+///     })
+/// }
 /// ```
 #[derive(Clone)]
 pub struct SliverLayoutBuilder {
@@ -213,6 +221,44 @@ impl View for SliverLayoutBuilder {
     }
 }
 
+/// The sliver a panicking builder's error view is mounted in: the error view
+/// is a box, and a [`SliverLayoutBuilder`] lays its child out as a sliver.
+#[derive(Clone)]
+struct SliverErrorAdapter {
+    child: BoxedView,
+}
+
+impl RenderView for SliverErrorAdapter {
+    type Protocol = SliverProtocol;
+    type RenderObject = RenderSliverToBoxAdapter;
+
+    fn create_render_object(&self, _ctx: &crate::RenderObjectContext<'_>) -> Self::RenderObject {
+        RenderSliverToBoxAdapter::new()
+    }
+
+    fn update_render_object(
+        &self,
+        _ctx: &crate::RenderObjectContext<'_>,
+        _render_object: &mut Self::RenderObject,
+    ) -> flui_rendering::RenderUpdateImpact {
+        flui_rendering::RenderUpdateImpact::NONE
+    }
+
+    fn has_children(&self) -> bool {
+        true
+    }
+
+    fn visit_child_views(&self, visitor: &mut dyn FnMut(&BoxedView)) {
+        visitor(&self.child);
+    }
+}
+
+impl View for SliverErrorAdapter {
+    fn create_element(self: Rc<Self>) -> crate::element::ElementKind {
+        crate::element::ElementKind::render_variable(self)
+    }
+}
+
 /// Routes the custom behavior into `ElementKind::RenderVariable`, which the
 /// `RenderBehavior` blanket impl does not cover.
 impl crate::element::RenderElementBase for SliverLayoutBuilderElement {}
@@ -291,9 +337,19 @@ impl ElementBehavior<SliverLayoutBuilder, Variable> for SliverLayoutBuilderBehav
         let ctx_choice = make_build_ctx(core, owner);
         let ctx = ctx_choice.as_ctx();
         let view = Rc::clone(core.shared_view());
-        let child_view = build_or_recover(core, owner, "SliverLayoutBuilderElement", move || {
-            view.builder.build(ctx, constraints)
+        let built = Cell::new(false);
+        let child_view = build_or_recover(core, owner, "SliverLayoutBuilderElement", || {
+            let child = view.builder.build(ctx, constraints);
+            built.set(true);
+            child
         });
+        // A panicking builder is replaced by a box error view, which this
+        // sliver cannot lay out: it goes in as the child of a box adapter.
+        let child_view = if built.get() {
+            child_view
+        } else {
+            SliverErrorAdapter { child: child_view }.boxed()
+        };
         single_child_views(core, child_view, "SliverLayoutBuilderBehavior")
     }
 
