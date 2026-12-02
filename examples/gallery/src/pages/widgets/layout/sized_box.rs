@@ -33,5 +33,43 @@ pub(super) const PAGE: Page = Page {
                 )
             },
         },
+        Story {
+            name: "Every constructor on a box at least 16 by 16, in a 160 by 64 area",
+            build: || {
+                stage::cases(
+                    176.0,
+                    &[
+                        (
+                            "SizedBox::new(96.0, 32.0)",
+                            SizedBox::new as fn(f64, f64) -> SizedBox,
+                        ),
+                        ("SizedBox::square(48.0)", |_, _| SizedBox::square(48.0)),
+                        ("SizedBox::width(96.0)", |width, _| SizedBox::width(width)),
+                        ("SizedBox::height(32.0)", |_, height| {
+                            SizedBox::height(height)
+                        }),
+                        ("SizedBox::expand()", |_, _| SizedBox::expand()),
+                        ("SizedBox::shrink()", |_, _| SizedBox::shrink()),
+                    ],
+                    |constructor| {
+                        stage::left(
+                            SizedBox::new(160.0, 64.0).child(
+                                ColoredBox::new(swatch::GROUND).child(stage::left(
+                                    constructor(96.0, 32.0).child(
+                                        ConstrainedBox::new(BoxConstraints::new(
+                                            16.0,
+                                            f64::INFINITY,
+                                            16.0,
+                                            f64::INFINITY,
+                                        ))
+                                        .child(ColoredBox::new(swatch::SUBJECT)),
+                                    ),
+                                )),
+                            ),
+                        )
+                    },
+                )
+            },
+        },
     ],
 };

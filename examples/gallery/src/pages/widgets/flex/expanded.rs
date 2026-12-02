@@ -18,7 +18,8 @@ pub(super) const PAGE: Page = Page {
                         stage::subject(),
                         Expanded::new(ColoredBox::new(swatch::OTHER)),
                         stage::subject(),
-                    )),
+                    ))
+                    .cross_axis_alignment(CrossAxisAlignment::Stretch),
                 )
             },
         },
@@ -30,7 +31,28 @@ pub(super) const PAGE: Page = Page {
                     Row::new((
                         Expanded::new(ColoredBox::new(swatch::SUBJECT)),
                         Expanded::new(ColoredBox::new(swatch::OTHER)).flex(2),
-                    )),
+                    ))
+                    .cross_axis_alignment(CrossAxisAlignment::Stretch),
+                )
+            },
+        },
+        Story {
+            name: "The middle child at flex 1, 2 and 3 beside two at flex 1",
+            build: || {
+                stage::cases(
+                    360.0,
+                    &[("flex(1)", 1), ("flex(2)", 2), ("flex(3)", 3)],
+                    |flex| {
+                        stage::ground(
+                            64.0,
+                            Row::new((
+                                Expanded::new(ColoredBox::new(swatch::SUBJECT)),
+                                Expanded::new(ColoredBox::new(swatch::OTHER)).flex(flex),
+                                Expanded::new(ColoredBox::new(swatch::SUBJECT)),
+                            ))
+                            .cross_axis_alignment(CrossAxisAlignment::Stretch),
+                        )
+                    },
                 )
             },
         },

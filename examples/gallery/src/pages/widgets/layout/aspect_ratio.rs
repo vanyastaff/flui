@@ -25,5 +25,25 @@ pub(super) const PAGE: Page = Page {
             name: "Square, 160 wide",
             build: || of_ratio(1.0),
         },
+        Story {
+            name: "Ratios from tall to wide",
+            build: || {
+                stage::cases(
+                    176.0,
+                    &[
+                        ("AspectRatio::new(9.0 / 16.0)", 9.0 / 16.0),
+                        ("AspectRatio::new(3.0 / 4.0)", 3.0 / 4.0),
+                        ("AspectRatio::new(1.0)", 1.0),
+                        ("AspectRatio::new(4.0 / 3.0)", 4.0 / 3.0),
+                        ("AspectRatio::new(2.0)", 2.0),
+                    ],
+                    |ratio| {
+                        stage::left(SizedBox::new(96.0, 176.0).child(stage::left(
+                            AspectRatio::new(ratio).child(ColoredBox::new(swatch::SUBJECT)),
+                        )))
+                    },
+                )
+            },
+        },
     ],
 };

@@ -1,7 +1,7 @@
 use flui::prelude::*;
 
 use crate::page::{Page, Story};
-use crate::pages::stage;
+use crate::pages::{stage, swatch};
 
 pub(super) const PAGE: Page = Page {
     slug: "center",
@@ -20,6 +20,29 @@ pub(super) const PAGE: Page = Page {
                     .height_factor(1.5)
                     .child(stage::subject())
                     .boxed()
+            },
+        },
+        Story {
+            name: "Width and height factors: 1, 1.5 and 2",
+            build: || {
+                stage::cases(
+                    160.0,
+                    &[
+                        ("width_factor(1.0).height_factor(1.0)", 1.0),
+                        ("width_factor(1.5).height_factor(1.5)", 1.5),
+                        ("width_factor(2.0).height_factor(2.0)", 2.0),
+                    ],
+                    |factor| {
+                        stage::left(
+                            ColoredBox::new(swatch::GROUND).child(
+                                Center::new()
+                                    .width_factor(factor)
+                                    .height_factor(factor)
+                                    .child(stage::subject()),
+                            ),
+                        )
+                    },
+                )
             },
         },
     ],

@@ -43,5 +43,77 @@ pub(super) const PAGE: Page = Page {
                 )
             },
         },
+        Story {
+            name: "Every MainAxisAlignment",
+            build: || {
+                stage::cases(360.0, &stage::MAIN_AXIS_ALIGNMENTS, |alignment| {
+                    stage::ground(72.0, Row::new(boxes()).main_axis_alignment(alignment))
+                })
+            },
+        },
+        Story {
+            name: "Every CrossAxisAlignment but the baseline",
+            build: || {
+                stage::cases(360.0, &stage::CROSS_AXIS_ALIGNMENTS, |alignment| {
+                    stage::ground(72.0, Row::new(boxes()).cross_axis_alignment(alignment))
+                })
+            },
+        },
+        Story {
+            name: "Every MainAxisSize, the children at the end",
+            build: || {
+                stage::cases(
+                    360.0,
+                    &[
+                        ("MainAxisSize::Min", MainAxisSize::Min),
+                        ("MainAxisSize::Max", MainAxisSize::Max),
+                    ],
+                    |size| {
+                        stage::ground(
+                            72.0,
+                            stage::left(
+                                Row::new(boxes())
+                                    .main_axis_alignment(MainAxisAlignment::End)
+                                    .main_axis_size(size),
+                            ),
+                        )
+                    },
+                )
+            },
+        },
+        Story {
+            name: "Every VerticalDirection, the children at the cross start",
+            build: || {
+                stage::cases(
+                    360.0,
+                    &[
+                        ("VerticalDirection::Down", VerticalDirection::Down),
+                        ("VerticalDirection::Up", VerticalDirection::Up),
+                    ],
+                    |direction| {
+                        stage::ground(
+                            72.0,
+                            Row::new(boxes())
+                                .cross_axis_alignment(CrossAxisAlignment::Start)
+                                .vertical_direction(direction),
+                        )
+                    },
+                )
+            },
+        },
+        Story {
+            name: "Spacing 0, 8 and 24",
+            build: || {
+                stage::cases(
+                    360.0,
+                    &[
+                        ("spacing(0.0)", 0.0),
+                        ("spacing(8.0)", 8.0),
+                        ("spacing(24.0)", 24.0),
+                    ],
+                    |spacing| stage::ground(72.0, Row::new(boxes()).spacing(spacing)),
+                )
+            },
+        },
     ],
 };

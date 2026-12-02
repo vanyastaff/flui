@@ -33,5 +33,28 @@ pub(super) const PAGE: Page = Page {
                 )
             },
         },
+        Story {
+            name: "Every FlexFit at flex 1 and 3",
+            build: || {
+                stage::cases(
+                    360.0,
+                    &[
+                        ("FlexFit::Loose, flex(3)", FlexFit::Loose),
+                        ("FlexFit::Tight, flex(3)", FlexFit::Tight),
+                    ],
+                    |fit| {
+                        stage::ground(
+                            64.0,
+                            Row::new((
+                                Flexible::new(stage::tile(swatch::SUBJECT, 400.0, 48.0)).fit(fit),
+                                Flexible::new(stage::tile(swatch::OTHER, 96.0, 48.0))
+                                    .fit(fit)
+                                    .flex(3),
+                            )),
+                        )
+                    },
+                )
+            },
+        },
     ],
 };

@@ -20,7 +20,12 @@ pub(super) const PAGE: Page = Page {
                             64.0,
                             f64::INFINITY,
                         ))
-                        .child(stage::left(stage::subject())),
+                        .child(
+                            Align::new(Alignment::TOP_LEFT)
+                                .width_factor(1.0)
+                                .height_factor(1.0)
+                                .child(stage::subject()),
+                        ),
                     ),
                 )
             },

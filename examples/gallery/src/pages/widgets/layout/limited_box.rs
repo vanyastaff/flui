@@ -13,7 +13,7 @@ pub(super) const PAGE: Page = Page {
             name: "In this page's unbounded height: limited to 64",
             build: || {
                 LimitedBox::new(96.0, 64.0)
-                    .child(ColoredBox::new(swatch::SUBJECT))
+                    .child(SizedBox::expand().child(ColoredBox::new(swatch::SUBJECT)))
                     .boxed()
             },
         },
