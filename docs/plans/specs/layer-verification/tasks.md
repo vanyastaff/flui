@@ -3,7 +3,7 @@
 - **Статус:** утверждена 2026-11-30 (решение координатора по поручению владельца). Сделано:
   ADR-0406, эта спека, правило закрепления в `AGENTS.md`, исправление `reassemble` из LV2,
   первая часть LV1, её шов `Semantics`, файлы слепка и писатель тестера, глагол `recompute` из LV2 со строками `Build`,
-  `Configuration`, `Layout`, `Paint` и `Semantics`, проверка предсказаний бокса из LV7, группировка сдвинутых ключей из LV9. Следующая задача: остаток второй части LV1.
+  `Configuration`, `Layout`, `Paint` и `Semantics`, проверка предсказаний бокса из LV7, генератор и чтение корпуса Flutter из LV8, группировка сдвинутых ключей из LV9. Следующая задача: остаток второй части LV1.
 - **Дизайн:** [design.md](design.md); требования: [requirements.md](requirements.md); решение:
   [ADR-0406](../../../adr/ADR-0406-a-failure-names-its-layer-every-seam-of-a-frame-has-a-record-and-a-retained-result-is-held-to-its-recomputation.md)
 - **База:** `main` @ `af8d59a`. Имена сняты поиском; перед правкой сверить.
@@ -32,7 +32,7 @@
 | LV5. Движок под тестом: `Raster` и `Pixels` | не начата | TP20; LV2; перенос в `RasterBase` не ждёт ничего |
 | LV6. Золотой набор примитивов движка | не начата | TP20 |
 | LV7. Контракт предсказаний бокса в ките | сделана: функция кита, её `Coverage` и строки каталога; бокс без сухого layout пока не может об этом сказать (`NO_DRY_LAYOUT` в `crates/flui-objects/tests/harness/predictions.rs`) | нет |
-| LV8. Корпус чисел Flutter | не начата; X5: SDK Flutter в контейнере треда не запускается, корпус порождается на машине владельца | запуск у владельца |
+| LV8. Корпус чисел Flutter | частично: 77 случаев, генератор и чтение; сравнение ждёт `layout.json` (X5: SDK Flutter в контейнере треда не запускается, файл порождается на машине владельца) | `every_corpus_case_builds_its_boxes`; `every_corpus_case_lays_out_as_flutter_does` под `#[ignore]` до файла |
 | LV9. Счётчики растра в отчёте и группировка сдвинувшихся ключей | группировка сделана (`a_hold_names_the_section_of_each_moved_key`, файлы базы не тронуты); раздел `raster` не начат | LV5 для раздела `raster` |
 | LV10. `flui test --capture` и документы | не начата | LV1, LV2 |
 | LV11. Цель `perf` движка | не начата | LV5; опыт X6 |
@@ -272,11 +272,15 @@ more of its row» в `a_planted_change_moves_its_seam_and_its_readers`.
 
 ### LV8. Корпус чисел Flutter
 
-- **Что:** `crates/flui-objects/tests/fixtures/flutter-3.50.1/layout.json`, Dart-тест, который
-  его порождает, табличный тест `flui-objects` над `RenderTester`.
+- **Что:** `crates/flui-objects/tests/fixtures/flutter-3.50.1/`: `cases.json` (деревья и
+  ограничения, единственный источник случаев), Dart-тест в `generator/`, который пишет
+  `layout.json` (случаи с ответом Flutter: смещение от корня и размер каждого узла), и табличный
+  тест `flui-objects` над `RenderTester` (`tests/harness/flutter_corpus.rs`).
 - **Опыт:** X5.
 - **Проверка:** не меньше 60 случаев (W7); каждое расхождение закрыто дефектом или строкой
   `departs` с причиной.
+- **Остаток:** `layout.json` с машины владельца и снятие `#[ignore]`; случаи baseline и слайверов
+  списка и сетки, когда читатель корпуса строит их узлы.
 
 ### LV9. Счётчики растра в отчёте и группировка сдвинувшихся ключей
 
