@@ -148,6 +148,8 @@ mod harness_snapshot;
 // Family files of rows, listed in `FAMILY_FILES`.
 #[path = "harness/configuration.rs"]
 mod configuration;
+#[path = "harness/flutter_corpus.rs"]
+mod flutter_corpus;
 #[path = "harness/image_paint.rs"]
 mod image_paint;
 #[path = "harness/overflow_bar.rs"]
@@ -13777,6 +13779,7 @@ macro_rules! family_files {
 /// listed here and mounted (`family_files_are_mounted_and_listed`).
 const FAMILY_FILES: &[(&str, &str)] = family_files![
     configuration,
+    flutter_corpus,
     image_paint,
     overflow_bar,
     shown,
