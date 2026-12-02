@@ -86,8 +86,8 @@ crate.
     `interaction::drag`, drag and drop (ADR-0211).
 - **Evolving modules**, absent from the facade:
   - `pipeline`: render internals (`ScrollDirection`).
-  - `hooks`: the plugin ABI of `flui-hot-reload`'s dlopen path (ADR-0311 §6), which leaves with
-    that path (ADR-0311 §7).
+  - `hooks`: the plugin ABI of `flui-hot-reload`'s scene plugin (ADR-0311 §6), which stays while
+    the scene plugin does (ADR-0311 §7).
   - `interaction::text_input`: what a text widget's store is built from, the lock arbiter, the
     composition ledger, `committed_text` and the edit count (ADR-0151 §6).
 

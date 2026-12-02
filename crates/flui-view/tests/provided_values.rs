@@ -1037,6 +1037,31 @@ pub(crate) fn a_signal_read_in_provide_republishes_on_write() {
     }
 }
 
+/// A hook that publishes one type twice publishes the last value, on the
+/// first run and on each later one.
+pub(crate) fn a_type_published_twice_keeps_the_last() {
+    for (name, publisher) in PUBLISHERS {
+        let probe = Seen::default();
+        let frames = Frames::empty();
+        let tone = frames.owner.borrow().signal_graph().signal(1u32);
+        let writer = frames.owner.borrow().writer_source();
+        // `write` publishes the fixed palette first and the signal's after it.
+        let frames = frames.mounted(&publisher(
+            Published {
+                palette: Some(7),
+                signal: Some(tone),
+                ..Published::default()
+            },
+            reader::<Palette>(&probe),
+        ));
+        assert_eq!(probe.seen.get(), Some(1), "{name}: the later value");
+
+        writer.write(|ctx| tone.set(ctx, 2)).expect("live");
+        frames.drain();
+        assert_eq!(probe.seen.get(), Some(2), "{name}: the later value again");
+    }
+}
+
 /// A view whose `build` panics once after its `provide` ran.
 #[derive(Clone)]
 struct Brittle {

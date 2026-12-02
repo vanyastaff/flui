@@ -1203,7 +1203,8 @@ not inherit the area's `Directionality`, so the panel takes the area's
 direction explicitly. There is no type-ahead and no press-drag-release
 selection after a long press; the design packages style the panel. Pinned by
 the `context_menu_area` family in `tests/contracts.rs`
-(`the_menu_opens_where_its_trigger_points`,
+(`the_menu_opens_where_the_pointer_points`,
+`the_menu_opens_below_the_row_for_assistive_technology`,
 `arrow_keys_home_and_end_move_between_items`,
 `escape_and_an_outside_tap_close_the_menu_and_restore_focus`,
 `the_menu_closes_when_its_area_unmounts`,

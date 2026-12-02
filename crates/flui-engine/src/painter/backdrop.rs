@@ -213,7 +213,7 @@ impl GpuReplay {
         queue: &Arc<wgpu::Queue>,
         pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
         target: RenderTarget<'_>,
         snapshots: &mut BackdropSnapshots,
     ) -> EngineResult<()> {
@@ -640,7 +640,7 @@ impl BackdropSnapshots {
         extent: (u32, u32),
         format: wgpu::TextureFormat,
         resources: &mut GpuResources,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> EngineResult<&wgpu::Texture> {
         if let Some(index) = self
             .captured

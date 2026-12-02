@@ -61,9 +61,9 @@ absolute path. `flui` is the application's only framework dependency; UI code st
 `flui::cupertino`, add `features = ["material"]` (or `"cupertino"`) to the `flui` dependency in
 the generated `Cargo.toml`.
 
-Add `--hot-reload` to `flui create` to generate the host/worker/types workspace used by the
-desktop reload runner. That workspace cannot run on Android or in a browser; use the ordinary
-application template for those targets. See the
+`flui run` reloads an edit of the generated application's code on Linux, macOS and Windows, keeping
+each `State` whose layout the edit left alone; an edit to its manifest or dependencies restarts it,
+and neither needs anything in the project ([hot reload](https://github.com/vanyastaff/flui/blob/main/docs/hot-reload.md)). See the
 [CLI guide](https://github.com/vanyastaff/flui/blob/main/crates/flui-cli/README.md) for template
 and build options.
 

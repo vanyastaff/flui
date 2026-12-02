@@ -806,7 +806,7 @@ fn a_reload_drops_the_abandons_owed() {
     let (_project, session, relay) =
         relayed_with_backoff(Box::new(Tab(Arc::clone(&state))), Duration::from_secs(3600));
     let mut client = Client::connect(&session);
-    client.send("hello");
+    client.send_unless_closed("hello");
     assert_eq!(client.next(), None);
     eventually(&state, |page| page.abandon_tries.len() == 1);
     page(&state).events.push_back(LinkEvent::Navigated);
@@ -833,7 +833,7 @@ fn an_abandon_the_page_answers_with_an_error_is_settled() {
     let (_project, session, relay) =
         relayed_with_backoff(Box::new(Tab(Arc::clone(&state))), Duration::from_millis(10));
     let mut client = Client::connect(&session);
-    client.send("hello");
+    client.send_unless_closed("hello");
     assert_eq!(client.next(), None);
     eventually(&state, |page| page.abandon_tries.len() == 1);
     std::thread::sleep(Duration::from_millis(200));
@@ -852,7 +852,7 @@ fn a_browser_gone_during_an_abandon_ends_the_relay() {
     }));
     let (_project, session, relay) = relayed(Box::new(Tab(Arc::clone(&state))));
     let mut client = Client::connect(&session);
-    client.send("hello");
+    client.send_unless_closed("hello");
     assert_eq!(client.next(), None);
     let deadline = Instant::now() + WAIT;
     while relay.is_serving() {
