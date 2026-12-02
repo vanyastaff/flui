@@ -1,0 +1,35 @@
+[package]
+name = "flui-gallery"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Every widget of the FLUI catalogs on a page of its own (ADR-0409)"
+# The suites compile as modules of one binary (`tests/main.rs`).
+autotests = false
+
+[lib]
+name = "flui_gallery"
+
+[[bin]]
+name = "flui-gallery"
+path = "src/main.rs"
+
+[[test]]
+name = "gallery_it"
+path = "tests/main.rs"
+
+[dependencies]
+flui = { path = "../..", features = ["material", "cupertino"] }
+
+[dev-dependencies]
+flui = { path = "../..", features = ["material", "cupertino", "testing"] }
+# `tests/coverage.rs` reads `coverage.toml`.
+toml.workspace = true
+
+[lints]
+workspace = true
+
+[package.metadata.flui]
+tier-kind = "tool"

@@ -55,6 +55,7 @@ members = [
     "examples/hot_reload_lifecycle_fixture", # app_plugin! fixture flui-hot-reload's reload-lifecycle test loads
     "examples/web_demo",                     # wasm32 cdylibs; build steps in examples/README.md
     "examples/painting_demo",
+    "examples/gallery",                      # Every catalog widget on a page of its own (ADR-0409)
     "tools/desktop-mcp",                     # MCP server that drives desktop apps
     "tools/test-desktop",                    # nextest's wrapper that starts each Windows test on its own desktop
 ]

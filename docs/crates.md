@@ -98,6 +98,7 @@ These crates compose the rendering and platform substrate largely without knowin
 | `examples/desktop_scene` | Hot-reload-aware desktop scene plugin |
 | `examples/web_demo` | Web/WASM platform demo (`cdylib`) |
 | `examples/painting_demo` | Web/WASM `Canvas` painting demo through `CustomPaint` (`cdylib`) |
+| `examples/gallery` | The widget gallery: a page of stories for each widget of the three catalogs, and the test that accounts for every name a catalog root exports ([ADR-0409](adr/ADR-0409-every-catalog-widget-has-a-gallery-page-held-by-the-gallerys-own-test.md)) |
 | `tools/desktop-mcp` | MCP server that drives desktop apps from the outside (windows, screenshots, UI Automation, real input) for agent testing |
 | `tools/test-desktop` | The program nextest starts each Windows test through, on a desktop of its own (ADR-0355) |
 
