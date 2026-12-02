@@ -310,7 +310,102 @@ mod files {
 
     #[cfg(test)]
     mod tests {
-        use super::{binary_of, is_component, test_of};
+        use std::path::PathBuf;
+
+        use super::{MissingName, StepCapture, binary_of, contained, is_component, test_of};
+
+        /// A payload whose destructor panics, as a payload of user code may.
+        struct PanicsOnDrop;
+
+        impl Drop for PanicsOnDrop {
+            fn drop(&mut self) {
+                panic!("the payload's destructor failed");
+            }
+        }
+
+        /// A write that panics is the outcome `Panicked` at its path, with the payload's text
+        /// or a stand-in for a payload with none, and a payload whose destructor panics too
+        /// leaves the outcome standing.
+        ///
+        /// Fails if the panic or the destructor's escapes the writer, or if the reason is not
+        /// the payload's.
+        #[test]
+        fn a_write_that_panics_is_its_outcome() {
+            let path = PathBuf::from("root/step");
+            let panicked = |reason: &str| StepCapture::Panicked {
+                path: path.clone(),
+                reason: reason.to_owned(),
+            };
+            assert_eq!(
+                contained(path.clone(), |_| panic!("the hook failed")),
+                panicked("the hook failed")
+            );
+            assert_eq!(
+                contained(path.clone(), |_| std::panic::panic_any(7_u8)),
+                panicked("a payload with no text")
+            );
+            assert_eq!(
+                contained(path.clone(), |_| std::panic::panic_any(PanicsOnDrop)),
+                panicked("a payload with no text")
+            );
+            assert_eq!(
+                contained(path.clone(), |path| StepCapture::Written { path }),
+                StepCapture::Written { path: path.clone() }
+            );
+        }
+
+        /// Each outcome names what became of the capture in the line a diagnosis prints.
+        ///
+        /// Fails if an outcome's line loses the reason a reader acts on.
+        #[test]
+        fn each_outcome_says_what_became_of_the_capture() {
+            let path = PathBuf::from("root/step");
+            for (outcome, line) in [
+                (
+                    StepCapture::Written { path: path.clone() },
+                    "written to root/step",
+                ),
+                (
+                    StepCapture::NoFrame,
+                    "none: the connection reads no frame in process",
+                ),
+                (
+                    StepCapture::Unnamed(MissingName::Package),
+                    "none: CARGO_PKG_NAME names no package to write under; run the test through \
+                     cargo",
+                ),
+                (
+                    StepCapture::Unnamed(MissingName::Test),
+                    "none: the test runs on a thread the test harness did not name, so it has no \
+                     directory",
+                ),
+                (
+                    StepCapture::Off,
+                    "none: set FLUI_TEST_CAPTURE to a directory to write one",
+                ),
+                (
+                    StepCapture::Refused {
+                        path: path.clone(),
+                        reason: "full".to_owned(),
+                    },
+                    "not written to root/step: full",
+                ),
+                (
+                    StepCapture::Panicked {
+                        path,
+                        reason: "the hook failed".to_owned(),
+                    },
+                    "not written to root/step: the write panicked: the hook failed",
+                ),
+                (
+                    StepCapture::Unnamed(MissingName::Binary),
+                    "none: the running executable has no name to write under",
+                ),
+                (StepCapture::NoFiles, "none: this target writes no files"),
+            ] {
+                assert_eq!(outcome.to_string(), line);
+            }
+        }
 
         /// A test binary's name loses cargo's hash and keeps every other `-`, and a stem that
         /// leaves no plain name names no binary.

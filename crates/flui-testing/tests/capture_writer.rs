@@ -495,9 +495,11 @@ fn a_failure_writes_the_frame_as_it_stands() {
 }
 
 /// A `try_` form's error writes no capture, since the test may expect it: neither a missing
-/// target's nor a parted recomputation's, and the error's diagnosis names none.
+/// target's nor a parted recomputation's, and the error's diagnosis names none, in its debug
+/// form too.
 ///
-/// Fails if a `try_` error leaves a directory under the root or a capture in its diagnosis.
+/// Fails if a `try_` error leaves a directory under the root or a capture in its diagnosis, or
+/// if the diagnosis' debug form leaves out what became of the capture.
 #[test]
 fn a_try_form_writes_no_capture() {
     let mut t = hello();
@@ -505,6 +507,8 @@ fn a_try_form_writes_no_capture() {
         .try_tap(&find::text("Absent"))
         .expect_err("nothing matches the text");
     assert_eq!(missing.diagnosis().capture, None);
+    let debug = format!("{:?}", missing.diagnosis());
+    assert!(debug.contains("capture: None"), "{debug}");
     let Planted { view, turn } = another_label();
     let mut t = Tester::mount(Column::new((view, Text::new("Hello"))));
     drop(t.settle());
@@ -553,10 +557,15 @@ fn a_step_directory_the_writer_cannot_use_is_refused() {
     fs::create_dir_all(&occupied).expect("the fourth tester's step directory");
     fs::write(occupied.join("notes.txt"), "not a seam").expect("another file in it");
     let fourth = raised(|| hello().tap(&find::text("Absent")));
-    let line = capture_line(&fourth);
-    assert!(
-        line.starts_with(&format!("not written to {}: ", occupied.display())),
-        "{line}"
+    assert_eq!(
+        capture_line(&fourth),
+        format!(
+            "not written to {}: {} holds {}, which is no part of a capture",
+            occupied.display(),
+            occupied.display(),
+            occupied.join("notes.txt").display()
+        ),
+        "the connection's own refusal is the line"
     );
     assert_eq!(
         entries(&occupied),
