@@ -100,3 +100,6 @@ mod asset_key;
 #[cfg(feature = "testing")]
 #[path = "assets.rs"]
 mod assets;
+
+#[path = "target_platform.rs"]
+mod target_platform;

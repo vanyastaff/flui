@@ -84,8 +84,7 @@ pub(super) fn bench(c: &mut Criterion) {
                     painter
                 },
                 |mut painter| {
-                    let mut encoder =
-                        device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+                    let mut encoder = flui_engine::FrameEncoder::new(&device, None);
                     painter
                         .render_to_texture(&texture, &mut encoder)
                         .expect("clip frame");

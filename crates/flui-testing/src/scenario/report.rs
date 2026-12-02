@@ -78,6 +78,11 @@ impl Report {
         self.0.borrow_mut().soft.push(failure);
     }
 
+    /// Whether a soft failure is not yet raised.
+    pub(crate) fn has_soft(&self) -> bool {
+        !self.0.borrow().soft.is_empty()
+    }
+
     /// The soft failures not yet raised, taken.
     pub(crate) fn take_soft(&self) -> Vec<String> {
         std::mem::take(&mut self.0.borrow_mut().soft)

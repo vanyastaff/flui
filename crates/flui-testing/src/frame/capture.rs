@@ -32,7 +32,7 @@
 use flui_foundation::geometry::{DevicePixelRatio, Size, WindowMetrics};
 use flui_foundation::testing::seam::Record;
 use flui_layer::SceneVersion;
-use flui_platform::PlatformWindow as _;
+use flui_platform::{PlatformWindow as _, TargetPlatform};
 use flui_rendering::testing::seam as render_seam;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -53,6 +53,15 @@ pub struct CaptureHeader {
     /// How many device pixels the window draws a logical pixel with; `None` for a window with
     /// no area to draw in.
     pub scale: Option<DevicePixelRatio>,
+    /// The platform whose conventions the window follows: chords, scroll physics and the rest
+    /// that a record shows the result of.
+    pub platform: TargetPlatform,
+    /// Whether nothing kept the application busy: no frame owed, no timer, ticker or
+    /// background work waiting.
+    pub settled: bool,
+    /// The step of the tester's journal the capture was taken after, counted from 1; 0 before
+    /// the first.
+    pub step: u64,
     /// How many frames the window had presented.
     pub frame: u64,
 }
@@ -169,22 +178,47 @@ where
     /// presented one. A connection whose test has ended holds no seam.
     #[must_use]
     pub fn capture(&self) -> FrameCapture {
+        self.capture_of_step(self.tester.journal_step())
+    }
+
+    /// [`Self::capture`], its header naming `step` of the journal: the step a verb that captures
+    /// within steps of its own files the capture under.
+    pub(crate) fn capture_of_step(&self, step: u64) -> FrameCapture {
+        self.tester.connection().capture(step)
+    }
+}
+
+impl<S> Headless<S> {
+    /// The records of every seam the window's frame holds, as [`Frame::capture`] reads them,
+    /// the header naming `step` of the tester's journal, read from the trees as they stand:
+    /// [`Frame::capture`] after the owner turn that lends the frame, a tester's writer with no
+    /// turn.
+    pub(crate) fn capture(&self, step: u64) -> FrameCapture {
         let mut capture = FrameCapture {
             header: CaptureHeader {
                 size: Size::ZERO,
                 scale: None,
+                platform: TargetPlatform::Unknown,
+                settled: false,
+                step,
                 frame: 0,
             },
             seams: Vec::new(),
             records: Vec::new(),
         };
-        let Some(host) = self.tester.connection().host() else {
+        let Some(host) = self.host() else {
             return capture;
         };
         let window = host.window().state();
+        // `unsettled` asks each window for the frame its presentation owes, as the next turn
+        // would: the headless window records the request that turn makes, asking again with
+        // nothing changed asks nothing, and no code of the application's runs.
         capture.header = CaptureHeader {
             size: window.content_size.get(),
             scale: window.metrics.map(WindowMetrics::scale),
+            platform: host.window().platform(),
+            settled: host.unsettled().is_empty(),
+            step: capture.header.step,
             frame: host.sink().submits(),
         };
         let mut hold = |seam: Seam, record: String| {
@@ -199,7 +233,10 @@ where
                     .with_element_tree(flui_view::testing::seam::build),
             );
         }
-        if let Some(pipeline) = self.pipeline() {
+        let pipeline = host
+            .try_ui_runtime()
+            .and_then(|runtime| runtime.widgets().pipeline_owner());
+        if let Some(pipeline) = pipeline {
             let (configuration, layout, paint, semantics) = pipeline.with(|owner| {
                 (
                     render_seam::configuration(owner),
@@ -226,6 +263,7 @@ where
 mod tests {
     use super::{CaptureHeader, Divergence, FrameCapture, Seam};
     use flui_foundation::geometry::{DevicePixelRatio, Size};
+    use flui_platform::TargetPlatform;
 
     /// A capture holding `records`, on an 800 by 600 window at scale 1.
     fn capture(records: &[(Seam, &str)]) -> FrameCapture {
@@ -233,6 +271,9 @@ mod tests {
             header: CaptureHeader {
                 size: Size::new(800.0, 600.0),
                 scale: Some(DevicePixelRatio::ONE),
+                platform: TargetPlatform::Unknown,
+                settled: true,
+                step: 1,
                 frame: 2,
             },
             seams: records.iter().map(|(seam, _)| *seam).collect::<Vec<Seam>>(),

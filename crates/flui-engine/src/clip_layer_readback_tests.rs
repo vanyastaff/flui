@@ -1576,7 +1576,7 @@ fn lazy_pipeline_admission_recovers() {
         };
         let prepare = |pipeline: &mut ClipMaskPipeline,
                        resources: &mut GpuResources,
-                       encoder: &mut wgpu::CommandEncoder| {
+                       encoder: &mut crate::frame::encoder::FrameEncoder| {
             pipeline.prepare(
                 &device,
                 resources,
@@ -1597,8 +1597,7 @@ fn lazy_pipeline_admission_recovers() {
                 })
                 .expect("competing allocation fits");
             let mut resources = GpuResources::new(Arc::clone(&domain));
-            let mut encoder =
-                device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
             assert!(
                 matches!(
                     prepare(&mut pipeline, &mut resources, &mut encoder),
@@ -1613,7 +1612,7 @@ fn lazy_pipeline_admission_recovers() {
         // Recovery on the very same pipeline/domain must release failed work
         // and leave a refused specialization available for first use.
         let mut resources = GpuResources::new(Arc::clone(&domain));
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
         let mask = prepare(&mut pipeline, &mut resources, &mut encoder)
             .expect("valid clip prepares after failed admission");
         let submission = queue.submit([encoder.finish()]);
@@ -1633,7 +1632,7 @@ fn lazy_pipeline_admission_recovers() {
             })
             .expect("competing allocation fits after completion");
         let mut resources = GpuResources::new(Arc::clone(&domain));
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
         prepare(&mut pipeline, &mut resources, &mut encoder)
             .expect("repeat use fits without another pipeline allocation");
         drop(encoder);
