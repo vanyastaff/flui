@@ -15,6 +15,9 @@
 //! value read off it ([`Frame::read_all`](flui_testing::frame::Frame::read_all),
 //! ADR-0400 §4): the paragraph that shows a label, the one text field.
 //!
+//! The module `dashboard` holds the scenarios of the fixture's dashboard, a
+//! screen that grows with its rows, in its own 1280×800 window.
+//!
 //! The counts are held to one file per scenario in `perf/baseline/` as
 //! `FLUI_PERF_BASELINE` says; `flui_testing::perf::BLESS_COMMAND` and
 //! `docs/testing.md` ("Phase counters and the perf baseline") say how CI checks
@@ -50,6 +53,9 @@ use flui_testing::storage::MemoryStorage;
 
 use crate::app::{AcceptanceApp, Faults};
 
+#[path = "perf/dashboard.rs"]
+mod dashboard;
+
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
 
@@ -63,6 +69,9 @@ const SCENARIOS: &[&str] = &[
     "app_start",
     "app_toggle_compact",
     "app_type_title",
+    "dashboard_mounted_1000",
+    "dashboard_mounted_300",
+    "dashboard_mounted_3000",
 ];
 
 /// The window the application's own rows run it in (the fixture's `testing.rs`,
