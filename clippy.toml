@@ -44,8 +44,9 @@ disallowed-methods = [
     { path = "std::sync::RwLock::try_write", reason = "ADR-0408: lock with parking_lot::RwLock, which does not poison" },
     { path = "std::sync::Condvar::wait", reason = "ADR-0408: wait with parking_lot::Condvar on a parking_lot guard" },
     # flui-engine tallies the GPU work of each frame (`frame::encoder::GpuWork`): a render pass
-    # begins through `FrameEncoder::begin_render_pass`, so no pass escapes the count.
+    # begins and a texture copy is encoded through `FrameEncoder`, so neither escapes the count.
     { path = "wgpu::CommandEncoder::begin_render_pass", reason = "begin it through flui-engine's FrameEncoder, which tallies the frame's GPU work" },
+    { path = "wgpu::CommandEncoder::copy_texture_to_texture", reason = "encode it through flui-engine's FrameEncoder, which tallies the frame's GPU work" },
 ]
 
 # A hash table on an owner or frame path hashes with `rustc_hash` (FxHashMap/FxHashSet); a

@@ -2,9 +2,11 @@
 //! that work.
 //!
 //! Every render pass the engine begins goes through [`FrameEncoder::begin_render_pass`],
-//! and every pipeline, bind group and draw set on it goes through [`CountedPass`],
-//! so a frame's [`GpuWork`] is complete by construction: `wgpu::CommandEncoder::begin_render_pass`
-//! is a disallowed method (`clippy.toml`), and this module holds the one call.
+//! every pipeline, bind group and draw set on it goes through [`CountedPass`], and
+//! every texture copy goes through [`FrameEncoder::copy_texture_to_texture`], so a
+//! frame's [`GpuWork`] is complete by construction: `wgpu::CommandEncoder`'s
+//! `begin_render_pass` and `copy_texture_to_texture` are disallowed methods
+//! (`clippy.toml`), and this module holds the one call of each.
 //! The counts are what a frame asks of the GPU's front end, the numbers other
 //! renderers publish as "draw calls a frame"; they depend on the scene and the
 //! adapter's capabilities, not on the GPU's speed, so a software adapter gives
@@ -29,16 +31,6 @@ pub(crate) struct GpuWork {
     /// Texture-to-texture copies: a retained frame's blit to the surface, a
     /// backdrop snapshot, a destination read.
     pub(crate) texture_copies: u64,
-}
-
-impl std::ops::AddAssign for GpuWork {
-    fn add_assign(&mut self, rhs: Self) {
-        self.render_passes = self.render_passes.saturating_add(rhs.render_passes);
-        self.pipeline_binds = self.pipeline_binds.saturating_add(rhs.pipeline_binds);
-        self.bind_group_binds = self.bind_group_binds.saturating_add(rhs.bind_group_binds);
-        self.draws = self.draws.saturating_add(rhs.draws);
-        self.texture_copies = self.texture_copies.saturating_add(rhs.texture_copies);
-    }
 }
 
 fn bump(count: &mut u64) {
@@ -105,6 +97,10 @@ impl FrameEncoder {
         copy_size: wgpu::Extent3d,
     ) {
         bump(&mut self.work.texture_copies);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the one place a texture copy is encoded, so it is tallied"
+        )]
         self.encoder
             .copy_texture_to_texture(source, destination, copy_size);
     }

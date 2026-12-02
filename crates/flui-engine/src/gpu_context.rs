@@ -2109,6 +2109,13 @@ mod tests {
         assert_eq!(draw(FullReason::FirstFrame), (0, 1), "the next replays");
         assert_eq!(draw(FullReason::DamageOff), (1, 0), "damage off records");
         assert_eq!(draw(FullReason::FirstFrame), (0, 1), "and the next replays");
+        let gpu = context.slot_counters().gpu;
+        assert_eq!(
+            (gpu.render_passes, gpu.texture_copies),
+            (2, 0),
+            "a slot's frame is its clear and its content pass, and copies nothing: {gpu:?}"
+        );
+        assert!(gpu.draws > 0 && gpu.pipeline_binds > 0, "{gpu:?}");
     }
 
     /// No kept recording reads the target format, so a slot of another

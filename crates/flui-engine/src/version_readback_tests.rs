@@ -1638,6 +1638,82 @@ fn a_frame_counts_the_gpu_work_it_encodes() {
     );
 }
 
+/// A backdrop filter's work joins its frame's count: the snapshot of what
+/// lies below it is a texture copy, and each pass of the filter draws once,
+/// without an index buffer.
+#[test]
+fn a_backdrop_filter_counts_its_snapshot_and_a_draw_per_pass() {
+    use crate::frame::encoder::GpuWork;
+    use flui_layer::{BackdropFilterLayer, Effect};
+    use flui_painting::paint::{BlendMode, ImageFilter};
+
+    let Some(renderer) = crate::test_support::renderer_or_skip() else {
+        return;
+    };
+    let frame_work = |filtered: bool| -> GpuWork {
+        let mut owner = SceneOwner::new();
+        {
+            let mut writer = owner.writer();
+            let root = writer.current().root();
+            let version = writer.next_content_version().expect("a content version");
+            let mut canvas = Canvas::new();
+            canvas.draw_rect(
+                Rect::from_xywh(0.0, 0.0, f64::from(SIDE), f64::from(SIDE)),
+                &Paint::fill(Color::GREEN),
+            );
+            let mut content = BoundaryContent::builder();
+            content.chunk(Arc::new(Chunk::new(
+                RenderId::new(2),
+                0,
+                version,
+                canvas.finish(),
+            )));
+            if filtered {
+                content.push_effect(
+                    Effect::from(BackdropFilterLayer::new(
+                        ImageFilter::blur(3.0),
+                        BlendMode::SrcOver,
+                        Rect::from_ltrb(20.0, 20.0, 60.0, 60.0),
+                    )),
+                    RenderId::new(3),
+                    0,
+                );
+                content.pop_effect();
+            }
+            writer.push(SceneOp::Publish {
+                node: root,
+                content: Arc::new(content.finish()),
+            });
+        }
+        owner.apply(SURFACE).expect("the scene applies");
+        let mut capture = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+        apply(
+            &mut capture,
+            DamageRegion::Full(flui_layer::FullReason::FirstFrame),
+        );
+        capture
+            .render_scene(&Scene::of_version(owner.current().clone()))
+            .expect("the frame renders");
+        assert_eq!(capture.last_plan(), Some(FramePlan::Direct));
+        capture.counters().gpu
+    };
+    let plain = frame_work(false);
+    let filtered = frame_work(true);
+    let passes = filtered.render_passes - plain.render_passes;
+    assert!(
+        passes > 0,
+        "the filter draws in passes of its own: {filtered:?}"
+    );
+    assert!(
+        filtered.texture_copies > plain.texture_copies,
+        "the filter snapshots its backdrop: {plain:?} then {filtered:?}"
+    );
+    assert!(
+        filtered.draws - plain.draws >= passes,
+        "each pass of the filter draws: {plain:?} then {filtered:?}"
+    );
+}
+
 /// A caret boundary over a list boundary of `rows` row boundaries, as
 /// `flui-widgets`' perf scenario `caret_blink_in_10k_list` paints it: the
 /// caret, a 2×16 bar at (4, 4), and below it the list at `y = 24`, whose

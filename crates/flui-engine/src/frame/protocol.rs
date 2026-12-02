@@ -71,7 +71,8 @@ impl std::ops::AddAssign for RasterCounters {
             .recording_cache_evictions
             .saturating_add(rhs.recording_cache_evictions);
         self.recording_cache_bytes = self.recording_cache_bytes.max(rhs.recording_cache_bytes);
-        self.gpu += rhs.gpu;
+        // `gpu` is the encoder's tally, set once a frame's encoding ends;
+        // the walks summed here record and encode nothing.
     }
 }
 
