@@ -646,7 +646,7 @@ impl fmt::Display for Finding {
 /// The lines of `findings` grouped by the section of a frame's report whose
 /// counter moved (build, pipeline, scene), so a reader starts at the phase
 /// that changed; the scenario's own counts and its window's costs follow
-/// under their own heading. Each group keeps counter order.
+/// under their own heading. Each group is sorted by counter name.
 fn by_section(scenario: &str, findings: &[Finding]) -> String {
     let mut groups: BTreeMap<Option<ReportSection>, Vec<&Finding>> = BTreeMap::new();
     for finding in findings {
@@ -654,6 +654,9 @@ fn by_section(scenario: &str, findings: &[Finding]) -> String {
             .entry(FrameReport::section_of(finding.counter()))
             .or_default()
             .push(finding);
+    }
+    for findings in groups.values_mut() {
+        findings.sort_by(|left, right| left.counter().cmp(right.counter()));
     }
     let mut report = String::new();
     // `None` sorts first; the frame's sections lead.

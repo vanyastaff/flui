@@ -3,7 +3,7 @@
 - **Статус:** утверждена 2026-11-30 (решение координатора по поручению владельца). Сделано:
   ADR-0406, эта спека, правило закрепления в `AGENTS.md`, исправление `reassemble` из LV2,
   первая часть LV1, её шов `Semantics` и файлы слепка, глагол `recompute` из LV2 со строками `Build`,
-  `Configuration`, `Layout`, `Paint` и `Semantics`. Следующая задача: остаток второй части LV1.
+  `Configuration`, `Layout`, `Paint` и `Semantics`, группировка сдвинутых ключей из LV9. Следующая задача: остаток второй части LV1.
 - **Дизайн:** [design.md](design.md); требования: [requirements.md](requirements.md); решение:
   [ADR-0406](../../../adr/ADR-0406-a-failure-names-its-layer-every-seam-of-a-frame-has-a-record-and-a-retained-result-is-held-to-its-recomputation.md)
 - **База:** `main` @ `af8d59a`. Имена сняты поиском; перед правкой сверить.
