@@ -7,7 +7,7 @@ use crate::pages::{stage, swatch};
 
 shows!(CustomMultiChildLayout, LayoutId);
 
-/// Lays the child named `body` out first and gives the child named `badge` the body's width,
+/// Lays the child named `body` out first and the child named `badge` at no more than the body,
 /// then places the badge over the body's top right corner, `overlap` of it outside the body.
 #[derive(Debug)]
 struct Badged {

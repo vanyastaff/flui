@@ -27,7 +27,7 @@ pub(super) const PAGE: Page = Page {
     shows: SHOWS,
     stories: &[
         Story {
-            name: "32 by 32 in the row, its child 64 by 64 over both neighbours",
+            name: "32 by 32 in the row, its child 64 by 64 over the left neighbour and under the right",
             build: || {
                 between(
                     SizedOverflowBox::new(Size::new(32.0, 32.0)).child(stage::tile(

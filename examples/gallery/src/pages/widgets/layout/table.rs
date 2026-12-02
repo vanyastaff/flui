@@ -182,7 +182,7 @@ pub(super) const PAGE: Page = Page {
             },
         },
         Story {
-            name: "Every default vertical alignment of a cell 24 tall in a row 48 tall",
+            name: "Every default vertical alignment of a line of text in a row 48 tall",
             build: || {
                 stage::cases(296.0, &VERTICAL_ALIGNMENTS, |alignment| {
                     in_area(
