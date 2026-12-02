@@ -1438,10 +1438,11 @@ mod tests {
         t.finish();
     }
 
-    /// With every step's capture on, a returning step whose write panics still returns, and the
-    /// tester's end runs clean: the write and its log run contained.
+    /// With every step's capture on, a returning step whose write panics still returns and logs
+    /// the failed write, and the tester's end runs clean: the write and its log run contained.
     ///
-    /// Fails if a returning step's capture write unwinds the step or poisons the tester.
+    /// Fails if a returning step's capture write unwinds the step, poisons the tester or logs
+    /// nothing.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn a_returning_step_whose_write_panics_still_returns() {
@@ -1450,8 +1451,16 @@ mod tests {
         let window = connection.window_id();
         let mut t = Tester::over(PanickingCapture::new(connection), window);
         t.capture = CaptureSite::under(root.path(), true);
-        let _node = t.read(&find::text("Hello"));
-        t.tap(&find::text("Hello"));
+        let ((), log) = crate::log_capture::capture(|| {
+            let _node = t.read(&find::text("Hello"));
+            t.tap(&find::text("Hello"));
+        });
+        assert_eq!(
+            log.count_containing("the capture of a step that returned"),
+            2,
+            "each returning step logs its panicked write: {}",
+            log.render_at_least(tracing::Level::TRACE)
+        );
         t.finish();
     }
 
