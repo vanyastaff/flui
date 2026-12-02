@@ -368,8 +368,6 @@ app = ["SafeArea", "WidgetsApp"]
 
 async_builders = ["FutureBuilder", "StreamBuilder"]
 
-clip = ["ClipOval", "ClipPath", "ClipRRect", "ClipRSuperellipse", "ClipRect"]
-
 context_menu = ["ContextMenuArea"]
 
 controls = ["ActivityIndicator", "Disclosure", "Slider"]
@@ -425,20 +423,6 @@ motion = ["Animate", "AnimatedSwitcher", "Shimmer", "Skeleton", "particles"]
 navigator = ["Hero", "HeroControllerScope", "HeroMode", "PageTransitions", "PopScope"]
 
 overlay = ["Overlay"]
-
-paint = [
-    "AnnotatedRegion",
-    "BackdropFilter",
-    "BackdropGroup",
-    "ColoredBox",
-    "CustomPaint",
-    "DecoratedBox",
-    "IgnorePointer",
-    "Opacity",
-    "RepaintBoundary",
-]
-
-physical_model = ["PhysicalModel", "PhysicalShape"]
 
 reorderable = ["ReorderableGrid", "ReorderableList"]
 

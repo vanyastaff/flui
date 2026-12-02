@@ -38,6 +38,38 @@ pub(crate) fn marked(width: f64, height: f64) -> BoxedView {
     .boxed()
 }
 
+/// A box 96 by 64 at the left of the page with `child` filling it, and room around it for
+/// what `child` paints outside.
+pub(crate) fn window(child: impl IntoView) -> BoxedView {
+    Padding::all(24.0)
+        .child(left(SizedBox::new(96.0, 64.0).child(child)))
+        .boxed()
+}
+
+/// A box 144 by 96 of the subject's color around one 72 by 40 of the other color, centered
+/// on whatever box it is put in: in a [`window`] the outer 24 of it on every side lies outside.
+pub(crate) fn spilling() -> BoxedView {
+    OverflowBox::new()
+        .max_width(144.0)
+        .max_height(96.0)
+        .child(
+            ColoredBox::new(swatch::SUBJECT).child(Center::new().child(tile(
+                swatch::OTHER,
+                72.0,
+                40.0,
+            ))),
+        )
+        .boxed()
+}
+
+/// Every clip behavior.
+pub(crate) const CLIPS: [(&str, Clip); 4] = [
+    ("Clip::None", Clip::None),
+    ("Clip::HardEdge", Clip::HardEdge),
+    ("Clip::AntiAlias", Clip::AntiAlias),
+    ("Clip::AntiAliasWithSaveLayer", Clip::AntiAliasWithSaveLayer),
+];
+
 /// The nine alignments of a box's corners, edges and center.
 pub(crate) const ALIGNMENTS: [(&str, Alignment); 9] = [
     ("Alignment::TOP_LEFT", Alignment::TOP_LEFT),

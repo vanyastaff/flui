@@ -14,7 +14,7 @@
 |---|---|---|---|---|
 | WG1 | Пакет, оболочка, тест покрытия, сценарии, страницы семей layout, flex, stack, wrap и первые страницы Material и Cupertino | | `examples/gallery/`, ADR-0409, эта спека | сделана |
 | WG2 | `flui::widgets`: остаток вёрстки | `layout`, `flex`, `stack` | `src/pages/widgets/{layout,flex,stack}/` | сделана |
-| WG3 | `flui::widgets`: отрисовка и обрезка | `paint`, `clip`, `physical_model` | `src/pages/widgets/{paint,clip}/` | не начата |
+| WG3 | `flui::widgets`: отрисовка и обрезка | `paint`, `clip`, `physical_model` | `src/pages/widgets/{paint,clip}/` | сделана |
 | WG4 | `flui::widgets`: текст, иконки, изображения | `text`, `icon`, `image` | `src/pages/widgets/{text,icon,image}/` | не начата |
 | WG5 | `flui::widgets`: неявные анимации, переходы, motion | `animated`, `transitions`, `motion` | `src/pages/widgets/{animated,transitions,motion}/` | не начата |
 | WG6 | `flui::widgets`: жесты, фокус, действия, перетаскивание, элементы управления | `interaction`, `controls`, `swipe`, `reorderable`, `magnifier` | `src/pages/widgets/{interaction,controls}/` | не начата |
