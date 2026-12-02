@@ -174,7 +174,7 @@ struct ListenerStorage<Arg> {
     entries: RefCell<Listeners<Arg>>,
     /// Nested deliveries in progress. A nesting is a frame of the stack, so
     /// it never nears `u32::MAX`; the narrower count keeps the storage, which
-    /// every listened-to channel allocates, one word smaller.
+    /// every listened-to or observed channel allocates, one word smaller.
     delivery_depth: Cell<u32>,
     failed: Cell<bool>,
     /// What the delivery in progress retires when its outermost round ends.
@@ -301,8 +301,9 @@ impl<Arg: 'static> SubscribedChannel for ListenerStorage<Arg> {
 /// flag (`Rc`-backed), so a callback holding its own clone observes disposal
 /// performed elsewhere, matching `ChangeNotifier`'s semantics. The shared
 /// storage is allocated by the first registration, clone or id a channel
-/// hands out: a channel nobody listens to costs no allocation, and its
-/// disposal is a flag of its own until then.
+/// hands out, or by its first round with an observer, whose withdrawals the
+/// storage holds: a channel nobody listens to or observes costs no
+/// allocation, and its disposal is a flag of its own until then.
 ///
 /// Removal, clearing, disposal and final-owner destruction drop callbacks
 /// outside the borrow, in registration order. If a destructor panics, the
@@ -343,7 +344,7 @@ impl<Arg> fmt::Debug for Notifier<Arg> {
 
 impl<Arg> Notifier<Arg> {
     /// Create an empty notifier. It allocates nothing until it is listened
-    /// to or cloned.
+    /// to, cloned or notified with an observer.
     #[must_use]
     pub const fn new() -> Self {
         Self {
