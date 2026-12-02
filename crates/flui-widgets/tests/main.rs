@@ -31,10 +31,6 @@ mod keyboard_modifiers;
 mod nested_scroll;
 mod pointer_vocabulary;
 mod refresh_indicator;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 mod reorderable;
 mod reorderable_grid;
 mod touchpad_pan;
