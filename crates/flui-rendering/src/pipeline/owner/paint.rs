@@ -92,7 +92,10 @@ impl PipelineOwner {
                     .scene_frame
                     .as_ref()
                     .is_none_or(|frame| frame.node.lineage() != writer.current().id().lineage()));
-        if !self.scheduler.has_paint_work() && !owed {
+        // A root that left the tree leaves its frame and boundaries published,
+        // and no later paint reaches them: this pass retires them.
+        let scene_without_root = self.is_rootless() && self.holds_a_scene();
+        if !self.scheduler.has_paint_work() && !owed && !scene_without_root {
             // A patch still staged here was built for a root that is gone
             // (`owed` holds whenever a root and a staged patch coexist). It
             // describes nothing this frame publishes, so a later report must
@@ -172,11 +175,12 @@ impl PipelineOwner {
         // A pass with no root to walk drops what is queued (the residue scan
         // below), so the records stop describing the tree: forgotten, they
         // make the next root's first pass repaint from scratch, with every
-        // change made while the root was gone.
-        let rootless = self
-            .root_id
-            .is_none_or(|root| self.render_tree.get(root).is_none());
-        if ratio_changed || unapplied || renewed || rootless {
+        // change made while the root was gone. The nodes they named are
+        // retired, so the window shows nothing of the root that left.
+        if self.is_rootless() {
+            self.retire_scene_without_root(writer);
+            self.retained_pixel_ratio = self.device_pixel_ratio;
+        } else if ratio_changed || unapplied || renewed {
             self.forget_scene();
             self.retained_pixel_ratio = self.device_pixel_ratio;
         }
