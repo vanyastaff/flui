@@ -515,6 +515,19 @@ pub(crate) mod seq {
         }])
     }
 
+    /// A wheel tick of `(delta_x, delta_y)` logical pixels with the pointer at `at`.
+    pub(crate) fn pixels(at: Offset<f64>, delta_x: f64, delta_y: f64) -> ActionSequence {
+        ActionSequence::new(vec![InputSource::Wheel {
+            id: "wheel".into(),
+            actions: vec![WheelAction::Scroll {
+                at: point(at),
+                delta_x,
+                delta_y,
+                unit: ScrollUnit::Pixel,
+            }],
+        }])
+    }
+
     /// One wheel notch of `lines` lines with the pointer at `at`.
     pub(crate) fn notch(at: Offset<f64>, lines: f64) -> ActionSequence {
         notches(at, &[(lines, Duration::ZERO)])

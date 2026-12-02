@@ -3,6 +3,8 @@
 //! refuses a press it does not lift, so each step here is a sequence built by hand and
 //! played through [`Tester::perform`], which the window's input lease holds between steps.
 
+use std::time::Duration;
+
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::{
     ActionSequence, InputSource, PointerAction, PointerButton, PointerDevice,
@@ -105,6 +107,34 @@ impl Contact {
                 button: PointerButton::Primary,
             }],
         );
+    }
+
+    /// The pointer moves through `points`, each `every` after the one before, in one sequence:
+    /// the samples of one stroke share a timeline, which a velocity is measured on, where moves
+    /// of separate steps share none.
+    pub fn glide(&self, t: &mut Tester, points: &[LogicalPoint], every: Duration) {
+        self.step(t, Self::glide_actions(points, every));
+    }
+
+    /// [`glide`](Self::glide), then the pointer lifts where it ends.
+    pub fn glide_and_release(&self, t: &mut Tester, points: &[LogicalPoint], every: Duration) {
+        let mut actions = Self::glide_actions(points, every);
+        actions.push(PointerAction::Up {
+            button: PointerButton::Primary,
+        });
+        self.step(t, actions);
+    }
+
+    fn glide_actions(points: &[LogicalPoint], every: Duration) -> Vec<PointerAction> {
+        let duration_ms = u64::try_from(every.as_millis()).expect("a short sample");
+        points
+            .iter()
+            .map(|&to| PointerAction::Move {
+                to,
+                duration_ms,
+                pressure: None,
+            })
+            .collect()
     }
 
     /// The platform takes the contact away: it lets go without a release.

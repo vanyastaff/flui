@@ -1054,7 +1054,7 @@
   `remainder_preset`, `mounted`) живут, пока их используют оставшиеся тесты, `anchored_drag.rs`,
   `collapsing_header.rs`, `refresh_indicator.rs` и подмодули; для тестера добавлены `show`,
   `framed` и модуль `seq` (контакты и колёсико как `ActionSequence`, `drag_stepped` и
-  `drag_stepped_with` для проверок между шагами). `scroll.rs` не тронут. Недостающие чтения
+  `drag_stepped_with` для проверок между шагами). `scroll.rs` перенесён частично: на тестере первые шесть тестов файла (до `scrollable_drag_up_increases_scroll_offset` включительно, кроме двух проверок дерева доступности и `a_remaining_touch_continues_scroll_without_an_intermediate_fling`, чья скорость отпускания нужна на общей шкале времени одного штриха, которой нет у раздельных шагов `Contact`), остальное на старой форме. Недостающие чтения
   названы в записи `Harness` файла `docs/gaps.md`: не принимается только жест трекпада. Строка
   `a_step_that_is_not_finite_reaches_no_participant` держит лишь «шаг не доходит до участника и не
   двигает позицию»: охранники контроллера, владельца и цепочки перекрывают друг друга. Счётчик по
