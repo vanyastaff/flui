@@ -1,12 +1,12 @@
 //! Rows of the slivers that pass layout through to one child
 //! (`crates/flui-objects/src/sliver/pass_through.rs`): `RenderSliverSemanticsAnnotations`,
 //! `RenderSliverIgnorePointer`, `RenderSliverOpacity`, `RenderSliverOffstage`,
-//! `RenderSliverAnimatedOpacity`, `RenderSliverConstrainedCrossAxis` and
-//! `RenderSliverSubtreeAnchor`. The rows of what each adds stay in the root's families; the
-//! rows here hold what they share: a childless one takes no extent, and one that does not gate
-//! its child reports the child's geometry, a scroll-offset correction included, and finds hits
-//! where the child was laid out. A hidden `RenderSliverOffstage` is the one that drops its
-//! child's correction.
+//! `RenderSliverAnimatedOpacity`, `RenderSliverConstrainedCrossAxis`,
+//! `RenderSliverLayoutBuilder` and `RenderSliverSubtreeAnchor`. The rows of what each adds stay
+//! in the root's families; the rows here hold what they share: a childless one takes no extent,
+//! and one that does not gate its child reports the child's geometry, a scroll-offset
+//! correction included, and finds hits where the child was laid out. A hidden
+//! `RenderSliverOffstage` is the one that drops its child's correction.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -15,9 +15,10 @@ use flui_animation::{ConstantAnimation, ProxyAnimation};
 use flui_foundation::geometry::Size;
 use flui_objects::{
     RenderColoredBox, RenderSliverAnimatedOpacity, RenderSliverConstrainedCrossAxis,
-    RenderSliverIgnorePointer, RenderSliverOffstage, RenderSliverOpacity,
-    RenderSliverSemanticsAnnotations, RenderSliverSubtreeAnchor, RenderSliverToBoxAdapter,
-    RenderViewport, SubtreeAnchor,
+    RenderSliverIgnorePointer, RenderSliverLayoutBuilder, RenderSliverOffstage,
+    RenderSliverOpacity, RenderSliverSemanticsAnnotations, RenderSliverSubtreeAnchor,
+    RenderSliverToBoxAdapter, RenderViewport, SliverBuildInput, SliverConstraintsCell,
+    SubtreeAnchor,
 };
 use flui_rendering::constraints::{AxisDirection, SliverGeometry};
 use flui_rendering::testing::{Probe, RenderTester, TreeNode, box_node, sliver_node};
@@ -32,7 +33,7 @@ const CONTENT_EXTENT: f64 = 40.0;
 
 /// Each pass-through sliver in a state that neither hides nor gates its child, built fresh for
 /// one mount, with whether it claims a cross-axis extent of its own.
-fn passing_proxies() -> [(&'static str, TreeNode, bool); 9] {
+fn passing_proxies() -> [(&'static str, TreeNode, bool); 10] {
     [
         (
             "RenderSliverSemanticsAnnotations",
@@ -82,11 +83,16 @@ fn passing_proxies() -> [(&'static str, TreeNode, bool); 9] {
             sliver_node(RenderSliverSubtreeAnchor::new(SubtreeAnchor::new())),
             false,
         ),
+        (
+            "RenderSliverLayoutBuilder",
+            sliver_node(layout_builder()),
+            false,
+        ),
     ]
 }
 
 /// Each pass-through sliver without a child, built fresh for one mount.
-fn childless_proxies() -> [(&'static str, TreeNode); 8] {
+fn childless_proxies() -> [(&'static str, TreeNode); 9] {
     [
         (
             "RenderSliverSemanticsAnnotations",
@@ -123,6 +129,7 @@ fn childless_proxies() -> [(&'static str, TreeNode); 8] {
             "RenderSliverSubtreeAnchor",
             sliver_node(RenderSliverSubtreeAnchor::new(SubtreeAnchor::new())),
         ),
+        ("RenderSliverLayoutBuilder", sliver_node(layout_builder())),
     ]
 }
 
@@ -131,6 +138,13 @@ fn animated_opacity(alpha: f64) -> RenderSliverAnimatedOpacity {
         ProxyAnimation::new(Rc::new(ConstantAnimation::new(alpha))),
         false,
     )
+}
+
+/// A sliver layout builder publishing into a cell of its own; nothing reads the cell here.
+fn layout_builder() -> RenderSliverLayoutBuilder {
+    RenderSliverLayoutBuilder::new(Rc::new(SliverConstraintsCell::new(
+        SliverBuildInput::Dimensions,
+    )))
 }
 
 /// A point inside the laid-out content, which starts at the viewport's leading edge, in root

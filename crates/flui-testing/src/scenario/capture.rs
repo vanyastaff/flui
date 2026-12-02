@@ -132,6 +132,10 @@ mod wasm {
     #[derive(Debug)]
     pub(crate) struct CaptureSite;
 
+    #[expect(
+        clippy::unused_self,
+        reason = "the methods match the native `CaptureSite` so the tester calls one shape on every target"
+    )]
     impl CaptureSite {
         /// No place, whatever the environment.
         pub(crate) fn of_mount() -> Self {

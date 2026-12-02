@@ -570,12 +570,20 @@ Widgets `SliverLayoutBuilder` and `SliverFractionalPadding`; `PageView::pad_ends
   computed in layout with no rebuild. A page view whose `viewport_fraction` is below 1 centres
   its first and last page with it when `pad_ends` is set (the default), and leaves no blank
   space when it is not.
-- Every page can become the current page under either value of `pad_ends`: a target past the
-  maximum scroll extent clamps to it, and at the maximum extent the current page is the last.
+- With `pad_ends` set, every page can become the current page. With it unset, a target past the
+  maximum scroll extent clamps to it, and at the maximum extent, within half a logical pixel on
+  every display, the current page is the last and a release at rest stays there, so the last
+  page becomes current. Every other page whose offset lies below the maximum extent by more than
+  half a logical pixel becomes current too. The pages before the last whose offset lies past the
+  maximum extent, at it or within half a logical pixel of it share the end with the last page:
+  the pager never rests on one, and a turn back from the end skips them so that it moves the
+  pager. That takes a viewport fraction of 0.5 or below, or one just above 0.5 where
+  `(2 * fraction - 1)` times the viewport is within half a logical pixel. A range no longer than
+  half a logical pixel has no end, and its first page stays current.
 
 Acceptance: widget tests `a_sliver_layout_builder_rebuilds_only_when_its_dimensions_change`
 (scrolled; the builder runs once), `a_sliver_layout_builder_of_constraints_rebuilds_on_a_scroll`,
-`a_sliver_layout_builder_adopts_its_childs_geometry`,
+`a_sliver_layout_builder_adopts_its_child_geometry`,
 `a_rebuild_requested_during_layout_is_delivered_and_the_next_one_too` (one table over
 `LayoutBuilder` and `SliverLayoutBuilder`), `a_padded_page_view_centres_its_first_and_last_page`,
 `an_unpadded_page_view_leaves_no_blank_space`, `an_unpadded_page_view_reaches_its_last_page`,
@@ -592,7 +600,7 @@ Flutter's record:
 | #79250 | `userScrollDirection` reports the physical direction while its documentation describes the logical one | **pin**: the scroll-direction row |
 | PR #37024†, PR #44778† | `PageView` was rebuilt on `SliverLayoutBuilder` and reverted for a 4.5 % build regression | **avoid**: `pad_ends` is a padding sliver, not a builder |
 | #48252, PR #48207 | Padding both ends shows blank space when the fill-viewport sliver shares a scroll view | **pin**: the no-blank-space test |
-| #115755 (open) | With `padEnds: false` and a fraction below 1 the last pages never become the current page | **pin**: the last-page test |
+| #115755 (open) | With `padEnds: false` and a fraction below 1 the last pages never become the current page | **pin**: the last-page test, for the last page; the pages that share the end with it are never the resting page, as the rule above states |
 | #95710 | A fraction computed from a zero width (minus infinity) shows a white screen in release | Already avoided: `ViewportFraction::try_new` refuses a fraction that is not finite and positive |
 | PR #34608† | Pages that overlap the viewport edge were hit in the wrong place | **pin**: the hit test |
 

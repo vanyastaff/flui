@@ -7,7 +7,10 @@
 //! [`PageController`] over a [`Viewport`] of a single
 //! [`SliverFillViewport`]: one sliver whose children each fill a
 //! `viewport_fraction`-sized page, over a plain eager child list (see
-//! [`PageView`]'s own docs). A drag along the axis, a press on a moving
+//! [`PageView`]'s own docs). Pages narrower than the viewport sit inside a
+//! [`SliverFractionalPadding`] of half what a page leaves of the viewport at
+//! each end, so the first and the last page rest centred
+//! ([`PageView::pad_ends`]). A drag along the axis, a press on a moving
 //! pager and an assistive scroll all settle on a page through the policy.
 //!
 //! # Alternatives
@@ -43,7 +46,7 @@
 //!   the `EventContext` its writes need, one frame after the change, every recorded
 //!   page in order (ADR-0086; `ARCHITECTURE.md`, "`PageView` reports page changes
 //!   after the frame, in order").
-//! - **Non-snapping mode, `reverse`, end padding, implicit scrolling, page
+//! - **Non-snapping mode, `reverse`, implicit scrolling, page
 //!   storage restoration, and `viewport_fraction > 1.0` centering** are not
 //!   modeled — [`PageSnap`] is always applied (page snapping is the
 //!   only supported mode) and [`DimensionChangePolicy::KeepFractionalPage`]
@@ -81,8 +84,8 @@ use crate::localization::{
 use crate::scroll::ScrollView;
 use crate::scroll::scroll_owner::SharedSnapPolicy;
 use crate::scroll::{
-    PageSnap, ScrollController, ScrollMetrics, Scrollable, SliverFillViewport, Viewport,
-    ViewportFraction,
+    PageSnap, ScrollController, ScrollMetrics, Scrollable, SliverFillViewport,
+    SliverFractionalPadding, Viewport, ViewportFraction,
 };
 use crate::support::{ValueCallback, value_callback};
 use crate::{Action, ActionOutcome, Actions, GestureAlternatives, Intent};
@@ -101,6 +104,38 @@ pub struct PageController {
     scroll: ScrollController,
     initial_page: usize,
     viewport_fraction: ViewportFraction,
+    /// The page count of the [`PageView`] attached to this controller, while
+    /// it is attached. Shared by every clone.
+    attached_pages: Rc<AttachedPageCount>,
+}
+
+/// The page count of the [`PageView`] a [`PageController`] drives.
+///
+/// The cell is the pager's own: the pager writes it in `build`, and the slot
+/// only lends it to [`PageController::page`] while the pager holds the
+/// [`PageCountAttachment`] that put it there. A later pager that takes the
+/// controller replaces it; the pager that lets go of the controller (a swap
+/// or its disposal) empties the slot only if it still holds its own cell.
+#[derive(Debug, Default)]
+struct AttachedPageCount(RefCell<Option<Rc<Cell<usize>>>>);
+
+/// A pager's hold on its controller's [`AttachedPageCount`]: dropping it
+/// detaches the pager's count, unless another pager has attached since.
+struct PageCountAttachment {
+    slot: Rc<AttachedPageCount>,
+    count: Rc<Cell<usize>>,
+}
+
+impl Drop for PageCountAttachment {
+    fn drop(&mut self) {
+        let mut slot = self.slot.0.borrow_mut();
+        if slot
+            .as_ref()
+            .is_some_and(|held| Rc::ptr_eq(held, &self.count))
+        {
+            *slot = None;
+        }
+    }
 }
 
 impl Default for PageController {
@@ -131,6 +166,27 @@ impl PageController {
             scroll,
             initial_page,
             viewport_fraction,
+            attached_pages: Rc::<AttachedPageCount>::default(),
+        }
+    }
+
+    /// The page count of the attached [`PageView`], or `None` while no pager
+    /// is attached.
+    fn page_count(&self) -> Option<usize> {
+        self.attached_pages
+            .0
+            .borrow()
+            .as_ref()
+            .map(|count| count.get())
+    }
+
+    /// Lends `count`, a pager's own page count, to this controller until the
+    /// returned attachment is dropped.
+    fn attach_page_count(&self, count: &Rc<Cell<usize>>) -> PageCountAttachment {
+        *self.attached_pages.0.borrow_mut() = Some(Rc::clone(count));
+        PageCountAttachment {
+            slot: Rc::clone(&self.attached_pages),
+            count: Rc::clone(count),
         }
     }
 
@@ -157,6 +213,13 @@ impl PageController {
     /// A `ScrollPosition` always "has pixels", so
     /// [`ScrollPosition::has_applied_viewport_dimension`] is the "not yet
     /// answerable" signal.
+    ///
+    /// At the maximum scroll extent of a pager that scrolls, the page is the
+    /// last page of the [`PageView`] attached to this controller, also where
+    /// pages narrower than the viewport and not padded at the ends
+    /// ([`PageView::pad_ends`]) leave that extent short of the last page's
+    /// offset. With no pager attached, the page is the scroll offset in
+    /// pages.
     #[must_use]
     pub fn page(&self) -> Option<f64> {
         let position = self.scroll.position();
@@ -167,7 +230,11 @@ impl PageController {
             return Some(cached);
         }
         let metrics = ScrollMetrics::from(&position);
-        Some(metrics.page(self.viewport_fraction()))
+        Some(current_page(
+            &metrics,
+            self.viewport_fraction(),
+            self.page_count(),
+        ))
     }
 
     /// Jumps to `page` without animation.
@@ -212,9 +279,8 @@ impl PageController {
     /// layout has committed a real dimension updates the pending startup
     /// page, and only a real, established dimension actually starts a run.
     ///
-    /// The target page is **not** bounds-checked against a page count —
-    /// `PageController` has no visibility into how many children the
-    /// `PageView` holds, and the page-to-pixels conversion never clamps
+    /// The target page is **not** bounds-checked against the attached
+    /// pager's page count, and the page-to-pixels conversion never clamps
     /// `page` either. [`ScrollController::animate_to`]'s own clamp to
     /// `[min_scroll_extent, max_scroll_extent]` is what stops the run at the
     /// last/first real page instead of overshooting past it — see
@@ -242,9 +308,8 @@ impl PageController {
     /// page, rounded (`page().round() + 1`). A no-op before the first layout
     /// — there is no current [`page`](Self::page) to round from yet.
     ///
-    /// The requested page is NOT clamped to a known last page:
-    /// `PageController` doesn't track a page count. Past the last real page,
-    /// [`animate_to_page`](Self::animate_to_page)'s delegated
+    /// The requested page is not clamped to the attached pager's last page.
+    /// Past it, [`animate_to_page`](Self::animate_to_page)'s delegated
     /// [`ScrollController::animate_to`] clamps the resulting pixel target to
     /// `max_scroll_extent`, so the run visibly stops AT the last page instead
     /// of scrolling past it.
@@ -254,15 +319,17 @@ impl PageController {
     }
 
     /// Animates backward to the previous whole page (`page().round() - 1`),
-    /// saturating at page `0` rather than underflowing — the page index is
-    /// `usize`; the saturated pixel target is the same as a negative page
-    /// would give, since a negative page produces a negative pixel offset that
-    /// [`animate_to_page`](Self::animate_to_page)'s delegated `animate_to`
-    /// clamps to `min_scroll_extent` regardless. A no-op before the first
-    /// layout.
+    /// saturating at page `0` rather than underflowing. From the end of an
+    /// unpadded pager's range it skips the pages whose offset is that same
+    /// end, as [`PageIntent::Previous`] does, so the turn moves the pager. A
+    /// no-op before the first layout.
     pub fn previous_page(&self, duration: Duration, curve: SharedCurve) {
-        let Some(page) = self.page() else { return };
-        self.animate_to_page((page.round() - 1.0).max(0.0) as usize, duration, curve);
+        if self.page().is_none() {
+            return;
+        }
+        let pages = self.page_count().unwrap_or(0);
+        let page = turn_target(self, pages, PageIntent::Previous).unwrap_or(0);
+        self.animate_to_page(page, duration, curve);
     }
 
     /// The shared [`ScrollPosition`] backing this controller.
@@ -312,11 +379,12 @@ pub enum PageIntent {
 
 impl Intent for PageIntent {}
 
-/// Answers [`PageIntent`] for everything inside a [`PageView`] of `pages`
-/// pages.
+/// Answers [`PageIntent`] for everything inside a [`PageView`], among the
+/// pages its `pages` cell counts.
 struct PageAction {
     controller: PageController,
-    pages: usize,
+    /// The pager's own page count, which `build` writes.
+    pages: Rc<Cell<usize>>,
     /// Under reduced motion a turn lands at once.
     reduced_motion: bool,
     /// Notified when a turn becomes possible or stops being, which the
@@ -324,8 +392,31 @@ struct PageAction {
     turns_change: ChangeNotifier,
 }
 
+/// The fractional page at `metrics` among `page_count` pages, each
+/// `viewport_fraction` of the viewport: [`ScrollMetrics::page`], and at least
+/// the last page at the end of the range ([`ScrollMetrics::at_the_end`]).
+///
+/// Unpadded pages narrower than the viewport end their scroll range before
+/// the last page's offset (Flutter #115755). Every page whose offset lies
+/// at that end, or within half a logical pixel of it, shares the end with
+/// the last page: a jump to it rests there, where the current page is the
+/// last. A range no longer than half a logical pixel has no end, so its
+/// first page stays the current one.
+fn current_page(metrics: &ScrollMetrics, viewport_fraction: f64, page_count: Option<usize>) -> f64 {
+    let page = metrics.page(viewport_fraction);
+    match page_count.and_then(|count| count.checked_sub(1)) {
+        Some(last) if metrics.at_the_end(metrics.pixels) => page.max(last as f64),
+        _ => page,
+    }
+}
+
 /// The page `intent` turns to from the one `controller` shows among `pages`,
 /// if there is one.
+///
+/// A turn back from the end of the range skips the pages at that end
+/// ([`ScrollMetrics::at_the_end`]),
+/// which share the end's offset with the last page: turning to one would not
+/// move the pager.
 fn turn_target(controller: &PageController, pages: usize, intent: PageIntent) -> Option<usize> {
     let current = controller.page()?.round();
     if !current.is_finite() {
@@ -334,7 +425,17 @@ fn turn_target(controller: &PageController, pages: usize, intent: PageIntent) ->
     let current = current.max(0.0) as usize;
     match intent {
         PageIntent::Next => current.checked_add(1).filter(|page| *page < pages),
-        PageIntent::Previous => current.checked_sub(1),
+        PageIntent::Previous => {
+            let mut target = current.checked_sub(1)?;
+            let metrics = ScrollMetrics::from(&controller.position());
+            let fraction = controller.viewport_fraction();
+            while target > 0
+                && metrics.at_the_end(metrics.pixels_from_page(fraction, target as f64))
+            {
+                target -= 1;
+            }
+            Some(target)
+        }
     }
 }
 
@@ -349,7 +450,7 @@ fn possible_turns(controller: &PageController, pages: usize) -> (bool, bool) {
 impl PageAction {
     /// The page `intent` turns to from the one showing, if there is one.
     fn target(&self, intent: PageIntent) -> Option<usize> {
-        turn_target(&self.controller, self.pages, intent)
+        turn_target(&self.controller, self.pages.get(), intent)
     }
 }
 
@@ -391,14 +492,15 @@ type OnPageChanged = ValueCallback<usize>;
 /// Each child fills [`PageController::viewport_fraction`] of the viewport
 /// along [`PageView::scroll_direction`]. `PageView` is pure composition over
 /// [`Scrollable`] with a [`PageSnap`] policy + [`Viewport`] +
-/// [`SliverFillViewport`] — no new render objects. A horizontal
+/// [`SliverFillViewport`], in a [`SliverFractionalPadding`] that centres the
+/// end pages ([`PageView::pad_ends`]). A horizontal
 /// `scroll_direction` resolves its `AxisDirection` from the ambient
 /// [`Directionality`](crate::Directionality) (`RightToLeft` under an RTL
 /// ancestor); the vertical axis never consults it.
 ///
 /// See the module docs for the v1 limits (eager children, listener-based
-/// `on_page_changed` delivered after the frame, no non-snapping mode, `reverse`
-/// or end padding).
+/// `on_page_changed` delivered after the frame, no non-snapping mode or
+/// `reverse`).
 ///
 /// ```rust
 /// use flui_widgets::{
@@ -432,6 +534,7 @@ pub struct PageView {
     cache_extent: Option<(f64, CacheExtentStyle)>,
     allowed_devices: Option<PointerKindSet>,
     autofocus: bool,
+    pad_ends: bool,
     children: Vec<BoxedView>,
     alternatives: GestureAlternatives,
 }
@@ -450,6 +553,7 @@ impl PageView {
             cache_extent: Some((0.0, CacheExtentStyle::Viewport)),
             allowed_devices: None,
             autofocus: false,
+            pad_ends: true,
             children: super::sliver_list::wrap_in_repaint_boundaries(children.into_boxed_vec()),
         }
     }
@@ -514,6 +618,27 @@ impl PageView {
         self
     }
 
+    /// Pad both ends of the pages by half of what a page leaves of the
+    /// viewport, so that the first and the last page rest centred (default
+    /// `true`). Pages as long as the viewport or longer are not padded.
+    ///
+    /// Without the padding the first page rests at the leading edge and the
+    /// scroll range ends where the last page meets the trailing edge, which
+    /// for pages narrower than the viewport is short of the last page's own
+    /// offset; [`PageController::page`] reports the last page there, a
+    /// release at rest there stays, and a turn or a jump past that extent
+    /// stops at it. The pages before the last whose offset lies past that
+    /// extent, at it or within half a logical pixel of it share the end with
+    /// the last page: the pager never rests on one of them, and a turn back
+    /// from the end skips them. That takes a viewport fraction of 0.5 or
+    /// below, or one just above 0.5 where twice the fraction less one, times
+    /// the viewport, is within half a logical pixel.
+    #[must_use]
+    pub fn pad_ends(mut self, pad_ends: bool) -> Self {
+        self.pad_ends = pad_ends;
+        self
+    }
+
     /// Set how far beyond the visible page(s) to keep neighboring pages laid
     /// out and painted ([`Viewport::cache_extent`] passthrough).
     ///
@@ -537,6 +662,7 @@ impl std::fmt::Debug for PageView {
             .field("has_on_page_changed", &self.on_page_changed.is_some())
             .field("cache_extent", &self.cache_extent)
             .field("allowed_devices", &self.allowed_devices)
+            .field("pad_ends", &self.pad_ends)
             .field("children", &self.children.len())
             .field("alternatives", &self.alternatives)
             .finish_non_exhaustive()
@@ -596,9 +722,15 @@ pub struct PageViewState {
     /// possible or stops being: its enablement follows the controller's
     /// position, which changes with no rebuild.
     turns_change: ChangeNotifier,
-    /// How many pages the last build showed, and which turns the listener
-    /// last found possible, so it notifies only when that pair flips.
+    /// How many pages the last build showed, written by `build` alone. The
+    /// listener and the page action read it, and the controller reads it
+    /// through `page_count_attachment` while this pager is attached.
     page_count: Rc<Cell<usize>>,
+    /// This pager's count lent to its controller, held for as long as the
+    /// listener is registered on that controller.
+    page_count_attachment: Option<PageCountAttachment>,
+    /// Which turns the listener last found possible among this pager's
+    /// pages, so it notifies only when that pair flips.
     last_turns: Rc<Cell<(bool, bool)>>,
 }
 
@@ -678,10 +810,11 @@ impl PageViewState {
     }
 
     /// Subscribes to `self.controller`'s current listenable, tracking
-    /// `round(page)` changes. A change is recorded, and a rebuild scheduled
-    /// to deliver it; the listener never runs user code. Stores the
-    /// listenable alongside the returned id so [`dispose`](ViewState::dispose)
-    /// and a later controller swap in
+    /// `round(page)` changes, and lends this pager's page count to the
+    /// controller for as long as the subscription lasts. A change is recorded,
+    /// and a rebuild scheduled to deliver it; the listener never runs user
+    /// code. Stores the listenable alongside the returned id so
+    /// [`dispose`](ViewState::dispose) and a later controller swap in
     /// [`did_update_view`](ViewState::did_update_view) remove from the exact
     /// listenable this registered on.
     fn register_page_listener(&mut self) {
@@ -690,8 +823,8 @@ impl PageViewState {
         let last_reported = Rc::clone(&self.last_reported_page);
         let has_callback = Rc::clone(&self.has_callback);
         let controller = self.controller.clone();
-        let page_count = Rc::clone(&self.page_count);
         let last_turns = Rc::clone(&self.last_turns);
+        let page_count = Rc::clone(&self.page_count);
         let turns_change = self.turns_change.clone();
         let pending = Rc::clone(&self.pending_pages);
         let rebuild = self.rebuild.clone();
@@ -703,7 +836,8 @@ impl PageViewState {
             }
             // Before anything else: the turns an action offers follow the
             // position whether or not a page was crossed or anyone listens.
-            let turns = possible_turns(&controller, page_count.get());
+            let pages = page_count.get();
+            let turns = possible_turns(&controller, pages);
             if last_turns.replace(turns) != turns {
                 turns_change.notify_listeners();
             }
@@ -712,17 +846,20 @@ impl PageViewState {
             // before dividing, so `round()` never yields a negative value —
             // the `.max(0.0)` here is belt-and-suspenders against a
             // negative-zero rounding artifact, not a real overflow guard.
-            let current_page = metrics.page(viewport_fraction).round().max(0.0) as i64;
-            if current_page != last_reported.get() {
-                last_reported.set(current_page);
+            let page = current_page(&metrics, viewport_fraction, Some(pages))
+                .round()
+                .max(0.0) as i64;
+            if page != last_reported.get() {
+                last_reported.set(page);
                 if has_callback.get() {
-                    pending.borrow_mut().push_back(current_page as usize);
+                    pending.borrow_mut().push_back(page as usize);
                 }
                 // The page label assistive technology reads follows the page.
                 rebuild.schedule(RebuildReason::StateChange);
             }
         }));
         self.page_listener = Some(listener_id);
+        self.page_count_attachment = Some(self.controller.attach_page_count(&self.page_count));
     }
 }
 
@@ -753,6 +890,7 @@ impl StatefulView for PageView {
             page_listener: None,
             turns_change: ChangeNotifier::new(),
             page_count: Rc::new(Cell::new(self.children.len())),
+            page_count_attachment: None,
             last_turns: Rc::new(Cell::new((false, false))),
         }
     }
@@ -778,8 +916,23 @@ impl ViewState<PageView> for PageViewState {
         let cache_extent = view.cache_extent;
         let page_count = view.children.len();
         self.page_count.set(page_count);
+        // Half of what a page leaves of the viewport, at each end, centres the
+        // first and the last page. Pages as long as the viewport or longer
+        // need none, and the filter keeps their padding, zero or negative, out
+        // of `SliverFractionalPadding`.
+        let end_padding = view
+            .pad_ends
+            .then_some((1.0 - viewport_fraction) / 2.0)
+            .filter(|padding| *padding > 0.0);
         let mut scrollable = Scrollable::new(move |position: ScrollPosition| {
-            let sliver = SliverFillViewport::new(viewport_fraction, children.clone());
+            let pages = SliverFillViewport::new(viewport_fraction, children.clone());
+            let sliver = match end_padding {
+                Some(padding) => SliverFractionalPadding::try_new(padding)
+                    .expect("BUG: the filter passes only a finite positive padding")
+                    .child(pages)
+                    .boxed(),
+                None => pages.boxed(),
+            };
             let mut viewport = Viewport::new(position, (sliver,)).axis_direction(axis_direction);
             if let Some((extent, style)) = cache_extent {
                 viewport = viewport.cache_extent(extent, style);
@@ -810,7 +963,7 @@ impl ViewState<PageView> for PageViewState {
         Actions::new(view.alternatives.clone().child(scrollable))
             .action(PageAction {
                 controller,
-                pages: page_count,
+                pages: Rc::clone(&self.page_count),
                 turns_change: self.turns_change.clone(),
                 reduced_motion: MediaQuery::motion_of(ctx)
                     == Some(flui_animation::MotionPolicy::Reduce),
@@ -854,11 +1007,13 @@ impl ViewState<PageView> for PageViewState {
             // The subscription withdraws through its own channel: another
             // controller's registrations cannot detach somebody else's.
             drop(self.page_listener.take());
+            drop(self.page_count_attachment.take());
             self.register_page_listener();
         }
     }
 
     fn dispose(&mut self) {
         drop(self.page_listener.take());
+        drop(self.page_count_attachment.take());
     }
 }
