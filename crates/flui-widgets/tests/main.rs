@@ -158,6 +158,8 @@ mod implicit_animations;
 mod layer_inspection;
 #[path = "layout_builder.rs"]
 mod layout_builder;
+#[path = "layout_options.rs"]
+mod layout_options;
 #[path = "lazy_grid.rs"]
 mod lazy_grid;
 #[path = "lazy_list.rs"]
