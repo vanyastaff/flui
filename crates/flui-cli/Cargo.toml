@@ -70,7 +70,7 @@ tempfile = { workspace = true }
 sha2 = { workspace = true }
 # Reads the exports of an image `flui run` builds (`commands/run/image_session.rs`): an image
 # without the entry `#[flui::main]` writes is run by process restart.
-object = { version = "0.40", default-features = false, features = ["read", "std"] }
+object = { version = "0.41", default-features = false, features = ["read", "std"] }
 
 # Source watcher for the dev loop (debounced in `watch.rs`, which drops the
 # open and close events a build reading the sources raises).
@@ -184,7 +184,7 @@ insta = { workspace = true }
 # `testing::ScriptedPipe` for the tests of what the served endpoints write.
 flui-protocol = { workspace = true, features = ["serde", "testing"] }
 # Writes a Mach-O image on any host, for the test of how its exports are named.
-object = { version = "0.40", default-features = false, features = ["read", "std", "write"] }
+object = { version = "0.41", default-features = false, features = ["read", "std", "write"] }
 
 # Consolidated integration-test binary (see `autotests = false` above).
 # All five suites drive the built `flui` binary in subprocesses via
