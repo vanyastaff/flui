@@ -7,6 +7,7 @@ mod aspect_ratio;
 mod center;
 mod constrained_box;
 mod container;
+mod first_that_fits;
 mod fitted_box;
 mod fractional_translation;
 mod fractionally_sized_box;
@@ -31,6 +32,7 @@ const PAGES: &[&Page] = &[
     &center::PAGE,
     &constrained_box::PAGE,
     &container::PAGE,
+    &first_that_fits::PAGE,
     &fitted_box::PAGE,
     &fractional_translation::PAGE,
     &fractionally_sized_box::PAGE,
