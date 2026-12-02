@@ -172,8 +172,9 @@ impl DependentEntry {
 /// keeps an index from element to position.
 const SCANNED_DEPENDENTS: usize = 8;
 
-/// The slots of a provider's dependents, in registration order. Most
-/// providers have one dependent, which stays inline.
+/// The slots of a provider's dependents, in registration order. The first
+/// stays inline, so a provider with one dependent allocates nothing for them;
+/// the inline slot costs 16 bytes over a `Vec` on every provider.
 type Slots = SmallVec<[Option<(ElementId, DependentEntry)>; 1]>;
 
 /// `position` as the index stores it.
