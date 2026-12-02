@@ -645,6 +645,7 @@ impl SceneSlot {
             nodes_visited: owner.table_copies() + owner.table_nodes_created(),
             depth_updates: owner.depth_updates(),
             patch_damage: owner.patch_damage(),
+            nodes: owner.current().len().saturating_sub(1),
         })
     }
     /// The current version with the damage since the acknowledged one.

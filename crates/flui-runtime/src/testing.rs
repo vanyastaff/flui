@@ -161,4 +161,6 @@ pub struct SceneTotals {
     pub depth_updates: u64,
     /// The damage of the patch the owner applied last.
     pub patch_damage: flui_layer::DamageRegion,
+    /// Nodes the version holds besides its root, unattached ones included.
+    pub nodes: usize,
 }
